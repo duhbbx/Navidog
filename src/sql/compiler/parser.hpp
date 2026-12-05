@@ -20,7 +20,19 @@ inline char oracleAlternativeQuoteCloser(char opening) {
   }
 }
 inline constexpr std::string_view oracleCursorAttributes[] = {"FOUND", "ISOPEN", "NOTFOUND", "ROWCOUNT"};
+inline constexpr std::string_view oracleBulkExceptionFields[] = {"ERROR_INDEX", "ERROR_CODE"};
 bool isOracleCursorAttribute(std::string_view);
+inline bool oracleBulkCursorAttribute(std::string_view value) {
+  return value == "BULK_ROWCOUNT" || value == "BULK_EXCEPTIONS.COUNT" ||
+         value == "BULK_EXCEPTIONS.ERROR_INDEX" || value == "BULK_EXCEPTIONS.ERROR_CODE";
+}
+inline std::string_view oracleExceptionStatusName(const std::vector<std::string> &name) {
+  if (name.empty() || name.size() > 3 ||
+      (name.size() >= 2 && name[name.size() - 2] != "STANDARD") ||
+      (name.size() == 3 && name.front() != "SYS"))
+    return {};
+  return name.back() == "SQLCODE" || name.back() == "SQLERRM" ? std::string_view(name.back()) : std::string_view{};
+}
 inline bool isOracleSequenceMember(std::string_view name) {
   return name == "NEXTVAL" || name == "CURRVAL";
 }
@@ -129,6 +141,8 @@ struct CallArgumentSite {
   std::size_t index;
   std::unordered_set<std::string> precedingNames;
   bool procedure, associationPresent;
+  std::optional<std::vector<SqlServerDynamicParameter>> sqlServerDynamicFormals = {};
+  std::optional<std::string> sqlServerValueParameter = {};
 };
 struct PostgresTriggerWhenSite {
   std::vector<std::string> table;
@@ -174,6 +188,7 @@ struct NameCompletionProbe {
   bool oracleDatabaseLinkDdl = false, postgresForeignData = false, postgresEventTrigger = false;
   bool mySqlAccountManagement = false;
   bool mySqlReplication = false;
+  bool mariaDbTriggerUpdateColumn = false;
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
   bool expression = false;
@@ -183,11 +198,16 @@ struct NameCompletionProbe {
   std::vector<std::string> duckDbMacroParameters = {};
   bool duckDbDropTableMacro = false;
   bool mysqlIndexExpression = false;
+  bool mySqlSelectIntoTarget = false;
   std::vector<std::string> mysqlInlineIndexColumns = {};
+  std::optional<std::vector<std::string>> sqlServerLocalIndexColumns = {};
   std::optional<std::vector<std::string>> partitionKeyColumns = {};
   bool tiDbPartialIndexColumn = false;
   std::optional<std::vector<std::string>> tiDbTtlColumns = {};
   bool sqlServerExecValue = false, sqlServerIndexPartitionExpression = false;
+  std::optional<bool> oracleOutputDestination = {}; // Whether the destination needs a collection.
+  bool oracleReturningColumn = false;
+  bool sqlServerExecResultType = false;
   bool sqlServerSchemaBoundView = false;
   std::optional<SqlServerMethodOwner> sqlServerStaticMethod = {};
   std::optional<SourceRange> sqlServerMethodReceiver = {};
@@ -225,6 +245,7 @@ struct NameCompletionProbe {
   bool db2SchemaValue = false, db2PathValue = false;
   bool postgresSearchPathSchema = false;
   bool postgresRoleName = false, postgresRoleDatabase = false, postgresRoleParameter = false;
+  bool postgresSystemParameter = false;
   std::optional<PgReindexTarget> postgresReindexTarget = {};
   std::optional<CatalogObjectKind> postgresReplicationObject = {};
   std::vector<std::string> postgresTypeAttributeTarget = {};
@@ -248,11 +269,20 @@ struct NameCompletionProbe {
   DuckDbColumnCompletion duckDbColumns = DuckDbColumnCompletion::None;
   std::vector<std::string> duckDbSelectedColumns = {};
   std::vector<std::string> duckDbLambdaLocals = {};
+  std::vector<std::string> oracleIteratorLocals;
+  std::shared_ptr<const TableDefinition> oracleIteratorRecord = {};
+  SourceRange oracleIteratorQuerySource;
+  std::vector<std::string> oracleIteratorRecordPath = {};
+  std::shared_ptr<const std::vector<OracleIteratorCursorBinding>> oracleIteratorCursors = {};
+  std::vector<std::string> oracleIteratorCursorParameters = {};
+  bool oracleIteratorCursorAssociationPresent = false;
+  bool oracleIteratorAllowsWeakCursor = false, oracleIteratorAllowsNamedCursor = false;
   bool duckDbColumnLambdaBody = false;
   std::optional<DuckDbLambdaFunction> duckDbLambdaArgument;
   std::optional<TiDbRecoveryAction> tiDbHistoricalName = {};
   bool tiDbRecoveryDestination = false;
   std::optional<std::string> oracleCursorForAttribute = {};
+  std::vector<std::string> oracleBulkAttributeMembers = {};
   std::vector<std::string> ctes = {};
   std::optional<CallArgumentSite> callArgument = {};
   std::optional<RoutineIdentityCompletionSite> routineIdentity = {};
@@ -264,6 +294,12 @@ std::unique_ptr<Compilation> compileWithNameCompletion(
 NameCompletionKind ddlNameCompletionKind(ObjectKind);
 bool sqlServerImplicitStatementStart(const Token &);
 std::shared_ptr<const TableDefinition> sqlServerLocalTable(const NameResolutionContext &, std::string_view);
+const NameResolutionContext::LocalTable *sqlServerLocalTableBinding(const NameResolutionContext &, std::string_view);
+bool sqlServerSameTableType(const CatalogSnapshot *, const TableDefinition &, const TableDefinition &);
+TableDefinition sqlServerTableShape(const ModelStatement &);
+void validateSqlServerLocalIndexes(Compilation &, const ModelStatement &);
+std::optional<Diagnostic> sqlServerMemoryTypeVersionError(const ModelDdl &, const LanguageOptions &);
+std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, NameResolutionContext::LocalTable);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, const ModelStatement &);
 
 class Parser {
@@ -274,6 +310,7 @@ public:
   void setNameCompletionProbe(NameCompletionProbe *probe) { nameCompletionProbe_ = probe; }
   const std::vector<Diagnostic> &analysisDiagnostics() const { return analysisDiagnostics_; }
   BasicTypeSpec<QualifiedName> parseTypeAt(std::size_t byteOffset);
+  std::pair<TriggerSyntax, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset);
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameterDeclarations();
   // Procedural dollar-quoted bodies supply a separately lexed stream whose
   // ranges still refer to this compilation source. Only used for type parsing.
@@ -283,8 +320,10 @@ protected:
   Compilation &context_;
   std::vector<Token> tokens_;
   std::size_t cursor_ = 0, depth_ = 0, syntaxNodes_ = 0;
+  std::vector<std::size_t> mysqlClosingParens_;
   bool mergeOutput_ = false;
   bool postgresReturning_ = false;
+  bool oracleReturning_ = false;
   bool postgresTriggerPredicate_ = false;
   bool oraclePaginationExpression_ = false;
   const DdlSyntax *mysqlExpressionIndex_ = nullptr;
@@ -294,6 +333,8 @@ protected:
   std::size_t projectionExpressionDepth_ = 0;
   std::size_t postgresSubstringInputDepth_ = 0;
   const Token &current() const;
+  void seek(std::size_t byteOffset);
+  TriggerSyntax mySqlTriggerHeader(bool drop);
   const Token &previous() const;
   bool at(std::string_view spelling, std::size_t ahead = 0) const;
   std::size_t keywordPhraseLength(std::string_view words) const;
@@ -316,8 +357,10 @@ protected:
   struct CompletionCteScope {
     std::vector<std::string> &names;
     const std::size_t size;
-    explicit CompletionCteScope(std::vector<std::string> &names) : names(names), size(names.size()) {}
-    ~CompletionCteScope() { names.resize(size); }
+    const bool shared;
+    explicit CompletionCteScope(std::vector<std::string> &names, bool shared = false)
+        : names(names), size(names.size()), shared(shared) {}
+    ~CompletionCteScope() { if (!shared) names.resize(size); }
   };
   std::vector<std::string> completionCtes_;
   bool completionNameAhead() const;
@@ -370,6 +413,18 @@ protected:
   ExprId functionArgument(const QualifiedName &,std::size_t index);
   ExprId callArgument(const QualifiedName &, std::size_t,
                       std::unordered_set<std::string> &named, bool procedure);
+  const RoutineDefinition *oracleAssociativeType(const QualifiedName &) const;
+  ExprId oracleAssociativeExpression(QualifiedName, std::size_t, const RoutineDefinition &);
+  ExprId oracleAssociativeIterator(const RoutineDefinition &, bool indexedChoices);
+  void noteOracleIteratorLocals();
+  std::uint32_t oracleIteratorReference(const QualifiedName &) const;
+  struct OracleIteratorScope {
+    const OracleAssociativeIteration::Iterand *binding;
+    std::shared_ptr<const TableDefinition> record;
+    SourceRange query;
+  };
+  std::vector<OracleIteratorScope> oracleIteratorScopes_;
+  std::uint32_t nextOracleIteratorSymbol_ = 0;
   bool typedLiteralAhead() const;
   ExprId typedLiteral();
   bool intervalAhead() const;
@@ -447,6 +502,8 @@ protected:
   MySqlFileFormat mysqlFileFormat();
   bool mysqlFileOutputAhead() const;
   void mysqlSelectFileOutput(SelectStatement &, MySqlFileOutputPlacement);
+  bool mySqlSelectIntoAhead() const;
+  MySqlIntoPlacement mySqlSelectDestination(SelectStatement &, MySqlIntoPlacement);
   Statement mysqlSignalStatement();
   Statement mysqlExplain();
   bool oceanBaseExplainAhead() const;
@@ -505,6 +562,10 @@ protected:
   bool sqlServerTableDeclarationAhead() const;
   bool sqlServerTableVariableName(TableSource &, NameCompletionKind);
   Statement sqlServerTableDeclaration();
+  void sqlServerTableDefinition(DdlSyntax &, bool userDefinedType);
+  BasicSqlServerLocalIndex<NamePart> sqlServerLocalIndex(const DdlSyntax &, std::optional<std::size_t> column = {});
+  SqlServerHashBuckets sqlServerHashBuckets();
+  bool sqlServerLocalTableDefinition_ = false;
   Statement oracleMultiInsert();
   virtual Statement pragmaStatement();
   Statement sqliteMaintenanceStatement();
@@ -521,12 +582,14 @@ protected:
   virtual Statement packageStatement();
   BasicTypeSpec<QualifiedName> typeSpec(bool literalName=false);
   virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }
+  virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
   std::optional<BasicRoutineIdentity<NamePart, QualifiedName>> routineIdentity(const QualifiedName &, ObjectKind);
   virtual void validateColumnType(const BasicTypeSpec<QualifiedName> &) {}
   Statement statement(bool nested = false);
   void ifNotExists(DdlSyntax &);
   std::uint64_t ddlUnsignedInteger();
+  ExprId sequenceIntegerLiteral(bool allowSign);
   bool damengAutoIncrementOption(DdlSyntax &);
   virtual ExprId specializedValue() { return 0; }
   virtual ExprId postfix(ExprId base);
@@ -542,6 +605,7 @@ protected:
   RowLockStrength postgresRowLockStrength();
   virtual void queryTail(SelectStatement &s) { pagination(s); lockingRead(s); }
   virtual bool tableAliasWithAS() const { return true; }
+  virtual void tableRevision(TableSource &, bool) {}
   virtual bool dialectRowSourceAhead() const { return false; }
   virtual TableSource dialectRowSource();
   virtual Statement update();
@@ -549,10 +613,17 @@ protected:
   void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
   void returning(Statement &);
   IdentityOverride identityOverrideClause();
+  struct SelectWith {
+    std::size_t begin;
+    bool recursive;
+    std::vector<CommonTableExpression> ctes;
+  };
   Statement select(bool nested = false, bool embedded = false,
-                   bool setOperand = false);
+                   bool setOperand = false, bool mysqlParenthesizedResult = false,
+                   std::size_t mySqlCteBase = std::string::npos, std::optional<SelectWith> prefix = {});
   QueryId storeQuery(Statement);
   bool queryAhead(std::size_t ahead = 0) const;
+  bool mysqlParenthesizedScalarQueryAhead();
   std::optional<NamePart> alias(bool table);
   virtual bool fullJoin() const { return true; }
   virtual bool nullOrdering() const { return false; }
@@ -562,12 +633,16 @@ protected:
   void limitOffset(SelectStatement &statement, bool comma, bool all);
   void offsetFetch(SelectStatement &statement, bool requireOrder);
   void orderBy(Statement &);
+  OrderItem orderItem();
+  ExprId arrayConstructor(bool named);
   virtual ExprId limitValue();
 
 private:
   virtual bool callAhead() const { return at("CALL"); }
   virtual Statement callStatement();
   Statement sqlServerExecuteStatement();
+  void sqlServerDynamicCallHeader(Statement &);
+  std::vector<SqlServerResultDefinition> sqlServerResultDefinitions();
   Statement sqlServerUpdateStatistics();
   Statement sqlServerCreateStatistics();
   Statement sqlServerDropStatistics();
@@ -601,9 +676,8 @@ private:
   bool sqlServerLegacyHintAhead(std::size_t = 0) const;
   void sqlServerTableHints(TableSource &, SqlServerHintSite);
   std::vector<BasicJsonTableColumn<NamePart, QualifiedName>> jsonTableColumns(std::size_t &count);
-  std::vector<CommonTableExpression> withClause(bool &recursive);
+  std::vector<CommonTableExpression> withClause(bool &recursive, std::size_t mySqlCteBase = std::string::npos);
   void postgresCteTraversal(CommonTableExpression &);
-  ExprId arrayConstructor(bool named);
   bool duckDbLambdaAhead() const;
   ExprId duckDbLambda();
   std::uint32_t duckDbLambdaReference(const QualifiedName &) const;
@@ -619,7 +693,7 @@ private:
   bool valuesQueryAhead(std::size_t ahead = 0) const;
   void valueRows(Statement &);
   int setPrecedence() const;
-  Statement setTail(Statement, int);
+  Statement setTail(Statement, int, bool mysqlOuterResult, std::size_t mySqlCteBase);
   Statement ddl();
   void duckDbCreateMacro(Statement &, DdlSyntax &);
   void duckDbDropMacro(DdlSyntax &);
@@ -681,6 +755,7 @@ private:
   BasicPgRoleReference<NamePart> postgresNamespaceOwner();
   PgRoleSetting postgresStoredSetting();
   void viewDefinition(Statement &, DdlSyntax &);
+  virtual void materializedViewOptions(DdlSyntax &) {}
   void sqlServerAlterIndex(DdlSyntax &);
   void dropDdl(DdlSyntax &);
   std::optional<ObjectKind> routineDdlObject();
@@ -725,10 +800,11 @@ private:
   void conflictArm(ConflictClause &);
   void dmlTop(Statement &);
   void dmlTail(Statement &, bool allowLimit);
-  OrderItem orderItem();
   void clickHouseOrderFill(OrderItem &);
   void clickHouseInterpolate(Statement &);
   void projections(std::vector<Projection> &, bool selectList = false);
+  bool oracleBulkSelectAhead() const;
+  void oracleOutputTargets(std::vector<ExprId> &, bool collect);
   void duckDbWildcardModifiers(Projection &, bool nested = false);
   ExprId duckDbColumnSelector();
   void fromClause(Statement &);

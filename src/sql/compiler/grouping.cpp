@@ -117,6 +117,8 @@ class Grouping {
       std::ostringstream key;
       key << int(e.kind) << ':' << e.localSymbol << ':' << e.distinct << ':'
           << e.query << ':';
+      if (e.firebirdLiteralCharset)
+        key << "firebird-charset:" << e.firebirdLiteralCharset->name << ':';
       if (e.withinGroup) key << "within:" << e.withinGroup->descending << ':' << e.withinGroup->nulls << ':';
       if (e.oracleListAgg) {
         const auto &list = *e.oracleListAgg;

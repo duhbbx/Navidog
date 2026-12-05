@@ -727,12 +727,23 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       if (!cte.query || cte.query>model.queries.size() ||
           model.queries[cte.query-1].kind!=compiler::StatementKind::Select)
         context.fail(q.origin,"local planning requires read-only, bound CTEs");
-    if (q.selectInto)
+    if (q.selectInto || !q.oracleBulkSelectInto.empty())
       context.fail(q.origin, "procedural SELECT INTO changes local state and requires a routine plan");
     if (q.sqlServerAssignsFromSelect())
       context.fail(q.origin, "SQL Server SELECT assignments change local variables and require a native batch");
     if (q.mysqlFileOutput)
       context.fail(q.mysqlFileOutput->origin, "MySQL file output has external effects and requires the native server");
+    if (q.mysqlSelectInto)
+      context.fail(q.mysqlSelectInto->origin, "MySQL SELECT INTO writes variables and requires the native server");
+    if (q.mysqlExpressionWrites && !q.mysqlExpressionWrites->empty())
+      context.fail(q.mysqlExpressionWrites->front().origin,
+                   "MySQL user variable assignments require the native server's evaluation order");
+    if (q.mySqlQueryGroup)
+      context.fail(q.mySqlQueryGroup->origin, q.mySqlQueryGroup->layeredTail
+          ? "layered MySQL query tails require native ordering guarantees"
+          : "grouped MySQL WITH clauses require a scope-preserving native plan");
+    if (q.setOperation && q.setOperation->mySqlSharedCtes)
+      context.fail(q.setOperation->origin, "shared MySQL WITH bindings require a scope-preserving native plan");
     if (q.rowNumberRange)
       context.fail(q.rowNumberRange->origin, "inclusive ROWS TO bounds require the database optimizer");
     if (q.limitUnit == compiler::RowLimitUnit::Percent)
@@ -763,6 +774,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       using namespace compiler;
       if (q.h2MergeKeys)
         context.fail(q.origin, "H2 KEY-based MERGE requires the database optimizer");
+      if (model.sourceDialect == Dialect::Db2)
+        context.fail(q.origin, "Db2 MERGE requires the database optimizer");
       if (!q.mergeOn || q.mergeOn>=q.expressions.size() || !q.targetTable ||
           *q.targetTable>=q.tables.size() || !q.sourceFrom || q.sourceFrom>=q.relations.size() ||
           q.mergeClauses.empty() || q.mergeClauses.size()>256 || q.limit || q.offset)
@@ -964,6 +977,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         context.fail(e.origin, "named and output routine arguments must use the database optimizer");
       if (e.kind == compiler::ExprKind::BinaryLiteral)
         context.fail(e.origin, "binary literals require native type and encoding semantics");
+      if (e.firebirdLiteralCharset)
+        context.fail(e.firebirdLiteralCharset->origin, "Firebird character-set literals require native encoding semantics");
       std::size_t bytes =
           e.value.size() + e.routineSchema.size() + e.operands.size() * sizeof(compiler::ExprId);
       for (const auto &name : e.name)

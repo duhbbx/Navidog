@@ -1,0 +1,101 @@
+catalog commerce <<CATALOG
+CREATE TABLE sales.orders (id BIGINT NOT NULL, total DECIMAL(12, 2), "ExternalKey" VARCHAR(32));
+CREATE TABLE archive.orders (id BIGINT NOT NULL, total DECIMAL(12, 2));
+CATALOG
+
+case offset-fetch-with-access-options valid catalog=commerce <<SQL_END
+SELECT id, "ExternalKey" FROM sales.orders ORDER BY id
+OFFSET 3 ROWS FETCH NEXT 4 ROWS ONLY FOR FETCH ONLY OPTIMIZE FOR 1 ROW
+WITH RS USE AND KEEP SHARE LOCKS;
+SQL_END
+
+case fetch-a-single-row valid catalog=commerce <<SQL_END
+SELECT id FROM sales.orders ORDER BY id FETCH FIRST ROW ONLY;
+SQL_END
+
+case compatibility-limit-offset valid catalog=commerce <<SQL_END
+SELECT id FROM sales.orders ORDER BY id LIMIT 4 OFFSET 1;
+SQL_END
+
+case compatibility-limit-comma valid catalog=commerce <<SQL_END
+SELECT id FROM sales.orders ORDER BY id LIMIT 1, 4;
+SQL_END
+
+case compound-query-options valid catalog=commerce <<SQL_END
+SELECT id FROM sales.orders
+UNION ALL SELECT id FROM archive.orders
+ORDER BY id FETCH NEXT 2 ROWS ONLY WITH RR USE AND KEEP UPDATE LOCKS;
+SQL_END
+
+case values-in-derived-table valid <<SQL_END
+SELECT v.num FROM (VALUES 1, 2, 3) AS v(num);
+SQL_END
+
+case values-in-cte valid <<SQL_END
+WITH v(num) AS (VALUES (1), (2)) SELECT num FROM v;
+SQL_END
+
+case lock-retention-with-read-stability valid catalog=commerce <<SQL_END
+SELECT id FROM sales.orders WITH RS USE AND KEEP EXCLUSIVE LOCKS;
+SQL_END
+
+case read-uncommitted valid catalog=commerce <<SQL_END
+SELECT id FROM sales.orders WITH UR;
+SQL_END
+
+case positional-parameters valid catalog=commerce <<SQL_END
+SELECT total FROM sales.orders WHERE id = ? AND total > CAST(? AS DECIMAL(12, 2));
+SQL_END
+
+case unknown-column-with-read-options semantic-error UnknownColumn catalog=commerce <<SQL_END
+SELECT missing FROM sales.orders FOR READ ONLY WITH UR;
+SQL_END
+
+case quoted-names-remain-case-sensitive semantic-error UnknownColumn catalog=commerce <<SQL_END
+SELECT externalkey FROM sales.orders WITH CS;
+SQL_END
+
+case query-slots-require-a-rowsource syntax-error <<SQL_END
+SELECT 1;
+SQL_END
+
+case limit-all-is-unavailable syntax-error catalog=commerce <<SQL_END
+SELECT id FROM sales.orders LIMIT ALL;
+SQL_END
+
+case fetch-with-ties-is-unavailable syntax-error catalog=commerce <<SQL_END
+SELECT id FROM sales.orders FETCH FIRST 2 ROWS WITH TIES;
+SQL_END
+
+case optimize-for-positive-row-count syntax-error catalog=commerce <<SQL_END
+SELECT id FROM sales.orders OPTIMIZE FOR 0 ROWS;
+SQL_END
+
+case optimize-for-int32-row-count syntax-error catalog=commerce <<SQL_END
+SELECT id FROM sales.orders OPTIMIZE FOR 2147483648 ROWS;
+SQL_END
+
+case no-retained-locks-with-cursor-stability syntax-error catalog=commerce <<SQL_END
+SELECT id FROM sales.orders WITH CS USE AND KEEP UPDATE LOCKS;
+SQL_END
+
+case read-only-cursor-options-require-root unsupported catalog=commerce <<SQL_END
+SELECT id FROM (SELECT id FROM sales.orders FOR READ ONLY) AS v;
+SQL_END
+
+case insert-values-with-isolation valid catalog=commerce <<SQL_END
+INSERT INTO sales.orders(id, total) VALUES (1, 4.20), (2, 5.00) WITH RS;
+SQL_END
+
+case insert-select-with-isolation valid catalog=commerce <<SQL_END
+INSERT INTO sales.orders(id, total) SELECT id, total FROM archive.orders WITH RR;
+SQL_END
+
+case update-and-delete-with-isolation valid catalog=commerce <<SQL_END
+UPDATE sales.orders SET total = 9 WHERE id = 1 WITH CS;
+DELETE FROM sales.orders WHERE id = 2 WITH UR;
+SQL_END
+
+case select-embedded-in-insert-has-no-optimize-for unsupported catalog=commerce <<SQL_END
+INSERT INTO sales.orders(id) SELECT id FROM archive.orders OPTIMIZE FOR 2 ROWS;
+SQL_END

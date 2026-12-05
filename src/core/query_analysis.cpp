@@ -96,6 +96,8 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
     try {
       sql::compiler::LanguageOptions options;
       options.extension = frontend->extension;
+      if (dialect == sql::compiler::Dialect::SQLServer)
+        options.sqlServerResultAnalysis = sql::compiler::SqlServerResultAnalysis::EmbeddedBatches;
       if (profile.driver == DatabaseKind::SQLite) configureSqliteCompiler(options);
       options.setServerVersions(compilerServerVersions(
           profile.driver, profile.version, profile.detectedVersion, profile.serverVersion));
@@ -113,23 +115,28 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
           scriptDialect(profile.driver));
       const bool mysqlTrigger=span.compound && isMySqlFamily(profile.driver) &&
           sql::isCreateTrigger(original,sql::Dialect::MySQL);
+      const bool nativeMySqlTrigger = mysqlTrigger && dialect == sql::compiler::Dialect::MySQL &&
+          options.extension == sql::compiler::SqlExtension::None;
       const bool postgresTrigger = span.compound && dialect == sql::compiler::Dialect::PostgreSQL &&
           sql::isCreateTrigger(original, sql::Dialect::PostgreSQL);
       const bool oraclePackage=span.compound && usesOracleSql(profile.driver) &&
           sql::isPackageSpecification(original,sql::Dialect::Oracle);
-      if (span.compound && profile.driver != DatabaseKind::SQLite && !mysqlTrigger && !postgresTrigger && !oraclePackage) {
-        auto routine = sql::compiler::compileRoutine(
-            dialect, std::string(original), options,
-            declarations.get(),
-            {profile.database.toStdString(),
-             schema.toStdString(),
-             dialect,
-             {}});
-        item.kind = routine.ast.oraclePackageBody ? "PACKAGE BODY"
+      if (span.compound && profile.driver != DatabaseKind::SQLite &&
+          (!mysqlTrigger || nativeMySqlTrigger) && !postgresTrigger && !oraclePackage) {
+        const bool sqlServerControl = dialect == sql::compiler::Dialect::SQLServer &&
+            !sql::isCompoundDefinition(original, sql::Dialect::SQLServer);
+        const sql::compiler::NameResolutionContext names{
+            profile.database.toStdString(), schema.toStdString(), dialect, {}};
+        auto routine = sqlServerControl
+            ? sql::compiler::compileSqlServerBatch(std::string(original), options, declarations.get(), names)
+            : sql::compiler::compileRoutine(dialect, std::string(original), options, declarations.get(), names);
+        item.kind = sqlServerControl ? "T-SQL BATCH"
+                  : routine.ast.oraclePackageBody ? "PACKAGE BODY"
                   : routine.ast.anonymousBlock ? (routine.ast.firebirdModule ? "EXECUTE BLOCK"
                       : routine.ast.dialect == sql::compiler::Dialect::PostgreSQL ? "DO" : "PL/SQL BLOCK")
+                  : routine.ast.mySqlTrigger ? "TRIGGER"
                   : routine.ast.function ? "FUNCTION" : "PROCEDURE";
-        if (routine.ok()) {
+        if (routine.ok() && !sqlServerControl) {
           if (auto error = declarations->observe(routine))
             routine.diagnostics.push_back(*error);
         }
@@ -166,6 +173,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
             }
           sql::compiler::ConversionOptions generation;
           generation.language = options;
+          generation.language.sqlServerResultAnalysis = sql::compiler::SqlServerResultAnalysis::None;
           generation.generation.maxBytes = 2 * 1024 * 1024 - generatedBytes;
           generation.generation.shouldStop = options.shouldStop;
           generation.names = {profile.database.toStdString(),

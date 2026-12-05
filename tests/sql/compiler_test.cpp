@@ -36,6 +36,111 @@ const ModelExpression &projection(const Compilation &c, std::size_t index = 0) {
   return c.model.at(0).expressions.at(
       c.model.at(0).projections.at(index).expression);
 }
+void compatibleProductFrontends() {
+  for (const auto *product : {"dolt", "greatsql", "polardb-mysql", "selectdb",
+                              "timescaledb", "turso", "cloudflare-d1", "rqlite"}) {
+    const auto profile = parseDialectProfile(product);
+    CHECK(profile && profile->extension != SqlExtension::None);
+    CHECK(dialectProfileName(*profile) == product);
+  }
+  LanguageOptions language;
+  language.extension = SqlExtension::Dolt;
+  const std::string source = "SELECT a.id FROM orders AS OF 'release' AS a "
+      "JOIN orders AS OF 'main' AS b ON a.id = b.id;";
+  const auto snapshot = compile(Dialect::MySQL, source, language);
+  success(*snapshot);
+  const auto &query = snapshot->model.at(snapshot->model.roots.front() - 1);
+  CHECK(query.tables.size() == 2);
+  CHECK(query.tables[0].doltRevision && query.tables[1].doltRevision);
+  const auto &left = *query.tables[0].doltRevision;
+  const auto &right = *query.tables[1].doltRevision;
+  CHECK(query.expressions.at(left.expression).value == "release" && !left.ignoredOnCte);
+  CHECK(query.expressions.at(right.expression).value == "main" && !right.ignoredOnCte);
+  CHECK(snapshot->source.slice(left.origin) == "AS OF 'release'");
+  CHECK(!query.catalogChecked);
+  CHECK(dumpModel(*snapshot).find("\"doltRevision\"") != std::string::npos);
+  CHECK(!compile(Dialect::MySQL, source)->ok());
+
+  const auto cte = compile(Dialect::MySQL,
+      "WITH v AS (SELECT 1 AS id) SELECT id FROM v AS OF 'absent';", language);
+  success(*cte);
+  const auto &read = cte->model.at(cte->model.roots.front() - 1).tables.front();
+  CHECK(read.query && read.doltRevision && read.doltRevision->ignoredOnCte);
+  CHECK(read.definition && read.definition->columns.front().name == "id");
+
+  language.extension = SqlExtension::TimescaleDb;
+  const auto aggregate = compile(Dialect::PostgreSQL,
+      "CREATE MATERIALIZED VIEW totals WITH (timescaledb.continuous, timescaledb.materialized_only = false) "
+      "AS SELECT time_bucket(INTERVAL '1 hour', ts) AS bucket, SUM(value) FROM readings "
+      "GROUP BY bucket WITH NO DATA;", language);
+  success(*aggregate);
+  const auto &root = aggregate->model.at(aggregate->model.roots.front() - 1);
+  CHECK(root.ddl);
+  const auto &view = *root.ddl;
+  CHECK(view.withNoData && view.timescaleContinuousAggregate &&
+        view.timescaleContinuousAggregate->materializedOnly == false);
+  CHECK(dumpModel(*aggregate).find("\"timescaleContinuousAggregate\"") != std::string::npos);
+  const auto bucket = compile(Dialect::PostgreSQL,
+      "SELECT time_bucket(INTERVAL '1 hour', TIMESTAMPTZ '2026-01-01 01:30:00+00'), "
+      "time_bucket(10::bigint, 27::integer);", language);
+  success(*bucket);
+  const auto bucketTime = bucket->model.types.get(projection(*bucket).sqlType);
+  const auto bucketIndex = bucket->model.types.get(projection(*bucket, 1).sqlType);
+  CHECK(bucketTime.family == TypeFamily::Timestamp && bucketTime.timeZone == TimeZoneKind::With);
+  CHECK(bucketIndex.family == TypeFamily::Integer && bucketIndex.bits == 64);
+
+  language.extension = SqlExtension::Turso;
+  const auto vector = compile(Dialect::SQLite,
+      "SELECT vector32('[1,0,0]'), vector_distance_cos(vector('[1,0,0]'), vector('[1,0,0]'));", language);
+  success(*vector);
+  CHECK(vector->model.types.get(projection(*vector).sqlType).family == TypeFamily::Binary);
+  CHECK(vector->model.types.get(projection(*vector, 1).sqlType).family == TypeFamily::Floating);
+
+  language.extension = SqlExtension::CloudflareD1;
+  const auto d1 = compile(Dialect::SQLite, "SELECT ?2, '?3';", language);
+  success(*d1);
+  CHECK(d1->tokens.at(1).kind == TokenKind::Parameter && d1->tokens.at(1).value == "?2");
+  CHECK(d1->tokens.at(3).kind == TokenKind::String);
+  const auto named = compile(Dialect::SQLite, "SELECT :named;", language);
+  CHECK(has(*named, DiagnosticCode::UnsupportedSyntax));
+  CHECK(named->source.slice(named->diagnostics.front().range) == ":named");
+}
+void warehouseSqlFrontends() {
+  const auto spark = compile(Dialect::SparkSql,
+      "SELECT t.id FROM (SELECT 3 AS id) t DISTRIBUTE BY t.id SORT BY t.id DESC NULLS LAST;");
+  success(*spark);
+  const auto &query = spark->model.at(spark->model.roots.front() - 1);
+  CHECK(query.sparkPartitioning && query.orderBy.empty());
+  const auto &partitioning = *query.sparkPartitioning;
+  CHECK(!partitioning.cluster && partitioning.keys.size() == 1 && partitioning.localOrder.size() == 1);
+  CHECK(query.expressions.at(partitioning.keys.front()).binding);
+  CHECK(partitioning.localOrder.front().descending && partitioning.localOrder.front().nulls == "LAST");
+  CHECK(spark->source.slice(partitioning.origin) == "DISTRIBUTE BY t.id SORT BY t.id DESC NULLS LAST");
+  CHECK(dumpModel(*spark).find("\"sparkPartitioning\"") != std::string::npos);
+  const auto formatted = formatSql(Dialect::SparkSql, "select :threshold as minimum, :group as category;");
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find(":threshold") != std::string::npos);
+  CHECK(formatted.sql.find(":group") != std::string::npos);
+  const auto rebound = compile(Dialect::SparkSql, formatted.sql);
+  success(*rebound);
+  CHECK(projection(*rebound, 1).value == ":group");
+
+  LanguageOptions options;
+  options.extension = SqlExtension::BigQuery;
+  const auto google = compile(Dialect::GoogleSql,
+      "SELECT ['a', r'\\d+'], CAST(42 AS INT64), @minimum, [1,2.5] FROM `demo.analytics.events`;", options);
+  success(*google);
+  const auto &read = google->model.at(google->model.roots.front() - 1);
+  CHECK((read.tables.front().name == std::vector<std::string>{"demo", "analytics", "events"}));
+  const auto &array = projection(*google);
+  CHECK(array.kind == ExprKind::ArrayConstructor && array.operands.size() == 2);
+  CHECK(read.expressions.at(array.operands.back()).value == "\\d+");
+  const auto &integer = google->model.types.get(projection(*google, 1).sqlType);
+  CHECK(integer.family == TypeFamily::Integer && integer.bits == 64);
+  CHECK(projection(*google, 2).kind == ExprKind::Parameter && projection(*google, 2).value == "@minimum");
+  const auto &widened = google->model.types.get(projection(*google, 3).sqlType);
+  CHECK(widened.family == TypeFamily::Floating && widened.bits == 64 && widened.arrayDimensions == 1);
+  CHECK(google->source.slice(read.expressions.at(array.operands.back()).origin) == "r'\\d+'");
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9115,6 +9220,64 @@ void db2Frontend() {
   const auto parse = [&](std::string sql) {
     return compile(d, std::move(sql), {}, &catalog, {"APP", "SALES", d});
   };
+  const std::string lockText = "lock table sales.orders in exclusive mode;";
+  const auto locked = parse(lockText);
+  success(*locked);
+  const auto &lock = locked->model.front();
+  CHECK(lock.kind == StatementKind::LockTable && lock.tableLock->mode == TableLockMode::Exclusive);
+  CHECK(lock.tableLock->targets.size() == 1 &&
+        (lock.tableLock->targets.front().name == std::vector<std::string>{"SALES", "ORDERS"}));
+  CHECK(lock.transactionEffect == TransactionEffect::PreservesTransaction);
+  const auto regeneratedLock = generateSql(locked->model, d);
+  CHECK(regeneratedLock.ok() && regeneratedLock.sql == "LOCK TABLE \"SALES\".\"ORDERS\" IN EXCLUSIVE MODE;");
+  success(*parse(regeneratedLock.sql));
+  CHECK(formatSql(d, lockText).syntaxSupported);
+  CHECK(convertSql(d, d, lockText).ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, lockText).ok());
+  const auto session = parse("SET CURRENT LOCK TIMEOUT = WAIT 60; "
+      "LOCK TABLE sales.orders IN SHARE MODE; ROLLBACK; VALUES CURRENT LOCK TIMEOUT; "
+      "SET LOCK TIMEOUT NOT WAIT; VALUES CURRENT LOCK TIMEOUT; "
+      "SET LOCK TIMEOUT NULL; VALUES CURRENT LOCK TIMEOUT; "
+      "SET LOCK TIMEOUT = :timeout; VALUES CURRENT LOCK TIMEOUT;");
+  success(*session);
+  const auto root = [&](std::size_t index) -> const ModelStatement & {
+    return session->model.at(session->model.roots.at(index) - 1);
+  };
+  CHECK(root(0).db2SetLockTimeout->seconds == 60 &&
+        root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(root(1).context.db2LockTimeoutSeconds == 60);
+  CHECK(root(3).context.db2LockTimeoutSeconds == 60);
+  CHECK(root(5).context.db2LockTimeoutSeconds == 0);
+  CHECK(!root(7).context.db2LockTimeoutSeconds && !root(9).context.db2LockTimeoutSeconds &&
+        root(8).db2SetLockTimeout->hostVariable == ":timeout");
+  const auto &reg = root(3).expressions.at(root(3).rows.front().front());
+  CHECK(reg.kind == ExprKind::Db2SpecialRegister && reg.value == "CURRENT LOCK TIMEOUT");
+  CHECK(session->model.types.get(reg.sqlType).bits == 32);
+  const auto sessionSql = generateSql(session->model, d);
+  CHECK(sessionSql.ok() && sessionSql.sql.find("LOCK TIMEOUT = WAIT 60") != std::string::npos);
+  success(*parse(sessionSql.sql));
+  CHECK(!convertSql(d, Dialect::PostgreSQL, "SET LOCK TIMEOUT WAIT 30;").ok());
+  const std::string explainText = "explain all with snapshot with reopt once set queryno = 12 "
+      "set querytag = 'owner''s plan' for update sales.orders set id = 2 where id = 1 with rs;";
+  const auto explained = parse(explainText);
+  success(*explained);
+  const auto &plan = explained->model.front();
+  CHECK(plan.kind == StatementKind::Explain && plan.db2Explain->plan == Db2ExplainPlan::All);
+  CHECK(plan.db2Explain->snapshot == Db2ExplainSnapshot::Include && plan.db2Explain->reoptOnce &&
+        plan.db2Explain->queryNumber == 12 && plan.db2Explain->queryTag == "owner's plan");
+  CHECK(explained->model.at(plan.source - 1).kind == StatementKind::Update);
+  CHECK(dumpAST(*explained).find("\"queryNumber\":12") != std::string::npos);
+  CHECK(dumpModel(*explained).find("\"reoptOnce\":true") != std::string::npos);
+  const auto planSql = generateSql(explained->model, d);
+  CHECK(planSql.ok() && planSql.sql.find("'owner''s plan'") != std::string::npos);
+  success(*parse(planSql.sql));
+  const auto prettyExplain = formatSql(d, explainText);
+  CHECK(prettyExplain.ok() && prettyExplain.syntaxSupported &&
+        prettyExplain.sql.find("WITH SNAPSHOT WITH REOPT ONCE SET QUERYNO") != std::string::npos);
+  success(*parse(prettyExplain.sql));
+  CHECK(formatSql(d, prettyExplain.sql).sql == prettyExplain.sql);
+  CHECK(convertSql(d, d, explainText).ok());
+  CHECK(!convertSql(d, Dialect::PostgreSQL, explainText).ok());
   const std::string input = R"(select id, "Mixed" from orders order by id
 offset 3 rows fetch next 4 rows only for fetch only optimize for 1 row
 with rs use and keep share locks;)";
@@ -9313,6 +9476,7 @@ void invisibleColumnOrdinals() {
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
+      {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},
@@ -9418,6 +9582,7 @@ int main() {
       {"sqlserver", sqlserver},
       {"sqlite", sqlite},
       {"scope and catalog", scopes},
+      {"vendor profiles carry native syntax and resolved types into IR", compatibleProductFrontends},
       {"TiDB native grammar, escape bytes and default expressions",tidbNativeGrammarEdges},
       {"TiDB historical DDL recovery is separate from live table binding", tiDbRecovery},
       {"MySQL-family native function spacing and IGNORE_SPACE",mysqlNativeFunctionSpacing},

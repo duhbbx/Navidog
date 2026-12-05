@@ -11,7 +11,7 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     CustomMySql, Dolt, GoldenDb, TdSql, GreatSql, SelectDb, ManticoreSearch, CustomPostgres,
     Cloudberry, OpenTenBase, GBase8c, KwDb, HighGo, Vastbase, QuestDb,
     Elasticsearch, Easysearch, Solr, HBase, Milvus, Pulsar, Consul, VictoriaMetrics, Nacos, InfluxDb, InfluxDb3,
-    Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt, Valkey, OpenSearch, Nats, Couchbase, Firestore, DocumentDb, ScyllaDb, CosmosDb, RavenDb, TimescaleDb, RisingWave, Materialize, Artemis, Sqs, ServiceBus, PubSub, Ssh, PolarDbX, Doltgres, IvorySql, MogDb };
+    Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt, Valkey, OpenSearch, Nats, Couchbase, Firestore, DocumentDb, ScyllaDb, CosmosDb, RavenDb, TimescaleDb, RisingWave, Materialize, Artemis, Sqs, ServiceBus, PubSub, Ssh, PolarDbX, Doltgres, IvorySql, MogDb, PolarDbXStandard, HsqlDb, Derby };
 constexpr bool isMySqlFamily(DatabaseKind kind){return kind==DatabaseKind::MySQL || kind==DatabaseKind::OceanBase || kind==DatabaseKind::MariaDB || kind==DatabaseKind::TiDB || kind==DatabaseKind::PolarDbMySql;}
 constexpr bool isAnalyticalMySql(DatabaseKind kind) {
     return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;
@@ -79,6 +79,17 @@ constexpr bool usesPostgresCompatibleSql(DatabaseKind kind) {
     return usesNativePostgres(kind) || kind == DatabaseKind::Kingbase ||
            kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb || kind == DatabaseKind::OpenGauss;
 }
+constexpr bool usesPostgresTableDesignJdbc(DatabaseKind kind) {
+    return kind == DatabaseKind::Kingbase || kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb;
+}
+constexpr bool hasJdbcTableObjects(DatabaseKind kind) {
+    return usesPostgresTableDesignJdbc(kind) || kind == DatabaseKind::Db2 ||
+           kind == DatabaseKind::H2 || kind == DatabaseKind::OpenGauss;
+}
+constexpr bool hasExtendedTableDesigner(DatabaseKind kind) {
+    return kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird ||
+           kind == DatabaseKind::OpenGauss || isDistributedPostgres(kind);
+}
 constexpr bool isInterSystems(DatabaseKind kind) {
     return kind == DatabaseKind::Iris || kind == DatabaseKind::Cache;
 }
@@ -101,6 +112,8 @@ constexpr bool isManualJdbc(DatabaseKind kind) {
     case DatabaseKind::JdbcX:
     case DatabaseKind::H2Legacy:
     case DatabaseKind::MogDb:
+    case DatabaseKind::HsqlDb:
+    case DatabaseKind::Derby:
     case DatabaseKind::Informix:
     case DatabaseKind::DatabricksSql:
     case DatabaseKind::SapHana:

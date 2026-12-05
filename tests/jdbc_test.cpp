@@ -822,6 +822,32 @@ private slots:
         }
     }
 
+    void h2ViewDesignerCrudAliasesAndDependencies() {
+        const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if(jar.isEmpty())QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");
+        QTemporaryDir own;const auto path=own.filePath("views");const auto token=cancellation();
+        const JdbcConnectionSpec setup{jar,"org.h2.Driver","jdbc:h2:file:"+path,{{"user","sa"}},sql::Dialect::PostgreSQL,5,5};
+        auto init=connectJdbc(setup);init.reset();
+        ConnectionProfile p;p.id="owned-view-h2";p.driver=DatabaseKind::H2;p.h2File=true;p.tls=false;
+        p.database=path+".mv.db";p.jdbcDriverJar=jar;p.user="sa";p.credentialSource=CredentialSource::Passwordless;
+        CatalogNode n;n.kind="view";n.schema="PUBLIC";n.name=n.object="VIEW_OWNED";
+        auto result=applySourceChanges(p,{},n,"CREATE VIEW VIEW_OWNED(ALIAS_OWNED) AS SELECT 1 AS ORIGINAL",false,token);
+        QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+        QVERIFY(result.definition.sql.contains("ALIAS_OWNED"));const auto original=result.definition;
+        const auto changed="CREATE VIEW VIEW_OWNED(ALIAS_OWNED) AS SELECT 7 AS ORIGINAL";
+        result=applySourceChanges(p,original,n,changed,false,token);QVERIFY2(result.applied,qPrintable(result.error));
+        QVERIFY(result.refreshError.isEmpty());const auto latest=result.definition;
+        auto db=connectDatabase(p);const auto data=db->execute("SELECT ALIAS_OWNED FROM PUBLIC.VIEW_OWNED",{},token);
+        QVERIFY2(data.error.isEmpty(),qPrintable(data.error));QCOMPARE(data.rows[0][0].toInt(),7);
+        result=applySourceChanges(p,latest,n,"CREATE VIEW VIEW_OWNED AS SELECT FROM invalid_owned",false,token);
+        QVERIFY(!result.applied);QCOMPARE(readSourceDefinition(*db,p,n,token).sql,latest.sql);
+        result=applySourceChanges(p,original,n,changed,false,token);QVERIFY(!result.applied);QVERIFY(result.error.contains("其他会话"));
+        QVERIFY(db->execute("CREATE VIEW DEPENDENT_OWNED AS SELECT * FROM PUBLIC.VIEW_OWNED",{},token).error.isEmpty());
+        result=applySourceChanges(p,latest,n,{},true,token);QVERIFY(!result.applied);
+        QVERIFY2(db->execute("SELECT * FROM DEPENDENT_OWNED",{},token).error.isEmpty(),qPrintable(result.error));
+        QVERIFY(db->execute("DROP VIEW DEPENDENT_OWNED",{},token).error.isEmpty());
+        result=applySourceChanges(p,latest,n,{},true,token);QVERIFY2(result.deleted,qPrintable(result.error));
+    }
     void h2TriggerDesignerJavaSourceAndRecovery() {
         const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
         if(jar.isEmpty())QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR for an owned H2 fixture");

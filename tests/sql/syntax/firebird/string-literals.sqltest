@@ -1,0 +1,63 @@
+case binary-string-and-hex-integer valid version=3.0.13 <<SQL
+SELECT x'00FF', X'', 0xAA AS int_hex, OCTET_LENGTH(x'AA') FROM RDB$DATABASE;
+SQL
+
+case binary-string-spaces-inside-byte-pairs valid version=5.0.4 <<SQL
+SELECT x'  A A  B B  ' AS spaced, X'55 54 43' FROM RDB$DATABASE;
+SQL
+
+case binary-string-comment-and-empty-continuations valid version=5.0.4 <<SQL
+SELECT x'AA' /* binary continuation */ 'BB' '' 'CC' AS bytes FROM RDB$DATABASE;
+SQL
+
+case text-string-continuations-share-decoded-value valid version=5.0.4 <<SQL
+SELECT 'a''b' /* source note */ 'c' AS text_value,
+       TIMESTAMP '2026-07-10 ' '12:00:00 UTC' AS created
+FROM RDB$DATABASE;
+SQL
+
+case named-zone-from-segmented-text script-valid version=5.0.4 <<SQL
+SET TIME ZONE 'U' -- region
+  'TC';
+SELECT TIME '12:00:00' AT TIME ZONE X'55' /* suffix */ '5443' FROM RDB$DATABASE;
+SQL
+
+case no-spaces-in-firebird4-binary-string syntax-error UnsupportedVersion version=4.0 <<SQL
+SELECT X'AA BB' FROM RDB$DATABASE;
+SQL
+
+case no-string-continuation-in-firebird4 syntax-error UnsupportedVersion version=4.0 <<SQL
+SELECT 'left' 'right' FROM RDB$DATABASE;
+SQL
+
+case no-binary-continuation-in-firebird4 syntax-error UnsupportedVersion version=4.0 <<SQL
+SELECT X'AA' 'BB' FROM RDB$DATABASE;
+SQL
+
+case binary-strings-require-even-nibbles syntax-error LexicalError <<SQL
+SELECT X'A' FROM RDB$DATABASE;
+SQL
+
+case each-binary-segment-requires-even-nibbles syntax-error LexicalError <<SQL
+SELECT X'AA' 'B' 'C' FROM RDB$DATABASE;
+SQL
+
+case binary-body-does-not-accept-tabs syntax-error LexicalError <<SQL
+SELECT X'AA	BB' FROM RDB$DATABASE;
+SQL
+
+case binary-body-rejects-nonhex syntax-error LexicalError <<SQL
+SELECT X'ABCG' FROM RDB$DATABASE;
+SQL
+
+case alternate-quotes-stay-single-segment syntax-error ExpectedToken <<SQL
+SELECT q'{abc}' 'def' FROM RDB$DATABASE;
+SQL
+
+case binary-prefix-only-appears-on-first-segment syntax-error ExpectedToken <<SQL
+SELECT X'AA' X'BB' FROM RDB$DATABASE;
+SQL
+
+case binary-segments-require-a-separator syntax-error ExpectedToken <<SQL
+SELECT X'AA''BB' FROM RDB$DATABASE;
+SQL

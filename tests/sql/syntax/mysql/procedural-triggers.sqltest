@@ -1,0 +1,171 @@
+catalog triggers <<DDL
+CREATE TABLE inventory (id INT PRIMARY KEY, quantity INT NOT NULL, note VARCHAR(80));
+CREATE TABLE inventory_audit (id INT, before_qty INT, after_qty INT, note VARCHAR(80));
+CREATE TABLE other_stock (quantity INT);
+DDL
+
+case compound-trigger-routine-variables-and-old-new routine-valid version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER audit_quantity AFTER UPDATE ON inventory FOR EACH ROW
+BEGIN
+  DECLARE previous_quantity INT DEFAULT OLD.quantity;
+  IF NEW.quantity <> previous_quantity THEN
+    INSERT INTO inventory_audit(id, before_qty, after_qty, note)
+      VALUES(NEW.id, previous_quantity, NEW.quantity, NEW.note);
+  ELSE
+    DO ABS(NEW.quantity);
+  END IF;
+END;
+SQL
+
+case before-trigger-writes-new-and-local routine-valid version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_clamp BEFORE INSERT ON inventory FOR EACH ROW
+BEGIN
+  DECLARE minimum_qty INT DEFAULT 5;
+  SET NEW.QUANTITY = GREATEST(NEW.quantity, minimum_qty), minimum_qty = minimum_qty + 1;
+  SET NEW.note := CONCAT('clamped:', NEW.quantity);
+END;
+SQL
+
+case trigger-relative-order-and-definer routine-valid version=8.0.36 catalog=triggers <<SQL
+CREATE DEFINER = CURRENT_USER() TRIGGER IF NOT EXISTS next_audit
+AFTER UPDATE ON inventory FOR EACH ROW FOLLOWS audit_quantity
+BEGIN
+  SET @latest_quantity = NEW.quantity;
+  INSERT INTO inventory_audit VALUES (OLD.id, OLD.quantity, NEW.quantity, 'after');
+END;
+SQL
+
+case before-trigger-handles-signal-in-local-block routine-valid version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_validate BEFORE INSERT ON inventory FOR EACH ROW
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET NEW.note = 'handled';
+  IF NEW.quantity = 99 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'unexpected quantity';
+  END IF;
+END;
+SQL
+
+case no-read-only-result-with-select-into-local routine-valid version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_capture BEFORE INSERT ON inventory FOR EACH ROW
+BEGIN
+  DECLARE qty INT;
+  SELECT new.quantity INTO qty FROM other_stock AS new LIMIT 1;
+  SET NEW.note = qty;
+END;
+SQL
+
+case labeled-trigger-can-leave-early routine-valid version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER conditional_audit AFTER DELETE ON inventory FOR EACH ROW
+outer_trigger: BEGIN
+  IF OLD.quantity > 50 THEN
+    LEAVE outer_trigger;
+  END IF;
+  INSERT INTO inventory_audit VALUES(OLD.id, OLD.quantity, NULL, 'removed');
+END outer_trigger;
+SQL
+
+case trigger-single-statement-is-supported-by-procedure-entry routine-valid version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_clamp BEFORE INSERT ON inventory FOR EACH ROW SET NEW.quantity = 5;
+SQL
+
+case same-table-write-is-a-runtime-restriction routine-valid version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER runtime_conflict AFTER INSERT ON inventory FOR EACH ROW
+UPDATE inventory SET quantity = NEW.quantity WHERE id = NEW.id;
+SQL
+
+case variable-called-new-and-trigger-new-are-distinct routine-valid version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER two_names BEFORE INSERT ON inventory FOR EACH ROW
+BEGIN
+  DECLARE new INT DEFAULT 3;
+  SET NEW.quantity = NEW.quantity + new;
+END;
+SQL
+
+case reads-old-row-in-insert-are-invalid routine-error InvalidQueryShape version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_bad BEFORE INSERT ON inventory FOR EACH ROW
+BEGIN
+  IF OLD.quantity = 0 THEN SET NEW.note = 'missing'; END IF;
+END;
+SQL
+
+case reads-new-row-in-delete-are-invalid routine-error InvalidQueryShape version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_bad AFTER DELETE ON inventory FOR EACH ROW
+BEGIN
+  DO NEW.quantity;
+END;
+SQL
+
+case after-trigger-cannot-write-new routine-error InvalidQueryShape version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_bad AFTER INSERT ON inventory FOR EACH ROW
+BEGIN SET NEW.quantity = 0; END;
+SQL
+
+case before-trigger-cannot-write-old routine-error InvalidQueryShape version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_bad BEFORE UPDATE ON inventory FOR EACH ROW
+BEGIN SET OLD.quantity = 0; END;
+SQL
+
+case trigger-reports-missing-write-column routine-error UnknownColumn version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_bad BEFORE INSERT ON inventory FOR EACH ROW
+BEGIN SET NEW.missing_quantity = 0; END;
+SQL
+
+case trigger-reports-missing-read-column routine-error UnknownColumn version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_bad AFTER INSERT ON inventory FOR EACH ROW
+BEGIN DO NEW.missing_quantity; END;
+SQL
+
+case trigger-has-no-return-statement routine-error InvalidQueryShape version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_bad AFTER INSERT ON inventory FOR EACH ROW
+BEGIN RETURN; END;
+SQL
+
+case trigger-cannot-return-select-result-set routine-error InvalidQueryShape version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_bad AFTER INSERT ON inventory FOR EACH ROW
+BEGIN SELECT NEW.quantity; END;
+SQL
+
+case trigger-cannot-run-transaction-control routine-error InvalidQueryShape version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_bad AFTER INSERT ON inventory FOR EACH ROW
+BEGIN COMMIT; END;
+SQL
+
+case trigger-cannot-run-dynamic-program routine-error InvalidQueryShape version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_bad AFTER INSERT ON inventory FOR EACH ROW
+BEGIN PREPARE statement_name FROM 'SELECT 1'; END;
+SQL
+
+case trigger-ddl-that-commits-is-invalid routine-error InvalidQueryShape version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_bad AFTER INSERT ON inventory FOR EACH ROW
+BEGIN CREATE TABLE other_table (n INT); END;
+SQL
+
+case pre-guard-version-rejects-if-not-exists routine-error UnsupportedVersion version=8.0.28 <<SQL
+CREATE TRIGGER IF NOT EXISTS inventory_mode BEFORE INSERT ON inventory FOR EACH ROW SET NEW.quantity = 9;
+SQL
+
+case old-parser-trigger-version-first-supports-if-not-exists routine-valid version=8.0.29 <<SQL
+CREATE TRIGGER IF NOT EXISTS inventory_mode BEFORE INSERT ON inventory FOR EACH ROW SET NEW.quantity = 9;
+SQL
+
+case trigger-qualifiers-must-agree routine-error InvalidQueryShape version=8.4 <<SQL
+CREATE TRIGGER app_a.inventory_audit BEFORE INSERT ON app_b.inventory FOR EACH ROW SET NEW.quantity = 5;
+SQL
+
+case trigger-requires-a-resolvable-target-when-catalog-is-complete routine-error UnknownTable version=8.4 catalog=triggers <<SQL
+CREATE TRIGGER inventory_audit BEFORE INSERT ON absent_inventory FOR EACH ROW SET NEW.quantity = 5;
+SQL
+
+case custom-delimiter-script-preserves-the-outer-body script-valid version=8.4 <<SQL
+CREATE TABLE inventory (id INT PRIMARY KEY, quantity INT);
+CREATE TABLE stock_audit (id INT, quantity INT);
+DELIMITER $$
+CREATE TRIGGER inventory_audit AFTER INSERT ON inventory FOR EACH ROW
+BEGIN
+  IF NEW.quantity > 0 THEN
+    INSERT INTO stock_audit VALUES (NEW.id, NEW.quantity);
+  END IF;
+END$$
+DELIMITER ;
+SELECT 1;
+SQL

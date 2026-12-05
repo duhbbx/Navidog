@@ -1,12 +1,18 @@
 #include "parser.hpp"
 #include "db2_registers.hpp"
 #include "firebird_context.hpp"
+#include "firebird_temporal.hpp"
+#include "firebird_numeric.hpp"
 #include "local_scope.hpp"
 #include "mariadb_sequences.hpp"
+#include "oracle_collection.hpp"
+#include "oracle_qualified_iterator.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
+#include "sql_literal.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sqlserver_type_methods.hpp"
+#include "trino_types.hpp"
 #include "conversion_internal.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
@@ -119,6 +125,44 @@ SqlType pgNumericLiteral(std::string_view spelling, bool negative = false) {
     type.unsignedInteger = false;
   }
   return type;
+}
+std::optional<SqlType> firebirdNumericArithmetic(std::string_view op, const SqlType &a, const SqlType &b,
+                                                bool extended) {
+  if (op != "+" && op != "-" && op != "*" && op != "/") return {};
+  // Native arithmetic assigns an untyped NULL the other operand's descriptor.
+  const auto &left = a.family == TypeFamily::Null ? b : a;
+  const auto &right = b.family == TypeFamily::Null ? a : b;
+  const auto binaryFloat = [](const SqlType &type) {
+    return !type.arrayDimensions && type.opaqueName.empty() && type.flavor.empty() &&
+        type.family == TypeFamily::Floating && (type.bits == 32 || type.bits == 64);
+  };
+  const auto decimalFloat = [](const SqlType &type) {
+    return type.flavor == "firebird-decfloat" && !type.arrayDimensions;
+  };
+  const bool leftExact = isFirebirdExactNumeric(left), rightExact = isFirebirdExactNumeric(right);
+  const bool leftBinary = binaryFloat(left), rightBinary = binaryFloat(right);
+  const bool leftDecimal = decimalFloat(left), rightDecimal = decimalFloat(right);
+  if ((!leftExact && !leftBinary && !leftDecimal) || (!rightExact && !rightBinary && !rightDecimal)) return {};
+  if (leftDecimal || rightDecimal)
+    return firebirdDecimalFloat(leftDecimal && rightDecimal && left.precision == 16 && right.precision == 16 ? 16 : 34);
+  if (leftBinary || rightBinary) {
+    SqlType result;
+    result.family = TypeFamily::Floating;
+    result.bits = 64;
+    return result;
+  }
+  const auto widest = std::max(*left.bits, *right.bits);
+  const auto leftScale = left.scale.value_or(0), rightScale = right.scale.value_or(0);
+  const bool multiplyOrDivide = op == "*" || op == "/";
+  const auto scale = multiplyOrDivide ? leftScale + rightScale : std::max(leftScale, rightScale);
+  if (scale > 127) return SqlType{};
+  const bool wide = extended && (widest == 128 || (widest == 64 && multiplyOrDivide));
+  auto result = firebirdExactNumeric(wide ? 128 : 64, scale);
+  if (left.family == TypeFamily::Decimal || right.family == TypeFamily::Decimal) {
+    result.family = TypeFamily::Decimal;
+    result.scale = scale;
+  }
+  return result;
 }
 int tsqlNumericRank(const SqlType &type) {
   if (type.arrayDimensions || type.sqliteAffinity || !type.opaqueName.empty() || !type.flavor.empty()) return 0;
@@ -506,6 +550,14 @@ class Inference {
     bool columnName = false;
   };
   std::unordered_map<std::uint32_t, LambdaTypeSource> lambdaTypes;
+  struct OracleIteratorTypeSource {
+    QueryId query = 0;
+    ExprId expression = 0;
+    bool index = false;
+    std::optional<SqlType> declared;
+    std::shared_ptr<const TableDefinition> declaredRecord;
+  };
+  std::unordered_map<std::uint32_t, OracleIteratorTypeSource> oracleIteratorTypes;
   std::map<std::pair<QueryId, std::size_t>, SqlType> valuesTypes;
   std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> trinoUnnestTypes;
   std::map<std::tuple<QueryId,std::size_t,std::size_t>,SqlType> unpivotTypes;
@@ -562,7 +614,19 @@ class Inference {
     const auto first = std::find_if(types.begin(), types.end(), [](const auto &type) {
       return type.structured || type.arrayDimensions || type.family != TypeFamily::Null;
     });
-    if (first == types.end() || !first->structured) return common(types);
+    if (first == types.end() || !first->structured) {
+      if (first != types.end() && first->family == TypeFamily::Integer) {
+        auto widened = *first;
+        const auto fits = [&](const SqlType &next) {
+          return (next.family == TypeFamily::Null && !next.arrayDimensions) || trinoWidenIntegers(widened, next);
+        };
+        if (std::all_of(types.begin(), types.end(), fits)) {
+          widened.nullability = combined(types);
+          return widened;
+        }
+      }
+      return common(types);
+    }
     const auto &shape = *first->structured;
     auto names = shape.names;
     for (const auto &type : types) {
@@ -597,8 +661,33 @@ class Inference {
       list.nullability = Nullability::NotNull;
       return list;
     }
-    if (c.dialect == Dialect::Trino) {
+    if (c.dialect == Dialect::Trino || isWarehouseSql(c.dialect)) {
+      if (c.dialect == Dialect::GoogleSql && std::any_of(elements.begin(), elements.end(),
+              [](const auto &element) { return element.arrayDimensions > 0; })) {
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY elements cannot be arrays");
+        return {};
+      }
       auto type = trinoCommonTypes(elements, 0);
+      if (c.dialect == Dialect::GoogleSql && type.family == TypeFamily::Unknown && !elements.empty()) {
+        const auto numeric = [](TypeFamily family) {
+          return family == TypeFamily::Integer || family == TypeFamily::Decimal || family == TypeFamily::Floating;
+        };
+        bool hasFloat = false, hasNumber = false, hasTextOrBool = false, numericOnly = true;
+        for (const auto &element : elements) {
+          hasFloat |= element.family == TypeFamily::Floating;
+          hasNumber |= numeric(element.family);
+          hasTextOrBool |= element.family == TypeFamily::String || element.family == TypeFamily::Boolean;
+          numericOnly &= numeric(element.family) || element.family == TypeFamily::Null;
+        }
+        if (hasNumber && hasTextOrBool) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY elements have incompatible types");
+          return {};
+        }
+        if (hasFloat && numericOnly) {
+          type.family = TypeFamily::Floating;
+          type.bits = 64;
+        }
+      }
       if (elements.empty()) type.family = TypeFamily::Null;
       ++type.arrayDimensions;
       type.nullability = Nullability::NotNull;
@@ -1177,6 +1266,7 @@ class Inference {
     const bool openGauss = c.options.extension == SqlExtension::OpenGauss;
     const bool sqlServer = c.dialect == Dialect::SQLServer;
     const bool h2 = c.dialect == Dialect::H2;
+    const bool firebird = c.dialect == Dialect::Firebird;
     const auto &input = operands.front();
     const auto character = [](TypeFamily family) {
       return family == TypeFamily::String || family == TypeFamily::Character || family == TypeFamily::VarCharacter;
@@ -1196,17 +1286,25 @@ class Inference {
       const auto &zone = operands.back();
       const bool valid = (character(zone.family) && !(sqlServer && (zone.flavor == "TEXT" || zone.flavor == "NTEXT")) &&
                             !(h2 && (zone.flavor == "CLOB" || zone.flavor == "NCLOB"))) ||
+                         (firebird && (zone.family == TypeFamily::Binary || zone.family == TypeFamily::VarBinary)) ||
                          (intervalZone && zone.family == TypeFamily::Interval &&
                             (!h2 || (zone.intervalLeading != IntervalField::Year && zone.intervalLeading != IntervalField::Month))) ||
                          ((openGauss || h2) && numeric(zone.family));
       if (zone.arrayDimensions || (known(zone) && !valid)) {
         report(1, openGauss ? "openGauss AT TIME ZONE requires a character or numeric zone, or an interval offset" :
                   h2 ? "H2 AT TIME ZONE requires a character or numeric zone, or a day-time interval" :
+                  firebird ? "Firebird AT TIME ZONE requires a value convertible to an ASCII time zone string" :
                   intervalZone ? "AT TIME ZONE requires a character zone or an interval offset" :
                                  "AT TIME ZONE requires a character zone expression");
         return {};
       }
       const auto &zoneExpression = query.expressions.at(call.operands.back());
+      if (firebird && zoneExpression.kind == ExprKind::String) {
+        if (const auto error = firebirdTimeZoneError(zoneExpression.value); !error.empty()) {
+          c.report(DiagnosticCode::InvalidQueryShape, zoneExpression.origin, std::string(error));
+          return {};
+        }
+      }
       if (duckDb && zoneExpression.kind == ExprKind::String &&
           zoneExpression.value.find_first_of("0123456789") != std::string::npos &&
           zoneExpression.value.find_first_not_of("0123456789:+- \t") == std::string::npos) {
@@ -1214,15 +1312,17 @@ class Inference {
         return {};
       }
     }
-    if (h2) {
+    if (h2 || firebird) {
       if (input.arrayDimensions || input.family == TypeFamily::Null ||
           (known(input) && input.family != TypeFamily::Time && input.family != TypeFamily::Timestamp)) {
-        report(0, "H2 AT TIME ZONE and AT LOCAL require a TIME or TIMESTAMP value");
+        report(0, firebird ? "Firebird AT TIME ZONE and AT LOCAL require a TIME or TIMESTAMP value" :
+                             "H2 AT TIME ZONE and AT LOCAL require a TIME or TIMESTAMP value");
         return {};
       }
       if (input.family != TypeFamily::Time && input.family != TypeFamily::Timestamp) return {};
       auto result = input;
       result.timeZone = TimeZoneKind::With;
+      if (firebird) result.precision = 4;
       result.nullability = combined(operands);
       return result;
     }
@@ -1309,6 +1409,40 @@ class Inference {
     auto charset = mySqlLiteralCharacterSet(e.mySqlLiteralIntroducer);
     if (charset == "utf8mb3" && c.dialect == Dialect::TiDB) charset = "utf8";
     return charset;
+  }
+  SqlType firebirdEncodedLiteral(const ModelExpression &literal) {
+    const auto &charset = literal.firebirdLiteralCharset->name;
+    const bool hex = literal.kind == ExprKind::BinaryLiteral;
+    const auto decoded = hex ? decodeHexOctets(literal.value) : std::optional<std::string>{};
+    const std::string_view bytes = decoded ? std::string_view(*decoded) : std::string_view(literal.value);
+    SqlType type;
+    type.family = charset == "OCTETS" ? TypeFamily::Binary : TypeFamily::Character;
+    type.nullability = Nullability::NotNull;
+    type.characterSet = {charset};
+    if (hex && !decoded) {
+      c.report(DiagnosticCode::InvalidQueryShape, literal.origin, "invalid Firebird hexadecimal literal");
+      return type;
+    }
+    if (charset == "OCTETS") {
+      type.length = bytes.size();
+      type.lengthUnit = LengthUnit::Bytes;
+    } else if (charset == "ASCII" || charset == "NONE" || charset == "ISO8859_1") {
+      if (charset == "ASCII" && std::any_of(bytes.begin(), bytes.end(),
+                                           [](unsigned char byte) { return byte > 0x7f; }))
+        c.report(DiagnosticCode::InvalidQueryShape, literal.origin, "Firebird ASCII literal contains non-ASCII bytes");
+      type.length = bytes.size();
+      type.lengthUnit = LengthUnit::Characters;
+    } else if (charset == "UTF8" || charset == "UNICODE_FSS") {
+      const auto length = utf8LiteralCharacters(bytes);
+      if (length) {
+        type.length = *length;
+        type.lengthUnit = LengthUnit::Characters;
+      } else if (charset == "UTF8") {
+        c.report(DiagnosticCode::InvalidQueryShape, literal.origin,
+                 "Firebird literal has malformed bytes for character set " + charset);
+      }
+    }
+    return type;
   }
   SqlType postgresRandom(const ModelStatement &query, const ModelExpression &call,
                         std::string_view name, const std::vector<SqlType> &inputs) {
@@ -1596,6 +1730,9 @@ class Inference {
       type = e.expandedOutputField ? projectedComposite(q, projection, e.expandedOutputField - 1, depth)
                                    : expression(query, projection.expression, depth + 1);
     }
+    else if (e.oracleSubscriptReceiver || e.kind == ExprKind::OracleRecordField) {
+      if (e.routineType) type = *e.routineType;
+    }
     else if (e.localRecordMember) {
       if (e.kind != ExprKind::Star && e.localRecord)
         for (const auto &column : e.localRecord->columns)
@@ -1604,6 +1741,47 @@ class Inference {
             type.nullability = Nullability::Unknown;
             break;
           }
+      if (c.dialect == Dialect::MariaDB && q.context.mySqlTriggerRows && e.localSymbol) {
+        const auto &rows = *q.context.mySqlTriggerRows;
+        if ((e.localSymbol == rows.oldSymbol && (rows.events & triggerEventBit(TriggerEvent::Insert))) ||
+            (e.localSymbol == rows.newSymbol && (rows.events & triggerEventBit(TriggerEvent::Delete))))
+          type.nullability = Nullability::Nullable;
+      }
+    }
+    else if (e.oracleIteratorSymbol) {
+      if (const auto entry = oracleIteratorTypes.find(e.oracleIteratorSymbol); entry != oracleIteratorTypes.end()) {
+        const auto &source = entry->second;
+        auto record = source.declaredRecord;
+        if (source.expression) {
+          expression(source.query, source.expression, depth + 1);
+          const auto &iterationSource = c.model.queries.at(source.query - 1).expressions.at(source.expression);
+          if (isOracleIteratorQuerySource(iterationSource)) {
+            if (source.index) type = oracleCollectionIntegerIndex();
+            else if (!record && !source.declared) record = iterationSource.oracleIteratorRow;
+          } else if (const auto &collection = iterationSource.oracleCollectionValue) {
+            type = source.index ? collection->index : collection->element;
+            if (!source.index) {
+              if (!record) record = collection->elementRecord;
+              e.oracleCollectionValue = collection->elementCollection;
+            }
+          }
+        } else {
+          type = oracleCollectionIntegerIndex();
+        }
+        if (source.declared) type = *source.declared;
+        e.oracleIteratorRow = record;
+        if (e.name.size() > 1) {
+          const auto field = findProceduralRecordField(record, std::next(e.name.begin()), e.name.end());
+          e.oracleCollectionValue = field.column ? field.column->oracleCollection : nullptr;
+          if (field.missing)
+            c.report(DiagnosticCode::UnknownColumn, e.origin,
+                     "field not found in Oracle iterator record: " + e.name.back());
+          else if (!record && type.family != TypeFamily::Unknown)
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin, "the Oracle iterand does not have record fields");
+          e.oracleIteratorRow = field.nested;
+          type = field.column ? (field.column->sqlType ? *field.column->sqlType : categoryType(field.column->type)) : SqlType{};
+        }
+      }
     }
     else if (e.duckDbLambdaSymbol) {
       const auto binding = lambdaTypes.find(e.duckDbLambdaSymbol);
@@ -1636,8 +1814,10 @@ class Inference {
       const auto &local = q.context.localSymbols()[e.localSymbol - 1];
       if (local.symbol == e.localSymbol && local.sqlType) type = *local.sqlType;
     }
+    else if (e.oracleCollectionMethod && e.routineType) type = *e.routineType;
     else if (const auto *local = localType(e.localSymbol)) type = *local;
     else if(e.binding)type=binding(*e.binding,depth+1);
+    else if(e.kind == ExprKind::Name && e.value == "ORACLE_RETURNING_ROWID")type.opaqueName = {"ROWID"};
     else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
     else if(e.rowBinding) {
       const auto &row = *e.rowBinding;
@@ -1651,6 +1831,33 @@ class Inference {
       type=common(columns);type.nullability=Nullability::Unknown;
     } else switch(e.kind) {
     case ExprKind::Null:type=categoryType(ValueType::Null);break;
+    case ExprKind::MariaDbTriggerPredicate:
+      type = categoryType(ValueType::Boolean, Nullability::NotNull);
+      break;
+    case ExprKind::OracleRecordField:
+    case ExprKind::OracleNestedCollectionElement:
+      break;
+    case ExprKind::OracleReturningColumn:
+      type = child(0);
+      if (q.kind == StatementKind::Merge || q.kind == StatementKind::Select ||
+          (q.kind == StatementKind::Insert && e.value == "OLD") ||
+          (q.kind == StatementKind::Delete && e.value == "NEW"))
+        type.nullability = Nullability::Nullable;
+      break;
+    case ExprKind::OracleCursorAttribute:
+    case ExprKind::OracleExceptionStatus: {
+      type = categoryType(e.type);
+      if (e.operands.empty()) break;
+      const auto arg = child(0);
+      if (arg.arrayDimensions || arg.structured || arg.family == TypeFamily::Boolean ||
+          arg.family == TypeFamily::Bytes || arg.family == TypeFamily::Binary || arg.family == TypeFamily::VarBinary ||
+          arg.family == TypeFamily::Date || arg.family == TypeFamily::Time || arg.family == TypeFamily::Timestamp ||
+          arg.family == TypeFamily::Interval)
+        c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                 e.kind == ExprKind::OracleCursorAttribute ? "bulk cursor attribute index must be numeric" :
+                                                            "SQLERRM error code must be numeric");
+      break;
+    }
     case ExprKind::HierarchyValue:
     case ExprKind::OracleSequenceValue:
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
@@ -1771,6 +1978,11 @@ class Inference {
       break;
     }
     case ExprKind::String:
+      if (e.firebirdLiteralCharset) {
+        type = firebirdEncodedLiteral(e);
+        e.type = valueCategory(type);
+        break;
+      }
       if (c.options.extension == SqlExtension::OpenGauss && e.value.empty() &&
           c.options.openGaussMode == OpenGaussMode::Oracle) {
         type = categoryType(ValueType::Null, Nullability::Nullable);
@@ -1791,6 +2003,21 @@ class Inference {
         if (c.options.extension == SqlExtension::OpenGauss && e.value.empty() && !c.options.openGaussMode)
           type.nullability = Nullability::Unknown;
       }
+      else if (c.dialect == Dialect::SQLServer) {
+        type.family = TypeFamily::VarCharacter;
+        type.nationalCharacter = e.unicodeString;
+        type.lengthUnit = e.unicodeString ? LengthUnit::Utf16CodeUnits : LengthUnit::Bytes;
+        if (e.unicodeString) {
+          std::size_t units = 0;
+          for (const unsigned char byte : e.value)
+            if ((byte & 0xc0) != 0x80) units += byte < 0xf0 ? 1 : 2;
+          if (units > 4000) type.flavor = "max";
+          else type.length = std::max<std::size_t>(1, units);
+        } else if (std::all_of(e.value.begin(), e.value.end(), [](unsigned char byte) { return byte < 0x80; })) {
+          if (e.value.size() > 8000) type.flavor = "max";
+          else type.length = std::max<std::size_t>(1, e.value.size());
+        }
+      }
       else if (c.dialect == Dialect::H2) {
         type.family = TypeFamily::VarCharacter;
         type.lengthUnit = LengthUnit::Characters;
@@ -1804,6 +2031,7 @@ class Inference {
         const auto &binding = (*q.context.sqlServerScalars)[*e.sqlServerScalar];
         if (binding.type) {
           type = *binding.type;
+          if (type.nullability == Nullability::Unknown) type.nullability = Nullability::Nullable;
           e.type = valueCategory(type);
         }
       }
@@ -1815,12 +2043,25 @@ class Inference {
       }
       break;
     case ExprKind::Number:
-      if (c.dialect == Dialect::PostgreSQL ||
+      if (c.dialect == Dialect::Firebird) {
+        type = firebirdNumericLiteral(e.value, false,
+            featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available);
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::PostgreSQL ||
           (c.dialect == Dialect::H2 && e.value.find_first_not_of("0123456789") == std::string::npos)) {
         type = pgNumericLiteral(e.value);
         if (type.family == TypeFamily::Decimal) e.type = ValueType::Decimal;
       } else if (c.dialect == Dialect::SQLServer) {
         type = sqlServerNumericLiteral(e.value);
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::Trino &&
+                 e.value.find_first_not_of("0123456789") == std::string::npos) {
+        type = trinoIntegerLiteralType(e.value);
+      } else if (c.dialect == Dialect::GoogleSql) {
+        type.family = e.value.find_first_of(".eE") == std::string::npos ? TypeFamily::Integer : TypeFamily::Floating;
+        type.bits = 64;
+        if (type.family == TypeFamily::Integer) type.unsignedInteger = false;
+        type.nullability = Nullability::NotNull;
         e.type = valueCategory(type);
       } else if (c.dialect == Dialect::MySQL) {
         type = mysqlNumericLiteral(e.value);
@@ -1850,6 +2091,21 @@ class Inference {
       if(type.family==TypeFamily::Integer)type.bits=64;
       if(c.dialect==Dialect::Oracle && (e.value=="TIMEZONE_REGION" || e.value=="TIMEZONE_ABBR"))type.family=TypeFamily::String;
       type.nullability=child(0).nullability;
+      if (c.dialect == Dialect::Firebird) {
+        const auto &input = child(0);
+        const bool dateField = e.value == "YEAR" || e.value == "MONTH" || e.value == "DAY" ||
+                               e.value == "WEEK" || e.value == "WEEKDAY" || e.value == "YEARDAY";
+        const bool validInput = input.family == TypeFamily::Timestamp || input.family == TypeFamily::Unknown ||
+                                input.family == TypeFamily::Null ||
+                                input.family == (dateField ? TypeFamily::Date : TypeFamily::Time);
+        if (input.arrayDimensions || (!validInput && input.opaqueName.empty()))
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                   "the Firebird EXTRACT field does not exist in the input type");
+        const bool fractional = e.value == "SECOND" || e.value == "MILLISECOND";
+        type.family = fractional ? TypeFamily::Decimal : TypeFamily::Integer;
+        type.bits = fractional ? 32 : 16;
+        if (fractional) type.scale = e.value == "SECOND" ? 4 : 1;
+      }
       if(c.dialect==Dialect::Oracle && child(0).flavor=="oracle-date" && e.value!="YEAR" && e.value!="MONTH" && e.value!="DAY")
         c.report(DiagnosticCode::InvalidQueryShape,e.origin,"Oracle EXTRACT treats DATE as ANSI DATE; this field requires TIMESTAMP or a compatible interval");
       break;
@@ -1858,6 +2114,36 @@ class Inference {
         validate(*e.castType,TypeUse::Literal);
         const auto resolved=resolveDeclaredType(*e.castType,c.dialect,TypeUse::Literal);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        if (c.dialect == Dialect::Firebird &&
+            (type.family == TypeFamily::Date || type.family == TypeFamily::Time || type.family == TypeFamily::Timestamp)) {
+          const bool modern = featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available;
+          const auto literal = inspectFirebirdTemporalLiteral(type.family, e.value, !modern);
+          const auto valueOrigin = [&] {
+            const auto token = std::lower_bound(c.tokens.begin(), c.tokens.end(), e.origin.end,
+                [](const Token &entry, std::size_t end) { return entry.range.end < end; });
+            if (token == c.tokens.end() || token->kind != TokenKind::String || token->range.end != e.origin.end)
+              return e.origin;
+            if (!literal.zone.empty()) {
+              if (const auto map = SqlLiteralMap::create(c.dialect, c.options, c.source.text(), token->range,
+                                                        e.value.size(), [&] { checkStop(c); })) {
+                const auto begin = static_cast<std::size_t>(literal.zone.data() - e.value.data());
+                return map->sourceRange({begin, begin + literal.zone.size()}).value_or(token->range);
+              }
+            }
+            return token->range;
+          };
+          if (!literal.error.empty() && !modern &&
+              !inspectFirebirdTemporalLiteral(type.family, e.value, false).zone.empty()) {
+            c.report(DiagnosticCode::UnsupportedVersion, valueOrigin(), "zoned temporal literals require Firebird 4 or later");
+          } else if (!literal.error.empty()) {
+            c.report(DiagnosticCode::InvalidQueryShape, valueOrigin(), std::string(literal.error));
+          } else if (literal.relative && modern) {
+            c.report(DiagnosticCode::UnsupportedVersion, valueOrigin(),
+                     "relative typed datetime literals require Firebird 3 or earlier. Use a CAST or current datetime expression");
+          } else if (type.family != TypeFamily::Date) {
+            type.timeZone = literal.zone.empty() ? TimeZoneKind::Without : TimeZoneKind::With;
+          }
+        }
         // Custom input functions and SQL modes may reject or alter a value.
         // Parsing syntax alone is not proof of a non-null successful value.
         type.nullability=Nullability::Unknown;
@@ -2019,6 +2305,19 @@ class Inference {
           type.unsignedInteger = false;
         }
       }
+      if (c.dialect == Dialect::Trino && (e.value == "-" || e.value == "+") && e.operands.size() == 1) {
+        const auto &inner = q.expressions.at(e.operands.front());
+        if (inner.kind == ExprKind::Number && inner.value.find_first_not_of("0123456789") == std::string::npos)
+          type = trinoIntegerLiteralType(inner.value, e.value == "-");
+      }
+      if (c.dialect == Dialect::Firebird && e.value == "-" && e.operands.size() == 1) {
+        const auto &inner = q.expressions.at(e.operands.front());
+        if (inner.kind == ExprKind::Number) {
+          type = firebirdNumericLiteral(inner.value, true,
+              featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available);
+          e.type = valueCategory(type);
+        }
+      }
       break;
     case ExprKind::LikeEscape: {
       type=categoryType(ValueType::Boolean);
@@ -2097,7 +2396,7 @@ class Inference {
         break;
       }
       const bool pg=c.dialect==Dialect::PostgreSQL,ora=c.dialect==Dialect::Oracle;
-      if (pg && c.options.extension == SqlExtension::None &&
+      if (pg && usesCoreSqlGrammar(c.options.extension) &&
           (postgresOverlapOrRangeOperator(e.value) ||
            ((e.value == "@>" || e.value == "<@") && (a.arrayDimensions || b.arrayDimensions)))) {
         type = postgresOverlapOrContainment(q, e, operands);
@@ -2194,6 +2493,14 @@ class Inference {
       type.nullability=combined(operands);
       if(e.value=="NULL_SAFE_EQUAL" || e.value=="IS DISTINCT FROM" || e.value=="IS NOT DISTINCT FROM")type.nullability=Nullability::NotNull;
       else if(!pg && (e.value=="/" || e.value=="%" || e.value=="DIV"))type.nullability=Nullability::Nullable;
+      if (c.dialect == Dialect::Firebird) {
+        const bool extended = featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available;
+        if (auto numeric = firebirdNumericArithmetic(e.value, a, b, extended)) {
+          type = *numeric;
+          type.nullability = combined(operands);
+          e.type = valueCategory(type);
+        }
+      }
       break;
     }
     case ExprKind::In:
@@ -2375,6 +2682,11 @@ class Inference {
       type=commonResult(branches, e.origin);break;
     }
     case ExprKind::BinaryLiteral:
+      if (e.firebirdLiteralCharset) {
+        type = firebirdEncodedLiteral(e);
+        e.type = valueCategory(type);
+        break;
+      }
       type.family = TypeFamily::VarBinary;
       if (isMySqlDialect(c.dialect) && mySqlBinaryLiteral(e.value)) {
         const auto prefix = asciiUpper(std::string_view(e.value).substr(0, 2));
@@ -2386,6 +2698,10 @@ class Inference {
         type.length = (e.value.size() + 1) / 2;
       }
       type.lengthUnit = LengthUnit::Bytes;
+      if (c.dialect == Dialect::Firebird) {
+        type.family = TypeFamily::Binary;
+        type.characterSet = {"OCTETS"};
+      }
       if (isMySqlDialect(c.dialect)) {
         const auto charset = mySqlLiteralCharset(e);
         if ((c.dialect == Dialect::MySQL || c.dialect == Dialect::MariaDB) &&
@@ -2404,6 +2720,24 @@ class Inference {
       break;
     case ExprKind::OutputArgument:
     case ExprKind::NamedArgument: type = child(0); break;
+    case ExprKind::OracleAssociativeChoice: type = child(1); break;
+    case ExprKind::OracleAssociativeIterator: type = operands.back(); break;
+    case ExprKind::OracleIteratorQuery: {
+      if (!e.oracleIteratorRow || !e.oracleIteratorRow->arityKnown || !e.query) break;
+      const auto &input = c.model.at(e.query - 1);
+      if (input.setOperation || input.projections.size() != e.oracleIteratorRow->columns.size()) break;
+      auto row = *e.oracleIteratorRow;
+      for (std::size_t column = 0; column < row.columns.size(); ++column) {
+        tick(depth);
+        auto field = projected(e.query, column, depth + 1);
+        if (field.family != TypeFamily::Unknown) {
+          row.columns[column].type = valueCategory(field);
+          row.columns[column].sqlType = std::make_shared<const SqlType>(std::move(field));
+        }
+      }
+      e.oracleIteratorRow = std::make_shared<const TableDefinition>(std::move(row));
+      break;
+    }
     case ExprKind::DuckDbLambda:
       type = child(0);
       break;
@@ -2490,6 +2824,28 @@ class Inference {
         break;
       }
       const auto op=builtinOperator(c.model.sourceProfile(),e.name,e.nameQuoted,e.argumentCount());
+      if (op && op->nativeProfile == SqlExtension::TimescaleDb && !e.routineResolved &&
+          e.name.size() == 1 && e.argumentCount() == 2 &&
+          std::none_of(e.operands.begin(), e.operands.end(), [&](const auto id) {
+            return q.expressions.at(id).kind == ExprKind::NamedArgument;
+          })) {
+        const auto &width = child(0);
+        const auto &axis = child(1);
+        const auto &widthExpression = q.expressions.at(e.operands.front());
+        const bool unknownWidth = width.family == TypeFamily::Unknown || width.family == TypeFamily::Null ||
+            widthExpression.kind == ExprKind::String;
+        const bool timeAxis = axis.family == TypeFamily::Date || axis.family == TypeFamily::Timestamp;
+        const bool integerAxis = axis.family == TypeFamily::Integer;
+        if (!axis.arrayDimensions && !width.arrayDimensions &&
+            ((timeAxis && (unknownWidth || width.family == TypeFamily::Interval)) ||
+             (integerAxis && (unknownWidth || width.family == TypeFamily::Integer)))) {
+          type = axis;
+          if (integerAxis && width.family == TypeFamily::Integer && width.bits > axis.bits)
+            type.bits = width.bits;
+          if (width.nullability != Nullability::NotNull) type.nullability = Nullability::Nullable;
+          break;
+        }
+      }
       if (op && op->nativeResult && (!e.routineResolved || e.routineSchema == "pg_catalog") &&
           (e.name.size() == 2 || postgresCatalogOperatorsFirst(q.context))) {
         if (op->nativeParameters) {
@@ -2579,6 +2935,26 @@ class Inference {
         break;
       }
       if (e.aggregateInputOrder) operands.resize(e.argumentCount());
+      if (c.dialect == Dialect::SQLServer && op && !e.routineResolved && operands.empty()) {
+        const auto &name = op->name;
+        if (name == "ERROR_NUMBER" || name == "ERROR_SEVERITY" ||
+            name == "ERROR_STATE" || name == "ERROR_LINE") {
+          type = {};
+          type.family = TypeFamily::Integer;
+          type.bits = 32;
+          type.nullability = Nullability::Nullable;
+          break;
+        }
+        if (name == "ERROR_MESSAGE" || name == "ERROR_PROCEDURE") {
+          type = {};
+          type.family = TypeFamily::VarCharacter;
+          type.nationalCharacter = true;
+          type.length = name == "ERROR_MESSAGE" ? 4000 : 128;
+          type.lengthUnit = LengthUnit::Utf16CodeUnits;
+          type.nullability = Nullability::Nullable;
+          break;
+        }
+      }
       if (c.dialect == Dialect::SQLServer && op && op->name == "STRING_AGG" &&
           !e.routineResolved && operands.size() == 2) {
         const auto isCharacter = [](const SqlType &value) {
@@ -2627,7 +3003,7 @@ class Inference {
       }
       if (c.dialect == Dialect::PostgreSQL && op &&
           (!e.routineResolved || e.routineSchema == "pg_catalog")) {
-        if (c.options.extension == SqlExtension::None && (op->name == "RANDOM" || op->name == "RANDOM_NORMAL")) {
+        if (usesCoreSqlGrammar(c.options.extension) && (op->name == "RANDOM" || op->name == "RANDOM_NORMAL")) {
           type = postgresRandom(q, e, op->name, operands);
           break;
         }
@@ -2964,7 +3340,11 @@ class Inference {
         else if(h2 && precisionFunction)type.precision=type.family==TypeFamily::Time?0:6;
       }
       if(op->kind==RoutineKind::Aggregate) {
-        const auto resolved=resolveAggregateType(c.dialect,name,child(0),c.options.db2Aggregates);
+        const auto resolved = c.dialect == Dialect::Firebird &&
+            (name == "SUM" || name == "AVG" || name == "MIN" || name == "MAX")
+            ? firebirdAggregateType(name, child(0),
+                featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
+            : resolveAggregateType(c.dialect, name, child(0), c.options.db2Aggregates);
         if(!resolved.error.empty())c.report(DiagnosticCode::InvalidQueryShape,e.operands.empty()?e.origin:q.expressions.at(e.operands[0]).origin,resolved.error);
         if(resolved.type.family!=TypeFamily::Unknown || !resolved.type.opaqueName.empty())type=resolved.type;
         if (c.dialect == Dialect::MySQL && type.family == TypeFamily::Decimal &&
@@ -3445,6 +3825,28 @@ public:
     for(std::size_t i=0;i<c.model.queries.size();++i) {
       auto &q=c.model.queries[i];states[i].resize(q.expressions.size());
       declarations(q);outerNullable(i);
+      if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
+        for (const auto &choice : q.expressions) {
+          tick(0);
+          if (!choice.oracleAssociativeIteration) continue;
+          const auto &iteration = *choice.oracleAssociativeIteration;
+          const auto &first = iteration.controls.front();
+          const auto add = [&](const auto &binding, bool index) {
+            OracleIteratorTypeSource source;
+            source.query = q.id;
+            source.index = index;
+            const auto input = choice.operands.at(first.first);
+            if (first.source != OracleIteratorSource::Scalar || isOracleIteratorQuerySource(q.expressions.at(input)))
+              source.expression = input;
+            if (binding.declaredType) {
+              source.declared = resolveDeclaredType(*binding.declaredType, Dialect::Oracle).type;
+              source.declaredRecord = oracleIteratorDeclaredRecord(q.context, *binding.declaredType);
+            }
+            oracleIteratorTypes.emplace(binding.symbol, std::move(source));
+          };
+          add(iteration.iterand, first.source == OracleIteratorSource::Indices || first.source == OracleIteratorSource::Pairs);
+          if (iteration.valueIterand) add(*iteration.valueIterand, false);
+        }
       if (c.options.extension == SqlExtension::DuckDb)
         for (const auto &call : q.expressions) {
           tick(0);

@@ -244,6 +244,10 @@ const char *statementKindName(StatementKind k) {
     return "TRINO SESSION";
   case StatementKind::Db2SetIsolation:
     return "SET CURRENT ISOLATION";
+  case StatementKind::Db2SetLockTimeout:
+    return "SET CURRENT LOCK TIMEOUT";
+  case StatementKind::FirebirdSession:
+    return "FIREBIRD SESSION";
   case StatementKind::OracleSession:
     return "ALTER SESSION";
   case StatementKind::PostgresSearchPath:
@@ -278,6 +282,8 @@ const char *statementKindName(StatementKind k) {
     return "REFRESH MATERIALIZED VIEW";
   case StatementKind::MySqlSignal:
     return "SIGNAL";
+  case StatementKind::MySqlDo:
+    return "DO";
   case StatementKind::MySqlSetVariables:
   case StatementKind::SqlServerSet:
   case StatementKind::SqlServerAssignScalar:
@@ -404,6 +410,15 @@ const char *copyHeaderName(CopyHeader header) {
   case CopyHeader::Match: return "MATCH";
   }
   return "";
+}
+std::string_view mariaDbTriggerPredicateName(TriggerEvent event) {
+  switch (event) {
+  case TriggerEvent::Insert: return "INSERTING";
+  case TriggerEvent::Update: return "UPDATING";
+  case TriggerEvent::Delete: return "DELETING";
+  case TriggerEvent::Truncate: return {};
+  }
+  return {};
 }
 const char *triggerEventName(TriggerEvent event) {
   switch (event) {
@@ -535,12 +550,15 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
             const auto &call=source.expressions.at(source.projections.front().expression);
             const auto &argument=source.expressions.at(call.operands.front());
             const auto &type=out->model.types.get(argument.sqlType);
-            if ((type.family!=TypeFamily::Unknown && !exactSignedDomain(type,1)) ||
+            const bool otherScalar = type.arrayDimensions == 1 && !type.structured &&
+                ((type.family == TypeFamily::Boolean && type.flavor.empty()) ||
+                 (type.family == TypeFamily::VarBinary && type.flavor == "BYTEA"));
+            if ((type.family!=TypeFamily::Unknown && !exactSignedDomain(type,1) && !otherScalar) ||
                 !type.opaqueName.empty() ||
                 (call.routineResolved && (call.routineSchema!="pg_catalog" ||
                  call.routineKind!=RoutineKind::TableFunction)))
               out->report(DiagnosticCode::UnsupportedSyntax,argument.origin,
-                          "native UNNEST relation supports one signed integer array");
+                          "native UNNEST relation supports one signed integer, Boolean or BYTEA array");
           }
           if (!out->options.calciteExtensions) continue;
           for (const auto &call:query.expressions) {
@@ -572,8 +590,22 @@ std::unique_ptr<Compilation> compile(Dialect dialect, std::string sql,
 std::unique_ptr<Compilation> compileWithNameCompletion(
     Dialect dialect, std::string sql, LanguageOptions options, const CatalogSnapshot *catalog,
     NameResolutionContext names, NameCompletionProbe &probe) {
-  return compileSource(dialect, std::move(sql), std::move(options), catalog, std::move(names),
-                       "<completion>", &probe);
+  auto compiled = compileSource(dialect, std::move(sql), std::move(options), catalog, std::move(names),
+                                "<completion>", &probe);
+  const auto range = probe.oracleIteratorQuerySource;
+  if (range.end > range.begin && range.end <= compiled->source.text().size()) {
+    auto context = compiled->names;
+    context.environment = SemanticEnvironment::Sql;
+    context.localPolicy = LocalNamePolicy::PreferColumns;
+    auto rowOptions = compiled->options;
+    rowOptions.describeQueryOutput = true;
+    auto row = compile(dialect, std::string(compiled->source.slice(range)), rowOptions, catalog, std::move(context));
+    const auto &path = probe.oracleIteratorRecordPath;
+    if (row->queryOutput)
+      probe.oracleIteratorRecord = path.empty() ? row->queryOutput :
+          findProceduralRecordField(row->queryOutput, path.begin(), path.end()).nested;
+  }
+  return compiled;
 }
 void checkStop(Compilation &c) {
   if (c.options.shouldStop && c.options.shouldStop()) {

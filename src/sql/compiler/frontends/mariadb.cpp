@@ -15,16 +15,6 @@ int MariaDBParser::precedence(std::string_view op) const {
   // those dialect-specific operand categories.
   return MySQLParser::precedence(op);
 }
-ExprId MariaDBParser::sequenceIntegerLiteral(bool allowSign) {
-  std::optional<Token> sign;
-  if (allowSign && (at("+") || at("-"))) sign = take();
-  if (current().kind != TokenKind::Number || current().value.find_first_not_of("0123456789") != std::string::npos)
-    fail("a MariaDB sequence requires an integer literal");
-  const auto token = take();
-  const auto value = node({ExprKind::Number, token.range, token.value, {}, {}});
-  return sign ? node({ExprKind::Unary, {sign->range.begin, token.range.end}, sign->value, {}, {value}}) : value;
-}
-
 void MariaDBParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
   using Kind = SequenceOptionKind;
   if (featureStatus(context_.dialect, context_.options, SqlFeature::MariaDbSequences) != FeatureStatus::Available)

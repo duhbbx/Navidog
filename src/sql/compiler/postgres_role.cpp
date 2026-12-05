@@ -5,7 +5,7 @@
 
 namespace navidog::sql::compiler {
 bool Parser::postgresRoleAhead() const {
-  return context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+  return context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
          (at("CREATE") || at("ALTER") || at("DROP")) &&
          (at("ROLE", 1) || at("GROUP", 1) ||
           (at("USER", 1) && !(at("MAPPING", 2) && at("FOR", 3))));

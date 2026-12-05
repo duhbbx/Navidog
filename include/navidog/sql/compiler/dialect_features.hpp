@@ -6,6 +6,7 @@ namespace navidog::sql::compiler {
 
 enum class SqlFeature {
   Qualify,
+  MySqlDo,
   MySqlValuesRow,
   MySqlSpecialIndex,
   MySqlFullTextSearch,
@@ -14,6 +15,7 @@ enum class SqlFeature {
   MySqlExpressionIndex,
   MySqlIndexVisibility,
   MySqlIntersectExcept,
+  MySqlLayeredQueryTail,
   TiDbPartialIndex,
   TiDbTtl,
   TiDbTtlJobInterval,
@@ -68,6 +70,7 @@ enum class SqlFeature {
   InvisibleColumns,
   OracleTableMacro,
   OracleExplicitMacroKind,
+  OracleExtendedIterators,
   OpenGaussDatabaseExistenceGuard,
   OpenGaussDuplicateKey,
   OpenGaussOnConflict,
@@ -88,6 +91,8 @@ enum class SqlFeature {
   MariaDbTypedSequences,
   MariaDbRowAndAnchoredTypes,
   MariaDbRowAndAnchoredResults,
+  MariaDbTriggerUpdateColumns,
+  MariaDbTriggerEvents,
   AtTimeZone,
   AtLocalTimeZone,
   MySqlUtcCast,
@@ -105,6 +110,15 @@ enum class SqlFeature {
   TrinoSetTimeZone,
   TrinoRoleCatalog,
   TrinoIntervalPrecision,
+  FirebirdExtendedTypes,
+  FirebirdWideHexLiteral,
+  FirebirdSessionManagement,
+  PolarDbSkipPartitionConstraintValidation,
+  FirebirdSegmentedStrings,
+  TrinoUnicodeBinaryWhitespace,
+  PolarDbAlterSystemOptions,
+  OracleReturningRowVersion,
+  OracleMergeReturning,
   Count
 };
 

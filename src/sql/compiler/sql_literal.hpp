@@ -5,10 +5,16 @@
 
 namespace navidog::sql::compiler {
 
+bool validFirebirdCharsetName(std::string_view name);
+std::optional<std::string> decodeHexOctets(std::string_view digits);
+std::string encodeHexOctets(std::string_view bytes);
+std::optional<std::size_t> utf8LiteralCharacters(std::string_view bytes);
+
 // PostgreSQL continues an ordinary or escape string at a plain opening quote
 // after whitespace containing a newline. The source may include line comments.
 std::optional<std::size_t> postgresStringContinuation(std::string_view source,
                                                       std::size_t afterClosingQuote);
+std::optional<std::size_t> firebirdStringContinuation(std::string_view source, std::size_t afterClosingQuote);
 struct PostgresStringEscape {
   std::size_t encodedWidth = 0, decodedWidth = 0;
   std::array<char, 4> bytes{};
@@ -44,6 +50,8 @@ private:
 void checkSqlLiteral(Dialect, const LanguageOptions &, std::string_view source,
                      const ModelExpression &, std::vector<Diagnostic> &,
                      bool requiresSingleStatement = false);
-void checkStatementSqlLiterals(const Compilation &, std::vector<Diagnostic> &);
+bool isCheckedSqlLiteralHead(const Token &);
+void checkStatementSqlLiterals(const Compilation &, std::vector<Diagnostic> &,
+                               const CatalogSnapshot *catalog = nullptr);
 
 } // namespace navidog::sql::compiler

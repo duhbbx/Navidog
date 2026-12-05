@@ -1,4 +1,5 @@
 #include "navidog/sql.hpp"
+#include "navidog/sql/warehouse_quoted_token.hpp"
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -11,19 +12,29 @@ LexResult lex(std::string_view s, Dialect dialect) {
     LexResult out;
     std::size_t i = 0;
     auto emit = [&](TokenKind k, std::size_t start) { out.tokens.push_back({k, start, i}); };
+    const bool google = dialect == Dialect::GoogleSql;
+    const bool warehouse = google || dialect == Dialect::SparkSql;
     while (i < s.size()) {
         if (std::isspace(static_cast<unsigned char>(s[i]))) { ++i; continue; }
         const auto start = i;
+        if (warehouse) {
+            if (const auto quoted = detail::warehouseQuotedToken(s, i, google)) {
+                i = quoted->end;
+                if (!quoted->closed) out.diagnostics.push_back({start, "引号未闭合"});
+                emit(quoted->identifier ? TokenKind::Identifier : TokenKind::String, start);
+                continue;
+            }
+        }
         if ((s[i] == '-' && i + 1 < s.size() && s[i + 1] == '-' &&
              (dialect != Dialect::MySQL || i + 2 == s.size() ||
               std::isspace(static_cast<unsigned char>(s[i + 2])))) ||
-            (dialect == Dialect::MySQL && s[i] == '#')) {
-            while (i < s.size() && s[i] != '\n') ++i;
+            ((dialect == Dialect::MySQL || google) && s[i] == '#')) {
+            while (i < s.size() && s[i] != '\n' && (!google || s[i] != '\r')) ++i;
             emit(TokenKind::Comment, start);
         } else if (s[i] == '/' && i + 1 < s.size() && s[i + 1] == '*') {
             i += 2; int depth = 1;
             while (i < s.size() && depth) {
-                if ((dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer) && s.substr(i, 2) == "/*") { ++depth; i += 2; }
+                if ((dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer || dialect == Dialect::SparkSql) && s.substr(i, 2) == "/*") { ++depth; i += 2; }
                 else if (s.substr(i, 2) == "*/") { --depth; i += 2; }
                 else ++i;
             }

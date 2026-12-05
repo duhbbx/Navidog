@@ -2,7 +2,7 @@
 
 namespace navidog::sql::compiler {
 bool Parser::postgresTableControl(const DdlSyntax &ddl, BasicAlterAction<NamePart, QualifiedName> &action) {
-  if (context_.dialect != Dialect::PostgreSQL || context_.options.extension != SqlExtension::None)
+  if (context_.dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(context_.options.extension))
     return false;
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());

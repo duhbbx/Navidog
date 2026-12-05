@@ -1,0 +1,71 @@
+case explicitly-disabled-validation-skip script-error InvalidQueryShape version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO OFF;
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case explicitly-enabled-validation-skip script-valid version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check = true;
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case local-policy-expires-on-commit script-error InvalidQueryShape version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check = off;
+BEGIN;
+SET LOCAL polar_enable_skip_partition_constraint_check TO on;
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+COMMIT;
+ALTER TABLE events ATTACH PARTITION february FOR VALUES FROM (2) TO (3) NOCHECK_CONSTRAINT;
+SQL
+
+case policy-is-restored-by-savepoint-rollback script-error InvalidQueryShape version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO 0;
+BEGIN;
+SAVEPOINT before_skip;
+SET LOCAL polar_enable_skip_partition_constraint_check TO 1;
+ROLLBACK TO SAVEPOINT before_skip;
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case policy-is-restored-by-transaction-rollback script-valid version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO 'yes';
+BEGIN;
+SET polar_enable_skip_partition_constraint_check TO 'no';
+ROLLBACK;
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case set-local-outside-a-transaction-has-no-effect script-error InvalidQueryShape version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO off;
+SET LOCAL polar_enable_skip_partition_constraint_check TO on;
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case reset-releases-the-locally-known-value script-valid version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO off;
+RESET polar_enable_skip_partition_constraint_check;
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case reset-all-clears-explicit-partition-policy script-valid version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO off;
+RESET ALL;
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case show-does-not-change-the-policy script-error InvalidQueryShape version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO off;
+SHOW polar_enable_skip_partition_constraint_check;
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case invalid-boolean-setting semantic-error InvalidQueryShape version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO 'sometimes';
+SQL
+
+case ambiguous-boolean-abbreviation semantic-error InvalidQueryShape version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO 'o';
+SQL
+
+case setting-accepts-only-one-value semantic-error InvalidQueryShape version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO on, off;
+SQL

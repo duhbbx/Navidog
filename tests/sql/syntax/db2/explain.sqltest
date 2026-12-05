@@ -1,0 +1,76 @@
+catalog commerce <<CATALOG
+CREATE TABLE sales.orders (id BIGINT NOT NULL, total DECIMAL(12, 2));
+CATALOG
+
+case plan-with-query-identifiers valid catalog=commerce <<SQL_END
+EXPLAIN PLAN SELECTION SET QUERYNO = 13 SET QUERYTAG = 'review''s plan'
+FOR SELECT id FROM sales.orders ORDER BY id FETCH FIRST 3 ROWS ONLY;
+SQL_END
+
+case plan-compatibility-spelling valid catalog=commerce <<SQL_END
+EXPLAIN PLAN FOR SELECT id FROM sales.orders FOR READ ONLY WITH UR;
+SQL_END
+
+case include-snapshot valid catalog=commerce <<SQL_END
+EXPLAIN ALL WITH SNAPSHOT FOR UPDATE sales.orders SET total=50 WHERE id=1;
+SQL_END
+
+case snapshot-only valid catalog=commerce <<SQL_END
+EXPLAIN PLAN SELECTION FOR SNAPSHOT FOR DELETE FROM sales.orders WHERE total < 0;
+SQL_END
+
+case reopt-once-with-a-parameter valid catalog=commerce <<SQL_END
+EXPLAIN ALL WITH REOPT ONCE FOR SELECT id FROM sales.orders WHERE id = ?;
+SQL_END
+
+case query-number-upper-bound valid <<SQL_END
+EXPLAIN ALL SET QUERYNO = 2147483647 FOR VALUES 1;
+SQL_END
+
+case plan-for-values valid <<SQL_END
+EXPLAIN PLAN SELECTION FOR VALUES 1, 2;
+SQL_END
+
+case plan-for-call valid <<SQL_END
+EXPLAIN ALL FOR CALL sales.process_order(3);
+SQL_END
+
+case explained-sql-is-bound-to-metadata semantic-error UnknownColumn catalog=commerce <<SQL_END
+EXPLAIN PLAN FOR SELECT unknown_total FROM sales.orders;
+SQL_END
+
+case query-number-cannot-be-zero syntax-error InvalidQueryShape <<SQL_END
+EXPLAIN ALL SET QUERYNO = 0 FOR VALUES 1;
+SQL_END
+
+case query-number-must-fit-in-integer syntax-error InvalidQueryShape <<SQL_END
+EXPLAIN PLAN SET QUERYNO = 2147483648 FOR VALUES 1;
+SQL_END
+
+case query-tag-is-limited-by-bytes syntax-error InvalidQueryShape <<SQL_END
+EXPLAIN ALL SET QUERYTAG = '一二三四五六七' FOR VALUES 1;
+SQL_END
+
+case query-tag-at-twenty-bytes valid <<SQL_END
+EXPLAIN ALL SET QUERYTAG = '一二三四五六ab' FOR VALUES 1;
+SQL_END
+
+case query-tag-requires-literal syntax-error ExpectedToken <<SQL_END
+EXPLAIN ALL SET QUERYTAG = ? FOR VALUES 1;
+SQL_END
+
+case cannot-explain-a-lock syntax-error ExpectedToken <<SQL_END
+EXPLAIN ALL FOR LOCK TABLE sales.orders IN SHARE MODE;
+SQL_END
+
+case cannot-wrap-another-explain syntax-error ExpectedToken <<SQL_END
+EXPLAIN ALL FOR EXPLAIN ALL FOR VALUES 1;
+SQL_END
+
+case needs-plan-mode syntax-error ExpectedToken <<SQL_END
+EXPLAIN FOR VALUES 1;
+SQL_END
+
+case xquery-is-outside-sql-grammar unsupported <<SQL_END
+EXPLAIN PLAN FOR XQUERY '2 + 2';
+SQL_END

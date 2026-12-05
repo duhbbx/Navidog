@@ -26,7 +26,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=Path("build"))
     engines = ["postgres", "mariadb", "tidb", "cockroach", "databend", "firebird", "firebird3",
-               "oracle", "sqlserver", "opengauss", "yugabyte", "oceanbase", "greatsql", "doltgres", "polardbx", "doltgres-protocol"]
+               "oracle", "sqlserver", "opengauss", "yugabyte", "oceanbase", "greatsql", "doltgres", "polardbx", "polardbx-standard", "doltgres-protocol"]
     parser.add_argument("--engines", nargs="+", default=engines, choices=engines)
     parser.add_argument("--opengauss-jar", type=Path,
                         help="Official openGauss JDBC JAR; required when testing openGauss")
@@ -66,6 +66,14 @@ def main():
         "polardbx": ("polardbx/polardb-x:v2.4.2_5.4.19-20250825", 8527, "NAVIDOG_SEQUENCE_POLARDBX_PORT",
                      ["-e", "mem_size=1024", "--memory=6g"], []),
     }
+    specs["polardbx-standard"] = (
+        "polardbx-opensource-registry.cn-beijing.cr.aliyuncs.com/polardbx/polardbx-engine:v2.5.0_8.4.21-20260918",
+        3306, "NAVIDOG_SEQUENCE_POLARDBX_STANDARD_PORT",
+        ["--memory=2g", "--cpus=2", "--entrypoint", "/bin/bash"],
+        ["-c", "set -e; mkdir -p /tmp/navidog-sequences; "
+         "mysqld --no-defaults --initialize-insecure --skip-enable-consensus --user=root --datadir=/tmp/navidog-sequences --innodb-buffer-pool-size=128M; "
+         "exec mysqld --no-defaults --skip-enable-consensus --user=root --datadir=/tmp/navidog-sequences --socket=/tmp/navidog.sock "
+         "--bind-address=0.0.0.0 --port=3306 --innodb-buffer-pool-size=128M --loose-mysqlx=0"])
     failures = []
     for engine in args.engines:
         image, private_port, variable, options, command = specs[engine]
@@ -80,7 +88,7 @@ def main():
             for key in list(env):
                 if key.startswith("NAVIDOG_SEQUENCE_TEST_"):
                     env.pop(key)
-            sensitive = engine in ("databend", "firebird", "firebird3", "oracle", "sqlserver", "opengauss", "greatsql", "doltgres", "polardbx")
+            sensitive = engine in ("databend", "firebird", "firebird3", "oracle", "sqlserver", "opengauss", "greatsql", "doltgres", "polardbx", "polardbx-standard")
             if sensitive:
                 env["NAVIDOG_SEQUENCE_TEST_PASSWORD"] = password
             options = list(options)
@@ -124,6 +132,8 @@ def main():
                 env.update(NAVIDOG_SEQUENCE_TEST_USER="postgres", NAVIDOG_SEQUENCE_TEST_DATABASE="postgres")
             elif engine == "doltgres-protocol":
                 env.update(NAVIDOG_SEQUENCE_TEST_USER="navidog_sequence_owner", NAVIDOG_SEQUENCE_TEST_DATABASE="navidog_sequences")
+            elif engine == "polardbx-standard":
+                env.update(NAVIDOG_SEQUENCE_TEST_USER="navidog_sequence_owner", NAVIDOG_SEQUENCE_TEST_DATABASE="navidog_sequences")
             elif engine == "polardbx":
                 bootstrap_password = os.environ.get("NAVIDOG_SEQUENCE_POLARDBX_BOOTSTRAP_PASSWORD", "")
                 if not bootstrap_password:
@@ -145,6 +155,8 @@ def main():
                 elif engine == "oceanbase":
                     cmd = ["obclient", "-h127.0.0.1", "-P2881", "-uroot", "-Dtest", "-e", sql]
                     sql = ""
+                elif engine == "polardbx-standard":
+                    cmd = ["mysql", "-uroot", "--socket=/tmp/navidog.sock", "--batch"]
                 elif engine in ("greatsql", "polardbx"):
                     cmd = ["/bin/bash", "-c", 'IFS= read -r MYSQL_PWD; export MYSQL_PWD; exec mysql -h127.0.0.1 -P' + str(private_port) + ' -u' + ("root" if engine == "greatsql" else "polardbx_root") + ' --batch']
                     sql = (password if engine == "greatsql" else bootstrap_password) + "\n" + sql
@@ -162,7 +174,7 @@ def main():
                 if not sensitive:
                     print(docker("logs", "--tail", "30", name), flush=True)
                 raise
-            deadline = time.monotonic() + (300 if engine == "polardbx" else 240 if engine in ("oracle", "oceanbase", "sqlserver", "greatsql") else 120)
+            deadline = time.monotonic() + (300 if engine in ("polardbx", "polardbx-standard") else 240 if engine in ("oracle", "oceanbase", "sqlserver", "greatsql") else 120)
             while True:
                 if docker("inspect", "--format", "{{.State.Running}}", name) != "true":
                     if not sensitive:
@@ -183,7 +195,7 @@ def main():
                             ready = subprocess.run([client, "-h", "127.0.0.1", "-p", str(port), "-U", "postgres", "-d", "postgres", "-c", "SELECT 1"], env=client_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
                         elif engine == "cockroach":
                             ready = subprocess.run(["docker", "exec", name, "/cockroach/cockroach", "sql", "--insecure", "--host=127.0.0.1", "--execute=SELECT 1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-                        elif engine in ("firebird", "firebird3", "oracle", "sqlserver", "opengauss", "yugabyte", "oceanbase", "greatsql", "polardbx"):
+                        elif engine in ("firebird", "firebird3", "oracle", "sqlserver", "opengauss", "yugabyte", "oceanbase", "greatsql", "polardbx", "polardbx-standard"):
                             ready = service_sql()
                             if engine == "oracle":
                                 ready = ready and "DATABASE IS READY TO USE!" in docker("logs", name)
@@ -208,6 +220,10 @@ def main():
                     time.sleep(0.3)
             if engine == "opengauss" and not service_sql("CREATE USER navidog_sequence_owner WITH SYSADMIN PASSWORD '" + password + "';\n"):
                 raise RuntimeError("Owned openGauss user setup failed")
+            if engine == "polardbx-standard" and not service_sql(
+                    "CREATE DATABASE navidog_sequences;\nCREATE USER 'navidog_sequence_owner'@'%' IDENTIFIED WITH mysql_native_password BY '" +
+                    password + "';\nGRANT ALL PRIVILEGES ON navidog_sequences.* TO 'navidog_sequence_owner'@'%';\n"):
+                raise RuntimeError("Owned Sequence Engine user setup failed")
             if engine == "polardbx" and not service_sql("CREATE DATABASE navidog_sequences MODE=DRDS;\nCREATE USER 'navidog_sequence_owner'@'%' IDENTIFIED BY '" + password + "';\nGRANT ALL PRIVILEGES ON navidog_sequences.* TO 'navidog_sequence_owner'@'%';\n"):
                 raise RuntimeError("Owned PolarDB-X user setup failed")
             env[variable] = str(port)

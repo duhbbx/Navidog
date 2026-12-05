@@ -74,7 +74,8 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
         e.type = query.expressions[ref].type;
       continue;
     }
-    if (e.kind == ExprKind::Window || e.kind == ExprKind::AggregateFilter) {
+    if (e.kind == ExprKind::Window || e.kind == ExprKind::AggregateFilter ||
+        e.kind == ExprKind::OracleReturningColumn) {
       e.type = child(0);
       continue;
     }
@@ -136,7 +137,7 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
       e.type = type;
       continue;
     }
-    if (e.kind != ExprKind::Call || e.name.empty())
+    if (e.kind != ExprKind::Call || e.name.empty() || e.oracleCollectionSubscript)
       continue;
     if(e.routineResolved) continue;
     auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
@@ -152,7 +153,7 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
 }
 namespace {
 bool builtinCandidate(const ModelExpression &e,Dialect dialect) {
-  return !e.routineResolved && e.kind==ExprKind::Call &&
+  return !e.routineResolved && e.kind==ExprKind::Call && !e.oracleCollectionSubscript &&
          bool(builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount()));
 }
 bool aggregate(const ModelExpression &e,Dialect dialect) {
@@ -371,7 +372,7 @@ class Semantics {
     if (e.routineResolved) return;
     const auto count=e.argumentCount();
     if (c.dialect == Dialect::PostgreSQL && op->name == "RANDOM" && count &&
-        (count != 2 || c.options.extension != SqlExtension::None)) {
+        (count != 2 || !usesCoreSqlGrammar(c.options.extension))) {
       report(e, "invalid argument count for RANDOM", DiagnosticCode::RoutineArgumentCount);
       return;
     }
@@ -680,7 +681,7 @@ class Semantics {
     if (layout.distribution == OlapDistribution::Random &&
         layout.key != OlapKeyKind::Unspecified && layout.key != OlapKeyKind::Duplicate)
       error(layout.distributionOrigin, "random distribution requires a DUPLICATE KEY table");
-    const bool doris = c.options.extension == SqlExtension::Doris;
+    const bool doris = isDorisGrammar(c.options.extension);
     if (doris && !layout.sortColumns.empty() && layout.key != OlapKeyKind::Unique)
       error(layout.sortOrigin, "Doris table ORDER BY requires UNIQUE KEY");
     if (d.definitions.empty()) return;
@@ -705,6 +706,39 @@ class Semantics {
                       return asciiUpper(key) == asciiUpper(column.name);
                     }))
       error(layout.keyOrigin, "Doris key columns must lead the table definition in the same order");
+  }
+  void oracleReturning(const ModelSelect &q) {
+    const bool mergeUpdatesOnly = q.kind == StatementKind::Merge && !q.mergeClauses.empty() &&
+        std::all_of(q.mergeClauses.begin(), q.mergeClauses.end(), [](const auto &clause) {
+          return clause.action == MergeAction::Update;
+        });
+    const bool allowAggregate = q.kind == StatementKind::Update || q.kind == StatementKind::Delete || mergeUpdatesOnly;
+    bool hasAggregate = false;
+    const ModelExpression *ungroupedColumn = nullptr;
+    for (const auto &projection : q.returning) {
+      walk(q, projection.expression, false, allowAggregate);
+      if (!allowAggregate) continue;
+      std::vector<ExprId> pending{projection.expression};
+      std::unordered_set<ExprId> visited;
+      while (!pending.empty()) {
+        checkExpressionBudget();
+        const auto id = pending.back();
+        pending.pop_back();
+        if (!visited.insert(id).second) continue;
+        const auto &value = expr(q, id);
+        if (aggregate(value, c.dialect)) {
+          hasAggregate = true;
+          if (value.distinct)
+            report(value, "Oracle RETURNING aggregate functions cannot use DISTINCT");
+          continue;
+        }
+        if (value.kind == ExprKind::Name && value.binding && value.binding->scope == q.id)
+          ungroupedColumn = &value;
+        pending.insert(pending.end(), value.operands.begin(), value.operands.end());
+      }
+    }
+    if (hasAggregate && ungroupedColumn)
+      report(*ungroupedColumn, "Oracle RETURNING cannot mix aggregate functions with ungrouped columns");
   }
   void walk(const ModelSelect &q, ExprId root, bool allowWindow,
             bool allowAggregate, std::string_view schemaClause = {}, bool rowLimit=false) {
@@ -1031,6 +1065,45 @@ public:
     scalar(ddl.predicate, "index predicates");
     for (const auto &option : ddl.sequenceOptions)
       scalar(option.second);
+    if (c.options.extension == SqlExtension::OceanBaseOracle && ddl.object == ObjectKind::Sequence)
+      validateOceanBaseSequence(q, ddl);
+  }
+  void validateOceanBaseSequence(const ModelSelect &q, const ModelDdl &ddl) {
+    struct Integer {
+      std::string_view magnitude;
+      bool negative;
+      SourceRange origin;
+
+      bool operator<(const Integer &other) const {
+        if (negative != other.negative) return negative;
+        if (magnitude.size() != other.magnitude.size())
+          return negative ? magnitude.size() > other.magnitude.size() : magnitude.size() < other.magnitude.size();
+        return negative ? magnitude > other.magnitude : magnitude < other.magnitude;
+      }
+    };
+    using Option = SequenceOptionKind;
+    std::optional<Integer> minimum, maximum, start;
+    for (const auto &[kind, id] : ddl.sequenceOptions) {
+      if (!id) continue;
+      const auto &argument = expr(q, id);
+      const bool signedNumber = argument.kind == ExprKind::Unary;
+      const auto &number = signedNumber ? expr(q, argument.operands.front()) : argument;
+      auto magnitude = std::string_view(number.value);
+      const auto first = magnitude.find_first_not_of('0');
+      magnitude = first == std::string_view::npos ? std::string_view{} : magnitude.substr(first);
+      const Integer value{magnitude, !magnitude.empty() && signedNumber && argument.value == "-", argument.origin};
+      if (kind == Option::Minimum) minimum = value;
+      if (kind == Option::Maximum) maximum = value;
+      if (kind == Option::Start) start = value;
+      if (kind == Option::Increment && magnitude.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin, "sequence increment cannot be zero");
+      if (kind == Option::Cache && (magnitude.empty() || value.negative))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin, "sequence cache size must be positive");
+    }
+    if (minimum && maximum && !(*minimum < *maximum))
+      c.report(DiagnosticCode::InvalidQueryShape, maximum->origin, "sequence MAXVALUE must be greater than MINVALUE");
+    else if (start && ((minimum && *start < *minimum) || (maximum && *maximum < *start)))
+      c.report(DiagnosticCode::InvalidQueryShape, start->origin, "sequence start must be within its explicit bounds");
   }
   void validateOracleDomainIndex(const ModelSelect &q, const ModelDdl &ddl) {
     const auto &index = *ddl.oracleDomainIndex;
@@ -1414,10 +1487,11 @@ public:
       if (q.clickHouseInterpolation)
         for (const auto &item : q.clickHouseInterpolation->items)
           walk(q, item.expression, false, false);
-      walk(q, q.mergeOn, false, false);
+      walk(q, q.mergeOn, false, false, c.dialect == Dialect::Db2 ? "Db2 MERGE ON" : "");
       for (const auto &clause : q.mergeClauses) {
         walk(q, clause.condition, false, false);
         walk(q, clause.deleteWhere, false, false);
+        if (clause.db2Signal) walk(q, clause.db2Signal->message, false, false);
         for (auto id : clause.values)
           walk(q, id, false, false);
         for (const auto &a : clause.assignments)
@@ -1520,8 +1594,11 @@ public:
           }
         }
       }
-      for (const auto &p : q.returning)
-        walk(q,p.expression,false,false,c.dialect==Dialect::SQLServer?"SQL Server OUTPUT":"");
+      if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
+        oracleReturning(q);
+      else
+        for (const auto &p : q.returning)
+          walk(q,p.expression,false,false,c.dialect==Dialect::SQLServer?"SQL Server OUTPUT":"");
       if (q.outputInto)
         for (const auto &p:q.outputInto->projections)
           walk(q,p.expression,false,false,"SQL Server OUTPUT");
@@ -1608,11 +1685,82 @@ void validateMySqlReadNesting(Compilation &c, const std::vector<QueryId> &bindin
                "this query exceeds MySQL's maximum of 63 nested SELECT levels");
   }
 }
+void validateTimescaleContinuousAggregates(Compilation &c) {
+  for (const auto &statement : c.model.queries) {
+    checkStop(c);
+    if (!statement.ddl || !statement.ddl->timescaleContinuousAggregate || !statement.source) continue;
+    const auto &query = c.model.at(statement.source - 1);
+    const auto isBucket = [&](ExprId id) {
+      const auto &value = query.expressions.at(id);
+      if (value.kind != ExprKind::Call || value.name.empty()) return false;
+      const auto name = asciiUpper(value.name.back());
+      return name == "TIME_BUCKET" || name == "TIME_BUCKET_NG";
+    };
+    std::set<std::string_view> bucketAliases;
+    for (const auto &projection : query.projections)
+      if (!projection.alias.empty() && isBucket(projection.expression))
+        bucketAliases.insert(projection.alias);
+    const bool bucket = std::any_of(query.groupBy.begin(), query.groupBy.end(), [&](const auto id) {
+      const auto &group = query.expressions.at(id);
+      if (group.outputColumn && *group.outputColumn < query.projections.size())
+        return isBucket(query.projections[*group.outputColumn].expression);
+      if (!group.binding && group.kind == ExprKind::Name && group.name.size() == 1)
+        return bucketAliases.count(group.name.front()) != 0;
+      return isBucket(id);
+    });
+    if (!bucket)
+      c.report(DiagnosticCode::InvalidQueryShape, statement.ddl->timescaleContinuousAggregate->origin,
+               "a TimescaleDB continuous aggregate needs a time bucket in GROUP BY");
+  }
+}
+void validateDoltHistoricalWrites(Compilation &c) {
+  for (const auto &statement : c.model.queries) {
+    checkStop(c);
+    if (!statement.targetTable || *statement.targetTable >= statement.tables.size()) continue;
+    const auto &target = statement.tables[*statement.targetTable];
+    if (target.doltRevision && !target.doltRevision->ignoredOnCte)
+      c.report(DiagnosticCode::InvalidQueryShape, target.doltRevision->origin,
+               "Dolt history is read-only");
+  }
+}
+void validateWarehouseQualify(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    if (!query.qualify) continue;
+    if (c.options.extension == SqlExtension::BigQuery && query.tables.empty()) {
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions[query.qualify].origin,
+               "BigQuery QUALIFY requires a FROM clause");
+      continue;
+    }
+    std::vector<ExprId> pending{query.qualify};
+    for (const auto &projection : query.projections) pending.push_back(projection.expression);
+    std::vector<bool> seen(query.expressions.size());
+    bool window = false;
+    while (!pending.empty()) {
+      checkStop(c);
+      const auto id = pending.back();
+      pending.pop_back();
+      if (!id || seen.at(id)) continue;
+      seen[id] = true;
+      const auto &expression = query.expressions[id];
+      if (expression.window) {
+        window = true;
+        break;
+      }
+      pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());
+    }
+    if (!window)
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions[query.qualify].origin,
+               "QUALIFY requires a window function in the SELECT list or predicate");
+  }
+}
 } // namespace
 void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingOrder) {
   Semantics(c).run();
   validateGroupingSemantics(c);
   validateMySqlReadNesting(c, bindingOrder);
+  if (c.options.extension == SqlExtension::TimescaleDb) validateTimescaleContinuousAggregates(c);
+  if (c.options.extension == SqlExtension::Dolt) validateDoltHistoricalWrites(c);
+  if (isWarehouseSql(c.dialect)) validateWarehouseQualify(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   validateCockroachHistoricalReads(c);
@@ -1625,7 +1773,7 @@ void validateTypedDialectSemantics(Compilation &c) {
   if (c.dialect == Dialect::SQLite) validateSqliteJsonWalks(c);
   if (c.dialect == Dialect::PostgreSQL) {
     validatePostgresJsonSemantics(c);
-    if (c.options.extension == SqlExtension::None) validatePostgresGeneratedColumns(c);
+    if (usesCoreSqlGrammar(c.options.extension)) validatePostgresGeneratedColumns(c);
   }
   if (c.dialect == Dialect::Oracle)
     for (const auto &query : c.model.queries) {

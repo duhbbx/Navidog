@@ -64,7 +64,7 @@ std::string_view postgresEventTriggerEventName(PgEventTriggerEvent event) {
 }
 
 bool Parser::postgresEventTriggerAhead() const {
-  if (context_.dialect != Dialect::PostgreSQL || context_.options.extension != SqlExtension::None)
+  if (context_.dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(context_.options.extension))
     return false;
   if (at("COMMENT")) return at("ON", 1) && at("EVENT", 2) && at("TRIGGER", 3);
   return (at("CREATE") || at("ALTER") || at("DROP")) && at("EVENT", 1) && at("TRIGGER", 2);

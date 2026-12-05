@@ -463,9 +463,10 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (profile == profiles_.cend()) return;
                 const bool duckDbChild = profile->driver == navidog::DatabaseKind::DuckDb &&
                     (node.kind == "column" || node.kind == "index");
-                const bool gaussChild = profile->driver == navidog::DatabaseKind::OpenGauss &&
+                const bool designerChild = (profile->driver == navidog::DatabaseKind::OpenGauss ||
+                    profile->driver == navidog::DatabaseKind::Firebird || navidog::isDistributedPostgres(profile->driver)) &&
                     QStringList{"column","index","primaryKey","foreignKey","check"}.contains(node.kind);
-                if (duckDbChild || gaussChild) {
+                if (duckDbChild || designerChild) {
                     editTableChild(item);
                 } else if (navidog::usesExtendedCatalog(profile->driver) ||
                            profile->driver == navidog::DatabaseKind::OpenGauss ||
@@ -708,11 +709,16 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             }
             if(saved && (result.applied || result.partial) && !result.dependentDrafts.isEmpty())
                 recoverPackageBodyDrafts(pane,result.dependentDrafts);
+            if(saved && result.applied && navidog::isSourceRelation(result.definition.node.kind)) {
+                for(int i=0;i<tabs_->count();++i)
+                    if(auto* data=qobject_cast<DataPane*>(tabs_->widget(i));data && data->matchesTable(pane->profileId,result.definition.node))
+                        data->invalidateTable();
+            }
             if (saved && result.applied) {
                 auto profileId = pane->profileId;
                 auto node = result.definition.node;
                 QTimer::singleShot(0, this, [this, profileId, node] {
-                    if (!service_.busy())
+                    if (node.kind=="view" || !service_.busy())
                         navigation_->refreshFolder(profileId, node,
                                                    navidog::isPackageObject(node.kind)?QString("packages"):node.kind + "s");
                 });
@@ -995,7 +1001,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                                 : navidog::previewSql(p, node),
                      id, node.database,
                      definition ? navidog::WorkspaceTabKind::Definition
-                                : navidog::WorkspaceTabKind::Preview);
+                                : navidog::WorkspaceTabKind::Preview, node.schema);
             if (navidog::isRedisFamily(p.driver))
                 currentPane()->setProperty("redisPreviewKey", node.key);
             tabs_->setTabText(tabs_->currentIndex(),
@@ -1123,7 +1129,7 @@ void MainWindow::openTableDesigner(QTreeWidgetItem *item, bool existing) {
         return;
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](auto p) { return p.id == id; });
-    if (it == profiles_.end() || (navidog::usesExtendedCatalog(it->driver) && it->driver != navidog::DatabaseKind::DuckDb) || navidog::isCommandDatabase(it->driver))
+    if (it == profiles_.end() || (navidog::usesExtendedCatalog(it->driver) && !navidog::hasExtendedTableDesigner(it->driver)) || navidog::isCommandDatabase(it->driver))
         return;
     if (existing)
         for (int i = 0; i < tabs_->count(); ++i)
@@ -2108,7 +2114,7 @@ void MainWindow::updateNodeActions() {
                  node.kind == "tableGroup" || node.kind == "table" ||
                  node.kind == "database");
     const bool writable = idle && p != profiles_.cend() && !p->readOnly &&
-                          (!navidog::usesExtendedCatalog(p->driver) || p->driver == navidog::DatabaseKind::DuckDb);
+                          (!navidog::usesExtendedCatalog(p->driver) || navidog::hasExtendedTableDesigner(p->driver));
     if (newTableAction_)
         newTableAction_->setEnabled(create && writable);
     if (alterTableAction_)

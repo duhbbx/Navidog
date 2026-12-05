@@ -1,0 +1,28 @@
+catalog generated <<DDL
+CREATE TABLE stock (id INT PRIMARY KEY, quantity INT DEFAULT 5,
+  virtual_qty INT GENERATED ALWAYS AS (quantity + 100) VIRTUAL,
+  stored_qty INT GENERATED ALWAYS AS (quantity + 200) STORED);
+CREATE TABLE history (previous_virtual INT, current_stored INT);
+DDL
+
+case mysql80-trigger-reads-generated-columns routine-valid version=8.0.36 catalog=generated <<SQL
+CREATE TRIGGER observe AFTER UPDATE ON stock FOR EACH ROW
+INSERT INTO history VALUES (OLD.virtual_qty, NEW.stored_qty);
+SQL
+
+case mysql84-trigger-reads-writes-transient-generated-columns routine-valid version=8.4.11 catalog=generated <<SQL
+CREATE TRIGGER adjust BEFORE UPDATE ON stock FOR EACH ROW
+BEGIN
+  SET @original = CONCAT(OLD.virtual_qty, ':', NEW.stored_qty);
+  SET NEW.virtual_qty = 99, NEW.stored_qty = 98;
+  SET @in_trigger = CONCAT(NEW.virtual_qty, ':', NEW.stored_qty);
+END;
+SQL
+
+case mysql84-trigger-default-keyword-rejected routine-error ExpectedToken version=8.4.11 catalog=generated <<SQL
+CREATE TRIGGER adjust BEFORE UPDATE ON stock FOR EACH ROW SET NEW.stored_qty = DEFAULT;
+SQL
+
+case mysql84-trigger-generated-after-remains-readonly routine-error InvalidQueryShape version=8.4.11 catalog=generated <<SQL
+CREATE TRIGGER adjust AFTER UPDATE ON stock FOR EACH ROW SET NEW.stored_qty = 98;
+SQL

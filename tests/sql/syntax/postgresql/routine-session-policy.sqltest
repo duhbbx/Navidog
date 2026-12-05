@@ -1,0 +1,147 @@
+catalog policy_stock <<DDL
+CREATE TABLE public.stock (amount integer, enabled boolean);
+DDL
+
+case session-default-rejects-ambiguity script-error AmbiguousColumn catalog=policy_stock <<SQL
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-prefers-variable script-valid catalog=policy_stock <<SQL
+SET plpgsql.variable_conflict TO 'USE_VARIABLE';
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-prefers-column script-valid catalog=policy_stock <<SQL
+SET "PlpGSql.Variable_Conflict" TO use_column;
+CREATE FUNCTION pick_amount(amount integer) RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; RETURN chosen; END $$;
+SQL
+
+case session-explicit-directive-overrides script-error AmbiguousColumn catalog=policy_stock <<SQL
+SET plpgsql.variable_conflict TO use_variable;
+DO $$
+#variable_conflict error
+DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-applies-only-in-plpgsql script-valid catalog=policy_stock <<SQL
+SET plpgsql.variable_conflict TO use_variable;
+CREATE FUNCTION pick_amount(amount integer) RETURNS integer LANGUAGE SQL
+  RETURN (SELECT amount FROM public.stock);
+SQL
+
+case session-names-without-catalog-fixture script-valid <<SCRIPT
+CREATE TABLE public.stock (amount integer);
+SET plpgsql.variable_conflict TO use_variable;
+CREATE FUNCTION pick_amount(amount integer) RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE chosen integer;
+BEGIN
+  -- Ordinary SQL comments remain part of the script.
+  SELECT amount INTO chosen FROM public.stock;
+  RETURN chosen;
+END $$;
+SCRIPT
+
+case session-set-commits script-valid catalog=policy_stock <<SQL
+BEGIN;
+SET SESSION plpgsql.variable_conflict TO use_variable;
+COMMIT;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-set-rolled-back script-error AmbiguousColumn catalog=policy_stock <<SQL
+BEGIN;
+SET plpgsql.variable_conflict TO use_column;
+ROLLBACK;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-local-policy-in-transaction script-valid catalog=policy_stock <<SQL
+BEGIN;
+SET LOCAL plpgsql.variable_conflict TO use_column;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+COMMIT;
+SQL
+
+case session-local-policy-ends-on-commit script-error AmbiguousColumn catalog=policy_stock <<SQL
+BEGIN;
+SET LOCAL plpgsql.variable_conflict TO use_variable;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+COMMIT;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-local-policy-preserves-session-set script-valid catalog=policy_stock <<SQL
+BEGIN;
+SET plpgsql.variable_conflict TO use_column;
+SET LOCAL plpgsql.variable_conflict TO error;
+COMMIT;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-rollback-to-savepoint script-valid catalog=policy_stock <<SQL
+BEGIN;
+SET LOCAL plpgsql.variable_conflict TO use_variable;
+SAVEPOINT stable_settings;
+SET plpgsql.variable_conflict TO error;
+ROLLBACK TO SAVEPOINT stable_settings;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+ROLLBACK;
+SQL
+
+case session-local-outside-transaction script-error AmbiguousColumn catalog=policy_stock <<SQL
+SET LOCAL plpgsql.variable_conflict TO use_variable;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-reset-specific script-error AmbiguousColumn catalog=policy_stock <<SQL
+SET plpgsql.variable_conflict TO use_column;
+RESET plpgsql.variable_conflict;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-set-default script-error AmbiguousColumn catalog=policy_stock <<SQL
+SET plpgsql.variable_conflict TO use_column;
+SET plpgsql.variable_conflict TO DEFAULT;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-reset-all script-error AmbiguousColumn catalog=policy_stock <<SQL
+SET plpgsql.variable_conflict TO use_column;
+RESET ALL;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-show-has-no-side-effects script-valid catalog=policy_stock <<SQL
+SET plpgsql.variable_conflict TO use_column;
+SHOW plpgsql.variable_conflict;
+DO $$ DECLARE amount integer; chosen integer;
+BEGIN SELECT amount INTO chosen FROM public.stock; END $$;
+SQL
+
+case session-unknown-policy-value semantic-error InvalidQueryShape <<SQL
+SET plpgsql.variable_conflict TO 'prefer_variable';
+SQL
+
+case session-multiple-policy-values semantic-error InvalidQueryShape <<SQL
+SET plpgsql.variable_conflict TO use_column, use_variable;
+SQL
+
+case session-numeric-policy-value semantic-error InvalidQueryShape <<SQL
+SET plpgsql.variable_conflict TO 1;
+SQL

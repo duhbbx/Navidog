@@ -4,7 +4,7 @@
 
 namespace navidog::sql::compiler {
 bool Parser::postgresForeignDataAhead() const {
-  if (context_.dialect != Dialect::PostgreSQL || context_.options.extension != SqlExtension::None)
+  if (context_.dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(context_.options.extension))
     return false;
   if (at("IMPORT")) return at("FOREIGN", 1) && at("SCHEMA", 2);
   return (at("CREATE") || at("ALTER") || at("DROP")) &&

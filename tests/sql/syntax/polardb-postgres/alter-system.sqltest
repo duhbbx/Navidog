@@ -1,0 +1,61 @@
+case cluster-force-reload-set valid version=17 <<SQL
+ALTER SYSTEM FOR CLUSTER RELOAD FORCE SET statement_timeout TO '2900ms';
+SQL
+
+case cluster-force-reload-reset valid version=17 <<SQL
+ALTER SYSTEM FOR CLUSTER RELOAD FORCE RESET statement_timeout;
+SQL
+
+case cluster-scope-without-reload valid version=15 <<SQL
+ALTER SYSTEM FOR CLUSTER SET search_path = tenant1, public;
+SQL
+
+case reload-applies-to-node valid version=17 <<SQL
+ALTER SYSTEM RELOAD SET statement_timeout TO '2400ms';
+SQL
+
+case force-is-independent valid version=17 <<SQL
+ALTER SYSTEM FORCE SET work_mem TO '16MB';
+SQL
+
+case cluster-reset-all valid version=17 <<SQL
+ALTER SYSTEM FOR CLUSTER RESET ALL;
+SQL
+
+case older-version-rejects-vendor-options syntax-error UnsupportedVersion version=11 <<SQL
+ALTER SYSTEM FOR CLUSTER SET work_mem TO '16MB';
+SQL
+
+case older-version-allows-plain-command valid version=11 <<SQL
+ALTER SYSTEM SET work_mem TO '16MB';
+SQL
+
+case cluster-option-must-precede-reload syntax-error ExpectedToken version=17 <<SQL
+ALTER SYSTEM RELOAD FOR CLUSTER RESET work_mem;
+SQL
+
+case force-must-follow-reload syntax-error ExpectedToken version=17 <<SQL
+ALTER SYSTEM FORCE RELOAD RESET work_mem;
+SQL
+
+case cluster-keyword-required syntax-error ExpectedToken version=17 <<SQL
+ALTER SYSTEM FOR DATABASE RESET work_mem;
+SQL
+
+case cluster-command-outside-transaction script-error InvalidQueryShape version=17 <<SQL
+BEGIN;
+ALTER SYSTEM FOR CLUSTER RELOAD RESET work_mem;
+ROLLBACK;
+SQL
+
+case persisted-policy-does-not-replace-session-policy script-error InvalidQueryShape version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO off;
+ALTER SYSTEM FOR CLUSTER RELOAD FORCE SET polar_enable_skip_partition_constraint_check TO on;
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case persisted-reset-does-not-clear-session-settings script-error InvalidQueryShape version=17 <<SQL
+SET polar_enable_skip_partition_constraint_check TO off;
+ALTER SYSTEM RESET ALL;
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL

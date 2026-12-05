@@ -1,0 +1,107 @@
+case declare-oracle-varray-on-legacy-version routine-valid version=19 <<SQL
+DECLARE
+  TYPE labels_type IS VARYING ARRAY(9) OF VARCHAR2(20) NOT NULL;
+  labels labels_type := labels_type('first', 'second');
+BEGIN NULL; END;
+SQL
+
+case declare-oracle-nested-table-and-indexed-table routine-valid version=19 <<SQL
+DECLARE
+  TYPE amounts_type IS TABLE OF NUMBER(12, 4);
+  TYPE lookup_type IS TABLE OF NUMBER NOT NULL INDEX BY VARCHAR2(20);
+  amounts amounts_type := amounts_type(10, 20);
+  lookup lookup_type := lookup_type();
+BEGIN NULL; END;
+SQL
+
+case local-collection-retains-key-and-value-shape routine-valid version=23 <<SQL
+DECLARE
+  TYPE price_list IS VARRAY(5) OF NUMBER(8,2) NOT NULL;
+  prices price_list := price_list(10,20);
+  TYPE catalog_type IS TABLE OF VARCHAR2(20) INDEX BY VARCHAR2(10);
+  names catalog_type;
+  total NUMBER := 0;
+BEGIN
+  FOR k, v IN REVERSE PAIRS OF prices LOOP total := total + k*v; END LOOP;
+  FOR k, v IN PAIRS OF names LOOP NULL; END LOOP;
+END;
+SQL
+
+case local-record-valued-collection routine-valid version=21 <<SQL
+DECLARE
+  TYPE entry IS RECORD (cost NUMBER);
+  TYPE ledger IS TABLE OF entry;
+  purchases ledger := ledger(entry(cost => 12), entry(cost => 20));
+  total NUMBER := 0;
+BEGIN
+  FOR item IN VALUES OF purchases LOOP total := total + item.cost; END LOOP;
+END;
+SQL
+
+case anchored-index-type-resolves-on-body routine-valid version=21 <<SQL
+DECLARE
+  index_template PLS_INTEGER;
+  TYPE counts_type IS TABLE OF NUMBER INDEX BY index_template%TYPE;
+  counts counts_type;
+BEGIN FOR k, v IN PAIRS OF counts LOOP NULL; END LOOP; END;
+SQL
+
+case anchored-varchar-key-type routine-valid version=21 <<SQL
+DECLARE
+  index_template VARCHAR2(15);
+  TYPE counts_type IS TABLE OF NUMBER INDEX BY index_template%TYPE;
+  counts counts_type := counts_type();
+BEGIN FOR k, v IN PAIRS OF counts LOOP NULL; END LOOP; END;
+SQL
+
+case local-collection-constructor-provides-loop-type routine-valid version=21 <<SQL
+DECLARE TYPE collection_type IS TABLE OF DATE;
+BEGIN FOR v IN VALUES OF collection_type(DATE '2026-01-01') LOOP NULL; END LOOP; END;
+SQL
+
+case local-collection-index-detects-incompatible-anchor routine-error InvalidQueryShape version=21 <<SQL
+DECLARE
+  index_template NUMBER;
+  TYPE counts_type IS TABLE OF NUMBER INDEX BY index_template%TYPE;
+BEGIN NULL; END;
+SQL
+
+case local-collections-use-nominal-types routine-error InvalidQueryShape version=21 <<SQL
+DECLARE
+  TYPE one_type IS TABLE OF NUMBER;
+  TYPE other_type IS TABLE OF NUMBER;
+  item one_type := other_type(1,2);
+BEGIN NULL; END;
+SQL
+
+case local-collection-rejects-cursor-elements routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE cursor_list IS TABLE OF SYS_REFCURSOR; BEGIN NULL; END;
+SQL
+
+case local-collection-keeps-type-declaration-scope routine-valid version=21 <<SQL
+<<outer_block>>
+DECLARE
+  TYPE entries_type IS TABLE OF NUMBER;
+  entries entries_type := entries_type(1,2,3);
+BEGIN
+  DECLARE
+    TYPE entries_type IS TABLE OF VARCHAR2(10);
+    local_entries entries_type := entries_type('one');
+  BEGIN
+    FOR v IN VALUES OF local_entries LOOP NULL; END LOOP;
+    FOR v IN VALUES OF outer_block.entries LOOP NULL; END LOOP;
+  END;
+END outer_block;
+SQL
+
+case local-varray-rejects-zero-size routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE labels_type IS VARRAY(0) OF NUMBER; BEGIN NULL; END;
+SQL
+
+case local-varray-rejects-out-of-range-size routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE labels_type IS VARRAY(2147483648) OF NUMBER; BEGIN NULL; END;
+SQL
+
+case local-collection-disallows-number-index routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE mapped_values IS TABLE OF NUMBER INDEX BY NUMBER; BEGIN NULL; END;
+SQL

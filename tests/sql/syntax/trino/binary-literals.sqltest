@@ -1,0 +1,35 @@
+case trino-ascii-whitespace-in-binary valid version=376 <<SQL
+SELECT X'00 FF	AB
+CD', X'';
+SQL
+
+case trino-modern-unicode-whitespace valid version=377 <<SQL
+SELECT X'AA BB CC DD　EE';
+SQL
+
+case trino-modern-whitespace-version syntax-error UnsupportedVersion version=376 <<SQL
+SELECT X'AA BB';
+SQL
+
+case trino-zero-width-space-is-not-whitespace syntax-error ExpectedToken <<SQL
+SELECT X'AA​BB';
+SQL
+
+case trino-binary-requires-even-digits syntax-error ExpectedToken <<SQL
+SELECT X'AA F';
+SQL
+
+case trino-native-varbinary-has-no-length semantic-error InvalidQueryShape <<SQL
+SELECT CAST(X'AA' AS VARBINARY(1));
+SQL
+
+case trino-unnest-binary-array-with-null valid <<SQL
+SELECT u.b, u.pos
+FROM UNNEST(ARRAY[X'00FF',NULL,X'']) WITH ORDINALITY AS u(b,pos)
+ORDER BY u.pos;
+SQL
+
+case trino-unnest-typed-binary-array valid <<SQL
+SELECT u.b, u.n
+FROM UNNEST(CAST(ARRAY[X'AABB', X'00'] AS ARRAY(VARBINARY)), CAST(NULL AS ARRAY(VARBINARY))) AS u(b,n);
+SQL

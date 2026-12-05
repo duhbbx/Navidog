@@ -357,17 +357,19 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                          this, [this, item] { showNamespaceProperties(item); });
       added->setObjectName("contextNamespaceProperties");
       break;
-    case A::NewQuery:
-      added = menu.addAction("新建查询", this, [this, item, driver] {
-        auto n = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
-        const auto draft = driver == navidog::DatabaseKind::MongoDb && n.kind == "mongoCollection"
-            ? navidog::mongoCatalogCommand("find", n.object) : QString{};
-        newQuery(draft, item->data(0, Qt::UserRole).toString(), n.database,
-                 navidog::WorkspaceTabKind::Query, n.schema);
+    case A::NewQuery: {
+      const auto draft = navidog::isSourceRelation(node.kind) && profile!=profiles_.cend()
+          ? "SELECT * FROM "+navidog::tableQualifiedName(*profile,node)+";"
+          : driver==navidog::DatabaseKind::MongoDb && node.kind=="mongoCollection"
+              ? navidog::mongoCatalogCommand("find",node.object) : QString{};
+      added = menu.addAction("新建查询", this, [this,id,node,draft] {
+        newQuery(draft,id,node.database,navidog::WorkspaceTabKind::Query,node.schema);
       });
+      added->setObjectName("contextNewQuery");
       added->setShortcut(QKeySequence("Ctrl+Y"));
       added->setShortcutVisibleInContextMenu(true);
       break;
+    }
     case A::NewTableChild:
     case A::EditTableChild:
     case A::DeleteTableChild:

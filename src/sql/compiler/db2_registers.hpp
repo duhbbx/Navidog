@@ -20,6 +20,7 @@ inline constexpr Db2Register db2Registers[] = {
     {"CURRENT PATH", "CURRENT_PATH", TypeFamily::VarCharacter, 2048},
     {"CURRENT PACKAGE PATH", "", TypeFamily::VarCharacter, 4096},
     {"CURRENT ISOLATION", "", TypeFamily::Character, 2},
+    {"CURRENT LOCK TIMEOUT", "", TypeFamily::Integer, 32},
     {"CURRENT MEMBER", "", TypeFamily::Integer, 32},
     {"CURRENT USER", "CURRENT_USER", TypeFamily::VarCharacter, 128},
     {"USER", "", TypeFamily::VarCharacter, 128},
@@ -50,6 +51,10 @@ inline bool db2SchemaHostVariable(std::string_view name) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
            (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 128;
   });
+}
+inline bool db2ExplainStatementKind(StatementKind kind) {
+  return kind == StatementKind::Select || kind == StatementKind::Insert || kind == StatementKind::Update ||
+         kind == StatementKind::Delete || kind == StatementKind::Merge || kind == StatementKind::Call;
 }
 inline constexpr std::string_view db2SystemPath[] = {"SYSIBM", "SYSFUN", "SYSPROC", "SYSIBMADM", "SYSHADOOP"};
 inline bool db2PathContains(const std::vector<std::string> &path, std::string_view schema) {

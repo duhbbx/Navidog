@@ -21,6 +21,14 @@ protected:
   int precedence(std::string_view op) const override;
   bool contextualIdentifier(std::string_view word) const override { return word=="QUICK"; }
 };
+class DoltParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  void lockingRead(SelectStatement &) override;
+  void tableRevision(TableSource &, bool readable) override;
+};
 class PostgreSQLParser : public Parser {
 public:
   using Parser::Parser;
@@ -79,6 +87,13 @@ public:
 
 private:
   std::pair<std::string, int> binaryOperator() const override;
+};
+class TimescaleDbParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  void materializedViewOptions(DdlSyntax &) override;
 };
 class OpenGaussParser final : public PostgreSQLParser {
 public:
@@ -164,11 +179,45 @@ public:
 private:
   void validateDialectStatement(const Statement &) override;
 };
+class WarehouseSqlParser : public Parser {
+public:
+  using Parser::Parser;
+
+protected:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  void validateDialectStatement(const Statement &) override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  ExprId specializedValue() override;
+  bool nullOrdering() const override { return true; }
+};
+class SparkSqlParser final : public WarehouseSqlParser {
+public:
+  using WarehouseSqlParser::WarehouseSqlParser;
+
+private:
+  bool nameToken() const override;
+  void queryTail(SelectStatement &) override;
+  std::pair<std::string, int> binaryOperator() const override;
+};
+class GoogleSqlParser final : public WarehouseSqlParser {
+public:
+  using WarehouseSqlParser::WarehouseSqlParser;
+
+private:
+  bool nameToken() const override;
+  void pagination(SelectStatement &) override;
+  void tableRevision(TableSource &, bool) override;
+};
 class FirebirdParser final : public Parser {
 public:
   using Parser::Parser;
 
 private:
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  bool sessionStatementAhead() const override;
+  Statement sessionStatement() override;
+  std::shared_ptr<const FirebirdLiteralCharset> literalCharset();
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
   bool callAhead() const override { return at("CALL") || (at("EXECUTE") && at("PROCEDURE", 1)); }
@@ -197,11 +246,14 @@ public:
 private:
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
+  bool dialectExplainAhead() const override { return at("EXPLAIN"); }
+  Statement dialectExplain() override;
   void writeStatementTail(Statement &) override;
   void pagination(SelectStatement &) override;
   std::optional<Db2Isolation> isolationLevel();
   Statement setIsolation();
   Statement setPath();
+  Statement setLockTimeout();
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }
   bool nameToken() const override;
@@ -215,6 +267,7 @@ public:
   using Parser::Parser;
 
 private:
+  ExprId postfix(ExprId base) override;
   bool privilegeStatementAhead() const override;
   Statement privilegeStatement() override;
   bool nameToken() const override;
@@ -241,6 +294,7 @@ public:
   using OracleParser::OracleParser;
 
 private:
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
   DmlGrammar dmlGrammar() const override;
   bool dialectExplainAhead() const override;
   Statement dialectExplain() override { return oceanBaseExplain(); }
@@ -265,7 +319,7 @@ private:
   Statement dialectExplain() override;
   ExprId limitValue() override;
 };
-class SQLiteParser final : public Parser {
+class SQLiteParser : public Parser {
 public:
   using Parser::Parser;
 
@@ -279,6 +333,13 @@ private:
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;
+};
+class CloudflareD1Parser final : public SQLiteParser {
+public:
+  using SQLiteParser::SQLiteParser;
+
+private:
+  void validateDialectStatement(const Statement &) override;
 };
 class SQLServerParser final : public Parser {
 public:
@@ -310,7 +371,6 @@ public:
   explicit MariaDBParser(Compilation &);
 private:
   ExprId specializedValue() override;
-  ExprId sequenceIntegerLiteral(bool allowSign);
   void sequenceOptions(DdlSyntax &, bool alter) override;
   DmlGrammar dmlGrammar() const override;
   int precedence(std::string_view op) const override;

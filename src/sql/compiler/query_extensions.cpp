@@ -304,6 +304,7 @@ QueryId Parser::nestedQuery() {
 bool Parser::namedWindowsAllowed() const {
   return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
          context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Firebird ||
+         context_.options.extension == SqlExtension::BigQuery ||
          (context_.dialect == Dialect::Trino && context_.options.extension != SqlExtension::PrestoSql) ||
          dmlGrammar().mysql ||
          featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
@@ -322,7 +323,8 @@ std::string Parser::windowName(const NamePart &part) const {
       context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
   const bool sqlServerIgnoreCase = context_.dialect == Dialect::SQLServer &&
       !context_.options.sqlServerCaseSensitiveIdentifiers.value_or(false);
-  if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite || sqlServerIgnoreCase)
+  if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite || sqlServerIgnoreCase ||
+      context_.options.extension == SqlExtension::BigQuery)
     for (auto &c : value)
       if (c >= 'A' && c <= 'Z')
         c += 32;
@@ -919,6 +921,35 @@ bool Parser::queryAhead(std::size_t ahead) const {
          (context_.options.extension == SqlExtension::DuckDb && at("FROM", ahead)) || tableQueryAhead(ahead) ||
          valuesQueryAhead(ahead);
 }
+bool Parser::mysqlParenthesizedScalarQueryAhead() {
+  if (context_.dialect != Dialect::MySQL || context_.options.extension != SqlExtension::None ||
+      !at("(") || !queryAhead(1))
+    return false;
+  if (mysqlClosingParens_.empty()) mysqlClosingParens_.resize(tokens_.size());
+  if (!mysqlClosingParens_[cursor_]) {
+    std::vector<std::size_t> openings;
+    for (auto index = cursor_; index < tokens_.size(); ++index) {
+      if ((index & 255u) == 0) checkStop(context_);
+      const auto ahead = index - cursor_;
+      if (tokens_[index].kind == TokenKind::End || at(";", ahead)) break;
+      if (at("(", ahead)) {
+        if (const auto end = mysqlClosingParens_[index]; end && end < tokens_.size()) index = end;
+        else openings.push_back(index);
+      } else if (at(")", ahead)) {
+        mysqlClosingParens_[openings.back()] = index;
+        openings.pop_back();
+        if (openings.empty()) break;
+      }
+    }
+    for (const auto open : openings) mysqlClosingParens_[open] = tokens_.size();
+  }
+  const auto end = mysqlClosingParens_[cursor_];
+  if (end >= tokens_.size()) return false;
+  const auto next = end + 1 - cursor_;
+  // An arithmetic or row expression can also begin with a nested SELECT.
+  return at("ORDER", next) || at("LIMIT", next) || at("UNION", next) || at("INTERSECT", next) ||
+      at("EXCEPT", next) || at("FOR", next) || at("LOCK", next);
+}
 bool Parser::tableQueryAhead(std::size_t ahead) const {
   return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::MySQL ||
           context_.dialect == Dialect::H2 || context_.dialect == Dialect::Trino) && at("TABLE", ahead);
@@ -935,7 +966,7 @@ int Parser::setPrecedence() const {
     return 10;
   return 0;
 }
-Statement Parser::setTail(Statement left, int minimum) {
+Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, std::size_t mySqlCteBase) {
   while (setPrecedence() && setPrecedence() >= minimum) {
     const auto precedence = setPrecedence();
     const auto token = take();
@@ -947,8 +978,8 @@ Statement Parser::setTail(Statement left, int minimum) {
       context_.report(code, token.range, std::move(message));
       throw ParseFailure{};
     };
-    if (left.mysqlFileOutput)
-      indicate("file output belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
+    if (left.mysqlFileOutput || left.mysqlSelectInto)
+      indicate("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (dialect == Dialect::Firebird && op != "UNION")
       indicate("Firebird set queries support UNION only", DiagnosticCode::ExpectedToken);
     if (op == "MINUS" && dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase)
@@ -1004,20 +1035,29 @@ Statement Parser::setTail(Statement left, int minimum) {
         fail("SQLite set operands require a SELECT/derived-query wrapper, not "
              "direct parentheses",
              DiagnosticCode::UnsupportedSyntax);
-      right = select(true);
+      right = select(true, false, false, mysqlOuterResult, mySqlCteBase);
+      if ((right.mysqlSelectInto && right.mysqlSelectInto->placement != MySqlIntoPlacement::Projection) ||
+          (right.mysqlFileOutput && right.mysqlFileOutput->placement != MySqlIntoPlacement::Projection)) {
+        const auto origin = right.mysqlSelectInto ? right.mysqlSelectInto->origin : right.mysqlFileOutput->origin;
+        context_.report(DiagnosticCode::InvalidQueryShape, origin,
+                        "a trailing INTO belongs outside the parenthesized set operand");
+        throw ParseFailure{};
+      }
       expect(")");
     } else {
       if (!at("SELECT") && !tableQueryAhead() && !valuesQueryAhead())
         fail("expected query operand after set operator");
-      right = select(false, true, true);
+      right = select(false, true, true, false, mySqlCteBase);
     }
-    if (right.mysqlFileOutput && setPrecedence())
-      fail("file output belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
+    if ((right.mysqlFileOutput || right.mysqlSelectInto) && setPrecedence())
+      fail("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (setPrecedence() > precedence)
-      right = setTail(std::move(right), precedence + 1);
+      right = setTail(std::move(right), precedence + 1, mysqlOuterResult, mySqlCteBase);
     Statement parent;
     parent.kind = StatementKind::Select;
     parent.range = {left.range.begin, right.range.end};
+    parent.mysqlSelectInto = std::move(right.mysqlSelectInto);
+    parent.mysqlFileOutput = std::move(right.mysqlFileOutput);
     SetOperation set;
     set.kind = kind;
     set.all = all;

@@ -1,0 +1,121 @@
+case explicit-time-zone-literal valid version=4.0 <<SQL
+SELECT TIME '12:00:00 America/New_York', TIMESTAMP '2026-07-10 12:00:00 America/New_York'
+FROM RDB$DATABASE;
+SQL
+
+case offsets-and-date-only-timestamp valid <<SQL
+SELECT TIME '12:34+01:02', TIMESTAMP '2026-12-04-14:00',
+       TIMESTAMP '4 DEC 2026 UTC', TIMESTAMP '2026-12-04UTC'
+FROM RDB$DATABASE;
+SQL
+
+case named-zones-with-offset-text valid <<SQL
+SELECT TIME '12:00 PST8PDT', TIMESTAMP '2026-12-04 06:30 Etc/GMT+4' FROM RDB$DATABASE;
+SQL
+
+case modern-regional-date-spellings valid <<SQL
+SELECT DATE '10.7.2026', DATE 'July-10-2026', DATE '4 DEC 2026', DATE '07/10/26',
+       DATE '2026 07 10', DATE '2024-02-29', DATE '0001-01-01', DATE '9999-12-31'
+FROM RDB$DATABASE;
+SQL
+
+case omitted-year-is-resolved-on-server valid <<SQL
+SELECT DATE 'Feb 29', DATE '29.02', DATE '12-04-', DATE '12-04' FROM RDB$DATABASE;
+SQL
+
+case firebird-fraction-spellings valid <<SQL
+SELECT TIME '12:34.5678', TIME '12:34:56:7890', TIME '1 : 2 : 3.4',
+       TIME '12:34:', TIME '12:34.'
+FROM RDB$DATABASE;
+SQL
+
+case timezone-literal-in-psql routine-valid <<SQL
+EXECUTE BLOCK RETURNS (value_with_zone TIMESTAMP WITH TIME ZONE)
+AS
+BEGIN
+  value_with_zone = TIMESTAMP '2026-07-10 12:00:00 America/New_York';
+  SUSPEND;
+END
+SQL
+
+case time-with-zone-keywords-belong-to-casts syntax-error ExpectedToken <<SQL
+SELECT TIME WITH TIME ZONE '12:00 UTC' FROM RDB$DATABASE;
+SQL
+
+case invalid-leap-day semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2023-02-29' FROM RDB$DATABASE;
+SQL
+
+case invalid-calendar-year semantic-error InvalidQueryShape <<SQL
+SELECT DATE '0000-01-01' FROM RDB$DATABASE;
+SQL
+
+case invalid-calendar-day semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2026-04-31' FROM RDB$DATABASE;
+SQL
+
+case no-clock-or-zone-on-date semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2026-12-04 UTC' FROM RDB$DATABASE;
+SQL
+
+case cannot-mix-modern-date-separators semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2026/12-04' FROM RDB$DATABASE;
+SQL
+
+case modern-time-requires-minute semantic-error InvalidQueryShape <<SQL
+SELECT TIME '12:' FROM RDB$DATABASE;
+SQL
+
+case modern-time-minute-width semantic-error InvalidQueryShape <<SQL
+SELECT TIME '12:060' FROM RDB$DATABASE;
+SQL
+
+case hours-have-ordinary-clock-range semantic-error InvalidQueryShape <<SQL
+SELECT TIME '24:00' FROM RDB$DATABASE;
+SQL
+
+case firebird-no-leap-second semantic-error InvalidQueryShape <<SQL
+SELECT TIME '23:59:60' FROM RDB$DATABASE;
+SQL
+
+case firebird-fraction-limit semantic-error InvalidQueryShape <<SQL
+SELECT TIME '12:34:56.12345' FROM RDB$DATABASE;
+SQL
+
+case firebird-offset-limit semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2026-07-10 12:00:00+14:01' FROM RDB$DATABASE;
+SQL
+
+case firebird-iso-z-in-literal semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2026-07-10 12:00:00Z' FROM RDB$DATABASE;
+SQL
+
+case firebird-iso-t-in-literal semantic-error InvalidQueryShape <<SQL
+SELECT TIMESTAMP '2026-07-10T12:00:00' FROM RDB$DATABASE;
+SQL
+
+case pre-firebird4-relative-literals valid version=3.0.13 <<SQL
+SELECT DATE 'TODAY', TIMESTAMP 'YESTERDAY', TIME 'NOW' FROM RDB$DATABASE;
+SQL
+
+case modern-firebird-retired-relative-literals semantic-error UnsupportedVersion version=5.0.4 <<SQL
+SELECT TIMESTAMP 'NOW' FROM RDB$DATABASE;
+SQL
+
+case modern-cast-allows-relative-text valid version=5.0.4 <<SQL
+SELECT CAST('NOW' AS TIMESTAMP), CAST('TODAY' AS DATE) FROM RDB$DATABASE;
+SQL
+
+case firebird3-zone-literal-version semantic-error UnsupportedVersion version=3.0.13 <<SQL
+SELECT TIMESTAMP '2026-07-10 12:00:00 America/New_York' FROM RDB$DATABASE;
+SQL
+
+case legacy-separators-allowed valid version=3.0.13 <<SQL
+SELECT DATE '2026/12-04', TIME '12-14:00', TIME '12:34-14:00', TIME '12:34.01',
+       TIMESTAMP '2026-12-04-14:00'
+FROM RDB$DATABASE;
+SQL
+
+case legacy-time-fraction-needs-seconds semantic-error InvalidQueryShape version=3.0.13 <<SQL
+SELECT TIME '12:34.5678' FROM RDB$DATABASE;
+SQL

@@ -181,12 +181,12 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
         if (profile.driver == DatabaseKind::OpenGauss && parent.kind == "table")
             add("constraints", "约束");
-        if ((profile.driver == DatabaseKind::H2 || profile.driver == DatabaseKind::OpenGauss) && parent.kind == "table") {
+        if (hasJdbcTableObjects(profile.driver) && parent.kind == "table") {
             add("indexes", "索引");
             add("foreignKeys", "外键");
             add("checks", "检查");
         }
-    } else if ((profile.driver == DatabaseKind::H2 || profile.driver == DatabaseKind::OpenGauss) &&
+    } else if (hasJdbcTableObjects(profile.driver) &&
                (parent.kind == "indexes" || parent.kind == "foreignKeys" || parent.kind == "checks")) {
         const auto table = readTableDefinition(db, profile, parent, cancel);
         const auto kind = parent.kind == "indexes" ? TableObjectKind::Index :

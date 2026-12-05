@@ -1,0 +1,41 @@
+catalog warehouse <<SQL
+CREATE TABLE STOCK (ID NUMBER PRIMARY KEY, AMOUNT NUMBER(16,4), CODE VARCHAR2(24 CHAR), NOTE VARCHAR2(80));
+SQL
+
+case create-with-typed-columns valid version=4.3.5.5 <<SQL
+CREATE TABLE sales.stock (id NUMBER PRIMARY KEY, code VARCHAR2(40 CHAR),
+  unit_cost NUMBER(18,4) DEFAULT 0 NOT NULL, updated_at TIMESTAMP(6));
+SQL
+
+case add-column-and-constraint valid catalog=warehouse version=4.3.5.5 <<SQL
+ALTER TABLE stock ADD (tax NUMBER(18,4) DEFAULT 0, CONSTRAINT valid_stock CHECK (amount >= 0));
+SQL
+
+case widen-multiple-columns valid catalog=warehouse version=4.3.5.5 <<SQL
+ALTER TABLE stock MODIFY (amount NUMBER(18,4), code VARCHAR2(80 CHAR));
+SQL
+
+case rename-column valid catalog=warehouse version=4.3.5.5 <<SQL
+ALTER TABLE stock RENAME COLUMN code TO sku;
+SQL
+
+case drop-grouped-columns valid catalog=warehouse version=4.3.5.5 <<SQL
+ALTER TABLE stock DROP (amount, note);
+SQL
+
+case drop-column-keyword-with-group valid catalog=warehouse version=4.3.5.5 <<SQL
+ALTER TABLE stock DROP COLUMN (amount, note);
+SQL
+
+case drop-group-trailing-comma syntax-error ExpectedToken version=4.3.5.5 <<SQL
+ALTER TABLE stock DROP COLUMN (note,);
+SQL
+
+case removed-column-not-visible semantic-error UnknownColumn catalog=warehouse version=4.3.5.5 <<SQL
+ALTER TABLE stock DROP COLUMN (amount, note);
+SELECT amount FROM stock;
+SQL
+
+case missing-drop-column semantic-error UnknownColumn catalog=warehouse version=4.3.5.5 <<SQL
+ALTER TABLE stock DROP COLUMN (amount, missing);
+SQL

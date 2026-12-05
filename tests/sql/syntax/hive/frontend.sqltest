@@ -1,0 +1,21 @@
+catalog events <<SQL
+CREATE TABLE events(id BIGINT, label STRING);
+SQL
+case partitioned-sort valid version=4.0 catalog=events <<SQL
+SELECT id FROM events DISTRIBUTE BY id SORT BY label DESC;
+SQL
+case nested-query valid <<SQL
+SELECT p.id FROM (SELECT 2 AS id UNION ALL SELECT 1 AS id) p DISTRIBUTE BY p.id SORT BY p.id DESC;
+SQL
+case cluster-and-sort-conflict syntax-error InvalidQueryShape <<SQL
+SELECT 1 AS id CLUSTER BY id SORT BY id;
+SQL
+case table-insert valid catalog=events <<SQL
+INSERT INTO events SELECT 42, 'value';
+SQL
+case collection-types valid <<SQL
+CREATE TABLE events(id BIGINT, labels ARRAY<STRING>, attributes MAP<STRING,STRING>, record STRUCT<code:INT,label:STRING>);
+SQL
+case unknown-local-sort-key semantic-error UnknownColumn catalog=events <<SQL
+SELECT id FROM events SORT BY typo;
+SQL

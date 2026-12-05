@@ -7,6 +7,21 @@ SELECT x.n, x.label, x.pos
 FROM UNNEST(ARRAY[2,5], ARRAY['a','b','c']) WITH ORDINALITY AS x(n, label, pos);
 SQL
 
+case scalar-array-zip-boolean-and-null valid <<SQL
+SELECT u.n,u.flag,u.pos FROM UNNEST(ARRAY[2,NULL,5],ARRAY[TRUE,FALSE,TRUE,FALSE])
+WITH ORDINALITY AS u(n,flag,pos) ORDER BY u.pos;
+SQL
+
+case scalar-array-zip-typed-empty-and-null valid <<SQL
+SELECT u.n,u.m FROM UNNEST(CAST(NULL AS ARRAY(SMALLINT)),CAST(ARRAY[] AS ARRAY(BIGINT))) AS u(n,m);
+SQL
+
+case scalar-array-left-join-construction valid <<SQL
+SELECT v.k,u.n,u.pos FROM (VALUES (1),(2)) AS v(k)
+LEFT JOIN UNNEST(ARRAY[v.k,NULL]) WITH ORDINALITY AS u(n,pos) ON TRUE
+ORDER BY v.k,u.pos;
+SQL
+
 case named-row-outputs valid <<SQL
 SELECT u.id, u.label
 FROM UNNEST(ARRAY[CAST(ROW(3, 'active') AS ROW(id BIGINT, label VARCHAR))]) AS u;

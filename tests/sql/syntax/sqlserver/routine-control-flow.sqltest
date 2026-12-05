@@ -1,0 +1,151 @@
+case if-single-commands-and-else routine-valid <<SQL
+CREATE PROCEDURE dbo.pick @flag int AS
+BEGIN
+  IF @flag = 1
+    SELECT CASE WHEN @flag = 1 THEN 'yes' ELSE 'no' END AS result
+  ELSE
+    SELECT 'fallback' AS result;
+END;
+SQL
+
+case chained-else-if routine-valid <<SQL
+CREATE PROCEDURE dbo.pick @flag int AS
+BEGIN
+  IF @flag = 0 SELECT 0 AS flag;
+  ELSE IF @flag = 1 BEGIN SELECT 1 AS flag; END
+  ELSE SELECT 2 AS flag;
+END;
+SQL
+
+case nested-if-else-nearest-branch routine-valid <<SQL
+CREATE PROCEDURE dbo.pick @outer int, @inner int AS
+BEGIN
+  IF @outer > 0
+    IF @inner > 0 SELECT 1 AS flag;
+    ELSE SELECT 2 AS flag;
+END;
+SQL
+
+case nested-query-in-if-predicate routine-valid <<SQL
+CREATE PROCEDURE dbo.pick @flag int AS
+BEGIN
+  IF EXISTS (SELECT 1 WHERE @flag = 1)
+    SELECT 7 AS chosen;
+  ELSE BEGIN SELECT 8 AS chosen; END;
+END;
+SQL
+
+case while-single-assignment routine-valid <<SQL
+CREATE PROCEDURE dbo.pick @flag int AS
+BEGIN
+  WHILE @flag > 0 SET @flag -= 1;
+  SELECT @flag AS remaining;
+END;
+SQL
+
+case if-missing-action routine-error ExpectedToken <<SQL
+CREATE PROCEDURE dbo.bad @flag int AS
+BEGIN
+  IF @flag = 1;
+END;
+SQL
+
+case break-continue-in-nested-while routine-valid <<SQL
+CREATE PROCEDURE dbo.loop_control @outer int AS
+BEGIN
+  WHILE @outer > 0
+  BEGIN
+    SET @outer -= 1;
+    WHILE @outer > 1
+    BEGIN
+      IF @outer > 3 BREAK;
+      CONTINUE;
+    END;
+    IF @outer = 1 CONTINUE;
+    BREAK;
+  END;
+END;
+SQL
+
+case break-single-statement-while routine-valid <<SQL
+CREATE PROCEDURE dbo.loop_control @flag int AS
+BEGIN
+  WHILE @flag = 1 BREAK
+  SELECT @flag AS remaining;
+END;
+SQL
+
+case continue-before-else routine-valid <<SQL
+CREATE PROCEDURE dbo.loop_control @flag int AS
+BEGIN
+  WHILE @flag > 0
+  BEGIN
+    SET @flag -= 1;
+    IF @flag = 1 CONTINUE ELSE BREAK;
+  END;
+END;
+SQL
+
+case break-outside-loop routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.invalid_loop_control AS
+BEGIN
+  BREAK;
+END;
+SQL
+
+case continue-after-loop routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.invalid_loop_control AS
+BEGIN
+  WHILE 1 = 0 BREAK;
+  CONTINUE;
+END;
+SQL
+
+case oracle-exit-is-not-sqlserver-break routine-error UnsupportedSyntax <<SQL
+CREATE PROCEDURE dbo.invalid_loop_control AS
+BEGIN
+  WHILE 1 = 0 BEGIN EXIT; END;
+END;
+SQL
+
+case catch-rethrow-to-enclosing-handler routine-valid <<SQL
+CREATE PROCEDURE dbo.read_error AS
+BEGIN TRY
+  BEGIN TRY
+    THROW 50001, N'bad input', 3;
+  END TRY
+  BEGIN CATCH
+    THROW;
+  END CATCH;
+END TRY
+BEGIN CATCH
+  SELECT ERROR_NUMBER() AS error_no, ERROR_STATE() AS state_no,
+    ERROR_MESSAGE() AS message, ERROR_PROCEDURE() AS routine_name;
+END CATCH;
+SQL
+
+case catch-jump-to-enclosing-while routine-valid <<SQL
+CREATE PROCEDURE dbo.retry_work @attempts int AS
+BEGIN
+  WHILE @attempts > 0
+  BEGIN TRY
+    SET @attempts -= 1;
+    IF @attempts > 0 THROW 50002, N'retry', 1;
+    BREAK;
+  END TRY
+  BEGIN CATCH
+    CONTINUE;
+  END CATCH;
+  SELECT @attempts AS remaining;
+END;
+SQL
+
+case bare-throw-in-try-without-handler routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE dbo.reject_rethrow AS
+BEGIN TRY
+  THROW;
+END TRY
+BEGIN CATCH
+  SELECT ERROR_NUMBER();
+END CATCH;
+SQL

@@ -1,0 +1,91 @@
+case values-of-system-varray routine-valid version=21 <<SQL
+DECLARE
+  numbers SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(1, 2, 3);
+  total NUMBER := 0;
+BEGIN
+  FOR n IN REVERSE VALUES OF numbers WHILE n > 0 WHEN MOD(n,2) = 1 LOOP
+    total := total + n;
+  END LOOP;
+END;
+SQL
+
+case indices-of-typed-null-collection routine-valid version=21 <<SQL
+DECLARE
+  numbers SYS.ODCINUMBERLIST;
+  total PLS_INTEGER := 0;
+BEGIN
+  FOR n IN INDICES OF numbers LOOP total := total + n; END LOOP;
+END;
+SQL
+
+case pairs-of-collection-constructor routine-valid version=23 <<SQL
+DECLARE
+  combined VARCHAR2(60);
+BEGIN
+  FOR k, label_value MUTABLE IN PAIRS OF SYS.ODCIVARCHAR2LIST('red', 'blue') LOOP
+    label_value := label_value || '!';
+    combined := combined || k || label_value;
+  END LOOP;
+END;
+SQL
+
+case ordered-chain-using-collection-and-other-controls routine-valid version=21 <<SQL
+DECLARE numbers SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(2,3);
+BEGIN
+  FOR n IN VALUES OF numbers, 4, 5..6 LOOP NULL; END LOOP;
+END;
+SQL
+
+case chained-pair-controls routine-valid version=21 <<SQL
+BEGIN
+  FOR k PLS_INTEGER, v NUMBER IN PAIRS OF SYS.ODCINUMBERLIST(1), PAIRS OF SYS.ODCINUMBERLIST(2) LOOP
+    NULL;
+  END LOOP;
+END;
+SQL
+
+case collection-iterator-version-gate routine-error UnsupportedVersion version=19 <<SQL
+BEGIN FOR n IN VALUES OF SYS.ODCINUMBERLIST(1) LOOP NULL; END LOOP; END;
+SQL
+
+case pairs-require-two-iterands routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR n IN PAIRS OF SYS.ODCINUMBERLIST(1) LOOP NULL; END LOOP; END;
+SQL
+
+case pairs-cannot-chain-with-single-values routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR k, v IN PAIRS OF SYS.ODCINUMBERLIST(1), 2 LOOP NULL; END LOOP; END;
+SQL
+
+case paired-iterands-have-distinct-names routine-error DuplicateAlias version=21 <<SQL
+BEGIN FOR k, k IN PAIRS OF SYS.ODCINUMBERLIST(1) LOOP NULL; END LOOP; END;
+SQL
+
+case index-is-immutable-with-indices-of routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR k MUTABLE IN INDICES OF SYS.ODCINUMBERLIST(1) LOOP NULL; END LOOP; END;
+SQL
+
+case pair-index-is-immutable routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR k MUTABLE, v IN PAIRS OF SYS.ODCINUMBERLIST(1) LOOP NULL; END LOOP; END;
+SQL
+
+case scalar-value-is-not-collection routine-error InvalidQueryShape version=21 <<SQL
+DECLARE scalar_value NUMBER := 1;
+BEGIN FOR n IN VALUES OF scalar_value LOOP NULL; END LOOP; END;
+SQL
+
+case collection-and-iterand-types-must-match routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR n DATE IN VALUES OF SYS.ODCINUMBERLIST(1) LOOP NULL; END LOOP; END;
+SQL
+
+case collection-name-is-shadowed-by-loop-index routine-error InvalidQueryShape version=21 <<SQL
+DECLARE probes SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(1);
+BEGIN FOR probes IN VALUES OF probes LOOP NULL; END LOOP; END;
+SQL
+
+case pair-index-does-not-escape-the-loop routine-error UnknownColumn version=21 <<SQL
+DECLARE total NUMBER;
+BEGIN
+  FOR k, v IN PAIRS OF SYS.ODCINUMBERLIST(1) LOOP NULL; END LOOP;
+  total := k;
+END;
+SQL

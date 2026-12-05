@@ -24,3 +24,277 @@ BEGIN
 END;
 /
 SQL
+case rowtype-qualified-cursor-with-shadow routine-valid <<SQL
+<<outer_scope>>
+DECLARE
+  CURSOR input_cursor IS SELECT CAST(1 AS NUMBER(4)) AS outer_id FROM DUAL;
+BEGIN
+  DECLARE
+    CURSOR input_cursor IS SELECT 'shadow' AS wrong_id FROM DUAL;
+    selected outer_scope.input_cursor%ROWTYPE;
+    field_copy selected.outer_id%TYPE := 7;
+  BEGIN
+    selected.outer_id := field_copy;
+  END;
+END;
+SQL
+
+case qualified-explicit-cursor-as-strong-cursor-result routine-valid <<SQL
+<<outer_scope>>
+DECLARE
+  CURSOR input_cursor IS SELECT 1 AS outer_id FROM DUAL;
+BEGIN
+  DECLARE
+    TYPE saved_cursor IS REF CURSOR RETURN outer_scope.input_cursor%ROWTYPE;
+    cursor_value saved_cursor;
+    selected cursor_value%ROWTYPE;
+  BEGIN
+    OPEN cursor_value FOR SELECT 4 FROM DUAL;
+    FETCH cursor_value INTO selected;
+    CLOSE cursor_value;
+    selected.outer_id := 7;
+  END;
+END;
+SQL
+
+case rowtype-local-scalar-hides-cursor routine-error InvalidQueryShape <<SQL
+DECLARE
+  CURSOR shared_name IS SELECT 1 AS id FROM DUAL;
+BEGIN
+  DECLARE
+    shared_name NUMBER;
+    row_value shared_name%ROWTYPE;
+  BEGIN NULL; END;
+END;
+SQL
+
+case explicit-cursor-field-is-not-type-anchor routine-error InvalidQueryShape <<SQL
+DECLARE
+  CURSOR source_cursor IS SELECT 1 AS id FROM DUAL;
+  field_copy source_cursor.id%TYPE;
+BEGIN NULL; END;
+SQL
+
+case record-field-binds-after-cursor-description routine-valid <<SQL
+DECLARE
+  CURSOR source_cursor IS SELECT CAST(1 AS NUMBER(4)) AS id FROM DUAL;
+  rec source_cursor%ROWTYPE;
+  field_copy rec.id%TYPE := 3;
+  second_copy field_copy%TYPE := field_copy;
+BEGIN rec.id := second_copy; END;
+SQL
+
+case record-field-missing-after-cursor-description routine-error UnknownColumn <<SQL
+DECLARE
+  CURSOR source_cursor IS SELECT 1 AS id FROM DUAL;
+  rec source_cursor%ROWTYPE;
+  field_copy rec.bad_id%TYPE;
+BEGIN NULL; END;
+SQL
+
+case qualified-cursor-record-has-only-outer-cursor-fields routine-error UnknownColumn <<SQL
+<<outer_scope>>
+DECLARE
+  CURSOR source_cursor IS SELECT 1 AS real_id FROM DUAL;
+BEGIN
+  DECLARE
+    CURSOR source_cursor IS SELECT 2 AS shadow_id FROM DUAL;
+    rec outer_scope.source_cursor%ROWTYPE;
+    bad_field rec.shadow_id%TYPE;
+  BEGIN NULL; END;
+END;
+SQL
+
+case collection-elements-can-use-a-cursor-rowtype routine-valid <<SQL
+DECLARE
+  CURSOR source_rows IS SELECT CAST(1 AS NUMBER(4)) AS id FROM DUAL;
+  TYPE row_list IS TABLE OF source_rows%ROWTYPE INDEX BY PLS_INTEGER;
+  items row_list;
+BEGIN
+  OPEN source_rows;
+  FETCH source_rows BULK COLLECT INTO items;
+  CLOSE source_rows;
+  DBMS_OUTPUT.PUT_LINE(items(1).id);
+END;
+SQL
+
+case collection-with-missing-cursor-row-field routine-error UnknownColumn <<SQL
+DECLARE
+  CURSOR source_rows IS SELECT 1 AS id FROM DUAL;
+  TYPE row_list IS TABLE OF source_rows%ROWTYPE INDEX BY PLS_INTEGER;
+  items row_list;
+BEGIN
+  DBMS_OUTPUT.PUT_LINE(items(1).missing_id);
+END;
+SQL
+
+case collection-element-and-index-types-depend-on-cursor-fields routine-valid <<SQL
+DECLARE
+  CURSOR cur IS SELECT CAST(1 AS NUMBER(4)) AS qty, CAST('x' AS VARCHAR2(8)) AS label FROM DUAL;
+  source_row cur%ROWTYPE;
+  TYPE amounts IS TABLE OF source_row.qty%TYPE INDEX BY source_row.label%TYPE;
+  value_map amounts;
+BEGIN
+  value_map('one') := 4;
+  DBMS_OUTPUT.PUT_LINE(value_map('one'));
+END;
+SQL
+
+case collection-index-rejects-number-derived-from-cursor routine-error InvalidQueryShape <<SQL
+DECLARE
+  CURSOR cur IS SELECT CAST(1 AS NUMBER(4)) AS qty FROM DUAL;
+  source_row cur%ROWTYPE;
+  TYPE amounts IS TABLE OF NUMBER INDEX BY source_row.qty%TYPE;
+BEGIN NULL; END;
+SQL
+
+case nested-records-described-by-several-cursors routine-valid <<SQL
+DECLARE
+  CURSOR int_rows IS SELECT CAST(1 AS NUMBER(4)) AS quantity FROM DUAL;
+  CURSOR text_rows IS SELECT CAST('x' AS VARCHAR2(8)) AS label FROM DUAL;
+  TYPE nested_state IS RECORD (amounts int_rows%ROWTYPE);
+  TYPE combined_state IS RECORD (n nested_state, names text_rows%ROWTYPE);
+  var_state combined_state;
+  number_copy var_state.n.amounts.quantity%TYPE := 7;
+  text_copy var_state.names.label%TYPE := 'abc';
+BEGIN
+  var_state.n.amounts.quantity := number_copy;
+  var_state.names.label := text_copy;
+END;
+SQL
+
+case missing-field-in-cursor-derived-nested-record routine-error UnknownColumn <<SQL
+DECLARE
+  CURSOR cur IS SELECT 1 AS qty FROM DUAL;
+  TYPE row_holder IS RECORD (snapshot cur%ROWTYPE);
+  var_state row_holder;
+  missing_copy var_state.snapshot.bad_qty%TYPE;
+BEGIN NULL; END;
+SQL
+
+case whole-cursor-row-field-can-be-a-type-anchor routine-valid <<SQL
+DECLARE
+  CURSOR cur IS SELECT 1 AS qty FROM DUAL;
+  TYPE row_holder IS RECORD (snapshot cur%ROWTYPE);
+  var_state row_holder;
+  copied var_state.snapshot%TYPE;
+BEGIN
+  copied.qty := 11;
+  var_state.snapshot.qty := copied.qty;
+END;
+SQL
+
+catalog nonnull_column <<SQL
+CREATE TABLE inventory (item_id NUMBER(4) NOT NULL);
+SQL
+
+case explicit-variable-not-null-default-and-local-anchor routine-valid <<SQL
+DECLARE
+  qty NUMBER NOT NULL DEFAULT 8;
+  copied qty%TYPE := 7;
+BEGIN
+  copied := copied + qty;
+END;
+SQL
+
+case explicit-not-null-without-initializer routine-error InvalidQueryShape <<SQL
+DECLARE
+  qty NUMBER NOT NULL;
+BEGIN NULL; END;
+SQL
+
+case anchored-variable-inherits-not-null-but-not-default routine-error InvalidQueryShape <<SQL
+DECLARE
+  qty NUMBER NOT NULL := 8;
+  copied qty%TYPE;
+BEGIN NULL; END;
+SQL
+
+case anchored-variable-literal-null-is-invalid routine-error InvalidQueryShape <<SQL
+DECLARE
+  qty NUMBER NOT NULL := 8;
+  copied qty%TYPE := NULL;
+BEGIN NULL; END;
+SQL
+
+case null-result-from-a-typed-expression-is-left-to-runtime routine-valid <<SQL
+DECLARE
+  qty NUMBER NOT NULL := CAST(NULL AS NUMBER);
+BEGIN NULL; END;
+SQL
+
+case not-null-variable-rejects-an-untyped-null-assignment routine-error InvalidQueryShape <<SQL
+DECLARE
+  qty NUMBER NOT NULL := 8;
+BEGIN
+  qty := NULL;
+END;
+SQL
+
+case record-field-not-null-propagates-to-local-type routine-error InvalidQueryShape <<SQL
+DECLARE
+  TYPE stock_t IS RECORD (qty NUMBER NOT NULL := 1);
+  stock stock_t;
+  copied stock.qty%TYPE;
+BEGIN NULL; END;
+SQL
+
+case record-field-anchor-needs-its-own-initializer routine-error InvalidQueryShape <<SQL
+DECLARE
+  TYPE stock_t IS RECORD (qty NUMBER NOT NULL := 1);
+  stock stock_t;
+  TYPE snapshot_t IS RECORD (qty stock.qty%TYPE);
+BEGIN NULL; END;
+SQL
+
+case nested-not-null-fields-reject-untyped-null routine-error InvalidQueryShape <<SQL
+DECLARE
+  TYPE stock_t IS RECORD (qty NUMBER NOT NULL := 1);
+  TYPE snapshot_t IS RECORD (stock stock_t);
+  snapshot snapshot_t;
+BEGIN
+  snapshot.stock.qty := NULL;
+END;
+SQL
+
+case ref-cursor-based-on-local-record-keeps-field-constraints routine-error InvalidQueryShape <<SQL
+DECLARE
+  TYPE stock_t IS RECORD (qty NUMBER NOT NULL := 1);
+  TYPE rows_t IS REF CURSOR RETURN stock_t;
+  rows_cursor rows_t;
+  snapshot rows_cursor%ROWTYPE;
+  copied snapshot.qty%TYPE;
+BEGIN NULL; END;
+SQL
+
+case database-column-nullability-is-not-inherited routine-valid catalog=nonnull_column <<SQL
+DECLARE
+  copied inventory.item_id%TYPE;
+  snapshot inventory%ROWTYPE;
+  copied_again snapshot.item_id%TYPE;
+BEGIN
+  copied := NULL;
+  snapshot.item_id := NULL;
+  copied_again := NULL;
+END;
+SQL
+
+case cursor-query-nullability-is-not-a-local-constraint routine-valid <<SQL
+DECLARE
+  CURSOR cur IS SELECT CAST(1 AS NUMBER(4)) AS item_id FROM DUAL;
+  snapshot cur%ROWTYPE;
+  copied snapshot.item_id%TYPE;
+BEGIN
+  snapshot.item_id := NULL;
+  copied := NULL;
+END;
+SQL
+
+case anchored-formal-does-not-need-an-initializer routine-valid <<SQL
+DECLARE
+  qty NUMBER NOT NULL := 1;
+  PROCEDURE write_qty(v qty%TYPE) IS BEGIN DBMS_OUTPUT.PUT_LINE(v); END;
+BEGIN
+  write_qty(2);
+END;
+SQL

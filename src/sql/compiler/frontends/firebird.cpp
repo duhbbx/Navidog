@@ -1,7 +1,137 @@
 #include "frontends.hpp"
 #include "../firebird_context.hpp"
+#include "../firebird_session.hpp"
+#include "../firebird_temporal.hpp"
+#include "../sql_literal.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
+#include <algorithm>
+#include <charconv>
 
 namespace navidog::sql::compiler {
+
+std::shared_ptr<const FirebirdLiteralCharset> FirebirdParser::literalCharset() {
+  if (current().kind != TokenKind::Word || current().value.empty() || current().value.front() != '_' ||
+      !validFirebirdCharsetName(std::string_view(current().value).substr(1)) || cursor_ + 1 >= tokens_.size())
+    return {};
+  const auto next = tokens_[cursor_ + 1].kind;
+  if (next != TokenKind::String && next != TokenKind::BinaryLiteral) return {};
+  auto token = take();
+  return std::make_shared<const FirebirdLiteralCharset>(
+      FirebirdLiteralCharset{asciiUpper(std::string_view(token.value).substr(1)), token.range});
+}
+
+bool FirebirdParser::sessionStatementAhead() const {
+  return (at("SET") && (at("DECFLOAT", 1) || at("TIME", 1))) ||
+         (at("ALTER") && at("SESSION", 1));
+}
+
+Statement FirebirdParser::sessionStatement() {
+  if (featureStatus(context_.dialect, context_.options, SqlFeature::FirebirdSessionManagement) != FeatureStatus::Available)
+    fail("Firebird session management requires Firebird 4 or later", DiagnosticCode::UnsupportedVersion);
+  Statement statement;
+  statement.kind = StatementKind::FirebirdSession;
+  auto &setting = statement.firebirdSession.emplace();
+  setting.origin.begin = current().range.begin;
+  if (eat("ALTER")) {
+    expect("SESSION");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"RESET"};
+    expect("RESET");
+  } else if (at("TIME", 1)) {
+    expect("SET");
+    expect("TIME");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"ZONE"};
+    expect("ZONE");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"LOCAL", "'UTC'"};
+    auto &zone = setting.action.emplace<FirebirdTimeZoneSetting>();
+    zone.origin = current().range;
+    if (!eat("LOCAL")) {
+      zone.charset = literalCharset();
+      if (current().kind != TokenKind::String && current().kind != TokenKind::BinaryLiteral)
+        fail("Firebird SET TIME ZONE expects LOCAL or a zone string");
+      auto literal = take();
+      zone.origin.end = literal.range.end;
+      zone.binary = literal.kind == TokenKind::BinaryLiteral;
+      zone.zone = zone.binary ? decodeHexOctets(literal.value) : std::optional{std::move(literal.value)};
+      if (!zone.zone) fail("invalid hexadecimal Firebird time zone");
+      if (const auto error = firebirdTimeZoneError(*zone.zone); !error.empty()) {
+        context_.report(DiagnosticCode::InvalidQueryShape, zone.origin, std::string(error));
+        throw ParseFailure{};
+      }
+    }
+  } else {
+    expect("SET");
+    expect("DECFLOAT");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"ROUND", "TRAPS TO"};
+    if (eat("ROUND")) {
+      if (completionNameAhead())
+        nameCompletionProbe_->keywords.assign(firebirdDecFloatRoundingNames.begin(), firebirdDecFloatRoundingNames.end());
+      const auto word = asciiUpper(current().value);
+      const auto next = std::find(firebirdDecFloatRoundingNames.begin(), firebirdDecFloatRoundingNames.end(), word);
+      if (current().kind != TokenKind::Word || next == firebirdDecFloatRoundingNames.end())
+        fail("expected a Firebird DECFLOAT rounding mode");
+      setting.action = static_cast<FirebirdDecFloatRounding>(next - firebirdDecFloatRoundingNames.begin());
+      take();
+    } else {
+      expect("TRAPS");
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
+      expect("TO");
+      auto &traps = setting.action.emplace<FirebirdDecFloatTraps>();
+      if (completionNameAhead())
+        nameCompletionProbe_->keywords.assign(firebirdDecFloatTrapNames.begin(), firebirdDecFloatTrapNames.end());
+      if (current().kind != TokenKind::End && !at(";")) {
+        do {
+          if (completionNameAhead()) {
+            nameCompletionProbe_->keywords.clear();
+            for (std::size_t i = 0; i < firebirdDecFloatTrapNames.size(); ++i)
+              if (!(traps.mask & firebirdDecFloatTrapBit(i)))
+                nameCompletionProbe_->keywords.emplace_back(firebirdDecFloatTrapNames[i]);
+          }
+          const auto word = asciiUpper(current().value);
+          const auto next = std::find(firebirdDecFloatTrapNames.begin(), firebirdDecFloatTrapNames.end(), word);
+          if (current().kind != TokenKind::Word || next == firebirdDecFloatTrapNames.end())
+            fail("expected a Firebird DECFLOAT trap name");
+          traps.mask |= firebirdDecFloatTrapBit(static_cast<std::size_t>(next - firebirdDecFloatTrapNames.begin()));
+          take();
+        } while (eat(","));
+      }
+    }
+  }
+  setting.origin.end = previous().range.end;
+  return statement;
+}
+
+void FirebirdParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+  if (type.name.size() != 1 || type.name.front().quoted ||
+      featureStatus(context_.dialect, context_.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
+    return;
+  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto unavailable = [&](std::string message) {
+    context_.report(DiagnosticCode::UnsupportedVersion, type.origin, std::move(message));
+    throw ParseFailure{};
+  };
+  if (name == "FLOAT" && !type.arguments.empty()) {
+    type.firebirdLegacyFloatPrecision = true;
+    return;
+  }
+  if (name == "INT128" || name == "DECFLOAT") {
+    unavailable(name + " requires Firebird 4 or later");
+    return;
+  }
+  if (name == "TIME" || name == "TIMESTAMP") {
+    if (!type.modifiers.empty()) unavailable("explicit time zone type modifiers require Firebird 4 or later");
+    return;
+  }
+  if ((name == "DECIMAL" || name == "NUMERIC" || name == "DEC") && !type.arguments.empty()) {
+    auto value = std::string_view(type.arguments.front().value);
+    if (!value.empty() && value.front() == '+') value.remove_prefix(1);
+    int precision = 0;
+    const auto *end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, precision);
+    if (type.arguments.front().kind == TokenKind::Number && parsed.ec == std::errc{} && parsed.ptr == end &&
+        precision > 18 && precision <= 38)
+      unavailable("precision above 18 requires Firebird 4 or later");
+  }
+}
 
 bool FirebirdParser::dialectRowSourceAhead() const {
   if (!nameToken()) return false;
@@ -36,6 +166,13 @@ TableSource FirebirdParser::dialectRowSource() {
 }
 
 ExprId FirebirdParser::specializedValue() {
+  if (auto charset = literalCharset()) {
+    auto token = take();
+    const auto kind = token.kind == TokenKind::BinaryLiteral ? ExprKind::BinaryLiteral : ExprKind::String;
+    Expr literal{kind, {charset->origin.begin, token.range.end}, std::move(token.value), {}, {}};
+    literal.firebirdLiteralCharset = std::move(charset);
+    return node(std::move(literal));
+  }
   if (current().kind != TokenKind::Word || at(".", 1)) return 0;
   const auto spelling = asciiUpper(current().value);
   if (spelling == "RDB$ERROR" && at("(", 1)) {

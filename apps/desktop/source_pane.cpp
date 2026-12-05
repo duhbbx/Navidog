@@ -39,6 +39,9 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     toolbar->addWidget(properties);
     connect(compile,&QToolButton::clicked,this,&SourcePane::compileRequested);
     connect(properties,&QToolButton::clicked,this,&SourcePane::propertiesRequested);
+    query=new navidog::ui::Button("查询视图","querySource",navidog::ui::QuickActionIcon::NewQuery);
+    query->setToolTip("在新查询标签中编辑 SELECT；查询已保存的视图");toolbar->addWidget(query);
+    query->setVisible(navidog::isSourceRelation(n.kind));connect(query,&QToolButton::clicked,this,&SourcePane::queryRequested);
     toolbar->addWidget(run);run->setVisible(navidog::isSourceRelation(n.kind) || navidog::isRoutineObject(n.kind));debug=new navidog::ui::Button("调试…","debugSource",navidog::ui::QuickActionIcon::Search);debug->setVisible(navidog::isRoutineObject(n.kind));debug->setToolTip("按数据库能力检查环境并启动交互式或辅助调试");toolbar->addWidget(debug);connect(debug,&QToolButton::clicked,this,&SourcePane::debugRequested);toolbar->addWidget(stop);auto* format=format_=new navidog::ui::Button("格式化 SQL","formatSource",navidog::ui::QuickActionIcon::Format);toolbar->addWidget(format);auto* convert=convert_=new navidog::ui::Button("转换 SQL","convertSource",navidog::ui::QuickActionIcon::Compare);toolbar->addWidget(convert);auto *outlineToggle = outlineToggle_ = new navidog::ui::Button("结构导航", "toggleSqlOutline", navidog::ui::QuickActionIcon::Outline);toolbar->addWidget(outlineToggle);connect(convert,&QToolButton::clicked,this,[this]{openSqlTool(EditorSqlTool::Convert);});connect(format,&QToolButton::clicked,this,&SourcePane::formatRequested);if (navidog::isPackageObject(n.kind)) {
         splitButton_ = new navidog::ui::Button("并排编辑", "splitPackageSource");
         connect(splitButton_, &QToolButton::clicked, this, &SourcePane::packageSplitRequested);
@@ -80,6 +83,7 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     if(p.driver==navidog::DatabaseKind::MariaDB && navidog::isPackageObject(n.kind) && n.kind!="packageBody")message->setText("MariaDB 替换已有包头时会删除包体。保存前会完整读取包体并保留为草稿；保存包头后，请核对并重新保存包体。");
     if(p.driver==navidog::DatabaseKind::GBase8s && navidog::isPackageObject(n.kind))message->setText("GBase 8s 包 DDL 需要以所属用户连接，JDBC URL 需启用 DELIMIDENT=y。替换包头会删除包体，原包体将保留为恢复草稿。");
     if(navidog::isPackageMember(n))message->setText("当前定义页编辑所属包的完整包体；保存和编译会作用于整个包体。参数页仅显示当前成员。成员增删请同时维护包规范和包体。");
+    if(n.kind=="view")message->setText(existing?"编辑完整视图定义后保存；查看数据和查询使用服务器上已保存的视图。":"填写视图名称并编辑 CREATE VIEW 定义，保存后可查看数据和查询。");
     if(p.http.enabled)message->setText("HTTP 连接可读取定义。保存对象请使用直连或 SSH 连接。");
     if(!existing){try{editor->setPlainText(navidog::sourceTemplate(p,n));}catch(const std::exception& error){message->setText(QString::fromUtf8(error.what()));}}
     if(debugger)debugger->setContext(profile,baseline);
@@ -91,7 +95,7 @@ bool SourcePane::sqlToolsAvailable()const{
         !(profile.driver==navidog::DatabaseKind::Iris && baseline.creationContext.value("sourceFormat").toString()!="iris-query");
 }
 navidog::CatalogNode SourcePane::desiredNode()const{
-    if(baseline.exists && (node.kind=="sequence" || navidog::isPackageObject(node.kind) || navidog::isPackageMember(node)))return baseline.node;
+    if(baseline.exists && (node.kind=="sequence" || navidog::isSourceRelation(node.kind) || navidog::isPackageObject(node.kind) || navidog::isPackageMember(node)))return baseline.node;
     // Body names are bound to their package, including spaces in quoted names.
     if(node.kind=="packageBody")return node;
     auto n=node;n.object=n.name=name->text().trimmed();return n;
@@ -126,7 +130,8 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     stop->setEnabled(busy && (loading || saving));
     const bool overloadChoice=(profile.driver==navidog::DatabaseKind::H2 || profile.driver==navidog::DatabaseKind::H2Legacy || profile.driver==navidog::DatabaseKind::DuckDb) && baseline.creationContext.value("overloads").toInt()>1;
     run->setEnabled(!overloadChoice && ready && (!navidog::isRoutineObject(node.kind) || parameterMetadataLoaded_) && baseline.exists && !dirty());
-    run->setToolTip(overloadChoice?"此对象包含多个重载，请按完整定义选择参数后编写调用 SQL":"生成当前对象的调用 SQL");
+    query->setEnabled(ready && baseline.exists);
+    run->setToolTip(navidog::isSourceRelation(node.kind)?"查看服务器上已保存的视图数据":overloadChoice?"此对象包含多个重载，请按完整定义选择参数后编写调用 SQL":"生成当前对象的调用 SQL");
     if (splitButton_) splitButton_->setEnabled(!busy && baseline.exists);
     copy->setEnabled(!editor->toPlainText().isEmpty());
     editor->setReadOnly(readOnly || !editableSequence || !navidog::supportsSourceDesign(profile.driver,node.kind) ||

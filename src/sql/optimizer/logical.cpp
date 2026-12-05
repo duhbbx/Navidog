@@ -251,7 +251,11 @@ class Builder {
     const bool series=value.name.back()=="generate_series";
     const bool qualified=value.name.size()==2 && value.name.front()=="pg_catalog";
     if (!qualified && !(series && value.name.size()==1 && value.routineResolved)) return {};
-    const auto bits=signedIntegerBits(plan.program.types.get(value.sqlType));
+    const auto &resultType = plan.program.types.get(value.sqlType);
+    const auto bits=signedIntegerBits(resultType);
+    if (!bits && value.name.back() == "unnest" &&
+        (resultType.family == TypeFamily::Boolean || resultType.family == TypeFamily::VarBinary))
+      context.fail(value.origin, "local UNNEST currently executes signed integer arrays");
     if (!bits) return {};
     if (series) {
       if (*bits<32 || value.operands.size()<2 || value.operands.size()>3) return {};
@@ -491,7 +495,7 @@ public:
         context.fail(native->origin, "PostgreSQL operator " + native->value + " requires server evaluation");
     }
     if (plan.program.sourceProfile().dialect == Dialect::PostgreSQL &&
-        plan.program.sourceProfile().extension == SqlExtension::None) {
+        usesCoreSqlGrammar(plan.program.sourceProfile().extension)) {
       for (const auto &expression : q.expressions)
         if (expression.kind == ExprKind::Binary && postgresOverlapOrRangeOperator(expression.value))
           context.fail(expression.origin, "PostgreSQL overlap and range operators require native overload resolution");
@@ -511,6 +515,8 @@ public:
         }))
       context.fail(q.origin, "Oracle flashback must be evaluated by the database at the requested snapshot");
     for (const auto &table : q.tables) {
+      if (table.doltRevision)
+        context.fail(table.doltRevision->origin, "Dolt revisions require the server's commit history");
       if (table.oracleRowSource)
         context.fail(table.oracleRowSource->syntax.origin, "Oracle table functions and collections require native evaluation");
       if (table.trinoUnnest)
@@ -518,6 +524,8 @@ public:
       if (table.firebirdProcedure)
         context.fail(table.firebirdProcedure->origin, "Firebird selectable procedures require native execution");
     }
+    if (isWarehouseSql(plan.program.sourceDialect))
+      context.fail(q.origin, "warehouse SQL requires the database's native planner");
     for (const auto &expression : q.expressions)
       if (expression.oracleMacroExpansion)
         context.fail(expression.origin, "Oracle SQL macro expansion requires native parsing and privilege resolution");

@@ -1,0 +1,126 @@
+catalog lookup <<DDL
+CREATE TABLE dual (dummy VARCHAR2(1));
+CREATE TABLE bulk_target (id NUMBER PRIMARY KEY);
+DDL
+
+case rowcount-with-expression-index routine-valid version=19 catalog=lookup <<SQL
+DECLARE idx PLS_INTEGER := 1; hits INTEGER;
+BEGIN
+  hits := SQL%BULK_ROWCOUNT(idx + 1);
+  DBMS_OUTPUT.PUT_LINE(SQL%ROWCOUNT);
+END;
+SQL
+
+case implicit-cursor-bulk-exceptions-fields routine-valid version=19 <<SQL
+DECLARE failures NUMBER;
+BEGIN
+  failures := SQL%BULK_EXCEPTIONS.COUNT;
+  FOR n IN 1..failures LOOP
+    DBMS_OUTPUT.PUT_LINE(SQL%BULK_EXCEPTIONS(n).ERROR_INDEX ||
+      ': ' || SQL%BULK_EXCEPTIONS(n)."ERROR_CODE");
+  END LOOP;
+END;
+SQL
+
+case save-exceptions-status-with-nested-scope routine-valid version=23 catalog=lookup <<SQL
+DECLARE
+  TYPE ids_type IS TABLE OF NUMBER;
+  ids ids_type := ids_type(1, 2, 1);
+  message VARCHAR2(4000);
+BEGIN
+  FORALL i IN 1..3 SAVE EXCEPTIONS INSERT INTO bulk_target VALUES (ids(i));
+EXCEPTION
+  WHEN OTHERS THEN
+    message := SQLERRM();
+    FOR i IN 1 .. SQL%BULK_EXCEPTIONS.COUNT() LOOP
+      message := STANDARD.SQLERRM(-SQL%BULK_EXCEPTIONS(i).ERROR_CODE);
+      DBMS_OUTPUT.PUT_LINE(SQLCODE() || ': ' || message);
+    END LOOP;
+END;
+SQL
+
+case native-status-outside-handler routine-valid version=19 <<SQL
+DECLARE n NUMBER; message VARCHAR2(4000);
+BEGIN n := SYS.STANDARD.SQLCODE; message := SQLERRM; END;
+SQL
+
+case local-variable-shadows-builtin routine-valid version=19 <<SQL
+DECLARE SQLCODE NUMBER := 53; SQLERRM VARCHAR2(20) := 'local';
+BEGIN DBMS_OUTPUT.PUT_LINE(SQLCODE || SQLERRM || STANDARD.SQLCODE); END;
+SQL
+
+case local-subprogram-shadows-builtin routine-valid version=19 <<SQL
+DECLARE
+  FUNCTION SQLERRM(x INT, y INT) RETURN NUMBER IS BEGIN RETURN x + y; END;
+BEGIN DBMS_OUTPUT.PUT_LINE(SQLERRM(1,2) || STANDARD.SQLERRM(0)); END;
+SQL
+
+case numeric-string-is-converted-at-runtime routine-valid version=19 <<SQL
+DECLARE n NUMBER; message VARCHAR2(4000);
+BEGIN n := SQL%BULK_ROWCOUNT('1'); message := SQLERRM('-1'); END;
+SQL
+
+case explicit-cursor-has-no-bulk-rowcount routine-error InvalidQueryShape version=19 <<SQL
+DECLARE CURSOR entries IS SELECT 1 AS key_value FROM DUAL; hits NUMBER;
+BEGIN hits := entries%BULK_ROWCOUNT(1); END;
+SQL
+
+case exception-field-requires-index routine-error ExpectedToken version=19 <<SQL
+DECLARE n NUMBER;
+BEGIN n := SQL%BULK_EXCEPTIONS.ERROR_INDEX; END;
+SQL
+
+case unknown-indexed-field routine-error ExpectedToken version=19 <<SQL
+DECLARE n NUMBER;
+BEGIN n := SQL%BULK_EXCEPTIONS(1).message; END;
+SQL
+
+case quoted-field-preserves-case routine-error ExpectedToken version=19 <<SQL
+DECLARE n NUMBER;
+BEGIN n := SQL%BULK_EXCEPTIONS(1)."error_code"; END;
+SQL
+
+case bulk-count-has-no-arguments routine-error ExpectedToken version=19 <<SQL
+DECLARE n NUMBER;
+BEGIN n := SQL%BULK_EXCEPTIONS.COUNT(1); END;
+SQL
+
+case bulk-rowcount-needs-a-subscript routine-error ExpectedToken version=19 <<SQL
+DECLARE n NUMBER;
+BEGIN n := SQL%BULK_ROWCOUNT; END;
+SQL
+
+case bulk-rowcount-rejects-date-index routine-error InvalidQueryShape version=19 <<SQL
+DECLARE n NUMBER;
+BEGIN n := SQL%BULK_ROWCOUNT(DATE '2026-12-05'); END;
+SQL
+
+case error-message-rejects-interval-code routine-error InvalidQueryShape version=19 <<SQL
+DECLARE msg VARCHAR2(4000);
+BEGIN msg := SQLERRM(INTERVAL '1' DAY); END;
+SQL
+
+case error-code-rejects-an-argument routine-error RoutineArgumentCount version=19 <<SQL
+DECLARE n NUMBER;
+BEGIN n := SQLCODE(7); END;
+SQL
+
+case error-message-rejects-two-arguments routine-error RoutineArgumentCount version=19 <<SQL
+DECLARE msg VARCHAR2(4000);
+BEGIN msg := SQLERRM(-1, -2); END;
+SQL
+
+case error-message-rejects-named-argument routine-error RoutineArgumentName version=19 <<SQL
+DECLARE msg VARCHAR2(4000);
+BEGIN msg := SQLERRM(error_number => -1); END;
+SQL
+
+case embedded-sql-does-not-read-plsql-error-code routine-error UnknownColumn version=19 catalog=lookup <<SQL
+DECLARE n NUMBER;
+BEGIN SELECT SQLCODE INTO n FROM DUAL; END;
+SQL
+
+case embedded-sql-column-allowed-with-status-spelling routine-valid version=19 <<SQL
+DECLARE n NUMBER;
+BEGIN SELECT sqlcode INTO n FROM (SELECT 23 sqlcode FROM DUAL); END;
+SQL

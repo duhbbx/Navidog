@@ -92,3 +92,11 @@ SQL
 case multi-array-unnest-names-are-ambiguous semantic-error AmbiguousColumn <<SQL
 SELECT u.unnest FROM UNNEST(ARRAY[1], ARRAY[2]) AS u;
 SQL
+
+case qualified-native-unnest-boolean-array valid <<SQL
+SELECT u.flag, u.pos FROM pg_catalog.unnest(ARRAY[TRUE,NULL]) WITH ORDINALITY AS u(flag,pos);
+SQL
+
+case qualified-native-unnest-bytea-array valid <<SQL
+SELECT u.bytes FROM pg_catalog.unnest(ARRAY[pg_catalog.decode('00FF','hex'),NULL]::pg_catalog.bytea[]) AS u(bytes);
+SQL

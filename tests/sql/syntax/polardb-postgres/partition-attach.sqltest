@@ -1,0 +1,48 @@
+catalog events <<SQL
+CREATE TABLE events (month_no integer, note text) PARTITION BY RANGE (month_no);
+CREATE TABLE january (month_no integer, note text);
+SQL
+
+case skip-partition-constraint-validation valid version=17 catalog=events <<SQL
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case standard-attach-keeps-its-behavior valid version=17 catalog=events <<SQL
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2);
+SQL
+
+case skipped-default-partition-validation valid version=17 <<SQL
+ALTER TABLE events ATTACH PARTITION other_events DEFAULT NOCHECK_CONSTRAINT;
+SQL
+
+case skip-is-after-the-partition-bounds syntax-error ExpectedToken <<SQL
+ALTER TABLE events ATTACH PARTITION january NOCHECK_CONSTRAINT FOR VALUES FROM (1) TO (2);
+SQL
+
+case detach-has-no-skip-option syntax-error ExpectedToken <<SQL
+ALTER TABLE events DETACH PARTITION january NOCHECK_CONSTRAINT;
+SQL
+
+case create-child-has-no-skip-option syntax-error ExpectedToken <<SQL
+CREATE TABLE january PARTITION OF events FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case older-release-is-outside-the-verified-profile syntax-error UnsupportedVersion version=16 <<SQL
+ALTER TABLE events ATTACH PARTITION january FOR VALUES FROM (1) TO (2) NOCHECK_CONSTRAINT;
+SQL
+
+case partition-bound-semantics-still-apply semantic-error InvalidQueryShape catalog=events <<SQL
+ALTER TABLE events ATTACH PARTITION january FOR VALUES IN (1) NOCHECK_CONSTRAINT;
+SQL
+
+case postgres-sql-features-are-inherited valid version=17 catalog=events <<SQL
+SELECT DISTINCT ON (month_no) month_no, note
+FROM events
+WHERE jsonb_build_object('note', note) ? 'note'
+ORDER BY month_no, note;
+SELECT note FROM events FOR SHARE;
+SQL
+
+case returning-with-mixed-source-and-projection valid version=17 catalog=events <<SQL
+UPDATE events AS e SET note = substring(e.note FROM 1 FOR 2) WHERE e.month_no = 1 RETURNING e.*;
+SQL

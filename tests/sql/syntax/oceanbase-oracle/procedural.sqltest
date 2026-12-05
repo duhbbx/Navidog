@@ -1,0 +1,71 @@
+catalog warehouse <<SQL
+CREATE TABLE STOCK (ID NUMBER PRIMARY KEY, AMOUNT NUMBER);
+SQL
+
+case function-parameters-and-column-anchor routine-valid catalog=warehouse version=4.3.5.5 <<SQL
+CREATE OR REPLACE FUNCTION stock_amount(p_id IN NUMBER) RETURN NUMBER AS
+  v_amount STOCK.AMOUNT%TYPE;
+BEGIN
+  SELECT amount INTO v_amount FROM stock WHERE id = p_id;
+  RETURN v_amount;
+EXCEPTION
+  WHEN NO_DATA_FOUND THEN RETURN 0;
+END stock_amount;
+/
+SQL
+
+case procedure-out-parameter-and-shadowing routine-valid catalog=warehouse version=4.3.5.5 <<SQL
+CREATE OR REPLACE PROCEDURE stock_total(p_id IN NUMBER, p_total OUT NUMBER) IS
+  v_delta NUMBER := 1;
+BEGIN
+  SELECT amount INTO p_total FROM stock WHERE id = p_id;
+  DECLARE
+    v_delta NUMBER := 5;
+  BEGIN
+    p_total := p_total + v_delta;
+  END;
+  p_total := p_total + v_delta;
+END stock_total;
+/
+SQL
+
+case dynamic-sql-and-in-out routine-valid catalog=warehouse version=4.3.5.5 <<SQL
+CREATE PROCEDURE stock_lookup(p_id IN NUMBER, p_result IN OUT NUMBER) AS
+BEGIN
+  EXECUTE IMMEDIATE q'[SELECT amount FROM stock WHERE id = :stock_id]'
+    INTO p_result USING p_id;
+END stock_lookup;
+/
+SQL
+
+case cursor-open-fetch-close routine-valid catalog=warehouse version=4.3.5.5 <<SQL
+CREATE PROCEDURE stock_first(p_amount OUT NUMBER) AS
+  CURSOR stock_cursor IS SELECT amount FROM stock ORDER BY id;
+BEGIN
+  OPEN stock_cursor;
+  FETCH stock_cursor INTO p_amount;
+  CLOSE stock_cursor;
+END stock_first;
+/
+SQL
+
+case inner-symbol-not-visible routine-error UnknownColumn version=4.3.5.5 <<SQL
+CREATE FUNCTION stock_value RETURN NUMBER AS
+BEGIN
+  DECLARE
+    v_inner NUMBER := 5;
+  BEGIN
+    NULL;
+  END;
+  RETURN v_inner;
+END stock_value;
+/
+SQL
+
+case in-parameter-read-only routine-error InvalidQueryShape version=4.3.5.5 <<SQL
+CREATE PROCEDURE stock_bad(p_id IN NUMBER) AS
+BEGIN
+  p_id := 12;
+END stock_bad;
+/
+SQL

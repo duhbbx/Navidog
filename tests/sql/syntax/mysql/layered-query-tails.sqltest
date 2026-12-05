@@ -1,0 +1,212 @@
+catalog ordered_sample <<DDL
+CREATE TABLE sample (id INT PRIMARY KEY, v INT NOT NULL);
+CREATE TABLE collected (id INT PRIMARY KEY);
+DDL
+
+case layered-order-and-limit valid version=8.0.31 catalog=ordered_sample <<SQL
+(SELECT id, v FROM sample ORDER BY id LIMIT 3) ORDER BY v LIMIT 2;
+SQL
+
+case layered-query-tail-modern-minimum valid version=8.0.31 catalog=ordered_sample <<SQL
+(SELECT id FROM sample ORDER BY id LIMIT 2) LIMIT 1 OFFSET 1;
+SQL
+
+case layered-query-tail-legacy-unreliable syntax-error UnsupportedVersion version=8.0.30 catalog=ordered_sample <<SQL
+(SELECT id FROM sample ORDER BY id LIMIT 3 OFFSET 1) LIMIT 1 OFFSET 1;
+SQL
+
+case nested-set-order-and-limit valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id AS ordered_id FROM sample UNION ALL SELECT 9 ORDER BY ordered_id LIMIT 3)
+ORDER BY ordered_id DESC LIMIT 2;
+SQL
+
+case nested-set-order-and-limit-before-831 syntax-error UnsupportedVersion version=8.0.30 catalog=ordered_sample <<SQL
+(SELECT id FROM sample UNION ALL SELECT 9 ORDER BY id LIMIT 3) ORDER BY id DESC LIMIT 2;
+SQL
+
+case simple-group-can-sort-hidden-source valid version=8.0.31 catalog=ordered_sample <<SQL
+(SELECT id FROM sample AS s) ORDER BY s.v;
+SQL
+
+case inner-sort-then-outer-limit-can-share-tail valid version=8.0.30 catalog=ordered_sample <<SQL
+(SELECT id FROM sample ORDER BY v) LIMIT 1;
+SQL
+
+case outer-order-uses-inner-output-alias valid version=8.0.31 catalog=ordered_sample <<SQL
+(SELECT id AS ordered_id FROM sample ORDER BY v LIMIT 2) ORDER BY ordered_id;
+SQL
+
+case outer-order-cannot-sort-unprojected-column semantic-error UnknownColumn version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample ORDER BY id LIMIT 2) ORDER BY v;
+SQL
+
+case outer-order-cannot-use-table-qualifier semantic-error InvalidQueryShape version=8.4 catalog=ordered_sample <<SQL
+(SELECT id, v FROM sample AS s ORDER BY id LIMIT 2) ORDER BY s.v;
+SQL
+
+case outer-order-can-use-valid-position valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id, v FROM sample ORDER BY id LIMIT 2) ORDER BY 2;
+SQL
+
+case outer-order-rejects-out-of-bounds-position semantic-error InvalidQueryShape version=8.4 catalog=ordered_sample <<SQL
+(SELECT id, v FROM sample ORDER BY id LIMIT 2) ORDER BY 3;
+SQL
+
+case outer-order-allows-an-expression-and-subquery valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id, v FROM sample ORDER BY id LIMIT 2)
+ORDER BY (SELECT p.id FROM sample AS p WHERE p.id = 1), v + id;
+SQL
+
+case outer-order-is-ambiguous-on-duplicate-names semantic-error AmbiguousColumn version=8.4 catalog=ordered_sample <<SQL
+(SELECT id AS value_alias, v AS value_alias FROM sample ORDER BY id LIMIT 2) ORDER BY value_alias;
+SQL
+
+case nested-paginated-set-operand valid version=8.4 catalog=ordered_sample <<SQL
+((SELECT id FROM sample ORDER BY id LIMIT 3) LIMIT 1) UNION ALL SELECT 9;
+SQL
+
+case outer-order-by-and-inner-lock valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample ORDER BY id FOR UPDATE) ORDER BY id DESC LIMIT 2;
+SQL
+
+case three-layer-query-paging valid version=8.4 catalog=ordered_sample <<SQL
+(((SELECT id FROM sample ORDER BY id DESC LIMIT 3) LIMIT 2 OFFSET 1) ORDER BY id LIMIT 1);
+SQL
+
+case layered-inner-cte-visible-in-outer-sorting valid version=8.4 catalog=ordered_sample <<SQL
+(WITH v2 AS (SELECT 7 AS id) SELECT id FROM sample LIMIT 2)
+ORDER BY (SELECT id FROM v2), id DESC LIMIT 1;
+SQL
+
+case layered-outer-cte-visible-in-inner-query valid version=8.4 catalog=ordered_sample <<SQL
+WITH v2 AS (SELECT id FROM sample ORDER BY id LIMIT 3)
+(SELECT id FROM v2 LIMIT 2) ORDER BY (SELECT MIN(id) FROM v2), id DESC LIMIT 1;
+SQL
+
+case layered-order-sees-replacement-cte-list valid version=8.4 catalog=ordered_sample <<SQL
+WITH v2 AS (SELECT 7 AS id)
+(WITH v2 AS (SELECT id FROM sample ORDER BY id LIMIT 3) SELECT id FROM v2 LIMIT 2)
+ORDER BY (SELECT MIN(id) FROM v2), id DESC LIMIT 1;
+SQL
+
+case layered-scalar-query valid version=8.4 catalog=ordered_sample <<SQL
+SELECT ((SELECT id FROM sample ORDER BY id LIMIT 3) LIMIT 1 OFFSET 1) AS second_id;
+SQL
+
+case nested-scalar-arithmetic-preserves-expression-boundary valid version=8.4 catalog=ordered_sample <<SQL
+SELECT ((SELECT id FROM sample ORDER BY id LIMIT 1) + 1) AS next_id;
+SQL
+
+case layered-scalar-arithmetic-preserves-expression-boundary valid version=8.4 catalog=ordered_sample <<SQL
+SELECT (((SELECT id FROM sample ORDER BY id LIMIT 2) LIMIT 1) + 1) AS next_id;
+SQL
+
+case layered-derived-table valid version=8.4 catalog=ordered_sample <<SQL
+SELECT * FROM ((SELECT id FROM sample ORDER BY id LIMIT 3) LIMIT 1 OFFSET 1) AS second_id;
+SQL
+
+case layered-insert-select valid version=8.4 catalog=ordered_sample <<SQL
+INSERT INTO collected (id) (SELECT id FROM sample ORDER BY id LIMIT 3) LIMIT 1 OFFSET 1;
+SQL
+
+case layered-table-query valid version=8.4 catalog=ordered_sample <<SQL
+(TABLE sample ORDER BY id LIMIT 3) ORDER BY v LIMIT 2;
+SQL
+
+case layered-values-query valid version=8.4 <<SQL
+(VALUES ROW(4), ROW(1), ROW(9) ORDER BY column_0 LIMIT 2) ORDER BY column_0 DESC LIMIT 1;
+SQL
+
+case layered-select-into-outer valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample ORDER BY id LIMIT 2) LIMIT 1 INTO @chosen;
+SQL
+
+case layered-select-into-projection valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id INTO @chosen FROM sample ORDER BY id LIMIT 2) LIMIT 1;
+SQL
+
+case layered-query-duplicate-into syntax-error InvalidQueryShape version=8.4 catalog=ordered_sample <<SQL
+(SELECT id INTO @first FROM sample ORDER BY id LIMIT 2) LIMIT 1 INTO @second;
+SQL
+
+case layered-select-into-inner-trailing-rejected syntax-error ExpectedToken version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample ORDER BY id LIMIT 2 INTO @chosen) LIMIT 1;
+SQL
+
+case layered-into-width-check semantic-error InvalidQueryShape version=8.4 catalog=ordered_sample <<SQL
+(SELECT id, v FROM sample ORDER BY id LIMIT 2) LIMIT 1 INTO @chosen;
+SQL
+
+case grouped-select-with-external-lock valid version=8.0.31 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s) FOR UPDATE OF s;
+SQL
+
+case grouped-select-external-lock-version syntax-error UnsupportedVersion version=8.0.30 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s) FOR UPDATE OF s;
+SQL
+
+case grouped-inner-limit-with-external-lock valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s ORDER BY id LIMIT 3) FOR UPDATE OF s;
+SQL
+
+case layered-select-before-lock-variable-destination valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s ORDER BY id LIMIT 3) LIMIT 1 INTO @chosen FOR UPDATE OF s;
+SQL
+
+case grouped-select-before-lock-without-written-outer-pagination valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s ORDER BY id LIMIT 1) INTO @chosen FOR UPDATE OF s;
+SQL
+
+case layered-select-after-lock-variable-destination valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s ORDER BY id LIMIT 3) LIMIT 1 OFFSET 1 FOR SHARE OF s INTO @chosen;
+SQL
+
+case layered-select-before-lock-dumpfile valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT id FROM sample s ORDER BY id LIMIT 3) LIMIT 1 INTO DUMPFILE '/tmp/query.bin' FOR SHARE OF s;
+SQL
+
+case layered-two-level-locks-with-different-table-targets valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT s.id,c.id AS collected_id FROM sample s JOIN collected c ON s.id=c.id
+ ORDER BY s.id LIMIT 3 FOR UPDATE OF s)
+ORDER BY collected_id DESC LIMIT 1 FOR SHARE OF c NOWAIT;
+SQL
+
+case layered-query-rejects-repeated-explicit-lock-target semantic-error InvalidQueryShape version=8.4 catalog=ordered_sample <<SQL
+(SELECT s.id FROM sample s ORDER BY s.id LIMIT 3 FOR UPDATE OF s)
+ORDER BY id DESC LIMIT 1 FOR SHARE OF s;
+SQL
+
+case layered-query-rejects-nonexistent-lock-target semantic-error InvalidQueryShape version=8.4 catalog=ordered_sample <<SQL
+(SELECT s.id FROM sample s ORDER BY s.id LIMIT 3)
+ORDER BY id DESC LIMIT 1 FOR SHARE OF other_alias;
+SQL
+
+case set-final-group-locks-bind-right-leaf valid version=8.4 catalog=ordered_sample <<SQL
+SELECT 9 AS id UNION ALL ((SELECT s.id FROM sample s LIMIT 3) LIMIT 2) LIMIT 1 FOR UPDATE OF s;
+SQL
+
+case grouped-union-lock-targets-final-relation valid version=8.4 catalog=ordered_sample <<SQL
+(SELECT s.id FROM sample s UNION ALL SELECT c.id FROM collected c ORDER BY id LIMIT 3)
+ORDER BY id DESC LIMIT 1 FOR SHARE OF c SKIP LOCKED;
+SQL
+
+case grouped-union-lock-rejects-left-relation semantic-error InvalidQueryShape version=8.4 catalog=ordered_sample <<SQL
+(SELECT s.id FROM sample s UNION ALL SELECT c.id FROM collected c ORDER BY id LIMIT 3)
+ORDER BY id DESC LIMIT 1 FOR SHARE OF s;
+SQL
+
+case grouped-table-query-lock valid version=8.4 catalog=ordered_sample <<SQL
+(TABLE sample LIMIT 3) LIMIT 1 FOR UPDATE;
+SQL
+
+case grouped-values-query-legacy-lock valid version=8.4 <<SQL
+(VALUES ROW(1), ROW(2) LIMIT 2) LIMIT 1 LOCK IN SHARE MODE;
+SQL
+
+case grouped-values-query-enhanced-lock valid version=8.4 <<SQL
+(VALUES ROW(1), ROW(2) LIMIT 2) LIMIT 1 FOR UPDATE;
+SQL
+
+case grouped-cte-lock-target valid version=8.4 catalog=ordered_sample <<SQL
+(WITH subset AS (SELECT id FROM sample) SELECT id FROM subset LIMIT 2) FOR SHARE OF subset;
+SQL

@@ -1,12 +1,12 @@
 # Can also be built without Qt/drivers through NAVIDOG_COMPILER_ONLY.
 add_library(navidog_sql_frontend STATIC
     time_zone_expression.cpp
-    temporal.cpp types.cpp type_inference.cpp inspection.cpp table_lock.cpp oracle_flashback.cpp oracle_session.cpp oracle_routine_alter.cpp oracle_synonym.cpp oracle_database_link.cpp tidb_snapshot.cpp tidb_explain.cpp mysql_handler.cpp row_policy.cpp postgres_explain.cpp postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp merge.cpp script_context.cpp semantic.cpp grouping.cpp query_features.cpp completion.cpp conversion.cpp outline.cpp routine.cpp routine_printer.cpp
+    temporal.cpp firebird_temporal.cpp types.cpp type_inference.cpp inspection.cpp table_lock.cpp oracle_flashback.cpp oracle_session.cpp oracle_routine_alter.cpp oracle_synonym.cpp oracle_database_link.cpp tidb_snapshot.cpp tidb_explain.cpp mysql_handler.cpp row_policy.cpp postgres_explain.cpp postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp merge.cpp script_context.cpp semantic.cpp grouping.cpp query_features.cpp completion.cpp conversion.cpp outline.cpp routine.cpp routine_printer.cpp
     format_style.cpp formatter.cpp context.cpp dialect_features.cpp lexer.cpp parser.cpp dml.cpp ddl.cpp mysql_partition.cpp index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp model.cpp model_ddl.cpp dump.cpp dump_ddl.cpp printer.cpp
     postgres_generated.cpp db2_path.cpp sql_trim.cpp mariadb_sequences.cpp
     frontends/registry.cpp frontends/mysql.cpp frontends/postgresql.cpp
-    frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp frontends/firebird.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp
-    sqlserver_statistics.cpp sqlserver_fulltext.cpp sqlserver_local_scalar.cpp sqlserver_type_methods.cpp frontends/sqlserver_json.cpp
+    frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp frontends/firebird.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp frontends/warehouse.cpp
+    sqlserver_statistics.cpp sqlserver_fulltext.cpp sqlserver_local_scalar.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp oracle_qualified_iterator.cpp sqlserver_type_methods.cpp frontends/sqlserver_json.cpp
     postgres_statistics.cpp postgres_privileges.cpp postgres_role.cpp postgres_maintenance.cpp postgres_publication.cpp postgres_subscription.cpp postgres_extension.cpp postgres_partition.cpp postgres_table_controls.cpp postgres_temporal_constraints.cpp sqlserver_permissions.cpp
     oracle_grouping.cpp oracle_partition.cpp oracle_partition_alter.cpp oracle_domain_index.cpp oracle_index.cpp oracle_view.cpp oracle_privileges.cpp oracle_storage.cpp postgres_namespace.cpp postgres_types.cpp postgres_foreign_data.cpp postgres_event_trigger.cpp postgres_distinct_on.cpp mysql_privileges.cpp mysql_account.cpp mysql_replication.cpp mysql_signal.cpp
     clickhouse_fill.cpp
@@ -14,7 +14,7 @@ add_library(navidog_sql_frontend STATIC
     yugabyte_layout.cpp frontends/yugabyte.cpp
     mysql_online_ddl.cpp mysql_file_transfer.cpp
     tidb_index.cpp tidb_index_advisor.cpp tidb_ttl.cpp
-    frontends/mariadb.cpp frontends/oceanbase.cpp frontends/tidb.cpp frontends/duckdb.cpp frontends/opengauss.cpp
+    frontends/mariadb.cpp frontends/oceanbase.cpp frontends/tidb.cpp frontends/duckdb.cpp frontends/opengauss.cpp frontends/timescale.cpp
     cockroach_explain.cpp cockroach_snapshot.cpp frontends/cockroach.cpp)
 target_include_directories(navidog_sql_frontend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../../../include")
 target_compile_features(navidog_sql_frontend PUBLIC cxx_std_17)

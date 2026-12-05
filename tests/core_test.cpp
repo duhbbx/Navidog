@@ -3038,6 +3038,109 @@ private slots:
         QCOMPARE(analysis.statements[1].kind, QString("DO"));
         QCOMPARE(analysis.statements[2].state, SqlAnalysisState::Parsed);
     }
+    void queryAnalysisRecognizesMySqlCompoundTrigger() {
+        using namespace navidog;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::MySQL;
+        const std::string source =
+            "DELIMITER $$\nCREATE TRIGGER audit_qty BEFORE UPDATE ON inventory FOR EACH ROW "
+            "BEGIN DECLARE minimum INT DEFAULT 0; "
+            "IF NEW.quantity < minimum THEN SET NEW.quantity = OLD.quantity; END IF; END$$\n"
+            "DELIMITER ;\nSELECT 1;";
+        const auto spans = sql::splitStatements(source, sql::Dialect::MySQL);
+        QCOMPARE(spans.size(), std::size_t(2));
+        QVERIFY(spans.front().compound);
+        const auto analysis = analyzeQueryScript(profile, {}, source, spans, cancellation());
+        QCOMPARE(analysis.statements.size(), 2);
+        const auto &trigger = analysis.statements.front();
+        QVERIFY2(trigger.state == SqlAnalysisState::Parsed, qPrintable(trigger.detail));
+        QCOMPARE(trigger.kind, QString("TRIGGER"));
+        QVERIFY(trigger.unifiedAst["symbols"].toArray().size() >= 3);
+        QVERIFY(trigger.generatedSql.contains("BEFORE UPDATE"));
+        QCOMPARE(analysis.statements[1].state, SqlAnalysisState::Parsed);
+    }
+    void queryAnalysisShowsSqlServerDynamicResultColumns() {
+        using namespace navidog;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::SQLServer;
+        const std::string source = "EXEC sys.sp_executesql N'SELECT @count AS item_count;', N'@count int', 4;";
+        const auto spans = sql::splitStatements(source, sql::Dialect::SQLServer);
+        const auto result = analyzeQueryScript(profile, "dbo", source, spans, cancellation());
+        QCOMPARE(result.statements.size(), 1);
+        const auto &item = result.statements.front();
+        QVERIFY2(item.state == SqlAnalysisState::Parsed, qPrintable(item.detail));
+        const auto query = item.unifiedAst["queries"].toArray().first().toObject();
+        const auto batch = query["sqlServerExecute"].toObject()["embeddedBatch"].toObject();
+        QVERIFY(batch["resultCountKnown"].toBool());
+        const auto sets = batch["resultSets"].toArray();
+        QCOMPARE(sets.size(), 1);
+        const auto columns = sets.first().toObject()["columns"].toArray();
+        QCOMPARE(columns.size(), 1);
+        QCOMPARE(columns.first().toObject()["name"].toString(), QString("item_count"));
+    }
+    void queryAnalysisKeepsSqlServerControlBatchesTogether() {
+        using namespace navidog;
+        auto profile = profile_;
+        profile.driver = DatabaseKind::SQLServer;
+        const auto dialect = sql::Dialect::SQLServer;
+        const std::string source = "DECLARE @n int = 2;\n"
+            "WHILE @n > 0 BEGIN SET @n -= 1; IF @n = 0 BREAK; END;\n"
+            "SELECT @n AS remaining;\nGO\nSELECT 3;";
+        const auto spans = sql::splitStatements(source, dialect);
+        QCOMPARE(spans.size(), std::size_t(2));
+        QVERIFY(spans.front().compound);
+        QVERIFY(!spans.back().compound);
+        const auto body = sql::statementSource(source, spans.front(), dialect);
+        QVERIFY(body.find("SET @n -= 1;") != std::string_view::npos);
+        QVERIFY(body.find("SELECT @n AS remaining;") != std::string_view::npos);
+        QVERIFY(body.find("GO") == std::string_view::npos);
+        const auto analysis = analyzeQueryScript(profile, "dbo", source, spans, cancellation());
+        QCOMPARE(analysis.statements.size(), 2);
+        const auto &batch = analysis.statements.front();
+        QVERIFY2(batch.state == SqlAnalysisState::Parsed, qPrintable(batch.detail));
+        QCOMPARE(batch.kind, QString("T-SQL BATCH"));
+        QCOMPARE(batch.unifiedAst["kind"].toString(), QString("anonymousBlock"));
+        QVERIFY(batch.generatedSql.contains("WHILE"));
+        QVERIFY(batch.generatedSql.contains("BREAK"));
+        QCOMPARE(analysis.statements.back().state, SqlAnalysisState::Parsed);
+        const auto plain = sql::splitStatements("DROP TABLE IF EXISTS t; SELECT 2;", dialect);
+        QCOMPARE(plain.size(), std::size_t(2));
+        QVERIFY(!plain.front().compound);
+        const auto alter = sql::splitStatements("ALTER TABLE t DROP COLUMN IF EXISTS c; SELECT 2;", dialect);
+        QCOMPARE(alter.size(), std::size_t(2));
+        QVERIFY(!alter.front().compound);
+
+        const auto parameters = inspectQueryParameters(profile.driver,
+            "IF 1 = 1 BEGIN SELECT ? AS value; END;\nGO\nSELECT ?;", {}, "dbo");
+        QCOMPARE(parameters.parameters.size(), 2);
+        QCOMPARE(parameters.statements.size(), 2);
+        QCOMPARE(parameters.parameters[0].locations.front().statement, 1);
+        QCOMPARE(parameters.parameters[1].locations.front().statement, 2);
+        QCOMPARE(bindQueryParameters(parameters, {1, 2}).size(), 2);
+    }
+    void sqlServerControlBatchPreservesWriteWarnings() {
+        using namespace navidog;
+        const auto kind = DatabaseKind::SQLServer;
+        const QuerySafetyPolicy policy;
+        const QString source = "-- 中文\nDECLARE @id int = 1;\nIF @id > 0 BEGIN\n"
+            "  DELETE FROM customers;\n  UPDATE orders SET total = 0 WHERE 1 = 1;\n"
+            "END;\nGO\nDELETE FROM archive WHERE id = 1;";
+        const auto findings = inspectQuerySafety(kind, source, policy);
+        QCOMPARE(findings.size(), 3);
+        QCOMPARE(findings[0].index, 0);
+        QCOMPARE(findings[0].line, 4);
+        QCOMPARE(findings[0].begin, source.indexOf("DELETE"));
+        QCOMPARE(findings[0].risk, QueryRisk::NoFilter);
+        QCOMPARE(findings[1].risk, QueryRisk::AlwaysTrue);
+        QCOMPARE(findings[1].impact.status, ImpactStatus::Unavailable);
+        QCOMPARE(findings[2].index, 1);
+        QCOMPARE(findings[2].risk, QueryRisk::None);
+        const auto unsupported = inspectQuerySafety(kind,
+            "IF 1 = 1 BEGIN PRINT 'UPDATE'; TRUNCATE TABLE orders; END;", policy);
+        QCOMPARE(unsupported.size(), 1);
+        QCOMPARE(unsupported.front().risk, QueryRisk::Destructive);
+        QVERIFY(requiresQueryConfirmation(unsupported.front(), policy));
+    }
     void routineQueryAnalysisExposesScopesBindingsAndNestedSqlWithoutConnecting(){
         using namespace navidog;
         const QVector<QPair<DatabaseKind,QString>> cases={
@@ -3607,7 +3710,7 @@ private slots:
     }
 
     void nativeDriverRegistry() {
-        auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),134); QVector<navidog::DatabaseKind> ids;
+        auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),137); QVector<navidog::DatabaseKind> ids;
         for(const auto& d:drivers) { QVERIFY(!d.provider.isEmpty()); QVERIFY(!d.status.isEmpty()); ids<<d.id; }
         QVERIFY(ids.contains(navidog::DatabaseKind::Oracle)); QVERIFY(ids.contains(navidog::DatabaseKind::SQLServer)); QVERIFY(ids.contains(navidog::DatabaseKind::OceanBase));
         const auto tidb = std::find_if(drivers.begin(), drivers.end(), [](const auto &driver) {
@@ -3899,7 +4002,38 @@ private slots:
         QVERIFY(duckdb && duckdb->dialect == Dialect::PostgreSQL && duckdb->extension == SqlExtension::DuckDb);
         const auto openGauss = compilerProfileFor(Kind::OpenGauss);
         QVERIFY(openGauss && openGauss->dialect == Dialect::PostgreSQL && openGauss->extension == SqlExtension::OpenGauss);
-        for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb, Kind::PolarDbPostgres}) {
+        const auto polar = compilerProfileFor(Kind::PolarDbPostgres);
+        QVERIFY(polar && polar->dialect == Dialect::PostgreSQL && polar->extension == SqlExtension::PolarDbPostgres);
+        QVERIFY(compilerPostgresMajor(Kind::PolarDbPostgres, DatabaseVersion::Auto, DatabaseVersion::PolarPostgres17) == 17);
+        for (const auto kind : {Kind::Dolt, Kind::GreatSql, Kind::PolarDbMySql, Kind::SelectDb,
+                                Kind::TimescaleDb, Kind::Turso, Kind::CloudflareD1, Kind::Rqlite}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile);
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+        }
+        QVERIFY(compilerMySqlVersion(Kind::PolarDbMySql, DatabaseVersion::PolarMySql5,
+                                    DatabaseVersion::Unknown, {}) == (MySqlVersion{5, 7, {}}));
+        QVERIFY(compilerMySqlVersion(Kind::GreatSql, DatabaseVersion::Auto,
+                                    DatabaseVersion::Unknown, "8.4.4-5") == (MySqlVersion{8, 4, 4}));
+        const auto timescale = compilerServerVersions(Kind::TimescaleDb, DatabaseVersion::Auto,
+            DatabaseVersion::Unknown, "2.32.2");
+        QVERIFY(timescale.nativeProductVersion && timescale.nativeProductVersion->couldMeet(2, 32, 2));
+        QVERIFY(!timescale.postgresMajor);
+        QCOMPARE(scriptDialect(Kind::Dolt), sql::Dialect::MySQL);
+        QCOMPARE(scriptDialect(Kind::Turso), sql::Dialect::SQLite);
+        for (const auto kind : {Kind::SparkSql, Kind::Hive, Kind::DatabricksSql, Kind::BigQuery, Kind::Spanner}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile);
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+            const bool google = kind == Kind::BigQuery || kind == Kind::Spanner;
+            QCOMPARE(profile->dialect, google ? Dialect::GoogleSql : Dialect::SparkSql);
+            QCOMPARE(scriptDialect(kind), google ? sql::Dialect::GoogleSql : sql::Dialect::SparkSql);
+        }
+        QCOMPARE(sql::splitStatements("SELECT '''a;b\nc''' AS v; SELECT 2;", scriptDialect(Kind::BigQuery)).size(),
+                 std::size_t{2});
+        QCOMPARE(sql::splitStatements("SELECT `a;b` FROM t; SELECT 2;", scriptDialect(Kind::SparkSql)).size(),
+                 std::size_t{2});
+        for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb}) {
             const auto profile = compilerProfileFor(alias);
             QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);
         }
@@ -3961,6 +4095,94 @@ private slots:
         store.replace(partial);
         const auto replaced = store.load(snapshot.key);
         QVERIFY(replaced && !replaced->openGaussMode);
+    }
+    void sqlServerTableTypeMetadataRetainsTypedColumns() {
+        using namespace navidog;
+        using namespace sql::compiler;
+        class Fixture final : public Database {
+        public:
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                QueryResult result;
+                if (sql.startsWith("SELECT SCHEMA_NAME(),"))
+                    result.rows = {{"dbo", false}};
+                else if (sql.contains("p.is_readonly"))
+                    result.rows = {{"dbo", "consume_items", "procedure", "701", 1, "@items",
+                                    "[dbo].[ItemList]", "READONLY", true, false, false}};
+                else if (sql.startsWith("SELECT s.name,o.name,CASE WHEN o.type IN('P','PC') THEN 'procedure'"))
+                    result.rows = {{"dbo", "consume_items", "procedure", "", "701", 0, 1, false, "P"}};
+                else if (sql.contains("sys.table_types tt")) {
+                    result.rows = {{"dbo", "311", 1, "ItemId", "bigint", false},
+                                   {"dbo", "311", 2, "Quantity", "decimal(12,3)", true},
+                                   {"dbo", "311", 3, "Label", "nvarchar(20)", true}};
+                    result.truncated = truncateTableFields;
+                } else if (sql.contains("t.is_table_type=1"))
+                    result.rows = {{"dbo", "ItemList", "type", "sqlserver-table-type", "311"},
+                                   {"dbo", "ItemId", "type", "", "312"}};
+                return result;
+            }
+            QueryResult jdbcMetadata(JdbcMetadata, const QString &, const QString &, QueryLimits,
+                                     const Cancellation &) override { return {}; }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "16.0.4325.4"; }
+            bool truncateTableFields = false;
+        } database;
+
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        profile.id = "table-type-fixture";
+        profile.database = "inventory";
+        const auto snapshot = collectMetadata(database, profile, {}, cancellation());
+        QVERIFY(snapshot.usable());
+        MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));
+        const NameResolutionContext scope{"inventory", "dbo", Dialect::SQLServer};
+        const auto resolvedType = catalog.findSqlServerType(scope, {"DBO", "ITEMLIST"});
+        QVERIFY(resolvedType);
+        const auto &type = resolvedType->sqlServerTableType;
+        QVERIFY(type && type->arityKnown && type->columns.size() == 3);
+        QCOMPARE(type->columns[0].sqlType->bits, std::optional<int>{64});
+        QVERIFY(type->columns[0].sqlType->nullability == Nullability::NotNull);
+        QCOMPARE(type->columns[1].sqlType->scale, std::optional<int>{3});
+        QVERIFY(type->columns[1].sqlType->nullability == Nullability::Nullable);
+        QCOMPARE(type->columns[2].sqlType->length, std::optional<int>{20});
+        const auto aliasType = catalog.findSqlServerType(scope, {"ItemId"});
+        QVERIFY(aliasType && !aliasType->sqlServerTableType);
+        const auto routines = catalog.findRoutines(scope, {"dbo", "consume_items"}, true);
+        QVERIFY(routines.size() == 1 && routines[0].parameters && routines[0].parameters->size() == 1);
+        const auto &formal = routines[0].parameters->front();
+        QVERIFY(formal.sqlServerReadOnly && formal.hasDefault && formal.sqlServerTableType == type);
+        const auto call = compile(Dialect::SQLServer,
+            "DECLARE @rows dbo.ItemList; EXEC dbo.consume_items @items=@rows;", {}, &catalog, scope);
+        QVERIFY(call->ok());
+        const auto scalar = compile(Dialect::SQLServer,
+            "DECLARE @rows int; EXEC dbo.consume_items @items=@rows;", {}, &catalog, scope);
+        QVERIFY(!scalar->ok() && scalar->diagnostics.front().code == DiagnosticCode::InvalidQueryShape);
+        const auto query = compile(Dialect::SQLServer,
+            "DECLARE @r dbo.ItemList; SELECT r.Quantity FROM @r AS r;", {}, &catalog, scope);
+        QVERIFY(query->ok());
+        const auto invalid = compile(Dialect::SQLServer,
+            "DECLARE @r dbo.ItemList; SELECT r.absent FROM @r AS r;", {}, &catalog, scope);
+        QVERIFY(!invalid->ok() && invalid->diagnostics.front().code == DiagnosticCode::UnknownColumn);
+
+        QTemporaryDir storage;
+        QVERIFY(storage.isValid());
+        MetadataStore store(storage.filePath("metadata.sqlite"));
+        store.replace(snapshot);
+        const auto loaded = store.load(snapshot.key);
+        QVERIFY(loaded && !loaded->verified);
+        const auto item = std::find_if(loaded->objects.begin(), loaded->objects.end(),
+                                      [](const auto &object) { return object.name == "ItemList"; });
+        QVERIFY(item != loaded->objects.end() && item->columns.size() == 3);
+        QCOMPARE(item->columns[0].mode, QString("not-null"));
+        MetadataCatalog stale(loaded);
+        QVERIFY(!stale.findSqlServerType(scope, {"ItemList"}));
+
+        database.truncateTableFields = true;
+        const auto partial = collectMetadata(database, profile, {}, cancellation());
+        QVERIFY(partial.usable() && !partial.objectWarning.isEmpty());
+        MetadataCatalog incomplete(std::make_shared<const MetadataSnapshot>(partial));
+        const auto knownName = incomplete.findSqlServerType(scope, {"ItemList"});
+        QVERIFY(knownName && knownName->sqlServerTableType &&
+                !knownName->sqlServerTableType->complete && !knownName->sqlServerTableType->arityKnown);
     }
     void metadataCatalogOffersOceanBaseTableGroups() {
         using namespace navidog;
@@ -4477,7 +4699,8 @@ private slots:
     }
     void tableDesignerDialectPlansAndValidation() {
         using K=navidog::DatabaseKind;
-        for(auto kind:{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer}) {
+        for(auto kind:{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,
+                       K::Kingbase,K::GaussDb,K::UxDb,K::Db2,K::OceanBaseOracle,K::Firebird}) {
             auto p=profile_;p.driver=kind;navidog::TableDefinition empty,after;after.node.object="odd.table";after.node.schema="owned";after.node.database="db";navidog::TableColumn c;c.name="a]b";c.type=kind==K::Oracle?"NUMBER":"INTEGER";after.columns={c};
             auto sql=navidog::tableChangeSql(p,empty,after);QCOMPARE(sql.size(),1);QVERIFY(sql[0].startsWith("CREATE TABLE "));QVERIFY(sql[0].contains(navidog::quoteIdentifier("odd.table",kind)));
             c.defaultExpression="0); DROP TABLE orders; --";after.columns={c};QVERIFY_THROWS_EXCEPTION(std::runtime_error,navidog::tableChangeSql(p,empty,after));
@@ -4485,6 +4708,64 @@ private slots:
         }
         for(auto kind:{K::MySQL,K::OceanBase,K::PostgreSQL,K::Oracle,K::SQLServer}) {
             auto p=profile_;p.driver=kind;navidog::TableDefinition before;before.exists=true;before.node.object="owned";navidog::TableColumn c;c.name=c.originalName="n";c.type="INTEGER";before.columns={c};auto after=before;after.columns[0].type="BIGINT";auto sql=navidog::tableChangeSql(p,before,after);QVERIFY(!sql.isEmpty());QVERIFY(sql.join(' ').contains("BIGINT"));
+        }
+    }
+    void vendorTableDesignerPlansAndMenus() {
+        using namespace navidog;
+        using K = DatabaseKind;
+        using O = TableObjectKind;
+        using A = NodeAction;
+        for (auto kind : {K::Kingbase,K::GaussDb,K::UxDb,K::Db2,K::OceanBaseOracle,K::Firebird}) {
+            ConnectionProfile profile;
+            profile.driver=kind;
+            TableDefinition baseline;
+            baseline.exists=baseline.detailsLoaded=true;
+            baseline.node.kind="table";
+            baseline.node.schema=kind==K::Firebird ? QString{} : QString("Test Schema");
+            baseline.node.object="Test Table";
+            baseline.columns={{.originalName="id",.name="id",.type="INTEGER",.nullable=false},
+                              {.originalName="ref",.name="ref",.type="INTEGER"}};
+            auto draft=baseline;
+            draft.objects={{.kind=O::ForeignKey,.name="fk Test",.columns={"ref"},.referenceColumns={"id"},
+                            .referenceTable="Test Table",.onDelete="CASCADE"},
+                           {.kind=O::Index,.name="uq Test",.expression="\"id\"",.unique=true,.constraint=true},
+                           {.kind=O::Index,.name="ix Test",.expression="\"ref\""},
+                           {.kind=O::Check,.name="ck Test",.expression="\"id\" > 0"}};
+            auto sql = tableChangeSql(profile,baseline,draft);
+            QCOMPARE(sql.size(),4);
+            QVERIFY(sql[0].contains("UNIQUE (\"id\")"));
+            QVERIFY(sql[1].contains(kind==K::Firebird ? "REFERENCES \"Test Table\"" :
+                                 "REFERENCES \"Test Schema\".\"Test Table\""));
+            QCOMPARE(sql[1].contains("ON UPDATE NO ACTION"),kind!=K::OceanBaseOracle);
+            QVERIFY(std::any_of(sql.cbegin(),sql.cend(),[](const auto& line) { return line.contains("CHECK (\"id\" > 0)"); }));
+            QVERIFY(nodeActions("tables",false,kind).contains(A::NewTable));
+            QVERIFY(nodeActions("table",false,kind).contains(A::AlterTable));
+            QVERIFY(nodeActions("indexes",false,kind).contains(A::NewTableChild));
+            QVERIFY(nodeActions("foreignKey",false,kind).contains(A::EditTableChild));
+
+            if (kind==K::Firebird) {
+                draft.objects[2].method="DESCENDING";
+                draft.objects[2].expression="ABS(\"ref\")";
+                draft.objects[2].predicate="\"ref\" > 0";
+                sql=tableChangeSql(profile,baseline,draft);
+                QVERIFY(sql.join(' ').contains("CREATE DESCENDING INDEX \"ix Test\" ON \"Test Table\" COMPUTED BY (ABS(\"ref\")) WHERE \"ref\" > 0"));
+                auto trigger=draft;
+                trigger.objects={{.kind=O::Trigger,.name="a trigger",
+                                  .sql="CREATE TRIGGER \"a trigger\" FOR \"Test Table\" ACTIVE AFTER INSERT POSITION 0 AS BEGIN END"}};
+                QCOMPARE(tableChangeSql(profile,baseline,trigger),QStringList{trigger.objects[0].sql});
+            }
+            if (kind==K::Db2) {
+                draft.objects[0].onUpdate="CASCADE";
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,tableChangeSql(profile,baseline,draft));
+            }
+            if (kind==K::OceanBaseOracle) {
+                auto index=baseline;
+                index.objects={{.kind=O::Index,.originalName="ix old",.name="ix old",.expression="\"id\""}};
+                auto renamed=index;
+                renamed.objects[0].name="ix new";
+                QCOMPARE(tableChangeSql(profile,index,renamed),
+                         QStringList{"ALTER INDEX \"Test Schema\".\"ix old\" RENAME TO \"ix new\""});
+            }
         }
     }
     void tableDesignerServerRoundTrip_data() {
@@ -4497,6 +4778,14 @@ private slots:
         QTest::newRow("opengauss") << int(K::OpenGauss) << QByteArray("NAVIDOG_TABLE_TEST_GAUSS_PORT");
         QTest::newRow("oracle") << int(K::Oracle) << QByteArray("NAVIDOG_TABLE_TEST_ORACLE_PORT");
         QTest::newRow("sqlserver") << int(K::SQLServer) << QByteArray("NAVIDOG_TABLE_TEST_SQLSERVER_PORT");
+        QTest::newRow("firebird") << int(K::Firebird) << QByteArray("NAVIDOG_TABLE_TEST_FIREBIRD_PORT");
+        QTest::newRow("db2") << int(K::Db2) << QByteArray("NAVIDOG_TABLE_TEST_DB2_PORT");
+        QTest::newRow("kingbase") << int(K::Kingbase) << QByteArray("NAVIDOG_TABLE_TEST_KINGBASE_PORT");
+        QTest::newRow("gaussdb") << int(K::GaussDb) << QByteArray("NAVIDOG_TABLE_TEST_GAUSSDB_PORT");
+        QTest::newRow("uxdb") << int(K::UxDb) << QByteArray("NAVIDOG_TABLE_TEST_UXDB_PORT");
+        QTest::newRow("oceanbase-oracle") << int(K::OceanBaseOracle) << QByteArray("NAVIDOG_TABLE_TEST_OBO_PORT");
+        QTest::newRow("cockroach") << int(K::CockroachDb) << QByteArray("NAVIDOG_TABLE_TEST_CRDB_PORT");
+        QTest::newRow("yugabyte") << int(K::YugabyteDb) << QByteArray("NAVIDOG_TABLE_TEST_YB_PORT");
     }
 
     void tableDesignerServerRoundTrip() {
@@ -4512,7 +4801,7 @@ private slots:
         QVERIFY(availableDrivers().contains(profile.driver));
         profile.user = qEnvironmentVariable("NAVIDOG_TABLE_TEST_USER");
         profile.password = qEnvironmentVariable("NAVIDOG_TABLE_TEST_PASSWORD");
-        QVERIFY(!profile.user.isEmpty() && !profile.password.isEmpty());
+        QVERIFY(!profile.user.isEmpty() && (isDistributedPostgres(profile.driver) || !profile.password.isEmpty()));
         profile.database = qEnvironmentVariable("NAVIDOG_TABLE_TEST_DATABASE");
         profile.secretsLoaded = true;
         profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_TABLE_TEST_JAR");
@@ -4528,7 +4817,7 @@ private slots:
             TableDefinition parent;
             parent.node.kind = "table";
             parent.node.schema = schema;
-            if (isMySqlFamily(profile.driver)) parent.node.database = profile.database;
+            if (isMySqlFamily(profile.driver) || profile.driver==DatabaseKind::Firebird) parent.node.database = profile.database;
             parent.node.object = "ND_PARENT_" + suffix;
             parent.columns = {{.name="ID", .type="INTEGER", .nullable=false, .primaryKey=1}};
             const auto parentResult = applyTableChanges(profile, {}, parent, cancel);
@@ -4545,7 +4834,7 @@ private slots:
             child.comment = "fixture table";
             child.columns = {{.name="ID", .type="INTEGER", .nullable=false, .primaryKey=1},
                              {.name="PARENT_ID", .type="INTEGER"},
-                             {.name="LABEL", .type=profile.driver==DatabaseKind::Oracle?"VARCHAR2(64)":"VARCHAR(64)"},
+                             {.name="LABEL", .type=usesOracleSql(profile.driver)?"VARCHAR2(64)":"VARCHAR(64)", .nullable=profile.driver!=DatabaseKind::Db2},
                              {.name="QTY", .type="INTEGER", .defaultExpression="7", .comment="fixture quantity"}};
             child.objects = {
                 {.kind=O::Index, .name="ND_UQ_" + suffix,
@@ -4586,7 +4875,8 @@ private slots:
             QCOMPARE(modified.definition.columns.at(3).comment, QString("modified quantity"));
             QCOMPARE(modified.definition.columns.back().name, QString("ADDED"));
 
-            if (profile.driver == DatabaseKind::OpenGauss) {
+            if (profile.driver == DatabaseKind::OpenGauss || profile.driver==DatabaseKind::Firebird ||
+                profile.driver==DatabaseKind::Db2 || usesPostgresTableDesignJdbc(profile.driver)) {
                 auto invalid = modified.definition;
                 invalid.columns.append({.name="UNCOMMITTED", .type="INTEGER"});
                 invalid.objects.append({.kind=O::Check, .name="ND_FAIL_" + suffix,
@@ -4597,6 +4887,135 @@ private slots:
                 QVERIFY(!failed.partial);
                 const auto actual = readTableDefinition(*db, profile, child.node, cancel);
                 QCOMPARE(actual.columns.back().name, QString("ADDED"));
+            }
+
+            if (profile.driver==DatabaseKind::Firebird || profile.driver==DatabaseKind::Db2 ||
+                usesPostgresTableDesignJdbc(profile.driver) || profile.driver==DatabaseKind::OceanBaseOracle ||
+                isDistributedPostgres(profile.driver)) {
+                auto draft = modified.definition;
+                for (auto& object : draft.objects) {
+                    if (object.name=="ND_IX_"+suffix) {
+                        object.expression=quoteIdentifier("ADDED",profile.driver);
+                        object.sql.clear();
+                    }
+                    if (object.name=="ND_CK_"+suffix) object.expression=quoteIdentifier("QTY",profile.driver)+" > -1";
+                }
+                const auto edited = applyTableChanges(profile,modified.definition,draft,cancel);
+                QVERIFY2(edited.error.isEmpty(),qPrintable(edited.error));
+                QVERIFY2(edited.refreshError.isEmpty(),qPrintable(edited.refreshError));
+                QVERIFY(std::any_of(edited.definition.objects.cbegin(),edited.definition.objects.cend(),
+                    [](const auto& object) { return object.kind==O::Index && !object.constraint && object.expression.contains("ADDED"); }));
+                auto latest=edited.definition;
+                if (profile.driver==DatabaseKind::Firebird) {
+                    auto extra=latest;
+                    const auto triggerName="ND_TR_"+suffix;
+                    extra.objects << TableObject{.kind=O::Trigger,.name=triggerName,
+                        .sql="CREATE TRIGGER "+quoteIdentifier(triggerName,profile.driver)+" FOR "+
+                             tableQualifiedName(profile,child.node)+" ACTIVE AFTER INSERT POSITION 0 AS BEGIN END"};
+                    const auto triggered=applyTableChanges(profile,latest,extra,cancel);
+                    QVERIFY2(triggered.error.isEmpty(),qPrintable(triggered.error));
+                    QVERIFY2(triggered.refreshError.isEmpty(),qPrintable(triggered.refreshError));
+                    QVERIFY(std::any_of(triggered.definition.objects.cbegin(),triggered.definition.objects.cend(),
+                        [&](const auto& object) { return object.kind==O::Trigger && object.name==triggerName &&
+                                                         object.enabled && object.protectedReason.isEmpty(); }));
+                    latest=triggered.definition;
+                }
+                if (isDistributedPostgres(profile.driver)) {
+                    auto invalid=latest;
+                    for (auto& object : invalid.objects)
+                        if (object.name=="ND_IX_"+suffix) object.expression="missing_index_column";
+                    const auto failed=applyTableChanges(profile,latest,invalid,cancel);
+                    QVERIFY(!failed.error.isEmpty());
+                    QCOMPARE(failed.appliedStatements,0);
+                    QVERIFY(!failed.partial);
+                    QVERIFY(sameTableStructure(readTableDefinition(*db,profile,child.node,cancel),latest));
+                    if (profile.driver==DatabaseKind::CockroachDb) {
+                        auto dependent=child.node;
+                        dependent.object="ND_DEP_"+suffix;
+                        const auto dependentName=tableQualifiedName(profile,dependent);
+                        const auto createdReference=db->execute("CREATE TABLE "+dependentName+
+                            " (ref VARCHAR(64) REFERENCES "+tableQualifiedName(profile,child.node)+R"( ("LABEL")))",
+                            {},cancel);
+                        QVERIFY2(createdReference.error.isEmpty(),qPrintable(createdReference.error));
+                        const auto dropDependent=qScopeGuard([&] {
+                            db->execute("DROP TABLE "+dependentName,{},cancellation());
+                        });
+                        const auto referenced=readTableDefinition(*db,profile,child.node,cancel);
+                        auto removeUnique=referenced;
+                        for (int i=0;i<removeUnique.objects.size();++i) {
+                            if (removeUnique.objects[i].name!="ND_UQ_"+suffix) continue;
+                            QVERIFY(!removeUnique.objects[i].protectedReason.isEmpty());
+                            removeUnique.objects.removeAt(i);
+                            break;
+                        }
+                        QCOMPARE(removeUnique.objects.size(),referenced.objects.size()-1);
+                        const auto refused=applyTableChanges(profile,referenced,removeUnique,cancel);
+                        QVERIFY(!refused.error.isEmpty());
+                        QCOMPARE(refused.appliedStatements,0);
+                        QVERIFY(sameTableStructure(readTableDefinition(*db,profile,child.node,cancel),referenced));
+                    }
+
+                    auto target=child;
+                    target.node.object="ND_PARTIAL_"+suffix;
+                    target.objects={{.kind=O::Index,.name="ND_FAIL_"+suffix,.expression="missing_index_column"}};
+                    const auto partial=applyTableChanges(profile,{},target,cancel);
+                    const auto dropTarget=qScopeGuard([&] {
+                        db->execute("DROP TABLE IF EXISTS "+tableQualifiedName(profile,target.node),{},cancellation());
+                    });
+                    QVERIFY(!partial.error.isEmpty());
+                    QVERIFY(partial.partial && partial.definition.exists && !partial.definition.detailsLoaded);
+                    QCOMPARE(partial.definition.node.object,target.node.object);
+                    QVERIFY(readTableDefinition(*db,profile,target.node,cancel).exists);
+                    if (profile.driver==DatabaseKind::CockroachDb) {
+                        auto keyTable=child;
+                        keyTable.node.object="ND_ROWID_"+suffix;
+                        keyTable.columns={{.name="visible_key",.type="INTEGER",.nullable=false}};
+                        keyTable.objects.clear();
+                        const auto made=applyTableChanges(profile,{},keyTable,cancel);
+                        const auto dropKey=qScopeGuard([&] {
+                            db->execute("DROP TABLE IF EXISTS "+tableQualifiedName(profile,keyTable.node),{},cancellation());
+                        });
+                        QVERIFY2(made.error.isEmpty(),qPrintable(made.error));
+                        QVERIFY2(made.refreshError.isEmpty(),qPrintable(made.refreshError));
+                        QCOMPARE(made.definition.columns.size(),1);
+                        const auto seeded=db->execute("INSERT INTO "+tableQualifiedName(profile,keyTable.node)+
+                                                      " VALUES (17)",{},cancel);
+                        QVERIFY2(seeded.error.isEmpty(),qPrintable(seeded.error));
+                        auto explicitKey=made.definition;
+                        explicitKey.columns[0].primaryKey=1;
+                        const auto promoted=applyTableChanges(profile,made.definition,explicitKey,cancel);
+                        QVERIFY2(promoted.error.isEmpty(),qPrintable(promoted.error));
+                        QVERIFY2(promoted.refreshError.isEmpty(),qPrintable(promoted.refreshError));
+                        QCOMPARE(promoted.definition.columns[0].primaryKey,1);
+                        const auto data=db->execute("SELECT visible_key FROM "+
+                                                    tableQualifiedName(profile,keyTable.node),{},cancel);
+                        QVERIFY2(data.error.isEmpty(),qPrintable(data.error));
+                        QCOMPARE(data.rows.value(0).value(0).toInt(),17);
+                    }
+                }
+                draft = latest;
+                draft.objects.clear();
+                const auto removed = applyTableChanges(profile,latest,draft,cancel);
+                QVERIFY2(removed.error.isEmpty(),qPrintable(removed.error));
+                QVERIFY2(removed.refreshError.isEmpty(),qPrintable(removed.refreshError));
+                if (!isDistributedPostgres(profile.driver)) {
+                    QVERIFY(removed.definition.objects.isEmpty());
+                } else {
+                    for (const auto& object : child.objects)
+                        QVERIFY(std::none_of(removed.definition.objects.cbegin(),removed.definition.objects.cend(),
+                            [&](const auto& found){return found.name==object.name;}));
+                    const auto target=tableQualifiedName(profile,child.node);
+                    const auto index=quoteIdentifier("ND_ADV_"+suffix,profile.driver);
+                    const auto ddl="CREATE INDEX "+index+" ON "+target+
+                        (profile.driver==DatabaseKind::CockroachDb ?
+                         R"( ("QTY") STORING ("LABEL"))" : R"( ("QTY" ASC) SPLIT AT VALUES ((10), (20)))");
+                    const auto advanced=db->execute(ddl,{},cancel);
+                    QVERIFY2(advanced.error.isEmpty(),qPrintable(advanced.error));
+                    const auto actual=readTableDefinition(*db,profile,child.node,cancel);
+                    QVERIFY(std::any_of(actual.objects.cbegin(),actual.objects.cend(),[&](const auto& object){
+                        return object.name=="ND_ADV_"+suffix && !object.protectedReason.isEmpty();
+                    }));
+                }
             }
 
             if (profile.driver == DatabaseKind::PostgreSQL &&
@@ -4617,6 +5036,37 @@ private slots:
                 QVERIFY(!denied.error.isEmpty());
                 QCOMPARE(denied.appliedStatements, 0);
             }
+        } catch (const std::exception& error) {
+            QFAIL(error.what());
+        }
+    }
+
+    void uxDbTableDesignerReadsNativeCatalog() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::UxDb;
+        profile.host="127.0.0.1";
+        profile.tls=false;
+        profile.port=qEnvironmentVariableIntValue("NAVIDOG_TABLE_TEST_UXDB_CATALOG_PORT");
+        if (profile.port<=0) QSKIP("Set the optional UXDB catalog test endpoint");
+        profile.user=qEnvironmentVariable("NAVIDOG_TABLE_TEST_USER");
+        profile.password=qEnvironmentVariable("NAVIDOG_TABLE_TEST_PASSWORD");
+        profile.database=qEnvironmentVariable("NAVIDOG_TABLE_TEST_DATABASE");
+        profile.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_TABLE_TEST_JAR");
+        profile.secretsLoaded=true;
+        try {
+            auto db=connectDatabase(profile);
+            CatalogNode node;
+            node.kind="table";
+            node.schema="UX_CATALOG";
+            node.object="UX_PKG";
+            const auto result=readTableDefinition(*db,profile,node,cancellation());
+            QVERIFY(result.detailsLoaded);
+            QCOMPARE(result.primaryKeyName,QString("UX_PKG_OID_INDEX"));
+            QVERIFY(std::any_of(result.objects.cbegin(),result.objects.cend(),[](const auto& object) {
+                return object.kind==TableObjectKind::Index && object.constraint && object.unique &&
+                       object.name=="UX_PKG_PKGNAME_NSP_INDEX";
+            }));
         } catch (const std::exception& error) {
             QFAIL(error.what());
         }

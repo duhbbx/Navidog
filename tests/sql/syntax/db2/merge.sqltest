@@ -1,0 +1,189 @@
+catalog inventory <<CATALOG
+CREATE TABLE sales.stock (id INTEGER NOT NULL, amount INTEGER DEFAULT 0, label VARCHAR(30));
+CREATE TABLE sales.staged (item_id INTEGER, stage_amount INTEGER, stage_label VARCHAR(30));
+CREATE TABLE sales.exclusions (filtered_id INTEGER);
+CATALOG
+
+case ordered-upsert valid catalog=inventory <<SQL
+MERGE INTO sales.stock AS t USING sales.staged AS s ON t.id = s.item_id
+WHEN MATCHED AND s.stage_amount < 0 THEN DELETE
+WHEN MATCHED THEN UPDATE SET amount = s.stage_amount, label = s.stage_label
+WHEN NOT MATCHED AND s.stage_amount >= 0 THEN
+  INSERT (id, amount, label) VALUES (s.item_id, s.stage_amount, s.stage_label)
+ELSE IGNORE WITH RR;
+SQL
+
+case values-source-and-row-assignment valid catalog=inventory <<SQL
+MERGE INTO sales.stock t USING (VALUES (1, 12), (2, 34)) s(k, qty) ON t.id=s.k
+WHEN MATCHED THEN UPDATE SET (amount, label) = (s.qty, NULL)
+WHEN NOT MATCHED THEN INSERT VALUES (s.k, DEFAULT, 'unknown') WITH CS;
+SQL
+
+case joined-source valid catalog=inventory <<SQL
+MERGE INTO sales.stock t
+USING sales.staged s LEFT JOIN sales.exclusions x ON s.item_id=x.filtered_id
+ON t.id=s.item_id
+WHEN MATCHED AND x.filtered_id IS NULL THEN UPDATE SET amount=s.stage_amount
+ELSE IGNORE WITH RS;
+SQL
+
+case source-fullselect-with-local-cte valid catalog=inventory <<SQL
+MERGE INTO sales.stock t
+USING (WITH changes AS (SELECT item_id, stage_amount FROM sales.staged)
+       SELECT item_id, stage_amount FROM changes) AS s
+ON t.id=s.item_id
+WHEN NOT MATCHED THEN INSERT (id, amount) VALUES (s.item_id, s.stage_amount) WITH UR;
+SQL
+
+case cross-join-does-not-consume-merge-on valid catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s CROSS JOIN sales.exclusions x
+ON t.id=s.item_id AND t.id=x.filtered_id WHEN MATCHED THEN DELETE;
+SQL
+
+case signal-in-both-branch-kinds valid catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN NOT MATCHED AND s.stage_amount < 0 THEN SIGNAL SQLSTATE VALUE '70001'
+  SET MESSAGE_TEXT = s.stage_label CONCAT ' has a negative amount'
+WHEN MATCHED AND t.amount < 0 THEN SIGNAL SQLSTATE '23I01'
+  SET MESSAGE_TEXT = t.label || ' is invalid'
+WHEN MATCHED THEN UPDATE SET amount=s.stage_amount
+ELSE IGNORE;
+SQL
+
+case long-signal-message-engine-truncates valid catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN MATCHED THEN SIGNAL SQLSTATE 'Z1001'
+  SET MESSAGE_TEXT = 'A long message can be provided even when the returned SQLCA stores only a prefix of it.';
+SQL
+
+case default-and-null-per-value valid catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN MATCHED THEN UPDATE SET amount=DEFAULT, label=NULL
+WHEN NOT MATCHED THEN INSERT (id, amount, label) VALUES (s.item_id, DEFAULT, NULL);
+SQL
+
+case explain-merge valid catalog=inventory <<SQL
+EXPLAIN ALL WITH SNAPSHOT FOR
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN MATCHED THEN UPDATE SET amount=s.stage_amount WITH RS;
+SQL
+
+case ignore-without-isolation valid catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN MATCHED THEN DELETE ELSE IGNORE;
+SQL
+
+case target-unavailable-in-not-matched-predicate semantic-error UnknownColumn catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN NOT MATCHED AND t.amount > 0 THEN INSERT (id) VALUES (s.item_id);
+SQL
+
+case bind-signal-message-to-current-branch semantic-error UnknownColumn catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN NOT MATCHED THEN SIGNAL SQLSTATE '70001' SET MESSAGE_TEXT=t.label;
+SQL
+
+case unknown-source-column semantic-error UnknownColumn catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.typo
+WHEN MATCHED THEN DELETE;
+SQL
+
+case unknown-update-column semantic-error UnknownColumn catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN MATCHED THEN UPDATE SET missing=s.stage_amount;
+SQL
+
+case unknown-insert-column semantic-error UnknownColumn catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN NOT MATCHED THEN INSERT (missing) VALUES (s.item_id);
+SQL
+
+case duplicate-assignment semantic-error InvalidQueryShape catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN MATCHED THEN UPDATE SET amount=1, amount=2;
+SQL
+
+case implicit-column-list-width semantic-error InvalidQueryShape catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN NOT MATCHED THEN INSERT VALUES (s.item_id);
+SQL
+
+case explicit-column-list-width syntax-error ExpectedToken catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=s.item_id
+WHEN NOT MATCHED THEN INSERT (id, amount) VALUES (s.item_id);
+SQL
+
+case reject-subquery-in-merge-on semantic-error InvalidQueryShape catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id IN (SELECT filtered_id FROM sales.exclusions)
+WHEN MATCHED THEN DELETE;
+SQL
+
+case reject-aggregate-in-merge-on semantic-error InvalidQueryShape catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=MAX(s.item_id)
+WHEN MATCHED THEN DELETE;
+SQL
+
+case reject-window-function-in-merge-on semantic-error InvalidQueryShape catalog=inventory <<SQL
+MERGE INTO sales.stock t USING sales.staged s ON t.id=ROW_NUMBER() OVER (ORDER BY s.item_id)
+WHEN MATCHED THEN DELETE;
+SQL
+
+case reject-success-state syntax-error InvalidQueryShape <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN MATCHED THEN SIGNAL SQLSTATE '00000';
+SQL
+
+case reject-warning-state syntax-error InvalidQueryShape <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN MATCHED THEN SIGNAL SQLSTATE '01I00';
+SQL
+
+case reject-not-found-state syntax-error InvalidQueryShape <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN MATCHED THEN SIGNAL SQLSTATE '02I00';
+SQL
+
+case reject-system-subclass syntax-error InvalidQueryShape <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN MATCHED THEN SIGNAL SQLSTATE '23501';
+SQL
+
+case reject-lowercase-state syntax-error InvalidQueryShape <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN MATCHED THEN SIGNAL SQLSTATE '7a001';
+SQL
+
+case reject-short-state syntax-error InvalidQueryShape <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN MATCHED THEN SIGNAL SQLSTATE '7001';
+SQL
+
+case reject-by-source syntax-error ExpectedToken <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN NOT MATCHED BY SOURCE THEN DELETE;
+SQL
+
+case reject-do-nothing syntax-error ExpectedToken <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN MATCHED THEN DO NOTHING;
+SQL
+
+case reject-default-values syntax-error ExpectedToken <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN NOT MATCHED THEN INSERT DEFAULT VALUES;
+SQL
+
+case reject-unmatched-update syntax-error ExpectedToken <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN NOT MATCHED THEN UPDATE SET amount=10;
+SQL
+
+case reject-nonatomic-tail unsupported <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN MATCHED THEN DELETE NOT ATOMIC CONTINUE ON SQLEXCEPTION;
+SQL
+
+case reject-illegal-isolation syntax-error ExpectedToken <<SQL
+MERGE INTO stock t USING staged s ON t.id=s.item_id
+WHEN MATCHED THEN DELETE ELSE IGNORE WITH SERIALIZABLE;
+SQL

@@ -1,0 +1,15 @@
+case native-markers-and-array valid <<SQL
+SELECT @param AS value, [1,2,3] AS samples;
+SQL
+case qualified-schema-binding valid <<SQL
+SELECT s.id FROM (SELECT CAST(1 AS INT64) AS id) AS s;
+SQL
+case local-type-checking semantic-error UnknownColumn <<SQL
+SELECT s.missing FROM (SELECT CAST(1 AS INT64) AS id) AS s;
+SQL
+case quote-and-time-types valid <<SQL
+SELECT "hello" AS `message`, CAST('2026-12-05 10:00:00+00' AS TIMESTAMP) AS logged_at;
+SQL
+case spanner-without-bigquery-qualify unsupported <<SQL
+SELECT 1 AS id, ROW_NUMBER() OVER (ORDER BY 1) AS rn QUALIFY rn = 1;
+SQL

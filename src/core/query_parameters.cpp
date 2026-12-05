@@ -335,7 +335,10 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
         const bool firebirdBlock = span.compound && kind == DatabaseKind::Firebird && first == "EXECUTE";
         const auto firebirdInputsEnd = firebirdBlock ? firebirdBlockInputsEnd(original, tokens) : 0;
         // PREPARE declares its own parameters. Routine definitions own their bodies.
-        if (first == "PREPARE" || (span.compound && first != "DECLARE" && first != "BEGIN" && !firebirdInputsEnd)) continue;
+        const bool sqlServerBatch = kind == DatabaseKind::SQLServer && span.compound &&
+            !sql::isCompoundDefinition(original, dialect);
+        if (first == "PREPARE" || (span.compound && !sqlServerBatch && first != "DECLARE" &&
+            first != "BEGIN" && !firebirdInputsEnd)) continue;
         RoutineCompilation block;
         if (firebirdInputsEnd && original.size() <= 512 * 1024 && std::chrono::steady_clock::now() < deadline) {
             LanguageOptions options;

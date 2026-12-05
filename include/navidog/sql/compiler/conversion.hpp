@@ -10,6 +10,7 @@ using ProceduralSymbolId = std::uint32_t;
 using ProceduralCursorId = std::uint32_t;
 using OracleRefCursorTypeId = std::uint32_t;
 using OracleRecordTypeId = std::uint32_t;
+using OracleCollectionTypeId = std::uint32_t;
 enum class SymbolKind { Parameter, Variable, Implicit, LoopIndex, ExceptionStatus, OutputParameter, LoopRecord, CursorParameter };
 enum class ProceduralKind {
   Block,
@@ -72,7 +73,17 @@ enum class ProceduralKind {
   FirebirdExit,
   FirebirdParameterDefault,
   FirebirdRaise,
-  FirebirdAutonomousTransaction
+  FirebirdAutonomousTransaction,
+  DamengTriggerCondition,
+  RangeStep,
+  RangePredicate,
+  IterationValue,
+  IterationCollection,
+  OracleCollectionDeclaration,
+  OracleCollectionIndex,
+  OracleForall,
+  OracleForallSource,
+  OracleAssignmentTarget
 };
 struct ProceduralScope {
   ProceduralScopeId id = 0, parent = 0;
@@ -82,6 +93,7 @@ struct ProceduralScope {
   std::vector<ProceduralCursorId> cursors;
   std::vector<OracleRefCursorTypeId> oracleRefCursorTypes;
   std::vector<OracleRecordTypeId> oracleRecordTypes;
+  std::vector<OracleCollectionTypeId> oracleCollectionTypes;
   std::vector<std::uint32_t> oracleSubprograms;
 };
 struct ProceduralCursorParameter {
@@ -121,6 +133,7 @@ struct OracleRecordField {
   std::vector<std::string> typeSourceFields;
   ProceduralCursorId typeCursor = 0;
   OracleRecordTypeId recordType = 0;
+  OracleCollectionTypeId collectionType = 0;
   bool notNull = false;
   std::uint32_t initializer = 0;
 };
@@ -129,6 +142,20 @@ struct OracleRecordType {
   std::string name;
   SourceRange origin;
   std::vector<OracleRecordField> fields;
+};
+struct OracleCollectionType {
+  ProceduralScopeId scope = 0;
+  std::string name;
+  SourceRange origin;
+  BasicTypeSpec<std::vector<std::string>> element;
+  std::optional<BasicTypeSpec<std::vector<std::string>>> index;
+  ProceduralSymbolId elementSource = 0, indexSource = 0;
+  std::vector<std::string> elementSourceFields, indexSourceFields;
+  ProceduralCursorId elementCursor = 0;
+  OracleRecordTypeId elementRecord = 0;
+  OracleCollectionTypeId elementCollection = 0;
+  std::optional<std::uint32_t> varrayLimit;
+  bool elementNotNull = false;
 };
 struct ProceduralWriteTarget {
   ProceduralSymbolId symbol = 0;
@@ -141,6 +168,11 @@ struct ProceduralCursorMovement {
   std::uint32_t count = 0;
   bool all = false;
 };
+struct OracleBulkFetch {
+  std::vector<std::uint32_t> targets; // Expression node IDs in destination order.
+  std::uint32_t limit = 0;
+  SourceRange origin;
+};
 struct CursorUse {
   ProceduralCursorId cursor = 0;
   SourceRange origin;
@@ -150,6 +182,8 @@ struct CursorUse {
   ProceduralSymbolId variable = 0;
   PgCursorScroll openScroll = PgCursorScroll::Default;
   std::optional<ProceduralCursorMovement> movement = {};
+  std::optional<OracleBulkFetch> oracleBulkFetch = {};
+  std::string oracleQualifier = {};
 };
 struct MariaDbRowField {
   std::string name;
@@ -177,10 +211,16 @@ struct ProceduralSymbol {
   bool inheritedOracleCursor = false;
   bool nocopy = false;
   OracleRecordTypeId oracleRecordType = 0;
+  OracleCollectionTypeId oracleCollectionType = 0;
   std::vector<std::string> typeSourceFields;
   std::shared_ptr<const MariaDbRowType> mariaDbRowType;
+  bool oracleNotNull = false;
   bool firebirdNotNull = false;
   std::optional<std::string> firebirdCollation;
+  std::optional<bool> oracleIterandMutable;
+  bool oracleCursorIterand = false;
+  bool sqlServerReadOnly = false, sqlServerTableVariable = false;
+  std::shared_ptr<const TableDefinition> sqlServerDeclaredTableType = {};
 };
 enum class ExceptionConditionKind {
   Named, SqlState, Others, MySqlErrorCode, SqlWarning, NotFound, SqlException,
@@ -238,6 +278,8 @@ struct OracleDynamicBind {
   ParameterMode mode = ParameterMode::In;
   std::variant<std::uint32_t, ProceduralWriteTarget> value;
   SourceRange origin;
+  bool directSubscriptSyntax = false;
+  ProceduralSymbolId bulkIndex = 0; // Set by lowering for a FORALL array input.
 };
 struct OracleDynamicSql {
   OracleDynamicDestination destination = OracleDynamicDestination::None;
@@ -281,6 +323,40 @@ struct FirebirdDynamicSql {
   std::uint32_t dataSource = 0, user = 0, password = 0, role = 0;
 };
 
+enum class ForIterationKind { Range, Expression, RepeatExpression, Values, Indices, Pairs, Cursor };
+inline std::string_view forCollectionClause(ForIterationKind kind) {
+  switch (kind) {
+  case ForIterationKind::Values: return "VALUES OF";
+  case ForIterationKind::Indices: return "INDICES OF";
+  case ForIterationKind::Pairs: return "PAIRS OF";
+  default: return {};
+  }
+}
+struct ForIterationControl {
+  ForIterationKind kind = ForIterationKind::Range;
+  std::uint32_t first = 0, upper = 0, step = 0;
+  std::uint32_t stoppingPredicate = 0, skippingPredicate = 0;
+  bool reverse = false;
+};
+enum class OracleCursorIterationKind { Query, ExplicitCursor, RefCursor, DynamicQuery };
+struct OracleCursorIterationSource {
+  bool firstControl = false;
+  bool explicitIterandType = false;
+  OracleCursorIterationKind kind = OracleCursorIterationKind::Query;
+  bool parenthesized = false;
+};
+struct SecondaryIterand {
+  ProceduralSymbolId symbol = 0;
+  bool explicitType = false;
+};
+
+enum class OracleForallKind { Range, Indices, Values };
+struct OracleForall {
+  OracleForallKind kind = OracleForallKind::Range;
+  std::uint32_t collection = 0, lower = 0, upper = 0;
+  bool saveExceptions = false;
+};
+
 // Syntax nodes retain source spans; lowering creates owning expression/query
 // IR.
 struct ProceduralAstNode {
@@ -297,8 +373,13 @@ struct ProceduralAstNode {
   std::string loopLabel;  // Source label when explicitly declared or referenced.
   ProceduralScopeId blockTarget = 0; // Target of a MySQL LEAVE from BEGIN ... END.
   std::optional<SelectIntoAssignment> selectInto;
-  std::vector<std::uint32_t> rangeBounds;
-  bool reverseFor = false;
+  bool oracleBulkSelect = false;
+  std::vector<ForIterationControl> iterationControls;
+  std::optional<SecondaryIterand> secondaryIterand;
+  std::optional<OracleForall> oracleForall;
+  std::optional<SourceRange> oracleExtendedIterator;
+  std::optional<OracleCursorIterationSource> oracleCursorIteration;
+  bool explicitIterandType = false;
   std::vector<std::uint32_t> handlers;
   std::vector<ExceptionCondition> conditions;
   std::optional<MySqlHandlerMode> mysqlHandlerMode;
@@ -312,6 +393,9 @@ struct ProceduralAstNode {
   std::optional<CursorUse> cursor;
   OracleRefCursorTypeId oracleRefCursor = 0;
   OracleRecordTypeId oracleRecord = 0;
+  OracleCollectionTypeId oracleCollection = 0;
+  std::uint32_t oracleCollectionIndex = 0;
+  std::uint32_t oracleAssignmentTarget = 0;
   std::uint32_t oracleSubprogram = 0;
   std::optional<OracleProcedureInvocation> oracleProcedureInvocation;
   bool discardRows = false; // PL/pgSQL PERFORM executes a query without returning its rows.
@@ -377,6 +461,11 @@ struct MySqlEvent {
   std::vector<std::string> renameTo;
   bool compoundBody = false, currentRole = false;
 };
+struct MySqlRoutineTrigger {
+  ModelTrigger header;
+  ProceduralSymbolId oldRow = 0, newRow = 0;
+  bool currentRole = false;
+};
 enum class FirebirdDatabaseEvent { Connect, Disconnect, TransactionStart, TransactionCommit, TransactionRollback };
 const char *firebirdDatabaseEventName(FirebirdDatabaseEvent);
 struct FirebirdTrigger {
@@ -398,17 +487,43 @@ struct FirebirdPsqlModule {
   std::vector<std::uint32_t> inputDefaults;
   std::optional<FirebirdTrigger> trigger;
 };
+struct DamengTrigger {
+  struct UpdateColumn {
+    std::string name;
+    SourceRange origin;
+  };
+  std::vector<std::string> relation;
+  SourceRange relationOrigin;
+  TriggerTiming timing = TriggerTiming::Default;
+  std::vector<TriggerEvent> events;
+  std::vector<UpdateColumn> updateColumns;
+  std::optional<bool> eachRow;
+  std::optional<std::string> oldAlias, newAlias;
+  ProceduralSymbolId oldRow = 0, newRow = 0;
+  std::uint32_t condition = 0; // Procedural expression node in the header.
+  bool rowLevel() const { return eachRow.value_or(timing == TriggerTiming::InsteadOf); }
+};
+struct PgPrintStrictParams { bool enabled = false; };
+struct PgRoutineDebugDump {};
+struct PgRoutineDirective {
+  std::variant<LocalNamePolicy, PgPrintStrictParams, PgRoutineDebugDump> option;
+  SourceRange origin;
+};
 struct RoutineAst {
   Dialect dialect = Dialect::PostgreSQL;
+  SqlExtension extension = SqlExtension::None;
   bool function = false;
   bool anonymousBlock = false;
   bool postgresTrigger = false, postgresEventTrigger = false;
   PostgresRoutineBody postgresBody = PostgresRoutineBody::PlPgSql;
+  std::vector<PgRoutineDirective> postgresDirectives;
   RoutineDefinitionAction action = RoutineDefinitionAction::Create;
   RoutineDataAccess dataAccess = RoutineDataAccess::Unspecified;
   bool securityDefiner = false, deterministic = false, explicitLanguageSql = false;
   bool ifNotExists = false;
   std::optional<SourceRange> ifNotExistsOrigin;
+  std::optional<SourceRange> damengEncryption;
+  std::optional<SourceRange> damengCalculate;
   std::optional<std::string> comment;
   std::optional<TriggerDefiner> definer;
   std::string volatility = "VOLATILE";
@@ -421,12 +536,15 @@ struct RoutineAst {
   std::optional<OraclePackageBody> oraclePackageBody;
   std::optional<OracleSqlMacro> oracleSqlMacro;
   std::optional<MySqlEvent> mysqlEvent;
+  std::optional<MySqlRoutineTrigger> mySqlTrigger;
   std::optional<FirebirdPsqlModule> firebirdModule;
+  std::optional<DamengTrigger> damengTrigger;
   std::vector<ProceduralScope> scopes; // ID 0 reserved.
   std::vector<ProceduralSymbol> symbols;
   std::vector<ProceduralCursor> cursors; // ID 0 reserved, separate from scalar names.
   std::vector<OracleRefCursorType> oracleRefCursorTypes; // ID 0 reserved.
   std::vector<OracleRecordType> oracleRecordTypes; // ID 0 reserved.
+  std::vector<OracleCollectionType> oracleCollectionTypes; // ID 0 reserved.
   std::vector<OracleLocalSubprogram> oracleSubprograms; // ID 0 reserved.
   std::vector<ProceduralAstNode> nodes;
   std::vector<ProceduralSymbolId> parameters;
@@ -450,6 +568,7 @@ struct RoutineModel {
 struct RoutineCompilation {
   RoutineAst ast;
   RoutineModel model;
+  std::vector<SourceRange> sqlServerIdentifiers;
   std::map<ProceduralSymbolId, std::shared_ptr<const TableDefinition>> records;
   std::shared_ptr<const NameResolutionContext::LocalTables> sqlServerLocalTables;
   std::map<ProceduralScopeId, std::pair<ProceduralSymbolId, std::shared_ptr<const TableDefinition>>> queryLoopRecords;
@@ -464,11 +583,17 @@ struct RoutineCompilation {
 RoutineDefinition routineSignature(const RoutineAst &);
 RoutineCompilation compileRoutine(Dialect, std::string, LanguageOptions = {},
                                   const CatalogSnapshot * = nullptr, NameResolutionContext = {});
+// Compiles one T-SQL client batch, after the client's GO marker has been removed.
+RoutineCompilation compileSqlServerBatch(std::string, LanguageOptions = {},
+                                         const CatalogSnapshot * = nullptr, NameResolutionContext = {});
 struct ScriptCheckResult {
   std::vector<Diagnostic> diagnostics;
   std::vector<Diagnostic> runtimeDiagnostics;
+  std::vector<SourceRange> sqlServerRoutineIdentifiers;
   std::vector<SourceRange> oracleSqlMacroAttributes;
-  std::size_t statements = 0, routines = 0;
+  std::vector<SourceRange> oracleForallHeaders; // Each range ends at the embedded statement start.
+  std::vector<SourceRange> oracleReturningModifiers;
+  std::size_t statements = 0, routines = 0, sqlServerControlBatches = 0;
   bool complete = true, metadataUsed = false;
   bool ok() const {return complete && diagnostics.empty();}
 };
@@ -500,7 +625,7 @@ enum class ConversionChangeKind {
   WindowNullTreatment, WindowValuePosition, WindowDeclaration, CopyOption,
   NullSafeComparison, GroupingAlias, GroupingPosition, GroupingAll, SequenceCache, DeleteTarget,
   InspectionSyntax, ReplicationTerminology, IntegerSeries, DistinctSelection, LegacyInsertDelayed, TriggerCallbackSyntax,
-  TrimSyntax
+  TrimSyntax, ArrayUnnest
 };
 struct ConversionChange {
   ConversionChangeKind kind;

@@ -1,0 +1,15 @@
+case presto-ascii-whitespace-in-binary valid version=350 <<SQL
+SELECT X'00 FF	AB', X'';
+SQL
+
+case presto-unicode-whitespace-in-binary unsupported version=350 <<SQL
+SELECT X'AA BB';
+SQL
+
+case presto-native-varbinary-has-no-length semantic-error InvalidQueryShape version=350 <<SQL
+SELECT CAST(X'AA' AS VARBINARY(1));
+SQL
+
+case presto-unnest-binary-arrays valid version=350 <<SQL
+SELECT u.b, u.pos FROM UNNEST(ARRAY[X'00FF',NULL,X'']) WITH ORDINALITY AS u(b,pos) ORDER BY u.pos;
+SQL

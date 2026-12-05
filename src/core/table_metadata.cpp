@@ -1,4 +1,5 @@
 #include "table_design_internal.hpp"
+#include "navidog/trigger_design.hpp"
 #include "navidog/database_sql.hpp"
 #include <QMap>
 #include <QSet>
@@ -64,16 +65,16 @@ void readTiDbIndexOptions(Database &db, TableDefinition &definition,
         if (!seen.contains(i.key()))
             definition.objects[i.value()].protectedReason = "索引目录结果不完整，请使用 SQL 修改。";
 }
-QString paren(const QString& source,int ordinal=0){auto ts=tokens(source,K::SQLite);int depth=0,start=-1;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="("){if(depth++==0){if(ordinal--==0)start=t.end;}}else if(t.text==")" && --depth==0 && start>=0)return slice(source,start,t.begin);}return {};}
+QString paren(const QString& source,int ordinal=0,K kind=K::SQLite){auto ts=tokens(source,kind);int depth=0,start=-1;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="("){if(depth++==0){if(ordinal--==0)start=t.end;}}else if(t.text==")" && --depth==0 && start>=0)return slice(source,start,t.begin);}return {};}
 QStringList commaParts(const QString& source){auto ts=tokens(source,K::SQLite);int depth=0,start=0;QStringList out;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="(")++depth;else if(t.text==")")--depth;else if(t.text=="," && depth==0){out<<slice(source,start,t.begin).trimmed();start=t.end;}}out<<slice(source,start,source.toUtf8().size()).trimmed();return out;}
 void parseIndex(TableObject& o,const QString& ddl,K k){o.sql=ddl;auto ts=tokens(ddl,k);int on=-1,start=-1,end=-1,depth=0;for(int i=0;i<ts.size();++i){auto t=ts[i];if(t.kind==sql::TokenKind::Word && t.text.compare("ON",Qt::CaseInsensitive)==0 && on<0)on=i;if(on<0)continue;if(t.kind==sql::TokenKind::Word && t.text.compare("USING",Qt::CaseInsensitive)==0 && i+1<ts.size())o.method=ts[i+1].text;if(t.kind==sql::TokenKind::Symbol){if(t.text=="("){if(depth++==0 && start<0)start=t.end;}else if(t.text==")" && --depth==0 && start>=0){end=t.begin;auto tail=slice(ddl,t.end,ddl.toUtf8().size()).trimmed();if(tail.endsWith(';'))tail.chop(1);
-            if (k==K::OpenGauss) {
+            if (k==K::OpenGauss || k==K::GaussDb) {
                 static const QRegularExpression defaultStorage("^(?:TABLESPACE\\s+(?:pg_default|\"pg_default\"))(?:\\s+|$)",
                                                                QRegularExpression::CaseInsensitiveOption);
                 tail.remove(defaultStorage);
             }
             if(tail.startsWith("WHERE ",Qt::CaseInsensitive))o.predicate=tail.mid(6).trimmed();else if(!tail.isEmpty())return;break;}}}if(start>=0 && end>=start){o.expression=slice(ddl,start,end);o.sql.clear();}}
-void foreignRule(TableObject& o,const QString& clause){auto ts=tokens(clause,K::SQLite);for(int i=0;i<ts.size();++i){auto t=ts[i].text.toUpper();if(t=="REFERENCES" && i+1<ts.size()){int j=i+1;auto first=unquote(ts[j++].text);if(j+1<ts.size() && ts[j].text=="."){o.referenceSchema=first;o.referenceTable=unquote(ts[++j].text);++j;}else o.referenceTable=first;if(j<ts.size() && ts[j].text=="("){int start=ts[j].end;while(j<ts.size() && ts[j].text!=")")++j;if(j<ts.size())o.referenceColumns=parseIdentifierList(slice(clause,start,ts[j].begin));}}
+void foreignRule(TableObject& o,const QString& clause,K kind=K::SQLite){auto ts=tokens(clause,kind);for(int i=0;i<ts.size();++i){auto t=ts[i].text.toUpper();if(t=="REFERENCES" && i+1<ts.size()){int j=i+1;auto first=unquote(ts[j++].text);o.referenceTable=first;while(j+1<ts.size() && ts[j].text=="."){o.referenceSchema=o.referenceTable;o.referenceTable=unquote(ts[j+1].text);j+=2;}if(j<ts.size() && ts[j].text=="("){int start=ts[j].end;while(j<ts.size() && ts[j].text!=")")++j;if(j<ts.size())o.referenceColumns=parseIdentifierList(slice(clause,start,ts[j].begin));}}
         if(t=="ON" && i+2<ts.size()){auto which=ts[i+1].text.toUpper(),rule=ts[i+2].text.toUpper();if((rule=="SET" || rule=="NO") && i+3<ts.size())rule+=" "+ts[i+3].text.toUpper();if(which=="DELETE")o.onDelete=rule;if(which=="UPDATE")o.onUpdate=rule;}
         if(t=="DEFERRABLE" && (i==0 || ts[i-1].text.compare("NOT",Qt::CaseInsensitive)!=0))o.deferrable=true;if(t=="INITIALLY" && i+1<ts.size())o.initiallyDeferred=ts[i+1].text.compare("DEFERRED",Qt::CaseInsensitive)==0;
     }}
@@ -465,6 +466,10 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
     if(k==K::SQLite){sqliteDetails(db,p,d,cancel);d.detailsLoaded=true;return;}
     if(k==K::Dameng){
         damengDetails(db,d,cancel);
+    }else if(k==K::Firebird){
+        readFirebirdTableDetails(db,d,cancel);
+    }else if(k==K::Db2){
+        readDb2TableDetails(db,d,cancel);
     }else if(k==K::H2){
         h2Details(db,d,cancel);
     }else if(mysql(k)){
@@ -476,7 +481,9 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         auto version=detectVersion(k,db.serverVersion());if(k==K::OceanBase || (version!=DatabaseVersion::MySQL5_7 && version!=DatabaseVersion::Unknown)){
             r=q("SELECT c.constraint_name,c.check_clause"+QString(k==K::MySQL?",t.enforced":"")+" FROM information_schema.check_constraints c JOIN information_schema.table_constraints t ON t.constraint_schema=c.constraint_schema AND t.constraint_name=c.constraint_name"+QString(k==K::MariaDB?" AND c.table_name=t.table_name":"")+" WHERE t.table_schema="+l(d.node.database)+" AND t.table_name="+l(d.node.object)+" AND t.constraint_type='CHECK' ORDER BY c.constraint_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Check;o.originalName=o.name=row[0].toString();o.expression=row[1].toString();if(k==K::MySQL)o.expression=design::mysqlMetadataExpression(o.expression,o.protectedReason);else if(k==K::MariaDB && o.expression.contains('\\'))o.protectedReason="检查表达式含复杂转义，请使用完整 SQL 修改该约束。";if(row.size()>2)o.enabled=row[2].toString()!="NO";d.objects<<o;}}
         r=q("SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema="+l(d.node.database)+" AND event_object_table="+l(d.node.object)+" ORDER BY trigger_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.originalName=o.name=row[0].toString();auto ddl=q("SHOW CREATE TRIGGER "+qualifiedObject(p,d.node,o.name));if(ddl.rows.isEmpty())fail("未读取到触发器定义");int col=ddl.columns.indexOf("SQL Original Statement");if(col<0)col=2;if(ddl.rows[0].size()<=col)fail("触发器定义格式不完整");o.sql=ddl.rows[0][col].toString();if(ddl.rows[0].size()>1)o.sqlMode=ddl.rows[0][1].toString();d.objects<<o;}
-    }else if(navidog::usesNativePostgres(k) || k==K::OpenGauss){
+    }else if(navidog::usesNativePostgres(k) || k==K::OpenGauss || usesPostgresTableDesignJdbc(k)){
+        if (k==K::CockroachDb)
+            d.rawSql=q("SHOW CREATE TABLE "+table).rows.value(0).value(1).toString();
         if (k==K::OpenGauss) {
             try {
                 d.rawSql=q("SELECT pg_get_tabledef("+l(table)+")").rows.value(0).value(0).toString();
@@ -484,12 +491,38 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 if (cancel->load()) throw;
             }
         }
-        auto r=q("SELECT COALESCE(obj_description(c.oid,'pg_class'),''),COALESCE(t.spcname,'') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_tablespace t ON t.oid=c.reltablespace WHERE n.nspname="+l(d.node.schema)+" AND c.relname="+l(d.node.object));if(!r.rows.isEmpty()){d.comment=r.rows[0][0].toString();d.tablespace=r.rows[0][1].toString();}
-        r=q("SELECT a.attname,COALESCE(col_description(a.attrelid,a.attnum),'') FROM pg_attribute a WHERE a.attrelid="+l(table)+"::regclass AND a.attnum>0 AND NOT a.attisdropped");for(auto row:r.rows)for(auto& c:d.columns)if(c.name==row[0].toString())c.comment=row[1].toString();
-        r=q("SELECT c.conname,c.contype,pg_get_constraintdef(c.oid,true),c.condeferrable::int,"
-            "c.condeferred::int,c.convalidated::int,ns.nspname,ref.relname FROM pg_constraint c "
-            "LEFT JOIN pg_class ref ON ref.oid=c.confrelid LEFT JOIN pg_namespace ns ON ns.oid=ref.relnamespace "
-            "WHERE c.conrelid="+l(table)+"::regclass ORDER BY c.conname");
+        const QString prefix = k==K::Kingbase ? "sys_catalog.sys_" :
+                               k==K::UxDb ? "ux_catalog.ux_" : "pg_catalog.pg_";
+        const auto catalog = [&prefix](const QString& name) { return prefix+name; };
+        const auto function = [&prefix](const QString& name) { return prefix+"get_"+name; };
+        const auto classes = catalog("class");
+        const auto namespaces = catalog("namespace");
+        const auto descriptions = catalog("description");
+        const auto constraints = catalog("constraint");
+        const auto attributes = catalog("attribute");
+        const auto scope = q("SELECT c.oid,COALESCE(d.description,''),COALESCE(t.spcname,'') FROM "+classes+
+            " c JOIN "+namespaces+" n ON n.oid=c.relnamespace LEFT JOIN "+catalog("tablespace")+
+            " t ON t.oid=c.reltablespace LEFT JOIN "+descriptions+" d ON d.objoid=c.oid "
+            "AND d.classoid='"+classes+"'::regclass AND d.objsubid=0 WHERE n.nspname="+l(d.node.schema)+
+            " AND c.relname="+l(d.node.object));
+        if (scope.rows.size()!=1) fail("无法唯一确定表所属的 Schema 和目录对象");
+        const auto oid=scope.rows[0][0].toString();
+        if (!QRegularExpression(R"(\A[0-9]+\z)").match(oid).hasMatch()) fail("数据库返回了无效的表 OID");
+        d.comment=scope.rows[0][1].toString();
+        d.tablespace=scope.rows[0][2].toString();
+        auto r=q("SELECT a.attname,COALESCE(d.description,'') FROM "+attributes+" a LEFT JOIN "+
+            descriptions+" d ON d.objoid=a.attrelid AND d.classoid='"+classes+"'::regclass "
+            "AND d.objsubid=a.attnum WHERE a.attrelid="+oid+" AND a.attnum>0 AND NOT a.attisdropped");
+        for (const auto& row : r.rows)
+            for (auto& column : d.columns)
+                if (column.name==row[0].toString()) column.comment=row[1].toString();
+        r=q("SELECT c.conname,c.contype,"+function("constraintdef")+"(c.oid,true),c.condeferrable::int,"
+            "c.condeferred::int,c.convalidated::int,ns.nspname,ref.relname"+
+            QString(k==K::CockroachDb ?
+                ",EXISTS(SELECT 1 FROM pg_catalog.pg_constraint f WHERE f.contype='f' AND f.conindid=c.conindid)::int" : "")+
+            " FROM "+constraints+" c LEFT JOIN "+
+            classes+" ref ON ref.oid=c.confrelid LEFT JOIN "+namespaces+" ns ON ns.oid=ref.relnamespace "
+            "WHERE c.conrelid="+oid+" ORDER BY c.conname");
         for (const auto& row : r.rows) {
             const auto type = row[1].toString();
             if (type == "p") {
@@ -506,28 +539,70 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             if (type == "u") {
                 object.kind = TableObjectKind::Index;
                 object.constraint = object.unique = true;
-                object.expression = paren(definition);
+                object.expression = paren(definition,0,k);
+                if (k==K::CockroachDb && row.value(8).toBool())
+                    object.protectedReason="此唯一约束被外键引用，请先处理依赖关系";
             } else if (type == "c") {
                 object.kind = TableObjectKind::Check;
-                object.expression = paren(definition);
+                object.expression = paren(definition,0,k);
             } else {
                 object.kind = TableObjectKind::ForeignKey;
-                object.columns = parseIdentifierList(paren(definition));
-                foreignRule(object, definition);
+                object.columns = parseIdentifierList(paren(definition,0,k));
+                foreignRule(object, definition,k);
                 object.referenceSchema = row[6].toString();
                 object.referenceTable = row[7].toString();
             }
             static const QRegularExpression advanced(
                 R"(\b(?:NULLS\s+NOT\s+DISTINCT|INCLUDE\s*\(|MATCH\s+(?:FULL|PARTIAL)|NO\s+INHERIT|WITHOUT\s+OVERLAPS|PERIOD\s+))",
                 QRegularExpression::CaseInsensitiveOption);
-            if (advanced.match(definition).hasMatch() || (k==K::OpenGauss && !object.enabled)) {
+            if (advanced.match(definition).hasMatch() || ((k==K::OpenGauss || usesPostgresTableDesignJdbc(k)) && !object.enabled) ||
+                (object.kind==TableObjectKind::ForeignKey && object.referenceColumns.size()!=object.columns.size())) {
                 object.sql = definition;
                 object.protectedReason = "此约束包含高级属性，请使用 SQL 修改。";
             }
             d.objects << object;
         }
-        r=q("SELECT c.relname,pg_get_indexdef(i.indexrelid),i.indisunique::int,COALESCE(obj_description(i.indexrelid,'pg_class'),'') FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE i.indrelid="+l(table)+"::regclass AND NOT i.indisprimary AND NOT EXISTS(SELECT 1 FROM pg_constraint t WHERE t.conindid=i.indexrelid) ORDER BY c.relname");for(auto row:r.rows){TableObject o;o.name=o.originalName=row[0].toString();o.unique=row[2].toBool();o.comment=row[3].toString();parseIndex(o,row[1].toString(),k);d.objects<<o;}
-        r=q("SELECT tgname,pg_get_triggerdef(oid,true),tgenabled FROM pg_trigger WHERE tgrelid="+l(table)+"::regclass AND NOT tgisinternal ORDER BY tgname");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.name=o.originalName=row[0].toString();o.sql=row[1].toString();o.enabled=row[2].toString()!="D";if(row[2].toString()=="A" || row[2].toString()=="R")o.protectedReason="ALWAYS / REPLICA 触发器请保留原激活策略并使用 SQL 修改";d.objects<<o;}
+        r=q("SELECT c.relname,"+function("indexdef")+"(i.indexrelid),i.indisunique::int,"
+            "COALESCE(d.description,''),i.indisvalid::int,i.indexrelid FROM "+catalog("index")+" i JOIN "+classes+
+            " c ON c.oid=i.indexrelid LEFT JOIN "+descriptions+" d ON d.objoid=c.oid AND "
+            "d.classoid='"+classes+"'::regclass AND d.objsubid=0 "
+            "WHERE i.indrelid="+oid+" AND NOT i.indisprimary AND NOT EXISTS(SELECT 1 FROM "+constraints+
+            " t WHERE t.conindid=i.indexrelid AND t.conrelid=i.indrelid AND t.contype IN ('p','u','x')) ORDER BY c.relname");
+        for (const auto& row : r.rows) {
+            TableObject object;
+            object.name=object.originalName=row[0].toString();
+            object.unique=row[2].toBool();
+            object.comment=row[3].toString();
+            parseIndex(object,row[1].toString(),k);
+            if (row[1].toString().isEmpty() || !row[4].toBool())
+                object.protectedReason="索引定义不可见或索引无效，请使用 SQL 修改";
+            if (k==K::CockroachDb && !object.sql.isEmpty())
+                object.protectedReason="此索引包含存储列、分区或可见性等属性，请使用 SQL 修改";
+            if (k==K::YugabyteDb) {
+                const auto indexOid=row[5].toString();
+                if (!QRegularExpression(R"(\A[0-9]+\z)").match(indexOid).hasMatch())
+                    fail("数据库返回了无效的索引 OID");
+                const auto layout=q("SELECT num_tablets,num_hash_key_columns FROM yb_table_properties("+indexOid+"::oid)");
+                if (layout.rows.isEmpty() || !object.sql.isEmpty() ||
+                    (layout.rows[0][0].toInt()>1 && layout.rows[0][1].toInt()==0))
+                    object.protectedReason="请通过 SQL 修改包含分片边界或高级属性的索引";
+            }
+            d.objects << object;
+        }
+        if (!usesPostgresTableDesignJdbc(k) && !isDistributedPostgres(k)) {
+            r=q("SELECT tgname,pg_get_triggerdef(oid,true),tgenabled FROM pg_trigger WHERE tgrelid="+
+                oid+" AND NOT tgisinternal ORDER BY tgname");
+            for (const auto& row : r.rows) {
+                TableObject object;
+                object.kind=TableObjectKind::Trigger;
+                object.name=object.originalName=row[0].toString();
+                object.sql=row[1].toString();
+                object.enabled=row[2].toString()!="D";
+                if(row[2].toString()=="A" || row[2].toString()=="R")
+                    object.protectedReason="ALWAYS / REPLICA 触发器请保留原激活策略并使用 SQL 修改";
+                d.objects << object;
+            }
+        }
     }else if(k==K::SQLServer){
         auto oid="OBJECT_ID("+l(table)+")";auto r=q("SELECT CONVERT(nvarchar(max),ep.value),ep.minor_id FROM sys.extended_properties ep WHERE ep.class=1 AND ep.major_id="+oid+" AND ep.name=N'MS_Description'");for(auto row:r.rows){if(row[1].toInt()==0)d.comment=row[0].toString();}
         r=q("SELECT c.name,CONVERT(nvarchar(max),ep.value),dc.name FROM sys.columns c LEFT JOIN sys.extended_properties ep ON ep.class=1 AND ep.major_id=c.object_id AND ep.minor_id=c.column_id AND ep.name=N'MS_Description' LEFT JOIN sys.default_constraints dc ON dc.object_id=c.default_object_id WHERE c.object_id="+oid);for(auto row:r.rows)for(auto& c:d.columns)if(c.name==row[0].toString()){c.comment=row[1].toString();c.defaultConstraint=row[2].toString();}
@@ -535,13 +610,79 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         r=q("SELECT f.name,c.name,rs.name,rt.name,rc.name,f.delete_referential_action_desc,f.update_referential_action_desc,f.is_disabled FROM sys.foreign_keys f JOIN sys.foreign_key_columns fc ON fc.constraint_object_id=f.object_id JOIN sys.columns c ON c.object_id=fc.parent_object_id AND c.column_id=fc.parent_column_id JOIN sys.tables rt ON rt.object_id=fc.referenced_object_id JOIN sys.schemas rs ON rs.schema_id=rt.schema_id JOIN sys.columns rc ON rc.object_id=fc.referenced_object_id AND rc.column_id=fc.referenced_column_id WHERE f.parent_object_id="+oid+" ORDER BY f.name,fc.constraint_column_id");QMap<QString,int> fks;for(auto row:r.rows){auto name=row[0].toString();if(!fks.contains(name)){TableObject o;o.kind=TableObjectKind::ForeignKey;o.name=o.originalName=name;o.referenceSchema=row[2].toString();o.referenceTable=row[3].toString();o.onDelete=row[5].toString().replace('_',' ');o.onUpdate=row[6].toString().replace('_',' ');o.enabled=!row[7].toBool();fks[name]=d.objects.size();d.objects<<o;}auto& o=d.objects[fks[name]];o.columns<<row[1].toString();o.referenceColumns<<row[4].toString();}
         r=q("SELECT name,definition,is_disabled FROM sys.check_constraints WHERE parent_object_id="+oid+" ORDER BY name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Check;o.name=o.originalName=row[0].toString();o.expression=row[1].toString();o.enabled=!row[2].toBool();d.objects<<o;}
         r=q("SELECT name,OBJECT_DEFINITION(object_id),is_disabled FROM sys.triggers WHERE parent_id="+oid+" ORDER BY name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.name=o.originalName=row[0].toString();o.sql=row[1].toString();o.enabled=!row[2].toBool();if(o.sql.isEmpty())fail("触发器定义不可见，请确认 VIEW DEFINITION 权限");d.objects<<o;}
-    }else if(k==K::Oracle){
+    }else if(usesOracleSql(k)){
         auto where=" WHERE owner="+l(d.node.schema)+" AND table_name="+l(d.node.object);auto r=q("SELECT comments FROM all_tab_comments"+where);if(!r.rows.isEmpty())d.comment=r.rows[0][0].toString();r=q("SELECT column_name,comments FROM all_col_comments"+where);for(auto row:r.rows)for(auto& c:d.columns)if(c.name==row[0].toString())c.comment=row[1].toString();r=q("SELECT tablespace_name FROM all_tables"+where);if(!r.rows.isEmpty())d.tablespace=r.rows[0][0].toString();
-        r=q("SELECT c.constraint_name,c.constraint_type,c.search_condition,c.status,c.deferrable,c.deferred FROM all_constraints c WHERE c.owner="+l(d.node.schema)+" AND c.table_name="+l(d.node.object)+" ORDER BY c.constraint_name");for(auto row:r.rows){auto type=row[1].toString();if(type=="P"){d.primaryKeyName=row[0].toString();continue;}if(type!="U" && type!="R" && type!="C")continue;TableObject o;o.name=o.originalName=row[0].toString();o.enabled=row[3].toString()=="ENABLED";o.deferrable=row[4].toString()=="DEFERRABLE";o.initiallyDeferred=row[5].toString()=="DEFERRED";
-            if(type=="C"){o.kind=TableObjectKind::Check;o.expression=row[2].toString();if(o.name.startsWith("SYS_C") && o.expression.contains(QRegularExpression("^\"[^\"]+\" IS NOT NULL$",QRegularExpression::CaseInsensitiveOption)))continue;if(o.expression.isEmpty())fail("检查约束定义不可见");}
-            else {auto fields=q("SELECT column_name FROM all_cons_columns WHERE owner="+l(d.node.schema)+" AND constraint_name="+l(o.name)+" ORDER BY position");for(auto f:fields.rows)o.columns<<f[0].toString();if(type=="U"){o.kind=TableObjectKind::Index;o.unique=o.constraint=true;o.expression=formatIdentifierList(o.columns,k);}else{o.kind=TableObjectKind::ForeignKey;auto refs=q("SELECT r.owner,r.table_name,rc.column_name,c.delete_rule FROM all_constraints c JOIN all_constraints r ON r.owner=c.r_owner AND r.constraint_name=c.r_constraint_name JOIN all_cons_columns rc ON rc.owner=r.owner AND rc.constraint_name=r.constraint_name WHERE c.owner="+l(d.node.schema)+" AND c.constraint_name="+l(o.name)+" ORDER BY rc.position");for(auto f:refs.rows){o.referenceSchema=f[0].toString();o.referenceTable=f[1].toString();o.referenceColumns<<f[2].toString();o.onDelete=f[3].toString();}}}d.objects<<o;}
-        r=q("SELECT i.index_name,i.uniqueness FROM all_indexes i WHERE i.table_owner="+l(d.node.schema)+" AND i.table_name="+l(d.node.object)+" AND NOT EXISTS(SELECT 1 FROM all_constraints c WHERE c.index_owner=i.owner AND c.index_name=i.index_name) ORDER BY i.index_name");for(auto row:r.rows){TableObject o;o.name=o.originalName=row[0].toString();o.unique=row[1].toString()=="UNIQUE";auto ddl=q("SELECT DBMS_METADATA.GET_DDL('INDEX',"+l(o.name)+","+l(d.node.schema)+") FROM dual");if(ddl.rows.isEmpty())fail("索引定义不可见");parseIndex(o,ddl.rows[0][0].toString(),k);d.objects<<o;}
-        r=q("SELECT trigger_name,status FROM all_triggers WHERE table_owner="+l(d.node.schema)+" AND table_name="+l(d.node.object)+" ORDER BY trigger_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.name=o.originalName=row[0].toString();o.enabled=row[1].toString()=="ENABLED";auto ddl=q("SELECT DBMS_METADATA.GET_DDL('TRIGGER',"+l(o.name)+","+l(d.node.schema)+") FROM dual");if(ddl.rows.isEmpty())fail("触发器定义不可见");o.sql=ddl.rows[0][0].toString();d.objects<<o;}
+        r=q("SELECT c.constraint_name,c.constraint_type,c.search_condition,c.status,c.deferrable,c.deferred,c.validated FROM all_constraints c WHERE c.owner="+l(d.node.schema)+" AND c.table_name="+l(d.node.object)+" ORDER BY c.constraint_name");for(auto row:r.rows){auto type=row[1].toString();if(type=="P"){d.primaryKeyName=row[0].toString();continue;}if(type!="U" && type!="R" && type!="C")continue;TableObject o;o.name=o.originalName=row[0].toString();o.enabled=row[3].toString()=="ENABLED";o.deferrable=row[4].toString()=="DEFERRABLE";o.initiallyDeferred=row[5].toString()=="DEFERRED";
+            if(type=="C"){o.kind=TableObjectKind::Check;o.expression=row[2].toString();if(o.name.startsWith("SYS_C") && o.expression.contains(QRegularExpression("^\"[^\"]+\" IS NOT NULL$",QRegularExpression::CaseInsensitiveOption)))continue;if(o.expression.isEmpty())o.protectedReason="检查约束定义不可见，请使用 SQL 修改";}
+            else {auto fields=q("SELECT column_name FROM all_cons_columns WHERE owner="+l(d.node.schema)+" AND constraint_name="+l(o.name)+" ORDER BY position");for(auto f:fields.rows)o.columns<<f[0].toString();if(type=="U"){o.kind=TableObjectKind::Index;o.unique=o.constraint=true;o.expression=formatIdentifierList(o.columns,k);}else{o.kind=TableObjectKind::ForeignKey;auto refs=q("SELECT r.owner,r.table_name,rc.column_name,c.delete_rule FROM all_constraints c JOIN all_constraints r ON r.owner=c.r_owner AND r.constraint_name=c.r_constraint_name JOIN all_cons_columns rc ON rc.owner=r.owner AND rc.constraint_name=r.constraint_name WHERE c.owner="+l(d.node.schema)+" AND c.constraint_name="+l(o.name)+" ORDER BY rc.position");for(auto f:refs.rows){o.referenceSchema=f[0].toString();o.referenceTable=f[1].toString();o.referenceColumns<<f[2].toString();o.onDelete=f[3].toString();
+                    if(o.onDelete=="")o.onDelete="NO ACTION";
+                }
+                if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())
+                    o.protectedReason="外键目标不可见，请使用 SQL 修改";
+            }
+            if(o.columns.isEmpty())o.protectedReason="约束字段不可见，请使用 SQL 修改";
+        }
+        if (k==K::OceanBaseOracle && o.enabled && row[6].toString()=="NOT VALIDATED")
+            o.protectedReason="请通过 SQL 修改尚未验证的 OceanBase 约束";
+        d.objects<<o;}
+        if (k==K::OceanBaseOracle) {
+            r=q("SELECT i.owner,i.index_name,i.uniqueness,i.index_type,c.column_name,c.descend,"
+                "i.partitioned,i.visibility,i.status "
+                "FROM all_indexes i LEFT JOIN all_ind_columns c ON c.index_owner=i.owner AND "
+                "c.index_name=i.index_name AND c.table_owner=i.table_owner AND c.table_name=i.table_name "
+                "WHERE i.table_owner="+l(d.node.schema)+" AND i.table_name="+l(d.node.object)+
+                " AND NOT EXISTS(SELECT 1 FROM all_constraints x WHERE x.index_owner=i.owner AND "
+                "x.index_name=i.index_name AND x.constraint_type IN ('P','U')) "
+                "ORDER BY i.owner,i.index_name,c.column_position");
+            QMap<QPair<QString,QString>,int> indexes;
+            for (const auto& row : r.rows) {
+                const auto owner=row[0].toString(), name=row[1].toString();
+                const auto key=qMakePair(owner,name);
+                if (!indexes.contains(key)) {
+                    TableObject object;
+                    object.name=object.originalName=owner==d.node.schema ? name : owner+"."+name;
+                    object.unique=row[2].toString()=="UNIQUE";
+                    object.method=row[3].toString();
+                    if (owner!=d.node.schema || (object.method!="NORMAL" && !object.method.isEmpty()) ||
+                        row[6].toString()=="YES" || row[7].toString()=="INVISIBLE" || row[8].toString()=="UNUSABLE")
+                        object.protectedReason="请通过 SQL 修改特殊、不可用或跨 Schema 的 OceanBase 索引";
+                    indexes[key]=d.objects.size();
+                    d.objects << object;
+                }
+                auto& object=d.objects[indexes[key]];
+                if (row[4].isNull()) {
+                    object.protectedReason="索引列不可见，请使用 SQL 修改";
+                    continue;
+                }
+                if (!object.expression.isEmpty()) object.expression+=", ";
+                object.expression+=quoteIdentifier(row[4].toString(),k)+(row[5].toString()=="DESC"?" DESC":"");
+            }
+            r=q("SELECT owner,trigger_name,status FROM all_triggers WHERE table_owner="+l(d.node.schema)+
+                " AND table_name="+l(d.node.object)+" ORDER BY owner,trigger_name");
+            for (const auto& row : r.rows) {
+                TableObject object;
+                object.kind=TableObjectKind::Trigger;
+                object.name=object.originalName=row[1].toString();
+                object.enabled=row[2].toString()=="ENABLED";
+                auto trigger=d.node;
+                trigger.kind="trigger";
+                trigger.schema=row[0].toString();
+                trigger.object=object.name;
+                trigger.key=d.node.object;
+                try {
+                    object.sql=readTriggerDefinition(db,p,trigger,cancel).sql;
+                } catch (const std::runtime_error&) {
+                    if (cancel->load()) throw;
+                    object.protectedReason="完整触发器定义不可见，请使用触发器编辑器";
+                }
+                if (trigger.schema!=d.node.schema)
+                    object.protectedReason="请通过 SQL 修改跨 Schema 的触发器";
+                d.objects << object;
+            }
+        } else {
+            r=q("SELECT i.index_name,i.uniqueness FROM all_indexes i WHERE i.table_owner="+l(d.node.schema)+" AND i.table_name="+l(d.node.object)+" AND NOT EXISTS(SELECT 1 FROM all_constraints c WHERE c.index_owner=i.owner AND c.index_name=i.index_name) ORDER BY i.index_name");for(auto row:r.rows){TableObject o;o.name=o.originalName=row[0].toString();o.unique=row[1].toString()=="UNIQUE";auto ddl=q("SELECT DBMS_METADATA.GET_DDL('INDEX',"+l(o.name)+","+l(d.node.schema)+") FROM dual");if(ddl.rows.isEmpty())fail("索引定义不可见");parseIndex(o,ddl.rows[0][0].toString(),k);d.objects<<o;}
+            r=q("SELECT trigger_name,status FROM all_triggers WHERE table_owner="+l(d.node.schema)+" AND table_name="+l(d.node.object)+" ORDER BY trigger_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.name=o.originalName=row[0].toString();o.enabled=row[1].toString()=="ENABLED";auto ddl=q("SELECT DBMS_METADATA.GET_DDL('TRIGGER',"+l(o.name)+","+l(d.node.schema)+") FROM dual");if(ddl.rows.isEmpty())fail("触发器定义不可见");o.sql=ddl.rows[0][0].toString();d.objects<<o;}
+        }
     }
     d.detailsLoaded=true;
 }

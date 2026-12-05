@@ -322,6 +322,10 @@ public:
     value(t.lengthSemantics);
     key("arrayDimensions");
     out << t.arrayDimensions;
+    if (t.firebirdLegacyFloatPrecision) {
+      key("firebirdLegacyFloatPrecision");
+      value(true);
+    }
     if (t.structured) {
       key("structured");
       out << "{\"kind\":";
@@ -419,6 +423,14 @@ public:
       key("clustering");
       value(std::string(k.clustering == PrimaryKeyClustering::Clustered ? "clustered" : "nonclustered"));
     }
+    if (!k.sqlServerKeyDescending.empty()) {
+      key("sqlServerKeyDescending");
+      list(k.sqlServerKeyDescending);
+    }
+    if (k.sqlServerHashBuckets) {
+      key("sqlServerHashBuckets"); out << k.sqlServerHashBuckets->count;
+    }
+    if (k.sqlServerIgnoreDuplicateKeys) { key("sqlServerIgnoreDuplicateKeys"); value(*k.sqlServerIgnoreDuplicateKeys); }
     if (!k.yugabyteKeyOrder.empty()) {
       key("yugabyteKeyOrder");
       out << '[';
@@ -922,6 +934,10 @@ public:
       key("postgresPartitionLink");
       out << "{\"action\":" << int(link.action) << ",\"relation\":";
       list(link.relation);
+      if (link.polarSkipConstraintValidation) {
+        key("polarSkipConstraintValidation");
+        range(*link.polarSkipConstraintValidation);
+      }
       if (link.bounds) {
         const auto &bounds = *link.bounds;
         out << ",\"bounds\":{\"kind\":" << int(bounds.kind);
@@ -1050,6 +1066,46 @@ public:
       tableIndex(index);
     }
     out << ']';
+    if (!d.sqlServerLocalIndexes.empty()) {
+      key("sqlServerLocalIndexes");
+      out << '[';
+      bool separator = false;
+      for (const auto &index : d.sqlServerLocalIndexes) {
+        if (separator) out << ',';
+        separator = true;
+        out << "{\"name\":"; value(index.name);
+        key("range"); range(index.origin);
+        key("unique"); value(index.unique);
+        key("explicitKeys"); value(index.explicitKeys);
+        if (index.hashBuckets) { key("hashBuckets"); out << index.hashBuckets->count; }
+        if (index.clustering != PrimaryKeyClustering::Unspecified) {
+          key("clustering"); value(std::string(index.clustering == PrimaryKeyClustering::Clustered ? "clustered" : "nonclustered"));
+        }
+        if (index.inlineColumn) { key("inlineColumn"); out << *index.inlineColumn; }
+        const auto columns = [&](const char *field, const auto &items) {
+          key(field);
+          out << '[';
+          bool comma = false;
+          for (const auto &column : items) {
+            if (comma) out << ',';
+            comma = true;
+            out << "{\"column\":"; value(column.name);
+            key("range"); range(column.origin);
+            if (column.descending) { key("descending"); value(*column.descending); }
+            out << '}';
+          }
+          out << ']';
+        };
+        columns("keys", index.keys);
+        if (!index.included.empty()) columns("included", index.included);
+        out << '}';
+      }
+      out << ']';
+    }
+    if (d.sqlServerMemoryOptimization) {
+      key("sqlServerMemoryOptimized"); value(d.sqlServerMemoryOptimization->enabled);
+      key("sqlServerMemoryOptimizationRange"); range(d.sqlServerMemoryOptimization->origin);
+    }
     key("truncateTargets");
     out << '[';
     comma = false;
@@ -1111,6 +1167,13 @@ public:
     value(d.unique);
     key("withNoData");
     value(d.withNoData);
+    if (const auto &settings = d.timescaleContinuousAggregate) {
+      key("timescaleContinuousAggregate");
+      out << "{\"continuous\":true";
+      if (settings->materializedOnly) { key("materializedOnly"); value(*settings->materializedOnly); }
+      if (settings->createGroupIndexes) { key("createGroupIndexes"); value(*settings->createGroupIndexes); }
+      out << ",\"range\":[" << settings->origin.begin << ',' << settings->origin.end << "]}";
+    }
     key("purge");
     value(d.purge);
     key("truncateOnly");
@@ -1498,6 +1561,21 @@ public:
         else out << "null";
         key("origin");
         range(option.origin);
+        out << '}';
+      }
+      out << ']';
+    }
+    if (!d.oceanBaseTableGroupMembers.empty()) {
+      key("oceanBaseTableGroupMembers");
+      out << '[';
+      comma = false;
+      for (const auto &member : d.oceanBaseTableGroupMembers) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"table\":";
+        list(member.table);
+        key("origin");
+        range(member.origin);
         out << '}';
       }
       out << ']';

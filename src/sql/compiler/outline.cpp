@@ -100,7 +100,7 @@ public:
   }
 
   void syntax(Node &, const Compilation &, const Statement &, std::size_t offset,
-              std::size_t depth);
+              std::size_t depth, std::size_t outerLocks = 0);
 };
 
 const char *constraintLabel(ConstraintKind kind) {
@@ -114,14 +114,14 @@ const char *constraintLabel(ConstraintKind kind) {
 }
 
 void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Statement &sql,
-                            std::size_t shift, std::size_t depth) {
+                            std::size_t shift, std::size_t depth, std::size_t outerLocks) {
   if (!room(depth)) return;
   const auto &ast = parsed.ast;
   auto child = [&](std::string label, SourceRange range) {
     return add(root.children, std::move(label), shifted(range, shift), depth);
   };
-  auto query = [&](Node &parent, QueryId id) {
-    if (id && id <= ast.queryCount()) syntax(parent, parsed, ast.query(id), shift, depth + 1);
+  auto query = [&](Node &parent, QueryId id, std::size_t skippedLocks = 0) {
+    if (id && id <= ast.queryCount()) syntax(parent, parsed, ast.query(id), shift, depth + 1, skippedLocks);
   };
   if (sql.ddl) {
     const auto &ddl = *sql.ddl;
@@ -237,9 +237,25 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
         add(entry->children, "CYCLE", shifted(cte.cycle->origin, shift), depth + 1);
     }
   }
-  for (const auto &lock : sql.rowLocks)
+  const auto addLock = [&](const RowLockSyntax &lock) {
     child(lock.legacyShare ? "LOCK IN SHARE MODE" : "FOR " + std::string(rowLockStrengthName(lock.strength)),
           lock.origin);
+  };
+  const auto tailLocks = mySqlRowLockSuffixCount(sql);
+  if (tailLocks) {
+    const auto *last = &sql;
+    while (const auto input = mySqlRowLockInput(*last)) last = &ast.query(input);
+    if (outerLocks <= last->rowLocks.size() && tailLocks <= last->rowLocks.size() - outerLocks) {
+      const auto end = last->rowLocks.size() - outerLocks;
+      for (auto i = end - tailLocks; i < end; ++i) addLock(last->rowLocks[i]);
+    }
+  } else if (!sql.setOperation && !sql.mySqlQueryGroup) {
+    for (std::size_t i = 0; i + outerLocks < sql.rowLocks.size(); ++i)
+      addLock(sql.rowLocks[i]);
+  }
+  if (sql.mysqlSelectInto) child("INTO", sql.mysqlSelectInto->origin);
+  if (sql.mysqlFileOutput)
+    child(sql.mysqlFileOutput->dumpFile ? "INTO DUMPFILE" : "INTO OUTFILE", sql.mysqlFileOutput->origin);
   if (!sql.distinctOn.empty())
     child("DISTINCT ON", {ast.expression(sql.distinctOn.front()).range.begin,
                          ast.expression(sql.distinctOn.back()).range.end});
@@ -259,6 +275,19 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     else if (arm.action != ConflictClause::Action::None)
       child(arm.action == ConflictClause::Action::Nothing ? "ON CONFLICT DO NOTHING" : "ON CONFLICT DO UPDATE", arm.origin);
   }
+  for (const auto &branch : sql.mergeClauses) {
+    std::string label = branch.match == MergeMatch::Matched ? "WHEN MATCHED" :
+        branch.match == MergeMatch::NotMatchedTarget ? "WHEN NOT MATCHED" : "WHEN NOT MATCHED BY SOURCE";
+    switch (branch.action) {
+    case MergeAction::Update: label += " → UPDATE"; break;
+    case MergeAction::Delete: label += " → DELETE"; break;
+    case MergeAction::Insert: label += " → INSERT"; break;
+    case MergeAction::Nothing: label += " → DO NOTHING"; break;
+    case MergeAction::Signal: label += " → SIGNAL"; break;
+    }
+    child(std::move(label), branch.origin);
+  }
+  if (sql.db2MergeElseIgnore) child("ELSE IGNORE", *sql.db2MergeElseIgnore);
   if (sql.postgresReturning) child("RETURNING", sql.postgresReturning->origin);
   if (sql.cockroachReturningNothing) child("RETURNING NOTHING", *sql.cockroachReturningNothing);
   const auto addPartitions = [&](Node &parent, const auto &definitions) {
@@ -287,6 +316,13 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     }
   }
   for (const auto &table : sql.tables) {
+    if (sql.mySqlQueryGroup) {
+      if (auto *entry = child("Parenthesized query", table.range)) {
+        included.insert(table.query);
+        query(*entry, table.query, outerLocks + tailLocks);
+      }
+      continue;
+    }
     auto label = table.join == JoinKind::First ? "FROM" : "JOIN";
     if (table.sqlServerFunction && table.lateralLeft)
       label = table.join == JoinKind::Left ? "OUTER APPLY" : "CROSS APPLY";
@@ -301,10 +337,10 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
       query(*entry, table.query);
     }
   }
-  auto addQuery = [&](QueryId id, std::string label) {
+  auto addQuery = [&](QueryId id, std::string label, std::size_t skippedLocks = 0) {
     if (!id || !included.insert(id).second) return;
     const auto &sub = ast.query(id);
-    if (auto *entry = child(std::move(label), sub.range)) query(*entry, id);
+    if (auto *entry = child(std::move(label), sub.range)) query(*entry, id, skippedLocks);
   };
   if (sql.oracleSession)
     for (const auto &setting : *sql.oracleSession)
@@ -314,9 +350,21 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   if (sql.db2SetPath)
     for (const auto &term : sql.db2SetPath->terms)
       child(excerpt(shifted(term.origin, shift)), term.origin);
+  if (sql.postgresRuntimeSetting && sql.postgresRuntimeSetting->system) {
+    const auto &setting = *sql.postgresRuntimeSetting;
+    const auto &system = *setting.system;
+    if (system.cluster) child("FOR CLUSTER", *system.cluster);
+    if (system.reload) child("RELOAD", *system.reload);
+    if (system.force) child("FORCE", *system.force);
+    child(setting.form == PgSettingForm::All ? "ALL" : joinedName(setting.parameter), setting.parameterOrigin);
+  }
   if (sql.db2SetIsolation)
     child(sql.db2SetIsolation->level ? std::string(db2IsolationName(*sql.db2SetIsolation->level)) : "RESET",
           sql.db2SetIsolation->origin);
+  if (sql.db2SetLockTimeout)
+    child(excerpt(shifted(sql.db2SetLockTimeout->origin, shift)), sql.db2SetLockTimeout->origin);
+  if (sql.firebirdSession)
+    child(excerpt(shifted(sql.firebirdSession->origin, shift)), sql.firebirdSession->origin);
   if (sql.db2WriteIsolation && sql.db2WriteIsolation->level)
     child("WITH " + std::string(db2IsolationName(*sql.db2WriteIsolation->level)), sql.db2WriteIsolation->origin);
   if (sql.transaction && sql.transaction->action == TransactionAction::OracleSet)
@@ -333,7 +381,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     child(withName(cursor.kind == CursorReferenceKind::Global ? "CURRENT OF GLOBAL" : "CURRENT OF", name),
           cursor.origin);
   }
-  if (sql.source && (sql.h2Explain || sql.postgresExplain || sql.mysqlExplain || sql.tiDbExplain ||
+  if (sql.source && (sql.h2Explain || sql.db2Explain || sql.postgresExplain || sql.mysqlExplain || sql.tiDbExplain ||
                      sql.cockroachExplain || sql.postgresCursor || sql.sqlServerCursor ||
                      (sql.prepared && sql.prepared->action == PreparedAction::Prepare))) {
     const auto &nested = ast.query(sql.source);
@@ -345,11 +393,11 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   }
   if (sql.setOperation) {
     addQuery(sql.setOperation->left, "SELECT");
-    addQuery(sql.setOperation->right, "SELECT");
+    addQuery(sql.setOperation->right, "SELECT", outerLocks + tailLocks);
   }
 
   // Follow expression references without publishing a node for every literal.
-  std::vector<ExprId> expressions{sql.where, sql.having};
+  std::vector<ExprId> expressions{sql.where, sql.having, sql.mergeOn};
   if (sql.hierarchy) {
     expressions.push_back(sql.hierarchy->startWith);
     expressions.push_back(sql.hierarchy->connectBy);
@@ -371,6 +419,13 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     expressions.push_back(arm.targetWhere);
     expressions.push_back(arm.where);
     for (const auto &assignment : arm.assignments) expressions.push_back(assignment.value);
+  }
+  for (const auto &branch : sql.mergeClauses) {
+    expressions.push_back(branch.condition);
+    expressions.push_back(branch.deleteWhere);
+    if (branch.db2Signal) expressions.push_back(branch.db2Signal->message);
+    expressions.insert(expressions.end(), branch.values.begin(), branch.values.end());
+    for (const auto &assignment : branch.assignments) expressions.push_back(assignment.value);
   }
   std::unordered_set<ExprId> seen;
   while (!expressions.empty() && room(depth)) {
@@ -414,6 +469,8 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
   if (stmt.package) return withName(verb + " PACKAGE", nameOf(parsed.ast, stmt.package->name));
   if (stmt.sqliteMaintenance)
     return withName(sqliteMaintenanceName(stmt.sqliteMaintenance->action), nameOf(parsed.ast, stmt.sqliteMaintenance->target));
+  if (stmt.postgresRuntimeSetting && stmt.postgresRuntimeSetting->system)
+    return stmt.postgresRuntimeSetting->action == PgSettingAction::Reset ? "ALTER SYSTEM RESET" : "ALTER SYSTEM SET";
   if (stmt.sqlServerCursor)
     return withName(verb, parsed.ast.identifier(stmt.sqlServerCursor->name.identifier));
   if (stmt.postgresCursor) {
@@ -460,7 +517,7 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
     label = entry.arrayForSource ? out.excerpt({range.begin, offset + ast.nodes.at(entry.arrayForSource).origin.end})
                            : out.excerpt(range);
     break;
-  case Kind::If: case Kind::While: case Kind::NumericFor:
+  case Kind::If: case Kind::While: case Kind::NumericFor: case Kind::OracleForall:
   case Kind::Case: case Kind::CaseWhen: case Kind::ExceptionHandler:
     if (entry.expression.end > entry.expression.begin)
       label = out.excerpt({range.begin, offset + entry.expression.end});
@@ -484,6 +541,41 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
     routineNodes(out, node->children, ast, entry.queryFor->source, offset, depth + 1);
   if (entry.arrayForSource)
     routineNodes(out, node->children, ast, entry.arrayForSource, offset, depth + 1);
+  if (entry.oracleCollectionIndex)
+    out.add(node->children, "INDEX", shifted(ast.nodes.at(entry.oracleCollectionIndex).origin, offset), depth + 1);
+  if (entry.oracleAssignmentTarget)
+    out.add(node->children, "TARGET", shifted(ast.nodes.at(entry.oracleAssignmentTarget).origin, offset), depth + 1);
+  if (entry.cursor && entry.cursor->oracleBulkFetch) {
+    const auto &bulk = *entry.cursor->oracleBulkFetch;
+    if (auto *outputs = out.add(node->children, "BULK COLLECT INTO", shifted(bulk.origin, offset), depth + 1)) {
+      for (const auto target : bulk.targets)
+        out.add(outputs->children, "TARGET", shifted(ast.nodes.at(target).origin, offset), depth + 2);
+      if (bulk.limit)
+        out.add(outputs->children, "LIMIT", shifted(ast.nodes.at(bulk.limit).origin, offset), depth + 2);
+    }
+  }
+  if (const auto &bulk = entry.oracleForall) {
+    if (bulk->collection)
+      out.add(node->children, bulk->kind == OracleForallKind::Indices ? "INDICES OF" : "VALUES OF",
+              shifted(ast.nodes.at(bulk->collection).origin, offset), depth + 1);
+    if (bulk->lower)
+      out.add(node->children, "LOWER BOUND", shifted(ast.nodes.at(bulk->lower).origin, offset), depth + 1);
+    if (bulk->upper)
+      out.add(node->children, "UPPER BOUND", shifted(ast.nodes.at(bulk->upper).origin, offset), depth + 1);
+  }
+  for (const auto &control : entry.iterationControls) {
+    const auto addControl = [&](std::string_view label, std::uint32_t id) {
+      if (id) out.add(node->children, std::string(label), shifted(ast.nodes.at(id).origin, offset), depth + 1);
+    };
+    if (control.kind == ForIterationKind::Expression) addControl("VALUE", control.first);
+    if (control.kind == ForIterationKind::RepeatExpression) addControl("REPEAT", control.first);
+    if (control.kind == ForIterationKind::Cursor) addControl("CURSOR SOURCE", control.first);
+    if (const auto clause = forCollectionClause(control.kind); !clause.empty())
+      addControl(clause, control.first);
+    addControl("BY", control.step);
+    addControl("WHILE", control.stoppingPredicate);
+    addControl("WHEN", control.skippingPredicate);
+  }
   if (entry.oracleRecord)
     for (const auto &field : ast.oracleRecordTypes.at(entry.oracleRecord).fields) {
       auto *item = out.add(node->children, field.name, shifted(field.origin, offset), depth + 1);
@@ -534,8 +626,8 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
 bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
                 const std::string &normalized, const std::vector<Token> &tokens,
                 std::size_t tokenIndex) {
-  const bool firebirdTrigger = ast.firebirdModule && ast.firebirdModule->trigger;
-  if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent && !firebirdTrigger) ||
+  const bool trigger = ast.mySqlTrigger || ast.damengTrigger || (ast.firebirdModule && ast.firebirdModule->trigger);
+  if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent && !trigger) ||
       (!ast.anonymousBlock && ast.name.empty()) || !ast.origin.end)
     return false;
   const auto verb = ast.action == RoutineDefinitionAction::Alter ? "ALTER" :
@@ -545,9 +637,10 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
   if (range.end > normalized.size() || range.end <= range.begin) return false;
   if (normalized[range.end - 1] == ';' && out.source[range.end - 1] != ';') --range.end;
   const auto anonymous = ast.firebirdModule ? "EXECUTE BLOCK" :
-      ast.dialect == Dialect::PostgreSQL ? "DO" : "PL/SQL block";
+      ast.dialect == Dialect::PostgreSQL ? "DO" :
+      ast.dialect == Dialect::SQLServer ? "T-SQL batch" : "PL/SQL block";
   auto *root = out.add(out.result.roots, ast.anonymousBlock ? anonymous : withName(std::string(verb) +
-      (ast.mysqlEvent ? " EVENT" : firebirdTrigger ? " TRIGGER" : ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
+      (ast.mysqlEvent ? " EVENT" : trigger ? " TRIGGER" : ast.function ? " FUNCTION" : " PROCEDURE"), joinedName(ast.name)), range);
   if (!root || !ast.body) return true;
   const auto &body = ast.nodes.at(ast.body);
   auto headerEnd = offset + body.origin.begin;
@@ -559,6 +652,12 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
       }
   }
   if (auto *header = out.add(root->children, "HEADER", {offset, headerEnd}, 1)) {
+    if (ast.mySqlTrigger)
+      out.add(header->children, withName("ON", joinedName(ast.mySqlTrigger->header.target)),
+              shifted(ast.mySqlTrigger->header.targetOrigin, offset), 2);
+    if (ast.damengTrigger && ast.damengTrigger->condition)
+      out.add(header->children, "WHEN",
+              shifted(ast.nodes.at(ast.damengTrigger->condition).origin, offset), 2);
     for (auto id : ast.parameters) {
       const auto &param = ast.symbols.at(id);
       out.add(header->children, withName("PARAM", param.name), shifted(param.origin, offset), 2);
@@ -568,6 +667,11 @@ bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
         const auto &param = ast.symbols.at(id);
         out.add(header->children, withName("OUTPUT", param.name), shifted(param.origin, offset), 2);
       }
+  }
+  for (const auto &directive : ast.postgresDirectives) {
+    const auto [key, value] = pgDirectiveSpelling(directive);
+    out.add(root->children, "#" + std::string(key) + " " + std::string(value),
+            shifted(directive.origin, offset), 1);
   }
   routineNodes(out, root->children, ast, ast.body, offset, 1, true);
   return true;
@@ -1009,7 +1113,7 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
     Compilation script(dialect, normalized, options, "<outline script>");
     const auto tokens = significant(script);
     builder.result.partial |= !script.diagnostics.empty();
-    std::size_t count = 0;
+    std::size_t count = 0, sqlServerBatch = 0;
     for (std::size_t i = 0; i < tokens.size() && builder.room();) {
       if (separator(tokens[i])) {
         ++i;
@@ -1032,16 +1136,20 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       const bool packageBody = package && keyword(tokens, type + 1, "BODY");
       const bool trigger = keyword(tokens, type, "TRIGGER");
       const bool anonymous = dialect == Dialect::Oracle && (verb == "DECLARE" || verb == "BEGIN");
-      const auto batch = dialect == Dialect::SQLServer && (routineDefinition || trigger) && verb != "DROP"
-          ? batchEnd(tokens, i, source) : tokens.size();
+      const bool firstInSqlServerBatch = dialect == Dialect::SQLServer && i >= sqlServerBatch;
+      if (firstInSqlServerBatch) sqlServerBatch = batchEnd(tokens, i, source);
+      const auto batch = dialect == Dialect::SQLServer ? sqlServerBatch : tokens.size();
+      const auto end = batch < tokens.size() ? tokens[batch].range.begin : normalized.size();
+      const bool controlBatch = firstInSqlServerBatch && !routine &&
+          sqlServerControlSyntax(tokens, i, end, options);
       auto advance = [&](std::size_t end) { while (i < tokens.size() && tokens[i].range.begin < end) ++i; };
 
       // Parsing one definition at a time avoids consuming the next root. A
       // MySQL client delimiter or an Oracle/SQL Server batch marker is already
       // normalized without shifting source byte offsets.
-      if (routine && !builder.stopped()) {
-        const auto end = batch < tokens.size() ? tokens[batch].range.begin : normalized.size();
-        const auto parsed = parseRoutineForCompletion(dialect, normalized.substr(begin, end - begin), options);
+      if ((routine || controlBatch) && !builder.stopped()) {
+        const auto parsed = parseRoutineForCompletion(dialect, normalized.substr(begin, end - begin), options,
+                                                      nullptr, controlBatch);
         const auto remaining = std::lower_bound(tokens.begin() + i, tokens.begin() + batch,
             begin + parsed.ast.origin.end, [](const Token &token, std::size_t offset) {
               return token.range.begin < offset;

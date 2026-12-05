@@ -8,17 +8,26 @@ namespace navidog {
 void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
-    if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::PolarDbX)
+    if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)
         return sql::Dialect::MySQL;
-    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
+    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby)
         return sql::Dialect::PostgreSQL;
+    if (isHiveThrift(kind) || kind == DatabaseKind::DatabricksSql)
+        return sql::Dialect::SparkSql;
+    if (kind == DatabaseKind::BigQuery || kind == DatabaseKind::Spanner)
+        return sql::Dialect::GoogleSql;
     if (kind == DatabaseKind::Firebird)
         return sql::Dialect::Firebird;
     if (isTrinoFamily(kind))
         return sql::Dialect::Trino;
-    if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j || kind == DatabaseKind::Spanner || kind == DatabaseKind::BigQuery || isHiveThrift(kind))
+    if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::Dolt ||
+        kind == DatabaseKind::SelectDb || kind == DatabaseKind::CustomMySql ||
+        kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j)
         return sql::Dialect::MySQL;
-    if (usesPostgresCompatibleSql(kind) || isStreamingSql(kind) || kind == DatabaseKind::SpannerPostgres || isCqlFamily(kind) || kind == DatabaseKind::CnosDb || kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy || kind == DatabaseKind::Redshift || kind == DatabaseKind::DuckDb)
+    if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres || isStreamingSql(kind) ||
+        kind == DatabaseKind::SpannerPostgres || isCqlFamily(kind) || kind == DatabaseKind::CnosDb ||
+        kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 ||
+        kind == DatabaseKind::H2Legacy || kind == DatabaseKind::Redshift || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;
     if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar || kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb || kind == DatabaseKind::YashanDb || kind == DatabaseKind::SunDb || kind == DatabaseKind::GBase8s || kind == DatabaseKind::Oscar)
         return sql::Dialect::Oracle;
@@ -27,7 +36,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
     return sql::Dialect::SQLite;
 }
 inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind) {
-    if (kind == DatabaseKind::PolarDbX)
+    if (kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard)
         return sql::compiler::parseDialectProfile("mysql");
     if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
         return sql::compiler::parseDialectProfile("postgresql");
@@ -42,9 +51,20 @@ inline sql::compiler::SqlExtension compilerExtensionFor(DatabaseKind kind) {
     return sql::compiler::SqlExtension::None;
 }
 inline std::optional<int> compilerPostgresMajor(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
-    if (kind != DatabaseKind::PostgreSQL) return {};
     using V = DatabaseVersion;
-    switch (selected == V::Auto || selected == V::Unknown ? detected : selected) {
+    const auto version = selected == V::Auto || selected == V::Unknown ? detected : selected;
+    if (kind == DatabaseKind::PolarDbPostgres) {
+        switch (version) {
+        case V::PolarPostgres11: return 11;
+        case V::PolarPostgres14: return 14;
+        case V::PolarPostgres15: return 15;
+        case V::PolarPostgres16: return 16;
+        case V::PolarPostgres17: return 17;
+        default: return {};
+        }
+    }
+    if (kind != DatabaseKind::PostgreSQL) return {};
+    switch (version) {
     case V::PostgreSQL12: return 12;
     case V::PostgreSQL13: return 13;
     case V::PostgreSQL14: return 14;
@@ -76,9 +96,17 @@ inline std::optional<std::pair<int, int>> compilerMariaDbVersion(
 }
 inline std::optional<sql::compiler::MySqlVersion> compilerMySqlVersion(
         DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
-    if (kind != DatabaseKind::MySQL) return {};
     using V = DatabaseVersion;
     using Version = sql::compiler::MySqlVersion;
+    if (kind == DatabaseKind::PolarDbMySql) {
+        const auto version = selected == V::Auto || selected == V::Unknown ? detected : selected;
+        if (version == V::PolarMySql5) return Version{5, 7, {}};
+        if (version == V::PolarMySql8) return Version{8, 0, {}};
+        return {};
+    }
+    if (kind == DatabaseKind::GreatSql)
+        return sql::compiler::parseMySqlVersion(raw.trimmed().toStdString());
+    if (kind != DatabaseKind::MySQL) return {};
     const bool otherProduct = raw.contains("MariaDB", Qt::CaseInsensitive) ||
                               raw.contains("TiDB", Qt::CaseInsensitive) ||
                               raw.contains("OceanBase", Qt::CaseInsensitive);
@@ -160,7 +188,7 @@ inline std::optional<sql::compiler::EngineVersion> compilerDistributedMySqlVersi
     return sql::compiler::EngineVersion{major, {}, {}, {}};
 }
 inline std::optional<sql::compiler::EngineVersion> compilerProductVersion(DatabaseKind kind, const QString &raw) {
-    if (kind == DatabaseKind::H2 || kind == DatabaseKind::Trino)
+    if (kind == DatabaseKind::H2 || kind == DatabaseKind::Trino || kind == DatabaseKind::Firebird)
         return sql::compiler::parseEngineVersion(raw.trimmed().section(' ', 0, 0).toStdString());
     if (kind == DatabaseKind::OpenGauss)
         return sql::compiler::parseEngineVersion(openGaussVersionNumber(raw).toStdString());
@@ -174,6 +202,8 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
     DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
     sql::compiler::ServerVersionOptions result;
     result.postgresMajor = compilerPostgresMajor(kind, selected, detected);
+    if (kind == DatabaseKind::TimescaleDb)
+        result.nativeProductVersion = sql::compiler::parseEngineVersion(raw.trimmed().toStdString());
     result.mysqlLegacyLockPriority = compilerMysqlLegacyLockPriority(kind, selected, detected);
     result.oracleMajor = compilerOracleMajor(kind, selected, detected);
     result.sqlServerMajor = compilerSqlServerMajor(kind, selected, detected);
@@ -213,6 +243,13 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
     }
     if (kind == DatabaseKind::Trino)
         result.nativeProductVersion = compilerProductVersion(kind, raw);
+    if (kind == DatabaseKind::Firebird) {
+        const auto exact = compilerProductVersion(kind, raw);
+        const bool automatic = selected == DatabaseVersion::Auto || selected == DatabaseVersion::Unknown;
+        if (exact && (automatic || exact->major == 5)) result.nativeProductVersion = exact;
+        else if (selected == DatabaseVersion::Firebird5 || (automatic && detected == DatabaseVersion::Firebird5))
+            result.nativeProductVersion = sql::compiler::EngineVersion{5, {}, {}, {}};
+    }
     if (kind == DatabaseKind::YugabyteDb) {
         using V = DatabaseVersion;
         const auto exact = compilerProductVersion(kind, raw);

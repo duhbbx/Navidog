@@ -1,0 +1,208 @@
+catalog rows <<DDL
+CREATE TABLE bulk_target (id NUMBER PRIMARY KEY, amount NUMBER);
+CREATE TABLE dual (dummy VARCHAR2(1));
+DDL
+
+case numeric-bounds-with-collection-elements routine-valid version=12 catalog=rows <<SQL
+DECLARE
+  TYPE ids_type IS TABLE OF PLS_INTEGER;
+  ids ids_type := ids_type(10, 20, 30);
+BEGIN
+  FORALL n IN 1..3 INSERT INTO bulk_target(id, amount) VALUES (ids(n), ids((n)));
+END;
+SQL
+
+case rounded-bounds-and-reversed-empty-range routine-valid version=19 catalog=rows <<SQL
+DECLARE
+  TYPE ids_type IS TABLE OF PLS_INTEGER;
+  ids ids_type := ids_type(10, 20, 30);
+BEGIN
+  FORALL n IN '1.6'..2.6 INSERT INTO bulk_target VALUES (ids(n), 0);
+  FORALL n IN 3..2 DELETE FROM bulk_target WHERE id = ids(n);
+END;
+SQL
+
+case save-alone-is-an-ordinary-bound-name routine-valid version=19 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST; save NUMBER := 2;
+BEGIN FORALL n IN 1..save INSERT INTO bulk_target VALUES (ids(n), 0); END;
+SQL
+
+case sparse-indices-between-and-case routine-valid version=19 catalog=rows <<SQL
+DECLARE
+  TYPE ids_type IS TABLE OF PLS_INTEGER INDEX BY PLS_INTEGER;
+  ids ids_type := ids_type(1 => 10, 3 => 30);
+BEGIN
+  FORALL n IN INDICES OF ids BETWEEN CASE WHEN 1 = 1 AND 2 = 2 THEN 1 ELSE 3 END AND 3
+    UPDATE bulk_target SET amount = ids(n) WHERE id = ids(n);
+END;
+SQL
+
+case values-of-signed-integer-collection-saves-exceptions routine-valid version=19 catalog=rows <<SQL
+DECLARE
+  TYPE ids_type IS TABLE OF PLS_INTEGER INDEX BY PLS_INTEGER;
+  TYPE keys_type IS TABLE OF BINARY_INTEGER INDEX BY PLS_INTEGER;
+  ids ids_type;
+  pointers keys_type;
+BEGIN
+  ids(2) := 10;
+  pointers(7) := 2;
+  BEGIN
+    FORALL n IN VALUES OF pointers SAVE EXCEPTIONS
+      INSERT INTO bulk_target VALUES (ids(n), 1);
+  EXCEPTION
+    WHEN OTHERS THEN NULL;
+  END;
+END;
+SQL
+
+case values-of-simple-integer-anchor routine-valid version=23 catalog=rows <<SQL
+DECLARE
+  key_value SIMPLE_INTEGER := 1;
+  TYPE pointers_type IS TABLE OF key_value%TYPE;
+  TYPE vals_type IS TABLE OF NUMBER;
+  pointers pointers_type := pointers_type(1, 2);
+  items vals_type := vals_type(10, 20);
+BEGIN
+  FORALL n IN VALUES OF pointers INSERT INTO bulk_target VALUES (items(n), 0);
+END;
+SQL
+
+case indices-over-outer-labeled-record-field routine-valid version=23 catalog=rows <<SQL
+<<outer_block>>
+DECLARE
+  TYPE ids_type IS TABLE OF NUMBER;
+  TYPE r_type IS RECORD(pointers ids_type);
+  source_record r_type;
+  vals ids_type := ids_type(10, 20, 30);
+BEGIN
+  source_record.pointers := ids_type(1, 2);
+  FORALL source_record IN INDICES OF outer_block.source_record.pointers
+    DELETE FROM bulk_target WHERE id = vals(source_record);
+END outer_block;
+SQL
+
+case qualified-outer-bound-and-bulk-label routine-valid version=19 catalog=rows <<SQL
+<<outer_block>>
+DECLARE
+  ids SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(10, 20, 30);
+  n NUMBER := 2;
+BEGIN
+  <<bulk_statement>>
+  FORALL n IN outer_block.n..3 INSERT INTO bulk_target VALUES (ids(bulk_statement.n), 1);
+END outer_block;
+SQL
+
+case merge-source-is-bound-in-subquery routine-valid version=19 catalog=rows <<SQL
+DECLARE
+  ids SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(10, 20);
+BEGIN
+  FORALL n IN 1..2 MERGE INTO bulk_target target
+    USING (SELECT ids(n) id FROM DUAL) s ON (target.id = s.id)
+    WHEN MATCHED THEN UPDATE SET target.amount = s.id
+    WHEN NOT MATCHED THEN INSERT (id, amount) VALUES (s.id, s.id);
+END;
+SQL
+
+case indices-of-dense-varray routine-valid version=19 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(10, 20);
+BEGIN FORALL n IN INDICES OF ids INSERT INTO bulk_target VALUES (ids(n), 1); END;
+SQL
+
+case matching-column-stays-sql-outside-subscript routine-valid version=19 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(10, 20);
+BEGIN FORALL amount IN 1..2 UPDATE bulk_target SET amount = amount + ids(amount); END;
+SQL
+
+case non-bulk-string-key-read-is-legal routine-valid version=19 catalog=rows <<SQL
+DECLARE
+  TYPE amounts_type IS TABLE OF NUMBER INDEX BY VARCHAR2(10);
+  amounts amounts_type;
+  ids SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(10, 20);
+BEGIN
+  amounts('fixed') := 5;
+  FORALL n IN 1..2 INSERT INTO bulk_target VALUES (ids(n), amounts('fixed'));
+END;
+SQL
+
+case reject-plain-index-use routine-error InvalidQueryShape version=19 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST;
+BEGIN FORALL n IN 1..2 INSERT INTO bulk_target VALUES (n, ids(n)); END;
+SQL
+
+case reject-index-expression routine-error InvalidQueryShape version=19 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST;
+BEGIN FORALL n IN 1..2 INSERT INTO bulk_target VALUES (ids(n + 1), ids(n)); END;
+SQL
+
+case bulk-input-required routine-error InvalidQueryShape version=19 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST;
+BEGIN FORALL n IN 1..2 INSERT INTO bulk_target VALUES (ids(1), 0); END;
+SQL
+
+case reject-same-index-in-bounds routine-error InvalidQueryShape version=23 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST; n NUMBER := 2;
+BEGIN FORALL n IN n..3 INSERT INTO bulk_target VALUES (ids(n), 0); END;
+SQL
+
+case reject-date-bound routine-error InvalidQueryShape version=23 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST;
+BEGIN FORALL n IN DATE '2026-12-05'..3 DELETE FROM bulk_target WHERE id = ids(n); END;
+SQL
+
+case reject-scalar-source routine-error InvalidQueryShape version=19 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST; x NUMBER;
+BEGIN FORALL n IN INDICES OF x DELETE FROM bulk_target WHERE id = ids(n); END;
+SQL
+
+case reject-source-constructor routine-error InvalidQueryShape version=19 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST;
+BEGIN FORALL n IN INDICES OF SYS.ODCINUMBERLIST(1, 2) DELETE FROM bulk_target WHERE id = ids(n); END;
+SQL
+
+case reject-string-keyed-control-collection routine-error InvalidQueryShape version=19 catalog=rows <<SQL
+DECLARE TYPE keys_type IS TABLE OF NUMBER INDEX BY VARCHAR2(30); keys keys_type; ids SYS.ODCINUMBERLIST;
+BEGIN FORALL n IN INDICES OF keys DELETE FROM bulk_target WHERE id = ids(n); END;
+SQL
+
+case reject-bulk-subscript-on-string-keyed-array routine-error InvalidQueryShape version=19 catalog=rows <<SQL
+DECLARE TYPE amounts_type IS TABLE OF NUMBER INDEX BY VARCHAR2(10); amounts amounts_type;
+BEGIN FORALL n IN 1..2 INSERT INTO bulk_target VALUES (amounts(n), 0); END;
+SQL
+
+case reject-sql-numeric-values-of routine-error InvalidQueryShape version=19 catalog=rows <<SQL
+DECLARE
+  TYPE keys_type IS TABLE OF INTEGER;
+  keys keys_type;
+  ids SYS.ODCINUMBERLIST;
+BEGIN FORALL n IN VALUES OF keys INSERT INTO bulk_target VALUES (ids(n), 0); END;
+SQL
+
+case reject-varray-values-of routine-error InvalidQueryShape version=23 catalog=rows <<SQL
+DECLARE
+  TYPE keys_type IS VARRAY(3) OF PLS_INTEGER;
+  keys keys_type;
+  ids SYS.ODCINUMBERLIST;
+BEGIN FORALL n IN VALUES OF keys INSERT INTO bulk_target VALUES (ids(n), 0); END;
+SQL
+
+case reject-standalone-body routine-error ExpectedToken version=19 <<SQL
+BEGIN FORALL n IN 1..2 NULL; END;
+SQL
+
+case native-dynamic-statement-with-bulk-usings routine-valid version=19 <<SQL
+DECLARE ids SYS.ODCINUMBERLIST;
+BEGIN FORALL n IN 1..2 EXECUTE IMMEDIATE 'insert into bulk_target values (:id, 0)' USING ids(n); END;
+SQL
+
+case reject-index-after-bulk-statement routine-error UnknownColumn version=19 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST; result NUMBER;
+BEGIN
+  FORALL bulk_index IN 1..2 INSERT INTO bulk_target VALUES (ids(bulk_index), 0);
+  result := bulk_index;
+END;
+SQL
+
+case sql-column-only-name-is-not-a-plsql-subscript routine-error UnknownColumn version=19 catalog=rows <<SQL
+DECLARE ids SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(10, 20);
+BEGIN UPDATE bulk_target SET amount = ids(id); END;
+SQL
