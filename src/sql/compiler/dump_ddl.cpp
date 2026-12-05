@@ -2316,6 +2316,8 @@ public:
       value(std::string(distributions[static_cast<std::size_t>(layout.distribution)]));
       key("distributionKeys"); list(layout.distributionKeys);
       key("storage"); value(std::string(storage[static_cast<std::size_t>(layout.storage)]));
+      if (layout.maxDop) { key("maxDop"); out << *layout.maxDop; }
+      if (layout.maxDopOrigin) { key("maxDopRange"); range(*layout.maxDopOrigin); }
       if (!layout.indexKeys.empty()) {
         key("indexKeys"); out << '[';
         bool comma = false;

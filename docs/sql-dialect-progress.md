@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,217 条用例全部通过**，本批新增 40 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,232 条用例全部通过**，本批新增 15 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -45,7 +45,7 @@
 | 33 | YDB / YQL | 独立词法、大小写敏感标识符、ANSI 字符串模式、带类型的参数作用域、行列存储和哈希分区、TTL 与目录绑定。 | 对照 YDB 26.2 验证数值类型后缀、分区主键、TTL 和 UPSERT。下一步补具名表达式、复合参数类型、二级索引及桌面驱动。 |
 | 34 | CrateDB | 独立本地前端复用兼容词法，支持嵌套对象类型、分片路由与分区、全文索引、常用建表参数和 SET／RESET。已对照 CrateDB 6.5.1 验证。 | 补查询对象字面量及下标类型、单分区操作、刷新语句、更多设置和桌面连接。 |
 | 35 | Apache Drill | 独立 Lexer 与 Parser，支持文件路径、可配置标识符引号、分区 CTAS、工作区、数组和对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补会话引号切换、文件表函数、LATERAL、外部文件 schema 和 JDBC 桌面接入。 |
-| 36 | Azure Synapse 专用 SQL 池 | T-SQL 词法和独立建表前端，保留分布方式、存储索引、CTAS、范围边界和非强制键。已按 Microsoft SQL 参考核对本地用例。 | 补数据库级分布开关、RENAME OBJECT、CTAS 查询提示、COPY INTO 和实际专用 SQL 池验收。 |
+| 36 | Azure Synapse 专用 SQL 池 | T-SQL 词法和独立建表前端，保留分布方式、存储索引、CTAS、范围边界和非强制键。支持数据库级分布开关、CTAS 查询提示和脚本内表重命名。 | 补 COPY INTO 和实际专用 SQL 池验收。 |
 | 37 | Firebolt | 独立本地前端支持引号和参数、托管表的稀疏主索引、分区表达式、表选项、CTAS、CLONE 和主索引变更。 | 补原生运行验证、生成列的依赖与写入限制、STRUCT、统计列和桌面 HTTP 接入。 |
 
 ## 待接入的 SQL 前端
@@ -113,7 +113,7 @@
 | Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
 | BigQuery | 17 | 带引号的表路径和目录绑定、字符串与原始字符串、参数模式、数组与结构体、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
 | Firebolt | 40 | 标识符及参数、Fact／Dimension、主索引、分区表达式、存储选项、CTAS 别名绑定、CLONE、主索引维护 |
-| Azure Synapse 专用 SQL 池 | 43 | Hash、Round Robin、Replicate、行存与列存索引、分区常量、CTAS 列绑定、非强制主键与唯一键、临时表 |
+| Azure Synapse 专用 SQL 池 | 58 | Hash、Round Robin、Replicate、行存与列存索引、分区常量、CTAS 列绑定和 MAXDOP、非强制主键与唯一键、临时表、数据库兼容级别和 RENAME OBJECT |
 | Apache Drill | 49 | 文件路径、反引号、工作区、查询构造、分区 CTAS、输出别名、零基下标、元数据行过滤及诊断 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
@@ -407,3 +407,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Azure Synapse 专用 SQL 池新增 43 条用例，覆盖 T-SQL 标识符、分布和存储选项、CTAS 输出列和作用域、范围分区以及 `NOT ENFORCED` 键。目录保留键声明的语义，`NOT ENFORCED` 键不作唯一性保证。专用池实库验收待做。 [CREATE TABLE](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-azure-sql-data-warehouse?view=azure-sqldw-latest) [CTAS](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-as-select-azure-sql-data-warehouse?view=azure-sqldw-latest) [约束](https://learn.microsoft.com/en-us/azure/synapse-analytics/sql-data-warehouse/sql-data-warehouse-table-constraints)
 
 - 2026-12-05 · Firebolt 增加 40 条用例。主索引和分区列绑定到建表或 CTAS 的输出，检查粒度范围、压缩依赖及索引变更。CLONE 与稀疏主索引保存在 IR。原生实例待验证。 [词法](https://docs.firebolt.io/reference-sql/lexical-structure.md) [CREATE TABLE](https://docs.firebolt.io/reference-sql/commands/data-definition/create-fact-dimension-table.md) [主索引](https://docs.firebolt.io/performance-and-observability/storage-and-indexing/primary-index.md)
+
+- 2026-12-05 · Synapse 新增 15 条用例。数据库级分布开关跨 GO 生效，CTAS 保存 MAXDOP，表重命名更新脚本目录。Microsoft ScriptDom 170.191.0 核对了 20 条语法探针。专用池的执行级验收待做。 [兼容级别](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-database-scoped-configuration-transact-sql?view=azure-sqldw-latest) [RENAME OBJECT](https://learn.microsoft.com/en-us/sql/t-sql/statements/rename-transact-sql?view=azure-sqldw-latest) [ScriptDom](https://www.nuget.org/packages/Microsoft.SqlServer.TransactSql.ScriptDom/170.191.0)

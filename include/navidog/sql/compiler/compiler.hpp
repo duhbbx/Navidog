@@ -3692,6 +3692,12 @@ template <class Name> struct BasicSynapseTable {
   std::vector<SourceRange> distributionOrigins;
   std::vector<BasicSynapseIndexKey<Name>> indexKeys;
   std::optional<BasicSynapsePartition<Name>> partition;
+  std::optional<std::uint32_t> maxDop;
+  std::optional<SourceRange> maxDopOrigin;
+  SourceRange origin;
+};
+struct SynapseCompatibility {
+  std::uint16_t level = 0; // AUTO is stored as zero in the server catalog.
   SourceRange origin;
 };
 template <class Name> struct BasicDrillTable {
@@ -4302,6 +4308,7 @@ struct Statement {
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<SqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
   std::optional<BasicDrillCommand<QualifiedName>> drillCommand;
+  std::optional<SynapseCompatibility> synapseCompatibility;
   std::optional<BasicYdbDeclaration<QualifiedName>> ydbDeclaration;
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const PgExtensionSyntax> postgresExtension = {};
@@ -4635,6 +4642,7 @@ struct NameResolutionContext {
   bool firebirdDmlTrigger = false;
   bool oraclePlSql = false;
   bool oracleBulkSelect = false;
+  std::optional<bool> synapseMultiColumnDistribution = {};
   DamengTriggerContext damengTrigger = DamengTriggerContext::None;
   std::shared_ptr<const MySqlTriggerRows> mySqlTriggerRows;
   std::shared_ptr<const std::vector<std::vector<std::string>>> trinoRoutinePath = {};
@@ -5065,6 +5073,7 @@ struct ModelStatement {
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
   std::optional<BasicDrillCommand<std::vector<std::string>>> drillCommand;
+  std::optional<SynapseCompatibility> synapseCompatibility;
   std::optional<BasicYdbDeclaration<std::vector<std::string>>> ydbDeclaration;
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};

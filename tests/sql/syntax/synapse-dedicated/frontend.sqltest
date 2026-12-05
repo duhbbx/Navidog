@@ -142,3 +142,64 @@ SQL
 case global-temp-unavailable syntax-error ExpectedToken <<SQL
 CREATE TABLE ##working (id INT);
 SQL
+case maxdop-ctas-query-hint valid catalog=warehouse <<SQL
+CREATE TABLE dbo.copy_source WITH (DISTRIBUTION=ROUND_ROBIN) AS
+WITH chosen AS (SELECT id, tenant FROM dbo.source_data)
+SELECT id, tenant FROM chosen OPTION (MAXDOP 1);
+SQL
+case maxdop-zero valid <<SQL
+CREATE TABLE dbo.copy_source WITH (DISTRIBUTION=ROUND_ROBIN) AS SELECT 1 AS id OPTION (MAXDOP 0);
+SQL
+case maxdop-negative syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.copy_source WITH (DISTRIBUTION=ROUND_ROBIN) AS SELECT 1 AS id OPTION (MAXDOP -1);
+SQL
+case compatibility-level-enables-compound-distribution valid <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 50;
+CREATE TABLE dbo.composite (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id,tenant));
+SQL
+case compatibility-level-auto-disables-compound-distribution semantic-error InvalidQueryShape <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = AUTO;
+CREATE TABLE dbo.composite (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id,tenant));
+SQL
+case preview-compatibility-includes-earlier-levels valid <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 9000;
+CREATE TABLE dbo.composite (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id,tenant));
+SQL
+case unknown-compatibility-level syntax-error InvalidQueryShape <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 51;
+SQL
+case auto-enabled-single-distribution valid <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = AUTO;
+CREATE TABLE dbo.single (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id));
+SQL
+case compatibility-level-persists-across-go script-valid <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 40;
+GO
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 50;
+GO
+CREATE TABLE dbo.composite (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id,tenant));
+SQL
+case earlier-compatibility-persists-across-go script-error InvalidQueryShape <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 40;
+GO
+CREATE TABLE dbo.composite (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id,tenant));
+SQL
+case renamed-table-is-visible valid catalog=warehouse <<SQL
+RENAME OBJECT dbo.source_data TO copied_data;
+SELECT id FROM dbo.copied_data;
+SQL
+case renamed-source-is-no-longer-visible semantic-error UnknownTable catalog=warehouse <<SQL
+RENAME OBJECT ::dbo.source_data TO copied_data;
+SELECT id FROM dbo.source_data;
+SQL
+case name-collision-on-rename semantic-error DuplicateAlias <<SQL
+CREATE TABLE dbo.source_data (id INT);
+CREATE TABLE dbo.copied_data (id INT);
+RENAME OBJECT dbo.source_data TO copied_data;
+SQL
+case no-temporary-rename syntax-error ExpectedToken <<SQL
+RENAME OBJECT #old TO updated;
+SQL
+case explicit-nonclustered-unique valid catalog=warehouse <<SQL
+ALTER TABLE dbo.source_data ADD CONSTRAINT uq_zone UNIQUE NONCLUSTERED (id) NOT ENFORCED;
+SQL

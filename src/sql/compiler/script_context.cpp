@@ -124,7 +124,7 @@ struct ScriptContext::Impl {
     std::optional<bool> bigfile;
   };
   std::map<std::string, std::optional<OracleTablespace>> oracleTablespaces;
-  std::optional<bool> sqlServerQuotedIdentifier, sqlServerAnsiNulls;
+  std::optional<bool> sqlServerQuotedIdentifier, sqlServerAnsiNulls, synapseMultiColumnDistribution;
   bool startsWithSavepoint = false;
   struct PreparedHandle {
     bool allocated = true;
@@ -714,6 +714,9 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   if (d->names.separateMySqlSchema)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->selectedSchema = parent->d->selectedSchema;
+  if (dialect == Dialect::SQLServer)
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
+      d->synapseMultiColumnDistribution = parent->d->synapseMultiColumnDistribution;
   if (dialect == Dialect::TiDB)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->names.tiDbReadContext = parent->namesAtStatement({}).tiDbReadContext;
@@ -761,6 +764,7 @@ void ScriptContext::invalidate() {
   d->trinoSchema.reset();
   d->selectedSchema.reset();
   d->drillPlugin.reset();
+  d->synapseMultiColumnDistribution.reset();
   d->names.trinoRoutinePath.reset();
   d->names.damengIdentityInsert.reset();
   d->names.firebirdDecFloat = {};
@@ -855,6 +859,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
 }
 void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
   if (d->sqlServerQuotedIdentifier) options.sqlServerQuotedIdentifier = *d->sqlServerQuotedIdentifier;
+  if (d->synapseMultiColumnDistribution) options.synapseMultiColumnDistribution = *d->synapseMultiColumnDistribution;
   if (d->sqlServerAnsiNulls) {
     // The deprecated OFF mode still works in SQL Server 2022 (16.x).
     // A script setting alone cannot establish OFF on an unverified release.
@@ -2449,6 +2454,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return {};
   }
   if (q.db2SetPath) return observeDb2Path(d->names, *q.db2SetPath);
+  if (q.synapseCompatibility) {
+    d->synapseMultiColumnDistribution = q.synapseCompatibility->level >= 50;
+    return {};
+  }
   if (q.drillCommand) {
     const auto &command = *q.drillCommand;
     if (command.kind == DrillCommandKind::Use) {
@@ -3872,6 +3881,21 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       table.database = newKey.database;
       table.schema = newKey.schema;
       table.name = target.back();
+      return putTable(std::move(newKey), std::move(table), false,
+                      Impl::RelationChange{std::move(key), {State::Absent, {}}});
+    }
+    if (program.sourceExtension == SqlExtension::SynapseDedicated && ddl.actions.size() == 1 &&
+        ddl.actions.front().kind == AlterKind::RenameTable && ddl.actions.front().newName) {
+      const auto &rename = ddl.actions.front();
+      if (table.kindKnown && table.kind != ObjectKind::Table)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, rename.origin, "Synapse RENAME OBJECT targets a user table"};
+      const auto &newName = *rename.newName;
+      const std::vector<std::string> target{key.database, key.schema, newName};
+      auto newKey = d->key(q.context, target);
+      if (!(key < newKey) && !(newKey < key)) return {};
+      if (findTable(q.context, target))
+        return Diagnostic{DiagnosticCode::DuplicateAlias, rename.origin, "Synapse rename destination already exists"};
+      table.name = newName;
       return putTable(std::move(newKey), std::move(table), false,
                       Impl::RelationChange{std::move(key), {State::Absent, {}}});
     }

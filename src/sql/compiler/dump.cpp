@@ -3191,6 +3191,13 @@ void sqlServerExecuteJson(std::ostream &out, const Compilation &c,
   }
   out << '}';
 }
+void synapseCompatibilityJson(std::ostream &out, const std::optional<SynapseCompatibility> &setting) {
+  if (!setting) return;
+  out << ",\"synapseCompatibility\":{\"level\":" << setting->level << ",\"range\":";
+  range(out, setting->origin);
+  out << '}';
+}
+
 template <class Qualified, class Print>
 void drillCommandJson(std::ostream &out, const std::optional<BasicDrillCommand<Qualified>> &command, Print writeNames) {
   if (!command) return;
@@ -3261,6 +3268,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
       << ",\"replaceExisting\":" << (s.replaceExisting ? "true" : "false")
       << ",\"source\":" << s.source;
   nativeUpsertJson(out, s.nativeUpsert);
+  synapseCompatibilityJson(out, s.synapseCompatibility);
   drillCommandJson(out, s.drillCommand, [&](const auto &parts) { names(out, c, parts); });
   ydbDeclarationJson(out, c, s.ydbDeclaration);
   if (s.cockroachUpsert) {
@@ -3414,6 +3422,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
       << ",\"replaceExisting\":" << (m.replaceExisting ? "true" : "false")
       << ",\"source\":" << m.source;
   nativeUpsertJson(out, m.nativeUpsert);
+  synapseCompatibilityJson(out, m.synapseCompatibility);
   drillCommandJson(out, m.drillCommand, [&](const auto &parts) { strings(out, parts); });
   ydbDeclarationJson(out, c, m.ydbDeclaration);
   if (m.cockroachUpsert) {

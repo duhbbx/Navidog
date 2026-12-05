@@ -709,6 +709,19 @@ void synapseDedicatedTableModel() {
   options.synapseMultiColumnDistribution = true;
   success(*compile(Dialect::SQLServer, example, options));
   CHECK(!compile(Dialect::SQLServer, example)->ok());
+
+  const auto batch = compile(Dialect::SQLServer,
+      "ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL=50; "
+      "CREATE TABLE dist_source WITH (DISTRIBUTION=HASH(a,b)) AS "
+      "SELECT 1 AS a, 2 AS b OPTION (MAXDOP 3); RENAME OBJECT dist_source TO moved; "
+      "SELECT b FROM moved;", options);
+  success(*batch);
+  CHECK(batch->model.front().synapseCompatibility->level == 50);
+  const auto &ctas = batch->model.at(batch->model.roots.at(1) - 1);
+  CHECK(ctas.context.synapseMultiColumnDistribution == true);
+  CHECK(ctas.ddl->synapseTable->maxDop == 3 && ctas.ddl->synapseTable->maxDopOrigin);
+  const auto &renamed = batch->model.at(batch->model.roots.at(3) - 1);
+  CHECK(renamed.tables.at(0).definition && renamed.tables.at(0).definition->columns.at(1).name == "b");
 }
 void drillWorkspaceAndFilesModel() {
   const auto result = compile(Dialect::Drill,

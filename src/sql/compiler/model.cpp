@@ -406,6 +406,7 @@ public:
     c.model.queries.emplace_back(); // Reserve ID before descending; never
                                     // retain arena references.
     m.kind = s.kind;
+    m.synapseCompatibility = s.synapseCompatibility;
     if (s.drillCommand) {
       const auto &command = *s.drillCommand;
       auto workspace = qualified(c, command.workspace);
@@ -808,6 +809,7 @@ public:
         names.sqlServerScalarsComplete = batch.sqlServerScalarsComplete;
       }
       names.sqlServerAnsiNulls = language.sqlServerAnsiNulls;
+      names.synapseMultiColumnDistribution = language.synapseMultiColumnDistribution;
       names.sqlServerQuotedIdentifier = language.sqlServerQuotedIdentifier;
       scalarDeclarationNames.clear();
       if (s.sqlServerScalarDeclarations)

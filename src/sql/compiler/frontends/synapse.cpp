@@ -1,6 +1,7 @@
 #include "frontends.hpp"
 
 #include <charconv>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -43,6 +44,43 @@ bool variablePartitionBoundary(const ModelStatement &query, ExprId root) {
 }
 } // namespace
 
+std::optional<Statement> SynapseParser::dialectStatement() {
+  if (at("RENAME") && at("OBJECT", 1)) {
+    Statement result;
+    result.kind = StatementKind::Alter;
+    auto &ddl = result.ddl.emplace();
+    ddl.object = ObjectKind::Table;
+    const auto begin = take().range.begin;
+    expect("OBJECT");
+    eat("::");
+    ddl.name = referencedName(NameCompletionKind::Table);
+    if (ddl.name.size() > 3 || context_.ast.identifier(ddl.name.back().identifier).compare(0, 1, "#") == 0)
+      fail("Synapse RENAME OBJECT requires a permanent user table");
+    expect("TO");
+    auto &rename = ddl.actions.emplace_back();
+    rename.kind = AlterKind::RenameTable;
+    rename.newName = namePart();
+    rename.origin = {begin, previous().range.end};
+    return result;
+  }
+  if (!at("ALTER") || !at("DATABASE", 1) || !at("SCOPED", 2)) return {};
+  const auto begin = take().range.begin;
+  expect("DATABASE");
+  expect("SCOPED");
+  expect("CONFIGURATION");
+  expect("SET");
+  expect("DW_COMPATIBILITY_LEVEL");
+  expect("=");
+  const bool automatic = eat("AUTO");
+  const auto value = automatic ? 0 : ddlUnsignedInteger();
+  if (!automatic && value != 10 && value != 20 && value != 30 && value != 40 && value != 50 && value != 9000)
+    fail("invalid Synapse DW_COMPATIBILITY_LEVEL", DiagnosticCode::InvalidQueryShape);
+  Statement result;
+  result.kind = StatementKind::Alter;
+  result.synapseCompatibility = SynapseCompatibility{static_cast<std::uint16_t>(value), {begin, previous().range.end}};
+  return result;
+}
+
 bool SynapseParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.ifNotExists || ddl.orReplace || ddl.name.size() > 3)
@@ -77,6 +115,17 @@ bool SynapseParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
       fail("Synapse CTAS requires an explicit DISTRIBUTION option");
     if (!at("SELECT") && !at("WITH") && !at("(")) fail("expected a Synapse CTAS query");
     statement.source = storeQuery(select(false, true));
+    if (eat("OPTION")) {
+      const auto begin = previous().range.begin;
+      expect("(");
+      expect("MAXDOP");
+      const auto value = ddlUnsignedInteger();
+      if (value > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()))
+        fail("MAXDOP must fit a 32-bit integer", DiagnosticCode::InvalidQueryShape);
+      expect(")");
+      layout.maxDop = static_cast<std::uint32_t>(value);
+      layout.maxDopOrigin = {begin, previous().range.end};
+    }
   } else if (!definitionList || ddl.definitions.empty()) {
     fail("Synapse CREATE TABLE requires column definitions or AS SELECT");
   }
@@ -180,8 +229,8 @@ void SynapseParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName
     fail("Synapse dedicated pool supports only non-enforced primary and unique key constraints");
   if (constraint.kind == ConstraintKind::PrimaryKey && constraint.clustering != PrimaryKeyClustering::Nonclustered)
     fail("Synapse PRIMARY KEY requires NONCLUSTERED");
-  if (constraint.kind == ConstraintKind::Unique && constraint.clustering != PrimaryKeyClustering::Unspecified)
-    fail("Synapse UNIQUE NOT ENFORCED does not specify clustering");
+  if (constraint.kind == ConstraintKind::Unique && constraint.clustering == PrimaryKeyClustering::Clustered)
+    fail("Synapse UNIQUE NOT ENFORCED cannot declare a clustered index");
   expect("NOT");
   expect("ENFORCED");
   constraint.notEnforced = true;
@@ -191,7 +240,7 @@ void validateSynapseLayout(Compilation &c, const ModelStatement &query, const Ta
   const auto &ddl = *query.ddl;
   const auto &layout = *ddl.synapseTable;
   if (layout.distributionKeys.size() > 1) {
-    if (c.options.synapseMultiColumnDistribution == false)
+    if (query.context.synapseMultiColumnDistribution == false)
       c.report(DiagnosticCode::InvalidQueryShape, layout.distributionOrigins.at(1), "Synapse multi-column distribution requires DW_COMPATIBILITY_LEVEL = 50");
     if (source && layout.storage == Storage::Heap)
       c.report(DiagnosticCode::InvalidQueryShape, layout.origin, "Synapse CTAS cannot populate a multi-column distributed HEAP table");

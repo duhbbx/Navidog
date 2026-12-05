@@ -966,6 +966,8 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     auto &layout = out.synapseTable.emplace();
     layout.distribution = source.distribution;
     layout.storage = source.storage;
+    layout.maxDop = source.maxDop;
+    layout.maxDopOrigin = source.maxDopOrigin;
     layout.distributionKeys = qualified(source.distributionKeys);
     layout.distributionOrigins = source.distributionOrigins;
     for (const auto &key : source.indexKeys)

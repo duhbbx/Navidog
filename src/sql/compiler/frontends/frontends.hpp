@@ -1046,6 +1046,7 @@ public:
   using SQLServerParser::SQLServerParser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) override;
   void validateColumnType(const BasicTypeSpec<QualifiedName> &) override;
