@@ -2986,6 +2986,114 @@ private slots:
         QVERIFY2(again.error.isEmpty(), qPrintable(again.error));
     }
 
+    void ownedJdbcTableGridEditing() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 ||
+            !port || jar.isEmpty() || (kind != "db2" && kind != "dameng"))
+            QSKIP("需要独立的达梦或 Db2 测试实例及官方 JDBC 驱动");
+        ConnectionProfile profile;
+        profile.driver = kind == "db2" ? DatabaseKind::Db2 : DatabaseKind::Dameng;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.jdbcDriverJar = jar;
+        profile.tls = false;
+        const auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto name = "NDG_GRID_" + QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+        const auto view = name + "_V";
+        const auto ddl = [&](const QString& sql) { return db->execute(sql, {}, token); };
+        const auto cleanup = qScopeGuard([&] {
+            try {
+                ddl("DROP VIEW " + view);
+                ddl("DROP TABLE " + name);
+            } catch (...) {}
+        });
+        for (const auto& sql : QStringList{
+                 "CREATE TABLE " + name + " (ID INT NOT NULL PRIMARY KEY, LABEL VARCHAR(80) NOT NULL UNIQUE, BIN BLOB)",
+                 "INSERT INTO " + name + " (ID,LABEL) VALUES (1,'first')",
+                 "INSERT INTO " + name + " (ID,LABEL) VALUES (2,'second')",
+                 "INSERT INTO " + name + " (ID,LABEL) VALUES (3,'third')",
+                 "CREATE VIEW " + view + " AS SELECT ID,LABEL FROM " + name}) {
+            const auto result = ddl(sql);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+        DataPageReader reader;
+        DataPageRequest request;
+        request.node.kind = "table";
+        request.node.object = request.node.name = name;
+        request.pageSize = 2;
+        const auto first = reader.read(profile, request, token);
+        QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
+        QVERIFY2(first.editable, qPrintable(first.readOnlyReason));
+        QVERIFY(first.hasMore);
+        QCOMPARE(first.result.rows[0][0].toInt(), 1);
+        QCOMPARE(first.result.rows[1][0].toInt(), 2);
+        request.offset = 2;
+        request.afterKey = {first.result.rows[1][0]};
+        const auto cursor = reader.read(profile, request, token);
+        QVERIFY2(cursor.error.isEmpty(), qPrintable(cursor.error));
+        QCOMPARE(cursor.result.rows.size(), 1);
+        QCOMPARE(cursor.result.rows[0][0].toInt(), 3);
+        QVERIFY(cursor.keyset);
+        request.afterKey.clear();
+        const auto offset = reader.read(profile, request, token);
+        QVERIFY2(offset.error.isEmpty(), qPrintable(offset.error));
+        QCOMPARE(offset.result.rows, cursor.result.rows);
+        request.offset = 0;
+        request.filterColumn = 1;
+        request.filter = DataFilter::Contains;
+        request.filterValue = "ec";
+        const auto filtered = reader.read(profile, request, token);
+        QVERIFY2(filtered.error.isEmpty(), qPrintable(filtered.error));
+        QCOMPARE(filtered.result.rows, QVector<QVector<QVariant>>{first.result.rows[1]});
+        request.filter = DataFilter::None;
+
+        DataRowChange edit, erase, insert;
+        edit.state = DataRowState::Modified;
+        edit.values = edit.original = first.result.rows[0];
+        edit.values[1] = QString("更改");
+        edit.values[2] = QByteArray::fromHex("00FFAA");
+        edit.touched = {1, 2};
+        erase.state = DataRowState::Deleted;
+        erase.values = erase.original = first.result.rows[1];
+        insert.state = DataRowState::Inserted;
+        insert.values = {4, QString("inserted"), {}};
+        insert.touched = {0, 1};
+        const auto saved = commitDataChanges(profile, first.schema, {edit, erase, insert}, token);
+        QVERIFY2(saved.error.isEmpty(), qPrintable(saved.error));
+        QCOMPARE(saved.inserted, 1);
+        QCOMPARE(saved.updated, 1);
+        QCOMPARE(saved.deleted, 1);
+        const auto actual = ddl("SELECT ID,LABEL,BIN FROM " + name + " ORDER BY ID");
+        QVERIFY2(actual.error.isEmpty(), qPrintable(actual.error));
+        QCOMPARE(actual.rows.size(), 3);
+        QCOMPARE(actual.rows[0][1].toString(), QString("更改"));
+        QCOMPARE(actual.rows[0][2].toByteArray(), QByteArray::fromHex("00FFAA"));
+        QCOMPARE(actual.rows[1][0].toInt(), 3);
+        QCOMPARE(actual.rows[2][0].toInt(), 4);
+
+        const auto stale = commitDataChanges(profile, first.schema, {edit}, token);
+        QVERIFY(stale.rolledBack);
+        QVERIFY2(stale.error.contains("其他会话"), qPrintable(stale.error));
+        edit.values = edit.original = actual.rows[0];
+        edit.values[1] = QString("待回滚");
+        edit.touched = {1};
+        const auto failed = commitDataChanges(profile, first.schema, {edit, insert}, token);
+        QVERIFY(failed.rolledBack);
+        QVERIFY(!failed.error.isEmpty());
+        QCOMPARE(ddl("SELECT LABEL FROM " + name + " WHERE ID=1").rows.value(0).value(0).toString(), QString("更改"));
+        request.node.kind = "view";
+        request.node.name = request.node.object = view;
+        const auto projection = reader.read(profile, request, token);
+        QVERIFY2(projection.error.isEmpty(), qPrintable(projection.error));
+        QVERIFY(!projection.editable);
+    }
+
     void h2FileTableGridEditing() {
         const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
         const auto java = QStandardPaths::findExecutable("java");

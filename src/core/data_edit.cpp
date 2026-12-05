@@ -7,8 +7,12 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool mysqlEditing(K kind){return kind==K::MySQL || kind==K::MariaDB;}
-bool usesDriverEditTransaction(K kind) { return kind == K::Firebird || kind == K::H2; }
-bool explicitNullsLast(K kind) { return kind == K::DuckDb || kind == K::H2; }
+bool usesDriverEditTransaction(K kind) {
+    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind == K::Dameng;
+}
+bool explicitNullsLast(K kind) {
+    return kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || kind == K::Dameng;
+}
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
 bool isNull(const QVariant& v){return !v.isValid() || v.isNull();}
 QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
@@ -67,6 +71,18 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
     if (result.rows.size() != 1 || (storage != "MEMORY" && storage != "CACHED"))
         return "仅 H2 本地存储的普通表支持事务编辑";
     return {};
+}
+
+QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (kind == K::Firebird)
+        return firebirdEditRestriction(db, table.object, cancel);
+    if (kind == K::H2)
+        return h2EditRestriction(db, table, cancel);
+    const auto query = kind == K::Db2
+        ? "SELECT COUNT(*) FROM SYSCAT.TABLES WHERE TABSCHEMA=? AND TABNAME=? AND TYPE='T' AND OWNERTYPE<>'S'"
+        : "SELECT COUNT(*) FROM ALL_TABLES WHERE OWNER=? AND TABLE_NAME=? AND TEMPORARY='N' AND TABLESPACE_NAME IS NOT NULL";
+    const auto result = check(db, query, {table.schema, table.object}, cancel);
+    return result.rows.value(0).value(0).toInt() == 1 ? QString{} : QString("仅普通持久表支持事务编辑");
 }
 
 void driverEditTransaction(Database& db, TransactionAction action, const Cancellation& cancel) {
@@ -192,10 +208,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     restriction = "该表引擎不支持本工作台的事务编辑（仅支持 InnoDB）";
             } else if (k == K::SQLServer && node.kind == "table") {
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
-            } else if (k == K::Firebird && node.kind == "table") {
-                restriction = firebirdEditRestriction(*db, node.object, cancel);
-            } else if (k == K::H2 && node.kind == "table") {
-                restriction = h2EditRestriction(*db, definition.node, cancel);
+            } else if (usesDriverEditTransaction(k) && node.kind == "table") {
+                restriction = driverEditRestriction(*db, k, definition.node, cancel);
             }
             cached.schema = std::move(definition);
             cached.requestedNode = node;
@@ -225,7 +239,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 if (k == K::SQLServer)
                     text.replace("[", "![");
                 const QString type = mysqlEditing(k) ? "CHAR" : k == K::Oracle ? "VARCHAR2(4000)"
-                    : k == K::SQLServer ? "NVARCHAR(MAX)" : k == K::Firebird ? "VARCHAR(8191)" : k == K::H2 ? "VARCHAR" : "TEXT";
+                    : k == K::SQLServer ? "NVARCHAR(MAX)" : k == K::Firebird ? "VARCHAR(8191)"
+                    : k == K::Db2 ? "VARCHAR(32672)" : k == K::Dameng ? "VARCHAR(4000)"
+                    : k == K::H2 ? "VARCHAR" : "TEXT";
                 predicates << "CAST(" + col + " AS " + type + ") LIKE " +
                     bind(args, "%" + text + "%", k) + " ESCAPE '!'";
                 break;
@@ -295,9 +311,22 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         } else if (k == K::Firebird) {
             const auto offset = out.keyset ? 0 : request.offset;
             sql += QString(" ROWS %1 TO %2").arg(offset + 1).arg(offset + request.pageSize + 1);
-        } else if(k==K::Oracle){
+        } else if (k == K::Db2) {
+            if (!out.keyset && request.offset)
+                sql += QString(" OFFSET %1 ROWS").arg(request.offset);
+            sql += QString(" FETCH FIRST %1 ROWS ONLY").arg(request.pageSize + 1);
+        } else if(k==K::Oracle || k==K::Dameng){
             const auto offset=out.keyset?0:request.offset;auto upper=bind(args,offset+request.pageSize+1,k);
-            if(offset){QString alias="__NAVIDOG_PAGE_ROW";while(columns.contains(quoteIdentifier(alias,k)))alias+="_";alias=quoteIdentifier(alias,k);sql="SELECT * FROM (SELECT q.*, ROWNUM "+alias+" FROM ("+sql+") q WHERE ROWNUM <= "+upper+") WHERE "+alias+" > "+bind(args,offset,k);oracleOffset=true;}
+            if (offset) {
+                QString alias = "__NAVIDOG_PAGE_ROW";
+                while (columns.contains(quoteIdentifier(alias, k)))
+                    alias += "_";
+                alias = quoteIdentifier(alias, k);
+                const auto lower = bind(args, offset, k);
+                sql = "SELECT * FROM (SELECT q.*, ROWNUM " + alias + " FROM (" + sql +
+                    ") q WHERE ROWNUM <= " + upper + ") WHERE " + alias + " > " + lower + " ORDER BY " + alias;
+                oracleOffset = true;
+            }
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
         } else {
             sql += " LIMIT " + bind(args, request.pageSize + 1, k);
@@ -339,10 +368,11 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         } else if (usesDriverEditTransaction(p.driver)) {
             if (p.driver == K::H2)
                 check(*db, "SET LOCK_TIMEOUT 5000", {}, cancel);
+            else if (p.driver == K::Db2)
+                check(*db, "SET CURRENT LOCK TIMEOUT = 5", {}, cancel);
             driverEditTransaction(*db, TransactionAction::Begin, cancel);
             transaction = true;
-            const auto restriction = p.driver == K::H2 ? h2EditRestriction(*db, schema.node, cancel)
-                : firebirdEditRestriction(*db, schema.node.object, cancel);
+            const auto restriction = driverEditRestriction(*db, p.driver, schema.node, cancel);
             if (!restriction.isEmpty())
                 fail(restriction);
         } else {
@@ -375,8 +405,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 QVector<QVariant> args;
                 auto where = keyWhere(schema,change.original,args,p.driver);
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
-                const QString rowLock = p.driver == K::Oracle ? " FOR UPDATE NOWAIT"
-                    : p.driver == K::Firebird ? " WITH LOCK"
+                const QString rowLock = (p.driver == K::Oracle || p.driver == K::Dameng) ? " FOR UPDATE NOWAIT"
+                    : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
                     : (usesNativePostgres(p.driver) || mysqlEditing(p.driver) || p.driver == K::H2) ? " FOR UPDATE" : "";
                 auto sql = "SELECT " + cols.join(", ") + " FROM " + table + lock + " WHERE " + where + rowLock;
                 QueryLimits limit;limit.maxRows=2;auto current=check(*db,sql,args,cancel,limit);
@@ -391,7 +421,18 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 ? QString(" OUTPUT %1 INTO #navidog_edit_rows").arg(writes + 1) : QString{};
             if(change.state==DataRowState::Inserted) {
                 QStringList fields,values;for(int index:touched){fields<<cols[index];values<<bindColumn(args,change.values[index],p.driver,schema.columns[index]);}
-                if(fields.isEmpty() && p.driver==K::Oracle){for(int i=0;i<schema.columns.size();++i)if(schema.columns[i].protectedReason.isEmpty()){fields<<cols[i];values<<"DEFAULT";break;}if(fields.isEmpty())fail("请至少填写一个普通字段后再插入 Oracle 记录");}
+                if (fields.isEmpty() && (p.driver == K::Oracle || p.driver == K::Dameng || p.driver == K::Db2)) {
+                    for (int i = 0; i < schema.columns.size(); ++i) {
+                        const auto& column = schema.columns[i];
+                        if (column.protectedReason.isEmpty() && column.generatedExpression.isEmpty()) {
+                            fields << cols[i];
+                            values << "DEFAULT";
+                            break;
+                        }
+                    }
+                    if (fields.isEmpty())
+                        fail("当前表没有可填写的普通字段");
+                }
                 sql = "INSERT INTO " + table;
                 if (fields.isEmpty())
                     sql += output + (mysqlEditing(p.driver) ? " () VALUES ()" : " DEFAULT VALUES");
