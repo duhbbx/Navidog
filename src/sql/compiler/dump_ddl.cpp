@@ -1649,6 +1649,65 @@ public:
       key("teradataMultiset");
       out << (*d.teradataMultiset ? "true" : "false");
     }
+    if (d.transwarpLayout) {
+      const auto &layout = *d.transwarpLayout;
+      key("transwarpLayout");
+      out << "{\"format\":";
+      value(layout.format);
+      key("external");
+      value(layout.external);
+      key("location");
+      value(layout.location);
+      key("range");
+      range(layout.origin);
+      if (layout.bucketCount) {
+        key("bucketCount");
+        out << *layout.bucketCount;
+      }
+      const auto list = [&](const char *label, const auto &nodes, auto write) {
+        key(label);
+        out << '[';
+        bool first = true;
+        for (const auto &node : nodes) {
+          if (!first) out << ',';
+          first = false;
+          write(node);
+        }
+        out << ']';
+      };
+      list("bucketColumns", layout.bucketColumns, [&](const auto &entry) { value(entry); });
+      list("rowKey", layout.rowKey, [&](const auto &entry) { value(entry); });
+      list("partitionColumns", layout.partitionColumns, [&](const auto &entry) { column(entry); });
+      list("order", layout.order, [&](const auto &entry) {
+        out << "{\"column\":";
+        value(entry.column);
+        key("descending");
+        value(entry.descending);
+        key("range");
+        range(entry.origin);
+        out << '}';
+      });
+      list("properties", layout.properties, [&](const auto &entry) {
+        out << "{\"name\":";
+        value(entry.name);
+        key("value");
+        value(entry.value);
+        key("range");
+        range(entry.origin);
+        out << '}';
+      });
+      out << '}';
+    }
+    if (d.transwarpSecondaryIndex) {
+      key("transwarpSecondaryIndex");
+      out << "{\"column\":";
+      value(d.transwarpSecondaryIndex->column);
+      key("add");
+      value(d.transwarpSecondaryIndex->add);
+      key("range");
+      range(d.transwarpSecondaryIndex->origin);
+      out << '}';
+    }
     if (d.goldenDistribution) {
       const auto &distribution = *d.goldenDistribution;
       key("goldenDistribution");

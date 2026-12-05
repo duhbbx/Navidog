@@ -4132,6 +4132,14 @@ public:
           });
         }
       }
+      if (ddl.transwarpSecondaryIndex && !visible.empty() && m.tables[visible.front()].definition) {
+        const auto &index = *ddl.transwarpSecondaryIndex;
+        const auto &table = *m.tables[visible.front()].definition;
+        if (table.complete && std::none_of(table.columns.begin(), table.columns.end(), [&](const auto &column) {
+              return asciiUpper(column.name) == asciiUpper(index.column);
+            }))
+          c.report(DiagnosticCode::UnknownColumn, index.origin, "unknown Transwarp secondary index column: " + index.column);
+      }
       const auto ddlShape = m.source && (!ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable)
           ? shapeForTables(m, visible) : visibleShape;
       Visible generationScope = visible;

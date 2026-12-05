@@ -693,6 +693,37 @@ void goldenDbAndManticoreFrontends() {
   CHECK(search->model.at(2).inspection->kind == InspectionKind::ManticoreMeta);
   CHECK(dumpModel(*search).find("\"manticoreOptions\":") != std::string::npos);
 }
+void transwarpSqlFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Inceptor;
+  const auto inceptor = compile(Dialect::SparkSql,
+      "CREATE TABLE logs (tenant INT, id BIGINT, note STRING COMMENT 'text') PARTITIONED BY (day DATE) "
+      "CLUSTERED BY (tenant) SORTED BY (id DESC) INTO 8 BUCKETS STORED AS HOLODESK "
+      "TBLPROPERTIES ('holodesk.storage.format'='row', 'holodesk.rowkey'='tenant,id'); "
+      "ALTER TABLE logs ADD SECONDARY INDEX(note); SELECT day FROM logs;", options);
+  success(*inceptor);
+  const auto &layout = *inceptor->model.at(0).ddl->transwarpLayout;
+  CHECK(layout.format == "HOLODESK" && layout.bucketCount == 8);
+  CHECK(layout.rowKey == (std::vector<std::string>{"tenant", "id"}));
+  CHECK(layout.order[0].column == "id" && layout.order[0].descending);
+  CHECK(layout.partitionColumns[0].name == "day");
+  CHECK(inceptor->model.at(1).ddl->transwarpSecondaryIndex->column == "note");
+  const auto &select = inceptor->model.at(2);
+  const auto &projected = select.expressions.at(select.projections[0].expression);
+  CHECK(projected.binding);
+  CHECK(inceptor->model.types.get(projected.sqlType).family == TypeFamily::Date);
+
+  options.extension = SqlExtension::ArgoDb;
+  const auto argo = compile(Dialect::SparkSql,
+      "CREATE EXTERNAL TABLE events (event_id BIGINT) STORED AS CSVFILE "
+      "LOCATION '/datasets/events.csv' TBLPROPERTIES ('field.delim'='|'); "
+      "CREATE TABLE expiring (id BIGINT) STORED AS HOLODESK TBLPROPERTIES ('argodb.ttl'='3600');", options);
+  success(*argo);
+  const auto &external = *argo->model.at(0).ddl->transwarpLayout;
+  CHECK(external.external && external.location == "/datasets/events.csv");
+  CHECK(argo->model.at(1).ddl->transwarpLayout->properties[0].value == "3600");
+  CHECK(dumpModel(*argo).find("\"transwarpLayout\":") != std::string::npos);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -10045,6 +10076,7 @@ int main() {
       {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},
       {"XuguDB and GBase 8c preserve partition and distribution clauses", xuguAndGBase8cFrontends},
       {"GoldenDB and Manticore retain global indexes and full-text options", goldenDbAndManticoreFrontends},
+      {"Transwarp table storage, secondary indexes and partition types survive lowering", transwarpSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

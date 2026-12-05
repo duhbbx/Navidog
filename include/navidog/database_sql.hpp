@@ -25,7 +25,8 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
     if (kind == DatabaseKind::Access) return sql::Dialect::Access;
     if (isInterSystems(kind)) return sql::Dialect::InterSystems;
     if (kind == DatabaseKind::IoTDb) return iotdbTable ? sql::Dialect::IoTDbTable : sql::Dialect::IoTDbTree;
-    if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::ManticoreSearch || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)
+    if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb) return sql::Dialect::SparkSql;
+    if (kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::ManticoreSearch || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)
         return sql::Dialect::MySQL;
     if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby)
         return sql::Dialect::PostgreSQL;
@@ -48,7 +49,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
         kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 ||
         kind == DatabaseKind::H2Legacy || kind == DatabaseKind::Redshift || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;
-    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar || kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb || kind == DatabaseKind::YashanDb || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar)
+    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb || kind == DatabaseKind::YashanDb || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar)
         return sql::Dialect::Oracle;
     if (kind == DatabaseKind::SQLServer)
         return sql::Dialect::SQLServer;

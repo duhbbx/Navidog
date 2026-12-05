@@ -3514,6 +3514,9 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         idColumn.nullable = false;
         table.columns.insert(table.columns.begin(), declaredColumn(idColumn, d->dialect));
       }
+      if (ddl.transwarpLayout)
+        for (const auto &partition : ddl.transwarpLayout->partitionColumns)
+          table.columns.push_back(declaredColumn(partition, d->dialect));
       if (ddl.tdengineSuperTable)
         for (const auto &tag : ddl.tdengineTags) table.columns.push_back(declaredColumn(tag, d->dialect));
       if (ddl.kwDbTimeSeriesTable)

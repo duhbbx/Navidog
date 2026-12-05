@@ -110,7 +110,9 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"gbase8c", {Dialect::PostgreSQL, SqlExtension::GBase8c}, makeParser<GBase8cParser>},
     {"xugudb", {Dialect::Oracle, SqlExtension::XuguDb}, makeParser<XuguParser>},
     {"goldendb", {Dialect::MySQL, SqlExtension::GoldenDb}, makeParser<GoldenDbParser>},
-    {"manticoresearch", {Dialect::MySQL, SqlExtension::ManticoreSearch}, makeParser<ManticoreParser>}
+    {"manticoresearch", {Dialect::MySQL, SqlExtension::ManticoreSearch}, makeParser<ManticoreParser>},
+    {"inceptor", {Dialect::SparkSql, SqlExtension::Inceptor}, makeParser<TranswarpParser>},
+    {"argodb", {Dialect::SparkSql, SqlExtension::ArgoDb}, makeParser<TranswarpParser>}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

@@ -304,7 +304,7 @@ protected:
   ExprId specializedValue() override;
   bool nullOrdering() const override { return true; }
 };
-class SparkSqlParser final : public WarehouseSqlParser {
+class SparkSqlParser : public WarehouseSqlParser {
 public:
   using WarehouseSqlParser::WarehouseSqlParser;
 
@@ -312,6 +312,16 @@ private:
   bool nameToken() const override;
   void queryTail(SelectStatement &) override;
   std::pair<std::string, int> binaryOperator() const override;
+};
+class TranswarpParser final : public SparkSqlParser {
+public:
+  using SparkSqlParser::SparkSqlParser;
+
+private:
+  void tableStorePrefix(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
 };
 class GoogleSqlParser final : public WarehouseSqlParser {
 public:

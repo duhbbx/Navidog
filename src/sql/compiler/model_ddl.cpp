@@ -77,6 +77,8 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.kwDbTimeSeriesTable)
     for (const auto &tag : d.kwDbTimeSeriesTable->tags) column(tag);
   if (d.mppLayout) work.push_back(d.mppLayout->segmentation);
+  if (d.transwarpLayout)
+    for (const auto &partition : d.transwarpLayout->partitionColumns) column(partition);
   if (d.goldenDistribution)
     for (const auto &shard : d.goldenDistribution->shards)
       work.insert(work.end(), shard.bound.begin(), shard.bound.end());
@@ -830,6 +832,27 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     table.retention = source.retention;
     table.hashSize = source.hashSize;
     table.origin = source.origin;
+  }
+  if (in.transwarpLayout) {
+    const auto &source = *in.transwarpLayout;
+    auto &layout = out.transwarpLayout.emplace();
+    layout.format = source.format;
+    layout.location = source.location;
+    layout.external = source.external;
+    layout.bucketCount = source.bucketCount;
+    for (const auto &key : source.bucketColumns) layout.bucketColumns.push_back(name(key));
+    layout.bucketColumnOrigins = source.bucketColumnOrigins;
+    for (const auto &order : source.order)
+      layout.order.push_back({name(order.column), order.descending, order.origin});
+    for (const auto &partition : source.partitionColumns) layout.partitionColumns.push_back(column(partition));
+    layout.properties = source.properties;
+    layout.rowKey = source.rowKey;
+    layout.origin = source.origin;
+  }
+  if (in.transwarpSecondaryIndex) {
+    const auto &source = *in.transwarpSecondaryIndex;
+    out.transwarpSecondaryIndex = BasicTranswarpSecondaryIndex<std::string>{
+        name(source.column), source.add, source.origin};
   }
   if (in.goldenDistribution) {
     const auto &source = *in.goldenDistribution;

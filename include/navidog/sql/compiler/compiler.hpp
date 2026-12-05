@@ -129,7 +129,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -3615,7 +3615,35 @@ template <class Name> struct BasicManticoreQueryOption {
   std::vector<std::pair<Name, std::uint64_t>> weights;
   SourceRange origin;
 };
+struct TranswarpTableProperty {
+  std::string name, value;
+  SourceRange origin;
+};
+template <class Name> struct BasicTranswarpSort {
+  Name column;
+  bool descending = false;
+  SourceRange origin;
+};
+template <class Name> struct BasicTranswarpSecondaryIndex {
+  Name column;
+  bool add = true;
+  SourceRange origin;
+};
+template <class Name, class Qualified> struct BasicTranswarpLayout {
+  std::optional<std::string> format, location;
+  bool external = false;
+  std::optional<std::uint64_t> bucketCount;
+  std::vector<Name> bucketColumns;
+  std::vector<SourceRange> bucketColumnOrigins;
+  std::vector<BasicTranswarpSort<Name>> order;
+  std::vector<BasicColumnSpec<Name, Qualified>> partitionColumns;
+  std::vector<TranswarpTableProperty> properties;
+  std::vector<std::string> rowKey;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicTranswarpLayout<Name, Qualified>> transwarpLayout;
+  std::optional<BasicTranswarpSecondaryIndex<Name>> transwarpSecondaryIndex;
   std::optional<BasicGoldenDistribution<Name>> goldenDistribution;
   std::vector<ManticoreTableOption> manticoreTableOptions;
   bool globalIndex = false;

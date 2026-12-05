@@ -69,6 +69,7 @@ void validateIoTDbTree(Compilation &, const Statement &, const ModelStatement &)
 void validateXuguPartitions(Compilation &);
 void validateGoldenDistribution(Compilation &);
 void validateManticore(Compilation &);
+void validateTranswarpLayouts(Compilation &);
 void validateTypedDialectSemantics(Compilation &);
 void validateSqliteJsonWalks(Compilation &);
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkKind(std::string_view);
