@@ -226,6 +226,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.sqlServerHashBuckets = k.sqlServerHashBuckets;
     out.sqlServerIgnoreDuplicateKeys = k.sqlServerIgnoreDuplicateKeys;
     out.ignitePrimaryKey = k.ignitePrimaryKey;
+    out.spannerKeyDescending = k.spannerKeyDescending;
     out.yugabyteKeyOrder = k.yugabyteKeyOrder;
     if (const auto &syntax = k.postgres) {
       auto details = std::make_shared<BasicPgConstraintDetails<std::string>>();

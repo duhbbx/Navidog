@@ -2607,6 +2607,7 @@ template <class Name, class Qualified> struct BasicConstraint {
   std::optional<bool> sqlServerIgnoreDuplicateKeys = {};
   std::optional<IgnitePrimaryKey> ignitePrimaryKey = {};
   bool voltAssumeUnique = false;
+  std::vector<std::optional<bool>> spannerKeyDescending = {};
 };
 enum class JsonTableColumnKind { Path, Exists, Ordinality, Nested };
 enum class JsonTableResponseKind { Unspecified, Null, Error, Default };
@@ -4867,6 +4868,8 @@ struct TableDefinition {
   std::optional<std::vector<std::vector<std::string>>> fireboltAdvisoryKeys;
   std::optional<MonetDbTableKind> monetDbTableKind;
   std::optional<MonetDbPartitionStrategy> monetDbPartitionStrategy;
+  // Absent for server metadata without key sort order.
+  std::optional<std::vector<bool>> spannerKeyDescending;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;

@@ -654,7 +654,7 @@ private:
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
 };
-class GoogleSqlParser final : public WarehouseSqlParser {
+class GoogleSqlParser : public WarehouseSqlParser {
 public:
   using WarehouseSqlParser::WarehouseSqlParser;
 
@@ -662,6 +662,14 @@ private:
   bool nameToken() const override;
   void pagination(SelectStatement &) override;
   void tableRevision(TableSource &, bool) override;
+};
+class SpannerGoogleSqlParser final : public GoogleSqlParser {
+public:
+  using GoogleSqlParser::GoogleSqlParser;
+
+private:
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) override;
 };
 class SnowflakeParser final : public Parser {
 public:

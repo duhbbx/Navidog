@@ -46,7 +46,8 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   type.nullability=syntax.nullable?(*syntax.nullable?Nullability::Nullable:Nullability::NotNull):
       dialect==Dialect::SQLServer?Nullability::Unknown:Nullability::Nullable;
   column.nonNullKnown=syntax.nullable && !*syntax.nullable;
-  for(const auto &key:syntax.constraints)if(key.kind==ConstraintKind::PrimaryKey && dialect != Dialect::Netezza) {
+  for(const auto &key:syntax.constraints)if(key.kind==ConstraintKind::PrimaryKey &&
+      dialect != Dialect::Netezza && profile.extension != SqlExtension::Spanner) {
     const bool sqliteInteger=dialect==Dialect::SQLite && syntax.type.name.size()==1 && asciiUpper(syntax.type.name[0])=="INTEGER" && syntax.type.arguments.empty() &&
       (syntax.type.nameQuoted.empty() || !syntax.type.nameQuoted[0]);
     if(key.deferrable!=true && (dialect!=Dialect::SQLite || sqliteInteger))type.nullability=Nullability::NotNull;
@@ -1345,7 +1346,9 @@ class Inference {
       type=column.sqlType?*column.sqlType:categoryType(column.type);
       if (table.h2RowFunction) type.nullability = Nullability::Nullable;
       else if(!q.catalogChecked)type.nullability=Nullability::Unknown;
-      else if(column.nonNullKnown || (table.definition->primaryKeyKnown && std::find(table.definition->primaryKey.begin(),table.definition->primaryKey.end(),column.name)!=table.definition->primaryKey.end()))type.nullability=Nullability::NotNull;
+      else if (column.nonNullKnown || (c.options.extension != SqlExtension::Spanner && table.definition->primaryKeyKnown &&
+               std::find(table.definition->primaryKey.begin(), table.definition->primaryKey.end(), column.name) !=
+                   table.definition->primaryKey.end())) type.nullability = Nullability::NotNull;
     }
     const bool mergeOutputNullable=c.dialect==Dialect::SQLServer && q.kind==StatementKind::Merge &&
         (table.pseudo || (q.targetTable!=binding.table &&

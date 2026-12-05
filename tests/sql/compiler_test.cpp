@@ -175,6 +175,25 @@ void warehouseSqlFrontends() {
   CHECK(subquery.arrayDimensions == 1 && subquery.structured && subquery.structured->names.front() == "id");
   CHECK(dumpAST(*arrayConstructors).find("\"arrayType\":") != std::string::npos);
   CHECK(dumpModel(*arrayConstructors).find("\"arrayType\":") != std::string::npos);
+
+  options.extension = SqlExtension::Spanner;
+  const auto spanner = compile(Dialect::GoogleSql,
+      "CREATE TABLE Accounts (id INT64, region STRING(12) NOT NULL) PRIMARY KEY (id DESC, region ASC); "
+      "SELECT id, region FROM Accounts;", options);
+  success(*spanner);
+  const auto &ddl = *spanner->model.at(spanner->model.roots.at(0) - 1).ddl;
+  CHECK(ddl.constraints.size() == 1);
+  const auto &key = ddl.constraints.front();
+  CHECK(key.kind == ConstraintKind::PrimaryKey && (key.columns == std::vector<std::string>{"id", "region"}));
+  CHECK((key.spannerKeyDescending == std::vector<std::optional<bool>>{true, false}));
+  CHECK(spanner->source.slice(key.origin) == "PRIMARY KEY (id DESC, region ASC)");
+  CHECK(dumpAST(*spanner).find("\"spannerKeyDescending\":[true,false]") != std::string::npos);
+  CHECK(dumpModel(*spanner).find("\"spannerKeyDescending\":[true,false]") != std::string::npos);
+  const auto &readSpanner = spanner->model.at(spanner->model.roots.at(1) - 1);
+  CHECK(readSpanner.tables.front().definition && readSpanner.projections.size() == 2);
+  const auto &types = spanner->model.types;
+  CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[0].expression).sqlType).nullability == Nullability::Nullable);
+  CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[1].expression).sqlType).nullability == Nullability::NotNull);
 }
 void cloudSqlFrontends() {
   const auto redshift = parseDialectProfile("redshift");

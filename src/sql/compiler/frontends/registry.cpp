@@ -106,7 +106,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"iotdb", {Dialect::IoTDbTree, SqlExtension::None}, nullptr},
     {"databricks-sql", {Dialect::SparkSql, SqlExtension::DatabricksSql}, nullptr},
     {"bigquery", {Dialect::GoogleSql, SqlExtension::BigQuery}, nullptr},
-    {"spanner", {Dialect::GoogleSql, SqlExtension::Spanner}, nullptr},
+    {"spanner", {Dialect::GoogleSql, SqlExtension::Spanner}, makeParser<SpannerGoogleSqlParser>},
     {"spanner-postgresql", {Dialect::PostgreSQL, SqlExtension::SpannerPostgres}, makeParser<SpannerPostgresParser>},
     {"redshift", {Dialect::PostgreSQL, SqlExtension::Redshift}, makeParser<RedshiftParser>},
     {"greenplum", {Dialect::PostgreSQL, SqlExtension::Greenplum}, makeParser<GreenplumParser>},

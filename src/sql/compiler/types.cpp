@@ -547,10 +547,15 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     if (name == "STRING" || name == "BYTES") {
       count(1);
       type.family = name == "STRING" ? TypeFamily::String : TypeFamily::Bytes;
-      if (!syntax.arguments.empty() && syntax.arguments.front().value != "MAX") {
-        const auto length = arg(0);
-        if (!length || *length < 1) error("GoogleSQL type length must be positive");
-        else type.length = *length;
+      if (!syntax.arguments.empty()) {
+        const auto &argument = syntax.arguments.front();
+        const bool maximum = argument.kind == TokenKind::Word && upper(argument.value) == "MAX";
+        if (!maximum) {
+          const auto length = arg(0);
+          if (argument.kind != TokenKind::Number || !length || *length < 1)
+            error("GoogleSQL type length must be a positive integer or MAX");
+          else type.length = *length;
+        }
       }
       type.lengthUnit = name == "STRING" ? LengthUnit::Characters : LengthUnit::Bytes;
       return result;
@@ -883,6 +888,41 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     const auto name = upper(syntax.name.front());
     if (name == "BIGNUMERIC" || name == "BIGDECIMAL")
       return {{}, "Spanner GoogleSQL does not support BIGNUMERIC"};
+    if (syntax.structured) {
+      if (use == TypeUse::Declaration) return {{}, "Spanner table columns cannot use STRUCT"};
+      auto result = resolveDeclaredType(syntax, profile.dialect, use);
+      if (!result.error.empty()) return result;
+      auto fields = std::make_shared<StructuredSqlType>(*result.type.structured);
+      for (std::size_t i = 0; i < syntax.structured->fields.size(); ++i) {
+        auto field = resolveDeclaredType(syntax.structured->fields[i], profile, use);
+        if (!field.error.empty()) return field;
+        fields->fields[i] = std::move(field.type);
+      }
+      result.type.structured = std::move(fields);
+      return result;
+    }
+    if (name == "FLOAT32") {
+      SqlType type;
+      type.family = TypeFamily::Floating;
+      type.bits = 32;
+      type.arrayDimensions = syntax.arrayDimensions;
+      return {type, syntax.arguments.empty() ? "" : "Spanner FLOAT32 does not accept type parameters"};
+    }
+    if (use == TypeUse::Declaration) {
+      if (name == "TIME" || name == "DATETIME" || name == "INTERVAL" || name == "GEOGRAPHY" ||
+          name == "DECIMAL" || name == "BIGINT" || name == "INTEGER" || name == "BOOLEAN")
+        return {{}, "unsupported Spanner column type: " + name};
+      if (name == "NUMERIC" && !syntax.arguments.empty())
+        return {{}, "Spanner NUMERIC has fixed precision and scale"};
+      if (name == "STRING" || name == "BYTES") {
+        if (syntax.arguments.empty()) return {{}, "Spanner " + name + " columns require a length or MAX"};
+        auto result = resolveDeclaredType(syntax, profile.dialect, use);
+        const int limit = name == "STRING" ? 2'621'440 : 10'485'760;
+        if (result.type.length && *result.type.length > limit)
+          result.error = "Spanner " + name + " length must not exceed " + std::to_string(limit);
+        return result;
+      }
+    }
   }
   if (isTimesTenFamily(profile.extension) && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {

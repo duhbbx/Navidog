@@ -80,6 +80,7 @@ void validateMonetDbDdl(Compilation &, const ModelStatement &, const TableDefini
 void validateYdbTable(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateYdbNumericLiterals(Compilation &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
+void validateSpannerGoogleTable(Compilation &, const ModelDdl &, const DdlSyntax &);
 std::optional<Diagnostic> checkSpannerTtl(const TableDefinition &, const BasicSpannerTtl<std::string> &);
 std::optional<Diagnostic> checkSpannerTtlColumnChange(
     const TableDefinition &, const BasicAlterAction<std::string, std::vector<std::string>> &);
@@ -642,6 +643,7 @@ protected:
   bool wrappedArrayType(BasicTypeSpec<QualifiedName> &);
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
+  BasicSpannerInterleave<QualifiedName> spannerInterleaveClause();
   void createDdl(Statement &, DdlSyntax &);
   virtual void tableStorePrefix(DdlSyntax &) {}
   virtual bool allowsGlobalTemporaryTables() const { return false; }

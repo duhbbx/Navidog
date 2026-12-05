@@ -2628,6 +2628,8 @@ public:
       if (s.ddl->postgresNamespace && !s.ddl->postgresNamespace->elements.empty())
         lowerPostgresSchemaElements(*s.ddl->postgresNamespace, *m.ddl);
       const auto &ddl = *m.ddl;
+      if (c.options.extension == SqlExtension::Spanner && s.kind == StatementKind::Create && ddl.object == ObjectKind::Table)
+        validateSpannerGoogleTable(c, ddl, *s.ddl);
       if (ddl.spannerInterleave && catalog && catalog->current()) {
         const auto &interleave = *ddl.spannerInterleave;
         const auto parent = catalog->findTable(names, interleave.parent);
@@ -2635,8 +2637,12 @@ public:
           c.report(DiagnosticCode::UnknownTable, interleave.origin, "Spanner interleave parent is not in the catalog");
         if (parent && parent->primaryKeyKnown && !parent->primaryKey.empty()) {
           std::vector<std::string> childKey;
+          const BasicConstraint<std::string, std::vector<std::string>> *childPrimary = nullptr;
           for (const auto &constraint : ddl.constraints)
-            if (constraint.kind == ConstraintKind::PrimaryKey) childKey = constraint.columns;
+            if (constraint.kind == ConstraintKind::PrimaryKey) {
+              childPrimary = &constraint;
+              childKey = constraint.columns;
+            }
           for (const auto &column : ddl.definitions)
             for (const auto &constraint : column.constraints)
               if (constraint.kind == ConstraintKind::PrimaryKey) childKey.push_back(column.name);
@@ -2644,8 +2650,17 @@ public:
               !std::equal(parent->primaryKey.begin(), parent->primaryKey.end(), childKey.begin()))
             c.report(DiagnosticCode::InvalidQueryShape, interleave.origin,
                      "Spanner child primary key must start with the parent primary-key columns in order");
-          else for (const auto &key : parent->primaryKey) {
+          else for (std::size_t i = 0; i < parent->primaryKey.size(); ++i) {
             checkStop(c);
+            const auto &key = parent->primaryKey[i];
+            if (c.options.extension == SqlExtension::Spanner && parent->spannerKeyDescending &&
+                i < parent->spannerKeyDescending->size()) {
+              const bool descending = childPrimary && i < childPrimary->spannerKeyDescending.size() &&
+                  childPrimary->spannerKeyDescending[i].value_or(false);
+              if (parent->spannerKeyDescending->at(i) != descending)
+                c.report(DiagnosticCode::InvalidQueryShape, interleave.origin,
+                         "Spanner child and parent primary-key columns have different sort orders: " + key);
+            }
             const auto parentColumn = std::find_if(parent->columns.begin(), parent->columns.end(),
                 [&](const auto &column) { return column.name == key; });
             const auto childColumn = std::find_if(ddl.definitions.begin(), ddl.definitions.end(),
@@ -2660,6 +2675,18 @@ public:
                 (source.bits && target.bits && source.bits != target.bits)))
               c.report(DiagnosticCode::InvalidQueryShape, interleave.origin,
                        "Spanner child and parent primary-key columns have different types: " + key);
+            if (c.options.extension == SqlExtension::Spanner) {
+              const bool declaredParentKey = parent->spannerKeyDescending.has_value();
+              if (source.family == target.family && source.length != target.length &&
+                  (declaredParentKey || (source.length && target.length)))
+                c.report(DiagnosticCode::InvalidQueryShape, interleave.origin,
+                         "Spanner child and parent primary-key columns have different lengths: " + key);
+              const bool childNotNull = childColumn->nullable == false;
+              if ((parentColumn->nonNullKnown && !childNotNull) ||
+                  (source.nullability == Nullability::Nullable && childNotNull))
+                c.report(DiagnosticCode::InvalidQueryShape, interleave.origin,
+                         "Spanner child and parent primary-key columns have different nullability: " + key);
+            }
           }
         }
       }

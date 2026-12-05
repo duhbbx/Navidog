@@ -1,0 +1,170 @@
+# Native GoogleSQL CREATE TABLE, primary keys, and interleaving.
+catalog hierarchy <<SQL
+CREATE TABLE Ancestor (tenant INT64 NOT NULL, Label STRING(80))
+PRIMARY KEY (tenant ASC, Label DESC);
+CREATE TABLE Singleton (description STRING(MAX)) PRIMARY KEY ();
+CREATE TABLE ParentMax (id BYTES(MAX)) PRIMARY KEY (id);
+SQL
+case inline-key-and-columns valid <<SQL
+CREATE TABLE Parent (id INT64 NOT NULL PRIMARY KEY, description STRING(MAX), updated_at TIMESTAMP);
+SQL
+case composite-key-with-direction valid <<SQL
+CREATE TABLE Orders (id INT64, region STRING(20)) PRIMARY KEY (id ASC, region DESC);
+SQL
+case equivalent-key-inside-column-list valid <<SQL
+CREATE TABLE Orders (id INT64, region STRING(20), PRIMARY KEY (id ASC, region DESC));
+SQL
+case empty-primary-key valid <<SQL
+CREATE TABLE Singleton (value BYTES(MAX)) PRIMARY KEY ();
+SQL
+case empty-table-and-key valid <<SQL
+CREATE TABLE Singleton () PRIMARY KEY ();
+SQL
+case omitted-key-server-generated valid <<SQL
+CREATE TABLE ServerGeneratedId (data BYTES(max));
+SQL
+case quoted-key-exact valid <<SQL
+CREATE TABLE QuotedKey (`Order Id` INT64) PRIMARY KEY (`Order Id`);
+SQL
+case key-column-spelling semantic-error UnknownColumn <<SQL
+CREATE TABLE Keys (OrderId INT64) PRIMARY KEY (orderid);
+SQL
+case trailing-column-comma valid <<SQL
+CREATE TABLE Trailing (id INT64 NOT NULL, ) PRIMARY KEY (id);
+SQL
+case trailing-key-comma syntax-error ExpectedToken <<SQL
+CREATE TABLE Trailing (id INT64) PRIMARY KEY (id DESC, );
+SQL
+case mixed-inline-and-table-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE DupKeys (id INT64 PRIMARY KEY, ordinal INT64) PRIMARY KEY (ordinal);
+SQL
+case duplicate-column-spelling semantic-error InvalidQueryShape <<SQL
+CREATE TABLE DupKeys (Id INT64, id INT64) PRIMARY KEY (Id);
+SQL
+case duplicate-inline-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE DupKeys (id INT64 PRIMARY KEY, ordinal INT64 PRIMARY KEY);
+SQL
+case duplicate-key-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE DupKeys (id INT64) PRIMARY KEY (id, id);
+SQL
+case missing-key-column semantic-error UnknownColumn <<SQL
+CREATE TABLE Missing (id INT64) PRIMARY KEY (absent);
+SQL
+case key-column-count-limit semantic-error InvalidQueryShape <<SQL
+CREATE TABLE TooWide (
+  c1 INT64, c2 INT64, c3 INT64, c4 INT64, c5 INT64, c6 INT64, c7 INT64, c8 INT64,
+  c9 INT64, c10 INT64, c11 INT64, c12 INT64, c13 INT64, c14 INT64, c15 INT64,
+  c16 INT64, c17 INT64
+) PRIMARY KEY (c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17);
+SQL
+case array-cannot-be-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE UnsupportedKey (id ARRAY<INT64>) PRIMARY KEY (id);
+SQL
+case json-cannot-be-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE UnsupportedKey (id JSON) PRIMARY KEY (id);
+SQL
+case float32-cannot-be-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE UnsupportedKey (id FLOAT32) PRIMARY KEY (id);
+SQL
+case float32-and-uuid-declaration valid <<SQL
+CREATE TABLE Metrics (id UUID, sample FLOAT32, samples ARRAY<FLOAT32>) PRIMARY KEY (id);
+SQL
+case multiline-composite-scalar-types valid <<SQL
+CREATE TABLE Storage (
+  flag BOOL, quantity NUMERIC, measured FLOAT64, created DATE, version TIMESTAMP,
+  key_buf BYTES(MAX), caption STRING(MAX), payloads ARRAY<BYTES(4096)>
+) PRIMARY KEY (flag, quantity, measured, key_buf);
+SQL
+case length-required-for-string semantic-error InvalidQueryShape <<SQL
+CREATE TABLE InvalidLength (id INT64 PRIMARY KEY, label STRING);
+SQL
+case length-required-in-array semantic-error InvalidQueryShape <<SQL
+CREATE TABLE InvalidLength (id INT64 PRIMARY KEY, payloads ARRAY<BYTES>);
+SQL
+case string-length-limit semantic-error InvalidQueryShape <<SQL
+CREATE TABLE InvalidLength (id INT64 PRIMARY KEY, label STRING(2621441));
+SQL
+case bytes-length-limit semantic-error InvalidQueryShape <<SQL
+CREATE TABLE InvalidLength (id INT64 PRIMARY KEY, label BYTES(10485761));
+SQL
+case length-cannot-be-quoted-max semantic-error InvalidQueryShape <<SQL
+CREATE TABLE InvalidLength (id INT64 PRIMARY KEY, label STRING('MAX'));
+SQL
+case numeric-has-fixed-scale semantic-error InvalidQueryShape <<SQL
+CREATE TABLE InvalidType (id NUMERIC(10,2) PRIMARY KEY);
+SQL
+case stored-struct-not-supported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE InvalidType (id INT64 PRIMARY KEY, data STRUCT<field INT64>);
+SQL
+case case-sensitive-ddl-types semantic-error InvalidQueryShape <<SQL
+CREATE TABLE InvalidType (id DATETIME PRIMARY KEY);
+SQL
+case key-can-be-nullable valid <<SQL
+CREATE TABLE NullableKey (id INT64 PRIMARY KEY);
+SQL
+case explicit-null-annotation-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE NullAnnotation (id INT64 NULL PRIMARY KEY);
+SQL
+case named-primary-key-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE NamedKey (id INT64, CONSTRAINT pk PRIMARY KEY (id));
+SQL
+case not-a-create-table-as-syntax syntax-error ExpectedToken <<SQL
+CREATE TABLE Copied AS SELECT 1 AS id;
+SQL
+case interleave-enforced valid catalog=hierarchy <<SQL
+CREATE TABLE Child (tenant INT64 NOT NULL, Label STRING(80), batch INT64)
+PRIMARY KEY (tenant, Label DESC, batch),
+INTERLEAVE IN PARENT Ancestor ON DELETE CASCADE;
+SQL
+case interleave-not-enforced valid catalog=hierarchy <<SQL
+CREATE TABLE Child (tenant INT64 NOT NULL, Label STRING(80), batch INT64)
+PRIMARY KEY (tenant, Label DESC, batch), INTERLEAVE IN Ancestor;
+SQL
+case interleave-no-action valid catalog=hierarchy <<SQL
+CREATE TABLE Child (tenant INT64 NOT NULL, Label STRING(80), batch INT64)
+PRIMARY KEY (tenant ASC, Label DESC, batch), INTERLEAVE IN PARENT Ancestor ON DELETE NO ACTION;
+SQL
+case interleave-singleton valid catalog=hierarchy <<SQL
+CREATE TABLE Child (local_id INT64 PRIMARY KEY), INTERLEAVE IN PARENT Singleton;
+SQL
+case interleave-same-maximum-length valid catalog=hierarchy <<SQL
+CREATE TABLE Child (id BYTES(MAX), batch INT64)
+PRIMARY KEY (id, batch), INTERLEAVE IN PARENT ParentMax;
+SQL
+case interleave-order-of-key-columns semantic-error InvalidQueryShape catalog=hierarchy <<SQL
+CREATE TABLE Child (tenant INT64 NOT NULL, Label STRING(80), batch INT64)
+PRIMARY KEY (tenant, batch, Label DESC), INTERLEAVE IN PARENT Ancestor;
+SQL
+case interleave-order-direction semantic-error InvalidQueryShape catalog=hierarchy <<SQL
+CREATE TABLE Child (tenant INT64 NOT NULL, Label STRING(80), batch INT64)
+PRIMARY KEY (tenant, Label, batch), INTERLEAVE IN PARENT Ancestor;
+SQL
+case interleave-key-types semantic-error InvalidQueryShape catalog=hierarchy <<SQL
+CREATE TABLE Child (tenant STRING(40) NOT NULL, Label STRING(80), batch INT64)
+PRIMARY KEY (tenant, Label DESC, batch), INTERLEAVE IN PARENT Ancestor;
+SQL
+case interleave-key-lengths semantic-error InvalidQueryShape catalog=hierarchy <<SQL
+CREATE TABLE Child (tenant INT64 NOT NULL, Label STRING(100), batch INT64)
+PRIMARY KEY (tenant, Label DESC, batch), INTERLEAVE IN PARENT Ancestor;
+SQL
+case interleave-key-maximum-versus-limited semantic-error InvalidQueryShape catalog=hierarchy <<SQL
+CREATE TABLE Child (id BYTES(32), batch INT64)
+PRIMARY KEY (id, batch), INTERLEAVE IN PARENT ParentMax;
+SQL
+case interleave-key-nullability semantic-error InvalidQueryShape catalog=hierarchy <<SQL
+CREATE TABLE Child (tenant INT64 NOT NULL, Label STRING(80) NOT NULL, batch INT64)
+PRIMARY KEY (tenant, Label DESC, batch), INTERLEAVE IN PARENT Ancestor;
+SQL
+case interleave-parent-missing semantic-error UnknownTable catalog=hierarchy <<SQL
+CREATE TABLE Child (tenant INT64 NOT NULL PRIMARY KEY), INTERLEAVE IN PARENT MissingTable;
+SQL
+case interleave-cascade-requires-enforcement syntax-error InvalidQueryShape <<SQL
+CREATE TABLE Child (id INT64 PRIMARY KEY), INTERLEAVE IN RootTable ON DELETE CASCADE;
+SQL
+case interleave-comma-required syntax-error ExpectedToken <<SQL
+CREATE TABLE Child (id INT64 PRIMARY KEY) INTERLEAVE IN PARENT Parent;
+SQL
+case interleave-direction-from-script script-error InvalidQueryShape <<SQL
+CREATE TABLE Parent (id INT64) PRIMARY KEY (id DESC);
+CREATE TABLE Child (id INT64) PRIMARY KEY (id), INTERLEAVE IN PARENT Parent;
+SQL

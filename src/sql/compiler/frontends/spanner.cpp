@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <set>
 
 namespace navidog::sql::compiler {
@@ -257,7 +258,13 @@ bool SpannerPostgresParser::customTableOption(DdlSyntax &ddl) {
   if (!at("INTERLEAVE")) return false;
   if (ddl.spannerTtl) fail("Spanner INTERLEAVE must precede TTL");
   if (ddl.spannerInterleave) fail("duplicate Spanner INTERLEAVE clause");
-  const auto begin = take().range.begin;
+  ddl.spannerInterleave = spannerInterleaveClause();
+  return true;
+}
+
+BasicSpannerInterleave<QualifiedName> Parser::spannerInterleaveClause() {
+  const auto begin = current().range.begin;
+  expect("INTERLEAVE");
   expect("IN");
   BasicSpannerInterleave<QualifiedName> layout;
   layout.enforceParent = eat("PARENT");
@@ -275,8 +282,97 @@ bool SpannerPostgresParser::customTableOption(DdlSyntax &ddl) {
     }
   }
   layout.origin = {begin, previous().range.end};
-  ddl.spannerInterleave = std::move(layout);
+  return layout;
+}
+
+bool SpannerGoogleSqlParser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &key) {
+  if (key.kind != ConstraintKind::PrimaryKey) return false;
+  if (key.name) fail("Spanner does not support naming the primary key");
+  expect("(");
+  if (!at(")")) do {
+    syntaxNode();
+    key.columns.push_back(namePart());
+    auto &direction = key.spannerKeyDescending.emplace_back();
+    if (eat("ASC")) direction = false;
+    else if (eat("DESC")) direction = true;
+  } while (eat(","));
+  expect(")");
   return true;
+}
+
+bool SpannerGoogleSqlParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (ddl.object != ObjectKind::Table) return false;
+  if (ddl.orReplace || ddl.temporary || ddl.unlogged || ddl.unique)
+    fail("invalid Spanner CREATE TABLE prefix");
+  if (ddl.name.size() > 2) fail("a Spanner table name permits one schema qualifier");
+  expect("(");
+  while (!at(")")) {
+    if (at("UNIQUE")) fail("Spanner uses CREATE UNIQUE INDEX for unique keys");
+    if (constraintStart()) ddl.constraints.push_back(constraintSpec());
+    else ddl.definitions.push_back(columnSpec());
+    if (!eat(",")) break;
+  }
+  expect(")");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"PRIMARY KEY", ", INTERLEAVE IN"};
+  if (at("PRIMARY")) ddl.constraints.push_back(constraintSpec());
+  if (at(",") && at("INTERLEAVE", 1)) {
+    take();
+    ddl.spannerInterleave = spannerInterleaveClause();
+  }
+  if (at("INTERLEAVE")) fail("Spanner GoogleSQL requires a comma before INTERLEAVE");
+  return true;
+}
+
+void validateSpannerGoogleTable(Compilation &c, const ModelDdl &ddl, const DdlSyntax &syntax) {
+  std::map<std::string_view, std::size_t, std::less<>> columns;
+  std::set<std::string> foldedColumns;
+  for (std::size_t i = 0; i < syntax.definitions.size(); ++i) {
+    checkStop(c);
+    const auto &column = syntax.definitions[i];
+    const std::string_view name = c.ast.identifier(column.name.identifier);
+    if (!foldedColumns.insert(asciiUpper(name)).second)
+      c.report(DiagnosticCode::InvalidQueryShape, column.name.range, "duplicate Spanner column: " + std::string(name));
+    columns.emplace(name, i);
+    if (column.nullable == true)
+      c.report(DiagnosticCode::InvalidQueryShape, column.nullabilityOrigin, "Spanner columns are nullable by default; use NOT NULL for a constraint");
+    for (const auto &constraint : column.constraints)
+      if (constraint.kind != ConstraintKind::PrimaryKey || constraint.name)
+        c.report(DiagnosticCode::InvalidQueryShape, constraint.origin, "only an unnamed PRIMARY KEY can be declared inline in Spanner");
+  }
+  const BasicConstraint<NamePart, QualifiedName> *primary = nullptr;
+  const auto collect = [&](const auto &constraints) {
+    for (const auto &constraint : constraints) {
+      if (constraint.kind == ConstraintKind::Unique)
+        c.report(DiagnosticCode::InvalidQueryShape, constraint.origin, "Spanner uses CREATE UNIQUE INDEX for unique keys");
+      if (constraint.kind != ConstraintKind::PrimaryKey) continue;
+      if (primary)
+        c.report(DiagnosticCode::InvalidQueryShape, constraint.origin, "a Spanner table may specify PRIMARY KEY only once");
+      else
+        primary = &constraint;
+    }
+  };
+  for (const auto &column : syntax.definitions) collect(column.constraints);
+  collect(syntax.constraints);
+  if (!primary) return;
+  if (primary->columns.size() > 16)
+    c.report(DiagnosticCode::InvalidQueryShape, primary->origin, "Spanner primary keys support at most 16 columns");
+  std::set<std::string_view> used;
+  for (const auto &part : primary->columns) {
+    checkStop(c);
+    const std::string_view name = c.ast.identifier(part.identifier);
+    const auto column = columns.find(name);
+    if (column == columns.end()) {
+      c.report(DiagnosticCode::UnknownColumn, part.range, "unknown Spanner primary-key column: " + std::string(name));
+      continue;
+    }
+    if (!used.insert(name).second)
+      c.report(DiagnosticCode::InvalidQueryShape, part.range, "duplicate Spanner primary-key column: " + std::string(name));
+    const auto &type = ddl.definitions[column->second].type;
+    const auto resolved = resolveDeclaredType(type, c.model.sourceProfile(), TypeUse::Declaration);
+    if (resolved.type.arrayDimensions || (type.name.size() == 1 &&
+        (asciiUpper(type.name.front()) == "JSON" || asciiUpper(type.name.front()) == "FLOAT32")))
+      c.report(DiagnosticCode::InvalidQueryShape, part.range, "Spanner primary keys cannot use this column type");
+  }
 }
 
 void SpannerPostgresParser::ttl(DdlSyntax &ddl, SpannerTtlAction action, std::size_t begin) {

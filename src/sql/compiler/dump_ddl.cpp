@@ -575,6 +575,10 @@ public:
       key("sqlServerHashBuckets"); out << k.sqlServerHashBuckets->count;
     }
     if (k.sqlServerIgnoreDuplicateKeys) { key("sqlServerIgnoreDuplicateKeys"); value(*k.sqlServerIgnoreDuplicateKeys); }
+    if (!k.spannerKeyDescending.empty()) {
+      key("spannerKeyDescending");
+      list(k.spannerKeyDescending);
+    }
     if (k.ignitePrimaryKey) {
       const auto &index = *k.ignitePrimaryKey;
       key("ignitePrimaryKey");
