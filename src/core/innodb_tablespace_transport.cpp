@@ -10,7 +10,7 @@ namespace {
 
 ConnectionProfile scopedProfile(const ConnectionProfile& profile, const CatalogNode& node) {
     if (!supportsInnoDbTablespaceTransport(profile.driver,node) || profile.readOnly || profile.http.enabled)
-        fail("独立表空间操作需要可写的 MySQL 或 MariaDB 用户表。");
+        fail("独立表空间操作需要可写的 InnoDB 用户表。");
     auto scoped = scopeDatabase(profile,node);
     scoped.advanced.initialSql.clear();
     return scoped;
@@ -130,7 +130,8 @@ InnoDbTransportState state(Database& db, const ConnectionProfile& profile, const
 }
 
 bool supportsInnoDbTablespaceTransport(DatabaseKind kind, const CatalogNode& node) {
-    return (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB) && node.kind == "table" &&
+    return (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB || kind == DatabaseKind::PolarDbMySql) &&
+        node.kind == "table" &&
         !node.database.isEmpty() && !node.object.isEmpty() && !isSystemCatalogNode(kind,node);
 }
 

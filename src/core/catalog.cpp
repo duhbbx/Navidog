@@ -884,6 +884,8 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if(isPackageObject(n.kind))return packageDefinitionSql(p,n);
   if (p.driver == DatabaseKind::OceanBase && n.kind == "materializedView")
     return "SHOW CREATE TABLE " + viewQualifiedName(p,n);
+  if (p.driver == DatabaseKind::PolarDbMySql && n.kind == "materializedView")
+    return "SHOW CREATE VIEW " + viewQualifiedName(p,n);
   if(n.kind=="sequence")return sequenceDetailsSql(p,n);
   if (isSearchService(p.driver) && (n.kind == "searchIndex" || n.kind == "searchAlias"))
     return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","mapping"},{"index",n.object}}).toJson(QJsonDocument::Compact));
@@ -1255,7 +1257,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       if (mysql(p)) {
         if (!isSystemCatalogNode(p.driver,n) &&
             ((p.driver == DatabaseKind::MySQL && mysqlHeatWaveAvailable(db,cancel)) ||
-             (p.driver == DatabaseKind::OceanBase && oceanBaseMySqlMaterializedViewsAvailable(db,cancel))))
+             (p.driver == DatabaseKind::OceanBase && oceanBaseMySqlMaterializedViewsAvailable(db,cancel)) ||
+             (p.driver == DatabaseKind::PolarDbMySql && polarDbMySqlMaterializedViewsAvailable(db,cancel))))
           folder("materializedViews", "物化视图");
         if(supportsSourceDesign(p.driver,"procedure"))folder("procedures", "存储过程");
         if (supportsSourceDesign(p.driver,"trigger")) folder("triggers", "触发器");
@@ -1383,9 +1386,39 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     } else if (p.driver == DatabaseKind::OceanBase && n.kind == "materializedViews") {
       query("SELECT MVIEW_NAME, REFRESH_MODE FROM oceanbase.DBA_MVIEWS WHERE OWNER=" +
             database + " ORDER BY MVIEW_NAME","materializedView");
-    } else if (p.driver == DatabaseKind::MySQL && (n.kind == "views" || n.kind == "materializedViews") &&
-               !isSystemCatalogNode(p.driver,n) && mysqlHeatWaveAvailable(db,cancel)) {
-      // MySQL stores HeatWave views as ordinary VIEW rows in INFORMATION_SCHEMA.
+    } else if ((n.kind == "views" || n.kind == "materializedViews") && !isSystemCatalogNode(p.driver,n) &&
+               ((p.driver == DatabaseKind::MySQL && mysqlHeatWaveAvailable(db,cancel)) ||
+                (p.driver == DatabaseKind::PolarDbMySql && polarDbMySqlMaterializedViewsAvailable(db,cancel)))) {
+      // Materialized views can appear as ordinary VIEW rows in INFORMATION_SCHEMA.
+      // PolarDB exposes a named catalog when the account has access to it.
+      QSet<QString> knownMaterialized;
+      bool listedMaterialized = false;
+      if (p.driver == DatabaseKind::PolarDbMySql) {
+        QueryResult names;
+        try {
+          names = db.executeBound(
+              "SELECT TABLE_NAME,REFRESH_STRATEGY,ID FROM mysql.view_materialized_info "
+              "WHERE BINARY TABLE_SCHEMA=? AND IS_DROPPED=0 ORDER BY TABLE_NAME",
+              {n.database}, {1000,1024 * 1024,1024}, cancel);
+        } catch (const std::exception& error) {
+          names.error = QString::fromUtf8(error.what());
+        }
+        if (names.cancelled || cancel->load()) { out.cancelled = true; return out; }
+        if (names.error.isEmpty()) {
+          listedMaterialized = !names.truncated && !names.cellTruncated;
+          for (const auto& row : names.rows) {
+            const auto name = row.value(0).toString();
+            if (name.isEmpty()) continue;
+            knownMaterialized.insert(name);
+            if (n.kind == "materializedViews") {
+              auto view = child(n,"materializedView",name,true,row.value(1).toString());
+              view.key = row.value(2).toString();
+              out.nodes.push_back(std::move(view));
+            }
+          }
+          if (n.kind == "materializedViews") { out.truncated = !listedMaterialized; return out; }
+        }
+      }
       const auto views = db.execute("SELECT table_name FROM information_schema.views" + filter + " ORDER BY table_name",
                                     {1000,1024 * 1024,1024},cancel);
       if (!views.error.isEmpty()) throw std::runtime_error(views.error.toStdString());
@@ -1394,11 +1427,12 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       for (const auto& row : views.rows) {
         if (cancel->load()) break;
         auto view = child(n,"view",row.value(0).toString(),true,"VIEW");
-        const auto storage = mysqlViewMaterialization(db,p,view,cancel);
+        const auto storage = listedMaterialized ? std::optional<bool>{knownMaterialized.contains(view.object)}
+                                               : mysqlViewMaterialization(db,p,view,cancel);
         if (!storage.has_value()) out.truncated |= materialized;
         if (storage.value_or(false)) {
           view.kind = "materializedView";
-          view.detail = "HeatWave";
+          view.detail = p.driver == DatabaseKind::MySQL ? "HeatWave" : "PolarDB";
         }
         if (materialized == (view.kind == "materializedView")) out.nodes.push_back(std::move(view));
       }

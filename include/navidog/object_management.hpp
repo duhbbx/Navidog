@@ -12,7 +12,8 @@ enum class CatalogObjectChange {
     Drop, DropCascade, Compile, Rename, EnableTrigger, DisableTrigger, RefreshMaterializedView,
     SetMaterializedViewOwner, SetMaterializedViewTablespace, SetMaterializedViewComment,
     SetMaterializedViewRefreshMethod, SetMaterializedViewRefreshMode, SetMaterializedViewRewrite,
-    SetMaterializedViewLogging, SetMaterializedViewParallel, SetMaterializedViewNestedRefresh
+    SetMaterializedViewLogging, SetMaterializedViewParallel, SetMaterializedViewNestedRefresh,
+    SetMaterializedViewTaskState
 };
 struct CatalogObjectDetails {
     QVector<QPair<QString, QString>> properties;

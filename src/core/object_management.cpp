@@ -212,8 +212,18 @@ QString compileMessages(Database& db, const ConnectionProfile& profile, const Ca
 void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profile,
                                     const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind != "materializedView") return;
-    if (profile.driver == K::MySQL || profile.driver == K::OceanBase) {
+    if (profile.driver == K::MySQL || profile.driver == K::OceanBase || profile.driver == K::PolarDbMySql) {
         readSourceDefinition(db,profile,node,cancel);
+        if (profile.driver == K::PolarDbMySql && !node.key.isEmpty()) {
+            const auto found = db.executeBound(
+                "SELECT ID FROM mysql.view_materialized_info WHERE BINARY TABLE_SCHEMA=? AND BINARY TABLE_NAME=? "
+                "AND IS_DROPPED=0",{node.database,node.object},{2,8192,1024},cancel);
+            if (found.cancelled || cancel->load()) fail("已停止");
+            if (!found.error.isEmpty()) fail(found.error);
+            if (found.truncated || found.cellTruncated || found.rows.size()!=1 ||
+                found.rows.front().value(0).toString()!=node.key)
+                fail("物化视图已变化，请刷新目录后重新选择。");
+        }
         return;
     }
     if (usesOracleSql(profile.driver) && !node.key.isEmpty()) {
@@ -550,12 +560,13 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         add(fields, "主键", definition.primaryKeyName);
         add(fields, "字符集", definition.charset);
         auto storage = definition.tablespace;
-        if ((profile.driver == K::MySQL || (profile.driver == K::MariaDB && storage.isEmpty())) &&
+        if ((profile.driver == K::MySQL || profile.driver == K::PolarDbMySql ||
+             (profile.driver == K::MariaDB && storage.isEmpty())) &&
             definition.engine.compare("InnoDB", Qt::CaseInsensitive) == 0) {
             try {
-                const auto actual = profile.driver == K::MySQL
-                    ? readMySqlTableTablespace(db, node, cancel)
-                    : readMariaDbTableTablespace(db, node, cancel);
+                const auto actual = profile.driver == K::MariaDB
+                    ? readMariaDbTableTablespace(db, node, cancel)
+                    : readMySqlTableTablespace(db, node, cancel);
                 if (!actual.isEmpty()) storage = actual;
             } catch (const std::exception& error) {
                 if (cancel->load()) throw;
@@ -727,6 +738,8 @@ QVector<CatalogObjectChange> materializedViewSettings(K driver) {
         return {Change::SetMaterializedViewParallel, Change::SetMaterializedViewNestedRefresh};
     if (driver == K::OceanBase)
         return {Change::SetMaterializedViewParallel, Change::SetMaterializedViewNestedRefresh};
+    if (driver == K::PolarDbMySql)
+        return {Change::SetMaterializedViewTaskState};
     if (driver == K::Oracle)
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
                 Change::SetMaterializedViewRewrite, Change::SetMaterializedViewLogging,
@@ -750,6 +763,7 @@ QString materializedViewSettingName(Change option) {
     case Change::SetMaterializedViewLogging: return "日志模式";
     case Change::SetMaterializedViewParallel: return "查询并行度";
     case Change::SetMaterializedViewNestedRefresh: return "嵌套视图刷新策略";
+    case Change::SetMaterializedViewTaskState: return "定时刷新任务";
     default: return {};
     }
 }
@@ -765,6 +779,7 @@ QString materializedViewSettingKey(Change option) {
     case Change::SetMaterializedViewLogging: return "logging";
     case Change::SetMaterializedViewParallel: return "parallel";
     case Change::SetMaterializedViewNestedRefresh: return "nestedRefresh";
+    case Change::SetMaterializedViewTaskState: return "taskState";
     default: return {};
     }
 }
@@ -823,6 +838,8 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         const auto name = viewQualifiedName(profile, node);
         const auto prefix = "ALTER MATERIALIZED VIEW " + name;
         const auto value = newName.trimmed();
+        if (change == Change::SetMaterializedViewTaskState && (value == "STOP" || value == "RESTART"))
+            return value + " MATERIALIZED VIEW TASK FOR TABLE " + name;
         if (change == Change::SetMaterializedViewComment) {
             if (newName.size() > 4096 || newName.contains(QChar(0)))
                 fail("物化视图注释应在 4096 字符内");
@@ -1158,6 +1175,27 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 add(props, "索引视图", info.indexed ? "是" : "否");
                 for (const auto& index : info.indexes) add(props, index.first, index.second);
             }
+        } else if (node.kind == "materializedView" && profile.driver == K::PolarDbMySql) {
+            QueryResult result;
+            try {
+                result = db.executeBound(
+                    "SELECT REFRESH_STRATEGY,REFRESH_CONDITION,IS_STOPPED,LAST_END_TIME "
+                    "FROM mysql.view_materialized_info WHERE BINARY TABLE_SCHEMA=? AND BINARY TABLE_NAME=? "
+                    "AND IS_DROPPED=0",{node.database,node.object},{2,8192,1024},cancel);
+            } catch (const std::exception& error) {
+                result.error = QString::fromUtf8(error.what());
+            }
+            if (result.cancelled || cancel->load()) fail("已停止");
+            if (!result.error.isEmpty()) details.warning = result.error;
+            if (result.error.isEmpty() && !result.truncated && !result.cellTruncated && result.rows.size()==1) {
+                const auto& row = result.rows.front();
+                const auto stopped = row.value(2).toBool();
+                details.settings["taskState"] = stopped ? "STOP" : "RESTART";
+                add(props,"刷新方式",row.value(0).toString());
+                add(props,"刷新时机",row.value(1).toString());
+                add(props,"定时刷新任务",stopped ? "已暂停" : "已启用");
+                add(props,"最近完成刷新",row.value(3).toString());
+            }
         } else if (node.kind == "materializedView" && (usesNativePostgres(profile.driver) || profile.driver == K::OpenGauss)) {
             const auto metadata = read(db, "SELECT pg_get_userbyid(c.relowner), COALESCE(t.spcname,dsp.spcname), "
                 "obj_description(c.oid,'pg_class') FROM pg_catalog.pg_class c "
@@ -1323,11 +1361,12 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         const bool damengCascade = profile.driver == K::Dameng && change == Change::DropCascade &&
             (node.kind == "table" || node.kind == "view");
         const bool heatWaveRefresh = profile.driver == K::MySQL && change == Change::RefreshMaterializedView;
-        const bool checkedViewRename = (profile.driver == K::TiDB || profile.driver == K::OceanBase) &&
-            node.kind == "view" && change == Change::Rename;
+        const bool checkedViewRename = (profile.driver == K::TiDB || profile.driver == K::OceanBase ||
+            profile.driver == K::PolarDbMySql) && node.kind == "view" && change == Change::Rename;
+        const bool polarView = profile.driver == K::PolarDbMySql && node.kind == "materializedView";
         const bool oceanBaseRefresh = profile.driver == K::OceanBase && change == Change::RefreshMaterializedView;
         if (oceanBaseRefresh) targetProfile.database = node.database;
-        if (damengCascade || heatWaveRefresh || checkedViewRename || oceanBaseRefresh ||
+        if (damengCascade || heatWaveRefresh || checkedViewRename || oceanBaseRefresh || polarView ||
             (profile.driver == K::TiDB && change == Change::Rename)) targetProfile.advanced.initialSql.clear();
         auto db = connectDatabase(targetProfile);
         if (damengCascade) prepareDamengCascade(*db, cancel);
@@ -1396,6 +1435,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if (!version || !version->couldMeet(4,4,2))
                 fail("修改 OceanBase MySQL 物化视图属性或名称需要 4.4.2 或更高版本。");
         }
+        if (polarView && !polarDbMySqlMaterializedViewsAvailable(*db,cancel))
+            fail("当前 PolarDB MySQL 内核版本未提供物化视图。");
         verifyMaterializedViewIdentity(*db, profile, node, cancel);
         if (change == Change::Rename && profile.driver == K::ClickHouse && node.kind == "view") {
             // Enforce both dependency checks in the DDL session, including ordinary dependent views.
@@ -1468,6 +1509,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if(change==Change::Compile && (usesGaussRoutines(profile.driver) || profile.driver==K::SunDb))return result;
         if (change == Change::Compile) {
+            if (profile.driver == K::OceanBase && node.kind == "view") return result;
             if (profile.driver == K::Dameng && node.kind == "materializedView") return result;
             // Oscar's explicit COMPILE reports member errors through JDBC;
             // ALL_OBJECTS has no independent PACKAGE BODY status row.

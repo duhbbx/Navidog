@@ -264,8 +264,15 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
     } else if (family == Family::MySql) {
         const auto version = mysqlVersion(db.serverVersion());
         const bool modern = version >= QVersionNumber(8, 0);
-        const bool encryption = version >= QVersionNumber(8, 0, 13);
-        const bool growth = version >= QVersionNumber(8, 0, 23);
+        const bool polar = profile.driver == DatabaseKind::PolarDbMySql;
+        if (polar && version < QVersionNumber(5,7))
+            fail("浏览通用 InnoDB 表空间需要 PolarDB MySQL 5.7 或更高版本。");
+        const bool encryption = polar
+            ? modern && !read(db,"SELECT 1 FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA='information_schema' AND TABLE_NAME='INNODB_TABLESPACES' "
+                "AND COLUMN_NAME='ENCRYPTION'",cancel,{},1).rows.isEmpty()
+            : version >= QVersionNumber(8, 0, 13);
+        const bool growth = !polar && version >= QVersionNumber(8, 0, 23);
         const QString table = modern ? "INNODB_TABLESPACES" : "INNODB_SYS_TABLESPACES";
         result = read(db, "SELECT NAME,SPACE,SPACE_TYPE,FILE_SIZE,ALLOCATED_SIZE" +
             (encryption ? QString(",ENCRYPTION") : QString(",NULL")) +
@@ -500,6 +507,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     case DatabaseKind::OceanBase:
         return Family::OceanBaseMySql;
     case DatabaseKind::MySQL:
+    case DatabaseKind::PolarDbMySql:
         return Family::MySql;
     case DatabaseKind::MariaDB:
         return Family::MariaDb;
@@ -517,6 +525,10 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
 QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, const CatalogNode& node) {
     const auto family = tablespaceFamily(profile.driver);
     if (family == Family::Unsupported || family == Family::MariaDb || profile.readOnly || profile.http.enabled)
+        return {};
+    if (profile.driver == DatabaseKind::PolarDbMySql &&
+        QVersionNumber::fromString(profile.serverVersion) < QVersionNumber(5,7) &&
+        !profile.serverVersion.isEmpty())
         return {};
     if (node.kind == "tablespaces")
         return family == Family::OceanBaseMySql

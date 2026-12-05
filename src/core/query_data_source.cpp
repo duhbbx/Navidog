@@ -197,16 +197,18 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return driver == DatabaseKind::MySQL || driver == DatabaseKind::MariaDB ||
         driver == DatabaseKind::TiDB || driver == DatabaseKind::OceanBase ||
+        driver == DatabaseKind::PolarDbMySql ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
-    if (driver == DatabaseKind::MySQL || driver == DatabaseKind::MariaDB) {
+    if (driver == DatabaseKind::MySQL || driver == DatabaseKind::MariaDB || driver == DatabaseKind::PolarDbMySql) {
         if (isSystemCatalogNode(driver, node) || node.database.isEmpty() || node.object.isEmpty())
             return {};
         const bool maria = driver == DatabaseKind::MariaDB;
         const auto version = QVersionNumber::fromString(database.serverVersion());
-        if (maria ? !mariaDbVersionNumbers(database.serverVersion()) : version < QVersionNumber(5, 7)) return {};
+        const auto minimum = driver == DatabaseKind::PolarDbMySql ? QVersionNumber(5,6) : QVersionNumber(5,7);
+        if (maria ? !mariaDbVersionNumbers(database.serverVersion()) : version < minimum) return {};
         const QString dictionary = !maria && version >= QVersionNumber(8, 0) ? "INNODB_TABLES" : "INNODB_SYS_TABLES";
         const auto result = database.executeBound(
             "SELECT " + mySqlServerIdentityExpression(driver) + ", i.TABLE_ID FROM information_schema." + dictionary + " i "
@@ -372,7 +374,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind));
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && kind != K::MySQL && kind != K::MariaDB && kind != K::TiDB && kind != K::OceanBase &&
-         kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
+         kind != K::PolarDbMySql && kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
         return {};
     try {
         const auto relation = simpleSelect(text, kind);
@@ -404,7 +406,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 return {};
             return QueryDataSource{"main", "main", row.value(1).toString(), relation->filter};
         }
-        if (kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB || kind == K::OceanBase) {
+        if (kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB || kind == K::OceanBase ||
+            kind == K::PolarDbMySql) {
             QString db;
             if (owned) {
                 db = relation->names.first();

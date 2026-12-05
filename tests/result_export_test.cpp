@@ -38,7 +38,7 @@ public:
     bool oceanBase() const { return version.contains("OceanBase"); }
 
     QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
-        if (sql == "SELECT @@SESSION.sql_mode" && (tiDb() || oceanBase() || version.contains("MariaDB")))
+        if (sql == "SELECT @@SESSION.sql_mode")
             return mockRows({{"STRICT_TRANS_TABLES"}});
         if (tiDb()) {
             if (sql.contains("information_schema.CLUSTER_INFO"))
@@ -389,6 +389,36 @@ private slots:
         QVERIFY(!preview.contains(account.password));
         QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"sample",true),QString("DROP DATABASE `sample`;"));
         QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"oceanbase",true),std::runtime_error);
+    }
+    void polarDbMySqlCachesUseInnodbIdentityAndNativeCalls() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::PolarDbMySql;
+        profile.database = "sample";
+        MySqlCatalog db;
+        db.version = "8.0.18";
+        QueryResult snapshot;
+        snapshot.columns = {"id"};
+        snapshot.rows = {{1}};
+        const auto cancel = cancellation();
+        const auto cached = queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(cached && cached->editableSnapshot);
+        const auto node = cached->editableSnapshot->table.node;
+        QCOMPARE(queryEditTableIdentity(db,node,cancel,profile.driver),QString("fixture-server/42"));
+        ++db.id;
+        QVERIFY(queryEditTableIdentity(db,node,cancel,profile.driver) != "fixture-server/42");
+        db.canReadIdentity = false;
+        const auto fallback = queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(fallback && !fallback->editableSnapshot);
+        QVERIFY(supportsInnoDbTablespaceTransport(profile.driver,node));
+        QCOMPARE(tablespaceFamily(profile.driver),TablespaceFamily::MySql);
+        QVERIFY(supportsTableTablespace(profile.driver,true));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"sample",true),QString("DROP DATABASE `sample`;"));
+        SourceDefinition procedure;
+        procedure.exists = true;
+        procedure.node.kind = "procedure";
+        procedure.node.database = "sample";
+        procedure.node.object = "record_count";
+        QCOMPARE(mysqlRoutineCallSql(profile.driver,procedure,{}),QString("CALL `sample`.`record_count`();"));
     }
     void tidbResultEditingPinsTheClusterAndTableIdentity() {
         ConnectionProfile profile;

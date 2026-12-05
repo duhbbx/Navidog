@@ -500,7 +500,8 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             const bool indexCreate = createIndex.match(statement).hasMatch() && statement.contains(" ON "+table+" ");
             const bool indexDrop = statement.startsWith("DROP INDEX ") && statement.endsWith(suffix);
             // TiDB validates a multi-action ALTER against the pre-change schema.
-            if (k == K::OceanBase && statement.startsWith(prefix+"TABLESPACE ")) {
+            if ((k == K::OceanBase && statement.startsWith(prefix+"TABLESPACE ")) ||
+                (k == K::PolarDbMySql && statement.startsWith(prefix+"TABLESPACE="))) {
                 remaining << statement;
                 continue;
             }
@@ -556,12 +557,13 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
             auto connection = p;
-            if (p.driver == K::OceanBase) connection.advanced.initialSql.clear();
+            if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
+                connection.advanced.initialSql.clear();
             db = connectDatabase(connection);
         }
-        if (p.driver == K::OceanBase)
+        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
             checked(*db,"SET SESSION foreign_key_checks=1",cancel);
-        if (p.driver == K::TiDB) {
+        if (p.driver == K::TiDB || p.driver == K::PolarDbMySql) {
             const auto addedOrChanged = [&](TableObjectKind kind) {
                 return std::any_of(after.objects.cbegin(), after.objects.cend(), [&](const auto &object) {
                     return object.kind == kind && std::find(before.objects.cbegin(), before.objects.cend(), object) ==
@@ -570,7 +572,9 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             };
             const bool foreign = addedOrChanged(TableObjectKind::ForeignKey);
             const bool check = addedOrChanged(TableObjectKind::Check);
-            if (foreign || check) {
+            if (p.driver == K::PolarDbMySql && check && !polarDbMySqlCheckConstraintsAvailable(*db,cancel))
+                fail("当前 PolarDB MySQL 内核未提供会实际执行的 CHECK 约束。");
+            if (p.driver == K::TiDB && (foreign || check)) {
                 const auto version = compilerDistributedMySqlVersion(p.driver, DatabaseVersion::Auto,
                                                                     DatabaseVersion::Unknown, db->serverVersion());
                 if (foreign && (!version || !version->couldMeet(6,6)))

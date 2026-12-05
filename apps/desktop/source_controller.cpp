@@ -455,6 +455,9 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
             choice->addItem("独立刷新", "INDIVIDUAL");
             choice->addItem("级联非一致刷新", "INCONSISTENT");
             choice->addItem("级联一致刷新", "CONSISTENT");
+        } else if (property == Change::SetMaterializedViewTaskState) {
+            choice->addItem("暂停定时刷新", "STOP");
+            choice->addItem("恢复定时刷新", "RESTART");
         } else if (property == Change::SetMaterializedViewLogging) {
             choice->addItem("记录日志", "LOGGING");
             choice->addItem("最少日志", "NOLOGGING");

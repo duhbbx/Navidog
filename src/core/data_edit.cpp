@@ -16,7 +16,8 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool mysqlEditing(K kind) {
-    return kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB || kind == K::OceanBase;
+    return kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB || kind == K::OceanBase ||
+        kind == K::PolarDbMySql;
 }
 bool usesDriverEditTransaction(K kind) {
     return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) ||
@@ -1193,9 +1194,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" || primaryKeyColumns(schema).isEmpty())fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
-        if (p.driver == K::OceanBase) connection.advanced.initialSql.clear();
+        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
+            connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
-        if (p.driver == K::OceanBase)
+        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
             check(*db,"SET SESSION foreign_key_checks=1",{},cancel);
         const bool sqlServer = p.driver == K::SQLServer;
         const auto table = tableQualifiedName(p, schema.node);

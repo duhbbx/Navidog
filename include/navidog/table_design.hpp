@@ -44,6 +44,7 @@ QStringList tableObjectCreates(const ConnectionProfile&,const TableDefinition&,c
 QStringList tableConstraints(const ConnectionProfile&,const TableDefinition&);
 QStringList tablePropertySql(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);
 QString tableOptionsSql(const ConnectionProfile&,const TableDefinition&);
+bool polarDbMySqlCheckConstraintsAvailable(Database&, const Cancellation&);
 bool supportsTableTablespace(DatabaseKind, bool existing = false);
 bool supportsIndexTablespace(DatabaseKind);
 QString createTableSql(const ConnectionProfile&,const TableDefinition&);

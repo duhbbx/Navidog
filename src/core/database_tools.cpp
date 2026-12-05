@@ -164,6 +164,8 @@ bool isSystemDatabase(K driver, const QString& database) {
     const auto name = database.toCaseFolded();
     if (driver == K::TiDB && (name == "metrics_schema" || name == "inspection_schema"))
         return true;
+    if (driver == K::OceanBase && (name == "oceanbase" || name == "__recyclebin"))
+        return true;
     if (isMySqlFamily(driver) || isAnalyticalMySql(driver))
         return name == "mysql" || name == "sys" || name == "information_schema" || name == "performance_schema";
     if (driver == K::SQLServer)

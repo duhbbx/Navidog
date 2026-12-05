@@ -253,6 +253,51 @@ private slots:
         db.version = "5.7.25-OceanBase_CE-v4.2.5.0";
         QVERIFY(!oceanBaseMySqlMaterializedViewsAvailable(db,cancel));
     }
+    void polarDbMySqlUsesKernelVersionAndNativeMaterializedViewStatements() {
+        using Change = CatalogObjectChange;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::PolarDbMySql;
+        profile.database = "data";
+        auto node = viewNode({}, "mv");
+        node.database = profile.database;
+        node.kind = "materializedView";
+        ViewCatalog db;
+        db.version = "8.0.13";
+        QString kernel = "8.0.1.1.50";
+        QString ddl = "CREATE MATERIALIZED VIEW `data`.`mv` REFRESH COMPLETE ON DEMAND AS SELECT 1";
+        db.answer = [&](const QString& sql) {
+            if (sql == "SHOW VARIABLES LIKE 'polardb_version'") return rows({{"polardb_version",kernel}});
+            if (sql.contains("mysql.view_materialized_info")) throw std::runtime_error("catalog grant denied");
+            if (sql.contains("information_schema.views")) return rows({{"mv"}},{"TABLE_NAME"});
+            if (sql.startsWith("SHOW CREATE VIEW ")) return rows({{"mv",ddl}},{"View","Create View"});
+            throw std::runtime_error("Unexpected SQL in offline PolarDB catalog fixture");
+        };
+        const auto cancel = cancellation();
+        QVERIFY(!polarDbMySqlMaterializedViewsAvailable(db,cancel));
+        kernel = "8.0.1.1.51";
+        QVERIFY(polarDbMySqlMaterializedViewsAvailable(db,cancel));
+        kernel = "8.0.2.2.30";
+        QVERIFY(!polarDbMySqlMaterializedViewsAvailable(db,cancel));
+        kernel = "8.0.2.2.31.1";
+        QVERIFY(polarDbMySqlMaterializedViewsAvailable(db,cancel));
+        QCOMPARE(readSourceDefinition(db,profile,node,cancel).sql,ddl);
+        QCOMPARE(db.statements.last(),QString("SHOW CREATE VIEW `data`.`mv`"));
+        auto folder = node;
+        folder.kind = "materializedViews";
+        const auto catalog = loadCatalog(db,profile,folder,cancel);
+        QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+        QCOMPARE(catalog.nodes.size(),1);
+        QCOMPARE(catalog.nodes.front().kind,QString("materializedView"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::Drop),QString("DROP MATERIALIZED VIEW `data`.`mv`"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::RefreshMaterializedView),QString("REFRESH MATERIALIZED VIEW `data`.`mv`"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::SetMaterializedViewTaskState,"STOP"),
+                 QString("STOP MATERIALIZED VIEW TASK FOR TABLE `data`.`mv`"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::SetMaterializedViewTaskState,"RESTART"),
+                 QString("RESTART MATERIALIZED VIEW TASK FOR TABLE `data`.`mv`"));
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(profile,node,Change::SetMaterializedViewTaskState,"ALL"),std::runtime_error);
+        ddl = "CREATE VIEW `data`.`mv` AS SELECT 1";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,node,cancel),std::runtime_error);
+    }
     void oceanBasePrimaryKeyReplacementUsesOneNativeOperation() {
         ConnectionProfile profile;
         profile.driver = DatabaseKind::OceanBaseOracle;

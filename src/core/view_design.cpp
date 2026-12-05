@@ -109,6 +109,23 @@ bool oceanBaseMySqlMaterializedViewsAvailable(Database& db, const Cancellation& 
     }
 }
 
+bool polarDbMySqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel) {
+    if (cancel->load() || QVersionNumber::fromString(db.serverVersion()) < QVersionNumber(8,0))
+        return false;
+    try {
+        const auto details = db.execute("SHOW VARIABLES LIKE 'polardb_version'",{2,8192,1024},cancel);
+        if (details.cancelled || !details.error.isEmpty() || details.truncated || details.cellTruncated ||
+            details.rows.size()!=1 || details.rows.front().value(0).toString().toLower()!="polardb_version")
+            return false;
+        const auto version = QVersionNumber::fromString(details.rows.front().value(1).toString());
+        const auto family = QVersionNumber(version.majorVersion(),version.minorVersion(),version.microVersion());
+        return (family == QVersionNumber(8,0,1) && version >= QVersionNumber({8,0,1,1,51})) ||
+            (family == QVersionNumber(8,0,2) && version >= QVersionNumber({8,0,2,2,31}));
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 bool isMySqlMaterializedViewDefinition(const QString& definition) {
     const auto bytes = definition.toUtf8();
     const auto parsed = sql::lex(bytes.toStdString(),sql::Dialect::MySQL);
@@ -144,7 +161,8 @@ std::optional<bool> mysqlViewMaterialization(Database& db, const ConnectionProfi
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
     return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || usesOracleSql(k) ||
-        k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || k==K::MySQL || k==K::OceanBase;
+        k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || k==K::MySQL || k==K::OceanBase ||
+        k==K::PolarDbMySql;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
     return n.kind == "materializedView" && !QUuid(n.key).isNull();
@@ -217,13 +235,15 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
     const bool clickhouse = p.driver == K::ClickHouse;
     const bool mysql = p.driver == K::MySQL;
     const bool oceanBase = p.driver == K::OceanBase;
-    if(n.object.isEmpty() || ((clickhouse || mysql || oceanBase) ? n.database.isEmpty() && p.database.isEmpty() : n.schema.isEmpty()) ||
+    const bool polar = p.driver == K::PolarDbMySql;
+    if(n.object.isEmpty() || ((clickhouse || mysql || oceanBase || polar) ? n.database.isEmpty() && p.database.isEmpty() : n.schema.isEmpty()) ||
        n.object.contains(QChar(0)) || n.schema.contains(QChar(0)) || n.database.contains(QChar(0)))
         fail("请重新选择带完整名称的物化视图");
     if(p.readOnly || p.http.enabled)fail("刷新数据需要可写的直连或 SSH 连接");
     if (isSystemCatalogNode(p.driver, n)) fail("此菜单只操作用户对象");
     const auto name=viewQualifiedName(p,n);
     if (mysql) return "SELECT COUNT(*) FROM " + name;
+    if (polar) return "REFRESH MATERIALIZED VIEW " + name;
     if (oceanBase) {
         if (n.database.isEmpty() || n.object.contains('.') || n.object.contains(','))
             fail("请选择所在数据库明确且名称不包含点或逗号的物化视图。");

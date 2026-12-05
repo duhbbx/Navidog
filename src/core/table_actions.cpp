@@ -34,9 +34,11 @@ bool copiesCatalogTable(K kind) { return kind == K::OceanBaseOracle || usesSchem
 bool usesTableTransaction(K kind) { return kind == K::Firebird || copiesCatalogTable(kind); }
 bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
-bool distributedMySqlTableFiles(K kind) { return kind == K::TiDB || kind == K::OceanBase; }
+bool typedMySqlTableFiles(K kind) {
+    return kind == K::TiDB || kind == K::OceanBase || kind == K::PolarDbMySql;
+}
 bool csvBinaryField(const QString& type, K kind) {
-    if (distributedMySqlTableFiles(kind) && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
+    if (typedMySqlTableFiles(kind) && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
     if (kind == K::DuckDb) return type.compare("BLOB", Qt::CaseInsensitive) == 0;
     if (kind == K::Firebird && type.startsWith("BLOB SUB_TYPE ", Qt::CaseInsensitive)) {
         const auto subtype = type.section(' ', -1).toInt();
@@ -257,7 +259,8 @@ bool supportsTableAction(K k,A a) {
         copiesCatalogTable(k);
     if(a==A::ExportSql)return k==K::SQLite || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
     if (k == K::TiDB && (a == A::Repair || a == A::Optimize)) return false;
-    if (k == K::OceanBase && (a == A::Check || a == A::Repair)) return false;
+    if (k == K::OceanBase && a == A::Check) return false;
+    if ((k == K::OceanBase || k == K::PolarDbMySql) && a == A::Repair) return false;
     if(a==A::Repair)return mysql(k);
     if(a==A::Check)return k==K::SQLite || mysql(k) || k==K::SQLServer;
     if(a==A::Optimize)return k==K::SQLite || navidog::usesNativePostgres(k) || mysql(k) || k==K::SQLServer;
@@ -271,7 +274,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("请选择 Cassandra 或 ScyllaDB 的普通用户表。");
     const bool preview = task.action == A::GenerateData && task.generation.preview;
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
-    if ((copiesCatalogTable(p.driver) || distributedMySqlTableFiles(p.driver)) && tableActionWrites(task.action) && !preview &&
+    if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver)) && tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
         fail("不能通过此菜单修改系统表。");
     if(task.action == A::GenerateData && !preview && p.http.enabled)
@@ -336,11 +339,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
         const bool cql = isCqlFamily(p.driver);
         const bool tiDb = p.driver == K::TiDB;
-        const bool distributedFiles = distributedMySqlTableFiles(p.driver);
-        const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase;
+        const bool exactMySqlFiles = typedMySqlTableFiles(p.driver);
+        const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase || p.driver == K::PolarDbMySql;
         const bool damengCascade = p.driver == K::Dameng && a == A::Drop && task.cascade;
-        if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || distributedFiles)) ||
-            (distributedFiles && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
+        if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || exactMySqlFiles)) ||
+            (exactMySqlFiles && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
             (a == A::ExportSql && typedTableData(p.driver)) ||
             (p.driver == K::Dameng && a == A::Analyze)) connection.advanced.initialSql.clear();
         if (cql) {
@@ -482,7 +485,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 transaction = true;
             }
             auto schema=readDefinition();
-            if(mysql(p.driver) && !distributedFiles)for(auto c:schema.columns)if(QRegularExpression("\\b(tinyblob|mediumblob|longblob|blob|binary|varbinary|bit|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\\b",QRegularExpression::CaseInsensitiveOption).match(c.type).hasMatch() && a!=A::Dictionary)fail("此驱动的二进制字段导出尚未接通，未写出不完整文件");
+            if(mysql(p.driver) && !exactMySqlFiles)for(auto c:schema.columns)if(QRegularExpression("\\b(tinyblob|mediumblob|longblob|blob|binary|varbinary|bit|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\\b",QRegularExpression::CaseInsensitiveOption).match(c.type).hasMatch() && a!=A::Dictionary)fail("此驱动的二进制字段导出尚未接通，未写出不完整文件");
             if(a==A::Dictionary) {
                 auto escape=[](QString s){s.replace("|","\\|");s.replace('\n'," ");return s;};
                 write(("# "+task.node.object+"\n\n| 字段 | 类型 | 允许 NULL | 主键顺序 | 默认值 |\n| --- | --- | --- | --- | --- |\n").toUtf8());
@@ -510,16 +513,22 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     }
                 }
                 QStringList projected, expectedColumns, ordering;
-                if (distributedFiles && (a == A::ExportCsv || task.withData)) {
+                if (exactMySqlFiles && (a == A::ExportCsv || task.withData)) {
                     for (const auto key : primaryKeyColumns(schema))
                         ordering << quoteIdentifier(schema.columns[key].name,p.driver);
-                    if (ordering.isEmpty())
-                        ordering << quoteIdentifier(tiDb ? "_tidb_rowid" : "__pk_increment", p.driver);
+                    if (ordering.isEmpty()) {
+                        if (p.driver == K::PolarDbMySql) {
+                            for (const auto& field : schema.columns)
+                                ordering << "SHA2(CAST(" + quoteIdentifier(field.name,p.driver) + " AS BINARY),256)";
+                        } else {
+                            ordering << quoteIdentifier(tiDb ? "_tidb_rowid" : "__pk_increment",p.driver);
+                        }
+                    }
                 }
                 if (tiDb && a == A::ExportSql && task.withData)
                     write("SET @navidog_auto_random = @@SESSION.allow_auto_random_explicit_insert;\n"
                           "SET SESSION allow_auto_random_explicit_insert=1;\n");
-                if (p.driver == K::OceanBase) {
+                if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql) {
                     for (const auto& field : schema.columns)
                         projected << quoteIdentifier(field.name,p.driver);
                 }
@@ -551,7 +560,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         pagingState = std::move(fetched.nextState);
                         page = std::move(fetched.result);
                     } else page = checked(*db,pageSql(p,task.node,offset,ordering,projected),cancel,limits);
-                    if (a == A::ExportSql && (copiesCatalogTable(p.driver) || distributedFiles)) {
+                    if (a == A::ExportSql && (copiesCatalogTable(p.driver) || exactMySqlFiles)) {
                         QueryResult inserts;
                         inserts.rows.resize(page.rows.size());
                         for (int col = 0; col < page.columns.size(); ++col) {
@@ -565,7 +574,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             for (int row = 0; row < page.rows.size(); ++row)
                                 inserts.rows[row] << page.rows.at(row).value(col);
                         }
-                        const auto owner = distributedFiles ? schema.node.database : schema.node.schema;
+                        const auto owner = exactMySqlFiles ? schema.node.database : schema.node.schema;
                         write(exportInsertRows(inserts, p.driver, owner, schema.node.object, cancel));
                         out.rows += inserts.rows.size();
                         offset += page.rows.size();
@@ -603,13 +612,14 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (backgroundProgress) backgroundProgress({0, sourceBytes, TaskUnit::Bytes, "正在读取 CSV"});
             if(file.peek(3)==QByteArray::fromHex("efbbbf"))file.read(3);QVector<CsvField> row;if(!csvRow(file,row,cancel))fail("CSV 文件为空");
             const bool typed = typedTableData(p.driver);
-            const bool bound = nativeCsv(p.driver) || typed || distributedFiles;
+            const bool bound = nativeCsv(p.driver) || typed || exactMySqlFiles;
             if (p.driver == K::Oracle) {
                 run("ALTER SESSION SET NLS_CALENDAR='GREGORIAN'");
                 run("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
             }
             if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
-            if (p.driver == K::OceanBase) run("SET SESSION foreign_key_checks=1");
+            if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql)
+                run("SET SESSION foreign_key_checks=1");
             if (bound) begin();
             if (p.driver == K::Oracle) run("LOCK TABLE " + tableQualifiedName(p, task.node) + " IN ROW EXCLUSIVE MODE NOWAIT");
             if (copiesCatalogTable(p.driver) && queryEditTableIdentity(*db, task.node, cancel, p.driver).isEmpty())
@@ -680,7 +690,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 out.rolledBack=!committing;
             } catch(...) { db.reset();out.rolledBack=!committing; }
         }
-        const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase;
+        const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase || p.driver == K::PolarDbMySql;
         if (created && db && guardedCopy && !out.commitUnknown && !destinationIdentity.isEmpty()) {
             try {
                 if (queryEditTableIdentity(*db, destination, cancellation(), p.driver) == destinationIdentity) {
