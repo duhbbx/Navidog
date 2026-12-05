@@ -2406,6 +2406,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (c.dialect == Dialect::IoTDbTable) validateIoTDbTables(c);
   if (c.dialect == Dialect::Tdengine) validateTdengine(c);
   if (isIgniteSql(c.dialect)) validateIgniteTables(c);
+  if (c.options.extension == SqlExtension::SingleStore) validateSingleStoreLayouts(c);
   if (isEmbeddedJavaSql(c.dialect)) validateEmbeddedJavaTables(c);
   if (c.options.extension == SqlExtension::YashanDb) validateYashanTables(c);
   if (c.options.extension == SqlExtension::KwDb) validateKwDbTables(c);

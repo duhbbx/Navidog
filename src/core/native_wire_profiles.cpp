@@ -7,6 +7,7 @@ using K = DatabaseKind;
 const QVector<NativeWireProfile> profiles{
     {K::CustomMySql,K::MySQL,"custom-mysql","自定义 MySQL",3306,"root",""},
     {K::Dolt,K::MySQL,"dolt","Dolt",3306,"root",""},
+    {K::SingleStore,K::MySQL,"singlestore","SingleStore",3306,"root",""},
     {K::GoldenDb,K::MySQL,"goldendb","金篆 GoldenDB",3306,"root",""},
     {K::TdSql,K::MySQL,"tdsql","腾讯云 TDSQL MySQL",3306,"root",""},
     {K::GreatSql,K::MySQL,"greatsql","GreatSQL",3306,"root",""},

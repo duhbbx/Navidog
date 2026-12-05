@@ -234,6 +234,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.manticoreText = col.manticoreText;
     out.vastbaseCompression = col.vastbaseCompression;
     out.flinkMetadata = col.flinkMetadata;
+    out.singleStoreSeriesTimestamp = col.singleStoreSeriesTimestamp;
     out.cqlStatic = col.cqlStatic;
     if (!out.manticoreText && c.options.extension == SqlExtension::ManticoreSearch && out.type.name.size() == 1) {
       const auto family = asciiUpper(out.type.name.front());
@@ -902,6 +903,30 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     layout.keyOrigin = source.keyOrigin;
   }
   if (in.drdsLayout) out.drdsLayout = lowerDrds(*in.drdsLayout);
+  if (in.singleStoreLayout) {
+    const auto &source = *in.singleStoreLayout;
+    auto layout = std::make_shared<BasicSingleStoreLayout<std::string>>();
+    layout->rowstore = source.rowstore;
+    layout->reference = source.reference;
+    layout->prefix = source.prefix;
+    const auto lowerKey = [&](const auto &key) {
+      BasicSingleStoreKey<std::string> result;
+      if (key.name) result.name = name(*key.name);
+      result.columns = qualified(key.columns);
+      result.columnOrigins = key.columnOrigins;
+      result.descending = key.descending;
+      result.method = key.method;
+      result.metadataOnly = key.metadataOnly;
+      result.origin = key.origin;
+      return result;
+    };
+    if (source.shard) layout->shard = lowerKey(*source.shard);
+    if (source.sort) layout->sort = lowerKey(*source.sort);
+    if (source.columnGroupName) layout->columnGroupName = name(*source.columnGroupName);
+    layout->columnGroup = source.columnGroup;
+    layout->options = source.options;
+    out.singleStoreLayout = std::move(layout);
+  }
   out.polarDbXPartitionPrefix = in.polarDbXPartitionPrefix;
   out.polarDbXDatabase = in.polarDbXDatabase;
   out.polarDbXIndex = lowerDistributedIndex(in.polarDbXIndex);

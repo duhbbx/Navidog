@@ -1703,7 +1703,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   if (!takeGlobalIndexPrefix(d) && eat("GLOBAL")) {
     expect("TEMPORARY");
     d.temporary = d.globalTemporary = true;
-    if (!g.oracle && !g.postgres && !g.h2)
+    if (!g.oracle && !g.postgres && !g.h2 && !allowsGlobalTemporaryTables())
       fail("GLOBAL TEMPORARY is unavailable in this dialect");
   } else if (eat("TEMPORARY") || eat("TEMP")) {
     d.temporary = true;

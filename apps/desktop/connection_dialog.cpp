@@ -86,7 +86,7 @@ ConnectionCategory connectionCategory(K kind) {
     case K::SapHana: case K::Teradata: case K::Vertica: case K::Exasol: case K::Doris:
     case K::SelectDb: case K::StarRocks: case K::Redshift: case K::Snowflake:
     case K::Trino: case K::PrestoSql: case K::Hive: case K::Kyuubi: case K::Impala:
-    case K::SparkSql: case K::Dremio: case K::BigQuery: case K::Kylin:
+    case K::SparkSql: case K::Dremio: case K::BigQuery: case K::Kylin: case K::SingleStore:
     case K::Ignite2: case K::Ignite3: case K::Salesforce: case K::Phoenix:
         return C::Analytics;
     case K::OpenTenBase: case K::TiDB: case K::OceanBase: case K::OceanBaseOracle:

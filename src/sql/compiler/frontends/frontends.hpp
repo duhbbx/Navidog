@@ -43,6 +43,18 @@ private:
   Statement inspectionStatement() override;
   void queryTail(SelectStatement &) override;
 };
+class SingleStoreParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  void tableStorePrefix(DdlSyntax &) override;
+  bool allowsGlobalTemporaryTables() const override { return true; }
+  bool customTableElement(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  BasicSingleStoreKey<NamePart> distributionKey(bool shard, std::size_t begin);
+};
 class TdSqlParser final : public MySQLParser {
 public:
   using MySQLParser::MySQLParser;

@@ -3023,6 +3023,18 @@ private slots:
         QVERIFY(result.statements.front().generatedSql.contains("OPTIMIZE FOR 2 ROWS WITH UR"));
         QVERIFY(!result.statements.front().unifiedAst.isEmpty());
     }
+    void singleStoreUsesTheNativeMySqlProtocolAndItsOwnParser() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        const auto kind = DatabaseKind::SingleStore;
+        QCOMPARE(databaseKindKey(kind), QString("singlestore"));
+        QCOMPARE(databaseKindFromKey("singlestore"), kind);
+        QCOMPARE(scriptDialect(kind), sql::Dialect::MySQL);
+        const auto profile = compilerProfileFor(kind);
+        QVERIFY(profile);
+        QCOMPARE(profile->dialect, Dialect::MySQL);
+        QCOMPARE(profile->extension, SqlExtension::SingleStore);
+    }
     void kyuubiQueryEngineUsesTheExplicitSessionConfiguration() {
         using namespace navidog;
         using namespace sql::compiler;
@@ -3757,7 +3769,7 @@ private slots:
     }
 
     void nativeDriverRegistry() {
-        auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),137); QVector<navidog::DatabaseKind> ids;
+        auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),138); QVector<navidog::DatabaseKind> ids;
         for(const auto& d:drivers) { QVERIFY(!d.provider.isEmpty()); QVERIFY(!d.status.isEmpty()); ids<<d.id; }
         QVERIFY(ids.contains(navidog::DatabaseKind::Oracle)); QVERIFY(ids.contains(navidog::DatabaseKind::SQLServer)); QVERIFY(ids.contains(navidog::DatabaseKind::OceanBase));
         const auto tidb = std::find_if(drivers.begin(), drivers.end(), [](const auto &driver) {

@@ -652,6 +652,10 @@ public:
       key("cqlStatic");
       value(true);
     }
+    if (col.singleStoreSeriesTimestamp) {
+      key("singleStoreSeriesTimestamp");
+      range(*col.singleStoreSeriesTimestamp);
+    }
     if (col.flinkMetadata) {
       key("flinkMetadata");
       out << "{\"key\":";
@@ -2207,6 +2211,55 @@ public:
     if (d.drdsLayout) {
       key("drdsLayout");
       drdsLayout(*d.drdsLayout);
+    }
+    if (d.singleStoreLayout) {
+      const auto &layout = *d.singleStoreLayout;
+      key("singleStoreLayout"); out << "{\"rowstore\":";
+      value(layout.rowstore);
+      key("reference"); value(layout.reference);
+      key("prefix"); range(layout.prefix);
+      const auto writeKey = [&](const char *label, const auto &spec) {
+        if (!spec) return;
+        key(label); out << "{\"name\":";
+        value(spec->name);
+        key("columns"); list(spec->columns);
+        if (!spec->descending.empty()) {
+          key("descending"); out << '[';
+          bool first = true;
+          for (const auto &descending : spec->descending) {
+            if (!first) out << ',';
+            first = false;
+            if (descending) value(*descending); else out << "null";
+          }
+          out << ']';
+        }
+        if (spec->method) {
+          key("method"); value(std::string(*spec->method == TableIndexMethod::Hash ? "hash" : "btree"));
+        }
+        key("metadataOnly"); value(spec->metadataOnly);
+        key("range"); range(spec->origin);
+        out << '}';
+      };
+      writeKey("shard", layout.shard);
+      writeKey("sort", layout.sort);
+      if (layout.columnGroup) {
+        key("columnGroupName"); value(layout.columnGroupName);
+        key("columnGroup"); range(*layout.columnGroup);
+      }
+      key("options"); out << '[';
+      bool first = true;
+      constexpr const char *options[]{"AUTOSTATS_CARDINALITY_MODE", "AUTOSTATS_HISTOGRAM_MODE",
+                                      "AUTOSTATS_SAMPLING", "SQL_MODE"};
+      for (const auto &option : layout.options) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(std::string(options[static_cast<std::size_t>(option.kind)]));
+        key("value"); value(option.value);
+        key("range"); range(option.origin);
+        out << '}';
+      }
+      out << "]}";
     }
     if (d.polarDbXPartitionPrefix) {
       key("polarDbXPartitionPrefix");

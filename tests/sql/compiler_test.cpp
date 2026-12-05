@@ -635,6 +635,28 @@ void shardSqlFrontends() {
   CHECK(indexPartition.definitions.back().values.front().front().maximum);
   CHECK(dumpModel(*autoPartition).find("\"polarDbXIndex\":") != std::string::npos);
 }
+void singleStoreSqlFrontend() {
+  const auto profile = parseDialectProfile("singlestore");
+  CHECK(profile && profile->dialect == Dialect::MySQL && profile->extension == SqlExtension::SingleStore);
+  LanguageOptions options;
+  options.extension = profile->extension;
+  const auto result = compile(profile->dialect,
+      "CREATE TABLE warehouse.events (tenant BIGINT, code BIGINT, logged DATETIME(6) SERIES TIMESTAMP, "
+      "PRIMARY KEY(tenant, code), SHARD KEY `routing` (tenant) METADATA_ONLY, "
+      "SORT KEY `lookup` (logged DESC, code ASC), COLUMN GROUP docs(*)) AUTOSTATS_SAMPLING=ON; "
+      "CREATE ROWSTORE GLOBAL TEMPORARY TABLE scratch (id BIGINT PRIMARY KEY, SHARD KEY(id));", options);
+  success(*result);
+  const auto &ddl = *result->model.front().ddl;
+  CHECK(ddl.definitions.at(2).singleStoreSeriesTimestamp);
+  const auto &layout = *ddl.singleStoreLayout;
+  CHECK(layout.shard->name == "routing" && layout.shard->metadataOnly);
+  CHECK(layout.shard->columns == std::vector<std::string>{"tenant"});
+  CHECK(layout.sort->descending == (std::vector<std::optional<bool>>{true, false}));
+  CHECK(layout.columnGroupName == "docs" && layout.options.front().value == "ON");
+  const auto &temporary = *result->model.at(1).ddl;
+  CHECK(temporary.temporary && temporary.globalTemporary && temporary.singleStoreLayout->rowstore);
+  CHECK(dumpModel(*result).find("\"singleStoreLayout\":") != std::string::npos);
+}
 void gBaseSqlFrontends() {
   LanguageOptions options;
   options.extension = SqlExtension::GBase8a;
@@ -10321,6 +10343,7 @@ int main() {
       {"HSQLDB and Derby preserve column types, identity and CTAS mode in IR", embeddedJavaFrontends},
       {"YashanDB storage and KWDB time-series layout survive AST lowering", domesticSqlFrontends},
       {"Distributed table placement and partition rules survive lowering", shardSqlFrontends},
+      {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
       {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
       {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},
       {"XuguDB and GBase 8c preserve partition and distribution clauses", xuguAndGBase8cFrontends},

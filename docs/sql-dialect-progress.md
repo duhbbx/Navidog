@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,821 条用例全部通过**，本批新增 49 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,855 条用例全部通过**，本批新增 34 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -40,6 +40,8 @@
 | 28 | Cassandra CQL、ScyllaDB | 支持 CQL 字面量、带引号的大小写规则、复合分区键、静态列、集合类型、分区限行和插入 TTL。ScyllaDB 保留 `BYPASS CACHE` 及限行边界差异。 | 补键空间上下文、集合字面量、UPDATE / DELETE 选项、二级索引及基于目录的分区键条件校验。 |
 | 29 | Apache Kyuubi | JDBC URL 明确配置引擎时，编辑器与本地执行分析选择对应的 Spark、Hive、Trino、Flink 或 JDBC 数据库前端。 | 补从实际会话确认引擎、识别服务端默认引擎及集群测试。 |
 
+| 30 | SingleStore | 独立前端使用 MySQL 词法和原生协议，保留行存、列存、引用表、分片键和排序键。检查键引用、唯一性约束和时序列类型。 | 补流水线 DDL、向量、旧列存索引语法及实际服务端验收。 |
+
 ## 待接入的 SQL 前端
 
 连接入口和 JDBC 预设记录驱动类别。下表按是否已有本地 Lexer、Parser、语义及 IR 路由记录方言进度。
@@ -78,7 +80,7 @@
 
 | 方言或模式 | `.sqltest` 用例 | 已有代表性覆盖 |
 | --- | ---: | --- |
-| MySQL | 962 | DML、窗口函数、复合查询锁定读、双层排序与分页、括号和集合运算中的 `WITH` 作用域、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
+| MySQL | 963 | DML、窗口函数、复合查询锁定读、双层排序与分页、括号和集合运算中的 `WITH` 作用域、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
 | Dolt | 10 | MySQL 查询基线、表级 `AS OF` 的分支与时间表达式、同一查询的不同快照、CTE 引用和历史表写入诊断 |
 | GreatSQL | 3 | MySQL 模式的带引号标识符、窗口查询、UPSERT 和目录绑定 |
 | PolarDB MySQL | 4 | MySQL 基线、参数、库表目录绑定，5.7 和 8.0 的锁定语法边界 |
@@ -102,6 +104,7 @@
 | Hive | 6 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断 |
 | Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
 | BigQuery | 17 | 带引号的表路径和目录绑定、字符串与原始字符串、参数模式、数组与结构体、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
+| SingleStore | 34 | 行存和引用表、分片和排序键、列组、时序列与自动统计选项、列绑定和唯一键覆盖 |
 | Spanner GoogleSQL | 5 | 命名参数、数组、`INT64`／`TIMESTAMP`、派生表列绑定及 `QUALIFY` 方言边界 |
 | Spanner PostgreSQL | 68 | PostgreSQL 参数与名称解析、UPSERT、交错表与交错索引、索引过滤谓词、TTL 时长求值及脚本内策略生命周期 |
 | Redshift | 16 | `QUALIFY` 别名、`TOP` 与分页、默认引号大小写行为、`DISTSTYLE`／`DISTKEY`／`SORTKEY`、`BACKUP` 和 `ENCODE AUTO` |
@@ -371,3 +374,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Ignite 2 与 3 二级索引新增 29 条回归。Ignite 2 保留匿名索引、INLINE_SIZE、PARALLEL，Ignite 3.1 保留 SORTED / HASH 和排序索引的空值次序。校验重名索引键和缺失字段。用临时 2.17.0 和 3.1.0 实例对照了 35 条语句。空间索引的语法可识别，其执行依赖 Ignite 2 的地理索引模块。 [Ignite 2 索引语法](https://ignite.apache.org/docs/ignite2/latest/sql-reference/ddl#create-index) [Ignite 3 索引语法](https://ignite.apache.org/docs/ignite3/latest/sql-reference/ddl#create-index)
 
 - 2026-12-05 · Spanner PostgreSQL 新增 TTL 创建、添加、修改和删除的类型化 IR。检查目标列类型、整日时长及脚本中已有策略。交错索引使用父表主键检查前缀宽度、类型、排序和空值约束，允许列名不同。新增 49 条回归。71 个建表 TTL 场景的接受与拒绝结果与官方 1.5.59 模拟器一致，另外对照执行了交错索引和 ALTER TTL。云端目录同步及 TTL 后台清理未验收。 [Spanner PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language) [TTL](https://docs.cloud.google.com/spanner/docs/ttl/working-with-ttl)
+
+- 2026-12-05 · SingleStore 增加 34 条本地用例，覆盖行存和引用表、表级分片键、排序方向、列组、时序列与自动统计选项。按官方语法检查主键和唯一键是否覆盖分片键。桌面使用 libmysqlclient，实际服务端待验收。 [SingleStore 9.0 CREATE TABLE](https://docs.singlestore.com/db/v9.0/reference/sql-reference/data-definition-language-ddl/create-table/)

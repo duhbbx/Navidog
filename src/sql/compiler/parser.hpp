@@ -64,6 +64,7 @@ std::vector<std::size_t> relationLeaves(const ModelStatement &, RelationId,
                                        const std::function<void()> &checkCancellation);
 void validateModelSemantics(Compilation &, const std::vector<QueryId> &bindingOrder);
 void validateShardLayouts(Compilation &);
+void validateSingleStoreLayouts(Compilation &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 std::optional<Diagnostic> checkSpannerTtl(const TableDefinition &, const BasicSpannerTtl<std::string> &);
 std::optional<Diagnostic> checkSpannerTtlColumnChange(
@@ -602,6 +603,7 @@ protected:
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
   virtual void tableStorePrefix(DdlSyntax &) {}
+  virtual bool allowsGlobalTemporaryTables() const { return false; }
   BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
                                       bool *ifNotExists = nullptr);
   virtual bool customTableElement(DdlSyntax &) { return false; }

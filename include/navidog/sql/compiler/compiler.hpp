@@ -131,7 +131,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -154,7 +154,8 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::Doltgres:
   case SqlExtension::IvorySql:
   case SqlExtension::Vastbase:
-  case SqlExtension::HighGo: return true;
+  case SqlExtension::HighGo:
+  case SqlExtension::SingleStore: return true;
   default: return false;
   }
 }
@@ -196,7 +197,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Doltgres || profile.extension == SqlExtension::IvorySql ||
          profile.extension == SqlExtension::SunDb || profile.extension == SqlExtension::Oscar ||
          profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::HighGo ||
-         profile.extension == SqlExtension::HighGoMySql || profile.dialect == Dialect::Cassandra;
+         profile.extension == SqlExtension::HighGoMySql || profile.extension == SqlExtension::SingleStore ||
+         profile.dialect == Dialect::Cassandra;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -2626,6 +2628,7 @@ struct FlinkMetadataColumn {
   bool virtualColumn = false;
 };
 template <class Name, class Qualified> struct BasicColumnSpec {
+  std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
   BasicTypeSpec<Qualified> type;
   std::optional<bool> nullable;
@@ -3600,6 +3603,29 @@ template <class Name> struct BasicDrdsLayout {
   std::optional<std::uint64_t> tablePartitions;
   std::optional<std::string> locality;
 };
+template <class Name> struct BasicSingleStoreKey {
+  std::optional<Name> name;
+  std::vector<Name> columns;
+  std::vector<SourceRange> columnOrigins;
+  std::vector<std::optional<bool>> descending;
+  std::optional<TableIndexMethod> method;
+  bool metadataOnly = false;
+  SourceRange origin;
+};
+enum class SingleStoreTableOptionKind { Cardinality, Histogram, Sampling, SqlMode };
+struct SingleStoreTableOption {
+  SingleStoreTableOptionKind kind;
+  std::string value;
+  SourceRange origin;
+};
+template <class Name> struct BasicSingleStoreLayout {
+  bool rowstore = false, reference = false;
+  SourceRange prefix;
+  std::optional<BasicSingleStoreKey<Name>> shard, sort;
+  std::optional<Name> columnGroupName;
+  std::optional<SourceRange> columnGroup;
+  std::vector<SingleStoreTableOption> options;
+};
 enum class PolarDbXDatabaseMode { Auto, Drds };
 struct PolarDbXDatabaseOptions {
   std::optional<PolarDbXDatabaseMode> mode;
@@ -3815,6 +3841,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicShardLayout<Name>> sharding;
   std::optional<BasicDrdsLayout<Name>> drdsLayout;
   std::optional<SourceRange> polarDbXPartitionPrefix;
+  std::shared_ptr<const BasicSingleStoreLayout<Name>> singleStoreLayout = {};
   std::shared_ptr<const PolarDbXDatabaseOptions> polarDbXDatabase = {};
   std::shared_ptr<const BasicPolarDbXIndex<Name>> polarDbXIndex = {};
   std::optional<BasicYashanTable<Name>> yashanTable;
