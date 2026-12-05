@@ -3,7 +3,7 @@
 - 普通视图编辑从 22 种连接扩展到 45 种：补齐 MySQL / PostgreSQL 兼容连接，以及 ClickHouse、Doris、StarRocks、SelectDB、Trino、PrestoSQL、Databend。新建、编辑、删除、查询、属性和视图目录复用完整工作区流程。
 - SQL 兼容映射只影响视图 SQL；实际连接保留原驱动和传输设置。原有列别名、视图选项、完整目录名称、MySQL 创建字符集和排序规则随定义保留。
 - Doris / StarRocks / SelectDB 使用 ALTER VIEW 修改查询，避免删除重建。列注释保留；视图级注释和 SECURITY 需保持原值，单独修改请使用专用 SQL。
-- Databend 从 SHOW CREATE TABLE 的 Create Table 字段读取视图 DDL，并从 DESCRIBE 补回服务器单独保存的列别名，校验返回类型后开放编辑。
+- Databend 从 SHOW CREATE TABLE 的 Create Table 字段读取完整视图 DDL，保留服务器存储在查询中的列别名，校验返回类型后开放编辑。
 - Trino / PrestoSQL 支持 catalog.schema.view 三段名称，保存前校验目标目录。新建移除替换语义，拒绝 IF NOT EXISTS；保存沿用并发冲突检测和失败处理。
 - PostgreSQL、PolarDB PostgreSQL、TimescaleDB、Oracle、Trino 提供「刷新物化视图数据」，区别于刷新目录。刷新在后台执行，保留打开标签，并使旧数据页等待重新读取。
 - TimescaleDB 普通物化视图新增新建、属性和删除。连续聚合、ClickHouse 特殊视图和已有物化视图的定义迁移不套用普通视图保存方式。

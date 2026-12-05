@@ -26,7 +26,7 @@
 | ClickHouse | SHOW CREATE TABLE 的完整普通视图定义；修改使用 CREATE OR REPLACE VIEW |
 | Doris、StarRocks、SelectDB | SHOW CREATE VIEW；修改使用 ALTER VIEW，保留列注释；视图级注释和 SECURITY 选项需保持原值 |
 | Trino、PrestoSQL | SHOW CREATE VIEW；修改使用 CREATE OR REPLACE VIEW，保留完整 catalog.schema.view 目标和 SECURITY 子句 |
-| Databend | SHOW CREATE TABLE 的 CREATE VIEW 加上 DESCRIBE 中的输出列别名；修改使用 CREATE OR REPLACE VIEW |
+| Databend | SHOW CREATE TABLE 返回的完整 CREATE VIEW，保留查询中存储的列别名；修改使用 CREATE OR REPLACE VIEW |
 
 驱动必须在当前安装中可用，账号需要相应的目录读取和 DDL 权限。数据库兼容模式和服务器版本可能限制语法。不在此表中的连接沿用其已有浏览能力；协议相同的其他连接类型不自动开放编辑。普通视图操作不自动用于物化视图、连续聚合或其他特殊视图。ClickHouse 的 MaterializedView / LiveView / WindowView 保留查询和定义入口，普通视图编辑和删除不可用。
 

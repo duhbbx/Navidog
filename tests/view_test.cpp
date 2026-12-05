@@ -104,22 +104,20 @@ private slots:
                     DatabaseKind::SelectDb,DatabaseKind::Trino,DatabaseKind::PrestoSql,DatabaseKind::Databend}) {
             ConnectionProfile p;p.driver=k;auto n=viewNode({},"view_owned");n.database="owned";
             if(isTrinoFamily(k))n.schema="app";
-            const auto ddl=sourceTemplate(p,n);ViewCatalog db;bool truncated=false,special=false,columnCut=false;
-            db.answer=[&](const QString& query){
-                if(query.startsWith("DESCRIBE")){auto r=rows({{"renamed"}},{"Field"});r.truncated=columnCut;return r;}
+            auto ddl=sourceTemplate(p,n);
+            if(k==DatabaseKind::Databend)ddl.replace("SELECT 1 AS id;","SELECT * FROM (SELECT 1 AS original) v(renamed);");
+            ViewCatalog db;bool truncated=false,special=false;
+            db.answer=[&](const QString&){
                 const auto sql=special?QString("CREATE MATERIALIZED VIEW owned.view_owned AS SELECT 1"):ddl;
                 auto r=(isAnalyticalMySql(viewSqlKind(k)) || k==DatabaseKind::Databend)?
                     rows({{n.object,sql}},{"View",k==DatabaseKind::Databend?"Create Table":"Create View"}):rows({{sql}});
                 r.cellTruncated=truncated;return r;
             };
             const auto definition=readSourceDefinition(db,p,n,cancellation());
-            if(k==DatabaseKind::Databend)QVERIFY(definition.sql.contains("(`renamed`) AS"));
-            else QCOMPARE(definition.sql,ddl);
+            QCOMPARE(definition.sql,ddl);
             QVERIFY(db.statements.first().startsWith((k==DatabaseKind::ClickHouse || k==DatabaseKind::Databend)?"SHOW CREATE TABLE":"SHOW CREATE VIEW"));
             truncated=true;QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,n,cancellation()),std::runtime_error);
             truncated=false;special=true;QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,n,cancellation()),std::runtime_error);
-            special=false;columnCut=true;
-            if(k==DatabaseKind::Databend)QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,n,cancellation()),std::runtime_error);
         }
         auto n=viewNode();n.detail="MaterializedView";
         auto actions=nodeActions(n,true,DatabaseKind::ClickHouse);

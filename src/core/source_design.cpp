@@ -242,19 +242,6 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if(p.driver==K::CockroachDb && node.kind=="view")column=1;
     if(column>=result.rows[0].size())fail("服务器未返回完整 CREATE 定义");
     out.sql=result.rows[0][column].toString();if(out.sql.trimmed().isEmpty())fail("无权读取完整对象定义，或对象定义已加密");out.exists=true;
-    if(node.kind=="view" && p.driver==K::Databend){
-        // SHOW CREATE TABLE omits Databend's separately stored output aliases.
-        // DESCRIBE returns the effective ordered columns, including those aliases.
-        const auto identity=target(out.sql.toUtf8(),p.driver);
-        if(identity.kind!="view")fail("此对象不是普通视图");
-        const auto columns=checked(db,"DESCRIBE "+qualified(p,node),cancel,{4096,1048576,8192});
-        if(columns.truncated || columns.cellTruncated || columns.rows.isEmpty())fail("未能完整读取视图字段");
-        QStringList names;for(const auto& row:columns.rows){const auto name=row.value(0).toString();if(name.isEmpty())fail("视图字段名称不可见");names<<quoteIdentifier(name,p.driver);}
-        const auto bytes=out.sql.toUtf8();const auto parsed=sql::lex(bytes.toStdString(),dialect(p.driver));int body=-1;
-        for(const auto& token:parsed.tokens)if(token.begin>=size_t(identity.end) && token.kind==sql::TokenKind::Word && bytes.mid(token.begin,token.end-token.begin).toUpper()=="AS"){body=token.end;break;}
-        if(body<0)fail("视图查询定义不完整");
-        out.sql="CREATE VIEW "+qualified(p,node)+" ("+names.join(", ")+") AS\n"+QString::fromUtf8(bytes.mid(body)).trimmed();
-    }
     if(node.kind=="view" && p.driver==K::SQLServer){
         const auto context=checked(db,"SELECT uses_ansi_nulls,uses_quoted_identifier FROM sys.sql_modules WHERE object_id=OBJECT_ID("+literal(qualified(p,node),p.driver)+")",cancel,{2,1048576,8192});
         if(context.truncated || context.cellTruncated || context.rows.size()!=1 || context.rows[0].size()!=2)fail("未能完整读取视图会话设置");
