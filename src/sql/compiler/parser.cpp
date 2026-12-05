@@ -718,16 +718,18 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
          (dmlGrammar().mysql && (at("REGEXP",1) || at("RLIKE",1))) ||
          (context_.dialect == Dialect::SQLite && at("GLOB",1)) ||
          (context_.dialect == Dialect::PostgreSQL && at("ILIKE", 1)) || pgSimilar);
+    // A GBase fragment condition ends at IN dbspace; IN (...) belongs to the condition.
+    const bool inPredicate = at("IN") && (!gbaseFragmentPredicate_ || at("(", 1));
     const auto predicate = at("IS") ? "IS"
                            : at("BETWEEN") || (negated && at("BETWEEN", 1))
                                ? "BETWEEN"
-                           : at("IN") || (negated && at("IN", 1)) ? "IN"
+                           : inPredicate || (negated && at("IN", 1)) ? "IN"
                            : negated && at("ILIKE", 1)            ? "ILIKE"
                            : negated && at("GLOB", 1)             ? "GLOB"
                                                                   : "LIKE";
     const auto predicatePower = precedence(predicate);
     if (minimum <= predicatePower &&
-        (at("IS") || at("BETWEEN") || at("IN") || negated)) {
+        (at("IS") || at("BETWEEN") || inPredicate || negated)) {
       if (postgresqlRestricted && (!at("IS") ||
           !(at("DISTINCT",1) || (at("NOT",1) && at("DISTINCT",2)))))
         fail("this predicate requires parentheses in a PostgreSQL BETWEEN lower bound");

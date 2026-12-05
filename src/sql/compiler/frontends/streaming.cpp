@@ -11,14 +11,14 @@ bool CloudberryParser::customTableOption(DdlSyntax &ddl) {
   auto &layout = ddl.mppLayout.emplace();
   layout.origin.begin = previous().range.begin;
   if (eat("RANDOMLY")) {
-    layout.cloudberryDistribution = CloudberryDistribution::Random;
+    layout.placement = MppPlacement::Random;
   } else if (eat("REPLICATED")) {
-    layout.cloudberryDistribution = CloudberryDistribution::Replicated;
+    layout.placement = MppPlacement::Replicated;
     layout.replicated = true;
   } else {
     expect("BY");
     expect("(");
-    layout.cloudberryDistribution = CloudberryDistribution::Hash;
+    layout.placement = MppPlacement::Hash;
     do {
       if (layout.distributionColumns.size() >= context_.options.limits.columnsPerQuery)
         fail("Cloudberry distribution key exceeds the column limit", DiagnosticCode::ResourceLimit);

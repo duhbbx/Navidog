@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,244 条用例全部通过**，本批新增 41 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,280 条用例全部通过**，本批新增 36 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -28,6 +28,7 @@
 | 16 | HSQLDB、Apache Derby | 两个独立前端已接入并对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 会话临时表、游标和锁定读。 |
 | 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
 | 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入独立的分布式建表前端。覆盖 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X DRDS 的分库分表规则。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X AUTO 模式和全局索引。三者服务端验收待做。 |
+| 19 | GBase 8a、GBase 8s | 独立前端保留 8a 分布键与复制表，以及 8s 日志、表类型、锁和分片谓词。8s 已对照 8.8 实库。 | 对照 8a 实库，补 8s ALTER FRAGMENT、区间分片和 SPL 过程。 |
 
 ## 待接入的 SQL 前端
 
@@ -46,7 +47,8 @@
 | 已接入基础 | HSQLDB、Apache Derby | 待覆盖项见第 16 项和各产品的用例统计。 |
 | 已接入基础 | 崖山 YashanDB Oracle 兼容、KWDB | 待覆盖项见第 17 项和各产品的用例统计。 |
 | 已接入基础 | TDSQL MySQL、OpenTenBase、PolarDB-X DRDS | 待覆盖项见第 18 项和各产品的用例统计。 |
-| 待接入 | GoldenDB、GBase 8a／8s、HighGo、Vastbase、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
+| 已接入基础 | GBase 8a、GBase 8s | 待覆盖项见第 19 项和各产品用例统计。 |
+| 待接入 | GoldenDB、HighGo、Vastbase、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
 | 待接入 | IoTDB 树模型 | 补树路径、通配符和 SELECT。 |
@@ -117,6 +119,8 @@
 | TDSQL MySQL | 13 | SHARDKEY、广播表、分片字段类型及主键和唯一键覆盖检查 |
 | OpenTenBase | 12 | SHARD、REPLICATION、TO GROUP、分片字段绑定和 RETURNING |
 | PolarDB-X DRDS | 16 | DBPARTITION、TBPARTITION、拆分函数、分表数、SINGLE/BROADCAST、LOCALITY 与字段绑定 |
+| GBase 8a | 11 | 分布键、复制表、字段绑定、分布键类型 |
+| GBase 8s | 25 | 日志、NLS、表空间、锁、RAW 约束、分片谓词和 REMAINDER |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -303,3 +307,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-04 · OceanBase Oracle 增加表组添加与移除成员、成组删除列、序列 `ORDER` / `NOORDER` 与 `RESTART`。增加 43 条版本化语法或语义用例，以及编辑器候选、IR 生成和重新解析回归。企业租户仍待实测。 [OceanBase ALTER TABLEGROUP](https://en.oceanbase.com/docs/common-oceanbase-database-10000000001975107) · [OceanBase ALTER SEQUENCE](https://www.oceanbase.com/docs/common-oceanbase-database-cn-1000000002017445)
 - 2026-12-04 · MySQL `ALTER TABLE … CHANGE/MODIFY COLUMN` 的长度和精度参数保持同行。回归覆盖已拆行的 `varchar(256)`、窄列宽下的 `decimal(18, 4)`、三个格式预设，以及 PostgreSQL、Oracle、SQL Server 的类型写法。
 - 2026-12-04 · Firebird 5 增加过程作用域、动态 SQL、数组及分页转换。达梦区分两类自增列。Trino、PrestoSQL 和 OceanBase MySQL 模式通过本轮服务端计划验收。详见 [0.56.92 数据库预览版更新说明](release-0.56.92-database-preview.md)。
+
+- 2026-12-05 · 新增 GBase 8a 和 8s 前端与 36 条回归。8a 分布字段及时间类型限制对照厂商文档。8s 已用 8.8 3633x21 对照表达式分片、轮转分片、带日志建库和非法键约束。 [GBase 8a 性能指南](https://www.gbase.cn/en/news/3570) [GBase 8s 建库选项](https://www.gbase.cn/en/news/3791)

@@ -1631,9 +1631,60 @@ public:
       key("teradataMultiset");
       out << (*d.teradataMultiset ? "true" : "false");
     }
+    if (d.gbase8sLayout) {
+      const auto &layout = *d.gbase8sLayout;
+      key("gbase8sLayout");
+      out << "{\"dbspace\":";
+      value(layout.dbspace);
+      if (layout.tableKind) {
+        key("tableKind");
+        value(std::string(*layout.tableKind == GBase8sTableKind::Raw ? "RAW" : "STANDARD"));
+      }
+      if (layout.logging) {
+        constexpr const char *modes[]{"UNBUFFERED", "BUFFERED", "ANSI"};
+        key("logging");
+        value(std::string(modes[static_cast<std::size_t>(*layout.logging)]));
+      }
+      if (layout.nlsCaseInsensitive) {
+        key("nlsCaseInsensitive");
+        value(*layout.nlsCaseInsensitive);
+      }
+      if (layout.lockMode) {
+        key("lockMode");
+        value(std::string(*layout.lockMode == GBase8sLockMode::Row ? "ROW" : "PAGE"));
+      }
+      if (layout.fragmentation) {
+        const auto &fragments = *layout.fragmentation;
+        key("fragmentation");
+        out << "{\"strategy\":";
+        value(std::string(fragments.roundRobin ? "ROUND ROBIN" : "EXPRESSION"));
+        key("range");
+        range(fragments.origin);
+        key("entries");
+        out << '[';
+        bool first = true;
+        for (const auto &entry : fragments.entries) {
+          if (!first) out << ',';
+          first = false;
+          out << "{\"name\":";
+          value(entry.name);
+          key("dbspace");
+          value(entry.dbspace);
+          key("remainder");
+          value(entry.remainder);
+          key("predicate");
+          out << entry.predicate;
+          key("range");
+          range(entry.origin);
+          out << '}';
+        }
+        out << "]}";
+      }
+      out << '}';
+    }
     if (d.sharding) {
       const auto &sharding = *d.sharding;
-      constexpr const char *placements[]{"DEFAULT", "HASH", "BROADCAST", "SINGLE"};
+      constexpr const char *placements[]{"DEFAULT", "HASH", "BROADCAST", "SINGLE", "SHARD"};
       key("sharding");
       out << "{\"placement\":";
       value(std::string(placements[static_cast<std::size_t>(sharding.placement)]));
@@ -1833,11 +1884,11 @@ public:
         out << ']';
       };
       list("distributionColumns", layout.distributionColumns);
-      if (layout.cloudberryDistribution) {
-        key("cloudberryDistribution");
-        const auto strategy = *layout.cloudberryDistribution;
-        value(std::string(strategy == CloudberryDistribution::Hash ? "HASH" :
-                          strategy == CloudberryDistribution::Random ? "RANDOMLY" : "REPLICATED"));
+      if (layout.placement) {
+        key("placement");
+        const auto strategy = *layout.placement;
+        value(std::string(strategy == MppPlacement::Hash ? "HASH" :
+                          strategy == MppPlacement::Random ? "RANDOMLY" : "REPLICATED"));
       }
       if (!layout.distributionOperatorClasses.empty()) {
         key("distributionOperatorClasses");

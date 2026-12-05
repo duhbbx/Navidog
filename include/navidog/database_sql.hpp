@@ -14,7 +14,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
     if (kind == DatabaseKind::Kylin) return sql::Dialect::Kylin;
     if (kind == DatabaseKind::SapHana) return sql::Dialect::SapHana;
     if (kind == DatabaseKind::Phoenix) return sql::Dialect::Phoenix;
-    if (kind == DatabaseKind::Informix) return sql::Dialect::Informix;
+    if (kind == DatabaseKind::Informix || kind == DatabaseKind::GBase8s) return sql::Dialect::Informix;
     if (kind == DatabaseKind::Vertica) return sql::Dialect::Vertica;
     if (kind == DatabaseKind::Teradata) return sql::Dialect::Teradata;
     if (kind == DatabaseKind::Exasol) return sql::Dialect::Exasol;
@@ -48,7 +48,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
         kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 ||
         kind == DatabaseKind::H2Legacy || kind == DatabaseKind::Redshift || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;
-    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar || kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb || kind == DatabaseKind::YashanDb || kind == DatabaseKind::SunDb || kind == DatabaseKind::GBase8s || kind == DatabaseKind::Oscar)
+    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar || kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb || kind == DatabaseKind::YashanDb || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar)
         return sql::Dialect::Oracle;
     if (kind == DatabaseKind::SQLServer)
         return sql::Dialect::SQLServer;

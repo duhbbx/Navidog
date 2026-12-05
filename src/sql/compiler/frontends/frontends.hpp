@@ -370,7 +370,7 @@ private:
   void nativeUpsertTail(Statement &) override;
   void validateDialectStatement(const Statement &) override;
 };
-class InformixParser final : public Parser {
+class InformixParser : public Parser {
 public:
   using Parser::Parser;
 
@@ -380,7 +380,26 @@ private:
   bool nameToken() const override;
   void selectBeforeQuantifier(SelectStatement &) override;
   void pagination(SelectStatement &) override;
+
+protected:
   bool customTableOption(DdlSyntax &) override;
+};
+class GBase8aParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+};
+class GBase8sParser final : public InformixParser {
+public:
+  using InformixParser::InformixParser;
+
+private:
+  void tableStorePrefix(DdlSyntax &) override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  void fragmentation(BasicGBase8sLayout<NamePart> &);
 };
 class VerticaParser final : public Parser {
 public:

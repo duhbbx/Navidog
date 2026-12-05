@@ -2655,8 +2655,8 @@ public:
                 c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
                 c.dialect == Dialect::QuestDb || c.dialect == Dialect::CnosDb ||
                 c.dialect == Dialect::IoTDbTable || c.dialect == Dialect::Tdengine ||
-                c.options.extension == SqlExtension::RisingWave || isIgniteSql(c.dialect) ||
-                c.dialect == Dialect::Access || isInterSystemsSql(c.dialect) || isEmbeddedJavaSql(c.dialect))
+                c.options.extension == SqlExtension::RisingWave || c.options.extension == SqlExtension::GBase8a ||
+                isIgniteSql(c.dialect) || c.dialect == Dialect::Access || isInterSystemsSql(c.dialect) || isEmbeddedJavaSql(c.dialect))
               def.columns.push_back(declaredColumn(col, c.dialect));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
@@ -4135,6 +4135,9 @@ public:
              1, false, false, false, generation);
       };
       auto constraint = [&](const auto &k) { bindDdl(k.check, true); };
+      if (ddl.gbase8sLayout && ddl.gbase8sLayout->fragmentation)
+        for (const auto &entry : ddl.gbase8sLayout->fragmentation->entries)
+          bindDdl(entry.predicate, true);
       if (ddl.tdengineSubtable) {
         const auto &child = *ddl.tdengineSubtable;
         for (const auto value : child.values) bindDdl(value, false);
@@ -4197,7 +4200,8 @@ public:
         if (!visible.empty() && m.tables[visible.front()].definition) {
           const auto &definition = *m.tables[visible.front()].definition;
           const auto comparisonKey = [&](std::string_view name) {
-            return caseInsensitiveIdentifiers(c.dialect) ? asciiUpper(name) : std::string(name);
+            return caseInsensitiveIdentifiers(c.dialect) || c.options.extension == SqlExtension::GBase8a
+                ? asciiUpper(name) : std::string(name);
           };
           std::unordered_map<std::string, const ColumnDefinition *> columns;
           for (const auto &column : definition.columns) columns.emplace(comparisonKey(column.name), &column);
@@ -4213,6 +4217,11 @@ public:
               if (found == columns.end()) {
                 if (definition.complete)
                   c.report(DiagnosticCode::UnknownColumn, range, "unknown table layout column: " + names[i]);
+              } else if (c.options.extension == SqlExtension::GBase8a && found->second->sqlType) {
+                const auto family = found->second->sqlType->family;
+                if (family == TypeFamily::Date || family == TypeFamily::Time || family == TypeFamily::Timestamp)
+                  c.report(DiagnosticCode::InvalidQueryShape, range,
+                           "GBase 8a distribution keys do not support temporal columns");
               } else if (partition && c.dialect == Dialect::Exasol && found->second->sqlType) {
                 const auto &type = *found->second->sqlType;
                 if (type.family == TypeFamily::Character || type.family == TypeFamily::VarCharacter ||

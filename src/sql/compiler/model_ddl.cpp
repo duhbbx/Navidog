@@ -77,6 +77,9 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.kwDbTimeSeriesTable)
     for (const auto &tag : d.kwDbTimeSeriesTable->tags) column(tag);
   if (d.mppLayout) work.push_back(d.mppLayout->segmentation);
+  if (d.gbase8sLayout && d.gbase8sLayout->fragmentation)
+    for (const auto &entry : d.gbase8sLayout->fragmentation->entries)
+      work.push_back(entry.predicate);
   if (d.risingWaveWatermark) work.push_back(d.risingWaveWatermark->expression);
   if (d.phoenixLayout)
     work.insert(work.end(), d.phoenixLayout->splitPoints.begin(), d.phoenixLayout->splitPoints.end());
@@ -808,6 +811,26 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     table.hashSize = source.hashSize;
     table.origin = source.origin;
   }
+  if (in.gbase8sLayout) {
+    const auto &source = *in.gbase8sLayout;
+    auto &layout = out.gbase8sLayout.emplace();
+    layout.tableKind = source.tableKind;
+    layout.logging = source.logging;
+    layout.nlsCaseInsensitive = source.nlsCaseInsensitive;
+    if (source.dbspace) layout.dbspace = name(*source.dbspace);
+    layout.lockMode = source.lockMode;
+    if (source.fragmentation) {
+      auto &fragments = layout.fragmentation.emplace();
+      fragments.roundRobin = source.fragmentation->roundRobin;
+      fragments.origin = source.fragmentation->origin;
+      for (const auto &entry : source.fragmentation->entries) {
+        std::optional<std::string> fragment;
+        if (entry.name) fragment = name(*entry.name);
+        fragments.entries.push_back({std::move(fragment), name(entry.dbspace), id(entry.predicate),
+                                     entry.remainder, entry.origin});
+      }
+    }
+  }
   out.hsqlTableStorage = in.hsqlTableStorage;
   out.informixNoLog = in.informixNoLog;
   out.teradataMultiset = in.teradataMultiset;
@@ -820,7 +843,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     layout.segmentation = id(source.segmentation);
     layout.replicated = source.replicated;
     layout.primaryIndex = source.primaryIndex;
-    layout.cloudberryDistribution = source.cloudberryDistribution;
+    layout.placement = source.placement;
     for (const auto &operatorClass : source.distributionOperatorClasses)
       layout.distributionOperatorClasses.push_back(qualified(operatorClass));
     if (source.primaryIndexName) layout.primaryIndexName = name(*source.primaryIndexName);

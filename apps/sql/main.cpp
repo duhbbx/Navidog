@@ -249,7 +249,7 @@ int main(int argc, char **argv) {
                  "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss|h2|db2|firebird|dameng|trino|"
                  "dolt|greatsql|polardb-mysql|selectdb|timescaledb|turso|cloudflare-d1|rqlite|"
                  "sparksql|hive|databricks-sql|googlesql|bigquery|spanner|spanner-postgresql|redshift|snowflake|"
-                 "impala|dremio|databend|kylin|sap-hana|phoenix|informix|vertica|teradata|exasol|questdb|influxdb3|cnosdb|tdengine|iotdb-table|cloudberry|risingwave|materialize|ignite2|ignite3|access|iris|intersystems-cache|hsqldb|derby|kwdb|yashandb|tdsql|opentenbase|polardbx "
+                 "impala|dremio|databend|kylin|sap-hana|phoenix|informix|vertica|teradata|exasol|questdb|influxdb3|cnosdb|tdengine|iotdb-table|cloudberry|risingwave|materialize|ignite2|ignite3|access|iris|intersystems-cache|hsqldb|derby|kwdb|yashandb|tdsql|opentenbase|polardbx|gbase8a|gbase8s "
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "

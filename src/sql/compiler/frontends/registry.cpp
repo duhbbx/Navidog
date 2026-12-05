@@ -102,7 +102,9 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"yashandb", {Dialect::Oracle, SqlExtension::YashanDb}, makeParser<YashanParser>},
     {"tdsql", {Dialect::MySQL, SqlExtension::TdSql}, makeParser<TdSqlParser>},
     {"opentenbase", {Dialect::PostgreSQL, SqlExtension::OpenTenBase}, makeParser<OpenTenBaseParser>},
-    {"polardbx", {Dialect::MySQL, SqlExtension::PolarDbX}, makeParser<PolarDbXParser>}
+    {"polardbx", {Dialect::MySQL, SqlExtension::PolarDbX}, makeParser<PolarDbXParser>},
+    {"gbase8a", {Dialect::MySQL, SqlExtension::GBase8a}, makeParser<GBase8aParser>},
+    {"gbase8s", {Dialect::Informix, SqlExtension::GBase8s}, makeParser<GBase8sParser>}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

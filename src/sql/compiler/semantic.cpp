@@ -2336,10 +2336,23 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (isEmbeddedJavaSql(c.dialect)) validateEmbeddedJavaTables(c);
   if (c.options.extension == SqlExtension::YashanDb) validateYashanTables(c);
   if (c.options.extension == SqlExtension::KwDb) validateKwDbTables(c);
+  if (c.options.extension == SqlExtension::GBase8s) validateGBase8sLayouts(c);
   if (c.options.extension == SqlExtension::TdSql || c.options.extension == SqlExtension::OpenTenBase ||
       c.options.extension == SqlExtension::PolarDbX) validateShardLayouts(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
+  if (c.options.extension == SqlExtension::GBase8s)
+    for (const auto &query : c.model.queries) {
+      checkStop(c);
+      if (!query.ddl || !query.ddl->gbase8sLayout || !query.ddl->gbase8sLayout->fragmentation) continue;
+      for (const auto &entry : query.ddl->gbase8sLayout->fragmentation->entries) {
+        if (!entry.predicate) continue;
+        const auto &value = query.expressions.at(entry.predicate);
+        const auto &type = c.model.types.get(value.sqlType);
+        if (type.family != TypeFamily::Unknown && (type.family != TypeFamily::Boolean || type.arrayDimensions))
+          c.report(DiagnosticCode::InvalidQueryShape, value.origin, "GBase 8s fragment expression must be a predicate");
+      }
+    }
   if (c.options.extension == SqlExtension::RisingWave)
     for (const auto &query : c.model.queries) {
       checkStop(c);

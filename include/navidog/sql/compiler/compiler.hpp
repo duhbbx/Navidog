@@ -128,7 +128,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -144,7 +144,8 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::KwDb:
   case SqlExtension::TdSql:
   case SqlExtension::OpenTenBase:
-  case SqlExtension::PolarDbX: return true;
+  case SqlExtension::PolarDbX:
+  case SqlExtension::GBase8a: return true;
   default: return false;
   }
 }
@@ -171,7 +172,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Cloudberry || profile.extension == SqlExtension::RisingWave ||
          profile.extension == SqlExtension::Materialize || profile.extension == SqlExtension::YashanDb ||
          profile.extension == SqlExtension::KwDb || profile.extension == SqlExtension::TdSql ||
-         profile.extension == SqlExtension::OpenTenBase || profile.extension == SqlExtension::PolarDbX;
+         profile.extension == SqlExtension::OpenTenBase || profile.extension == SqlExtension::PolarDbX ||
+         profile.extension == SqlExtension::GBase8a;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -3391,7 +3393,7 @@ template <class Name> struct BasicQuestDbTable {
   SourceRange partitionRange;
 };
 enum class TeradataPrimaryIndex { None, NonUnique, Unique };
-enum class CloudberryDistribution { Hash, Random, Replicated };
+enum class MppPlacement { Hash, Random, Replicated };
 enum class RisingWaveEmit { OnUpdate, OnWindowClose };
 template <class Name> struct BasicRisingWaveWatermark {
   Name column;
@@ -3412,7 +3414,7 @@ template <class Name> struct BasicMppTableLayout {
   ExprId segmentation = 0;
   bool replicated = false;
   std::optional<TeradataPrimaryIndex> primaryIndex;
-  std::optional<CloudberryDistribution> cloudberryDistribution;
+  std::optional<MppPlacement> placement;
   std::vector<std::vector<Name>> distributionOperatorClasses;
   std::optional<Name> primaryIndexName;
   SourceRange origin;
@@ -3475,7 +3477,7 @@ template <class Name, class Qualified> struct BasicKwDbTimeSeriesTable {
   std::optional<std::uint64_t> hashSize;
   SourceRange origin;
 };
-enum class ShardPlacement { Default, Hash, Broadcast, Single };
+enum class ShardPlacement { Default, Hash, Broadcast, Single, Shard };
 template <class Name> struct BasicShardLayout {
   ShardPlacement placement = ShardPlacement::Default;
   std::optional<Name> key, group;
@@ -3493,7 +3495,31 @@ template <class Name> struct BasicDrdsLayout {
   std::optional<std::uint64_t> tablePartitions;
   std::optional<std::string> locality;
 };
+enum class GBase8sTableKind { Raw, Standard };
+enum class GBase8sDatabaseLogging { Unbuffered, Buffered, Ansi };
+enum class GBase8sLockMode { Row, Page };
+template <class Name> struct BasicGBase8sFragmentEntry {
+  std::optional<Name> name;
+  Name dbspace;
+  ExprId predicate = 0;
+  bool remainder = false;
+  SourceRange origin;
+};
+template <class Name> struct BasicGBase8sFragmentation {
+  bool roundRobin = false;
+  std::vector<BasicGBase8sFragmentEntry<Name>> entries;
+  SourceRange origin;
+};
+template <class Name> struct BasicGBase8sLayout {
+  std::optional<GBase8sTableKind> tableKind;
+  std::optional<GBase8sDatabaseLogging> logging;
+  std::optional<bool> nlsCaseInsensitive;
+  std::optional<Name> dbspace;
+  std::optional<GBase8sLockMode> lockMode;
+  std::optional<BasicGBase8sFragmentation<Name>> fragmentation;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicGBase8sLayout<Name>> gbase8sLayout;
   std::optional<BasicShardLayout<Name>> sharding;
   std::optional<BasicDrdsLayout<Name>> drdsLayout;
   std::optional<BasicYashanTable<Name>> yashanTable;

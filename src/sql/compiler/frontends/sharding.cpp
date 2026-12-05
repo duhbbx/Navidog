@@ -30,7 +30,7 @@ bool OpenTenBaseParser::customTableOption(DdlSyntax &ddl) {
     if (eat("REPLICATION")) layout.placement = ShardPlacement::Broadcast;
     else {
       expect("SHARD");
-      layout.placement = ShardPlacement::Hash;
+      layout.placement = ShardPlacement::Shard;
       expect("(");
       layout.key = namePart();
       layout.keyOrigin = layout.key->range;

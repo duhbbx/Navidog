@@ -1,0 +1,36 @@
+catalog sales <<SQL
+CREATE TABLE app.events (id BIGINT, category INTEGER, amount DECIMAL(12,2));
+SQL
+case quoted-distribution-column valid <<SQL
+CREATE TABLE app.events (id BIGINT, amount DECIMAL(12,2)) DISTRIBUTED BY ('id');
+SQL
+case distribution-identifier valid <<SQL
+CREATE TABLE app.events (Id BIGINT, category INTEGER) DISTRIBUTED BY (id);
+SQL
+case replicated-dimension-table valid <<SQL
+CREATE TABLE app.lookup (code INTEGER, label VARCHAR(40)) REPLICATED;
+SQL
+case generic-mysql-table valid <<SQL
+CREATE TABLE app.events (id BIGINT, category INTEGER);
+SQL
+case unknown-layout-key semantic-error UnknownColumn <<SQL
+CREATE TABLE app.events (id BIGINT) DISTRIBUTED BY ('missing');
+SQL
+case repeated-layout-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.events (id BIGINT) DISTRIBUTED BY ('id', 'ID');
+SQL
+case temporal-layout-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.events (created DATETIME) DISTRIBUTED BY ('created');
+SQL
+case duplicate-distribution-clause syntax-error <<SQL
+CREATE TABLE app.events (id BIGINT) DISTRIBUTED BY ('id') REPLICATED;
+SQL
+case empty-distribution-list syntax-error <<SQL
+CREATE TABLE app.events (id BIGINT) DISTRIBUTED BY ();
+SQL
+case builtin-and-table-binding valid catalog=sales <<SQL
+SELECT category, SUM(amount) FROM app.events GROUP BY category;
+SQL
+case missing-query-column semantic-error UnknownColumn catalog=sales <<SQL
+SELECT invalid_column FROM app.events;
+SQL

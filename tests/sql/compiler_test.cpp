@@ -381,11 +381,11 @@ void streamingSqlFrontends() {
       "CREATE TABLE copied AS SELECT id FROM sales WITH NO DATA DISTRIBUTED RANDOMLY;", options);
   success(*distribution);
   const auto &hash = *distribution->model.at(0).ddl->mppLayout;
-  CHECK(hash.cloudberryDistribution == CloudberryDistribution::Hash);
+  CHECK(hash.placement == MppPlacement::Hash);
   CHECK(hash.distributionColumns == std::vector<std::string>{"id"});
   CHECK(hash.distributionOperatorClasses.front() == (std::vector<std::string>{"pg_catalog", "int8_ops"}));
   const auto &copy = *distribution->model.at(1).ddl;
-  CHECK(copy.withNoData && copy.mppLayout->cloudberryDistribution == CloudberryDistribution::Random);
+  CHECK(copy.withNoData && copy.mppLayout->placement == MppPlacement::Random);
 
   options.extension = SqlExtension::RisingWave;
   const auto risingwave = compile(Dialect::PostgreSQL,
@@ -540,7 +540,7 @@ void shardSqlFrontends() {
       "DISTRIBUTE BY SHARD (tenant) TO GROUP default_group;", options);
   success(*open);
   const auto &layout = *open->model.at(0).ddl->sharding;
-  CHECK(layout.key == "tenant" && layout.group == "default_group");
+  CHECK(layout.placement == ShardPlacement::Shard && layout.key == "tenant" && layout.group == "default_group");
   CHECK(open->model.sourceProfile().extension == SqlExtension::OpenTenBase);
 
   options.extension = SqlExtension::PolarDbX;
@@ -555,6 +555,34 @@ void shardSqlFrontends() {
   CHECK(drds.table->algorithm == "MM" && drds.tablePartitions == 12);
   CHECK(drds.locality == "dn=fixture");
   CHECK(dumpModel(*polar).find("\"drdsLayout\":") != std::string::npos);
+}
+void gBaseSqlFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::GBase8a;
+  const auto analytic = compile(Dialect::MySQL,
+      "CREATE TABLE events (id BIGINT) DISTRIBUTED BY ('id'); "
+      "CREATE TABLE dimension (name VARCHAR(24)) REPLICATED;", options);
+  success(*analytic);
+  const auto &hash = *analytic->model.at(0).ddl->mppLayout;
+  CHECK(hash.placement == MppPlacement::Hash && (hash.distributionColumns == std::vector<std::string>{"id"}));
+  CHECK(analytic->model.at(1).ddl->mppLayout->placement == MppPlacement::Replicated);
+  options.extension = SqlExtension::GBase8s;
+  const auto transactional = compile(Dialect::Informix,
+      "CREATE DATABASE fixture IN rootdbs WITH BUFFERED LOG NLSCASE INSENSITIVE; "
+      "CREATE STANDARD TABLE events (id INT) FRAGMENT BY EXPRESSION "
+      "PARTITION a id IN (1, 2) IN rootdbs, PARTITION b REMAINDER IN rootdbs LOCK MODE ROW;", options);
+  success(*transactional);
+  const auto &db = *transactional->model.at(0).ddl->gbase8sLayout;
+  CHECK(db.logging == GBase8sDatabaseLogging::Buffered && db.nlsCaseInsensitive == true && db.dbspace == "rootdbs");
+  const auto &tableQuery = transactional->model.at(1);
+  const auto &table = *tableQuery.ddl->gbase8sLayout;
+  CHECK(table.tableKind == GBase8sTableKind::Standard && table.lockMode == GBase8sLockMode::Row);
+  const auto &entries = table.fragmentation->entries;
+  CHECK(entries.size() == 2 && entries[0].name == "a" && entries[1].remainder && entries[1].dbspace == "rootdbs");
+  const auto &predicate = tableQuery.expressions.at(entries[0].predicate);
+  CHECK(predicate.kind == ExprKind::In);
+  CHECK(tableQuery.expressions.at(predicate.operands.front()).binding.has_value());
+  CHECK(dumpModel(*transactional).find("\"fragmentation\":") != std::string::npos);
 }
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
@@ -9904,6 +9932,7 @@ int main() {
       {"HSQLDB and Derby preserve column types, identity and CTAS mode in IR", embeddedJavaFrontends},
       {"YashanDB storage and KWDB time-series layout survive AST lowering", domesticSqlFrontends},
       {"Distributed table placement and partition rules survive lowering", shardSqlFrontends},
+      {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

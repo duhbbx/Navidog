@@ -64,6 +64,7 @@ std::vector<std::size_t> relationLeaves(const ModelStatement &, RelationId,
                                        const std::function<void()> &checkCancellation);
 void validateModelSemantics(Compilation &, const std::vector<QueryId> &bindingOrder);
 void validateShardLayouts(Compilation &);
+void validateGBase8sLayouts(Compilation &);
 void validateTypedDialectSemantics(Compilation &);
 void validateSqliteJsonWalks(Compilation &);
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkKind(std::string_view);
@@ -326,6 +327,7 @@ protected:
   bool postgresReturning_ = false;
   bool oracleReturning_ = false;
   bool postgresTriggerPredicate_ = false;
+  bool gbaseFragmentPredicate_ = false;
   bool oraclePaginationExpression_ = false;
   const DdlSyntax *mysqlExpressionIndex_ = nullptr;
   const DdlSyntax *tiDbPartialIndex_ = nullptr;
