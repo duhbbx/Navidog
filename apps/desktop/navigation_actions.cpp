@@ -59,6 +59,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::EditTableChild:
   case A::ManageTablespace:
   case A::SetDatabaseTablespace:
+  case A::EditCqlView:
   case A::EditMaterializedViewSettings:
   case A::EditSequence:
   case A::EditSource:
@@ -85,6 +86,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::ServerAccounts: return Icon::Users;
   case A::NewDatabase: return Icon::Database;
   case A::NewSchema:
+  case A::NewCqlView:
   case A::NewCqlIndex:
   case A::NewTableChild:
   case A::MongoCreateCollection:
@@ -184,6 +186,16 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         added->setEnabled(idle);
       }
       break;
+    case A::NewCqlView:
+    case A::EditCqlView: {
+      const bool edit = action == A::EditCqlView;
+      added = menu.addAction(edit ? "编辑物化视图属性" : "新建物化视图", this, [this, id, node, edit] {
+        cqlViewDialog(id, node, edit);
+      });
+      added->setObjectName(edit ? "contextEditCqlView" : "contextNewCqlView");
+      added->setEnabled(idle && sourceWritable);
+      break;
+    }
     case A::NewCqlIndex:
     case A::DropCqlIndex: {
       const bool drop = action == A::DropCqlIndex;

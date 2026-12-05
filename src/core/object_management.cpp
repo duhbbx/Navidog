@@ -1,4 +1,5 @@
 #include "navidog/cql_indexes.hpp"
+#include "navidog/cql_views.hpp"
 #include "navidog/document_commands.hpp"
 #include "navidog/standard_routines.hpp"
 #include "navidog/databend_routines.hpp"
@@ -137,20 +138,11 @@ CatalogObjectDetails readCqlRelationDetails(Database& db, const ConnectionProfil
     add(props, "对象类型", view ? "物化视图" : "表");
     add(props, "连接", profile.name);
     add(props, "键空间", node.schema);
-    const QString fields = "id,comment,default_time_to_live,gc_grace_seconds,compaction,compression,caching";
-    const auto query = view
-        ? "SELECT JSON " + fields + ",base_table_name,where_clause,include_all_columns FROM system_schema.views "
-            "WHERE keyspace_name=? AND view_name=?"
-        : "SELECT JSON " + fields + " FROM system_schema.tables WHERE keyspace_name=? AND table_name=?";
-    const auto result = db.executeBound(query, {node.schema, name}, {2, 1024*1024, 262144}, cancel);
-    if (result.cancelled || cancel->load()) fail("已停止");
-    if (!result.error.isEmpty()) fail(result.error);
-    if (result.truncated || result.cellTruncated || result.rows.size() != 1)
-        fail("未能完整读取此对象的目录信息，请刷新后重试。");
-    const auto entry = QJsonDocument::fromJson(result.rows.front().value(0).toString().toUtf8()).object();
-    const auto identity = QUuid(entry.value("id").toString());
-    if (identity.isNull()) fail("未能读取对象标识，请刷新目录。");
-    if (!node.key.isEmpty() && QUuid(node.key) != identity) fail("对象已变化，请刷新目录后选择。");
+    const auto entry = readCqlRelationMetadata(db, node, cancel);
+    if (view) {
+        details.settings = {{"comment", entry.value("comment").toString()},
+                            {"gcGraceSeconds", entry.value("gc_grace_seconds").toInt(-1)}};
+    }
     const QVector<QPair<QString, QString>> labels{
         {"id", "对象 ID"}, {"base_table_name", "源表"}, {"where_clause", "筛选条件"},
         {"include_all_columns", "包含全部字段"}, {"comment", "注释"}, {"default_time_to_live", "默认 TTL（秒）"},
@@ -948,24 +940,17 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if (cancel->load()) { result.cancelled = true; return result; }
         auto db = connectDatabase(profile);
         if (isCqlRelation(profile.driver, node)) {
-            const auto view = node.kind == "view";
-            const auto sqlIdentity = view ? "SELECT id,base_table_name FROM system_schema.views WHERE keyspace_name=? AND view_name=?"
-                                          : "SELECT id FROM system_schema.tables WHERE keyspace_name=? AND table_name=?";
-            const auto current = db->executeBound(sqlIdentity, {node.schema, node.object}, {2, 4096, 256}, cancel);
+            const bool view = node.kind == "view";
+            const auto sql = view ? "SELECT id,base_table_name FROM system_schema.views WHERE keyspace_name=? AND view_name=?"
+                                  : "SELECT id FROM system_schema.tables WHERE keyspace_name=? AND table_name=?";
+            const auto current = db->executeBound(sql, {node.schema, node.object}, {2, 4096, 256}, cancel);
             if (current.cancelled || cancel->load()) fail("已停止");
             if (!current.error.isEmpty()) fail(current.error);
             if (current.truncated || current.cellTruncated || current.rows.size() != 1 ||
                 QUuid(current.rows.front().value(0).toString()) != QUuid(node.key))
                 fail("对象已变化，请刷新目录后重新选择。");
-            if (profile.driver == K::ScyllaDb && view && node.object.endsWith("_index")) {
-                const auto index = db->executeBound("SELECT index_name FROM system_schema.indexes "
-                    "WHERE keyspace_name=? AND table_name=? AND index_name=?",
-                    {node.schema, current.rows.front().value(1), node.object.chopped(6)}, {2, 4096, 1024}, cancel);
-                if (index.cancelled || cancel->load()) fail("已停止");
-                if (!index.error.isEmpty() || index.truncated || index.cellTruncated)
-                    fail("无法确认此视图是否由索引管理。");
-                if (!index.rows.isEmpty()) fail("索引内部视图请通过索引管理。");
-            }
+            if (view)
+                verifyCqlViewStorage(*db, profile.driver, node, current.rows.front().value(1).toString(), cancel);
         }
         if(profile.driver==K::IvorySql && routine(node.kind)) {
             auto current=node; current.tableProperties["ivoryCaseSwitch"]=ivorySqlInterchangesCase(*db,cancel);

@@ -1,4 +1,5 @@
 #include "navidog/cql_indexes.hpp"
+#include "navidog/cql_views.hpp"
 #include <QUuid>
 #include <QScopeGuard>
 #include "navidog/query_context.hpp"
@@ -2239,15 +2240,14 @@ private slots:
             " WITH replication={'class':'SimpleStrategy','replication_factor':1}", {}, cancel);
         QVERIFY2(create.error.isEmpty(), qPrintable(create.error));
         const auto relation = db->execute("CREATE TABLE " + source +
-            " (id int PRIMARY KEY, label text) WITH comment='owned source' AND default_time_to_live=600", {}, cancel);
+            " (tenant int, id int, label text, note int static, PRIMARY KEY (tenant,id))"
+            " WITH comment='owned source' AND default_time_to_live=600", {}, cancel);
         QVERIFY2(relation.error.isEmpty(), qPrintable(relation.error));
+        const auto inserted = db->execute("INSERT INTO " + source + " (tenant,id,label) VALUES (7,11,'visible')", {}, cancel);
+        QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
         auto view = table;
         view.kind = "view";
         view.object = view.name = "owned_view";
-        const auto createdView = db->execute("CREATE MATERIALIZED VIEW " + table.schema + "." + view.object +
-            " AS SELECT * FROM " + source + " WHERE id IS NOT NULL PRIMARY KEY (id)"
-            " WITH comment='owned view'", {}, cancel);
-        QVERIFY2(createdView.error.isEmpty(), qPrintable(createdView.error));
         const auto catalogNode = [&](const QString& category, const QString& target) {
             auto parent = table;
             parent.kind = category;
@@ -2257,9 +2257,70 @@ private slots:
             return CatalogNode{};
         };
         table = catalogNode("tables", table.object);
-        view = catalogNode("views", view.object);
         QVERIFY(!QUuid(table.key).isNull());
+        auto columns = table;
+        columns.kind = "columns";
+        const auto metadata = loadCatalog(*db, profile, columns, cancel);
+        QVERIFY2(metadata.error.isEmpty(), qPrintable(metadata.error));
+        auto folder = table;
+        folder.kind = "views";
+        folder.name = "物化视图";
+        folder.object.clear();
+        QVERIFY(nodeActions(folder, true, profile.driver).contains(NodeAction::NewCqlView));
+        CqlViewRequest request;
+        request.name = view.object;
+        request.source = table;
+        request.sourceColumns = metadata.nodes;
+        request.projection = {"tenant", "id", "label"};
+        request.keyColumns = {"label", "tenant", "id"};
+        request.partitionColumns = 2;
+        request.comment = "owned 'view' definition";
+        const auto sql = cqlViewSql(profile, folder, request);
+        QVERIFY(sql.contains("PRIMARY KEY ((\"label\", \"tenant\"), \"id\")"));
+        auto invalid = request;
+        invalid.projection << "note";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, cqlViewSql(profile, folder, invalid));
+        invalid = request;
+        invalid.keyColumns.removeLast();
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, cqlViewSql(profile, folder, invalid));
+        invalid = request;
+        invalid.source.key = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto staleSource = applyCqlView(profile, folder, invalid, cancel);
+        QVERIFY(staleSource.error.contains("对象已变化"));
+        const auto createdView = applyCqlView(profile, folder, request, cancel);
+        QVERIFY2(createdView.applied, qPrintable(createdView.error));
+        QVERIFY(!applyCqlView(profile, folder, request, cancel).applied);
+        view = catalogNode("views", view.object);
         QVERIFY(!QUuid(view.key).isNull());
+        const auto queryable = [&] {
+            try {
+                const auto selected = db->execute("SELECT id FROM " + view.schema + "." + view.object +
+                    " WHERE label='visible' AND tenant=7", {}, cancel);
+                return selected.error.isEmpty() && selected.rows.size() == 1 && selected.rows[0][0].toInt() == 11;
+            } catch (const std::exception&) {
+                return false;
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(queryable(), 20000);
+
+        auto original = readCatalogObjectDetails(*db, profile, view, cancel);
+        QVERIFY2(original.error.isEmpty(), qPrintable(original.error));
+        QVERIFY(nodeActions(view, true, profile.driver).contains(NodeAction::EditCqlView));
+        CqlViewRequest changes;
+        changes.previous = CqlViewOptions{original.settings.value("comment").toString(),
+                                          original.settings.value("gcGraceSeconds").toInt()};
+        changes.comment = "修改后的 '视图'\n注释";
+        changes.gcGraceSeconds = 432000;
+        const auto edited = applyCqlView(profile, view, changes, cancel);
+        QVERIFY2(edited.applied, qPrintable(edited.error));
+        const auto updated = readCatalogObjectDetails(*db, profile, view, cancel);
+        QVERIFY2(updated.error.isEmpty(), qPrintable(updated.error));
+        QCOMPARE(updated.settings.value("comment").toString(), changes.comment);
+        QCOMPARE(updated.settings.value("gcGraceSeconds").toInt(), 432000);
+        QCOMPARE(catalogNode("views", view.object).key, view.key);
+        QVERIFY(queryable());
+        const auto staleOptions = applyCqlView(profile, view, changes, cancel);
+        QVERIFY(staleOptions.error.contains("设置已变化"));
         for (const auto& node : {table, view}) {
             const auto actions = nodeActions(node, true, profile.driver);
             QVERIFY(actions.contains(NodeAction::ObjectProperties));

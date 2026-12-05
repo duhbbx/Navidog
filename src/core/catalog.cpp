@@ -348,6 +348,10 @@ CatalogResult loadCassandraCatalog(Database &db, DatabaseKind driver, const Cata
       node.comment = detail;
     if (kind == "table" || kind == "view")
       node.key = row.value(2).toString();
+    if (kind == "column") {
+      node.tableProperties.insert("cqlColumnKind", role);
+      node.tableProperties.insert("cqlColumnPosition", row.value(3));
+    }
     if (kind == "view" && (indexViews.contains(node.name) ||
         (!indexViewsComplete && node.name.endsWith("_index")))) {
       node.tableProperties.insert("indexStorageView", true);
