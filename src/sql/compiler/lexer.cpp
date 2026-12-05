@@ -410,7 +410,8 @@ public:
           }
         }
         if (i < s.size() && alpha(s[i])) {
-          if ((c.dialect == Dialect::QuestDb || c.dialect == Dialect::Tdengine) && s.substr(start, i - start)
+          if ((c.dialect == Dialect::QuestDb || c.dialect == Dialect::Tdengine ||
+               c.options.extension == SqlExtension::KwDb) && s.substr(start, i - start)
                                                   .find_first_not_of("0123456789") == std::string_view::npos) {
             while (i < s.size() && word(s[i])) ++i;
             emit(TokenKind::Duration, start);

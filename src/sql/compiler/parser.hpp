@@ -746,6 +746,7 @@ private:
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
   void createDdl(Statement &, DdlSyntax &);
   virtual bool createDialectDdl(Statement &, DdlSyntax &) { return false; }
+  virtual bool createDialectNamespace(DdlSyntax &) { return false; }
   virtual bool alterDialectDdl(Statement &, DdlSyntax &) { return false; }
   void alterDdl(Statement &, DdlSyntax &);
   void postgresPartitionSpec(DdlSyntax &);

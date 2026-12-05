@@ -3415,6 +3415,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       }
       if (ddl.tdengineSuperTable)
         for (const auto &tag : ddl.tdengineTags) table.columns.push_back(declaredColumn(tag, d->dialect));
+      if (ddl.kwDbTimeSeriesTable)
+        for (const auto &tag : ddl.kwDbTimeSeriesTable->tags) table.columns.push_back(declaredColumn(tag, d->dialect));
     } else if (!ddl.columns.empty()) {
       std::vector<ColumnDefinition> columns;
       for (std::size_t i = 0; i < ddl.columns.size(); ++i)

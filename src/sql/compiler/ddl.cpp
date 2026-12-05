@@ -1737,6 +1737,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.yugabyteIndexNonconcurrently = eat("NONCONCURRENTLY");
   }
   ifNotExists(d);
+  if (createDialectNamespace(d)) return;
   if (context_.dialect == Dialect::PostgreSQL &&
       ((usesCoreSqlGrammar(context_.options.extension) &&
         (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) ||

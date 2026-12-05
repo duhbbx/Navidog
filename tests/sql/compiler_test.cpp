@@ -490,6 +490,39 @@ void embeddedJavaFrontends() {
   const auto &binary = derby->model.types.get(read.expressions.at(read.projections.front().expression).sqlType);
   CHECK(binary.family == TypeFamily::VarBinary && binary.length == 80);
 }
+void domesticSqlFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::YashanDb;
+  const auto yashan = compile(Dialect::Oracle,
+      "CREATE TABLE telemetry (id INT, description VARCHAR2(32)) ORGANIZATION LSC "
+      "ORDER BY (id, description) NULLS LAST DESC SCOL DISABLE COMPACT TRANSFORM; "
+      "ALTER TABLE telemetry ENABLE COMPACT;", options);
+  success(*yashan);
+  const auto &storage = *yashan->model.at(0).ddl->yashanTable;
+  CHECK(storage.organization == YashanTableOrganization::Lsc);
+  CHECK(storage.sortColumns == (std::vector<std::string>{"ID", "DESCRIPTION"}));
+  CHECK(storage.sortDescending == true && storage.sortNullsFirst == false && storage.sortScol);
+  CHECK(storage.maintenance.size() == 2 && !storage.maintenance.front().enable);
+  const auto &change = yashan->model.at(1).ddl->yashanTable->maintenance.front();
+  CHECK(change.action == YashanMaintenance::Compact && change.enable);
+
+  options.extension = SqlExtension::KwDb;
+  const auto kw = compile(Dialect::PostgreSQL,
+      "CREATE TS DATABASE telemetry RETENTIONS 50 d PARTITION INTERVAL 2 day; "
+      "CREATE TABLE readings (ts TIMESTAMPTZ NOT NULL, value REAL) "
+      "TAGS (device_id INTEGER NOT NULL, station VARCHAR(64)) PRIMARY TAGS (device_id) RETENTIONS 30d WITH HASH(256); "
+      "SELECT station FROM readings WHERE device_id = $1;", options);
+  success(*kw);
+  const auto &database = *kw->model.at(0).ddl->kwDbTimeSeriesDatabase;
+  CHECK(database.retention->amount == 50 && database.retention->unit == KwDbRetentionUnit::Day);
+  CHECK(database.partitionInterval->amount == 2);
+  const auto &table = *kw->model.at(1).ddl->kwDbTimeSeriesTable;
+  CHECK(table.primaryTags == std::vector<std::string>{"device_id"});
+  CHECK(table.tags.size() == 2 && table.retention->amount == 30 && table.hashSize == 256);
+  CHECK(dumpModel(*kw).find("\"kwDbTimeSeriesTable\":") != std::string::npos);
+  const auto &read = kw->model.at(2);
+  CHECK(read.expressions.at(read.projections.front().expression).binding);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9836,6 +9869,7 @@ int main() {
       {"Ignite 2 cache options and Ignite 3 keys lower to IR", igniteSqlFrontends},
       {"Access and InterSystems preserve native query semantics in IR", accessAndInterSystemsFrontends},
       {"HSQLDB and Derby preserve column types, identity and CTAS mode in IR", embeddedJavaFrontends},
+      {"YashanDB storage and KWDB time-series layout survive AST lowering", domesticSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

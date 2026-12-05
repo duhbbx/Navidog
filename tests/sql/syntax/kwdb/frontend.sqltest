@@ -1,0 +1,95 @@
+catalog telemetry <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ NOT NULL, value DOUBLE PRECISION)
+TAGS (device_id INTEGER NOT NULL, station VARCHAR(64)) PRIMARY TAGS (device_id);
+SQL
+case create-time-series-database valid <<SQL
+CREATE TS DATABASE telemetry;
+SQL
+case ordinary-database valid <<SQL
+CREATE DATABASE devices;
+SQL
+case ts-database-if-not-exists valid <<SQL
+CREATE TS DATABASE IF NOT EXISTS telemetry;
+SQL
+case create-series-table valid <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ NOT NULL, value DOUBLE PRECISION)
+TAGS (device_id INTEGER NOT NULL, station VARCHAR(64)) PRIMARY TAGS (device_id);
+SQL
+case attributes-is-a-tag-alias valid <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMP NOT NULL, value DOUBLE PRECISION)
+ATTRIBUTES (device_id INTEGER NOT NULL, floor VARCHAR(64) NOT NULL) PRIMARY ATTRIBUTES (device_id, floor);
+SQL
+case retention-comment-and-hash valid <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMP(3) NOT NULL, value REAL)
+TAGS (device_id INTEGER NOT NULL) PRIMARY TAGS (device_id)
+RETENTIONS 30d COMMENT = 'Measurements retained for one month' WITH HASH(256);
+SQL
+case retention-with-spelled-unit valid <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ NOT NULL, value REAL)
+TAGS (device_id INTEGER NOT NULL) PRIMARY TAGS (device_id)
+RETENTIONS 2 week;
+SQL
+case permanent-data-retention valid <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ NOT NULL, value REAL)
+TAGS (device_id INTEGER NOT NULL) PRIMARY TAGS (device_id) RETENTIONS 0s;
+SQL
+case hash-range syntax-error InvalidQueryShape <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ NOT NULL, value DOUBLE PRECISION)
+TAGS (device_id INTEGER NOT NULL) PRIMARY TAGS (device_id) WITH HASH(0);
+SQL
+case primary-tags-are-required syntax-error <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ NOT NULL, value REAL)
+TAGS (device_id INTEGER NOT NULL);
+SQL
+case bad-retention-unit syntax-error InvalidQueryShape <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ NOT NULL, value REAL)
+TAGS (device_id INTEGER NOT NULL) PRIMARY TAGS(device_id) RETENTIONS 40secondsx;
+SQL
+case first-column-requires-timestamp semantic-error InvalidQueryShape <<SQL
+CREATE TABLE telemetry.readings (ts BIGINT NOT NULL, value REAL)
+TAGS (device_id INTEGER NOT NULL) PRIMARY TAGS (device_id);
+SQL
+case timestamp-must-be-nonnull semantic-error InvalidQueryShape <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ, value REAL)
+TAGS (device_id INTEGER NOT NULL) PRIMARY TAGS (device_id);
+SQL
+case data-column-is-required semantic-error InvalidQueryShape <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ NOT NULL)
+TAGS (device_id INTEGER NOT NULL) PRIMARY TAGS (device_id);
+SQL
+case primary-tags-must-exist semantic-error UnknownColumn <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ NOT NULL, value REAL)
+TAGS (device_id INTEGER NOT NULL) PRIMARY TAGS (from_data);
+SQL
+case primary-tags-nonnull semantic-error InvalidQueryShape <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMP NOT NULL, value REAL)
+TAGS (device_id INTEGER) PRIMARY TAGS (device_id);
+SQL
+case no-floating-primary-tags semantic-error InvalidQueryShape <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMP NOT NULL, value REAL)
+TAGS (device_id DOUBLE PRECISION NOT NULL) PRIMARY TAGS (device_id);
+SQL
+case tag-cannot-shadow-data-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ NOT NULL, station INTEGER)
+TAGS (station INTEGER NOT NULL) PRIMARY TAGS (station);
+SQL
+case primary-tags-with-limited-varchar semantic-error InvalidQueryShape <<SQL
+CREATE TABLE telemetry.readings (ts TIMESTAMPTZ NOT NULL, value REAL)
+TAGS (device_id VARCHAR(129) NOT NULL) PRIMARY TAGS (device_id);
+SQL
+case query-tag-bindings valid catalog=telemetry <<SQL
+SELECT station, AVG(value) FROM telemetry.readings WHERE device_id = $1 GROUP BY station;
+SQL
+case insert-tags-and-data valid catalog=telemetry <<SQL
+INSERT INTO telemetry.readings (ts, value, device_id, station)
+VALUES ('2026-12-05 00:00:00+00', 3.25, 7, 'North');
+SQL
+case tag-name-must-exist semantic-error UnknownColumn catalog=telemetry <<SQL
+SELECT missing FROM telemetry.readings;
+SQL
+case ts-database-with-physical-settings valid <<SQL
+CREATE TS DATABASE telemetry RETENTIONS 50 d PARTITION INTERVAL 2 day COMMENT = 'Sensor readings';
+SQL
+case ts-database-partition-must-be-positive syntax-error InvalidQueryShape <<SQL
+CREATE TS DATABASE telemetry PARTITION INTERVAL 0d;
+SQL

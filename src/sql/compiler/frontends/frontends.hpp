@@ -134,6 +134,16 @@ private:
   void materializedViewOptions(DdlSyntax &) override;
   void materializedViewQueryTail(DdlSyntax &) override;
 };
+class KwDbParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  void tableStorePrefix(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool createDialectNamespace(DdlSyntax &) override;
+  KwDbRetention retention();
+};
 class SpannerPostgresParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;
@@ -635,6 +645,15 @@ private:
   DmlGrammar dmlGrammar() const override;
   bool dialectExplainAhead() const override;
   Statement dialectExplain() override { return oceanBaseExplain(); }
+};
+class YashanParser final : public OracleParser {
+public:
+  using OracleParser::OracleParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool tableLayout(DdlSyntax &, bool altering);
 };
 class DamengParser final : public OracleParser {
 public:

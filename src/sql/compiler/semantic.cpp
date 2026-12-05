@@ -1842,6 +1842,89 @@ void validateSpannerPostgres(Compilation &c) {
                "Spanner ON CONFLICT DO UPDATE must assign every inserted column");
   }
 }
+void validateYashanTables(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind != StatementKind::Create || !query.ddl || !query.ddl->yashanTable) continue;
+    const auto &ddl = *query.ddl;
+    const auto &table = *ddl.yashanTable;
+    const auto report = [&](SourceRange origin, std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));
+    };
+    if (table.organization == YashanTableOrganization::Lsc && ddl.temporary)
+      report(table.organizationOrigin, "YashanDB temporary tables cannot use LSC storage");
+    if (table.organization && *table.organization != YashanTableOrganization::Lsc) {
+      if (!table.sortColumns.empty()) report(table.sortOrigin, "YashanDB table sorting requires LSC storage");
+      if (!table.maintenance.empty()) report(table.maintenance.front().origin, "YashanDB maintenance options require LSC storage");
+    }
+    std::set<std::string_view> columns, seen;
+    for (const auto &column : ddl.definitions) columns.insert(column.name);
+    for (std::size_t i = 0; i < table.sortColumns.size(); ++i) {
+      checkStop(c);
+      const auto &column = table.sortColumns[i];
+      const auto origin = table.sortColumnOrigins[i];
+      if (!seen.insert(column).second)
+        report(origin, "duplicate YashanDB sort column: " + column);
+      else if (!columns.empty() && !columns.count(column))
+        c.report(DiagnosticCode::UnknownColumn, origin, "unknown YashanDB sort column: " + column);
+    }
+  }
+}
+
+void validateKwDbTables(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind != StatementKind::Create || !query.ddl || !query.ddl->kwDbTimeSeriesTable) continue;
+    const auto &ddl = *query.ddl;
+    const auto &table = *ddl.kwDbTimeSeriesTable;
+    const auto report = [&](SourceRange origin, std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));
+    };
+    if (ddl.definitions.size() < 2)
+      report(table.origin, "KWDB time-series tables require a timestamp and another data column");
+    if (!ddl.definitions.empty()) {
+      const auto &time = ddl.definitions.front();
+      const auto type = resolveDeclaredType(time.type, c.model.sourceProfile()).type;
+      if (type.family != TypeFamily::Timestamp || type.arrayDimensions || time.nullable != false)
+        report(time.origin, "the first KWDB data column must be a non-null timestamp");
+    }
+    if (table.tags.size() > 128) report(table.origin, "KWDB permits at most 128 tags per table");
+    if (table.primaryTags.size() > 4) report(table.origin, "KWDB permits at most four primary tags per table");
+    std::set<std::string_view> columns, seen;
+    for (const auto &column : ddl.definitions) columns.insert(column.name);
+    using Column = BasicColumnSpec<std::string, std::vector<std::string>>;
+    std::map<std::string_view, const Column *> tags;
+    for (const auto &tag : table.tags) {
+      checkStop(c);
+      if (columns.count(tag.name) || !tags.emplace(tag.name, &tag).second)
+        report(tag.origin, "duplicate KWDB data or tag column: " + tag.name);
+      const auto type = resolveDeclaredType(tag.type, c.model.sourceProfile()).type;
+      const auto name = asciiUpper(tag.type.name.back());
+      if (type.family == TypeFamily::Timestamp || type.arrayDimensions || name == "NVARCHAR" || name == "GEOMETRY")
+        report(tag.origin, "this data type is unavailable for KWDB tags: " + name);
+    }
+    for (std::size_t i = 0; i < table.primaryTags.size(); ++i) {
+      checkStop(c);
+      const auto &name = table.primaryTags[i];
+      const auto origin = table.primaryTagOrigins[i];
+      const auto tag = tags.find(name);
+      if (!seen.insert(name).second) {
+        report(origin, "duplicate KWDB primary tag: " + name);
+      } else if (tag == tags.end()) {
+        c.report(DiagnosticCode::UnknownColumn, origin, "unknown KWDB primary tag: " + name);
+      } else {
+        const auto type = resolveDeclaredType(tag->second->type, c.model.sourceProfile()).type;
+        if (tag->second->nullable != false)
+          report(origin, "KWDB primary tags must be declared NOT NULL");
+        if (type.family == TypeFamily::Floating || type.family == TypeFamily::VarBinary)
+          report(origin, "floating-point and variable binary types are unavailable for KWDB primary tags");
+        if (type.family == TypeFamily::VarCharacter && type.length && *type.length > 128)
+          report(origin, "KWDB variable character primary tags permit at most 128 bytes");
+      }
+    }
+  }
+}
+
 void validateEmbeddedJavaTables(Compilation &c) {
   const bool derby = c.dialect == Dialect::Derby;
   for (const auto &query : c.model.queries) {
@@ -2251,6 +2334,8 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (c.dialect == Dialect::Tdengine) validateTdengine(c);
   if (isIgniteSql(c.dialect)) validateIgniteTables(c);
   if (isEmbeddedJavaSql(c.dialect)) validateEmbeddedJavaTables(c);
+  if (c.options.extension == SqlExtension::YashanDb) validateYashanTables(c);
+  if (c.options.extension == SqlExtension::KwDb) validateKwDbTables(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   if (c.options.extension == SqlExtension::RisingWave)

@@ -74,6 +74,8 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.tdengineSubtable)
     work.insert(work.end(), d.tdengineSubtable->values.begin(), d.tdengineSubtable->values.end());
   for (const auto &tag : d.tdengineTags) column(tag);
+  if (d.kwDbTimeSeriesTable)
+    for (const auto &tag : d.kwDbTimeSeriesTable->tags) column(tag);
   if (d.mppLayout) work.push_back(d.mppLayout->segmentation);
   if (d.risingWaveWatermark) work.push_back(d.risingWaveWatermark->expression);
   if (d.phoenixLayout)
@@ -755,6 +757,30 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     table.colocationOrigins = source.colocationOrigins;
     if (source.zone) table.zone = name(*source.zone);
     table.storageProfile = source.storageProfile;
+  }
+  if (in.yashanTable) {
+    const auto &source = *in.yashanTable;
+    auto &table = out.yashanTable.emplace();
+    table.organization = source.organization;
+    table.organizationOrigin = source.organizationOrigin;
+    for (const auto &key : source.sortColumns) table.sortColumns.push_back(name(key));
+    table.sortColumnOrigins = source.sortColumnOrigins;
+    table.sortDescending = source.sortDescending;
+    table.sortNullsFirst = source.sortNullsFirst;
+    table.sortScol = source.sortScol;
+    table.sortOrigin = source.sortOrigin;
+    table.maintenance = source.maintenance;
+  }
+  out.kwDbTimeSeriesDatabase = in.kwDbTimeSeriesDatabase;
+  if (in.kwDbTimeSeriesTable) {
+    const auto &source = *in.kwDbTimeSeriesTable;
+    auto &table = out.kwDbTimeSeriesTable.emplace();
+    for (const auto &tag : source.tags) table.tags.push_back(column(tag));
+    for (const auto &tag : source.primaryTags) table.primaryTags.push_back(name(tag));
+    table.primaryTagOrigins = source.primaryTagOrigins;
+    table.retention = source.retention;
+    table.hashSize = source.hashSize;
+    table.origin = source.origin;
   }
   out.hsqlTableStorage = in.hsqlTableStorage;
   out.informixNoLog = in.informixNoLog;

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,162 条用例全部通过**，本批新增 47 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,203 条用例全部通过**，本批新增 41 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -26,6 +26,7 @@
 | 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；已对照 2.17.0 和 3.1.0。 | 补 Ignite 3 分布区 DDL、两代产品的索引选项和复杂写入语句。 |
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
 | 16 | HSQLDB、Apache Derby | 两个独立前端已接入并对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 会话临时表、游标和锁定读。 |
+| 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
 
 ## 待接入的 SQL 前端
 
@@ -42,7 +43,8 @@
 | 已接入基础 | Apache Ignite 2／3 | 待覆盖项见第 14 项和各产品的用例统计。 |
 | 已接入基础 | Access、InterSystems IRIS／Caché | 待覆盖项见第 15 项和各产品的用例统计。 |
 | 已接入基础 | HSQLDB、Apache Derby | 待覆盖项见第 16 项和各产品的用例统计。 |
-| 待接入 | TDSQL、GoldenDB、GBase 8a／8s、HighGo、Vastbase、YashanDB、KWDB、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
+| 已接入基础 | 崖山 YashanDB Oracle 兼容、KWDB | 待覆盖项见第 17 项和各产品的用例统计。 |
+| 待接入 | TDSQL、GoldenDB、GBase 8a／8s、HighGo、Vastbase、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
 | 待接入 | IoTDB 树模型 | 补树路径、通配符和 SELECT。 |
@@ -108,6 +110,8 @@
 | InterSystems Caché | 7 | DISTINCT BY、TOP、%NOLOCK、前缀和包含谓词，保留独立连接与编译身份 |
 | HSQLDB | 24 | MEMORY/CACHED/TEXT、IDENTITY、SELECT LIMIT/TOP、ANSI 分页、EXPLAIN 以及带数据和空表 CTAS |
 | Apache Derby | 23 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列和 FOR BIT DATA |
+| 崖山 YashanDB | 17 | Oracle 兼容查询、HEAP/TAC/LSC、LSC 排序、MCOL 和维护操作 |
+| KWDB | 24 | 时序库、分区间隔、标签、主标签、表保留期、哈希设置及跨语句字段绑定 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -138,6 +142,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · 新增崖山 YashanDB 与 KWDB。崖山的 IR 保留三种表存储类型、LSC 排序键、NULLS 顺序、SCOL 与维护选项。崖山 23.4.7.100 对照了表类型、排序字段、COMPACT、MCOL 和不允许的组合。KWDB 的 IR 保留时序数据库、分区间隔、时序标签、主标签、生命周期和哈希大小，主标签校验涉及非空、字段存在与类型。新增 41 条本地回归。KWDB 的验收依据产品文档，容器镜像下载未完成，服务端对照待做。 [YashanDB CREATE TABLE](https://doc.yashandb.com/yashandb/23.4/zh/All-Manuals/Development-Guide/SQL-Reference-Manual/SQL-Statements/CREATE-TABLE.html) [KWDB 时序表](https://doc.kaiwudb.com/template_version/pc/doc/v3.2.1/sql-reference/ddl/ts-db/ts-table.html)
 
 - 2026-12-05 · 新增 HSQLDB 和 Apache Derby。HSQLDB 的表存储模式、前置 LIMIT、分页和 CTAS 数据标志写入 IR。Derby 强制 CTAS 使用 WITH NO DATA，绑定输出列名与宽度，保留 FOR BIT DATA、自动编号的起始值、步长和循环，跨语句保留直接投影的列类型。HSQLDB 2.7.4 和 Derby 10.17.1.0 使用临时嵌入库对照执行了分页、建表、类型和预期失败。新增 47 条本地用例。 [HyperSQL 数据访问](https://hsqldb.org/doc/2.0/guide/dataaccess-chapt.html) [Derby CREATE TABLE](https://db.apache.org/derby/docs/10.17/ref/rrefsqlj24513.html)
 

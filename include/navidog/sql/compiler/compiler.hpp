@@ -128,7 +128,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -140,7 +140,8 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::Turso:
   case SqlExtension::CloudflareD1:
   case SqlExtension::Rqlite:
-  case SqlExtension::Cloudberry: return true;
+  case SqlExtension::Cloudberry:
+  case SqlExtension::KwDb: return true;
   default: return false;
   }
 }
@@ -165,7 +166,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres ||
          profile.dialect == Dialect::Access || isInterSystemsSql(profile.dialect) || isEmbeddedJavaSql(profile.dialect) ||
          profile.extension == SqlExtension::Cloudberry || profile.extension == SqlExtension::RisingWave ||
-         profile.extension == SqlExtension::Materialize;
+         profile.extension == SqlExtension::Materialize || profile.extension == SqlExtension::YashanDb ||
+         profile.extension == SqlExtension::KwDb;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -3434,7 +3436,45 @@ template <class Name> struct BasicIgniteTable {
   std::optional<std::string> storageProfile;
 };
 enum class HsqlTableStorage { Memory, Cached, Text };
+enum class YashanTableOrganization { Heap, Tac, Lsc };
+enum class YashanMaintenance { Transform, Compact, BuildAc, Mcol };
+struct YashanMaintenanceOption {
+  YashanMaintenance action;
+  bool enable;
+  SourceRange origin;
+};
+template <class Name> struct BasicYashanTable {
+  std::optional<YashanTableOrganization> organization;
+  SourceRange organizationOrigin;
+  std::vector<Name> sortColumns;
+  std::vector<SourceRange> sortColumnOrigins;
+  std::optional<bool> sortDescending, sortNullsFirst;
+  bool sortScol = false;
+  SourceRange sortOrigin;
+  std::vector<YashanMaintenanceOption> maintenance;
+};
+enum class KwDbRetentionUnit { Second, Minute, Hour, Day, Week, Month, Year };
+struct KwDbRetention {
+  std::uint64_t amount;
+  KwDbRetentionUnit unit;
+  SourceRange origin;
+};
+struct KwDbTimeSeriesDatabase {
+  std::optional<KwDbRetention> retention, partitionInterval;
+  SourceRange origin;
+};
+template <class Name, class Qualified> struct BasicKwDbTimeSeriesTable {
+  std::vector<BasicColumnSpec<Name, Qualified>> tags;
+  std::vector<Name> primaryTags;
+  std::vector<SourceRange> primaryTagOrigins;
+  std::optional<KwDbRetention> retention;
+  std::optional<std::uint64_t> hashSize;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicYashanTable<Name>> yashanTable;
+  std::optional<KwDbTimeSeriesDatabase> kwDbTimeSeriesDatabase;
+  std::optional<BasicKwDbTimeSeriesTable<Name, Qualified>> kwDbTimeSeriesTable;
   std::optional<HsqlTableStorage> hsqlTableStorage;
   std::optional<BasicIgniteTable<Name>> igniteTable;
   bool tdengineSuperTable = false;

@@ -1631,6 +1631,79 @@ public:
       key("teradataMultiset");
       out << (*d.teradataMultiset ? "true" : "false");
     }
+    if (d.yashanTable) {
+      const auto &table = *d.yashanTable;
+      key("yashanTable");
+      out << "{\"organization\":";
+      if (table.organization) {
+        constexpr const char *names[]{"HEAP", "TAC", "LSC"};
+        value(std::string(names[static_cast<std::size_t>(*table.organization)]));
+      } else out << "null";
+      key("sortColumns");
+      list(table.sortColumns);
+      key("sortDescending");
+      value(table.sortDescending);
+      key("sortNullsFirst");
+      value(table.sortNullsFirst);
+      key("sortScol");
+      value(table.sortScol);
+      key("maintenance");
+      out << '[';
+      for (std::size_t i = 0; i < table.maintenance.size(); ++i) {
+        if (i) out << ',';
+        const auto &option = table.maintenance[i];
+        constexpr const char *actions[]{"TRANSFORM", "COMPACT", "BUILD AC", "MCOL"};
+        out << "{\"action\":";
+        value(std::string(actions[static_cast<std::size_t>(option.action)]));
+        key("enable");
+        value(option.enable);
+        key("range");
+        range(option.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
+    const auto duration = [&](const char *label, const std::optional<KwDbRetention> &spec) {
+      if (!spec) return;
+      constexpr const char *units[]{"second", "minute", "hour", "day", "week", "month", "year"};
+      key(label);
+      out << "{\"amount\":" << spec->amount;
+      key("unit");
+      value(std::string(units[static_cast<std::size_t>(spec->unit)]));
+      key("range");
+      range(spec->origin);
+      out << '}';
+    };
+    if (d.kwDbTimeSeriesDatabase) {
+      const auto &database = *d.kwDbTimeSeriesDatabase;
+      key("kwDbTimeSeriesDatabase");
+      out << "{\"range\":";
+      range(database.origin);
+      duration("retention", database.retention);
+      duration("partitionInterval", database.partitionInterval);
+      out << '}';
+    }
+    if (d.kwDbTimeSeriesTable) {
+      const auto &table = *d.kwDbTimeSeriesTable;
+      key("kwDbTimeSeriesTable");
+      out << "{\"range\":";
+      range(table.origin);
+      key("tags");
+      out << '[';
+      for (std::size_t i = 0; i < table.tags.size(); ++i) {
+        if (i) out << ',';
+        column(table.tags[i]);
+      }
+      out << ']';
+      key("primaryTags");
+      list(table.primaryTags);
+      if (table.hashSize) {
+        key("hashSize");
+        out << *table.hashSize;
+      }
+      duration("retention", table.retention);
+      out << '}';
+    }
     if (d.hsqlTableStorage) {
       key("hsqlTableStorage");
       const auto storage = *d.hsqlTableStorage;
