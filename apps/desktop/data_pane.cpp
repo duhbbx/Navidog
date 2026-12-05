@@ -13,6 +13,7 @@
 #include <QLabel>
 #include <QColor>
 #include <QFont>
+#include <QFontDatabase>
 #include <QStyledItemDelegate>
 #include <QMenu>
 #include "message_dialog.hpp"
@@ -66,8 +67,9 @@ QVector<navidog::DataSortTerm> selectedOrder(const navidog::DataPageRequest& req
 
 class DataCriteriaDialog final : public navidog::ui::Dialog {
 public:
-    DataCriteriaDialog(const navidog::TableDefinition& schema, navidog::DataPageRequest request, QWidget* parent)
-        : Dialog(parent), request_(std::move(request)) {
+    DataCriteriaDialog(const navidog::TableDefinition& schema, navidog::DataPageRequest request,
+                       navidog::DatabaseKind driver, QWidget* parent)
+        : Dialog(parent), request_(std::move(request)), driver_(driver) {
         namespace ui = navidog::ui;
         using Icon = ui::QuickActionIcon;
         for (const auto& field : schema.columns)
@@ -94,11 +96,35 @@ public:
         mode_->addItems({"满足所有条件（AND）", "满足任一条件（OR）"});
         mode_->setCurrentIndex(request_.matchAny ? 1 : 0);
         filterHeader->addWidget(mode_);
+        auto* whereMode = new ui::CheckBox("自定义 WHERE");
+        whereMode->setObjectName("useCustomDataWhere");
+        whereMode_ = whereMode;
+        filterHeader->addWidget(whereMode_);
         layout->addLayout(filterHeader);
+        auto* guidedWidget = new QWidget;
+        auto* guided = new QVBoxLayout(guidedWidget);
+        guided->setContentsMargins(0, 0, 0, 0);
         filterRows_ = new QVBoxLayout;
-        layout->addLayout(filterRows_);
+        guided->addLayout(filterRows_);
         addFilter_ = new ui::Button("添加条件", "addDataCondition", Icon::Add);
-        layout->addWidget(addFilter_, 0, Qt::AlignLeft);
+        guided->addWidget(addFilter_, 0, Qt::AlignLeft);
+        layout->addWidget(guidedWidget);
+        where_ = new ui::MultiLineInput;
+        where_->setObjectName("customDataWhere");
+        where_->setAccessibleName("自定义 WHERE 条件");
+        where_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        where_->setPlaceholderText("例如 status = 'active' AND qty > 0");
+        where_->setPlainText(request_.filterExpression);
+        where_->setFixedHeight(120);
+        layout->addWidget(where_);
+        const auto switchMode = [this, guidedWidget](bool raw) {
+            guidedWidget->setVisible(!raw);
+            mode_->setVisible(!raw);
+            where_->setVisible(raw);
+        };
+        connect(whereMode_, &QCheckBox::toggled, this, switchMode);
+        whereMode_->setChecked(!request_.filterExpression.isEmpty());
+        switchMode(whereMode_->isChecked());
 
         auto* sortHeading = new QLabel("排序优先级");
         sortHeading->setContentsMargins(0, 8, 0, 0);
@@ -138,6 +164,8 @@ public:
             for (const auto& row : sorts_) delete row.widget;
             filters_.clear();
             sorts_.clear();
+            where_->clear();
+            whereMode_->setChecked(false);
             updateButtons();
         });
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -155,10 +183,13 @@ private:
         QLineEdit* value;
     };
     navidog::DataPageRequest request_;
+    navidog::DatabaseKind driver_;
     QStringList fields_;
     QVBoxLayout *filterRows_, *sortRows_;
     QToolButton *addFilter_, *addSort_;
     navidog::ui::Select* mode_;
+    QCheckBox* whereMode_;
+    QPlainTextEdit* where_;
     QLabel* feedback_;
     QVector<Rule> filters_, sorts_;
 
@@ -268,9 +299,19 @@ private:
         QVector<navidog::DataSortTerm> order;
         QSet<QString> sorted;
         const auto notify = [this](const QString& message) { feedback_->setText(message); feedback_->show(); };
+        QString expression;
+        if (whereMode_->isChecked()) {
+            try {
+                expression = navidog::dataWhereExpression(driver_, where_->toPlainText());
+            } catch (const std::exception& error) {
+                notify(QString::fromUtf8(error.what()));
+                where_->setFocus();
+                return;
+            }
+        }
         for (const auto& filter : filters_) {
             const auto name = filter.field->currentData().toString();
-            if (!fields_.contains(name)) {
+            if (expression.isEmpty() && !fields_.contains(name)) {
                 notify("筛选条件中有字段已不存在，请重新选择。");
                 return;
             }
@@ -287,6 +328,7 @@ private:
             order << navidog::DataSortTerm{name, sort.op->currentIndex() == 1};
         }
         request_.filters = std::move(filters);
+        request_.filterExpression = std::move(expression);
         request_.order = std::move(order);
         request_.matchAny = mode_->currentIndex() == 1;
         request_.filterColumn = request_.sortColumn = -1;
@@ -563,7 +605,7 @@ void DataPane::updateActions() {
     first->setEnabled(!busy_ && loaded && !dirty && page.request.offset > 0);
     previous->setEnabled(!busy_ && !dirty && !history_.isEmpty());
     next->setEnabled(!busy_ && loaded && !dirty && page.hasMore && !page.result.truncated);
-    const bool basicFilter = canFilter && page.request.filters.isEmpty();
+    const bool basicFilter = canFilter && page.request.filters.isEmpty() && page.request.filterExpression.isEmpty();
     const bool basicSort = canFilter && page.request.order.isEmpty();
     filterColumn->setEnabled(basicFilter);
     filterOp->setEnabled(basicFilter);
@@ -574,7 +616,8 @@ void DataPane::updateActions() {
     pageSize->setEnabled(canFilter);
     apply->setEnabled(basicFilter || basicSort);
     advancedCriteria_->setEnabled(!busy_ && !page.schema.columns.isEmpty());
-    advancedCriteria_->setToolTip((page.request.filters.isEmpty() && page.request.order.isEmpty())
+    advancedCriteria_->setToolTip((page.request.filters.isEmpty() && page.request.order.isEmpty() &&
+                                   page.request.filterExpression.isEmpty())
         ? QString("设置多条筛选条件和排序优先级") : QString("已应用高级条件。点击查看或修改。"));
     grid->setEnabled(!busy_);
     if (loaded)
@@ -814,6 +857,7 @@ QJsonObject DataPane::viewSettings() const {
             {"sortColumn", request.sortColumn},
             {"descending", request.descending},
             {"filterTerms", filters},
+            {"filterExpression", request.filterExpression},
             {"sortTerms", order},
             {"matchAny", request.matchAny},
             {"pageSize", request.pageSize}};
@@ -830,6 +874,7 @@ void readViewSettings(navidog::DataPageRequest& request, const QJsonObject& view
     request.descending = view["descending"].toBool();
     request.pageSize = qBound(1, view["pageSize"].toInt(100), 1000);
     request.matchAny = view["matchAny"].toBool();
+    request.filterExpression = view["filterExpression"].toString();
     request.filters.clear();
     for (const auto& entry : view["filterTerms"].toArray()) {
         const auto term = entry.toObject();
@@ -858,7 +903,7 @@ void DataPane::openSavedView(const QJsonObject& settings) {
 void DataPane::editDataCriteria() {
     if (busy_ || page.schema.columns.isEmpty())
         return;
-    DataCriteriaDialog dialog(page.schema, controlsRequest(), this);
+    DataCriteriaDialog dialog(page.schema, controlsRequest(), driver_, this);
     if (dialog.exec() == QDialog::Accepted && confirmDiscard())
         queue(dialog.request(), {});
 }
@@ -947,7 +992,7 @@ navidog::DataPageRequest DataPane::controlsRequest() const {
     if (!loaded) return request;
     if (pageSize->currentIndex() >= 0)
         request.pageSize = pageSize->currentData().toInt();
-    if (request.filters.isEmpty()) {
+    if (request.filters.isEmpty() && request.filterExpression.isEmpty()) {
         request.filterColumn = filterColumn->currentData().toInt();
         request.filter = static_cast<Filter>(filterOp->currentData().toInt());
         request.filterValue = filterValue->text();
@@ -984,6 +1029,7 @@ void DataPane::invalidateTable(const QString &replacementName) {
         page.request.filterColumn=page.request.sortColumn=-1;
         page.request.filter=navidog::DataFilter::None;page.request.filterValue.clear();page.request.descending=false;
         page.request.filters.clear();
+        page.request.filterExpression.clear();
         page.request.order.clear();
         page.request.matchAny = false;
     }

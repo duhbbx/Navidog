@@ -26,6 +26,7 @@ struct DataPageRequest {
     bool descending=false, refreshSchema=false;
     QVector<QVariant> afterKey;
     QVector<DataFilterTerm> filters;
+    QString filterExpression;
     QVector<DataSortTerm> order;
     bool matchAny = false;
 };
@@ -50,6 +51,7 @@ struct DataCommitResult {
     bool cancelled=false,rolledBack=false,commitUnknown=false;
 };
 bool supportsDataEditing(DatabaseKind);
+QString dataWhereExpression(DatabaseKind, const QString&);
 QVector<int> primaryKeyColumns(const TableDefinition&);
 class DataPageReader {
 public:

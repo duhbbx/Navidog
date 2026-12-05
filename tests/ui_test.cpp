@@ -10802,6 +10802,30 @@ a
         QTRY_VERIFY(restored.isLoaded());
         QCOMPARE(restored.cachedRows().rows, pane.cachedRows().rows);
         QCOMPARE(restored.viewSettings(), settings);
+
+        QSignalSpy refiltered(&restored, &DataPane::operationFinished);
+        auto* restoredOptions = restored.findChild<QToolButton*>("editDataCriteria");
+        bool rawApplied = false;
+        QTimer::singleShot(0, &restored, [&] {
+            auto* dialog = restored.findChild<QDialog*>("dataCriteriaDialog");
+            if (!dialog) return;
+            const auto close = qScopeGuard([&] { if (!rawApplied) dialog->reject(); });
+            auto* mode = dialog->findChild<QCheckBox*>("useCustomDataWhere");
+            QVERIFY(mode);
+            mode->setChecked(true);
+            auto* expression = dialog->findChild<QPlainTextEdit*>("customDataWhere");
+            QVERIFY(expression);
+            QVERIFY(expression->isVisible());
+            expression->setPlainText("WHERE id = 2");
+            dialog->findChild<QPushButton*>("applyDataCriteria")->click();
+            rawApplied = dialog->result() == QDialog::Accepted;
+        });
+        restoredOptions->click();
+        QVERIFY(rawApplied);
+        QTRY_COMPARE(refiltered.count(), 1);
+        QCOMPARE(restored.cachedRows().rows.size(), 1);
+        QCOMPARE(restored.cachedRows().rows[0][0].toInt(), 2);
+        QCOMPARE(restored.viewSettings()["filterExpression"].toString(), QString("id = 2"));
     }
 
     void dataPaneObjectToolsStayScopedToItsTable() {

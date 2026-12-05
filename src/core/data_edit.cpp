@@ -1,4 +1,6 @@
 #include "navidog/data_edit.hpp"
+#include "navidog/database_sql.hpp"
+#include "navidog/sql.hpp"
 #include <algorithm>
 #include <QElapsedTimer>
 #include <QScopeGuard>
@@ -194,6 +196,49 @@ QString sqlServerPageSql(const QStringList& columns, const QString& from, const 
         " ORDER BY " + alias;
 }
 }
+QString dataWhereExpression(DatabaseKind kind, const QString& input) {
+    const auto bytes = input.trimmed().toUtf8();
+    if (bytes.isEmpty() || bytes.size() > 4096 || bytes.contains('\0'))
+        fail("请输入一条不超过 4096 字节的 WHERE 条件");
+    const auto dialect = scriptDialect(kind);
+    if (dialect == sql::Dialect::MySQL && bytes.contains('\\'))
+        fail("自定义条件中的引号请使用 SQL 双单引号转义");
+    const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
+    const auto lexed = sql::lex(source, dialect);
+    if (!lexed.diagnostics.empty() || lexed.tokens.empty())
+        fail("WHERE 条件中的引号或表达式不完整");
+    const auto tokenText = [&](const auto& token) {
+        return QString::fromUtf8(bytes.constData() + token.begin, int(token.end - token.begin));
+    };
+    const auto& first = lexed.tokens.front();
+    const bool leadingWhere = first.kind == sql::TokenKind::Word &&
+        tokenText(first).compare("WHERE", Qt::CaseInsensitive) == 0;
+    const auto offset = leadingWhere ? first.end : 0;
+    static const QSet<QString> statementWords{
+        "SELECT", "WITH", "UNION", "INTERSECT", "EXCEPT", "INTO", "OUTFILE", "DUMPFILE",
+        "INSERT", "UPDATE", "DELETE", "MERGE", "RETURNING", "CREATE", "ALTER", "DROP", "TRUNCATE",
+        "COMMIT", "ROLLBACK", "CALL", "EXEC", "EXECUTE", "GRANT", "REVOKE", "SET", "VALUES"
+    };
+    int depth = 0;
+    for (std::size_t i = leadingWhere ? 1 : 0; i < lexed.tokens.size(); ++i) {
+        const auto& token = lexed.tokens[i];
+        const auto word = tokenText(token);
+        if (token.kind == sql::TokenKind::Comment ||
+            (token.kind == sql::TokenKind::Word && statementWords.contains(word.toUpper())))
+            fail("自定义 WHERE 只接受一条条件表达式");
+        if (token.kind != sql::TokenKind::Symbol)
+            continue;
+        if (word == ";" || word == "?" || word == ":" || word == "$" || word == "@")
+            fail("WHERE 条件不能包含语句分隔符或参数占位符");
+        if (word == "(") ++depth;
+        if (word == ")" && --depth < 0) fail("WHERE 条件中的括号未配对");
+    }
+    const auto expression = QString::fromUtf8(bytes.constData() + offset, int(bytes.size() - offset)).trimmed();
+    if (depth != 0 || expression.isEmpty())
+        fail("WHERE 条件不完整");
+    return expression;
+}
+
 bool supportsDataEditing(DatabaseKind kind) {
     return kind == K::SQLite || kind == K::DuckDb || usesNativePostgres(kind) ||
         mysqlEditing(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
@@ -301,7 +346,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         auto select=columns;if(versioned)select<<"xmin::text";
         if (request.filters.size() > maxDataFilterTerms)
             fail("筛选条件数量超出上限");
-        if (!request.filters.isEmpty()) {
+        if (!request.filterExpression.isEmpty()) {
+            predicates << "(" + dataWhereExpression(k, request.filterExpression) + ")";
+        } else if (!request.filters.isEmpty()) {
             QStringList filters;
             for (const auto& filter : request.filters) {
                 const auto field = dataColumn(out.schema, filter.column);

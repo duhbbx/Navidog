@@ -5215,6 +5215,15 @@ private slots:
         request.filters[1].column = "missing";
         const auto missing = reader.read(profile, request, token);
         QVERIFY(missing.error.contains("missing"));
+        request.filterExpression = "WHERE id = 4 OR (label = 'missing; label')";
+        const auto custom = reader.read(profile, request, token);
+        QVERIFY2(custom.error.isEmpty(), qPrintable(custom.error));
+        QCOMPARE(custom.result.rows.size(), 1);
+        QCOMPARE(custom.result.rows[0][0].toInt(), 4);
+        request.filterExpression = "id = 4); SELECT 1";
+        QVERIFY(!reader.read(profile, request, token).error.isEmpty());
+        request.filterExpression = "id = ?";
+        QVERIFY(!reader.read(profile, request, token).error.isEmpty());
     }
 
     void cachedDataReaderPaginatesStableDescendingOrderAndReloadsStructure() {
