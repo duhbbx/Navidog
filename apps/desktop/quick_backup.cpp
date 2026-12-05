@@ -249,17 +249,18 @@ QString restorePostgres(const navidog::ConnectionProfile& profile, const QString
 void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& node, bool withData) {
     if (!quickBackup_.isEmpty()) { status_->setText("已有一项备份或转储正在运行"); return; }
     auto target = databaseToolProfile(id, node);
-    if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema")) return;
+    if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema", withData)) return;
     const bool cql = navidog::isCqlFamily(target->driver);
     if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::Oracle ||
         target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird ||
         target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::ClickHouse || cql) {
-        if (withData || target->http.enabled) return;
+        if (target->http.enabled) return;
         if (target->driver == DatabaseKind::Db2 && target->readOnly) {
             showError("无法导出 Db2 Schema", "Db2 使用服务端临时目录结果，需要允许生成和清理结构导出记录的连接。");
             return;
         }
-        const QString subject = cql ? "键空间结构" : target->driver == DatabaseKind::Oracle ? "Oracle Schema 结构"
+        const QString subject = cql ? "键空间结构" : target->driver == DatabaseKind::Oracle ?
+              (withData ? "Oracle Schema 结构和数据" : "Oracle Schema 结构")
             : target->driver == DatabaseKind::DuckDb ? "DuckDB Schema 结构"
             : target->driver == DatabaseKind::Firebird ? "Firebird 数据库结构"
              : target->driver == DatabaseKind::Db2 ? "Db2 Schema 结构"
@@ -269,8 +270,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             navidog::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
             subject, cql ? "CQL 文件 (*.cql)" : "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
         if (!destination.isEmpty())
-            startBackupOperation([profile = *target, node, destination](const navidog::TaskContext& task) {
-                if (profile.driver == DatabaseKind::Oracle) return navidog::exportOracleSchemaSql(profile, node, destination, task);
+            startBackupOperation([profile = *target, node, destination, withData](const navidog::TaskContext& task) {
+                if (profile.driver == DatabaseKind::Oracle) return navidog::exportOracleSchemaSql(profile, node, destination, task, withData);
                 if (profile.driver == DatabaseKind::DuckDb) return navidog::exportDuckDbSchemaSql(profile, node, destination, task);
                 if (profile.driver == DatabaseKind::Firebird) return navidog::exportFirebirdSchemaSql(profile, node, destination, task);
                 if (profile.driver == DatabaseKind::Db2) return navidog::exportDb2SchemaSql(profile, node, destination, task);

@@ -31,6 +31,7 @@
 #include <QSignalBlocker>
 #include <QPushButton>
 #include <QTimer>
+#include <QScrollArea>
 #include <algorithm>
 SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profile,
                                        const navidog::CatalogNode &node, bool existing, bool asTab) {
@@ -446,6 +447,9 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
         } else if (property == Change::SetMaterializedViewRewrite) {
             choice->addItem("启用", "Y");
             choice->addItem("禁用", "N");
+        } else if (property == Change::SetMaterializedViewLogging) {
+            choice->addItem("记录日志", "LOGGING");
+            choice->addItem("最少日志", "NOLOGGING");
         }
         if (choice->count()) {
             inputs->setCurrentWidget(choice);
@@ -456,6 +460,7 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
         } else {
             inputs->setCurrentWidget(name);
             name->setText(prior);
+            name->setPlaceholderText(property == Change::SetMaterializedViewParallel ? "正整数或 DEFAULT" : QString{});
         }
         rebuild();
     };
@@ -623,7 +628,109 @@ void MainWindow::dropSource(QTreeWidgetItem* item) {
     if (item) changeObject(item->data(0, Qt::UserRole).toString(),
         item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>(), navidog::CatalogObjectChange::Drop);
 }
-void MainWindow::callSource(SourcePane* pane){if(tabs_->indexOf(pane)<0 || !pane->run->isEnabled())return;auto n=pane->baseline.node;if(navidog::isSourceRelation(n.kind)){QTreeWidgetItem item;item.setData(0,Qt::UserRole,pane->profileId);item.setData(0,Qt::UserRole+2,QVariant::fromValue(n));openObject(&item,false);return;}try{auto sql=navidog::sourceCallSql(pane->profile,pane->baseline);newQuery(sql,pane->profileId,pane->database,navidog::WorkspaceTabKind::Query,pane->node.schema);}catch(const std::exception& e){showError("无法生成调用 SQL",QString::fromUtf8(e.what()));}
+namespace {
+QString prepareOracleCall(QWidget* parent, const navidog::ConnectionProfile& profile,
+                          const navidog::SourceDefinition& routine) {
+    namespace ui = navidog::ui;
+    ui::Dialog dialog(parent);
+    dialog.setObjectName("oracleRoutineCall");
+    dialog.setWindowTitle(QString("调用 %1.%2").arg(routine.node.schema, routine.node.object));
+    dialog.resize(730, 550);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* note = new QLabel("填写 SQL 值或表达式。文本值使用单引号，留空传入 NULL。");
+    note->setWordWrap(true);
+    layout->addWidget(note);
+
+    auto* form = new QWidget;
+    auto* fields = new QFormLayout(form);
+    fields->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    QHash<int, ui::TextInput*> inputs;
+    for (int i = 0; i < routine.parameters.size(); ++i) {
+        const auto& parameter = routine.parameters[i];
+        auto* label = new QLabel(parameter.name + " · " + parameter.detail);
+        label->setTextFormat(Qt::PlainText);
+        if (!navidog::oracleRoutineInput(parameter)) {
+            fields->addRow(label, new QLabel("调用后返回"));
+            continue;
+        }
+        auto* input = new ui::TextInput;
+        input->setAccessibleName(parameter.name);
+        input->setPlaceholderText("NULL");
+        if (parameter.tableProperties.value("defaulted").toBool()) {
+            input->setText("DEFAULT");
+            input->setToolTip("DEFAULT 使用例程声明的默认值");
+        }
+        label->setBuddy(input);
+        fields->addRow(label, input);
+        inputs.insert(i, input);
+    }
+    if (!routine.parameters.isEmpty()) {
+        auto* scroll = new QScrollArea;
+        scroll->setWidget(form);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setMaximumHeight(210);
+        layout->addWidget(scroll);
+    } else {
+        form->setParent(&dialog);
+        form->hide();
+    }
+
+    auto* preview = new SqlEditor;
+    preview->setSqlToolsEnabled(false, false);
+    preview->setHighlightDialect(navidog::sql::compiler::Dialect::Oracle);
+    preview->setReadOnly(true);
+    layout->addWidget(preview, 1);
+    auto* feedback = new QLabel;
+    feedback->setTextFormat(Qt::PlainText);
+    feedback->setWordWrap(true);
+    layout->addWidget(feedback);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    auto* open = buttons->button(QDialogButtonBox::Ok);
+    open->setText("在查询中打开");
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QString sql;
+    const auto update = [&] {
+        QHash<int, QString> values;
+        for (auto it = inputs.cbegin(); it != inputs.cend(); ++it) values.insert(it.key(), it.value()->text());
+        try {
+            sql = navidog::oracleRoutineCallSql(profile, routine, values);
+            feedback->clear();
+        } catch (const std::exception& error) {
+            sql.clear();
+            feedback->setText(QString::fromUtf8(error.what()));
+        }
+        preview->setPlainText(sql);
+        open->setEnabled(!sql.isEmpty());
+    };
+    for (auto* input : inputs)
+        QObject::connect(input, &QLineEdit::textChanged, &dialog, update);
+    update();
+    return dialog.exec() == QDialog::Accepted ? sql : QString{};
+}
+}
+
+void MainWindow::callSource(SourcePane* pane) {
+    if (tabs_->indexOf(pane) < 0 || !pane->run->isEnabled()) return;
+    const auto& node = pane->baseline.node;
+    if (navidog::isSourceRelation(node.kind)) {
+        QTreeWidgetItem item;
+        item.setData(0, Qt::UserRole, pane->profileId);
+        item.setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
+        openObject(&item, false);
+        return;
+    }
+    try {
+        const auto sql = pane->profile.driver == navidog::DatabaseKind::Oracle
+            ? prepareOracleCall(pane, pane->profile, pane->baseline)
+            : navidog::sourceCallSql(pane->profile, pane->baseline);
+        if (!sql.isEmpty())
+            newQuery(sql, pane->profileId, pane->database, navidog::WorkspaceTabKind::Query, pane->node.schema);
+    } catch (const std::exception& error) {
+        showError("无法生成调用 SQL", QString::fromUtf8(error.what()));
+    }
 }
 
 void MainWindow::openTriggerFunction(const QString& id,const navidog::CatalogNode& node){

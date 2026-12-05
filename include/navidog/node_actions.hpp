@@ -552,6 +552,14 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     }
     if(isPackageMember(n))for(auto a:{NodeAction::NewSource,NodeAction::DropSource,NodeAction::DropCascade,NodeAction::DebugSource})actions.removeAll(a);
     if (!supportsObjectRename(driver, n)) actions.removeAll(NodeAction::RenameObject);
+    if (driver == DatabaseKind::Oracle && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
+        ConnectionProfile profile;
+        profile.driver = driver;
+        if (tablespaceActions(profile, n).contains(TablespaceAction::MoveIndex)) {
+            const auto refresh = actions.indexOf(NodeAction::Refresh);
+            actions.insert(refresh < 0 ? actions.size() : refresh, NodeAction::ManageTablespace);
+        }
+    }
     return actions;
 }
 }

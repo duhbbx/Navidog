@@ -27,9 +27,9 @@ QVector<CatalogNode> oracleParameters(Database& db,const CatalogNode& n,const Ca
     if(n.key.isEmpty())fail("缺少包成员的精确 SUBPROGRAM_ID，请刷新目录");
     const auto identity=run(db,"SELECT subprogram_id FROM all_procedures WHERE owner="+lit(n.schema)+" AND object_name="+lit(packageName(n))+" AND procedure_name="+lit(n.object)+" AND subprogram_id="+lit(n.key),c,2);
     if(identity.rows.size()!=1)fail("包成员身份已变化，请刷新目录");
-    const auto r=run(db,"SELECT argument_name,in_out,position,data_type,type_owner,type_name,type_subname FROM all_arguments WHERE owner="+lit(n.schema)+" AND package_name="+lit(packageName(n))+" AND object_name="+lit(n.object)+" AND subprogram_id="+lit(n.key)+" AND data_level=0 ORDER BY sequence",c);
+    const auto r=run(db,"SELECT argument_name,in_out,position,data_type,type_owner,type_name,type_subname,defaulted FROM all_arguments WHERE owner="+lit(n.schema)+" AND package_name="+lit(packageName(n))+" AND object_name="+lit(n.object)+" AND subprogram_id="+lit(n.key)+" AND data_level=0 ORDER BY sequence",c);
     QVector<CatalogNode> args;bool function=false;
-    for(const auto& row:r.rows){auto a=n;a.kind="parameter";a.name=row[2].toInt()==0?"RETURN":row[0].toString();a.detail=(row[2].toInt()==0?QString("RETURN"):row[1].toString())+" "+oracleType(row);a.expandable=false;args<<a;function|=row[2].toInt()==0;}
+    for(const auto& row:r.rows){auto a=n;a.kind="parameter";a.name=row[2].toInt()==0?"RETURN":row[0].toString();a.detail=(row[2].toInt()==0?QString("RETURN"):row[1].toString())+" "+oracleType(row);a.tableProperties["defaulted"]=row.value(7).toString()=="Y";a.expandable=false;args<<a;function|=row[2].toInt()==0;}
     if(function!=(n.kind=="function"))fail("包成员类型已变化，请刷新目录");return args;
 }
 }

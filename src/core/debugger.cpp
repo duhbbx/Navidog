@@ -1023,15 +1023,19 @@ struct DebugSession::Impl {
                               const Cancellation &cancel) {
         DebugVariable v;
         v.name = name;
-        if (frame > 0)
-            frame = qMax(1, int(snapshot.frames.size()) - frame);
+        const auto selectedFrame = std::find_if(snapshot.frames.cbegin(), snapshot.frames.cend(),
+            [frame](const auto& candidate) { return candidate.index == frame; });
+        if (selectedFrame == snapshot.frames.cend()) {
+            v.error = "所选 Oracle 调用帧已不可用";
+            return v;
+        }
         auto r = checked(
             *control,
-            oracleCursor("s BINARY_INTEGER; v VARCHAR2(32767);",
+            oracleCursor("s BINARY_INTEGER; v VARCHAR2(32767); n BINARY_INTEGER := 0;",
                          "s := DBMS_DEBUG.GET_VALUE(" + lit(name, K::Oracle) +
-                             "," + QString::number(frame) + ",v);",
-                         "SELECT s,v,CASE WHEN s=DBMS_DEBUG.error_nullvalue "
-                         "THEN 1 ELSE 0 END FROM dual"),
+                             "," + QString::number(selectedFrame->engineFrame) + ",v); "
+                             "IF s=DBMS_DEBUG.error_nullvalue THEN n:=1; END IF;",
+                         "SELECT s,v,n FROM dual"),
             cancel);
         if (r.rows.isEmpty()) {
             v.error = "不可用";
@@ -1203,19 +1207,24 @@ struct DebugSession::Impl {
                     "b DBMS_DEBUG.BACKTRACE_TABLE; x SYS.dbms_debug_vc2coll := "
                     "SYS.dbms_debug_vc2coll(); i BINARY_INTEGER;",
                     "DBMS_DEBUG.PRINT_BACKTRACE(b); i := b.FIRST; WHILE i IS "
-                    "NOT NULL LOOP x.EXTEND(3); x(x.COUNT-2):=b(i).owner; "
+                    "NOT NULL LOOP x.EXTEND(4); x(x.COUNT-3):=TO_CHAR(i); x(x.COUNT-2):=b(i).owner; "
                     "x(x.COUNT-1):=b(i).name; x(x.COUNT):=TO_CHAR(b(i).line#); "
                     "i:=b.NEXT(i); END LOOP;",
                     "SELECT column_value FROM TABLE(x)"),
                 cancel);
-            const int count = int(stack.rows.size()) / 3;
-            for (int i = count - 1; i >= 0; --i)
+            if (stack.truncated || stack.cellTruncated || stack.rows.size() % 4)
+                fail("Oracle 未返回完整调用栈");
+            const int count = int(stack.rows.size()) / 4;
+            for (int i = count - 1; i >= 0; --i) {
+                const auto frameRow = i * 4;
+                const int engineFrame = stack.rows[frameRow].value(0).toInt();
+                if (engineFrame <= 0) fail("Oracle 返回了无效的调用帧");
                 snapshot.frames.push_back({count - 1 - i,
-                                           stack.rows[i * 3 + 2][0].toInt(),
-                                           stack.rows[i * 3 + 1][0].toString(),
-                                           stack.rows[i * 3][0].toString(),
-                                           {},
-                                           {}});
+                                           stack.rows[frameRow + 3].value(0).toInt(),
+                                           stack.rows[frameRow + 2].value(0).toString(),
+                                           stack.rows[frameRow + 1].value(0).toString(),
+                                           {}, {}, engineFrame});
+            }
         }
         if (!snapshot.frames.isEmpty() &&
             capabilities.backend == DebugBackend::Postgres) {
@@ -1261,9 +1270,11 @@ struct DebugSession::Impl {
                                  ? viewed.schema + "." + viewed.routine
                                  : viewed.key;
         if (capabilities.backend == DebugBackend::Oracle) {
+            const auto& target = start.definition.node;
+            const auto sameRoutine = viewed.routine == target.object && viewed.schema == target.schema;
             auto candidates = discoverDebugVariables(
-                snapshot.source, K::Oracle, snapshot.source.count('\n') + 1,
-                start.definition.parameters);
+                snapshot.source, K::Oracle, viewed.line,
+                sameRoutine ? start.definition.parameters : QVector<CatalogNode>{});
             for (auto v : candidates) {
                 auto value = oracleValue(v.name, frame, cancel);
                 value.type = v.type;

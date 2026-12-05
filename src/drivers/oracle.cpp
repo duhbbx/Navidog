@@ -40,6 +40,8 @@ class OracleDatabase final : public Database {
                 check(dpiStmt_defineValue(stmt,col,type,DPI_NATIVE_TYPE_LOB,0,1,nullptr));
             else if(type==DPI_ORACLE_TYPE_DATE || type==DPI_ORACLE_TYPE_TIMESTAMP || type==DPI_ORACLE_TYPE_TIMESTAMP_TZ || type==DPI_ORACLE_TYPE_TIMESTAMP_LTZ)
                 check(dpiStmt_defineValue(stmt,col,type,DPI_NATIVE_TYPE_TIMESTAMP,0,1,nullptr));
+            else if (type == DPI_ORACLE_TYPE_NUMBER)
+                check(dpiStmt_defineValue(stmt, col, type, DPI_NATIVE_TYPE_BYTES, 0, 1, nullptr));
             else {
                 // ODPI-C reports an explicit conversion error for unsupported object/vector types.
                 auto target=(type==DPI_ORACLE_TYPE_RAW || type==DPI_ORACLE_TYPE_LONG_RAW) ? DPI_ORACLE_TYPE_RAW : DPI_ORACLE_TYPE_VARCHAR;
@@ -135,7 +137,56 @@ public:
         uint32_t bindCount=0;check(dpiStmt_getBindCount(stmt,&bindCount));if(bindCount!=static_cast<uint32_t>(parameters.size()))native::fail("Oracle 绑定参数数量不匹配");
         struct BindResources{QVector<dpiVar*> vars;QVector<dpiLob*> lobs;~BindResources(){for(auto* var:vars)dpiVar_release(var);for(auto* lob:lobs)dpiLob_release(lob);}}bindings;
         QVector<QByteArray> values;values.reserve(parameters.size());for(auto value:parameters)values<< (value.userType()==QMetaType::QByteArray?value.toByteArray():value.toString().toUtf8());
-        for(int i=0;i<parameters.size();++i){const auto& value=parameters[i];dpiData data{};if(!value.isValid() || value.isNull()){dpiData_setNull(&data);check(dpiStmt_bindValueByPos(stmt,i+1,DPI_NATIVE_TYPE_BYTES,&data));}else if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::Bool){dpiData_setInt64(&data,value.toLongLong());check(dpiStmt_bindValueByPos(stmt,i+1,DPI_NATIVE_TYPE_INT64,&data));}else if(value.userType()==QMetaType::Double){dpiData_setDouble(&data,value.toDouble());check(dpiStmt_bindValueByPos(stmt,i+1,DPI_NATIVE_TYPE_DOUBLE,&data));}else{bool binary=value.userType()==QMetaType::QByteArray;auto& bytes=values[i];if(binary || bytes.size()>32767){auto type=binary?(bytes.size()>32767?DPI_ORACLE_TYPE_BLOB:DPI_ORACLE_TYPE_RAW):DPI_ORACLE_TYPE_CLOB;dpiVar* variable=nullptr;dpiData* target=nullptr;bool lob=type==DPI_ORACLE_TYPE_BLOB || type==DPI_ORACLE_TYPE_CLOB;check(dpiConn_newVar(conn_,type,lob?DPI_NATIVE_TYPE_LOB:DPI_NATIVE_TYPE_BYTES,1,qMax(1,bytes.size()),1,0,nullptr,&variable,&target));bindings.vars<<variable;if(lob){dpiLob* object=nullptr;check(dpiConn_newTempLob(conn_,type,&object));bindings.lobs<<object;check(dpiLob_setFromBytes(object,bytes.constData(),bytes.size()));check(dpiVar_setFromLob(variable,0,object));}else check(dpiVar_setFromBytes(variable,0,bytes.constData(),bytes.size()));check(dpiStmt_bindByPos(stmt,i+1,variable));}else{dpiData_setBytes(&data,bytes.data(),bytes.size());check(dpiStmt_bindValueByPos(stmt,i+1,DPI_NATIVE_TYPE_BYTES,&data));}}}
+        const auto bindVariable = [&](int index, dpiOracleTypeNum type, const QByteArray& input) {
+            const bool lob = type == DPI_ORACLE_TYPE_BLOB || type == DPI_ORACLE_TYPE_CLOB || type == DPI_ORACLE_TYPE_NCLOB;
+            dpiVar* variable = nullptr;
+            dpiData* target = nullptr;
+            check(dpiConn_newVar(conn_, type, lob ? DPI_NATIVE_TYPE_LOB : DPI_NATIVE_TYPE_BYTES,
+                1, qMax<qsizetype>(1,input.size()), 1, 0, nullptr, &variable, &target));
+            bindings.vars << variable;
+            if (lob) {
+                dpiLob* object = nullptr;
+                check(dpiConn_newTempLob(conn_, type, &object));
+                bindings.lobs << object;
+                if (!input.isEmpty()) check(dpiLob_setFromBytes(object, input.constData(), input.size()));
+                check(dpiVar_setFromLob(variable, 0, object));
+            } else {
+                check(dpiVar_setFromBytes(variable, 0, input.constData(), input.size()));
+            }
+            check(dpiStmt_bindByPos(stmt, index, variable));
+        };
+        for (int i = 0; i < parameters.size(); ++i) {
+            const auto& value = parameters[i];
+            dpiData data{};
+            if (!value.isValid() || value.isNull()) {
+                dpiData_setNull(&data);
+                check(dpiStmt_bindValueByPos(stmt, i + 1, DPI_NATIVE_TYPE_BYTES, &data));
+            } else if (value.userType() == qMetaTypeId<OracleInput>()) {
+                const auto input = value.value<OracleInput>();
+                switch (input.kind) {
+                case OracleInputKind::Number: bindVariable(i + 1, DPI_ORACLE_TYPE_NUMBER, input.bytes); break;
+                case OracleInputKind::Blob: bindVariable(i + 1, DPI_ORACLE_TYPE_BLOB, input.bytes); break;
+                case OracleInputKind::Clob: bindVariable(i + 1, DPI_ORACLE_TYPE_CLOB, input.bytes); break;
+                case OracleInputKind::NationalClob: bindVariable(i + 1, DPI_ORACLE_TYPE_NCLOB, input.bytes); break;
+                }
+            } else if (value.userType() == QMetaType::Int || value.userType() == QMetaType::LongLong || value.userType() == QMetaType::Bool) {
+                dpiData_setInt64(&data, value.toLongLong());
+                check(dpiStmt_bindValueByPos(stmt, i + 1, DPI_NATIVE_TYPE_INT64, &data));
+            } else if (value.userType() == QMetaType::Double) {
+                dpiData_setDouble(&data, value.toDouble());
+                check(dpiStmt_bindValueByPos(stmt, i + 1, DPI_NATIVE_TYPE_DOUBLE, &data));
+            } else {
+                auto& bytes = values[i];
+                if (value.userType() == QMetaType::QByteArray)
+                    bindVariable(i + 1, bytes.size() > 32767 ? DPI_ORACLE_TYPE_BLOB : DPI_ORACLE_TYPE_RAW, bytes);
+                else if (bytes.size() > 32767)
+                    bindVariable(i + 1, DPI_ORACLE_TYPE_CLOB, bytes);
+                else {
+                    dpiData_setBytes(&data, bytes.data(), bytes.size());
+                    check(dpiStmt_bindValueByPos(stmt, i + 1, DPI_NATIVE_TYPE_BYTES, &data));
+                }
+            }
+        }
         if(cancel->load()) { c.result.cancelled=true; return c.result; }
         check(dpiStmt_setFetchArraySize(stmt,1)); check(dpiStmt_setPrefetchRows(stmt,0));
         dpiStmtInfo statementInfo{};check(dpiStmt_getInfo(stmt,&statementInfo));

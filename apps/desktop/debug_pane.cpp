@@ -675,12 +675,19 @@ void DebugPane::start() {
     paramView->setObjectName("debugStartParameters");
     paramView->setModel(params);
     paramView->header()->setStretchLastSection(true);
-    for (const auto &p : definition_.parameters)
+    const bool oracle = profile_.driver == navidog::DatabaseKind::Oracle;
+    for (int index = 0; index < definition_.parameters.size(); ++index) {
+        const auto& p = definition_.parameters[index];
         if (p.name != "RETURN") {
-            auto *value = new QStandardItem("NULL");
-            value->setEditable(true);
+            const bool input = !oracle || navidog::oracleRoutineInput(p);
+            auto *value = new QStandardItem(input
+                ? (oracle && p.tableProperties.value("defaulted").toBool() ? QString("DEFAULT") : QString("NULL"))
+                : QString("调用后返回"));
+            value->setEditable(input);
+            if (input) value->setData(index, Qt::UserRole);
             params->appendRow({cell(p.name), cell(p.detail), value});
         }
+    }
     layout->addWidget(paramView);
     auto *invocation = new SqlEditor;
     invocation->setSqlToolsEnabled(false, false);
@@ -703,6 +710,13 @@ void DebugPane::start() {
                                                              : "SELECT ") +
                 quote(definition_.node.schema) + "." +
                 quote(definition_.node.object) + "(" + args.join(", ") + ");";
+        } else if (oracle) {
+            QHash<int, QString> inputs;
+            for (int row = 0; row < params->rowCount(); ++row) {
+                const auto* value = params->item(row, 2);
+                if (value->isEditable()) inputs.insert(value->data(Qt::UserRole).toInt(), value->text());
+            }
+            templateSql = navidog::oracleRoutineCallSql(profile_, definition_, inputs);
         } else
             templateSql = navidog::sourceCallSql(profile_, definition_);
     } catch (...) {
@@ -714,10 +728,31 @@ void DebugPane::start() {
     invocation->setPlainText(templateSql);
     layout->addWidget(new QLabel("调用 SQL（请核对参数；可直接编辑完整调用）"));
     layout->addWidget(invocation, 1);
+    auto* invocationError = new QLabel;
+    invocationError->setTextFormat(Qt::PlainText);
+    invocationError->setWordWrap(true);
+    invocationError->hide();
+    layout->addWidget(invocationError);
     connect(params, &QStandardItemModel::itemChanged, &dialog,
             [=, this](QStandardItem *item) {
                 if (item->column() != 2)
                     return;
+                if (oracle) {
+                    QHash<int, QString> inputs;
+                    for (int row = 0; row < params->rowCount(); ++row) {
+                        const auto* value = params->item(row, 2);
+                        if (value->isEditable()) inputs.insert(value->data(Qt::UserRole).toInt(), value->text());
+                    }
+                    try {
+                        invocation->setPlainText(navidog::oracleRoutineCallSql(profile_, definition_, inputs));
+                        invocationError->hide();
+                    } catch (const std::exception& error) {
+                        invocation->clear();
+                        invocationError->setText(QString::fromUtf8(error.what()));
+                        invocationError->show();
+                    }
+                    return;
+                }
                 auto sql = templateSql;
                 int search = 0;
                 for (int i = 0; i < params->rowCount(); ++i) {

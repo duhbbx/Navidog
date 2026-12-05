@@ -5,6 +5,7 @@
 #include "workspace_session_store.hpp"
 #include "editor_sql_tools.hpp"
 #include "navidog/operation_timing.hpp"
+#include "navidog/result_filter.hpp"
 #include <algorithm>
 #include <QDateTime>
 #include "message_dialog.hpp"
@@ -463,8 +464,8 @@ void QueryPane::updateResultColumnActions() {
     const bool available = data != nullptr;
     resultFilter_->setEnabled(available && !executing && !previewing_);
     resultSort_->setEnabled(available && !executing && !previewing_);
-    resultFilteredRows_->setVisible(data && data->filter().has_value() && !previewing_);
-    if (data && data->filter())
+    resultFilteredRows_->setVisible(data && data->hasFilter() && !previewing_);
+    if (data && data->hasFilter())
         resultFilteredRows_->setText(QString("匹配 %1 / %2 行").arg(data->rowCount()).arg(data->result().rows.size()));
     resultColumns_->setEnabled(available);
     resultColumnJump_->setEnabled(available);
@@ -477,8 +478,16 @@ void QueryPane::updateResultColumnActions() {
         if (!dataSource_->schema.isEmpty() && dataSource_->schema != dataSource_->database)
             location << dataSource_->schema;
         location << dataSource_->object;
-        resultSource_->setToolTip(QString("在新标签页重新读取并编辑 %1").arg(location.join(" / ")));
+        resultSource_->setText(dataSource_->editableSnapshot ? QString("编辑结果") : QString("编辑源表"));
+        resultSource_->setToolTip((dataSource_->editableSnapshot ? QString("编辑本次结果中的 %1 记录")
+            : QString("在新标签页重新读取并编辑 %1")).arg(location.join(" / ")));
     }
+}
+
+void QueryPane::invalidateResultEditing() {
+    dataSource_.reset();
+    updateResultColumnActions();
+    emit statusRequested("请重新运行查询，读取最新结果");
 }
 
 void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
@@ -543,7 +552,19 @@ void QueryPane::editResultFilter(QTableView& grid) {
     dialog.setWindowTitle("筛选查询结果");
     dialog.setMinimumWidth(430);
     auto* layout = new QVBoxLayout(&dialog);
-    auto* form = new QFormLayout;
+    auto* mode = navidog::supportsCachedSqlWhere(resultExportDriver) ? new navidog::ui::Select(&dialog) : nullptr;
+    auto* where = mode ? new navidog::ui::MultiLineInput(&dialog) : nullptr;
+    if (mode) {
+        mode->setObjectName("queryResultFilterMode");
+        mode->addItems({"按字段筛选", "WHERE 条件"});
+        layout->addWidget(mode);
+        where->setObjectName("queryResultWhereCondition");
+        where->setPlaceholderText("例如 AMOUNT >= 100 AND STATUS IS NOT NULL");
+        where->setMaximumHeight(110);
+        layout->addWidget(where);
+    }
+    auto* basic = new QWidget(&dialog);
+    auto* form = new QFormLayout(basic);
     auto* columns = new navidog::ui::Select(&dialog);
     columns->setObjectName("queryResultFilterColumn");
     for (int i = 0; i < source->columnCount(); ++i) {
@@ -563,7 +584,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
     value->setObjectName("queryResultFilterValue");
     value->setClearButtonEnabled(true);
     form->addRow("值", value);
-    layout->addLayout(form);
+    layout->addWidget(basic);
     auto* note = new QLabel("仅筛选当前已缓存的行。文本比较忽略大小写。", &dialog);
     note->setObjectName("muted");
     note->setWordWrap(true);
@@ -575,7 +596,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
     auto* clear = new navidog::ui::PushButton("清除筛选", &dialog);
     clear->setObjectName("clearQueryResultFilter");
     clear->setIcon(navidog::ui::quickActionIcon(Icon::Undo, false));
-    clear->setEnabled(source->filter().has_value());
+    clear->setEnabled(source->hasFilter());
     buttons->addButton(clear, QDialogButtonBox::ResetRole);
     layout->addWidget(buttons);
     bool cleared = false;
@@ -584,16 +605,30 @@ void QueryPane::editResultFilter(QTableView& grid) {
         dialog.accept();
     });
     const auto update = [&] {
+        const bool sql = mode && mode->currentIndex() == 1;
+        basic->setVisible(!sql);
+        if (where) where->setVisible(sql);
+        note->setText(sql ? "仅匹配当前缓存。可用比较、NULL 和逻辑条件。" :
+                            "仅筛选当前已缓存的行。文本比较忽略大小写。");
+        if (sql) {
+            apply->setEnabled(!where->toPlainText().trimmed().isEmpty());
+            return;
+        }
         const auto op = Op(operations->currentData().toInt());
         value->setEnabled(op != Op::IsNull && op != Op::IsNotNull);
         apply->setEnabled(!value->isEnabled() || op == Op::Equals || !value->text().isEmpty());
     };
     connect(operations, &QComboBox::currentIndexChanged, &dialog, update);
     connect(value, &QLineEdit::textChanged, &dialog, update);
+    if (mode) connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
+    if (where) connect(where, &QPlainTextEdit::textChanged, &dialog, update);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(source.data(), &QAbstractItemModel::modelReset, &dialog, &QDialog::reject);
-    if (source->filter()) {
+    if (where && !source->whereFilter().isEmpty()) {
+        where->setPlainText(source->whereFilter());
+        mode->setCurrentIndex(1);
+    } else if (source->filter()) {
         const auto& filter = *source->filter();
         columns->setCurrentIndex(filter.column);
         operations->setCurrentIndex(operations->findData(int(filter.op)));
@@ -601,10 +636,39 @@ void QueryPane::editResultFilter(QTableView& grid) {
     } else if (grid.currentIndex().isValid()) {
         columns->setCurrentIndex(grid.currentIndex().column());
     }
-    value->setFocus();
     update();
+    if (where && mode->currentIndex() == 1) where->setFocus();
+    else value->setFocus();
     if (dialog.exec() != QDialog::Accepted || !source || source != grid.model() || executing || previewing_)
         return;
+    if (resultFilterCancellation_) resultFilterCancellation_->store(true);
+    if (!cleared && where && mode->currentIndex() == 1) {
+        auto token = resultFilterCancellation_ = navidog::cancellation();
+        auto snapshot = source->result();
+        const auto expression = where->toPlainText().trimmed();
+        const auto driver = resultExportDriver;
+        const QPointer<QueryPane> pane(this);
+        emit statusRequested("正在筛选已缓存结果…");
+        QThreadPool::globalInstance()->start([pane, source, snapshot = std::move(snapshot), expression, driver, token] {
+            QVector<int> rows;
+            QString error;
+            try { rows = navidog::filterCachedResult(snapshot, driver, expression, token); }
+            catch (const std::exception& failure) { error = QString::fromUtf8(failure.what()); }
+            QMetaObject::invokeMethod(QCoreApplication::instance(),
+                [pane, source, snapshot, expression, token, rows = std::move(rows), error] {
+                    if (!pane || !source || token->load() || pane->executing || pane->previewing_ ||
+                        source->result().rows.constData() != snapshot.rows.constData()) return;
+                    if (!error.isEmpty()) {
+                        emit pane->statusRequested("筛选失败 · " + error.left(220));
+                        return;
+                    }
+                    const auto count = rows.size();
+                    source->setWhereFilter(expression, rows);
+                    emit pane->statusRequested(QString("匹配 %1 行").arg(count));
+                }, Qt::QueuedConnection);
+        });
+        return;
+    }
     source->setFilter(cleared ? std::nullopt : std::optional(ResultModel::Filter{
         columns->currentData().toInt(), Op(operations->currentData().toInt()), value->text()}));
 }

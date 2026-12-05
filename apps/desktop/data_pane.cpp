@@ -370,7 +370,148 @@ public:
     void setEditorData(QWidget* editor,const QModelIndex& index)const override{static_cast<QLineEdit*>(editor)->setText(index.data(Qt::EditRole).toString());}
     void setModelData(QWidget* editor,QAbstractItemModel* model,const QModelIndex& index)const override{model->setData(index,static_cast<QLineEdit*>(editor)->text());}
 };
+
+class CachedQueryRowsDialog final : public navidog::ui::Dialog {
+    navidog::QueryService& service_;
+    const navidog::ConnectionProfile& target_;
+    DataGridModel* model_ = nullptr;
+    navidog::ui::ObjectGrid* grid_ = nullptr;
+    navidog::ui::Button *insert_ = nullptr, *remove_ = nullptr, *commit_ = nullptr, *close_ = nullptr;
+    QLabel* status_ = nullptr;
+    QString requestId_;
+    bool stale_ = false;
+
+    void updateActions() {
+        const bool idle = requestId_.isEmpty();
+        grid_->setEnabled(idle);
+        insert_->setEnabled(idle);
+        remove_->setEnabled(idle && !grid_->selectionModel()->selectedIndexes().isEmpty());
+        commit_->setEnabled(idle && model_->pendingCount() > 0);
+        close_->setEnabled(idle);
+    }
+
+    void commit() {
+        if (!requestId_.isEmpty()) return;
+        commit_->setFocus();
+        if (!model_->pendingCount()) return;
+        const auto id = QUuid::createUuid().toString(QUuid::Id128);
+        if (!service_.commitData(target_, model_->schema, model_->changes(), id)) {
+            status_->setText("正在执行另一项数据库操作，请稍后重试。");
+            return;
+        }
+        requestId_ = id;
+        status_->setText("正在提交结果中的数据修改…");
+        updateActions();
+    }
+
+    void finish(const QString& id, const navidog::DataCommitResult& result) {
+        if (requestId_ != id) return;
+        requestId_.clear();
+        if (result.commitUnknown || (result.error.isEmpty() && !result.cancelled)) {
+            stale_ = true;
+            if (result.commitUnknown)
+                navidog::ui::MessageDialog::information(this, "提交结果待核对",
+                    result.error + "\n请重新运行查询确认提交结果。");
+            QDialog::accept();
+            return;
+        }
+        status_->setText(result.cancelled ? QString("提交已停止，修改仍保留。") : result.error);
+        updateActions();
+    }
+
+public:
+    CachedQueryRowsDialog(QWidget* parent, navidog::QueryService& service,
+                          const navidog::ConnectionProfile& target, const navidog::TableDefinition& table,
+                          const navidog::QueryResult& original)
+        : Dialog(parent), service_(service), target_(target) {
+        namespace ui = navidog::ui;
+        using Icon = ui::QuickActionIcon;
+        setObjectName("editCachedQueryRows");
+        setWindowTitle(QString("编辑查询结果 · %1.%2").arg(table.node.schema, table.node.object));
+        resize(940, 570);
+        auto* layout = new QVBoxLayout(this);
+        auto* tools = new QHBoxLayout;
+        insert_ = new ui::Button("新增行", "insertCachedQueryRow", Icon::Add);
+        remove_ = new ui::Button("删除所选行", "deleteCachedQueryRows", Icon::Remove);
+        tools->addWidget(insert_);
+        tools->addWidget(remove_);
+        tools->addStretch();
+        layout->addLayout(tools);
+        grid_ = new ui::ObjectGrid(this);
+        model_ = new DataGridModel(grid_);
+        navidog::DataPageResult page;
+        page.schema = table;
+        page.result = original;
+        page.editable = true;
+        model_->setPage(page);
+        grid_->setModel(model_);
+        grid_->setItemDelegate(new CellDelegate(grid_));
+        grid_->setAlternatingRowColors(true);
+        grid_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        grid_->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+        grid_->setContextMenuPolicy(Qt::CustomContextMenu);
+        layout->addWidget(grid_, 1);
+        status_ = new QLabel(QString("当前结果有 %1 行。双击可编辑的单元格，提交时会核对原始值。")
+                                 .arg(original.rows.size()));
+        status_->setWordWrap(true);
+        status_->setTextFormat(Qt::PlainText);
+        status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        layout->addWidget(status_);
+        auto* footer = new QHBoxLayout;
+        footer->addStretch();
+        close_ = new ui::Button("关闭", "closeCachedQueryRows", Icon::Close);
+        commit_ = new ui::Button("提交修改", "commitCachedQueryRows", Icon::Check);
+        commit_->setProperty("primary", true);
+        footer->addWidget(close_);
+        footer->addWidget(commit_);
+        layout->addLayout(footer);
+        connect(insert_, &QToolButton::clicked, model_, &DataGridModel::addRow);
+        connect(remove_, &QToolButton::clicked, this, [this] {
+            QSet<int> rows;
+            for (const auto& item : grid_->selectionModel()->selectedIndexes()) rows.insert(item.row());
+            const auto selected = rows.values();
+            model_->deleteRows(QVector<int>(selected.cbegin(), selected.cend()));
+        });
+        connect(grid_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+            const auto index = grid_->indexAt(pos);
+            if (!index.isValid() || !(model_->flags(index) & Qt::ItemIsEditable)) return;
+            ui::ContextMenu menu(this);
+            menu.addAction("设为 NULL", this, [this, index] { model_->setData(index, QVariant{}); });
+            menu.addAction("使用默认值", this, [this, index] { model_->useDefault(index); })
+                ->setEnabled(model_->rows[index.row()].state == navidog::DataRowState::Inserted);
+            menu.addAction("还原单元格", this, [this, index] { model_->restoreCell(index); });
+            menu.exec(grid_->viewport()->mapToGlobal(pos));
+        });
+        connect(commit_, &QToolButton::clicked, this, &CachedQueryRowsDialog::commit);
+        connect(close_, &QToolButton::clicked, this, &QDialog::reject);
+        connect(model_, &DataGridModel::pendingChanged, this, &CachedQueryRowsDialog::updateActions);
+        connect(grid_->selectionModel(), &QItemSelectionModel::selectionChanged,
+                this, &CachedQueryRowsDialog::updateActions);
+        connect(&service_, &navidog::QueryService::dataCommitCompleted, this, &CachedQueryRowsDialog::finish);
+        updateActions();
+    }
+
+    bool stale() const { return stale_; }
+    void reject() override {
+        if (!requestId_.isEmpty()) return;
+        close_->setFocus();
+        if (model_->pendingCount() &&
+            navidog::ui::MessageDialog::question(this, "关闭结果编辑", "放弃尚未提交的数据修改？",
+                QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Discard)
+            return;
+        QDialog::reject();
+    }
+};
 }
+
+bool editCachedQueryRows(QWidget* parent, navidog::QueryService& service,
+                         const navidog::ConnectionProfile& profile, const navidog::TableDefinition& table,
+                         const navidog::QueryResult& original) {
+    CachedQueryRowsDialog editor(parent, service, profile, table, original);
+    editor.exec();
+    return editor.stale();
+}
+
 QVariant DataGridModel::data(const QModelIndex& i,int role)const {
     if(!i.isValid() || i.row()>=rows.size() || i.column()>=schema.columns.size())return {};const auto& row=rows[i.row()];const auto& value=row.values[i.column()];bool defaultValue=row.state==navidog::DataRowState::Inserted && !row.touched.contains(i.column());
     if(role==Qt::EditRole)return value.userType()==QMetaType::QByteArray?QString::fromLatin1(value.toByteArray().toHex()):value;

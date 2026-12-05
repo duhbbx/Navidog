@@ -17,6 +17,9 @@ class QLineEdit;
 class QToolButton;
 class QTimer;
 class QLabel;
+// Returns true if submitted data changed or the commit outcome needs a fresh query.
+bool editCachedQueryRows(QWidget*, navidog::QueryService&, const navidog::ConnectionProfile&,
+                         const navidog::TableDefinition&, const navidog::QueryResult&);
 class DataGridModel final : public QAbstractTableModel {
     Q_OBJECT
 public:

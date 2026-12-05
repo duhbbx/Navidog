@@ -15,9 +15,15 @@ class ViewCatalog final : public Database {
 public:
     std::function<QueryResult(const QString&)> answer;
     QStringList statements;
+    QVector<QVariant> bindings;
     QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
         statements << sql;
         return answer(sql);
+    }
+    QueryResult executeBound(const QString& sql, const QVector<QVariant>& values, QueryLimits limits,
+                             const Cancellation& cancel) override {
+        bindings = values;
+        return execute(sql, limits, cancel);
     }
     QStringList tables() override { return {}; }
     QString serverVersion() override { return "owned fixture"; }
@@ -91,6 +97,95 @@ private slots:
         profile.driver = DatabaseKind::SQLServer;
         node.tableProperties["sqlServerIndexed"] = true;
         QVERIFY(!nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+    }
+    void oracleMaterializedViewDistinguishesFullDdlFromQueryText() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Oracle;
+        auto node = viewNode("Owner Name", "Cached Report");
+        node.kind = "materializedView";
+        ViewCatalog db;
+        const QString ddl = "CREATE MATERIALIZED VIEW \"Owner Name\".\"Cached Report\" "
+                            "BUILD DEFERRED REFRESH COMPLETE ON DEMAND AS SELECT 1 FROM dual";
+        db.answer = [&](const QString&) { return rows({{ddl}}); };
+        const auto token = cancellation();
+        QCOMPARE(readSourceDefinition(db, profile, node, token).sql, ddl);
+        QCOMPARE(db.bindings, (QVector<QVariant>{node.object, node.schema}));
+        QVERIFY(db.statements.constLast().contains("SYS.DBMS_METADATA.GET_DDL"));
+        bool truncatedQuery = false;
+        db.answer = [&](const QString& sql) {
+            if (sql.contains("GET_DDL")) {
+                QueryResult result;
+                result.error = "ORA-31603";
+                return result;
+            }
+            if (sql.contains("REFRESH_METHOD")) return rows({{"COMPLETE", "DEMAND", "N", "UNUSABLE", ""}});
+            if (!sql.contains("SELECT query FROM all_mviews")) return QueryResult{};
+            auto result = rows({{"SELECT 1 FROM dual"}});
+            result.cellTruncated = truncatedQuery;
+            return result;
+        };
+        const auto details = readCatalogObjectDetails(db, profile, node, token);
+        QVERIFY(details.incompleteDefinition);
+        QCOMPARE(details.sql, QString("SELECT 1 FROM dual"));
+        QVERIFY(details.warning.contains("ORA-31603"));
+        truncatedQuery = true;
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db, profile, node, token), std::runtime_error);
+    }
+    void oracleMaterializedViewChangesUseNativeClauses() {
+        using Change = CatalogObjectChange;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Oracle;
+        auto node = viewNode("Owner", "Daily Summary");
+        node.kind = "materializedView";
+        const auto changes = materializedViewSettings(profile.driver);
+        QVERIFY(changes.contains(Change::SetMaterializedViewLogging));
+        QVERIFY(changes.contains(Change::SetMaterializedViewParallel));
+        QVERIFY(changes.contains(Change::SetMaterializedViewComment));
+        const QString prefix = "ALTER MATERIALIZED VIEW \"Owner\".\"Daily Summary\"";
+        QCOMPARE(catalogObjectChangeSql(profile, node, Change::SetMaterializedViewLogging, "nologging"),
+                 prefix + " NOLOGGING");
+        QCOMPARE(catalogObjectChangeSql(profile, node, Change::SetMaterializedViewParallel, "8"),
+                 prefix + " PARALLEL 8");
+        QCOMPARE(catalogObjectChangeSql(profile, node, Change::SetMaterializedViewParallel, "1"),
+                 prefix + " NOPARALLEL");
+        QCOMPARE(catalogObjectChangeSql(profile, node, Change::SetMaterializedViewComment, "Owner's summary"),
+                 QString("COMMENT ON MATERIALIZED VIEW \"Owner\".\"Daily Summary\" IS 'Owner''s summary'"));
+        QVERIFY_EXCEPTION_THROWN(
+            catalogObjectChangeSql(profile, node, Change::SetMaterializedViewParallel, "0"),
+            std::runtime_error);
+    }
+    void oracleRoutineInputsUseTheirOwnFormalParameters() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Oracle;
+        profile.version = DatabaseVersion::Oracle19;
+        SourceDefinition routine;
+        routine.node = viewNode("Owner", "Dispatch");
+        routine.node.kind = "procedure";
+        const auto parameter = [](const QString& name, const QString& type, bool defaulted = false) {
+            CatalogNode node;
+            node.name = name;
+            node.detail = type;
+            node.tableProperties["defaulted"] = defaulted;
+            return node;
+        };
+        routine.parameters = {parameter("P_OPTION", "IN NUMBER", true),
+            parameter("P_OUT", "OUT NUMBER"), parameter("P_NULL_WORD", "IN VARCHAR2"),
+            parameter("P_FLAG", "IN/OUT PL/SQL BOOLEAN"), parameter("P_ROWS", "OUT REF CURSOR")};
+        const auto call = oracleRoutineCallSql(profile, routine, {{0, "DEFAULT"}, {2, "'NULL'"}, {3, "TRUE"}});
+        QVERIFY(!call.contains("\"P_OPTION\" =>"));
+        QVERIFY(call.contains("v_p2 NUMBER := NULL"));
+        QVERIFY(call.contains("v_p3 VARCHAR2(32767) := 'NULL'"));
+        QVERIFY(call.contains("\"P_OUT\" => v_p2, \"P_NULL_WORD\" => v_p3, \"P_FLAG\" => v_p4"));
+        QVERIFY(call.contains("v_p4_text := CASE WHEN v_p4"));
+        QVERIFY(call.contains("IF v_p5%ISOPEN THEN SYS.DBMS_SQL.RETURN_RESULT(v_p5)"));
+        QVERIFY_EXCEPTION_THROWN(oracleRoutineCallSql(profile, routine, {{1, "5"}}), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(oracleRoutineCallSql(profile, routine, {{2, "'x'; NULL"}}), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(oracleRoutineCallSql(profile, routine, {{2, "DEFAULT"}}), std::runtime_error);
+        routine.node.kind = "function";
+        routine.parameters = {parameter("RETURN", "RETURN NUMBER"), parameter("P_IN", "IN NUMBER")};
+        const auto function = oracleRoutineCallSql(profile, routine, {{1, "123"}});
+        QVERIFY(function.contains("v_result := \"Owner\".\"Dispatch\"(\"P_IN\" => v_p1);"));
+        QVERIFY(function.contains("OPEN v_output FOR SELECT v_result AS result"));
     }
     void aliasCatalogAndDefinitionsUseTheViewDialect() {
         for(auto k:{DatabaseKind::GreatSql,DatabaseKind::Dolt,DatabaseKind::TdSql,

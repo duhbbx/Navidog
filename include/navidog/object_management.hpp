@@ -11,7 +11,8 @@ namespace navidog {
 enum class CatalogObjectChange {
     Drop, DropCascade, Compile, Rename, EnableTrigger, DisableTrigger, RefreshMaterializedView,
     SetMaterializedViewOwner, SetMaterializedViewTablespace, SetMaterializedViewComment,
-    SetMaterializedViewRefreshMethod, SetMaterializedViewRefreshMode, SetMaterializedViewRewrite
+    SetMaterializedViewRefreshMethod, SetMaterializedViewRefreshMode, SetMaterializedViewRewrite,
+    SetMaterializedViewLogging, SetMaterializedViewParallel
 };
 struct CatalogObjectDetails {
     QVector<QPair<QString, QString>> properties;

@@ -34,6 +34,9 @@ struct TableDefinition {
     QString comment,primaryKeyName,engine,charset,collation,rowFormat,tablespace,rawSql,sqlMode;
     bool exists=false,withoutRowid=false,strict=false,detailsLoaded=false;
 };
+struct EditableQuerySnapshot {
+    TableDefinition table;
+};
 bool sameTableStructure(const TableDefinition&,const TableDefinition&);
 void readTableDetails(Database&,const ConnectionProfile&,TableDefinition&,const Cancellation&);
 QStringList tableObjectDrops(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);

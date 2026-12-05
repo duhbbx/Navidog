@@ -4,6 +4,7 @@
 #include "navidog/database.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/oracle_schema_export.hpp"
 #include "navidog/sql.hpp"
 #include <QFile>
 #include <QSaveFile>
@@ -163,7 +164,7 @@ TableTaskResult postgresDump(const ConnectionProfile& p,const TableTask& task,co
 QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset) {
     auto sql="SELECT * FROM "+tableQualifiedName(p,n);
     if(p.driver==K::SQLServer)return sql+" ORDER BY (SELECT NULL) OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
-    if(p.driver==K::Oracle)return sql+" OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
+    if(p.driver==K::Oracle)return sql+" ORDER BY ROWID OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
     if (p.driver == K::Firebird) return sql;
     if (p.driver == K::DuckDb) sql += " ORDER BY ALL";
     return sql+" LIMIT 250 OFFSET "+QString::number(offset);
@@ -247,7 +248,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         // run outside its transaction or introduce writes while estimating.
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
         const bool cql = isCqlFamily(p.driver);
-        if (a == A::GenerateData || (csv && (nativeCsv(p.driver) || cql))) connection.advanced.initialSql.clear();
+        if (a == A::GenerateData || (csv && (nativeCsv(p.driver) || cql || p.driver == K::Oracle)) ||
+            (a == A::ExportSql && p.driver == K::Oracle)) connection.advanced.initialSql.clear();
         if (cql) {
             // CQL file tasks submit fixed read statements using the server user's grants.
             connection.readOnly = false;
@@ -274,7 +276,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             committing=false;
         };
         const auto readDefinition = [&] {
-            if (nativeCsv(p.driver) && isSystemCatalogNode(p.driver, task.node) && a == A::ImportCsv)
+            if ((nativeCsv(p.driver) || p.driver == K::Oracle) && isSystemCatalogNode(p.driver, task.node) && a == A::ImportCsv)
                 fail("不能通过导入工具修改系统表。");
             const auto definition = cql ? readCqlDataSchema(*db, connection, task.node, cancel)
                                         : readTableDefinition(*db,p,task.node,cancel,false);
@@ -353,6 +355,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if(navidog::usesNativePostgres(p.driver)){run("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");transaction=true;}
             else if(mysql(p.driver)){run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");run("START TRANSACTION WITH CONSISTENT SNAPSHOT");transaction=true;}
             else if(p.driver==K::SQLite || nativeCsv(p.driver))begin();
+            else if (p.driver == K::Oracle && ((a == A::ExportSql && task.withData) || a == A::ExportCsv)) {
+                const auto session = run("SELECT SYS_CONTEXT('USERENV','SESSION_USER') FROM dual");
+                if (session.rows.value(0).value(0).toString() == "SYS")
+                    fail("Oracle 一致性数据导出需要使用普通用户会话。");
+                run("SET TRANSACTION READ ONLY");
+                transaction = true;
+            }
             auto schema=readDefinition();
             if(mysql(p.driver))for(auto c:schema.columns)if(QRegularExpression("\\b(tinyblob|mediumblob|longblob|blob|binary|varbinary|bit|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\\b",QRegularExpression::CaseInsensitiveOption).match(c.type).hasMatch() && a!=A::Dictionary)fail("此驱动的二进制字段导出尚未接通，未写出不完整文件");
             if(a==A::Dictionary) {
@@ -363,7 +372,17 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     write(("| "+escape(c.name)+" | "+escape(c.type)+" | "+(c.nullable?"是":"否")+" | "+QString::number(c.primaryKey)+" | "+escape(c.defaultExpression)+" |\n").toUtf8());
                     if (backgroundProgress) backgroundProgress({++done, schema.columns.size(), TaskUnit::Items, "正在导出字段"});
                 }
-            }else {
+            } else if (a == A::ExportSql && p.driver == K::Oracle) {
+                const auto& node = schema.node;
+                write("-- Navidog Oracle table export. Prepare referenced tables before restoring.\n"
+                      "-- SQL*Plus: run SET DEFINE OFF and SET SQLBLANKLINES ON before importing.\n");
+                for (auto ddl : definition(*db, p, node, cancel)) {
+                    if (!ddl.endsWith(';')) ddl += ';';
+                    write((ddl + "\n").toUtf8());
+                }
+                if (task.withData)
+                    out.rows = writeOracleTableInsertSql(*db, node.schema, node.object, {cancel, backgroundProgress}, write);
+            } else {
                 if(a==A::ExportSql){write("-- Navidog table export; triggers and grants are not included.\n");for(auto s:definition(*db,p,task.node,cancel))write((s+";\n").toUtf8());}
                 QStringList projected, expectedColumns;
                 QByteArray pagingState;
@@ -421,41 +440,50 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const auto sourceBytes = file.size();
             if (backgroundProgress) backgroundProgress({0, sourceBytes, TaskUnit::Bytes, "正在读取 CSV"});
             if(file.peek(3)==QByteArray::fromHex("efbbbf"))file.read(3);QVector<CsvField> row;if(!csvRow(file,row,cancel))fail("CSV 文件为空");
-            const bool bound = nativeCsv(p.driver);
+            const bool oracle = p.driver == K::Oracle;
+            const bool bound = nativeCsv(p.driver) || oracle;
+            if (oracle) {
+                run("ALTER SESSION SET NLS_CALENDAR='GREGORIAN'");
+                run("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+            }
             if (bound) begin();
+            if (oracle) run("LOCK TABLE " + tableQualifiedName(p, task.node) + " IN ROW EXCLUSIVE MODE NOWAIT");
             auto schema=readDefinition();QVector<TableColumn> columns;QSet<QString> seen;QStringList names;
             for(const auto& f:row) {
                 auto name=decode(f.value);if(seen.contains(name))fail("CSV 表头重复");seen.insert(name);
                 auto found=std::find_if(schema.columns.begin(),schema.columns.end(),[&](const auto& c){return c.name==name;});
                 if(found==schema.columns.end())fail("CSV 字段不在目标表中："+name);
                 if (bound && (!found->generatedExpression.isEmpty() ||
-                    (found->autoIncrement && found->generation=="ALWAYS") || found->type=="ARRAY"))
+                    (found->autoIncrement && found->generation=="ALWAYS") || found->type=="ARRAY" ||
+                    (oracle && !found->protectedReason.isEmpty())))
                     fail("CSV 包含不可直接导入的字段：" + name);
                 columns<<*found;names<<quoteIdentifier(name,p.driver);
             }
             if(mysql(p.driver)) {auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));if(engine.rows.isEmpty() || engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive))fail("CSV 整批导入目前要求 InnoDB 事务表");}
             if(task.maxRows<1 || task.maxRows>1000000)fail("导入行数上限无效");if (!transaction) begin();
-            const auto header = "INSERT INTO "+tableQualifiedName(p,task.node)+" ("+names.join(", ")+")"+
+            const auto header = "INSERT INTO "+tableQualifiedName(p,schema.node)+" ("+names.join(", ")+")"+
                 (navidog::usesNativePostgres(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" VALUES (";
             QStringList markers;
-            if (bound)
+            if (bound && !oracle)
                 for (qsizetype i=0; i<names.size(); ++i) markers << "?";
             const auto statement = header + markers.join(", ") + ")";
             while(csvRow(file,row,cancel)) {
                 if(out.rows>=task.maxRows)fail("文件超过指定导入行数上限，整批已停止");if(row.size()!=columns.size())fail(QString("第 %1 行字段数量不匹配").arg(out.rows+2));QStringList values;
                 QVector<QVariant> bindings;
+                QStringList oracleMarkers;
                 for(int i=0;i<row.size();++i) {
                     QVariant value;
                     if(row[i].quoted || row[i].value!="\\N") {
                         const bool blob = csvBinaryField(columns[i].type, p.driver);
-                        if(blob){if(!row[i].value.startsWith("base64:"))fail("二进制字段需要 base64: 编码");auto encoded=row[i].value.mid(7);auto decoded=QByteArray::fromBase64(encoded);if(decoded.toBase64()!=encoded)fail("Base64 内容无效");value=decoded;}
-                        else value=decode(row[i].value);
+                        if(blob){if(!row[i].value.startsWith("base64:"))fail("二进制字段需要 base64: 编码");auto encoded=row[i].value.mid(7);auto decoded=QByteArray::fromBase64(encoded);if(decoded.toBase64()!=encoded)fail("Base64 内容无效");value=encoded.isEmpty()?QByteArray(""):decoded;}
+                        else value=row[i].value.isEmpty()?QStringLiteral(""):decode(row[i].value);
                     }
-                    if (bound) bindings << value;
+                    if (oracle) oracleMarkers << bindDataColumn(bindings, value, p.driver, columns[i]);
+                    else if (bound) bindings << value;
                     else values << literal(value,p.driver);
                 }
                 if (bound) {
-                    const auto inserted = db->executeBound(statement, bindings, {}, cancel);
+                    const auto inserted = db->executeBound(oracle ? header + oracleMarkers.join(", ") + ")" : statement, bindings, {}, cancel);
                     if (inserted.cancelled || cancel->load()) fail("操作已停止");
                     if (!inserted.error.isEmpty()) fail(inserted.error);
                 } else run(header + values.join(", ") + ")");

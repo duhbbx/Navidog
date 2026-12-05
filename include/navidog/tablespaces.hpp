@@ -5,9 +5,11 @@
 namespace navidog {
 enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2, MariaDb };
 enum class Db2TablespaceType { Regular, Large, UserTemporary };
+enum class IndexStorageKind { Index, Partition, Subpartition };
 enum class TablespaceAction {
     Create, Rename, SetOwner, SetComment, Drop, Online, Offline, ReadOnly, ReadWrite,
-    AddFile, Encrypt, Decrypt, DropWithContents, ConfigureFileGrowth, SetDatabaseDefault
+    AddFile, Encrypt, Decrypt, DropWithContents, ConfigureFileGrowth, SetDatabaseDefault,
+    SetLogging, SetForceLogging, ResizeFile, DropFile, SetDatabaseTemporaryDefault, MoveIndex
 };
 struct TablespaceRequest {
     TablespaceAction action = TablespaceAction::Create;
@@ -15,8 +17,10 @@ struct TablespaceRequest {
     int sizeMiB = 64;
     bool temporary = false, bigfile = false, relative = false;
     Db2TablespaceType db2Type = Db2TablespaceType::Regular;
-    QString fileIdentity, expectedDefault, expectedDatabase;
-    bool autoExtend = false;
+    QString fileIdentity, expectedDefault, expectedDatabase, confirmation;
+    QString indexOwner, indexIdentity, indexSegment, expectedIndexTablespace;
+    IndexStorageKind indexStorageKind = IndexStorageKind::Index;
+    bool autoExtend = false, enableSetting = false;
     int growthStepKiB = 1024, growthLimitMiB = 128;
 };
 
@@ -53,6 +57,7 @@ QString tablespaceSql(const ConnectionProfile&, const CatalogNode&, const Tables
 CatalogResult loadTablespaces(Database&, const ConnectionProfile&, const Cancellation&);
 QString readMariaDbTableTablespace(Database&, const CatalogNode&, const Cancellation&);
 CatalogObjectDetails readTablespaceDetails(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
+CatalogObjectDetails readIndexTablespaceSettings(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 CatalogObjectChangeResult applyTablespace(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&,
                                           const Cancellation&);
 bool supportsDb2TableMove(DatabaseKind, const CatalogNode&);

@@ -1,6 +1,7 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/query_data_source.hpp"
 #include "navidog/sql.hpp"
 #include <algorithm>
 #include <QCryptographicHash>
@@ -49,8 +50,13 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
     }
     if(k!=K::Oracle || isNull(value))return marker;
     const auto type=column.type.toUpper();
-    if(type=="DATE")return "TO_DATE("+marker+", 'YYYY-MM-DD HH24:MI:SS')";
+    if(type=="DATE")return "TO_DATE("+marker+(value.toString().size()==10 ? ", 'YYYY-MM-DD')" : ", 'YYYY-MM-DD HH24:MI:SS')");
     if(type.startsWith("TIMESTAMP")){if(type.contains("WITH TIME ZONE"))return "TO_TIMESTAMP_TZ("+marker+", 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')";return "TO_TIMESTAMP("+marker+", 'YYYY-MM-DD HH24:MI:SS.FF9')";}
+    if (type == "NUMBER" || type.startsWith("NUMBER("))
+        args.last() = QVariant::fromValue(OracleInput{OracleInputKind::Number, value.toByteArray()});
+    else if (type == "BLOB" || type == "CLOB" || type == "NCLOB")
+        args.last() = QVariant::fromValue(OracleInput{type == "BLOB" ? OracleInputKind::Blob :
+            type == "CLOB" ? OracleInputKind::Clob : OracleInputKind::NationalClob, value.toByteArray()});
     return marker;
 }
 QueryResult check(Database& db,const QString& sql,const QVector<QVariant>& args,const Cancellation& cancel,QueryLimits limits={}) {
@@ -799,6 +805,9 @@ bool supportsDataEditing(DatabaseKind kind) {
 bool supportsDataBrowsing(DatabaseKind kind) {
     return supportsDataEditing(kind) || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
 }
+QString bindDataColumn(QVector<QVariant>& bindings, const QVariant& value, DatabaseKind driver, const TableColumn& column) {
+    return bindColumn(bindings, value, driver, column);
+}
 TableDefinition readCqlDataSchema(Database& database, const ConnectionProfile& profile, const CatalogNode& node,
                                   const Cancellation& cancel) {
     if (!isCqlFamily(profile.driver)) fail("此连接没有 CQL 表目录。");
@@ -1205,6 +1214,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (!restriction.isEmpty())
                 fail(restriction);
         }
+        const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
+        if (p.driver == K::Oracle && !queryEditIdentity.isEmpty() &&
+            oracleQueryTableIdentity(*db, schema.node, cancel) != queryEditIdentity)
+            fail("结果来源表已改变，请重新运行查询再编辑");
         const auto currentSchema = readTableDefinition(*db, p, schema.node, cancel, false);
         if (currentSchema.columns != schema.columns ||
             (p.driver == K::DuckDb && currentSchema.node.database != schema.node.database))

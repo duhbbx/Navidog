@@ -1,10 +1,12 @@
 #include "navidog/oracle_schema_export.hpp"
+#include "navidog/result_export.hpp"
 
 #include <algorithm>
 #include <set>
 #include <QFileInfo>
 #include <QHash>
 #include <QSet>
+#include <QScopeGuard>
 #include <QTemporaryFile>
 
 namespace navidog {
@@ -129,7 +131,80 @@ QString objectDdl(Database& db, const QString& owner, const QString& name, const
     }
 }
 
-void writeSchema(Database& db, const QString& owner, QIODevice& output, const TaskContext& task) {
+}
+
+qint64 writeOracleTableInsertSql(Database& db, const QString& owner, const QString& table, const TaskContext& task,
+                                const std::function<void(const QByteArray&)>& write) {
+    const auto target = qualified(owner, table);
+    const auto metadata = read(db, "SELECT t.temporary,t.nested,t.secondary,t.iot_type,"
+        "CASE WHEN EXISTS (SELECT 1 FROM all_external_tables e WHERE e.owner=t.owner AND e.table_name=t.table_name) "
+        "THEN 1 ELSE 0 END FROM all_tables t WHERE t.owner=:1 AND t.table_name=:2", {owner, table}, task.cancel, 2).rows;
+    if (metadata.size() != 1) fail("找不到表 " + target + " 的数据导出属性。");
+    const auto& tableType = metadata.front();
+    if (tableType.value(0).toString() == "Y" || tableType.value(3).toString() == "IOT_OVERFLOW") return 0;
+    if (tableType.value(1).toString() == "YES" || tableType.value(2).toString() == "Y" || tableType.value(4).toInt())
+        fail("表 " + target + " 使用专用存储或外部文件，请单独迁移后导出结构。");
+
+    const auto columns = read(db, "SELECT column_name FROM all_tab_cols WHERE owner=:1 AND table_name=:2 "
+        "AND user_generated='YES' AND virtual_column='NO' ORDER BY internal_column_id",
+        {owner, table}, task.cancel, 1024).rows;
+    if (columns.isEmpty()) fail("表 " + target + " 没有可导出的数据列。");
+    QStringList names, quoted;
+    for (const auto& column : columns) {
+        names << column.value(0).toString();
+        quoted << identifier(names.constLast());
+    }
+    const auto identities = read(db, "SELECT column_name,generation_type FROM all_tab_identity_cols "
+        "WHERE owner=:1 AND table_name=:2", {owner, table}, task.cancel, 2).rows;
+    if (identities.size() > 1) fail("表 " + target + " 返回多个标识字段。");
+    const auto identity = identities.value(0).value(0).toString();
+    const auto generation = identities.value(0).value(1).toString();
+    if (!identity.isEmpty() && (!names.contains(identity) ||
+        (generation != "ALWAYS" && generation != "BY DEFAULT" && generation != "BY DEFAULT ON NULL")))
+        fail("表 " + target + " 使用未识别的标识字段设置。");
+
+    // The range and stable ROWID order are shared by all pages in the read-only transaction.
+    QString rowNumber = "NAVIDOG_EXPORT_ROW";
+    while (names.contains(rowNumber, Qt::CaseInsensitive)) rowNumber += '_';
+    const auto ordinal = identifier(rowNumber);
+    const auto projection = quoted.join(", ");
+    const auto sql = "SELECT " + projection + " FROM (SELECT " + projection +
+        ", ROW_NUMBER() OVER (ORDER BY navidog_data.ROWID) " + ordinal + " FROM " + target +
+        " navidog_data) WHERE " + ordinal + " BETWEEN :1 AND :2 ORDER BY " + ordinal;
+    const auto alterIdentity = [&](const QString& mode, const QString& options = {}) {
+        write(("ALTER TABLE " + target + " MODIFY (" + identifier(identity) + " GENERATED " + mode +
+               " AS IDENTITY" + options + ");\n").toUtf8());
+    };
+    int pageSize = 128;
+    qint64 offset = 0;
+    for (;;) {
+        if (task.cancel->load()) fail("操作已停止");
+        const auto result = db.executeBound(sql, {offset + 1, offset + pageSize},
+            {pageSize, 16 * 1024 * 1024, 1024 * 1024}, task.cancel);
+        if (result.cancelled || task.cancel->load()) fail("操作已停止");
+        if (!result.error.isEmpty()) fail(result.error);
+        if (result.cellTruncated) fail("表 " + target + " 的字段超过完整导出上限。");
+        if (result.truncated && pageSize > 1) {
+            pageSize /= 2;
+            continue;
+        }
+        if (result.truncated || result.columns != names) fail("无法完整读取表 " + target + " 的数据。");
+        if (result.rows.isEmpty()) break;
+        if (offset == 0 && generation == "ALWAYS") alterIdentity("BY DEFAULT");
+        write(exportInsertRows(result, oracle, owner, table, task.cancel));
+        offset += result.rows.size();
+        if (task.report) task.report({offset, 0, TaskUnit::Rows, "正在导出 " + table + " 的数据"});
+        if (result.rows.size() < pageSize) break;
+    }
+    if (offset > 0) {
+        write("COMMIT;\n");
+        if (!identity.isEmpty()) alterIdentity(generation, " (START WITH LIMIT VALUE)");
+        write("\n");
+    }
+    return offset;
+}
+
+void writeOracleSchemaSql(Database& db, const QString& owner, QIODevice& output, const TaskContext& task, bool withData) {
     const auto access = read(db,
         "SELECT SYS_CONTEXT('USERENV','SESSION_USER'),"
         "(SELECT COUNT(*) FROM session_roles WHERE role='SELECT_CATALOG_ROLE') FROM dual", {}, task.cancel, 1).rows.value(0);
@@ -147,6 +222,18 @@ void writeSchema(Database& db, const QString& owner, QIODevice& output, const Ta
         "END;", {1, 65536, 16384}, task.cancel);
     if (settings.cancelled || task.cancel->load()) fail("操作已停止");
     if (!settings.error.isEmpty()) fail(settings.error);
+    bool inSnapshot = false;
+    const auto finish = qScopeGuard([&] {
+        if (inSnapshot) {
+            try { db.transaction(TransactionAction::Rollback, cancellation()); }
+            catch (const std::exception&) {}
+        }
+    });
+    if (withData) {
+        if (access.value(0).toString() == "SYS") fail("Oracle 一致性数据导出需要使用普通用户会话。");
+        read(db, "SET TRANSACTION READ ONLY", {}, task.cancel, 1);
+        inSnapshot = true;
+    }
     const auto before = inventory(db, owner, task.cancel);
     QVector<Object> objects;
     QStringList skipped;
@@ -178,16 +265,19 @@ void writeSchema(Database& db, const QString& owner, QIODevice& output, const Ta
         {owner}, task.cancel).rows;
 
     qint64 written = 0;
-    const auto write = [&](const QString& statement) {
+    const auto writeBytes = [&](const QByteArray& bytes) {
         if (task.cancel->load()) fail("操作已停止");
-        const auto bytes = statement.toUtf8();
-        if (written + bytes.size() > maximumBytes) fail("Oracle 结构导出超过 256 MiB。");
+        if (written + bytes.size() > maximumBytes) fail("Oracle SQL 导出超过 256 MiB。");
         if (output.write(bytes) != bytes.size()) fail(output.errorString());
         written += bytes.size();
     };
-    write("-- Navidog Oracle Schema 结构导出\n-- 源 Schema " + identifier(owner) +
+    const auto write = [&](const QString& statement) { writeBytes(statement.toUtf8()); };
+    write(QString(withData ? "-- Navidog Oracle Schema 结构和表数据导出\n-- 源 Schema " :
+                             "-- Navidog Oracle Schema 结构导出\n-- 源 Schema ") + identifier(owner) +
           "\n-- 请在准备好的同名目标 Schema 中执行。跨 Schema 依赖需要在目标端预先准备。"
-          "\n-- 行数据、账户和授权、表空间和物理存储设置需另行迁移。"
+          + (withData ? "\n-- 物化视图内容由目标库刷新。标识列会从已导入数据确定后续值。"
+                      : "\n-- 此文件只包含对象结构。") +
+          "\n-- 账户、授权、表空间和物理存储设置需另行迁移。"
           "\n-- 使用 SQL*Plus 时，请先运行 SET DEFINE OFF 和 SET SQLBLANKLINES ON。\n\n");
     for (const auto& object : skipped) write("-- 本次未导出的对象 " + object + '\n');
     if (!skipped.isEmpty()) write("\n");
@@ -199,7 +289,11 @@ void writeSchema(Database& db, const QString& owner, QIODevice& output, const Ta
         write(objectDdl(db, owner, name, type, task.cancel) + "\n\n");
         ++completed;
     };
-    for (const auto i : order) exportObject(objects[i].name, metadataTypes.value(objects[i].type));
+    for (const auto i : order) {
+        const auto& object = objects[i];
+        exportObject(object.name, metadataTypes.value(object.type));
+        if (withData && object.type == "TABLE") writeOracleTableInsertSql(db, owner, object.name, task, writeBytes);
+    }
     for (const auto& row : foreignKeys) exportObject(row[0].toString(), "REF_CONSTRAINT");
     for (const auto& row : comments) {
         const auto relation = row[0].toString();
@@ -212,14 +306,19 @@ void writeSchema(Database& db, const QString& owner, QIODevice& output, const Ta
     for (const auto& row : disabledTriggers)
         write("ALTER TRIGGER " + qualified(owner, row[0].toString()) + " DISABLE;\n");
 
+    if (inSnapshot) {
+        const auto closed = db.transaction(TransactionAction::Rollback, task.cancel);
+        if (!closed.error.isEmpty()) fail(closed.error);
+        if (closed.cancelled || task.cancel->load()) fail("操作已停止");
+        inSnapshot = false;
+    }
     if (inventory(db, owner, task.cancel) != before)
         fail("导出期间 Oracle 对象结构发生变化，请重新导出。");
-    if (task.report) task.report({total, total, TaskUnit::Items, "Oracle 结构已导出"});
-}
+    if (task.report) task.report({total, total, TaskUnit::Items, "Oracle SQL 已导出"});
 }
 
 QString exportOracleSchemaSql(const ConnectionProfile& profile, const CatalogNode& scope, const QString& destination,
-                              const TaskContext& task) {
+                              const TaskContext& task, bool withData) {
     try {
         if (profile.driver != oracle || scope.kind != "schema" || scope.schema.isEmpty() ||
             isSystemCatalogNode(oracle, scope) || profile.http.enabled)
@@ -231,7 +330,7 @@ QString exportOracleSchemaSql(const ConnectionProfile& profile, const CatalogNod
         auto connection = profile;
         connection.advanced.initialSql.clear();
         const auto database = connectDatabase(connection);
-        writeSchema(*database, scope.schema, staging, task);
+        writeOracleSchemaSql(*database, scope.schema, staging, task, withData);
         if (!staging.flush()) fail(staging.errorString());
         staging.close();
         if (task.cancel->load()) fail("操作已停止");

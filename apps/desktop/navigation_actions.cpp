@@ -293,9 +293,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         controls->setEnabled(idle);
         for (const auto task : available) {
           using Task = navidog::TablespaceAction;
-          const auto icon = task == Task::Drop || task == Task::DropWithContents ? Icon::Remove
+          const auto icon = task == Task::Drop || task == Task::DropWithContents || task == Task::DropFile ? Icon::Remove
             : task == Task::AddFile ? Icon::Add
-            : task == Task::ConfigureFileGrowth ? Icon::Settings
+            : task == Task::ConfigureFileGrowth || task == Task::ResizeFile || task == Task::SetLogging || task == Task::SetForceLogging ? Icon::Settings
             : task == Task::Encrypt || task == Task::Decrypt ? Icon::Protection : Icon::Edit;
           addIconAction(*controls, icon, navidog::tablespaceActionName(task), this, [this, id, node, task] {
             tablespaceDialog(id, node, task);
@@ -487,9 +487,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       const bool db2 = driver == navidog::DatabaseKind::Db2;
       dump->setEnabled(quickBackup_.isEmpty() && (!db2 || !readOnly));
       for (bool withData : {true, false}) {
-        if (withData && (driver == navidog::DatabaseKind::SQLServer || driver == navidog::DatabaseKind::Oracle ||
-                         driver == navidog::DatabaseKind::DuckDb || driver == navidog::DatabaseKind::Firebird ||
-                         driver == navidog::DatabaseKind::ClickHouse || db2 || cql)) continue;
+        if (!navidog::supportsDatabaseSqlDump(driver, node.kind == "schema", withData)) continue;
         addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] {
           QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); });
         })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");

@@ -115,7 +115,7 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
     } else if (family == Family::Oracle) {
         const auto select = [&](const QString& view) {
             return read(db, "SELECT tablespace_name,contents,status,logging,bigfile,block_size,"
-                            "extent_management,segment_space_management FROM " + view +
+                            "extent_management,segment_space_management,force_logging FROM " + view +
                 (one ? " WHERE tablespace_name=:1" : "") + " ORDER BY tablespace_name", cancel, args, limit);
         };
         try {
@@ -131,6 +131,7 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
             spaces.nodes << item(name, {}, type, {
                 {"status", row[2]}, {"logging", row[3]}, {"bigfile", row[4]},
                 {"blockSize", row[5]}, {"extents", row[6]}, {"segments", row[7]},
+                {"forceLogging", row.value(8)},
                 {"system", oracleSystemSpace(name) || type == "UNDO"}
             });
         }
@@ -231,12 +232,12 @@ QStringList postgresDatabaseStorageTargets(Database& db, const Cancellation& can
     return names;
 }
 
-QString oracleDefaultTablespace(Database& db, const Cancellation& cancel) {
-    const auto result = read(db, "SELECT property_value FROM database_properties "
-        "WHERE property_name='DEFAULT_PERMANENT_TABLESPACE'", cancel, {}, 2);
+QPair<QString, QString> oracleDefaultTablespace(Database& db, bool temporary, const Cancellation& cancel) {
+    const auto result = read(db, "SELECT property_value,SYS_CONTEXT('USERENV','CON_ID') FROM database_properties "
+        "WHERE property_name=:1", cancel, {temporary ? "DEFAULT_TEMP_TABLESPACE" : "DEFAULT_PERMANENT_TABLESPACE"}, 2);
     if (result.truncated || result.cellTruncated || result.rows.size() != 1 || result.rows.front().value(0).toString().isEmpty())
         fail("未能确认当前数据库的默认表空间。");
-    return result.rows.front().value(0).toString();
+    return {result.rows.front().value(0).toString(), result.rows.front().value(1).toString()};
 }
 
 QueryResult storageFiles(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
@@ -331,20 +332,29 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         return {Action::Create};
     if (node.kind == "database" && supportsDatabaseTablespaceMove(profile.driver) && !node.database.isEmpty() &&
         node.database != "template0" && node.database != "template1") return {Action::SetDatabaseDefault};
+    if (family == Family::Oracle && node.kind == "index" && !node.schema.isEmpty() &&
+        !node.object.isEmpty() && !node.name.isEmpty() && !protectedSchema(profile.driver, node.schema))
+        return {Action::MoveIndex};
     if (node.kind != "tablespace" || reserved(node, family))
         return {};
     if (family == Family::PostgreSql)
         return {Action::Rename, Action::SetOwner, Action::SetComment, Action::Drop};
     if (family == Family::Oracle) {
         QVector<Action> result{Action::Rename};
+        const bool online = node.tableProperties.value("status").toString() == "ONLINE";
         if (node.detail == "PERMANENT") {
             result << Action::Online << Action::Offline << Action::ReadOnly << Action::ReadWrite;
-            if (node.tableProperties["status"].toString() == "ONLINE")
-                result << Action::ConfigureFileGrowth << Action::SetDatabaseDefault;
+            if (online) result << Action::SetLogging << Action::SetForceLogging << Action::SetDatabaseDefault;
         }
-        if ((node.detail == "PERMANENT" || node.detail == "TEMPORARY") &&
-            node.tableProperties["bigfile"].toString() == "NO")
-            result << Action::AddFile;
+        if (online && node.detail == "TEMPORARY") result << Action::SetDatabaseTemporaryDefault;
+        if (node.detail == "PERMANENT" || node.detail == "TEMPORARY") {
+            const bool smallfile = node.tableProperties.value("bigfile").toString() == "NO";
+            if (online) result << Action::ConfigureFileGrowth << Action::ResizeFile;
+            if (smallfile) {
+                result << Action::AddFile;
+                if (online && node.tableProperties.value("extents").toString() == "LOCAL") result << Action::DropFile;
+            }
+        }
         return result << Action::Drop;
     }
     if (family == Family::Db2)
@@ -382,6 +392,12 @@ QString tablespaceActionName(TablespaceAction action) {
     case Action::AddFile: return "添加数据文件";
     case Action::ConfigureFileGrowth: return "设置数据文件自动扩展";
     case Action::SetDatabaseDefault: return "设为数据库默认表空间";
+    case Action::SetDatabaseTemporaryDefault: return "设为数据库默认临时表空间";
+    case Action::SetLogging: return "设置默认日志模式";
+    case Action::SetForceLogging: return "设置强制日志";
+    case Action::ResizeFile: return "调整文件大小";
+    case Action::DropFile: return "删除空文件";
+    case Action::MoveIndex: return "设置索引表空间";
     case Action::Encrypt: return "启用加密";
     case Action::Decrypt: return "关闭加密";
     }
@@ -392,6 +408,20 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     const auto family = tablespaceFamily(profile.driver);
     if (!tablespaceActions(profile, node).contains(request.action))
         fail("当前表空间或连接不支持此操作");
+    if (request.action == Action::MoveIndex) {
+        if (request.indexIdentity.isEmpty() || request.indexOwner.isEmpty() ||
+            request.expectedIndexTablespace.isEmpty() || request.name == request.expectedIndexTablespace)
+            fail("请选择索引段和不同的目标表空间。");
+        if (protectedSchema(profile.driver, request.indexOwner)) fail("此菜单只操作用户索引。");
+        QString segment;
+        if (request.indexStorageKind == IndexStorageKind::Partition)
+            segment = " PARTITION " + identifier(request.indexSegment, profile);
+        else if (request.indexStorageKind == IndexStorageKind::Subpartition)
+            segment = " SUBPARTITION " + identifier(request.indexSegment, profile);
+        else if (!request.indexSegment.isEmpty()) fail("索引段设置不完整。");
+        return "ALTER INDEX " + identifier(request.indexOwner, profile) + '.' + identifier(node.name, profile) +
+            " REBUILD" + segment + " TABLESPACE " + identifier(request.name, profile);
+    }
     if (request.action == Action::SetDatabaseDefault && node.kind == "database") {
         if (request.expectedDefault.isEmpty() || request.expectedDatabase.isEmpty()) fail("未能确认当前默认表空间。");
         if (request.name == request.expectedDefault) fail("此表空间已是数据库默认表空间。");
@@ -464,13 +494,24 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     case Action::ReadWrite: return alter + " READ WRITE";
     case Action::AddFile:
         return alter + (node.detail == "TEMPORARY" ? " ADD TEMPFILE " : " ADD DATAFILE ") + location() + fileSize();
+    case Action::ResizeFile:
+    case Action::DropFile:
     case Action::ConfigureFileGrowth: {
         if (request.fileIdentity.isEmpty() || request.location.isEmpty() || request.location.size() > 2048)
             fail("请从目录选择要设置的数据文件");
         const auto path = literal(request.location, family);
+        const QString fileType = node.detail == "TEMPORARY" ? " TEMPFILE " : " DATAFILE ";
         const QString storage = family == Family::Dameng ? alter + " DATAFILE " + path :
             node.tableProperties["bigfile"].toString() == "YES" ? alter :
-            "ALTER DATABASE DATAFILE " + path;
+            "ALTER DATABASE" + fileType + path;
+        if (request.action == Action::DropFile) {
+            if (request.confirmation != request.location) fail("请输入完整服务器文件路径以确认删除。");
+            return alter + " DROP" + fileType + path;
+        }
+        if (request.action == Action::ResizeFile) {
+            if (request.sizeMiB < 1 || request.sizeMiB > 67108864) fail("请选择有效的文件大小。");
+            return storage + " RESIZE " + QString::number(request.sizeMiB) + "M";
+        }
         if (!request.autoExtend) return storage + " AUTOEXTEND OFF";
         const bool dm = family == Family::Dameng;
         const int step = request.growthStepKiB;
@@ -482,11 +523,18 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             (dm ? "" : "K") + " MAXSIZE " + QString::number(limit) + (dm ? "" : "M");
     }
     case Action::SetDatabaseDefault:
+    case Action::SetDatabaseTemporaryDefault: {
         if (request.expectedDefault.isEmpty()) fail("未能确认当前默认表空间。");
         if (request.expectedDefault == node.object) fail("此表空间已是数据库默认表空间。");
-        return "ALTER DATABASE DEFAULT TABLESPACE " + name;
+        const auto prefix = request.expectedDatabase.toInt() > 2 ? "ALTER PLUGGABLE DATABASE" : "ALTER DATABASE";
+        return QString(prefix) + (request.action == Action::SetDatabaseTemporaryDefault ?
+            " DEFAULT TEMPORARY TABLESPACE " : " DEFAULT TABLESPACE ") + name;
+    }
+    case Action::SetLogging: return alter + (request.enableSetting ? " LOGGING" : " NOLOGGING");
+    case Action::SetForceLogging: return alter + (request.enableSetting ? " FORCE LOGGING" : " NO FORCE LOGGING");
     case Action::Encrypt: return alter + " ENCRYPTION='Y'";
     case Action::Decrypt: return alter + " ENCRYPTION='N'";
+    case Action::MoveIndex: break;
     }
     fail("无效的表空间操作");
 }
@@ -542,15 +590,18 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         } else if (family == Family::Oracle) {
             add("状态", fields["status"]);
             add("日志模式", fields["logging"]);
+            add("强制日志", fields["forceLogging"]);
             add("大文件表空间", fields["bigfile"]);
             add("块大小（字节）", fields["blockSize"]);
             add("区管理", fields["extents"]);
             add("段空间管理", fields["segments"]);
-            if (node.detail == "PERMANENT") {
+            if (node.detail == "PERMANENT" || node.detail == "TEMPORARY") {
                 try {
-                    const auto currentDefault = oracleDefaultTablespace(db, cancel);
+                    const bool temporary = node.detail == "TEMPORARY";
+                    const auto [currentDefault, container] = oracleDefaultTablespace(db, temporary, cancel);
                     result.settings["databaseDefault"] = currentDefault;
-                    add("数据库默认表空间", currentDefault == node.object ? "是" : "否");
+                    result.settings["databaseIdentity"] = container;
+                    add(temporary ? "数据库默认临时表空间" : "数据库默认表空间", currentDefault == node.object ? "是" : "否");
                 } catch (const std::exception& error) {
                     if (cancel->load()) throw;
                     result.warning = "无法读取数据库默认表空间。\n" + QString::fromUtf8(error.what());
@@ -614,6 +665,64 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
     return result;
 }
 
+CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
+                                                const Cancellation& cancel) {
+    CatalogObjectDetails result;
+    try {
+        if (!tablespaceActions(profile, node).contains(Action::MoveIndex)) fail("请选择 Oracle 用户索引。");
+        const auto indexes = read(db, "SELECT i.owner,i.tablespace_name,i.partitioned,i.index_type,i.temporary,o.object_id "
+            "FROM all_indexes i JOIN all_objects o ON o.owner=i.owner AND o.object_name=i.index_name "
+            "AND o.object_type='INDEX' AND o.subobject_name IS NULL "
+            "WHERE i.table_owner=:1 AND i.table_name=:2 AND i.index_name=:3",
+            cancel, {node.schema, node.object, node.name}, 2);
+        if (indexes.truncated || indexes.cellTruncated || indexes.rows.size() != 1)
+            fail("无法唯一识别索引，请刷新目录后重试。");
+        const auto& index = indexes.rows.front();
+        const auto owner = index.value(0).toString();
+        const auto type = index.value(3).toString();
+        if (owner.isEmpty() || protectedSchema(profile.driver, owner) || index.value(4).toString() != "N" ||
+            !QStringList{"NORMAL", "NORMAL/REV", "BITMAP", "FUNCTION-BASED NORMAL", "FUNCTION-BASED BITMAP"}.contains(type))
+            fail("此索引类型不支持通用表空间重建，请通过专用 SQL 管理。");
+        QVariantList segments;
+        const auto include = [&](IndexStorageKind kind, const QString& name, const QString& space,
+                                 const QString& id, const QString& parent = {}) {
+            if (id.isEmpty() || space.isEmpty()) fail("索引段的目录信息不完整。");
+            segments << QVariantMap{{"kind", int(kind)}, {"name", name}, {"space", space}, {"identity", id}, {"parent", parent}};
+        };
+        if (index.value(2).toString() == "YES") {
+            const auto partitions = read(db, "SELECT p.partition_name,p.tablespace_name,o.object_id FROM all_ind_partitions p "
+                "JOIN all_objects o ON o.owner=p.index_owner AND o.object_name=p.index_name AND o.subobject_name=p.partition_name "
+                "AND o.object_type='INDEX PARTITION' WHERE p.index_owner=:1 AND p.index_name=:2 AND p.composite='NO' "
+                "ORDER BY p.partition_position", cancel, {owner, node.name}, 4096);
+            const auto subpartitions = read(db, "SELECT p.subpartition_name,p.tablespace_name,o.object_id,p.partition_name "
+                "FROM all_ind_subpartitions p JOIN all_objects o ON o.owner=p.index_owner AND o.object_name=p.index_name "
+                "AND o.subobject_name=p.subpartition_name AND o.object_type='INDEX SUBPARTITION' "
+                "WHERE p.index_owner=:1 AND p.index_name=:2 ORDER BY p.partition_name,p.subpartition_position",
+                cancel, {owner, node.name}, 4096);
+            if (partitions.truncated || partitions.cellTruncated || subpartitions.truncated || subpartitions.cellTruncated)
+                fail("索引分区超过完整读取上限。");
+            for (const auto& row : partitions.rows)
+                include(IndexStorageKind::Partition, row.value(0).toString(), row.value(1).toString(), row.value(2).toString());
+            for (const auto& row : subpartitions.rows)
+                include(IndexStorageKind::Subpartition, row.value(0).toString(), row.value(1).toString(),
+                        row.value(2).toString(), row.value(3).toString());
+        } else {
+            include(IndexStorageKind::Index, {}, index.value(1).toString(), index.value(5).toString());
+        }
+        const auto storage = spaces(db, profile, cancel);
+        if (storage.truncated) fail("未能完整读取目标表空间列表。");
+        QStringList targets;
+        for (const auto& candidate : storage.nodes)
+            if (candidate.detail == "PERMANENT" && candidate.tableProperties.value("status").toString() == "ONLINE" &&
+                !reserved(candidate, Family::Oracle)) targets << candidate.object;
+        result.settings = {{"owner", owner}, {"indexSegments", segments}, {"databaseTablespaces", targets}};
+    } catch (const std::exception& error) {
+        result.cancelled = cancel->load();
+        if (!result.cancelled) result.error = QString::fromUtf8(error.what());
+    }
+    return result;
+}
+
 CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, const CatalogNode& node,
                                           const TablespaceRequest& request, const Cancellation& cancel) {
     CatalogObjectChangeResult result;
@@ -625,8 +734,26 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         // All tablespace DDL runs on an isolated connection in autocommit mode.
         target.advanced.initialSql.clear();
         const auto db = connectDatabase(target);
-        const auto actionTarget = moveDatabase || request.action == Action::Create ? node : currentSpace(*db, target, node, cancel);
+        const bool moveIndex = request.action == Action::MoveIndex;
+        const auto actionTarget = moveDatabase || moveIndex || request.action == Action::Create ? node : currentSpace(*db, target, node, cancel);
         const auto sql = tablespaceSql(target, actionTarget, request);
+        if (moveIndex) {
+            const auto details = readIndexTablespaceSettings(*db, target, node, cancel);
+            if (details.cancelled) fail("操作已停止");
+            if (!details.error.isEmpty()) fail(details.error);
+            const auto segments = details.settings.value("indexSegments").toList();
+            const auto matches = [&](const QVariant& value) {
+                const auto entry = value.toMap();
+                return entry.value("kind").toInt() == int(request.indexStorageKind) &&
+                    entry.value("name").toString() == request.indexSegment &&
+                    entry.value("space").toString() == request.expectedIndexTablespace &&
+                    entry.value("identity").toString() == request.indexIdentity;
+            };
+            if (details.settings.value("owner").toString() != request.indexOwner ||
+                !std::any_of(segments.cbegin(), segments.cend(), matches) ||
+                !details.settings.value("databaseTablespaces").toStringList().contains(request.name))
+                fail("索引段或目标表空间已变化，请重新选择。");
+        }
         if (moveDatabase) {
             const auto current = postgresDatabaseStorage(*db, node, cancel);
             if (current.value("databaseIdentity").toString() != request.expectedDatabase ||
@@ -634,17 +761,30 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
                 fail("数据库或默认表空间已变化，请重新读取后再迁移。");
             if (!postgresDatabaseStorageTargets(*db, cancel).contains(request.name))
                 fail("目标表空间不可用，请重新选择。");
-        } else if (request.action == Action::SetDatabaseDefault && oracleDefaultTablespace(*db, cancel) != request.expectedDefault) {
-            fail("数据库默认表空间已变化，请重新打开设置核对。");
+        } else if (request.action == Action::SetDatabaseDefault || request.action == Action::SetDatabaseTemporaryDefault) {
+            const auto current = oracleDefaultTablespace(*db, request.action == Action::SetDatabaseTemporaryDefault, cancel);
+            if (current.first != request.expectedDefault || (!request.expectedDatabase.isEmpty() && current.second != request.expectedDatabase))
+                fail("当前容器或默认表空间已变化，请重新打开设置核对。");
         }
-        if (request.action == Action::ConfigureFileGrowth) {
+        if (request.action == Action::SetLogging || request.action == Action::SetForceLogging) {
+            const auto field = request.action == Action::SetLogging ? "logging" : "forceLogging";
+            const auto current = actionTarget.tableProperties.value(field).toString();
+            const auto enabled = request.action == Action::SetLogging ? "LOGGING" : "YES";
+            if (current.isEmpty() || current != node.tableProperties.value(field).toString())
+                fail("日志设置已变化，请刷新表空间目录后重试。");
+            if ((current == enabled) == request.enableSetting) fail("此日志设置已经生效。");
+        }
+        if (request.action == Action::ConfigureFileGrowth || request.action == Action::ResizeFile || request.action == Action::DropFile) {
             const auto files = storageFiles(*db, target, actionTarget, cancel);
             const auto file = std::find_if(files.rows.cbegin(), files.rows.cend(), [&](const auto& entry) {
                 return entry.value(0).toString() == request.location && growthSnapshotKey(entry) == request.fileIdentity;
             });
-            if (files.cellTruncated || file == files.rows.cend())
+            if (files.truncated || files.cellTruncated || file == files.rows.cend())
                 fail("数据文件已变化，请刷新后重新选择");
-            if (request.autoExtend && qint64(request.growthLimitMiB) * 1024 * 1024 < file->value(1).toLongLong())
+            if (request.action == Action::DropFile && files.rows.size() <= 1)
+                fail("表空间必须至少保留一个文件。");
+            if (request.action == Action::ConfigureFileGrowth && request.autoExtend &&
+                qint64(request.growthLimitMiB) * 1024 * 1024 < file->value(1).toLongLong())
                 fail("扩展上限不能小于数据文件的当前大小");
         }
         const auto outcome = db->executeDefinition(sql, {}, cancel);

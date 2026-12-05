@@ -210,6 +210,16 @@ QString compileMessages(Database& db, const ConnectionProfile& profile, const Ca
 void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profile,
                                     const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind != "materializedView") return;
+    if (profile.driver == K::Oracle && !node.key.isEmpty()) {
+        const auto rows = db.executeBound("SELECT object_id FROM all_objects WHERE owner=:1 AND object_name=:2 "
+            "AND object_type='MATERIALIZED VIEW' AND subobject_name IS NULL", {node.schema, node.object},
+            {2,4096,1024}, cancel);
+        if (rows.cancelled || cancel->load()) fail("已停止");
+        if (!rows.error.isEmpty()) fail(rows.error);
+        if (rows.rows.size() != 1 || rows.truncated || rows.cellTruncated ||
+            rows.rows.front().value(0).toString() != node.key) fail("物化视图已变化，请刷新目录后重新选择");
+        return;
+    }
     if (profile.driver == K::ClickHouse) {
         if (!hasClickHouseMaterializedViewIdentity(node)) fail("请刷新目录并选择具有 UUID 的物化视图");
         readClickHouseViewIdentity(db, profile, node, cancel);
@@ -680,7 +690,8 @@ bool supportsObjectRename(K driver, const CatalogNode& node) {
 QVector<CatalogObjectChange> materializedViewSettings(K driver) {
     if (driver == K::Oracle)
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
-                Change::SetMaterializedViewRewrite};
+                Change::SetMaterializedViewRewrite, Change::SetMaterializedViewLogging,
+                Change::SetMaterializedViewParallel, Change::SetMaterializedViewComment};
     if (driver == K::OpenGauss)
         return {Change::SetMaterializedViewOwner, Change::SetMaterializedViewComment};
     if (driver == K::PostgreSQL || driver == K::PolarDbPostgres || driver == K::TimescaleDb)
@@ -697,6 +708,8 @@ QString materializedViewSettingName(Change option) {
     case Change::SetMaterializedViewRefreshMethod: return "刷新方式";
     case Change::SetMaterializedViewRefreshMode: return "刷新时机";
     case Change::SetMaterializedViewRewrite: return "查询重写";
+    case Change::SetMaterializedViewLogging: return "日志模式";
+    case Change::SetMaterializedViewParallel: return "并行度";
     default: return {};
     }
 }
@@ -709,6 +722,8 @@ QString materializedViewSettingKey(Change option) {
     case Change::SetMaterializedViewRefreshMethod: return "refreshMethod";
     case Change::SetMaterializedViewRefreshMode: return "refreshMode";
     case Change::SetMaterializedViewRewrite: return "rewrite";
+    case Change::SetMaterializedViewLogging: return "logging";
+    case Change::SetMaterializedViewParallel: return "parallel";
     default: return {};
     }
 }
@@ -768,7 +783,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
             if (newName.size() > 4096 || newName.contains(QChar(0)))
                 fail("物化视图注释应在 4096 字符内");
             return "COMMENT ON MATERIALIZED VIEW " + name + " IS " +
-                (newName.isEmpty() ? QString("NULL") : literal(newName, kind));
+                (newName.isEmpty() && kind != K::Oracle ? QString("NULL") : literal(newName, kind));
         }
         if (change == Change::SetMaterializedViewOwner || change == Change::SetMaterializedViewTablespace) {
             if (value.isEmpty() || value.toUtf8().size() > 63 ||
@@ -783,6 +798,17 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
             return prefix + " REFRESH ON " + value;
         if (change == Change::SetMaterializedViewRewrite && (value == "Y" || value == "N"))
             return prefix + (value == "Y" ? " ENABLE QUERY REWRITE" : " DISABLE QUERY REWRITE");
+        if (change == Change::SetMaterializedViewLogging) {
+            const auto mode = value.toUpper();
+            if (mode == "LOGGING" || mode == "NOLOGGING") return prefix + ' ' + mode;
+        }
+        if (change == Change::SetMaterializedViewParallel) {
+            if (value == "DEFAULT") return prefix + " PARALLEL";
+            static const QRegularExpression positive("^[1-9][0-9]{0,8}$");
+            if (positive.match(value).hasMatch())
+                return prefix + (value == "1" ? QString(" NOPARALLEL") : " PARALLEL " + value);
+            fail("请输入正整数、1（关闭并行）或 DEFAULT。");
+        }
         fail("请选择数据库支持的设置值");
     }
     if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
@@ -1112,17 +1138,24 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 }
             }
         } else if (node.kind == "materializedView" && profile.driver == K::Oracle) {
-            const auto metadata = read(db, "SELECT REFRESH_METHOD,REFRESH_MODE,REWRITE_ENABLED,STALENESS,"
-                "LAST_REFRESH_DATE FROM all_mviews WHERE owner=" + literal(node.schema, profile.driver) +
-                " AND mview_name=" + literal(node.object, profile.driver), cancel, 2);
+            const auto metadata = read(db, "SELECT m.REFRESH_METHOD,m.REFRESH_MODE,m.REWRITE_ENABLED,m.STALENESS,"
+                "m.LAST_REFRESH_DATE,CASE t.logging WHEN 'YES' THEN 'LOGGING' WHEN 'NO' THEN 'NOLOGGING' END,"
+                "TRIM(t.degree),c.comments FROM all_mviews m "
+                "LEFT JOIN all_tables t ON t.owner=m.owner AND t.table_name=m.container_name "
+                "LEFT JOIN all_mview_comments c ON c.owner=m.owner AND c.mview_name=m.mview_name WHERE m.owner=" +
+                literal(node.schema, profile.driver) + " AND m.mview_name=" + literal(node.object, profile.driver), cancel, 2);
             if (metadata.rows.size() == 1) {
                 const auto& row = metadata.rows.front();
-                details.settings = {{"refreshMethod", row.value(0)}, {"refreshMode", row.value(1)}, {"rewrite", row.value(2)}};
+                details.settings = {{"refreshMethod", row.value(0)}, {"refreshMode", row.value(1)}, {"rewrite", row.value(2)},
+                    {"logging", row.value(5)}, {"parallel", row.value(6)}, {"comment", row.value(7)}};
                 add(props, "刷新方式", row.value(0).toString());
                 add(props, "刷新时机", row.value(1).toString());
                 add(props, "查询重写", row.value(2).toString());
                 add(props, "数据状态", row.value(3).toString());
                 add(props, "最近刷新", row.value(4).toString());
+                add(props, "日志模式", row.value(5).toString());
+                add(props, "并行度", row.value(6).toString());
+                add(props, "注释", row.value(7).toString());
             }
         } else if (usesNativePostgres(profile.driver) && isSourceRelation(node.kind)) {
             addRow(details, read(db, "SELECT pg_get_userbyid(c.relowner) AS \"所有者\", "
@@ -1133,10 +1166,18 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         const auto definition = readSourceDefinition(db, original, node, cancel);
         details.sql = isPackageObject(node.kind)?packageScript(db,original,node,cancel):definition.sql;
-        if (node.kind == "materializedView" &&
-            (usesNativePostgres(profile.driver) || profile.driver == K::OpenGauss ||
-             definition.sql.startsWith("-- 从 Oracle 目录")))
-            add(props, "SQL 来源", "根据目录中的查询定义生成");
+        if (node.kind == "materializedView") {
+            if (profile.driver == K::Oracle) {
+                details.incompleteDefinition = definition.creationContext.value("queryOnly").toBool();
+                add(props, "SQL 来源", details.incompleteDefinition ? "Oracle 查询正文" : "Oracle 原生完整定义");
+                if (details.incompleteDefinition) {
+                    if (!details.warning.isEmpty()) details.warning += '\n';
+                    details.warning += definition.creationContext.value("definitionNotice").toString();
+                }
+            } else if (usesNativePostgres(profile.driver) || profile.driver == K::OpenGauss) {
+                add(props, "SQL 来源", "根据目录中的查询定义生成");
+            }
+        }
         if (profile.driver == K::OpenGauss && definition.creationContext.contains("incremental"))
             add(props, "刷新类型", definition.creationContext["incremental"].toBool() ? "增量" : "全量");
         add(props, "SQL 模式", definition.sqlMode);

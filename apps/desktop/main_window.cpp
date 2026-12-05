@@ -865,6 +865,17 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 if (profile == profiles_.cend() || profile->readOnly ||
                     !navidog::supportsDataEditing(profile->driver) || service_.operationBusy())
                     return;
+                if (source.editableSnapshot) {
+                    auto authenticated = connectionController_->authenticatedProfile(pane->profileId);
+                    if (!authenticated || authenticated->readOnly ||
+                        authenticated->driver != navidog::DatabaseKind::Oracle)
+                        return;
+                    const auto& table = source.editableSnapshot->table;
+                    const auto target = navidog::scopeDatabase(std::move(*authenticated), table.node);
+                    if (editCachedQueryRows(pane, service_, target, table, pane->primaryCachedResult()))
+                        pane->invalidateResultEditing();
+                    return;
+                }
                 navidog::CatalogNode node;
                 node.kind = "table";
                 node.database = source.database;

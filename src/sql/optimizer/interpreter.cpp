@@ -39,7 +39,7 @@ enum class Op {
   Add, Subtract, NumericAdd, NumericSubtract, NumericMultiply, NumericDivide, NumericModulo,
   Multiply, Divide, Modulo, And, Or,
   Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual, Distinct, NotDistinct,
-  SqliteTruthEqual, SqliteTruthDifferent, TruthTest, Between, In,
+  SqliteTruthEqual, SqliteTruthDifferent, TruthTest, Between, In, Like,
   ScalarSubquery, ExistsSubquery, InSubquery, ArrayIndex, ArrayCompare
 };
 struct Instruction {
@@ -327,6 +327,16 @@ class Interpreter {
       instruction(out, {Op::Load, e.origin, std::monostate{}, *e.outputColumn});
       return;
     }
+    if (limits.binaryTextComparison && (e.kind == ExprKind::Binary || e.kind == ExprKind::LikeEscape) &&
+        (e.value == "LIKE" || e.value == "NOT LIKE")) {
+      const std::size_t operands = e.kind == ExprKind::LikeEscape ? 3 : 2;
+      if (e.operands.size() != operands) fail(e.origin, "invalid cached LIKE predicate");
+      for (const auto operand : e.operands)
+        compileScalar(out, {ref.query, operand}, input, projected, depth + 1, aggregate);
+      instruction(out, {Op::Like, e.origin, {}, operands});
+      if (e.value == "NOT LIKE") instruction(out, {Op::Not, e.origin});
+      return;
+    }
     switch (e.kind) {
     case ExprKind::Null:
       instruction(out, {Op::Literal, e.origin});
@@ -345,6 +355,12 @@ class Interpreter {
       return;
     case ExprKind::Number:
       instruction(out, {Op::Literal,e.origin,integerLiteral(e,e.value)});
+      return;
+    case ExprKind::String:
+      if (!limits.binaryTextComparison)
+        fail(e.origin, "text comparison requires an explicit local collation");
+      charge(e.origin, sizeof(std::string) + e.value.size());
+      instruction(out, {Op::Literal, e.origin, LocalText(e.value)});
       return;
     case ExprKind::Parameter: {
       const auto *binding=parameterBinding(e);
@@ -761,8 +777,10 @@ class Interpreter {
       return std::move(*result);
     }
     if (arithmetic(op)) return evalInteger(instruction, a, b);
-    requireNonText(a, at);
-    requireNonText(b, at);
+    if (!limits.binaryTextComparison) {
+      requireNonText(a, at);
+      requireNonText(b, at);
+    }
     const auto comparison=[&]() {
       if (a.index()==b.index()) return a==b?0:a<b?-1:1;
       const auto *left=std::get_if<LocalNumeric>(&a);
@@ -826,6 +844,67 @@ class Interpreter {
     }
     if (result.membership->count(value)) return boolean(true);
     return result.membership->count(LocalValue{}) ? LocalValue{} : boolean(false);
+  }
+  LocalValue cachedLike(const Instruction &instruction, const LocalValue &value,
+                        const LocalValue &pattern, const LocalValue *escape) {
+    if (isNull(value) || isNull(pattern) || (escape && isNull(*escape))) return LocalValue{};
+    const auto origin = instruction.origin;
+    const auto text = [&](const LocalValue &operand) {
+      const auto *field = std::get_if<LocalText>(&operand);
+      if (!field) fail(origin, "cached LIKE requires text operands");
+      return std::string_view(field->utf8());
+    };
+    const auto character = [](std::string_view input, std::size_t offset) {
+      std::size_t end = offset + 1;
+      while (end < input.size() && (static_cast<unsigned char>(input[end]) & 0xc0u) == 0x80u) ++end;
+      return input.substr(offset, end - offset);
+    };
+    const auto haystack = text(value), wildcard = text(pattern);
+    const auto escapeChar = escape ? text(*escape) : std::string_view{};
+    if (escape && (escapeChar.empty() || character(escapeChar, 0).size() != escapeChar.size()))
+      fail(origin, "cached LIKE needs one escape character");
+    const auto readPattern = [&](std::size_t& offset) {
+      auto symbol = character(wildcard, offset);
+      offset += symbol.size();
+      if (symbol != escapeChar) return std::pair{symbol, false};
+      if (offset == wildcard.size()) fail(origin, "cached LIKE has a missing escaped character");
+      symbol = character(wildcard, offset);
+      offset += symbol.size();
+      if (symbol != "_" && symbol != "%" && symbol != escapeChar)
+        fail(origin, "cached LIKE escape can only quote a wildcard or itself");
+      return std::pair{symbol, true};
+    };
+    for (std::size_t offset = 0; offset < wildcard.size();) {
+      step(origin);
+      readPattern(offset);
+    }
+    std::size_t needle = 0, data = 0, afterPercent = 0, percentData = 0;
+    while (data < haystack.size()) {
+      step(origin);
+      const auto current = character(haystack, data);
+      if (needle < wildcard.size()) {
+        const auto [symbol, escaped] = readPattern(needle);
+        if (!escaped && symbol == "%") {
+          afterPercent = needle;
+          percentData = data;
+          continue;
+        }
+        if (symbol == current || (!escaped && symbol == "_")) {
+          data += current.size();
+          continue;
+        }
+      }
+      if (!afterPercent) return boolean(false);
+      percentData += character(haystack, percentData).size();
+      data = percentData;
+      needle = afterPercent;
+    }
+    while (needle < wildcard.size()) {
+      step(origin);
+      const auto [symbol, escaped] = readPattern(needle);
+      if (escaped || symbol != "%") return boolean(false);
+    }
+    return boolean(true);
   }
   LocalValue eval(const Scalar &scalar, const LocalRow &row) {
     const auto level = evaluationDepth++;
@@ -913,6 +992,13 @@ class Interpreter {
       case Op::IsNull: case Op::IsNotNull: case Op::TruthTest:
         stack.back() = unary(op, stack.back());
         break;
+      case Op::Like: {
+        const auto base = stack.size() - op.argument;
+        auto result = cachedLike(op, stack[base], stack[base + 1], op.argument == 3 ? &stack[base + 2] : nullptr);
+        stack.resize(base);
+        stack.push_back(std::move(result));
+        break;
+      }
       case Op::Between: {
         const auto high = stack.back();
         stack.pop_back();

@@ -1,5 +1,6 @@
 #pragma once
 #include "catalog.hpp"
+#include <QHash>
 #include <QJsonObject>
 namespace navidog {
 struct SourceDefinition {
@@ -24,6 +25,9 @@ bool supportsSourceDesign(DatabaseKind,const QString& kind);
 QString sourceTemplate(const ConnectionProfile&,const CatalogNode&);
 QString rewriteSourceTarget(const QString&,const ConnectionProfile&,const CatalogNode&);
 QString sourceCallSql(const ConnectionProfile&,const SourceDefinition&);
+bool oracleRoutineInput(const CatalogNode& parameter);
+// Keys are indices in SourceDefinition::parameters. Empty input is SQL NULL.
+QString oracleRoutineCallSql(const ConnectionProfile&, const SourceDefinition&, const QHash<int, QString>& inputs);
 QString sourceDropSql(const ConnectionProfile&,const CatalogNode&);
 SourceDefinition readSourceDefinition(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
 SourceDesignResult applySourceChanges(const ConnectionProfile&,const SourceDefinition&,const CatalogNode&,const QString&,bool remove,const Cancellation&);

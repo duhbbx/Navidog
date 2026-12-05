@@ -384,7 +384,7 @@ public:
                 !outcome.result.cancelled && outcome.executedStatements == 1 &&
                 outcome.statements.size() == 1 && outcome.results.size() == 1 &&
                 !outcome.result.columns.isEmpty())
-                outcome.dataSource = queryDataSource(*active.db, profile, outcome.statements.front(), cancel);
+                outcome.dataSource = queryDataSource(*active.db, profile, outcome.statements.front(), cancel, &outcome.result);
             if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
         }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(!it->second.db->healthy()){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}
         if(cancel->load()){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}
@@ -871,16 +871,19 @@ void QueryService::disconnectSession(const QString& id,const QString& database,c
     if(!sessionId.isEmpty()){closeQueryLanes(id,&database,&sessionId);return;}
     QMetaObject::invokeMethod(worker_,[this,id,database,sessionId]{worker_->sessions.erase(id+QChar(0x1f)+database+(sessionId.isEmpty()?QString{}:QChar(0x1f)+sessionId));auto count=worker_->sessions.size();auto ids=worker_->connectedProfiles();QMetaObject::invokeMethod(this,[this,count,ids]{updateSessions(count,ids);},Qt::QueuedConnection);},Qt::QueuedConnection);
 }
-bool QueryService::objectDetails(const ConnectionProfile& profile, const CatalogNode& node, QString id) {
+bool QueryService::objectDetails(const ConnectionProfile& profile, const CatalogNode& node, QString id, bool indexTablespace) {
     if (busy()) return false;
     busy_ = true;
     const auto token = cancellation_ = cancellation();
-    QMetaObject::invokeMethod(worker_, [this, profile, node, id, token] {
+    QMetaObject::invokeMethod(worker_, [this, profile, node, id, token, indexTablespace] {
         const OperationTimer timing(TimedOperation::ReadSourceDefinition);
         CatalogObjectDetails result;
         try {
-            auto db = connectDatabase(profile);
-            result = readCatalogObjectDetails(*db, profile, node, token);
+            auto connection = profile;
+            if (indexTablespace) connection.advanced.initialSql.clear();
+            auto db = connectDatabase(connection);
+            result = indexTablespace ? readIndexTablespaceSettings(*db, profile, node, token)
+                                    : readCatalogObjectDetails(*db, profile, node, token);
         } catch (const std::exception& error) {
             result.error = QString::fromUtf8(error.what());
         }

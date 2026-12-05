@@ -63,7 +63,7 @@ struct DatabaseDictionary {
 using DatabaseProgress = std::function<void(int, int)>;
 
 bool supportsDatabaseEdit(DatabaseKind);
-bool supportsDatabaseSqlDump(DatabaseKind, bool schema);
+bool supportsDatabaseSqlDump(DatabaseKind, bool schema, bool withData = false);
 ConnectionProfile scopeDatabase(ConnectionProfile, const CatalogNode&);
 DatabaseProperties loadDatabaseProperties(const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 QString alterDatabaseSql(const ConnectionProfile&, const CatalogNode&, const DatabaseProperties&);

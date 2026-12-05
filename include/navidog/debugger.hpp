@@ -54,6 +54,7 @@ struct DebugVariable {
 struct DebugFrame {
     int index = 0, line = 0;
     QString routine, schema, key, arguments;
+    int engineFrame = 0;
 };
 struct DebugSnapshot {
     DebugState state = DebugState::Idle;

@@ -1495,6 +1495,12 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     if (p.driver == DatabaseKind::Dameng && n.kind == "sequences")
       query("SELECT sequence_name FROM all_sequences WHERE sequence_owner=" + sch + " ORDER BY sequence_name",
             "sequence", false);
+    else if (n.kind == "materializedViews" && p.driver == DatabaseKind::Oracle)
+      query("SELECT m.mview_name,m.staleness,o.object_id,cm.comments AS navidog_comment FROM all_mviews m "
+            "LEFT JOIN all_objects o ON o.owner=m.owner AND o.object_name=m.mview_name "
+            "AND o.object_type='MATERIALIZED VIEW' AND o.subobject_name IS NULL "
+            "LEFT JOIN all_mview_comments cm ON cm.owner=m.owner AND cm.mview_name=m.mview_name "
+            "WHERE m.owner=" + sch + " ORDER BY m.mview_name", "materializedView");
     else if (n.kind == "materializedViews")
       query("SELECT m.mview_name, m.staleness, NULL, cm.comments AS navidog_comment FROM all_mviews m "
             "LEFT JOIN all_mview_comments cm ON cm.owner=m.owner AND cm.mview_name=m.mview_name "
@@ -1530,16 +1536,23 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                 literal(n.kind == "functions" ? "FUNCTION" : "PROCEDURE") +
                 " ORDER BY object_name",
             n.kind == "functions" ? "function" : "procedure");
-    else if (n.kind == "parameters")
+    else if (n.kind == "parameters") {
       query("SELECT NVL(argument_name,'RETURN'), in_out || ' ' || CASE WHEN "
             "type_owner IS NULL THEN data_type ELSE '\"' || "
             "REPLACE(type_owner,'\"','\"\"') || '\".\"' || "
             "REPLACE(type_name,'\"','\"\"') || '\"' || CASE WHEN type_subname "
             "IS NULL THEN '' ELSE '.\"' || REPLACE(type_subname,'\"','\"\"') "
-            "|| '\"' END END FROM all_arguments WHERE owner=" +
+            "|| '\"' END END" + QString(p.driver == DatabaseKind::Oracle ? ", defaulted" : "") +
+                " FROM all_arguments WHERE owner=" +
                 sch + " AND object_name=" + obj +
                 " AND package_name IS NULL AND data_level=0 ORDER BY sequence",
             "parameter", false);
+      if (p.driver == DatabaseKind::Oracle)
+        for (auto& parameter : out.nodes) {
+          parameter.tableProperties["defaulted"] = parameter.key == "Y";
+          parameter.key.clear();
+        }
+    }
   }
   return out;
 }

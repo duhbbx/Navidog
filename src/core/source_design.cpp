@@ -26,6 +26,37 @@ sql::Dialect dialect(K k){return scriptDialect(k);}
 QString literal(QString text,K k){if(mysql(k))return text.isEmpty()?"''":"CONVERT(X'"+QString::fromLatin1(text.toUtf8().toHex())+"' USING utf8mb4)";if(navidog::usesPostgresCompatibleSql(k))text.replace("\\","\\\\");text.replace("'","''");return (navidog::usesPostgresCompatibleSql(k)?"E'":k==K::SQLServer?"N'":"'")+text+"'";}
 QueryResult checked(Database& db,QString sql,const Cancellation& cancel,QueryLimits limits={}){if(cancel->load())fail("操作已停止");auto result=db.executeDefinition(sql,limits,cancel);if(result.cancelled)fail("操作已停止");if(!result.error.isEmpty())fail(result.error);return result;}
 QString qualified(const ConnectionProfile& p,const CatalogNode& n){if(isPackageMember(n))return tableQualifiedName(p,packageMemberBody(n))+"."+quoteIdentifier(n.object,p.driver);return isSourceRelation(n.kind)?viewQualifiedName(p,n):tableQualifiedName(p,n);}
+
+SourceDefinition readOracleMaterializedView(Database& db, const ConnectionProfile& profile,
+                                            const CatalogNode& node, const Cancellation& cancel) {
+    if (node.schema.isEmpty() || node.object.isEmpty()) fail("请选择带有完整名称的 Oracle 物化视图");
+    constexpr QueryLimits limits{2, 4 * 1024 * 1024, 1024 * 1024};
+    const auto read = [&](const QString& sql) {
+        if (cancel->load()) fail("操作已停止");
+        const auto result = db.executeBound(sql, {node.object, node.schema}, limits, cancel);
+        if (result.cancelled || cancel->load()) fail("操作已停止");
+        if (!result.error.isEmpty()) fail(result.error);
+        if (result.truncated || result.cellTruncated || result.rows.size() != 1)
+            fail("服务器未返回一份完整的物化视图定义");
+        const auto source = result.rows.front().value(0).toString().trimmed();
+        if (source.isEmpty()) fail("服务器未返回物化视图定义");
+        return source;
+    };
+    SourceDefinition result;
+    result.node = node;
+    result.exists = true;
+    try {
+        result.sql = read("SELECT SYS.DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW', :1, :2) FROM dual");
+    } catch (const std::exception& error) {
+        if (cancel->load()) throw;
+        const auto metadataError = QString::fromUtf8(error.what());
+        result.sql = read("SELECT query FROM all_mviews WHERE mview_name=:1 AND owner=:2");
+        result.creationContext["queryOnly"] = true;
+        result.creationContext["definitionNotice"] = "当前只读取到查询正文。完整定义需要对象所有者或具有目录权限的账号。\n" + metadataError;
+    }
+    return result;
+}
+
 sql::StatementSpan definitionSpan(const QByteArray& bytes,K kind){
     const std::string_view source(bytes.constData(),bytes.size());
     if(mysql(kind)){
@@ -176,6 +207,149 @@ QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& original
     bytes.replace(span.begin+found.begin,found.end-found.begin,qualified(p,node).toUtf8());
     return QString::fromUtf8(bytes);
 }
+namespace {
+QString oracleFormalMode(const CatalogNode& parameter) {
+    if (parameter.name == "RETURN" || parameter.detail.startsWith("RETURN ")) return "RETURN";
+    return parameter.detail.section(' ', 0, 0);
+}
+
+QString oracleLocalType(QString type) {
+    if (type == "VARCHAR2" || type == "VARCHAR" || type == "LONG") return "VARCHAR2(32767)";
+    if (type == "NVARCHAR2") return "NVARCHAR2(16383)";
+    if (type == "CHAR") return "CHAR(32767)";
+    if (type == "NCHAR") return "NCHAR(16383)";
+    if (type == "RAW" || type == "LONG RAW") return "RAW(32767)";
+    if (type == "REF CURSOR") return "SYS_REFCURSOR";
+    if (type == "PL/SQL BOOLEAN") return "BOOLEAN";
+    if (type.startsWith("PL/SQL")) fail("该 PL/SQL 复合参数需要按定义手动填写调用");
+    return type;
+}
+
+QString oracleInputExpression(QString value) {
+    value = value.trimmed();
+    if (value.isEmpty()) return "NULL";
+    if (value.size() > 32767 || value.contains(QChar(0))) fail("参数表达式超出长度限制");
+    const auto bytes = value.toUtf8();
+    const auto lexed = sql::lex(bytes.toStdString(), sql::Dialect::Oracle);
+    if (!lexed.diagnostics.empty() || lexed.tokens.empty()) fail("参数 SQL 表达式不完整");
+    int parentheses = 0;
+    for (const auto& token : lexed.tokens) {
+        const auto item = bytes.mid(token.begin, token.end - token.begin);
+        if (token.kind == sql::TokenKind::Comment) fail("参数表达式中请移除 SQL 注释");
+        if (token.kind != sql::TokenKind::Symbol) continue;
+        if (item == "(") ++parentheses;
+        if (item == ")") --parentheses;
+        if (item == ";" || parentheses < 0 || (item == "," && !parentheses))
+            fail("每个参数只能填写一个 SQL 表达式");
+    }
+    if (parentheses) fail("参数表达式的括号未配对");
+    return value;
+}
+
+QString buildOracleRoutineCall(const ConnectionProfile& profile, const SourceDefinition& definition,
+                               const QHash<int, QString>* inputs) {
+    const auto& node = definition.node;
+    if (!isRoutineObject(node.kind) || node.schema.isEmpty() || node.object.isEmpty())
+        fail("请选择已读取完整签名的 Oracle 函数或过程");
+    const bool function = node.kind == "function";
+    const bool legacyServer = profile.version == DatabaseVersion::Oracle11 ||
+        profile.detectedVersion == DatabaseVersion::Oracle11;
+    QStringList args, queryArgs, declarations, outputs, implicit, assignments;
+    QString returnType;
+    bool block = !function || (inputs && !legacyServer);
+    if (inputs)
+        for (auto it = inputs->cbegin(); it != inputs->cend(); ++it)
+            if (it.key() < 0 || it.key() >= definition.parameters.size() ||
+                !oracleRoutineInput(definition.parameters[it.key()]))
+                fail("只能给 IN 或 IN OUT 参数填写初始值");
+    const auto addOutput = [&](const QString& variable, const QString& type, const QString& alias) {
+        if (type == "SYS_REFCURSOR") {
+            implicit << "    IF " + variable + "%ISOPEN THEN SYS.DBMS_SQL.RETURN_RESULT(" +
+                variable + "); END IF;";
+        } else if (type == "BOOLEAN") {
+            const auto text = variable + "_text";
+            declarations << "    " + text + " VARCHAR2(5);";
+            assignments << "    " + text + " := CASE WHEN " + variable +
+                " THEN 'TRUE' WHEN NOT " + variable + " THEN 'FALSE' ELSE NULL END;";
+            outputs << text + " AS " + alias;
+        } else {
+            outputs << variable + " AS " + alias;
+        }
+    };
+    int ordinal = 0;
+    for (int index = 0; index < definition.parameters.size(); ++index) {
+        const auto& parameter = definition.parameters[index];
+        const auto mode = oracleFormalMode(parameter);
+        const auto space = parameter.detail.indexOf(' ');
+        const auto type = oracleLocalType(space < 0 ? parameter.detail : parameter.detail.mid(space + 1));
+        if (mode == "RETURN") {
+            returnType = type;
+            continue;
+        }
+        const auto variable = "v_p" + QString::number(++ordinal);
+        const auto name = quoteIdentifier(parameter.name, profile.driver);
+        const auto named = inputs ? name + " => " : QString{};
+        const bool input = oracleRoutineInput(parameter);
+        const bool output = mode == "OUT" || mode == "INOUT" || mode == "IN/OUT";
+        const auto value = inputs ? inputs->value(index).trimmed() : QString{};
+        if (value.compare("DEFAULT", Qt::CaseInsensitive) == 0) {
+            if (mode != "IN" || !parameter.tableProperties.value("defaulted").toBool())
+                fail(parameter.name + " 没有可使用的默认值");
+            continue;
+        }
+        if (type.isEmpty() || parameter.name.isEmpty()) fail("目录未返回完整参数类型或名称");
+        if (input && type == "SYS_REFCURSOR" && !value.isEmpty() && value.compare("NULL", Qt::CaseInsensitive) != 0)
+            fail("游标输入请在完整调用中声明并 OPEN");
+        const auto initial = input ? oracleInputExpression(value) : QString("NULL");
+        auto comment = parameter.name + ' ' + parameter.detail;
+        comment.replace("*/", "* /").replace('\n', ' ').replace('\r', ' ');
+        const auto initializer = type == "SYS_REFCURSOR" ? QString{} : " := " + initial;
+        declarations << "    " + variable + " " + type + initializer + "; -- " + comment;
+        args << named + variable;
+        if (!output) {
+            const auto sqlValue = !inputs && isPackageMember(node) ? "CAST(NULL AS " + type + ")" : initial;
+            queryArgs << named + sqlValue + " /* " + comment + " */";
+        } else {
+            block = true;
+            addOutput(variable, type, name);
+        }
+        if (type == "BOOLEAN" || type == "SYS_REFCURSOR") block = true;
+    }
+    if (returnType == "SYS_REFCURSOR" || returnType == "BOOLEAN") block = true;
+    const auto name = qualified(profile, node);
+    if (!block) return "SELECT " + name + "(" + queryArgs.join(", ") + ") AS result FROM dual;";
+    if (function) {
+        if (returnType.isEmpty()) fail("无法读取函数返回类型，请重新读取定义");
+        declarations << "    v_result " + returnType + ";";
+        addOutput("v_result", returnType, "result");
+    }
+    if (legacyServer && (!outputs.isEmpty() || !implicit.isEmpty()))
+        fail("Oracle 11 不支持隐式结果返回，请按定义使用客户端 OUT 参数调用");
+    if (!outputs.isEmpty()) declarations << "    v_output SYS_REFCURSOR;";
+    QStringList lines;
+    if (!declarations.isEmpty()) lines << "DECLARE" << declarations;
+    lines << "BEGIN" << "    " + QString(function ? "v_result := " : "") + name + "(" + args.join(", ") + ");";
+    lines << assignments;
+    if (!outputs.isEmpty())
+        lines << "    OPEN v_output FOR SELECT " + outputs.join(", ") + " FROM dual;"
+              << "    DBMS_SQL.RETURN_RESULT(v_output);";
+    lines << implicit << "END;" << "/";
+    return lines.join('\n');
+}
+}
+
+bool oracleRoutineInput(const CatalogNode& parameter) {
+    const auto mode = oracleFormalMode(parameter);
+    return mode != "RETURN" && mode != "OUT" &&
+        (mode == "IN" || mode == "INOUT" || mode == "IN/OUT" || !parameter.detail.contains(' '));
+}
+
+QString oracleRoutineCallSql(const ConnectionProfile& profile, const SourceDefinition& definition,
+                             const QHash<int, QString>& inputs) {
+    if (profile.driver != K::Oracle) fail("参数化调用仅用于 Oracle 连接");
+    return buildOracleRoutineCall(profile, definition, &inputs);
+}
+
 QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& definition){
     if(definition.node.kind=="trigger")fail("触发器由表的 INSERT / UPDATE / DELETE 自动触发，不能直接调用");
     if(isPackageObject(definition.node.kind))fail("请选择包中具体的函数或过程编写调用 SQL");
@@ -186,22 +360,15 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     if(usesVendorRoutines(original.driver))return vendorRoutineCallSql(original,definition);
     auto p=original;if(isRoutineObject(definition.node.kind) || (definition.node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);
 
-    auto n=definition.node;if(p.driver==K::DuckDb && definition.creationContext["overloads"].toInt()>1)fail("此宏包含多个重载，请按完整定义选择参数签名并编写调用");if(n.kind=="trigger")fail("触发器由表的 INSERT / UPDATE / DELETE 自动触发，不能直接调用");auto name=original.driver==K::IvorySql?ivorySqlRoutineTarget(n,definition.creationContext.value("ivoryCaseSwitch").toBool()):qualified(p,n);QStringList args,setup,outputs,declarations,implicit;int count=0;QString returnType;
+    if (usesOracleSql(p.driver)) return buildOracleRoutineCall(p, definition, nullptr);
+    auto n=definition.node;if(p.driver==K::DuckDb && definition.creationContext["overloads"].toInt()>1)fail("此宏包含多个重载，请按完整定义选择参数签名并编写调用");if(n.kind=="trigger")fail("触发器由表的 INSERT / UPDATE / DELETE 自动触发，不能直接调用");auto name=original.driver==K::IvorySql?ivorySqlRoutineTarget(n,definition.creationContext.value("ivoryCaseSwitch").toBool()):qualified(p,n);QStringList args,setup,outputs;int count=0;
     auto comment=[](QString value){return value.replace("*/","* /").replace('\n',' ').replace('\r',' ');};
-    auto oracleType=[](QString type){if(type=="VARCHAR2" || type=="VARCHAR" || type=="LONG")return QString("VARCHAR2(32767)");if(type=="NVARCHAR2")return QString("NVARCHAR2(16383)");if(type=="CHAR")return QString("CHAR(32767)");if(type=="NCHAR")return QString("NCHAR(16383)");if(type=="RAW" || type=="LONG RAW")return QString("RAW(32767)");if(type=="REF CURSOR")return QString("SYS_REFCURSOR");if(type=="PL/SQL BOOLEAN")return QString("BOOLEAN");if(type.startsWith("PL/SQL"))fail("目录未提供可声明的完整参数类型，请按定义手动编写调用");return type;};
-    bool oracleBlock=n.kind=="procedure",hasOutput=false;
-    for(auto parameter:definition.parameters){auto detail=parameter.detail;auto split=detail.indexOf(' ');auto mode=split<0?QString("IN"):detail.left(split);auto type=split<0?detail:detail.mid(split+1);if(parameter.name=="RETURN" || mode=="RETURN"){returnType=type;continue;}++count;auto variable=usesOracleSql(p.driver)?"v_p"+QString::number(count):"@p"+QString::number(count);bool output=mode=="OUT" || mode=="INOUT" || mode=="IN/OUT";hasOutput|=output;
-        if(usesOracleSql(p.driver)){type=oracleType(type);declarations<<"    "+variable+" "+type+" := NULL; -- "+comment(parameter.name+" "+detail);args<<variable;if(output){oracleBlock=true;if(type=="SYS_REFCURSOR")implicit<<"    DBMS_SQL.RETURN_RESULT("+variable+");";else outputs<<(type=="BOOLEAN"?"CASE WHEN "+variable+" THEN 'TRUE' WHEN NOT "+variable+" THEN 'FALSE' ELSE NULL END":variable)+" AS "+quoteIdentifier(parameter.name,p.driver);}}
-        else if(mysql(p.driver) && n.kind=="procedure"){setup<<"SET "+variable+" = NULL; -- "+comment(parameter.name+" "+detail);args<<variable;if(output)outputs<<variable+" AS "+quoteIdentifier(parameter.name,p.driver);}
+    bool hasOutput=false;
+    for(auto parameter:definition.parameters){auto detail=parameter.detail;auto split=detail.indexOf(' ');auto mode=split<0?QString("IN"):detail.left(split);auto type=split<0?detail:detail.mid(split+1);if(parameter.name=="RETURN" || mode=="RETURN")continue;++count;auto variable="@p"+QString::number(count);bool output=mode=="OUT" || mode=="INOUT" || mode=="IN/OUT";hasOutput|=output;
+        if(mysql(p.driver) && n.kind=="procedure"){setup<<"SET "+variable+" = NULL; -- "+comment(parameter.name+" "+detail);args<<variable;if(output)outputs<<variable+" AS "+quoteIdentifier(parameter.name,p.driver);}
         else if(p.driver==K::SQLServer && n.kind=="procedure"){if(!QRegularExpression("^@[\\p{L}_][\\p{L}\\p{N}_@$#]*$").match(parameter.name).hasMatch())fail("参数名称需要手动填写");args<<parameter.name+" = NULL";}
         else if(p.driver==K::Redshift){if(mode!="OUT")args<<"CAST(NULL AS "+type+") /* "+comment(parameter.name+" "+detail)+" */";}
         else if((n.kind=="procedure" || mode!="OUT") && !(p.driver==K::Firebird && mode=="OUT"))args<<(navidog::usesNativePostgres(p.driver) && mode=="VARIADIC"?"VARIADIC ":"")+QString("NULL")+(navidog::usesNativePostgres(p.driver)?"::"+type:QString{})+" /* "+comment(parameter.name+" "+detail)+" */";
-    }
-    if(usesOracleSql(p.driver)){if(n.kind=="function" && oracleType(returnType)=="SYS_REFCURSOR")oracleBlock=true;if(!oracleBlock){QStringList nulls;for(auto parameter:definition.parameters)if(parameter.name!="RETURN" && !parameter.detail.startsWith("OUT"))nulls<<(isPackageMember(n)?"CAST(NULL AS "+oracleType(parameter.detail.mid(parameter.detail.indexOf(' ')+1))+")":QString("NULL"))+" /* "+comment(parameter.name+" "+parameter.detail)+" */";return "SELECT "+name+"("+nulls.join(", ")+") AS result FROM dual;";}
-        if((!outputs.isEmpty() || !implicit.isEmpty() || (n.kind=="function" && oracleType(returnType)=="SYS_REFCURSOR")) && (p.version==DatabaseVersion::Oracle11 || p.detectedVersion==DatabaseVersion::Oracle11))fail("Oracle 11 不支持隐式结果返回，请按定义手动编写 OUT 参数调用");
-        if(n.kind=="function"){auto type=oracleType(returnType);if(type.isEmpty())fail("无法读取函数返回类型，请重新读取定义");declarations<<"    v_result "+type+";";if(type=="SYS_REFCURSOR")implicit<<"    DBMS_SQL.RETURN_RESULT(v_result);";else outputs<<"v_result AS result";}
-        QString sql=declarations.isEmpty()?QString{}:"DECLARE\n"+declarations.join('\n');if(!outputs.isEmpty())sql+="\n    v_output SYS_REFCURSOR;";sql+=(sql.isEmpty()?"BEGIN\n    ":"\nBEGIN\n    ")+QString(n.kind=="function"?"v_result := ":"")+name+"("+args.join(", ")+");";
-        if(!outputs.isEmpty())sql+="\n    OPEN v_output FOR SELECT "+outputs.join(", ")+" FROM dual;\n    DBMS_SQL.RETURN_RESULT(v_output);";if(!implicit.isEmpty())sql+='\n'+implicit.join('\n');return sql+"\nEND;\n/";
     }
     if(p.driver==K::Firebird) {
         const auto call=name+"("+args.join(", ")+")";
@@ -228,6 +395,8 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
 
     if(node.kind=="sequence")return readSequenceDefinition(db,p,node,cancel);
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return readTriggerDefinition(db,p,node,cancel);
+    if (p.driver == K::Oracle && node.kind == "materializedView")
+        return readOracleMaterializedView(db, p, node, cancel);
     if(original.driver==K::Dameng && isRoutineObject(node.kind)) {
         const auto r=checked(db,"SELECT DBMS_METADATA.GET_DDL("+literal(node.kind.toUpper(),p.driver)+","+literal(node.object,p.driver)+","+literal(node.schema,p.driver)+") FROM dual",cancel,{2,4*1024*1024,1024*1024});
         if(r.truncated || r.cellTruncated || r.rows.size()!=1)fail("未能完整读取达梦例程源码");
@@ -249,20 +418,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             out.creationContext["readOnlyReason"] = "视图没有稳定的 UUID，请使用 SQL 管理。";
         }
     }
-    QueryResult result;
-    try {
-        result=checked(db,query,cancel,limits);
-    } catch (const std::exception&) {
-        if (p.driver!=K::Oracle || node.kind!="materializedView" || cancel->load()) throw;
-        const auto fallback=checked(db, "SELECT query FROM all_mviews WHERE owner="+
-            literal(node.schema,p.driver)+" AND mview_name="+literal(node.object,p.driver),cancel,limits);
-        if (fallback.truncated || fallback.cellTruncated || fallback.rows.size()!=1 ||
-            fallback.rows.front().front().toString().trimmed().isEmpty()) throw;
-        out.exists=true;
-        out.sql="-- 从 Oracle 目录的查询定义生成。请按需补充刷新方式、存储和其他选项。\n"
-            "CREATE MATERIALIZED VIEW "+qualified(p,node)+" AS\n"+fallback.rows.front().front().toString();
-        return out;
-    }
+    const auto result = checked(db, query, cancel, limits);
     if(result.truncated || result.cellTruncated)fail("对象定义超过完整读取上限，未载入不完整内容");if(result.rows.size()!=1)fail("对象不存在或无法唯一定位");int column=0;
     if(mysql(p.driver) || (node.kind=="view" && (isAnalyticalMySql(p.driver) || p.driver==K::Databend))){column=-1;for(int i=0;i<result.columns.size();++i){auto name=result.columns[i].toLower();if((isRoutineObject(node.kind) || node.kind=="view") && (name=="character_set_client" || name=="collation_connection" || name=="database collation"))out.creationContext[name]=result.rows[0][i].toString();if(name=="create "+node.kind || (node.kind=="view" && p.driver==K::Databend && name=="create table") || (node.kind=="trigger" && name=="sql original statement"))column=i;if(name=="sql_mode")out.sqlMode=result.rows[0][i].toString();}if(column<0)fail("服务器未返回完整 CREATE 定义");}
     if(p.driver==K::CockroachDb && node.kind=="view")column=1;

@@ -26,13 +26,18 @@ public:
     navidog::QueryResult displayedResult() const;
     const QVector<SortColumn>& sortColumns() const { return sort_; }
     const std::optional<Filter>& filter() const { return filter_; }
+    const QString& whereFilter() const { return whereFilter_; }
     void setSortColumn(int column, Qt::SortOrder order, bool append = false);
     void setFilter(std::optional<Filter>);
-    bool hasView() const { return filter_.has_value() || !sort_.isEmpty(); }
+    void setWhereFilter(QString, QVector<int>);
+    bool hasFilter() const { return filter_.has_value() || !whereFilter_.isEmpty(); }
+    bool hasView() const { return hasFilter() || !sort_.isEmpty(); }
 private:
     void rebuildView();
     navidog::QueryResult result_;
     std::optional<Filter> filter_;
+    QString whereFilter_;
+    QVector<int> whereRows_;
     QVector<SortColumn> sort_;
     QVector<int> displayRows_;
 };

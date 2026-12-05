@@ -52,6 +52,7 @@ class QueryPane : public WorkspacePane {
     QToolButton *resultColumns_, *resultColumnJump_, *resultSource_, *resultFilter_, *resultSort_;
     QLabel *resultFilteredRows_;
     std::optional<navidog::QueryDataSource> dataSource_;
+    navidog::Cancellation resultFilterCancellation_;
     QTableView *activeResultGrid() const;
     void updateResultColumnActions();
     void prepareResultGrid(navidog::ui::ObjectGrid*);
@@ -78,6 +79,8 @@ class QueryPane : public WorkspacePane {
     Activity activity_{false, false};
     bool safetyReviewPending_ = false;
 public:
+    const navidog::QueryResult& primaryCachedResult() const { return model->result(); }
+    void invalidateResultEditing();
     navidog::ScriptDocument script;
     bool dirty()const;
     bool savingScript() const { return savingScript_; }

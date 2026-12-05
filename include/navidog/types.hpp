@@ -133,8 +133,10 @@ struct QueryResult {
     qint64 affectedRows = 0, elapsedMs = 0, cachedBytes = 0;
     bool truncated = false, cancelled = false, cellTruncated = false;
 };
+struct EditableQuerySnapshot;
 struct QueryDataSource {
     QString database, schema, object, filter;
+    std::shared_ptr<const EditableQuerySnapshot> editableSnapshot = {};
 };
 struct QueryOutcome {
     QString profileId,database,sessionId;

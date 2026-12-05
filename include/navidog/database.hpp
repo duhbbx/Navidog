@@ -7,6 +7,11 @@ namespace navidog {
 struct CatalogNode;
 struct CatalogResult;
 struct NamespaceResult;
+enum class OracleInputKind { Number, Blob, Clob, NationalClob };
+struct OracleInput {
+    OracleInputKind kind;
+    QByteArray bytes;
+};
 enum class JdbcMetadata : quint8 {
     Schemas, Tables, Columns, PrimaryKeys, Functions, Procedures,
     CurrentSchema = 6, ExportedKeys = 7, CurrentCatalog = 8, FunctionColumns = 9, ProcedureColumns = 10, SpannerDatabaseDdl = 11
@@ -85,3 +90,4 @@ std::unique_ptr<Database> connectDatabase(const ConnectionProfile&);
 // Creates only project-owned demo data. Existing arbitrary files are never overwritten.
 QString ensureDemoDatabase(const QString& directory);
 }
+Q_DECLARE_METATYPE(navidog::OracleInput)

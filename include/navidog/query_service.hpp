@@ -44,7 +44,7 @@ public:
     bool saveTable(const ConnectionProfile&,const TableDefinition&,const TableDefinition&,QString requestId);
     bool dataPage(const ConnectionProfile&,const DataPageRequest&,QString requestId);
     bool commitData(const ConnectionProfile&,const TableDefinition&,const QVector<DataRowChange>&,QString requestId);
-    bool objectDetails(const ConnectionProfile&, const CatalogNode&, QString requestId);
+    bool objectDetails(const ConnectionProfile&, const CatalogNode&, QString requestId, bool indexTablespace = false);
     bool changeObject(const ConnectionProfile&, const CatalogNode&, CatalogObjectChange, QString requestId, const QString& newName = {});
     bool dropObjects(const ConnectionProfile&, const QVector<CatalogNode>&, bool cascade, QString requestId);
     bool sourceDefinition(const ConnectionProfile&,const CatalogNode&,QString requestId);

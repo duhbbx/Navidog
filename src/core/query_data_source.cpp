@@ -165,8 +165,55 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 }
 
+QString oracleQueryTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel) {
+    const auto result = database.executeBound(
+        "SELECT SYS_CONTEXT('USERENV','DB_UNIQUE_NAME'), SYS_CONTEXT('USERENV','CON_ID'), o.object_id "
+        "FROM all_objects o JOIN all_tables t ON o.owner=t.owner AND o.object_name=t.table_name "
+        "WHERE o.owner=:1 AND o.object_name=:2 AND o.object_type='TABLE' AND o.subobject_name IS NULL "
+        "AND t.temporary='N' AND t.nested='NO' AND t.secondary='N' AND t.tablespace_name IS NOT NULL "
+        "AND NOT EXISTS (SELECT 1 FROM all_mviews v WHERE v.owner=t.owner AND v.mview_name=t.table_name) "
+        "AND NOT EXISTS (SELECT 1 FROM all_external_tables e WHERE e.owner=t.owner AND e.table_name=t.table_name)",
+        {node.schema, node.object}, {2, 8192, 1024}, cancel);
+    if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
+        result.rows.size() != 1)
+        return {};
+    const auto& row = result.rows.front();
+    bool validId = false;
+    const auto id = row.value(2).toULongLong(&validId);
+    const auto databaseId = row.value(0).toString();
+    if (!validId || !id || databaseId.isEmpty()) return {};
+    return databaseId + '/' + row.value(1).toString() + '/' + QString::number(id);
+}
+
+static std::shared_ptr<const EditableQuerySnapshot> oracleEditSnapshot(
+    Database& db, const ConnectionProfile& profile, const QueryDataSource& source,
+    const QueryResult& snapshot, const Cancellation& cancel) {
+    if (profile.http.enabled || snapshot.cellTruncated || !snapshot.error.isEmpty() || snapshot.cancelled)
+        return {};
+    CatalogNode node;
+    node.kind = "table";
+    node.database = source.database;
+    node.schema = source.schema;
+    node.name = node.object = source.object;
+    const auto identity = oracleQueryTableIdentity(db, node, cancel);
+    if (identity.isEmpty()) return {};
+    node.tableProperties["queryEditIdentity"] = identity;
+    auto schema = readTableDefinition(db, profile, node, cancel, false);
+    QStringList columns;
+    for (const auto& column : schema.columns) columns << column.name;
+    const auto keys = primaryKeyColumns(schema);
+    if (!schema.exists || columns != snapshot.columns || keys.isEmpty()) return {};
+    for (const auto& row : snapshot.rows) {
+        if (row.size() != columns.size()) return {};
+        for (const auto key : keys)
+            if (!row[key].isValid() || row[key].isNull()) return {};
+    }
+    return std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(schema)});
+}
+
 std::optional<QueryDataSource> queryDataSource(Database& database, const ConnectionProfile& profile,
-                                               const QString& text, const Cancellation& cancel) {
+                                               const QString& text, const Cancellation& cancel,
+                                               const QueryResult* snapshot) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
     const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 || kind == K::Oracle;
@@ -178,8 +225,12 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind);
         if (!relation)
             return {};
-        if (directCatalog)
-            return catalogTable(database, profile, *relation, cancel);
+        if (directCatalog) {
+            auto source = catalogTable(database, profile, *relation, cancel);
+            if (source && kind == K::Oracle && snapshot)
+                source->editableSnapshot = oracleEditSnapshot(database, profile, *source, *snapshot, cancel);
+            return source;
+        }
         const auto name = relation->names.last();
         const auto owned = relation->names.size() == 2;
         const auto target = relation->identifiers.join('.');

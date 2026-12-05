@@ -124,6 +124,8 @@ void ResultModel::setResult(navidog::QueryResult result) {
     beginResetModel();
     result_ = std::move(result);
     filter_.reset();
+    whereFilter_.clear();
+    whereRows_.clear();
     sort_.clear();
     displayRows_.clear();
     endResetModel();
@@ -158,6 +160,19 @@ void ResultModel::setFilter(std::optional<Filter> filter) {
     if (filter && (filter->column < 0 || filter->column >= columnCount())) return;
     beginResetModel();
     filter_ = std::move(filter);
+    whereFilter_.clear();
+    whereRows_.clear();
+    rebuildView();
+    endResetModel();
+}
+
+void ResultModel::setWhereFilter(QString expression, QVector<int> rows) {
+    if (std::any_of(rows.cbegin(), rows.cend(), [&](int row) { return row < 0 || row >= result_.rows.size(); }))
+        return;
+    beginResetModel();
+    filter_.reset();
+    whereFilter_ = std::move(expression);
+    whereRows_ = std::move(rows);
     rebuildView();
     endResetModel();
 }
@@ -165,10 +180,14 @@ void ResultModel::setFilter(std::optional<Filter> filter) {
 void ResultModel::rebuildView() {
     displayRows_.clear();
     if (!hasView()) return;
-    displayRows_.reserve(result_.rows.size());
-    for (int row = 0; row < result_.rows.size(); ++row)
-        if (!filter_ || matches(result_.rows[row].value(filter_->column), *filter_))
-            displayRows_ << row;
+    if (!whereFilter_.isEmpty()) {
+        displayRows_ = whereRows_;
+    } else {
+        displayRows_.reserve(result_.rows.size());
+        for (int row = 0; row < result_.rows.size(); ++row)
+            if (!filter_ || matches(result_.rows[row].value(filter_->column), *filter_))
+                displayRows_ << row;
+    }
     if (sort_.isEmpty()) return;
     std::stable_sort(displayRows_.begin(), displayRows_.end(), [&](int a, int b) {
         for (const auto& sort : sort_) {
@@ -206,6 +225,8 @@ void ResultModel::finishPreview(const navidog::QueryResult &result) {
     if (hasView()) {
         beginResetModel();
         result_ = result;
+        whereFilter_.clear();
+        whereRows_.clear();
         rebuildView();
         endResetModel();
         return;

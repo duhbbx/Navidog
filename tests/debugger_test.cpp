@@ -158,7 +158,7 @@ class NativeDebugDatabase final : public Database {
             if (sql.contains("SYNCHRONIZE"))
                 return rows({{0, 4, 0, 1, "OWNER", "demo", 0}});
             if (sql.contains("PRINT_BACKTRACE"))
-                return rows({{"OWNER"}, {"demo"}, {4}});
+                return rows({{1}, {"OWNER"}, {"demo"}, {4}});
             if (sql.contains("all_source"))
                 return rows({{"PROCEDURE demo IS\n"},
                              {" x NUMBER;\n"},

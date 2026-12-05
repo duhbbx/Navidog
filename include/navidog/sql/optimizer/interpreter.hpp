@@ -79,6 +79,8 @@ struct InterpreterLimits {
   std::size_t maxRows = 10000, maxSteps = 1000000, maxBytes = 16 * 1024 * 1024;
   std::size_t maxDepth = 64, maxTimeMs = 2000, maxIterations = 1024;
   std::function<bool()> shouldStop;
+  // Explicitly compare detached UTF-8 text by bytes, independent of server collation.
+  bool binaryTextComparison = false;
 };
 struct LocalExchangeSpec {
   std::size_t partitions = 4;
