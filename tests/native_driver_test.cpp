@@ -3359,6 +3359,26 @@ private slots:
         }
         const auto used = db->execute("INSERT INTO " + table + " VALUES (1)", {}, token);
         QVERIFY2(used.error.isEmpty(), qPrintable(used.error));
+        if (kind == "mysql" && qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_KEYRING") == 1) {
+            const auto status = db->execute("SELECT STATUS_VALUE FROM performance_schema.keyring_component_status "
+                "WHERE STATUS_KEY='Component_status'", {}, token);
+            QVERIFY2(status.error.isEmpty(), qPrintable(status.error));
+            QCOMPARE(status.rows.size(), 1);
+            QCOMPARE(status.rows.front().value(0).toString(), QString("Active"));
+            TablespaceRequest encryption;
+            encryption.action = Action::Encrypt;
+            QVERIFY(tablespaceActions(profile, find(newName)).contains(encryption.action));
+            auto encrypted = applyTablespace(profile, find(newName), encryption, token);
+            QVERIFY2(encrypted.applied, qPrintable(encrypted.error));
+            QCOMPARE(find(newName).tableProperties.value("encryption").toString(), QString("Y"));
+            const auto encryptedData = db->execute("SELECT id FROM " + table, {}, token);
+            QVERIFY2(encryptedData.error.isEmpty(), qPrintable(encryptedData.error));
+            QCOMPARE(encryptedData.rows.front().front().toInt(), 1);
+            encryption.action = Action::Decrypt;
+            encrypted = applyTablespace(profile, find(newName), encryption, token);
+            QVERIFY2(encrypted.applied, qPrintable(encrypted.error));
+            QCOMPARE(find(newName).tableProperties.value("encryption").toString(), QString("N"));
+        }
         if (kind == "oracle") {
             const auto source = queryDataSource(*db, profile, "SELECT * FROM SYSTEM." + table + " WHERE id = 1", token);
             QVERIFY(source);
