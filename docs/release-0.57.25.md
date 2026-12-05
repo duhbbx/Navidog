@@ -1,4 +1,4 @@
-# 0.57.24 — 扩展视图管理与物化视图刷新
+# 0.57.25 — 扩展视图管理与物化视图刷新
 
 - 普通视图编辑从 22 种连接扩展到 45 种：补齐 MySQL / PostgreSQL 兼容连接，以及 ClickHouse、Doris、StarRocks、SelectDB、Trino、PrestoSQL、Databend。新建、编辑、删除、查询、属性和视图目录复用完整工作区流程。
 - SQL 兼容映射只影响视图 SQL；实际连接保留原驱动和传输设置。原有列别名、视图选项、完整目录名称、MySQL 创建字符集和排序规则随定义保留。

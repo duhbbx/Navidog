@@ -123,7 +123,7 @@ DBX 官方仓库的 [配置目录](https://github.com/t8y2/dbx/blob/b465329dbad4
 
 SQL 方言当前覆盖、专项测试和后续接入顺序见 [SQL 方言接入进度](sql-dialect-progress.md)。
 
-0.57.24 将普通视图的新建、定义编辑、查询、删除与属性入口扩展到 45 类 SQL 连接，按数据库能力提供重命名，并为 PostgreSQL、PolarDB PostgreSQL、TimescaleDB、Oracle、Trino 增加物化视图数据刷新；支持范围和边界见[视图使用说明](view-objects.md)。
+0.57.25 将普通视图的新建、定义编辑、查询、删除与属性入口扩展到 45 类 SQL 连接，按数据库能力提供重命名，并为 PostgreSQL、PolarDB PostgreSQL、TimescaleDB、Oracle、Trino 增加物化视图数据刷新；支持范围和边界见[视图使用说明](view-objects.md)。
 
 0.57.15 的程序包管理覆盖 25 类数据库连接，其中 14 类完成临时实例生命周期验证。IvorySQL 和 MogDB 提供独立的包头与包体编辑、搜索及 DDL 导出。其余 11 类仍待对应服务器验收。版本、兼容模式、驱动及操作范围见[程序包功能说明](package-objects.md)。
 
