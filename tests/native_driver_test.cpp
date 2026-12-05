@@ -2412,6 +2412,134 @@ private slots:
                      .rows.front().front().toInt(), 2);
     }
 
+    void ownedCqlGridMutations() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+            port <= 0 || (kind != "cassandra" && kind != "scylla"))
+            QSKIP("需要独立的 Cassandra 或 ScyllaDB 测试实例");
+        ConnectionProfile profile;
+        profile.driver = kind == "cassandra" ? DatabaseKind::Cassandra : DatabaseKind::ScyllaDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "cassandra";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.tls = false;
+        const auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto schema = "ndg_mutate_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+        const auto relation = schema + ".rows";
+        const auto run = [&](const QString& sql) {
+            const auto result = db->executeDefinition(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto cleanup = qScopeGuard([&] {
+            try { run("DROP KEYSPACE IF EXISTS " + schema); } catch (const std::exception&) {}
+        });
+        run("CREATE KEYSPACE " + schema + " WITH replication={'class':'SimpleStrategy','replication_factor':1}");
+        run("CREATE TABLE " + relation + "(tenant int, item int, label text, quantity int, "
+            "part_label text static, PRIMARY KEY(tenant,item))");
+        run("INSERT INTO " + relation + " (tenant,item,label,part_label) VALUES(4,1,'original','keep')");
+        run("INSERT INTO " + relation + " (tenant,item) VALUES(4,2)");
+        run("INSERT INTO " + relation + " (tenant,item,label) VALUES(4,3,'expires') USING TTL 120");
+        run("UPDATE " + relation + " SET part_label='static only' WHERE tenant=5");
+        auto request = DataPageRequest{.node = {"table","rows",{},schema,"rows"}, .pageSize = 10};
+        const auto page = readDataPage(profile, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        QVERIFY(page.canModifyCqlRow);
+        QVERIFY(!page.editable);
+        QCOMPARE(page.result.rows.size(), 4);
+
+        const auto indexOf = [&](const QString& name) { return page.result.columns.indexOf(name); };
+        const auto item = indexOf("item");
+        const auto label = indexOf("label");
+        const auto quantity = indexOf("quantity");
+        const auto partLabel = indexOf("part_label");
+        QVERIFY(item >= 0 && label >= 0 && quantity >= 0 && partLabel >= 0);
+        const auto rowWithItem = [&](int key) {
+            for (const auto& row : page.result.rows)
+                if (row[item].isValid() && row[item].toInt() == key) return row;
+            return QVector<QVariant>{};
+        };
+        const auto original = rowWithItem(1);
+        QVERIFY(canModifyCqlDataRow(page.schema, original));
+        const auto staticOnly = std::find_if(page.result.rows.cbegin(),page.result.rows.cend(),
+            [&](const auto& row) { return !row[item].isValid(); });
+        QVERIFY(staticOnly != page.result.rows.cend());
+        QVERIFY(!canModifyCqlDataRow(page.schema, *staticOnly));
+
+        DataRowChange change{.state=DataRowState::Modified,.original=original,.values=original};
+        change.touched.insert(quantity);
+        change.values[quantity] = "7";
+        auto invalid = change;
+        invalid.touched.insert(item);
+        invalid.values[item] = 4;
+        QVERIFY(!commitDataChanges(profile,page.schema,{invalid},token).error.isEmpty());
+        invalid = change;
+        invalid.touched.insert(partLabel);
+        invalid.values[partLabel] = "must remain unchanged";
+        QVERIFY(!commitDataChanges(profile,page.schema,{invalid},token).error.isEmpty());
+        QVERIFY(!commitDataChanges(profile,page.schema,{change,change},token).error.isEmpty());
+
+        auto result = commitDataChanges(profile,page.schema,{change},token);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.updated, 1);
+        auto remove = change;
+        remove.state = DataRowState::Deleted;
+        result = commitDataChanges(profile,page.schema,{remove},token);
+        QVERIFY(result.error.contains("修改或删除"));
+        QVERIFY(!result.commitUnknown);
+        remove.original[quantity] = 7;
+        result = commitDataChanges(profile,page.schema,{remove},token);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.deleted, 1);
+        QVERIFY(run("SELECT item FROM " + relation + " WHERE tenant=4 AND item=1").rows.isEmpty());
+
+        auto nullRow = change;
+        nullRow.original = nullRow.values = rowWithItem(2);
+        QVERIFY(!nullRow.original.isEmpty());
+        nullRow.values[quantity] = "23";
+        if (profile.driver == DatabaseKind::ScyllaDb) {
+            result = commitDataChanges(profile,page.schema,{nullRow},token);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            QCOMPARE(result.updated, 1);
+            run("DELETE FROM " + relation + " WHERE tenant=4 AND item=2");
+            result = commitDataChanges(profile,page.schema,{nullRow},token);
+            QVERIFY(!result.error.isEmpty());
+            QVERIFY(!result.commitUnknown);
+            QVERIFY(run("SELECT item FROM " + relation + " WHERE tenant=4 AND item=2").rows.isEmpty());
+        } else {
+            QVERIFY(!canModifyCqlDataRow(page.schema,nullRow.original));
+            result = commitDataChanges(profile,page.schema,{nullRow},token);
+            QVERIFY(!result.error.isEmpty());
+            QVERIFY(!result.commitUnknown);
+        }
+
+        auto ttl = change;
+        ttl.touched = {int(label)};
+        ttl.original = ttl.values = rowWithItem(3);
+        ttl.values[label] = "must keep existing TTL";
+        result = commitDataChanges(profile,page.schema,{ttl},token);
+        QVERIFY2(result.error.contains("TTL"), qPrintable(result.error));
+        QVERIFY(!result.commitUnknown);
+        QCOMPARE(run("SELECT label, part_label FROM " + relation + " WHERE tenant=4 AND item=3")
+                     .rows.front(), (QVector<QVariant>{"expires", "keep"}));
+        const auto onlyKey = schema + ".keys";
+        run("CREATE TABLE " + onlyKey + "(id int PRIMARY KEY)");
+        run("INSERT INTO " + onlyKey + " (id) VALUES (4)");
+        request.node = {"table","keys",{},schema,"keys"};
+        const auto keys = readDataPage(profile, request, token);
+        QVERIFY2(keys.error.isEmpty(), qPrintable(keys.error));
+        QVERIFY(keys.canModifyCqlRow);
+        remove.original = keys.result.rows.value(0);
+        remove.touched.clear();
+        result = commitDataChanges(profile, keys.schema, {remove}, token);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.deleted, 1);
+        QVERIFY(run("SELECT id FROM " + onlyKey).rows.isEmpty());
+    }
+
     void ownedCqlTableDesign() {
         const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");

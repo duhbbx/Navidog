@@ -185,15 +185,17 @@ TableDefinition readCqlDataTable(Database& db, const ConnectionProfile& profile,
     auto all = partition;
     all << clustering << remaining;
     const int keyCount = int(partition.size() + clustering.size());
+    QStringList staticColumns;
     for (int pos = 0; pos < all.size(); ++pos) {
         const auto& item = all.at(pos);
         TableColumn column;
         column.originalName = column.name = item.name;
         column.type = item.tableProperties.value("cqlColumnType").toString();
         if (column.name.isEmpty() || column.type.isEmpty()) fail("CQL 字段目录不完整。");
-        if (item.tableProperties.value("cqlColumnKind").toString() == "static")
+        if (item.tableProperties.value("cqlColumnKind").toString() == "static") {
             column.protectedReason = "静态字段作用于整个分区，请在查询中显式编辑。";
-        else if (!cqlDataScalar(column.type))
+            staticColumns << column.name;
+        } else if (!cqlDataScalar(column.type))
             column.protectedReason = "此字段类型请通过 CQL 字面量写入。";
         if (pos < keyCount) {
             column.primaryKey = pos + 1;
@@ -201,6 +203,8 @@ TableDefinition readCqlDataTable(Database& db, const ConnectionProfile& profile,
         }
         schema.columns << std::move(column);
     }
+    schema.node.tableProperties["cqlStaticColumns"] = staticColumns;
+    schema.node.tableProperties["cqlBatchExistenceCheck"] = profile.driver == K::ScyllaDb;
     return schema;
 }
 
@@ -244,15 +248,47 @@ bool canInsertCqlRow(const ConnectionProfile& profile, const TableDefinition& sc
     return primaryKey;
 }
 
+void appendCqlDataBinding(QVector<QVariant>& bindings, const QVariant& value, const TableColumn& column,
+                          qint64& bytes, bool allowNull = false) {
+    const auto size = value.userType() == QMetaType::QByteArray
+        ? value.toByteArray().size() : value.toString().toUtf8().size();
+    bytes += size;
+    if (size > 65536 || bytes > 1024 * 1024) fail("记录超过可提交大小。");
+    bindings << (allowNull && isNull(value) ? QVariant{} : cqlDataValue(value, column));
+}
+
+bool canModifyCqlRow(const ConnectionProfile& profile, const TableDefinition& schema) {
+    const auto staticColumns = schema.node.tableProperties.value("cqlStaticColumns").toStringList();
+    return canInsertCqlRow(profile, schema) &&
+        std::all_of(schema.columns.cbegin(), schema.columns.cend(), [&](const TableColumn& column) {
+            return staticColumns.contains(column.name) || cqlDataScalar(column.type);
+        });
+}
+
+void executeCqlDataChange(Database& db, const QString& statement, const QVector<QVariant>& bindings,
+                          const Cancellation& cancel, bool& submitted, const QString& conflict) {
+    if (cancel->load()) fail("操作已停止。");
+    submitted = true;
+    const auto outcome = db.executeBound(statement, bindings, {2, 2 * 1024 * 1024, 8192}, cancel);
+    if (outcome.cancelled || cancel->load()) fail("操作已停止。");
+    if (!outcome.error.isEmpty()) fail(outcome.error);
+    if (outcome.rows.isEmpty() || outcome.truncated || outcome.columns.value(0) != "[applied]")
+        fail("服务器未返回明确的 CQL 写入结果。");
+    const bool applied = outcome.rows.front().value(0).toBool();
+    for (const auto& row : outcome.rows) {
+        if (row.value(0).userType() != QMetaType::Bool || row.value(0).toBool() != applied)
+            fail("服务器未返回明确的 CQL 写入结果。");
+    }
+    submitted = false;
+    if (!applied) fail(conflict);
+}
+
 DataCommitResult insertCqlDataRow(const ConnectionProfile& profile, const TableDefinition& schema,
-                                  const QVector<DataRowChange>& changes, const Cancellation& cancel) {
+                                  const DataRowChange& row, const Cancellation& cancel) {
     DataCommitResult result;
     bool submitted = false;
     try {
         if (!canInsertCqlRow(profile, schema)) fail("当前 CQL 表无法在数据页新增记录。");
-        if (changes.size() != 1 || changes.front().state != DataRowState::Inserted)
-            fail("每次提交一行 CQL 新增记录。");
-        const auto& row = changes.front();
         if (row.values.size() != schema.columns.size()) fail("新增记录的字段不完整。");
         for (const auto index : row.touched)
             if (index < 0 || index >= schema.columns.size()) fail("新增记录包含无效字段。");
@@ -268,12 +304,9 @@ DataCommitResult insertCqlDataRow(const ConnectionProfile& profile, const TableD
             if (!provided || isNull(value)) continue;
             if (!column.protectedReason.isEmpty() || !cqlDataScalar(column.type))
                 fail("字段 " + column.name + " 需要使用查询页写入。");
-            const auto size = value.userType() == QMetaType::QByteArray ? value.toByteArray().size() : value.toString().toUtf8().size();
-            bytes += size;
-            if (size > 65536 || bytes > 1024 * 1024) fail("新增记录超过可提交大小。");
             columns << quoteIdentifier(column.name, profile.driver);
             markers << "?";
-            bindings << cqlDataValue(value, column);
+            appendCqlDataBinding(bindings, value, column, bytes);
         }
         if (cancel->load()) fail("操作已停止。");
         auto target = profile;
@@ -282,20 +315,111 @@ DataCommitResult insertCqlDataRow(const ConnectionProfile& profile, const TableD
         const auto db = connectDatabase(target);
         const auto identity = cqlDataIdentity(*db, schema.node, cancel);
         const auto current = readCqlDataTable(*db, target, schema.node, identity, cancel);
-        if (current.columns != schema.columns) fail("表结构已变化。请重新加载后新增记录。");
+        if (current.columns != schema.columns ||
+            current.node.tableProperties.value("cqlStaticColumns") != schema.node.tableProperties.value("cqlStaticColumns"))
+            fail("表结构已变化。请重新加载后新增记录。");
         if (cancel->load()) fail("操作已停止。");
         const auto statement = "INSERT INTO " + cqlDataRelationName(current.node, profile.driver) +
             " (" + columns.join(", ") + ") VALUES (" + markers.join(", ") + ") IF NOT EXISTS";
-        submitted = true;
-        const auto outcome = db->executeBound(statement, bindings, {2, 2 * 1024 * 1024, 8192}, cancel);
-        if (outcome.cancelled || cancel->load()) fail("操作已停止。");
-        if (!outcome.error.isEmpty()) fail(outcome.error);
-        if (outcome.rows.size() != 1 || outcome.columns.value(0) != "[applied]" ||
-            outcome.rows.front().value(0).userType() != QMetaType::Bool)
-            fail("服务器未返回明确的 CQL 写入结果。");
-        submitted = false; // The conditional response establishes the final state.
-        if (!outcome.rows.front().value(0).toBool()) fail("此主键已存在，新增记录未写入。");
+        executeCqlDataChange(*db, statement, bindings, cancel, submitted, "此主键已存在，新增记录未写入。");
         result.inserted = 1;
+    } catch (const std::exception& error) {
+        result.cancelled = cancel->load();
+        result.error = QString::fromUtf8(error.what());
+        result.commitUnknown = submitted;
+    }
+    return result;
+}
+
+DataCommitResult modifyCqlDataRow(const ConnectionProfile& profile, const TableDefinition& schema,
+                                  const DataRowChange& row, const Cancellation& cancel) {
+    DataCommitResult result;
+    bool submitted = false;
+    try {
+        if (!canModifyCqlRow(profile, schema)) fail("当前 CQL 表无法在数据页修改或删除记录。");
+        if (!canModifyCqlDataRow(schema, row.original))
+            fail("无法安全核对原始记录。请检查主键，或通过查询页操作此行。");
+        const bool deleting = row.state == DataRowState::Deleted;
+        if (!deleting && (row.state != DataRowState::Modified || row.touched.isEmpty() ||
+                          row.values.size() != schema.columns.size()))
+            fail("没有可提交的修改。");
+        for (const auto index : row.touched)
+            if (index < 0 || index >= schema.columns.size()) fail("修改包含无效字段。");
+        const auto staticColumns = schema.node.tableProperties.value("cqlStaticColumns").toStringList();
+        QStringList assignments, ttlColumns, keyConditions, conditions;
+        QVector<QVariant> changedValues, keyValues, originalValues;
+        bool hasNonNullCondition = false;
+        qint64 bytes = 0;
+        for (int index = 0; index < schema.columns.size(); ++index) {
+            const auto& column = schema.columns[index];
+            const auto name = quoteIdentifier(column.name, profile.driver);
+            if (!deleting && row.touched.contains(index)) {
+                if (column.primaryKey || !column.protectedReason.isEmpty())
+                    fail("数据页无法修改主键、静态字段或复杂类型。");
+                assignments << name + "=?";
+                ttlColumns << "TTL(" + name + ")";
+                appendCqlDataBinding(changedValues, row.values[index], column, bytes, true);
+            }
+            if (column.primaryKey) {
+                keyConditions << name + "=?";
+                appendCqlDataBinding(keyValues, row.original[index], column, bytes);
+            } else if (!staticColumns.contains(column.name)) {
+                conditions << name + "=?";
+                appendCqlDataBinding(originalValues, row.original[index], column, bytes, true);
+                hasNonNullCondition |= !isNull(row.original[index]);
+            }
+        }
+        if (cancel->load()) fail("操作已停止。");
+        auto target = profile;
+        target.database.clear();
+        target.advanced.initialSql.clear();
+        const auto db = connectDatabase(target);
+        const auto identity = cqlDataIdentity(*db, schema.node, cancel);
+        const auto current = readCqlDataTable(*db, target, schema.node, identity, cancel);
+        if (current.columns != schema.columns ||
+            current.node.tableProperties.value("cqlStaticColumns").toStringList() != staticColumns)
+            fail("表结构已变化，请重新加载。");
+        const auto relation = cqlDataRelationName(current.node, profile.driver);
+        const auto where = " WHERE " + keyConditions.join(" AND ");
+        if (!deleting) {
+            const auto tableTtl = check(*db,
+                "SELECT default_time_to_live FROM system_schema.tables WHERE keyspace_name=? AND table_name=?",
+                {schema.node.schema, schema.node.object}, cancel, {2,4096,256});
+            bool ttlFound = false;
+            const auto ttl = tableTtl.rows.value(0).value(0).toInt(&ttlFound);
+            if (tableTtl.rows.size() != 1 || !ttlFound) fail("未能确认表的默认 TTL。");
+            if (ttl != 0) fail("表设置了默认 TTL，请在查询页保留过期规则。");
+            const auto fieldTtl = check(*db, "SELECT " + ttlColumns.join(", ") + " FROM " + relation + where,
+                keyValues, cancel, {2,64 * 1024,256});
+            if (fieldTtl.rows.size() != 1 || fieldTtl.truncated ||
+                fieldTtl.rows.front().size() != ttlColumns.size())
+                fail("记录已删除或不可读取，请重新加载。");
+            if (std::any_of(fieldTtl.rows.front().cbegin(), fieldTtl.rows.front().cend(),
+                           [](const QVariant& value) { return !isNull(value); }))
+                fail("字段设置了 TTL，请在查询页保留过期规则。");
+        }
+        const auto mutation = (deleting ? "DELETE FROM " + relation
+            : "UPDATE " + relation + " SET " + assignments.join(", ")) + where;
+        QVector<QVariant> bindings = changedValues + keyValues;
+        QString statement;
+        if (conditions.isEmpty()) {
+            statement = mutation + " IF EXISTS";
+        } else {
+            statement = mutation + " IF " + conditions.join(" AND ");
+            bindings += originalValues;
+            if (!hasNonNullCondition) {
+                if (profile.driver != K::ScyllaDb)
+                    fail("请通过查询页操作没有非空普通字段的记录。");
+                // ScyllaDB can combine these conditions for one row. NULL by itself also matches a missing row.
+                if (2 * bytes > 1024 * 1024) fail("记录超过可提交大小。");
+                statement = "BEGIN BATCH " + mutation + " IF EXISTS; " + statement + "; APPLY BATCH";
+                bindings = changedValues + keyValues + bindings;
+            }
+        }
+        executeCqlDataChange(*db, statement, bindings, cancel, submitted,
+                             "记录已被修改或删除，请重新加载后再提交。");
+        if (deleting) result.deleted = 1;
+        else result.updated = 1;
     } catch (const std::exception& error) {
         result.cancelled = cancel->load();
         result.error = QString::fromUtf8(error.what());
@@ -635,6 +759,22 @@ bool cqlDataFilterColumn(const TableDefinition& schema, const QString& name) {
     });
     return field != schema.columns.cend() && field->primaryKey > 0 && cqlDataScalar(field->type);
 }
+bool canModifyCqlDataRow(const TableDefinition& schema, const QVector<QVariant>& values) {
+    if (values.size() != schema.columns.size()) return false;
+    const auto keys = primaryKeyColumns(schema);
+    if (keys.isEmpty() || std::any_of(keys.cbegin(), keys.cend(),
+        [&](int index) { return isNull(values[index]); })) return false;
+    if (schema.node.tableProperties.value("cqlBatchExistenceCheck").toBool()) return true;
+    const auto staticColumns = schema.node.tableProperties.value("cqlStaticColumns").toStringList();
+    bool hasRegularColumns = false;
+    for (int i = 0; i < schema.columns.size(); ++i) {
+        const auto& column = schema.columns[i];
+        if (column.primaryKey || staticColumns.contains(column.name)) continue;
+        if (!isNull(values[i])) return true;
+        hasRegularColumns = true;
+    }
+    return !hasRegularColumns;
+}
 bool cqlDataSortColumn(const TableDefinition& schema, const QString& name) {
     return schema.node.tableProperties.value("cqlClusteringFields").toStringList().contains(name);
 }
@@ -795,7 +935,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 out.nextCqlCursor = cached.rememberCqlCursor(p, fingerprint, std::move(page.nextState));
             out.hasMore = !out.nextCqlCursor.isEmpty();
             out.canInsertCqlRow = canInsertCqlRow(p, out.schema);
+            out.canModifyCqlRow = !out.result.truncated && !out.result.cellTruncated && canModifyCqlRow(p, out.schema);
             out.readOnlyReason = out.result.truncated ? "超过本页缓存上限，请缩小每页行数后重新读取。"
+                                : out.canModifyCqlRow ? "每次提交一行，服务器会核对主键和原始字段值。"
                                 : out.canInsertCqlRow ? "可新增一行记录。CQL 使用完整主键避免覆盖同键记录。"
                                       : "CQL 只读浏览。按分区键筛选，分区内可按聚簇键排序。";
             if (out.result.cellTruncated) out.readOnlyReason += "部分单元格超过显示上限，已截断。";
@@ -934,7 +1076,16 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
     return out;
 }
 DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
-    if (isCqlFamily(p.driver)) return insertCqlDataRow(p, schema, changes, cancel);
+    if (isCqlFamily(p.driver)) {
+        if (changes.size() != 1) {
+            DataCommitResult result;
+            result.error = "每次提交一行 CQL 记录。";
+            return result;
+        }
+        if (changes.front().state == DataRowState::Inserted)
+            return insertCqlDataRow(p, schema, changes.front(), cancel);
+        return modifyCqlDataRow(p, schema, changes.front(), cancel);
+    }
     DataCommitResult out;std::unique_ptr<Database> db;bool transaction=false,committing=false;
     try {
         if(p.http.enabled)fail("HTTP 隧道不支持跨请求事务，请使用直连或 SSH 提交编辑");

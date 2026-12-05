@@ -21,7 +21,7 @@ class DataGridModel final : public QAbstractTableModel {
 public:
     navidog::TableDefinition schema;
     QVector<navidog::DataRowChange> rows;
-    bool editable=false, canInsertCqlRow=false;
+    bool editable=false, canInsertCqlRow=false, canModifyCqlRow=false;
     using QAbstractTableModel::QAbstractTableModel;
     int rowCount(const QModelIndex& p={})const override{return p.isValid()?0:rows.size();}
     int columnCount(const QModelIndex& p={})const override{return p.isValid()?0:schema.columns.size();}
@@ -31,6 +31,7 @@ public:
     bool setData(const QModelIndex&,const QVariant&,int role=Qt::EditRole)override;
     void setPage(const navidog::DataPageResult&);
     void addRow();
+    bool canDeleteCqlRow(int) const;
     void deleteRows(QVector<int>);
     void restoreCell(const QModelIndex&);
     void useDefault(const QModelIndex&);

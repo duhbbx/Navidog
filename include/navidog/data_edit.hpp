@@ -46,7 +46,7 @@ struct DataPageResult {
     QString readOnlyReason,error;
     bool cancelled=false;
     QByteArray nextCqlCursor;
-    bool canInsertCqlRow = false;
+    bool canInsertCqlRow = false, canModifyCqlRow = false;
 };
 struct DataCommitResult {
     QString error;
@@ -57,6 +57,7 @@ bool supportsDataEditing(DatabaseKind);
 bool supportsDataBrowsing(DatabaseKind);
 bool cqlDataFilterColumn(const TableDefinition&, const QString&);
 bool cqlDataSortColumn(const TableDefinition&, const QString&);
+bool canModifyCqlDataRow(const TableDefinition&, const QVector<QVariant>&);
 QString dataWhereExpression(DatabaseKind, const QString&);
 QVector<int> primaryKeyColumns(const TableDefinition&);
 class DataPageReader {

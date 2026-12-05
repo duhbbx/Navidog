@@ -10853,6 +10853,48 @@ a
         navidog::ProfileStore store(dir.filePath("navidog.sqlite"));store.save({profile});MainWindow window(dir.path());auto saved=store.load();auto it=std::find_if(saved.begin(),saved.end(),[](auto p){return p.id=="old-docker";});QVERIFY(it!=saved.end());QCOMPARE(it->credentialSource,navidog::CredentialSource::Prompt);QVERIFY(it->credentialContainer.isEmpty());
         for(auto* label:window.findChildren<QLabel*>())QVERIFY(!label->text().contains("密码仅在本次会话"));
     }
+    void cqlGridAllowsOneDraftAndKeepsExistingPrimaryKeysFixed() {
+        using namespace navidog;
+        DataPageResult page;
+        page.canInsertCqlRow = page.canModifyCqlRow = true;
+        TableColumn key;
+        key.name = "id";
+        key.primaryKey = 1;
+        TableColumn value;
+        value.name = "label";
+        TableColumn staticValue;
+        staticValue.name = "shared";
+        staticValue.protectedReason = "static";
+        page.schema.columns = {key, value, staticValue};
+        page.schema.node.tableProperties["cqlStaticColumns"] = QStringList{"shared"};
+        page.result.rows = {{1,"first","partition"}, {2,"second","partition"}, {3,QVariant{},"partition"}};
+
+        DataGridModel model;
+        model.setPage(page);
+        QVERIFY(!(model.flags(model.index(0,0)) & Qt::ItemIsEditable));
+        QVERIFY(!(model.flags(model.index(0,2)) & Qt::ItemIsEditable));
+        QVERIFY(!(model.flags(model.index(2,1)) & Qt::ItemIsEditable));
+        QVERIFY(!model.canDeleteCqlRow(2));
+        QVERIFY(model.setData(model.index(0,1), "changed"));
+        QVERIFY(model.canDeleteCqlRow(0));
+        QVERIFY(!model.canDeleteCqlRow(1));
+        QVERIFY(!model.setData(model.index(1,1), "another change"));
+        model.addRow();
+        QCOMPARE(model.rowCount(), 3);
+        model.deleteRows({0,1});
+        QCOMPARE(model.changes().front().state, DataRowState::Modified);
+        model.deleteRows({0});
+        QCOMPARE(model.changes().front().state, DataRowState::Deleted);
+        model.deleteRows({0});
+        QCOMPARE(model.changes().front().state, DataRowState::Modified);
+        model.discard();
+        model.addRow();
+        QVERIFY(model.setData(model.index(3,0), 4));
+        model.deleteRows({3});
+        QCOMPARE(model.rowCount(), 3);
+        QVERIFY(model.changes().isEmpty());
+    }
+
     void dataGridCommitsPagesFiltersAndKeepsFailedDrafts() {
         QTemporaryDir directory;navidog::ConnectionProfile profile;profile.database=navidog::ensureDemoDatabase(directory.path());auto db=navidog::connectDatabase(profile);auto token=navidog::cancellation();
         db->execute("CREATE TABLE ui_data(id INTEGER PRIMARY KEY,label TEXT UNIQUE NOT NULL DEFAULT 'todo',note TEXT,payload BLOB)",{},token);

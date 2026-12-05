@@ -23,6 +23,34 @@ using Iterator = Handle<CassIterator,cass_iterator_free>;
 using Ssl = Handle<CassSsl,cass_ssl_free>;
 using RetryPolicy = Handle<CassRetryPolicy,cass_retry_policy_free>;
 
+bool isSingleCqlBatch(const QByteArray& text, sql::Dialect dialect) {
+    if (!text.trimmed().startsWith("BEGIN BATCH ") || text.contains('\0')) return false;
+    auto parsed = sql::lex(std::string_view(text.constData(), size_t(text.size())), dialect);
+    if (!parsed.diagnostics.empty()) return false;
+    auto& tokens = parsed.tokens;
+    tokens.erase(std::remove_if(tokens.begin(), tokens.end(),
+        [](const sql::Token& token) { return token.kind == sql::TokenKind::Comment; }), tokens.end());
+    const auto word = [&](size_t index, const char* name) {
+        const auto& token = tokens[index];
+        return token.kind == sql::TokenKind::Word &&
+            text.mid(qsizetype(token.begin), qsizetype(token.end - token.begin)).compare(name, Qt::CaseInsensitive) == 0;
+    };
+    const auto separator = [&](size_t index) {
+        return tokens[index].kind == sql::TokenKind::Symbol && text.at(qsizetype(tokens[index].begin)) == ';';
+    };
+    if (tokens.size() < 6 || !word(0, "BEGIN") || !word(1, "BATCH")) return false;
+    const auto end = tokens.size() - (separator(tokens.size()-1) ? 3 : 2);
+    if (!word(end, "APPLY") || !word(end+1, "BATCH")) return false;
+    bool atStart = true;
+    for (size_t i = 2; i < end; ++i) {
+        if (atStart && !word(i, "UPDATE") && !word(i, "DELETE") && !word(i, "INSERT")) return false;
+        if (word(i, "APPLY")) return false;
+        atStart = separator(i);
+    }
+    return true; // CQL prepares the entire request as a single server-side mutation.
+}
+
+
 void check(CassError error) {
     if (error != CASS_OK) fail(QString::fromLatin1(cass_error_desc(error)));
 }
@@ -358,8 +386,9 @@ private:
         native::Collector out(limits);
         if (token && token->load()) { out.result.cancelled=true; return out.result; }
         if (query.size() > 1024*1024 || params.size() > 65535) fail("CQL 语句或参数数量超出限制");
-        native::validate(query,scriptDialect(DatabaseKind::Cassandra));
+        const auto dialect = scriptDialect(DatabaseKind::Cassandra);
         const auto text = query.toUtf8();
+        if (!isSingleCqlBatch(text, dialect)) native::validate(query, dialect);
         Statement stmt(nullptr,cass_statement_free);
         if (params.isEmpty()) {
             stmt.reset(cass_statement_new_n(text.constData(),size_t(text.size()),0));
