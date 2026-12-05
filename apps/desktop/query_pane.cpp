@@ -9,6 +9,8 @@
 #include <QDateTime>
 #include "message_dialog.hpp"
 #include <QFileInfo>
+#include <QFormLayout>
+#include <QHeaderView>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
 #include <QRunnable>
@@ -124,7 +126,21 @@ navidog::sql::Dialect dialectFor(navidog::DatabaseKind driver) {
 void QueryPane::connectControls() {
     connect(resultTabs, &QTabWidget::currentChanged, this,
             [this] { materializeResultPage(); });
-    connect(model, &QAbstractItemModel::modelReset, this, &QueryPane::updateResultColumnActions);
+    connect(resultFilter_, &QToolButton::clicked, this, [this] {
+        if (auto* grid = activeResultGrid()) editResultFilter(*grid);
+    });
+    connect(resultSort_, &QToolButton::clicked, this, [this] {
+        auto* grid = activeResultGrid();
+        if (!grid) return;
+        auto* header = grid->horizontalHeader();
+        auto column = grid->currentIndex().column();
+        for (int visual = 0; column < 0 && visual < header->count(); ++visual) {
+            const int candidate = header->logicalIndex(visual);
+            if (!header->isSectionHidden(candidate)) column = candidate;
+        }
+        const auto position = resultSort_->mapToGlobal(QPoint(0, resultSort_->height()));
+        showResultSortMenu(*grid, column, position);
+    });
     connect(resultColumns_, &QToolButton::clicked, this, [this] {
         if (auto* grid = activeResultGrid())
             navidog::ui::editResultColumns(*grid);
@@ -442,7 +458,14 @@ QTableView* QueryPane::activeResultGrid() const {
 }
 
 void QueryPane::updateResultColumnActions() {
-    const bool available = activeResultGrid() != nullptr;
+    const auto* grid = activeResultGrid();
+    const auto* data = grid ? static_cast<const ResultModel*>(grid->model()) : nullptr;
+    const bool available = data != nullptr;
+    resultFilter_->setEnabled(available && !executing && !previewing_);
+    resultSort_->setEnabled(available && !executing && !previewing_);
+    resultFilteredRows_->setVisible(data && data->filter().has_value() && !previewing_);
+    if (data && data->filter())
+        resultFilteredRows_->setText(QString("匹配 %1 / %2 行").arg(data->rowCount()).arg(data->result().rows.size()));
     resultColumns_->setEnabled(available);
     resultColumnJump_->setEnabled(available);
     const bool hasSource = dataSource_ && resultTabs->currentWidget() == table && available;
@@ -456,6 +479,134 @@ void QueryPane::updateResultColumnActions() {
         location << dataSource_->object;
         resultSource_->setToolTip(QString("在新标签页重新读取并编辑 %1").arg(location.join(" / ")));
     }
+}
+
+void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
+    navidog::ui::configureResultGrid(grid);
+    auto* source = static_cast<ResultModel*>(grid->model());
+    auto* header = grid->horizontalHeader();
+    header->setSectionsClickable(true);
+    header->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(source, &QAbstractItemModel::modelReset, this, [this, header, source] {
+        const auto& order = source->sortColumns();
+        header->setSortIndicatorShown(!order.isEmpty());
+        if (!order.isEmpty()) header->setSortIndicator(order.front().column, order.front().order);
+        updateResultColumnActions();
+    });
+    connect(header, &QHeaderView::sectionClicked, this, [this, source](int column) {
+        if (executing || previewing_) return;
+        const auto& order = source->sortColumns();
+        const auto descending = !order.isEmpty() && order.front().column == column &&
+            order.front().order == Qt::AscendingOrder;
+        source->setSortColumn(column, descending ? Qt::DescendingOrder : Qt::AscendingOrder);
+    });
+    connect(header, &QHeaderView::customContextMenuRequested, this, [this, grid, header](const QPoint& position) {
+        showResultSortMenu(*grid, header->logicalIndexAt(position), header->mapToGlobal(position));
+    });
+}
+
+void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& screenPosition) {
+    if (executing || previewing_ || column < 0) return;
+    const auto source = QPointer<ResultModel>(static_cast<ResultModel*>(grid.model()));
+    if (!source || column >= source->columnCount()) return;
+    using Icon = navidog::ui::QuickActionIcon;
+    navidog::ui::ContextMenu menu(&grid);
+    const auto name = source->headerData(column, Qt::Horizontal, Qt::UserRole).toString();
+    menu.addSection(QString("第 %1 列  %2").arg(column + 1).arg(name));
+    const auto sort = [&](const QString& text, Icon icon, Qt::SortOrder direction, bool append) {
+        return navidog::ui::addIconAction(menu, icon, text, &grid, [this, source, column, direction, append] {
+            if (source && !executing && !previewing_)
+                source->setSortColumn(column, direction, append);
+        });
+    };
+    sort("升序", Icon::Up, Qt::AscendingOrder, false)->setObjectName("resultSortAscending");
+    sort("降序", Icon::Down, Qt::DescendingOrder, false)->setObjectName("resultSortDescending");
+    if (!source->sortColumns().isEmpty()) {
+        sort("追加升序", Icon::Up, Qt::AscendingOrder, true);
+        sort("追加降序", Icon::Down, Qt::DescendingOrder, true);
+        menu.addSeparator();
+        navidog::ui::addIconAction(menu, Icon::Undo, "恢复查询顺序", &grid, [this, source] {
+            if (source && !executing && !previewing_) source->setSortColumn(-1, Qt::AscendingOrder);
+        })->setObjectName("resultSortReset");
+    }
+    menu.execAt(screenPosition, &grid);
+}
+
+void QueryPane::editResultFilter(QTableView& grid) {
+    if (executing || previewing_) return;
+    const auto source = QPointer<ResultModel>(static_cast<ResultModel*>(grid.model()));
+    if (!source || source->columnCount() == 0) return;
+    using Op = ResultModel::FilterOperator;
+    using Icon = navidog::ui::QuickActionIcon;
+    navidog::ui::Dialog dialog(&grid);
+    dialog.setObjectName("queryResultFilterDialog");
+    dialog.setWindowTitle("筛选查询结果");
+    dialog.setMinimumWidth(430);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* form = new QFormLayout;
+    auto* columns = new navidog::ui::Select(&dialog);
+    columns->setObjectName("queryResultFilterColumn");
+    for (int i = 0; i < source->columnCount(); ++i) {
+        const auto label = source->headerData(i, Qt::Horizontal, Qt::UserRole).toString();
+        columns->addItem(QString("%1  ·  第 %2 列").arg(label).arg(i + 1), i);
+    }
+    form->addRow("字段", columns);
+    auto* operations = new navidog::ui::Select(&dialog);
+    operations->setObjectName("queryResultFilterOperator");
+    operations->addItem("包含文本", int(Op::Contains));
+    operations->addItem("文本等于", int(Op::Equals));
+    operations->addItem("以文本开头", int(Op::StartsWith));
+    operations->addItem("为 NULL", int(Op::IsNull));
+    operations->addItem("非 NULL", int(Op::IsNotNull));
+    form->addRow("条件", operations);
+    auto* value = new navidog::ui::TextInput(&dialog);
+    value->setObjectName("queryResultFilterValue");
+    value->setClearButtonEnabled(true);
+    form->addRow("值", value);
+    layout->addLayout(form);
+    auto* note = new QLabel("仅筛选当前已缓存的行。文本比较忽略大小写。", &dialog);
+    note->setObjectName("muted");
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    auto* buttons = new navidog::ui::FormButtons(&dialog);
+    auto* apply = buttons->button(QDialogButtonBox::Save);
+    apply->setText("应用筛选");
+    apply->setObjectName("applyQueryResultFilter");
+    auto* clear = new navidog::ui::PushButton("清除筛选", &dialog);
+    clear->setObjectName("clearQueryResultFilter");
+    clear->setIcon(navidog::ui::quickActionIcon(Icon::Undo, false));
+    clear->setEnabled(source->filter().has_value());
+    buttons->addButton(clear, QDialogButtonBox::ResetRole);
+    layout->addWidget(buttons);
+    bool cleared = false;
+    connect(clear, &QPushButton::clicked, &dialog, [&] {
+        cleared = true;
+        dialog.accept();
+    });
+    const auto update = [&] {
+        const auto op = Op(operations->currentData().toInt());
+        value->setEnabled(op != Op::IsNull && op != Op::IsNotNull);
+        apply->setEnabled(!value->isEnabled() || op == Op::Equals || !value->text().isEmpty());
+    };
+    connect(operations, &QComboBox::currentIndexChanged, &dialog, update);
+    connect(value, &QLineEdit::textChanged, &dialog, update);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(source.data(), &QAbstractItemModel::modelReset, &dialog, &QDialog::reject);
+    if (source->filter()) {
+        const auto& filter = *source->filter();
+        columns->setCurrentIndex(filter.column);
+        operations->setCurrentIndex(operations->findData(int(filter.op)));
+        value->setText(filter.text);
+    } else if (grid.currentIndex().isValid()) {
+        columns->setCurrentIndex(grid.currentIndex().column());
+    }
+    value->setFocus();
+    update();
+    if (dialog.exec() != QDialog::Accepted || !source || source != grid.model() || executing || previewing_)
+        return;
+    source->setFilter(cleared ? std::nullopt : std::optional(ResultModel::Filter{
+        columns->currentData().toInt(), Op(operations->currentData().toInt()), value->text()}));
 }
 
 void QueryPane::materializeResultPage() {
@@ -483,7 +634,7 @@ void QueryPane::materializeResultPage() {
         data->setResult(std::move(entry.value()));
         pendingResultGrids_.erase(entry);
         grid->setModel(data);
-        navidog::ui::configureResultGrid(grid);
+        prepareResultGrid(grid);
     }
     updateResultColumnActions();
 }

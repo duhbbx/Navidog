@@ -7622,6 +7622,92 @@ a
         result.columns={"bounded"};result.columnTypes.clear();result.rows.clear();for(int i=0;i<10001;++i)result.rows<<QVector<QVariant>{i};model.setResult(result);grid.selectAll();QVERIFY_THROWS_EXCEPTION(std::runtime_error,navidog::ui::resultSelectionText(&grid));
     }
 
+    void queryResultFiltersAndSortsLocalRows() {
+        using Op = ResultModel::FilterOperator;
+        QueryPane pane({}, navidog::WorkspaceTabKind::Query);
+        pane.show();
+        auto* filter = pane.findChild<QToolButton*>("queryResultFilter");
+        auto* sort = pane.findChild<QToolButton*>("queryResultSort");
+        auto* count = pane.findChild<QLabel*>("queryFilteredResultCount");
+        QVERIFY(filter && sort && count);
+        QVERIFY(!filter->isEnabled());
+        const auto huge = std::numeric_limits<quint64>::max();
+        navidog::QueryResult result;
+        result.columns = {"id", "name", "name"};
+        result.columnTypes = {"INT", "TEXT", "TEXT"};
+        result.rows = {{QVariant::fromValue(huge), "group", "delta"},
+                       {9.5, "group", "BETA"},
+                       {qulonglong(9007199254740993ULL), "OTHER", "gamma"},
+                       {9.5, "Group", "alpha"},
+                       {-10, "group", "epsilon"},
+                       {9007199254740992.0, "other", "gamma"},
+                       {QVariant{}, "group", "null id"}};
+        pane.model->setResult(result);
+        QVERIFY(filter->isEnabled() && sort->isEnabled());
+        pane.table->horizontalHeader()->sectionClicked(0);
+        QCOMPARE(pane.model->displayedResult().rows.value(0).value(0).toInt(), -10);
+        QCOMPARE(pane.model->displayedResult().rows.value(4).value(0).toULongLong(), 9007199254740993ULL);
+        QCOMPARE(pane.model->displayedResult().rows.value(5).value(0).toULongLong(), huge);
+        QVERIFY(pane.model->displayedResult().rows.last().value(0).isNull());
+        pane.table->horizontalHeader()->sectionClicked(0);
+        QCOMPARE(pane.model->displayedResult().rows.front().value(0).toULongLong(), huge);
+        QVERIFY(pane.model->displayedResult().rows.last().value(0).isNull());
+        pane.model->setSortColumn(0, Qt::AscendingOrder);
+        pane.model->setSortColumn(2, Qt::AscendingOrder, true);
+        QCOMPARE(pane.model->displayedResult().rows[1][2].toString(), QString("alpha"));
+
+        bool applied = false;
+        QTimer::singleShot(0, &pane, [&] {
+            auto* dialog = pane.findChild<QDialog*>("queryResultFilterDialog");
+            if (!dialog) return;
+            auto* columns = dialog->findChild<QComboBox*>("queryResultFilterColumn");
+            auto* operation = dialog->findChild<QComboBox*>("queryResultFilterOperator");
+            auto* value = dialog->findChild<QLineEdit*>("queryResultFilterValue");
+            auto* apply = dialog->findChild<QPushButton*>("applyQueryResultFilter");
+            if (!columns || !operation || !value || !apply) {
+                dialog->reject();
+                return;
+            }
+            QVERIFY(columns->itemText(1) != columns->itemText(2));
+            columns->setCurrentIndex(1);
+            operation->setCurrentIndex(operation->findData(int(Op::Equals)));
+            value->setText("GROUP");
+            applied = true;
+            apply->click();
+        });
+        filter->click();
+        QVERIFY(applied);
+        QCOMPARE(pane.model->rowCount(), 5);
+        QCOMPARE(pane.model->result().rows.size(), 7);
+        QVERIFY(count->text().contains("5 / 7"));
+        pane.table->selectAll();
+        QVERIFY(!navidog::ui::resultSelectionText(pane.table, true).contains("gamma"));
+        QCOMPARE(pane.model->displayedResult().rows[1][2].toString(), QString("alpha"));
+        QVERIFY(pane.model->displayedResult().rows.last().value(0).isNull());
+
+        pane.model->setFilter(ResultModel::Filter{0, Op::IsNull, {}});
+        QCOMPARE(pane.model->rowCount(), 1);
+        QVERIFY(pane.model->displayedResult().rows.front().value(0).isNull());
+        bool cleared = false;
+        QTimer::singleShot(0, &pane, [&] {
+            auto* dialog = pane.findChild<QDialog*>("queryResultFilterDialog");
+            if (!dialog) return;
+            if (auto* clear = dialog->findChild<QPushButton*>("clearQueryResultFilter")) {
+                cleared = true;
+                clear->click();
+            } else dialog->reject();
+        });
+        filter->click();
+        QVERIFY(cleared);
+        QCOMPARE(pane.model->rowCount(), 7);
+        QCOMPARE(pane.model->sortColumns().size(), 2);
+        pane.model->setFilter(ResultModel::Filter{2, Op::StartsWith, "nobody"});
+        QCOMPARE(pane.model->rowCount(), 0);
+        pane.model->setResult(result);
+        QCOMPARE(pane.model->displayedResult().rows, result.rows);
+        QVERIFY(!pane.table->horizontalHeader()->isSortIndicatorShown());
+    }
+
     void queryResultColumnToolsRespectHiddenFieldsAndResultShape() {
         QueryPane pane({}, navidog::WorkspaceTabKind::Query);
         pane.show();

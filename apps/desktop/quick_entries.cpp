@@ -1290,7 +1290,7 @@ void MainWindow::showQuickBi() {
     if (const auto* query = currentPane()) {
         const auto* grid = qobject_cast<QTableView*>(query->resultTabs->currentWidget());
         const auto* model = grid ? dynamic_cast<ResultModel*>(grid->model()) : query->model;
-        if (model) result = model->result();
+        if (model) result = model->displayedResult();
         context = query->resultExportContext;
     } else if (const auto* data = dynamic_cast<DataPane*>(tabs_->currentWidget())) {
         result = data->cachedRows();

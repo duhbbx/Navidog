@@ -2050,7 +2050,7 @@ void MainWindow::exportCurrent() {
         auto *grid = qobject_cast<QTableView *>(pane->resultTabs->currentWidget());
         auto *model = grid ? dynamic_cast<ResultModel *>(grid->model()) : pane->model;
         if (model)
-            result = model->result();
+            result = model->displayedResult();
         context = pane->resultExportContext;
         kind = pane->resultExportDriver;
     }
