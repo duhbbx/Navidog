@@ -35,6 +35,7 @@ bool usesTableTransaction(K kind) { return kind == K::Firebird || copiesCatalogT
 bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
 bool csvBinaryField(const QString& type, K kind) {
+    if (kind == K::TiDB && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
     if (kind == K::DuckDb) return type.compare("BLOB", Qt::CaseInsensitive) == 0;
     if (kind == K::Firebird && type.startsWith("BLOB SUB_TYPE ", Qt::CaseInsensitive)) {
         const auto subtype = type.section(' ', -1).toInt();
@@ -226,12 +227,14 @@ TableTaskResult postgresDump(const ConnectionProfile& p,const TableTask& task,co
     while(process.state()!=QProcess::NotRunning){if(cancel->load()){process.kill();process.waitForFinished(2000);out.cancelled=true;fail("导出已停止，原文件未覆盖。");}process.waitForReadyRead(100);drain();}drain();
     if(process.exitStatus()!=QProcess::NormalExit || process.exitCode()!=0)fail(QString::fromUtf8(errors));if(cancel->load())fail("导出已停止");if(!file.commit())fail(file.errorString());out.applied=true;out.report="已使用 PostgreSQL 官方 pg_dump 保存完整表脚本。";return out;
 }
-QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset) {
+QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset,
+                const QStringList& ordering = {}) {
     auto sql="SELECT * FROM "+tableQualifiedName(p,n);
     if(p.driver==K::SQLServer)return sql+" ORDER BY (SELECT NULL) OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
     if(typedTableData(p.driver))return sql+" ORDER BY ROWID OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
     if (p.driver == K::Firebird) return sql;
     if (p.driver == K::DuckDb) sql += " ORDER BY ALL";
+    if (!ordering.isEmpty()) sql += " ORDER BY " + ordering.join(", ");
     return sql+" LIMIT 250 OFFSET "+QString::number(offset);
 }
 }
@@ -252,6 +255,7 @@ bool supportsTableAction(K k,A a) {
     if(a==A::CopyData || a==A::CopyStructure)return k==K::SQLite || navidog::usesNativePostgres(k) || mysql(k) ||
         copiesCatalogTable(k);
     if(a==A::ExportSql)return k==K::SQLite || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
+    if (k == K::TiDB && (a == A::Repair || a == A::Optimize)) return false;
     if(a==A::Repair)return mysql(k);
     if(a==A::Check)return k==K::SQLite || mysql(k) || k==K::SQLServer;
     if(a==A::Optimize)return k==K::SQLite || navidog::usesNativePostgres(k) || mysql(k) || k==K::SQLServer;
@@ -265,7 +269,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("请选择 Cassandra 或 ScyllaDB 的普通用户表。");
     const bool preview = task.action == A::GenerateData && task.generation.preview;
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
-    if (copiesCatalogTable(p.driver) && tableActionWrites(task.action) && !preview &&
+    if ((copiesCatalogTable(p.driver) || p.driver == K::TiDB) && tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
         fail("不能通过此菜单修改系统表。");
     if(task.action == A::GenerateData && !preview && p.http.enabled)
@@ -304,6 +308,10 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         static const QSet<QString> options={"","QUICK","FAST","MEDIUM","CHANGED","EXTENDED"};if(!options.contains(task.option))fail("维护选项无效");
         if(k==K::SQLite)return "PRAGMA "+quoteIdentifier(task.node.schema.isEmpty()?"main":task.node.schema,k)+".integrity_check("+literal(task.node.object,k)+")";
         if(k==K::SQLServer)return "DBCC CHECKTABLE ("+literal(table,k)+") WITH NO_INFOMSGS";
+        if (k == K::TiDB) {
+            if (!task.option.isEmpty()) fail("TiDB 检查表不支持 MySQL 的检查级别选项。");
+            return "ADMIN CHECK TABLE " + table;
+        }
         return QString(task.action==A::Check?"CHECK TABLE ":"REPAIR TABLE ")+table+(task.option.isEmpty()?QString{}:" "+task.option);
     }
     case A::Optimize:return mysql(k)?"OPTIMIZE TABLE "+table:navidog::usesNativePostgres(k)?"VACUUM (ANALYZE) "+table:k==K::SQLServer?"ALTER INDEX ALL ON "+table+" REBUILD":"VACUUM";
@@ -325,8 +333,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         // run outside its transaction or introduce writes while estimating.
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
         const bool cql = isCqlFamily(p.driver);
+        const bool tiDb = p.driver == K::TiDB;
         const bool damengCascade = p.driver == K::Dameng && a == A::Drop && task.cascade;
-        if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver))) ||
+        if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || tiDb)) ||
+            (tiDb && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
             (a == A::ExportSql && typedTableData(p.driver)) ||
             (p.driver == K::Dameng && a == A::Analyze)) connection.advanced.initialSql.clear();
         if (cql) {
@@ -425,6 +435,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     destinationIdentity = queryEditTableIdentity(*db, destination, cancel, p.driver);
             }
             if(a==A::CopyData) {
+                if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
                 if (copiesCatalogTable(p.driver)) begin();
                 auto schema=readTableDefinition(*db,p,task.node,cancel,false);QStringList columns;
                 if(navidog::usesNativePostgres(p.driver)) {
@@ -461,7 +472,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 transaction = true;
             }
             auto schema=readDefinition();
-            if(mysql(p.driver))for(auto c:schema.columns)if(QRegularExpression("\\b(tinyblob|mediumblob|longblob|blob|binary|varbinary|bit|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\\b",QRegularExpression::CaseInsensitiveOption).match(c.type).hasMatch() && a!=A::Dictionary)fail("此驱动的二进制字段导出尚未接通，未写出不完整文件");
+            if(mysql(p.driver) && p.driver != K::TiDB)for(auto c:schema.columns)if(QRegularExpression("\\b(tinyblob|mediumblob|longblob|blob|binary|varbinary|bit|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\\b",QRegularExpression::CaseInsensitiveOption).match(c.type).hasMatch() && a!=A::Dictionary)fail("此驱动的二进制字段导出尚未接通，未写出不完整文件");
             if(a==A::Dictionary) {
                 auto escape=[](QString s){s.replace("|","\\|");s.replace('\n'," ");return s;};
                 write(("# "+task.node.object+"\n\n| 字段 | 类型 | 允许 NULL | 主键顺序 | 默认值 |\n| --- | --- | --- | --- | --- |\n").toUtf8());
@@ -488,7 +499,16 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         write((ddl + "\n").toUtf8());
                     }
                 }
-                QStringList projected, expectedColumns;
+                QStringList projected, expectedColumns, ordering;
+                if (tiDb && (a == A::ExportCsv || task.withData)) {
+                    for (const auto key : primaryKeyColumns(schema))
+                        ordering << quoteIdentifier(schema.columns[key].name,p.driver);
+                    if (ordering.isEmpty())
+                        ordering << quoteIdentifier("_tidb_rowid",p.driver);
+                }
+                if (tiDb && a == A::ExportSql && task.withData)
+                    write("SET @navidog_auto_random = @@SESSION.allow_auto_random_explicit_insert;\n"
+                          "SET SESSION allow_auto_random_explicit_insert=1;\n");
                 QByteArray pagingState;
                 if (cql) {
                     for (const auto& field : schema.columns) {
@@ -516,8 +536,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             fail("服务器返回了重复的 CQL 分页状态。");
                         pagingState = std::move(fetched.nextState);
                         page = std::move(fetched.result);
-                    } else page = checked(*db,pageSql(p,task.node,offset),cancel,limits);
-                    if (a == A::ExportSql && copiesCatalogTable(p.driver)) {
+                    } else page = checked(*db,pageSql(p,task.node,offset,ordering),cancel,limits);
+                    if (a == A::ExportSql && (copiesCatalogTable(p.driver) || p.driver == K::TiDB)) {
                         QueryResult inserts;
                         inserts.rows.resize(page.rows.size());
                         for (int col = 0; col < page.columns.size(); ++col) {
@@ -531,7 +551,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             for (int row = 0; row < page.rows.size(); ++row)
                                 inserts.rows[row] << page.rows.at(row).value(col);
                         }
-                        write(exportInsertRows(inserts, p.driver, schema.node.schema, schema.node.object, cancel));
+                        const auto owner = p.driver == K::TiDB ? schema.node.database : schema.node.schema;
+                        write(exportInsertRows(inserts, p.driver, owner, schema.node.object, cancel));
                         out.rows += inserts.rows.size();
                         offset += page.rows.size();
                         if (backgroundProgress) backgroundProgress({out.rows, 0, TaskUnit::Rows, "正在导出数据"});
@@ -549,6 +570,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     offset+=page.rows.size();
                     if (cql ? pagingState.isEmpty() : p.driver == K::Firebird || page.rows.size() < 250) break;
                 }
+                if (tiDb && a == A::ExportSql && task.withData)
+                    write("SET SESSION allow_auto_random_explicit_insert=@navidog_auto_random;\n");
             }
             if (cql) {
                 const auto current = readCqlDataSchema(*db, connection, schema.node, cancel);
@@ -566,11 +589,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (backgroundProgress) backgroundProgress({0, sourceBytes, TaskUnit::Bytes, "正在读取 CSV"});
             if(file.peek(3)==QByteArray::fromHex("efbbbf"))file.read(3);QVector<CsvField> row;if(!csvRow(file,row,cancel))fail("CSV 文件为空");
             const bool typed = typedTableData(p.driver);
-            const bool bound = nativeCsv(p.driver) || typed;
+            const bool bound = nativeCsv(p.driver) || typed || p.driver == K::TiDB;
             if (p.driver == K::Oracle) {
                 run("ALTER SESSION SET NLS_CALENDAR='GREGORIAN'");
                 run("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
             }
+            if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
             if (bound) begin();
             if (p.driver == K::Oracle) run("LOCK TABLE " + tableQualifiedName(p, task.node) + " IN ROW EXCLUSIVE MODE NOWAIT");
             if (copiesCatalogTable(p.driver) && queryEditTableIdentity(*db, task.node, cancel, p.driver).isEmpty())

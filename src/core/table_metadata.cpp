@@ -66,7 +66,7 @@ void readTiDbIndexOptions(Database &db, TableDefinition &definition,
             definition.objects[i.value()].protectedReason = "索引目录结果不完整，请使用 SQL 修改。";
 }
 QString paren(const QString& source,int ordinal=0,K kind=K::SQLite){auto ts=tokens(source,kind);int depth=0,start=-1;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="("){if(depth++==0){if(ordinal--==0)start=t.end;}}else if(t.text==")" && --depth==0 && start>=0)return slice(source,start,t.begin);}return {};}
-QStringList commaParts(const QString& source){auto ts=tokens(source,K::SQLite);int depth=0,start=0;QStringList out;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="(")++depth;else if(t.text==")")--depth;else if(t.text=="," && depth==0){out<<slice(source,start,t.begin).trimmed();start=t.end;}}out<<slice(source,start,source.toUtf8().size()).trimmed();return out;}
+QStringList commaParts(const QString& source,K driver=K::SQLite){auto ts=tokens(source,driver);int depth=0,start=0;QStringList out;for(const auto& t:ts){if(t.kind!=sql::TokenKind::Symbol)continue;if(t.text=="(")++depth;else if(t.text==")")--depth;else if(t.text=="," && depth==0){out<<slice(source,start,t.begin).trimmed();start=t.end;}}out<<slice(source,start,source.toUtf8().size()).trimmed();return out;}
 void parseIndex(TableObject& o,const QString& ddl,K k){o.sql=ddl;auto ts=tokens(ddl,k);int on=-1,start=-1,end=-1,depth=0;for(int i=0;i<ts.size();++i){auto t=ts[i];if(t.kind==sql::TokenKind::Word && t.text.compare("ON",Qt::CaseInsensitive)==0 && on<0)on=i;if(on<0)continue;if(t.kind==sql::TokenKind::Word && t.text.compare("USING",Qt::CaseInsensitive)==0 && i+1<ts.size())o.method=ts[i+1].text;if(t.kind==sql::TokenKind::Symbol){if(t.text=="("){if(depth++==0 && start<0)start=t.end;}else if(t.text==")" && --depth==0 && start>=0){end=t.begin;auto tail=slice(ddl,t.end,ddl.toUtf8().size()).trimmed();if(tail.endsWith(';'))tail.chop(1);
             if (supportsIndexTablespace(k) && k != K::Oracle && tail.startsWith("TABLESPACE ", Qt::CaseInsensitive)) {
                 const auto storage = tokens(tail, k);
@@ -79,6 +79,31 @@ void parseIndex(TableObject& o,const QString& ddl,K k){o.sql=ddl;auto ts=tokens(
                 tail.remove(defaultStorage);
             }
             if(tail.startsWith("WHERE ",Qt::CaseInsensitive))o.predicate=tail.mid(6).trimmed();else if(!tail.isEmpty())return;break;}}}if(start>=0 && end>=start){o.expression=slice(ddl,start,end);o.sql.clear();}}
+void readTiDbChecks(Database& db, const QString& table, TableDefinition& definition,
+                    const Cancellation& cancel) {
+    constexpr auto driver = K::TiDB;
+    const auto result = read(db, "SHOW CREATE TABLE " + table, cancel);
+    const auto ddl = result.rows.value(0).value(1).toString();
+    const auto body = paren(ddl,0,driver);
+    if (body.isEmpty()) fail("无法读取 TiDB 表的检查约束。");
+    static const QRegularExpression disabled(
+        R"(^(?:/\*!\d+\s+)?NOT\s+ENFORCED(?:\s*\*/)?\s*$)",
+        QRegularExpression::CaseInsensitiveOption);
+    for (const auto& part : commaParts(body,driver)) {
+        const auto fields = tokens(part,driver);
+        if (fields.size() < 5 || fields[0].text.compare("CONSTRAINT",Qt::CaseInsensitive) != 0 ||
+            fields[2].text.compare("CHECK",Qt::CaseInsensitive) != 0)
+            continue;
+        TableObject check;
+        check.kind = TableObjectKind::Check;
+        check.originalName = check.name = unquote(fields[1].text);
+        const auto expression = paren(part,0,driver);
+        if (check.name.isEmpty() || expression.isEmpty()) fail("TiDB 返回了不完整的检查约束。");
+        check.expression = mysqlMetadataExpression(expression,check.protectedReason);
+        check.enabled = !disabled.match(part.mid(part.lastIndexOf(')')+1).trimmed()).hasMatch();
+        definition.objects << check;
+    }
+}
 void foreignRule(TableObject& o,const QString& clause,K kind=K::SQLite){auto ts=tokens(clause,kind);for(int i=0;i<ts.size();++i){auto t=ts[i].text.toUpper();if(t=="REFERENCES" && i+1<ts.size()){int j=i+1;auto first=unquote(ts[j++].text);o.referenceTable=first;while(j+1<ts.size() && ts[j].text=="."){o.referenceSchema=o.referenceTable;o.referenceTable=unquote(ts[j+1].text);j+=2;}if(j<ts.size() && ts[j].text=="("){int start=ts[j].end;while(j<ts.size() && ts[j].text!=")")++j;if(j<ts.size())o.referenceColumns=parseIdentifierList(slice(clause,start,ts[j].begin));}}
         if(t=="ON" && i+2<ts.size()){auto which=ts[i+1].text.toUpper(),rule=ts[i+2].text.toUpper();if((rule=="SET" || rule=="NO") && i+3<ts.size())rule+=" "+ts[i+3].text.toUpper();if(which=="DELETE")o.onDelete=rule;if(which=="UPDATE")o.onUpdate=rule;}
         if(t=="DEFERRABLE" && (i==0 || ts[i-1].text.compare("NOT",Qt::CaseInsensitive)!=0))o.deferrable=true;if(t=="INITIALLY" && i+1<ts.size())o.initiallyDeferred=ts[i+1].text.compare("DEFERRED",Qt::CaseInsensitive)==0;
@@ -517,9 +542,20 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         r=q("SELECT index_name,non_unique,seq_in_index,column_name,sub_part,collation,index_type,index_comment FROM information_schema.statistics"+filter+" ORDER BY index_name,seq_in_index");QMap<QString,int> indexes;for(auto row:r.rows){auto name=row[0].toString();if(name=="PRIMARY"){d.primaryKeyName=name;for(auto& column:d.columns)if(column.name==row[3].toString())column.primaryKey=row[2].toInt();continue;}if(!indexes.contains(name)){TableObject o;o.originalName=o.name=name;o.unique=!row[1].toBool();o.method=row[6].toString();o.comment=row[7].toString();indexes[name]=d.objects.size();d.objects<<o;}auto& o=d.objects[indexes[name]];if(row[3].isNull()){o.protectedReason="表达式索引请使用完整定义编辑";continue;}QString field=quoteIdentifier(row[3].toString(),k);if(!row[4].isNull())field+="("+row[4].toString()+")";if(row[5].toString()=="D")field+=" DESC";if(!o.expression.isEmpty())o.expression+=", ";o.expression+=field;}
         if (k == K::TiDB) readTiDbIndexOptions(db, d, indexes, cancel);
         r=q("SELECT k.constraint_name,k.column_name,k.referenced_table_schema,k.referenced_table_name,k.referenced_column_name,r.delete_rule,r.update_rule FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r ON r.constraint_schema=k.constraint_schema AND r.constraint_name=k.constraint_name AND r.table_name=k.table_name WHERE k.table_schema="+l(d.node.database)+" AND k.table_name="+l(d.node.object)+" ORDER BY k.constraint_name,k.ordinal_position");QMap<QString,int> fks;for(auto row:r.rows){auto name=row[0].toString();if(!fks.contains(name)){TableObject o;o.kind=TableObjectKind::ForeignKey;o.originalName=o.name=name;o.referenceSchema=row[2].toString();o.referenceTable=row[3].toString();o.onDelete=row[5].toString();o.onUpdate=row[6].toString();fks[name]=d.objects.size();d.objects<<o;}auto& o=d.objects[fks[name]];o.columns<<row[1].toString();o.referenceColumns<<row[4].toString();}
-        auto version=detectVersion(k,db.serverVersion());if(k==K::OceanBase || (version!=DatabaseVersion::MySQL5_7 && version!=DatabaseVersion::Unknown)){
+        const auto serverVersion = db.serverVersion();
+        const auto version = detectVersion(k,serverVersion);
+        if (k == K::TiDB) {
+            const auto nativeVersion = compilerDistributedMySqlVersion(k,DatabaseVersion::Auto,version,serverVersion);
+            if (nativeVersion && nativeVersion->couldMeet(5,0) && !d.primaryKeyName.isEmpty()) {
+                const auto layout = q("SELECT TIDB_PK_TYPE FROM information_schema.tables" + filter);
+                d.node.tableProperties["tiDbPrimaryKeyType"] = layout.rows.value(0).value(0).toString();
+            }
+            if (nativeVersion && nativeVersion->couldMeet(7,2)) readTiDbChecks(db,table,d,cancel);
+        } else if(k==K::OceanBase || (version!=DatabaseVersion::MySQL5_7 && version!=DatabaseVersion::Unknown)){
             r=q("SELECT c.constraint_name,c.check_clause"+QString(k==K::MySQL?",t.enforced":"")+" FROM information_schema.check_constraints c JOIN information_schema.table_constraints t ON t.constraint_schema=c.constraint_schema AND t.constraint_name=c.constraint_name"+QString(k==K::MariaDB?" AND c.table_name=t.table_name":"")+" WHERE t.table_schema="+l(d.node.database)+" AND t.table_name="+l(d.node.object)+" AND t.constraint_type='CHECK' ORDER BY c.constraint_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Check;o.originalName=o.name=row[0].toString();o.expression=row[1].toString();if(k==K::MySQL)o.expression=design::mysqlMetadataExpression(o.expression,o.protectedReason);else if(k==K::MariaDB && o.expression.contains('\\'))o.protectedReason="检查表达式含复杂转义，请使用完整 SQL 修改该约束。";if(row.size()>2)o.enabled=row[2].toString()!="NO";d.objects<<o;}}
+        if (k != K::TiDB) {
         r=q("SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema="+l(d.node.database)+" AND event_object_table="+l(d.node.object)+" ORDER BY trigger_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.originalName=o.name=row[0].toString();auto ddl=q("SHOW CREATE TRIGGER "+qualifiedObject(p,d.node,o.name));if(ddl.rows.isEmpty())fail("未读取到触发器定义");int col=ddl.columns.indexOf("SQL Original Statement");if(col<0)col=2;if(ddl.rows[0].size()<=col)fail("触发器定义格式不完整");o.sql=ddl.rows[0][col].toString();if(ddl.rows[0].size()>1)o.sqlMode=ddl.rows[0][1].toString();d.objects<<o;}
+        }
     }else if(navidog::usesNativePostgres(k) || k==K::OpenGauss || usesPostgresTableDesignJdbc(k)){
         if (k==K::CockroachDb)
             d.rawSql=q("SHOW CREATE TABLE "+table).rows.value(0).value(1).toString();

@@ -955,7 +955,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       };
       taskAction(maintain, "分析表", T::Analyze);
       if (navidog::supportsTableAction(driver, T::Check)) {
-        if (navidog::isMySqlFamily(driver)) {
+        if (navidog::isMySqlFamily(driver) && driver != navidog::DatabaseKind::TiDB) {
           auto *checks = addIconMenu(*maintain, Icon::Check, "检查表");
           for (auto pair :
                {qMakePair(QString("常规"), QString{}),

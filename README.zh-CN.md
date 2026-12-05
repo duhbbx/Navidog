@@ -11,6 +11,8 @@ Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以�
 
 [0.57.42 MariaDB 对象操作和程序包成员](docs/release-0.57.42.md)
 
+[0.57.43 TiDB 对象操作和表约束](docs/release-0.57.43.md)
+
 [0.57.38 OceanBase Oracle 对象操作和数据编辑](docs/release-0.57.38.md)
 
 [0.57.37 Oracle 对象操作、数据工具和例程调用](docs/release-0.57.37.md)

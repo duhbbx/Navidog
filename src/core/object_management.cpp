@@ -316,7 +316,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
     }
     if (kind == "view" || kind == "materializedView") {
         if (driver == K::ClickHouse || (kind == "view" &&
-            (driver == K::MySQL || driver == K::MariaDB || driver == K::PolarDbMySql)))
+            (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::PolarDbMySql)))
             return {driver, M::QualifiedTable};
         if ((kind == "view" && usesOracleSql(driver)) ||
             (kind == "materializedView" && driver == K::OceanBaseOracle))
@@ -329,7 +329,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
         if (usesNativePostgres(driver) || driver == K::Oracle || driver == K::SQLite) return {driver, M::Column};
     }
     if (kind == "index") {
-        if (driver == K::MySQL || driver == K::MariaDB || driver == K::PolarDbMySql)
+        if (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::PolarDbMySql)
             return {driver, M::MySqlIndex};
         if (usesNativePostgres(driver) || driver == K::Oracle) return {driver, M::Index};
     }
@@ -804,7 +804,10 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         fail("请刷新导航树并重新选择带有 Schema 的对象");
     const auto schema = node.schema.toLower();
     const auto db = node.database.isEmpty() ? profile.database.toLower() : node.database.toLower();
-    if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind)) && isSystemCatalogNode(kind, node)) ||
+    auto scopeNode = node;
+    scopeNode.database = db;
+    if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind == K::TiDB) &&
+         isSystemCatalogNode(kind, scopeNode)) ||
         ((usesNativePostgres(kind) || kind == K::OpenGauss) &&
             (schema.startsWith("pg_") || schema == "information_schema")) ||
         (isMySqlFamily(kind) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(db)) ||
@@ -1313,7 +1316,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         const bool damengCascade = profile.driver == K::Dameng && change == Change::DropCascade &&
             (node.kind == "table" || node.kind == "view");
         const bool heatWaveRefresh = profile.driver == K::MySQL && change == Change::RefreshMaterializedView;
-        if (damengCascade || heatWaveRefresh) targetProfile.advanced.initialSql.clear();
+        const bool tiDbRename = profile.driver == K::TiDB && change == Change::Rename;
+        if (damengCascade || heatWaveRefresh || tiDbRename) targetProfile.advanced.initialSql.clear();
         auto db = connectDatabase(targetProfile);
         if (damengCascade) prepareDamengCascade(*db, cancel);
         if (isCqlRelation(profile.driver, node)) {
@@ -1356,13 +1360,18 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if (node.kind=="sequence") {
             verifySequenceSessionScope(*db,profile,node,cancel);
-            if (profile.driver == K::MariaDB && change == Change::Rename) {
+            if ((profile.driver == K::MariaDB || profile.driver == K::TiDB) && change == Change::Rename) {
                 const auto current = read(*db, "SHOW CREATE SEQUENCE " +
                     sequenceQualifiedName(profile, node), cancel);
                 if (current.rows.size() != 1 ||
                     !current.rows.front().value(1).toString().startsWith("CREATE SEQUENCE ", Qt::CaseInsensitive))
-                    fail("对象不再是 MariaDB 序列，请刷新目录。");
+                    fail("对象已不再是序列，请刷新目录。");
             }
+        }
+        if (tiDbRename && node.kind == "view") {
+            const auto current = read(*db, "SHOW CREATE VIEW " + viewQualifiedName(profile, node), cancel);
+            if (current.rows.size() != 1 || current.rows.front().value(1).toString().isEmpty())
+                fail("对象已不再是视图，请刷新目录。");
         }
         verifyRoutineIdentity(*db, profile, node, cancel);
         verifyMaterializedViewIdentity(*db, profile, node, cancel);

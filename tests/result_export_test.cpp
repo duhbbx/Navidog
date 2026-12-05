@@ -11,6 +11,8 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/query_data_source.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/node_actions.hpp"
+#include "navidog/object_management.hpp"
 #include "navidog/view_design.hpp"
 #include <QBuffer>
 #include <QTest>
@@ -28,14 +30,32 @@ class MySqlCatalog final : public Database {
 public:
     bool canReadIdentity = true, temporary = false, heatWave = true;
     quint64 id = 42;
-    QString version = "9.5.0";
+    QString version = "9.5.0", pdAddress = "pd-a:2379";
+    bool tiDb() const { return version.contains("TiDB"); }
 
     QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+        if (sql == "SELECT @@SESSION.sql_mode" && (tiDb() || version.contains("MariaDB")))
+            return mockRows({{"STRICT_TRANS_TABLES"}});
+        if (tiDb()) {
+            if (sql.contains("information_schema.CLUSTER_INFO"))
+                return canReadIdentity ? mockRows({{pdAddress},{"pd-b:2379"}}) : QueryResult{};
+            if (sql.startsWith("SELECT engine,table_collation,row_format,table_comment"))
+                return mockRows({{"InnoDB","utf8mb4_bin","Compact",""}});
+            if (sql.startsWith("SELECT index_name,non_unique"))
+                return mockRows({{"PRIMARY",0,1,"id",QVariant{},"A","BTREE",""}});
+            if (sql.startsWith("SELECT TIDB_PK_TYPE")) return mockRows({{"NONCLUSTERED"}});
+            if (sql.contains("information_schema.referential_constraints")) return {};
+        }
         if (sql.startsWith("SHOW GLOBAL STATUS")) return mockRows({{"rapid_plugin_bootstrapped",heatWave ? "YES" : "NO"}});
         if (sql == "SELECT DATABASE()") return mockRows({{"sample"}});
         if (sql.startsWith("SHOW CREATE TABLE ")) {
-            auto result = mockRows({{"items",temporary ? "CREATE TEMPORARY TABLE items (id INT PRIMARY KEY)" :
-                "CREATE TABLE items (id INT PRIMARY KEY) ENGINE=InnoDB"}});
+            QString ddl = temporary ? "CREATE TEMPORARY TABLE items (id INT PRIMARY KEY)" :
+                "CREATE TABLE items (id INT PRIMARY KEY) ENGINE=InnoDB";
+            if (tiDb() && !temporary)
+                ddl = "CREATE TABLE `items` (`id` INT NOT NULL, PRIMARY KEY (`id`) "
+                      "/*T![clustered_index] NONCLUSTERED */, CONSTRAINT `positive` "
+                      "CHECK ((`id` > 0)) /*!80016 NOT ENFORCED */) ENGINE=InnoDB";
+            auto result = mockRows({{"items",ddl}});
             result.columns = {"Table","Create Table"};
             return result;
         }
@@ -56,6 +76,8 @@ public:
                              const Cancellation&) override {
         if (args != QVector<QVariant>{"sample","items"})
             throw std::runtime_error("MySQL fixture lookup escaped its scope");
+        if (tiDb() && sql.startsWith("SELECT TIDB_TABLE_ID"))
+            return mockRows({{id}});
         const bool maria = version.contains("MariaDB");
         const auto driver = maria ? DatabaseKind::MariaDB : DatabaseKind::MySQL;
         if (sql.startsWith("SELECT " + mySqlServerIdentityExpression(driver) + ", i.TABLE_ID")) {
@@ -279,6 +301,114 @@ private slots:
         db.canReadIdentity = false;
         const auto fallback = queryDataSource(db, profile, "SELECT * FROM items", cancel, &snapshot);
         QVERIFY(fallback && !fallback->editableSnapshot);
+    }
+    void tidbResultEditingPinsTheClusterAndTableIdentity() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::TiDB;
+        profile.database = "sample";
+        MySqlCatalog db;
+        db.version = "5.7.25-TiDB-v8.5.7";
+        QueryResult snapshot;
+        snapshot.columns = {"id"};
+        snapshot.rows = {{1}};
+        const auto cancel = cancellation();
+        const auto source = queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(source && source->editableSnapshot);
+        const auto node = source->editableSnapshot->table.node;
+        const auto original = node.tableProperties.value("queryEditIdentity").toString();
+        QVERIFY(original.endsWith("/42"));
+        QCOMPARE(queryEditTableIdentity(db,node,cancel,profile.driver), original);
+        db.pdAddress = "another-pd:2379";
+        QVERIFY(queryEditTableIdentity(db,node,cancel,profile.driver) != original);
+        db.canReadIdentity = false;
+        const auto fallback = queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(fallback && !fallback->editableSnapshot);
+        db.temporary = true;
+        QVERIFY(!queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot));
+    }
+    void tidbDdlAndMenusFollowNativeCapabilities() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::TiDB;
+        profile.database = "sample";
+        profile.serverVersion = "5.7.25-TiDB-v8.5.7";
+        MySqlCatalog db;
+        db.version = profile.serverVersion;
+        CatalogNode table;
+        table.database = "sample";
+        table.object = "items";
+        table.kind = "table";
+        const auto cancel = cancellation();
+        const auto before = readTableDefinition(db,profile,table,cancel);
+        QCOMPARE(before.node.tableProperties.value("tiDbPrimaryKeyType").toString(), QString("NONCLUSTERED"));
+        QCOMPARE(before.objects.size(),1);
+        QVERIFY(!before.objects.front().enabled);
+        auto after = before;
+        after.objects.front().enabled = true;
+        QCOMPARE(tableChangeSql(profile,before,after),
+                 QStringList{"ALTER TABLE `sample`.`items` ALTER CONSTRAINT `positive` ENFORCED"});
+        after.objects.clear();
+        QCOMPARE(tableChangeSql(profile,before,after),
+                 QStringList{"ALTER TABLE `sample`.`items` DROP CONSTRAINT `positive`"});
+
+        auto foreign = before;
+        TableObject fk;
+        fk.kind = TableObjectKind::ForeignKey;
+        fk.name = fk.originalName = "fk_item";
+        fk.columns = {"id"};
+        fk.referenceTable = "source";
+        fk.referenceSchema = "sample";
+        fk.referenceColumns = {"id"};
+        foreign.objects << fk;
+        after = foreign;
+        after.objects.last().referenceTable = "new_source";
+        const auto replacement = tableChangeSql(profile,foreign,after);
+        QCOMPARE(replacement.size(),2);
+        QVERIFY(replacement[0].contains("DROP FOREIGN KEY `fk_item`, ADD CONSTRAINT `navidog_constraint_"));
+        QVERIFY(replacement[1].contains("ADD CONSTRAINT `fk_item` FOREIGN KEY"));
+
+        after = before;
+        after.columns.front().primaryKey = 0;
+        QCOMPARE(tableChangeSql(profile,before,after),
+                 QStringList{"ALTER TABLE `sample`.`items` DROP PRIMARY KEY"});
+        auto clustered = before;
+        clustered.node.tableProperties["tiDbPrimaryKeyType"] = "CLUSTERED";
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,clustered,after),std::runtime_error);
+        auto withoutKey = after;
+        after.columns.front().primaryKey = 1;
+        QCOMPARE(tableChangeSql(profile,withoutKey,after),
+                 QStringList{"ALTER TABLE `sample`.`items` ADD PRIMARY KEY (`id`) NONCLUSTERED"});
+
+        auto compositeBase = before;
+        TableColumn newKey;
+        newKey.name = newKey.originalName = "number";
+        newKey.type = "INT";
+        newKey.nullable = false;
+        compositeBase.columns << newKey;
+        after = compositeBase;
+        after.columns[0].primaryKey = 0;
+        after.columns[1].primaryKey = 1;
+        const auto keyPlan = tableChangeSql(profile,compositeBase,after);
+        QCOMPARE(keyPlan.size(),6);
+        QVERIFY(keyPlan[0].startsWith("CREATE UNIQUE INDEX `navidog_primary_"));
+        QVERIFY(keyPlan[1].startsWith("CREATE UNIQUE INDEX `navidog_primary_"));
+        QCOMPARE(keyPlan[2],QString("ALTER TABLE `sample`.`items` DROP PRIMARY KEY"));
+        QCOMPARE(keyPlan[3],QString("ALTER TABLE `sample`.`items` ADD PRIMARY KEY (`number`) NONCLUSTERED"));
+        QVERIFY(keyPlan[4].startsWith("DROP INDEX `navidog_primary_"));
+        QVERIFY(keyPlan[5].startsWith("DROP INDEX `navidog_primary_"));
+
+        TableTask task;
+        task.node = table;
+        task.action = TableAction::Check;
+        QCOMPARE(tableTaskSql(profile,task), QString("ADMIN CHECK TABLE `sample`.`items`"));
+        QVERIFY(!supportsTableAction(profile.driver,TableAction::Repair));
+        QVERIFY(!supportsTableAction(profile.driver,TableAction::Optimize));
+        QVERIFY(!supportsSourceDesign(profile.driver,"trigger"));
+        QVERIFY(!supportsSourceDesign(profile.driver,"function"));
+        QVERIFY(!supportsSourceDesign(profile.driver,"procedure"));
+        auto view = table;
+        view.kind = "view";
+        QCOMPARE(catalogObjectChangeSql(profile,view,CatalogObjectChange::Rename,"active"),
+                 QString("RENAME TABLE `sample`.`items` TO `sample`.`active`"));
     }
     void mysqlHeatWaveMaterializedViewsKeepTheirOwnCatalogAndNativeSyntax() {
         MySqlCatalog db;

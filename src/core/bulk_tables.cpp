@@ -35,6 +35,7 @@ bool systemScope(const QString& scope, K driver) {
     if (name == "information_schema" || name == "sys" || name == "system" || name == "system_schema") return true;
     if (usesPostgresCompatibleSql(driver) && (name.startsWith("pg_") || name.startsWith("_timescaledb") || name == "crdb_internal")) return true;
     if (mysql(driver) && QStringList{"mysql","performance_schema","oceanbase","internal"}.contains(name)) return true;
+    if (driver == K::TiDB && (name == "metrics_schema" || name == "inspection_schema")) return true;
     if (driver == K::SQLServer && QStringList{"master","model","msdb","tempdb"}.contains(name)) return true;
     if (oracle(driver) && QStringList{"sysaux","xdb","outln","mdsys","ordsys","dbsnmp","dvsys","ctxsys","wmsys"}.contains(name)) return true;
     if (driver == K::Db2 && name.startsWith("sys")) return true;

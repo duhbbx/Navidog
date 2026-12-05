@@ -3,6 +3,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/sql.hpp"
+#include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QSet>
 #include <QVersionNumber>
@@ -195,7 +196,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return driver == DatabaseKind::MySQL || driver == DatabaseKind::MariaDB ||
-        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+        driver == DatabaseKind::TiDB || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
@@ -220,6 +221,35 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         const auto id = row.value(1).toULongLong(&valid);
         const auto instance = row.value(0).toString();
         return valid && id && !instance.isEmpty() ? instance + '/' + QString::number(id) : QString{};
+    }
+    if (driver == DatabaseKind::TiDB) {
+        if (isSystemCatalogNode(driver, node) || node.database.isEmpty() || node.object.isEmpty() ||
+            distributedMySqlVersionNumber(driver, database.serverVersion()).isEmpty())
+            return {};
+        const auto table = database.executeBound(
+            "SELECT TIDB_TABLE_ID FROM information_schema.TABLES "
+            "WHERE BINARY TABLE_SCHEMA=? AND BINARY TABLE_NAME=? AND TABLE_TYPE='BASE TABLE'",
+            {node.database, node.object}, {2, 8192, 1024}, cancel);
+        if (table.rows.size() != 1 || table.cancelled || table.truncated || table.cellTruncated ||
+            !table.error.isEmpty()) return {};
+        bool valid = false;
+        const auto id = table.rows.front().value(0).toULongLong(&valid);
+        if (!valid || !id) return {};
+        // TiDB table IDs are cluster-wide. Route changes between SQL nodes are
+        // allowed while the same set of Placement Driver endpoints is visible.
+        const auto cluster = database.execute(
+            "SELECT STATUS_ADDRESS FROM information_schema.CLUSTER_INFO WHERE TYPE='pd' ORDER BY STATUS_ADDRESS",
+            {128, 65536, 1024}, cancel);
+        if (cluster.rows.isEmpty() || cluster.cancelled || cluster.truncated ||
+            cluster.cellTruncated || !cluster.error.isEmpty()) return {};
+        QByteArray input;
+        for (const auto &row : cluster.rows) {
+            const auto address = row.value(0).toByteArray();
+            if (address.isEmpty()) return {};
+            input += address + '\n';
+        }
+        return QString::fromLatin1(QCryptographicHash::hash(input, QCryptographicHash::Sha256).toHex()) +
+               '/' + QString::number(id);
     }
     if (driver == DatabaseKind::Dameng) {
         if (isSystemCatalogNode(driver, node)) return {};

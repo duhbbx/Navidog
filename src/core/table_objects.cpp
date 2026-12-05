@@ -12,6 +12,7 @@ QString formatIdentifierList(const QStringList& values,DatabaseKind k){QStringLi
 QStringList parseIdentifierList(const QString& source){auto ts=tokens(source,K::SQLServer);QStringList out;bool expect=true;for(const auto& t:ts){if(t.kind==sql::TokenKind::Comment)fail("字段列表不能包含注释");if(expect){if(t.kind!=sql::TokenKind::Word && t.kind!=sql::TokenKind::Identifier)fail("字段列表请使用名称，多个字段用逗号分隔");out<<unquote(t.text);expect=false;}else{if(t.text!=",")fail("字段列表请用逗号分隔；特殊名称使用双引号");expect=true;}}if(expect && !out.isEmpty())fail("字段列表末尾不能是逗号");return out;}
 bool sameTableStructure(const TableDefinition& a,const TableDefinition& b){auto left=a.objects,right=b.objects;auto order=[](const auto& x,const auto& y){return std::tie(x.kind,x.name)<std::tie(y.kind,y.name);};std::sort(left.begin(),left.end(),order);std::sort(right.begin(),right.end(),order);return a.columns==b.columns && left==right &&
     a.node.tableProperties.value("partitionedTable").toBool()==b.node.tableProperties.value("partitionedTable").toBool() &&
+    a.node.tableProperties.value("tiDbPrimaryKeyType")==b.node.tableProperties.value("tiDbPrimaryKeyType") &&
     std::tie(a.comment,a.primaryKeyName,a.engine,a.charset,a.collation,a.rowFormat,a.tablespace,a.rawSql,a.sqlMode,a.withoutRowid,a.strict)==std::tie(b.comment,b.primaryKeyName,b.engine,b.charset,b.collation,b.rowFormat,b.tablespace,b.rawSql,b.sqlMode,b.withoutRowid,b.strict);}
 namespace {
 QString storageIdentifier(const QString& name, K kind) {
@@ -25,7 +26,7 @@ QString storageIdentifier(const QString& name, K kind) {
 }
 QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail("外键操作不支持："+s);return value;}
 QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(!o.tablespace.isEmpty())fail("唯一约束的索引表空间请通过专用 SQL 指定");if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+quoteIdentifier(o.name,k)+" ";
-    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
+    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=k==K::TiDB && o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
         if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle))
             n.schema=table.schema;
         if (k==K::DuckDb) {
@@ -165,7 +166,7 @@ QString dropObject(const ConnectionProfile& p,const TableDefinition& d,const Tab
     if(k==K::CockroachDb && o.kind==TableObjectKind::Index && o.constraint)
         return "DROP INDEX "+table+"@"+n+" CASCADE";
     if(o.kind==TableObjectKind::Trigger){if(navidog::usesNativePostgres(k))return "DROP TRIGGER "+n+" ON "+table;return "DROP TRIGGER "+qualifiedObject(p,d.node,o.name);}
-    return "ALTER TABLE "+table+" DROP "+QString(mysql(k)?o.kind==TableObjectKind::ForeignKey?"FOREIGN KEY ":o.kind==TableObjectKind::Check?(k==K::MariaDB?"CONSTRAINT ":"CHECK "):"INDEX ":"CONSTRAINT ")+n;
+    return "ALTER TABLE "+table+" DROP "+QString(mysql(k)?o.kind==TableObjectKind::ForeignKey?"FOREIGN KEY ":o.kind==TableObjectKind::Check?(k==K::MariaDB || k==K::TiDB?"CONSTRAINT ":"CHECK "):"INDEX ":"CONSTRAINT ")+n;
 }
 bool stateOnly(const TableObject& old,const TableObject& current){if(old.enabled==current.enabled)return false;auto compare=current;compare.enabled=old.enabled;return compare==old;}
 bool canStageTiDbIndex(const TableObject &old, const TableObject &replacement) {
@@ -195,6 +196,36 @@ QStringList stageTiDbIndex(const ConnectionProfile &profile, const TableDefiniti
     return {indexSql(profile, definition, candidate), rename(old.name, retained.name),
             rename(candidate.name, replacement.name), dropObject(profile, definition, retained)};
 }
+bool canStageTiDbConstraint(const TableObject &old, const TableObject &replacement) {
+    return (old.kind == TableObjectKind::ForeignKey || old.kind == TableObjectKind::Check) &&
+        old.sql.isEmpty() && replacement.sql.isEmpty() &&
+        old.protectedReason.isEmpty() && replacement.protectedReason.isEmpty();
+}
+
+QStringList stageTiDbConstraint(const ConnectionProfile &profile, const TableDefinition &definition,
+                                const TableObject &old, const TableObject &replacement) {
+    const auto table = tableQualifiedName(profile, definition.node);
+    const auto prefix = "ALTER TABLE " + table + " ";
+    const auto add = [&](const TableObject &constraint) {
+        return "ADD " + constraintSql(profile,definition.node,constraint);
+    };
+    const auto replace = [&](const TableObject &from, const TableObject &to) -> QStringList {
+        const auto drop = dropObject(profile,definition,from);
+        if (replacement.kind == TableObjectKind::ForeignKey)
+            return {drop + ", " + add(to)};
+        // TiDB permits only one CHECK constraint action at a time. Validate
+        // the new expression before dropping the old constraint.
+        return {prefix + add(to), drop};
+    };
+    if (old.name.compare(replacement.name, Qt::CaseInsensitive) != 0)
+        return replace(old,replacement);
+
+    const auto key = (table + ' ' + add(replacement)).toUtf8();
+    const auto suffix = QCryptographicHash::hash(key,QCryptographicHash::Sha256).toHex().left(16);
+    auto temporary = replacement;
+    temporary.name = "navidog_constraint_" + QString::fromLatin1(suffix);
+    return replace(old,temporary) + replace(temporary,replacement);
+}
 QString stateSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;auto table=tableQualifiedName(p,d.node),name=quoteIdentifier(o.name,k);if(o.kind==TableObjectKind::Trigger){if(navidog::usesNativePostgres(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE TRIGGER ":" DISABLE TRIGGER ")+name;if(usesOracleSql(k) || usesSchemaOnlyJdbc(k))return "ALTER TRIGGER "+qualifiedObject(p,d.node,o.name)+(o.enabled?" ENABLE":" DISABLE");if(k==K::SQLServer)return QString(o.enabled?"ENABLE":"DISABLE")+" TRIGGER "+qualifiedObject(p,d.node,o.name)+" ON "+table;
         if(k==K::Firebird)return "ALTER TRIGGER "+name+(o.enabled?" ACTIVE":" INACTIVE");
     }
@@ -202,7 +233,7 @@ QString stateSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         return "ALTER INDEX " + name + (o.enabled ? " ACTIVE" : " INACTIVE");
     if (k == K::TiDB && o.kind == TableObjectKind::Index && !o.constraint && o.protectedReason.isEmpty())
         return "ALTER TABLE " + table + " ALTER INDEX " + name + (o.enabled ? " VISIBLE" : " INVISIBLE");
-    if((o.kind==TableObjectKind::Check || o.kind==TableObjectKind::ForeignKey) && !o.constraint){if(navidog::usesNativePostgres(k) && o.enabled)return "ALTER TABLE "+table+" VALIDATE CONSTRAINT "+name;if(usesSchemaOnlyJdbc(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(usesOracleSql(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE VALIDATE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(k==K::SQLServer)return "ALTER TABLE "+table+(o.enabled?" WITH CHECK CHECK CONSTRAINT ":" NOCHECK CONSTRAINT ")+name;if(mysql(k) && o.kind==TableObjectKind::Check){if(k==K::MariaDB)fail("MariaDB 不支持逐个启停 CHECK 约束。");return "ALTER TABLE "+table+" ALTER CHECK "+name+(o.enabled?" ENFORCED":" NOT ENFORCED");}}return {};}
+    if((o.kind==TableObjectKind::Check || o.kind==TableObjectKind::ForeignKey) && !o.constraint){if(navidog::usesNativePostgres(k) && o.enabled)return "ALTER TABLE "+table+" VALIDATE CONSTRAINT "+name;if(usesSchemaOnlyJdbc(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(usesOracleSql(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE VALIDATE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(k==K::SQLServer)return "ALTER TABLE "+table+(o.enabled?" WITH CHECK CHECK CONSTRAINT ":" NOCHECK CONSTRAINT ")+name;if(mysql(k) && o.kind==TableObjectKind::Check){if(k==K::MariaDB)fail("MariaDB 不支持逐个启停 CHECK 约束。");return "ALTER TABLE "+table+(k==K::TiDB?" ALTER CONSTRAINT ":" ALTER CHECK ")+name+(o.enabled?" ENFORCED":" NOT ENFORCED");}}return {};}
 bool renamedOceanBaseIndex(const TableObject& old, const TableObject& current, K kind) {
     if (kind!=K::OceanBaseOracle || old.kind!=TableObjectKind::Index || old.constraint ||
         !old.protectedReason.isEmpty() || !old.sql.isEmpty() || old.name==current.name)
@@ -302,7 +333,8 @@ QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& b
              commentOnly(object, *current, p.driver) ||
              renamedOceanBaseIndex(object, *current, p.driver) ||
              (stageDistributed && canStageDistributedObject(object,*current)) ||
-             (stageIndexes && canStageTiDbIndex(object, *current)))) continue;
+             (stageIndexes && (canStageTiDbIndex(object,*current) ||
+                               canStageTiDbConstraint(object,*current))))) continue;
         if (!object.protectedReason.isEmpty()) fail(object.protectedReason);
         if (p.driver == K::SQLite && (object.kind == TableObjectKind::ForeignKey ||
                                     object.kind == TableObjectKind::Check || object.constraint)) continue;
@@ -340,6 +372,11 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
         }
         if (k == K::TiDB && old != before.objects.end() && before.columns == after.columns && canStageTiDbIndex(*old, o)) {
             out << stageTiDbIndex(p, after, *old, o);
+            continue;
+        }
+        if (k == K::TiDB && old != before.objects.end() && before.columns == after.columns &&
+            canStageTiDbConstraint(*old,o)) {
+            out << stageTiDbConstraint(p,after,*old,o);
             continue;
         }
         if(o.kind==TableObjectKind::Index && !o.constraint){

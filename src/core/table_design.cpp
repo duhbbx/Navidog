@@ -4,6 +4,8 @@
 #include "jdbc_catalog.hpp"
 #include "navidog/sql.hpp"
 #include "table_design_internal.hpp"
+#include "navidog/database_sql.hpp"
+#include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QVersionNumber>
 #include <QSet>
@@ -320,6 +322,9 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     const bool oceanBaseReplaceKey = k == K::OceanBaseOracle && keyChanged &&
         !existingPrimary.isEmpty() && !requestedPrimary.isEmpty();
     QStringList afterPrimaryChange;
+    if (k == K::TiDB && keyChanged && !existingPrimary.isEmpty() &&
+        before.node.tableProperties.value("tiDbPrimaryKeyType").toString() != "NONCLUSTERED")
+        fail("TiDB 只支持原地修改或删除已确认的非聚集主键。");
     if (k == K::Dameng && keyChanged) {
         const auto source = design::tokens(before.rawSql, k);
         for (int i = 0; i + 2 < source.size(); ++i) {
@@ -334,9 +339,42 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         fail("CockroachDB 请在设计器中指定替代主键");
     if (k==K::YugabyteDb && keyChanged && !primary(before).isEmpty())
         fail("YugabyteDB 更换现有主键会重建表及其存储布局，请使用 SQL 操作");
+    const bool tiDbReplacePrimary = k==K::TiDB && keyChanged &&
+        !existingPrimary.isEmpty() && !requestedPrimary.isEmpty();
+    QStringList tiDbPrimaryGuards;
+    if (tiDbReplacePrimary) {
+        const auto qualifiedColumns = [&](const QStringList &keys) {
+            QStringList quoted;
+            for (const auto &key : keys) {
+                const auto column = std::find_if(before.columns.cbegin(),before.columns.cend(),
+                    [&](const auto &candidate) { return candidate.name == key; });
+                const auto final = std::find_if(after.columns.cbegin(),after.columns.cend(),
+                    [&](const auto &candidate) { return candidate.name == key; });
+                if (column == before.columns.cend() || final == after.columns.cend() ||
+                    column->nullable || final->nullable || column->type != final->type ||
+                    final->originalName != key)
+                    fail("请先保存 TiDB 主键列的变更，并将新旧主键列设为 NOT NULL，再替换主键。");
+                quoted << quoteIdentifier(key,k);
+            }
+            return quoted.join(", ");
+        };
+        // TiDB rejects dropping and adding PRIMARY in one ALTER. Keep both
+        // unique keys enforced while switching, including on a partial save.
+        for (const auto &keys : {existingPrimary,requestedPrimary}) {
+            const auto columns = qualifiedColumns(keys);
+            const auto digest = QCryptographicHash::hash((table + columns).toUtf8(),
+                                                         QCryptographicHash::Sha256).toHex().left(16);
+            const auto index = quoteIdentifier("navidog_primary_" + QString::fromLatin1(digest),k);
+            if (!tiDbPrimaryGuards.contains(index)) {
+                statements << "CREATE UNIQUE INDEX " + index + " ON " + table + " (" + columns + ")";
+                tiDbPrimaryGuards << index;
+            }
+        }
+    }
     if(keyChanged && !existingPrimary.isEmpty() && k!=K::CockroachDb && !oceanBaseReplaceKey){
         if(k==K::DuckDb)fail("DuckDB 支持添加主键。替换或删除已有主键需要重建表。");
-        if (mysql(k) || k == K::OceanBaseOracle) statements << "ALTER TABLE " + table + " DROP PRIMARY KEY";
+        if (tiDbReplacePrimary) afterPrimaryChange << "ALTER TABLE " + table + " DROP PRIMARY KEY";
+        else if (mysql(k) || k == K::OceanBaseOracle) statements << "ALTER TABLE " + table + " DROP PRIMARY KEY";
         else {if(before.primaryKeyName.isEmpty())fail("请重新读取主键约束名称");statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(before.primaryKeyName,k);}
     }
     for(auto old:before.columns) {
@@ -440,16 +478,20 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         else if (oceanBaseReplaceKey)
             statements << "ALTER TABLE " + table + " MODIFY PRIMARY KEY (" + keys.join(", ") + ")";
         else {
-            const auto keyName = k==K::Dameng && design::damengSystemConstraintName(before.primaryKeyName) ?
+            const auto keyName = k==K::TiDB || (k==K::Dameng && design::damengSystemConstraintName(before.primaryKeyName)) ?
                 QString{} : before.primaryKeyName;
-            statements<<"ALTER TABLE "+table+" ADD "+(keyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(keyName,k)+" ")+
-                (k==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")";
+            auto& targetStatements = tiDbReplacePrimary ? afterPrimaryChange : statements;
+            targetStatements<<"ALTER TABLE "+table+" ADD "+(keyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(keyName,k)+" ")+
+                (k==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")" +
+                (k==K::TiDB?" NONCLUSTERED":"");
         }
     }
     if(mysql(k)){
         auto current=design::existingColumnOrder(before,after);auto desired=design::columnOrder(after);
         for(int i=0;i<desired.size();++i){int at=current.indexOf(desired[i]);if(at==i)continue;const auto& c=after.columns[i];if(!c.protectedReason.isEmpty())fail(c.protectedReason);statements<<"ALTER TABLE "+table+" MODIFY COLUMN "+columnSql(c,k)+(i==0?" FIRST":" AFTER "+quoteIdentifier(desired[i-1],k));current.move(at,i);}
     }
+    for (const auto &index : tiDbPrimaryGuards)
+        afterPrimaryChange << "DROP INDEX " + index + " ON " + table;
     statements << afterPrimaryChange << tableObjectCreates(p,before,after) << tablePropertySql(p,before,after);
     if(mysql(k)){
         QStringList combined,remaining;int anchor=-1;auto prefix="ALTER TABLE "+table+" ";auto suffix=" ON "+table;
@@ -458,7 +500,11 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             const bool indexCreate = createIndex.match(statement).hasMatch() && statement.contains(" ON "+table+" ");
             const bool indexDrop = statement.startsWith("DROP INDEX ") && statement.endsWith(suffix);
             // TiDB validates a multi-action ALTER against the pre-change schema.
-            if (k == K::TiDB && (indexCreate || indexDrop || statement.startsWith(prefix+"RENAME INDEX "))) {
+            if (k == K::TiDB && (indexCreate || indexDrop || statement.startsWith(prefix+"RENAME INDEX ") ||
+                                 statement.startsWith(prefix+"DROP CONSTRAINT ") ||
+                                 statement.startsWith(prefix+"ALTER CONSTRAINT ") ||
+                                 (tiDbReplacePrimary && (statement.startsWith(prefix+"DROP PRIMARY KEY") ||
+                                                         statement.startsWith(prefix+"ADD PRIMARY KEY"))))) {
                 remaining << statement;
                 continue;
             }
@@ -505,6 +551,28 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         auto statements=tableChangeSql(p,before,after);if(statements.isEmpty()){result.definition=after;return result;}
         if(cancel->load()) {result.cancelled=true;return result;}
         if(!db)db=connectDatabase(p);
+        if (p.driver == K::TiDB) {
+            const auto addedOrChanged = [&](TableObjectKind kind) {
+                return std::any_of(after.objects.cbegin(), after.objects.cend(), [&](const auto &object) {
+                    return object.kind == kind && std::find(before.objects.cbegin(), before.objects.cend(), object) ==
+                        before.objects.cend();
+                });
+            };
+            const bool foreign = addedOrChanged(TableObjectKind::ForeignKey);
+            const bool check = addedOrChanged(TableObjectKind::Check);
+            if (foreign || check) {
+                const auto version = compilerDistributedMySqlVersion(p.driver, DatabaseVersion::Auto,
+                                                                    DatabaseVersion::Unknown, db->serverVersion());
+                if (foreign && (!version || !version->couldMeet(6,6)))
+                    fail("新增或修改有效外键需要 TiDB 6.6 或更高版本。");
+                if (check && (!version || !version->couldMeet(7,2)))
+                    fail("检查约束需要 TiDB 7.2 或更高版本。");
+                if (foreign && !checked(*db,"SELECT UPPER(CAST(@@SESSION.foreign_key_checks AS CHAR)) IN ('ON','1')",cancel).rows.value(0).value(0).toBool())
+                    fail("当前会话的 foreign_key_checks 已关闭，请先启用外键检查。");
+                if (check && !checked(*db,"SELECT UPPER(CAST(@@GLOBAL.tidb_enable_check_constraint AS CHAR)) IN ('ON','1')",cancel).rows.value(0).value(0).toBool())
+                    fail("当前集群的 tidb_enable_check_constraint 已关闭，请先启用检查约束。");
+            }
+        }
         if (p.driver == K::OceanBaseOracle && before.exists && primary(before) != primary(after, true) &&
             QVersionNumber::fromString(db->serverVersion()).majorVersion() < 4)
             fail("在已有表上新增、替换或删除主键需要 OceanBase 4.0 或更高版本。");

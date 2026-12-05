@@ -408,6 +408,18 @@ class SequenceTest final : public QObject {
         QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(p, sequence, CatalogObjectChange::Rename,
                                                        QString(65, 't')), std::runtime_error);
     }
+    void tiDbUsesVerifiedSameDatabaseSequenceRename() {
+        const auto p = profile(DatabaseKind::TiDB);
+        CatalogNode sequence;
+        sequence.kind = "sequence";
+        sequence.database = "app";
+        sequence.object = "order_sequence";
+        QVERIFY(supportsSequenceRename(p.driver));
+        QCOMPARE(catalogObjectChangeSql(p,sequence,CatalogObjectChange::Rename,"next_sequence"),
+                 QString("RENAME TABLE `app`.`order_sequence` TO `app`.`next_sequence`"));
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(p,sequence,CatalogObjectChange::DropCascade),
+                                 std::runtime_error);
+    }
     void xuguMetadataNeverReadsAnotherCatalog() {
         CatalogDatabase db;
         auto p = profile(DatabaseKind::XuguDb);

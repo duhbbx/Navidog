@@ -162,6 +162,8 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
 namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = database.toCaseFolded();
+    if (driver == K::TiDB && (name == "metrics_schema" || name == "inspection_schema"))
+        return true;
     if (isMySqlFamily(driver) || isAnalyticalMySql(driver))
         return name == "mysql" || name == "sys" || name == "information_schema" || name == "performance_schema";
     if (driver == K::SQLServer)

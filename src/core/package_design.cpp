@@ -1976,9 +1976,9 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                     if (!version || *version < std::pair{11, 4})
                         fail("SQL/PSM 程序包需要 MariaDB 11.4 或以上版本");
                     auto modes = mode.split(',', Qt::SkipEmptyParts);
-                    modes.removeIf([](const auto &flag) {
+                    modes.erase(std::remove_if(modes.begin(),modes.end(),[](const auto &flag) {
                         return flag.compare("ORACLE", Qt::CaseInsensitive) == 0;
-                    });
+                    }),modes.end());
                     mode = modes.join(',');
                 }
             }
