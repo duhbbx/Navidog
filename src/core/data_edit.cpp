@@ -39,6 +39,78 @@ QString keyWhere(const TableDefinition& d,const QVector<QVariant>& original,QVec
 }
 bool equalValue(const QVariant& a,const QVariant& b){if(isNull(a) || isNull(b))return isNull(a)&&isNull(b);return a.userType()==b.userType() && a==b;}
 
+int dataColumn(const TableDefinition& schema, const QString& name) {
+    for (int i = 0; i < schema.columns.size(); ++i)
+        if (schema.columns[i].name == name)
+            return i;
+    fail(QString("字段“%1”已不存在，请检查筛选与排序").arg(name));
+}
+
+struct DataOrder {
+    int column;
+    bool descending;
+};
+
+QVector<DataOrder> resolveOrder(const TableDefinition& schema, const DataPageRequest& request,
+                                const QVector<int>& keys) {
+    if (request.order.size() > maxDataSortTerms)
+        fail("排序字段数量超出上限");
+    QVector<DataOrder> order;
+    QSet<int> seen;
+    for (const auto& sort : request.order) {
+        const auto column = dataColumn(schema, sort.column);
+        if (seen.contains(column))
+            fail("同一字段只能参加一次排序");
+        seen.insert(column);
+        order << DataOrder{column, sort.descending};
+    }
+    if (order.isEmpty()) {
+        if (request.sortColumn < -1 || request.sortColumn >= schema.columns.size())
+            fail("排序字段无效");
+        if (request.sortColumn >= 0) {
+            seen.insert(request.sortColumn);
+            order << DataOrder{request.sortColumn, request.descending};
+        }
+    }
+    const bool defaultDescending = order.isEmpty() && request.descending;
+    for (const auto key : keys)
+        if (!seen.contains(key))
+            order << DataOrder{key, defaultDescending};
+    return order;
+}
+
+QString filterPredicate(const QString& column, const TableColumn& info, DataFilter condition,
+                        const QVariant& value, QVector<QVariant>& args, K kind) {
+    QString comparison;
+    switch (condition) {
+    case DataFilter::Equal: comparison = " = "; break;
+    case DataFilter::NotEqual: comparison = " <> "; break;
+    case DataFilter::Less: comparison = " < "; break;
+    case DataFilter::Greater: comparison = " > "; break;
+    case DataFilter::AtMost: comparison = " <= "; break;
+    case DataFilter::AtLeast: comparison = " >= "; break;
+    case DataFilter::IsNull: return column + " IS NULL";
+    case DataFilter::IsNotNull: return column + " IS NOT NULL";
+    case DataFilter::Contains:
+    case DataFilter::StartsWith: {
+        auto pattern = value.toString();
+        pattern.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+        if (kind == K::SQLServer)
+            pattern.replace("[", "![");
+        if (condition == DataFilter::Contains)
+            pattern.prepend('%');
+        pattern.append('%');
+        const QString type = mysqlEditing(kind) ? "CHAR" : kind == K::Oracle ? "VARCHAR2(4000)"
+            : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
+            : kind == K::Db2 ? "VARCHAR(32672)" : kind == K::Dameng ? "VARCHAR(4000)"
+            : kind == K::H2 ? "VARCHAR" : "TEXT";
+        return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
+    }
+    default: fail("筛选方式无效");
+    }
+    return column + comparison + bindColumn(args, value, kind, info);
+}
+
 QString sqlServerEditRestriction(Database& db, const QString& table, const Cancellation& cancel) {
     const auto triggers = check(db,
         "SELECT COUNT(*) FROM sys.triggers WHERE parent_id=OBJECT_ID(?) "
@@ -127,15 +199,18 @@ bool supportsDataEditing(DatabaseKind kind) {
         mysqlEditing(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
 QVector<int> primaryKeyColumns(const TableDefinition& d){QVector<int> out;for(int i=0;i<d.columns.size();++i)if(d.columns[i].primaryKey)out<<i;std::stable_sort(out.begin(),out.end(),[&](int a,int b){return d.columns[a].primaryKey<d.columns[b].primaryKey;});return out;}
-QVector<int> dataPageCursorColumns(const TableDefinition &schema, const DataPageRequest &request) {
-    auto keys = primaryKeyColumns(schema);
-    if (keys.isEmpty() || request.sortColumn < 0)
-        return keys;
-    if (request.sortColumn >= schema.columns.size())
+QVector<int> dataPageCursorColumns(const TableDefinition& schema, const DataPageRequest& request) {
+    const auto keys = primaryKeyColumns(schema);
+    if (keys.isEmpty())
         return {};
-    keys.removeAll(request.sortColumn);
-    keys.prepend(request.sortColumn);
-    return keys;
+    QVector<int> columns;
+    try {
+        for (const auto& ordering : resolveOrder(schema, request, keys))
+            columns << ordering.column;
+    } catch (const std::runtime_error&) {
+        columns.clear();
+    }
+    return columns;
 }
 
 struct DataPageReader::Cache {
@@ -224,51 +299,38 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         QStringList predicates;
         const bool versioned=usesNativePostgres(k) && !isDistributedPostgres(k) && request.node.kind=="table";
         auto select=columns;if(versioned)select<<"xmin::text";
-        if(request.filter!=DataFilter::None) {
-            if(request.filterColumn<0 || request.filterColumn>=columns.size())fail("筛选字段无效");auto col=columns[request.filterColumn];
-            switch(request.filter) {
-            case DataFilter::Equal:predicates<<col+" = "+bindColumn(args,request.filterValue,k,out.schema.columns[request.filterColumn]);break;
-            case DataFilter::NotEqual:predicates<<col+" <> "+bindColumn(args,request.filterValue,k,out.schema.columns[request.filterColumn]);break;
-            case DataFilter::Less:predicates<<col+" < "+bindColumn(args,request.filterValue,k,out.schema.columns[request.filterColumn]);break;
-            case DataFilter::Greater:predicates<<col+" > "+bindColumn(args,request.filterValue,k,out.schema.columns[request.filterColumn]);break;
-            case DataFilter::IsNull:predicates<<col+" IS NULL";break;
-            case DataFilter::IsNotNull:predicates<<col+" IS NOT NULL";break;
-            case DataFilter::Contains: {
-                auto text = request.filterValue.toString();
-                text.replace("!", "!!").replace("%", "!%").replace("_", "!_");
-                if (k == K::SQLServer)
-                    text.replace("[", "![");
-                const QString type = mysqlEditing(k) ? "CHAR" : k == K::Oracle ? "VARCHAR2(4000)"
-                    : k == K::SQLServer ? "NVARCHAR(MAX)" : k == K::Firebird ? "VARCHAR(8191)"
-                    : k == K::Db2 ? "VARCHAR(32672)" : k == K::Dameng ? "VARCHAR(4000)"
-                    : k == K::H2 ? "VARCHAR" : "TEXT";
-                predicates << "CAST(" + col + " AS " + type + ") LIKE " +
-                    bind(args, "%" + text + "%", k) + " ESCAPE '!'";
-                break;
+        if (request.filters.size() > maxDataFilterTerms)
+            fail("筛选条件数量超出上限");
+        if (!request.filters.isEmpty()) {
+            QStringList filters;
+            for (const auto& filter : request.filters) {
+                const auto field = dataColumn(out.schema, filter.column);
+                filters << filterPredicate(columns[field], out.schema.columns[field],
+                                           filter.operation, filter.value, args, k);
             }
-            default:fail("筛选方式无效");
-            }
+            predicates << "(" + filters.join(request.matchAny ? " OR " : " AND ") + ")";
+        } else if (request.filter != DataFilter::None) {
+            const int field = request.filterColumn;
+            if (field < 0 || field >= columns.size())
+                fail("筛选字段无效");
+            predicates << filterPredicate(columns[field], out.schema.columns[field],
+                                          request.filter, request.filterValue, args, k);
         }
-        if(request.sortColumn < -1 || request.sortColumn>=columns.size())fail("排序字段无效");
-        const auto cursorColumns = dataPageCursorColumns(out.schema, request);
-        const auto descending = [&](int index) {
-            return request.descending && (request.sortColumn < 0 || index == request.sortColumn);
-        };
-        out.keyset = !cursorColumns.isEmpty() && !request.afterKey.isEmpty();
+        const auto sort = resolveOrder(out.schema, request, keys);
+        out.keyset = !keys.isEmpty() && !request.afterKey.isEmpty();
         if (out.keyset) {
-            if (request.afterKey.size() != cursorColumns.size())
+            if (request.afterKey.size() != sort.size())
                 fail("分页游标无效");
             QStringList alternatives;
-            for (int i = 0; i < cursorColumns.size(); ++i) {
+            for (int i = 0; i < sort.size(); ++i) {
                 QStringList terms;
                 for (int j = 0; j <= i; ++j) {
-                    const auto key = cursorColumns[j];
+                    const auto [key, descending] = sort[j];
                     const auto &column = columns[key];
                     const auto &value = request.afterKey[j];
-                    const bool nullableSort = key == request.sortColumn && !keys.contains(key) &&
-                        out.schema.columns[key].nullable;
+                    const bool nullableSort = !keys.contains(key) && out.schema.columns[key].nullable;
                     const bool nullsLast = nullableSort && (explicitNullsLast(k) ||
-                        (usesNativePostgres(k) || k == K::Oracle ? !descending(key) : descending(key)));
+                        (usesNativePostgres(k) || k == K::Oracle ? !descending : descending));
                     if (isNull(value)) {
                         if (!nullableSort)
                             fail("分页主键不能为 NULL");
@@ -278,7 +340,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                             terms << (nullsLast ? QString("1=0") : column + " IS NOT NULL");
                         continue;
                     }
-                    auto compare = column + (j < i ? " = " : descending(key) ? " < " : " > ") +
+                    auto compare = column + (j < i ? " = " : descending ? " < " : " > ") +
                         bindColumn(args, value, k, out.schema.columns[key]);
                     if (j == i && nullsLast)
                         compare = "(" + compare + " OR " + column + " IS NULL)";
@@ -289,15 +351,12 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             predicates << "(" + alternatives.join(" OR ") + ")";
         }
         QStringList order;
-        if (request.sortColumn >= 0) {
-            auto sort = columns[request.sortColumn] + (request.descending ? " DESC" : " ASC");
+        for (const auto& [field, descending] : sort) {
+            QString term = columns[field] + (descending ? " DESC" : " ASC");
             if (explicitNullsLast(k))
-                sort += " NULLS LAST";
-            order << sort;
+                term += " NULLS LAST";
+            order << term;
         }
-        for (int index : keys)
-            if (index != request.sortColumn)
-                order << columns[index] + (descending(index) ? " DESC" : " ASC");
         auto from = " FROM " + tableQualifiedName(p, out.schema.node);
         if (!predicates.isEmpty())
             from += " WHERE " + predicates.join(" AND ");

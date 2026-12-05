@@ -2,8 +2,21 @@
 #include "table_design.hpp"
 #include <QSet>
 namespace navidog {
-enum class DataFilter { None, Equal, NotEqual, Contains, Less, Greater, IsNull, IsNotNull };
+enum class DataFilter { None, Equal, NotEqual, Contains, Less, Greater, IsNull, IsNotNull, AtMost, AtLeast, StartsWith };
 enum class DataRowState { Clean, Inserted, Modified, Deleted };
+struct DataFilterTerm {
+    QString column;
+    DataFilter operation = DataFilter::Equal;
+    QVariant value;
+    bool operator==(const DataFilterTerm& other) const {
+        return column == other.column && operation == other.operation && value == other.value;
+    }
+};
+struct DataSortTerm {
+    QString column;
+    bool descending = false;
+};
+inline constexpr int maxDataFilterTerms = 32, maxDataSortTerms = 12;
 struct DataPageRequest {
     CatalogNode node;
     int pageSize=100,filterColumn=-1,sortColumn=-1;
@@ -12,6 +25,9 @@ struct DataPageRequest {
     QVariant filterValue;
     bool descending=false, refreshSchema=false;
     QVector<QVariant> afterKey;
+    QVector<DataFilterTerm> filters;
+    QVector<DataSortTerm> order;
+    bool matchAny = false;
 };
 struct DataRowChange {
     DataRowState state=DataRowState::Clean;

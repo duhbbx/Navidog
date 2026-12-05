@@ -10727,6 +10727,83 @@ a
         QCOMPARE(firstFinished.count(), 0);
     }
 
+    void dataPaneEditsAndRestoresAdvancedCriteria() {
+        QTemporaryDir directory;
+        navidog::ConnectionProfile profile;
+        profile.id = "criteria-owned";
+        profile.database = navidog::ensureDemoDatabase(directory.path());
+        auto db = navidog::connectDatabase(profile);
+        const auto token = navidog::cancellation();
+        QVERIFY(db->execute("CREATE TABLE owned_criteria(id INTEGER PRIMARY KEY, label TEXT, priority INTEGER)", {}, token).error.isEmpty());
+        QVERIFY(db->execute("INSERT INTO owned_criteria VALUES "
+            "(1,'alpha',1),(2,'beta',2),(3,'alpha',2),(4,'alpha',2)", {}, token).error.isEmpty());
+        navidog::CatalogNode node;
+        node.kind = "table";
+        node.name = node.object = "owned_criteria";
+        node.schema = "main";
+        navidog::QueryService service;
+        const auto resolver = [&profile] { return std::optional{profile}; };
+        DataPane pane(profile, node, service, resolver);
+        pane.resize(960, 580);
+        pane.show();
+        QSignalSpy finished(&pane, &DataPane::operationFinished);
+        pane.requestRefresh();
+        QTRY_VERIFY(pane.isLoaded());
+        auto* advanced = pane.findChild<QToolButton*>("editDataCriteria");
+        QVERIFY(advanced);
+        bool applied = false;
+        QTimer::singleShot(0, &pane, [&] {
+            auto* dialog = pane.findChild<QDialog*>("dataCriteriaDialog");
+            if (!dialog) return;
+            const auto close = qScopeGuard([&] { if (!applied) dialog->reject(); });
+            const auto add = [dialog](const char* id) { dialog->findChild<QToolButton*>(id)->click(); };
+            const auto field = [](auto* row, QString name) {
+                auto* select = row->template findChild<QComboBox*>("dataCriteriaField");
+                select->setCurrentIndex(select->findData(name));
+            };
+            add("addDataCondition");
+            add("addDataCondition");
+            const auto conditions = dialog->findChildren<QWidget*>("dataConditionRow");
+            QCOMPARE(conditions.size(), 2);
+            field(conditions[0], "label");
+            conditions[0]->findChild<QLineEdit*>("dataCriteriaValue")->setText("alpha");
+            field(conditions[1], "id");
+            auto* op = conditions[1]->findChild<QComboBox*>("dataCriteriaOperation");
+            op->setCurrentIndex(op->findData(int(navidog::DataFilter::AtLeast)));
+            conditions[1]->findChild<QLineEdit*>("dataCriteriaValue")->setText("3");
+            add("addDataOrdering");
+            add("addDataOrdering");
+            const auto order = dialog->findChildren<QWidget*>("dataOrderingRow");
+            QCOMPARE(order.size(), 2);
+            field(order[0], "priority");
+            field(order[1], "id");
+            order[0]->findChild<QComboBox*>("dataCriteriaOperation")->setCurrentIndex(1);
+            order[1]->findChild<QComboBox*>("dataCriteriaOperation")->setCurrentIndex(1);
+            order[1]->findChild<QToolButton*>("moveDataOrderUp")->click();
+            dialog->findChild<QPushButton*>("applyDataCriteria")->click();
+            applied = dialog->result() == QDialog::Accepted;
+        });
+        advanced->click();
+        QVERIFY(applied);
+        QTRY_COMPARE(finished.count(), 2);
+        const auto settings = pane.viewSettings();
+        QCOMPARE(settings["sortTerms"].toArray().first().toObject()["column"].toString(), QString("id"));
+        QCOMPARE(settings["filterTerms"].toArray().size(), 2);
+        QCOMPARE(pane.cachedRows().rows.size(), 2);
+        QCOMPARE(pane.cachedRows().rows[0][0].toInt(), 4);
+        auto* grid = pane.findChild<QTableView*>("dataGrid");
+        QCOMPARE(grid->horizontalHeader()->sortIndicatorSection(), 0);
+        QCOMPARE(grid->horizontalHeader()->sortIndicatorOrder(), Qt::DescendingOrder);
+        QVERIFY(!pane.findChild<QComboBox*>("dataFilterColumn")->isEnabled());
+
+        DataPane restored(profile, node, service, resolver);
+        restored.restoreState(pane.sessionState());
+        restored.requestRefresh();
+        QTRY_VERIFY(restored.isLoaded());
+        QCOMPARE(restored.cachedRows().rows, pane.cachedRows().rows);
+        QCOMPARE(restored.viewSettings(), settings);
+    }
+
     void dataPaneObjectToolsStayScopedToItsTable() {
         QTemporaryDir directory;
         MainWindow window(directory.path());

@@ -96,7 +96,7 @@ private:
     bool automaticRead_ = false;
     QTimer *autoRefresh_;
     QAction *autoRefreshOff_;
-    QToolButton *autoRefreshButton_, *columns_, *columnJump_;
+    QToolButton *autoRefreshButton_, *columns_, *columnJump_, *advancedCriteria_;
     QVector<QToolButton*> objectButtons_;
     QVector<QAction*> writeTools_;
     std::optional<navidog::ConnectionProfile> autoRefreshProfile_;
@@ -123,6 +123,9 @@ private:
     QString applyCommitResult(const navidog::DataCommitResult &);
     void updateActions();
     void showCell();
+    void editDataCriteria();
+    void showColumnSortMenu(const QPoint&);
+    void updateSortIndicator();
     void acceptPage(const navidog::DataPageResult&);
     void prepareFirstPage();
     QVector<navidog::DataPageRequest> history_,pendingHistory_;

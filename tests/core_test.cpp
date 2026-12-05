@@ -5167,6 +5167,56 @@ private slots:
         QVERIFY(outcome.result.cancelled);
         QVERIFY(outcome.result.rows.isEmpty());
     }
+    void sqliteDataPageCombinesConditionsAndPaginatesMultipleSortFields() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        ConnectionProfile profile;
+        profile.database = ensureDemoDatabase(directory.path());
+        const auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        QVERIFY(db->execute("CREATE TABLE criteria_owned(id INTEGER PRIMARY KEY, label TEXT, priority INTEGER)", {}, token).error.isEmpty());
+        QVERIFY(db->execute("INSERT INTO criteria_owned VALUES "
+            "(1,'a',NULL),(2,'a',7),(3,NULL,10),(4,'b',7),(5,'a',7)", {}, token).error.isEmpty());
+        DataPageReader reader;
+        DataPageRequest request;
+        request.node.kind = "table";
+        request.node.object = "criteria_owned";
+        request.pageSize = 2;
+        request.filters = {{"label", DataFilter::Equal, QString("a")}, {"id", DataFilter::Equal, 4}};
+        request.matchAny = true;
+        request.order = {{"label", false}, {"priority", true}};
+        const auto first = reader.read(profile, request, token);
+        QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
+        QVERIFY(first.editable);
+        QVERIFY(first.hasMore);
+        QCOMPARE(first.request.filters, request.filters);
+        QCOMPARE(dataPageCursorColumns(first.schema, first.request), QVector<int>({1, 2, 0}));
+        QCOMPARE(first.result.rows[0][0].toInt(), 2);
+        QCOMPARE(first.result.rows[1][0].toInt(), 5);
+        request.offset = 2;
+        request.afterKey = {first.result.rows[1][1], first.result.rows[1][2], first.result.rows[1][0]};
+        const auto next = reader.read(profile, request, token);
+        QVERIFY2(next.error.isEmpty(), qPrintable(next.error));
+        QVERIFY(next.keyset);
+        QVERIFY(!next.hasMore);
+        QCOMPARE(next.result.rows[0][0].toInt(), 1);
+        QCOMPARE(next.result.rows[1][0].toInt(), 4);
+        request.afterKey.clear();
+        const auto offset = reader.read(profile, request, token);
+        QVERIFY2(offset.error.isEmpty(), qPrintable(offset.error));
+        QCOMPARE(offset.result.rows, next.result.rows);
+        request.offset = 0;
+        request.matchAny = false;
+        request.filters[1] = {"id", DataFilter::AtMost, 2};
+        const auto both = reader.read(profile, request, token);
+        QVERIFY2(both.error.isEmpty(), qPrintable(both.error));
+        QCOMPARE(both.result.rows.size(), 2);
+        QCOMPARE(both.result.rows[1][0].toInt(), 1);
+        request.filters[1].column = "missing";
+        const auto missing = reader.read(profile, request, token);
+        QVERIFY(missing.error.contains("missing"));
+    }
+
     void cachedDataReaderPaginatesStableDescendingOrderAndReloadsStructure() {
         using namespace navidog;
         QTemporaryDir owned;
