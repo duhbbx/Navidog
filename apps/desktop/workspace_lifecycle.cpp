@@ -91,6 +91,12 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
     } else if(auto* source=dynamic_cast<SourcePane*>(pane);source && source->debugging()) {
         tabs_->setCurrentWidget(pane);source->debugger->stop();
         navidog::ui::MessageDialog::information(this,"正在停止调试","正在终止调试并释放目标会话。待调试状态显示已停止后可关闭标签；普通查询结果会保留。");return false;
+    } else if (auto *split = dynamic_cast<PackageSplitPane *>(pane); split && split->dirty()) {
+        tabs_->setCurrentWidget(pane);
+        const auto parts = split->spec->dirty() && split->body->dirty() ? "包头和包体" :
+            split->spec->dirty() ? "包头" : "包体";
+        return discardChanges(this, "关闭并排编辑",
+            QString("放弃“%1”尚未保存的%2修改并关闭？").arg(split->spec->node.object, parts));
     } else if(auto* source=dynamic_cast<SourcePane*>(pane);source && source->dirty()) {
         tabs_->setCurrentWidget(pane);
         if(!discardChanges(this,"关闭定义编辑",QString("放弃“%1”尚未保存的对象定义并关闭？").arg(title)))return false;
@@ -106,7 +112,7 @@ void MainWindow::disposeWorkspacePane(WorkspacePane* pane) {
     if(auto* ssh=dynamic_cast<SshPane*>(pane))ssh->disconnectHost();
     if(auto* redis=dynamic_cast<RedisBrowserPane*>(pane))redis->disconnect();
     if(auto* console=dynamic_cast<RedisConsolePane*>(pane))console->disconnect();
-    if(auto* source=dynamic_cast<SourcePane*>(pane);source && source->loading && sourcePane_==source) {
+    if (sourcePane_ && sourceWorkspace(sourcePane_) == pane && sourcePane_->loading) {
         sourcePane_.clear();
         service_.cancel();
     }
@@ -133,8 +139,7 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
         const bool dataWrite=data && data->isCommitting();
         const auto* table=dynamic_cast<TablePane*>(ptr.data());
         const bool tableOperation=table && table->designInProgress();
-        const auto* source=dynamic_cast<SourcePane*>(ptr.data());
-        const bool sourceWrite=sourcePane_==ptr && source && source->saving;
+        const bool sourceWrite = sourcePane_ && sourceWorkspace(sourcePane_) == ptr && sourcePane_->saving;
         if(service_.busy() && (tableOperation || dataWrite || sourceWrite)) {
             tabs_->setCurrentWidget(ptr);
             navidog::ui::MessageDialog::information(this,"标签正在处理数据","此标签正在读取或保存数据库对象。请等待操作完成，或先使用该页的停止按钮，再关闭标签。");return;

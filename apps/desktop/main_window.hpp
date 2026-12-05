@@ -38,6 +38,7 @@ class WorkspacePane;
 class RedisBrowserPane;
 class RedisConsolePane;
 class SourcePane;
+class PackageSplitPane;
 class SqlEditor;
 class ObjectsPane;
 class StartupTiming;
@@ -213,7 +214,15 @@ class MainWindow final : public QMainWindow {
     DataPane *createDataPane(const navidog::ConnectionProfile &,
                              const navidog::CatalogNode &);
     SourcePane *createSourcePane(const navidog::ConnectionProfile &,
-                                 const navidog::CatalogNode &, bool existing);
+                                 const navidog::CatalogNode &, bool existing, bool asTab = true);
+    void addSourceTab(SourcePane *);
+    void focusSourceEditor(SourcePane *);
+    SourcePane *findSourceEditor(const QString &, const navidog::CatalogNode &, bool includeDraft = false) const;
+    PackageSplitPane *addPackageSplitTab(SourcePane *, SourcePane *, bool restored = false);
+    void openPackageSplit(const QString &, const navidog::CatalogNode &);
+    void restoreSourceTab(const navidog::ConnectionProfile &, const QJsonObject &);
+    void withPackageBody(const QString &, const navidog::CatalogNode &,
+                         std::function<void(navidog::CatalogNode, bool)>);
     void openSource(QTreeWidgetItem *, bool existing);
     void openSource(const QString &profileId, navidog::CatalogNode, bool existing);
     void openPackageBody(const QString&, const navidog::CatalogNode&);
@@ -265,6 +274,7 @@ class MainWindow final : public QMainWindow {
     void disposeWorkspacePane(WorkspacePane *);
     void removeConnection();
     void formatCurrent();
+    void formatWorkspaceEditor(SourcePane *);
     void showSettings(int category = 0);
     void applyEditorSettings();
     void exportCurrent();

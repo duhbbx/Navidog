@@ -35,8 +35,11 @@ bool matchesSource(const SourcePane& pane, const QString& profileId, const Catal
 }
 
 bool matchesPane(QWidget* widget, const QString& id, const CatalogNode& node, bool requireDirty) {
-    if (auto* pane=qobject_cast<SourcePane*>(widget))
-        return matchesSource(*pane,id,node) && (!requireDirty || pane->dirty());
+    const auto sources = sourceEditors(widget);
+    if (!sources.isEmpty())
+        return std::any_of(sources.cbegin(), sources.cend(), [&](auto *pane) {
+            return matchesSource(*pane, id, node) && (!requireDirty || pane->dirty());
+        });
     if (node.kind!="table" && !isSourceRelation(node.kind)) return false;
     if (auto* pane=qobject_cast<DataPane*>(widget))
         return pane->matchesTable(id,node) && (!requireDirty || pane->dirty());
@@ -166,9 +169,13 @@ void MainWindow::deleteSelectedObjects(const QString& id, const QVector<navidog:
                 scope->deleteLater();
                 for (int i=tabs_->count()-1;i>=0;--i) {
                     auto* pane=tabs_->widget(i);
-                    if (std::any_of(result.removed.cbegin(),result.removed.cend(),[&](const auto& node) {
-                        return matchesPane(pane,id,node,false) && !matchesPane(pane,id,node,true);
-                    })) {
+                    const auto removed = std::find_if(result.removed.cbegin(), result.removed.cend(),
+                        [&](const auto &node) { return matchesPane(pane, id, node, false) && !matchesPane(pane, id, node, true); });
+                    if (removed == result.removed.cend())
+                        continue;
+                    if (auto *split = dynamic_cast<PackageSplitPane *>(pane); split && removed->kind == "packageBody") {
+                        split->clearDeletedBody();
+                    } else {
                         tabs_->removeTab(i);
                         pane->deleteLater();
                     }
