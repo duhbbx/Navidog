@@ -332,6 +332,11 @@ struct ScriptContext::Impl {
         (relation.table.spannerTtlColumn ? relation.table.spannerTtlColumn->size() : 0) +
         (relation.table.postgresForeignServer ? relation.table.postgresForeignServer->size() : 0);
     for (const auto &column : relation.table.columns) charge += sizeof(column) + column.name.size();
+    if (relation.table.fireboltAdvisoryKeys)
+      for (const auto &key : *relation.table.fireboltAdvisoryKeys) {
+        charge += sizeof(key);
+        for (const auto &column : key) charge += sizeof(column) + column.size();
+      }
     for (const auto &name : relation.table.primaryKey) charge += sizeof(name) + name.size();
     if (relation.table.postgresTemporalKeys)
       for (const auto &key : *relation.table.postgresTemporalKeys) {
@@ -3579,7 +3584,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if (program.sourceExtension == SqlExtension::Dameng && ddl.object == ObjectKind::Table)
         table.damengGeneratedColumn.emplace();
       for (const auto &col : ddl.definitions) {
-        if (program.sourceExtension == SqlExtension::Vastbase || program.sourceExtension == SqlExtension::Firebolt ||
+        if (program.sourceExtension == SqlExtension::Vastbase || isFireboltFamily(program.sourceExtension) ||
             program.sourceExtension == SqlExtension::CrateDb)
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
@@ -3615,7 +3620,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         for (const auto &tag : ddl.tdengineTags) table.columns.push_back(declaredColumn(tag, d->dialect));
       if (ddl.kwDbTimeSeriesTable)
         for (const auto &tag : ddl.kwDbTimeSeriesTable->tags) table.columns.push_back(declaredColumn(tag, d->dialect));
-    } else if (q.source && ddl.object == ObjectKind::Table && isGreenplumFamily(program.sourceExtension)) {
+    } else if (q.source && ddl.object == ObjectKind::Table && usesPartialCtasNames(program.sourceExtension)) {
       if (!q.tables.empty() && q.tables.front().definition)
         table = *q.tables.front().definition;
     } else if (!ddl.columns.empty()) {
@@ -3786,6 +3791,15 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       table.postgresUnlogged = ddl.unlogged;
       table.postgresPartitionChild = ddl.postgresPartitionLink && ddl.postgresPartitionLink->action == PgPartitionLinkAction::CreateChild;
     }
+    if (isFireboltFamily(program.sourceExtension) && ddl.object == ObjectKind::Table && ddl.likeTable.empty()) {
+      auto &keys = table.fireboltAdvisoryKeys.emplace();
+      const auto collect = [&](const auto &constraints) {
+        for (const auto &entry : constraints)
+          if (entry.kind == ConstraintKind::Unique) keys.push_back(entry.columns);
+      };
+      collect(ddl.constraints);
+      for (const auto &column : ddl.definitions) collect(column.constraints);
+    }
     if (ddl.likeTable.empty() && !ddl.virtualTable && !ddl.postgresPartitionLink) {
       if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
         table.postgresTemporalKeys = declaredPostgresTemporalKeys(ddl);
@@ -3933,6 +3947,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (auto error = applyTableAlterations(table, ddl, d->dialect,
           [this](auto left, auto right) { return columnNameEquals(left, right); }))
       return error;
+    if (isFireboltFamily(program.sourceExtension) && !ddl.actions.empty())
+      table.fireboltAdvisoryKeys.reset();
     if (program.sourceExtension == SqlExtension::Dameng) {
       auto &generated = table.damengGeneratedColumn;
       const auto touchesGenerated = [&](const auto &name) {

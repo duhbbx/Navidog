@@ -114,6 +114,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"singlestore", {Dialect::MySQL, SqlExtension::SingleStore}, makeParser<SingleStoreParser>},
     {"synapse-dedicated", {Dialect::SQLServer, SqlExtension::SynapseDedicated}, makeParser<SynapseParser>},
     {"firebolt", {Dialect::PostgreSQL, SqlExtension::Firebolt}, makeParser<FireboltParser>},
+    {"firebolt-core", {Dialect::PostgreSQL, SqlExtension::FireboltCore}, makeParser<FireboltParser>},
     {"cratedb", {Dialect::PostgreSQL, SqlExtension::CrateDb}, makeParser<CrateDbParser>},
     {"hologres", {Dialect::PostgreSQL, SqlExtension::Hologres}, makeParser<HologresParser>},
     {"gbase8a", {Dialect::MySQL, SqlExtension::GBase8a}, makeParser<GBase8aParser>},

@@ -708,6 +708,15 @@ public:
     }
     key("collation");
     list(col.collation);
+    if (col.fireboltCompression) {
+      const auto &compression = *col.fireboltCompression;
+      key("fireboltCompression");
+      out << "{\"range\":";
+      range(compression.origin);
+      if (compression.codec) { key("codec"); value(*compression.codec); }
+      if (compression.level) { key("level"); out << *compression.level; }
+      out << '}';
+    }
     if (col.mppEncoding) { key("mppEncoding"); mppEncoding(*col.mppEncoding); }
     if (col.crateIndex) {
       const auto &index = *col.crateIndex;

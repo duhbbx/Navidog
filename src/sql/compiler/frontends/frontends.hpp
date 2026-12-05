@@ -168,6 +168,7 @@ private:
   bool customAliasBoundary() const override;
   void primaryIndex(BasicFireboltTable<NamePart> &, FireboltPrimaryIndexAction);
   void tableLayout(DdlSyntax &);
+  ExprId storageParameter();
 };
 class DrillParser final : public Parser {
 public:

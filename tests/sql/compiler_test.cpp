@@ -705,6 +705,26 @@ void fireboltPhysicalTableModel() {
   success(*compile(Dialect::PostgreSQL, "SELECT 1 AS " + std::string(255, 'x'), options));
   CHECK(!compile(Dialect::PostgreSQL, "SELECT 1 AS " + std::string(256, 'x'), options)->ok());
 }
+void fireboltCoreCatalogModel() {
+  const auto profile = *parseDialectProfile("firebolt-core");
+  CHECK(profile.extension == SqlExtension::FireboltCore);
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto result = compile(profile.dialect,
+      "CREATE TABLE parent (id BIGINT UNIQUE, note TEXT COMPRESSION zstd COMPRESSION_LEVEL 3); "
+      "CREATE TABLE child (id BIGINT, FOREIGN KEY(id) REFERENCES parent(id) NOT ENFORCED); "
+      "CREATE TABLE snapshot (item) AS SELECT id,note FROM parent; SELECT note FROM snapshot;", options);
+  success(*result);
+  const auto &parent = *result->model.front().ddl;
+  CHECK(parent.definitions.at(1).fireboltCompression->codec == "ZSTD");
+  CHECK(parent.definitions.at(1).fireboltCompression->level == 3);
+  CHECK(parent.definitions.front().constraints.front().notEnforced);
+  const auto &child = *result->model.at(result->model.roots.at(1) - 1).ddl;
+  CHECK(child.constraints.front().notEnforced && child.constraints.front().referencedColumns.size() == 1);
+  const auto &select = result->model.at(result->model.roots.back() - 1);
+  CHECK(select.tables.front().definition->columns.at(1).name == "note");
+  CHECK(dumpModel(*result).find("\"fireboltCompression\":") != std::string::npos);
+}
 void synapseDedicatedTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::SynapseDedicated;
@@ -10550,6 +10570,7 @@ int main() {
       {"Hologres table properties retain typed column modes", hologresTableOptions},
       {"MonetDB merge table keys and partition bounds survive lowering", monetDbMergeTableModel},
       {"Firebolt table layout, index lifecycles and cloning are modeled", fireboltPhysicalTableModel},
+      {"Firebolt Core preserves advisory keys and CTAS projection names", fireboltCoreCatalogModel},
       {"Synapse physical layout and informational keys are modeled", synapseDedicatedTableModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},

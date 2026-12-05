@@ -795,7 +795,7 @@ std::optional<TypeResolution> resolveIvorySqlType(
 }
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
-  if (profile.extension == SqlExtension::Firebolt && syntax.name.size() == 1 &&
+  if (isFireboltFamily(profile.extension) && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     auto input = syntax;
     const auto name = upper(syntax.name.front());

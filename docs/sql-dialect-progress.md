@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,280 条用例全部通过**，本批新增 48 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,324 条用例全部通过**，本批新增 44 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -46,7 +46,7 @@
 | 34 | CrateDB | 独立本地前端复用兼容词法，支持嵌套对象类型、分片路由与分区、全文索引、常用建表参数和 SET／RESET。已对照 CrateDB 6.5.1 验证。 | 补查询对象字面量及下标类型、单分区操作、刷新语句、更多设置和桌面连接。 |
 | 35 | Apache Drill | 独立 Lexer 与 Parser，支持文件路径、可配置标识符引号、分区 CTAS、工作区、数组和对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补会话引号切换、文件表函数、LATERAL、外部文件 schema 和 JDBC 桌面接入。 |
 | 36 | Azure Synapse 专用 SQL 池 | T-SQL 词法和独立建表前端，保留分布方式、存储索引、CTAS、范围边界和非强制键。支持数据库级分布开关、CTAS 查询提示和脚本内表重命名。 | 补 COPY INTO 和实际专用 SQL 池验收。 |
-| 37 | Firebolt | 独立本地前端支持引号和参数、托管表的稀疏主索引、分区表达式、表选项、CTAS、CLONE 和主索引变更。 | 补原生运行验证、生成列的依赖与写入限制、STRUCT、统计列和桌面 HTTP 接入。 |
+| 37 | Firebolt、Firebolt Core | 共享词法与建表前端，Core 提供独立配置。支持主索引、分区、列级压缩、CTAS 部分列改名、外键类型和咨询性唯一约束。Core 已实测。 | 补生成列依赖与写入限制、STRUCT、统计列，托管版和桌面 HTTP 验收。 |
 | 38 | Greenplum、Apache Cloudberry | 增加 Greenplum 独立入口，共享分布、追加优化存储、列压缩和 CTAS 规则。绑定分布键并核对唯一约束覆盖，IR 标记不强制执行的外键。 | 补传统分区、更多表级选项和两个集群的直接验收。 |
 
 ## 待接入的 SQL 前端
@@ -62,7 +62,7 @@
 | 已接入基础 | Apache Flink SQL | 覆盖范围见第 27 项和用例统计。 |
 | 已接入基础 | Cassandra CQL、ScyllaDB | 覆盖范围见第 28 项和用例统计。 |
 | 已接入基础 | SingleStore、阿里云 Hologres | 可使用 MySQL 或 PostgreSQL 原生驱动。差异见第 30、31 项。 |
-| 已接入本地编译 | MonetDB、YDB / YQL、CrateDB、Apache Drill、Azure Synapse 专用 SQL 池、Firebolt | 语法范围见第 32 至 37 项，桌面连接待接入。 |
+| 已接入本地编译 | MonetDB、YDB / YQL、CrateDB、Apache Drill、Azure Synapse 专用 SQL 池、Firebolt、Firebolt Core | 语法范围见第 32 至 37 项，桌面连接待接入。 |
 | 已接入显式后端 | Kyuubi | JDBC URL 明确配置的引擎映射见第 29 项。 |
 | 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
 | 已接入基础 | Apache Ignite 2／3 | 待覆盖项见第 14 项和各产品的用例统计。 |
@@ -114,7 +114,8 @@
 | Hive | 6 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断 |
 | Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
 | BigQuery | 17 | 带引号的表路径和目录绑定、字符串与原始字符串、参数模式、数组与结构体、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
-| Firebolt | 40 | 标识符及参数、Fact／Dimension、主索引、分区表达式、存储选项、CTAS 别名绑定、CLONE、主索引维护 |
+| Firebolt | 41 | 标识符及参数、Fact／Dimension、主索引、分区表达式、存储选项、CTAS 前缀别名、CLONE、主索引维护 |
+| Firebolt Core | 43 | 运行环境特性、主索引、表与列压缩、CTAS 输出列、外键与咨询性唯一约束的目录绑定 |
 | Azure Synapse 专用 SQL 池 | 58 | Hash、Round Robin、Replicate、行存与列存索引、分区常量、CTAS 列绑定和 MAXDOP、非强制主键与唯一键、临时表、数据库兼容级别和 RENAME OBJECT |
 | Apache Drill | 49 | 文件路径、反引号、工作区、查询构造、分区 CTAS、输出别名、零基下标、元数据行过滤及诊断 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
@@ -414,3 +415,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Synapse 新增 15 条用例。数据库级分布开关跨 GO 生效，CTAS 保存 MAXDOP，表重命名更新脚本目录。Microsoft ScriptDom 170.191.0 核对了 20 条语法探针。专用池的执行级验收待做。 [兼容级别](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-database-scoped-configuration-transact-sql?view=azure-sqldw-latest) [RENAME OBJECT](https://learn.microsoft.com/en-us/sql/t-sql/statements/rename-transact-sql?view=azure-sqldw-latest) [ScriptDom](https://www.nuget.org/packages/Microsoft.SqlServer.TransactSql.ScriptDom/170.191.0)
 
 - 2026-12-05 · Greenplum 新增 44 条，Cloudberry 新增 4 条。IR 保存表存储、分布和列压缩，CTAS 允许只覆盖前缀列名并保留其余输出。规则核对了产品文档和 Cloudberry 的 CTAS 实现。两个分布式集群的执行级验收待做。 [Greenplum 建表](https://github.com/greenplum-db/gpdb-archive/blob/main/gpdb-doc/markdown/ref_guide/sql_commands/CREATE_TABLE.html.md) [Cloudberry 建表](https://cloudberry.apache.org/docs/sql-stmts/create-table/) [Cloudberry CTAS 实现](https://github.com/apache/cloudberry/blob/main/src/backend/commands/createas.c)
+
+- 2026-12-05 · 新增 Firebolt Core 的 43 条用例，并调整托管版用例。Core 开发镜像 `5.0.0-pre.0.20261204195308.339d4b6ef942` 上有 41 条用例通过执行结果对照。其余两条覆盖未加载目录的本地推导和参数词法。脚本目录把咨询性唯一键用于外键声明校验，同时保留其不强制执行的语义。托管版实库验收待做。 [Core](https://get-core.firebolt.io/) [建表](https://docs.firebolt.io/reference-sql/commands/data-definition/create-fact-dimension-table) [压缩](https://docs.firebolt.io/performance-and-observability/storage-and-indexing/table-and-column-compression)

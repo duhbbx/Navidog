@@ -119,7 +119,7 @@ public:
     const bool monetDb = c.dialect == Dialect::MonetDb;
     const bool ydb = c.dialect == Dialect::Ydb;
     const bool crate = c.options.extension == SqlExtension::CrateDb;
-    const bool firebolt = c.options.extension == SqlExtension::Firebolt;
+    const bool firebolt = isFireboltFamily(c.options.extension);
     const bool drill = c.dialect == Dialect::Drill;
     const bool snowflake = c.dialect == Dialect::Snowflake;
     const bool impala = c.dialect == Dialect::Impala;
@@ -867,7 +867,7 @@ private:
     emit(kind, start, s.substr(start, i - start));
   }
   void emit(TokenKind kind, std::size_t start, std::string value) {
-    if (c.options.extension == SqlExtension::Firebolt && (kind == TokenKind::Word || kind == TokenKind::Identifier) &&
+    if (isFireboltFamily(c.options.extension) && (kind == TokenKind::Word || kind == TokenKind::Identifier) &&
         value.size() > 255 && std::count_if(value.begin(), value.end(), [](unsigned char ch) { return (ch & 0xc0) != 0x80; }) > 255) {
       error(start, "Firebolt identifiers are limited to 255 characters");
       return;
@@ -976,7 +976,7 @@ private:
   void quoted(std::size_t start, char close, TokenKind kind, bool escapes) {
     ++i;
     const bool databendString = c.dialect == Dialect::Databend && kind == TokenKind::String;
-    const bool postgresString = pg && (usesCoreSqlGrammar(c.options.extension) || c.options.extension == SqlExtension::Firebolt) && close == '\'' &&
+    const bool postgresString = pg && (usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension)) && close == '\'' &&
         kind == TokenKind::String;
     const bool firebirdString = c.dialect == Dialect::Firebird && close == '\'' && kind == TokenKind::String;
     const bool monetDbString = c.dialect == Dialect::MonetDb && close == '\'' && kind == TokenKind::String;

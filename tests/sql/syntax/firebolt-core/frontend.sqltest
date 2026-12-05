@@ -1,0 +1,137 @@
+catalog core_schema <<SQL
+CREATE TABLE public.events (id BIGINT UNIQUE, day_id DATE, tenant_id INT, payload TEXT);
+CREATE TABLE public.tenant_segments (tenant_id INT, segment_id INT, label TEXT, UNIQUE (tenant_id, segment_id));
+SQL
+case plain-core-table valid <<SQL
+CREATE TABLE events (id BIGINT, ts TIMESTAMPNTZ, labels ARRAY(ARRAY(TEXT)))
+PRIMARY INDEX (id) PARTITION BY DATE_TRUNC('day', ts);
+SQL
+case deprecated-fact-keyword syntax-error ExpectedToken <<SQL
+CREATE FACT TABLE events (id BIGINT);
+SQL
+case unsupported-dimension-keyword syntax-error ExpectedToken <<SQL
+CREATE DIMENSION TABLE events (id BIGINT);
+SQL
+case unsupported-clone syntax-error ExpectedToken <<SQL
+CREATE TABLE snapshot CLONE public.events;
+SQL
+case duplicate-sparse-index-key-accepted valid <<SQL
+CREATE TABLE events (id BIGINT) PRIMARY INDEX id,id;
+SQL
+case unknown-index-key-invalid semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id BIGINT) PRIMARY INDEX missing;
+SQL
+case native-column-description valid <<SQL
+CREATE TABLE events (id BIGINT DESCRIPTION 'identifier') WITH (DESCRIPTION='events');
+SQL
+case column-description-with-equals syntax-error ExpectedToken <<SQL
+CREATE TABLE events (id BIGINT DESCRIPTION = 'identifier');
+SQL
+case compression-option-uses-name valid <<SQL
+CREATE TABLE events (id BIGINT) WITH (COMPRESSION=zstd,COMPRESSION_LEVEL=5);
+SQL
+case compression-option-supports-quoted-name valid <<SQL
+CREATE TABLE events (id BIGINT) WITH ("COMPRESSION"="zstd");
+SQL
+case compression-option-rejects-character-literal semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (compression='zstd');
+SQL
+case compression-option-rejects-zlib semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (compression=zlib);
+SQL
+case compression-level-rejects-negative-token syntax-error ExpectedToken <<SQL
+CREATE TABLE events (id BIGINT) WITH (compression=zstd,compression_level=-1);
+SQL
+case compression-level-rejects-expression syntax-error ExpectedToken <<SQL
+CREATE TABLE events (id BIGINT) WITH (compression=zstd,compression_level=1+2);
+SQL
+case zstd-level-upper-boundary valid <<SQL
+CREATE TABLE events (id BIGINT) WITH (compression=zstd,compression_level=22);
+SQL
+case zstd-level-rejects-zero semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (compression=zstd,compression_level=0);
+SQL
+case zstd-level-rejects-overflow semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (compression=zstd,compression_level=23);
+SQL
+case lz4hc-level-managed semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (compression=lz4hc,compression_level=2);
+SQL
+case inherited-zstd-level-valid valid <<SQL
+CREATE TABLE events (id BIGINT COMPRESSION_LEVEL 6) WITH (compression=zstd);
+SQL
+case omitted-column-codec-does-not-impose-zstd-level valid <<SQL
+CREATE TABLE events (id BIGINT COMPRESSION_LEVEL 23) WITH (compression=zstd);
+SQL
+case explicit-column-overrides-table-compression valid <<SQL
+CREATE TABLE events (id BIGINT, raw TEXT COMPRESSION lz4 COMPRESSION_LEVEL 50) WITH (compression=zstd);
+SQL
+case default-column-codec-can-receive-a-level valid <<SQL
+CREATE TABLE events (id BIGINT COMPRESSION_LEVEL 6);
+SQL
+case repeated-column-codec syntax-error ExpectedToken <<SQL
+CREATE TABLE events (id BIGINT COMPRESSION zstd COMPRESSION lz4);
+SQL
+case unknown-table-option semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) WITH (unknown_setting=47);
+SQL
+case ctas-prefix-column-list valid catalog=core_schema <<SQL
+CREATE TABLE summary (event) PRIMARY INDEX event PARTITION BY day_id AS SELECT id, day_id FROM public.events;
+SELECT event,day_id FROM summary;
+SQL
+case ctas-trailing-column-must-keep-original-name semantic-error UnknownColumn catalog=core_schema <<SQL
+CREATE TABLE summary (event) PRIMARY INDEX id AS SELECT id, day_id FROM public.events;
+SQL
+case ctas-prefix-collision semantic-error DuplicateAlias catalog=core_schema <<SQL
+CREATE TABLE summary (day_id) AS SELECT id, day_id FROM public.events;
+SQL
+case ctas-output-count-maximum semantic-error InvalidQueryShape catalog=core_schema <<SQL
+CREATE TABLE summary (event, extra) AS SELECT id FROM public.events;
+SQL
+case ctas-unknown-shape-retains-declared-column valid <<SQL
+CREATE TABLE summary (event) PRIMARY INDEX event AS SELECT * FROM remote_events;
+SQL
+case foreign-key-catalog-type-and-advisory-unique valid catalog=core_schema <<SQL
+CREATE TABLE relations (event BIGINT, FOREIGN KEY (event) REFERENCES public.events(id) NOT ENFORCED);
+SQL
+case foreign-key-exact-native-type-validation semantic-error InvalidQueryShape catalog=core_schema <<SQL
+CREATE TABLE relations (event INT, FOREIGN KEY (event) REFERENCES public.events(id) NOT ENFORCED);
+SQL
+case cannot-reference-unproven-key semantic-error InvalidQueryShape catalog=core_schema <<SQL
+CREATE TABLE relations (event INT, FOREIGN KEY (event) REFERENCES public.events(tenant_id) NOT ENFORCED);
+SQL
+case complete-composite-key-allows-reordered-references valid catalog=core_schema <<SQL
+CREATE TABLE relations (segment INT, tenant INT,
+  FOREIGN KEY (segment, tenant) REFERENCES public.tenant_segments(segment_id, tenant_id) NOT ENFORCED);
+SQL
+case partial-composite-key-is-insufficient semantic-error InvalidQueryShape catalog=core_schema <<SQL
+CREATE TABLE relations (tenant INT, FOREIGN KEY (tenant) REFERENCES public.tenant_segments(tenant_id) NOT ENFORCED);
+SQL
+case self-reference-semantic-error semantic-error InvalidQueryShape <<SQL
+CREATE TABLE relations (id INT UNIQUE, parent INT, FOREIGN KEY(parent) REFERENCES relations(id) NOT ENFORCED);
+SQL
+case unknown-local-column semantic-error UnknownColumn catalog=core_schema <<SQL
+CREATE TABLE relations (id BIGINT, FOREIGN KEY(missing) REFERENCES public.events(id) NOT ENFORCED);
+SQL
+case unknown-reference-column semantic-error UnknownColumn catalog=core_schema <<SQL
+CREATE TABLE relations (id BIGINT, FOREIGN KEY(id) REFERENCES public.events(missing) NOT ENFORCED);
+SQL
+case omitted-reference-column-list-rejected syntax-error ExpectedToken catalog=core_schema <<SQL
+CREATE TABLE relations (id BIGINT, FOREIGN KEY(id) REFERENCES public.events NOT ENFORCED);
+SQL
+case reference-cannot-be-inline syntax-error ExpectedToken catalog=core_schema <<SQL
+CREATE TABLE relations (id BIGINT REFERENCES public.events(id) NOT ENFORCED);
+SQL
+case missing-unique-column semantic-error UnknownColumn <<SQL
+CREATE TABLE relations (id BIGINT, UNIQUE (unknown));
+SQL
+case duplicate-table-definition-column semantic-error DuplicateAlias <<SQL
+CREATE TABLE relations (id BIGINT, id BIGINT);
+SQL
+case column-primary-key-is-not-sparse-index syntax-error ExpectedToken <<SQL
+CREATE TABLE relations (id BIGINT PRIMARY KEY);
+SQL
+case utf8-mixed-case-and-literals valid <<SQL
+CREATE TABLE "测试" ("Id" BIGINT) PRIMARY INDEX "Id";
+SELECT "Id", E'a\\b', $tag$你好$tag$, $1 FROM "测试";
+SQL

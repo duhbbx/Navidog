@@ -2719,7 +2719,7 @@ public:
           s.kind == StatementKind::DeclareTableVariable) && (ddl.object == ObjectKind::Table ||
           (c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type));
       if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable || ddl.monetDbTable || ddl.postgresPartition ||
-                            ddl.postgresPartitionLink || (s.source && isGreenplumFamily(c.options.extension)))) ||
+                            ddl.postgresPartitionLink || (s.source && usesPartialCtasNames(c.options.extension)))) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
         ModelTable local;
         local.name =
@@ -3536,11 +3536,11 @@ public:
     }
     if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout || m.ddl->mppLayout ||
                              m.ddl->questDbTable || m.ddl->monetDbTable ||
-                             (isGreenplumFamily(c.options.extension) && m.ddl->object == ObjectKind::Table))) {
+                             (usesPartialCtasNames(c.options.extension) && m.ddl->object == ObjectKind::Table))) {
       auto &table=m.tables.front();
       auto combined=*table.definition;
       auto source=output(c.model.queries[m.source-1]);
-      if (isGreenplumFamily(c.options.extension)) {
+      if (usesPartialCtasNames(c.options.extension)) {
         const auto &declared = m.ddl->columns;
         if (source.arityKnown && declared.size() > source.columns.size())
           c.report(DiagnosticCode::InvalidQueryShape, m.origin, "too many CTAS column names for the query width");
@@ -3561,7 +3561,7 @@ public:
       std::set<std::string> known;
       const auto shapeKey = [&](const auto &column) {
         return isLakehouseSql(c.dialect) || c.dialect == Dialect::Exasol ||
-            isGreenplumFamily(c.options.extension) || c.dialect == Dialect::MonetDb
+            usesPartialCtasNames(c.options.extension) || c.dialect == Dialect::MonetDb
             ? column.name : asciiUpper(column.name);
       };
       for (const auto &column:combined.columns) known.insert(shapeKey(column));
@@ -4600,12 +4600,8 @@ public:
       if (c.options.extension == SqlExtension::Hologres)
         validateHologresDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
       if (isGreenplumFamily(c.options.extension)) validateGreenplumTable(c, m);
-      if (ddl.fireboltTable) {
-        for (const auto &option : ddl.fireboltTable->options) bindDdl(option.expression, false);
-        const auto source = m.source ? std::optional{output(c.model.queries[m.source - 1])} : std::nullopt;
-        validateFireboltTable(c, m, source ? &*source : nullptr,
-                              visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
-      }
+      if (ddl.fireboltTable)
+        validateFireboltTable(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
       if (ddl.synapseTable) {
         if (ddl.synapseTable->partition)
           for (const auto bound : ddl.synapseTable->partition->boundaries) bindDdl(bound, false);
@@ -4730,7 +4726,7 @@ public:
           validateConstraint(key);
       }
       if (m.source && !ddl.columns.empty() &&
-          !(ddl.object == ObjectKind::Table && isGreenplumFamily(c.options.extension))) {
+          !(ddl.object == ObjectKind::Table && usesPartialCtasNames(c.options.extension))) {
         const auto definition = output(c.model.queries[m.source - 1]);
         if (definition.arityKnown &&
             definition.columns.size() != ddl.columns.size())

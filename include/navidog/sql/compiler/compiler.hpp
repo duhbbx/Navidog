@@ -134,10 +134,13 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
+}
+constexpr bool isFireboltFamily(SqlExtension extension) {
+  return extension == SqlExtension::Firebolt || extension == SqlExtension::FireboltCore;
 }
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -207,7 +210,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
          profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill ||
-         profile.extension == SqlExtension::SynapseDedicated || profile.extension == SqlExtension::Firebolt;
+         profile.extension == SqlExtension::SynapseDedicated || isFireboltFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -2657,6 +2660,11 @@ struct MppColumnEncoding {
   std::optional<std::uint32_t> compressionLevel, blockSize;
   SourceRange origin;
 };
+struct FireboltColumnCompression {
+  std::optional<std::string> codec;
+  std::optional<std::uint64_t> level;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
@@ -2682,6 +2690,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<FlinkMetadataColumn> flinkMetadata;
   std::optional<CrateColumnIndex> crateIndex;
   std::optional<MppColumnEncoding> mppEncoding;
+  std::optional<FireboltColumnCompression> fireboltCompression;
   bool cqlStatic = false;
 };
 struct IndexElement {
@@ -4522,6 +4531,8 @@ struct TableDefinition {
   // Disengaged means unknown. An empty string means no designated timestamp.
   std::optional<std::string> questDbTimestamp;
   std::optional<std::vector<std::string>> tdengineTagNames;
+  // Advisory uniqueness supports foreign-key validation without proving data uniqueness.
+  std::optional<std::vector<std::vector<std::string>>> fireboltAdvisoryKeys;
   std::optional<MonetDbTableKind> monetDbTableKind;
   std::optional<MonetDbPartitionStrategy> monetDbPartitionStrategy;
 };

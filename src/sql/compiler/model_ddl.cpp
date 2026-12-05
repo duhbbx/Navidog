@@ -254,6 +254,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.cqlStatic = col.cqlStatic;
     out.crateIndex = col.crateIndex;
     out.mppEncoding = col.mppEncoding;
+    out.fireboltCompression = col.fireboltCompression;
     if (!out.manticoreText && c.options.extension == SqlExtension::ManticoreSearch && out.type.name.size() == 1) {
       const auto family = asciiUpper(out.type.name.front());
       if (family == "TEXT") out.manticoreText = ManticoreTextProperties{true, true, false};
