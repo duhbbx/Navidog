@@ -147,6 +147,7 @@ private:
   bool createDialectNamespace(DdlSyntax &) override;
   void lockingRead(SelectStatement &) override;
   void validateDialectStatement(const Statement &) override;
+  void columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &) override;
 };
 class YellowbrickParser final : public PostgreSQLParser {
 public:

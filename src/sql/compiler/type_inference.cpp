@@ -43,6 +43,11 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   }
   column.type=syntax.type.arrayDimensions?ValueType::Unknown:typeCategory(syntax.type.name,dialect);
   auto type=resolveDeclaredType(syntax.type, profile).type;
+  if (profile.extension == SqlExtension::AuroraDsql && type.family == TypeFamily::Decimal &&
+      syntax.type.arguments.empty() && !type.arrayDimensions) {
+    type.precision = 18;
+    type.scale = 6;
+  }
   if (profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::SapAse ||
       profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish ||
       profile.extension == SqlExtension::SapIq)
@@ -986,7 +991,8 @@ class Inference {
     for(std::size_t i=0;i<definition.columns.size() && i<q.ddl->definitions.size();++i) {
       const auto &syntax=q.ddl->definitions[i];
       const bool spanner = c.options.extension == SqlExtension::Spanner;
-      auto column=declaredColumn(syntax, spanner ? c.model.sourceProfile() : DialectProfile{c.dialect});
+      const bool auroraDsql = c.options.extension == SqlExtension::AuroraDsql;
+      auto column=declaredColumn(syntax, spanner || auroraDsql ? c.model.sourceProfile() : DialectProfile{c.dialect});
       auto type=*column.sqlType;
       for(const auto &key:q.ddl->constraints)if(!spanner && key.kind==ConstraintKind::PrimaryKey &&
           std::find(key.columns.begin(),key.columns.end(),syntax.name)!=key.columns.end()) {

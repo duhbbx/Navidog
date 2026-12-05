@@ -681,6 +681,16 @@ public:
       key("range"); range(spec.origin);
       out << '}';
     }
+    if (col.auroraDsqlStorage) {
+      const auto &storage = *col.auroraDsqlStorage;
+      constexpr const char *modes[]{"PLAIN", "EXTERNAL", "EXTENDED", "MAIN", "DEFAULT"};
+      key("auroraDsqlStorage");
+      out << "{\"mode\":";
+      value(std::string(modes[static_cast<std::size_t>(storage.mode)]));
+      key("range");
+      range(storage.origin);
+      out << '}';
+    }
     if (col.sapIqCardinality) {
       key("sapIqCardinality");
       out << "{\"distinctValues\":" << col.sapIqCardinality->distinctValues;

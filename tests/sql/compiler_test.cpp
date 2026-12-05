@@ -274,6 +274,30 @@ void auroraDsqlIndexesAndReads() {
   CHECK(dumpAST(*read).find("\"checkAtCommit\":true") != std::string::npos);
   CHECK(dumpModel(*read).find("\"checkAtCommit\":true") != std::string::npos);
 }
+void auroraDsqlColumnStorageAndFacets() {
+  LanguageOptions options;
+  options.extension = SqlExtension::AuroraDsql;
+  const auto compiled = compile(Dialect::PostgreSQL, R"sql(
+    CREATE TABLE app.jobs (id UUID STORAGE PLAIN, label TEXT STORAGE EXTERNAL, price NUMERIC);
+    ALTER TABLE app.jobs ADD COLUMN discount DECIMAL;
+    SELECT price, discount, CAST(9.5 AS NUMERIC) FROM app.jobs;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  const auto &table = *compiled->model.at(roots.front() - 1).ddl;
+  const auto &storage = table.definitions.at(1).auroraDsqlStorage;
+  CHECK(storage && storage->mode == AuroraDsqlStorageMode::External);
+  CHECK(compiled->source.slice(storage->origin) == "STORAGE EXTERNAL");
+  const auto &read = compiled->model.at(roots.back() - 1);
+  const auto columnType = [&](std::size_t i) -> const SqlType & {
+    return compiled->model.types.get(read.expressions.at(read.projections.at(i).expression).sqlType);
+  };
+  CHECK(columnType(0).precision == 18 && columnType(0).scale == 6);
+  CHECK(columnType(1).precision == 18 && columnType(1).scale == 6);
+  CHECK(!columnType(2).precision && !columnType(2).scale);
+  CHECK(dumpAST(*compiled).find("\"auroraDsqlStorage\":{\"mode\":\"EXTERNAL\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"auroraDsqlStorage\":{\"mode\":\"EXTERNAL\"") != std::string::npos);
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11454,6 +11478,7 @@ int main() {
       {"Athena external tables preserve Hive types, storage and lexer mode", athenaExternalTables},
       {"Athena partition maintenance preserves operations and known keys", athenaPartitionMaintenance},
       {"Aurora DSQL indexes retain job output and optimistic row-read semantics", auroraDsqlIndexesAndReads},
+      {"Aurora DSQL columns retain storage mode and physical numeric facets", auroraDsqlColumnStorageAndFacets},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

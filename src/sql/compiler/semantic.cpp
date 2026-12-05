@@ -2433,7 +2433,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
       c.options.extension == SqlExtension::PolarDbX) validateShardLayouts(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
-  if (c.options.extension == SqlExtension::AuroraDsql) validateAuroraDsqlIndexes(c);
+  if (c.options.extension == SqlExtension::AuroraDsql) validateAuroraDsqlStorage(c);
   if (c.dialect == Dialect::Flink) validateFlinkLayouts(c);
   if (c.dialect == Dialect::Ydb) validateYdbNumericLiterals(c);
   if (c.dialect == Dialect::Cassandra) validateCqlSemantics(c);

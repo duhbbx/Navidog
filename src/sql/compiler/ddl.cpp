@@ -770,6 +770,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       ((!ddlGrammar().sqlite && !allowMissingType) || (nameToken() && !(allowMissingType && visibilityAhead()))))
     col.type = typeSpec();
   validateColumnType(col.type);
+  columnTypeOptions(col);
   if (postgresForeign) col.postgresForeignOptions = postgresForeignOptions(false);
   if (context_.dialect==Dialect::MySQL && col.type.name.size()==1 &&
       !col.type.name.front().quoted && col.type.arguments.empty() &&

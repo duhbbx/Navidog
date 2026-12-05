@@ -75,7 +75,7 @@ void validateSynapseLayout(Compilation &, const ModelStatement &, const TableDef
 void validateGreenplumTable(Compilation &, const ModelStatement &);
 TypeResolution resolveSapIqType(const BasicTypeSpec<std::vector<std::string>> &, TypeUse);
 void validateSapIqIndex(Compilation &, const ModelStatement &);
-void validateAuroraDsqlIndexes(Compilation &);
+void validateAuroraDsqlStorage(Compilation &);
 void validateYellowbrickLayout(Compilation &, ModelStatement &, TableDefinition);
 void validateYellowbrickPartitions(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);
@@ -684,6 +684,7 @@ protected:
   virtual void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) {}
   virtual bool takeGlobalIndexPrefix(DdlSyntax &) { return false; }
   virtual bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
+  virtual void columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &) {}
   virtual bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool supportsGeneratedIdentity() const;

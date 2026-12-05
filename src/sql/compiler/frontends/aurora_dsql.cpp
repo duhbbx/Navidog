@@ -49,20 +49,89 @@ void AuroraDsqlParser::validateDialectStatement(const Statement &statement) {
   }
 }
 
-void validateAuroraDsqlIndexes(Compilation &c) {
+void AuroraDsqlParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &column) {
+  if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("STORAGE");
+  if (!eat("STORAGE")) return;
+  const auto start = previous().range.begin;
+  using Mode = AuroraDsqlStorageMode;
+  static constexpr std::pair<std::string_view, Mode> modes[]{
+      {"PLAIN", Mode::Plain}, {"EXTERNAL", Mode::External}, {"EXTENDED", Mode::Extended},
+      {"MAIN", Mode::Main}, {"DEFAULT", Mode::Default}};
+  for (const auto &[keyword, mode] : modes) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back(keyword);
+    if (eat(keyword)) {
+      column.auroraDsqlStorage = AuroraDsqlColumnStorage{mode, {start, previous().range.end}};
+      return;
+    }
+  }
+  fail("expected PLAIN, EXTERNAL, EXTENDED, MAIN or DEFAULT storage mode");
+}
+
+namespace {
+
+std::string typeName(const SqlType &type) {
+  return asciiUpper(type.opaqueName.empty() ? type.flavor : type.opaqueName.back());
+}
+
+bool onlyRuntimeStorage(const SqlType &type) {
+  return type.arrayDimensions || (type.opaqueName.size() <= 1 && typeName(type) == "INET") ||
+      (type.opaqueName.size() == 2 && type.opaqueName.front() == "pg_catalog" && typeName(type) == "INET");
+}
+
+bool fixedLengthStorage(const SqlType &type) {
+  switch (type.family) {
+  case TypeFamily::Integer:
+  case TypeFamily::Floating:
+  case TypeFamily::Boolean:
+  case TypeFamily::Date:
+  case TypeFamily::Time:
+  case TypeFamily::Timestamp:
+  case TypeFamily::Interval:
+    return true;
+  default:
+    return typeName(type) == "UUID";
+  }
+}
+
+bool supportsIndexKey(const SqlType &type) {
+  const auto name = typeName(type);
+  return !onlyRuntimeStorage(type) && type.family != TypeFamily::Interval && type.family != TypeFamily::Bytes &&
+      !(type.family == TypeFamily::Time && type.timeZone == TimeZoneKind::With) &&
+      name != "JSON" && name != "JSONB" && name != "BYTEA";
+}
+
+} // namespace
+
+void validateAuroraDsqlStorage(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
-    if (!query.ddl || !query.ddl->auroraDsqlAsync) continue;
-    for (const auto &key : query.ddl->keys) {
-      const auto &expression = query.expressions.at(key.expression);
-      const auto &type = c.model.types.get(expression.sqlType);
-      const auto name = type.opaqueName.empty() ? asciiUpper(type.flavor) : asciiUpper(type.opaqueName.back());
-      if (type.arrayDimensions || type.family == TypeFamily::Interval || type.family == TypeFamily::Bytes ||
-          (type.family == TypeFamily::Time && type.timeZone == TimeZoneKind::With) ||
-          name == "JSON" || name == "JSONB" || name == "INET" || name == "BYTEA")
-        c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
-                 "type is not supported as an Aurora DSQL index key");
-    }
+    if (!query.ddl) continue;
+    const auto &ddl = *query.ddl;
+    if (ddl.object == ObjectKind::Index && ddl.auroraDsqlAsync)
+      for (const auto &key : ddl.keys) {
+        const auto &expression = query.expressions.at(key.expression);
+        if (!supportsIndexKey(c.model.types.get(expression.sqlType)))
+          c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                   "type is not supported as an Aurora DSQL index key");
+      }
+    if (ddl.object != ObjectKind::Table || query.kind == StatementKind::Drop) continue;
+    const auto validateColumn = [&](const auto &column) {
+      const auto resolved = resolveDeclaredType(column.type, c.model.sourceProfile());
+      if (!resolved.error.empty()) return;
+      const auto &type = resolved.type;
+      if (onlyRuntimeStorage(type))
+        c.report(DiagnosticCode::InvalidQueryShape, column.type.origin,
+                 "Aurora DSQL supports this type at query runtime only; it cannot be stored in a table column");
+      if (column.auroraDsqlStorage && fixedLengthStorage(type) && !onlyRuntimeStorage(type)) {
+        const auto mode = column.auroraDsqlStorage->mode;
+        if (mode != AuroraDsqlStorageMode::Plain && mode != AuroraDsqlStorageMode::Default)
+          c.report(DiagnosticCode::InvalidQueryShape, column.auroraDsqlStorage->origin,
+                   "Aurora DSQL fixed-length types require PLAIN storage");
+      }
+    };
+    for (const auto &column : ddl.definitions) validateColumn(column);
+    for (const auto &action : ddl.actions)
+      if (action.column) validateColumn(*action.column);
   }
 }
 

@@ -282,6 +282,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.identity = col.identity;
     out.sqlAnywhereNumbering = col.sqlAnywhereNumbering;
     out.sapIqCardinality = col.sapIqCardinality;
+    out.auroraDsqlStorage = col.auroraDsqlStorage;
     out.ksqlColumn = col.ksqlColumn;
     out.autoRandom = col.autoRandom;
     out.stored = col.stored;

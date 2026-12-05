@@ -2769,6 +2769,12 @@ struct SapIqCardinality {
   SourceRange origin;
 };
 
+enum class AuroraDsqlStorageMode { Plain, External, Extended, Main, Default };
+struct AuroraDsqlColumnStorage {
+  AuroraDsqlStorageMode mode;
+  SourceRange origin;
+};
+
 template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
@@ -2796,6 +2802,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<PinotColumnSyntax> pinot;
   std::optional<SqlAnywhereNumbering> sqlAnywhereNumbering;
   std::optional<SapIqCardinality> sapIqCardinality;
+  std::optional<AuroraDsqlColumnStorage> auroraDsqlStorage;
   std::optional<KsqlColumn> ksqlColumn;
   std::optional<MppColumnEncoding> mppEncoding;
   std::optional<FireboltColumnCompression> fireboltCompression;
