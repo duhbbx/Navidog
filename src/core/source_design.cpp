@@ -18,6 +18,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QVersionNumber>
+#include <QUuid>
 #include <algorithm>
 #include <stdexcept>
 namespace navidog {
@@ -610,6 +611,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if(node.kind=="sequence")return applySequenceChanges(p,before,node,sql,remove,cancel);
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return applyTriggerChanges(p,before,node,sql,remove,cancel);
     SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool transaction=false,dropped=false,commitAttempted=false,ddlAttempted=false,created=false;QStringList grants;auto connection=original;
+    const bool replaceTdSqlView = p.driver == K::TdSql && node.kind == "view" && before.exists && !remove;
+    QString stagedViewDrop;
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
@@ -641,13 +644,13 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (clickHouseMaterializedView && before.exists)
                 statement = clickHouseMaterializedViewAlterSql(p, node, QString::fromUtf8(definition), before.sql);
             else
-                statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView);
+                statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !replaceTdSqlView && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView);
         }
         if(node.kind=="view" && before.exists && !remove)statement=viewAlterStatement(original,statement,before.sql);
         if(original.driver==K::YugabyteDb && before.exists && !remove && isRoutineObject(node.kind) && pgParameterDeclarations(statement)!=pgParameterDeclarations(before.sql))
             fail("YugabyteDB 已有例程需保留参数名称、类型和模式；请新建重载后再迁移调用。定义未提交。此数据库默认不支持事务块内回滚 DDL。");
         if (polarView || polarXView || greatSqlView || (greatSqlRoutine && before.exists)) connection.advanced.initialSql.clear();
-        if (p.driver == K::Dolt) {
+        if (p.driver == K::Dolt || p.driver == K::TdSql) {
             if (isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象");
             if (!node.database.isEmpty()) connection.database = node.database;
             connection.advanced.initialSql.clear();
@@ -718,8 +721,20 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         QStringList triggers;if(p.driver==K::SQLite && before.exists && !remove){auto list=checked(*db,"SELECT sql FROM "+quoteIdentifier(node.schema.isEmpty()?QString("main"):node.schema,p.driver)+".sqlite_schema WHERE type='trigger' AND tbl_name="+literal(node.object,p.driver)+" AND sql IS NOT NULL ORDER BY name",cancel,{4096,4*1024*1024,1048576});if(list.truncated || list.cellTruncated)fail("视图触发器超过完整读取上限，已取消修改");for(auto row:list.rows)triggers<<row[0].toString();}
         if(mysql(p.driver) && before.exists && isRoutineObject(node.kind) && !remove){try{grants=mysqlGrants(*db,p,node,cancel);}catch(const std::exception& e){fail("无法完整读取例程授权，已取消重建以保留原授权："+QString::fromUtf8(e.what()));}checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancel);}
         if(node.kind=="trigger" && before.exists && !remove){restoreMysqlTriggerContext(*db,before,cancel);statement=mysqlTriggerRecreateSql(statement,p,before.creationContext);}
+        if (replaceTdSqlView) {
+            auto stage = node;
+            stage.object = "navidog_view_" + QUuid::createUuid().toString(QUuid::Id128);
+            stage.name = stage.object;
+            checked(*db,rewriteSourceTarget(statement,p,stage),cancel);
+            stagedViewDrop = sourceDropSql(p,stage);
+            checked(*db,stagedViewDrop,cancel);
+            stagedViewDrop.clear();
+            const auto fresh = readSourceDefinition(*db,original,before.node,cancel);
+            if (fresh.sql != before.sql || fresh.creationContext != before.creationContext)
+                fail("对象在验证新定义期间发生变化，请重新读取后再保存。");
+        }
         ddlAttempted=true;
-        if(remove || (before.exists && (p.driver==K::SQLite || (mysql(p.driver) && !replaceGreatSql && (isRoutineObject(node.kind) || node.kind=="trigger"))))){checked(*db,sourceDropSql(original,before.node),cancel);dropped=true;}
+        if(remove || (before.exists && (replaceTdSqlView || p.driver==K::SQLite || (mysql(p.driver) && !replaceGreatSql && (isRoutineObject(node.kind) || node.kind=="trigger"))))){checked(*db,sourceDropSql(original,before.node),cancel);dropped=true;}
         if(!remove){checked(*db,statement,cancel);created=true;for(auto trigger:triggers)checked(*db,trigger,cancel);for(auto grant:grants)checked(*db,grant,cancel);}
         auto actualNode=node;if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail("未能完整读取新建例程参数签名："+r.error);actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT pg_get_function_identity_arguments("+actualNode.key+")",cancel);actualNode.detail=r.rows[0][0].toString();}}}
         if(transaction){commitAttempted=true;transact(TransactionAction::Commit,cancel);transaction=false;}out.applied=true;out.deleted=remove;out.definition.node=actualNode;out.definition.exists=!remove;
@@ -727,6 +742,15 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     }catch(const std::exception& e){out.error=QString::fromUtf8(e.what());out.cancelled=cancel->load();if(transaction && db){try{auto rollback=db->transaction(TransactionAction::Rollback,cancellation());if(rollback.cancelled || !rollback.error.isEmpty())fail("回滚失败");out.rolledBack=!commitAttempted;out.partial=commitAttempted;}catch(...){db.reset();out.rolledBack=!commitAttempted;out.partial=commitAttempted;}}
         if(dropped && !transaction && !out.rolledBack && before.exists && !remove && mysql(p.driver)){try{if(!db || !db->healthy())db=connectDatabase(connection);checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancellation());if(created)checked(*db,sourceDropSql(p,node),cancellation());if(node.kind=="trigger")restoreMysqlTriggerContext(*db,before,cancellation());checked(*db,node.kind=="trigger"?mysqlTriggerRecreateSql(before.sql,p,before.creationContext):before.sql,cancellation());for(auto grant:grants)checked(*db,grant,cancellation());out.restored=true;}catch(const std::exception& restore){out.warning="恢复原对象失败："+QString::fromUtf8(restore.what());out.partial=true;}}
         else out.partial=!out.rolledBack && (commitAttempted || dropped || ((original.driver==K::YugabyteDb || original.driver==K::GreatSql) && created) || (ddlAttempted && !transaction && (cancel->load() || (db && !db->healthy()))));
+        if (!stagedViewDrop.isEmpty()) {
+            try {
+                if (!db || !db->healthy()) db = connectDatabase(connection);
+                checked(*db,stagedViewDrop,cancellation());
+            } catch (const std::exception&) {
+                out.partial = true;
+                out.warning += "无法清理用于验证定义的临时视图。请检查：" + stagedViewDrop;
+            }
+        }
         if(ddlAttempted && !transaction && isSourceRelation(node.kind) && before.exists && !remove && !out.rolledBack && !out.restored) {
             try {
                 if(!db || !db->healthy())db=connectDatabase(connection);

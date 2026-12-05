@@ -848,7 +848,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     const auto db = node.database.isEmpty() ? profile.database.toLower() : node.database.toLower();
     auto scopeNode = node;
     scopeNode.database = db;
-    if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind == K::TiDB || kind == K::PolarDbX || kind == K::Dolt) &&
+    if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind == K::TiDB || kind == K::PolarDbX || kind == K::Dolt || kind == K::TdSql) &&
          isSystemCatalogNode(kind, scopeNode)) ||
         ((usesNativePostgres(kind) || kind == K::OpenGauss) &&
             (schema.startsWith("pg_") || schema == "information_schema")) ||

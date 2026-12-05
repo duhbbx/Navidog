@@ -310,7 +310,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
                     fail("无法验证会话 SQL 模式。");
             read(db,"SET SESSION sql_mode="+literal(normalized),cancel);
         }
-        if (change.scope==S::Schema && permissionAction(change.action)) {
+        if (p.driver != DatabaseKind::TdSql && change.scope==S::Schema && permissionAction(change.action)) {
             const auto settings=read(db,"SHOW VARIABLES WHERE Variable_name='partial_revokes'",cancel);
             mysqlLiteral=settings.rows.value(0).value(1).toString().compare("ON",Qt::CaseInsensitive)==0;
         }

@@ -1,5 +1,6 @@
 #include "navidog/bulk_tables.hpp"
 #include "dolt_catalog.hpp"
+#include "navidog/tdsql_table.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/document_commands.hpp"
 #include "table_design_internal.hpp"
@@ -163,8 +164,9 @@ QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, Catalog
     QVector<CatalogNode> tables;
     for (auto node:out) {
         if (node.kind!="table" && node.kind!="cassandraTable" && node.kind!="streamTable") continue;
-        if (node.object.isEmpty() || systemScope(node.schema,k) || systemScope(node.database,k)) continue;
         if (node.database.isEmpty()) node.database=scope.database;
+        if (node.object.isEmpty() || systemScope(node.schema,k) || systemScope(node.database,k) ||
+            ((k == K::Dolt || k == K::TdSql) && isSystemCatalogNode(k,node))) continue;
         auto key=tableKey(node,k);
         if (seen.contains(key)) continue;
         seen.insert(key);
@@ -205,7 +207,7 @@ QString foreignKeySql(K k) {
 QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const QVector<CatalogNode>& targets,const Cancellation& cancel) {
     const auto k=p.driver;
     QVector<BulkReference> out;
-    if (noForeignKeys(k) || targets.isEmpty()) return out;
+    if (noForeignKeys(k) || k == K::TdSql || targets.isEmpty()) return out;
     const auto sql=foreignKeySql(k);
     if (!sql.isEmpty()) {
         QSet<QString> names;
@@ -377,6 +379,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     else if (nativePg || (k==K::DuckDb && internal.isEmpty())) out.transaction="BEGIN";
     else if (oracle(k) && action==A::DeleteRows) out.transaction="JDBC_TX";
     else if (k==K::Dolt && action==A::DeleteRows) out.transaction="START TRANSACTION";
+    else if (k==K::TdSql && action==A::DeleteRows) out.transaction="BEGIN";
     else if (isMySqlFamily(k) && action==A::DeleteRows && k!=K::TiDB) {
         const bool innodb=std::all_of(in.tables.cbegin(),in.tables.cend(),[](const auto& node) {
             return node.tableProperties.value("ENGINE").toString().compare("InnoDB",Qt::CaseInsensitive)==0;
@@ -497,6 +500,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         else {
             sql="DELETE FROM "+QString(nativePg?"ONLY ":"")+qualified[i];
             if (k==K::BigQuery || isSpanner(k)) sql+=" WHERE TRUE";
+            if (k==K::TdSql) sql+=" WHERE 1=1";
         }
         add(sql,{out.tables[i]});
     }
@@ -515,6 +519,8 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
         const auto target=targetProfile(p,scope);
         db=connectDatabase(target);
         if (p.driver == K::Dolt) prepareDoltWrite(*db,target.database,task.cancel);
+        if (p.driver == K::TdSql && approved.action == A::DeleteRows && !tdSqlSupportsDistributedTransactions(*db))
+            design::fail("批量清空需要提供分布式事务的 TDSQL MySQL 5.7 或以上版本。");
         auto verify=[&] {
             const auto fresh=planBulkTables(target,inspect(*db,target,scope,task.cancel),approved.action);
             if (fresh.statements!=approved.statements || fresh.tables!=approved.tables || fresh.notes!=approved.notes ||

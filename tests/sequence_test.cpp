@@ -247,6 +247,12 @@ class SequenceTest final : public QObject {
                 continue;
             }
             auto values = sequenceParameterDefaults(p, before);
+            if (p.driver == DatabaseKind::TdSql) {
+                values["nextValue"] = "200";
+                const auto next = sequenceParameterSql(p,before,n,values);
+                QCOMPARE(next,"SELECT TDSQL_SETVAL(" + sequenceQualifiedName(p,n) + ", 200, 0);");
+                continue;
+            }
             if (isSpanner(p.driver))
                 values = {{"skip_range_min", "10"}, {"skip_range_max", "20"}};
             else if (before.creationContext["maxValueOnly"].toBool())

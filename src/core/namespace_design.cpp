@@ -229,8 +229,8 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
     if (kind == NamespaceKind::Database &&
         (profile.driver == DatabaseKind::OceanBase || profile.driver == DatabaseKind::PolarDbMySql ||
          profile.driver == DatabaseKind::PolarDbX || profile.driver == DatabaseKind::PolarDbXStandard ||
-         profile.driver == DatabaseKind::GreatSql)) {
-        require(!QStringList{"mysql","sys","information_schema","performance_schema","oceanbase","__recyclebin","__cdc__","__meta_db__"}
+         profile.driver == DatabaseKind::GreatSql || profile.driver == DatabaseKind::TdSql)) {
+        require(!QStringList{"mysql","sys","information_schema","performance_schema","oceanbase","__recyclebin","__cdc__","__meta_db__","sysdb","__tencentdb__"}
                  .contains(name,Qt::CaseInsensitive), "此入口只删除用户数据库。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
     }
@@ -287,7 +287,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         if (profile.driver == DatabaseKind::DuckDb || profile.driver == DatabaseKind::OceanBase ||
             profile.driver == DatabaseKind::PolarDbMySql || profile.driver == DatabaseKind::PolarDbX ||
             profile.driver == DatabaseKind::PolarDbXStandard || profile.driver == DatabaseKind::GreatSql ||
-            profile.driver == DatabaseKind::Dolt)
+            profile.driver == DatabaseKind::Dolt || profile.driver == DatabaseKind::TdSql)
             administration.advanced.initialSql.clear();
         if(kind==NamespaceKind::Database) {
             if(profile.driver==DatabaseKind::SQLServer)administration.database="master";

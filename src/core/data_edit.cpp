@@ -4,6 +4,7 @@
 #include "navidog/namespace_design.hpp"
 #include "navidog/query_data_source.hpp"
 #include "dolt_catalog.hpp"
+#include "navidog/tdsql_table.hpp"
 #include "navidog/sql.hpp"
 #include <algorithm>
 #include <QCryptographicHash>
@@ -665,6 +666,11 @@ QString mysqlEditRestriction(Database& db, const ConnectionProfile& profile, con
             return "仅普通持久表支持事务编辑";
         return {};
     }
+    if (profile.driver == K::TdSql) {
+        if (isSystemCatalogNode(profile.driver,table)) return "系统表仅供查看。";
+        if (!tdSqlSupportsDistributedTransactions(db))
+            return "事务编辑需要 TDSQL MySQL 5.7 或以上版本。";
+    }
     if (profile.driver == K::PolarDbX) {
         const auto catalog = readPolarDbXRelations(db,schema,cancel);
         if (catalog.cancelled || cancel->load()) fail("已停止");
@@ -1220,7 +1226,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
-            p.driver == K::PolarDbXStandard || p.driver == K::GreatSql) connection.advanced.initialSql.clear();
+            p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql)
+            connection.advanced.initialSql.clear();
         if (p.driver == K::Dolt) {
             connection.database = schema.node.tableProperties.value("doltWorkingBranch").toString();
             if (!connection.database.contains('/')) fail("请重新加载数据以确认 Dolt 分支。");
@@ -1256,7 +1263,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (p.driver == K::OpenGauss)
                 check(*db, "LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE NOWAIT", {}, cancel);
         } else {
-            if (isMySqlFamily(p.driver) && p.driver != K::PolarDbX && p.driver != K::Dolt) {
+            if (isMySqlFamily(p.driver) && p.driver != K::PolarDbX && p.driver != K::Dolt && p.driver != K::TdSql) {
                 check(*db, p.driver == K::OceanBase ? "SET SESSION ob_trx_lock_timeout=5000000"
                                                     : "SET SESSION innodb_lock_wait_timeout=5", {}, cancel);
                 if (p.driver != K::TiDB)
@@ -1266,6 +1273,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             else {
                 const QString begin = p.driver == K::SQLite ? "BEGIN IMMEDIATE"
                     : p.driver == K::TiDB ? "BEGIN PESSIMISTIC"
+                    : p.driver == K::TdSql ? "BEGIN"
                     : isMySqlFamily(p.driver) ? "START TRANSACTION"
                     : (p.driver == K::DuckDb || isDistributedPostgres(p.driver)) ? "BEGIN"
                     : "BEGIN ISOLATION LEVEL READ COMMITTED";
@@ -1287,6 +1295,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (p.driver == K::Dolt) scopedNode.database = connection.database;
         const auto currentSchema = readTableDefinition(*db, p, scopedNode, cancel, false);
         if (currentSchema.columns != schema.columns ||
+            (p.driver == K::TdSql && (currentSchema.tdSqlShardKey != schema.tdSqlShardKey ||
+                                     currentSchema.tdSqlLayout != schema.tdSqlLayout)) ||
             (p.driver == K::DuckDb && currentSchema.node.database != schema.node.database))
             fail("表结构已改变，请重新加载后编辑");
         const auto cols=names(schema,p.driver);qint64 bytes=0;
@@ -1319,6 +1329,21 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 ? QString(" OUTPUT %1 INTO #navidog_edit_rows").arg(writes + 1) : QString{};
             if(change.state==DataRowState::Inserted) {
                 QStringList fields,values;for(int index:touched){fields<<cols[index];values<<bindColumn(args,change.values[index],p.driver,schema.columns[index]);}
+                if (p.driver == K::TdSql && !schema.tdSqlShardKey.isEmpty()) {
+                    const auto key = dataColumn(schema,schema.tdSqlShardKey);
+                    const auto& field = schema.columns[key];
+                    if (!touched.contains(key)) {
+                        if (!field.autoIncrement) fail("新增记录必须填写分表键。");
+                        fields << cols[key];
+                        values << "NULL";
+                    } else if (isNull(change.values[key]) && !field.autoIncrement)
+                        fail("分表键不能为 NULL。");
+                }
+                if (p.driver == K::TdSql && fields.isEmpty()) {
+                    const auto key = primaryKeyColumns(schema).front();
+                    fields << cols[key];
+                    values << "DEFAULT";
+                }
                 if (fields.isEmpty() && (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2)) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];
@@ -1338,6 +1363,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     sql += " (" + fields.join(", ") + ")" + output + " VALUES (" + values.join(", ") + ")";
             } else if(change.state==DataRowState::Modified) {
                 if(touched.isEmpty())continue;QStringList fields;for(int index:touched)fields<<cols[index]+" = "+bindColumn(args,change.values[index],p.driver,schema.columns[index]);
+                if (p.driver == K::TdSql && !schema.tdSqlShardKey.isEmpty() &&
+                    touched.contains(dataColumn(schema,schema.tdSqlShardKey)))
+                    fail("TDSQL 分表键不能更新。");
                 sql="UPDATE "+table+" SET "+fields.join(", ")+output+" WHERE "+keyWhere(schema,change.original,args,p.driver);
             } else if(change.state==DataRowState::Deleted)sql="DELETE FROM "+table+output+" WHERE "+keyWhere(schema,change.original,args,p.driver);
             else fail("行状态无效");

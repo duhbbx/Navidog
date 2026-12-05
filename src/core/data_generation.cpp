@@ -697,7 +697,11 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         if (field.omitted && !task.generation.preview && !column.nullable && column.defaultExpression.isEmpty() &&
             !readOnlyColumn(column) && !sqliteRowId(table, column, driver))
             fail("非空字段没有数据库默认值，请指定生成规则：" + column.name);
-        if (!field.omitted) {
+        const bool routesInsert = driver == K::TdSql && column.name == table.tdSqlShardKey;
+        if (routesInsert && field.omitted && !column.autoIncrement && !task.generation.preview)
+            fail("请为非自增的 TDSQL 分表键配置生成规则：" + column.name);
+        // The proxy needs an explicit NULL to route an auto-increment shard key.
+        if (!field.omitted || (routesInsert && column.autoIncrement)) {
             insertColumns << quoteIdentifier(column.name, driver);
             insertIndices << int(fields.size());
         }
@@ -809,7 +813,13 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     elapsed.start();
     const auto flush = [&] {
         if (tuples.isEmpty()) return;
-        if (insertIndices.isEmpty())
+        if (insertIndices.isEmpty() && driver == K::TdSql) {
+            const auto column = std::find_if(table.columns.cbegin(),table.columns.cend(),[](const auto& candidate) {
+                return candidate.generatedExpression.isEmpty() && candidate.generation.isEmpty();
+            });
+            if (column == table.columns.cend()) fail("无法确定可使用默认值的 TDSQL 字段。");
+            execute(db,prefix + " (" + quoteIdentifier(column->name,driver) + ") VALUES (DEFAULT)",cancel);
+        } else if (insertIndices.isEmpty())
             execute(db, prefix + (isMySqlFamily(driver) ? " () VALUES ()" : " DEFAULT VALUES"), cancel);
         else
             execute(db, header + tuples.join(", "), cancel, {}, arguments);

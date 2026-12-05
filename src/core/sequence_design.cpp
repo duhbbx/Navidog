@@ -608,7 +608,7 @@ bool supportsSequences(const ConnectionProfile &p) {
 }
 bool supportsSequenceAlter(K k) {
     return supportsSequences(k) && k != K::DuckDb && k != K::Databend &&
-           k != K::Phoenix && k != K::TdSql && k != K::Doltgres &&
+           k != K::Phoenix && k != K::Doltgres &&
            k != K::Derby && k != K::PolarDbXStandard;
 }
 bool supportsSequenceRename(K k) {
@@ -1085,6 +1085,8 @@ SourceDefinition readSequenceDefinition(Database &db,
     // not infer an increment or reset a sequence from a current value.
     if (options(p, editParams, true).isEmpty() && !isSpanner(p.driver))
         edit += "\n  -- 在此填写要修改的序列参数";
+    if (p.driver == K::TdSql)
+        edit = "SELECT TDSQL_SETVAL(" + sequenceQualifiedName(p,n) + ", /* 下一值 */ , 0)";
     const bool alterSupported =
         supportsSequenceAlter(p.driver) &&
         (p.driver != K::PolarDbX || params["sequenceType"] != "TIME");
@@ -1179,6 +1181,17 @@ QString sequenceChangeSql(const ConnectionProfile &p,
             fail("序列尚未创建");
         return sequenceDropSql(p, n);
     }
+    if (before.exists && p.driver == K::TdSql) {
+        const auto prefix = "SELECT TDSQL_SETVAL(" + sequenceQualifiedName(p,n) + ", ";
+        const auto statement = sql.trimmed();
+        static const QRegularExpression nextValue(R"(^([+-]?[0-9]{1,20}), 0\);$)");
+        const auto match = nextValue.match(statement.mid(prefix.size()));
+        bool valid = false;
+        const auto value = match.captured(1).toLongLong(&valid);
+        if (!statement.startsWith(prefix) || !valid || value == 0)
+            fail("请用参数表单填写下一值。TDSQL 设置失败时返回 0，无法确认下一值为 0。");
+        return prefix + QString::number(value) + ", 0);";
+    }
     if (before.exists && !supportsSequenceAlter(p.driver))
         fail("此数据库不支持 ALTER SEQUENCE；可查看属性、导出定义或删除序列");
     if (before.exists && p.driver == K::PolarDbX &&
@@ -1238,7 +1251,14 @@ SourceDesignResult applySequenceChanges(Database &db,
                 fail("序列参数已被其他会话修改，请重新读取后核对");
         }
         attempted = true;
-        read(db, statement, cancel, 1);
+        const auto result = read(db, statement, cancel, 1);
+        if (p.driver == K::TdSql && before.exists && !remove) {
+            bool valid = false;
+            const auto value = result.rows.value(0).value(0).toLongLong(&valid);
+            const auto requested = statement.section(',',-2,-2).trimmed().toLongLong();
+            if (result.rows.size() != 1 || !valid || !value || value != requested)
+                fail("TDSQL 未推进序列。下一值需要大于当前值。");
+        }
         out.applied = true;
         out.deleted = remove;
         out.definition.node = n;
@@ -1313,6 +1333,10 @@ sequenceParameterFields(const ConnectionProfile &p,
         fields << SequenceParameterField{key, label, std::move(choices),
                                          std::move(hint)};
     };
+    if (p.driver == K::TdSql && before.exists) {
+        add("nextValue","下一值",{},"仅接受大于当前值的非零整数");
+        return fields;
+    }
     if (isSpanner(p.driver)) {
         if (!before.exists)
             add("start_with_counter", "计数器起点", {},
@@ -1478,6 +1502,14 @@ QString sequenceParameterSql(const ConnectionProfile &p,
         if ((!min.isEmpty() && compareSequenceIntegers(start, min) < 0) ||
             (!max.isEmpty() && compareSequenceIntegers(start, max) > 0))
             fail("起始值必须位于最小值和最大值之间");
+    }
+    if (p.driver == K::TdSql && before.exists) {
+        const auto value = selected["nextValue"].toString();
+        if ((!min.isEmpty() && compareSequenceIntegers(value,min) < 0) ||
+            (!max.isEmpty() && compareSequenceIntegers(value,max) > 0))
+            fail("下一值必须位于序列的最小值和最大值之间。");
+        return sequenceChangeSql(p,before,n,
+            "SELECT TDSQL_SETVAL(" + sequenceQualifiedName(p,n) + ", " + value + ", 0);",false);
     }
     QString sql;
     if (isSpanner(p.driver)) {

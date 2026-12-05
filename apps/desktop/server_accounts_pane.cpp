@@ -478,7 +478,7 @@ void ServerAccountsPane::updateActions() {
     type_->setEnabled(!busy_);
     external_->setEnabled(loaded_ && !busy_);
     for (auto pair:{std::pair{newUser_,P::User},{newRole_,P::Role}}) {
-        const bool available=accountActionAvailable(engine_,A::Create,Principal{{},{},pair.second,{},false});
+        const bool available=accountActionAvailable(engine_,A::Create,Principal{{},{},pair.second,{},false},previewProfile_.driver);
         pair.first->setVisible(available);
         pair.first->setEnabled(canWrite && available);
     }

@@ -3,6 +3,7 @@
 #include "navidog/object_management.hpp"
 #include "data_generation_internal.hpp"
 #include "dolt_catalog.hpp"
+#include "navidog/tdsql_table.hpp"
 #include "navidog/database.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/namespace_design.hpp"
@@ -38,7 +39,7 @@ bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(k
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
 bool typedMySqlTableFiles(K kind) {
     return kind == K::TiDB || kind == K::OceanBase || kind == K::PolarDbMySql || kind == K::PolarDbX ||
-           kind == K::PolarDbXStandard || kind == K::GreatSql || kind == K::Dolt;
+           kind == K::PolarDbXStandard || kind == K::GreatSql || kind == K::Dolt || kind == K::TdSql;
 }
 bool csvBinaryField(const QString& type, K kind) {
     if (typedMySqlTableFiles(kind) && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
@@ -100,7 +101,7 @@ QueryResult checked(Database& db,const QString& sql,const Cancellation& cancel,Q
 }
 QString rewriteCreate(const QString& ddl,const QString& newName,K k,bool index=false,const QString& newTable={}) {
     auto bytes=ddl.toUtf8();auto lexed=sql::lex(std::string_view(bytes.constData(),bytes.size()),
-        k == K::PolarDbX ? sql::Dialect::MySQL : sql::Dialect::SQLite);
+        (k == K::PolarDbX || k == K::TdSql) ? sql::Dialect::MySQL : sql::Dialect::SQLite);
     if(!lexed.diagnostics.empty())fail("原始建表 SQL 无法读取");
     auto tokens=lexed.tokens;
     tokens.erase(std::remove_if(tokens.begin(),tokens.end(),[](auto t){return t.kind==sql::TokenKind::Comment;}),tokens.end());
@@ -113,7 +114,7 @@ QString rewriteCreate(const QString& ddl,const QString& newName,K k,bool index=f
     int end=pos;if(end+2<int(tokens.size()) && word(end+1)==".")end+=2;
     auto begin=tokens[pos].begin,finish=tokens[end].end;
     if (!index) {
-        const auto prefix = k == K::PolarDbX ? QString("CREATE TABLE ") : QString::fromUtf8(bytes.left(begin));
+        const auto prefix = k == K::PolarDbX || k == K::TdSql ? QString("CREATE TABLE ") : QString::fromUtf8(bytes.left(begin));
         return prefix + quoteIdentifier(newName,k) + QString::fromUtf8(bytes.mid(finish));
     }
     int on=end+1;if(on+2>=int(tokens.size()) || word(on).compare("ON",Qt::CaseInsensitive))fail("索引定义无法读取");
@@ -133,7 +134,7 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
         return statements;
     }
     if(mysql(p.driver)) {
-        if (!destination.isEmpty() && p.driver != K::PolarDbX)
+        if (!destination.isEmpty() && p.driver != K::PolarDbX && p.driver != K::TdSql)
             return {"CREATE TABLE " + tableQualifiedName(p,target) + " LIKE " + tableQualifiedName(p,node)};
         const auto result = checked(db,"SHOW CREATE TABLE " + tableQualifiedName(p,node),cancel);
         const auto ddl = result.rows.value(0).value(1).toString();
@@ -270,6 +271,7 @@ bool supportsTableAction(K k,A a) {
         copiesCatalogTable(k);
     if(a==A::ExportSql)return k==K::SQLite || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
     if (k == K::Dolt && (a == A::Check || a == A::Repair || a == A::Optimize)) return false;
+    if (k == K::TdSql && a == A::Repair) return false;
     if (k == K::TiDB && (a == A::Repair || a == A::Optimize)) return false;
     if (k == K::OceanBase && a == A::Check) return false;
     if ((k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbX) && a == A::Repair) return false;
@@ -286,8 +288,8 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("请选择 Cassandra 或 ScyllaDB 的普通用户表。");
     const bool preview = task.action == A::GenerateData && task.generation.preview;
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
-    if(p.driver == K::Dolt && p.http.enabled)
-        fail("Dolt 表工具需要直连或 SSH 会话。");
+    if((p.driver == K::Dolt || p.driver == K::TdSql) && p.http.enabled)
+        fail("此数据库的表工具需要直连或 SSH 会话。");
     if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver)) && tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
         fail("不能通过此菜单修改系统表。");
@@ -315,7 +317,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::Drop:
         return task.cascade ? catalogObjectChangeSql(p, task.node, CatalogObjectChange::DropCascade)
                             : "DROP TABLE "+table;
-    case A::DeleteRows:return "DELETE FROM "+table;
+    case A::DeleteRows:return "DELETE FROM "+table+(k==K::TdSql ? " WHERE 1=1" : "");
     case A::Truncate:return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(navidog::usesNativePostgres(k)?" RESTART IDENTITY":"");
     case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table;
     case A::Analyze:
@@ -342,6 +344,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                              const GenerationProgress& progress, const TaskProgressCallback& backgroundProgress) {
     TableTaskResult out;std::unique_ptr<Database> db;bool transaction=false,created=false,committing=false,irreversibleStarted=false;CatalogNode destination=task.node;destination.object=destination.name=task.targetName;
     QString destinationIdentity;
+    QStringList maintainedShards;
     const auto a=task.action;
     try {
         auto sql=tableTaskSql(p,task);
@@ -356,7 +359,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         const bool exactMySqlFiles = typedMySqlTableFiles(p.driver);
         const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
             p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard ||
-            p.driver == K::GreatSql || p.driver == K::Dolt;
+            p.driver == K::GreatSql || p.driver == K::Dolt || p.driver == K::TdSql;
         const bool damengCascade = p.driver == K::Dameng && a == A::Drop && task.cascade;
         if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || exactMySqlFiles)) ||
             (exactMySqlFiles && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
@@ -364,7 +367,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             (p.driver == K::Dameng && a == A::Analyze)) connection.advanced.initialSql.clear();
         if (p.driver == K::PolarDbX && (a == A::CopyStructure || a == A::CopyData))
             connection.database = task.node.database;
-        if (p.driver == K::Dolt) {
+        if (p.driver == K::Dolt || p.driver == K::TdSql) {
             if (!task.node.database.isEmpty()) connection.database = task.node.database;
             connection.advanced.initialSql.clear();
         }
@@ -374,6 +377,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             connection.database = task.node.schema;
         }
         db = connectDatabase(connection);
+        const bool needsDistributedTransaction = a == A::CopyData || a == A::DeleteRows || a == A::ImportCsv ||
+            (a == A::GenerateData && !task.generation.preview);
+        if (p.driver == K::TdSql && needsDistributedTransaction && !tdSqlSupportsDistributedTransactions(*db))
+            fail("此操作需要提供分布式事务的 TDSQL MySQL 5.7 或以上版本。");
         if (p.driver == K::Dolt && tableActionWrites(a) &&
             !(a == A::GenerateData && task.generation.preview))
             prepareDoltWrite(*db,connection.database,cancel);
@@ -398,7 +405,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         auto begin=[&]{
             if (p.driver == K::PolarDbX) run("SET SESSION TRANSACTION_POLICY='TSO'");
             if (usesTableTransaction(p.driver)) changeTransaction(TransactionAction::Begin);
-            else if(p.driver!=K::Oracle)run(mysql(p.driver)?"START TRANSACTION":p.driver==K::SQLServer?"BEGIN TRANSACTION":"BEGIN");
+            else if(p.driver!=K::Oracle)
+                run(mysql(p.driver) && p.driver != K::TdSql ? "START TRANSACTION" :
+                    p.driver==K::SQLServer ? "BEGIN TRANSACTION" : "BEGIN");
             transaction=true;
         };
         auto commit=[&]{
@@ -439,7 +448,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     run("BEGIN IMMEDIATE");
                     transaction = true;
                 } else {
-                    if (mysql(p.driver)) {
+                    if (mysql(p.driver) && p.driver != K::TdSql) {
                         run("SET SESSION foreign_key_checks = 1");
                         run("SET SESSION time_zone = '+00:00'");
                     }
@@ -474,7 +483,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 const bool firstStatement = !created;
                 created = true;
                 if (firstStatement && guardedCopy)
-                    destinationIdentity = queryEditTableIdentity(*db, destination, cancel, p.driver);
+                    try {
+                        destinationIdentity = queryEditTableIdentity(*db, destination, cancel, p.driver);
+                    } catch (const std::exception&) {
+                        // A restricted TDSQL account may copy tables but cannot read physical IDs.
+                        if (p.driver != K::TdSql || cancel->load()) throw;
+                    }
             }
             if(a==A::CopyData) {
                 if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
@@ -655,7 +669,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 run("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
             }
             if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
-            if (exactMySqlFiles && !tiDb && p.driver != K::PolarDbX && p.driver != K::Dolt)
+            if (exactMySqlFiles && !tiDb && p.driver != K::PolarDbX && p.driver != K::Dolt && p.driver != K::TdSql)
                 run("SET SESSION foreign_key_checks=1");
             if (bound) begin();
             if (p.driver == K::Oracle) run("LOCK TABLE " + tableQualifiedName(p, task.node) + " IN ROW EXCLUSIVE MODE NOWAIT");
@@ -672,6 +686,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     fail("CSV 包含不可直接导入的字段：" + name);
                 columns<<*found;names<<quoteIdentifier(name,p.driver);
             }
+            if (p.driver == K::TdSql && !schema.tdSqlShardKey.isEmpty() && !seen.contains(schema.tdSqlShardKey))
+                fail("CSV 表头必须包含 TDSQL 分表键。");
             if (p.driver == K::Dolt && queryEditTableIdentity(*db,task.node,cancel,p.driver).isEmpty())
                 fail("仅可向 Dolt 可写分支的普通表导入。");
             if(mysql(p.driver) && p.driver != K::Dolt) {auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));if(engine.rows.isEmpty() || engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive))fail("CSV 整批导入目前要求 InnoDB 事务表");}
@@ -713,7 +729,37 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if(a==A::Truncate && (p.driver==K::SQLite || navidog::usesNativePostgres(p.driver)))begin();
             if(a==A::BuildBI){auto schema=readTableDefinition(*db,p,task.node,cancel,false);if(std::none_of(schema.columns.begin(),schema.columns.end(),[&](auto c){return c.name==task.dimension;}))fail("分组字段不存在");}
             if(tableActionWrites(a) && !transaction)irreversibleStarted=true;
-            out.result=run(sql);out.rows=out.result.affectedRows;
+            if (p.driver == K::TdSql && (a == A::Analyze || a == A::Check || a == A::Optimize)) {
+                const auto source = readTableDefinition(*db,p,task.node,cancel,false);
+                if (source.tdSqlLayout.isEmpty()) fail("无法确认需维护的 TDSQL 用户表。");
+                if (source.tdSqlLayout == "single") {
+                    out.result = run("/*shardkey_hash:0*/" + sql);
+                } else {
+                    const auto shards = readTdSqlSets(*db,cancel);
+                    for (const auto& shard : shards) {
+                        auto result = run("/*sets:" + shard + "*/" + sql);
+                        const auto type = result.columns.indexOf("Msg_type");
+                        const auto message = result.columns.indexOf("Msg_text");
+                        if (type >= 0 && message >= 0)
+                            for (const auto& row : result.rows)
+                                if (row.value(type).toString().compare("error",Qt::CaseInsensitive) == 0)
+                                    fail(shard + " · " + row.value(message).toString());
+                        maintainedShards << shard;
+                        auto columns = result.columns;
+                        columns << "分片";
+                        if (out.result.columns.isEmpty()) out.result.columns = columns;
+                        if (columns != out.result.columns)
+                            fail("各分片返回了不同的维护结果列。");
+                        for (auto& row : result.rows) {
+                            row << shard;
+                            out.result.rows << row;
+                        }
+                    }
+                }
+            } else {
+                out.result=run(sql);
+            }
+            out.rows=out.result.affectedRows;
             if(mysql(p.driver) && (a==A::Check || a==A::Analyze || a==A::Optimize || a==A::Repair)){int type=out.result.columns.indexOf("Msg_type"),message=out.result.columns.indexOf("Msg_text");if(type>=0 && message>=0)for(auto row:out.result.rows)if(row[type].toString().compare("error",Qt::CaseInsensitive)==0)fail(row[message].toString());}
             if(a==A::Truncate && p.driver==K::SQLite){auto exists=run("SELECT count(*) FROM sqlite_schema WHERE name='sqlite_sequence'");if(exists.rows[0][0].toInt())run("DELETE FROM sqlite_sequence WHERE name="+literal(task.node.object,p.driver));}
             commit();out.applied=true;if(a==A::CountRows && !out.result.rows.isEmpty())out.rows=out.result.rows[0][0].toLongLong();out.report=tableActionName(a)+QString("完成，%1 行。").arg(out.rows);if(a==A::Check || a==A::Analyze || a==A::Optimize || a==A::Repair || a==A::GrantPrivileges)out.report=tableActionName(a)+"完成。请查看数据库返回的信息。";if(a==A::Truncate)out.report="已完成截断操作。";if(a==A::BuildBI){out.rows=out.result.rows.size();out.report=QString("已统计 %1 个分组。").arg(out.rows);}
@@ -731,7 +777,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
             p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard ||
-            p.driver == K::GreatSql || p.driver == K::Dolt;
+            p.driver == K::GreatSql || p.driver == K::Dolt || p.driver == K::TdSql;
         if (created && db && guardedCopy && !out.commitUnknown && !destinationIdentity.isEmpty()) {
             try {
                 if (queryEditTableIdentity(*db, destination, cancellation(), p.driver) == destinationIdentity) {
@@ -744,7 +790,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             catch (...) {}
         }
         out.partial = (created && guardedCopy) ||
-            ((created || (irreversibleStarted && a == A::DeleteRows)) && !out.rolledBack);
+            ((created || (irreversibleStarted && a == A::DeleteRows)) && !out.rolledBack) ||
+            (!maintainedShards.isEmpty() && tableActionWrites(a));
+        if (!maintainedShards.isEmpty())
+            out.report = "已完成维护的分片：" + maintainedShards.join("、");
     }
     return out;
 }

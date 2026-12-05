@@ -206,8 +206,12 @@ QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QS
             if (!profile.ssl.tlsVersions.isEmpty()) args << "--tls-version=" + profile.ssl.tlsVersions;
             if (!profile.ssl.ciphers.isEmpty()) args << "--ssl-cipher=" + profile.ssl.ciphers;
         }
-        args << "--single-transaction" << "--quick" << "--events" << "--routines" << "--triggers"
-             << "--no-tablespaces" << "--skip-add-drop-table" << "--skip-add-drop-trigger" << "--hex-blob";
+        args << "--single-transaction" << "--quick" << "--no-tablespaces" << "--skip-add-drop-table" << "--hex-blob";
+        if (profile.driver == DatabaseKind::TdSql)
+            args << "--complete-insert" << "--column-statistics=0" << "--skip-lock-tables" << "--skip-add-locks"
+                 << "--skip-triggers";
+        else
+            args << "--events" << "--routines" << "--triggers" << "--skip-add-drop-trigger";
         if (!maria) args << "--set-gtid-purged=OFF";
         if (!withData) args << "--no-data";
         args << "--" << profile.database;

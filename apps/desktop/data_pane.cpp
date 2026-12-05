@@ -541,7 +541,8 @@ Qt::ItemFlags DataGridModel::flags(const QModelIndex& i)const {
         navidog::canModifyCqlDataRow(schema, row.original);
     const bool canEdit = (editable && state != State::Deleted) ||
         (canInsertCqlRow && state == State::Inserted) || modifyCql;
-    if (canEdit && column.protectedReason.isEmpty() && column.generatedExpression.isEmpty())
+    const bool fixedShardKey = state != State::Inserted && column.name == schema.tdSqlShardKey;
+    if (canEdit && !fixedShardKey && column.protectedReason.isEmpty() && column.generatedExpression.isEmpty())
         flags |= Qt::ItemIsEditable;
     return flags;
 }

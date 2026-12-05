@@ -27,7 +27,7 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     case K::OpenGauss: case K::GaussDb: case K::Vastbase: case K::GBase8c:
     case K::MogDb: case K::IvorySql:
         return K::PostgreSQL;
-    case K::CustomMySql: case K::GoldenDb: case K::TdSql:
+    case K::CustomMySql: case K::GoldenDb:
         return K::MySQL;
     case K::Dameng: case K::YashanDb:
         return K::Oracle;

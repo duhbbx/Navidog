@@ -12,6 +12,9 @@
 #include "navidog/result_filter.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/debugger.hpp"
+#include "navidog/bulk_tables.hpp"
+#include "navidog/sequence_design.hpp"
+#include "navidog/tdsql_table.hpp"
 #include "../src/core/dolt_catalog.hpp"
 #include "navidog/query_data_source.hpp"
 #include "navidog/namespace_design.hpp"
@@ -41,6 +44,7 @@ public:
     QString distributedTableDdl;
     QString currentDatabase = "sample", branch = "main", head = "head", workingTable = "table";
     bool dolt() const { return version.contains("Dolt"); }
+    bool tdSql() const { return version.contains("TDSQL"); }
     bool showMaterialized = false;
     bool tiDb() const { return version.contains("TiDB"); }
     bool oceanBase() const { return version.contains("OceanBase"); }
@@ -111,6 +115,11 @@ public:
                 sql.startsWith("SELECT EVENT_NAME FROM"))
                 return {};
         }
+        if (tdSql() && sql == "/*proxy*/show status") {
+            auto result = mockRows({{"cluster","group_1"},{"set","set_a,set_b"}});
+            result.columns = {"status_name","value"};
+            return result;
+        }
         if (sql.startsWith("SHOW CREATE TABLE ")) {
             QString ddl = temporary ? "CREATE TEMPORARY TABLE items (id INT PRIMARY KEY)" :
                 "CREATE TABLE items (id INT PRIMARY KEY) ENGINE=InnoDB";
@@ -121,6 +130,7 @@ public:
             if (oceanBase() && !temporary)
                 ddl = "CREATE TABLE `items` (`id` INT NOT NULL, PRIMARY KEY (`id`), "
                       "CONSTRAINT `positive` CHECK ((`id` > 0)) NOT ENFORCED) TABLESPACE `storage`";
+            if (tdSql()) ddl += " SHARDKEY=id";
             auto result = mockRows({{"items",ddl}});
             result.columns = {"Table","Create Table"};
             return result;
@@ -147,6 +157,10 @@ public:
             return mockRows({{head,workingTable}});
         if (args != QVector<QVariant>{"sample","items"})
             throw std::runtime_error("MySQL fixture lookup escaped its scope");
+        if (tdSql() && sql.startsWith("/*sets:set_a*/SELECT @@server_uuid"))
+            return mockRows({{"instance_a",id}});
+        if (tdSql() && sql.startsWith("/*sets:set_b*/SELECT @@server_uuid"))
+            return mockRows({{"instance_b",tablet}});
         if (oceanBase() && sql.contains("DBA_OB_TABLE_LOCATIONS"))
             return canReadIdentity ? mockRows({{1002,tenant,"1733010000.000010",id,tablet},
                                                {1002,tenant,"1733010000.000010",id,tablet+1}})
@@ -525,6 +539,90 @@ private slots:
                  QString("GRANT SELECT, INDEX ON `sample_dev`.* TO `sample`@`localhost`"));
         account.privilegesOn.scope = MySqlPrivilegeScope::Global;
         QVERIFY_EXCEPTION_THROWN(previewMySqlAccountChange(profile.driver,account,false),std::runtime_error);
+    }
+    void tdSqlCacheRequiresAllShardedPhysicalTables() {
+        using K = DatabaseKind;
+        ConnectionProfile profile;
+        profile.driver = K::TdSql;
+        profile.database = "sample";
+        MySqlCatalog db;
+        db.version = "8.0.30-TDSQL";
+        QueryResult snapshot;
+        snapshot.columns = {"id"};
+        snapshot.rows = {{1}};
+        const auto cancel = cancellation();
+        const auto cached = queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(cached && cached->editableSnapshot);
+        const auto& definition = cached->editableSnapshot->table;
+        QCOMPARE(definition.tdSqlShardKey,QString("id"));
+        const auto hash = definition.node.tableProperties.value("queryEditIdentity").toString();
+        QCOMPARE(tdSqlTableIdentity(db,definition.node,cancel),hash);
+        ++db.tablet;
+        QVERIFY(tdSqlTableIdentity(db,definition.node,cancel) != hash);
+        db.id = 0;
+        QVERIFY(tdSqlTableIdentity(db,definition.node,cancel).isEmpty());
+    }
+    void tdSqlDesignUsesShardKeysAndExplicitWhereClauses() {
+        using K = DatabaseKind;
+        ConnectionProfile profile;
+        profile.driver = K::TdSql;
+        profile.database = "sample";
+        const auto routing = tdSqlTableRouting(
+            "CREATE TABLE `items` (`ID` INT PRIMARY KEY, `text` TEXT COMMENT 'SHARDKEY=noshardkey') SHARDKEY=`ID`");
+        QCOMPARE(routing.layout,QString("hash"));
+        QCOMPARE(routing.key,QString("ID"));
+        QCOMPARE(tdSqlTableRouting("CREATE TABLE t (id INT) SHARDKEY=noshardkey_allset").layout,QString("broadcast"));
+        QCOMPARE(tdSqlTableRouting("CREATE TABLE t (id INT) TDSQL_DISTRIBUTED BY RANGE(id) "
+                                   "(s1 VALUES LESS THAN (10))").key,QString("id"));
+        TableDefinition definition;
+        definition.node.kind = "table";
+        definition.node.database = profile.database;
+        definition.node.object = "items";
+        definition.tdSqlLayout = routing.layout;
+        definition.tdSqlShardKey = routing.key;
+        TableColumn column;
+        column.name = "ID";
+        column.type = "INT";
+        column.nullable = false;
+        column.primaryKey = 1;
+        definition.columns << column;
+        QVERIFY(createTableSql(profile,definition).endsWith(" SHARDKEY=`ID`"));
+        const auto reloaded = tableDefinitionFromJson(tableDefinitionJson(definition));
+        QCOMPARE(reloaded.tdSqlLayout,definition.tdSqlLayout);
+        QCOMPARE(reloaded.tdSqlShardKey,definition.tdSqlShardKey);
+        auto invalid = definition;
+        invalid.columns.front().primaryKey = 0;
+        QVERIFY_EXCEPTION_THROWN(createTableSql(profile,invalid),std::runtime_error);
+        TableTask task;
+        task.action = TableAction::DeleteRows;
+        task.node = definition.node;
+        QCOMPARE(tableTaskSql(profile,task),QString("DELETE FROM `sample`.`items` WHERE 1=1"));
+        BulkTableInventory inventory;
+        inventory.tables << definition.node;
+        const auto plan = planBulkTables(profile,inventory,BulkTableAction::DeleteRows);
+        QVERIFY(plan.blockers.isEmpty());
+        QCOMPARE(plan.transaction,QString("BEGIN"));
+        QCOMPARE(plan.statements,QStringList{tableTaskSql(profile,task)});
+        QVERIFY(!supportsSourceDesign(profile.driver,"trigger"));
+        QVERIFY(!supportsSourceDesign(profile.driver,"procedure"));
+        QVERIFY(!supportsNativeMySqlRoutineCall(profile.driver));
+        QCOMPARE(tablespaceFamily(profile.driver),TablespaceFamily::Unsupported);
+    }
+    void tdSqlSequenceCanAdvanceWithoutRecreating() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::TdSql;
+        profile.database = "sample";
+        SourceDefinition sequence;
+        sequence.exists = true;
+        sequence.node.kind = "sequence";
+        sequence.node.database = profile.database;
+        sequence.node.object = "numbers";
+        sequence.creationContext["parameters"] = QJsonObject{{"min","1"},{"max","5000"}};
+        const auto sql = sequenceParameterSql(profile,sequence,sequence.node,{{"nextValue","100"}});
+        QCOMPARE(sql,QString("SELECT TDSQL_SETVAL(`sample`.`numbers`, 100, 0);"));
+        QVERIFY_EXCEPTION_THROWN(sequenceParameterSql(profile,sequence,sequence.node,{{"nextValue","0"}}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(sequenceParameterSql(profile,sequence,sequence.node,{{"nextValue","6000"}}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(sequenceChangeSql(profile,sequence,sequence.node,sql+" SELECT 1;",false),std::runtime_error);
     }
     void doltCachedEditingPinsTheWritableRevision() {
         using K = DatabaseKind;

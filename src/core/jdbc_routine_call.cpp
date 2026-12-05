@@ -280,7 +280,7 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
 }
 
 bool supportsNativeMySqlRoutineCall(DatabaseKind kind) {
-    return isMySqlFamily(kind) && kind != DatabaseKind::TiDB;
+    return isMySqlFamily(kind) && kind != DatabaseKind::TiDB && kind != DatabaseKind::TdSql;
 }
 
 QString mysqlRoutineCallSql(DatabaseKind kind,const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& args) {

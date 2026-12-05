@@ -1290,7 +1290,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     if(n.kind=="view" && supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
     if (n.kind == "table") {
       folder("indexes", "索引");
-      folder("foreignKeys", "外键");
+      if (p.driver != DatabaseKind::TdSql) folder("foreignKeys", "外键");
       if(supportsSourceDesign(p.driver,"trigger"))folder("triggers", "触发器");
       folder("checks", "检查");
     }

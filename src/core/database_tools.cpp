@@ -147,7 +147,8 @@ bool isSystemSchema(K driver, const QString& schema) {
 bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
     if (search_detail::isSystemDatabase(driver, node.database) || isSystemSchema(driver, node.schema))
         return true;
-    if (driver == K::Dolt && node.object.startsWith("dolt_", Qt::CaseInsensitive))
+    if (driver == K::Dolt && node.kind != "database" &&
+        node.object.startsWith("dolt_", Qt::CaseInsensitive))
         return true;
     if (driver == K::SQLite) {
         return node.object.startsWith("sqlite_", Qt::CaseInsensitive) ||
@@ -165,6 +166,7 @@ namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
     if (driver == K::Dolt && name == "dolt_cluster") return true;
+    if (driver == K::TdSql && (name == "sysdb" || name == "__tencentdb__" || name == "__recyclebin")) return true;
     if (driver == K::TiDB && (name == "metrics_schema" || name == "inspection_schema"))
         return true;
     if (driver == K::OceanBase && (name == "oceanbase" || name == "__recyclebin"))
@@ -317,6 +319,8 @@ QString alterDatabaseSql(const ConnectionProfile& profile, const CatalogNode& no
                          const DatabaseProperties& properties) {
     require(!profile.readOnly && supportsDatabaseEdit(profile.driver), "此连接不能修改数据库属性");
     require(node.kind == "database", "请选择数据库节点");
+    if (profile.driver == K::TdSql)
+        require(!isSystemCatalogNode(profile.driver,node), "此入口只修改用户数据库。");
     if (profile.driver == K::SQLite) {
         require(properties.userVersion >= 0, "用户版本必须是非负整数");
         return "PRAGMA main.user_version = " + QString::number(properties.userVersion) + ";";
@@ -409,7 +413,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     // Only request a driver-enforced read-only session where one is supported.
     // Other adapters execute the fixed catalog/SELECT queries with the account's permissions.
     target.readOnly = profile.readOnly || isFileDatabase(profile.driver) ||
-        (isMySqlFamily(profile.driver) && profile.driver != K::Dolt) || usesNativePostgres(profile.driver);
+        (isMySqlFamily(profile.driver) && profile.driver != K::Dolt && profile.driver != K::TdSql) ||
+        usesNativePostgres(profile.driver);
     target.advanced.initialSql.clear();
     target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
     const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
@@ -731,7 +736,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
 DatabaseDictionary loadDatabaseDictionary(const ConnectionProfile& profile, const QString& schema,
                                           const Cancellation& cancel) {
     auto target = profile;
-    target.readOnly = profile.readOnly || profile.driver != K::Dolt;
+    target.readOnly = profile.readOnly || (profile.driver != K::Dolt && profile.driver != K::TdSql);
     target.advanced.initialSql.clear();
     auto db = connectDatabase(target);
     auto tables = inventory(*db, target, schema, true, cancel);
