@@ -1,0 +1,104 @@
+catalog commerce <<CATALOG
+CREATE TABLE sales.orders (id BIGINT NOT NULL);
+CREATE TABLE "West".orders (id BIGINT NOT NULL);
+CATALOG
+
+case session-schema-resolves-table-names valid catalog=commerce <<SQL_END
+SET CURRENT SCHEMA = sales;
+SELECT id FROM orders;
+SQL_END
+
+case case-sensitive-session-schema valid catalog=commerce <<SQL_END
+SET SCHEMA 'West';
+SELECT id FROM orders;
+SQL_END
+
+case path-does-not-replace-current-schema valid catalog=commerce <<SQL_END
+SET SCHEMA sales;
+SET CURRENT PATH = SYSTEM PATH, "West";
+SELECT id FROM orders;
+SQL_END
+
+case invalid-schema-name-in-selected-namespace semantic-error UnknownTable catalog=commerce <<SQL_END
+SET SCHEMA WEST;
+SELECT id FROM orders;
+SQL_END
+
+case isolation-session-reset-after-rollback valid catalog=commerce <<SQL_END
+SET CURRENT ISOLATION TO READ COMMITTED;
+SELECT id FROM sales.orders;
+ROLLBACK WORK;
+SET ISOLATION RESET;
+SELECT id FROM sales.orders WITH RR;
+SQL_END
+
+case special-register-types-valid valid <<SQL_END
+VALUES CURRENT SCHEMA, CURRENT SQLID, CURRENT SERVER, CURRENT MEMBER,
+  CURRENT ISOLATION, CURRENT PATH, SESSION_USER, CURRENT DATE, CURRENT TIMESTAMP(12);
+SQL_END
+
+case timestamp-minimum-precision valid <<SQL_END
+VALUES CURRENT TIMESTAMP(0);
+SQL_END
+
+case timestamp-precision-above-range syntax-error <<SQL_END
+VALUES CURRENT TIMESTAMP(13);
+SQL_END
+
+case timestamp-precision-cannot-be-parameterized syntax-error <<SQL_END
+VALUES CURRENT TIMESTAMP(?);
+SQL_END
+
+case timestamp-precision-is-integer syntax-error <<SQL_END
+VALUES CURRENT TIMESTAMP(2.5);
+SQL_END
+
+case current-date-is-not-a-function syntax-error <<SQL_END
+VALUES CURRENT DATE();
+SQL_END
+
+case explicit-lock-timeout-before-lock valid catalog=commerce <<SQL_END
+SET CURRENT LOCK TIMEOUT 30;
+LOCK TABLE sales.orders IN EXCLUSIVE MODE;
+VALUES CURRENT LOCK TIMEOUT;
+SQL_END
+
+case lock-timeouts-at-numeric-limits valid <<SQL_END
+SET CURRENT LOCK TIMEOUT = WAIT -1;
+SET LOCK TIMEOUT WAIT +32767;
+SET LOCK TIMEOUT 0;
+SQL_END
+
+case wait-not-wait-and-database-default valid <<SQL_END
+SET CURRENT LOCK TIMEOUT = WAIT;
+SET CURRENT LOCK TIMEOUT = NOT WAIT;
+SET CURRENT LOCK TIMEOUT NULL;
+SQL_END
+
+case informix-compatible-lock-mode valid <<SQL_END
+SET LOCK MODE TO WAIT 45;
+SQL_END
+
+case lock-timeout-host-variable valid <<SQL_END
+SET CURRENT LOCK TIMEOUT = :lock_seconds;
+SQL_END
+
+case rejects-negative-lock-timeout syntax-error InvalidQueryShape <<SQL_END
+SET LOCK TIMEOUT WAIT -2;
+SQL_END
+
+case rejects-lock-timeout-above-32767 syntax-error InvalidQueryShape <<SQL_END
+SET CURRENT LOCK TIMEOUT 32768;
+SQL_END
+
+case rejects-fractional-timeout syntax-error InvalidQueryShape <<SQL_END
+SET CURRENT LOCK TIMEOUT 1.5;
+SQL_END
+
+case timeout-requires-a-value syntax-error ExpectedToken <<SQL_END
+SET CURRENT LOCK TIMEOUT =;
+SQL_END
+
+case timeout-register-is-not-a-function syntax-error <<SQL_END
+VALUES CURRENT LOCK TIMEOUT();
+SQL_END

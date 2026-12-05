@@ -1,0 +1,89 @@
+case native-loop-batch-with-a-declaration script-valid <<SQL
+DECLARE @n int = 4, @total int = 0
+WHILE @n > 0
+BEGIN
+  SET @n -= 1;
+  IF @n = 2 CONTINUE;
+  SET @total += @n;
+  IF @n = 1 BREAK;
+END;
+SELECT @total AS total;
+SQL
+
+case native-if-with-nested-query script-valid <<SQL
+DECLARE @flag int = 1;
+IF EXISTS (SELECT 1 WHERE @flag=1)
+  SELECT CASE WHEN @flag=1 THEN 33 ELSE 44 END AS chosen
+ELSE
+  SELECT 55 AS chosen;
+SQL
+
+case native-catch-batch-keeps-declared-locals script-valid <<SQL
+BEGIN TRY
+  DECLARE @error_number int = 50011;
+  THROW @error_number, N'sample', 1;
+END TRY
+BEGIN CATCH
+  SELECT @error_number AS supplied, ERROR_NUMBER() AS actual;
+END CATCH;
+SQL
+
+case separate-go-batches-own-their-declarations script-valid <<SQL
+DECLARE @n int = 1;
+IF @n = 1 SELECT @n AS n;
+GO
+DECLARE @n int = 2;
+WHILE @n > 0 BREAK;
+SELECT @n AS n;
+GO
+SQL
+
+case batch-continue-outside-loop script-error InvalidQueryShape <<SQL
+SELECT 1;
+CONTINUE;
+SQL
+
+case local-declaration-group-is-not-visible-to-its-own-initializers script-error InvalidQueryShape <<SQL
+DECLARE @a int = 1, @b int = @a + 1;
+IF @a = 1 SELECT @b;
+SQL
+
+case control-batch-does-not-see-locals-before-go script-error InvalidQueryShape <<SQL
+DECLARE @old_value int = 1;
+IF @old_value > 0 SELECT @old_value;
+GO
+IF @old_value > 0 SELECT @old_value;
+SQL
+
+case batch-throw-without-active-catch script-error InvalidQueryShape <<SQL
+BEGIN TRY
+  THROW;
+END TRY
+BEGIN CATCH
+  SELECT ERROR_NUMBER();
+END CATCH;
+SQL
+
+case ordinary-transaction-is-still-a-transaction script-valid <<SQL
+BEGIN TRANSACTION;
+SELECT 1;
+ROLLBACK TRANSACTION;
+SQL
+
+case ddl-existence-guard-is-still-a-ddl-clause script-valid <<SQL
+DROP TABLE IF EXISTS dbo.scratch;
+SELECT 1;
+SQL
+
+case catch-can-rollback-a-native-transaction script-valid <<SQL
+BEGIN TRY
+  BEGIN TRANSACTION;
+  SAVE TRANSACTION sample_save;
+  IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION sample_save;
+  COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+  IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+  THROW;
+END CATCH;
+SQL

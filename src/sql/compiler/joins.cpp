@@ -116,7 +116,7 @@ bool Parser::postgresTableFunctionAhead() const {
 }
 bool Parser::postgresMultiUnnest(ExprId call) {
   auto &expression = context_.ast.mutableExpression(call);
-  if (context_.options.extension != SqlExtension::None || expression.kind != ExprKind::Call ||
+  if (!usesCoreSqlGrammar(context_.options.extension) || expression.kind != ExprKind::Call ||
       expression.name.size() != 1 || expression.operands.size() < 2 || expression.distinct ||
       expression.aggregateInputOrder || expression.withinGroup || expression.window) return false;
   const auto &part = expression.name.front();
@@ -244,7 +244,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
   if (lateralKeyword && !lateralDerived) noteReferencedName(NameCompletionKind::RowFunction);
   const bool json = at("JSON_TABLE") && at("(", 1);
   const bool pgJson = json && context_.dialect == Dialect::PostgreSQL &&
-                      context_.options.extension == SqlExtension::None;
+                      usesCoreSqlGrammar(context_.options.extension);
   if (json && !pgJson && (context_.dialect != Dialect::MySQL || s.kind != StatementKind::Select))
     fail("JSON_TABLE is unavailable in this statement or dialect", DiagnosticCode::UnsupportedSyntax);
   const auto function=postgresRowFunctionAhead();
@@ -337,7 +337,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
     if (apply && context_.dialect != Dialect::SQLServer && context_.dialect != Dialect::Oracle)
       fail("APPLY is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
     const bool pgJsonAhead = context_.dialect == Dialect::PostgreSQL &&
-        context_.options.extension == SqlExtension::None && at("JSON_TABLE") && at("(", 1);
+        usesCoreSqlGrammar(context_.options.extension) && at("JSON_TABLE") && at("(", 1);
     const bool genericPostgresAhead = pgJsonAhead || (postgresTableFunctionAhead() &&
         (s.kind != StatementKind::Select || postgresRowFunctionAhead() == PostgresRowFunction::None));
     if (lateral && !genericPostgresAhead && (s.kind != StatementKind::Select || natural ||
@@ -373,7 +373,9 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
     r.explicitLateral = lateralKeyword;
     r.fixedOrder = fixedOrder;
     r.comma = comma;
-    if (eat("ON")) {
+    const bool mergeOwnsOn = context_.dialect == Dialect::Db2 &&
+        s.kind == StatementKind::Merge && kind == JoinKind::Cross;
+    if (!mergeOwnsOn && eat("ON")) {
       if (apply || natural || (kind == JoinKind::Cross && !dmlGrammar().mysql && !sqlite))
         fail("ON is invalid on this join");
       r.condition = expression();

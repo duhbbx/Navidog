@@ -1,0 +1,88 @@
+catalog user_variable_probe <<DDL
+CREATE TABLE probe (id int, status int);
+DDL
+
+case expression-assignment valid version=8.4 <<SQL
+SELECT @last := 10;
+SQL
+
+case chains-bind-from-the-right valid <<SQL
+SELECT @first := @second := 7;
+SQL
+
+case assignment-is-accepted-as-an-operator-operand valid <<SQL
+SELECT 5 + @operand := 2;
+SQL
+
+case right-hand-side-includes-boolean-operators valid <<SQL
+SELECT 5 = @flag := 2 OR 1;
+SQL
+
+case assignment-can-appear-inside-a-function valid <<SQL
+SELECT COALESCE(@flag := NULL, @flag := 9);
+SQL
+
+case assignment-can-read-a-scalar-subquery valid <<SQL
+DO @saved := (SELECT 22);
+SQL
+
+case assignments-inside-subqueries valid <<SQL
+SELECT (SELECT @inner := 8);
+SQL
+
+case quoted-variable-name valid <<SQL
+SELECT @'two words' := 'note';
+SQL
+
+case assignment-in-update valid catalog=user_variable_probe <<SQL
+UPDATE probe SET status = (@changed := id + 10) WHERE id = 2;
+SQL
+
+case assignment-in-predicate-and-select-into valid catalog=user_variable_probe <<SQL
+SELECT 1 INTO @latest FROM probe WHERE (@written := id) = 2;
+SQL
+
+case system-variables-cannot-be-assigned-in-expressions syntax-error ExpectedToken <<SQL
+SELECT @@sql_mode := 'ANSI';
+SQL
+
+case assignment-target-cannot-be-parenthesized syntax-error ExpectedToken <<SQL
+SELECT (@written) := 1;
+SQL
+
+case ordinary-identifiers-cannot-be-expression-assignment-targets syntax-error ExpectedToken <<SQL
+SELECT id := 1 FROM probe;
+SQL
+
+case assignment-requires-a-scalar semantic-error InvalidQueryShape <<SQL
+SELECT @written := (1,2);
+SQL
+
+case view-definition-cannot-assign-variables semantic-error InvalidQueryShape <<SQL
+CREATE VIEW blocked_view AS SELECT @hidden := 1;
+SQL
+
+case column-default-cannot-assign-a-user-variable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE blocked_default (id INT DEFAULT (@written := 1));
+SQL
+
+case check-constraint-cannot-assign-a-user-variable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE blocked_check (id INT, CHECK ((@written := id) > 0));
+SQL
+
+case table-query-can-evaluate-variable-assignment valid <<SQL
+CREATE TABLE selected_values AS SELECT @written := 1 AS id;
+SQL
+
+case same-user-variable-can-be-read-without-writing valid <<SQL
+SELECT @written = 1;
+SQL
+
+case routine-mixed-local-return-and-session-assignment routine-valid <<SQL
+CREATE FUNCTION write_value() RETURNS INT DETERMINISTIC
+BEGIN
+  DECLARE amount INT DEFAULT 2;
+  DO @written := amount + 1;
+  RETURN amount;
+END;
+SQL

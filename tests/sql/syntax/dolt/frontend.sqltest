@@ -1,0 +1,46 @@
+catalog checkout <<SQL
+CREATE TABLE orders(id INT PRIMARY KEY, current_note VARCHAR(30));
+SQL
+
+case two-revisions valid catalog=checkout <<SQL
+SELECT old_order.note, new_order.current_note
+FROM orders AS OF 'HEAD~1' AS old_order
+JOIN orders AS OF 'HEAD' AS new_order ON new_order.id = old_order.id;
+SQL
+
+case old-table-can-be-absent-from-current-catalog valid catalog=checkout <<SQL
+SELECT h.old_column FROM removed_orders AS OF 'release-v1' h;
+SQL
+
+case timestamp-snapshot valid <<SQL
+SELECT id FROM orders AS OF TIMESTAMP('2020-01-01');
+SQL
+
+case cte-retains-current-definition valid catalog=checkout <<SQL
+WITH o AS (SELECT current_note FROM orders)
+SELECT current_note FROM o AS OF 'missing_ref';
+SQL
+
+case live-catalog-still-checked semantic-error UnknownColumn catalog=checkout <<SQL
+SELECT o.not_a_column FROM orders AS o;
+SQL
+
+case write-target-is-read-only semantic-error InvalidQueryShape <<SQL
+UPDATE orders AS OF 'HEAD' SET current_note = 'changed';
+SQL
+
+case missing-revision syntax-error <<SQL
+SELECT id FROM orders AS OF ;
+SQL
+
+case nowait-syntax valid <<SQL
+SELECT id FROM orders FOR UPDATE NOWAIT;
+SQL
+
+case legacy-share-syntax valid <<SQL
+SELECT id FROM orders LOCK IN SHARE MODE;
+SQL
+
+case no-for-share syntax-error <<SQL
+SELECT id FROM orders FOR SHARE;
+SQL

@@ -29,6 +29,7 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
   out.arguments=t.arguments;out.modifiers=t.modifiers;out.lengthSemantics=t.lengthSemantics;
   out.intervalType=t.intervalType;out.arrayDimensions=t.arrayDimensions;out.h2ArrayCardinalities=t.h2ArrayCardinalities;out.origin=t.origin;out.anchor=t.anchor;
   out.firebirdArrayBounds = t.firebirdArrayBounds;
+  out.firebirdLegacyFloatPrecision = t.firebirdLegacyFloatPrecision;
   if (t.sqlServerXml) {
     auto xml = std::make_shared<BasicSqlServerXmlType<std::vector<std::string>>>();
     xml->mode = t.sqlServerXml->mode;
@@ -162,6 +163,9 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.deferrable = k.deferrable;
     out.initiallyDeferred = k.initiallyDeferred;
     out.clustering = k.clustering;
+    out.sqlServerKeyDescending = k.sqlServerKeyDescending;
+    out.sqlServerHashBuckets = k.sqlServerHashBuckets;
+    out.sqlServerIgnoreDuplicateKeys = k.sqlServerIgnoreDuplicateKeys;
     out.yugabyteKeyOrder = k.yugabyteKeyOrder;
     if (const auto &syntax = k.postgres) {
       auto details = std::make_shared<BasicPgConstraintDetails<std::string>>();
@@ -414,6 +418,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     link->relation = qualified(in.postgresPartitionLink->relation);
     link->relationOrigin = in.postgresPartitionLink->relationOrigin;
     link->bounds = in.postgresPartitionLink->bounds;
+    link->polarSkipConstraintValidation = in.postgresPartitionLink->polarSkipConstraintValidation;
     if (link->bounds) {
       for (auto &datum : link->bounds->lower) datum.expression = id(datum.expression);
       for (auto &datum : link->bounds->upper) datum.expression = id(datum.expression);
@@ -463,6 +468,20 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.mysqlIndexVisibility = in.mysqlIndexVisibility;
   for (const auto &index : in.tableIndexes)
     out.tableIndexes.push_back(lowerTableIndex(index));
+  for (const auto &source : in.sqlServerLocalIndexes) {
+    auto &index = out.sqlServerLocalIndexes.emplace_back();
+    index.name = name(source.name);
+    index.clustering = source.clustering;
+    index.unique = source.unique;
+    index.explicitKeys = source.explicitKeys;
+    index.hashBuckets = source.hashBuckets;
+    index.inlineColumn = source.inlineColumn;
+    index.origin = source.origin;
+    index.nameOrigin = source.nameOrigin;
+    for (const auto &key : source.keys) index.keys.push_back({name(key.name), key.descending, key.origin});
+    for (const auto &column : source.included) index.included.push_back({name(column.name), {}, column.origin});
+  }
+  out.sqlServerMemoryOptimization = in.sqlServerMemoryOptimization;
   for (const auto &opt : in.sequenceOptions)
     out.sequenceOptions.push_back({opt.first, id(opt.second)});
   if (in.mariaDbSequenceType)
@@ -493,6 +512,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
   out.unlogged = in.unlogged;
   out.unique = in.unique;
   out.withNoData = in.withNoData;
+  out.timescaleContinuousAggregate = in.timescaleContinuousAggregate;
   out.purge = in.purge;
   out.truncateOnly = in.truncateOnly;
   out.truncateDescendants = in.truncateDescendants;
@@ -652,6 +672,8 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     for (auto column : source.sortColumns) layout.sortColumns.push_back(name(column));
   }
   out.distribution = in.distribution;
+  for (const auto &member : in.oceanBaseTableGroupMembers)
+    out.oceanBaseTableGroupMembers.push_back({qualified(member.table), member.origin});
   if (in.tiDbTtl) {
     const auto &source = *in.tiDbTtl;
     auto ttl = std::make_shared<BasicTiDbTtl<std::string>>();

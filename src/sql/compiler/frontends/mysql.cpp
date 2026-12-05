@@ -316,6 +316,29 @@ RowLockSyntax MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
   }
   return lock;
 }
+void DoltParser::lockingRead(SelectStatement &select) {
+  if (!at("FOR") && !at("LOCK")) return;
+  auto clause = rowLockPrefix(false, false);
+  if (!clause.legacyShare && eat("NOWAIT")) clause.wait = RowLockWait::NoWait;
+  else if (!clause.legacyShare && eat("SKIP")) {
+    expect("LOCKED");
+    clause.wait = RowLockWait::SkipLocked;
+  }
+  clause.origin.end = previous().range.end;
+  select.rowLocks.push_back(std::move(clause));
+}
+
+void DoltParser::tableRevision(TableSource &source, bool readable) {
+  if (!at("AS") || !at("OF", 1)) return;
+  if (!readable)
+    fail("Dolt history is read-only", DiagnosticCode::InvalidQueryShape);
+  const auto begin = take().range.begin;
+  expect("OF");
+  const auto revision = expression();
+  requireScalar(revision);
+  source.doltRevision = DoltTableRevision{revision, {begin, previous().range.end}};
+}
+
 void MySQLParser::lockingRead(SelectStatement &s) {
   using Wait = RowLockWaitGrammar;
   const auto grammar = rowLockGrammar(context_.dialect, context_.options);
@@ -329,8 +352,6 @@ void MySQLParser::lockingRead(SelectStatement &s) {
   do {
     if (nativeMySql && s.setOperation)
       fail("MySQL requires parentheses around a SELECT with row locks in a set operation");
-    if (nativeMySql && s.valuesQuery)
-      fail("MySQL row locking requires SELECT");
     if (oldMySql && at("FOR") && at("SHARE", 1)) requireEnhancedLock();
     if (oldMySql && at("FOR") && at("UPDATE", 1) && at("OF", 2)) requireEnhancedLock();
     auto lock = rowLockPrefix(grammar.share != Wait::Unavailable,
@@ -364,38 +385,102 @@ void MySQLParser::lockingRead(SelectStatement &s) {
     s.rowLocks.push_back(std::move(lock));
   } while (at("FOR") || at("LOCK"));
 }
+TriggerSyntax Parser::mySqlTriggerHeader(bool drop) {
+  TriggerSyntax trigger;
+  trigger.drop = drop;
+  expect("TRIGGER");
+  if (!drop && (context_.dialect == Dialect::MariaDB ||
+                (context_.dialect == Dialect::MySQL && context_.options.mySqlAtLeast(8, 0, 29))) &&
+      completionNameAhead())
+    nameCompletionProbe_->keywords.emplace_back("IF NOT EXISTS");
+  if (eat("IF")) {
+    const auto guard = previous().range;
+    if (!drop) {
+      if (context_.dialect == Dialect::MySQL && !context_.options.mySqlAtLeast(8, 0, 29)) {
+        context_.report(DiagnosticCode::UnsupportedVersion, guard, "CREATE TRIGGER IF NOT EXISTS requires MySQL 8.0.29");
+        throw ParseFailure{};
+      }
+      expect("NOT");
+    }
+    expect("EXISTS");
+    trigger.ifGuard = true;
+  }
+  trigger.name = qualifiedName();
+  if (trigger.name.size() > 2) fail("MySQL trigger names allow only a database qualifier");
+  if (drop) return trigger;
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"BEFORE", "AFTER"};
+  if (eat("BEFORE")) {
+    trigger.timing = TriggerTiming::Before;
+  } else {
+    expect("AFTER");
+    trigger.timing = TriggerTiming::After;
+  }
+  const auto event = [&] {
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"INSERT", "UPDATE", "DELETE"};
+    if (eat("INSERT")) return TriggerEvent::Insert;
+    if (eat("UPDATE")) return TriggerEvent::Update;
+    expect("DELETE");
+    return TriggerEvent::Delete;
+  };
+  trigger.event = event();
+  const bool maria = context_.dialect == Dialect::MariaDB;
+  const bool multiple = featureStatus(context_.dialect, context_.options, SqlFeature::MariaDbTriggerEvents) ==
+      FeatureStatus::Available;
+  const bool updateColumns = featureStatus(context_.dialect, context_.options, SqlFeature::MariaDbTriggerUpdateColumns) ==
+      FeatureStatus::Available;
+  while (maria && at("OR")) {
+    if (!multiple) fail("multiple trigger events require MariaDB 12.0", DiagnosticCode::UnsupportedVersion);
+    if (trigger.additionalEvents.size() >= context_.options.limits.columnsPerQuery)
+      fail("trigger event count exceeds budget", DiagnosticCode::ResourceLimit);
+    take();
+    trigger.additionalEvents.push_back(event());
+  }
+  const bool updates = trigger.eventMask() & triggerEventBit(TriggerEvent::Update);
+  if (completionNameAhead()) {
+    nameCompletionProbe_->keywords = {"ON"};
+    if (multiple) nameCompletionProbe_->keywords.emplace_back("OR");
+    if (updates && updateColumns) nameCompletionProbe_->keywords.emplace_back("OF");
+  }
+  if (maria && updates && at("OF")) {
+    if (!updateColumns) fail("trigger update columns require MariaDB 11.8", DiagnosticCode::UnsupportedVersion);
+    take();
+    do {
+      if (trigger.updateColumns.size() >= context_.options.limits.columnsPerQuery)
+        fail("trigger update column count exceeds budget", DiagnosticCode::ResourceLimit);
+      if (completionNameAhead()) nameCompletionProbe_->mariaDbTriggerUpdateColumn = true;
+      trigger.updateColumns.push_back(namePart());
+    } while (eat(","));
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"ON"};
+  }
+  expect("ON");
+  trigger.target = referencedName(NameCompletionKind::Table);
+  if (trigger.target.size() > 2) fail("MySQL trigger targets allow only a database qualifier");
+  trigger.targetOrigin = {trigger.target.front().range.begin, trigger.target.back().range.end};
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"FOR EACH ROW"};
+  expect("FOR");
+  expect("EACH");
+  expect("ROW");
+  trigger.explicitRow = true;
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"FOLLOWS", "PRECEDES", "BEGIN"};
+  if (eat("FOLLOWS")) trigger.order = TriggerOrder::Follows;
+  else if (eat("PRECEDES")) trigger.order = TriggerOrder::Precedes;
+  if (trigger.order != TriggerOrder::None) trigger.relativeTrigger = namePart();
+  return trigger;
+}
 Statement MySQLParser::triggerStatement() {
   Statement result;
   result.kind=StatementKind::Trigger;
-  auto trigger=std::make_shared<TriggerSyntax>();
-  trigger->drop=eat("DROP");
-  if(!trigger->drop) {
+  const bool drop = eat("DROP");
+  std::optional<TriggerDefiner> definer;
+  if (!drop) {
     expect("CREATE");
-    if (eat("DEFINER")) trigger->definer = storedObjectDefiner();
+    if (eat("DEFINER")) definer = storedObjectDefiner();
   }
-  expect("TRIGGER");
-  if(eat("IF")) {
-    if(!trigger->drop)expect("NOT");
-    expect("EXISTS");
-    trigger->ifGuard=true;
-  }
-  trigger->name=qualifiedName();
-  if(trigger->name.size()>2)fail("MySQL trigger names allow only a database qualifier");
-  if(!trigger->drop) {
-    if(eat("BEFORE"))trigger->timing=TriggerTiming::Before;
-    else {expect("AFTER");trigger->timing=TriggerTiming::After;}
-    if(eat("INSERT"))trigger->event=TriggerEvent::Insert;
-    else if(eat("UPDATE"))trigger->event=TriggerEvent::Update;
-    else {expect("DELETE");trigger->event=TriggerEvent::Delete;}
-    expect("ON");
-    trigger->target=referencedName(NameCompletionKind::Table);
-    if(trigger->target.size()>2)fail("MySQL trigger targets allow only a database qualifier");
-    trigger->targetOrigin={trigger->target.front().range.begin,trigger->target.back().range.end};
-    expect("FOR");expect("EACH");expect("ROW");
-    trigger->explicitRow=true;
-    if(eat("FOLLOWS"))trigger->order=TriggerOrder::Follows;
-    else if(eat("PRECEDES"))trigger->order=TriggerOrder::Precedes;
-    if(trigger->order!=TriggerOrder::None)trigger->relativeTrigger=namePart();
+  auto trigger = std::make_shared<TriggerSyntax>(mySqlTriggerHeader(drop));
+  trigger->definer = std::move(definer);
+  if (!trigger->additionalEvents.empty() || !trigger->updateColumns.empty())
+    fail("MariaDB event lists and update column filters require procedural compilation", DiagnosticCode::UnsupportedSyntax);
+  if (!drop) {
     trigger->compound=eat("BEGIN");
     do {
       if(trigger->body.size()>=context_.options.limits.statements)
@@ -420,9 +505,10 @@ Statement MySQLParser::triggerStatement() {
           step.assignments.push_back({{target},value});
         } while(eat(","));
         step.range={begin,previous().range.end};
-      } else if(at("INSERT") || at("UPDATE") || at("DELETE")) {
+      } else if(at("INSERT") || at("UPDATE") || at("DELETE") ||
+                (at("DO") && hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::MySqlDo))) {
         step=statement();
-      } else fail("MySQL trigger step requires SET, INSERT, UPDATE or DELETE in this frontend",
+      } else fail("unsupported statement in a MySQL trigger body",
                   DiagnosticCode::UnsupportedSyntax);
       if(trigger->compound)expect(";");
       trigger->body.push_back(context_.ast.addQuery(std::move(step)));

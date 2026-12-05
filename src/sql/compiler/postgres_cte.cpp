@@ -2,7 +2,7 @@
 
 namespace navidog::sql::compiler {
 void Parser::postgresCteTraversal(CommonTableExpression &cte) {
-  if (context_.dialect != Dialect::PostgreSQL || context_.options.extension != SqlExtension::None ||
+  if (context_.dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(context_.options.extension) ||
       (!at("SEARCH") && !at("CYCLE"))) return;
   if (!context_.options.postgresAtLeast(14))
     fail("recursive CTE SEARCH and CYCLE require PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);

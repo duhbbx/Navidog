@@ -28,11 +28,16 @@ enum class Dialect {
   H2,
   Db2,
   Firebird,
-  Trino
+  Trino,
+  SparkSql,
+  GoogleSql
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
          dialect == Dialect::OceanBase || dialect == Dialect::TiDB;
+}
+constexpr bool isWarehouseSql(Dialect dialect) {
+  return dialect == Dialect::SparkSql || dialect == Dialect::GoogleSql;
 }
 const char *dialectName(Dialect dialect);
 std::optional<Dialect> parseDialect(std::string_view name);
@@ -91,8 +96,23 @@ struct Limits {
 };
 enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
-  OpenGauss, Dameng, PrestoSql, Count
+  OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
+  TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
+  BigQuery, Spanner, Count
 };
+constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
+  switch (extension) {
+  case SqlExtension::None:
+  case SqlExtension::PolarDbPostgres:
+  case SqlExtension::GreatSql:
+  case SqlExtension::PolarDbMySql:
+  case SqlExtension::TimescaleDb:
+  case SqlExtension::Turso:
+  case SqlExtension::CloudflareD1:
+  case SqlExtension::Rqlite: return true;
+  default: return false;
+  }
+}
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -101,13 +121,17 @@ std::optional<OpenGaussMode> parseOpenGaussMode(std::string_view name);
 std::string_view openGaussModeName(OpenGaussMode mode);
 constexpr bool supportsQualify(SqlExtension extension) {
   return extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse ||
-         extension == SqlExtension::StarRocks;
+         extension == SqlExtension::StarRocks || extension == SqlExtension::DatabricksSql ||
+         extension == SqlExtension::BigQuery;
 }
 constexpr bool supportsQualify(Dialect dialect, SqlExtension extension) {
   return dialect == Dialect::H2 || supportsQualify(extension);
 }
+constexpr bool isDorisGrammar(SqlExtension extension) {
+  return extension == SqlExtension::Doris || extension == SqlExtension::SelectDb;
+}
 constexpr bool isOlapExtension(SqlExtension extension) {
-  return extension == SqlExtension::Doris || extension == SqlExtension::StarRocks;
+  return isDorisGrammar(extension) || extension == SqlExtension::StarRocks;
 }
 struct MySqlVersion {
   int major = 0;
@@ -162,6 +186,7 @@ struct ServerVersionOptions {
   }
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }
 };
+enum class SqlServerResultAnalysis { None, Batch, EmbeddedBatches };
 struct LanguageOptions : ServerVersionOptions {
   SqlExtension extension = SqlExtension::None;
   Limits limits;
@@ -176,6 +201,7 @@ struct LanguageOptions : ServerVersionOptions {
   std::optional<bool> duckDbIntegerDivision; // Effective integer_division setting, when known.
   bool calciteExtensions = false;
   bool describeSelectArity = false, describeQueryOutput = false;
+  SqlServerResultAnalysis sqlServerResultAnalysis = SqlServerResultAnalysis::None;
   bool checkEmbeddedSql = false; // Runtime advisory on directly quoted SQL text.
   // MySQL/MariaDB/TiDB native function-token lookup skips whitespace in this mode.
   bool mysqlIgnoreSpace = false;
@@ -288,7 +314,18 @@ enum class ExprKind {
   PostgresCompositeWildcard, // one composite operand expanded by the source server
   SqlServerTypeMethod, // :: includes the type name; . takes a receiver as its first operand.
   SequenceValue,
-  AtTimeZone // Value and written zone, or just value for AT LOCAL.
+  AtTimeZone, // Value and written zone, or just value for AT LOCAL.
+  MySqlUserVariableAssignment, // Canonical @variable in value and one scalar right-hand operand.
+  OracleAssociativeChoice, // Key and value operands in a PL/SQL qualified expression.
+  OracleExceptionStatus, // SQLCODE or SQLERRM bound to the implicit STANDARD package.
+  OracleRecordField, // One record operand and the selected member name.
+  OracleNestedCollectionElement, // A collection-valued expression and one parenthesized index.
+  OracleReturningColumn, // One SQL column with an explicit OLD or NEW row version.
+  MariaDbTriggerPredicate, // Native INSERTING, UPDATING or DELETING in a trigger body.
+  OracleAssociativeIterator,
+  OracleIteratorQuery,
+  OracleIteratorDynamicQuery, // SQL text followed by positional input binds.
+  OracleIteratorCursor
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -391,6 +428,10 @@ struct JsonConstructorSpec {
   bool aggregate=false;
   std::shared_ptr<const std::vector<WindowOrdering>> ordering = {};
 };
+struct FirebirdLiteralCharset {
+  std::string name;
+  SourceRange origin;
+};
 enum class SqlServerFullTextTarget { Column, Columns, AllColumns, Property };
 struct SqlServerFullTextProperty {
   std::string name;
@@ -406,6 +447,8 @@ bool validExtractField(std::string_view,Dialect);
 const char *intervalFieldName(IntervalField);
 const char *intervalUnitName(IntervalUnit);
 template<class Qualified> struct BasicTypeSpec;
+struct OracleAssociativeIteration;
+struct OracleIteratorCursorBinding;
 struct Projection;
 struct ModelProjection;
 enum class DuckDbColumnSelectionKind { Star, Names, Regex, Computed, Lambda };
@@ -499,8 +542,12 @@ struct Expr {
   std::shared_ptr<const BasicPostgresJsonCall<NamePart>> postgresJson = {};
   std::optional<PostgresJsonPredicate> postgresJsonPredicate;
   std::string mySqlLiteralIntroducer = {};
+  std::shared_ptr<const FirebirdLiteralCharset> firebirdLiteralCharset = {};
   std::shared_ptr<const QualifiedName> oracleSequenceDatabaseLink = {};
   bool openGaussIncomingValue = false;
+  std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
+  std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
+  std::uint32_t oracleIteratorSymbol = 0;
 };
 template<class Name> struct WildcardReplacement {
   ExprId expression = 0;
@@ -542,7 +589,26 @@ struct SetOperation {
   bool all = false;
   SourceRange origin;
   bool recursive = false; // Bound seed/step union; syntax records WITH RECURSIVE separately.
+  // These clauses occur after the compound query's order, limit and optional
+  // INTO, but bind against the final operand's relations. Count the suffix of
+  // that operand's rowLocks owned by this set expression.
+  std::size_t mySqlTrailingRowLocks = 0;
+  bool mySqlSharedCtes = false;
 };
+struct MySqlQueryGroup {
+  SourceRange origin;
+  std::size_t trailingRowLocks = 0;
+  bool layeredTail = true;
+};
+template<class Query> QueryId mySqlRowLockInput(const Query &query) {
+  if (query.setOperation) return query.setOperation->right;
+  if (query.mySqlQueryGroup && query.tables.size() == 1) return query.tables.front().query;
+  return 0;
+}
+template<class Query> std::size_t mySqlRowLockSuffixCount(const Query &query) {
+  if (query.setOperation) return query.setOperation->mySqlTrailingRowLocks;
+  return query.mySqlQueryGroup ? query.mySqlQueryGroup->trailingRowLocks : 0;
+}
 enum class TableInheritance { Default, Only, IncludeDescendants };
 template<class Name, class Qualified> struct BasicJsonTable;
 using JsonTableSyntax = BasicJsonTable<NamePart, QualifiedName>;
@@ -716,6 +782,11 @@ struct FirebirdProcedureSource {
   std::vector<ExprId> arguments;
   SourceRange origin;
 };
+struct DoltTableRevision {
+  ExprId expression = 0;
+  SourceRange origin;
+  bool ignoredOnCte = false;
+};
 struct TableSource {
   QualifiedName name;
   bool sqlServerTableVariable = false;
@@ -731,6 +802,7 @@ struct TableSource {
   std::optional<OracleFlashback> oracleFlashback = {};
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
+  std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
   std::shared_ptr<const JsonTableSyntax> jsonTable;
@@ -776,6 +848,12 @@ struct OrderItem {
   bool explicitAscending = false;
   std::shared_ptr<const ClickHouseOrderFill> clickHouseFill = {};
 };
+struct SparkPartitioning {
+  std::vector<ExprId> keys;
+  std::vector<OrderItem> localOrder;
+  bool cluster = false;
+  SourceRange origin;
+};
 struct GroupedRowLimit {
   ExprId count = 0, offset = 0;
   std::vector<ExprId> keys;
@@ -820,6 +898,31 @@ enum class Db2KeepLocks { Share, Update, Exclusive };
 struct Db2IsolationSetting {
   std::optional<Db2Isolation> level;
   SourceRange origin;
+};
+struct Db2LockTimeoutSetting {
+  std::optional<int> seconds; // -1 waits indefinitely, 0 returns immediately.
+  std::string hostVariable; // An empty value with no seconds uses the database default.
+  SourceRange origin;
+};
+
+enum class FirebirdDecFloatRounding { Ceiling, Up, HalfUp, HalfEven, HalfDown, Down, Floor, Reround };
+struct FirebirdDecFloatTraps {
+  std::uint8_t mask = 0;
+};
+struct FirebirdSessionReset {};
+struct FirebirdTimeZoneSetting {
+  std::optional<std::string> zone; // LOCAL restores the attachment's original zone.
+  SourceRange origin;
+  std::shared_ptr<const FirebirdLiteralCharset> charset;
+  bool binary = false;
+};
+struct FirebirdSessionSyntax {
+  std::variant<FirebirdSessionReset, FirebirdDecFloatRounding, FirebirdDecFloatTraps, FirebirdTimeZoneSetting> action;
+  SourceRange origin;
+};
+struct FirebirdDecFloatContext {
+  std::optional<FirebirdDecFloatRounding> rounding;
+  std::optional<FirebirdDecFloatTraps> traps;
 };
 
 struct Db2ReadOptions {
@@ -932,6 +1035,8 @@ enum class StatementKind {
   Db2SetSchema,
   Db2SetIsolation,
   Db2SetPath,
+  Db2SetLockTimeout,
+  FirebirdSession,
   PostgresSearchPath,
   MySqlSetVariables,
   MySqlSignal,
@@ -952,7 +1057,8 @@ enum class StatementKind {
   SqlServerAssignScalar,
   PostgresRole,
   OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription,
-  OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger, TrinoSession, DamengIdentityInsert
+  OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger, TrinoSession, DamengIdentityInsert,
+  MySqlDo
 };
 
 enum class SqlServerSetOption {
@@ -1075,12 +1181,28 @@ struct MySqlFileFormat {
   std::optional<std::string> characterSet;
   std::vector<MySqlFileDelimiter> delimiters;
 };
-enum class MySqlFileOutputPlacement { Projection, BeforeLock, Trailing };
+enum class MySqlIntoPlacement { Projection, BeforeLock, Trailing };
+using MySqlFileOutputPlacement = MySqlIntoPlacement;
 struct MySqlFileOutput {
   MySqlFileOutputPlacement placement = MySqlFileOutputPlacement::Trailing;
   bool dumpFile = false;
   std::string filePath;
   MySqlFileFormat format;
+  SourceRange origin;
+};
+struct MySqlSelectInto {
+  struct Target {
+    std::string name; // Canonical local name or a quoted or unquoted @variable.
+    SourceRange origin;
+    bool userVariable = false;
+    std::uint32_t localSymbol = 0; // Bound by lowering in the enclosing routine.
+  };
+  MySqlIntoPlacement placement = MySqlIntoPlacement::Trailing;
+  std::vector<Target> targets;
+  SourceRange origin;
+};
+struct MySqlExpressionWrite {
+  std::string userVariable;
   SourceRange origin;
 };
 enum class MySqlLoadPriority { Default, Low, Concurrent };
@@ -1111,6 +1233,7 @@ struct PgSearchPath {
 };
 enum class PgSettingAction { Set, SetLocal, Reset, Show };
 enum class PgSettingForm { Parameter, All, TimeZone };
+enum class LocalNamePolicy { PreferLocals, PreferColumns, ErrorOnConflict };
 enum class PgSettingValueKind { Text, Number, Interval, Default, EmptyList };
 enum class PgSettingIntervalFields { Unspecified, Hour, HourToMinute };
 struct PgSettingValue {
@@ -1121,11 +1244,24 @@ struct PgSettingValue {
   std::optional<int> intervalPrecision = {};
 };
 struct PgRuntimeSetting {
+  struct SystemOptions {
+    SourceRange origin;
+    std::optional<SourceRange> cluster, reload, force;
+  };
+  struct RoutineNamePolicy {
+    std::optional<LocalNamePolicy> value; // DEFAULT or RESET restores the starting policy.
+  };
+  struct PolarPartitionValidation {
+    std::optional<bool> skip; // DEFAULT, RESET and SHOW carry no Boolean assignment.
+  };
   PgSettingAction action = PgSettingAction::Set;
   PgSettingForm form = PgSettingForm::Parameter;
   std::vector<std::string> parameter;
   SourceRange parameterOrigin;
   std::vector<PgSettingValue> values;
+  std::optional<RoutineNamePolicy> routineNamePolicy;
+  std::optional<PolarPartitionValidation> polarPartitionValidation;
+  std::optional<SystemOptions> system;
 };
 template <class Name> struct BasicPgNotification {
   std::optional<Name> channel; // Absent for UNLISTEN *.
@@ -1295,6 +1431,16 @@ using OracleMultiInsert = BasicOracleMultiInsert<NamePart, QualifiedName>;
 using ModelOracleMultiInsert = BasicOracleMultiInsert<std::string, std::vector<std::string>>;
 
 enum class H2ExplainMode { Plain, PlanFor, Analyze };
+enum class Db2ExplainPlan { Selection, All, Plan };
+enum class Db2ExplainSnapshot { None, Include, Only };
+struct Db2Explain {
+  Db2ExplainPlan plan = Db2ExplainPlan::Selection;
+  Db2ExplainSnapshot snapshot = Db2ExplainSnapshot::None;
+  bool reoptOnce = false;
+  std::optional<std::uint32_t> queryNumber;
+  std::optional<std::string> queryTag;
+  SourceRange origin;
+};
 enum class MySqlExplainFormat { Traditional, Json, Tree };
 std::string_view mySqlExplainFormatName(MySqlExplainFormat);
 struct MySqlExplain {
@@ -1655,6 +1801,7 @@ using TableLockSyntax = BasicTableLock<NamePart, QualifiedName>;
 using ModelTableLock = BasicTableLock<std::string, std::vector<std::string>>;
 
 enum class TriggerEvent { Insert, Update, Delete, Truncate };
+constexpr unsigned triggerEventBit(TriggerEvent event) { return 1u << static_cast<unsigned>(event); }
 enum class TriggerTiming { Default, Before, After, InsteadOf };
 enum class TriggerOrder { None, Follows, Precedes };
 struct TriggerDefiner {
@@ -1662,6 +1809,7 @@ struct TriggerDefiner {
   std::string user, host;
 };
 const char *triggerEventName(TriggerEvent);
+std::string_view mariaDbTriggerPredicateName(TriggerEvent);
 const char *triggerTimingName(TriggerTiming);
 template<class Name, class QName> struct BasicPostgresTrigger {
   struct Transition {
@@ -1690,6 +1838,13 @@ template<class Name, class QName> struct BasicTrigger {
   ExprId when = 0;
   std::vector<QueryId> body;
   std::shared_ptr<const BasicPostgresTrigger<Name, QName>> postgres;
+  std::vector<TriggerEvent> additionalEvents; // MariaDB's additional event arms, in source order.
+
+  unsigned eventMask() const {
+    auto mask = triggerEventBit(event);
+    for (const auto additional : additionalEvents) mask |= triggerEventBit(additional);
+    return mask;
+  }
 };
 using TriggerSyntax = BasicTrigger<NamePart, QualifiedName>;
 using ModelTrigger = BasicTrigger<std::string, std::vector<std::string>>;
@@ -1723,8 +1878,13 @@ struct Assignment {
   SqlServerScalarOperator sqlServerOperation = SqlServerScalarOperator::Assign;
 };
 enum class MergeMatch { Matched, NotMatchedTarget, NotMatchedSource };
-enum class MergeAction { Update, Delete, Insert, Nothing };
+enum class MergeAction { Update, Delete, Insert, Nothing, Signal };
 enum class IdentityOverride { None, System, User };
+struct Db2MergeSignal {
+  std::string sqlState;
+  SourceRange stateOrigin;
+  ExprId message = 0;
+};
 template <class Name> struct BasicFirebirdUpsert {
   std::vector<Name> matching;
   SourceRange origin, matchingOrigin;
@@ -1738,6 +1898,7 @@ template<class Name>struct BasicMergeClause {
   std::vector<ExprId> values;
   bool defaultValues=false;
   IdentityOverride identityOverride = IdentityOverride::None;
+  std::optional<Db2MergeSignal> db2Signal;
   SourceRange origin;
 };
 using MergeClause=BasicMergeClause<NamePart>;
@@ -2010,7 +2171,9 @@ enum class SequenceOptionKind {
   NoMaximum,
   NoCache,
   NoCycle,
-  Restart
+  Restart,
+  Order,
+  NoOrder
 };
 struct TypeArgument {
   TokenKind kind = TokenKind::Number;
@@ -2041,6 +2204,30 @@ template <class Qualified> struct BasicTypeSpec {
     std::vector<BasicTypeSpec<Qualified>> fields;
   };
   std::shared_ptr<const Structured> structured = {};
+  // Firebird 3 measures FLOAT(p) in decimal digits, Firebird 4 in binary digits.
+  bool firebirdLegacyFloatPrecision = false;
+};
+enum class OracleIteratorAssociation { IterandIndex, ExplicitIndex, Sequence };
+enum class OracleIteratorSource { Scalar, Values, Indices, Pairs };
+struct OracleAssociativeIteration {
+  struct Iterand {
+    std::uint32_t symbol = 0;
+    std::string name;
+    SourceRange origin;
+    std::optional<bool> writable;
+    std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> declaredType = {};
+  };
+  struct Control {
+    OracleIteratorSource source = OracleIteratorSource::Scalar;
+    std::size_t first = 0; // Positions in the choice's operand vector.
+    std::optional<std::size_t> upper, step, stoppingPredicate, filter;
+    bool reverse = false, repeat = false;
+  };
+  Iterand iterand;
+  std::optional<Iterand> valueIterand;
+  OracleIteratorAssociation association = OracleIteratorAssociation::IterandIndex;
+  std::vector<Control> controls;
+  std::optional<std::size_t> index;
 };
 struct SqlServerLocalScalar {
   SqlServerScalarName variable;
@@ -2050,9 +2237,11 @@ struct SqlServerScalarDeclaration {
   SqlServerScalarName variable;
   BasicTypeSpec<QualifiedName> type;
 };
+struct TableDefinition;
 struct ModelSqlServerScalarDeclaration {
   SqlServerLocalScalar binding;
   BasicTypeSpec<std::vector<std::string>> type;
+  std::shared_ptr<const TableDefinition> tableType = {};
 };
 template<class Name, class Qualified> struct BasicPostgresTableFunction {
   struct Column {
@@ -2178,6 +2367,10 @@ struct YugabytePrimaryKeyPart {
   SourceRange origin;
   std::size_t hashGroupSize = 0;
 };
+struct SqlServerHashBuckets {
+  std::uint64_t count = 0;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicConstraint {
   ConstraintKind kind = ConstraintKind::Check;
   std::optional<Name> name;
@@ -2191,6 +2384,9 @@ template <class Name, class Qualified> struct BasicConstraint {
   SourceRange origin;
   std::vector<YugabytePrimaryKeyPart> yugabyteKeyOrder = {};
   std::shared_ptr<const BasicPgConstraintDetails<Name>> postgres = {};
+  std::vector<std::optional<bool>> sqlServerKeyDescending = {};
+  std::optional<SqlServerHashBuckets> sqlServerHashBuckets = {};
+  std::optional<bool> sqlServerIgnoreDuplicateKeys = {};
 };
 enum class JsonTableColumnKind { Path, Exists, Ordinality, Nested };
 enum class JsonTableResponseKind { Unspecified, Null, Error, Default };
@@ -2934,6 +3130,7 @@ template<class Qualified> struct BasicPgPartitionLink {
   Qualified relation;
   SourceRange relationOrigin;
   std::optional<PgPartitionBounds> bounds;
+  std::optional<SourceRange> polarSkipConstraintValidation;
 };
 template<class Name, class Qualified> struct BasicDuckDbMacro {
   struct Parameter {
@@ -3001,6 +3198,33 @@ template<class Name, class Qualified> struct BasicTrinoDdl {
   std::vector<std::pair<std::size_t, std::vector<BasicTrinoProperty<Name>>>> columnProperties;
   std::vector<BasicTrinoTableLike<Qualified>> likes;
 };
+template <class Qualified> struct BasicTableGroupMember {
+  Qualified table;
+  SourceRange origin;
+};
+template <class Name> struct BasicSqlServerLocalIndex {
+  struct Column {
+    Name name;
+    std::optional<bool> descending;
+    SourceRange origin;
+  };
+  Name name;
+  PrimaryKeyClustering clustering = PrimaryKeyClustering::Unspecified;
+  bool unique = false, explicitKeys = true;
+  std::optional<std::size_t> inlineColumn; // Ordinal in the owning table definition.
+  std::vector<Column> keys, included;
+  std::optional<SqlServerHashBuckets> hashBuckets = {};
+  SourceRange origin, nameOrigin;
+};
+struct SqlServerMemoryOptimization {
+  bool enabled = false;
+  SourceRange origin;
+};
+struct TimescaleContinuousAggregate {
+  std::optional<bool> materializedOnly;
+  std::optional<bool> createGroupIndexes;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
@@ -3023,6 +3247,8 @@ template <class Name, class Qualified> struct BasicDdl {
   TableIndexMethod mysqlIndexMethod = TableIndexMethod::Default;
   std::optional<std::string> mysqlIndexComment;
   std::vector<BasicTableIndex<Name>> tableIndexes;
+  std::vector<BasicSqlServerLocalIndex<Name>> sqlServerLocalIndexes;
+  std::optional<SqlServerMemoryOptimization> sqlServerMemoryOptimization = {};
   std::vector<BasicTruncateTarget<Qualified>> truncateTargets;
   ExprId predicate = 0, commentValue = 0;
   std::optional<Name> commentColumn;
@@ -3038,6 +3264,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::string engine, characterSet, collation, tablespace, onCommit, viewCheck;
   std::optional<MySqlViewOptions> mysqlViewOptions;
   std::shared_ptr<const BasicOracleView<Name>> oracleView;
+  std::shared_ptr<const TimescaleContinuousAggregate> timescaleContinuousAggregate;
   std::shared_ptr<const BasicPgNamespace<Name>> postgresNamespace;
   std::shared_ptr<const std::vector<PostgresEnumLabel>> postgresEnumLabels;
   std::shared_ptr<const BasicPgTypeAlter<Name, Qualified>> postgresTypeAlter;
@@ -3073,6 +3300,7 @@ template <class Name, class Qualified> struct BasicDdl {
     return first == YugabyteIndexOrder::Ascending || first == YugabyteIndexOrder::Descending;
   }
   std::vector<DistributionOption> distribution;
+  std::vector<BasicTableGroupMember<Qualified>> oceanBaseTableGroupMembers;
   std::shared_ptr<const BasicTiDbTtl<Name>> tiDbTtl = {};
   IndexScope indexScope = IndexScope::Unspecified;
   std::optional<BasicTablePartition<Name>> partition;
@@ -3116,7 +3344,25 @@ template<class Name> struct PostgresReturning {
   std::vector<Alias> aliases;
   SourceRange origin;
 };
-enum class SqlServerResultSets { Default, None, Undefined };
+enum class SqlServerResultSets { Default, None, Undefined, Defined };
+struct SqlServerResultColumn {
+  std::string name;
+  BasicTypeSpec<std::vector<std::string>> type;
+  std::optional<std::string> collation;
+  std::optional<bool> nullable;
+  SourceRange origin;
+};
+struct SqlServerResultReference {
+  enum class Kind { Object, TableType };
+  Kind kind = Kind::Object;
+  std::vector<std::string> name;
+  SourceRange origin;
+};
+struct SqlServerResultXml {};
+struct SqlServerResultDefinition {
+  std::variant<std::vector<SqlServerResultColumn>, SqlServerResultReference, SqlServerResultXml> shape;
+  SourceRange origin;
+};
 enum class SqlServerExecutionPrincipal { None, Login, User };
 struct SqlServerDynamicExecute {
   std::vector<ExprId> command;
@@ -3127,19 +3373,31 @@ struct SqlServerDynamicExecute {
 struct SqlServerDynamicParameter {
   std::string name, typeName;
   std::shared_ptr<const SqlType> type;
-  bool output = false, readOnly = false;
+  bool output = false, readOnly = false, hasDefault = false;
+  SourceRange origin;
+  std::vector<std::string> typeParts = {};
+};
+struct SqlServerDynamicBinding {
+  std::size_t parameter = 0; // Index into the formal parameter list.
+  ExprId value = 0;
+  bool output = false;
 };
 struct SqlServerSpExecuteSql {
   ExprId statement = 0, declarations = 0;
   std::vector<SqlServerDynamicParameter> parameters;
+  std::vector<SqlServerDynamicBinding> bindings;
   bool parametersKnown = false;
 };
+struct SqlServerBatchAnalysis;
 struct SqlServerExecute {
   ExprId returnStatus = 0, moduleVariable = 0;
   std::optional<SqlServerDynamicExecute> dynamic;
   std::optional<SqlServerSpExecuteSql> spExecuteSql;
   bool recompile = false;
   SqlServerResultSets resultSets = SqlServerResultSets::Default;
+  std::shared_ptr<const std::vector<SqlServerResultDefinition>> resultDefinitions;
+  SourceRange resultSetsOrigin;
+  std::shared_ptr<const SqlServerBatchAnalysis> embeddedBatch;
 };
 enum class TiDbRecoveryAction { RecoverTable, RecoverJob, FlashbackTable, FlashbackDatabase };
 const char *tiDbRecoveryName(TiDbRecoveryAction);
@@ -3168,6 +3426,7 @@ struct Statement {
   std::shared_ptr<const MySqlHandlerSyntax> mysqlHandler;
   std::shared_ptr<const RowPolicySyntax> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
+  std::optional<Db2Explain> db2Explain;
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
   std::optional<BasicOceanBaseExplain<QualifiedName>> oceanBaseExplain;
@@ -3218,6 +3477,7 @@ struct Statement {
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; // Values are in arguments. Zero means DEFAULT.
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
+  std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   std::optional<PreparedSyntax> prepared;
@@ -3227,6 +3487,7 @@ struct Statement {
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
   std::vector<MergeClause> mergeClauses;
+  std::optional<SourceRange> db2MergeElseIgnore;
   std::optional<std::vector<NamePart>> h2MergeKeys;
   std::optional<TableSource> target;
   bool targetInTables = false;
@@ -3242,6 +3503,8 @@ struct Statement {
   QueryId source = 0;
   std::vector<Projection> returning;
   std::vector<ExprId> returningInto;
+  bool oracleBulkReturning = false;
+  std::vector<ExprId> oracleBulkSelectInto;
   std::optional<PostgresReturning<NamePart>> postgresReturning;
   std::optional<SourceRange> firebirdReturning;
   std::optional<BasicOutputInto<QualifiedName,NamePart,Projection>> outputInto;
@@ -3267,11 +3530,14 @@ struct Statement {
   std::vector<std::vector<ExprId>> groupingSets;
   std::vector<OrderItem> orderBy;
   std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation;
+  std::shared_ptr<const SparkPartitioning> sparkPartitioning;
   RowLimit limit;
   std::vector<RowLockSyntax> rowLocks;
   std::optional<Db2ReadOptions> db2Read;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
+  std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
+  std::optional<FirebirdSessionSyntax> firebirdSession;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::vector<CommonTableExpression> ctes;
@@ -3281,6 +3547,8 @@ struct Statement {
   bool sqlServerValueConstructor = false;
   std::vector<NamedWindowDefinition> namedWindows;
   std::optional<SetOperation> setOperation;
+  // A separate query tail over the first (derived) table's output.
+  std::optional<MySqlQueryGroup> mySqlQueryGroup = {};
 };
 
 using SelectStatement =
@@ -3320,6 +3588,7 @@ enum class PostgresGeneratedStorage { Unknown, Stored, Virtual, Ordinary };
 constexpr bool postgresGeneratedColumn(PostgresGeneratedStorage storage) {
   return storage == PostgresGeneratedStorage::Stored || storage == PostgresGeneratedStorage::Virtual;
 }
+struct OracleCollectionBinding;
 struct ColumnDefinition {
   std::string name;
   ValueType type = ValueType::Unknown;
@@ -3328,6 +3597,7 @@ struct ColumnDefinition {
   bool nonNullKnown=false;
   bool hidden=false; // Explicitly addressable but absent from wildcard expansion.
   PostgresGeneratedStorage postgresGenerated = PostgresGeneratedStorage::Unknown;
+  std::shared_ptr<const OracleCollectionBinding> oracleCollection = {};
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 struct PostgresTemporalKeyDefinition {
@@ -3385,6 +3655,18 @@ ProceduralRecordField findProceduralRecordField(std::shared_ptr<const TableDefin
     std::vector<std::string>::const_iterator, std::vector<std::string>::const_iterator,
     bool caseInsensitive = false);
 ValueType typeCategory(const std::vector<std::string> &,Dialect);
+enum class OracleCollectionKind : std::uint8_t { NestedTable, AssociativeArray, Varray };
+enum class OracleCollectionMethod : std::uint8_t { Count, Delete, Exists, Extend, First, Last, Limit, Next, Prior, Trim };
+struct OracleCollectionProcedure {
+  OracleCollectionMethod method;
+  std::uint32_t receiver;
+};
+struct OracleCollectionBinding {
+  SqlType index, element;
+  std::shared_ptr<const TableDefinition> elementRecord;
+  OracleCollectionKind kind = OracleCollectionKind::NestedTable;
+  std::shared_ptr<const OracleCollectionBinding> elementCollection = {};
+};
 struct ExternalSymbol {
   std::vector<std::string> name;
   std::uint32_t symbol = 0;
@@ -3393,6 +3675,8 @@ struct ExternalSymbol {
   bool record = false;
   std::shared_ptr<const TableDefinition> recordDefinition = {};
   bool preserveUnresolvedSpelling = false;
+  bool writable = true;
+  std::shared_ptr<const OracleCollectionBinding> oracleCollection = {};
 };
 enum class RoutineKind { Unknown, Scalar, Aggregate, Window, Procedure, TableFunction, TriggerFunction, EventTriggerFunction };
 enum class OracleMacroOperandKind { Scalar, Relation, ColumnNames };
@@ -3406,6 +3690,16 @@ struct RoutineFormalParameter {
   bool outputOnly = false;
   bool notNull = false;
   OracleMacroOperandKind oracleMacroOperand = OracleMacroOperandKind::Scalar;
+  bool sqlServerReadOnly = false;
+  std::shared_ptr<const TableDefinition> sqlServerTableType = {};
+};
+struct OracleIteratorCursorBinding {
+  std::vector<std::string> name;
+  std::uint32_t cursor = 0, variable = 0;
+  bool weak = false;
+  std::shared_ptr<const TableDefinition> row;
+  std::shared_ptr<const std::vector<RoutineFormalParameter>> parameters;
+  std::uint32_t recordType = 0;
 };
 struct RoutineDefinition {
   std::string database, schema, name;
@@ -3420,22 +3714,36 @@ struct RoutineDefinition {
   std::string packageName;
   std::uint32_t proceduralScope = 0;
   std::uint32_t oracleRecordType = 0;
+  std::uint32_t oracleAssociativeType = 0;
+  std::shared_ptr<const SqlType> oracleAssociativeIndex = {};
+  std::shared_ptr<const OracleCollectionBinding> oracleResultCollection = {};
+  std::shared_ptr<const TableDefinition> oracleResultRecord = {};
   std::string proceduralLabel = {};
   bool proceduralUnqualified = true;
   std::optional<OracleSqlMacroKind> oracleSqlMacro;
+  std::optional<bool> damengCalculate = {};
 };
 bool oracleLocalRoutineMatches(const RoutineDefinition &, const std::vector<std::string> &);
-enum class LocalNamePolicy { PreferLocals, PreferColumns, ErrorOnConflict };
 enum class SemanticEnvironment { Sql, ProceduralScalar, ProceduralCondition };
 enum class TiDbReadContext { Current, InTransaction, NextSnapshot, HistoricalTransaction };
 constexpr bool tiDbHistoricalRead(TiDbReadContext state) {
   return state == TiDbReadContext::NextSnapshot || state == TiDbReadContext::HistoricalTransaction;
 }
 class LocalBindingScope;
+enum class DamengTriggerContext { None, Body, Condition };
+struct MySqlTriggerRows {
+  std::uint32_t oldSymbol = 0, newSymbol = 0;
+  std::shared_ptr<const TableDefinition> definition;
+  unsigned events = 0;
+};
 struct NameResolutionContext {
   struct LocalTable {
     std::shared_ptr<const TableDefinition> definition;
     SourceRange origin;
+    std::shared_ptr<const TableDefinition> declaredType = {};
+    bool readOnly = false;
+    std::string variable = {};
+    const std::string &name() const { return variable.empty() ? definition->name : variable; }
   };
   using LocalTables = std::vector<LocalTable>;
   std::string database, schema;
@@ -3443,6 +3751,7 @@ struct NameResolutionContext {
   std::vector<ExternalSymbol> locals = {}; // Bound by the enclosing procedural scope.
   LocalNamePolicy localPolicy = LocalNamePolicy::PreferLocals;
   std::vector<RoutineDefinition> routines = {};
+  std::shared_ptr<const std::vector<OracleIteratorCursorBinding>> oracleIteratorCursors = {};
   SemanticEnvironment environment=SemanticEnvironment::Sql;
   std::shared_ptr<const std::vector<SqlType>> postgresPreparedParameters = {};
   std::shared_ptr<const LocalTables> sqlServerTables = {};
@@ -3451,6 +3760,9 @@ struct NameResolutionContext {
   bool oracleGroupByPositionEnabled = false;
   bool db2SchemaUnknown = false;
   std::optional<Db2Isolation> db2SessionIsolation;
+  std::optional<int> db2LockTimeoutSeconds; // Disengaged when effective seconds depend on server settings or a variable.
+  FirebirdDecFloatContext firebirdDecFloat;
+  std::shared_ptr<const std::string> firebirdTimeZone; // Explicitly established in the current attachment.
   // Written CURRENT PATH entries. SYSIBM is implicit during routine lookup.
   std::shared_ptr<const std::vector<std::string>> db2RoutinePath = {};
   // The written names, excluding PostgreSQL's implicit temporary and system schemas.
@@ -3471,9 +3783,15 @@ struct NameResolutionContext {
   std::shared_ptr<const LocalBindingScope> localScope = {};
   bool firebirdPsql = false;
   bool firebirdDmlTrigger = false;
+  bool oraclePlSql = false;
+  bool oracleBulkSelect = false;
+  DamengTriggerContext damengTrigger = DamengTriggerContext::None;
+  std::shared_ptr<const MySqlTriggerRows> mySqlTriggerRows;
   std::shared_ptr<const std::vector<std::vector<std::string>>> trinoRoutinePath = {};
   // A null pointer means the session setting is unknown.
   std::shared_ptr<const BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert = {};
+  LocalNamePolicy postgresRoutineNamePolicy = LocalNamePolicy::ErrorOnConflict;
+  std::optional<bool> polarSkipPartitionValidation;
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
 };
@@ -3512,6 +3830,7 @@ struct CatalogObjectDefinition {
   std::shared_ptr<const PgSubscriptionState> postgresSubscriptionState = {};
   std::shared_ptr<const OracleDatabaseLinkState> oracleDatabaseLinkState = {};
   std::shared_ptr<const PostgresTypeDefinition> postgresType = {};
+  std::shared_ptr<const TableDefinition> sqlServerTableType = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
@@ -3537,6 +3856,8 @@ public:
       const std::vector<std::string> &) const { return {}; }
   virtual std::optional<CatalogObjectDefinition> findPostgresType(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }
+  virtual std::optional<CatalogObjectDefinition> findSqlServerType(const NameResolutionContext &,
+      const std::vector<std::string> &) const;
   virtual std::optional<SqlType> findMariaDbSequenceType(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }
   // Positive index names for the resolved table, including schema ownership.
@@ -3633,6 +3954,14 @@ struct ModelExpression {
   std::optional<std::size_t> sqlServerScalar; // Index into the statement's batch scope.
   bool localRecordMember = false;
   std::uint32_t oracleRecordConstructor = 0;
+  std::uint32_t oracleAssociativeConstructor = 0;
+  std::shared_ptr<const SqlType> oracleAssociativeIndex = {};
+  bool oracleCollectionSubscript = false;
+  std::shared_ptr<const OracleCollectionBinding> oracleSubscriptReceiver = {};
+  std::shared_ptr<const OracleCollectionBinding> oracleCollectionValue = {};
+  std::shared_ptr<const TableDefinition> oracleIteratorRow = {};
+  bool oracleProceduralIndex = false; // A name resolved inside a PL/SQL collection subscript.
+  std::optional<OracleCollectionMethod> oracleCollectionMethod;
   bool oracleRecordOthers = false;
   std::uint8_t localRecordMembers = 0; // Trailing name components owned by the record, excluding its qualifier.
   std::shared_ptr<const TableDefinition> localRecord = {}; // Bound record shape for a field or .* expression.
@@ -3679,9 +4008,13 @@ struct ModelExpression {
   std::shared_ptr<const BasicPostgresJsonCall<std::string>> postgresJson = {};
   std::optional<PostgresJsonPredicate> postgresJsonPredicate;
   std::string mySqlLiteralIntroducer = {};
+  std::shared_ptr<const FirebirdLiteralCharset> firebirdLiteralCharset = {};
   bool oracleVersionColumn = false;
   std::shared_ptr<const std::vector<std::string>> oracleSequenceDatabaseLink = {};
   bool openGaussIncomingValue = false;
+  std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
+  std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
+  std::uint32_t oracleIteratorSymbol = 0;
   std::size_t argumentCount() const {
     if (mySqlJsonValue || postgresJson) return 2;
     if (jsonConstructor && jsonConstructor->ordering)
@@ -3725,6 +4058,7 @@ struct ModelOracleRowSource {
 struct ModelTrinoUnnest {
   TrinoUnnest syntax;
   std::vector<std::size_t> argumentTables;
+  std::vector<std::string> postgresElementTypes; // Present only on a verified lowering to PostgreSQL.
 };
 struct ModelTable {
   std::vector<std::string> name;
@@ -3743,6 +4077,7 @@ struct ModelTable {
   std::optional<OracleFlashback> oracleFlashback = {};
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
+  std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
   std::shared_ptr<const ModelJsonTable> jsonTable;
@@ -3825,6 +4160,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelMySqlHandler> mysqlHandler;
   std::shared_ptr<const ModelRowPolicy> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
+  std::optional<Db2Explain> db2Explain;
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
   std::optional<BasicOceanBaseExplain<std::vector<std::string>>> oceanBaseExplain;
@@ -3875,15 +4211,19 @@ struct ModelStatement {
   std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
+  std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {};
+  std::shared_ptr<const std::vector<MySqlExpressionWrite>> mysqlExpressionWrites = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
   std::optional<ModelPrepared> prepared;
   std::optional<RoleControl> role;
   std::vector<std::string> routine;
+  std::optional<OracleCollectionProcedure> oracleCollectionProcedure;
   std::optional<SqlServerExecute> sqlServerExecute;
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
   std::vector<ModelMergeClause> mergeClauses;
+  std::optional<SourceRange> db2MergeElseIgnore;
   std::optional<std::vector<std::string>> h2MergeKeys;
   std::string sourceFile;
   TransactionEffect transactionEffect = TransactionEffect::PreservesTransaction;
@@ -3902,6 +4242,8 @@ struct ModelStatement {
   QueryId source = 0;
   std::vector<ModelProjection> returning;
   std::vector<ExprId> returningInto;
+  bool oracleBulkReturning = false;
+  std::vector<ExprId> oracleBulkSelectInto;
   std::optional<PostgresReturning<std::string>> postgresReturning;
   std::optional<SourceRange> firebirdReturning;
   std::optional<BasicOutputInto<std::vector<std::string>,std::string,ModelProjection>> outputInto;
@@ -3931,6 +4273,7 @@ struct ModelStatement {
   std::vector<std::vector<ExprId>> groupingSets;
   std::vector<OrderItem> orderBy;
   std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation;
+  std::shared_ptr<const SparkPartitioning> sparkPartitioning;
   ExprId limit = 0, offset = 0;
   LimitSyntax limitSyntax = LimitSyntax::None;
   bool limitWithTies = false;
@@ -3940,6 +4283,8 @@ struct ModelStatement {
   std::optional<Db2ReadOptions> db2Read;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
+  std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
+  std::optional<FirebirdSessionSyntax> firebirdSession;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::optional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.
@@ -3963,6 +4308,7 @@ struct ModelStatement {
   struct NamedWindow { std::string name; WindowSpec specification; std::vector<ExprId> keys; SourceRange origin; std::optional<WindowSource> source = {}; };
   std::vector<NamedWindow> namedWindows;
   std::optional<SetOperation> setOperation;
+  std::optional<MySqlQueryGroup> mySqlQueryGroup = {};
   bool sqlServerAssignsFromSelect() const {
     // The parser requires every item in this SELECT list to be an assignment.
     return kind == StatementKind::Select && !projections.empty() && projections.front().sqlServerAssignment;
@@ -3997,6 +4343,11 @@ struct ModelProgram {
   auto begin() const { return queries.begin(); }
   auto end() const { return queries.end(); }
 };
+struct SqlServerBatchAnalysis {
+  std::vector<std::shared_ptr<const TableDefinition>> resultSets;
+  bool resultCountKnown = false;
+  std::vector<Diagnostic> advisories;
+};
 struct Compilation {
   Compilation(Dialect dialect, std::string sql, LanguageOptions options,
               std::string file);
@@ -4014,6 +4365,7 @@ struct Compilation {
   std::vector<Diagnostic> diagnostics;
   std::optional<std::size_t> selectArity;
   std::shared_ptr<const TableDefinition> queryOutput;
+  std::shared_ptr<const SqlServerBatchAnalysis> sqlServerBatch;
   bool syntaxValid = false;
   bool ok() const { return syntaxValid && diagnostics.empty(); }
   void report(DiagnosticCode code, SourceRange range, std::string message);

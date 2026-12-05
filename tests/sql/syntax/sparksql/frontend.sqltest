@@ -1,0 +1,42 @@
+catalog events <<SQL
+CREATE TABLE events(id BIGINT, label STRING, active BOOLEAN);
+SQL
+case distribute-and-sort valid version=3.5 catalog=events <<SQL
+SELECT id, label FROM events DISTRIBUTE BY id SORT BY label DESC NULLS LAST LIMIT 10;
+SQL
+case sort-without-distribution valid catalog=events <<SQL
+SELECT id FROM events SORT BY id DESC;
+SQL
+case cluster valid catalog=events <<SQL
+SELECT id AS event_id FROM events CLUSTER BY event_id;
+SQL
+case conflicting-orders syntax-error InvalidQueryShape <<SQL
+SELECT 1 AS id ORDER BY id SORT BY id;
+SQL
+case partition-unknown-column semantic-error UnknownColumn catalog=events <<SQL
+SELECT id FROM events DISTRIBUTE BY missing;
+SQL
+case local-sort-unknown-column semantic-error UnknownColumn catalog=events <<SQL
+SELECT id FROM events SORT BY missing;
+SQL
+case nested-warehouse-types valid <<SQL
+CREATE TABLE docs(id BIGINT, labels ARRAY<STRING>, attrs MAP<STRING,INT>, record STRUCT<key:INT,tags:ARRAY<STRING>>);
+SQL
+case malformed-struct syntax-error <<SQL
+CREATE TABLE docs(record STRUCT<key INT>);
+SQL
+case spark-quoting-and-array valid <<SQL
+SELECT "literal" AS `odd name`, r'\d+' AS pattern, array(1,2,3) AS ids;
+SQL
+case null-safe-comparison-and-integer-division valid <<SQL
+SELECT NULL <=> NULL AS same, 10 DIV 3 AS quotient;
+SQL
+case named-parameter valid <<SQL
+SELECT :threshold AS minimum;
+SQL
+case apache-spark-without-qualify unsupported <<SQL
+SELECT ROW_NUMBER() OVER (ORDER BY id) AS rn FROM events QUALIFY rn = 1;
+SQL
+case insert-from-query valid catalog=events <<SQL
+INSERT INTO events (id, label, active) SELECT 1, 'example', TRUE;
+SQL

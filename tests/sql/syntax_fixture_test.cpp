@@ -35,7 +35,8 @@ constexpr std::pair<sql::DiagnosticCode, std::string_view> diagnosticNames[] = {
 };
 
 enum class Outcome {
-  Valid, SyntaxError, SemanticError, Unsupported, RoutineValid, RoutineError, RoutineRuntime
+  Valid, SyntaxError, SemanticError, Unsupported, RoutineValid, RoutineError, RoutineRuntime,
+  ScriptValid, ScriptError
 };
 
 struct Expectation {
@@ -46,15 +47,19 @@ struct Expectation {
 Expectation readExpectation(const std::string &outcome, std::istringstream &entry) {
   if (outcome == "routine-runtime")
     return {Outcome::RoutineRuntime, sql::DiagnosticCode::CursorRuntime};
+  if (outcome == "script-valid")
+    return {Outcome::ScriptValid, {}};
   if (outcome == "valid" || outcome == "routine-valid" || outcome == "unsupported") {
     if (outcome == "unsupported")
       return {Outcome::Unsupported, sql::DiagnosticCode::UnsupportedSyntax};
     return {outcome == "valid" ? Outcome::Valid : Outcome::RoutineValid, {}};
   }
-  if (outcome != "syntax-error" && outcome != "semantic-error" && outcome != "routine-error")
+  if (outcome != "syntax-error" && outcome != "semantic-error" && outcome != "routine-error" &&
+      outcome != "script-error")
     throw std::runtime_error("unknown outcome: " + outcome);
   const auto failure = outcome == "syntax-error" ? Outcome::SyntaxError :
-                       outcome == "semantic-error" ? Outcome::SemanticError : Outcome::RoutineError;
+                       outcome == "semantic-error" ? Outcome::SemanticError :
+                       outcome == "routine-error" ? Outcome::RoutineError : Outcome::ScriptError;
   const auto optionStart = entry.tellg();
   std::string diagnostic;
   if ((entry >> diagnostic) && (diagnostic.compare(0, 2, "<<") == 0 ||
@@ -79,6 +84,7 @@ bool matches(const Expectation &expected, bool ok, bool syntaxValid,
   switch (expected.outcome) {
   case Outcome::Valid:
   case Outcome::RoutineValid:
+  case Outcome::ScriptValid:
     return ok;
   case Outcome::SyntaxError:
   case Outcome::Unsupported:
@@ -89,6 +95,7 @@ bool matches(const Expectation &expected, bool ok, bool syntaxValid,
     break;
   case Outcome::RoutineError:
   case Outcome::RoutineRuntime:
+  case Outcome::ScriptError:
     break;
   }
   return !ok && std::any_of(diagnostics.begin(), diagnostics.end(),
@@ -124,7 +131,8 @@ void requireMatch(const Expectation &expected, const sql::SourceBuffer &source,
   error << "expected " << outcome;
   if (expected.diagnostic) error << ' ' << diagnosticName(*expected.diagnostic);
   error << ", got " << (ok ? "accepted" : "rejected");
-  if (expected.outcome != Outcome::RoutineValid && expected.outcome != Outcome::RoutineError)
+  if (expected.outcome == Outcome::Valid || expected.outcome == Outcome::SyntaxError ||
+      expected.outcome == Outcome::Unsupported || expected.outcome == Outcome::SemanticError)
     error << " (syntax " << (syntaxValid ? "valid" : "invalid") << ')';
   printDiagnostics(error, source, diagnostics, firstLine);
   throw std::runtime_error(error.str());
@@ -146,9 +154,11 @@ void loadCatalog(sql::Dialect dialect, const sql::LanguageOptions &options, cons
   if (schema->model.roots.empty()) throw std::runtime_error("empty catalog fixture");
   for (auto root : schema->model.roots) {
     const auto &statement = schema->model.at(root - 1);
+    const bool supportedType = dialect == sql::Dialect::SQLServer && statement.ddl &&
+        statement.ddl->object == sql::ObjectKind::Type;
     if (statement.kind != sql::StatementKind::Create || !statement.ddl ||
-        statement.ddl->object != sql::ObjectKind::Table || statement.ddl->definitions.empty())
-      throw std::runtime_error("catalog fixture expects CREATE TABLE with declared columns");
+        (statement.ddl->object != sql::ObjectKind::Table && !supportedType) || statement.ddl->definitions.empty())
+      throw std::runtime_error("catalog fixture expects CREATE TABLE or a SQL Server table type with declared columns");
     if (const auto error = context.observe(schema->model, root))
       throw std::runtime_error("invalid catalog fixture: " + error->message);
   }
@@ -170,7 +180,7 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
     options.openGaussVersion = parsed;
     return options;
   }
-  if (profile.extension != Extension::None) {
+  if (!sql::usesCoreSqlGrammar(profile.extension)) {
     options.nativeProductVersion = parsed;
     return options;
   }
@@ -184,8 +194,11 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
     options.mariaDbVersion = {parsed->major, *parsed->minor};
     break;
   case Dialect::PostgreSQL: options.postgresMajor = parsed->major; break;
+  case Dialect::Firebird:
   case Dialect::H2:
   case Dialect::Trino: options.nativeProductVersion = parsed; break;
+  case Dialect::SparkSql:
+  case Dialect::GoogleSql: options.nativeProductVersion = parsed; break;
   case Dialect::Oracle:
     options.oracleMajor = parsed->major;
     options.oracleReleaseUpdate = parsed->minor;
@@ -218,7 +231,11 @@ void checkFixture(sql::DialectProfile profile, SqlBlock block, const Expectation
     loadCatalog(dialect, options, *catalogFixture, context);
     catalog = &context;
   }
-  if (expected.outcome == Outcome::RoutineValid || expected.outcome == Outcome::RoutineError ||
+  if (expected.outcome == Outcome::ScriptValid || expected.outcome == Outcome::ScriptError) {
+    const auto script = sql::checkSqlScript(dialect, block.text, options, catalog);
+    requireMatch(expected, sql::SourceBuffer(std::move(block.text)), script.ok(), false,
+                 script.diagnostics, outcome, block.firstLine);
+  } else if (expected.outcome == Outcome::RoutineValid || expected.outcome == Outcome::RoutineError ||
       expected.outcome == Outcome::RoutineRuntime) {
     const auto routine = sql::compileRoutine(dialect, block.text, options, catalog);
     const sql::SourceBuffer original(std::move(block.text));

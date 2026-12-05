@@ -1,0 +1,57 @@
+catalog commerce <<CATALOG
+CREATE TABLE sales.orders (id BIGINT NOT NULL);
+CREATE TABLE archive.orders (id BIGINT NOT NULL);
+CATALOG
+
+case share-lock valid catalog=commerce <<SQL_END
+LOCK TABLE sales.orders IN SHARE MODE;
+SQL_END
+
+case exclusive-lock-in-unit-of-work valid catalog=commerce <<SQL_END
+LOCK TABLE SALES.ORDERS IN EXCLUSIVE MODE;
+UPDATE sales.orders SET id = 2 WHERE id = 1;
+COMMIT;
+SQL_END
+
+case locks-do-not-require-metadata valid <<SQL_END
+LOCK TABLE inventory IN SHARE MODE;
+SQL_END
+
+case table-lock-applies-current-schema valid catalog=commerce <<SQL_END
+SET CURRENT SCHEMA sales;
+LOCK TABLE orders IN SHARE MODE;
+ROLLBACK WORK;
+SQL_END
+
+case nonexistent-lock-target semantic-error UnknownTable catalog=commerce <<SQL_END
+LOCK TABLE sales.missing IN SHARE MODE;
+SQL_END
+
+case ordinary-views-are-not-lock-targets semantic-error InvalidQueryShape catalog=commerce <<SQL_END
+CREATE VIEW sales.active_orders AS SELECT id FROM sales.orders;
+LOCK TABLE sales.active_orders IN SHARE MODE;
+SQL_END
+
+case no-multi-relation-lock syntax-error catalog=commerce <<SQL_END
+LOCK TABLE sales.orders, archive.orders IN SHARE MODE;
+SQL_END
+
+case lock-does-not-accept-row-mode syntax-error catalog=commerce <<SQL_END
+LOCK TABLE sales.orders IN ROW SHARE MODE;
+SQL_END
+
+case lock-requires-a-mode syntax-error catalog=commerce <<SQL_END
+LOCK TABLE sales.orders;
+SQL_END
+
+case lock-does-not-accept-partition-clause syntax-error catalog=commerce <<SQL_END
+LOCK TABLE sales.orders PARTITION (y26) IN SHARE MODE;
+SQL_END
+
+case lock-does-not-accept-nowait syntax-error catalog=commerce <<SQL_END
+LOCK TABLE sales.orders IN EXCLUSIVE MODE NOWAIT;
+SQL_END
+
+case lock-does-not-accept-wait syntax-error catalog=commerce <<SQL_END
+LOCK TABLE sales.orders IN EXCLUSIVE MODE WAIT 1;
+SQL_END

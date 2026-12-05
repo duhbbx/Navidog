@@ -28,7 +28,9 @@ constexpr std::array<LockModeSpelling, 5> mysqlLockModes{{
     {TableLockMode::WriteConcurrent, "WRITE CONCURRENT"},
 }};
 
-bool available(TableLockMode mode, bool postgres) {
+bool available(TableLockMode mode, Dialect dialect) {
+  if (dialect == Dialect::Db2) return mode == TableLockMode::Share || mode == TableLockMode::Exclusive;
+  const bool postgres = dialect == Dialect::PostgreSQL;
   if (mode == TableLockMode::ShareUpdate) return !postgres;
   return postgres || (mode != TableLockMode::AccessShare &&
          mode != TableLockMode::AccessExclusive &&
@@ -46,6 +48,7 @@ std::string_view tableLockModeName(TableLockMode mode) {
 
 Statement Parser::tableLockStatement() {
   const bool pg = context_.dialect == Dialect::PostgreSQL;
+  const bool db2 = context_.dialect == Dialect::Db2;
   Statement result;
   result.kind = StatementKind::LockTable;
   auto lock = std::make_shared<TableLockSyntax>();
@@ -73,7 +76,7 @@ Statement Parser::tableLockStatement() {
       fail("LOCK TABLE target has too many qualifiers");
     if (pg && target.inheritance == TableInheritance::Default && eat("*"))
       target.inheritance = TableInheritance::IncludeDescendants;
-    if (!pg) {
+    if (!pg && !db2) {
       if (at("PARTITION") || at("SUBPARTITION")) {
         target.subpartition = eat("SUBPARTITION");
         if (!target.subpartition) expect("PARTITION");
@@ -89,9 +92,12 @@ Statement Parser::tableLockStatement() {
     }
     target.origin.end = previous().range.end;
     lock->targets.push_back(std::move(target));
-  } while (eat(","));
+  } while (!db2 && eat(","));
 
-  if (pg) words({"IN", "NOWAIT"});
+  if (db2) {
+    if (at(",")) fail("Db2 LUW LOCK TABLE accepts one relation per statement");
+    words({"IN"});
+  } else if (pg) words({"IN", "NOWAIT"});
   else if (!lock->targets.back().partition) words({"IN", "PARTITION", "SUBPARTITION"});
   else words({"IN"});
   if (!pg || at("IN")) {
@@ -101,7 +107,7 @@ Statement Parser::tableLockStatement() {
       if (nameCompletionProbe_ && nameCompletionProbe_->offset == current().range.begin) {
         auto &choices = nameCompletionProbe_->keywords;
         for (const auto &syntax : lockModes) {
-          if (!available(syntax.mode, pg)) continue;
+          if (!available(syntax.mode, context_.dialect)) continue;
           if (syntax.words == prefix) choices.emplace_back("MODE");
           else if (prefix.empty()) choices.emplace_back(syntax.words);
           else if (syntax.words.size() > prefix.size() && syntax.words[prefix.size()] == ' ' &&
@@ -114,7 +120,7 @@ Statement Parser::tableLockStatement() {
       if (!prefix.empty()) prefix += ' ';
       prefix += asciiUpper(current().value);
       const auto validPrefix = [&](const auto &syntax) {
-        return available(syntax.mode, pg) &&
+        return available(syntax.mode, context_.dialect) &&
             (syntax.words == prefix || (syntax.words.size() > prefix.size() &&
              syntax.words[prefix.size()] == ' ' && syntax.words.substr(0, prefix.size()) == prefix));
       };
@@ -123,12 +129,14 @@ Statement Parser::tableLockStatement() {
       take();
     }
     for (const auto &syntax : lockModes)
-      if (syntax.words == prefix && available(syntax.mode, pg)) lock->mode = syntax.mode;
+      if (syntax.words == prefix && available(syntax.mode, context_.dialect)) lock->mode = syntax.mode;
     if (!lock->mode) fail("expected a complete table lock mode before MODE");
     expect("MODE");
     if (pg) words({"NOWAIT"});
-    else words({"NOWAIT", "WAIT"});
+    else if (!db2) words({"NOWAIT", "WAIT"});
   }
+  if (db2 && (at("WAIT") || at("NOWAIT")))
+    fail("Db2 LUW LOCK TABLE uses the session lock timeout");
   if (eat("NOWAIT")) lock->nowait = true;
   else if (!pg && eat("WAIT")) lock->waitSeconds = ddlUnsignedInteger();
   if (pg && at("WAIT")) fail("PostgreSQL LOCK TABLE accepts NOWAIT instead of WAIT");

@@ -1,0 +1,127 @@
+case extended-declarations valid version=4.0 <<SQL
+CREATE TABLE measured (i INT128, x DECFLOAT, y DECFLOAT(16), z DECFLOAT(34),
+  exact_value NUMERIC(38,9), at_time TIME WITH TIME ZONE, at_stamp TIMESTAMP WITHOUT TIME ZONE);
+SQL
+
+case temporal-cast valid version=5.0.4 <<SQL
+SELECT CAST('12:01:02.3456 UTC' AS TIME WITH TIME ZONE),
+       CAST('2026-12-04 12:01:02.3456 UTC' AS TIMESTAMP WITH TIME ZONE)
+FROM RDB$DATABASE;
+SQL
+
+case bare-time-uses-legacy-syntax valid version=3.0.13 <<SQL
+CREATE TABLE measured (at_time TIME, at_stamp TIMESTAMP, exact_value NUMERIC(18,10));
+SQL
+
+case numeric-routine-context routine-valid version=5.0 <<SQL
+CREATE FUNCTION exact_add (x INT128, y DECFLOAT(16)) RETURNS DECFLOAT(34)
+AS BEGIN RETURN x + y; END
+SQL
+
+case native-aggregate-inputs valid version=5.0 <<SQL
+SELECT SUM(CAST(1 AS BIGINT)), AVG(CAST(1 AS INT128)), MIN(CAST(1 AS DECFLOAT(16))) FROM RDB$DATABASE;
+SQL
+
+case int128-arguments semantic-error InvalidQueryShape <<SQL
+CREATE TABLE measured (i INT128(38));
+SQL
+
+case decfloat-precision semantic-error InvalidQueryShape <<SQL
+SELECT CAST(1 AS DECFLOAT(17)) FROM RDB$DATABASE;
+SQL
+
+case decfloat-scale semantic-error InvalidQueryShape <<SQL
+CREATE TABLE measured (x DECFLOAT(34,2));
+SQL
+
+case invalid-numeric-scale semantic-error InvalidQueryShape <<SQL
+CREATE TABLE measured (x NUMERIC(19,20));
+SQL
+
+case out-of-range-precision semantic-error InvalidQueryShape <<SQL
+CREATE TABLE measured (x DECIMAL(39,0));
+SQL
+
+case no-timestamp-precision-arguments semantic-error InvalidQueryShape <<SQL
+CREATE TABLE measured (at_stamp TIMESTAMP(3) WITH TIME ZONE);
+SQL
+
+case no-time-precision-arguments semantic-error InvalidQueryShape <<SQL
+SELECT CAST(NULL AS TIME(1)) FROM RDB$DATABASE;
+SQL
+
+case rejects-local-time-zone-type syntax-error ExpectedToken <<SQL
+CREATE TABLE measured (at_stamp TIMESTAMP WITH LOCAL TIME ZONE);
+SQL
+
+case extended-precision-release-boundary syntax-error UnsupportedVersion version=3.0.13 <<SQL
+CREATE TABLE measured (x DECIMAL(19,0));
+SQL
+
+case int128-release-boundary syntax-error UnsupportedVersion version=3.0 <<SQL
+SELECT CAST(1 AS INT128) FROM RDB$DATABASE;
+SQL
+
+case decfloat-release-boundary syntax-error UnsupportedVersion version=3.0 <<SQL
+CREATE TABLE measured (x DECFLOAT(16));
+SQL
+
+case zoned-time-release-boundary syntax-error UnsupportedVersion version=3.0 <<SQL
+CREATE TABLE measured (at_time TIME WITH TIME ZONE);
+SQL
+
+case unzoned-time-qualifier-release-boundary syntax-error UnsupportedVersion version=3.0 <<SQL
+CREATE TABLE measured (at_stamp TIMESTAMP WITHOUT TIME ZONE);
+SQL
+
+case decimal-argument-for-sum semantic-error InvalidQueryShape <<SQL
+SELECT SUM(TRUE) FROM RDB$DATABASE;
+SQL
+
+case character-argument-for-avg semantic-error InvalidQueryShape <<SQL
+SELECT AVG('1') FROM RDB$DATABASE;
+SQL
+
+case float-precision-widths valid <<SQL
+SELECT CAST(1 AS FLOAT(24)), CAST(1 AS FLOAT(25)) FROM RDB$DATABASE;
+SQL
+
+case float-precision-boundary semantic-error InvalidQueryShape <<SQL
+SELECT CAST(1 AS FLOAT(54)) FROM RDB$DATABASE;
+SQL
+
+case legacy-float-decimal-precision valid version=3.0.13 <<SQL
+SELECT CAST(1 AS FLOAT(0)), CAST(1 AS FLOAT(7)), CAST(1 AS FLOAT(8)), CAST(1 AS FLOAT(1000)) FROM RDB$DATABASE;
+SQL
+
+case legacy-float-decimal-precision-too-large semantic-error InvalidQueryShape version=3.0.13 <<SQL
+SELECT CAST(1 AS FLOAT(32768)) FROM RDB$DATABASE;
+SQL
+
+case signed-hex-literal-widths valid version=5.0.4 <<SQL
+SELECT 0Xffffffff, 0x000000001, 0x8000000000000000, 0x80000000000000000000000000000000 FROM RDB$DATABASE;
+SQL
+
+case hex-literal-with-legacy-widths valid version=3.0.13 <<SQL
+SELECT 0x80000000, 0xFFFFFFFFFFFFFFFF FROM RDB$DATABASE;
+SQL
+
+case hex-literal-128-release-boundary syntax-error UnsupportedVersion version=4.0.0 <<SQL
+SELECT 0x10000000000000000 FROM RDB$DATABASE;
+SQL
+
+case hex-literal-128-first-supported-version valid version=4.0.1 <<SQL
+SELECT 0x10000000000000000 FROM RDB$DATABASE;
+SQL
+
+case invalid-hex-digits syntax-error <<SQL
+SELECT 0x12GG FROM RDB$DATABASE;
+SQL
+
+case empty-hex-literal syntax-error <<SQL
+SELECT 0x FROM RDB$DATABASE;
+SQL
+
+case oversized-hex-literal syntax-error <<SQL
+SELECT 0x100000000000000000000000000000000 FROM RDB$DATABASE;
+SQL

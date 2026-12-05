@@ -23,7 +23,8 @@ NameCompletionKind ddlNameCompletionKind(ObjectKind kind) {
 }
 
 ObjectKind Parser::objectKind() {
-  if (at("TYPE") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresUserTypes)) {
+  if (at("TYPE") && (ddlGrammar().sqlserver ||
+                    hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresUserTypes))) {
     take();
     return ObjectKind::Type;
   }
@@ -194,7 +195,9 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     } while (eat(","));
     expect(")");
   } else if(base=="INTERVAL" && type.name.size()==1 && !type.name[0].quoted)intervalTypeTail(type);
-  else if (at("(") && !specializedTypeArguments(type)) {
+  else if ((at("(") || at("<")) && specializedTypeArguments(type)) {
+    base = asciiUpper(context_.ast.identifier(type.name.back().identifier));
+  } else if (at("(")) {
     expect("(");
     do {
       std::string sign;
@@ -224,7 +227,10 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     type.modifiers.push_back(modifier + " TIME ZONE");
     if (context_.dialect == Dialect::Trino && modifier != "WITH")
       fail("Trino time zone types use WITH TIME ZONE");
-    if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2 && context_.dialect != Dialect::Trino)
+    if (context_.dialect == Dialect::Firebird && modifier != "WITH" && modifier != "WITHOUT")
+      fail("Firebird time zone types use WITH or WITHOUT TIME ZONE");
+    if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2 &&
+        context_.dialect != Dialect::Trino && context_.dialect != Dialect::Firebird)
       fail("time zone type modifier is unavailable in this dialect",
            DiagnosticCode::UnsupportedSyntax);
   }
@@ -276,6 +282,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     }
   }
   type.origin.end = previous().range.end;
+  applyDialectTypeRules(type);
   return type;
 }
 std::optional<BasicMySqlSpecialIndex<NamePart>> Parser::mysqlSpecialIndex() {
@@ -544,7 +551,7 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   syntaxNode();
   BasicConstraint<NamePart, QualifiedName> constraint;
   BasicPgConstraintDetails<NamePart> postgres;
-  const bool nativePostgres = ddlGrammar().postgres && context_.options.extension == SqlExtension::None;
+  const bool nativePostgres = ddlGrammar().postgres && usesCoreSqlGrammar(context_.options.extension);
   constraint.origin.begin = current().range.begin;
   if (eat("CONSTRAINT")) {
     if (!(ddlGrammar().tidb && (at("PRIMARY") || at("UNIQUE") || at("FOREIGN") || at("CHECK"))))
@@ -584,9 +591,36 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     constraint.kind = ConstraintKind::ForeignKey;
   else
     fail("expected PRIMARY KEY, UNIQUE, FOREIGN KEY or CHECK constraint");
+  const bool sqlServerKey = ddlGrammar().sqlserver &&
+      (constraint.kind == ConstraintKind::PrimaryKey || constraint.kind == ConstraintKind::Unique);
+  if (sqlServerKey) {
+    if (eat("CLUSTERED")) constraint.clustering = PrimaryKeyClustering::Clustered;
+    else if (eat("NONCLUSTERED")) constraint.clustering = PrimaryKeyClustering::Nonclustered;
+  }
+  const bool localKey = sqlServerKey && sqlServerLocalTableDefinition_;
+  if (localKey && constraint.clustering == PrimaryKeyClustering::Nonclustered &&
+      context_.options.sqlServerAtLeast(12) && completionNameAhead())
+    nameCompletionProbe_->keywords.push_back("HASH");
+  const bool hash = localKey && eat("HASH");
+  if (hash && constraint.clustering != PrimaryKeyClustering::Nonclustered)
+    fail("a SQL Server hash constraint requires NONCLUSTERED", DiagnosticCode::InvalidQueryShape);
   if (constraint.kind != ConstraintKind::Check) {
     if (column)
       constraint.columns.push_back(*column);
+    else if (sqlServerKey) {
+      expect("(");
+      do {
+        syntaxNode();
+        constraint.columns.push_back(namePart());
+        auto &order = constraint.sqlServerKeyDescending.emplace_back();
+        if (eat("ASC")) order = false;
+        else if (eat("DESC")) order = true;
+      } while (eat(","));
+      expect(")");
+      if (std::none_of(constraint.sqlServerKeyDescending.begin(), constraint.sqlServerKeyDescending.end(),
+                       [](const auto &direction) { return direction.has_value(); }))
+        constraint.sqlServerKeyDescending.clear();
+    }
     else if (constraint.kind == ConstraintKind::PrimaryKey &&
              context_.options.extension == SqlExtension::YugabyteDb)
       yugabytePrimaryKey(constraint);
@@ -595,6 +629,22 @@ Parser::constraintSpec(std::optional<NamePart> column) {
       postgresKeyColumns(constraint.columns, foreign ? postgres.period : postgres.withoutOverlaps, foreign);
     } else
       columnList(constraint.columns);
+  }
+  if (hash) {
+    constraint.sqlServerHashBuckets = sqlServerHashBuckets();
+  } else if (localKey && at("WITH") && at("(", 1)) {
+    expect("WITH");
+    expect("(");
+    if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("IGNORE_DUP_KEY");
+    expect("IGNORE_DUP_KEY");
+    expect("=");
+    if (completionNameAhead()) {
+      nameCompletionProbe_->keywords = {"ON", "OFF"};
+      nameCompletionProbe_->keywordPunctuation = true;
+    }
+    constraint.sqlServerIgnoreDuplicateKeys = eat("ON");
+    if (!*constraint.sqlServerIgnoreDuplicateKeys) expect("OFF");
+    expect(")");
   }
   if (at("CLUSTERED") || at("NONCLUSTERED")) {
     if (!ddlGrammar().tidb || constraint.kind != ConstraintKind::PrimaryKey)
@@ -898,6 +948,7 @@ bool Parser::distributionOption(DdlSyntax &d, bool alter) {
   const auto grammar = ddlGrammar();
   const auto begin = current().range.begin;
   const bool setGroup = alter && at("SET") && at("TABLEGROUP", 1);
+  const bool oceanBaseOracle = context_.options.extension == SqlExtension::OceanBaseOracle;
   using Option = DistributionOptionKind;
   const auto kind = [&]() -> std::optional<Option> {
     if (at("TABLEGROUP") || setGroup) return Option::TableGroup;
@@ -911,7 +962,7 @@ bool Parser::distributionOption(DdlSyntax &d, bool alter) {
   if (d.object != ObjectKind::Table ||
       (*kind == Option::TableGroup ?
        (!hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::OceanBaseTableGroup) ||
-        (alter && !grammar.oceanbase)) : !grammar.tidb))
+        (alter && !grammar.oceanbase && !(oceanBaseOracle && setGroup))) : !grammar.tidb))
     fail("distribution option is unavailable for this object or dialect",
          DiagnosticCode::UnsupportedSyntax);
   if (alter && *kind == Option::PreSplitRegions)
@@ -1127,7 +1178,7 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
       value.distribution = OlapDistribution::Random;
     }
     if (eat("BUCKETS")) {
-      value.automaticBuckets = extension == SqlExtension::Doris && eat("AUTO");
+      value.automaticBuckets = isDorisGrammar(extension) && eat("AUTO");
       if (!value.automaticBuckets) value.buckets = positiveCount();
     }
     value.distributionOrigin = {begin, previous().range.end};
@@ -1230,8 +1281,21 @@ void Parser::tableOptions(DdlSyntax &d) {
     afterComma = g.tidb && eat(",");
   }
 }
+ExprId Parser::sequenceIntegerLiteral(bool allowSign) {
+  std::optional<Token> sign;
+  if (allowSign && (at("+") || at("-"))) sign = take();
+  if (current().kind != TokenKind::Number || current().value.find_first_not_of("0123456789") != std::string::npos)
+    fail("sequence option requires an integer literal");
+  const auto token = take();
+  const auto value = node({ExprKind::Number, token.range, token.value, {}, {}});
+  return sign ? node({ExprKind::Unary, {sign->range.begin, token.range.end}, sign->value, {}, {value}}) : value;
+}
+
 void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
   const auto g = ddlGrammar();
+  const bool oceanBaseOracle = context_.options.extension == SqlExtension::OceanBaseOracle;
+  if (oceanBaseOracle && d.name.size() > 2)
+    fail("OceanBase Oracle sequence names allow at most one schema qualifier");
   if (g.sqlite || (g.mysql && context_.dialect != Dialect::MariaDB))
     fail("sequences are unavailable in this dialect",
          DiagnosticCode::UnsupportedSyntax);
@@ -1243,6 +1307,7 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
     if (option == Option::NoMaximum) return Option::Maximum;
     if (option == Option::NoCache) return Option::Cache;
     if (option == Option::NoCycle) return Option::Cycle;
+    if (option == Option::NoOrder) return Option::Order;
     return option;
   };
   const auto used = [&](Option kind) {
@@ -1268,17 +1333,21 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
         choices.emplace_back("CACHE");
         if (g.oracle || g.sqlserver) choices.emplace_back(g.oracle ? "NOCACHE" : "NO CACHE");
       }
+      if (oceanBaseOracle) {
+        if (!used(Option::Order)) choices.insert(choices.end(), {"ORDER", "NOORDER"});
+        if (alter && !used(Option::Restart)) choices.emplace_back("RESTART");
+      }
     }
     SequenceOptionKind kind;
     bool value = true;
     if (eat("START")) {
       if (g.sqlserver && alter) fail("ALTER SEQUENCE uses RESTART, not START");
       offer({"WITH"});
-      if (g.sqlserver) expect("WITH"); else eat("WITH");
+      if (g.sqlserver || oceanBaseOracle) expect("WITH"); else eat("WITH");
       kind = SequenceOptionKind::Start;
     } else if (eat("INCREMENT")) {
       offer({"BY"});
-      if (g.sqlserver) expect("BY"); else eat("BY");
+      if (g.sqlserver || oceanBaseOracle) expect("BY"); else eat("BY");
       kind = SequenceOptionKind::Increment;
     } else if (eat("MINVALUE"))
       kind = SequenceOptionKind::Minimum;
@@ -1316,6 +1385,16 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
     } else if (g.oracle && eat("NOMAXVALUE")) {
       kind = SequenceOptionKind::NoMaximum;
       value = false;
+    } else if (oceanBaseOracle && (at("ORDER") || at("NOORDER"))) {
+      if (eat("ORDER")) kind = Option::Order;
+      else { expect("NOORDER"); kind = Option::NoOrder; }
+      value = false;
+    } else if (oceanBaseOracle && at("RESTART")) {
+      if (!alter) fail("RESTART is only available in ALTER SEQUENCE");
+      take();
+      if (at("WITH")) fail("OceanBase Oracle uses RESTART START WITH to set a value");
+      kind = Option::Restart;
+      value = false;
     } else
       break;
     if ((g.sqlserver || g.postgres || g.oracle) ? used(kind) :
@@ -1323,7 +1402,11 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
       fail("duplicate sequence option");
     if (g.sqlserver && kind==SequenceOptionKind::Cache &&
         current().kind!=TokenKind::Number && !at("+") && !at("-")) value=false;
-    d.sequenceOptions.push_back({kind, value ? expression() : 0});
+    d.sequenceOptions.push_back({kind, value ? (oceanBaseOracle ? sequenceIntegerLiteral(true) : expression()) : 0});
+  }
+  if (oceanBaseOracle && alter && !completionNameAhead()) {
+    if (d.sequenceOptions.empty()) fail("ALTER SEQUENCE requires an option");
+    if (used(Option::Start) && !used(Option::Restart)) fail("ALTER SEQUENCE START WITH requires RESTART");
   }
 }
 const char *mysqlViewAlgorithmName(MySqlViewAlgorithm algorithm) {
@@ -1477,6 +1560,7 @@ void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
     oracleViewDefinition(s, d);
     return;
   }
+  if (d.object == ObjectKind::MaterializedView && s.kind == StatementKind::Create) materializedViewOptions(d);
   const auto words = [&](std::initializer_list<std::string_view> choices) {
     if (!nameCompletionProbe_ || nameCompletionProbe_->offset != current().range.begin) return;
     for (auto choice : choices) nameCompletionProbe_->keywords.emplace_back(choice);
@@ -1606,7 +1690,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   const bool bitmap = g.oracle && context_.options.extension == SqlExtension::None && eat("BITMAP");
   const auto bitmapOrigin = bitmap ? previous().range : SourceRange{};
   if (g.mysql && !d.unique) d.mysqlSpecialIndex = mysqlSpecialIndex();
-  const bool nativePostgres = context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None;
+  const bool nativePostgres = context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension);
   const bool foreignTable = nativePostgres && at("FOREIGN") && at("TABLE", 1);
   if (foreignTable) take();
   d.object = objectKind();
@@ -1629,7 +1713,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   }
   ifNotExists(d);
   if (context_.dialect == Dialect::PostgreSQL &&
-      ((context_.options.extension == SqlExtension::None &&
+      ((usesCoreSqlGrammar(context_.options.extension) &&
         (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) ||
        (context_.options.extension == SqlExtension::OpenGauss && d.object == ObjectKind::Database))) {
     postgresCreateNamespace(d);
@@ -1663,7 +1747,20 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     fail("temporary/unlogged prefix is unsupported for this object");
   if (d.object == ObjectKind::Type) {
     if (d.ifNotExists) fail("CREATE TYPE does not support IF NOT EXISTS");
-    postgresCreateType(d);
+    if (g.sqlserver) {
+      if (d.name.size() > 2) fail("CREATE TYPE accepts at most one schema qualifier");
+      if (!context_.options.sqlServerAtLeast(10))
+        fail("user-defined table types require SQL Server 2008 or later", DiagnosticCode::UnsupportedVersion);
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"AS TABLE"};
+      if (!eat("AS") || (!at("TABLE") && !completionNameAhead()))
+        fail("CREATE TYPE supports user-defined table types in this SQL Server grammar",
+             DiagnosticCode::UnsupportedSyntax);
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"TABLE"};
+      expect("TABLE");
+      sqlServerTableDefinition(d, true);
+    } else {
+      postgresCreateType(d);
+    }
     return;
   }
   if (d.object == ObjectKind::TableGroup) {
@@ -1676,7 +1773,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   if (d.object == ObjectKind::Table) {
-    const bool nativePg = context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None;
+    const bool nativePg = context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension);
     const bool partitionChild = nativePg && at("PARTITION") && at("OF", 1);
     if (partitionChild) postgresPartitionLink(d, true);
     bool definitionList = false;
@@ -1711,6 +1808,9 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     tableOptions(d);
     if (context_.dialect == Dialect::Oracle && definitionList) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARTITION BY"};
+      if (completionNameAhead() && context_.options.extension == SqlExtension::OceanBaseOracle &&
+          d.distribution.empty())
+        nameCompletionProbe_->keywords.push_back("TABLEGROUP");
       if (at("PARTITION")) oraclePartitionSpec(d);
       if (context_.options.extension == SqlExtension::Dameng) {
         if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");
@@ -1924,7 +2024,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       fail("DROP TEMPORARY is MySQL-specific");
     d.temporary = true;
   }
-  const bool foreignTable = context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+  const bool foreignTable = context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
       at("FOREIGN") && at("TABLE", 1);
   if (foreignTable) {
     take();
@@ -1944,7 +2044,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       !(maria && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)))
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
   if (context_.dialect == Dialect::PostgreSQL &&
-      ((context_.options.extension == SqlExtension::None &&
+      ((usesCoreSqlGrammar(context_.options.extension) &&
         (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) ||
        (context_.options.extension == SqlExtension::OpenGauss && d.object == ObjectKind::Database))) {
     postgresAlterNamespace(d);
@@ -1955,7 +2055,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   const bool scopedAlter = context_.dialect == Dialect::PostgreSQL && d.object == ObjectKind::Table &&
-                           context_.options.extension == SqlExtension::None;
+                           usesCoreSqlGrammar(context_.options.extension);
   const bool only = scopedAlter && eat("ONLY");
   const bool wrapped = only && eat("(");
   const bool nativeOracleIndex = g.oracle && d.object == ObjectKind::Index &&
@@ -1963,6 +2063,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   d.name = referencedName(nativeOracleIndex ? NameCompletionKind::OracleIndexName : ddlNameCompletionKind(d.object));
   if (alterDialectDdl(s, d)) return;
   if (d.object == ObjectKind::Type) {
+    if (g.sqlserver)
+      fail("SQL Server does not support ALTER TYPE");
     postgresAlterType(d);
     return;
   }
@@ -2014,7 +2116,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     if (mysqlAlterDirective(d)) continue;
     BasicAlterAction<NamePart, QualifiedName> action;
     action.origin.begin = current().range.begin;
-    const bool rowSecurity = g.postgres && context_.options.extension == SqlExtension::None &&
+    const bool rowSecurity = g.postgres && usesCoreSqlGrammar(context_.options.extension) &&
         (((at("ENABLE") || at("DISABLE") || at("FORCE")) && at("ROW", 1)) ||
          (at("NO") && at("FORCE", 1) && at("ROW", 2)));
     if (foreignTable && at("OPTIONS")) {
@@ -2419,13 +2521,23 @@ void Parser::dropDdl(DdlSyntax &d) {
     }
     return;
   }
-  if (context_.dialect == Dialect::PostgreSQL && context_.options.extension == SqlExtension::None &&
+  if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
       at("FOREIGN") && at("TABLE", 1)) {
     take();
     d.postgresForeignTable = std::make_shared<BasicPgForeignTable<NamePart, QualifiedName>>();
   }
   d.object = objectKind();
   ifExists(d);
+  if (g.sqlserver && d.object == ObjectKind::Type) {
+    if (d.temporary) fail("DROP TEMPORARY requires TABLE");
+    if (d.ifExists && !context_.options.sqlServerAtLeast(13))
+      fail("DROP TYPE IF EXISTS requires SQL Server 2016 or later", DiagnosticCode::UnsupportedVersion);
+    d.name = referencedName(NameCompletionKind::TypeObject);
+    if (d.name.size() > 2) fail("DROP TYPE accepts at most one schema qualifier");
+    if (at(",")) fail("SQL Server DROP TYPE accepts one target");
+    d.names = {d.name};
+    return;
+  }
   if (context_.dialect == Dialect::Trino && d.object == ObjectKind::MaterializedView) {
     d.name = referencedName(NameCompletionKind::MaterializedView);
     if (d.temporary || d.name.size() > 3)
@@ -2435,7 +2547,7 @@ void Parser::dropDdl(DdlSyntax &d) {
     return;
   }
   if (context_.dialect == Dialect::PostgreSQL && d.object == ObjectKind::Database &&
-      (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::OpenGauss)) {
+      (usesCoreSqlGrammar(context_.options.extension) || context_.options.extension == SqlExtension::OpenGauss)) {
     postgresDropDatabase(d);
     return;
   }
@@ -2462,7 +2574,7 @@ void Parser::dropDdl(DdlSyntax &d) {
   do {
     syntaxNode();
     const bool postgresSchema = context_.dialect == Dialect::PostgreSQL &&
-        context_.options.extension == SqlExtension::None && d.object == ObjectKind::Schema;
+        usesCoreSqlGrammar(context_.options.extension) && d.object == ObjectKind::Schema;
     d.names.push_back(referencedName(postgresSchema ? NameCompletionKind::Schema : ddlNameCompletionKind(d.object)));
     if (postgresSchema && d.names.back().size() != 1) fail("PostgreSQL schema names are unqualified");
     if (d.postgresForeignTable && d.names.back().size() > 2)

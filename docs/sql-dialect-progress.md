@@ -1,18 +1,36 @@
 # SQL 方言接入进度
 
-基线为 2026-12-04 的 `0.56.92` 开发分支。`tests/sql/syntax` 下的 **5,283 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **6,690 条用例全部通过**，本轮新增 46 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
 按表中顺序推进。每完成一项，就在此处记录已验收的范围，并写清下一段尚待处理的工作。
 
+扩展方言时先确定实际语法家族和产品模式，再复用该家族的 Lexer 与 Parser。对差异语法使用独立前端或局部解析入口，将源码范围、绑定结果和类型写入 IR。连接协议用于驱动选择，语法覆盖以各产品的回归和实库结果为准。
+
 | 顺序 | 待做项 | 本轮结束时的进度 | 下一步与验收条件 |
 | --- | --- | --- | --- |
-| 1 | OceanBase Oracle 模式 | 16 条独立用例，已有 `EXPLAIN` 和 `TABLEGROUP`，MySQL 租户误选会被拒绝 | 对照可用的 Oracle 模式版本补齐表及列 DDL、序列、函数与过程的模式专属样例。先做本地正反例与补全，拿到企业租户后再核验目录、执行、计划和结果类型。 |
-| 2 | 达梦 DM8 与 Db2 LUW | 达梦已有自增、分页和计划用例。Db2 已有独立前端及 C++ 的分页、隔离级别和会话路径测试 | 先为达梦函数、过程及触发器建立专属用例，覆盖参数、局部变量、嵌套作用域和光标补全。然后为 Db2 建立独立 `.sqltest` 目录，从已有 C++ 用例中的分页、隔离级别和版本相关边界开始。 |
-| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | 已有过程、触发器、游标或异常方面的覆盖，各方言用例分布见下表 | 按方言各补一组嵌套作用域、游标或动态 SQL 的完整链路。用同一输入验证解析、名称绑定、补全、格式化后再解析，以及统一 IR 或可定位的转换诊断。 |
-| 4 | Firebird、Trino 与 PrestoSQL 的跨方言转换 | 已验收 Firebird 有序分页到 PostgreSQL，以及这些方言的若干同方言 SQL 生成与服务端计划 | 从可执行对照的查询结构逐项扩展。先补类型、分页和空值顺序的版本边界，再补 Trino 与 PrestoSQL 的目录限定名和 `UNNEST` 差异；目标库缺少等价结构时报告原语句位置。 |
-| 5 | KingbaseES、GaussDB、UXDB、PolarDB | 目前可与已有兼容前端共享基础语法 | 每次固定一个产品、模式及版本。先编写能区分兼容基线与厂商扩展的用例，再决定是否新增独立 profile 或专属生产式。 |
+| 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
+| 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时、`EXPLAIN` 以及带条件和 `SIGNAL` 的 `MERGE`。 | 待 Db2 LUW 实库验证。后续补时态表的 `MERGE`、可更新游标、SQL PL 和原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
+| 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，关联数组可从集合、静态和动态 SQL、显式游标与 REF CURSOR 构造。PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，MariaDB 复合触发器、多事件触发和更新列过滤，SQL Server `EXEC … WITH RESULT SETS`、`sp_executesql`、表类型目录、表值参数、内联索引、内存优化表类型和动态分支、循环与异常处理的结果描述已接入。 | 后续补 MySQL 外层排序与嵌套 WITH 的版本化绑定、Oracle 复杂锚定类型，以及 T-SQL 运行时调用和影响结果描述的会话状态。 |
+| 4 | Firebird、Trino 与 PrestoSQL 的方言前端 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
+| 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
+| 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。 | GoogleSQL 补 `UNNEST WITH OFFSET`、字节字面量、扩展转义、带类型的数组字面量和 Spanner 表级主键 DDL。Spark 家族补命名窗口、`LATERAL VIEW`、分区写入、数据源 DDL 及目录验收。 |
+| 7 | 下一批新前端 | Spanner PostgreSQL、Redshift、Snowflake 列入下一批。 | 先核对两种 PostgreSQL 衍生方言的差异，再为 Snowflake 核对引号、半结构化类型和查询子句。每个入口先回归基础查询、类型、绑定和 IR。 |
+
+## 待接入的 SQL 前端
+
+连接入口和 JDBC 预设记录驱动类别。下表按是否已有本地 Lexer、Parser、语义及 IR 路由记录方言进度。
+
+| 状态 | 产品或模式 | 下一步 |
+| --- | --- | --- |
+| 已接入基础 | BigQuery、Spanner GoogleSQL、Spark SQL、Databricks SQL、Hive | 待覆盖项见上表第 6 项，验收范围见各产品的用例统计和本轮记录。 |
+| 待接入 | Spanner PostgreSQL、Snowflake、Redshift、Impala、Dremio、Databend、Kylin | 先核对 SQL 家族及版本，验证共有查询与各产品特有子句。 |
+| 待识别后端模式 | Kyuubi | 从会话配置识别 SQL 引擎，再选择对应编译前端。 |
+| 待接入 | SAP HANA、Informix、Teradata、Vertica、Exasol、Access、Ignite 2／3、Phoenix、InterSystems IRIS／Caché | 按产品实现词法、基础查询和数据类型。 |
+| 待接入 | TDSQL、GoldenDB、GBase 8a／8s、HighGo、Vastbase、YashanDB、Cloudberry、KWDB、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
+| 待接入 | TDengine、IoTDB、CnosDB、QuestDB、InfluxDB 3 SQL、RisingWave、Materialize | 优先验证时序和流式查询的语义与 IR。 |
+| 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、Doltgres、OpenTenBase、GBase 8c、IvorySQL、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
 
 ## 当前覆盖
 
@@ -20,34 +38,51 @@
 
 | 方言或模式 | `.sqltest` 用例 | 已有代表性覆盖 |
 | --- | ---: | --- |
-| MySQL | 770 | DML、窗口函数、锁定读、JSON、分区、触发器、事件、过程处理器 |
-| PostgreSQL | 1,078 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 游标与动态执行 |
-| Oracle | 525 | `MERGE`、层次查询、分区维护、包与包体、记录、显式及引用游标 |
-| SQL Server | 700 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标与存储过程 |
+| MySQL | 962 | DML、窗口函数、复合查询锁定读、双层排序与分页、括号和集合运算中的 `WITH` 作用域、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
+| Dolt | 10 | MySQL 查询基线、表级 `AS OF` 的分支与时间表达式、同一查询的不同快照、CTE 引用和历史表写入诊断 |
+| GreatSQL | 3 | MySQL 模式的带引号标识符、窗口查询、UPSERT 和目录绑定 |
+| PolarDB MySQL | 4 | MySQL 基线、参数、库表目录绑定，5.7 和 8.0 的锁定语法边界 |
+| PostgreSQL | 1,136 | `RETURNING`、冲突处理、数组、分区、物化视图刷新、触发器、PL/pgSQL 编译指令与会话变量绑定、游标、动态执行、`ALTER SYSTEM` |
+| PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
+| TimescaleDB | 12 | PostgreSQL 基线、连续聚合选项、`WITH NO DATA`、按表达式、别名或列位置分组的语义校验，以及两实参 `time_bucket` 的返回类型推导 |
+| Oracle | 987 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、局部非空约束及 `%TYPE` 继承、记录、游标及限定名 `%ROWTYPE`、游标字段锚定的集合、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 扩展迭代器，以及从数值范围、集合、静态和动态查询、显式游标和 REF CURSOR 构造关联数组 |
+| SQL Server | 884 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、带 `GO` 边界的独立控制流批次、`WHILE` 与循环跳转、`EXEC … WITH RESULT SETS`、动态参数绑定与分支、循环和异常处理结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
-| MariaDB | 411 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器 |
-| TiDB | 451 | MySQL 兼容查询、分布式 DDL、恢复、历史读、递归 CTE 限制及 `EXPLAIN` |
+| Turso / libSQL | 4 | SQLite 基线、具名参数、`RETURNING`、向量构造、提取和距离函数的类型 |
+| Cloudflare D1 | 8 | SQLite 基线、`?` 和 `?NNN`，按 D1 接口限制诊断具名参数与 SQL 事务控制 |
+| rqlite | 3 | SQLite 基线、CTE、参数、`PRAGMA table_info` 和目录绑定 |
+| MariaDB | 457 | `RETURNING`、序列、锚定类型、记录类型、事件和处理器、复合触发器、多事件触发及更新列过滤、`DO` 与函数结果集约束 |
+| TiDB | 453 | MySQL 兼容查询、分布式 DDL、恢复、历史读、递归 CTE 限制、`DO` 及 `EXPLAIN` |
 | OceanBase MySQL | 279 | MySQL 兼容查询、索引提示、锁定读、分布式语法及 `EXPLAIN` |
-| OceanBase Oracle | 16 | 模式专属 `TABLEGROUP` 和 `EXPLAIN` 用例，复用 Oracle 基础语法 |
-| Firebird | 144 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组 |
-| 达梦 DM8 | 75 | `IDENTITY`、`AUTO_INCREMENT`、分页与 `EXPLAIN` |
-| Trino | 138 | Catalog/Schema、`UNNEST`、类型、DDL、物化视图、预编译与会话语句 |
-| PrestoSQL | 29 | 旧版查询、DDL、预编译、会话语句和物化视图差异 |
+| OceanBase Oracle | 59 | `EXPLAIN`、表组成员、多列 DDL、序列排序与重启、参数及局部变量、游标与动态 SQL |
+| Firebird | 269 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型、跨版本时间字面量、二进制和分段字符串、字符集引导符、`AT`、`EXTRACT`、时区与 `DECFLOAT` 会话上下文 |
+| 达梦 DM8 | 116 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器 |
+| Trino | 149 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句 |
+| Spark SQL | 13 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT` |
+| Hive | 6 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断 |
+| Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
+| BigQuery | 17 | 带引号的表路径和目录绑定、字符串与原始字符串、参数模式、数组与结构体、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
+| Spanner GoogleSQL | 5 | 命名参数、数组、`INT64`／`TIMESTAMP`、派生表列绑定及 `QUALIFY` 方言边界 |
+| PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
-| Db2 | 0 | C++ 专项覆盖分页、特有寄存器、会话路径与隔离级别 |
+| Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
 | DuckDB | 98 | 列选择器、Lambda、宏、`FROM` 优先与通配符修饰 |
 | ClickHouse | 43 | 查询修饰、采样、通配符排除、`WITH FILL` |
 | CockroachDB | 22 | 历史读、索引列、时区与 `EXPLAIN` 指纹 |
 | YugabyteDB | 90 | Tablet 布局、行锁、类型变更、系统函数与 `EXPLAIN` |
 | openGauss | 12 | 数据库兼容模式与时区表达式 |
 | Doris | 33 | OLAP 表布局、通配符排除与替换 |
+| SelectDB | 3 | Doris 兼容语法中的分布键、自动分桶、通配符排除和列名绑定 |
 | StarRocks | 26 | OLAP 表布局、`QUALIFY`、通配符排除 |
+| 自定义 MySQL / PostgreSQL | 2 | 连接预设按显式选择的语法家族提供基础分析 |
 
 ## 如何更新
 
 1. 在对应方言的 `.sqltest` 中补正例、反例和有差异的版本或模式。名称绑定问题可用同文件的 `catalog` 块，SQL 内的普通注释可照常书写。
 2. 涉及 AST、IR、补全或格式化时，补对应的 C++ 回归。需要验证同方言生成时，检查重新解析后的类型、作用域和关键属性；跨方言转换则记录等价条件与拒绝条件。
 3. 跑下面的回归，再更新表中用例数和「下次从这里开始」。有真库结果时记录数据库版本及验证范围；只有本地测试时，实库验收仍保留为待做。
+
+当用例依赖前一条 SQL 的设置、DDL 或事务状态时，在同一个 `<<SQL` 块内放入整段脚本，用 `script-valid` 或 `script-error 诊断代码` 指定结果。块内可直接写普通 SQL 注释，也可包含函数或存储过程。例子见 [PostgreSQL 会话变量绑定用例](../tests/sql/syntax/postgresql/routine-session-policy.sqltest)。
 
 ```sh
 cmake -S . -B build/compiler -DNAVIDOG_COMPILER_ONLY=ON -DNAVIDOG_BUILD_TESTS=ON
@@ -59,5 +94,134 @@ ctest --test-dir build/compiler --output-on-failure
 
 ## 最近完成
 
+- 2026-12-05 · 新增 Spark SQL、Hive、Databricks SQL、BigQuery 与 Spanner GoogleSQL 的本地编译入口。Spark 家族用独立 IR 保存分区表达式、分区内排序、`CLUSTER BY` 和源码位置。GoogleSQL 保留参数引用、数组元素类型和 BigQuery 限定表路径。Databricks 与 BigQuery 的 `QUALIFY` 按产品启用并校验窗口依赖。Spark 3.5.5 对照执行了分区排序、数值类型和空值安全比较。Hive 4.0.1 对照执行了基础查询，并通过原生 `EXPLAIN` 验证分区键和降序排序。BigQuery 模拟器对照了标量参数、字符串、数组类型和命名窗口。Databricks、Spanner 与 BigQuery 云服务的实库验收待做。 [Spark SQL 查询](https://spark.apache.org/docs/3.5.6/sql-ref-syntax-qry-select.html) · [Databricks SQL 查询](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-query) · [BigQuery 词法](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/lexical) · [Spanner GoogleSQL 查询](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/query-syntax)
+
+- 2026-12-05 · 新增 Dolt、GreatSQL、TimescaleDB、SelectDB、Turso、Cloudflare D1、rqlite 的本地编译入口，并补充 PolarDB MySQL 版本与两个自定义连接预设的路由。Dolt 2.7.9 已实测同一查询读取两个提交、历史列改名、CTE 忽略快照条件和历史目标拒绝写入。TimescaleDB 2.32.2 已实测连续聚合开关、布尔值写法和 `time_bucket` 的时间及整数返回类型。GreatSQL 8.4.4-5 已验证 UPSERT 和窗口排序。rqlite 10.8.1 和 libSQL 已验证各自的参数查询，libSQL 还验证了返回列与向量函数。新增 49 条语法及语义用例。 [Dolt 历史查询](https://www.dolthub.com/docs/sql-reference/version-control/querying-history/) · [TimescaleDB 连续聚合](https://www.tigerdata.com/docs/reference/timescaledb/continuous-aggregates/create_materialized_view) · [D1 参数](https://developers.cloudflare.com/d1/worker-api/prepared-statements/) · [D1 事务](https://developers.cloudflare.com/d1/sql-api/sql-statements/)
+
+- 2026-12-05 · 查询编辑器将有控制流的 T-SQL 作为完整批次处理，`GO` 分隔局部变量作用域。诊断、补全、结构导航、AST 查看和同方言 IR 回写共用批次解析。编译器保留分支、循环、异常、内嵌事务与保存点。执行入口整批交给驱动，保留参数绑定和危险写入确认。批次内写入显示位置及风险，影响行数留给服务器执行路径判定。新增 11 条用例。SQL Server 2022 CU28 的原文、格式化与 IR 回写结果一致，覆盖循环、`GO` 后重新声明、事务保存点，以及回滚后重抛并返回零活动事务。嵌套 IF 回写保留 `ELSE` 归属，超过深度限额时返回诊断。Qt 核心回归覆盖 macOS 查询线程的 DDL 解析栈空间。`GO` 的重复次数及行尾注释暂未接入。
+
+- 2026-12-05 · Oracle 局部变量支持 `NOT NULL`、显式初始化和原生回写。局部变量、记录字段及强 REF CURSOR 的 PL/SQL 记录保留 `%TYPE` 非空继承，表列与 SQL 游标输出的非空性不会成为局部声明约束。校验缺失初始化和直接的 `NULL` 赋值，依赖运行时值的表达式交由 Oracle 判定。新增 13 条用例。Oracle Free 23.26.1 通过 5 组原文、格式化和 IR 回写对照，另对照 6 种原生拒绝情况。 [Oracle %ROWTYPE](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/ROWTYPE-attribute.html)
+
+- 2026-12-05 · Oracle 游标输出可描述嵌套记录和集合元素，字段锚定同时参与集合元素与 `INDEX BY` 的类型检查。游标结果可用后，只按声明顺序更新依赖它的类型，补全和诊断使用实际字段。新增 7 条用例。Oracle Free 23.26.1 对照执行了游标批量读取到记录集合、两个游标提供嵌套记录字段、以及以游标字段锚定元素和索引的三组原文、格式化和 IR 回写。 [Oracle 记录变量](https://docs.oracle.com/en/database/oracle/oracle-database/26/lnpls/record-variables.html)
+
+- 2026-12-05 · Oracle 的 `块标签.游标%ROWTYPE` 绑定到指定作用域，保留强 REF CURSOR 返回记录，回写时随块标签重命名。游标返回的字段类型和精度传给链式 `%TYPE`，补全只显示实际游标字段。新增 7 条用例。Oracle Free 23.26.1 的 3 组原文、格式化和 IR 回写结果一致，另验证了缺失字段、显式游标误用 `%TYPE` 和标量遮蔽三类错误。 [Oracle %ROWTYPE](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/ROWTYPE-attribute.html)
+
+- 2026-12-05 · MySQL 括号与集合运算中的 `WITH` 保留原生绑定。同一查询表达式的后续 `WITH` 替换当前列表，派生表和标量子查询持有各自的作用域，补全按实际可见名称和字段提示。保留同方言回写中的括号、排序与分页，拒绝未验证作用域等价的跨方言转换及本地优化改写。新增 16 条用例。MySQL 8.0.30、8.0.31、8.0.36 和 8.4.11 通过 102 组用例与版本组合的原文、格式化和 IR 回写执行对照。限定列名的外层排序在部分版本有不同的原生绑定，仍需细化版本规则。 [MySQL WITH](https://dev.mysql.com/doc/refman/8.4/en/with.html) · [括号查询表达式](https://dev.mysql.com/doc/refman/8.4/en/parenthesized-query-expressions.html)
+
+- 2026-12-05 · T-SQL 动态字面量的结果描述支持 `TRY/CATCH`、`THROW` 与跨层重抛，保留异常前已知的结果列，并在可能的结果数不一致时降低确定性。错误函数输出保留可空的 `int`、`nvarchar(4000)` 和 `nvarchar(128)`。格式化保留过程 SQL 中的列别名大小写与布局。新增 3 条用例。SQL Server 2022 通过 14 组异常路径的首个结果集对照，原文、格式化和 IR 回写另验证成功和重抛两条执行路径。 [Microsoft TRY/CATCH](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/try-catch-transact-sql) · [首个结果集描述](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-describe-first-result-set-transact-sql)
+
+- 2026-12-05 · T-SQL 支持 `BREAK`、`CONTINUE` 和单语句 `WHILE` 的组合，绑定最近一层循环，提供上下文补全，原生回写保留跳转。动态 SQL 结果描述汇总零次迭代、跳出或继续、提前返回以及循环后的路径，忽略跳转后不可达的结果，并在可能重复返回时保留可推导前缀。新增 6 条用例。SQL Server 2022 的 12 组首个结果集描述对照通过，另执行原文、格式化及 IR 回写验证 3 组有限循环结果。 [Microsoft WHILE](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/while-transact-sql) · [首个结果集描述](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-describe-first-result-set-transact-sql)
+
+- 2026-12-05 · SQL Server 内存优化表类型支持 `MEMORY_OPTIMIZED` 和非聚集哈希索引，解析、补全和回写保留用户指定的 `BUCKET_COUNT`。检查必须存在索引、索引与存储方式的兼容性，以及版本相关的计算列和索引数量限制。新增 27 条用例。SQL Server 2022 的 7 组原文、格式化与 IR 回写对照通过，包括显式关闭内存优化、列级和表级索引、哈希主键。引擎将指定的 48 个桶按实际目录报告为 64，回写保留原值 48。 [Microsoft CREATE TYPE](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-type-transact-sql) · [内存优化表索引](https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/indexes-for-memory-optimized-tables)
+
+- 2026-12-05 · SQL Server 的表类型和表变量支持列级及表级 `INDEX`，保留聚集方式、唯一性、字段方向与 `INCLUDE`。检查重复索引或字段、缺失字段及聚集索引冲突，编辑器按当前定义补全索引字段。ScriptDOM 版本对照确定三个边界，内联索引从 2014 支持，`UNIQUE` 从 2016 支持，`INCLUDE` 从 2019 支持。SQL Server 2022 的 9 组原文、格式化和 IR 回写结果一致，校验了实际索引目录与表变量查询结果。[Microsoft CREATE TYPE](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-type-transact-sql)
+
+- 2026-12-05 · SQL Server 动态字面量可分析 `BEGIN/END`、`IF/ELSE`、提前 `RETURN` 及其后的结果。汇总可能路径，保留共同可确定的列类型，合并匿名列、可空性和变长类型宽度，定位结果宽度、数据类型或排序规则冲突。循环、运行时调用及影响后续描述的会话状态仍保守处理。SQL Server 2022 通过 14 组原生结果描述对照。本地专项覆盖多结果集、无 `ELSE`、条件空结果、局部表变量及 24 个连续分支。 [Microsoft 首个结果集描述](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-describe-first-result-set-transact-sql)
+
+- 2026-12-05 · T-SQL 过程体支持单语句和块形式的 `IF/ELSE`、嵌套 `ELSE IF`、单语句 `WHILE`。条件中的 `@var = …` 按比较绑定，`CASE … ELSE … END` 和子查询留在所属表达式内。新增 6 条用例，SQL Server 2022 原文、格式化和 IR 回写对照通过，验证三个分支及循环结束值。 [Microsoft IF/ELSE](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/if-else-transact-sql)
+
+- 2026-12-05 · SQL Server 过程与函数调用依据实际声明的表类型检查参数，拒绝字段相同但名称不同的表类型、匿名表变量和标量实参。编辑器在实际参数位置优先补全可传入的表变量，元数据同时提供已部署对象的 `READONLY` 签名。新增 9 条用例，验证过程省略参数、函数显式传 `DEFAULT`、错误类型，以及直接读取表变量为标量的诊断。SQL Server 2022 的原文、格式化与回写结果一致，Qt 测试覆盖目录采集、SQLite 缓存及过期保护。 [Microsoft 表值参数](https://learn.microsoft.com/en-us/sql/relational-databases/tables/use-table-valued-parameters-database-engine)
+
+- 2026-12-05 · T-SQL 过程与标量函数可声明 `READONLY` 表值参数，过程体可读参数、声明具名类型的局部表变量并补全两者字段。检查只读参数被用作 DML 或 `OUTPUT INTO` 的目标、表类型字段缺失，以及参数声明缺少 `READONLY`。回写保留局部表变量名和类型身份。新增 15 条用例，SQL Server 2022 原文、格式化和 IR 回写对照通过，流程覆盖过程输出参数、标量函数以及省略过程表值参数时的空表。 [Microsoft 表值参数](https://learn.microsoft.com/en-us/sql/relational-databases/tables/use-table-valued-parameters-database-engine)
+
+- 2026-12-05 · SQL Server 支持磁盘表类型的 `CREATE TYPE … AS TABLE`、`DROP TYPE`、类型化局部表变量及 `sp_executesql` 表值参数。脚本上下文和后台目录保留字段、类型与可空性，支持字段补全，校验具名类型及只读写入。目录中的字段读取未完成时仍保留类型名，字段校验等待完整元数据。新增 26 条语法与语义用例。SQL Server 2022 CU28 验证带序键、显式传参、空表默认及 `WITH RESULT SETS (AS TYPE …)` 的原文、格式化和 IR 回写。[Microsoft CREATE TYPE](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-type-transact-sql) · [表值参数](https://learn.microsoft.com/en-us/sql/relational-databases/tables/use-table-valued-parameters-database-engine)
+
+- 2026-12-05 · Oracle 21c 扩展迭代器支持强弱 `REF CURSOR`、`(EXECUTE IMMEDIATE … USING …)` 和查询驱动的值与键值迭代。推导强游标记录，检查弱游标和动态首源的类型声明、入绑定模式和标量或记录的可写性。固定动态 SQL 字面量在本地提示占位符数量和已知输出宽度问题。新增 25 条用例。Oracle Free 23.26.1 的原文、格式化和 IR 回写匹配 7 笔输出，验证重复绑定、运行时类型转换以及游标循环结束后仍保持打开。 [Oracle 21c 迭代控制](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/plsql-control-statements.html)
+
+- 2026-12-05 · Oracle 21c 扩展迭代器支持静态 SELECT、显式带参游标、多个游标源，以及查询驱动的 `VALUES OF`、`INDICES OF`、`PAIRS OF`。绑定推导记录、显式记录及游标 `%ROWTYPE`，检查字段名、类型、宽度和可写性，补全 `WHILE`、`WHEN` 及循环体中的字段。新增 28 条用例。Oracle Free 23.26.1 的原文、格式化和 IR 回写匹配 8 笔输出，包括限定游标名、使用上一轮记录的后续查询和具有独立记录类型的迭代器。 [Oracle 21c PL/SQL 控制语句](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/plsql-control-statements.html)
+
+- 2026-12-05 · MySQL 括号查询的外层行锁绑定到真正的 SELECT 输入。IR 保留各层锁与 `INTO` 的位置，支持多层查询与集合运算组合，补全实际锁定别名，语句导航分别定位内外层。新增 17 条用例。MySQL 8.0.31、8.0.36 和 8.4.11 的原文、格式化和 IR 回写分别匹配 51 行查询和锁记录，`DUMPFILE` 字节一致。 [MySQL 锁定读](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html)
+
+- 2026-12-05 · MySQL 8.0.31 起为括号查询保留内外层 `ORDER BY`、`LIMIT` 和 `OFFSET`。外层排序仅绑定结果列，校验列位置、歧义和表限定名，补全可用的输出别名。覆盖集合运算、`TABLE`、`VALUES`、标量和派生子查询、`INSERT … SELECT`、`INTO` 与单层 CTE。新增 32 条用例。MySQL 8.0.36 与 8.4.11 的原文、格式化和 IR 回写均匹配 30 行结果。8.0.30 实测部分双层偏移结果有差异，当前版本校验要求 8.0.31 及以上。同一查询表达式的多重 WITH 和优化改写继续单独验证。 [MySQL 括号查询表达式](https://dev.mysql.com/doc/refman/8.0/en/parenthesized-query-expressions.html)
+
+- 2026-12-05 · MySQL 8.0.36、8.4.11 和 MariaDB 11.4.12、12.3.4 的实库回放均允许从 `OLD` 和 `NEW` 读取虚拟及持久生成列。`BEFORE` 触发器内能读取临时赋值，写入后的列值由数据库重新计算。保留对应解析和补全行为，增加 8 条回归。MariaDB `SET NEW.column = DEFAULT` 使用独立的字段补全说明，并通过原文、格式化和回写验证；MySQL 两版原生拒绝此语法。 [MySQL 生成列手册](https://dev.mysql.com/doc/refman/8.4/en/create-table-generated-columns.html) · [MariaDB 生成列](https://mariadb.com/docs/server/reference/sql-statements/data-definition/create/generated-columns)
+
+- 2026-12-05 · MariaDB 11.8 起支持触发器 `UPDATE OF` 列过滤，12.0 起支持多事件与 `INSERTING`、`UPDATING`、`DELETING`。按事件组合和时机绑定行版本、可空性与可写性，保留谓词和局部变量的遮蔽关系，编辑器补全事件、过滤列与正文谓词。新增 20 条用例。MariaDB 11.8.10、12.0.2 和 12.3.4 对照执行原文、格式化和 IR 回写，触发顺序、列过滤和行值一致。 [MariaDB 11.8 发布说明](https://mariadb.com/docs/release-notes/community-server/11.8/what-is-mariadb-118) · [MariaDB CREATE TRIGGER](https://github.com/mariadb-corporation/mariadb-docs/blob/main/server/server-usage/triggers-events/triggers/create-trigger.md)
+
+- 2026-12-05 · MariaDB 复合触发器接入过程语法树和 IR，支持 `OR REPLACE`、`IF NOT EXISTS`、`CURRENT_ROLE` 定义者及触发顺序。绑定和补全 `OLD`、`NEW` 字段，校验时机和可写性。新增 18 条用例。MariaDB 11.4.12 与 12.3.4 的原文、格式化和回写结果一致，覆盖库存写入、异常处理和角色执行环境。 [MariaDB CREATE TRIGGER](https://mariadb.com/docs/server/server-usage/triggers-events/triggers/create-trigger)
+
+- 2026-12-05 · Oracle PL/SQL 支持显式游标、强类型和弱类型 REF CURSOR 的 `FETCH BULK COLLECT INTO … LIMIT`。批量目标复用集合与记录绑定，检查已知输出列数、可写性和数字批量上限。新增 22 条用例，补全目标和关键字，语句导航可定位批量目标和上限。Oracle Free 23.26.1 的原文、格式化和 IR 回写结果一致，覆盖带参游标、多批读取、空批次、动态游标及小数上限的原生舍入。游标开关和非正上限的运行时异常由 Oracle 判定。 [Oracle FETCH](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/FETCH-statement.html)
+
+- 2026-12-05 · Oracle PL/SQL 的 `SELECT … BULK COLLECT INTO` 保留查询和写入集合的绑定，支持标量集合、记录集合、由集合字段组成的记录和多层目标。检查可写性、集合索引和已知输出列数，补全批量关键字和目标。新增 16 条用例。Oracle Free 23.26.1 的原文、格式化和 IR 回写结果一致，验证了 CTE、集合操作、多层目标及空结果清空目标集合。 [Oracle SELECT INTO](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/SELECT-INTO-statement.html)
+
+- 2026-12-05 · Oracle 23ai 支持 `MERGE RETURNING` 及 DML 投影的 `OLD`、`NEW`。编译器保留行版本、列类型与缺失行的可空性，检查 `MERGE` 返回范围和聚合限制，补全带版本限定的真实列。新增 27 条用例。Oracle Free 23.26.1 的原文、格式化和 IR 回写结果一致，覆盖相关子查询、合并更新与插入、批量返回以及插入前和删除后的空值。版本用例验证 21c 的语法边界。 [Oracle 23ai SQL 新功能](https://docs.oracle.com/en/learn/db23ai-sql-features/) · [Oracle RETURNING INTO](https://docs.oracle.com/en/database/oracle/oracle-database/26/lnpls/RETURNING-INTO-clause.html)
+
+- 2026-12-05 · Oracle PL/SQL 支持 `record.items(i)`、`items(i).id` 和 `grid(row_index)(column_index)` 的读写。保留记录字段、集合描述、下标类型和目标的词法绑定，补全可从集合元素取字段并在返回目标中筛选集合。静态和动态 `FORALL` 可以绑定末层下标，语义检查多层路径中索引位置、只读目标和缺失字段。新增 25 条用例。Oracle Free 23.26.1 的原文、格式化与 IR 回写结果一致，覆盖块名限定、复合字段、批量入绑定和批量返回。 [Oracle PL/SQL 集合与记录](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/plsql-collections-and-records.html) · [Oracle FORALL](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/FORALL-statement.html)
+
+- 2026-12-05 · Oracle 静态 DML 的 `RETURNING` 和 `RETURN` 可绑定标量、记录、集合及记录中的集合。解析和 IR 保留 `BULK COLLECT INTO`，补全按目标类型过滤。语义校验目标可写性、已知返回列数、整数集合下标、`FORALL` 索引的写入限制以及聚合规则。新增 30 条用例。Oracle Free 23.26.1 的原文、格式化和 IR 回写结果一致，覆盖静态批量返回、标量和记录目标、集合行数和聚合结果。 [Oracle RETURNING INTO](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/RETURNING-INTO-clause.html) · [Oracle UPDATE](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/UPDATE.html)
+
+- 2026-12-05 · SQL Server 可分析直接写在 `EXEC` 和 `sp_executesql` 内的本地 SQL 字面量。内层批次独立绑定参数和变量，输出已知结果集的列名、类型、可空性及列数，支持多条顺序查询。编辑器把未声明变量和明确的 `WITH RESULT SETS` 数量冲突标到源码。SQL Server 2022 的原生描述接口与本地结果对照通过 7 组，包含 UTF-16 长度、无名列、空结果及局部标量。不可静态确定的运行时调用、循环和异常路径仍待补。 [Microsoft 首个结果集描述](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-describe-first-result-set-transact-sql)
+
+- 2026-12-05 · SQL Server 的 `sp_executesql` 按位置识别命令和签名，再按位置或名称绑定动态批次的值。支持常量默认值、`OUTPUT`、`READONLY` 表值参数及其空表默认行为。IR 保留实际参数的绑定与源码范围，编辑器可按已知签名补全参数名并显示类型及方向。SQL Server 2022 验证了具名参数乱序、默认值与引号、输出变量回填、系统过程别名和空表结果的原文、格式化及 IR 回写。动态结果列推导仍待补。 [Microsoft sp_executesql](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-executesql-transact-sql)
+
+- 2026-12-05 · MySQL 的 `UNION`、`INTERSECT` 和 `EXCEPT` 保留结果级 `INTO` 与尾部行锁的顺序。锁定目标在最后一个查询分支内绑定和补全，IR 区分分支内部锁与复合查询尾部锁，支持变量、`OUTFILE`、`DUMPFILE` 及 `TABLE`、`VALUES` 分支。MySQL 8.0.36 与 8.4.11 对照执行了原文、格式化及 IR 回写的 10 组语句，变量值、导出字节和 InnoDB 锁记录一致。 [MySQL SELECT INTO](https://dev.mysql.com/doc/refman/8.4/en/select-into.html) · [括号查询表达式](https://dev.mysql.com/doc/refman/8.4/en/parenthesized-query-expressions.html)
+
+- 2026-12-05 · MySQL 复合触发器接入存储程序语法树和 IR，支持局部变量、标签、分支、处理器和嵌入 DML。按事件和时机校验和补全 `OLD`、`NEW` 字段，保留触发顺序、定义者以及 8.0.29 起的 `IF NOT EXISTS`。MySQL 8.0.36 与 8.4.11 对照执行原文、格式化及 IR 回写，库存改写、异常处理和审计顺序一致。生成列读写已在后续实库回归中验收。 [MySQL CREATE TRIGGER](https://dev.mysql.com/doc/refman/8.4/en/create-trigger.html) · [MySQL 存储程序限制](https://dev.mysql.com/doc/refman/8.4/en/stored-program-restrictions.html)
+
+- 2026-12-05 · Oracle 动态 `FORALL … EXECUTE IMMEDIATE` 复用原生动态 SQL 的调用模型，在 IR 标记由迭代索引驱动的数组入绑定。校验索引位置和直接引用，保留普通标量入绑定与参数顺序；`RETURNING BULK COLLECT INTO` 支持集合、记录的集合字段及由集合组成的记录。Oracle Free 23.26.1 对照了原文、格式化和 IR 回写，覆盖重复占位符、普通及批量绑定混用、返回集合和逐次行数。记录字段输入与静态批量返回仍待补。 [Oracle FORALL](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/FORALL-statement.html) · [Oracle EXECUTE IMMEDIATE](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/EXECUTE-IMMEDIATE-statement.html)
+
+- 2026-12-05 · Oracle PL/SQL 接入 `SQL%BULK_ROWCOUNT(i)`、`SQL%BULK_EXCEPTIONS.COUNT`、`ERROR_INDEX`、`ERROR_CODE`、`SQLCODE` 和 `SQLERRM`。IR 保留状态读取及整数、字符串类型，局部变量和子程序可遮蔽标准包名。编辑器在未写完的赋值、条件和调用中保留 PL/SQL 上下文。Oracle Free 23.26.1 对照执行原文、格式化和 IR 回写，均返回两条重复键明细、逐迭代行数和相同异常码。 [Oracle 批量 SQL](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/bulk-sql-and-bulk-binding.html) · [Oracle SQLERRM](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/SQLERRM-function.html)
+
+- 2026-12-05 · Oracle PL/SQL 静态 `FORALL` 支持数值范围、`INDICES OF … BETWEEN`、`VALUES OF` 和 `SAVE EXCEPTIONS`。隐式索引仅在对应语句内有效，可用于直接集合下标。集合下标里的 PL/SQL 局部名称与普通 SQL 列分开绑定，支持带限定名的外层边界、记录字段集合、`SIMPLE_INTEGER` 和 `%TYPE`。编辑器按位置补全，格式化按 AST 缩进 DML，IR 保留边界和异常模式。Oracle Free 23.26.1 对照执行了原文、格式化和回写，覆盖稀疏键、重复指针、数值舍入、`MERGE` 和批量异常后的行结果。动态批量绑定、`RETURNING BULK COLLECT` 和批量状态读取待补。 [Oracle FORALL](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/FORALL-statement.html)
+
+- 2026-12-05 · Oracle 18c 起的关联数组限定表达式支持 `key => value`、整数下标数组的前置位置项和带限定名的局部类型。键和值均在声明作用域中绑定，编辑器在键后补全 `=>`。Oracle Free 23.26.1 对照验证原文、格式化和 IR 回写，保留求值顺序及重复键覆盖，空键错误可由原生异常处理器捕获。 [Oracle 19c 表达式](https://docs.oracle.com/en/database/oracle/oracle-database/19/lnpls/expression.html)
+
+- 2026-12-05 · Oracle 21c 起的关联数组限定表达式支持范围、单次表达式、`REPEAT` 和连续迭代控制，可按迭代值、显式 `INDEX` 或 `SEQUENCE` 写入。迭代变量独立绑定，筛选、停止条件、索引和元素按所在位置补全。语义检查覆盖布尔谓词、数值范围、步长与键值类型。Oracle Free 23.26.1 对照执行了 14 个原文、格式化和 IR 回写用例。 [Oracle 21c 限定表达式](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/qualified-expression.html)
+
+- 2026-12-05 · 关联数组构造支持 `VALUES OF`、`INDICES OF` 和 `PAIRS OF`。从来源集合推导键、值及记录字段，支持反向、连续迭代、迭代变量与字段补全，以及对临时构造结果直接取下标。Oracle Free 23.26.1 对照执行了 15 种写法，覆盖稀疏键、字符键、空集合、记录、即时下标和系统 VARRAY。 [Oracle 21c Iterator](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/iterator.html)
+
+- 2026-12-05 · 关联数组构造接入静态 `SELECT` 和 `WITH` 迭代，包括按行、按序号及序号与记录配对。绑定查询输出名称与类型，支持显式记录按位置匹配，检查重复投影名、记录宽度、类型和连续查询的字段一致性，编辑器能补全 CTE 和星号展开得到的字段。Oracle Free 23.26.1 的 10 组原文、格式化及 IR 回写结果一致。 [Oracle 21c Iterator](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/iterator.html)
+
+- 2026-12-05 · 关联数组构造支持 `EXECUTE IMMEDIATE … USING`，保留位置绑定和只读输入模式。首项动态查询须声明标量或记录类型，后续动态查询可沿用已知类型。常量 SQL 的占位符数量、结果列数与非查询语句走运行期提示，可确定的源码错误直接定位。Oracle Free 23.26.1 对照执行了 5 组原文、格式化与 IR 回写用例。动态 `INDICES OF` 在该版本存在服务端断言，编辑器会说明范围。 [Oracle 21c 动态迭代控制](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/iterator.html)
+
+- 2026-12-05 · 关联数组构造接入显式游标、强弱 `REF CURSOR` 和游标 `%ROWTYPE`。验证默认、位置与命名实参，按声明作用域绑定记录，并补全游标、参数和字段。Oracle Free 23.26.1 对照执行 12 组原文、格式化和 IR 回写，覆盖同名游标的块限定、强游标键值迭代、弱游标的显式类型与普通 `FOR … IN VALUES OF` 循环。 [Oracle 21c 游标迭代](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/iterator.html)
+
+- 2026-12-05 · Oracle PL/SQL 支持十种集合方法。语义分析区分读取结果和修改集合，保留字符索引与整数计数类型，检查索引、参数数量、只读变量和 SQL 内调用，支持跨块限定和 `%TYPE`。补全按集合类别和调用位置列出可用方法。Oracle Free 23.26.1 的原文、格式化及 IR 回写结果一致，覆盖稀疏键、范围删除、数组扩容、裁剪以及外层集合绑定。 [Oracle 集合方法](https://docs.oracle.com/en/database/oracle/oracle-database/26/lnpls/collection-methods.html)
+
+- 2026-12-05 · PostgreSQL 支持持久化的 `ALTER SYSTEM SET`、`RESET` 和 `RESET ALL`。PolarDB PostgreSQL 15 起接入 `FOR CLUSTER`、`RELOAD`、`FORCE`，保留选项和参数的源码位置，检查事务或过程内的执行限制。PostgreSQL 18.7 与 PolarDB 17.12.1.0 分别验证了原文、格式化和 IR 回写后的设置、重载、会话覆盖和复原。多节点传播仍待实测。 [PostgreSQL ALTER SYSTEM](https://www.postgresql.org/docs/18/sql-altersystem.html) · [PolarDB 15 解析器](https://raw.githubusercontent.com/polardb/PolarDB-for-PostgreSQL/POLARDB_15_STABLE/src/backend/parser/gram.y#L10578-L10617)
+
+- 2026-12-05 · PolarDB 17.12.1.0 对照执行了 `ATTACH PARTITION … NOCHECK_CONSTRAINT` 的原文、格式化与 IR 回写，验证挂载后的行、保存点回滚和事务级设置复原。服务端在开关关闭时拒绝跳过校验，普通挂载仍会拒绝超分区范围的旧行。 [PolarDB 17 分区挂载语法](https://github.com/polardb/PolarDB-for-PostgreSQL/blob/479fdbb0983a8a53bc6c63247d6dfd266c9794db/src/backend/parser/gram.y#L2320-L2347)
+
+- 2026-12-05 · Db2 LUW 接入以表、联接、派生表或 `VALUES` 为来源的 `MERGE`。匹配与未匹配分支分别绑定可见字段，检查列数、重复赋值、`ON` 中的子查询与聚合以及 `SIGNAL` 的 SQLSTATE。分支顺序、`ELSE IGNORE` 和读写隔离设置可格式化、补全、导航、从 IR 回写，也可置于 `EXPLAIN FOR` 内。33 条新增用例通过本地回归，时态更新和实库执行待验证。 [IBM Db2 LUW MERGE](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-merge) · [IBM Db2 LUW SIGNAL](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-signal)
+
+- 2026-12-04 · Trino 与 PrestoSQL 的 `ARRAY[ROW(…)]` 可将布尔、有符号整数和二进制字面量按字段展开为 PostgreSQL 的类型化数组。保留整个 `NULL` 记录、字段顺序、多数组补齐和序号。Trino 484、PrestoSQL 350 与 PostgreSQL 18.7 的对照结果一致，覆盖 32/64 位整数混用和空二进制值。动态字段、嵌套记录和字符字段仍有明确诊断。 [Trino UNNEST](https://trino.io/docs/current/sql/select.html#unnest) · [PrestoSQL 350 UNNEST](https://trinodb.github.io/docs.trino.io/350/sql/select.html#unnest)
+
+- 2026-12-04 · Trino 与 PrestoSQL 的一维 `VARBINARY` 字面量数组可转换为 PostgreSQL `BYTEA[]`。保留原始字节、空串、`NULL` 补齐和序号，转换报告记录十六进制解码。Trino 484、PrestoSQL 350 与 PostgreSQL 18.7 对照执行了一维单数组、多数组和外连接。语法检查区分 Trino 377 起可用的 Unicode 空白与早期版本的 ASCII 分隔符，并校验 `VARBINARY` 不支持长度限制。PostgreSQL 的单数组 `UNNEST` 也支持已确认的布尔与 `BYTEA` 类型。 [Trino VARBINARY](https://trino.io/docs/current/language/types.html#varbinary) · [PrestoSQL 350 类型](https://trinodb.github.io/docs.trino.io/350/language/types.html#varbinary) · [PostgreSQL 二进制函数](https://www.postgresql.org/docs/18/functions-binarystring.html)
+
+- 2026-12-04 · Firebird 字符集引导符可用于文本、十六进制字符串及连接时区设置。AST 与 IR 保留字符集和源码位置，补全提供常用引导符，诊断覆盖可确定的 ASCII 与 UTF8 编码错误。Firebird 3.0.13 和 5.0.4 的字节、文本及包含 NUL 的字符长度在原文、格式化和回写后三者一致。Firebird 5.0.4 另对照验证十六进制时区设置。跨方言转换需证明目标编码等价。 [Firebird 字符串与字符集引导符](https://firebirdsql.org/file/documentation/chunk/en/refdocs/fblangref50/fblangref50-commons.html)
+
+- 2026-12-04 · Firebird 的 `X'…'` 字面量保留固定长度与 OCTETS 字符集，并和 `0x…` 整数区分。Firebird 5 的普通字符串与十六进制字符串可以跨空白或注释拼接，格式化保留注释，诊断可映射到其中一段。Firebird 5.0.4 对照验证原文、格式化与 IR 回写，生成的单段字面量在 Firebird 3.0.13 上得到相同字节和文本。 [Firebird 5 字符串更新](https://firebirdsql.org/file/documentation/release_notes/html/en/5_0/rlsnotes50.html)
+
+- 2026-12-04 · Firebird 日期与时间字面量按 Firebird 3 和 4+ 各自的分隔符、精度、短年份及显式时区规则解析。带时区的值保留原类型，偏移错误定位到书写位置。跨版本转换对可能改变时钟值的拼法给出诊断。Firebird 3.0.13 和 5.0.4 分别对照了 331 种写法，其中 329 项可在编译期确定并与实库一致，另外 2 项由服务端按省略的年份解析。两版各自的原文、格式化及 IR 回写结果一致。 [Firebird 3 日期字面量规则](https://github.com/FirebirdSQL/firebird/blob/v3.0.13/src/common/cvt.cpp) · [Firebird 5 日期与时间字面量](https://firebirdsql.org/file/documentation/html/en/refdocs/fblangref50/firebird-50-language-reference.html#fblangref50-datatypes-datetime)
+
+- 2026-12-04 · Firebird 4 起支持 `AT TIME ZONE`、`AT LOCAL`、时区字段提取和连接级 `SET TIME ZONE`。语义分析区分 TIME 与 TIMESTAMP，保留带时区的结果类型，校验可静态确定的偏移。Firebird 5.0.4 上，原文、格式化与 IR 回写一致，覆盖命名时区、夏令时、保存点回滚、匿名块和重置。Firebird 3.0.13 验证了普通 EXTRACT 字段与新版时区语法的边界。命名时区由服务端时区库确定。 [Firebird 时间类型与会话时区](https://firebirdsql.org/file/documentation/html/en/refdocs/fblangref50/firebird-50-language-reference.html#fblangref50-datatypes-datetime)
+
+- 2026-12-04 · MySQL `@变量 := 表达式` 在独立表达式与嵌入查询中生成带来源位置的节点。保留赋值优先级、链式赋值和会话作用域，脚本补全包含可能写入的变量，校验不可用作表达式目标的位置及持久化定义。MySQL 8.0.36 和 8.4.11 的原文、格式化及 IR 回写结果一致，包含普通 EXPLAIN 无写入与事务回滚后变量仍存在的对照。跨方言转换和本地优化在依赖原生求值顺序的位置给出诊断。 [MySQL 用户变量](https://dev.mysql.com/doc/refman/8.4/en/user-variables.html) · [MySQL 赋值运算符](https://dev.mysql.com/doc/refman/8.4/en/assignment-operators.html)
+
+- 2026-12-04 · Oracle 集合下标在过程表达式和嵌入 SQL 中绑定到已声明的集合变量。读写支持稀疏索引、VARRAY、外层块限定名及 `%TYPE` 的类型继承。校验下标数量、类型和只读集合，保持同方言 IR 回写。Oracle 23.26.1 上，原文、格式化和回写结果均为 `dog:3`、`fox:8`、`owl:9`、`red!`。 [Oracle 集合与记录](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/plsql-collections-and-records.html)
+
+- 2026-12-04 · Oracle 局部集合类型支持 `VARRAY`、嵌套表、`INDEX BY` 及索引和元素的 `%TYPE` 引用。集合声明、构造器和迭代变量按词法作用域绑定，校验声明容量、索引类型与集合类型身份。Oracle 23.26.1 中，采用空关联数组、定点 VARRAY 和记录嵌套表的脚本经原文、格式化与 IR 回写执行后均返回 88。带键的构造表达式待补。 [Oracle 局部集合类型](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/collection-variable.html)
+
+- 2026-12-04 · Oracle 21c 接入 `VALUES OF`、`INDICES OF`、`PAIRS OF`、反向与成链迭代。为常用 `SYS.ODCI…LIST` 集合推导键和值的类型，校验配对、可变性及作用域，在编辑器提供对应候选。Oracle 23.26.1 上，原文、格式化和 IR 回写均验证了空集合、整数索引、字符串值与相邻控制的执行顺序。局部集合类型以及游标、查询作为集合源待补。 [Oracle 21c 集合迭代](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/iterator.html)
+
+- 2026-12-04 · Oracle 21c 接入单值、`REPEAT`、显式迭代类型，以及与数值范围混用的有序迭代。检查步长和布尔谓词，区分已声明游标与普通表达式，并为迭代值、`REPEAT` 和谓词建立源码导航节点。Oracle 23.26.1 上，原文、格式化与 IR 回写均返回 `147123:redblue`。向 Oracle 19c 转换会在扩展语法处报错。 [Oracle 21c 迭代语法](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/iterator.html)
+
+- 2026-12-04 · MySQL `SELECT … INTO` 支持同一句中的局部变量和用户变量，保留出参的顺序与作用域，检查已知结果列数，并为后续语句提供候选。MySQL 8.0.36 与 8.4.11 验证了 `SELECT`、`TABLE`、`VALUES` 的赋值，8.4.11 对照了锁定读、集合运算、空结果保留变量值、回滚与遮蔽变量。含行锁的集合查询在 `INTO` 紧接于行锁之前时仍有生成限制，会定位到该子句。 [MySQL SELECT INTO](https://dev.mysql.com/doc/refman/8.4/en/select-into.html) · [MySQL TABLE](https://dev.mysql.com/doc/refman/8.0/en/table.html)
+
+- 2026-12-04 · PolarDB PostgreSQL 使用独立 profile 继承核心 PostgreSQL 语法，并保留选中的 PostgreSQL 主版本。与普通 PostgreSQL 共享的 1,135 条用例在该 profile 下全部通过。`ATTACH PARTITION … NOCHECK_CONSTRAINT` 经格式化和 IR 回写后保留校验策略。脚本语义分析跟踪显式的 `SET`、`SET LOCAL`、事务、保存点与 `RESET`，关闭跳过校验时在原选项处报错。转换到普通 PostgreSQL 会在专用选项或设置处给出诊断。 [PolarDB 17 解析器源码](https://github.com/polardb/PolarDB-for-PostgreSQL/blob/479fdbb0983a8a53bc6c63247d6dfd266c9794db/src/backend/parser/gram.y#L2320-L2347) · [PolarDB 17 参数定义](https://github.com/polardb/PolarDB-for-PostgreSQL/blob/479fdbb0983a8a53bc6c63247d6dfd266c9794db/src/backend/utils/misc/guc_tables.c#L1665-L1674)
+- 2026-12-04 · Firebird 4 起支持 `SET DECFLOAT` 舍入和陷阱选项、`ALTER SESSION RESET`，可在脚本和 PSQL 中解析、补全及回写。Firebird 5.0.4 上，原文、格式化与 IR 回写均重现保存点回滚后的设置、空陷阱下的无穷大、连接重置和匿名块的会话副作用。Firebird 3 与 4 的高位定点乘除及 `SUM` 存在结果宽度差异，转换在原表达式位置提示。 [Firebird 4 会话管理](https://firebirdsql.org/file/documentation/release_notes/html/en/4_0/rlsnotes40.html#rnfb40-mgmt) · [Firebird 5 DECFLOAT](https://firebirdsql.org/file/documentation/html/en/refdocs/fblangref50/firebird-50-language-reference.html#fblangref50-management-setdecfloat)
+- 2026-12-04 · Firebird 接入 `INT128`、`DECFLOAT`、定点数存储宽度、有符号十六进制字面量及时区类型。`FLOAT(p)` 根据服务端版本解析精度单位，生成 SQL 时保留原存储宽度。Firebird 5.0.4 对照验证了数值、聚合及时间类型的原文、格式化和 IR 回写。Firebird 3.0.13 与 5.0.4 对照验证了 `FLOAT(p)` 和常用十六进制值。带时区字面量的值校验与时区会话选项待补。 [Firebird 4 类型文档](https://firebirdsql.org/file/documentation/chunk/en/refdocs/fblangref40/fblangref40-datatypes-floattypes.html) · [Firebird 5 语言参考](https://firebirdsql.org/file/documentation/html/en/refdocs/fblangref50/firebird-50-language-reference.html)
+- 2026-12-04 · Trino 484、PrestoSQL 350 和 PostgreSQL 18.7 对照验证一维布尔、16/32/64 位有符号整数 `UNNEST` 转换。多数组按位置补 `NULL`，并保留从 1 开始的序号及关联行源。转换报告记录行源改写。当前需要显式输出列名及可证明维度的数组构造或类型化空值，复合元素和数组字段暂保留原位置诊断。 [Trino UNNEST](https://trino.io/docs/current/sql/select.html#unnest) · [PrestoSQL 350 UNNEST](https://trinodb.github.io/docs.trino.io/350/sql/select.html#unnest) · [PostgreSQL 表函数](https://www.postgresql.org/docs/18/queries-table-expressions.html#QUERIES-TABLEFUNCTIONS)
+- 2026-12-04 · SQL Server 2012 及更高版本的 `WITH RESULT SETS` 支持多结果集、列名、类型、可空性、排序规则，以及 `AS OBJECT`、`AS TYPE`、`AS FOR XML`。SQL Server 2022 16.0.4325.4 只读验收确认了多结果集列形状、对象引用和 XML，原文、格式化与 IR 回写的结果一致。表类型引用通过 ScriptDOM 语法验证，同一版本也验证了数据类型转换和返回列名。 [Microsoft EXECUTE](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql?view=sql-server-ver16)
+- 2026-12-04 · MySQL、MariaDB 和 TiDB 接入 `DO` 表达式执行；MySQL、MariaDB 本地校验存储函数直接返回结果集及部分禁用语句。MySQL 8.4.11 在独立实例执行了原文、格式化和 IR 生成的脚本，验证了普通 `DO`、存储函数与触发器各自的副作用。嵌入表达式的用户变量赋值待补。 [MySQL DO](https://dev.mysql.com/doc/refman/8.4/en/do.html) · [存储程序限制](https://dev.mysql.com/doc/refman/8.4/en/stored-program-restrictions.html)
+- 2026-12-04 · PostgreSQL 的 `plpgsql.variable_conflict` 设置参与后续过程的名称绑定。PostgreSQL 18.7 验证了 `SET`、`SET LOCAL`、提交、回滚、保存点和 `RESET`；过程级指令仍优先。同一个 `.sqltest` 块可检查整段脚本的上下文。 [PostgreSQL SET](https://www.postgresql.org/docs/18/sql-set.html) · [变量绑定](https://www.postgresql.org/docs/18/plpgsql-implementation.html)
+- 2026-12-04 · PostgreSQL 接入 PL/pgSQL 的 `#variable_conflict`、`#print_strict_params` 和 `#option dump`。过程和匿名块保留指令的顺序与范围，按最终设置绑定同名变量与列。PostgreSQL 18.7 上，原文、格式化和 IR 回写均验证了同名绑定及严格查询的参数详情。 [PostgreSQL 变量绑定](https://www.postgresql.org/docs/18/plpgsql-implementation.html) · [严格查询诊断](https://www.postgresql.org/docs/18/plpgsql-statements.html)
+- 2026-12-04 · Oracle 数值 `FOR` 接入 21c 的步长、显式数值类型、可写索引、连续范围及 `WHILE` / `WHEN`。语义分析区分旧版范围中的索引读取规则与 21c 的作用域。Oracle 23.26.1 上，原文、格式化版本和 IR 回写版本均返回 1398。集合和单表达式迭代器待补。 [Oracle PL/SQL 循环文档](https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/plsql-control-statements.html)
+- 2026-12-04 · Db2 LUW 的锁超时会话状态跨提交及回滚保留，支持读取寄存器及参数。原生 `EXPLAIN` 支持快照、重优化、查询编号和标签，内部 SQL 经过语义检查。计划表读取和服务端验证待补。 [IBM 锁超时文档](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-set-current-lock-timeout) · [IBM EXPLAIN 文档](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-explain)
+- 2026-12-04 · Db2 LUW 增加 45 条独立回归用例。显式表锁支持 `SHARE`、`EXCLUSIVE`、目标表补全及校验、同方言生成。Db2 服务端执行待验证。 [IBM Db2 LUW 表锁文档](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-lock-table)
+- 2026-12-04 · 达梦 DML 触发器接入行记录作用域、`UPDATE OF`、`REFERENCING`、`WHEN`、字段诊断和补全。加密触发器在独立 DM8 8.1.3.162 执行通过，分别验证了条件成立和跳过触发时的更新结果。 [达梦触发器手册](https://eco.dameng.com/document/dm/zh-cn/pm/trigger)
+- 2026-12-04 · 达梦支持 `FOR CALCULATE`、过程结果集与 `DUAL.DUMMY` 的语义绑定。独立 DM8 8.1.3.162 执行了两种由 IR 生成的定义，计算函数返回 5，过程返回结果集中的值 12。 [达梦 DMSQL SQL 语句](https://eco.dameng.com/document/dm/zh-cn/pm/dm8_sql-sql-statement.html)
+- 2026-12-04 · 达梦 DMSQL 为 `IN` 参数提供写入检查和补全，支持 `OUT IN`、`IF NOT EXISTS` 和 `WITH ENCRYPTION`。独立 DM8 8.1.3.162 成功执行了 Navidog 生成的加密函数，并返回预期结果。 [达梦 DMSQL 程序定义手册](https://eco.dameng.com/document/dm/zh-cn/pm/dm8_sql-definition-deletion.html)
+- 2026-12-04 · OceanBase Oracle 增加表组添加与移除成员、成组删除列、序列 `ORDER` / `NOORDER` 与 `RESTART`。增加 43 条版本化语法或语义用例，以及编辑器候选、IR 生成和重新解析回归。企业租户仍待实测。 [OceanBase ALTER TABLEGROUP](https://en.oceanbase.com/docs/common-oceanbase-database-10000000001975107) · [OceanBase ALTER SEQUENCE](https://www.oceanbase.com/docs/common-oceanbase-database-cn-1000000002017445)
 - 2026-12-04 · MySQL `ALTER TABLE … CHANGE/MODIFY COLUMN` 的长度和精度参数保持同行。回归覆盖已拆行的 `varchar(256)`、窄列宽下的 `decimal(18, 4)`、三个格式预设，以及 PostgreSQL、Oracle、SQL Server 的类型写法。
 - 2026-12-04 · Firebird 5 增加过程作用域、动态 SQL、数组及分页转换。达梦区分两类自增列。Trino、PrestoSQL 和 OceanBase MySQL 模式通过本轮服务端计划验收。详见 [0.56.92 数据库预览版更新说明](release-0.56.92-database-preview.md)。

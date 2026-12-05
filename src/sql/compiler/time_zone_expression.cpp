@@ -27,6 +27,8 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
   if (status == FeatureStatus::RequiresNewerVersion) {
     if (context_.dialect == Dialect::H2)
       fail("AT TIME ZONE and AT LOCAL require H2 1.4.200 or later", DiagnosticCode::UnsupportedVersion);
+    if (context_.dialect == Dialect::Firebird)
+      fail("AT TIME ZONE and AT LOCAL require Firebird 4 or later", DiagnosticCode::UnsupportedVersion);
     fail(useLocal ? "AT LOCAL requires PostgreSQL 17 or later" : "AT TIME ZONE requires SQL Server 2016 or later",
          DiagnosticCode::UnsupportedVersion);
   }

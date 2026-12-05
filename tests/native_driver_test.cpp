@@ -1882,6 +1882,12 @@ private slots:
             const auto encrypted = db->execute("SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id=@@SPID",{},cancellation());
             QVERIFY2(encrypted.error.isEmpty(),qPrintable(encrypted.error));
             QCOMPARE(encrypted.rows.value(0).value(0).toString().trimmed(),QString("TRUE"));
+            const auto batch = db->executeDefinition("SET NOCOUNT ON; DECLARE @n int = 2; "
+                "WHILE @n > 0 BEGIN SET @n -= 1; IF @n = 0 BREAK; END; "
+                "SELECT @n AS remaining;", {}, cancellation());
+            QVERIFY2(batch.error.isEmpty(), qPrintable(batch.error));
+            QCOMPARE(batch.columns.value(0), QString("remaining"));
+            QCOMPARE(batch.rows.value(0).value(0).toInt(), 0);
             auto roundTrip = p;
             roundTrip.advanced.sqlServerOdbcDriver = SqlServerOdbcDriver::Automatic;
             readConnectionOptions(roundTrip,connectionOptionsJson(p));

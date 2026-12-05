@@ -1,0 +1,70 @@
+case set-persisted-duration valid version=17 <<SQL
+ALTER SYSTEM SET statement_timeout TO '1200ms';
+SQL
+
+case set-persisted-list valid version=17 <<SQL
+ALTER SYSTEM SET search_path = public, 'app,west';
+SQL
+
+case set-dotted-setting valid version=17 <<SQL
+ALTER SYSTEM SET plpgsql.variable_conflict TO use_column;
+SQL
+
+case set-persisted-default valid version=17 <<SQL
+ALTER SYSTEM SET max_parallel_workers TO DEFAULT;
+SQL
+
+case reset-parameter valid version=17 <<SQL
+ALTER SYSTEM RESET statement_timeout;
+SQL
+
+case reset-all valid version=17 <<SQL
+ALTER SYSTEM RESET ALL;
+SQL
+
+case reject-session-local-assignment syntax-error ExpectedToken version=17 <<SQL
+ALTER SYSTEM SET LOCAL work_mem = '16MB';
+SQL
+
+case reject-show syntax-error ExpectedToken version=17 <<SQL
+ALTER SYSTEM SHOW work_mem;
+SQL
+
+case reject-time-zone-alias syntax-error ExpectedToken version=17 <<SQL
+ALTER SYSTEM SET TIME ZONE 'UTC';
+SQL
+
+case reject-vendor-cluster-modifier unsupported version=17 <<SQL
+ALTER SYSTEM FOR CLUSTER SET statement_timeout TO '1s';
+SQL
+
+case reject-data-directory-change semantic-error InvalidQueryShape version=17 <<SQL
+ALTER SYSTEM SET data_directory TO '/tmp/another-cluster';
+SQL
+
+case reject-immutable-server-encoding semantic-error InvalidQueryShape version=17 <<SQL
+ALTER SYSTEM RESET server_encoding;
+SQL
+
+case reject-changing-system-permission semantic-error InvalidQueryShape version=17 <<SQL
+ALTER SYSTEM SET allow_alter_system TO off;
+SQL
+
+case prohibited-in-transaction script-error InvalidQueryShape version=17 <<SQL
+BEGIN;
+ALTER SYSTEM RESET statement_timeout;
+ROLLBACK;
+SQL
+
+case prohibited-in-routine script-error InvalidQueryShape version=17 <<SQL
+DO $$ BEGIN
+  ALTER SYSTEM SET work_mem TO '16MB';
+END; $$;
+SQL
+
+case persisted-settings-outside-transaction script-valid version=17 <<SQL
+BEGIN;
+SET LOCAL work_mem TO '16MB';
+COMMIT;
+ALTER SYSTEM RESET work_mem;
+SQL

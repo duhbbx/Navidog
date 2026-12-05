@@ -1,0 +1,78 @@
+case oracle-single-value routine-valid version=21 <<SQL
+BEGIN FOR item IN 8 LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-single-value-typed-string routine-valid version=23 <<SQL
+DECLARE current VARCHAR2(10);
+BEGIN
+  FOR value VARCHAR2(10) IN 'red', 'blue' LOOP
+    current := value;
+  END LOOP;
+END;
+SQL
+
+case oracle-range-followed-by-repeated-expression routine-valid version=21 <<SQL
+BEGIN
+  FOR i MUTABLE IN 1..3, REPEAT i + 2 WHILE i < 10 WHEN MOD(i, 2) = 1 LOOP
+    i := i + 1;
+  END LOOP;
+END;
+SQL
+
+case oracle-repeat-may-exit-in-body routine-valid version=21 <<SQL
+BEGIN
+  FOR i IN 0, REPEAT i + 1 LOOP
+    EXIT WHEN i = 10;
+  END LOOP;
+END;
+SQL
+
+case oracle-repeated-value-and-predicate-bind-current-index routine-valid version=21 <<SQL
+DECLARE
+  total PLS_INTEGER := 0;
+BEGIN
+  FOR i IN 1, REPEAT i * 2 WHILE i < 10 WHEN MOD(i, 3) = 2 LOOP
+    total := total + i;
+  END LOOP;
+END;
+SQL
+
+case oracle-legacy-rejects-expression-for routine-error UnsupportedVersion version=19 <<SQL
+BEGIN FOR i IN 10 LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-legacy-rejects-repeat-for routine-error UnsupportedVersion version=19 <<SQL
+BEGIN FOR i IN REPEAT 1 WHILE i > 0 LOOP EXIT; END LOOP; END;
+SQL
+
+case oracle-reverse-requires-an-ordered-control routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR i IN REVERSE 1 LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-step-requires-range routine-error ExpectedToken version=21 <<SQL
+BEGIN FOR i IN 1 BY 2 LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-repeat-cannot-have-two-bounds routine-error ExpectedToken version=21 <<SQL
+BEGIN FOR i IN REPEAT 1..2 LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-scalar-iterand-still-immutable routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR i IN 1 LOOP i := i + 2; END LOOP; END;
+SQL
+
+case oracle-repeat-requires-boolean-stopping-predicate routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR i IN 1, REPEAT i + 1 WHILE 3 LOOP EXIT; END LOOP; END;
+SQL
+
+case oracle-repeat-requires-boolean-skipping-predicate routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR i IN 1, REPEAT i + 1 WHEN 'hello' LOOP EXIT; END LOOP; END;
+SQL
+
+case oracle-repeat-variable-does-not-escape-loop routine-error UnknownColumn version=21 <<SQL
+DECLARE total NUMBER;
+BEGIN
+  FOR i IN REPEAT 1 LOOP EXIT; END LOOP;
+  total := i;
+END;
+SQL

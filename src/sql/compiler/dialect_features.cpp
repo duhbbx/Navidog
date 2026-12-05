@@ -90,7 +90,7 @@ constexpr auto featureTable = [] {
   using E = SqlExtension;
   using FeatureSet = std::array<VersionRequirement, index(F::Count)>;
   using CompatibilityModes = std::array<FeatureSet, index(E::Count)>;
-  std::array<CompatibilityModes, index(D::Trino) + 1> table{};
+  std::array<CompatibilityModes, index(D::GoogleSql) + 1> table{};
   const auto registerFeatures = [&](DialectProfile profile, std::initializer_list<FeatureRequirement> features) {
     auto &profileFeatures = table[index(profile.dialect)][index(profile.extension)];
     for (const auto &feature : features) {
@@ -101,6 +101,7 @@ constexpr auto featureTable = [] {
   };
 
   registerFeatures({D::MySQL, E::None}, {
+    {F::MySqlDo},
     {F::MySqlUtcCast, mysqlVersion<8, 0, 22>},
     {F::StandardTrim},
     {F::InvisibleColumns, mysqlVersion<8, 0, 23>},
@@ -113,16 +114,20 @@ constexpr auto featureTable = [] {
     {F::MySqlExpressionIndex, mysqlVersion<8, 0, 13>},
     {F::MySqlIndexVisibility, mysqlVersion<8, 0>},
     {F::MySqlIntersectExcept, mysqlVersion<8, 0, 31>},
+    {F::MySqlLayeredQueryTail, mysqlVersion<8, 0, 31>},
     {F::MySqlEnhancedRowLocks, mysqlVersion<8, 0, 1>},
     {F::BoundedRecursiveUnion, mysqlVersion<8, 0, 19>},
     {F::WindowNullTreatment, mysqlVersion<8, 0>},
     {F::WindowValuePosition, mysqlVersion<8, 0>},
   });
   registerFeatures({D::MariaDB, E::None}, {
+    {F::MySqlDo},
     {F::MariaDbSequences, mariaDbVersion<10, 3>},
     {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
     {F::MariaDbRowAndAnchoredTypes, mariaDbVersion<10, 3>},
     {F::MariaDbRowAndAnchoredResults, mariaDbVersion<11, 7>},
+    {F::MariaDbTriggerUpdateColumns, mariaDbVersion<11, 8>},
+    {F::MariaDbTriggerEvents, mariaDbVersion<12, 0>},
     {F::InvisibleColumns, mariaDbVersion<10, 3>},
     {F::StandardTrim},
     {F::RoutineSqlBody},
@@ -133,6 +138,7 @@ constexpr auto featureTable = [] {
     {F::MySqlIndexVisibility, mariaDbVersion<10, 6>},
   });
   registerFeatures({D::TiDB, E::None}, {
+    {F::MySqlDo},
     {F::MySqlOnlineDdl, tiDbVersion<3>},
     {F::MySqlAlterIndex},
     {F::MySqlExpressionIndex},
@@ -182,11 +188,17 @@ constexpr auto featureTable = [] {
     {F::PostgresTemporalConstraints, postgresVersion<18>},
     {F::WindowNullTreatment, postgresVersion<19>},
   });
+  table[index(D::PostgreSQL)][index(E::PolarDbPostgres)] = table[index(D::PostgreSQL)][index(E::None)];
+  registerFeatures({D::PostgreSQL, E::PolarDbPostgres}, {
+    {F::PolarDbSkipPartitionConstraintValidation, postgresVersion<17>},
+    {F::PolarDbAlterSystemOptions, postgresVersion<15>}
+  });
   registerFeatures({D::Oracle, E::None}, {
     {F::AtTimeZone}, {F::AtLocalTimeZone},
     {F::StandardTrim},
     {F::OracleTableMacro, oracleTableMacroVersion},
     {F::OracleExplicitMacroKind, oracleVersion<21>},
+    {F::OracleExtendedIterators, oracleVersion<21>},
     {F::InvisibleColumns, oracleVersion<12>},
     {F::RoutineSqlBody},
     {F::WindowNullTreatment},
@@ -195,6 +207,8 @@ constexpr auto featureTable = [] {
     {F::OracleModernSetOperators, oracleVersion<21>},
     {F::OracleGroupingAliases, oracleVersion<23>},
     {F::OracleDirectDelete, oracleVersion<23>},
+    {F::OracleReturningRowVersion, oracleVersion<23>},
+    {F::OracleMergeReturning, oracleVersion<23>},
     {F::OracleGroupingPositions, oracle26ai},
     {F::OracleGroupingAll, oracle26ai},
     {F::OracleExtendedRowLockWait, oracle26ai},
@@ -218,8 +232,14 @@ constexpr auto featureTable = [] {
     {F::SqlServerJsonReturning, sqlServerVersion<17>},
   });
   registerFeatures({D::Oracle, E::OceanBaseOracle}, {{F::RoutineSqlBody}, {F::OceanBaseExplainNative}});
-  registerFeatures({D::Oracle, E::Dameng}, {{F::RoutineSqlBody}, {F::StandardTrim}, {F::DamengIdentity}});
-  registerFeatures({D::Firebird, E::None}, {{F::RoutineSqlBody}});
+  registerFeatures({D::Oracle, E::Dameng}, {{F::RoutineSqlBody}, {F::NativeRoutineEmission},
+                                           {F::StandardTrim}, {F::DamengIdentity}});
+  registerFeatures({D::Firebird, E::None}, {{F::RoutineSqlBody}, {F::FirebirdExtendedTypes, nativeProductVersion<4, 0>},
+                                          {F::FirebirdWideHexLiteral, nativeProductVersion<4, 0, 1>},
+                                          {F::FirebirdSessionManagement, nativeProductVersion<4, 0>},
+                                          {F::AtTimeZone, nativeProductVersion<4, 0>},
+                                          {F::AtLocalTimeZone, nativeProductVersion<4, 0>},
+                                          {F::FirebirdSegmentedStrings, nativeProductVersion<5, 0>}});
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {
     {F::AtTimeZone},
     {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},
@@ -250,7 +270,8 @@ constexpr auto featureTable = [] {
                                        {F::TrinoCurrentNamespace, nativeProductVersion<357, 0>},
                                        {F::TrinoSetTimeZone, nativeProductVersion<359, 0>},
                                        {F::TrinoRoleCatalog, nativeProductVersion<362, 0>},
-                                       {F::TrinoIntervalPrecision, nativeProductVersion<484, 0>}});
+                                       {F::TrinoIntervalPrecision, nativeProductVersion<484, 0>},
+                                       {F::TrinoUnicodeBinaryWhitespace, nativeProductVersion<377, 0>}});
   registerFeatures({D::Trino, E::PrestoSql}, {{F::TrinoMaterializedViews}});
   registerFeatures({D::H2, E::None}, {{F::AtTimeZone, nativeProductVersion<1, 4, 200>},
                                      {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
@@ -259,6 +280,8 @@ constexpr auto featureTable = [] {
   });
   registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});
   registerFeatures({D::MySQL, E::StarRocks}, {{F::Qualify}});
+  registerFeatures({D::SparkSql, E::DatabricksSql}, {{F::Qualify}});
+  registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}});
   return table;
 }();
 
@@ -268,7 +291,11 @@ VersionRequirement featureVersion(DialectProfile profile, SqlFeature feature) {
   if (dialect >= featureTable.size() || extension >= featureTable.front().size() ||
       index(feature) >= index(SqlFeature::Count))
     return nullptr;
-  return featureTable[dialect][extension][index(feature)];
+  const auto required = featureTable[dialect][extension][index(feature)];
+  // PolarDB PostgreSQL has an explicit feature set with its own release gates.
+  if (required || !usesCoreSqlGrammar(profile.extension) || profile.extension == SqlExtension::PolarDbPostgres)
+    return required;
+  return featureTable[dialect][index(SqlExtension::None)][index(feature)];
 }
 
 } // namespace
@@ -286,7 +313,7 @@ RowLockGrammar rowLockGrammar(Dialect dialect, const LanguageOptions &options) {
     if (hasFeatureGrammar({dialect, options.extension}, SqlFeature::PostgresRowLocks))
       return {Targets::Relations, Wait::Immediate, Wait::Immediate, Wait::Unavailable, true, false, true};
   }
-  if (options.extension != SqlExtension::None) return {};
+  if (!usesCoreSqlGrammar(options.extension)) return {};
   switch (dialect) {
   case Dialect::MySQL:
     if (featureStatus(dialect, options, SqlFeature::MySqlEnhancedRowLocks) == FeatureStatus::Available)

@@ -1,0 +1,67 @@
+case ordered-create valid version=4.3.5.5 <<SQL
+CREATE SEQUENCE sales.invoice_seq START WITH 10 INCREMENT BY 2 MINVALUE 2 MAXVALUE 999 CACHE 20 ORDER NOCYCLE;
+SQL
+
+case descending-noorder valid version=4.3.5.5 <<SQL
+CREATE SEQUENCE invoice_seq START WITH -1 INCREMENT BY -2 MINVALUE -900 MAXVALUE -1 NOORDER NOCACHE CYCLE;
+SQL
+
+case restart-before-start valid version=4.3.5.5 <<SQL
+ALTER SEQUENCE sales.invoice_seq RESTART START WITH 3 MINVALUE -100 CYCLE;
+SQL
+
+case restart-after-start valid version=4.3.5.5 <<SQL
+ALTER SEQUENCE sales.invoice_seq START WITH 3 RESTART MINVALUE -100 CYCLE;
+SQL
+
+case restart-at-default-bound valid version=4.3.5.5 <<SQL
+ALTER SEQUENCE invoice_seq RESTART;
+SQL
+
+case change-order-and-cache valid version=4.3.5.5 <<SQL
+ALTER SEQUENCE invoice_seq NOCACHE NOORDER;
+SQL
+
+case cache-one-equivalent-to-nocache valid version=4.3.5.5 <<SQL
+ALTER SEQUENCE invoice_seq CACHE 1 ORDER;
+SQL
+
+case duplicate-order syntax-error ExpectedToken version=4.3.5.5 <<SQL
+CREATE SEQUENCE invoice_seq ORDER NOORDER;
+SQL
+
+case restart-requires-alter syntax-error version=4.3.5.5 <<SQL
+CREATE SEQUENCE invoice_seq RESTART;
+SQL
+
+case alter-start-requires-restart syntax-error ExpectedToken version=4.3.5.5 <<SQL
+ALTER SEQUENCE invoice_seq START WITH 3;
+SQL
+
+case sequence-alter-needs-option syntax-error ExpectedToken version=4.3.5.5 <<SQL
+ALTER SEQUENCE invoice_seq;
+SQL
+
+case restart-requires-start-with-keywords syntax-error version=4.3.5.5 <<SQL
+ALTER SEQUENCE invoice_seq RESTART WITH 3;
+SQL
+
+case sequence-option-integer-only syntax-error version=4.3.5.5 <<SQL
+CREATE SEQUENCE invoice_seq MAXVALUE 2.5;
+SQL
+
+case zero-increment semantic-error InvalidQueryShape version=4.3.5.5 <<SQL
+CREATE SEQUENCE invoice_seq INCREMENT BY -0;
+SQL
+
+case invalid-cache semantic-error InvalidQueryShape version=4.3.5.5 <<SQL
+ALTER SEQUENCE invoice_seq CACHE -1;
+SQL
+
+case reversed-explicit-bounds semantic-error InvalidQueryShape version=4.3.5.5 <<SQL
+ALTER SEQUENCE invoice_seq MINVALUE -9 MAXVALUE -11;
+SQL
+
+case start-outside-restart-bounds semantic-error InvalidQueryShape version=4.3.5.5 <<SQL
+ALTER SEQUENCE invoice_seq RESTART START WITH 7 MINVALUE 8 MAXVALUE 180;
+SQL

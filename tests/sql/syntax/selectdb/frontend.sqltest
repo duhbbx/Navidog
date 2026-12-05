@@ -1,0 +1,17 @@
+catalog sales <<SQL
+CREATE TABLE sales(id BIGINT, store_id BIGINT, amount DECIMAL(12,2))
+DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS AUTO;
+SQL
+
+case doris-relation-controls valid <<SQL
+CREATE TABLE sales(id BIGINT, store_id BIGINT, amount DECIMAL(12,2))
+DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS AUTO;
+SQL
+
+case dollar-free-wildcard valid catalog=sales <<SQL
+SELECT * EXCEPT (amount) FROM sales;
+SQL
+
+case unknown-column-check semantic-error UnknownColumn catalog=sales <<SQL
+SELECT missing_amount FROM sales;
+SQL

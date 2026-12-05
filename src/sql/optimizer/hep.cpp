@@ -4236,7 +4236,7 @@ class HepPlanner {
   RelId removeDuplicatePredicates(RelId id, const RelNode &filter) {
     using namespace compiler;
     if (!c.options.filterPushdown || !postgresSemantics ||
-        plan.program.sourceExtension != SqlExtension::None || filter.kind != RelKind::Filter ||
+        !usesCoreSqlGrammar(plan.program.sourceExtension) || filter.kind != RelKind::Filter ||
         filter.predicates.size() < 2 || filter.predicates.size() > 4096) return id;
     using PredicateKey = std::tuple<QueryId, std::size_t, std::string, std::string, std::int64_t>;
     std::set<PredicateKey> seen;
@@ -4268,7 +4268,7 @@ class HepPlanner {
   RelId removeWeakerIntegerBounds(RelId id, const RelNode &filter) {
     using namespace compiler;
     if (!c.options.filterPushdown || !postgresSemantics ||
-        plan.program.sourceExtension != SqlExtension::None || filter.kind != RelKind::Filter ||
+        !usesCoreSqlGrammar(plan.program.sourceExtension) || filter.kind != RelKind::Filter ||
         filter.predicates.size() < 2 || filter.predicates.size() > 4096) return id;
     using BindingAndDirection = std::tuple<QueryId, std::size_t, std::size_t, bool>;
     struct Bound {
@@ -4319,7 +4319,7 @@ class HepPlanner {
   RelId narrowIntegerPointSets(RelId id, const RelNode &filter) {
     using namespace compiler;
     if (!c.options.filterPushdown || !postgresSemantics ||
-        plan.program.sourceExtension != SqlExtension::None || filter.kind != RelKind::Filter ||
+        !usesCoreSqlGrammar(plan.program.sourceExtension) || filter.kind != RelKind::Filter ||
         filter.predicates.empty() || filter.predicates.size() > 256) return id;
     const auto membership = [&](ExpressionRef ref) {
       if (ref.query != filter.query) return false;
@@ -4396,7 +4396,7 @@ class HepPlanner {
   }
   bool canSkipEmptyFilteredScan(const RelNode &filter) {
     if (!postgresSemantics ||
-        plan.program.sourceExtension != compiler::SqlExtension::None ||
+        !compiler::usesCoreSqlGrammar(plan.program.sourceExtension) ||
         filter.kind != RelKind::Filter || filter.inputs.size() != 1 ||
         filter.predicates.empty() || filter.predicates.size() > 32) return false;
     const auto &q = modelQuery(plan, filter.query);
@@ -4577,7 +4577,7 @@ class HepPlanner {
   RelId pushTransitiveJoinPredicates(RelId id, const RelNode &owner) {
     using namespace compiler;
     if (!c.options.filterPushdown || !postgresSemantics ||
-        plan.program.sourceExtension != SqlExtension::None) return id;
+        !usesCoreSqlGrammar(plan.program.sourceExtension)) return id;
     const bool external = owner.kind == RelKind::Filter && owner.inputs.size() == 1;
     const auto &candidate = external ? plan.nodes.at(owner.inputs.front()) : owner;
     if (candidate.kind != RelKind::Join || candidate.query != owner.query || candidate.inputs.size() != 2 ||

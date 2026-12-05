@@ -2,15 +2,20 @@
 #include "conversion_internal.hpp"
 #include "firebird_context.hpp"
 #include "local_scope.hpp"
+#include "oracle_collection.hpp"
+#include "oracle_qualified_iterator.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_local_scalar.hpp"
+#include "sqlserver_control_flow.hpp"
+#include "sqlserver_session.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <charconv>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -32,6 +37,14 @@ const char *firebirdDatabaseEventName(FirebirdDatabaseEvent event) {
 }
 namespace {
 struct Failure {};
+bool oracleIterationNumeric(ValueType type) {
+  return type == ValueType::Integer || type == ValueType::Decimal;
+}
+bool containsOracleIteratorClause(std::string_view sql) {
+  constexpr std::string_view keyword = "FOR";
+  return std::search(sql.begin(), sql.end(), keyword.begin(), keyword.end(),
+      [](char input, char word) { return input == word || input == word + ('a' - 'A'); }) != sql.end();
+}
 std::optional<Diagnostic> unavailableRoutine(Dialect dialect, const LanguageOptions &options,
                                              std::size_t sourceBytes) {
   if (hasFeatureGrammar({dialect, options.extension}, SqlFeature::RoutineSqlBody)) return {};
@@ -122,7 +135,7 @@ class RoutineParser {
   std::vector<std::map<std::string, ProceduralSymbolId>> symbolsByScope{1};
   std::map<std::pair<ProceduralScopeId, std::string>, ExceptionCondition> mysqlConditions;
   std::map<std::pair<ProceduralScopeId, std::string>, ProceduralCursorId> cursors;
-  enum class OracleTypeKind { RefCursor, Record };
+  enum class OracleTypeKind { RefCursor, Record, Collection };
   struct OracleTypeReference {
     OracleTypeKind kind;
     std::uint32_t id;
@@ -143,10 +156,11 @@ class RoutineParser {
   std::optional<bool> oracleMemberFunction;
   bool functionContext() const { return oracleMemberFunction.value_or(out.ast.function); }
   bool firebird() const { return lexed.dialect == Dialect::Firebird; }
+  bool dameng() const { return lexed.options.extension == SqlExtension::Dameng; }
   const Token &token(std::size_t n = 0) const {
     return tokens.at(std::min(at + n, tokens.size() - 1));
   }
-  bool is(const std::string &s, std::size_t n = 0) const {
+  bool is(std::string_view s, std::size_t n = 0) const {
     return structuralSpelling(token(n)) == s;
   }
   Token take() {
@@ -178,19 +192,36 @@ class RoutineParser {
     static const std::set<std::string> keywords = {
         ";", "DECLARE", "SET", "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "RETURN", "IF",
         "WHILE", "BEGIN", "END", "ELSE", "EXEC", "EXECUTE", "THROW", "BREAK", "CONTINUE", "OPEN",
-        "FETCH", "CLOSE", "DEALLOCATE", "COMMIT", "ROLLBACK"};
+        "FETCH", "CLOSE", "DEALLOCATE", "COMMIT", "ROLLBACK", "WITH"};
     return keywords;
   }
+  static const std::set<std::string> &sqlServerDeclarationStops() {
+    static const auto stops = [] {
+      auto result = sqlServerScalarStops();
+      result.insert(",");
+      return result;
+    }();
+    return stops;
+  }
   void statementEnd(bool scalar = false) {
+    if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End)
+      return;
     if (lexed.dialect == Dialect::SQLServer &&
-        (is("END") || (scalar && !is(";") && !is("THROW") && sqlServerScalarStops().count(structuralSpelling(token())))))
+        (is("END") || is("ELSE") || (out.ast.anonymousBlock && token().kind == TokenKind::End) ||
+         (scalar && !is(";") && !is("THROW") && sqlServerScalarStops().count(structuralSpelling(token())))))
       return;
     need(";");
   }
   SourceRange statementExpression(bool scalar = false) {
     if (lexed.dialect == Dialect::SQLServer)
-      return scalar ? expressionUntil(sqlServerScalarStops()) : expressionUntil({";", "END"});
+      return scalar ? expressionUntil(sqlServerScalarStops()) : expressionUntil({";", "END", "ELSE"});
     return expressionUntil({";"});
+  }
+  SourceRange sqlServerControlPredicate() {
+    return expressionUntil(sqlServerScalarStops(), false, jumpTargets.empty()
+        ? std::initializer_list<const char *>{}
+        : std::initializer_list<const char *>{"BEGIN", "IF", "WHILE", "SELECT", "SET", "EXEC",
+                                               "RETURN", "BREAK", "CONTINUE"});
   }
   std::string name(bool variable = true) {
     auto t = token();
@@ -204,8 +235,8 @@ class RoutineParser {
       value.erase(0, 1);
     auto key = canonicalIdentifier(lexed.dialect, value,
                                    t.kind == TokenKind::Identifier);
-    if (variable &&
-        (mysql(lexed.dialect) || lexed.dialect == Dialect::SQLServer))
+    if (variable && (mysql(lexed.dialect) || (lexed.dialect == Dialect::SQLServer &&
+         lexed.options.sqlServerCaseSensitiveIdentifiers != true)))
       for (auto &ch : key)
         if (ch >= 'A' && ch <= 'Z')
           ch += 32;
@@ -298,14 +329,30 @@ class RoutineParser {
     declareImplicit("tg_nargs", "integer");
     declareImplicit("tg_argv", "text", 1);
   }
-  SourceRange expressionUntil(const std::set<std::string> &stops, bool stopAtFirebirdCursor = false) {
+  SourceRange expressionUntil(const std::set<std::string> &stops, bool stopAtFirebirdCursor = false,
+                              std::initializer_list<const char *> tailKeywords = {},
+                              std::pair<std::string_view, std::string_view> stopPhrase = {}) {
     const auto begin = token().range.begin;
     std::size_t end = begin;
     int parens = 0, cases = 0, brackets = 0;
     while (token().kind != TokenKind::End) {
       const auto word = structuralSpelling(token());
+      if (tailKeywords.size() && !parens && !cases && !brackets && end > begin &&
+          end < token().range.begin && atCompletionSite()) {
+        const auto &before = tokens[at - 1];
+        const auto previous = structuralSpelling(before);
+        if (before.kind == TokenKind::Number || before.kind == TokenKind::String ||
+            before.kind == TokenKind::Parameter || before.kind == TokenKind::Identifier ||
+            previous == ")" || previous == "]" ||
+            (before.kind == TokenKind::Word && previous != "AND" && previous != "OR" &&
+             previous != "NOT" && previous != "IS" && previous != "LIKE" && previous != "BETWEEN" &&
+             previous != "IN" && previous != "THEN" && previous != "ELSE"))
+          completionKeywords(tailKeywords);
+      }
       if (!parens && !cases && !brackets &&
-          (stops.count(word) || (stopAtFirebirdCursor && word == "AS" && is("CURSOR", 1))))
+          (stops.count(word) || (stopAtFirebirdCursor && word == "AS" && is("CURSOR", 1)) ||
+           (!stopPhrase.first.empty() && word == stopPhrase.first &&
+            (is(stopPhrase.second, 1) || (completionSite && token(1).range.begin == completionSite->offset)))))
         break;
       if (word == "(")
         ++parens;
@@ -325,6 +372,11 @@ class RoutineParser {
     }
     if (end == begin)
       fail("expected expression in routine");
+    if (completionSite && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && parens > 0 &&
+        token().kind == TokenKind::End && begin <= completionSite->offset && completionSite->offset < end) {
+      completionSite->openExpression = {begin, end};
+      completionSite->missingParentheses = static_cast<std::size_t>(parens);
+    }
     return {begin, end};
   }
   ProceduralSymbolId qualifiedLocal(const std::string &label, const std::string &spelling) const {
@@ -499,24 +551,25 @@ class RoutineParser {
         if (!result.arguments.empty() || !result.modifiers.empty() || result.intervalType ||
             result.arrayDimensions || result.lengthSemantics)
           failAt(result.origin, "an anchored declaration requires a plain reference name", DiagnosticCode::ExpectedToken);
+        const auto local = !localAllowed ? 0 : result.name.size() == 1 ? find(result.name.front()) :
+            result.name.size() == 2 ? qualifiedLocal(result.name[0], result.name[1]) : 0;
+        const auto cursor = !oracle || local ? 0 : result.name.size() == 1 ? oracleVisibleCursor(result.name.front()) :
+            result.name.size() == 2 ? oracleVisibleCursor(result.name[1], result.name[0]) : 0;
         if (completionSite && completionSite->offset == token().range.begin) {
           completionSite->anchorSuffix = true;
           completionSite->anchorCanBeRow = rowAllowed && result.name.size() <= 2;
+          if (oracle && cursor) completionSite->anchorCanBeColumn = false;
+          if (oracle && local)
+            completionSite->anchorCanBeRow = out.ast.symbols[local].oracleRefCursorType &&
+                out.ast.oracleRefCursorTypes[out.ast.symbols[local].oracleRefCursorType].result.has_value();
           if (oracle && completionSite->oracleRefCursorReturn) {
-            const auto id = result.name.size() == 1 ? find(result.name.front()) :
-                result.name.size() == 2 ? qualifiedLocal(result.name[0], result.name[1]) : 0;
-            completionSite->anchorCanBeColumn = id && out.ast.symbols[id].record;
-            if (id && !(out.ast.symbols[id].oracleRefCursorType &&
-                        out.ast.oracleRefCursorTypes[out.ast.symbols[id].oracleRefCursorType].result))
-              completionSite->anchorCanBeRow = false;
+            completionSite->anchorCanBeColumn = local && out.ast.symbols[local].record;
           }
         }
         if (eat("TYPE")) {
           result.anchor = TypeAnchor::Type;
           if (localAllowed) {
-            if (result.name.size() == 1) typeSource = find(result.name.front());
-            else if (result.name.size() == 2)
-              typeSource = qualifiedLocal(result.name[0], result.name[1]);
+            typeSource = local;
             if (oracle && sourceFields && !typeSource && result.name.size() >= 2) {
               const auto scoped = result.name.size() >= 3 ? qualifiedLocal(result.name[0], result.name[1]) : 0;
               const auto owner = scoped ? scoped : find(result.name[0]);
@@ -526,6 +579,11 @@ class RoutineParser {
               }
             }
           }
+          if (oracle && !typeSource &&
+              (cursor || oracleVisibleCursor(result.name.front()) ||
+               (result.name.size() > 2 && oracleVisibleCursor(result.name[1], result.name[0]))))
+            failAt(result.origin, "%TYPE needs a variable or record field; an explicit cursor has %ROWTYPE",
+                   DiagnosticCode::InvalidQueryShape);
           if (result.name.size() == 1 && !typeSource)
             recordDiagnostic(out, lexed.options.limits.diagnostics,
                 {DiagnosticCode::UnknownColumn, result.origin,
@@ -536,19 +594,16 @@ class RoutineParser {
             failAt(result.origin, "%ROWTYPE requires a table or view in a local declaration", DiagnosticCode::ExpectedToken);
           result.anchor = TypeAnchor::RowType;
           if (oracle && rowCursor) {
-            if (result.name.size() == 1) {
-              const auto variable = find(result.name.front());
-              if (variable && oracleRefcursor(out.ast.symbols[variable])) typeSource = variable;
-              else if (!variable) *rowCursor = findCursor(result.name.front());
-            } else if (const auto variable = qualifiedLocal(result.name[0], result.name[1]);
-                       variable && oracleRefcursor(out.ast.symbols[variable])) {
-              typeSource = variable;
-            }
-            if (typeSource) {
-              const auto typeId = out.ast.symbols[typeSource].oracleRefCursorType;
+            *rowCursor = cursor;
+            if (local) {
+              if (!oracleRefcursor(out.ast.symbols[local]))
+                failAt(result.origin, "%ROWTYPE requires a table, view or cursor; this name is a local variable",
+                       DiagnosticCode::InvalidQueryShape);
+              const auto typeId = out.ast.symbols[local].oracleRefCursorType;
               if (!typeId || !out.ast.oracleRefCursorTypes[typeId].result)
                 failAt(result.origin, "a weak cursor variable does not have a %ROWTYPE",
                        DiagnosticCode::InvalidQueryShape);
+              typeSource = local;
             }
           }
         }
@@ -597,23 +652,31 @@ class RoutineParser {
     if (!symbol.typeSourceFields.empty()) {
       const auto &source = out.ast.symbols[symbol.typeSource];
       auto id = source.oracleRecordType;
+      bool anchoredRow = false;
       if (!id && source.oracleCursorRowType) {
         const auto shape = out.ast.oracleRefCursorTypes[source.oracleCursorRowType].shape;
         id = out.ast.oracleRefCursorTypes[shape].resultRecord;
       }
-      for (const auto &part : symbol.typeSourceFields) {
+      for (std::size_t i = 0; i < symbol.typeSourceFields.size(); ++i) {
         if (!id) break;
         const auto &fields = out.ast.oracleRecordTypes[id].fields;
         const auto field = std::find_if(fields.begin(), fields.end(),
-            [&](const auto &candidate) { return candidate.name == part; });
-        id = field == fields.end() ? 0 : field->recordType;
+            [&](const auto &candidate) { return candidate.name == symbol.typeSourceFields[i]; });
+        if (field == fields.end()) {
+          id = 0;
+          break;
+        }
+        id = field->recordType;
+        anchoredRow = i + 1 == symbol.typeSourceFields.size() && field->type.anchor == TypeAnchor::RowType;
+        symbol.oracleCollectionType = field->collectionType;
       }
       symbol.oracleRecordType = id;
-      symbol.record = id != 0;
+      symbol.record = id != 0 || anchoredRow;
       return;
     }
     symbol.oracleRefCursorType = cursorVariableType(symbol.type, symbol.typeSource);
     symbol.oracleRecordType = oraclePlainType(symbol.type, OracleTypeKind::Record);
+    symbol.oracleCollectionType = oraclePlainType(symbol.type, OracleTypeKind::Collection);
     if (symbol.oracleRecordType) symbol.record = true;
     if (!symbol.typeSource) return;
     const auto &source = out.ast.symbols[symbol.typeSource];
@@ -622,6 +685,7 @@ class RoutineParser {
     } else if (symbol.type.anchor == TypeAnchor::Type) {
       symbol.oracleCursorRowType = source.oracleCursorRowType;
       symbol.oracleRecordType = source.oracleRecordType;
+      symbol.oracleCollectionType = source.oracleCollectionType;
       symbol.inheritedOracleCursor = !symbol.oracleRefCursorType && oracleRefcursor(source);
     }
   }
@@ -643,16 +707,30 @@ class RoutineParser {
     v.kind = SymbolKind::Variable;
     v.origin = {begin, token().range.begin};
     v.constant = lexed.dialect == Dialect::Oracle && eat("CONSTANT");
+    if (lexed.dialect == Dialect::SQLServer) eat("AS");
     v.type = type(v.typeSource, TypeUse::Declaration, &v.typeCursor, &v.typeSourceFields, false, &v.mariaDbRowType);
     v.record = v.mariaDbRowType || (v.typeSourceFields.empty() && recordType(v.type, v.typeSource));
     resolveOracleVariableType(v);
     if (v.typeSource && v.record) v.typeCursor = out.ast.symbols[v.typeSource].typeCursor;
+    if (lexed.dialect == Dialect::Oracle) {
+      oracleTypeKeywords({"NOT NULL", "DEFAULT"});
+      if (eat("NOT")) {
+        oracleTypeKeywords({"NULL"});
+        need("NULL");
+        v.oracleNotNull = true;
+        oracleTypeKeywords({"DEFAULT"});
+      }
+    }
+    const bool sqlServer = lexed.dialect == Dialect::SQLServer;
     if (eat("DEFAULT") || eat(":=") || eat("="))
-      v.initializer = statementExpression(true);
+      v.initializer = sqlServer ? expressionUntil(sqlServerDeclarationStops()) : statementExpression(true);
+    const bool completingOracleInitializer = lexed.dialect == Dialect::Oracle && completionSite &&
+        completionSite->offset >= v.initializer.begin && completionSite->offset < v.initializer.end;
+    if (completingOracleInitializer) completionSite->oracleScalarInitializer = true;
     if (v.constant && v.initializer.begin == v.initializer.end)
       fail("a PL/SQL constant requires an initializer");
     v.origin.end = token().range.begin;
-    statementEnd(true);
+    if (!sqlServer || !is(",")) statementEnd(true);
     for (auto &spelling : names) {
       v.name = std::move(spelling);
       ProceduralAstNode n;
@@ -742,6 +820,7 @@ class RoutineParser {
       typed.typeSourceFields = field.typeSourceFields;
       resolveOracleVariableType(typed);
       field.recordType = typed.oracleRecordType;
+      field.collectionType = typed.oracleCollectionType;
       oracleTypeKeywords({"NOT NULL", "DEFAULT"});
       if (eat("NOT")) {
         oracleTypeKeywords({"NULL"});
@@ -776,6 +855,74 @@ class RoutineParser {
     declaration.oracleRecord = id;
     return node(std::move(declaration));
   }
+  std::uint32_t oracleCollectionDeclaration(ProceduralAstNode declaration, std::string name, SourceRange origin) {
+    OracleCollectionType collection;
+    collection.scope = scope;
+    collection.name = std::move(name);
+    collection.origin = origin;
+    const bool varying = eat("VARYING");
+    if (varying || eat("VARRAY")) {
+      if (varying) need("ARRAY");
+      need("(");
+      const auto size = token();
+      std::int32_t maximum = 0;
+      const auto end = size.value.data() + size.value.size();
+      const auto parsed = std::from_chars(size.value.data(), end, maximum);
+      if (size.kind != TokenKind::Number || parsed.ec != std::errc{} || parsed.ptr != end || maximum <= 0)
+        failAt(size.range, "VARRAY capacity must be an integer from 1 through 2147483647",
+               DiagnosticCode::InvalidQueryShape);
+      take();
+      collection.varrayLimit = static_cast<std::uint32_t>(maximum);
+      need(")");
+    } else need("TABLE");
+    oracleTypeKeywords({"OF"});
+    need("OF");
+    collection.element = type(collection.elementSource, TypeUse::Declaration, &collection.elementCursor,
+                              &collection.elementSourceFields);
+    ProceduralSymbol element;
+    element.type = collection.element;
+    element.typeSource = collection.elementSource;
+    element.typeSourceFields = collection.elementSourceFields;
+    resolveOracleVariableType(element);
+    if (oracleRefcursor(element))
+      failAt(collection.element.origin, "PL/SQL collections cannot contain REF CURSOR variables",
+             DiagnosticCode::InvalidQueryShape);
+    collection.elementRecord = element.oracleRecordType;
+    collection.elementCollection = element.oracleCollectionType;
+    oracleTypeKeywords(collection.varrayLimit ? std::initializer_list<const char *>{"NOT NULL"} :
+                                                std::initializer_list<const char *>{"NOT NULL", "INDEX BY"});
+    if (eat("NOT")) {
+      oracleTypeKeywords({"NULL"});
+      need("NULL");
+      collection.elementNotNull = true;
+    }
+    if (!collection.varrayLimit && eat("INDEX")) {
+      oracleTypeKeywords({"BY"});
+      need("BY");
+      collection.index = type(collection.indexSource, TypeUse::Declaration, nullptr,
+                              &collection.indexSourceFields);
+      const auto &index = *collection.index;
+      if (index.anchor == TypeAnchor::None) {
+        const auto name = index.name.size() == 1 ? index.name.front() : std::string{};
+        const bool integer = name == "PLS_INTEGER" || name == "BINARY_INTEGER";
+        const bool sizedString = name == "VARCHAR2" || name == "VARCHAR" || name == "STRING";
+        const bool valid = integer ? index.arguments.empty() : sizedString ? index.arguments.size() == 1 :
+            name == "LONG" && index.arguments.empty();
+        if (!valid)
+          failAt(index.origin, "INDEX BY requires PLS_INTEGER, BINARY_INTEGER, or a supported string type",
+                 DiagnosticCode::InvalidQueryShape);
+      }
+    }
+    need(";");
+    collection.origin.end = declaration.origin.end = tokens[at - 1].range.end;
+    const auto id = static_cast<OracleCollectionTypeId>(out.ast.oracleCollectionTypes.size());
+    oracleTypes.emplace(std::make_pair(scope, collection.name), OracleTypeReference{OracleTypeKind::Collection, id});
+    out.ast.scopes[scope].oracleCollectionTypes.push_back(id);
+    out.ast.oracleCollectionTypes.push_back(std::move(collection));
+    declaration.kind = ProceduralKind::OracleCollectionDeclaration;
+    declaration.oracleCollection = id;
+    return node(std::move(declaration));
+  }
   std::uint32_t oracleTypeDeclaration() {
     ProceduralAstNode declaration;
     declaration.scope = scope;
@@ -791,8 +938,12 @@ class RoutineParser {
       failAt(origin, "duplicate PL/SQL identifier: " + spelling, DiagnosticCode::DuplicateAlias);
     oracleTypeKeywords({"IS"});
     need("IS");
-    oracleTypeKeywords({"REF CURSOR", "RECORD"});
+    if (lexed.options.extension == SqlExtension::None)
+      oracleTypeKeywords({"REF CURSOR", "RECORD", "TABLE OF", "VARRAY", "VARYING ARRAY"});
+    else oracleTypeKeywords({"REF CURSOR", "RECORD"});
     if (eat("RECORD")) return oracleRecordDeclaration(std::move(declaration), std::move(spelling), origin);
+    if (lexed.options.extension == SqlExtension::None && (is("VARRAY") || is("VARYING") || is("TABLE")))
+      return oracleCollectionDeclaration(std::move(declaration), std::move(spelling), origin);
     declaration.kind = ProceduralKind::OracleRefCursorDeclaration;
     OracleRefCursorType definition;
     definition.scope = scope;
@@ -1060,7 +1211,8 @@ class RoutineParser {
   std::string loopLabel(bool my, bool pl) {
     auto loopAt = [&](std::size_t n) {
       return is("LOOP", n) || is("WHILE", n) || (my && is("REPEAT", n)) || ((pl || firebird()) && is("FOR", n)) ||
-             (lexed.dialect == Dialect::PostgreSQL && is("FOREACH", n));
+             (lexed.dialect == Dialect::PostgreSQL && is("FOREACH", n)) ||
+             (lexed.dialect == Dialect::Oracle && is("FORALL", n));
     };
     if ((my || firebird()) && is(":", 1) && loopAt(2)) {
       auto label = name();
@@ -1079,6 +1231,13 @@ class RoutineParser {
     const auto jumpToken = take();
     const auto jump = structuralSpelling(jumpToken);
     node.kind = jump == "CONTINUE" || jump == "ITERATE" ? ProceduralKind::Continue : ProceduralKind::Exit;
+    if (lexed.dialect == Dialect::SQLServer) {
+      if (jumpTargets.empty())
+        failAt(jumpToken.range, jump + " requires an enclosing WHILE", DiagnosticCode::InvalidQueryShape);
+      node.loop = jumpTargets.back().id;
+      statementEnd(true);
+      return;
+    }
     const auto labelRange = token().range;
     const bool iterate=node.kind==ProceduralKind::Continue;
     const bool breaks = firebird() && jump == "BREAK";
@@ -1561,6 +1720,71 @@ class RoutineParser {
     need("CASE");
     need(";");
   }
+  ProceduralCursorId oracleVisibleCursor(const std::string &cursor, const std::string &label = {}) const {
+    for (auto owner = scope; owner; owner = out.ast.scopes[owner].parent) {
+      if (!label.empty() && out.ast.scopes[owner].label != label) continue;
+      if (const auto found = cursors.find({owner, cursor}); found != cursors.end()) return found->second;
+      if (!label.empty() || findInScope(owner, cursor)) break;
+    }
+    return 0;
+  }
+  std::vector<std::string> oracleCursorNameAt(std::size_t index) const {
+    const auto identifierAt = [&](std::size_t offset) -> std::string {
+      if (offset >= tokens.size()) return {};
+      const auto &part = tokens[offset];
+      if (part.kind != TokenKind::Word && part.kind != TokenKind::Identifier) return {};
+      return canonicalIdentifier(lexed.dialect, part.value, part.kind == TokenKind::Identifier);
+    };
+    const auto first = identifierAt(index);
+    if (first.empty()) return {};
+    if (index + 1 < tokens.size() && structuralSpelling(tokens[index + 1]) == ".") {
+      const auto second = identifierAt(index + 2);
+      return second.empty() ? std::vector<std::string>{} : std::vector<std::string>{first, second};
+    }
+    return {first};
+  }
+  ProceduralCursorId oracleNamedCursorAhead(std::size_t index) const {
+    const auto name = oracleCursorNameAt(index);
+    if (name.empty()) return 0;
+    return name.size() == 1 ? oracleVisibleCursor(name.front()) : oracleVisibleCursor(name.back(), name.front());
+  }
+  ProceduralSymbolId oracleIterationRefCursorAhead(std::size_t index) const {
+    const auto word = [&](std::size_t pos) { return pos < tokens.size() ? structuralSpelling(tokens[pos]) : std::string{}; };
+    const bool parens = word(index) == "(";
+    if (parens) ++index;
+    const auto name = oracleCursorNameAt(index);
+    if (name.empty()) return 0;
+    const auto symbol = name.size() == 1 ? find(name.front()) : qualifiedLocal(name.front(), name.back());
+    if (!symbol || !oracleRefcursor(out.ast.symbols.at(symbol))) return 0;
+    auto end = index + name.size() * 2 - 1;
+    if (parens && word(end++) != ")") return 0;
+    const auto tail = word(end);
+    return tail == "WHILE" || tail == "WHEN" || tail == "LOOP" || tail == "," || tail.empty() ? symbol : 0;
+  }
+  bool oracleDynamicIterationAhead() const {
+    return is("(") && is("EXECUTE", 1) && is("IMMEDIATE", 2);
+  }
+  bool oracleLegacyForTail(std::size_t start) {
+    std::size_t parens = 0;
+    for (auto index = start; index < tokens.size(); ++index) {
+      checkStop(lexed);
+      const auto word = structuralSpelling(tokens[index]);
+      if (word == "(") ++parens;
+      else if (word == ")" && parens) --parens;
+      else if (!parens && word == "LOOP") return true;
+      else if (!parens && (word == "WHILE" || word == "WHEN" || word == "," || word == ".." ||
+                           word == ";" || word == ")" || word == "END"))
+        return false;
+    }
+    return false;
+  }
+  bool oracleStaticIterationQueryAhead() {
+    std::size_t look = 0;
+    while (is("(", look) && look < lexed.options.limits.nesting) ++look;
+    if (look && completionSite && token(look).range.begin == completionSite->offset)
+      completionSite->queryForStart = true;
+    return look && (is("SELECT", look) || is("WITH", look));
+  }
   bool queryForAhead() {
     const bool oracle = lexed.dialect == Dialect::Oracle;
     if (!oracle && lexed.dialect != Dialect::PostgreSQL) return false;
@@ -1583,21 +1807,24 @@ class RoutineParser {
           completionSite && completionSite->offset == tokens[look].range.begin)
         completionSite->postgresCursorForStart = true;
       if (oracle && look < tokens.size() && structuralSpelling(tokens[look]) != "(") {
-        if (completionSite && completionSite->offset == tokens[look].range.begin)
+        const auto &head = tokens[look];
+        if (head.kind != TokenKind::Word && head.kind != TokenKind::Identifier) return false;
+        // A declared cursor wins over an ordinary expression. Preserve the
+        // legacy missing-cursor diagnostic only when scalar controls are unavailable.
+        const bool modern = featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleExtendedIterators)
+                            == FeatureStatus::Available;
+        if (completionSite && completionSite->offset == tokens[look].range.begin) {
           completionSite->oracleCursorForStart = true;
-        // Simple names and calls can also be numeric range bounds. An
-        // explicit cursor source ends at LOOP, with no top-level '..'.
-        std::size_t parens = 0;
-        for (; look < tokens.size(); ++look) {
-          checkStop(lexed);
-          const auto part = structuralSpelling(tokens[look]);
-          if (part == "(") ++parens;
-          else if (part == ")" && parens) --parens;
-          else if (!parens && part == "LOOP") return true;
-          else if (!parens && (part == ".." || part == ";" || part == ")" || part == "END"))
-            return false;
+          if (modern) completionSite->oracleIterationRefCursor = false;
         }
-        return false;
+        if (oracleIterationRefCursorAhead(look)) return false;
+        const bool declaredCursor = oracleNamedCursorAhead(look) != 0;
+        const auto word = structuralSpelling(head);
+        const bool extendedControl = word == "REPEAT" ||
+            ((word == "VALUES" || word == "INDICES" || word == "PAIRS") &&
+             look + 1 < tokens.size() && structuralSpelling(tokens[look + 1]) == "OF");
+        if (!declaredCursor && (modern || extendedControl)) return false;
+        return oracleLegacyForTail(look);
       }
       while (look < tokens.size() && structuralSpelling(tokens[look]) == "(") {
         checkStop(lexed);
@@ -1607,7 +1834,7 @@ class RoutineParser {
       if (completionSite && completionSite->offset == tokens[look].range.begin)
         completionSite->queryForStart = true;
       const auto first = structuralSpelling(tokens[look]);
-      if (oracle) return first == "SELECT" || first == "WITH";
+      if (oracle) return (first == "SELECT" || first == "WITH") && oracleLegacyForTail(queryStart);
       const bool query = first == "SELECT" || first == "WITH" || first == "TABLE" ||
                          first == "VALUES" || first == "INSERT" || first == "UPDATE" ||
                          first == "DELETE" || first == "MERGE" || first == "EXECUTE";
@@ -1686,6 +1913,78 @@ class RoutineParser {
     n.children = list({"END"}, RoutineEnd::Loop);
     if (oracle && n.children.empty()) fail("Oracle cursor FOR requires an executable statement");
     endLoop(n, "LOOP");
+    leave();
+  }
+  void oracleForall(ProceduralAstNode &n) {
+    if (lexed.options.extension != SqlExtension::None)
+      failAt(n.origin, "FORALL requires a verified Oracle bulk DML profile", DiagnosticCode::UnsupportedSyntax);
+    n.kind = ProceduralKind::OracleForall;
+    auto &bounds = n.oracleForall.emplace();
+    ProceduralSymbol index;
+    index.kind = SymbolKind::LoopIndex;
+    index.origin = token().range;
+    index.name = name();
+    index.type.name = {"PLS_INTEGER"};
+    index.type.origin = index.origin;
+    completionKeywords({"IN"});
+    need("IN");
+    n.scope = enter();
+    out.ast.scopes[scope].label = n.loopLabel;
+    n.target = declare(std::move(index));
+    n.loop = ++lastLoop;
+    const auto boundStart = token().range.begin;
+    if (atCompletionSite()) completionSite->oracleForallBoundStart = true;
+    using Words = std::initializer_list<const char *>;
+    const auto expressionNode = [&](ProceduralKind kind,
+                                    const std::set<std::string> &end, Words tails, bool beforeDml = false) {
+      if (completionSite && completionSite->offset >= boundStart)
+        completionSite->unreadableIterationIndex = n.target;
+      if (kind == ProceduralKind::OracleForallSource && atCompletionSite())
+        completionSite->oracleForallCollection = true;
+      ProceduralAstNode value;
+      value.kind = kind;
+      value.scope = scope;
+      using Phrase = std::pair<std::string_view, std::string_view>;
+      value.origin = value.expression = expressionUntil(end, false, tails,
+          beforeDml ? Phrase{"SAVE", "EXCEPTIONS"} : Phrase{});
+      return node(std::move(value));
+    };
+    const std::set<std::string> dmlStart{"INSERT", "UPDATE", "DELETE", "MERGE",
+                                        "EXECUTE", "SELECT", "WITH", ";"};
+    const Words dmlChoices{"SAVE EXCEPTIONS", "EXECUTE IMMEDIATE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"};
+    if (is("INDICES") || is("VALUES")) {
+      bounds.kind = eat("INDICES") ? OracleForallKind::Indices : OracleForallKind::Values;
+      if (bounds.kind == OracleForallKind::Values) need("VALUES");
+      completionKeywords({"OF"});
+      need("OF");
+      auto ends = dmlStart;
+      ends.insert("BETWEEN");
+      const bool indices = bounds.kind == OracleForallKind::Indices;
+      bounds.collection = expressionNode(ProceduralKind::OracleForallSource, ends, indices
+          ? Words{"BETWEEN", "SAVE EXCEPTIONS", "EXECUTE IMMEDIATE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"}
+          : dmlChoices, true);
+      if (indices && eat("BETWEEN")) {
+        bounds.lower = expressionNode(ProceduralKind::RangeBound, {"AND", ";"}, {"AND"});
+        need("AND");
+        bounds.upper = expressionNode(ProceduralKind::RangeBound, dmlStart, dmlChoices, true);
+      }
+    } else {
+      bounds.lower = expressionNode(ProceduralKind::RangeBound, {"..", ";"}, {".."});
+      need("..");
+      bounds.upper = expressionNode(ProceduralKind::RangeBound, dmlStart, dmlChoices, true);
+    }
+    if (eat("SAVE")) {
+      completionKeywords({"EXCEPTIONS"});
+      need("EXCEPTIONS");
+      bounds.saveExceptions = true;
+      completionKeywords({"EXECUTE IMMEDIATE", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"});
+    }
+    if (completionSite && completionSite->offset > token().range.begin)
+      completionSite->unreadableIterationIndex = 0;
+    if (!is("INSERT") && !is("UPDATE") && !is("DELETE") && !is("MERGE") && !is("SELECT") &&
+        !is("WITH") && !is("EXECUTE"))
+      fail("expected a DML statement after FORALL bounds");
+    n.children.push_back(statement(completionRecovery, n.target));
     leave();
   }
   void firebirdQueryFor(ProceduralAstNode &n) {
@@ -1886,53 +2185,316 @@ class RoutineParser {
   }
   void numericFor(ProceduralAstNode &n) {
     n.kind = ProceduralKind::NumericFor;
-    ProceduralSymbol index;
-    index.kind = SymbolKind::LoopIndex;
-    index.origin = token().range;
-    index.name = name();
     const bool oracle = lexed.dialect == Dialect::Oracle;
-    index.type.name = {oracle ? "PLS_INTEGER" : "integer"};
-    index.type.origin = index.origin;
-    need("IN");
-    n.reverseFor = eat("REVERSE");
-    const auto bound = [&](const std::set<std::string> &ends) {
-      ProceduralAstNode expression;
-      expression.kind = ProceduralKind::RangeBound;
-      expression.scope = scope;
-      expression.origin = expression.expression = expressionUntil(ends);
-      n.rangeBounds.push_back(node(std::move(expression)));
+    const auto extended = oracle ? featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleExtendedIterators)
+                                 : FeatureStatus::Unavailable;
+    const auto requireExtended = [&](SourceRange origin) {
+      if (extended == FeatureStatus::RequiresNewerVersion)
+        failAt(origin, "extended Oracle FOR iterators require Oracle Database 21c or later",
+               DiagnosticCode::UnsupportedVersion);
+      if (extended != FeatureStatus::Available)
+        failAt(origin, "extended FOR iterators are unavailable in this product profile",
+               DiagnosticCode::UnsupportedSyntax);
+      if (!n.oracleExtendedIterator) n.oracleExtendedIterator = origin;
     };
-    bound({"..", "LOOP"});
-    if (!eat(".."))
-      fail("FOR over a cursor or query requires a row-iteration model", DiagnosticCode::UnsupportedSyntax);
-    bound({"BY", "LOOP"});
-    if (eat("BY")) {
-      if (oracle) fail("Oracle numeric FOR does not support a BY step");
-      bound({"LOOP"});
+    const auto readIterand = [&](bool &explicitType) {
+      ProceduralSymbol iterand;
+      iterand.kind = SymbolKind::LoopIndex;
+      iterand.origin = token().range;
+      iterand.name = name();
+      iterand.type.name = {oracle ? "PLS_INTEGER" : "integer"};
+      iterand.type.origin = iterand.origin;
+      if (oracle) {
+        if (extended == FeatureStatus::Available) completionKeywords({"MUTABLE", "IMMUTABLE", "IN"});
+        if (is("MUTABLE") || is("IMMUTABLE")) {
+          const auto modifier = take();
+          requireExtended(modifier.range);
+          iterand.oracleIterandMutable = asciiUpper(modifier.value) == "MUTABLE";
+        }
+        if (!is("IN") && !is(",") && token().kind != TokenKind::End) {
+          requireExtended(token().range);
+          iterand.type = type(iterand.typeSource, TypeUse::Declaration, &iterand.typeCursor, &iterand.typeSourceFields);
+          iterand.record = recordType(iterand.type, iterand.typeSource);
+          resolveOracleVariableType(iterand);
+          explicitType = true;
+        }
+      }
+      return iterand;
+    };
+    auto index = readIterand(n.explicitIterandType);
+    std::optional<ProceduralSymbol> second;
+    if (oracle && eat(",")) {
+      requireExtended(tokens[at - 1].range);
+      n.secondaryIterand.emplace();
+      second = readIterand(n.secondaryIterand->explicitType);
+      if (!n.secondaryIterand->explicitType) second->type.name.clear();
+    }
+    need("IN");
+    const auto collectionKind = [&](std::size_t ahead) -> std::optional<ForIterationKind> {
+      if (!oracle || !is("OF", ahead + 1)) return {};
+      if (is("VALUES", ahead)) return ForIterationKind::Values;
+      if (is("INDICES", ahead)) return ForIterationKind::Indices;
+      if (is("PAIRS", ahead)) return ForIterationKind::Pairs;
+      return {};
+    };
+    if (!n.explicitIterandType && collectionKind(is("REVERSE") ? 1 : 0)) index.type.name.clear();
+    const auto declareIndex = [&] {
+      n.scope = enter();
+      out.ast.scopes[scope].label = n.loopLabel;
+      n.target = declare(std::move(index));
+      if (second) n.secondaryIterand->symbol = declare(std::move(*second));
+    };
+    // Oracle binds the index in its own range. Releases before 21c reject
+    // references there, whereas extended iterators may read the current value.
+    // PostgreSQL range bounds are evaluated in the outer scope.
+    if (oracle && lexed.options.extension == SqlExtension::None) declareIndex();
+    using Words = std::initializer_list<const char *>;
+    const auto expressionNode = [&](ProceduralKind kind, const std::set<std::string> &ends, Words tails = {}) {
+      ProceduralAstNode expression;
+      expression.kind = kind;
+      expression.scope = scope;
+      expression.origin = expression.expression = expressionUntil(ends, false, tails);
+      if (expression.expression.begin == expression.expression.end && !completionRecovery)
+        fail("expected a FOR iteration expression");
+      if (kind == ProceduralKind::RangeStep || kind == ProceduralKind::RangeBound)
+        expression.target = n.target;
+      if (completionSite && kind == ProceduralKind::RangeBound && n.target &&
+          extended == FeatureStatus::RequiresNewerVersion &&
+          completionSite->offset >= expression.expression.begin && completionSite->offset < expression.expression.end)
+        completionSite->unreadableIterationIndex = n.target;
+      return node(std::move(expression));
+    };
+    const std::set<std::string> lowerEnd{"..", "BY", "WHILE", "WHEN", ",", "LOOP", ";"};
+    const std::set<std::string> upperEnd{"BY", "WHILE", "WHEN", ",", "LOOP", ";"};
+    const std::set<std::string> stepEnd{"WHILE", "WHEN", ",", "LOOP", ";"};
+    const auto cursorCompletion = [&](bool collection, bool indices) {
+      if (!completionSite || extended != FeatureStatus::Available) return;
+      const bool knownType = n.explicitIterandType || (n.secondaryIterand && n.secondaryIterand->explicitType) ||
+          !n.iterationControls.empty();
+      if (atCompletionSite() || (is("(") && token(1).range.begin == completionSite->offset) ||
+          (is(".", 1) && token(2).range.begin == completionSite->offset)) {
+        completionSite->oracleIterationRefCursor = knownType && !indices;
+        completionSite->oracleCollectionIterationCursor = collection;
+      }
+      if (knownType && !indices && is("(") && token(1).range.begin == completionSite->offset)
+        completionSite->oracleDynamicIteratorStart = true;
+    };
+    const auto cursorSource = [&](ForIterationControl &control, SourceRange reverse) {
+      requireExtended(token().range);
+      if (control.reverse)
+        failAt(reverse, "REVERSE cannot be used with an Oracle query or cursor source",
+               DiagnosticCode::InvalidQueryShape);
+      ProceduralAstNode query;
+      query.kind = ProceduralKind::QueryForSource;
+      query.scope = query.loopBodyScope = scope;
+      using Source = OracleCursorIterationKind;
+      const auto ref = oracleIterationRefCursorAhead(at);
+      const bool dynamic = oracleDynamicIterationAhead();
+      const bool parens = is("(");
+      const auto kind = dynamic ? Source::DynamicQuery : ref ? Source::RefCursor :
+          parens ? Source::Query : Source::ExplicitCursor;
+      const auto cursorType = ref ? out.ast.symbols.at(ref).oracleRefCursorType : 0;
+      const auto *cursor = cursorType ? &out.ast.oracleRefCursorTypes.at(out.ast.oracleRefCursorTypes.at(cursorType).shape) : nullptr;
+      const bool strongRef = cursor && cursor->result;
+      const bool runtimeRow = dynamic || (ref && !strongRef);
+      const bool pair = control.kind == ForIterationKind::Pairs;
+      const bool indices = control.kind == ForIterationKind::Indices;
+      if (pair || indices) {
+        auto &key = out.ast.symbols.at(n.target);
+        if (key.type.name.empty()) key.type.name = {"PLS_INTEGER"};
+      }
+      const bool explicitType = pair ? n.secondaryIterand->explicitType : n.explicitIterandType;
+      const bool first = n.iterationControls.empty();
+      if (indices && runtimeRow)
+        fail("INDICES OF requires a static row shape for this Oracle cursor source", DiagnosticCode::UnsupportedSyntax);
+      if (first && runtimeRow && !explicitType)
+        fail("the first dynamic or weak REF CURSOR control requires an explicit iterand type",
+             DiagnosticCode::InvalidQueryShape);
+      if (!indices) {
+        query.target = pair ? n.secondaryIterand->symbol : n.target;
+        auto &record = out.ast.symbols.at(query.target);
+        if (!runtimeRow && ((explicitType && !record.record) ||
+                            (!first && n.iterationControls.front().kind == ForIterationKind::Range)))
+          failAt(record.origin, "an Oracle cursor iteration control requires a record iterand",
+                 DiagnosticCode::InvalidQueryShape);
+        if (strongRef && explicitType && cursor->resultRecord && record.oracleRecordType &&
+            cursor->resultRecord != record.oracleRecordType)
+          failAt(record.origin, "a strong REF CURSOR iterand must use the cursor's declared record type",
+                 DiagnosticCode::InvalidQueryShape);
+        record.oracleCursorIterand = true;
+        if (!runtimeRow || record.record) {
+          record.kind = SymbolKind::LoopRecord;
+          record.record = true;
+          if (!explicitType) record.type.name = {"RECORD"};
+        }
+      }
+      query.oracleCursorIteration = OracleCursorIterationSource{first, explicitType, kind, parens};
+      if (dynamic) {
+        need("(");
+        query.origin.begin = token().range.begin;
+        need("EXECUTE");
+        need("IMMEDIATE");
+        oracleDynamicCommand(query, true);
+        query.origin.end = tokens[at - 1].range.end;
+        need(")");
+      } else if (kind == Source::Query) {
+        need("(");
+        query.origin = query.expression = expressionUntil({")"});
+        need(")");
+      } else {
+        if (parens) need("(");
+        query.origin.begin = token().range.begin;
+        oracleCursorCall(query);
+        query.origin.end = tokens[at - 1].range.end;
+        if (parens) need(")");
+      }
+      control.first = node(std::move(query));
+      completionKeywords({"WHILE", "WHEN", "LOOP"});
+    };
+    for (;;) {
+      ForIterationControl control;
+      const auto reverse = token().range;
+      control.reverse = eat("REVERSE");
+      if (extended == FeatureStatus::Available && atCompletionSite())
+        completionSite->oracleIterationControlStart = bool(n.secondaryIterand);
+      if (const auto collection = collectionKind(0)) {
+        const auto keyword = take();
+        requireExtended(keyword.range);
+        need("OF");
+        if ((*collection == ForIterationKind::Pairs) != bool(n.secondaryIterand))
+          failAt(keyword.range, *collection == ForIterationKind::Pairs ? "PAIRS OF requires two iterands" :
+              "two iterands require PAIRS OF for every iteration control", DiagnosticCode::InvalidQueryShape);
+        if (*collection != ForIterationKind::Values && out.ast.symbols.at(n.target).oracleIterandMutable == true)
+          failAt(out.ast.symbols.at(n.target).origin, "a collection index iterand cannot be MUTABLE",
+                 DiagnosticCode::InvalidQueryShape);
+        control.kind = *collection;
+        if (!control.reverse) cursorCompletion(true, control.kind == ForIterationKind::Indices);
+        if (oracleStaticIterationQueryAhead() || oracleDynamicIterationAhead() || oracleIterationRefCursorAhead(at) ||
+            oracleNamedCursorAhead(at))
+          cursorSource(control, reverse);
+        else control.first = expressionNode(ProceduralKind::IterationCollection, stepEnd, {"WHILE", "WHEN", "LOOP"});
+      } else if (oracle && (oracleStaticIterationQueryAhead() || oracleDynamicIterationAhead() ||
+                            oracleIterationRefCursorAhead(at) || oracleNamedCursorAhead(at))) {
+        if (!control.reverse) cursorCompletion(false, false);
+        if (n.secondaryIterand)
+          fail("two iterands require PAIRS OF for every iteration control", DiagnosticCode::InvalidQueryShape);
+        control.kind = ForIterationKind::Cursor;
+        cursorSource(control, reverse);
+      } else {
+        if (oracle && !control.reverse) cursorCompletion(false, false);
+        if (n.secondaryIterand)
+          fail("two iterands require PAIRS OF for every iteration control", DiagnosticCode::InvalidQueryShape);
+        const auto repeated = token().range;
+        const bool repeat = oracle && !is("..", 1) && eat("REPEAT");
+        if (repeat) requireExtended(repeated);
+        control.first = expressionNode(ProceduralKind::RangeBound, lowerEnd,
+            extended == FeatureStatus::Available ? Words{"..", "WHILE", "WHEN", "LOOP"} : Words{".."});
+        if (eat("..")) {
+          if (repeat)
+            failAt(repeated, "REPEAT requires a single iteration expression", DiagnosticCode::ExpectedToken);
+          control.upper = expressionNode(ProceduralKind::RangeBound, upperEnd,
+              extended == FeatureStatus::Available ? Words{"BY", "WHILE", "WHEN", "LOOP"}
+                                                    : oracle ? Words{"LOOP"} : Words{"BY", "LOOP"});
+          if (eat("BY")) {
+            if (oracle) requireExtended(tokens[at - 1].range);
+            control.step = expressionNode(ProceduralKind::RangeStep, stepEnd,
+                                          oracle ? Words{"WHILE", "WHEN", "LOOP"} : Words{"LOOP"});
+          }
+        } else {
+          if (!oracle)
+            fail("FOR iteration source requires a supported numeric range, cursor, or query",
+                 DiagnosticCode::UnsupportedSyntax);
+          auto &value = out.ast.nodes.at(control.first);
+          requireExtended(repeat ? repeated : value.origin);
+          if (control.reverse)
+            failAt(reverse, "REVERSE requires a range or a reversible collection",
+                   DiagnosticCode::InvalidQueryShape);
+          value.kind = ProceduralKind::IterationValue;
+          control.kind = repeat ? ForIterationKind::RepeatExpression : ForIterationKind::Expression;
+        }
+      }
+      if (oracle && eat("WHILE")) {
+        requireExtended(tokens[at - 1].range);
+        control.stoppingPredicate = expressionNode(ProceduralKind::RangePredicate, {"WHEN", ",", "LOOP", ";"},
+                                                 {"WHEN", "LOOP", "AND", "OR"});
+      }
+      if (oracle && eat("WHEN")) {
+        requireExtended(tokens[at - 1].range);
+        control.skippingPredicate = expressionNode(ProceduralKind::RangePredicate, {",", "LOOP", ";"},
+                                                 {"LOOP", "AND", "OR"});
+      }
+      n.iterationControls.push_back(control);
+      if (!oracle || !eat(",")) break;
+      requireExtended(tokens[at - 1].range);
     }
     need("LOOP");
-    n.scope = enter();
-    out.ast.scopes[scope].label = n.loopLabel;
-    n.target = declare(std::move(index));
+    if (!n.target) declareIndex();
+    if (oracle) {
+      const auto allCursor = std::all_of(n.iterationControls.begin(), n.iterationControls.end(), [](const auto &control) {
+        return control.kind == ForIterationKind::Cursor;
+      });
+      const auto setRecordMutability = [&](ProceduralSymbolId id) {
+        auto &symbol = out.ast.symbols.at(id);
+        if (symbol.oracleCursorIterand)
+          symbol.constant = !symbol.oracleIterandMutable.value_or(allCursor);
+      };
+      setRecordMutability(n.target);
+      if (n.secondaryIterand) setRecordMutability(n.secondaryIterand->symbol);
+    }
     beginLoop(n);
     n.children = list({"END"}, RoutineEnd::Loop);
-    if (oracle && n.children.empty()) fail("Oracle numeric FOR requires a body statement");
+    if (oracle && n.children.empty()) fail("Oracle FOR requires a body statement");
     endLoop(n, "LOOP");
     leave();
   }
-  ProceduralSymbolId scalarTarget(std::string_view action, ProceduralAstNode *assignment = nullptr) {
+  ProceduralSymbolId scalarTarget(std::string_view action, ProceduralAstNode *assignment = nullptr,
+                                  bool mySqlSet = false) {
     const auto start = token().range.begin;
     if (firebird()) eat(":");
     ProceduralSymbolId id = 0;
     const bool positionalParameter = lexed.dialect == Dialect::PostgreSQL &&
         token().kind == TokenKind::Parameter && !token().value.empty() && token().value.front() == '$';
-    auto spelling = positionalParameter ? take().value : name();
+    const bool triggerField = out.ast.damengTrigger && token().kind == TokenKind::Parameter &&
+        !token().value.empty() && token().value.front() == ':';
+    auto spelling = positionalParameter ? take().value : triggerField ? asciiUpper(take().value) : name();
+    const auto *mySqlTrigger = out.ast.mySqlTrigger ? &*out.ast.mySqlTrigger : nullptr;
+    if (mySqlTrigger && is(".") && (spelling == "old" || spelling == "new")) {
+      const auto receiver = SourceRange{start, tokens[at - 1].range.end};
+      const auto row = spelling == "old" ? mySqlTrigger->oldRow : mySqlTrigger->newRow;
+      if (completionSite && token(1).range.begin == completionSite->offset)
+        completionSite->variableTarget = true;
+      if (!row)
+        failAt(receiver, "this trigger event has no " + asciiUpper(spelling) + " row",
+               DiagnosticCode::InvalidQueryShape);
+      if (!mySqlSet || !assignment || !routineSymbolWritable(lexed.model.sourceProfile(), out.ast.symbols.at(row)))
+        failAt(receiver, "this trigger row is read-only in " + std::string(action),
+               DiagnosticCode::InvalidQueryShape);
+      need(".");
+      assignment->targetFieldOrigin = token().range;
+      assignment->targetField = name(false);
+      return row;
+    }
     const auto direct = positionalParameter ? 0 : find(spelling);
+    if (isMySqlTriggerRow(out.ast, direct))
+      failAt({start, tokens[at - 1].range.end}, "trigger rows require an explicit OLD or NEW column",
+             DiagnosticCode::InvalidQueryShape);
     const bool pg = lexed.dialect == Dialect::PostgreSQL;
     const bool postgresMember = assignment && pg && direct && is(".") &&
         !qualifiedLocal(spelling, canonicalIdentifier(lexed.dialect, token(1).value,
                                                      token(1).kind == TokenKind::Identifier));
-    if (positionalParameter) {
+    if (triggerField) {
+      id = direct;
+      need(".");
+      if (atCompletionSite()) completionSite->variableTarget = true;
+      const auto field = token().range;
+      const auto column = name(false);
+      if (assignment) {
+        assignment->targetField = column;
+        assignment->targetFieldOrigin = field;
+      } else {
+        failAt(field, "trigger field requires a field-aware destination", DiagnosticCode::UnsupportedSyntax);
+      }
+    } else if (positionalParameter) {
       std::size_t ordinal = 0;
       const auto end = spelling.data() + spelling.size();
       const auto parsed = std::from_chars(spelling.data() + 1, end, ordinal);
@@ -1947,7 +2509,7 @@ class RoutineParser {
       spelling = name();
       id = qualifiedLocal(label, spelling);
     } else id = direct;
-    if (assignment && id && (out.ast.symbols[id].record || pg) && eat(".")) {
+    if (!triggerField && assignment && id && (out.ast.symbols[id].record || pg) && eat(".")) {
       const auto field = token().range;
       assignment->targetField = name(false);
       assignment->targetFieldOrigin = field;
@@ -1967,11 +2529,12 @@ class RoutineParser {
     if (!id) {
       recordDiagnostic(out, lexed.options.limits.diagnostics,
           {DiagnosticCode::UnknownColumn, position,
-           "undeclared procedural variable: " + std::string(lexed.source.slice(position))});
+           std::string(triggerField ? "unavailable trigger row: " : "undeclared procedural variable: ") +
+               std::string(lexed.source.slice(position))});
       return 0;
     }
     const auto &symbol = out.ast.symbols[id];
-    if (!routineSymbolWritable(lexed.dialect, symbol)) {
+    if (!routineSymbolWritable({lexed.dialect, lexed.options.extension}, symbol)) {
       recordDiagnostic(out, lexed.options.limits.diagnostics,
           {DiagnosticCode::InvalidQueryShape, position,
            std::string(action) + " cannot write to read-only variable: " + spelling});
@@ -2224,7 +2787,9 @@ class RoutineParser {
         completionSite->cursorName = true;
       const auto owner = std::exchange(spelling, name());
       use.origin.end = tokens[at - 1].range.end;
-      use.variable = qualifiedLocal(owner, spelling);
+      use.cursor = oracleVisibleCursor(spelling, owner);
+      if (use.cursor) use.oracleQualifier = owner;
+      else use.variable = qualifiedLocal(owner, spelling);
     } else {
       for (auto visible = scope; visible && !use.cursor && !use.variable;
            visible = out.ast.scopes[visible].parent) {
@@ -2239,8 +2804,9 @@ class RoutineParser {
     }
     if (use.variable) {
       const auto &symbol = out.ast.symbols.at(use.variable);
-      if (!oracleRefcursor(symbol) || n.kind == ProceduralKind::QueryForSource)
-        failAt(use.origin, n.kind == ProceduralKind::QueryForSource
+      const bool legacyFor = n.kind == ProceduralKind::QueryForSource && !n.oracleCursorIteration;
+      if (!oracleRefcursor(symbol) || legacyFor)
+        failAt(use.origin, legacyFor
             ? "cursor FOR requires an explicit Oracle cursor"
             : "expected an Oracle REF CURSOR variable", DiagnosticCode::InvalidQueryShape);
       return;
@@ -2307,6 +2873,56 @@ class RoutineParser {
             {DiagnosticCode::InvalidQueryShape, use.origin,
              "missing cursor parameter: " + out.ast.symbols[formal.symbol].name});
   }
+  void oracleBulkFetchTargets(OracleBulkFetch &fetch) {
+    fetch.origin.begin = tokens[at - 1].range.begin;
+    completionKeywords({"COLLECT INTO"});
+    need("COLLECT");
+    completionKeywords({"INTO"});
+    need("INTO");
+    const auto namePart = [&] {
+      if (atCompletionSite()) {
+        completionSite->variableTarget = true;
+        completionSite->oracleBulkDestination = true;
+      }
+      name(false);
+    };
+    do {
+      if (fetch.targets.size() >= lexed.options.limits.columnsPerQuery)
+        fail("FETCH target count exceeds the column limit", DiagnosticCode::ResourceLimit);
+      ProceduralAstNode target;
+      target.kind = ProceduralKind::CursorExpression;
+      target.scope = scope;
+      target.expression.begin = token().range.begin;
+      if (token().kind == TokenKind::Parameter && !token().value.empty() && token().value.front() == ':') {
+        take();
+      } else {
+        namePart();
+        for (std::size_t depth = 0; is(".") || is("("); ++depth) {
+          if (depth >= lexed.options.limits.nesting)
+            fail("FETCH target exceeds the collection access depth limit", DiagnosticCode::ResourceLimit);
+          if (eat(".")) {
+            namePart();
+          } else {
+            need("(");
+            expressionUntil({",", ")", ";"});
+            need(")");
+          }
+        }
+      }
+      target.expression.end = tokens[at - 1].range.end;
+      target.origin = target.expression;
+      fetch.targets.push_back(node(std::move(target)));
+    } while (eat(","));
+    completionKeywords({"LIMIT"});
+    if (eat("LIMIT")) {
+      ProceduralAstNode limit;
+      limit.kind = ProceduralKind::CursorExpression;
+      limit.scope = scope;
+      limit.origin = limit.expression = expressionUntil({";"});
+      fetch.limit = node(std::move(limit));
+    }
+    fetch.origin.end = tokens[at - 1].range.end;
+  }
   void oracleCursorStatement(ProceduralAstNode &n) {
     const auto operation = structuralSpelling(take());
     n.kind = operation == "OPEN" ? ProceduralKind::CursorOpen
@@ -2315,7 +2931,7 @@ class RoutineParser {
     oracleCursorCall(n, n.kind == ProceduralKind::CursorOpen);
     if (n.kind == ProceduralKind::CursorOpen && n.cursor->variable) {
       const auto &symbol = out.ast.symbols.at(n.cursor->variable);
-      if (!routineSymbolWritable(Dialect::Oracle, symbol))
+      if (!routineSymbolWritable({lexed.dialect, lexed.options.extension}, symbol))
         failAt(n.cursor->origin, "OPEN FOR needs a writable cursor variable",
                DiagnosticCode::InvalidQueryShape);
       need("FOR");
@@ -2341,10 +2957,16 @@ class RoutineParser {
       }
     }
     if (n.kind == ProceduralKind::CursorFetch) {
-      if (is("BULK"))
-        fail("FETCH BULK COLLECT requires a collection model", DiagnosticCode::UnsupportedSyntax);
-      need("INTO");
-      dynamicDestinationList(n.cursor->destinations, "FETCH INTO");
+      if (lexed.options.extension == SqlExtension::None)
+        completionKeywords({"INTO", "BULK COLLECT INTO"});
+      if (eat("BULK")) {
+        if (lexed.options.extension != SqlExtension::None)
+          fail("FETCH BULK COLLECT requires native Oracle PL/SQL", DiagnosticCode::UnsupportedSyntax);
+        oracleBulkFetchTargets(n.cursor->oracleBulkFetch.emplace());
+      } else {
+        need("INTO");
+        dynamicDestinationList(n.cursor->destinations, "FETCH INTO");
+      }
     }
     statementEnd();
   }
@@ -2664,9 +3286,16 @@ class RoutineParser {
   }
   void selectTargets(ProceduralAstNode &n, std::size_t begin, std::size_t end) {
     if (lexed.dialect == Dialect::SQLServer || (!is("SELECT") && !is("WITH"))) return;
+    if (lexed.dialect == Dialect::MySQL && lexed.options.extension == SqlExtension::None) return;
     const auto [select, into] = selectIntoTokens(begin, end);
     if (into == end) {
       if (firebird()) fail("Firebird PSQL SELECT requires INTO destinations");
+      return;
+    }
+    if (lexed.dialect == Dialect::Oracle && lexed.options.extension == SqlExtension::None &&
+        into > select + 2 && structuralSpelling(tokens[into - 2]) == "BULK" &&
+        structuralSpelling(tokens[into - 1]) == "COLLECT") {
+      n.oracleBulkSelect = true;
       return;
     }
     at = into + 1;
@@ -2835,13 +3464,18 @@ class RoutineParser {
         if (completionSite && token().range.begin == completionSite->offset)
           completionSite->variableTarget = true;
         item.kind = ProceduralKind::Assign;
-        item.target = scalarTarget("assignment", &item);
+        item.target = scalarTarget("assignment", &item, true);
       }
       if (!eat(":=") && !eat("=")) fail("expected assignment operator");
-      const bool localDefault = lexed.dialect == Dialect::MariaDB && item.kind == ProceduralKind::Assign;
-      if (atCompletionSite()) completionSite->mysqlAssignmentDefault = localDefault;
+      const bool supportsDefault = lexed.dialect == Dialect::MariaDB && item.kind == ProceduralKind::Assign;
+      if (atCompletionSite()) {
+        using Default = RoutineCompletionSite::AssignmentDefault;
+        if (!supportsDefault) completionSite->mysqlAssignmentDefault = Default::Unavailable;
+        else completionSite->mysqlAssignmentDefault = isMySqlTriggerRow(out.ast, item.target)
+            ? Default::MariaDbTriggerField : Default::MariaDbLocal;
+      }
       if (is("DEFAULT") && (is(",", 1) || is(";", 1) || token(1).kind == TokenKind::End)) {
-        if (!localDefault)
+        if (!supportsDefault)
           fail("DEFAULT is unavailable for this MySQL-family variable assignment");
         item.mariaDbAssignmentDefault = take().range;
       } else {
@@ -2860,7 +3494,7 @@ class RoutineParser {
     n.origin.end = tokens[at - 1].range.end;
     return node(std::move(n));
   }
-  std::uint32_t statement(bool eventBody = false) {
+  std::uint32_t statement(bool eventBody = false, ProceduralSymbolId bulkIndex = 0) {
     if (++depth > lexed.options.limits.nesting)
       fail("procedural statement nesting exceeded",
            DiagnosticCode::ResourceLimit);
@@ -2871,6 +3505,14 @@ class RoutineParser {
     const auto begin = token().range.begin;
     const bool my = mysql(lexed.dialect);
     const bool plLoop = lexed.dialect == Dialect::PostgreSQL || lexed.dialect == Dialect::Oracle;
+    const bool tsqlBeginTransaction = lexed.dialect == Dialect::SQLServer && is("BEGIN") &&
+        (is("TRAN", 1) || is("TRANSACTION", 1) || is("DISTRIBUTED", 1));
+    if (lexed.dialect == Dialect::SQLServer && !jumpTargets.empty() && atCompletionSite()) {
+      completionSite->statement = true;
+      completionSite->sqlServerLoopJump = true;
+    }
+    const bool firebirdSession = firebird() &&
+        ((is("SET") && (is("DECFLOAT", 1) || is("TIME", 1))) || (is("ALTER") && is("SESSION", 1)));
     ProceduralAstNode n;
     n.scope = scope;
     n.origin.begin = begin;
@@ -2954,11 +3596,11 @@ class RoutineParser {
         return node(std::move(n));
       }
       if (is("RETURN") && !out.ast.function) fail("use EXIT to leave a Firebird procedure or block");
-      if (is("NULL") || is("DO") || is("CALL") || is("CASE") || is("SET"))
+      if (is("NULL") || is("DO") || is("CALL") || is("CASE") || (is("SET") && !firebirdSession))
         fail("this construct is unavailable as a Firebird PSQL statement");
     }
     n.loopLabel = loopLabel(my, plLoop);
-    if (is("BEGIN") || mysqlBlockLabelAhead() || hasLabel() ||
+    if ((is("BEGIN") && !tsqlBeginTransaction) || mysqlBlockLabelAhead() || hasLabel() ||
         (is("DECLARE") && lexed.dialect != Dialect::SQLServer)) {
       auto id = block();
       if (lexed.dialect == Dialect::SQLServer)
@@ -2986,23 +3628,63 @@ class RoutineParser {
       return node(std::move(n));
     }
     if (lexed.dialect == Dialect::SQLServer && is("DECLARE") && !tsqlCursorDeclaration) {
-      auto old = pendingDeclarations.size();
+      const auto old = pendingDeclarations.size();
       variableDeclaration(true);
-      auto id = pendingDeclarations.back();
+      while (eat(",")) variableDeclaration(false);
+      const auto first = pendingDeclarations.begin() + old;
+      if (first + 1 == pendingDeclarations.end()) {
+        const auto id = *first;
+        pendingDeclarations.resize(old);
+        return id;
+      }
+      n.kind = ProceduralKind::Block;
+      n.children.assign(first, pendingDeclarations.end());
       pendingDeclarations.resize(old);
-      return id;
+      n.origin.end = tokens[at - 1].range.end;
+      for (const auto id : n.children)
+        out.ast.symbols[out.ast.nodes[id].target].origin.end = token().range.begin;
+      return node(std::move(n));
     }
     if (my && is("HANDLER"))
       fail("HANDLER is not permitted inside MySQL or MariaDB stored programs", DiagnosticCode::InvalidQueryShape);
     if (my && (is("LOCK") || is("UNLOCK")) && (is("TABLES", 1) || is("TABLE", 1)))
       fail("LOCK TABLES and UNLOCK TABLES are unavailable in MySQL-family stored programs",
            DiagnosticCode::InvalidQueryShape);
-    const bool transaction=my && ((is("START") && is("TRANSACTION",1)) || is("COMMIT") || is("ROLLBACK"));
-    if (transaction && out.ast.function)
-      fail("transaction control is unavailable in stored functions",DiagnosticCode::InvalidQueryShape);
+    const bool nativeMySql = lexed.dialect == Dialect::MySQL || lexed.dialect == Dialect::MariaDB;
+    const bool restrictedMySql = nativeMySql && (out.ast.function || out.ast.mySqlTrigger);
+    const bool mysqlStandaloneQuery = [&] {
+      if (lexed.dialect != Dialect::MySQL || lexed.options.extension != SqlExtension::None) return false;
+      std::size_t lead = 0;
+      while (lead < lexed.options.limits.nesting && is("(", lead)) ++lead;
+      return is("TABLE", lead) || (is("VALUES", lead) && is("ROW", lead + 1)) ||
+             (lead && (is("SELECT", lead) || is("WITH", lead)));
+    }();
+    if (nativeMySql && (is("USE") || (is("ALTER") && is("VIEW", 1)) ||
+                        (is("LOAD") && (is("DATA", 1) || is("XML", 1)))))
+      fail(token().value + " is unavailable in MySQL-family stored programs", DiagnosticCode::InvalidQueryShape);
+    const bool triggerDdl = out.ast.mySqlTrigger &&
+        (((is("CREATE") || (is("DROP") && !is("PREPARE", 1))) && !is("TEMPORARY", 1)) ||
+         is("ALTER") || is("RENAME"));
+    if (restrictedMySql && (is("TRUNCATE") || is("FLUSH") || triggerDdl))
+      fail("implicit commit is unavailable inside a MySQL-family stored function or trigger",
+           DiagnosticCode::InvalidQueryShape);
+    const bool mysqlInspection = nativeMySql && (is("SHOW") || is("DESCRIBE") || is("DESC") || is("EXPLAIN"));
+    const bool mysqlDo = is("DO") &&
+        hasFeatureGrammar({lexed.dialect, lexed.options.extension}, SqlFeature::MySqlDo);
+    const bool tsqlTransaction = lexed.dialect == Dialect::SQLServer &&
+        (tsqlBeginTransaction || is("COMMIT") || is("ROLLBACK") || is("SAVE"));
+    const bool transaction = tsqlTransaction ||
+        (my && ((is("START") && is("TRANSACTION", 1)) || is("COMMIT") || is("ROLLBACK")));
+    if (transaction && restrictedMySql)
+      fail("transaction control is unavailable in stored functions and triggers", DiagnosticCode::InvalidQueryShape);
+    if (tsqlTransaction && out.ast.function)
+      fail("transaction control is unavailable in a T-SQL function", DiagnosticCode::InvalidQueryShape);
     const bool tsqlExec = lexed.dialect == Dialect::SQLServer && (is("EXEC") || is("EXECUTE"));
     const bool tsqlXmlWrite = lexed.dialect == Dialect::SQLServer && is("SET") &&
                               token(1).kind == TokenKind::Parameter && is(".", 2);
+    const bool tsqlSet = lexed.dialect == Dialect::SQLServer && is("SET") &&
+        (out.ast.anonymousBlock || sqlServerSetSpelling(structuralSpelling(token(1)), false) ||
+         (is("STATISTICS", 1) && sqlServerSetSpelling(structuralSpelling(token(2)), true)));
     const bool pgCursor = lexed.dialect == Dialect::PostgreSQL &&
         (is("OPEN") || is("FETCH") || is("CLOSE") || is("MOVE")) &&
         !is(":=", 1) && !is("=", 1) && !is(".", 1);
@@ -3015,13 +3697,15 @@ class RoutineParser {
     const bool preparedDialect=lexed.dialect==Dialect::MySQL || lexed.dialect==Dialect::MariaDB;
     const bool prepared=preparedDialect && (is("PREPARE") || is("EXECUTE") || is("DEALLOCATE") ||
         (is("DROP") && (is("PREPARE",1) || (completionSite && token(1).range.begin==completionSite->offset))));
-    if (prepared && out.ast.function)
-      fail("dynamic prepared statements are unavailable in stored functions",DiagnosticCode::InvalidQueryShape);
+    if (prepared && restrictedMySql)
+      fail("dynamic prepared statements are unavailable in stored functions and triggers", DiagnosticCode::InvalidQueryShape);
     const bool pgExecute = lexed.dialect == Dialect::PostgreSQL && is("EXECUTE") &&
                            !is(":=", 1) && !is("=", 1) && !is(".", 1);
-    const bool oracleExecute = lexed.dialect == Dialect::Oracle && is("EXECUTE") && is("IMMEDIATE", 1);
+    const bool oracleExecute = lexed.dialect == Dialect::Oracle && is("EXECUTE") &&
+        (is("IMMEDIATE", 1) || (completionSite && token(1).range.begin == completionSite->offset));
     const bool firebirdExecuteProcedure = firebird() && is("EXECUTE") && is("PROCEDURE", 1);
-    if ((!plLoop && is("FOR")) || (!plLoop && (is("EXIT") || is("CONTINUE"))) ||
+    if ((!plLoop && (is("FOR") || is("EXIT") ||
+                     (lexed.dialect != Dialect::SQLServer && is("CONTINUE")))) ||
         (!plLoop && !my && is("LOOP")) || (!my && (is("REPEAT") || is("LEAVE") || is("ITERATE"))) ||
         (!prepared && !tsqlExec && !pgExecute && !oracleExecute && !firebirdExecuteProcedure &&
          (is("EXECUTE") || is("EXEC"))) || (!cursor && !tsqlCursor && (is("OPEN") || is("FETCH") || is("CLOSE"))) ||
@@ -3054,12 +3738,16 @@ class RoutineParser {
       eat(";");
     } else if (eat("IF")) {
       n.kind = ProceduralKind::If;
-      n.expression = expressionUntil(
-          {lexed.dialect == Dialect::SQLServer ? "BEGIN" : "THEN"});
-      if (lexed.dialect == Dialect::SQLServer) {
-        n.children.push_back(block());
+      const bool tsql = lexed.dialect == Dialect::SQLServer;
+      n.expression = tsql ? sqlServerControlPredicate() : expressionUntil({"THEN"});
+      if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End) {
+        n.origin.end = n.expression.end;
+        return node(std::move(n));
+      }
+      if (tsql) {
+        n.children.push_back(statement());
         if (eat("ELSE"))
-          n.otherwise.push_back(block());
+          n.otherwise.push_back(statement());
         eat(";");
       } else {
         need("THEN");
@@ -3098,6 +3786,9 @@ class RoutineParser {
     } else if (eat("FOR")) {
       if (queryForAhead()) queryFor(n);
       else numericFor(n);
+    } else if (lexed.dialect == Dialect::Oracle && is("FORALL") && !is(":=", 1) && !is("=", 1)) {
+      n.origin.end = take().range.end;
+      oracleForall(n);
     } else if (lexed.dialect == Dialect::PostgreSQL && eat("FOREACH")) {
       postgresArrayFor(n);
     } else if (lexed.dialect == Dialect::PostgreSQL && is("GET") &&
@@ -3131,17 +3822,17 @@ class RoutineParser {
       n.children = list({"END"}, RoutineEnd::Loop);
       if (my && n.children.empty()) fail("MySQL LOOP requires a body statement");
       endLoop(n, "LOOP");
-    } else if (is("EXIT") || is("CONTINUE") || is("LEAVE") || is("ITERATE")) {
+    } else if (is("EXIT") || is("CONTINUE") || is("LEAVE") || is("ITERATE") ||
+               (lexed.dialect == Dialect::SQLServer && is("BREAK"))) {
       loopJump(n, my);
     } else if (eat("WHILE")) {
       n.kind = ProceduralKind::While;
       beginLoop(n);
-      n.expression =
-          expressionUntil({lexed.dialect == Dialect::SQLServer ? "BEGIN"
-                           : mysql(lexed.dialect)              ? "DO"
-                                                               : "LOOP"});
-      if (lexed.dialect == Dialect::SQLServer) {
-        n.children.push_back(block());
+      const bool tsql = lexed.dialect == Dialect::SQLServer;
+      n.expression = tsql ? sqlServerControlPredicate() :
+          expressionUntil({mysql(lexed.dialect) ? "DO" : "LOOP"});
+      if (tsql) {
+        n.children.push_back(statement());
         eat(";");
         jumpTargets.pop_back();
       } else {
@@ -3152,16 +3843,20 @@ class RoutineParser {
       }
     } else if (oracleExecute) {
       take();
+      completionKeywords({"IMMEDIATE"});
       need("IMMEDIATE");
       n.kind = ProceduralKind::ExecuteDynamic;
-      oracleDynamicCommand(n);
-      need(";");
+      oracleDynamicCommand(n, false, bulkIndex != 0);
+      statementEnd();
     } else if (pgExecute) {
       need("EXECUTE");
       n.kind = ProceduralKind::ExecuteDynamic;
       postgresDynamicCommand(n, true);
       need(";");
     } else if (eat("RETURN")) {
+      if (out.ast.mySqlTrigger)
+        failAt(tokens[at - 1].range, "RETURN is unavailable in MySQL triggers; use LEAVE for a labeled block",
+               DiagnosticCode::InvalidQueryShape);
       const bool pg = lexed.dialect == Dialect::PostgreSQL;
       n.kind = ProceduralKind::Return;
       if (pg && completionSite && completionSite->offset == token().range.begin && out.ast.postgresSetReturning)
@@ -3180,7 +3875,9 @@ class RoutineParser {
         fail("a query in RETURN must be parenthesized as a scalar subquery");
       if (n.kind == ProceduralKind::ReturnQuery && eat("EXECUTE"))
         postgresDynamicCommand(n, false);
-      else if (!is(";") && !(lexed.dialect == Dialect::SQLServer && sqlServerScalarStops().count(structuralSpelling(token()))))
+      else if (!is(";") && !(lexed.dialect == Dialect::SQLServer &&
+               (sqlServerScalarStops().count(structuralSpelling(token())) ||
+                (out.ast.anonymousBlock && token().kind == TokenKind::End))))
         n.expression = statementExpression(true);
       statementEnd(true);
       const bool value = n.expression.begin != n.expression.end;
@@ -3198,12 +3895,13 @@ class RoutineParser {
                     : "scalar function RETURN requires a value",
                bare ? DiagnosticCode::InvalidQueryShape : DiagnosticCode::ExpectedToken);
       }
-      if (!functionContext() && value)
+      if (!functionContext() && value && !(lexed.dialect == Dialect::SQLServer && out.ast.anonymousBlock))
         fail("procedure RETURN values are dialect-specific", DiagnosticCode::UnsupportedSyntax);
-    } else if (eat("DO")) {
+    } else if (my && is("DO") && is("0", 1) && (is(";", 2) || (eventBody && token(2).kind == TokenKind::End))) {
       n.kind = ProceduralKind::Null;
+      need("DO");
       need("0");
-      need(";");
+      if (!eventBody || token().kind != TokenKind::End) need(";");
     } else if (eat("NULL")) {
       n.kind = ProceduralKind::Null;
       need(";");
@@ -3215,15 +3913,17 @@ class RoutineParser {
       statementEnd();
     } else if (is("SELECT") || is("INSERT") || is("UPDATE") || is("DELETE") ||
                (mysql(lexed.dialect) && is("REPLACE")) ||
-               (out.ast.mysqlEvent && is("TRUNCATE")) ||
-               is("WITH") || is("CALL") || is("MERGE") || firebirdExecuteProcedure ||
+               ((out.ast.mysqlEvent || nativeMySql) && is("TRUNCATE")) || mysqlDo || mysqlInspection ||
+               mysqlStandaloneQuery ||
+               is("WITH") || is("CALL") || is("MERGE") || firebirdExecuteProcedure || firebirdSession ||
                (lexed.dialect == Dialect::PostgreSQL &&
                 ((is("WAIT") && is("FOR", 1)) ||
+                 (is("ALTER") && is("SYSTEM", 1) && usesCoreSqlGrammar(lexed.options.extension)) ||
                  ((is("REPACK") || is("REINDEX")) && !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
                ((lexed.dialect == Dialect::Oracle || lexed.dialect == Dialect::PostgreSQL) &&
                 is("LOCK") && (is("TABLE", 1) || (lexed.dialect == Dialect::PostgreSQL &&
                      !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
-               transaction || prepared || tsqlExec || tsqlCursor || pgNotification || tsqlXmlWrite) {
+               transaction || prepared || tsqlExec || tsqlCursor || pgNotification || tsqlXmlWrite || tsqlSet) {
       n.kind = ProceduralKind::Sql;
       if (tsqlXmlWrite) n.sqlServerOperation = SqlServerScalarOperator::XmlModify;
       const auto first = at;
@@ -3240,7 +3940,7 @@ class RoutineParser {
         selectTargets(n, first, end);
       at = end;
       if (!eventBody || token().kind != TokenKind::End) statementEnd();
-    } else if (oracleProcedureInvocation(n)) {
+    } else if (oracleIndexedFieldWrite(n) || oracleCollectionWrite(n) || oracleProcedureInvocation(n)) {
       // Its arguments are bound with the enclosing procedural scope.
     } else if (my && eat("SET")) {
       return mysqlSetAssignments(std::move(n), eventBody);
@@ -3266,6 +3966,90 @@ class RoutineParser {
     }
     n.origin.end = tokens[at - 1].range.end;
     return node(std::move(n));
+  }
+  bool oracleIndexedFieldWrite(ProceduralAstNode &n) {
+    if (lexed.dialect != Dialect::Oracle || lexed.options.extension != SqlExtension::None) return false;
+    const auto isName = [&](std::size_t i) {
+      return token(i).kind == TokenKind::Word || token(i).kind == TokenKind::Identifier;
+    };
+    if (!isName(0)) return false;
+    std::size_t next = 1;
+    while (is(".", next) && isName(next + 1)) {
+      if ((next & 255u) == 1) checkStop(lexed);
+      next += 2;
+    }
+    if (!is("(", next)) return false;
+    bool complex = next > 3;
+    std::size_t depth = 0;
+    for (; token(next).kind != TokenKind::End; ++next) {
+      if ((next & 255u) == 0) checkStop(lexed);
+      if (is(";", next)) return false;
+      if (!depth && is(":=", next)) break;
+      if (is("(", next)) {
+        ++depth;
+      } else if (is(")", next)) {
+        if (!depth) return false;
+        if (--depth == 0 && (is(".", next + 1) || is("(", next + 1))) complex = true;
+      }
+    }
+    if (!complex && is(".", 1)) {
+      const auto &name = token();
+      const auto local = find(canonicalIdentifier(lexed.dialect, name.value, name.kind == TokenKind::Identifier));
+      complex = local && out.ast.symbols.at(local).record;
+    }
+    if (!complex || !is(":=", next)) return false;
+    ProceduralAstNode destination;
+    destination.kind = ProceduralKind::OracleAssignmentTarget;
+    destination.scope = scope;
+    destination.origin = destination.expression = expressionUntil({":=", ";"});
+    need(":=");
+    n.kind = ProceduralKind::Assign;
+    n.oracleAssignmentTarget = node(std::move(destination));
+    n.expression = statementExpression(true);
+    statementEnd(true);
+    return true;
+  }
+  bool oracleCollectionWrite(ProceduralAstNode &n) {
+    if (lexed.dialect != Dialect::Oracle || lexed.options.extension != SqlExtension::None) return false;
+    const auto isName = [&](std::size_t index) {
+      return token(index).kind == TokenKind::Word || token(index).kind == TokenKind::Identifier;
+    };
+    const bool qualified = is(".", 1) && isName(2);
+    if (!isName(0) || !is("(", qualified ? 3 : 1)) return false;
+    const auto spelling = [&](std::size_t index) {
+      const auto &part = token(index);
+      return canonicalIdentifier(lexed.dialect, part.value, part.kind == TokenKind::Identifier);
+    };
+    const auto id = qualified ? qualifiedLocal(spelling(0), spelling(2)) : find(spelling(0));
+    if (!id) return false;
+    const auto &target = out.ast.symbols.at(id);
+    const auto *declared = &target;
+    while (!declared->oracleCollectionType && declared->typeSource && declared->typeSourceFields.empty())
+      declared = &out.ast.symbols.at(declared->typeSource);
+    if (!declared->oracleCollectionType && !oracleSystemCollection(declared->type.name)) return false;
+    const auto destination = token().range;
+    take();
+    if (qualified) {
+      need(".");
+      take();
+    }
+    need("(");
+    ProceduralAstNode index;
+    index.kind = ProceduralKind::OracleCollectionIndex;
+    index.scope = scope;
+    index.target = id;
+    index.origin = index.expression = expressionUntil({",", ")"});
+    if (is(",")) fail("a collection subscript requires one index", DiagnosticCode::InvalidQueryShape);
+    need(")");
+    need(":=");
+    if (!routineSymbolWritable({lexed.dialect, lexed.options.extension}, target))
+      failAt(destination, "assignment cannot write to a read-only collection", DiagnosticCode::InvalidQueryShape);
+    n.kind = ProceduralKind::Assign;
+    n.target = id;
+    n.oracleCollectionIndex = node(std::move(index));
+    n.expression = statementExpression(true);
+    statementEnd(true);
+    return true;
   }
   bool postgresArgumentMode(ProceduralSymbol &parameter) {
     if (eat("INOUT")) parameter.mode = ParameterMode::InOut;
@@ -3346,21 +4130,50 @@ class RoutineParser {
           else
             eat("IN");
         }
+        if (lexed.dialect == Dialect::SQLServer && token().kind != TokenKind::Parameter)
+          fail("expected a Transact-SQL parameter beginning with @");
         p.name = name();
         if (lexed.dialect == Dialect::Oracle) {
           if (eat("IN")) {
             if (eat("OUT")) p.mode = ParameterMode::InOut;
           } else if (eat("OUT"))
-            p.mode = ParameterMode::Out;
+            p.mode = dameng() && eat("IN") ? ParameterMode::InOut : ParameterMode::Out;
         }
         if ((out.ast.oraclePackageBody || oracleLocal) && p.mode != ParameterMode::In) p.nocopy = eat("NOCOPY");
         p.type = type(p.typeSource, TypeUse::Signature, nullptr, &p.typeSourceFields, false, &p.mariaDbRowType);
-        if (eat("OUTPUT") || eat("OUT")) p.mode = ParameterMode::InOut;
+        if (lexed.dialect == Dialect::SQLServer) {
+          const auto declared = resolveDeclaredType(p.type, Dialect::SQLServer, TypeUse::Signature);
+          const bool tableTypeCandidate = declared.type.family == TypeFamily::Unknown &&
+              p.type.name.size() <= 2 && p.type.arguments.empty() && p.type.modifiers.empty();
+          if (tableTypeCandidate && atCompletionSite()) completionKeywords({"READONLY", "OUTPUT"});
+          if (eat("READONLY")) {
+            if (!lexed.options.sqlServerAtLeast(10))
+              failAt(tokens[at - 1].range, "table-valued parameters require SQL Server 2008 or later",
+                     DiagnosticCode::UnsupportedVersion);
+            if (!tableTypeCandidate || p.mode != ParameterMode::In)
+              failAt(tokens[at - 1].range, "READONLY requires a named table type and an input parameter",
+                     DiagnosticCode::InvalidQueryShape);
+            p.sqlServerReadOnly = p.sqlServerTableVariable = true;
+            if (is("OUTPUT") || is("OUT"))
+              fail("a table-valued parameter cannot be declared OUTPUT", DiagnosticCode::InvalidQueryShape);
+          }
+        }
+        if (eat("OUTPUT") || eat("OUT")) {
+          p.mode = ParameterMode::InOut;
+          if (lexed.dialect == Dialect::SQLServer && is("READONLY"))
+            fail("a table-valued parameter cannot be declared OUTPUT", DiagnosticCode::InvalidQueryShape);
+        }
       }
       p.record = p.mariaDbRowType || (p.typeSourceFields.empty() && recordType(p.type, p.typeSource));
       resolveOracleVariableType(p);
-      if (eat("DEFAULT") || eat(":=") || eat("="))
-        p.initializer = expressionUntil({",", ")"});
+      if (eat("DEFAULT") || eat(":=") || eat("=")) {
+        if (p.sqlServerReadOnly)
+          fail("a table-valued parameter cannot have a scalar default", DiagnosticCode::InvalidQueryShape);
+        p.initializer = expressionUntil(lexed.dialect == Dialect::SQLServer ?
+            std::set<std::string>{",", ")", "AS", "READONLY"} : std::set<std::string>{",", ")"});
+        if (lexed.dialect == Dialect::SQLServer && is("READONLY"))
+          fail("a table-valued parameter cannot have a scalar default", DiagnosticCode::InvalidQueryShape);
+      }
       p.origin.end = token().range.begin;
       parameters.push_back(declare(p));
       if (!eat(","))
@@ -3398,11 +4211,15 @@ class RoutineParser {
     return {symbol, std::move(target.targetField), origin, target.targetFieldOrigin,
             std::move(target.targetFieldPath)};
   }
-  void dynamicDestinationList(std::vector<ProceduralWriteTarget> &targets, std::string_view action) {
+  void dynamicDestinationList(std::vector<ProceduralWriteTarget> &targets, std::string_view action,
+                              bool oracleBulk = false) {
     do {
       if (targets.size() >= lexed.options.limits.columnsPerQuery)
         fail("dynamic SQL target count exceeds the column limit", DiagnosticCode::ResourceLimit);
       targets.push_back(dynamicDestination(action));
+      const auto range = targets.back().origin;
+      if (oracleBulk && completionSite && range.begin <= completionSite->offset && completionSite->offset < range.end)
+        completionSite->oracleBulkDestination = true;
     } while (eat(","));
     if (targets.size() > 1)
       for (const auto &target : targets)
@@ -3410,9 +4227,10 @@ class RoutineParser {
           failAt(target.origin, "a record must be the sole " + std::string(action) + " target",
                  DiagnosticCode::InvalidQueryShape);
   }
-  SourceRange dynamicCommandExpression(const std::set<std::string> &ends) {
+  SourceRange dynamicCommandExpression(const std::set<std::string> &ends,
+                                       std::initializer_list<const char *> tailKeywords = {}) {
     const auto first = at;
-    const auto expression = expressionUntil(ends);
+    const auto expression = expressionUntil(ends, false, tailKeywords);
     if (first == at) fail("EXECUTE requires a command expression");
     if (completionSite && at == first + 1 && tokens[first].kind == TokenKind::String &&
         completionSite->offset == tokens[first].range.begin)
@@ -3516,17 +4334,56 @@ class RoutineParser {
     if (eat("INTO")) dynamicDestinationList(command.targets, "EXECUTE STATEMENT INTO");
     if (loop && command.targets.empty()) fail("FOR EXECUTE STATEMENT requires INTO targets");
   }
-  void oracleDynamicCommand(ProceduralAstNode &n, bool openCursor = false) {
+  void oracleDynamicCommand(ProceduralAstNode &n, bool openCursor = false, bool bulk = false) {
     using Destination = OracleDynamicDestination;
-    n.expression = dynamicCommandExpression({"INTO", "BULK", "USING", "RETURN", "RETURNING", ";"});
+    using Words = std::initializer_list<const char *>;
+    n.expression = dynamicCommandExpression({"INTO", "BULK", "USING", "RETURN", "RETURNING", ";"},
+        openCursor ? Words{"USING"} : Words{"INTO", "BULK COLLECT INTO", "USING", "RETURNING"});
     auto &command = n.oracleDynamicSql.emplace();
+    const auto directSubscript = [&](std::size_t begin) {
+      // Parentheses around the array input or around its index stop Oracle
+      // from treating it as a native bulk bind.
+      const auto qualifiedNameAt = [&](std::size_t &i) {
+        while (i < at && (tokens[i].kind == TokenKind::Word || tokens[i].kind == TokenKind::Identifier)) {
+          ++i;
+          if (i == at || structuralSpelling(tokens[i]) != ".") return true;
+          ++i;
+        }
+        return false;
+      };
+      if (!qualifiedNameAt(begin)) return false;
+      bool direct = false;
+      while (begin < at && structuralSpelling(tokens[begin]) == "(") {
+        const auto first = ++begin;
+        std::size_t depth = 1;
+        for (; begin < at; ++begin) {
+          if ((begin & 255u) == 0) checkStop(lexed);
+          const auto word = structuralSpelling(tokens[begin]);
+          if (word == "(") ++depth;
+          if (word == ")" && !--depth) break;
+        }
+        if (begin == at) return false;
+        auto index = first;
+        direct = qualifiedNameAt(index) && index == begin;
+        ++begin;
+        if (begin < at && structuralSpelling(tokens[begin]) == ".") {
+          ++begin;
+          if (!qualifiedNameAt(begin)) return false;
+        }
+      }
+      return direct && begin == at;
+    };
     const auto into = [&](bool returning) {
-      const bool bulk = eat("BULK");
-      if (bulk) need("COLLECT");
+      const bool collect = eat("BULK");
+      if (collect) {
+        completionKeywords({"COLLECT"});
+        need("COLLECT");
+      }
+      completionKeywords({"INTO"});
       need("INTO");
-      command.destination = returning ? (bulk ? Destination::ReturningBulk : Destination::Returning)
-                                      : (bulk ? Destination::SelectBulk : Destination::Select);
-      dynamicDestinationList(command.targets, returning ? "RETURNING INTO" : "EXECUTE IMMEDIATE INTO");
+      command.destination = returning ? (collect ? Destination::ReturningBulk : Destination::Returning)
+                                      : (collect ? Destination::SelectBulk : Destination::Select);
+      dynamicDestinationList(command.targets, returning ? "RETURNING INTO" : "EXECUTE IMMEDIATE INTO", collect);
     };
     if (!openCursor && (is("INTO") || is("BULK"))) into(false);
     if (eat("USING")) {
@@ -3542,16 +4399,21 @@ class RoutineParser {
         }
         if (openCursor && bind.mode != ParameterMode::In)
           failAt({bind.origin.begin, tokens[at - 1].range.end},
-                 "OPEN FOR SELECT requires input-only bind variables", DiagnosticCode::InvalidQueryShape);
+                 n.oracleCursorIteration ? "a dynamic Oracle iterator requires input-only bind variables" :
+                                           "OPEN FOR SELECT requires input-only bind variables",
+                 DiagnosticCode::InvalidQueryShape);
         if (bind.mode == ParameterMode::In) {
           const auto argument = at;
           ProceduralAstNode value;
           value.kind = ProceduralKind::DynamicSqlArgument;
           value.scope = scope;
-          value.origin = value.expression = expressionUntil({",", "RETURN", "RETURNING", ";"});
+          value.origin = value.expression = expressionUntil({",", "RETURN", "RETURNING", ";"}, false,
+              openCursor ? Words{} : bulk ? Words{"RETURNING BULK COLLECT INTO", "RETURNING INTO"}
+                                          : Words{"RETURNING", "RETURNING BULK COLLECT INTO"});
           if (argument == at) fail("USING requires a bind argument");
           if (at == argument + 1 && structuralSpelling(tokens[argument]) == "NULL")
             failAt(value.origin, "USING NULL requires a typed variable or expression", DiagnosticCode::InvalidQueryShape);
+          if (bulk) bind.directSubscriptSyntax = directSubscript(argument);
           bind.value = node(std::move(value));
         } else {
           bind.value = dynamicDestination("EXECUTE IMMEDIATE USING");
@@ -3561,6 +4423,7 @@ class RoutineParser {
       } while (eat(","));
     }
     if (!openCursor && (eat("RETURN") || eat("RETURNING"))) {
+      completionKeywords({"INTO", "BULK COLLECT INTO"});
       if (command.destination != Destination::None)
         fail("EXECUTE IMMEDIATE cannot combine SELECT INTO and RETURNING INTO", DiagnosticCode::InvalidQueryShape);
       const auto outputBind = std::find_if(command.binds.begin(), command.binds.end(),
@@ -3709,6 +4572,36 @@ class RoutineParser {
     }
     postgresQuotedBody(body);
   }
+  void postgresDirectives() {
+    while (is("#")) {
+      if (out.ast.postgresDirectives.size() >= lexed.options.limits.statements)
+        fail("PL/pgSQL compilation directive limit exceeded", DiagnosticCode::ResourceLimit);
+      const auto start = take().range.begin;
+      PgRoutineDirective directive;
+      completionKeywords({"VARIABLE_CONFLICT", "PRINT_STRICT_PARAMS", "OPTION"});
+      if (eat("VARIABLE_CONFLICT")) {
+        completionKeywords({"ERROR", "USE_VARIABLE", "USE_COLUMN"});
+        if (eat("ERROR")) directive.option = LocalNamePolicy::ErrorOnConflict;
+        else if (eat("USE_VARIABLE")) directive.option = LocalNamePolicy::PreferLocals;
+        else if (eat("USE_COLUMN")) directive.option = LocalNamePolicy::PreferColumns;
+        else fail("expected ERROR, USE_VARIABLE or USE_COLUMN after #variable_conflict");
+      } else if (eat("PRINT_STRICT_PARAMS")) {
+        completionKeywords({"ON", "OFF"});
+        if (eat("ON")) directive.option = PgPrintStrictParams{true};
+        else if (eat("OFF")) directive.option = PgPrintStrictParams{false};
+        else fail("expected ON or OFF after #print_strict_params");
+      } else if (eat("OPTION")) {
+        completionKeywords({"DUMP"});
+        need("DUMP");
+        directive.option = PgRoutineDebugDump{};
+      } else {
+        fail("expected a PL/pgSQL compilation directive after '#'");
+      }
+      directive.origin = {start, tokens[at - 1].range.end};
+      out.ast.postgresDirectives.push_back(std::move(directive));
+    }
+    completionKeywords({"#VARIABLE_CONFLICT", "#PRINT_STRICT_PARAMS", "#OPTION", "DECLARE", "BEGIN"});
+  }
   void postgresQuotedBody(const Token &body) {
     const auto bodyBegin = lexed.source.text().find('$', body.range.begin + 1) + 1;
     Compilation inner(lexed.dialect, body.value, lexed.options, "<routine body>");
@@ -3735,6 +4628,7 @@ class RoutineParser {
     if (out.ast.postgresBody == PostgresRoutineBody::SqlString) {
       out.ast.body = sqlRoutineBlock(false);
     } else {
+      postgresDirectives();
       out.ast.body = block();
       eat(";");
       if (token().kind != TokenKind::End) fail("trailing tokens in routine body");
@@ -3800,7 +4694,7 @@ class RoutineParser {
     return macro;
   }
 
-  void attributes() {
+  void attributes(bool offerDamengEncryption = false) {
     std::optional<SourceRange> incompatibleOracleAttribute;
     while (token().kind != TokenKind::End) {
       if (lexed.dialect == Dialect::Oracle && atCompletionSite()) {
@@ -3808,6 +4702,7 @@ class RoutineParser {
           completionKeywords({"AS", "IS"});
         else {
           completionKeywords({"AS", "IS", "AUTHID"});
+          if (offerDamengEncryption) completionSite->keywords.emplace_back("WITH ENCRYPTION");
           if (out.ast.function && !incompatibleOracleAttribute &&
               featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleTableMacro) == FeatureStatus::Available)
             completionSite->keywords.emplace_back("SQL_MACRO");
@@ -4196,7 +5091,7 @@ class RoutineParser {
   void firebirdTriggerHeader(FirebirdTrigger &trigger) {
     const bool altering = out.ast.action == RoutineDefinitionAction::Alter;
     const auto relation = [&] {
-      if (atCompletionSite()) completionSite->firebirdTriggerRelation = true;
+      if (atCompletionSite()) completionSite->triggerRelation = true;
       trigger.relationOrigin = token().range;
       trigger.relation = name(false);
     };
@@ -4260,6 +5155,206 @@ class RoutineParser {
       need("SECURITY");
       trigger.dropSecurity = true;
     }
+  }
+  void damengEncryption() {
+    completionKeywords({"WITH ENCRYPTION"});
+    if (!is("WITH")) return;
+    const auto start = take().range.begin;
+    completionKeywords({"ENCRYPTION"});
+    need("ENCRYPTION");
+    out.ast.damengEncryption = SourceRange{start, tokens[at - 1].range.end};
+  }
+  void mySqlTriggerDefinition(bool currentRole) {
+    if (out.ast.action != RoutineDefinitionAction::Create &&
+        !(lexed.dialect == Dialect::MariaDB && out.ast.action == RoutineDefinitionAction::CreateOrReplace))
+      fail("trigger definitions require CREATE TRIGGER", DiagnosticCode::InvalidQueryShape);
+    if (!typeParser) typeParser = createParser(lexed);
+    NameCompletionProbe probe{completionSite ? completionSite->offset : std::string::npos};
+    if (completionSite) typeParser->setNameCompletionProbe(&probe);
+    const auto collectCompletion = [&] {
+      typeParser->setNameCompletionProbe(nullptr);
+      if (!completionSite) return;
+      completionSite->triggerRelation = probe.kind == NameCompletionKind::Table;
+      if (!probe.keywords.empty()) completionSite->keywords = std::move(probe.keywords);
+    };
+    TriggerSyntax syntax;
+    std::size_t bodyAt = 0;
+    const auto diagnosticStart = lexed.diagnostics.size();
+    try {
+      std::tie(syntax, bodyAt) = typeParser->parseMySqlTriggerHeaderAt(token().range.begin);
+    } catch (const ParseFailure &) {
+      collectCompletion();
+      for (auto i = diagnosticStart; i < lexed.diagnostics.size(); ++i)
+        recordDiagnostic(out, lexed.options.limits.diagnostics, lexed.diagnostics[i]);
+      throw Failure{};
+    }
+    collectCompletion();
+    if (out.ast.action == RoutineDefinitionAction::CreateOrReplace && syntax.ifGuard)
+      failAt(syntax.name.front().range, "OR REPLACE and IF NOT EXISTS cannot be combined",
+             DiagnosticCode::InvalidQueryShape);
+    while (token().range.begin < bodyAt) take();
+    const auto part = [&](const NamePart &name) {
+      return canonicalIdentifier(lexed.dialect, lexed.ast.identifier(name.identifier), name.quoted);
+    };
+    auto &trigger = out.ast.mySqlTrigger.emplace();
+    trigger.currentRole = currentRole;
+    auto &header = trigger.header;
+    for (const auto &name : syntax.name) header.name.push_back(part(name));
+    for (const auto &name : syntax.target) header.target.push_back(part(name));
+    for (const auto &name : syntax.updateColumns) header.updateColumns.push_back(part(name));
+    if (completionSite && probe.mariaDbTriggerUpdateColumn)
+      completionSite->mariaDbTriggerUpdateColumnTable = header.target;
+    header.targetOrigin = syntax.targetOrigin;
+    header.event = syntax.event;
+    header.additionalEvents = std::move(syntax.additionalEvents);
+    header.timing = syntax.timing;
+    header.explicitRow = syntax.explicitRow;
+    header.ifGuard = syntax.ifGuard;
+    header.order = syntax.order;
+    if (syntax.relativeTrigger) header.relativeTrigger = part(*syntax.relativeTrigger);
+    out.ast.name = header.name;
+    enter();
+    const auto events = header.eventMask();
+    if (events & (triggerEventBit(TriggerEvent::Update) | triggerEventBit(TriggerEvent::Delete)))
+      trigger.oldRow = declareImplicit("old", "record", 0, true);
+    if (events & (triggerEventBit(TriggerEvent::Insert) | triggerEventBit(TriggerEvent::Update)))
+      trigger.newRow = declareImplicit("new", "record", 0, header.timing != TriggerTiming::Before ||
+          (events & triggerEventBit(TriggerEvent::Delete)));
+    header.compound = is("BEGIN") || mysqlBlockLabelAhead();
+    if (header.compound) {
+      out.ast.body = block();
+      eat(";");
+    } else {
+      ProceduralAstNode body;
+      body.kind = ProceduralKind::Block;
+      body.scope = scope;
+      body.origin.begin = token().range.begin;
+      if (atCompletionSite()) completionSite->statement = true;
+      body.children.push_back(statement(true));
+      body.origin.end = tokens[at - 1].range.end;
+      out.ast.body = node(std::move(body));
+    }
+    out.ast.origin = {tokens.front().range.begin, tokens[at - 1].range.end};
+    leave();
+    out.model.syntax = out.ast;
+  }
+  void damengTriggerDefinition() {
+    auto &trigger = out.ast.damengTrigger.emplace();
+    const auto relationName = [&] {
+      const auto start = token().range.begin;
+      auto parts = qualified();
+      if (parts.size() > 2)
+        failAt({start, tokens[at - 1].range.end},
+               "Dameng trigger names accept only a schema qualifier", DiagnosticCode::InvalidQueryShape);
+      return parts;
+    };
+    out.ast.name = relationName();
+    damengEncryption();
+    completionKeywords({"BEFORE", "AFTER", "INSTEAD OF"});
+    if (eat("BEFORE")) trigger.timing = TriggerTiming::Before;
+    else if (eat("AFTER")) trigger.timing = TriggerTiming::After;
+    else if (eat("INSTEAD")) {
+      need("OF");
+      trigger.timing = TriggerTiming::InsteadOf;
+    } else fail("expected BEFORE, AFTER, or INSTEAD OF in a Dameng DML trigger");
+    do {
+      completionKeywords({"INSERT", "UPDATE", "DELETE"});
+      const auto origin = token().range;
+      TriggerEvent event;
+      if (eat("INSERT")) event = TriggerEvent::Insert;
+      else if (eat("UPDATE")) event = TriggerEvent::Update;
+      else if (eat("DELETE")) event = TriggerEvent::Delete;
+      else fail("expected INSERT, UPDATE, or DELETE in a Dameng trigger");
+      if (std::find(trigger.events.begin(), trigger.events.end(), event) != trigger.events.end())
+        failAt(origin, "duplicate Dameng trigger event", DiagnosticCode::InvalidQueryShape);
+      trigger.events.push_back(event);
+      if (event == TriggerEvent::Update && eat("OF")) {
+        if (trigger.timing == TriggerTiming::InsteadOf)
+          failAt(origin, "INSTEAD OF triggers do not accept UPDATE OF", DiagnosticCode::InvalidQueryShape);
+        std::set<std::string> unique;
+        do {
+          if (trigger.updateColumns.size() >= std::min<std::size_t>(128, lexed.options.limits.columnsPerQuery))
+            fail("Dameng trigger UPDATE OF column limit exceeded", DiagnosticCode::ResourceLimit);
+          const auto field = token().range;
+          auto column = name(false);
+          if (!unique.insert(column).second)
+            failAt(field, "duplicate Dameng trigger column", DiagnosticCode::DuplicateAlias);
+          trigger.updateColumns.push_back({std::move(column), field});
+        } while (eat(","));
+      }
+      completionKeywords({"OR", "ON"});
+    } while (eat("OR"));
+    if (is("LOCAL"))
+      fail("LOCAL triggers require Dameng MPP execution semantics", DiagnosticCode::UnsupportedSyntax);
+    need("ON");
+    if (atCompletionSite()) completionSite->triggerRelation = true;
+    trigger.relationOrigin.begin = token().range.begin;
+    trigger.relation = relationName();
+    trigger.relationOrigin.end = tokens[at - 1].range.end;
+    if (eat("REFERENCING")) {
+      const auto alias = [&] {
+        eat("ROW");
+        eat("AS");
+        if (token().kind != TokenKind::Word)
+          fail("expected an unquoted trigger row alias");
+        return name(false);
+      };
+      if (eat("OLD")) {
+        trigger.oldAlias = alias();
+        if (eat("NEW")) trigger.newAlias = alias();
+      } else {
+        need("NEW");
+        trigger.newAlias = alias();
+      }
+    }
+    completionKeywords({"FOR EACH ROW", "FOR EACH STATEMENT", "DECLARE", "BEGIN"});
+    if (eat("FOR")) {
+      need("EACH");
+      completionKeywords({"ROW", "STATEMENT"});
+      trigger.eachRow = eat("ROW");
+      if (!*trigger.eachRow) need("STATEMENT");
+    }
+    if (trigger.timing == TriggerTiming::InsteadOf && trigger.eachRow == false)
+      fail("INSTEAD OF triggers must be row level", DiagnosticCode::InvalidQueryShape);
+    if ((trigger.oldAlias || trigger.newAlias) && !trigger.rowLevel())
+      fail("REFERENCING requires a row-level Dameng trigger", DiagnosticCode::InvalidQueryShape);
+    enter();
+    if (trigger.rowLevel()) {
+      const auto oldName = trigger.oldAlias.value_or("OLD");
+      const auto newName = trigger.newAlias.value_or("NEW");
+      if (oldName == newName)
+        fail("OLD and NEW trigger aliases must be distinct", DiagnosticCode::DuplicateAlias);
+      const bool onlyDelete = trigger.events.size() == 1 && trigger.events.front() == TriggerEvent::Delete;
+      trigger.oldRow = declareImplicit(":" + oldName, "record", 0, true);
+      trigger.newRow = declareImplicit(":" + newName, "record", 0, trigger.timing != TriggerTiming::Before || onlyDelete);
+    }
+    if (is("FOLLOWS") || is("PRECEDES"))
+      fail("Dameng trigger ordering requires an ordering dependency model", DiagnosticCode::UnsupportedSyntax);
+    if (trigger.rowLevel()) completionKeywords({"WHEN", "DECLARE", "BEGIN"});
+    if (is("WHEN")) {
+      const auto start = take().range.begin;
+      if (!trigger.rowLevel())
+        fail("WHEN requires a row-level Dameng trigger", DiagnosticCode::InvalidQueryShape);
+      need("(");
+      const auto conditionStart = tokens[at - 1].range.end;
+      ProceduralAstNode condition;
+      condition.kind = ProceduralKind::DamengTriggerCondition;
+      condition.scope = scope;
+      condition.expression = expressionUntil({")"});
+      if (completionSite && completionSite->offset >= conditionStart && completionSite->offset <= token().range.begin)
+        completionSite->damengTriggerCondition = true;
+      if (condition.expression.begin == condition.expression.end && !completionRecovery)
+        fail("expected a Dameng trigger WHEN condition");
+      need(")");
+      condition.origin = {start, tokens[at - 1].range.end};
+      trigger.condition = node(std::move(condition));
+    }
+    completionKeywords({"DECLARE", "BEGIN"});
+    out.ast.body = block(false, out.ast.name.back());
+    need(";");
+    out.ast.origin = {0, tokens[at - 1].range.end};
+    leave();
+    out.model.syntax = out.ast;
   }
   void firebirdRoutine() {
     const auto begin = token().range.begin;
@@ -4336,12 +5431,14 @@ public:
       : lexed(d, std::move(text), std::move(opts), "<routine>"),
         completionRecovery(recovery), completionSite(site) {
     out.ast.dialect = d;
+    out.ast.extension = lexed.options.extension;
     out.ast.securityDefiner = mysql(d) || d == Dialect::Oracle;
     out.ast.scopes.emplace_back();
     out.ast.symbols.emplace_back();
     out.ast.cursors.emplace_back();
     out.ast.oracleRefCursorTypes.emplace_back();
     out.ast.oracleRecordTypes.emplace_back();
+    out.ast.oracleCollectionTypes.emplace_back();
     out.ast.oracleSubprograms.emplace_back();
     out.ast.nodes.emplace_back();
     lex(lexed, true, true);
@@ -4349,10 +5446,24 @@ public:
       if (t.kind != TokenKind::Comment)
         tokens.push_back(t);
   }
-  RoutineCompilation parse() {
+  RoutineCompilation parse(bool sqlServerBatch = false) {
     try {
       if (!lexed.diagnostics.empty()) {
         out.diagnostics = lexed.diagnostics;
+        return out;
+      }
+      if (sqlServerBatch) {
+        out.ast.anonymousBlock = true;
+        ProceduralAstNode root;
+        root.kind = ProceduralKind::Block;
+        root.scope = enter();
+        root.origin.begin = token().range.begin;
+        root.children = list({});
+        root.origin.end = token().range.end;
+        out.ast.origin = root.origin;
+        out.ast.body = node(std::move(root));
+        leave();
+        out.model.syntax = out.ast;
         return out;
       }
       if (firebird()) {
@@ -4386,20 +5497,24 @@ public:
           }
         }
       }
+      if (dameng() && eat("TRIGGER")) {
+        damengTriggerDefinition();
+        return out;
+      }
       const auto packageOffset = is("EDITIONABLE") || is("NONEDITIONABLE") ? 1u : 0u;
       if (lexed.dialect == Dialect::Oracle && is("PACKAGE", packageOffset) && is("BODY", packageOffset + 1)) {
         oraclePackageBody();
         out.model.syntax = out.ast;
         return out;
       }
-      bool eventCurrentRole = false;
+      bool definerCurrentRole = false;
       if (mysql(lexed.dialect) && eat("DEFINER")) {
         need("=");
         auto &owner=out.ast.definer.emplace();
-        if (lexed.dialect == Dialect::MariaDB && is("CURRENT_ROLE") && is("EVENT", 1)) {
+        if (lexed.dialect == Dialect::MariaDB && is("CURRENT_ROLE") && (is("EVENT", 1) || is("TRIGGER", 1))) {
           take();
           out.ast.definer.reset();
-          eventCurrentRole = true;
+          definerCurrentRole = true;
         } else if (eat("CURRENT_USER")) {
           owner.currentUser=true;
           if (eat("(")) need(")");
@@ -4414,11 +5529,15 @@ public:
           };
           owner.user=accountPart();
           if (eat("@")) owner.host = accountPart();
-          else if (lexed.dialect != Dialect::MariaDB || !is("EVENT")) owner.host = "%";
+          else if (lexed.dialect != Dialect::MariaDB || (!is("EVENT") && !is("TRIGGER"))) owner.host = "%";
         }
       }
       if (mysqlEventDialect(lexed.dialect) && eat("EVENT")) {
-        mysqlEventDefinition(eventCurrentRole);
+        mysqlEventDefinition(definerCurrentRole);
+        return out;
+      }
+      if (mysqlEventDialect(lexed.dialect) && lexed.options.extension == SqlExtension::None && is("TRIGGER")) {
+        mySqlTriggerDefinition(definerCurrentRole);
         return out;
       }
       if (mysqlEventDialect(lexed.dialect) && out.ast.action == RoutineDefinitionAction::Alter)
@@ -4429,21 +5548,36 @@ public:
         need("PROCEDURE");
       if (lexed.dialect == Dialect::MySQL || lexed.dialect == Dialect::MariaDB ||
           lexed.dialect == Dialect::Oracle) {
-        const auto status = lexed.dialect == Dialect::Oracle ?
+        const auto status = lexed.dialect == Dialect::Oracle && !dameng() ?
             featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleExistenceGuard) : FeatureStatus::Available;
-        if (out.ast.action == RoutineDefinitionAction::Create && status == FeatureStatus::Available)
+        const bool plainOrDamengCreate = out.ast.action == RoutineDefinitionAction::Create || dameng();
+        if (plainOrDamengCreate && status == FeatureStatus::Available)
           completionKeywords({"IF NOT EXISTS"});
         if (is("IF")) {
           if (status == FeatureStatus::RequiresNewerVersion)
             fail("routine IF NOT EXISTS requires Oracle 19.28 or 23 and later", DiagnosticCode::UnsupportedVersion);
           if (status == FeatureStatus::Unavailable)
             fail("routine IF NOT EXISTS is unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
-          if (out.ast.action != RoutineDefinitionAction::Create)
+          if (!plainOrDamengCreate)
             fail("routine IF NOT EXISTS requires plain CREATE", DiagnosticCode::InvalidQueryShape);
           routineIfNotExists();
         }
       }
       out.ast.name = qualified();
+      const bool offerEncryption = dameng() && atCompletionSite();
+      if (dameng()) damengEncryption();
+      if (dameng() && out.ast.function) {
+        if (atCompletionSite()) {
+          if (out.ast.damengEncryption) completionKeywords({"FOR CALCULATE", "RETURN"});
+          else completionKeywords({"WITH ENCRYPTION", "FOR CALCULATE", "RETURN"});
+        }
+        if (is("FOR")) {
+          const auto start = take().range.begin;
+          completionKeywords({"CALCULATE"});
+          need("CALCULATE");
+          out.ast.damengCalculate = SourceRange{start, tokens[at - 1].range.end};
+        }
+      }
       enter();
       out.ast.scopes[scope].label = out.ast.name.back();
       parameters(out.ast.parameters);
@@ -4467,7 +5601,7 @@ public:
                  "a PostgreSQL trigger function takes no formal arguments; use TG_ARGV"});
         }
       }
-      attributes();
+      attributes(offerEncryption);
       if (lexed.dialect == Dialect::PostgreSQL) {
         postgresRoutine();
       } else {
@@ -4511,7 +5645,8 @@ public:
 void lower(RoutineCompilation &out, const std::string &source,
            LanguageOptions opts, const CatalogSnapshot *catalog,
            NameResolutionContext names, std::optional<std::size_t> completionAt = {},
-           NameCompletionProbe *probe = nullptr) {
+           NameCompletionProbe *probe = nullptr, const RoutineCompletionSite *completion = nullptr,
+           std::vector<std::shared_ptr<const SqlServerBatchAnalysis>> *sqlServerLeafResults = nullptr) {
   if (!completionAt && !out.ast.origin.end)
     return;
   auto report = [&](Diagnostic diagnostic) {
@@ -4519,6 +5654,35 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   const bool postgresSql = out.ast.dialect == Dialect::PostgreSQL &&
                            out.ast.postgresBody != PostgresRoutineBody::PlPgSql;
+  auto postgresLocalPolicy = names.postgresRoutineNamePolicy;
+  for (const auto &directive : out.ast.postgresDirectives)
+    if (const auto *policy = std::get_if<LocalNamePolicy>(&directive.option))
+      postgresLocalPolicy = *policy;
+  const bool dameng = opts.extension == SqlExtension::Dameng;
+  std::vector<std::optional<bool>> damengResultSetScopes;
+  if (dameng && !completionAt) {
+    const auto allowsResults = [&](bool function, const auto &parameters) {
+      return !function && std::none_of(parameters.begin(), parameters.end(), [&](auto id) {
+        const auto &parameter = out.ast.symbols.at(id);
+        return parameter.mode != ParameterMode::In && (oracleRefcursor(parameter) ||
+            (parameter.type.name.size() == 1 && parameter.type.name.front() == "CURSOR"));
+      });
+    };
+    damengResultSetScopes.resize(out.ast.scopes.size());
+    damengResultSetScopes.front() = !out.ast.oraclePackageBody && !out.ast.damengTrigger &&
+        allowsResults(out.ast.function, out.ast.parameters);
+    const auto setMember = [&](const OraclePackageMember &member) {
+      if (member.scope) damengResultSetScopes.at(member.scope) = allowsResults(member.function, member.parameters);
+    };
+    for (std::size_t i = 1; i < out.ast.oracleSubprograms.size(); ++i)
+      setMember(out.ast.oracleSubprograms[i].declaration);
+    if (out.ast.oraclePackageBody)
+      for (const auto &entry : out.ast.oraclePackageBody->declarations)
+        if (const auto *member = std::get_if<OraclePackageMember>(&entry)) setMember(*member);
+    for (std::size_t i = 1; i < damengResultSetScopes.size(); ++i)
+      if (!damengResultSetScopes[i].has_value())
+        damengResultSetScopes[i] = damengResultSetScopes.at(out.ast.scopes[i].parent);
+  }
   if (!completionAt && out.ast.function && mysql(out.ast.dialect) &&
       std::none_of(out.ast.nodes.begin(),out.ast.nodes.end(),[](const auto &node) {
         return node.kind==ProceduralKind::Return;
@@ -4528,8 +5692,32 @@ void lower(RoutineCompilation &out, const std::string &source,
   out.model.syntax = out.ast;
   const auto *firebirdTrigger = out.ast.firebirdModule && out.ast.firebirdModule->trigger
       ? &*out.ast.firebirdModule->trigger : nullptr;
+  const auto *damengTrigger = out.ast.damengTrigger ? &*out.ast.damengTrigger : nullptr;
+  const auto *mySqlTrigger = out.ast.mySqlTrigger ? &*out.ast.mySqlTrigger : nullptr;
+  const auto damengRow = [&](ProceduralSymbolId symbol) {
+    return damengTrigger && symbol && (symbol == damengTrigger->oldRow || symbol == damengTrigger->newRow);
+  };
   std::shared_ptr<const TableDefinition> triggerRows;
-  if (catalog && out.ast.postgresTrigger) {
+  if (mySqlTrigger) {
+    const auto &header = mySqlTrigger->header;
+    if (!completionAt && header.name.size() == 2 && header.target.size() == 2 &&
+        !(catalog ? catalog->relationNameEquals(header.name.front(), header.target.front()) :
+                     header.name.front() == header.target.front()))
+      report({DiagnosticCode::InvalidQueryShape, header.targetOrigin,
+              "MySQL trigger and its subject table must belong to the same database"});
+    const auto database = header.target.size() == 2 ? header.target.front()
+        : header.name.size() == 2 ? header.name.front() : names.database;
+    if (!database.empty()) names.database = names.schema = database;
+    if (catalog) {
+      if (auto table = catalog->findTable(names, header.target)) {
+        if (!completionAt && (table->kind != ObjectKind::Table || table->sessionTemporary))
+          report({DiagnosticCode::InvalidQueryShape, header.targetOrigin, "MySQL triggers require a permanent base table"});
+        triggerRows = std::make_shared<const TableDefinition>(std::move(*table));
+      } else if (!completionAt && catalog->tableLookupComplete(names, header.target)) {
+        report({DiagnosticCode::UnknownTable, header.targetOrigin, "MySQL trigger target not found in the supplied catalog"});
+      }
+    }
+  } else if (catalog && out.ast.postgresTrigger) {
     auto destination = out.ast.name;
     if (destination.size() == 1 && !names.schema.empty())
       destination.insert(destination.begin(), names.schema);
@@ -4546,11 +5734,39 @@ void lower(RoutineCompilation &out, const std::string &source,
     else if (!completionAt && catalog->tableLookupComplete(names, name))
       report({DiagnosticCode::UnknownTable, firebirdTrigger->relationOrigin,
               "Firebird trigger relation not found: " + firebirdTrigger->relation});
+  } else if (catalog && damengTrigger && !damengTrigger->relation.empty()) {
+    const auto &relation = damengTrigger->relation;
+    if (auto table = catalog->findTable(names, relation)) {
+      if (!completionAt) {
+        if (damengTrigger->timing == TriggerTiming::InsteadOf ? table->kind != ObjectKind::View
+                                                             : table->kind != ObjectKind::Table)
+          report({DiagnosticCode::InvalidQueryShape, damengTrigger->relationOrigin,
+                  "Dameng INSTEAD OF triggers require a view; BEFORE and AFTER triggers require a table"});
+        if (table->complete)
+          for (const auto &field : damengTrigger->updateColumns)
+            if (std::none_of(table->columns.begin(), table->columns.end(),
+                    [&](const auto &column) { return column.name == field.name; }))
+              report({DiagnosticCode::UnknownColumn, field.origin,
+                      "trigger UPDATE OF column not found: " + field.name});
+      }
+      triggerRows = std::make_shared<const TableDefinition>(std::move(*table));
+    } else if (!completionAt && catalog->tableLookupComplete(names, relation)) {
+      report({DiagnosticCode::UnknownTable, damengTrigger->relationOrigin,
+              "Dameng trigger relation not found: " + relation.back()});
+    }
   }
+  const auto mySqlTriggerRows = mySqlTrigger ? std::make_shared<const MySqlTriggerRows>(
+      MySqlTriggerRows{mySqlTrigger->oldRow, mySqlTrigger->newRow, triggerRows,
+                      mySqlTrigger->header.eventMask()}) : nullptr;
   std::vector<RoutineDefinition> recordSignatures(out.ast.oracleRecordTypes.size());
   for (OracleRecordTypeId id = 1; id < out.ast.oracleRecordTypes.size(); ++id) {
     if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
     recordSignatures[id] = oracleRecordSignature(out.ast, id);
+  }
+  std::vector<RoutineDefinition> collectionSignatures(out.ast.oracleCollectionTypes.size());
+  for (OracleCollectionTypeId id = 1; id < out.ast.oracleCollectionTypes.size(); ++id) {
+    if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+    collectionSignatures[id] = oracleCollectionSignature(out.ast, id);
   }
   std::vector<RoutineDefinition> localSignatures(out.ast.oracleSubprograms.size());
   for (std::size_t i = 1; i < out.ast.oracleSubprograms.size(); ++i) {
@@ -4620,7 +5836,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     names.database = out.ast.name.front();
     names.schema.clear();
   }
-  if (!out.ast.name.empty() && !out.ast.oraclePackageBody && !out.ast.mysqlEvent &&
+  if (!out.ast.name.empty() && !out.ast.oraclePackageBody && !out.ast.mysqlEvent && !damengTrigger && !mySqlTrigger &&
       !(out.ast.firebirdModule && out.ast.firebirdModule->trigger)) {
     auto declared = routineSignature(out.ast);
     declared.database = names.database;
@@ -4631,6 +5847,11 @@ void lower(RoutineCompilation &out, const std::string &source,
       declared.database = out.ast.name[0];
     names.routines.push_back(std::move(declared));
   }
+  const bool nativeFirebird = out.ast.dialect == Dialect::Firebird;
+  if (nativeFirebird && !out.ast.anonymousBlock) {
+    names.firebirdDecFloat = {};
+    names.firebirdTimeZone.reset();
+  }
   bool stableCatalog = true;
   for (const auto &node : out.ast.nodes)
     if (node.kind == ProceduralKind::Sql && !node.firebirdProcedureCall &&
@@ -4640,6 +5861,12 @@ void lower(RoutineCompilation &out, const std::string &source,
           source.substr(node.expression.begin,
                         std::min<std::size_t>(16, node.expression.end -
                                                       node.expression.begin)));
+      if (nativeFirebird && text.rfind("SET", 0) == 0) {
+        // A procedural branch may replace the attachment's settings.
+        names.firebirdDecFloat = {};
+        names.firebirdTimeZone.reset();
+        continue;
+      }
       for (const auto *barrier :
            {"CREATE", "ALTER", "DROP", "TRUNCATE", "SET ", "USE ", "EXECUTE"})
         if (text.rfind(barrier, 0) == 0)
@@ -4662,7 +5889,33 @@ void lower(RoutineCompilation &out, const std::string &source,
     return true;
   };
   std::vector<std::shared_ptr<const SqlType>> symbolTypes(out.ast.symbols.size());
+  std::map<ProceduralCursorId, std::shared_ptr<const TableDefinition>> cursorOutputs;
   std::map<std::vector<std::string>, std::shared_ptr<const TableDefinition>> anchorTables;
+  std::set<std::size_t> reportedAnchorErrors;
+  std::unordered_map<std::shared_ptr<const TableDefinition>, std::shared_ptr<const TableDefinition>> oracleRows;
+  const auto oracleRowType = [&](std::shared_ptr<const TableDefinition> shape, SourceRange origin) {
+    if (!shape || out.ast.dialect != Dialect::Oracle) return shape;
+    if (const auto found = oracleRows.find(shape); found != oracleRows.end()) return found->second;
+    const auto nonNull = [](const ColumnDefinition &column) {
+      return column.nonNullKnown || (column.sqlType && column.sqlType->nullability == Nullability::NotNull);
+    };
+    if (std::none_of(shape->columns.begin(), shape->columns.end(), nonNull)) return shape;
+    std::size_t bytes = sizeof(TableDefinition) + shape->columns.size() * sizeof(ColumnDefinition);
+    for (const auto &column : shape->columns) bytes += column.name.size();
+    if (!charge(bytes, origin)) throw CompilationAborted{};
+    auto row = std::make_shared<TableDefinition>(*shape);
+    for (auto &column : row->columns) {
+      if (!nonNull(column)) continue;
+      column.nonNullKnown = false;
+      if (column.sqlType) {
+        if (!charge(sizeof(SqlType), origin)) throw CompilationAborted{};
+        auto type = *column.sqlType;
+        type.nullability = Nullability::Nullable;
+        column.sqlType = std::make_shared<const SqlType>(std::move(type));
+      }
+    }
+    return oracleRows.emplace(std::move(shape), std::move(row)).first->second;
+  };
   const auto anchorTable = [&](const std::vector<std::string> &owner, SourceRange origin) {
     auto [entry, inserted] = anchorTables.try_emplace(owner);
     if (inserted && anchorCatalog) {
@@ -4692,12 +5945,12 @@ void lower(RoutineCompilation &out, const std::string &source,
         const auto field = findProceduralRecordField(record, sourceFields.begin(), sourceFields.end());
         result = field.column && field.column->sqlType ? *field.column->sqlType : SqlType{};
         record = field.nested;
-        if (field.missing && !completionAt)
+        if (field.missing && !completionAt && reportedAnchorErrors.insert(syntax.origin.begin).second)
           report({DiagnosticCode::UnknownColumn, syntax.origin,
                   "record field not found in %TYPE reference: " + sourceFields.back()});
       }
     } else if (syntax.anchor == TypeAnchor::RowType) {
-      record = anchorTable(syntax.name, syntax.origin);
+      record = oracleRowType(anchorTable(syntax.name, syntax.origin), syntax.origin);
       result.opaqueName = syntax.name;
       if (mariaDb && !record && !completionAt && anchorCatalog && anchorCatalog->tableLookupComplete(names, syntax.name))
         anchorDiagnostic({DiagnosticCode::UnknownTable, syntax.origin,
@@ -4718,11 +5971,22 @@ void lower(RoutineCompilation &out, const std::string &source,
         anchorDiagnostic({DiagnosticCode::UnknownTable, syntax.origin,
                           "table or view not found for TYPE OF: " + owner.back()});
     }
-    result.nullability = Nullability::Unknown;
+    if (out.ast.dialect != Dialect::Oracle || !sourceId || syntax.anchor != TypeAnchor::Type)
+      result.nullability = Nullability::Unknown;
     if (syntax.arrayDimensions && !result.arrayDimensions) result.arrayDimensions = syntax.arrayDimensions;
     return std::make_pair(std::move(result), std::move(record));
   };
+  std::vector<std::shared_ptr<OracleCollectionBinding>> collectionTypes(out.ast.oracleCollectionTypes.size());
+  // Record and collection declarations can reference one another's earlier
+  // types. Allocate the descriptors before resolving any records so later
+  // symbol scopes receive only complete, shared shape information.
+  for (OracleCollectionTypeId id = 1; id < collectionTypes.size(); ++id) {
+    if (!charge(sizeof(OracleCollectionBinding), out.ast.oracleCollectionTypes[id].origin))
+      throw CompilationAborted{};
+    collectionTypes[id] = std::make_shared<OracleCollectionBinding>();
+  }
   std::vector<std::shared_ptr<const TableDefinition>> oracleRecordShapes(out.ast.oracleRecordTypes.size());
+  std::set<std::uint32_t> nonNullFieldDefaults;
   const auto recordShape = [&](auto &&self, OracleRecordTypeId id,
                                std::size_t depth = 0) -> std::shared_ptr<const TableDefinition> {
     if (depth > opts.limits.nesting) {
@@ -4759,18 +6023,44 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       if (field.recordType)
         nested[field.name] = self(self, field.recordType, depth + 1);
-      else if (field.typeCursor)
-        nested.emplace(field.name, nullptr);
-      type.nullability = field.notNull ? Nullability::NotNull : Nullability::Nullable;
+      else if (field.typeCursor) {
+        const auto result = cursorOutputs.find(field.typeCursor);
+        nested.emplace(field.name, result == cursorOutputs.end() ? nullptr : result->second);
+      }
+      const bool notNull = field.notNull || type.nullability == Nullability::NotNull;
+      if (notNull) {
+        if (field.initializer) nonNullFieldDefaults.insert(field.initializer);
+        else if (!completionAt && reportedAnchorErrors.insert(field.type.origin.begin).second)
+          report({DiagnosticCode::InvalidQueryShape, field.type.origin,
+                  "a NOT NULL record field requires an initializer"});
+      }
+      type.nullability = notNull ? Nullability::NotNull : Nullability::Nullable;
       const auto category = valueCategory(type);
       bytes += field.name.size() + typeSyntaxBytes(field.type);
-      shape.columns.push_back({field.name, category, std::make_shared<const SqlType>(std::move(type)), field.notNull});
+      auto collection = field.collectionType ? std::shared_ptr<const OracleCollectionBinding>{collectionTypes.at(field.collectionType)}
+                                             : oracleSystemCollection(type.opaqueName);
+      shape.columns.push_back({field.name, category, std::make_shared<const SqlType>(std::move(type)), notNull});
+      shape.columns.back().oracleCollection = std::move(collection);
     }
     if (!charge(bytes, definition.origin)) throw CompilationAborted{};
     if (!nested.empty())
       shape.nestedRecords = std::make_shared<const TableDefinition::NestedRecords>(std::move(nested));
     existing = std::make_shared<const TableDefinition>(std::move(shape));
     return existing;
+  };
+  const auto oracleRefShape = [&](OracleRefCursorTypeId id) -> const OracleRefCursorType & {
+    return out.ast.oracleRefCursorTypes[out.ast.oracleRefCursorTypes[id].shape];
+  };
+  const auto refRowShape = [&](OracleRefCursorTypeId id) -> std::shared_ptr<const TableDefinition> {
+    const auto &shape = oracleRefShape(id);
+    if (!shape.result) return {};
+    if (shape.resultCursor) {
+      const auto result = cursorOutputs.find(shape.resultCursor);
+      return result == cursorOutputs.end() ? nullptr : result->second;
+    }
+    if (shape.resultRecord) return recordShape(recordShape, shape.resultRecord);
+    if (shape.result->anchor != TypeAnchor::None) return anchoredType(*shape.result, shape.resultSymbol).second;
+    return {};
   };
   const bool postgresTypes = catalog &&
       hasFeatureGrammar({out.ast.dialect, opts.extension}, SqlFeature::PostgresUserTypes);
@@ -4831,6 +6121,23 @@ void lower(RoutineCompilation &out, const std::string &source,
     return entry->second;
   };
   std::vector<bool> mariaDbAnchoredRows(mariaDb ? out.ast.symbols.size() : 0);
+  std::vector<bool> rangeIterands;
+  struct CollectionSourceUse {
+    const ProceduralAstNode *loop;
+    const ForIterationControl *control;
+  };
+  std::unordered_map<std::uint32_t, CollectionSourceUse> collectionSources;
+  if (out.ast.dialect == Dialect::Oracle) {
+    if (!completionAt) rangeIterands.resize(out.ast.symbols.size());
+    for (const auto &node : out.ast.nodes) {
+      for (const auto &control : node.iterationControls) {
+        if (!forCollectionClause(control.kind).empty())
+          collectionSources.emplace(control.first, CollectionSourceUse{&node, &control});
+        else if (!rangeIterands.empty() && control.kind == ForIterationKind::Range)
+          rangeIterands.at(node.target) = true;
+      }
+    }
+  }
   const auto bindType = [&](ProceduralSymbol &symbol) {
     const auto &syntax = symbol.type;
     std::shared_ptr<const TableDefinition> record;
@@ -4843,6 +6150,8 @@ void lower(RoutineCompilation &out, const std::string &source,
     } else if (symbol.oracleRecordType) {
       type.opaqueName = syntax.name;
       record = recordShape(recordShape, symbol.oracleRecordType);
+    } else if (symbol.oracleCollectionType && syntax.anchor == TypeAnchor::None) {
+      type.opaqueName = syntax.name;
     } else if (syntax.anchor != TypeAnchor::None) {
       auto resolved = anchoredType(syntax, symbol.typeSource, symbol.typeSourceFields);
       type = std::move(resolved.first);
@@ -4855,7 +6164,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         return;
       }
       type = resolved.type;
-      if (isPostgresTriggerRow(out.ast, symbol) ||
+      if (isPostgresTriggerRow(out.ast, symbol) || damengRow(symbol.id) || isMySqlTriggerRow(out.ast, symbol.id) ||
           (firebirdTrigger && (symbol.id == firebirdTrigger->oldRow || symbol.id == firebirdTrigger->newRow)))
         record = triggerRows;
     }
@@ -4869,13 +6178,414 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (mariaDb && symbol.record)
       mariaDbAnchoredRows[symbol.id] = syntax.anchor == TypeAnchor::RowType ||
           (symbol.typeSource && mariaDbAnchoredRows[symbol.typeSource]);
+    if (out.ast.dialect == Dialect::Oracle && symbol.kind == SymbolKind::Variable) {
+      if (symbol.oracleNotNull) type.nullability = Nullability::NotNull;
+      if (type.nullability == Nullability::NotNull && symbol.initializer.begin == symbol.initializer.end &&
+          !completionAt && reportedAnchorErrors.insert(syntax.origin.begin).second)
+        report({DiagnosticCode::InvalidQueryShape, syntax.origin, "a NOT NULL variable requires an initializer"});
+    }
+    if (!rangeIterands.empty() && rangeIterands.at(symbol.id) &&
+        (type.arrayDimensions || syntax.anchor == TypeAnchor::RowType || record ||
+         (type.family != TypeFamily::Unknown && !oracleIterationNumeric(valueCategory(type)))))
+      report({DiagnosticCode::InvalidQueryShape, syntax.origin, "Oracle range iterand must have a numeric type"});
     symbolTypes[symbol.id] = std::make_shared<const SqlType>(std::move(type));
-    if (symbol.record) out.records.emplace(symbol.id, std::move(record));
+    if (symbol.record) out.records.insert_or_assign(symbol.id, std::move(record));
   };
   for (std::size_t i = 1; i < out.ast.symbols.size(); ++i) {
     if ((i & 127u) == 0 && opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
     bindType(out.ast.symbols[i]);
   }
+  const auto bindCollection = [&](OracleCollectionTypeId id) {
+    const auto &syntax = out.ast.oracleCollectionTypes.at(id);
+    const auto &owner = collectionTypes[id];
+    auto &bound = *owner;
+    bound.kind = syntax.index ? OracleCollectionKind::AssociativeArray :
+        syntax.varrayLimit ? OracleCollectionKind::Varray : OracleCollectionKind::NestedTable;
+    bound.elementRecord.reset();
+    const auto binding = [&](const auto &type, auto source, const auto &fields) {
+      return type.anchor == TypeAnchor::None ? resolveDeclaredType(type, Dialect::Oracle).type :
+                                              anchoredType(type, source, fields).first;
+    };
+    if (syntax.element.anchor == TypeAnchor::None) {
+      bound.element = resolveDeclaredType(syntax.element, Dialect::Oracle).type;
+    } else {
+      auto [element, record] = anchoredType(syntax.element, syntax.elementSource, syntax.elementSourceFields);
+      bound.element = std::move(element);
+      bound.elementRecord = std::move(record);
+    }
+    if (syntax.elementRecord) bound.elementRecord = recordShape(recordShape, syntax.elementRecord);
+    if (syntax.elementCursor) {
+      const auto row = cursorOutputs.find(syntax.elementCursor);
+      if (row != cursorOutputs.end()) bound.elementRecord = row->second;
+    } else if (syntax.element.anchor == TypeAnchor::RowType && syntax.elementSource) {
+      const auto rowType = out.ast.symbols[syntax.elementSource].oracleRefCursorType;
+      if (rowType) bound.elementRecord = refRowShape(rowType);
+    }
+    bound.elementCollection = syntax.elementCollection ? collectionTypes.at(syntax.elementCollection)
+                                                       : oracleSystemCollection(bound.element.opaqueName);
+    bound.index = syntax.index ? binding(*syntax.index, syntax.indexSource, syntax.indexSourceFields) :
+                                oracleCollectionIntegerIndex();
+    if (syntax.index && syntax.index->anchor == TypeAnchor::None &&
+        (syntax.index->name == std::vector<std::string>{"LONG"} ||
+         syntax.index->name == std::vector<std::string>{"STRING"}))
+      bound.index.family = TypeFamily::String;
+    if (syntax.index && syntax.index->anchor != TypeAnchor::None && !completionAt) {
+      const bool supportedString = bound.index.family == TypeFamily::VarCharacter &&
+          !bound.index.nationalCharacter.value_or(false) && bound.index.flavor.empty();
+      const bool supportedInteger = bound.index.family == TypeFamily::Integer && bound.index.bits == 32;
+      if ((syntax.index->anchor != TypeAnchor::Type ||
+           (bound.index.family != TypeFamily::Unknown && !supportedString && !supportedInteger)) &&
+          reportedAnchorErrors.insert(syntax.index->origin.begin).second)
+        report({DiagnosticCode::InvalidQueryShape, syntax.index->origin,
+                "INDEX BY %TYPE must resolve to a supported string type or PL/SQL integer"});
+    }
+    if (syntax.index)
+      collectionSignatures.at(id).oracleAssociativeIndex = std::shared_ptr<const SqlType>(owner, &bound.index);
+    collectionSignatures.at(id).oracleResultCollection = owner;
+  };
+  for (OracleCollectionTypeId id = 1; id < out.ast.oracleCollectionTypes.size(); ++id) bindCollection(id);
+  const auto collectionBinding = [&](const ProceduralSymbol &symbol) -> std::shared_ptr<const OracleCollectionBinding> {
+    if (symbol.oracleCollectionType) return collectionTypes.at(symbol.oracleCollectionType);
+    if (out.ast.dialect != Dialect::Oracle || out.ast.extension != SqlExtension::None) return {};
+    const auto &typed = symbolTypes.at(symbol.id);
+    if (typed && !typed->opaqueName.empty()) return oracleSystemCollection(typed->opaqueName);
+    return oracleSystemCollection(symbol.type.name);
+  };
+  const auto collectionTypeOf = [&](const ModelExpression &value, ProceduralScopeId scope,
+                                    std::size_t offset) -> OracleCollectionTypeId {
+    if (value.oracleAssociativeConstructor) return value.oracleAssociativeConstructor;
+    if (value.localSymbol && !value.localRecordMember && value.kind != ExprKind::OracleRecordField &&
+        !value.oracleCollectionSubscript && !value.oracleCollectionMethod)
+      return out.ast.symbols.at(value.localSymbol).oracleCollectionType;
+    if (value.kind != ExprKind::Call || value.name.empty() || value.name.size() > 2) return 0;
+    for (; scope; scope = out.ast.scopes.at(scope).parent) {
+      const auto &block = out.ast.scopes.at(scope);
+      if (value.name.size() == 2 && value.name.front() != block.label) continue;
+      for (const auto id : block.oracleCollectionTypes) {
+        const auto &type = out.ast.oracleCollectionTypes.at(id);
+        if (type.name == value.name.back() && type.origin.end <= offset) return id;
+      }
+      if (value.name.size() == 2 ||
+          std::any_of(block.symbols.begin(), block.symbols.end(), [&](auto symbol) {
+            const auto &entry = out.ast.symbols.at(symbol);
+            return entry.name == value.name.back() && routineSymbolVisible(entry, offset);
+          }) ||
+          std::any_of(block.oracleRecordTypes.begin(), block.oracleRecordTypes.end(), [&](auto id) {
+            const auto &type = out.ast.oracleRecordTypes.at(id);
+            return type.name == value.name.back() && type.origin.end <= offset;
+          }))
+        return 0;
+    }
+    return 0;
+  };
+  const auto oracleRecordField = [&](OracleRecordTypeId record, auto first, auto last) -> const OracleRecordField * {
+    for (; record && first != last; ++first) {
+      const auto &fields = out.ast.oracleRecordTypes.at(record).fields;
+      const auto field = std::find_if(fields.begin(), fields.end(), [&](const auto &entry) {
+        return entry.name == *first;
+      });
+      if (field == fields.end()) break;
+      if (std::next(first) == last) return &*field;
+      record = field->recordType;
+    }
+    return nullptr;
+  };
+  const auto forallCollection = [&](const ModelExpression &value, const SqlType &type)
+      -> std::shared_ptr<const OracleCollectionBinding> {
+    if (value.kind != ExprKind::Name || !value.localSymbol) return {};
+    const auto &symbol = out.ast.symbols.at(value.localSymbol);
+    if (value.localRecordMember) {
+      const auto *field = oracleRecordField(symbol.oracleRecordType,
+          value.name.end() - value.localRecordMembers, value.name.end());
+      if (field && field->collectionType) return collectionTypes.at(field->collectionType);
+      return oracleSystemCollection(type.opaqueName);
+    }
+    return collectionBinding(symbol);
+  };
+  const auto checkBulkTarget = [&](ProceduralScopeId scope, const ProceduralWriteTarget &target) {
+    if (!target.symbol) return;
+    const auto &symbol = out.ast.symbols.at(target.symbol);
+    const auto check = [&](std::shared_ptr<const OracleCollectionBinding> collection, const SqlType *type,
+                           bool nestedRecord = false) {
+      if (!collection && type) collection = oracleSystemCollection(type->opaqueName);
+      if (collection) {
+        if (collection->index.family != TypeFamily::Unknown && collection->index.family != TypeFamily::Integer)
+          report({DiagnosticCode::InvalidQueryShape, target.origin, "bulk SQL requires integer collection indices"});
+      } else if (nestedRecord || (type && type->family != TypeFamily::Unknown)) {
+        report({DiagnosticCode::InvalidQueryShape, target.origin, "BULK COLLECT INTO requires collection destinations"});
+      }
+    };
+    auto collection = target.field ? nullptr : collectionBinding(symbol);
+    const auto *type = target.field ? nullptr : symbolTypes.at(symbol.id).get();
+    auto recordType = target.field ? OracleRecordTypeId{} : symbol.oracleRecordType;
+    std::shared_ptr<const SqlType> fieldType;
+    if (target.field) {
+      std::vector<std::string> path{*target.field};
+      path.insert(path.end(), target.fieldPath.begin(), target.fieldPath.end());
+      if (const auto *field = oracleRecordField(symbol.oracleRecordType, path.begin(), path.end())) {
+        recordType = field->recordType;
+        if (field->collectionType) collection = collectionTypes.at(field->collectionType);
+      }
+      if (!collection && !recordType) {
+        if (const auto record = proceduralRecordType(out, scope, symbol.id)) {
+          const auto field = findProceduralRecordField(record, path.begin(), path.end());
+          if (field.column) fieldType = field.column->sqlType;
+          type = fieldType.get();
+        }
+      }
+    }
+    if (recordType) {
+      // Oracle can distribute output across the collection fields of a record.
+      const auto record = recordShape(recordShape, recordType);
+      const auto &fields = out.ast.oracleRecordTypes.at(recordType).fields;
+      for (std::size_t i = 0; i < fields.size(); ++i)
+        check(collectionTypes.at(fields[i].collectionType), record->columns.at(i).sqlType.get(),
+              fields[i].recordType != 0);
+    } else {
+      check(std::move(collection), type);
+    }
+  };
+  struct OracleOutputBinding {
+    const ModelExpression *value = nullptr;
+    const SqlType *type = nullptr;
+    SourceRange origin;
+  };
+  const auto checkOracleOutput = [&](ProceduralScopeId scope, const std::string &clause, bool bulk,
+                                     std::size_t count, std::optional<std::size_t> expected,
+                                     const auto &destination) {
+    std::optional<std::size_t> width = count;
+    SourceRange firstOrigin;
+    for (std::size_t i = 0; i < count; ++i) {
+      if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+      const auto bound = destination(i);
+      if (!bound.value) return; // The destination already has a parse or binding diagnostic.
+      const auto &value = *bound.value;
+      const auto origin = bound.origin;
+      if (!i) firstOrigin = origin;
+      if (value.kind == ExprKind::Parameter && !value.localSymbol && !value.value.empty() && value.value.front() == ':')
+        continue;
+      if (!value.localSymbol || (value.kind != ExprKind::Name && value.kind != ExprKind::OracleRecordField &&
+                                 !value.oracleCollectionSubscript)) {
+        report({DiagnosticCode::InvalidQueryShape, origin, clause + " requires a writable PL/SQL destination"});
+        return;
+      }
+      const auto &symbol = out.ast.symbols.at(value.localSymbol);
+      if (!routineSymbolWritable({out.ast.dialect, out.ast.extension}, symbol)) {
+        report({DiagnosticCode::InvalidQueryShape, origin, clause + " destination is read-only"});
+        return;
+      }
+
+      ProceduralWriteTarget target{symbol.id, {}, origin, origin};
+      auto collection = collectionBinding(symbol);
+      auto record = symbol.record ? proceduralRecordType(out, scope, symbol.id) : nullptr;
+      if (value.localRecordMember) {
+        const auto first = value.name.end() - value.localRecordMembers;
+        target.field = *first;
+        target.fieldPath.assign(std::next(first), value.name.end());
+        const auto *declared = oracleRecordField(symbol.oracleRecordType, first, value.name.end());
+        collection = declared && declared->collectionType ? collectionTypes.at(declared->collectionType)
+            : bound.type ? oracleSystemCollection(bound.type->opaqueName) : nullptr;
+        record = record ? findProceduralRecordField(record, first, value.name.end()).nested : nullptr;
+      }
+      const bool postfixField = value.kind == ExprKind::OracleRecordField;
+      if (postfixField) {
+        const auto field = findProceduralRecordField(value.localRecord, value.name.begin(), value.name.end());
+        record = field.nested;
+        collection = field.column ? field.column->oracleCollection : nullptr;
+      } else if (value.oracleCollectionSubscript) {
+        record = value.oracleSubscriptReceiver->elementRecord;
+        collection = value.oracleSubscriptReceiver->elementCollection;
+      }
+      if (bulk) {
+        if ((postfixField || value.oracleCollectionSubscript) && !collection && !record) {
+          report({DiagnosticCode::InvalidQueryShape, origin, "BULK COLLECT INTO requires a collection destination"});
+          return;
+        }
+        if (!postfixField && !value.oracleCollectionSubscript) checkBulkTarget(scope, target);
+        else {
+          const auto check = [&](const std::shared_ptr<const OracleCollectionBinding> &field) {
+            if (!field)
+              report({DiagnosticCode::InvalidQueryShape, origin, "BULK COLLECT INTO requires collection destinations"});
+            else if (field->index.family != TypeFamily::Unknown && field->index.family != TypeFamily::Integer)
+              report({DiagnosticCode::InvalidQueryShape, origin, "bulk SQL requires integer collection indices"});
+          };
+          if (collection) check(collection);
+          else
+            for (const auto &field : record->columns) check(field.oracleCollection);
+        }
+        if (collection) record = collection->elementRecord;
+      }
+      if (record) {
+        if (count != 1) {
+          report({DiagnosticCode::InvalidQueryShape, origin, "a record must be the sole " + clause + " destination"});
+          return;
+        }
+        width = record->complete ? std::optional<std::size_t>{record->columns.size()} : std::nullopt;
+      }
+    }
+    if (width && expected && *width != *expected)
+      report({DiagnosticCode::InvalidQueryShape, firstOrigin, clause + " output count does not match the destination"});
+  };
+  const auto checkBulkInputCollection = [&](const ModelExpression &value) {
+    const auto &receiver = value.oracleSubscriptReceiver;
+    if (receiver && receiver->index.family != TypeFamily::Unknown && receiver->index.family != TypeFamily::Integer)
+      report({DiagnosticCode::InvalidQueryShape, value.origin, "bulk SQL requires integer collection indices"});
+  };
+  const auto checkDynamicForall = [&](ProceduralModelNode &dml, ProceduralSymbolId index) {
+    auto &command = *dml.syntax.oracleDynamicSql;
+    using Destination = OracleDynamicDestination;
+    if (command.destination == Destination::SelectBulk)
+      report({DiagnosticCode::InvalidQueryShape, dml.syntax.origin,
+              "FORALL SELECT cannot use BULK COLLECT INTO"});
+    bool bulkRead = false, invalidUse = false, unresolvedInput = false;
+    const auto rejectOtherReads = [&](const ModelProgram &program, const ModelExpression *allowed) {
+      for (const auto &query : program.queries)
+        for (const auto &value : query.expressions) {
+          if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+          if (&value == allowed || value.localSymbol != index) continue;
+          invalidUse = true;
+          report({DiagnosticCode::InvalidQueryShape, value.origin,
+                  "dynamic FORALL index requires a simple collection subscript in USING"});
+        }
+    };
+    rejectOtherReads(dml.code, nullptr);
+    for (auto &binding : command.binds) {
+      const auto id = std::get_if<std::uint32_t>(&binding.value);
+      if (!id) continue;
+      const auto &argument = out.model.nodes.at(*id);
+      if (argument.code.roots.empty()) {
+        unresolvedInput = true;
+        continue;
+      }
+      const auto &query = argument.code.front();
+      if (query.projections.size() != 1) continue;
+      const auto *value = &query.expressions.at(query.projections.front().expression);
+      while (value->kind == ExprKind::OracleRecordField)
+        value = &query.expressions.at(value->operands.front());
+      const ModelExpression *bound = nullptr;
+      if (binding.directSubscriptSyntax && value->oracleCollectionSubscript) {
+        const auto &subscript = query.expressions.at(value->operands.back());
+        if (subscript.kind == ExprKind::Name && subscript.localSymbol == index) {
+          bulkRead = true;
+          bound = &subscript;
+          binding.bulkIndex = index;
+          checkBulkInputCollection(*value);
+        }
+      }
+      rejectOtherReads(argument.code, bound);
+    }
+    if (!bulkRead && !invalidUse && !unresolvedInput)
+      report({DiagnosticCode::InvalidQueryShape, dml.syntax.origin,
+              "dynamic FORALL requires a collection subscript using its index in USING"});
+  };
+  const auto checkForall = [&](const ProceduralAstNode &statement) {
+    const auto &bounds = *statement.oracleForall;
+    for (const auto id : {bounds.collection, bounds.lower, bounds.upper}) {
+      if (!id) continue;
+      const auto &input = out.model.nodes.at(id);
+      if (input.code.roots.empty()) continue;
+      bool readsIndex = false;
+      for (const auto &query : input.code.queries)
+        for (const auto &expression : query.expressions)
+          if (expression.localSymbol == statement.target) {
+            readsIndex = true;
+            report({DiagnosticCode::InvalidQueryShape, expression.origin,
+                    "FORALL cannot read its own index in the bounds; qualify an outer variable"});
+          }
+      const auto &query = input.code.front();
+      if (readsIndex || query.projections.size() != 1) continue;
+      const auto &value = query.expressions.at(query.projections.front().expression);
+      const auto &type = input.code.types.get(value.sqlType);
+      if (id == bounds.collection) {
+        const auto collection = forallCollection(value, type);
+        if (value.kind != ExprKind::Name ||
+            (!collection && (type.opaqueName.empty() || type.family != TypeFamily::Unknown))) {
+          report({DiagnosticCode::InvalidQueryShape, value.origin, "FORALL requires a collection variable"});
+        } else if (collection) {
+          if (collection->index.family != TypeFamily::Unknown &&
+              collection->index.family != TypeFamily::Integer)
+            report({DiagnosticCode::InvalidQueryShape, value.origin, "FORALL requires integer collection indices"});
+          else if (bounds.kind == OracleForallKind::Values &&
+                   (collection->kind == OracleCollectionKind::Varray ||
+                    (collection->element.family != TypeFamily::Unknown &&
+                     (collection->element.family != TypeFamily::Integer || collection->element.bits != 32))))
+            report({DiagnosticCode::InvalidQueryShape, value.origin,
+                    "FORALL VALUES OF requires a nested table or associative array of PL/SQL integers"});
+        }
+      } else if (value.query || type.family == TypeFamily::Date || type.family == TypeFamily::Timestamp ||
+                 type.family == TypeFamily::Time || type.family == TypeFamily::Interval ||
+                 type.family == TypeFamily::Boolean || type.family == TypeFamily::Binary ||
+                 type.family == TypeFamily::VarBinary || (value.localRecord && !value.localRecordMember) ||
+                 forallCollection(value, type)) {
+        report({DiagnosticCode::InvalidQueryShape, input.syntax.expression,
+                "FORALL bounds must be convertible to a PL/SQL integer"});
+      }
+    }
+    auto &dml = out.model.nodes.at(statement.children.front());
+    if (dml.code.roots.empty()) return;
+    if (dml.syntax.oracleDynamicSql) {
+      checkDynamicForall(dml, statement.target);
+      return;
+    }
+    const auto kind = dml.code.front().kind;
+    if (kind != StatementKind::Insert && kind != StatementKind::Update && kind != StatementKind::Delete &&
+        kind != StatementKind::Merge && (kind != StatementKind::Select || !dml.syntax.selectInto)) {
+      report({DiagnosticCode::InvalidQueryShape, dml.syntax.expression,
+              "FORALL requires a DML statement"});
+      return;
+    }
+    bool bulkRead = false, invalidUse = false;
+    std::vector<bool> indices;
+    for (const auto &query : dml.code.queries) {
+      indices.assign(query.expressions.size(), false);
+      std::vector<bool> destinations(query.expressions.size());
+      std::vector<bool> intermediateAccess(query.expressions.size());
+      for (auto id = query.expressions.size(); id > 1;) {
+        if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+        const auto &value = query.expressions[--id];
+        if (value.kind == ExprKind::OracleNestedCollectionElement ||
+            (value.kind == ExprKind::OracleRecordField && intermediateAccess[id]))
+          intermediateAccess[value.operands.front()] = true;
+      }
+      auto work = query.returningInto;
+      while (!work.empty()) {
+        if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+        const auto id = work.back();
+        work.pop_back();
+        if (destinations[id]) continue;
+        destinations[id] = true;
+        const auto &value = query.expressions.at(id);
+        if (value.localSymbol == statement.target) {
+          indices[id] = true;
+          invalidUse = true;
+          report({DiagnosticCode::InvalidQueryShape, value.origin,
+                  "FORALL bulk index cannot be used in a RETURNING INTO destination"});
+        }
+        work.insert(work.end(), value.operands.begin(), value.operands.end());
+      }
+      for (std::size_t access = 1; access < query.expressions.size(); ++access) {
+        if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+        const auto &value = query.expressions[access];
+        if (!value.oracleCollectionSubscript || intermediateAccess[access]) continue;
+        const auto id = value.operands.back();
+        const auto &index = query.expressions.at(id);
+        if (index.kind != ExprKind::Name || index.localSymbol != statement.target || destinations[id]) continue;
+        indices[id] = true;
+        bulkRead = true;
+        checkBulkInputCollection(value);
+      }
+      for (ExprId id = 1; id < query.expressions.size(); ++id) {
+        const auto &value = query.expressions[id];
+        if (value.localSymbol != statement.target || indices[id]) continue;
+        invalidUse = true;
+        report({DiagnosticCode::InvalidQueryShape, value.origin,
+                "FORALL index may only be used as a direct collection subscript"});
+      }
+    }
+    if (!bulkRead && !invalidUse)
+      report({DiagnosticCode::InvalidQueryShape, dml.syntax.expression,
+              "FORALL requires a collection subscript using its index in the DML statement"});
+  };
   if (!completionAt)
     for (OracleRecordTypeId id = 1; id < out.ast.oracleRecordTypes.size(); ++id)
       recordShape(recordShape, id);
@@ -4921,22 +6631,18 @@ void lower(RoutineCompilation &out, const std::string &source,
   for (auto &[id, positions] : recordWrites) std::sort(positions.begin(), positions.end());
 
   const auto activeLoop = [&](const ProceduralAstNode &node, std::size_t offset) {
-    if (!node.target || !node.loopBodyScope || (node.kind != ProceduralKind::QueryForSource &&
-                          node.kind != ProceduralKind::ArrayForSource)) return false;
-    const auto &body = out.ast.scopes.at(node.loopBodyScope).origin;
+    ProceduralScopeId loopScope = node.loopBodyScope;
+    if (node.kind == ProceduralKind::IterationCollection && node.origin.begin < offset)
+      loopScope = node.scope;
+    else if (!node.target || (node.kind != ProceduralKind::QueryForSource &&
+                             node.kind != ProceduralKind::ArrayForSource)) return false;
+    if (!loopScope) return false;
+    const auto &body = out.ast.scopes.at(loopScope).origin;
     return offset >= body.begin && (body.end <= body.begin || offset <= body.end);
   };
-  const auto oracleRefShape = [&](OracleRefCursorTypeId id) -> const OracleRefCursorType & {
-    return out.ast.oracleRefCursorTypes[out.ast.oracleRefCursorTypes[id].shape];
-  };
-  const auto initialRefShape = [&](OracleRefCursorTypeId id) -> std::shared_ptr<const TableDefinition> {
-    const auto &shape = oracleRefShape(id);
-    if (!shape.result || shape.resultCursor) return {};
-    if (shape.resultRecord) return recordShape(recordShape, shape.resultRecord);
-    if (shape.result->anchor != TypeAnchor::None)
-      return anchoredType(*shape.result, shape.resultSymbol).second;
-    return {};
-  };
+  const bool oracleIteratorCursorSupport = out.ast.dialect == Dialect::Oracle &&
+      out.ast.extension == SqlExtension::None && opts.oracleAtLeast(21) &&
+      (out.ast.cursors.size() > 1 || std::any_of(out.ast.symbols.begin(), out.ast.symbols.end(), oracleRefcursor));
   if (!completionAt && catalog && catalog->current())
     for (OracleRefCursorTypeId id = 1; id < out.ast.oracleRefCursorTypes.size(); ++id) {
       if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
@@ -4949,12 +6655,16 @@ void lower(RoutineCompilation &out, const std::string &source,
                 "table or view not found in REF CURSOR return row: " + type.name.back()});
     }
   std::map<ProceduralCursorId, std::vector<ProceduralSymbolId>> cursorRecords;
+  std::vector<std::size_t> knownRefRows;
   std::set<ProceduralCursorId> neededCursors;
   for (const auto &symbol : out.ast.symbols) {
     auto cursor = symbol.typeCursor;
     if (symbol.oracleCursorRowType) {
       cursor = oracleRefShape(symbol.oracleCursorRowType).resultCursor;
-      if (!cursor) out.records[symbol.id] = initialRefShape(symbol.oracleCursorRowType);
+      if (!cursor) {
+        out.records[symbol.id] = refRowShape(symbol.oracleCursorRowType);
+        knownRefRows.push_back(symbol.id);
+      }
     }
     if (!cursor) continue;
     cursorRecords[cursor].push_back(symbol.id);
@@ -4964,43 +6674,195 @@ void lower(RoutineCompilation &out, const std::string &source,
         neededCursors.insert(cursor);
     }
   }
-  if (completionAt && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL))
+  // SQL describes cursor rows during node lowering. Record and collection
+  // declarations may depend on that row directly, or through earlier anchors.
+  // Index those dependencies once and refresh only declarations that use it.
+  const auto firstRecord = out.ast.symbols.size();
+  const auto firstCollection = firstRecord + out.ast.oracleRecordTypes.size();
+  const auto bindings = firstCollection + out.ast.oracleCollectionTypes.size();
+  std::vector<std::vector<std::size_t>> anchorUsers;
+  std::vector<bool> scheduled;
+  std::map<ProceduralCursorId, std::vector<std::size_t>> cursorTypeUsers;
+  if (out.ast.dialect == Dialect::Oracle && (out.ast.cursors.size() > 1 || !knownRefRows.empty())) {
+    if (!charge(bindings * (sizeof(std::vector<std::size_t>) + sizeof(std::size_t) + 1), out.ast.origin)) return;
+    anchorUsers.resize(bindings);
+    scheduled.resize(bindings);
+    const auto dependsOn = [&](std::size_t owner, std::size_t source) {
+      if (source && charge(sizeof(source), out.ast.origin))
+        anchorUsers[source].push_back(owner);
+    };
+    const auto dependsOnCursor = [&](std::size_t owner, ProceduralCursorId cursor, SourceRange origin) {
+      if (!cursor || !charge(sizeof(owner), origin)) return;
+      cursorTypeUsers[cursor].push_back(owner);
+      if (completionAt) neededCursors.insert(cursor);
+    };
+    for (const auto &symbol : out.ast.symbols) {
+      dependsOn(symbol.id, symbol.typeSource);
+      if (symbol.oracleRecordType) dependsOn(symbol.id, firstRecord + symbol.oracleRecordType);
+      if (symbol.oracleCursorRowType) {
+        const auto &result = oracleRefShape(symbol.oracleCursorRowType);
+        if (result.resultRecord) dependsOn(symbol.id, firstRecord + result.resultRecord);
+        if (!result.resultCursor) dependsOn(symbol.id, result.resultSymbol);
+      }
+    }
+    for (OracleRecordTypeId id = 1; id < out.ast.oracleRecordTypes.size(); ++id) {
+      for (const auto &field : out.ast.oracleRecordTypes[id].fields) {
+        dependsOn(firstRecord + id, field.typeSource);
+        if (field.recordType) dependsOn(firstRecord + id, firstRecord + field.recordType);
+        dependsOnCursor(firstRecord + id, field.typeCursor, field.origin);
+      }
+    }
+    for (OracleCollectionTypeId id = 1; id < out.ast.oracleCollectionTypes.size(); ++id) {
+      const auto &collection = out.ast.oracleCollectionTypes[id];
+      dependsOn(firstCollection + id, collection.elementSource);
+      dependsOn(firstCollection + id, collection.indexSource);
+      if (collection.elementRecord) dependsOn(firstCollection + id, firstRecord + collection.elementRecord);
+      dependsOnCursor(firstCollection + id, collection.elementCursor, collection.element.origin);
+      if (collection.element.anchor == TypeAnchor::RowType && collection.elementSource) {
+        const auto rowType = out.ast.symbols[collection.elementSource].oracleRefCursorType;
+        if (!rowType) continue;
+        const auto &result = oracleRefShape(rowType);
+        dependsOnCursor(firstCollection + id, result.resultCursor, collection.element.origin);
+        if (result.resultRecord) dependsOn(firstCollection + id, firstRecord + result.resultRecord);
+        if (!result.resultCursor) dependsOn(firstCollection + id, result.resultSymbol);
+      }
+    }
+  }
+  const auto anchorOrigin = [&](std::size_t id) {
+    if (id < firstRecord) return out.ast.symbols[id].origin;
+    if (id < firstCollection) return out.ast.oracleRecordTypes[id - firstRecord].origin;
+    return out.ast.oracleCollectionTypes[id - firstCollection].origin;
+  };
+  const auto refreshAnchors = [&](const std::vector<std::size_t> &roots,
+                                  const std::vector<ProceduralSymbolId> &rows) {
+    if (anchorUsers.empty()) return;
+    std::vector<std::size_t> pending;
+    const auto enqueue = [&](std::size_t id) {
+      if (!scheduled[id]) {
+        scheduled[id] = true;
+        pending.push_back(id);
+      }
+    };
+    for (auto id : roots) enqueue(id);
+    for (auto id : rows) enqueue(id);
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      if ((i & 127u) == 0 && opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+      for (auto user : anchorUsers[pending[i]]) enqueue(user);
+    }
+    std::sort(pending.begin(), pending.end(), [&](auto a, auto b) {
+      return std::make_pair(anchorOrigin(a).begin, a) < std::make_pair(anchorOrigin(b).begin, b);
+    });
+    for (auto id : pending) {
+      scheduled[id] = false;
+      if (id >= firstCollection) {
+        bindCollection(static_cast<OracleCollectionTypeId>(id - firstCollection));
+      } else if (id >= firstRecord) {
+        const auto record = static_cast<OracleRecordTypeId>(id - firstRecord);
+        oracleRecordShapes[record].reset();
+        recordShape(recordShape, record);
+      } else {
+        auto &symbol = out.ast.symbols[id];
+        if (symbol.oracleCursorRowType) {
+          if (!oracleRefShape(symbol.oracleCursorRowType).resultCursor)
+            out.records[symbol.id] = refRowShape(symbol.oracleCursorRowType);
+        } else if (!symbol.typeCursor) {
+          bindType(symbol);
+        }
+      }
+    }
+  };
+  if (!knownRefRows.empty()) refreshAnchors(knownRefRows, {});
+  bool completingAssociativeCursor = false;
+  if (completionAt && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL)) {
     for (const auto &node : out.ast.nodes) {
       if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
       if (node.cursor && node.cursor->cursor && activeLoop(node, *completionAt))
         neededCursors.insert(node.cursor->cursor);
+      if (oracleIteratorCursorSupport && node.expression.begin <= *completionAt && *completionAt < node.expression.end)
+        completingAssociativeCursor |= containsOracleIteratorClause(
+            std::string_view(source).substr(node.expression.begin, node.expression.end - node.expression.begin));
     }
+    if (completingAssociativeCursor)
+      for (const auto &cursor : out.ast.cursors) {
+        if (!cursor.id || cursor.origin.end > *completionAt) continue;
+        const auto &scope = out.ast.scopes.at(cursor.scope).origin;
+        if (*completionAt >= scope.begin && (scope.end <= scope.begin || *completionAt <= scope.end))
+          neededCursors.insert(cursor.id);
+      }
+  }
   std::vector<std::pair<std::size_t, std::shared_ptr<const NameResolutionContext::LocalTables>>> tableScopes;
   if (out.ast.dialect == Dialect::SQLServer) {
-    names.sqlServerTables.reset();
-    names.sqlServerTablesComplete = true;
-    names.sqlServerScalars.reset();
-    names.sqlServerScalarsComplete = false; // The routine's own binder handles undeclared variables.
+    names.dialect = Dialect::SQLServer;
+    if (!out.ast.anonymousBlock) {
+      names.sqlServerTables.reset();
+      names.sqlServerTablesComplete = true;
+      names.sqlServerScalars.reset();
+      // The routine's own binder handles undeclared variables.
+      names.sqlServerScalarsComplete = false;
+    }
+    names.sqlServerScalarCaseSensitive = opts.sqlServerCaseSensitiveIdentifiers;
+
+    auto locals = names;
+    const auto tableBinding = [&](ProceduralSymbol &symbol, bool parameter) {
+      if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+      const auto &syntax = symbol.type;
+      if (!symbol.sqlServerReadOnly &&
+          resolveDeclaredType(syntax, Dialect::SQLServer).type.family != TypeFamily::Unknown) return;
+      const auto declaration = catalog ? catalog->findSqlServerType(names, syntax.name) : std::nullopt;
+      const auto declaredType = declaration ? declaration->sqlServerTableType : nullptr;
+      if (parameter && !completionAt) {
+        if (declaration && symbol.sqlServerReadOnly && !declaredType)
+          report({DiagnosticCode::InvalidQueryShape, syntax.origin, "READONLY requires a SQL Server table type"});
+        if (declaredType && !symbol.sqlServerReadOnly)
+          report({DiagnosticCode::InvalidQueryShape, syntax.origin, "a table-valued parameter requires READONLY"});
+      }
+      if (!declaredType && !symbol.sqlServerReadOnly) return;
+      if (!parameter && !completionAt && symbol.initializer.end > symbol.initializer.begin)
+        report({DiagnosticCode::InvalidQueryShape, symbol.initializer, "a table variable cannot have a scalar initializer"});
+      symbol.sqlServerTableVariable = true;
+      symbol.sqlServerDeclaredTableType = declaredType;
+      auto &modelSymbol = out.model.syntax.symbols[symbol.id];
+      modelSymbol.sqlServerTableVariable = true;
+      modelSymbol.sqlServerDeclaredTableType = declaredType;
+      std::shared_ptr<const TableDefinition> definition = declaredType;
+      if (!definition) {
+        auto unknown = std::make_shared<TableDefinition>();
+        unknown->complete = unknown->arityKnown = false;
+        definition = std::move(unknown);
+      }
+      if (auto issue = declareSqlServerLocalTable(locals,
+          {std::move(definition), symbol.origin, declaredType, parameter, "@" + symbol.name}))
+        if (!completionAt) report(std::move(*issue));
+    };
+    for (const auto id : out.ast.parameters)
+      tableBinding(out.ast.symbols.at(id), true);
+    if (locals.sqlServerTables) tableScopes.emplace_back(0, locals.sqlServerTables);
     std::vector<const ProceduralAstNode *> declarations;
     for (const auto &node : out.ast.nodes)
-      if (node.kind == ProceduralKind::SqlServerTableDeclaration &&
-          (!completionAt || node.expression.end <= *completionAt))
+      if ((node.kind == ProceduralKind::SqlServerTableDeclaration || node.kind == ProceduralKind::Declare) &&
+          (!completionAt || node.origin.end <= *completionAt))
         declarations.push_back(&node);
     std::sort(declarations.begin(), declarations.end(),
-        [](const auto *a, const auto *b) { return a->expression.begin < b->expression.begin; });
-    auto locals = names;
+        [](const auto *a, const auto *b) { return a->origin.begin < b->origin.begin; });
     for (const auto *node : declarations) {
-      const auto range = node->expression;
-      if (!charge(range.end - range.begin, range)) return;
-      auto table = compile(Dialect::SQLServer, source.substr(range.begin, range.end - range.begin), opts);
-      if (!table->ok() || table->model.roots.empty()) continue;
-      if (auto diagnostic = declareSqlServerLocalTable(locals, table->model.front())) {
-        if (!completionAt) {
-          diagnostic->range = range;
-          report(std::move(*diagnostic));
-        }
+      const auto prior = locals.sqlServerTables;
+      if (node->kind == ProceduralKind::Declare) {
+        tableBinding(out.ast.symbols.at(node->target), false);
       } else {
-        tableScopes.emplace_back(range.end, locals.sqlServerTables);
+        const auto range = node->expression;
+        if (!charge(range.end - range.begin, range)) return;
+        const auto table = compile(Dialect::SQLServer, source.substr(range.begin, range.end - range.begin), opts);
+        if (table->ok() && !table->model.roots.empty())
+          if (auto issue = declareSqlServerLocalTable(locals, table->model.front()))
+            if (!completionAt) {
+              issue->range = range;
+              report(std::move(*issue));
+            }
       }
+      if (prior != locals.sqlServerTables) tableScopes.emplace_back(node->origin.end, locals.sqlServerTables);
     }
     out.sqlServerLocalTables = locals.sqlServerTables;
   }
-  std::map<ProceduralCursorId, std::shared_ptr<const TableDefinition>> cursorOutputs;
   std::map<ProceduralCursorId, std::size_t> cursorWidths;
   const auto oracleRefWidth = [&](ProceduralSymbolId symbol) -> std::optional<std::size_t> {
     if (!symbol) return {};
@@ -5010,10 +6872,71 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (shape.resultCursor) {
       const auto found = cursorWidths.find(shape.resultCursor);
       if (found != cursorWidths.end()) return found->second;
-    } else if (const auto record = initialRefShape(id); record && record->complete) {
+    } else if (const auto record = refRowShape(id); record && record->complete) {
       return record->columns.size();
     }
     return {};
+  };
+  std::map<ProceduralCursorId, std::shared_ptr<const std::vector<RoutineFormalParameter>>> iteratorCursorFormals;
+  const auto oracleIteratorCursorContext = [&](ProceduralScopeId scope, std::size_t offset) {
+    auto bindings = std::make_shared<std::vector<OracleIteratorCursorBinding>>();
+    std::set<std::string> namesSeen, labelsSeen;
+    for (; scope; scope = out.ast.scopes.at(scope).parent) {
+      const auto &block = out.ast.scopes.at(scope);
+      const bool qualified = !block.label.empty() && labelsSeen.insert(block.label).second;
+      const auto add = [&](const std::string &name, OracleIteratorCursorBinding binding) {
+        if (!charge(sizeof(binding) + name.size() + block.label.size(), block.origin)) throw CompilationAborted{};
+        if (qualified) {
+          binding.name = {block.label, name};
+          bindings->push_back(binding);
+        }
+        if (namesSeen.insert(name).second) {
+          binding.name = {name};
+          bindings->push_back(std::move(binding));
+        }
+      };
+      for (const auto id : block.cursors) {
+        if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+        const auto &cursor = out.ast.cursors.at(id);
+        if (cursor.origin.end > offset) continue;
+        auto &formals = iteratorCursorFormals[id];
+        if (!formals) {
+          auto list = std::make_shared<std::vector<RoutineFormalParameter>>();
+          for (const auto &parameter : cursor.parameters) {
+            const auto &symbol = out.ast.symbols.at(parameter.symbol);
+            list->push_back({symbol.name, parameter.initializer != 0});
+          }
+          formals = std::move(list);
+        }
+        const auto row = cursorOutputs.find(id);
+        add(cursor.name, {{}, id, 0, false, row == cursorOutputs.end() ? nullptr : row->second, formals});
+      }
+      for (const auto id : block.symbols) {
+        if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
+        const auto &symbol = out.ast.symbols.at(id);
+        if (!routineSymbolVisible(symbol, offset)) continue;
+        if (!oracleRefcursor(symbol)) {
+          namesSeen.insert(symbol.name);
+          continue;
+        }
+        const auto type = symbol.oracleRefCursorType;
+        bool weak = true;
+        OracleRecordTypeId recordType = 0;
+        std::shared_ptr<const TableDefinition> row;
+        if (type) {
+          const auto &shape = oracleRefShape(type);
+          weak = !shape.result;
+          recordType = shape.resultRecord;
+          row = refRowShape(type);
+          if (shape.resultCursor) {
+            const auto result = cursorOutputs.find(shape.resultCursor);
+            if (result != cursorOutputs.end()) row = result->second;
+          }
+        }
+        add(symbol.name, {{}, 0, id, weak, std::move(row), {}, recordType});
+      }
+    }
+    return bindings;
   };
   std::set<ProceduralCursorId> forUpdate;
   const auto checkCursorFields = [&](const TableDefinition &output, SourceRange origin) {
@@ -5024,19 +6947,63 @@ void lower(RoutineCompilation &out, const std::string &source,
         report({DiagnosticCode::DuplicateAlias, origin,
                 "cursor SELECT requires distinct field names: " + column.name});
   };
+  const auto bindOracleCursorIterand = [&](const ProceduralAstNode &node,
+                                            const std::shared_ptr<const TableDefinition> &output) {
+    if (!output || !node.target) return true;
+    const bool explicitType = node.oracleCursorIteration->explicitIterandType;
+    const auto target = proceduralRecordType(out, node.loopBodyScope, node.target);
+    if (target && !completionAt) {
+      if (target->arityKnown && output->arityKnown && target->columns.size() != output->columns.size())
+        report({DiagnosticCode::InvalidQueryShape, node.origin,
+                "cursor row width does not match the Oracle iterand record"});
+      else for (std::size_t i = 0; i < std::min(target->columns.size(), output->columns.size()); ++i) {
+        const auto &expected = target->columns[i];
+        const auto &actual = output->columns[i];
+        if (!explicitType && !expected.name.empty() && !actual.name.empty() && expected.name != actual.name) {
+          report({DiagnosticCode::InvalidQueryShape, node.origin,
+                  "implicit Oracle iterand field names must match across cursor sources"});
+          break;
+        }
+        if (actual.type != ValueType::Unknown && actual.type != ValueType::Null &&
+            expected.type != ValueType::Unknown && expected.type != ValueType::Null && actual.type != expected.type &&
+            !(oracleIterationNumeric(actual.type) && oracleIterationNumeric(expected.type))) {
+          report({DiagnosticCode::InvalidQueryShape, node.origin,
+                  "cursor column type is incompatible with the Oracle iterand record"});
+          break;
+        }
+      }
+    }
+    if (!target && !explicitType) {
+      checkCursorFields(*output, node.origin);
+      auto bytes = sizeof(TableDefinition) + output->columns.size() * sizeof(ColumnDefinition);
+      for (const auto &column : output->columns) bytes += column.name.size();
+      if (!charge(bytes, node.origin)) return false;
+      out.queryLoopRecords.emplace(node.loopBodyScope, std::make_pair(node.target, output));
+    }
+    return true;
+  };
+  const auto dynamicIteratorDiagnostic = [&](DiagnosticCode code, SourceRange span, std::string message) {
+    if (!completionAt && out.runtimeDiagnostics.size() < opts.limits.diagnostics)
+      out.runtimeDiagnostics.push_back({code, span, std::move(message)});
+  };
   struct StableScope {
     std::size_t declarationsEnd = 0;
     ProceduralScopeId owner = 0;
     std::shared_ptr<const LocalBindingScope> bindings;
   };
   std::vector<StableScope> stableScopes;
+  std::map<std::uint32_t, ProceduralSymbolId> cursorArgumentIterands;
+  for (const auto &node : out.ast.nodes)
+    if (node.oracleCursorIteration && node.cursor && node.target)
+      for (const auto &argument : node.cursor->arguments)
+        cursorArgumentIterands.emplace(argument.expression, node.target);
   const auto definesLoopRecord = [](const ProceduralAstNode &node) {
     return node.target && node.loopBodyScope && (node.kind == ProceduralKind::QueryForSource ||
                                                  node.kind == ProceduralKind::ArrayForSource);
   };
   // Cursor-derived and loop-derived shapes become available while lowering
   // statements. Declared records already have their final field definitions.
-  if (!completionAt && cursorRecords.empty() &&
+  if (!completionAt && cursorRecords.empty() && cursorTypeUsers.empty() && collectionSources.empty() &&
       std::none_of(out.ast.nodes.begin(), out.ast.nodes.end(), definesLoopRecord)) {
     if (!charge(out.ast.scopes.size() * sizeof(StableScope), out.ast.origin)) return;
     stableScopes.resize(out.ast.scopes.size());
@@ -5054,6 +7021,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     }
   }
   for (const auto &node : out.ast.nodes) {
+    const bool triggerCondition = node.kind == ProceduralKind::DamengTriggerCondition;
     const bool queryLoopSource = node.kind == ProceduralKind::QueryForSource;
     const bool arrayLoopSource = node.kind == ProceduralKind::ArrayForSource;
     const bool cursorQuery = node.kind == ProceduralKind::CursorDeclare;
@@ -5063,6 +7031,11 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (completionAt && (node.expression.begin > *completionAt || node.expression.end <= *completionAt) &&
         !activeLoop(node, *completionAt) && !(cursorQuery && node.cursor && neededCursors.count(node.cursor->cursor)))
       continue;
+    if (out.ast.damengCalculate && !completionAt &&
+        (node.kind == ProceduralKind::Sql || node.kind == ProceduralKind::ExecuteDynamic ||
+         node.kind == ProceduralKind::ReturnQuery || queryLoopSource || node.cursor))
+      report({DiagnosticCode::InvalidQueryShape, node.origin,
+              "Dameng FOR CALCULATE functions cannot execute SQL statements or use cursors"});
     ProceduralModelNode lowered;
     lowered.syntax = node;
     bool selectIntoRecord = node.selectInto && node.selectInto->recordTarget;
@@ -5092,10 +7065,11 @@ void lower(RoutineCompilation &out, const std::string &source,
         path.reserve(1 + tail.size());
         path.push_back(name);
         path.insert(path.end(), tail.begin(), tail.end());
-        if (findProceduralRecordField(record, path.begin(), path.end(), mariaDb).missing) {
+        if (findProceduralRecordField(record, path.begin(), path.end(), mariaDb || isMySqlTriggerRow(out.ast, id)).missing) {
           const auto &symbol = out.ast.symbols[id];
           report({DiagnosticCode::UnknownColumn, origin,
-                  std::string(isPostgresTriggerRow(out.ast, symbol) ? "field not found in trigger row: "
+                  std::string(isPostgresTriggerRow(out.ast, symbol) || isMySqlTriggerRow(out.ast, id) ?
+                                  "field not found in trigger row: "
                                                                   : "field not found in procedural record: ") + path.back()});
         }
       };
@@ -5145,14 +7119,45 @@ void lower(RoutineCompilation &out, const std::string &source,
       const auto checkTarget = [&](const ProceduralWriteTarget &target) {
         if (target.field) checkField(target.symbol, *target.field, target.fieldPath, target.fieldOrigin);
       };
-      if (node.kind == ProceduralKind::CursorFetch && node.cursor &&
-          !node.cursor->destinations.empty()) {
-        const auto &destinations = node.cursor->destinations;
-        for (const auto &target : destinations) checkTarget(target);
+      if (node.kind == ProceduralKind::CursorFetch && node.cursor) {
         const auto count = cursorWidths.find(node.cursor->cursor);
         const auto expected = count != cursorWidths.end() ? std::optional<std::size_t>{count->second}
                                                           : oracleRefWidth(node.cursor->variable);
-        if (expected) {
+        if (const auto &fetch = node.cursor->oracleBulkFetch) {
+          checkOracleOutput(node.scope, "FETCH BULK COLLECT INTO", true, fetch->targets.size(), expected,
+              [&](std::size_t position) -> OracleOutputBinding {
+                const auto &destination = out.model.nodes.at(fetch->targets[position]);
+                if (destination.code.roots.empty() || destination.code.front().projections.size() != 1) return {};
+                const auto &query = destination.code.front();
+                const auto &value = query.expressions.at(query.projections.front().expression);
+                return {&value, &destination.code.types.get(value.sqlType), value.origin};
+              });
+          if (fetch->limit) {
+            const auto &limit = out.model.nodes.at(fetch->limit);
+            if (!limit.code.roots.empty()) {
+              const auto &query = limit.code.front();
+              bool numeric = limit.code.roots.size() == 1 && limit.code.queries.size() == 1 &&
+                  query.projections.size() == 1 &&
+                  (query.projections.front().alias.empty() || query.projections.front().implicitAlias);
+              if (numeric) {
+                const auto &value = query.expressions.at(query.projections.front().expression);
+                const auto &type = limit.code.types.get(value.sqlType);
+                numeric = !type.arrayDimensions && (type.family == TypeFamily::Unknown ||
+                    type.family == TypeFamily::Integer || type.family == TypeFamily::Numeric || type.family == TypeFamily::Decimal ||
+                    type.family == TypeFamily::Floating);
+                if (value.localSymbol && !value.localRecordMember && !value.oracleCollectionSubscript &&
+                    value.kind != ExprKind::OracleRecordField) {
+                  const auto &symbol = out.ast.symbols.at(value.localSymbol);
+                  if (symbol.record || collectionBinding(symbol)) numeric = false;
+                }
+              }
+              if (!numeric)
+                report({DiagnosticCode::InvalidQueryShape, limit.syntax.origin, "FETCH LIMIT requires a numeric expression"});
+            }
+          }
+        } else if (!node.cursor->destinations.empty()) {
+          const auto &destinations = node.cursor->destinations;
+          for (const auto &target : destinations) checkTarget(target);
           std::optional<std::size_t> width = destinations.size();
           const auto &destination = destinations.front();
           if (destinations.size() == 1 && destination.symbol && !destination.field &&
@@ -5161,7 +7166,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             width = record && record->complete ? std::optional<std::size_t>{record->columns.size()}
                                                : std::nullopt;
           }
-          if (width && *width != *expected)
+          if (width && expected && *width != *expected)
             report({DiagnosticCode::InvalidQueryShape, node.origin,
                     "FETCH INTO target count does not match the cursor SELECT"});
         }
@@ -5177,34 +7182,54 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (node.firebirdDynamicSql)
         for (const auto &target : node.firebirdDynamicSql->targets) checkTarget(target);
       if (node.oracleDynamicSql) {
+        using Destination = OracleDynamicDestination;
+        const auto destination = node.oracleDynamicSql->destination;
         for (const auto &target : node.oracleDynamicSql->targets) checkTarget(target);
+        if (destination == Destination::SelectBulk || destination == Destination::ReturningBulk)
+          for (const auto &target : node.oracleDynamicSql->targets) checkBulkTarget(node.scope, target);
         for (const auto &binding : node.oracleDynamicSql->binds)
           if (const auto *destination = std::get_if<ProceduralWriteTarget>(&binding.value))
             checkTarget(*destination);
       }
     }
-    if (queryLoopSource && node.cursor && node.target) {
+    if (queryLoopSource && node.cursor && node.oracleCursorIteration && node.cursor->variable) {
+      const auto type = out.ast.symbols.at(node.cursor->variable).oracleRefCursorType;
+      if (type) {
+        auto output = refRowShape(type);
+        if (const auto cursor = oracleRefShape(type).resultCursor) {
+          const auto found = cursorOutputs.find(cursor);
+          if (found != cursorOutputs.end()) output = found->second;
+        }
+        if (!bindOracleCursorIterand(node, output)) return;
+      }
+    } else if (queryLoopSource && node.cursor && node.target) {
       const auto found = cursorOutputs.find(node.cursor->cursor);
       const auto &body = out.ast.scopes.at(node.loopBodyScope).origin;
       const auto &writes = recordWrites.at(node.target);
       const auto next = std::lower_bound(writes.begin(), writes.end(), body.begin);
       const auto end = body.end > body.begin ? body.end : source.size();
-      if (found != cursorOutputs.end() &&
+      if (found != cursorOutputs.end() && node.oracleCursorIteration) {
+        if (!bindOracleCursorIterand(node, found->second)) return;
+      } else if (found != cursorOutputs.end() &&
           (out.ast.dialect == Dialect::Oracle || next == writes.end() || *next >= end))
         out.queryLoopRecords.emplace(node.loopBodyScope, std::make_pair(node.target, found->second));
     }
     if (node.expression.end > node.expression.begin) {
       const bool returnQuery = node.kind == ProceduralKind::ReturnQuery && !node.dynamicSqlArguments;
-      const bool dynamicLoop = queryLoopSource && (node.dynamicSqlArguments || node.firebirdDynamicSql);
+      const bool oracleDynamicLoop = queryLoopSource && node.oracleCursorIteration && node.oracleDynamicSql;
+      const bool dynamicLoop = queryLoopSource && (node.dynamicSqlArguments || node.firebirdDynamicSql || oracleDynamicLoop);
       const bool scalar = node.kind != ProceduralKind::Sql && node.kind != ProceduralKind::SqlServerTableDeclaration &&
                           !cursorQuery && !cursorOpenQuery && !returnQuery &&
                           (!queryLoopSource || dynamicLoop);
       const bool postgresScalar = scalar && !postgresSql && out.ast.dialect == Dialect::PostgreSQL;
-      const std::string prefix = node.oracleProcedureInvocation ? "CALL "
+      const bool sqlServerPredicate = out.ast.dialect == Dialect::SQLServer &&
+          (node.kind == ProceduralKind::If || node.kind == ProceduralKind::While);
+      // SELECT @x = ... is an assignment in T-SQL. The wrapper must bind a predicate.
+      const std::string prefix = node.oracleProcedureInvocation ? "CALL " : sqlServerPredicate ? "SELECT ("
                                  : scalar || node.discardRows ? "SELECT " : "";
-      const std::string suffix = node.oracleProcedureInvocation == OracleProcedureInvocation::Bare
-                                      ? "()"
-                                  : scalar && out.ast.dialect == Dialect::Oracle ? " FROM SYS.DUAL"
+      const std::string suffix = sqlServerPredicate ? ")" :
+                                    node.oracleProcedureInvocation == OracleProcedureInvocation::Bare ? "()"
+                                  : scalar && out.ast.dialect == Dialect::Oracle && !dameng ? " FROM SYS.DUAL"
                                   : scalar && out.ast.firebirdModule ? " FROM RDB$DATABASE" : "";
       auto text = source.substr(node.expression.begin,
                                 node.expression.end - node.expression.begin);
@@ -5236,8 +7261,16 @@ void lower(RoutineCompilation &out, const std::string &source,
       context.dialect = out.ast.dialect;
       context.firebirdPsql = bool(out.ast.firebirdModule);
       context.firebirdDmlTrigger = firebirdTrigger && !firebirdTrigger->databaseEvent;
+      context.oraclePlSql = out.ast.dialect == Dialect::Oracle && out.ast.extension == SqlExtension::None;
+      if (oracleIteratorCursorSupport && scalar && containsOracleIteratorClause(text))
+        context.oracleIteratorCursors = oracleIteratorCursorContext(node.scope, node.expression.begin);
+      context.oracleBulkSelect = context.oraclePlSql && node.kind == ProceduralKind::Sql;
+      context.mySqlTriggerRows = mySqlTriggerRows;
+      context.damengTrigger = damengTrigger ? triggerCondition ? DamengTriggerContext::Condition
+                                                             : DamengTriggerContext::Body
+                                           : DamengTriggerContext::None;
       context.environment = !scalar && !node.oracleProcedureInvocation ? SemanticEnvironment::Sql
-                            : (node.kind == ProceduralKind::If ||
+                            : (triggerCondition || node.kind == ProceduralKind::RangePredicate || node.kind == ProceduralKind::If ||
                                node.kind == ProceduralKind::CaseWhen ||
                                node.kind == ProceduralKind::While ||
                                node.kind == ProceduralKind::Repeat ||
@@ -5245,11 +7278,14 @@ void lower(RoutineCompilation &out, const std::string &source,
                                node.kind == ProceduralKind::Continue)
                                 ? SemanticEnvironment::ProceduralCondition
                                 : SemanticEnvironment::ProceduralScalar;
-      if (localSignatures.size() > 1 || recordSignatures.size() > 1) {
+      if (localSignatures.size() > 1 || recordSignatures.size() > 1 || collectionSignatures.size() > 1) {
         forEachOracleLocalCallable(out.ast, node.scope, node.expression.begin,
             [&](auto kind, auto id, bool unqualified) {
           if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
-          auto signature = kind == OracleLocalCallable::Subprogram ? localSignatures[id] : recordSignatures[id];
+          auto signature = kind == OracleLocalCallable::Subprogram ? localSignatures.at(id) :
+              kind == OracleLocalCallable::RecordConstructor ? recordSignatures.at(id) : collectionSignatures.at(id);
+          if (kind == OracleLocalCallable::RecordConstructor)
+            signature.oracleResultRecord = recordShape(recordShape, id);
           signature.proceduralUnqualified = unqualified;
           if (!charge(sizeof(RoutineDefinition) + signature.name.size() + signature.proceduralLabel.size(), node.origin))
             throw CompilationAborted{};
@@ -5271,11 +7307,11 @@ void lower(RoutineCompilation &out, const std::string &source,
         context.localPolicy = (out.ast.dialect == Dialect::Oracle || out.ast.firebirdModule)
                                   ? LocalNamePolicy::PreferColumns
                               : out.ast.dialect == Dialect::PostgreSQL
-                                  ? LocalNamePolicy::ErrorOnConflict
+                                  ? postgresLocalPolicy
                                   : LocalNamePolicy::PreferLocals;
       // Initializers use declaration-time visibility. Cursor declarations
       // also keep their own spelling policy.
-      auto *stable = !cursorQuery && !stableScopes.empty() &&
+      auto *stable = !cursorQuery && !triggerCondition && !stableScopes.empty() &&
           node.expression.begin >= stableScopes[node.scope].declarationsEnd
               ? &stableScopes[stableScopes[node.scope].owner] : nullptr;
       if (stable && stable->bindings) {
@@ -5291,7 +7327,7 @@ void lower(RoutineCompilation &out, const std::string &source,
               throw CompilationAborted{};
             const auto &symbol = out.ast.symbols[id];
             const auto &label = routineSymbolLabel(out.ast, symbol);
-            if (!sqlRoutineSymbolVisible(out.ast, symbol) ||
+            if (isMySqlTriggerRow(out.ast, id) || !sqlRoutineSymbolVisible(out.ast, symbol) ||
                 !routineSymbolVisible(symbol, node.expression.begin))
               continue;
             auto spelling = out.ast.dialect == Dialect::SQLServer
@@ -5307,11 +7343,17 @@ void lower(RoutineCompilation &out, const std::string &source,
             const auto valueType = valueCategory(*typed);
             const bool record = symbol.record;
             const auto recordDefinition = record ? proceduralRecordType(out, node.scope, id) : nullptr;
+            const auto collection = collectionBinding(symbol);
+            const bool writable = routineSymbolWritable({out.ast.dialect, out.ast.extension}, symbol);
             if (!spelling.empty() && visible.insert(spelling).second)
               context.locals.push_back({{spelling}, id, valueType, typed, record, recordDefinition,
-                                        cursorQuery && symbol.kind == SymbolKind::CursorParameter});
+                                        cursorQuery && symbol.kind == SymbolKind::CursorParameter,
+                                        writable, collection});
+            if (triggerCondition && damengRow(id) && (spelling == ":OLD" || spelling == ":NEW"))
+              context.locals.push_back({{spelling.substr(1)}, id, valueType, typed, record, recordDefinition});
             if (!symbol.name.empty() && !label.empty() && visibleQualified.emplace(label, symbol.name).second)
-              context.locals.push_back({{label, symbol.name}, id, valueType, typed, record, recordDefinition});
+              context.locals.push_back({{label, symbol.name}, id, valueType, typed, record, recordDefinition,
+                                        false, writable, collection});
             if (const auto position = positional.find(id); position != positional.end()) {
               if (!charge(sizeof(ExternalSymbol) + sizeof(std::string) + position->second.size(), node.origin))
                 return;
@@ -5343,28 +7385,40 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (schedule) context.routines.clear();
       const auto *queryCatalog = schedule ? nullptr : catalog;
       auto queryOptions = opts;
+      if (sqlServerLeafResults)
+        queryOptions.sqlServerResultAnalysis = node.kind == ProceduralKind::Sql
+            ? SqlServerResultAnalysis::Batch : SqlServerResultAnalysis::None;
       const bool checkRecordWidth = (out.ast.dialect == Dialect::Oracle || mariaDb) &&
           selectIntoRecordShape && selectIntoRecordShape->complete;
-      queryOptions.describeSelectArity = cursorQuery || cursorOpenQuery || checkRecordWidth ||
+      queryOptions.describeSelectArity = cursorQuery || cursorOpenQuery || checkRecordWidth || node.oracleBulkSelect ||
           (node.firebirdForSelect && !node.firebirdForSelect->targets.empty()) || (postgresScalar && !completionAt);
       queryOptions.describeQueryOutput = (queryLoopSource && !dynamicLoop) || cursorOpenQuery ||
           (cursorQuery && (out.ast.dialect == Dialect::Oracle || out.ast.dialect == Dialect::PostgreSQL || out.ast.firebirdModule ||
                            (mariaDb && node.cursor && cursorRecords.count(node.cursor->cursor))));
       std::unique_ptr<Compilation> c;
       if (probe && node.expression.begin <= probe->offset && probe->offset < node.expression.end) {
+        if (completion && completion->missingParentheses &&
+            completion->openExpression.begin == node.expression.begin &&
+            completion->openExpression.end == node.expression.end)
+          text.append(completion->missingParentheses, ')');
         NameCompletionProbe expressionProbe{prefix.size() + probe->offset - node.expression.begin};
         c = compileWithNameCompletion(out.ast.dialect, prefix + text + suffix, queryOptions,
                                       queryCatalog, context, expressionProbe);
         if (expressionProbe.kind != NameCompletionKind::None || expressionProbe.expression ||
             expressionProbe.callArgument || expressionProbe.sqlServerExecValue ||
-            expressionProbe.sqlServerDynamicLiteral || expressionProbe.oracleCursorForAttribute ||
+            expressionProbe.sqlServerDynamicLiteral || expressionProbe.oracleOutputDestination ||
+            expressionProbe.oracleCursorForAttribute ||
+            !expressionProbe.oracleBulkAttributeMembers.empty() ||
             expressionProbe.cursorName || expressionProbe.collationName || expressionProbe.collationSuffix ||
             expressionProbe.sqlServerCursorUpdateColumns ||
             expressionProbe.sqlServerTableVariable || expressionProbe.sqlServerOutputIntoColumn ||
             expressionProbe.sqlServerCursorDestination || expressionProbe.postgresReindexTarget ||
             expressionProbe.sqlServerStaticMethod || expressionProbe.sqlServerMethodReceiver ||
             expressionProbe.sqlServerXmlWriteMethod ||
-            !expressionProbe.keywords.empty() || !expressionProbe.sqlServerExecKeywords.empty()) {
+            !expressionProbe.keywords.empty() || !expressionProbe.expressionKeywords.empty() ||
+            !expressionProbe.sqlServerExecKeywords.empty() || !expressionProbe.oracleIteratorLocals.empty() ||
+            expressionProbe.sqlServerLocalIndexColumns || expressionProbe.oracleIteratorRecord || expressionProbe.oracleIteratorCursors ||
+            !expressionProbe.oracleIteratorCursorParameters.empty()) {
           if (auto &receiver = expressionProbe.sqlServerMethodReceiver) {
             receiver->begin = node.expression.begin + (receiver->begin - prefix.size());
             receiver->end = node.expression.begin + (receiver->end - prefix.size());
@@ -5375,12 +7429,47 @@ void lower(RoutineCompilation &out, const std::string &source,
       } else {
         c = compile(out.ast.dialect, prefix + text + suffix, queryOptions, queryCatalog, context);
       }
+      if (sqlServerLeafResults && c->ok() && c->sqlServerBatch)
+        sqlServerLeafResults->at(&node - out.ast.nodes.data()) = c->sqlServerBatch;
+      if (out.ast.dialect == Dialect::SQLServer && c->syntaxValid && !completionAt && !sqlServerLeafResults) {
+        const auto available = node.expression.end - node.expression.begin;
+        for (const auto range : c->identifierRanges) {
+          if (range.begin < prefix.size() || range.end > prefix.size() + available) continue;
+          if (!charge(sizeof(SourceRange), node.origin)) return;
+          out.sqlServerIdentifiers.push_back({node.expression.begin + range.begin - prefix.size(),
+                                               node.expression.begin + range.end - prefix.size()});
+        }
+      }
+      if (out.ast.dialect == Dialect::Oracle && !completionAt && c->ok() &&
+          (node.kind == ProceduralKind::Declare || node.kind == ProceduralKind::Assign ||
+           node.kind == ProceduralKind::OracleRecordFieldDefault) && c->model.roots.size() == 1) {
+        const auto &query = c->model.front();
+        if (query.projections.size() == 1 &&
+            query.expressions.at(query.projections.front().expression).kind == ExprKind::Null) {
+          bool notNull = nonNullFieldDefaults.count(&node - out.ast.nodes.data()) != 0;
+          if (node.target && node.targetField && !node.oracleAssignmentTarget) {
+            auto path = node.targetFieldPath;
+            path.insert(path.begin(), *node.targetField);
+            const auto row = proceduralRecordType(out, node.scope, node.target);
+            const auto field = findProceduralRecordField(row, path.begin(), path.end());
+            notNull = field.column && field.column->nonNullKnown;
+          } else if (node.target && !node.oracleAssignmentTarget && !node.oracleCollectionIndex) {
+            const auto &type = symbolTypes.at(node.target);
+            notNull = type && type->nullability == Nullability::NotNull;
+          }
+          if (notNull)
+            report({DiagnosticCode::InvalidQueryShape, node.expression, "NULL cannot be assigned to a NOT NULL declaration"});
+        }
+      }
       if (out.ast.dialect == Dialect::PostgreSQL && c->ok()) {
         for (const auto id : c->model.roots) {
           const auto &statement = c->model.queries.at(id - 1);
           if (statement.postgresWalWait)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "WAIT FOR LSN must run as a top-level PostgreSQL command"});
+          if (statement.postgresRuntimeSetting && statement.postgresRuntimeSetting->system)
+            report({DiagnosticCode::InvalidQueryShape, node.expression,
+                    "ALTER SYSTEM cannot run inside a PostgreSQL routine"});
           if (statement.postgresReindex && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "this REINDEX form cannot run inside a PostgreSQL routine"});
@@ -5418,6 +7507,145 @@ void lower(RoutineCompilation &out, const std::string &source,
         out.model.nodes.push_back(std::move(lowered));
         continue;
       }
+      if (triggerCondition && !completionAt && c->ok()) {
+        const auto &query = c->model.at(c->model.roots.front() - 1);
+        const auto type = query.projections.size() == 1
+            ? query.expressions.at(query.projections.front().expression).type : ValueType::Unknown;
+        if (c->model.roots.size() != 1 || c->model.queries.size() != 1 ||
+            query.projections.size() != 1 || !query.tables.empty() ||
+            (type != ValueType::Boolean && type != ValueType::Unknown && type != ValueType::Null))
+          report({DiagnosticCode::InvalidQueryShape, node.expression,
+                  "Dameng trigger WHEN requires one Boolean expression without subqueries"});
+      }
+      if (!completionAt && node.kind == ProceduralKind::CursorExpression) {
+        const auto id = static_cast<std::uint32_t>(&node - out.ast.nodes.data());
+        if (const auto iterand = cursorArgumentIterands.find(id); iterand != cursorArgumentIterands.end())
+          for (const auto &query : c->model.queries)
+            if (std::any_of(query.expressions.begin(), query.expressions.end(), [&](const auto &value) {
+                  return value.localSymbol == iterand->second;
+                })) {
+              report({DiagnosticCode::InvalidQueryShape, node.expression,
+                      "an explicit Oracle cursor argument cannot refer to its iterand record"});
+              break;
+            }
+      }
+      if (!completionAt && node.kind == ProceduralKind::OracleCollectionIndex && c->ok()) {
+        const auto shape = collectionBinding(out.ast.symbols.at(node.target));
+        const auto &query = c->model.front();
+        if (shape && query.projections.size() == 1) {
+          const auto &index = query.expressions.at(query.projections.front().expression);
+          if (incompatibleOracleCollectionKey(shape->index, c->model.types.get(index.sqlType)))
+            report({DiagnosticCode::InvalidQueryShape, node.expression,
+                    "index expression is incompatible with the Oracle collection index type"});
+        }
+      }
+      if (!completionAt && node.kind == ProceduralKind::OracleAssignmentTarget && c->ok()) {
+        const auto &query = c->model.front();
+        if (query.projections.size() != 1 || c->model.roots.size() != 1 ||
+            c->model.queries.size() != 1) {
+          report({DiagnosticCode::InvalidQueryShape, node.expression, "assignment requires one PL/SQL collection destination"});
+        } else {
+          const auto &target = query.expressions.at(query.projections.front().expression);
+          if (!target.localSymbol || (!target.oracleCollectionSubscript && target.kind != ExprKind::OracleRecordField))
+            report({DiagnosticCode::InvalidQueryShape, node.expression, "assignment requires a writable PL/SQL collection destination"});
+          else if (!routineSymbolWritable({out.ast.dialect, out.ast.extension}, out.ast.symbols.at(target.localSymbol)))
+            report({DiagnosticCode::InvalidQueryShape, node.expression, "assignment cannot write to a read-only collection"});
+        }
+      }
+      if (node.kind == ProceduralKind::IterationCollection && c->ok()) {
+        const auto parent = collectionSources.find(static_cast<std::uint32_t>(&node - out.ast.nodes.data()));
+        if (parent != collectionSources.end() && c->model.roots.size() == 1) {
+          const auto &loop = *parent->second.loop;
+          const auto &control = *parent->second.control;
+          const auto &query = c->model.front();
+          if (query.projections.size() == 1) {
+            const auto &value = query.expressions.at(query.projections.front().expression);
+            const auto &valueType = c->model.types.get(value.sqlType);
+            const bool firstControl = &control == &loop.iterationControls.front();
+            const bool selfSource = firstControl && value.localSymbol != 0 &&
+                (value.localSymbol == loop.target ||
+                 (loop.secondaryIterand && value.localSymbol == loop.secondaryIterand->symbol));
+            const auto local = collectionTypeOf(value, node.scope, node.expression.begin);
+            auto shape = local ? collectionTypes.at(local) : oracleSystemCollection(valueType.opaqueName);
+            if (!shape && value.kind == ExprKind::Call)
+              shape = oracleSystemCollection(value.name);
+            if (!shape && value.localSymbol && !value.localRecordMember &&
+                !value.oracleCollectionSubscript && !value.oracleCollectionMethod)
+              shape = collectionBinding(out.ast.symbols.at(value.localSymbol));
+            if (selfSource || (!shape && (valueType.family != TypeFamily::Unknown || value.localRecord))) {
+              if (!completionAt)
+                report({DiagnosticCode::InvalidQueryShape, node.expression, selfSource
+                    ? "a collection iteration source cannot be its own uninitialized iterand"
+                    : "Oracle collection iteration requires a collection expression"});
+            } else if (shape) {
+              const auto bindIterand = [&](ProceduralSymbolId id, bool explicitType, const SqlType &inferred,
+                                           bool elementIterand) {
+                if (firstControl && !explicitType) {
+                  symbolTypes.at(id) = std::make_shared<const SqlType>(inferred);
+                  if (local && elementIterand) {
+                    const auto &definition = out.ast.oracleCollectionTypes.at(local);
+                    auto &symbol = out.ast.symbols.at(id);
+                    symbol.oracleCollectionType = definition.elementCollection;
+                    if (definition.elementRecord) {
+                      symbol.record = true;
+                      symbol.oracleRecordType = definition.elementRecord;
+                      out.records[id] = shape->elementRecord;
+                    }
+                  }
+                }
+                if (completionAt || !symbolTypes.at(id)) return;
+                const auto &target = *symbolTypes.at(id);
+                const auto targetType = valueCategory(target);
+                const auto sourceType = valueCategory(inferred);
+                const auto temporal = [](TypeFamily family) {
+                  return family == TypeFamily::Date || family == TypeFamily::Timestamp;
+                };
+                if ((!rangeIterands.empty() && rangeIterands.at(id) && !oracleIterationNumeric(targetType)) ||
+                    (temporal(target.family) && oracleIterationNumeric(sourceType)) ||
+                    (temporal(inferred.family) && oracleIterationNumeric(targetType)))
+                  report({DiagnosticCode::InvalidQueryShape, node.expression,
+                          "Oracle collection element or index type is incompatible with the iterand"});
+              };
+              bindIterand(loop.target, loop.explicitIterandType,
+                          control.kind == ForIterationKind::Values ? shape->element : shape->index,
+                          control.kind == ForIterationKind::Values);
+              if (loop.secondaryIterand)
+                bindIterand(loop.secondaryIterand->symbol, loop.secondaryIterand->explicitType, shape->element, true);
+            }
+          } else if (!completionAt) {
+            report({DiagnosticCode::InvalidQueryShape, node.expression, "expected one Oracle collection expression"});
+          }
+        }
+      }
+      if (!completionAt && out.ast.dialect == Dialect::Oracle &&
+          (node.kind == ProceduralKind::RangePredicate || node.kind == ProceduralKind::RangeStep ||
+           node.kind == ProceduralKind::IterationValue)) {
+        const auto &query = c->model.at(c->model.roots.front() - 1);
+        if (c->model.roots.size() != 1 || query.projections.size() != 1) {
+          report({DiagnosticCode::InvalidQueryShape, node.expression, "expected one Oracle iteration expression"});
+        } else {
+          const auto value = query.projections.front().expression;
+          if (node.kind == ProceduralKind::RangeStep && oracleIterationStepIsNonPositive(query, value, symbolTypes.at(node.target).get()))
+            report({DiagnosticCode::InvalidQueryShape, node.expression,
+                    "Oracle FOR step must be positive after conversion to the iterand type"});
+          if (node.kind == ProceduralKind::RangePredicate) {
+            const auto type = query.expressions.at(value).type;
+            if (type != ValueType::Unknown && type != ValueType::Boolean && type != ValueType::Null)
+              report({DiagnosticCode::InvalidQueryShape, node.expression, "Oracle FOR predicate must be Boolean"});
+          }
+        }
+      }
+      if (!completionAt && node.kind == ProceduralKind::RangeBound && node.target &&
+          featureStatus(out.ast.dialect, opts, SqlFeature::OracleExtendedIterators) == FeatureStatus::RequiresNewerVersion) {
+        for (const auto &query : c->model.queries)
+          for (const auto &value : query.expressions)
+            if (value.localSymbol == node.target) {
+              report({DiagnosticCode::InvalidQueryShape,
+                      {node.expression.begin + (value.origin.begin - prefix.size()),
+                       node.expression.begin + (value.origin.end - prefix.size())},
+                      "Oracle before 21c cannot read a loop index in its bounds; qualify outer variables with their block label"});
+            }
+      }
       if (postgresScalar && !completionAt) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
         if (c->model.roots.size() != 1 || root.kind != StatementKind::Select || root.setOperation ||
@@ -5447,6 +7675,11 @@ void lower(RoutineCompilation &out, const std::string &source,
               value.oracleRecordConstructor != destination.oracleRecordType)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "record constructor type differs from the destination's declared type"});
+          if (destination.oracleCollectionType && !node.oracleCollectionIndex)
+            if (const auto valueCollection = collectionTypeOf(value, node.scope, node.expression.begin);
+                valueCollection && valueCollection != destination.oracleCollectionType)
+              report({DiagnosticCode::InvalidQueryShape, node.expression,
+                      "PL/SQL collection assignment requires matching declared types"});
         }
       }
       if (!completionAt && (node.kind == ProceduralKind::PostgresAssert ||
@@ -5579,7 +7812,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         const bool postgres = out.ast.dialect == Dialect::PostgreSQL;
         const bool rows = root.kind == StatementKind::Select ? !root.target && !root.selectInto &&
             std::none_of(c->model.queries.begin(), c->model.queries.end(),
-                         [](const auto &query) { return bool(query.mysqlFileOutput); })
+                         [](const auto &query) { return query.mysqlFileOutput || query.mysqlSelectInto; })
                             : postgres && (root.postgresExplain || !root.returning.empty());
         if (c->statements.size() != 1 || !rows) {
           report({DiagnosticCode::InvalidQueryShape, node.expression,
@@ -5607,12 +7840,31 @@ void lower(RoutineCompilation &out, const std::string &source,
           auto bytes = sizeof(TableDefinition) + c->queryOutput->columns.size() * sizeof(ColumnDefinition);
           for (const auto &column : c->queryOutput->columns) bytes += column.name.size();
           if (!charge(bytes, node.origin)) return;
-          cursorOutputs.emplace(node.cursor->cursor, c->queryOutput);
+          const auto row = oracleRowType(c->queryOutput, node.origin);
+          cursorOutputs.emplace(node.cursor->cursor, row);
           if (c->selectArity) cursorWidths.emplace(node.cursor->cursor, *c->selectArity);
-          if (const auto related = cursorRecords.find(node.cursor->cursor); related != cursorRecords.end())
+          const auto related = cursorRecords.find(node.cursor->cursor);
+          if (related != cursorRecords.end())
             for (auto symbol : related->second)
-              out.records[symbol] = c->queryOutput;
+              out.records[symbol] = row;
+          const auto types = cursorTypeUsers.find(node.cursor->cursor);
+          const std::vector<std::size_t> noTypes;
+          const std::vector<ProceduralSymbolId> noRecords;
+          refreshAnchors(types == cursorTypeUsers.end() ? noTypes : types->second,
+                         related == cursorRecords.end() ? noRecords : related->second);
         }
+      }
+      if (!completionAt && (out.ast.function || mySqlTrigger) && node.kind == ProceduralKind::Sql &&
+          (out.ast.dialect == Dialect::MySQL || out.ast.dialect == Dialect::MariaDB)) {
+        const auto &root = c->model.at(c->model.roots.front() - 1);
+        const bool redirectsRows = std::any_of(c->model.queries.begin(), c->model.queries.end(),
+            [](const auto &query) { return query.mysqlFileOutput || query.mysqlSelectInto; });
+        const bool producesRows = (root.kind == StatementKind::Select && !root.target && !node.selectInto &&
+                                   !redirectsRows) || root.kind == StatementKind::Inspect ||
+            root.kind == StatementKind::Explain || !root.returning.empty();
+        if (producesRows)
+          report({DiagnosticCode::InvalidQueryShape, node.expression,
+                  "a MySQL-family stored function or trigger cannot return a result set directly"});
       }
       if (!completionAt && node.firebirdDynamicSql && c->ok() && c->model.roots.size() == 1) {
         const auto &query = c->model.at(c->model.roots.front() - 1);
@@ -5621,15 +7873,18 @@ void lower(RoutineCompilation &out, const std::string &source,
               query.expressions.at(query.projections.front().expression), *node.firebirdDynamicSql, opts))
             report({DiagnosticCode::InvalidQueryShape, node.expression, std::move(*error)});
       }
-      if (!completionAt && opts.checkEmbeddedSql && c->ok()) {
+      if (!completionAt && c->ok() && (opts.checkEmbeddedSql || context.oraclePlSql)) {
         std::vector<Diagnostic> warnings;
-        checkStatementSqlLiterals(*c, warnings);
-        if ((node.dynamicSqlArguments || node.oracleDynamicSql || node.firebirdDynamicSql) &&
-            c->model.roots.size() == 1) {
-          const auto &query = c->model.at(c->model.roots.front() - 1);
-          if (query.projections.size() == 1)
-            checkSqlLiteral(out.ast.dialect, opts, c->source.text(),
-                            query.expressions.at(query.projections.front().expression), warnings);
+        if (context.oraclePlSql) warnings = oracleAssociativeIteratorLiteralDiagnostics(*c, queryCatalog);
+        if (opts.checkEmbeddedSql) {
+          checkStatementSqlLiterals(*c, warnings, queryCatalog);
+          if ((node.dynamicSqlArguments || node.oracleDynamicSql || node.firebirdDynamicSql) &&
+              c->model.roots.size() == 1) {
+            const auto &query = c->model.at(c->model.roots.front() - 1);
+            if (query.projections.size() == 1)
+              checkSqlLiteral(out.ast.dialect, opts, c->source.text(),
+                              query.expressions.at(query.projections.front().expression), warnings);
+          }
         }
         const auto originalOffset = [&](std::size_t offset) {
           return node.expression.begin + std::min(
@@ -5644,7 +7899,25 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       if (queryLoopSource) {
         auto output = c->queryOutput;
-        if (dynamicLoop && node.target && c->model.roots.size() == 1) {
+        if (oracleDynamicLoop && c->model.roots.size() == 1) {
+          const auto &command = c->model.front();
+          if (command.projections.size() == 1) {
+            const auto &value = command.expressions.at(command.projections.front().expression);
+            if (value.type != ValueType::String && value.type != ValueType::Unknown && value.type != ValueType::Null)
+              report({DiagnosticCode::InvalidQueryShape, node.expression, "dynamic Oracle iterator requires a character SQL value"});
+            if (value.kind == ExprKind::String && !completionAt) {
+              const auto &iterand = out.ast.symbols.at(node.target);
+              const auto shape = iterand.record ? proceduralRecordType(out, node.scope, node.target) : nullptr;
+              std::optional<std::size_t> width;
+              if (shape && shape->arityKnown) width = shape->columns.size();
+              else if (!iterand.record) width = 1;
+              for (auto &diagnostic : oracleIteratorLiteralDiagnostics(value, node.oracleDynamicSql->binds.size(),
+                       width, opts, catalog, names))
+                dynamicIteratorDiagnostic(diagnostic.code, node.expression, std::move(diagnostic.message));
+            }
+          }
+          output.reset();
+        } else if (dynamicLoop && node.target && c->model.roots.size() == 1) {
           const auto &command = c->model.at(c->model.roots.front() - 1);
           if (command.projections.size() == 1) {
             const auto &value = command.expressions.at(command.projections.front().expression);
@@ -5668,6 +7941,18 @@ void lower(RoutineCompilation &out, const std::string &source,
              c->model.at(c->model.roots.front() - 1).kind == StatementKind::Select);
         if (!correctShape && !dynamicLoop && !completionAt) {
           report({DiagnosticCode::InvalidQueryShape, node.expression, "FOR loop requires a row-producing query"});
+        } else if (correctShape && node.oracleCursorIteration) {
+          if (!completionAt && node.target && node.oracleCursorIteration->firstControl)
+            for (const auto &query : c->model.queries) {
+              if (std::any_of(query.expressions.begin(), query.expressions.end(), [&](const auto &value) {
+                    return value.localSymbol == node.target;
+                  })) {
+                report({DiagnosticCode::InvalidQueryShape, node.expression,
+                        "the first cursor source cannot read its uninitialized Oracle iterand"});
+                break;
+              }
+            }
+          if (!bindOracleCursorIterand(node, output)) return;
         } else if (correctShape && node.target) {
           checkCursorFields(*output, node.expression);
           const auto &scope = out.ast.scopes.at(node.loopBodyScope).origin;
@@ -5700,6 +7985,28 @@ void lower(RoutineCompilation &out, const std::string &source,
         }
       }
       lowered.code = std::move(c->model);
+      if (out.ast.damengCalculate && !completionAt && node.kind != ProceduralKind::Sql) {
+        for (const auto &query : lowered.code.queries)
+          for (const auto &expression : query.expressions) {
+            if (expression.query)
+              report({DiagnosticCode::InvalidQueryShape, node.expression,
+                      "Dameng FOR CALCULATE functions cannot use subqueries"});
+            if (!catalog || expression.kind != ExprKind::Call ||
+                builtinOperator(lowered.code.sourceProfile(), expression.name, expression.nameQuoted,
+                                expression.argumentCount())) continue;
+            const auto functions = catalog->findRoutines(query.context, expression.name, false);
+            bool incompatible = false, compatibleOrUnknown = false;
+            for (const auto &function : functions) {
+              if (expression.argumentCount() < function.minArguments ||
+                  (!function.variadic && expression.argumentCount() > function.maxArguments)) continue;
+              if (function.damengCalculate == false) incompatible = true;
+              else compatibleOrUnknown = true;
+            }
+            if (incompatible && !compatibleOrUnknown)
+              report({DiagnosticCode::InvalidQueryShape, node.expression,
+                      "a Dameng FOR CALCULATE function can only call system or calculation functions"});
+          }
+      }
       if (!completionAt && out.ast.dialect == Dialect::SQLServer && out.ast.function &&
           !lowered.code.roots.empty()) {
         const auto &root = lowered.code.at(lowered.code.roots.front() - 1);
@@ -5719,9 +8026,13 @@ void lower(RoutineCompilation &out, const std::string &source,
                   "RETURN QUERY requires a row-producing statement"});
       }
       if (!completionAt && node.kind == ProceduralKind::Sql && !postgresSql && !node.selectInto &&
+          !node.oracleBulkSelect &&
           (out.ast.dialect == Dialect::PostgreSQL || out.ast.dialect == Dialect::Oracle)) {
         const auto &query = lowered.code.at(lowered.code.roots.front() - 1);
-        if (query.kind == StatementKind::Select && (!node.discardRows || query.selectInto || query.target)) {
+        const bool damengResultSet = dameng && damengResultSetScopes.at(node.scope).value() &&
+                                     !query.selectInto && !query.target;
+        if (!damengResultSet && query.kind == StatementKind::Select &&
+            (!node.discardRows || query.selectInto || query.target)) {
           const auto start = node.origin.begin;
           const auto keyword = source.find_first_of(" \t\n\r", start);
           report({DiagnosticCode::InvalidQueryShape,
@@ -5729,7 +8040,9 @@ void lower(RoutineCompilation &out, const std::string &source,
               node.discardRows ? "PERFORM cannot have an INTO destination"
               : out.ast.dialect == Dialect::PostgreSQL
                   ? "PL/pgSQL SELECT requires INTO; use PERFORM to discard its rows"
-                  : "PL/SQL SELECT requires an INTO destination"});
+                  : damengTrigger ? "a Dameng trigger requires SELECT INTO"
+                  : dameng ? "a Dameng function or procedure with a cursor output requires SELECT INTO"
+                           : "PL/SQL SELECT requires an INTO destination"});
         }
       }
       if (node.selectInto) {
@@ -5785,10 +8098,24 @@ void lower(RoutineCompilation &out, const std::string &source,
           };
           return SourceRange{absolute(range.begin), absolute(range.end)};
         };
+        if (!completionAt && q.context.oraclePlSql && (!q.returningInto.empty() || !q.oracleBulkSelectInto.empty())) {
+          const bool bulkSelect = !q.oracleBulkSelectInto.empty();
+          const auto &destinations = bulkSelect ? q.oracleBulkSelectInto : q.returningInto;
+          const auto expected = bulkSelect ? c->selectArity : std::optional<std::size_t>{q.returning.size()};
+          checkOracleOutput(node.scope, bulkSelect ? "SELECT BULK COLLECT INTO" : "RETURNING INTO",
+              bulkSelect || q.oracleBulkReturning, destinations.size(), expected, [&](std::size_t position) {
+                const auto &value = q.expressions.at(destinations[position]);
+                return OracleOutputBinding{&value, &lowered.code.types.get(value.sqlType), shiftRange(value.origin)};
+              });
+        }
+        const auto declaredBatchScalar = [&](std::string_view name) {
+          return out.ast.anonymousBlock && sqlServerScalarIndex(q.context, name).has_value();
+        };
         if (q.sqlServerScalarAssignment && !q.sqlServerScalarAssignment->localSymbol && !completionAt) {
           const auto &target = q.sqlServerScalarAssignment->variable;
-          report({DiagnosticCode::UnknownColumn, shiftRange(target.origin),
-                  "undeclared procedural variable: " + target.name});
+          if (!declaredBatchScalar(target.name))
+            report({DiagnosticCode::UnknownColumn, shiftRange(target.origin),
+                    "undeclared procedural variable: " + target.name});
         }
         if (q.sqlServerAssignsFromSelect())
           for (auto &projection : q.projections) {
@@ -5797,7 +8124,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             auto assignment = std::make_shared<ModelSqlServerScalarAssignment>(source);
             auto &target = assignment->variable;
             target.origin = shiftRange(target.origin);
-            if (!completionAt && !assignment->localSymbol)
+            if (!completionAt && !assignment->localSymbol && !declaredBatchScalar(target.name))
               report({DiagnosticCode::UnknownColumn, target.origin, "undeclared procedural variable: " + target.name});
             projection.sqlServerAssignment = std::move(assignment);
           }
@@ -5932,9 +8259,12 @@ void lower(RoutineCompilation &out, const std::string &source,
           const bool pgPositional = out.ast.dialect == Dialect::PostgreSQL &&
               e.kind == ExprKind::Parameter && !e.value.empty() && e.value.front() == '$';
           const bool firebirdLocal = q.context.firebirdPsql && e.kind == ExprKind::Parameter;
-          if (out.ast.dialect == Dialect::SQLServer && !tsqlLocal)
+          if (out.ast.dialect == Dialect::SQLServer &&
+              (!tsqlLocal || e.sqlServerScalar || sqlServerLocalTable(q.context, e.value) ||
+               (out.ast.anonymousBlock && !q.context.sqlServerScalarsComplete)))
             continue;
-          if (e.binding || e.rowBinding || e.localSymbol || e.outputColumn || !e.coalescedBindings.empty())
+          if (e.binding || e.rowBinding || e.localSymbol || e.oracleIteratorSymbol ||
+              e.outputColumn || !e.coalescedBindings.empty())
             continue;
           // The SQL binder handles columns in its relation scopes. Missing
           // catalog metadata can leave those names unresolved by design.
@@ -5949,6 +8279,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         }
       }
     }
+    if (!completionAt && node.oracleForall) checkForall(node);
     out.model.nodes.push_back(std::move(lowered));
   }
   if (!completionAt && postgresSql && out.ast.function &&
@@ -6282,12 +8613,13 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
   }
   if (mysqlEventDialect(dialect) && keyword(index, "EVENT")) return true;
   if (alteringEvent) return false;
+  if (mysqlEventDialect(dialect) && profile.extension == SqlExtension::None && keyword(index, "TRIGGER")) return true;
   return keyword(index, "FUNCTION") || keyword(index, "PROCEDURE") ||
-         (firebird && keyword(index, "TRIGGER")) ||
+         ((firebird || profile.extension == SqlExtension::Dameng) && keyword(index, "TRIGGER")) ||
          (tsql && keyword(index, "PROC"));
 }
 RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source,
-                                             LanguageOptions options, RoutineCompletionSite *site) {
+                                             LanguageOptions options, RoutineCompletionSite *site, bool sqlServerBatch) {
   if (source.size() > options.limits.sourceBytes) {
     RoutineCompilation result;
     result.diagnostics.push_back({DiagnosticCode::ResourceLimit, {}, "routine source limit exceeded"});
@@ -6298,13 +8630,14 @@ RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source
     result.diagnostics.push_back(*diagnostic);
     return result;
   }
-  return RoutineParser(dialect, std::move(source), std::move(options), true, site).parse();
+  return RoutineParser(dialect, std::move(source), std::move(options), true, site).parse(sqlServerBatch);
 }
 RoutineCompilation compileRoutineForCompletion(Dialect dialect, std::string source, LanguageOptions options,
                                               const CatalogSnapshot *catalog, NameResolutionContext names,
-                                              std::size_t cursor, RoutineCompletionSite *site, NameCompletionProbe *probe) {
-  auto result = parseRoutineForCompletion(dialect, source, options, site);
-  lower(result, source, options, catalog, std::move(names), cursor, probe);
+                                              std::size_t cursor, RoutineCompletionSite *site, NameCompletionProbe *probe,
+                                              bool sqlServerBatch) {
+  auto result = parseRoutineForCompletion(dialect, source, options, site, sqlServerBatch);
+  lower(result, source, options, catalog, std::move(names), cursor, probe, site);
   return result;
 }
 RoutineDefinition oracleRecordSignature(const RoutineAst &ast, OracleRecordTypeId id) {
@@ -6325,6 +8658,22 @@ RoutineDefinition oracleRecordSignature(const RoutineAst &ast, OracleRecordTypeI
   return signature;
 }
 
+RoutineDefinition oracleCollectionSignature(const RoutineAst &ast, OracleCollectionTypeId id) {
+  const auto &definition = ast.oracleCollectionTypes.at(id);
+  RoutineDefinition signature;
+  signature.name = definition.name;
+  signature.kind = RoutineKind::Scalar;
+  signature.proceduralScope = definition.scope;
+  signature.proceduralLabel = ast.scopes.at(definition.scope).label;
+  if (definition.index) signature.oracleAssociativeType = id;
+  signature.variadic = true;
+  // The VARRAY bound is enforced when the constructor runs.
+  signature.maxArguments = std::numeric_limits<std::size_t>::max();
+  SqlType result;
+  result.opaqueName = {definition.name};
+  signature.sqlType = std::make_shared<const SqlType>(std::move(result));
+  return signature;
+}
 RoutineDefinition oracleLocalSignature(const RoutineAst &ast, const OracleLocalSubprogram &local) {
   const auto &member = local.declaration;
   RoutineDefinition signature;
@@ -6356,6 +8705,8 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
   result.name = ast.name.empty() ? std::string{} : ast.name.back();
   result.procedure = !ast.function;
   result.kind = ast.function ? RoutineKind::Scalar : RoutineKind::Procedure;
+  if (ast.extension == SqlExtension::Dameng && ast.function)
+    result.damengCalculate = ast.damengCalculate.has_value();
   if (ast.postgresTrigger)
     result.kind = RoutineKind::TriggerFunction;
   else if (ast.postgresEventTrigger)
@@ -6407,24 +8758,45 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
     const auto &parameter = ast.symbols[id];
     if (ast.dialect == Dialect::PostgreSQL && ast.function && parameter.mode == ParameterMode::Out)
       continue;
-    const bool hasDefault = parameter.initializer.end > parameter.initializer.begin;
+    const bool hasDefault = parameter.initializer.end > parameter.initializer.begin ||
+        (parameter.sqlServerReadOnly && result.procedure);
     if (!hasDefault) ++result.minArguments;
     ++result.maxArguments;
     auto &formal = parameters->emplace_back(RoutineFormalParameter{parameter.name, hasDefault, false});
+    if (parameter.sqlServerReadOnly) {
+      formal.sqlServerReadOnly = true;
+      formal.sqlServerTableType = parameter.sqlServerDeclaredTableType;
+      for (const auto &part : parameter.type.name) {
+        if (!formal.typeName.empty()) formal.typeName += '.';
+        formal.typeName += part;
+      }
+    }
     if (ast.oracleSqlMacro && parameter.type.anchor == TypeAnchor::None)
       formal.oracleMacroOperand = oracleMacroOperandKind(parameter.type.name);
   }
   result.parameters = std::move(parameters);
   return result;
 }
+SqlServerControlBatch compileSqlServerControlBatch(const std::string &source, LanguageOptions opts,
+                                                  const CatalogSnapshot *catalog, NameResolutionContext names) {
+  SqlServerControlBatch result;
+  result.procedure = RoutineParser(Dialect::SQLServer, source, opts).parse(true);
+  if (result.procedure.ok() && result.procedure.ast.nodes.size() <= 128) {
+    result.leafResults.resize(result.procedure.ast.nodes.size());
+    lower(result.procedure, source, opts, catalog, std::move(names), {}, nullptr, nullptr, &result.leafResults);
+  }
+  return result;
+}
+
 RoutineCompilation compileRoutinePrefix(Dialect d, std::string source,
                                         LanguageOptions opts,
                                         const CatalogSnapshot *catalog,
-                                        NameResolutionContext names) {
+                                        NameResolutionContext names, bool sqlServerBatch) {
   RoutineCompilation out;
   if (d == Dialect::SQLServer)
     if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
       script->applyLanguageOptions(opts);
+  if (sqlServerBatch) names.sqlServerScalarsComplete = true;
   if (source.size() > opts.limits.sourceBytes) {
     out.diagnostics.push_back(
         {DiagnosticCode::ResourceLimit, {}, "routine source limit exceeded"});
@@ -6435,7 +8807,7 @@ RoutineCompilation compileRoutinePrefix(Dialect d, std::string source,
     return out;
   }
   try {
-    out = RoutineParser(d, source, opts).parse();
+    out = RoutineParser(d, source, opts).parse(sqlServerBatch);
     lower(out, source, opts, catalog, names);
     checkCursorRuntime(out, opts);
     checkPreparedRuntime(out,opts);
@@ -6479,6 +8851,10 @@ RoutineCompilation compileRoutine(Dialect d, std::string source,
   }
   return out;
 }
+RoutineCompilation compileSqlServerBatch(std::string source, LanguageOptions opts,
+                                         const CatalogSnapshot *catalog, NameResolutionContext names) {
+  return compileRoutinePrefix(Dialect::SQLServer, std::move(source), std::move(opts), catalog, std::move(names), true);
+}
 std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
                              std::function<bool()> shouldStop) {
   BoundedOutputBuffer buffer(maxBytes, shouldStop);
@@ -6508,7 +8884,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
   if (c.ast.anonymousBlock) action = "EXECUTE";
   out << "{\"action\":\"" << action << "\",\"kind\":\""
       << (c.ast.oraclePackageBody ? "packageBody" : c.ast.anonymousBlock ? "anonymousBlock" :
-          c.ast.mysqlEvent ? "event" : c.ast.firebirdModule && c.ast.firebirdModule->trigger ? "trigger" :
+          c.ast.mysqlEvent ? "event" : c.ast.mySqlTrigger || c.ast.damengTrigger ||
+              (c.ast.firebirdModule && c.ast.firebirdModule->trigger) ? "trigger" :
           c.ast.function ? "function" : "procedure")
       << "\",\"sourceDialect\":";
   quoted(std::string(dialectName(c.ast.dialect)));
@@ -6562,6 +8939,17 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << ",\"postgresBody\":";
     quoted(c.ast.postgresBody == PostgresRoutineBody::SqlAtomic ? "sqlAtomic"
         : c.ast.postgresBody == PostgresRoutineBody::SqlReturn ? "sqlReturn" : "sqlString");
+  }
+  if (!c.ast.postgresDirectives.empty()) {
+    out << ",\"postgresDirectives\":[";
+    for (std::size_t i = 0; i < c.ast.postgresDirectives.size(); ++i) {
+      if (i) out << ',';
+      const auto &directive = c.ast.postgresDirectives[i];
+      const auto [key, value] = pgDirectiveSpelling(directive);
+      out << "{\"name\":\"" << key << "\",\"value\":\"" << value
+          << "\",\"range\":[" << directive.origin.begin << ',' << directive.origin.end << "]}";
+    }
+    out << ']';
   }
   if (c.ast.postgresSetReturning) out << ",\"setReturning\":true";
   if (c.ast.postgresEventTrigger) out << ",\"eventTriggerFunction\":true";
@@ -6633,9 +9021,73 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << '}';
   }
+  if (const auto &trigger = c.ast.mySqlTrigger) {
+    const auto &header = trigger->header;
+    out << ",\"mySqlTrigger\":{\"event\":";
+    quoted(triggerEventName(header.event));
+    if (!header.additionalEvents.empty()) {
+      out << ",\"events\":[";
+      quoted(triggerEventName(header.event));
+      for (const auto event : header.additionalEvents) {
+        out << ',';
+        quoted(triggerEventName(event));
+      }
+      out << ']';
+    }
+    if (!header.updateColumns.empty()) {
+      out << ",\"updateColumns\":[";
+      for (std::size_t i = 0; i < header.updateColumns.size(); ++i) {
+        if (i) out << ',';
+        quoted(header.updateColumns[i]);
+      }
+      out << ']';
+    }
+    out << ",\"timing\":";
+    quoted(triggerTimingName(header.timing));
+    if (trigger->currentRole) out << ",\"currentRole\":true";
+    out << ",\"oldRow\":" << trigger->oldRow << ",\"newRow\":" << trigger->newRow
+        << ",\"target\":[";
+    for (std::size_t i = 0; i < header.target.size(); ++i) {
+      if (i) out << ',';
+      quoted(header.target[i]);
+    }
+    out << ']';
+    if (header.ifGuard) out << ",\"ifNotExists\":true";
+    if (header.relativeTrigger) {
+      out << ",\"order\":\"" << (header.order == TriggerOrder::Follows ? "FOLLOWS" : "PRECEDES")
+          << "\",\"relativeTrigger\":";
+      quoted(*header.relativeTrigger);
+    }
+    out << '}';
+  }
   if (c.ast.ifNotExists) out << ",\"ifNotExists\":true";
   if (c.ast.ifNotExistsOrigin)
     out << ",\"ifNotExistsRange\":[" << c.ast.ifNotExistsOrigin->begin << ',' << c.ast.ifNotExistsOrigin->end << ']';
+  if (c.ast.damengEncryption)
+    out << ",\"damengEncryption\":[" << c.ast.damengEncryption->begin << ',' << c.ast.damengEncryption->end << ']';
+  if (c.ast.damengCalculate)
+    out << ",\"damengCalculate\":[" << c.ast.damengCalculate->begin << ',' << c.ast.damengCalculate->end << ']';
+  if (const auto &trigger = c.ast.damengTrigger) {
+    out << ",\"damengTrigger\":{\"timing\":";
+    quoted(triggerTimingName(trigger->timing));
+    out << ",\"rowLevel\":" << (trigger->rowLevel() ? "true" : "false") << ",\"relation\":[";
+    for (std::size_t i = 0; i < trigger->relation.size(); ++i) {
+      if (i) out << ',';
+      quoted(trigger->relation[i]);
+    }
+    out << "],\"events\":[";
+    for (std::size_t i = 0; i < trigger->events.size(); ++i) {
+      if (i) out << ',';
+      quoted(triggerEventName(trigger->events[i]));
+    }
+    out << "],\"updateColumns\":[";
+    for (std::size_t i = 0; i < trigger->updateColumns.size(); ++i) {
+      if (i) out << ',';
+      quoted(trigger->updateColumns[i].name);
+    }
+    out << "],\"oldRow\":" << trigger->oldRow << ",\"newRow\":" << trigger->newRow
+        << ",\"condition\":" << trigger->condition << '}';
+  }
   if (c.ast.comment) {
     out << ",\"comment\":";
     quoted(*c.ast.comment);
@@ -6709,6 +9161,10 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << "],\"mode\":" << int(s.mode);
     if (s.record) out << ",\"record\":true";
+    if (s.sqlServerTableVariable) out << ",\"sqlServerTableVariable\":true";
+    if (s.sqlServerReadOnly) out << ",\"sqlServerReadOnly\":true";
+    if (s.oracleIterandMutable)
+      out << ",\"mutableIterand\":" << (*s.oracleIterandMutable ? "true" : "false");
     if (s.type.anchor != TypeAnchor::None) {
       const bool scalar = s.type.anchor == TypeAnchor::Type;
       out << ",\"typeAnchor\":\"" << (c.ast.dialect == Dialect::MariaDB ? (scalar ? "TYPE OF" : "ROW TYPE OF") :
@@ -6719,7 +9175,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     if (s.oracleRefCursorType) out << ",\"refCursorType\":" << s.oracleRefCursorType;
     if (s.oracleCursorRowType) out << ",\"refCursorRowType\":" << s.oracleCursorRowType;
     if (s.oracleRecordType) out << ",\"oracleRecordType\":" << s.oracleRecordType;
-    if (s.firebirdNotNull) out << ",\"notNull\":true";
+    if (s.oracleCollectionType) out << ",\"oracleCollectionType\":" << s.oracleCollectionType;
+    if (s.firebirdNotNull || s.oracleNotNull) out << ",\"notNull\":true";
     if (s.firebirdCollation) {
       out << ",\"collation\":";
       quoted(*s.firebirdCollation);
@@ -6813,6 +9270,34 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << ']';
   }
+  if (c.ast.oracleCollectionTypes.size() > 1) {
+    out << ",\"oracleCollectionTypes\":[";
+    for (std::size_t id = 1; id < c.ast.oracleCollectionTypes.size(); ++id) {
+      if (id > 1) out << ',';
+      const auto &definition = c.ast.oracleCollectionTypes.at(id);
+      out << "{\"id\":" << id << ",\"scope\":" << definition.scope << ",\"name\":";
+      quoted(definition.name);
+      const auto writeType = [&](std::string_view key, const auto &type) {
+        out << ",\"" << key << "\":[";
+        for (std::size_t i = 0; i < type.name.size(); ++i) {
+          if (i) out << ',';
+          quoted(type.name[i]);
+        }
+        out << ']';
+      };
+      writeType("elementType", definition.element);
+      if (definition.index) writeType("indexType", *definition.index);
+      if (definition.varrayLimit) out << ",\"varrayLimit\":" << *definition.varrayLimit;
+      if (definition.elementNotNull) out << ",\"elementNotNull\":true";
+      if (definition.elementRecord) out << ",\"elementRecord\":" << definition.elementRecord;
+      if (definition.elementCollection) out << ",\"elementCollection\":" << definition.elementCollection;
+      if (definition.elementCursor) out << ",\"elementCursor\":" << definition.elementCursor;
+      if (definition.indexSource) out << ",\"indexTypeSource\":" << definition.indexSource;
+      if (definition.elementSource) out << ",\"elementTypeSource\":" << definition.elementSource;
+      out << '}';
+    }
+    out << ']';
+  }
   const auto runtimeChecks=[&](const char *field,DiagnosticCode code) {
     out << ",\"" << field << "\":[";
     bool comma=false;
@@ -6845,6 +9330,14 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
                   ? "bare" : "parenthesized") << '\"';
     if (n.syntax.blockTarget) out << ",\"blockTarget\":" << n.syntax.blockTarget;
     if (n.syntax.discardRows) out << ",\"discardRows\":true";
+    if (const auto &bulk = n.syntax.oracleForall) {
+      out << ",\"oracleForall\":{\"iteration\":";
+      quoted(bulk->kind == OracleForallKind::Indices ? "INDICES OF" :
+             bulk->kind == OracleForallKind::Values ? "VALUES OF" : "RANGE");
+      out << ",\"collection\":" << bulk->collection << ",\"lower\":" << bulk->lower
+          << ",\"upper\":" << bulk->upper << ",\"saveExceptions\":"
+          << (bulk->saveExceptions ? "true" : "false") << '}';
+    }
     if (n.syntax.queryFor) {
       const auto &loop = *n.syntax.queryFor;
       out << ",\"queryFor\":{\"source\":" << loop.source << ",\"targets\":[";
@@ -6938,6 +9431,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         if (comma) out << ',';
         comma = true;
         out << "{\"mode\":" << int(binding.mode);
+        if (binding.bulkIndex) out << ",\"bulkIndex\":" << binding.bulkIndex;
         if (const auto *target = std::get_if<ProceduralWriteTarget>(&binding.value)) {
           out << ",\"target\":";
           writeTarget(*target);
@@ -7060,13 +9554,50 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       }
       out << ']';
     }
-    if (!n.syntax.rangeBounds.empty()) {
-      out << ",\"reverseFor\":" << (n.syntax.reverseFor ? "true" : "false") << ",\"rangeBounds\":[";
-      for (std::size_t j = 0; j < n.syntax.rangeBounds.size(); ++j) {
-        if (j) out << ',';
-        out << n.syntax.rangeBounds[j];
+    if (!n.syntax.iterationControls.empty()) {
+      const auto &first = n.syntax.iterationControls.front();
+      const bool onlyRanges = std::all_of(n.syntax.iterationControls.begin(), n.syntax.iterationControls.end(),
+          [](const auto &control) { return control.kind == ForIterationKind::Range; });
+      if (onlyRanges) {
+        out << ",\"reverseFor\":" << (first.reverse ? "true" : "false")
+            << ",\"rangeBounds\":[" << first.first << ',' << first.upper;
+        if (first.step) out << ',' << first.step;
+        out << "],\"numericRanges\":[";
+      } else out << ",\"iterationControls\":[";
+      bool comma = false;
+      for (const auto &control : n.syntax.iterationControls) {
+        if (comma) out << ',';
+        comma = true;
+        if (control.kind == ForIterationKind::Range) {
+          out << "{\"lower\":" << control.first << ",\"upper\":" << control.upper
+              << ",\"reverse\":" << (control.reverse ? "true" : "false");
+          if (control.step) out << ",\"step\":" << control.step;
+        } else {
+          out << "{\"value\":" << control.first;
+          if (const auto &source = c.ast.nodes.at(control.first).oracleCursorIteration) {
+            using Kind = OracleCursorIterationKind;
+            const char *name = source->kind == Kind::Query ? "query" :
+                source->kind == Kind::ExplicitCursor ? "cursor" :
+                source->kind == Kind::RefCursor ? "refCursor" : "dynamicQuery";
+            out << ",\"cursorSource\":";
+            quoted(name);
+          }
+          if (control.kind == ForIterationKind::RepeatExpression) out << ",\"repeat\":true";
+          if (const auto clause = forCollectionClause(control.kind); !clause.empty()) {
+            out << ",\"collection\":";
+            quoted(std::string(clause));
+            if (control.reverse) out << ",\"reverse\":true";
+          }
+        }
+        if (control.stoppingPredicate) out << ",\"while\":" << control.stoppingPredicate;
+        if (control.skippingPredicate) out << ",\"when\":" << control.skippingPredicate;
+        out << '}';
       }
       out << ']';
+      if (n.syntax.explicitIterandType) out << ",\"explicitIterandType\":true";
+      if (const auto &second = n.syntax.secondaryIterand)
+        out << ",\"secondaryIterand\":{\"symbol\":" << second->symbol
+            << ",\"explicitType\":" << (second->explicitType ? "true" : "false") << '}';
     }
     if (n.syntax.selectInto) {
       const auto &into = *n.syntax.selectInto;
@@ -7146,6 +9677,9 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     if (n.syntax.oracleRefCursor) out << ",\"refCursorType\":" << n.syntax.oracleRefCursor;
     if (n.syntax.oracleRecord) out << ",\"oracleRecordType\":" << n.syntax.oracleRecord;
+    if (n.syntax.oracleCollection) out << ",\"oracleCollectionType\":" << n.syntax.oracleCollection;
+    if (n.syntax.oracleCollectionIndex) out << ",\"oracleCollectionIndex\":" << n.syntax.oracleCollectionIndex;
+    if (n.syntax.oracleAssignmentTarget) out << ",\"oracleAssignmentTarget\":" << n.syntax.oracleAssignmentTarget;
     if (n.syntax.oracleSubprogram) {
       const auto &local = c.ast.oracleSubprograms.at(n.syntax.oracleSubprogram);
       out << ",\"localSubprogram\":{\"name\":";
@@ -7169,10 +9703,22 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       out << ",\"cursor\":{\"id\":" << use.cursor << ",\"operation\":\"" << operation
           << "\",\"origin\":[" << use.origin.begin << ',' << use.origin.end << ']';
       if (use.variable) out << ",\"variable\":" << use.variable;
+      if (!use.oracleQualifier.empty()) {
+        out << ",\"qualifier\":";
+        quoted(use.oracleQualifier);
+      }
       if (use.openScroll != PgCursorScroll::Default) out << ",\"scroll\":" << static_cast<int>(use.openScroll);
       if (use.movement)
         out << ",\"movement\":{\"direction\":\"" << pgCursorDirectionName(use.movement->direction)
             << "\",\"count\":" << use.movement->count << ",\"all\":" << (use.movement->all ? "true" : "false") << '}';
+      if (const auto &bulk = use.oracleBulkFetch) {
+        out << ",\"bulkCollect\":{\"targets\":[";
+        for (std::size_t i = 0; i < bulk->targets.size(); ++i) {
+          if (i) out << ',';
+          out << bulk->targets[i];
+        }
+        out << "],\"limit\":" << bulk->limit << ",\"origin\":[" << bulk->origin.begin << ',' << bulk->origin.end << "]}";
+      }
       out << ",\"targets\":[";
       for (std::size_t j = 0; j < use.targets.size(); ++j) {
         if (j) out << ',';

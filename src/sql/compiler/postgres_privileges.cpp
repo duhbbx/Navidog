@@ -94,7 +94,7 @@ Statement Parser::privilegeStatement() {
   fail("this dialect has no local privilege statement grammar", DiagnosticCode::UnsupportedSyntax);
 }
 bool PostgreSQLParser::privilegeStatementAhead() const {
-  return context_.options.extension == SqlExtension::None && (at("GRANT") || at("REVOKE"));
+  return usesCoreSqlGrammar(context_.options.extension) && (at("GRANT") || at("REVOKE"));
 }
 
 Statement PostgreSQLParser::privilegeStatement() {

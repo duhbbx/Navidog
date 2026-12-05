@@ -43,3 +43,7 @@ SQL
 case stats-uses-a-select-specification syntax-error UnsupportedVersion version=350 <<SQL
 SHOW STATS FOR (SELECT orderkey FROM orders UNION SELECT 1);
 SQL
+case scalar-array-zip-with-padding valid version=350 <<SQL
+SELECT u.n,u.m,u.pos FROM UNNEST(ARRAY[17,21],ARRAY[6]) WITH ORDINALITY AS u(n,m,pos)
+ORDER BY u.pos;
+SQL

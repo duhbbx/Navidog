@@ -64,7 +64,7 @@ std::optional<SqlType> columnType(const TableDefinition &table, const std::strin
 } // namespace
 
 void validatePostgresConstraints(Compilation &c, const ModelStatement &q, const CatalogSnapshot *catalog) {
-  if (c.dialect != Dialect::PostgreSQL || c.options.extension != SqlExtension::None ||
+  if (c.dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(c.options.extension) ||
       !q.ddl || q.ddl->object != ObjectKind::Table) return;
   const auto &ddl = *q.ddl;
   const auto creating = q.kind == StatementKind::Create;

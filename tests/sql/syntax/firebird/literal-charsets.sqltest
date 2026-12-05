@@ -1,0 +1,56 @@
+case character-set-introducer-in-expression valid version=3.0.13 <<SQL
+SELECT _ASCII X'4E657276656E', _ISO8859_1 X'53E46765', _UTF8 X'53C3A46765',
+       _UTF8 'é', _OCTETS 'ab', _NONE X'5A'
+FROM RDB$DATABASE;
+SQL
+
+case alternative-quoted-introduced-string valid <<SQL
+SELECT _UTF8 q'{hello}' FROM RDB$DATABASE;
+SQL
+
+case charset-on-segmented-bytes valid version=5.0.4 <<SQL
+SELECT _UTF8 X'53 C3' /* body */ 'A4 67 65' FROM RDB$DATABASE;
+SQL
+
+case override-time-zone-literal-charset script-valid version=5.0.4 <<SQL
+SET TIME ZONE _ASCII X'2B30313A3032';
+SELECT CURRENT_TIMESTAMP AT TIME ZONE _UTF8 X'555443' FROM RDB$DATABASE;
+SET TIME ZONE _ASCII 'UTC';
+SQL
+
+case encoded-literal-in-psql routine-valid <<SQL
+EXECUTE BLOCK RETURNS (label VARCHAR(20))
+AS
+BEGIN
+  label = _ASCII X'4E657276656E';
+  SUSPEND;
+END
+SQL
+
+case malformed-firebird-ascii semantic-error InvalidQueryShape <<SQL
+SELECT _ASCII X'FF' FROM RDB$DATABASE;
+SQL
+
+case malformed-firebird-utf8 semantic-error InvalidQueryShape <<SQL
+SELECT _UTF8 X'C328' FROM RDB$DATABASE;
+SQL
+
+case encoded-nul-in-a-valid-firebird-utf8-string valid <<SQL
+SELECT CHAR_LENGTH(_UTF8 X'00'), OCTET_LENGTH(_UTF8 X'00') FROM RDB$DATABASE;
+SQL
+
+case supplementary-characters-with-a-native-introducer valid <<SQL
+SELECT CHAR_LENGTH(_UTF8 X'F09F9880'), CHAR_LENGTH(_UNICODE_FSS X'F09F9880') FROM RDB$DATABASE;
+SQL
+
+case bind-engine-character-set-names-at-execution valid <<SQL
+SELECT _LEGACY_CHARSET 'raw data' FROM RDB$DATABASE;
+SQL
+
+case binary-time-zone-with-nonascii-bytes syntax-error InvalidQueryShape <<SQL
+SET TIME ZONE _OCTETS X'FF';
+SQL
+
+case introducer-alias-name-scope valid <<SQL
+SELECT v._UTF8 FROM (SELECT 1 AS _UTF8 FROM RDB$DATABASE) v;
+SQL

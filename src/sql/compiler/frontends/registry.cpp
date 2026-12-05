@@ -29,7 +29,9 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::H2, "h2", makeParser<H2Parser>},
     {Dialect::Db2, "db2", makeParser<Db2Parser>},
     {Dialect::Firebird, "firebird", makeParser<FirebirdParser>},
-    {Dialect::Trino, "trino", makeParser<TrinoParser>}
+    {Dialect::Trino, "trino", makeParser<TrinoParser>},
+    {Dialect::SparkSql, "sparksql", makeParser<SparkSqlParser>},
+    {Dialect::GoogleSql, "googlesql", makeParser<GoogleSqlParser>}
 };
 
 struct NamedProfile {
@@ -43,6 +45,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"clickhouse", {Dialect::MySQL, SqlExtension::ClickHouse}, nullptr},
     {"cockroachdb", {Dialect::PostgreSQL, SqlExtension::CockroachDb}, makeParser<CockroachParser>},
     {"doris", {Dialect::MySQL, SqlExtension::Doris}, nullptr},
+    {"selectdb", {Dialect::MySQL, SqlExtension::SelectDb}, nullptr},
     {"starrocks", {Dialect::MySQL, SqlExtension::StarRocks}, nullptr},
     {"yugabytedb", {Dialect::PostgreSQL, SqlExtension::YugabyteDb}, makeParser<YugabyteParser>},
     {"oceanbase-mysql", {Dialect::OceanBase, SqlExtension::None}, nullptr},
@@ -53,8 +56,20 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"gaussdb", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
     {"kingbase", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
     {"uxdb", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
-    {"polardb-postgres", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
-    {"polardb-mysql", {Dialect::MySQL, SqlExtension::None}, nullptr}
+    {"polardb-postgres", {Dialect::PostgreSQL, SqlExtension::PolarDbPostgres}, makeParser<PostgreSQLParser>},
+    {"polardb-mysql", {Dialect::MySQL, SqlExtension::PolarDbMySql}, nullptr},
+    {"greatsql", {Dialect::MySQL, SqlExtension::GreatSql}, nullptr},
+    {"dolt", {Dialect::MySQL, SqlExtension::Dolt}, makeParser<DoltParser>},
+    {"timescaledb", {Dialect::PostgreSQL, SqlExtension::TimescaleDb}, makeParser<TimescaleDbParser>},
+    {"turso", {Dialect::SQLite, SqlExtension::Turso}, nullptr},
+    {"cloudflare-d1", {Dialect::SQLite, SqlExtension::CloudflareD1}, makeParser<CloudflareD1Parser>},
+    {"rqlite", {Dialect::SQLite, SqlExtension::Rqlite}, nullptr},
+    {"custom-mysql", {Dialect::MySQL, SqlExtension::None}, nullptr},
+    {"custom-postgres", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
+    {"hive", {Dialect::SparkSql, SqlExtension::Hive}, nullptr},
+    {"databricks-sql", {Dialect::SparkSql, SqlExtension::DatabricksSql}, nullptr},
+    {"bigquery", {Dialect::GoogleSql, SqlExtension::BigQuery}, nullptr},
+    {"spanner", {Dialect::GoogleSql, SqlExtension::Spanner}, nullptr}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

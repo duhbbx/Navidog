@@ -1,0 +1,19 @@
+catalog inventory <<SQL
+CREATE TABLE inventory(id INT PRIMARY KEY, qty INT);
+SQL
+
+case mysql-read-and-bind valid catalog=inventory <<SQL
+SELECT `id`, `qty` FROM inventory WHERE id = ? ORDER BY id LIMIT 10;
+SQL
+
+case skip-locked-8 valid version=8.0 <<SQL
+SELECT id FROM inventory FOR UPDATE SKIP LOCKED;
+SQL
+
+case skip-locked-57 syntax-error UnsupportedVersion version=5.7 <<SQL
+SELECT id FROM inventory FOR UPDATE SKIP LOCKED;
+SQL
+
+case catalog-column-check semantic-error UnknownColumn catalog=inventory <<SQL
+SELECT missing_qty FROM inventory;
+SQL

@@ -1,5 +1,8 @@
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
+#include "navidog/sql/sqlserver_control.hpp"
+#include "firebird_temporal.hpp"
+#include "firebird_numeric.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/firebird_terminator.hpp"
 #include "mysql_online_ddl.hpp"
@@ -175,6 +178,9 @@ std::optional<std::string> convertSequence(ModelProgram &model, ModelStatement &
       return "native sequence bounds differ; specify explicit MINVALUE and MAXVALUE";
     case Kind::Restart:
       return "sequence RESTART depends on existing native sequence state";
+    case Kind::Order:
+    case Kind::NoOrder:
+      return "sequence ordering requires an explicit target allocation policy";
     case Kind::Cache:
       if (source != Dialect::PostgreSQL || exactSignedIntegerLiteral(query, expression) != 1)
         return "sequence preallocation differs between engines; use CACHE 1 on PostgreSQL or NO CACHE/NOCACHE";
@@ -300,6 +306,10 @@ void mapType(BasicTypeSpec<std::vector<std::string>> &type, Dialect source,
             "integer range enforcement requires explicit Oracle constraints");
     type.name = {n};
   } else if (n == "DECIMAL" || n == "NUMERIC" || n == "NUMBER") {
+    if (source == Dialect::Firebird || target == Dialect::Firebird) {
+      issue(errors, type.origin, "Firebird fixed-point types use physical integer ranges; an explicit target domain is required");
+      return;
+    }
     if (type.arguments.size() != 2) {
       issue(errors, type.origin,
             "decimal precision and scale must both be explicit for exact "
@@ -396,6 +406,144 @@ void convertCast(ModelProgram &program,ModelStatement &q,ModelExpression &e,Dial
   }
   e.name=syntax.name;e.nameQuoted=syntax.nameQuoted;e.castType=std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(syntax));
 }
+const char *postgresScalarArrayElement(const SqlType &type) {
+  if (type.arrayDimensions != 1 || type.structured || !type.opaqueName.empty() || type.sqliteAffinity)
+    return nullptr;
+  if (type.family == TypeFamily::Boolean) return "BOOLEAN";
+  if (type.family == TypeFamily::VarBinary && type.flavor.empty()) return "BYTEA";
+  if (type.family != TypeFamily::Integer || type.unsignedInteger != false) return nullptr;
+  if (type.bits == 16) return "SMALLINT";
+  if (type.bits == 32) return "INTEGER";
+  if (type.bits == 64) return "BIGINT";
+  return nullptr;
+}
+struct TrinoUnnestExpressions {
+  std::vector<ModelExpression> &appended;
+  std::size_t nodeLimit;
+  std::set<ExprId> arrayCasts;
+  std::set<ExprId> binaryLiterals;
+};
+bool expandTrinoUnnestRowArray(const ModelStatement &query, const ModelExpression &array,
+                              const StructuredSqlType &row, ModelTrinoUnnest &lowered,
+                              TrinoUnnestExpressions &expressions, std::vector<Diagnostic> &errors) {
+  if (array.kind != ExprKind::ArrayConstructor || array.query || array.operands.empty() ||
+      std::any_of(array.operands.begin(), array.operands.end(), [&](auto id) {
+        const auto &value = query.expressions.at(id);
+        return value.kind != ExprKind::Null &&
+               (value.kind != ExprKind::Row || value.operands.size() != row.fields.size());
+      })) {
+    issue(errors, array.origin, "UNNEST conversion needs a constructed array of explicit ROW or NULL values");
+    return false;
+  }
+  if (query.expressions.size() + expressions.appended.size() + row.fields.size() > expressions.nodeLimit) {
+    errors.push_back({DiagnosticCode::ResourceLimit, array.origin, "ROW array conversion exceeds the target expression limit"});
+    return false;
+  }
+  for (std::size_t column = 0; column < row.fields.size(); ++column) {
+    auto arrayType = row.fields[column];
+    ++arrayType.arrayDimensions;
+    const auto *element = postgresScalarArrayElement(arrayType);
+    if (!element) {
+      issue(errors, array.origin, "ROW array conversion requires Boolean, signed 16/32/64-bit integer or VARBINARY fields");
+      return false;
+    }
+    ModelExpression fieldArray;
+    fieldArray.kind = ExprKind::ArrayConstructor;
+    fieldArray.origin = array.origin;
+    fieldArray.value = "ARRAY";
+    fieldArray.operands.reserve(array.operands.size());
+    for (const auto id : array.operands) {
+      const auto &rowValue = query.expressions.at(id);
+      const auto field = rowValue.kind == ExprKind::Null ? id : rowValue.operands[column];
+      const auto &value = query.expressions.at(field);
+      const auto family = arrayType.family;
+      if (value.kind != ExprKind::Null &&
+          !((family == TypeFamily::Boolean && value.kind == ExprKind::Boolean) ||
+            (family == TypeFamily::VarBinary && value.kind == ExprKind::BinaryLiteral) ||
+            (family == TypeFamily::Integer && exactSignedIntegerLiteral(query, field, false)))) {
+        issue(errors, value.origin, "ROW array conversion requires exact literal fields");
+        return false;
+      }
+      if (value.kind == ExprKind::BinaryLiteral)
+        expressions.binaryLiterals.insert(field);
+      fieldArray.operands.push_back(field);
+    }
+    lowered.syntax.arguments.push_back(static_cast<ExprId>(query.expressions.size() + expressions.appended.size()));
+    lowered.postgresElementTypes.emplace_back(element);
+    expressions.appended.push_back(std::move(fieldArray));
+  }
+  return true;
+}
+enum class TrinoUnnestLowering { Declined, ScalarArrays, RowArrays };
+TrinoUnnestLowering lowerTrinoUnnestToPostgres(const ModelProgram &program, const ModelStatement &query,
+                                             ModelTable &table, TrinoUnnestExpressions &expressions,
+                                             std::vector<Diagnostic> &errors) {
+  const auto &syntax = table.trinoUnnest->syntax;
+  if (table.alias.empty() || table.columnAliases.empty()) {
+    issue(errors, syntax.origin, "UNNEST needs explicit names for every target column, including ordinality");
+    return TrinoUnnestLowering::Declined;
+  }
+  auto lowered = std::make_shared<ModelTrinoUnnest>(*table.trinoUnnest);
+  lowered->syntax.arguments.clear();
+  lowered->postgresElementTypes.clear();
+  auto result = TrinoUnnestLowering::ScalarArrays;
+  for (const auto id : syntax.arguments) {
+    const auto &argument = query.expressions.at(id);
+    const auto &type = program.types.get(argument.sqlType);
+    if (type.arrayDimensions == 1 && type.structured && type.structured->kind == StructuredTypeKind::Row) {
+      if (!expandTrinoUnnestRowArray(query, argument, *type.structured, *lowered, expressions, errors))
+        return TrinoUnnestLowering::Declined;
+      result = TrinoUnnestLowering::RowArrays;
+      continue;
+    }
+    const auto *element = postgresScalarArrayElement(type);
+    if (!element) {
+      issue(errors, argument.origin,
+            "UNNEST conversion requires one-dimensional Boolean, signed 16/32/64-bit integer or VARBINARY arrays");
+      return TrinoUnnestLowering::Declined;
+    }
+    const bool binary = std::string_view(element) == "BYTEA";
+    const auto arrayConstructor = [&](const ModelExpression &array) {
+      if (array.kind != ExprKind::ArrayConstructor || array.query) return false;
+      if (!binary) return true;
+      if (!std::all_of(array.operands.begin(), array.operands.end(), [&](auto child) {
+            const auto kind = query.expressions.at(child).kind;
+            return kind == ExprKind::BinaryLiteral || kind == ExprKind::Null;
+          }))
+        return false;
+      for (const auto child : array.operands)
+        if (query.expressions.at(child).kind == ExprKind::BinaryLiteral)
+          expressions.binaryLiterals.insert(child);
+      return true;
+    };
+    lowered->syntax.arguments.push_back(id);
+    lowered->postgresElementTypes.emplace_back(element);
+    if (arrayConstructor(argument)) continue;
+    if (argument.kind == ExprKind::Cast && argument.value.empty() && argument.castType &&
+        (!binary || (argument.castType->name.size() == 1 && asciiUpper(argument.castType->name.front()) == "VARBINARY" &&
+                     (argument.castType->nameQuoted.empty() || !argument.castType->nameQuoted.front()))) &&
+        argument.operands.size() == 1) {
+      const auto &operand = query.expressions.at(argument.operands.front());
+      if (operand.kind == ExprKind::Null ||
+          ((binary || operand.operands.empty()) && arrayConstructor(operand))) {
+        expressions.arrayCasts.insert(id);
+        continue;
+      }
+    }
+    // PostgreSQL array columns can store several dimensions even with a
+    // declaration of INTEGER[]. Require an expression that constructs a vector.
+    issue(errors, argument.origin, binary ?
+        "VARBINARY UNNEST conversion needs byte literals, NULL elements or a typed empty/NULL array" :
+        "UNNEST conversion needs a constructed array or typed NULL with proven dimensions");
+    return TrinoUnnestLowering::Declined;
+  }
+  if (table.columnAliases.size() != lowered->syntax.arguments.size() + std::size_t(syntax.withOrdinality)) {
+    issue(errors, syntax.origin, "UNNEST needs explicit names for every target column, including ordinality");
+    return TrinoUnnestLowering::Declined;
+  }
+  table.trinoUnnest = std::move(lowered);
+  return result;
+}
 bool statementSeparator(const Token &token) {
   return token.kind == TokenKind::Symbol && token.value == ";";
 }
@@ -459,6 +607,25 @@ std::size_t scriptStatementEnd(Dialect dialect, const std::vector<Token> &tokens
     return *nextBatch;
   return tokens[next].range.end;
 }
+} // namespace
+
+bool sqlServerControlSyntax(const std::vector<Token> &tokens, std::size_t start, std::size_t end,
+                            const LanguageOptions &options) {
+  const auto word = [&](std::size_t i) -> std::string {
+    return i < tokens.size() && tokens[i].range.begin < end && tokens[i].kind == TokenKind::Word
+        ? asciiUpper(tokens[i].value) : std::string{};
+  };
+  for (auto i = start; i < tokens.size() && tokens[i].range.begin < end; ++i) {
+    if ((i & 255u) == 0 && options.shouldStop && options.shouldStop()) throw CompilationAborted{};
+    const auto keyword = word(i);
+    if ((keyword == "CREATE" || keyword == "ALTER") &&
+        isRoutineStart({Dialect::SQLServer, options.extension}, tokens, i)) return false;
+    if (::navidog::sql::detail::sqlServerControlKeyword(keyword, keyword == "IF" && i > start ? word(i - 1) : "",
+        keyword == "IF" || keyword == "BEGIN" ? word(i + 1) : "")) return true;
+  }
+  return false;
+}
+namespace {
 void shift(std::vector<Diagnostic> &diagnostics, std::size_t offset) {
   for (auto &d : diagnostics) {
     d.range.begin += offset;
@@ -520,6 +687,11 @@ struct ScriptLexicalHazards {
     }
     if (const auto &setting = statement.postgresRuntimeSetting) {
       if (setting->action == PgSettingAction::Show || (options.postgresMajor && options.postgresAtLeast(19))) return;
+      if (setting->system) {
+        // A reload can activate pending configuration from outside this script.
+        postgresEscapes |= setting->system->reload.has_value();
+        return;
+      }
       if (setting->form == PgSettingForm::All) {
         postgresEscapes = true;
         return;
@@ -765,6 +937,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
   ScriptContext context(dialect, catalog, names);
   const auto *activeCatalog = &context;
   auto batch = separators.begin();
+  std::size_t scannedBatch = 0;
   for (std::size_t i = 0;
        i < tokens.size() && tokens[i].kind != TokenKind::End;) {
     if (statementSeparator(tokens[i])) {
@@ -795,24 +968,58 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
     const auto recordMacro = [&](const std::optional<OracleSqlMacro> &macro) {
       if (macro) result.oracleSqlMacroAttributes.push_back({macro->origin.begin + begin, macro->origin.end + begin});
     };
-    if (isRoutineStart({dialect, options.extension}, tokens, i)) {
-      ++result.routines;
-      auto routine = compileRoutinePrefix(dialect, normalized.substr(begin),
-                                          options, activeCatalog, context.namesAtStatement(names));
+    const auto recordReturningModifiers = [&](const ModelProgram &model) {
+      for (const auto &query : model.queries)
+        for (const auto &expression : query.expressions)
+          if (expression.kind == ExprKind::OracleReturningColumn)
+            result.oracleReturningModifiers.push_back({begin + expression.origin.begin,
+                                                        begin + expression.origin.begin + expression.value.size()});
+    };
+    const bool routineStart = isRoutineStart({dialect, options.extension}, tokens, i);
+    bool controlBatch = false;
+    if (dialect == Dialect::SQLServer && begin >= scannedBatch) {
+      scannedBatch = batch == separators.end() ? normalized.size() : *batch;
+      if (!routineStart) {
+        try {
+          controlBatch = sqlServerControlSyntax(tokens, i, scannedBatch, options);
+        } catch (const CompilationAborted &) {
+          result.diagnostics.push_back({DiagnosticCode::Stopped, tokens[i].range, "script check stopped"});
+          result.complete = false;
+          break;
+        }
+      }
+    }
+    if (routineStart || controlBatch) {
+      if (controlBatch) ++result.sqlServerControlBatches;
+      else ++result.routines;
+      auto routine = compileRoutinePrefix(dialect, controlBatch ? normalized.substr(begin, scannedBatch - begin)
+                                                               : normalized.substr(begin),
+                                          options, activeCatalog, context.namesAtStatement(names), controlBatch);
+      for (const auto range : routine.sqlServerIdentifiers)
+        result.sqlServerRoutineIdentifiers.push_back({begin + range.begin, begin + range.end});
       recordMacro(routine.ast.oracleSqlMacro);
       if (const auto &package = routine.ast.oraclePackageBody)
         for (const auto &declaration : package->declarations)
           if (const auto *member = std::get_if<OraclePackageMember>(&declaration))
             recordMacro(member->oracleSqlMacro);
+      if (dialect == Dialect::Oracle) {
+        for (const auto &node : routine.ast.nodes)
+          if (node.oracleForall && !node.children.empty()) {
+            const auto &body = routine.ast.nodes.at(node.children.front());
+            result.oracleForallHeaders.push_back({node.origin.begin + begin, body.origin.begin + begin});
+          }
+        if (options.extension == SqlExtension::None)
+          for (const auto &node : routine.model.nodes) recordReturningModifiers(node.code);
+      }
       errors = routine.diagnostics;
       shift(routine.runtimeDiagnostics, begin);
       for (auto &warning : routine.runtimeDiagnostics)
         if (result.runtimeDiagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))
           result.runtimeDiagnostics.push_back(std::move(warning));
-      if (routine.ok())
+      if (routine.ok() && !controlBatch)
         if (auto error = context.observe(routine))
           errors.push_back(*error);
-      end = begin + routine.ast.origin.end;
+      end = controlBatch ? scannedBatch : begin + routine.ast.origin.end;
       if (!routine.ok() && end <= begin) {
         shift(errors, begin);
         result.diagnostics.insert(result.diagnostics.end(), errors.begin(),
@@ -825,6 +1032,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
                                batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
       auto c = compile(dialect, normalized.substr(begin, end - begin), options,
                        activeCatalog, context.namesAtStatement(names));
+      if (dialect == Dialect::Oracle && options.extension == SqlExtension::None) recordReturningModifiers(c->model);
       for (const auto &statement : c->statements)
         if (const auto &package = statement.package)
           for (const auto &member : package->declarations)
@@ -839,7 +1047,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       }
       if (c->ok()) {
         std::vector<Diagnostic> warnings;
-        checkStatementSqlLiterals(*c, warnings);
+        checkStatementSqlLiterals(*c, warnings, activeCatalog);
         shift(warnings, begin);
         for (auto &warning : warnings)
           if (result.runtimeDiagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))
@@ -1314,6 +1522,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   const bool family = sameFamily(source, target);
   const bool oracleSource = source == Dialect::Oracle;
   const auto targetLanguage = conversionTargetLanguage(options);
+  const bool firebirdPrecisionEpochChange = source == Dialect::Firebird && target == source &&
+      featureStatus(source, options.language, SqlFeature::FirebirdExtendedTypes) !=
+          featureStatus(target, targetLanguage, SqlFeature::FirebirdExtendedTypes);
   const bool explicitGrouping =
       featureStatus(target, targetLanguage, SqlFeature::PostgresGroupingQuantifier) == FeatureStatus::Available;
   const bool nativeOracleGroupingAll =
@@ -1471,8 +1682,47 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.db2WriteIsolation->origin, "target has no proven equivalent for Db2 write isolation");
     if (q.db2SetIsolation && source != target)
       issue(errors, q.db2SetIsolation->origin, "target has no proven equivalent for Db2 session isolation or RESET");
+    if (q.db2SetLockTimeout && source != target)
+      issue(errors, q.db2SetLockTimeout->origin, "Db2 lock timeouts require the native session and lock-wait semantics");
+    if (q.firebirdSession) {
+      if (target != Dialect::Firebird)
+        issue(errors, q.firebirdSession->origin, "Firebird session management requires the native attachment semantics");
+      else if (featureStatus(target, targetLanguage, SqlFeature::FirebirdSessionManagement) != FeatureStatus::Available)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.firebirdSession->origin,
+                          "Firebird session management requires Firebird 4 or later"});
+    }
+    if (q.db2Explain && source != target)
+      issue(errors, q.db2Explain->origin, "Db2 EXPLAIN requires the native explain tables and planner semantics");
     if (q.sqlServerSet && source != target)
       issue(errors, q.origin, "SQL Server SET options need native session semantics");
+    if (q.sqlServerExecute && q.sqlServerExecute->resultSets != SqlServerResultSets::Default) {
+      auto &execute = *q.sqlServerExecute;
+      if (target != Dialect::SQLServer)
+        issue(errors, execute.resultSetsOrigin, "EXECUTE RESULT SETS requires SQL Server's runtime result contract");
+      else if (!targetLanguage.sqlServerAtLeast(11))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, execute.resultSetsOrigin,
+                          "EXECUTE RESULT SETS requires a SQL Server 2012 or later target"});
+      else if (execute.resultDefinitions && !options.qualifiers.empty()) {
+        auto definitions = *execute.resultDefinitions;
+        for (auto &definition : definitions) {
+          if (auto *reference = std::get_if<SqlServerResultReference>(&definition.shape)) {
+            mappedName(reference->name, reference->origin);
+          } else if (auto *columns = std::get_if<std::vector<SqlServerResultColumn>>(&definition.shape)) {
+            for (auto &column : *columns) {
+              mappedName(column.type.name, column.type.origin);
+              if (column.type.sqlServerXml) {
+                auto xml = *column.type.sqlServerXml;
+                mappedName(xml.collection, column.type.origin);
+                column.type.sqlServerXml =
+                    std::make_shared<const BasicSqlServerXmlType<std::vector<std::string>>>(std::move(xml));
+              }
+            }
+          }
+        }
+        execute.resultDefinitions =
+            std::make_shared<const std::vector<SqlServerResultDefinition>>(std::move(definitions));
+      }
+    }
     if ((q.sqlServerScalarDeclarations || q.sqlServerScalarAssignment) && source != target)
       issue(errors, q.origin, "SQL Server scalar variables require a target batch or procedural scope");
     if (q.sqlServerAssignsFromSelect() && source != target)
@@ -1491,8 +1741,34 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin, "MySQL LOAD DATA requires explicit file, encoding and duplicate-row mappings");
     if (q.mysqlFileOutput && source != target)
       issue(errors, q.mysqlFileOutput->origin, "MySQL file output requires explicit target path, file and encoding semantics");
+    if (q.mysqlSelectInto && (source != target || targetLanguage.extension != SqlExtension::None))
+      issue(errors, q.mysqlSelectInto->origin,
+            "MySQL SELECT INTO variables require preserving assignment scope and row-count behavior");
+    if (q.mysqlExpressionWrites && !q.mysqlExpressionWrites->empty() &&
+        (source != target || targetLanguage.extension != SqlExtension::None))
+      issue(errors, q.mysqlExpressionWrites->front().origin,
+            "MySQL expression assignments require preserving session state and evaluation order");
     if (q.postgresNotification && source != target)
       issue(errors, q.origin, "PostgreSQL notifications require a native channel and transaction delivery model");
+    if (q.postgresRuntimeSetting && q.postgresRuntimeSetting->system) {
+      const auto &options = *q.postgresRuntimeSetting->system;
+      if (source != target || model.sourceExtension != targetLanguage.extension)
+        issue(errors, options.origin, "ALTER SYSTEM requires the same PostgreSQL product and configuration scope");
+      else if (!targetLanguage.postgresAtLeast(9))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, options.origin,
+                          "ALTER SYSTEM requires PostgreSQL 9.4 or later"});
+      else if ((options.cluster || options.reload || options.force) &&
+               featureStatus(target, targetLanguage, SqlFeature::PolarDbAlterSystemOptions) != FeatureStatus::Available)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, options.origin,
+                          "ALTER SYSTEM options require PolarDB PostgreSQL 15 or later"});
+    }
+    if (q.postgresRuntimeSetting && q.postgresRuntimeSetting->polarPartitionValidation) {
+      const auto status = featureStatus(target, targetLanguage, SqlFeature::PolarDbSkipPartitionConstraintValidation);
+      if (status != FeatureStatus::Available)
+        errors.push_back({status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                                       : DiagnosticCode::UnsupportedSyntax,
+            q.postgresRuntimeSetting->parameterOrigin, "this partition validation parameter requires a compatible PolarDB target"});
+    }
     if (q.postgresRole && source != target)
       issue(errors, q.origin, "PostgreSQL roles require explicit target account, membership and authentication mappings");
     if (q.oracleStorage) {
@@ -1819,7 +2095,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.ddl && q.ddl->mysqlSpecialIndex && source != target)
       issue(errors, q.ddl->mysqlSpecialIndex->origin,
             "FULLTEXT and SPATIAL indexes need an explicit target access method and parser mapping");
-    if (q.postgresExtension && (source != target || targetLanguage.extension != SqlExtension::None))
+    if (q.postgresExtension && (source != target || !usesCoreSqlGrammar(targetLanguage.extension)))
       issue(errors, q.postgresExtension->origin, "PostgreSQL extension changes require native installation and ownership semantics");
     if (q.postgresExtension && q.postgresExtension->member && target == Dialect::PostgreSQL &&
         !targetLanguage.postgresAtLeast(11) &&
@@ -1827,7 +2103,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
          q.postgresExtension->member->kind == PgExtensionMemberKind::Routine))
       errors.push_back({DiagnosticCode::UnsupportedVersion, q.postgresExtension->member->origin,
                         "extension procedure and routine members require PostgreSQL 11 or later"});
-    if (q.ddl && q.ddl->postgresRefresh && (source != target || targetLanguage.extension != SqlExtension::None))
+    if (q.ddl && q.ddl->postgresRefresh && (source != target || !usesCoreSqlGrammar(targetLanguage.extension)))
       issue(errors, q.ddl->postgresRefresh->origin, "materialized view refresh requires matching concurrency and population semantics");
     if (q.mysqlSignal && source != target)
       issue(errors, q.mysqlSignal->origin, "SIGNAL requires an explicit target mapping for SQLSTATE severity and diagnostics");
@@ -1892,6 +2168,22 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                mysqlReplicationInspectionName(inspection.kind, writtenLegacy),
                mysqlReplicationInspectionName(inspection.kind, inspection.legacyReplicationTerminology));
     }
+    if (q.mySqlQueryGroup) {
+      if (source != target || targetLanguage.extension != SqlExtension::None)
+        issue(errors, q.mySqlQueryGroup->origin, q.mySqlQueryGroup->layeredTail
+            ? "parenthesized query tails require an exact target ordering and limit policy"
+            : "nested MySQL WITH clauses require a target scope mapping");
+      else if (q.mySqlQueryGroup->layeredTail &&
+               featureStatus(target, targetLanguage, SqlFeature::MySqlLayeredQueryTail) != FeatureStatus::Available)
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.mySqlQueryGroup->origin,
+                          "defined semantics for layered query tails require MySQL 8.0.31"});
+      else if (!q.mySqlQueryGroup->layeredTail && !targetLanguage.mySqlAtLeast(8, 0, 22))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.mySqlQueryGroup->origin,
+                          "nested WITH on a parenthesized query requires MySQL 8.0.22"});
+    }
+    if (q.setOperation && q.setOperation->mySqlSharedCtes &&
+        (source != target || targetLanguage.extension != SqlExtension::None))
+      issue(errors, q.setOperation->origin, "shared MySQL WITH bindings between set operands require a target scope mapping");
     if (q.setOperation && q.setOperation->kind != SetKind::Union) {
       const auto &set = *q.setOperation;
       if (target == Dialect::MySQL &&
@@ -2148,8 +2440,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (q.cockroachReturningNothing &&
         !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachReturningNothing))
       issue(errors, *q.cockroachReturningNothing, "RETURNING NOTHING needs native CockroachDB write output");
-    if (q.postgresExplain && (model.sourceExtension != SqlExtension::None ||
-                             targetLanguage.extension != SqlExtension::None)) {
+    if (q.postgresExplain && (!usesCoreSqlGrammar(model.sourceExtension) ||
+                             !usesCoreSqlGrammar(targetLanguage.extension))) {
       if (source != target || model.sourceExtension != targetLanguage.extension)
         issue(errors, q.origin, "EXPLAIN requires the original product's plan semantics");
       else if (model.sourceExtension == SqlExtension::YugabyteDb &&
@@ -2319,10 +2611,24 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     if (source != target && q.targetReference && !q.targetReference->sqlServerHints.empty())
       issue(errors, q.targetReference->sqlServerHints.front().origin,
             "SQL Server target hints require native locking and access-path semantics");
+    std::vector<ModelExpression> appended;
+    const auto targetNodeLimit = std::min(options.language.limits.nodes, targetLanguage.limits.nodes);
+    TrinoUnnestExpressions portableUnnest{appended, targetNodeLimit, {}, {}};
     for (auto &t : q.tables) {
-      if (t.trinoUnnest && target != Dialect::Trino)
-        issue(errors, t.trinoUnnest->syntax.origin,
-              "Trino UNNEST requires matching array, map, and ordinality semantics");
+      if (t.trinoUnnest && target != Dialect::Trino) {
+        const auto origin = t.trinoUnnest->syntax.origin;
+        if (target != Dialect::PostgreSQL || !usesCoreSqlGrammar(targetLanguage.extension))
+          issue(errors, origin, "Trino UNNEST requires a target with verified array and ordinality semantics");
+        else if (!targetLanguage.postgresAtLeast(10))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, origin,
+                            "the array zip mapping requires a PostgreSQL 10 or later target profile"});
+        else if (const auto lowering = lowerTrinoUnnestToPostgres(model, q, t, portableUnnest, errors);
+                 lowering != TrinoUnnestLowering::Declined)
+          change(Change::ArrayUnnest, origin, "Trino UNNEST",
+                 lowering == TrinoUnnestLowering::RowArrays ? "one PostgreSQL array per ROW field with positional alignment" :
+                 t.trinoUnnest->syntax.arguments.size() == 1 ? "pg_catalog.unnest with exact element type" :
+                                                               "ROWS FROM with typed arrays and NULL padding");
+      }
       if (t.oracleRowSource && (source != target || model.sourceExtension != targetLanguage.extension ||
                                 !options.qualifiers.empty()))
         issue(errors, t.oracleRowSource->syntax.origin, "Oracle table functions and collections require native row-source semantics");
@@ -2349,7 +2655,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     std::set<ExprId> transferredWindowCalls, transferredWindows;
     const bool postgresOracleWindow = (source == Dialect::PostgreSQL && target == Dialect::Oracle) ||
                                       (source == Dialect::Oracle && target == Dialect::PostgreSQL);
-    if (postgresOracleWindow && model.sourceExtension == SqlExtension::None)
+    if (postgresOracleWindow && usesCoreSqlGrammar(model.sourceExtension))
       for (std::size_t i = 1; i < q.expressions.size(); ++i) {
         auto &window = q.expressions[i];
         if (window.kind != ExprKind::Window || !window.window || window.operands.empty() ||
@@ -2379,7 +2685,6 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           transferredWindows.insert(static_cast<ExprId>(i));
         }
       }
-    std::vector<ModelExpression> appended;
     std::optional<std::vector<bool>> predicateContext;
     const bool postgresComparisonMayBeShadowed = source == Dialect::PostgreSQL && source != target &&
         !postgresCatalogOperatorsFirst(q.context);
@@ -2387,6 +2692,22 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         ((source == Dialect::SQLServer && q.context.sqlServerAnsiNulls != true) ||
          (target == Dialect::SQLServer && targetLanguage.sqlServerAnsiNulls != true));
     for (auto &e : q.expressions) {
+      if (source == Dialect::Firebird && source != target &&
+          ((e.kind == ExprKind::Number && firebirdHexInteger(e.value)) ||
+           model.types.get(e.sqlType).flavor == "firebird-decfloat")) {
+        issue(errors, e.origin, "Firebird hexadecimal sign and DECFLOAT precision require an explicit target mapping");
+        continue;
+      }
+      if (firebirdPrecisionEpochChange &&
+          ((e.kind == ExprKind::Binary && (e.value == "*" || e.value == "/")) ||
+           (e.kind == ExprKind::Call && e.name.size() == 1 && asciiUpper(e.name.front()) == "SUM")) &&
+          std::any_of(e.operands.begin(), e.operands.end(), [&](ExprId operand) {
+            const auto &type = model.types.get(q.expressions.at(operand).sqlType);
+            return isFirebirdExactNumeric(type) && *type.bits >= 64;
+          })) {
+        issue(errors, e.origin, "Firebird 4 changed wide exact arithmetic and SUM result widths; this expression requires explicit version mapping");
+        continue;
+      }
       if (e.kind == ExprKind::Subscript && source != target &&
           (source == Dialect::Firebird || target == Dialect::Firebird))
         issue(errors, e.origin, "Firebird subscripting requires the source array bounds and dimensionality");
@@ -2470,6 +2791,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "COLLATE requires equivalent target collation and coercion rules");
         continue;
       }
+      if (source != target && e.firebirdLiteralCharset) {
+        issue(errors, e.firebirdLiteralCharset->origin,
+              "Firebird character-set introducer requires a verified target encoding and string type");
+        continue;
+      }
       if (e.kind == ExprKind::AtTimeZone) {
         const bool local = e.value == "AT LOCAL";
         const auto feature = e.castType ? SqlFeature::MySqlUtcCast : local ? SqlFeature::AtLocalTimeZone : SqlFeature::AtTimeZone;
@@ -2496,7 +2822,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           }
         }
         if (featureStatus(target, targetLanguage, feature) == FeatureStatus::Available) continue;
-        if (local && source == Dialect::PostgreSQL && model.sourceExtension == SqlExtension::None &&
+        if (local && source == Dialect::PostgreSQL && usesCoreSqlGrammar(model.sourceExtension) &&
             e.operands.size() == 1) {
           const auto &input = model.types.get(q.expressions.at(e.operands.front()).sqlType);
           const auto &result = model.types.get(e.sqlType);
@@ -2561,6 +2887,34 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
       if(source!=target && (e.kind==ExprKind::Interval || e.kind==ExprKind::Extract)) {
         issue(errors,e.origin,"interval / EXTRACT conversion requires an explicit calendar, field, precision and result-type mapping");continue;
+      }
+      if (source == Dialect::Firebird && e.kind == ExprKind::Extract &&
+          (e.value == "TIMEZONE_HOUR" || e.value == "TIMEZONE_MINUTE") &&
+          featureStatus(target, targetLanguage, SqlFeature::AtTimeZone) != FeatureStatus::Available) {
+        errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
+                          "Firebird EXTRACT of a time zone field requires Firebird 4 or later"});
+        continue;
+      }
+      if (source == Dialect::Firebird && target == source && e.kind == ExprKind::TypedLiteral) {
+        const auto &type = model.types.get(e.sqlType);
+        const bool sourceLegacy =
+            featureStatus(source, options.language, SqlFeature::FirebirdExtendedTypes) != FeatureStatus::Available;
+        const bool targetLegacy =
+            featureStatus(target, targetLanguage, SqlFeature::FirebirdExtendedTypes) != FeatureStatus::Available;
+        if (sourceLegacy != targetLegacy &&
+            (type.family == TypeFamily::Date || type.family == TypeFamily::Time || type.family == TypeFamily::Timestamp)) {
+          const auto original = inspectFirebirdTemporalLiteral(type.family, e.value, sourceLegacy);
+          const auto emitted = inspectFirebirdTemporalLiteral(type.family, e.value, targetLegacy);
+          if (original.relative || (!original.zone.empty() && targetLegacy)) {
+            errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin, original.relative
+                ? "relative typed datetime literals require Firebird 3 or earlier"
+                : "zoned temporal literals require Firebird 4 or later"});
+          } else if (!emitted.error.empty() || original.zone != emitted.zone ||
+                     !(original.components == emitted.components)) {
+            issue(errors, e.origin, "Firebird temporal literal spelling changes meaning across Firebird 4");
+          }
+        }
+        continue;
       }
       if(e.kind==ExprKind::TypedLiteral && source!=target) {
         const auto &t=e.castType;
@@ -2634,7 +2988,28 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       }
       if (source != target && e.kind == ExprKind::BinaryLiteral) {
-        issue(errors, e.origin, "binary literal requires a verified target type and encoding");
+        const auto id = static_cast<ExprId>(&e - q.expressions.data());
+        const auto next = q.expressions.size() + appended.size();
+        if (!portableUnnest.binaryLiterals.count(id)) {
+          issue(errors, e.origin, "binary literal requires a verified target type and encoding");
+        } else if (next + 2 > targetNodeLimit) {
+          errors.push_back({DiagnosticCode::ResourceLimit, e.origin, "target expression node limit exceeded"});
+        } else {
+          ModelExpression digits, encoding;
+          digits.kind = encoding.kind = ExprKind::String;
+          digits.type = encoding.type = ValueType::String;
+          digits.origin = encoding.origin = e.origin;
+          digits.value = std::move(e.value);
+          encoding.value = "hex";
+          appended.push_back(std::move(digits));
+          appended.push_back(std::move(encoding));
+          e.kind = ExprKind::Call;
+          e.value.clear();
+          e.name = {"pg_catalog", "decode"};
+          e.nameQuoted = {false, false};
+          e.operands = {static_cast<ExprId>(next), static_cast<ExprId>(next + 1)};
+          change(Change::Type, e.origin, "Trino VARBINARY literal", "pg_catalog.decode with hex encoding");
+        }
         continue;
       }
       if ((e.kind == ExprKind::PostgresCompositeField || e.kind == ExprKind::PostgresCompositeWildcard) &&
@@ -2660,7 +3035,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           if (treatment.mode == WindowNullTreatment::Respect) {
             change(Change::WindowNullTreatment, treatment.origin, "RESPECT NULLS", "default window NULL treatment");
             e.windowNullTreatment.reset();
-          } else if (!postgresOracleWindow || model.sourceExtension != SqlExtension::None) {
+          } else if (!postgresOracleWindow || !usesCoreSqlGrammar(model.sourceExtension)) {
             const auto code = source == target && status == FeatureStatus::RequiresNewerVersion ?
                               DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax;
             errors.push_back({code, treatment.origin, "target would need an exact rewrite to skip NULL window values"});
@@ -2673,7 +3048,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if (position.direction == WindowValuePosition::First) {
           change(Change::WindowValuePosition, position.origin, "FROM FIRST", "default NTH_VALUE direction");
           e.windowValuePosition.reset();
-        } else if (!postgresOracleWindow || model.sourceExtension != SqlExtension::None) {
+        } else if (!postgresOracleWindow || !usesCoreSqlGrammar(model.sourceExtension)) {
           issue(errors, position.origin, "target needs an exact rewrite for NTH_VALUE from the end of the frame");
         }
       }
@@ -2683,7 +3058,19 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
       if(e.kind==ExprKind::Cast && source!=target) {
         const auto before=e.castType?typeSpelling(*e.castType):joinNames(e.name);
-        convertCast(model,q,e,source,target,errors);
+        const auto id = static_cast<ExprId>(&e - q.expressions.data());
+        if (portableUnnest.arrayCasts.count(id)) {
+          auto type = *e.castType;
+          const auto *element = postgresScalarArrayElement(model.types.get(e.sqlType));
+          if (std::string_view(element) == "BYTEA") type.name = {"pg_catalog", "bytea"};
+          else type.name = {element};
+          type.nameQuoted.assign(type.name.size(), false);
+          e.name = type.name;
+          e.nameQuoted = type.nameQuoted;
+          e.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+        } else {
+          convertCast(model,q,e,source,target,errors);
+        }
         change(Change::Type,e.origin,before,e.castType?typeSpelling(*e.castType):joinNames(e.name));
         continue;
       }
@@ -3081,6 +3468,21 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.ddl) {
       auto &d = *q.ddl;
+      if (d.sqlServerMemoryOptimization) {
+        if (target != Dialect::SQLServer)
+          issue(errors, d.sqlServerMemoryOptimization->origin, "SQL Server table type storage requires native In-Memory OLTP semantics");
+        else if (auto version = sqlServerMemoryTypeVersionError(d, targetLanguage))
+          errors.push_back(std::move(*version));
+      }
+      for (const auto &index : d.sqlServerLocalIndexes) {
+        if (target != Dialect::SQLServer)
+          issue(errors, index.origin, "SQL Server local table indexes require native index storage");
+        else if (!targetLanguage.sqlServerAtLeast(12) ||
+                 (index.unique && !targetLanguage.sqlServerAtLeast(13)) ||
+                 (!index.included.empty() && !targetLanguage.sqlServerAtLeast(15)))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, index.origin,
+                            "the target SQL Server version does not support this inline index"});
+      }
       if (d.trino && target != Dialect::Trino)
         issue(errors, q.origin, "Trino table properties, LIKE options, and object security require a native target mapping");
       if (d.object == ObjectKind::Sequence && (source == Dialect::MariaDB || target == Dialect::MariaDB)) {
@@ -3179,7 +3581,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                           "guarded DDL requires an Oracle 19.28 or 23+ conversion target"});
-      if (source == target && target == Dialect::PostgreSQL && model.sourceExtension == SqlExtension::None) {
+      if (source == target && target == Dialect::PostgreSQL && usesCoreSqlGrammar(model.sourceExtension)) {
         const auto checkGeneration = [&](const auto &column) {
           if (!column.generated) return;
           const auto feature = column.stored ? SqlFeature::PostgresStoredGenerated : SqlFeature::PostgresVirtualGenerated;
@@ -3196,6 +3598,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if ((source != target || model.sourceExtension != targetLanguage.extension) &&
             constraint.clustering != PrimaryKeyClustering::Unspecified)
           issue(errors, constraint.origin, "primary key clustering requires an explicit target mapping");
+        else if (source != target && !constraint.sqlServerKeyDescending.empty())
+          issue(errors, constraint.origin, "constraint index ordering requires an explicit target mapping");
         const auto &postgres = constraint.postgres;
         if (!postgres) return;
         if (source != target) {
@@ -3230,6 +3634,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (d.object == ObjectKind::Type &&
           (source != target || model.sourceExtension != targetLanguage.extension))
         issue(errors, q.origin, "user-defined types require an explicit mapping for the target product");
+      if (d.object == ObjectKind::Type && source == Dialect::SQLServer && target == source) {
+        if (q.kind == StatementKind::Create && !targetLanguage.sqlServerAtLeast(10))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                            "user-defined table types require SQL Server 2008 or later"});
+        if (q.kind == StatementKind::Drop && d.ifExists && !targetLanguage.sqlServerAtLeast(13))
+          errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
+                            "DROP TYPE IF EXISTS requires SQL Server 2016 or later"});
+      }
       if (d.postgresTypeAlter && source == target && model.sourceExtension == targetLanguage.extension) {
         if (!options.qualifiers.empty())
           issue(errors, q.origin, "ALTER TYPE qualifier changes require mapping referenced types, collations and destination schemas");
@@ -3298,11 +3710,20 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       mappedName(d.likeTable,q.origin);
       if (d.postgresPartitionLink) {
         auto link = std::make_shared<BasicPgPartitionLink<std::vector<std::string>>>(*d.postgresPartitionLink);
+        if (link->polarSkipConstraintValidation) {
+          const auto status = featureStatus(target, targetLanguage, SqlFeature::PolarDbSkipPartitionConstraintValidation);
+          if (status != FeatureStatus::Available)
+            errors.push_back({status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
+                                                                           : DiagnosticCode::UnsupportedSyntax,
+                *link->polarSkipConstraintValidation, "NOCHECK_CONSTRAINT requires a compatible PolarDB target and validation policy"});
+        }
         mappedName(link->relation, link->relationOrigin);
         d.postgresPartitionLink = std::move(link);
       }
       for (auto &n : d.names)
         mappedName(n,q.origin);
+      for (auto &member : d.oceanBaseTableGroupMembers)
+        mappedName(member.table, member.origin);
       for (auto &r : d.renames) {
         mappedName(r.first,q.origin);
         mappedName(r.second,q.origin);
@@ -3442,7 +3863,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     issue(result.diagnostics, {}, "openGauss conversion across database products or compatibility modes requires explicit semantic mappings");
     return result;
   }
-  if (targetProfile.extension != SqlExtension::None &&
+  if (!usesCoreSqlGrammar(targetProfile.extension) &&
       !openGaussTarget && !damengTarget &&
       !(targetProfile.extension == SqlExtension::PrestoSql && source == Dialect::Trino) &&
       !(targetProfile.extension == SqlExtension::CockroachDb && options.language.extension == targetProfile.extension) &&
@@ -3508,6 +3929,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     std::string generated;
     bool sqlServerBatchClosed=false,insertedSqlServerBatch=false;
     auto batch = separators.begin();
+    std::size_t scannedBatch = 0;
     while (cursor < stream.size() && stream[cursor].kind != TokenKind::End) {
       if (statementSeparator(stream[cursor])) {
         ++cursor;
@@ -3538,29 +3960,37 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         return true;
       };
-      if (isRoutineStart({source, options.language.extension}, stream, cursor)) {
+      const bool routineStart = isRoutineStart({source, options.language.extension}, stream, cursor);
+      bool controlBatch = false;
+      if (source == Dialect::SQLServer && begin >= scannedBatch) {
+        scannedBatch = batch == separators.end() ? normalized.size() : *batch;
+        controlBatch = !routineStart && sqlServerControlSyntax(stream, cursor, scannedBatch, options.language);
+      }
+      if (routineStart || controlBatch) {
         const bool sameProduct = source == target && options.language.extension == targetProfile.extension;
-        if (targetProfile.extension != SqlExtension::None &&
+        if (!usesCoreSqlGrammar(targetProfile.extension) &&
             (!sameProduct || !hasFeatureGrammar(targetProfile, SqlFeature::NativeRoutineEmission))) {
           issue(result.diagnostics, stream[cursor].range,
                 "the target compatibility profile has no verified routine emitter");
           break;
         }
-        auto routine =
-            compileRoutinePrefix(source, normalized.substr(begin),
-                                 options.language, &context, context.namesAtStatement(options.names));
+        const auto sourceNames = context.namesAtStatement(options.names);
+        auto routine = compileRoutinePrefix(source, controlBatch ? normalized.substr(begin, scannedBatch - begin)
+                                                               : normalized.substr(begin),
+                                            options.language, &context, sourceNames, controlBatch);
         if (!routine.ok()) {
           result.diagnostics = routine.diagnostics;
           shift(result.diagnostics, begin);
           break;
         }
-        end = begin + routine.ast.origin.end;
+        end = controlBatch ? scannedBatch : begin + routine.ast.origin.end;
         if (!checkLexicalMode(true)) break;
-        if (auto error = context.observe(routine)) {
-          result.diagnostics.push_back(*error);
-          shift(result.diagnostics, begin);
-          break;
-        }
+        if (!controlBatch)
+          if (auto error = context.observe(routine)) {
+            result.diagnostics.push_back(*error);
+            shift(result.diagnostics, begin);
+            break;
+          }
         auto emitted = emitRoutine(routine.model, target, options);
         if (!emitted.ok()) {
           result.diagnostics = emitted.diagnostics;
@@ -3571,9 +4001,17 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         const bool sqlBody = routine.ast.postgresBody != PostgresRoutineBody::PlPgSql;
         const auto samePostgresTypes = sameProduct &&
             hasFeatureGrammar({source, options.language.extension}, SqlFeature::PostgresUserTypes);
-        const auto *targetCatalog = (sqlBody || routine.ast.oraclePackageBody || samePostgresTypes) &&
-            source == target && options.qualifiers.empty() ? &context : nullptr;
-        auto validated = compileRoutine(target, sql, targetLanguage, targetCatalog, options.names);
+        const bool sameSqlServerTableTypes = sameProduct && source == Dialect::SQLServer &&
+            std::any_of(routine.ast.symbols.begin(), routine.ast.symbols.end(),
+                        [](const auto &symbol) { return symbol.sqlServerTableVariable; });
+        const auto *targetCatalog = (sqlBody || routine.ast.oraclePackageBody || samePostgresTypes ||
+            sameSqlServerTableTypes) && source == target && options.qualifiers.empty() ? &context : nullptr;
+        auto targetNames = options.names;
+        if (sameProduct && source == Dialect::PostgreSQL)
+          targetNames.postgresRoutineNamePolicy = sourceNames.postgresRoutineNamePolicy;
+        auto validated = controlBatch
+            ? compileRoutinePrefix(target, sql, targetLanguage, targetCatalog, std::move(targetNames), true)
+            : compileRoutine(target, sql, targetLanguage, targetCatalog, std::move(targetNames));
         if (!validated.ok()) {
           result.diagnostics = validated.diagnostics;
           for (auto &d : result.diagnostics) {
@@ -3602,7 +4040,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           sql = mysqlClientDefinition(std::move(sql));
         } else if (target == Dialect::Firebird) {
           sql = firebirdClientDefinition(std::move(sql));
-        } else if (target == Dialect::SQLServer) {
+        } else if (target == Dialect::SQLServer && !controlBatch) {
           sql += "\nGO";
           needsSqlServerBatch=true;
           closesSqlServerBatch=true;

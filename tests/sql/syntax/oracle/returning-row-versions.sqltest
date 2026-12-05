@@ -1,0 +1,163 @@
+catalog versioned <<DDL
+CREATE TABLE inventory (id NUMBER PRIMARY KEY, qty NUMBER NOT NULL, caption VARCHAR2(30));
+CREATE TABLE delivery (id NUMBER PRIMARY KEY, shipped_qty NUMBER NOT NULL);
+CREATE TABLE word_columns (id NUMBER PRIMARY KEY, old NUMBER, new NUMBER);
+CREATE TABLE DUAL (dummy VARCHAR2(1));
+DDL
+
+case oracle-update-returning-prior-and-current-values valid version=23 catalog=versioned <<SQL
+UPDATE inventory t SET qty=t.qty+1 WHERE id=1 RETURNING OLD t.qty, NEW t.qty INTO :before_value, :after_value;
+SQL
+
+case oracle-update-returning-delta-and-aggregate valid version=23 catalog=versioned <<SQL
+UPDATE inventory SET qty=qty+1 RETURNING SUM(NEW qty-OLD qty) INTO :delta;
+SQL
+
+case oracle-update-returning-expression-precedence valid version=23 catalog=versioned <<SQL
+UPDATE inventory SET qty=qty+2 RETURNING (NEW qty + OLD qty) * 2 INTO :total;
+SQL
+
+case oracle-update-returning-subquery-can-reference-prior-values valid version=23 catalog=versioned <<SQL
+UPDATE inventory t SET qty=qty+1 WHERE id=1 RETURNING (SELECT OLD t.qty FROM DUAL) INTO :prior_qty;
+SQL
+
+case oracle-insert-returning-old-is-absent valid version=23 catalog=versioned <<SQL
+INSERT INTO inventory VALUES (1,10,'first') RETURNING OLD qty, NEW qty INTO :before_value, :after_value;
+SQL
+
+case oracle-delete-returning-new-is-absent valid version=23 catalog=versioned <<SQL
+DELETE FROM inventory WHERE id=1 RETURN OLD qty, NEW qty INTO :before_value, :after_value;
+SQL
+
+case oracle-update-from-returning-source-column valid version=23 catalog=versioned <<SQL
+UPDATE inventory t SET qty=d.shipped_qty FROM delivery d WHERE t.id=d.id
+RETURNING OLD d.shipped_qty, NEW t.qty INTO :source_qty, :target_qty;
+SQL
+
+case oracle-merge-returning-target-row valid version=23 catalog=versioned <<SQL
+MERGE INTO inventory t USING delivery d ON (t.id=d.id)
+WHEN MATCHED THEN UPDATE SET t.qty=d.shipped_qty
+WHEN NOT MATCHED THEN INSERT (id,qty,caption) VALUES(d.id,d.shipped_qty,'new')
+RETURNING OLD t.qty, NEW t.qty INTO :prior_qty, :current_qty;
+SQL
+
+case oracle-merge-returning-unqualified-target-column valid version=23 catalog=versioned <<SQL
+MERGE INTO inventory t USING inventory s ON (t.id=s.id)
+WHEN MATCHED THEN UPDATE SET t.qty=s.qty+1
+RETURN qty INTO :after_value;
+SQL
+
+case oracle-merge-returning-aggregate-update-only valid version=23 catalog=versioned <<SQL
+MERGE INTO inventory t USING delivery d ON (t.id=d.id)
+WHEN MATCHED THEN UPDATE SET t.qty=d.shipped_qty
+RETURNING SUM(OLD t.qty), SUM(NEW t.qty) INTO :old_total, :new_total;
+SQL
+
+case oracle-merge-returning-bulk-record-collection routine-valid version=23 catalog=versioned <<SQL
+DECLARE
+  TYPE qty_change_t IS RECORD (old_qty NUMBER, new_qty NUMBER);
+  TYPE changes_t IS TABLE OF qty_change_t;
+  changes changes_t;
+BEGIN
+  MERGE INTO inventory t USING delivery d ON (t.id=d.id)
+    WHEN MATCHED THEN UPDATE SET t.qty=d.shipped_qty
+    WHEN NOT MATCHED THEN INSERT (id,qty,caption) VALUES(d.id,d.shipped_qty,'new')
+    RETURNING OLD t.qty, NEW t.qty BULK COLLECT INTO changes;
+END;
+/
+SQL
+
+case oracle-merge-forall-returning-bulk routine-valid version=23 catalog=versioned <<SQL
+DECLARE
+  TYPE nums_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  remaining nums_t;
+  ids nums_t;
+BEGIN
+  ids(1) := 1;
+  FORALL i IN 1..1
+    MERGE INTO inventory t USING (SELECT ids(i) AS id FROM dual) s ON (t.id=s.id)
+    WHEN MATCHED THEN UPDATE SET t.qty=t.qty+1
+    RETURNING NEW qty BULK COLLECT INTO remaining;
+END;
+/
+SQL
+
+case oracle-returning-row-value-keyword-as-table-qualifier valid version=23 catalog=versioned <<SQL
+UPDATE inventory old SET qty=qty+1 RETURNING old.qty, OLD old.qty INTO :after_value, :before_value;
+SQL
+
+case oracle-returning-row-value-keyword-quoted-column valid version=23 catalog=versioned <<SQL
+UPDATE word_columns SET old=old+1 RETURNING "OLD", NEW "NEW" INTO :left_value, :right_value;
+SQL
+
+case oracle-returning-row-identity-keeps-qualifier valid version=23 catalog=versioned <<SQL
+UPDATE inventory t SET qty=qty+1 WHERE id=1 RETURNING OLD t.ROWID, NEW ROWID INTO :prior_id, :current_id;
+SQL
+
+case oracle-returning-version-does-not-bind-sequence semantic-error InvalidQueryShape version=23 catalog=versioned <<SQL
+UPDATE inventory SET qty=qty+1 RETURNING OLD shipping_seq.NEXTVAL INTO :sequence_number;
+SQL
+
+case oracle-returning-old-identifier-with-version-before-23 valid version=19 catalog=versioned <<SQL
+UPDATE word_columns SET old=old+1 RETURNING old,new INTO :left_value, :right_value;
+SQL
+
+case oracle-old-is-an-ordinary-column-outside-returning valid version=23 catalog=versioned <<SQL
+SELECT old AS previous_value, new AS current_value FROM word_columns;
+SQL
+
+case oracle-update-returning-prior-value-requires-23 syntax-error UnsupportedVersion version=21 catalog=versioned <<SQL
+UPDATE inventory SET qty=qty+1 RETURNING OLD qty INTO :prior_qty;
+SQL
+
+case oracle-merge-returning-requires-23 syntax-error UnsupportedVersion version=21 catalog=versioned <<SQL
+MERGE INTO inventory t USING delivery d ON (t.id=d.id)
+WHEN MATCHED THEN UPDATE SET t.qty=d.shipped_qty
+RETURNING qty INTO :after_value;
+SQL
+
+case oracle-returning-old-requires-column-name syntax-error ExpectedToken version=23 catalog=versioned <<SQL
+UPDATE inventory SET qty=qty+1 RETURNING OLD(qty) INTO :before_value;
+SQL
+
+case oracle-returning-row-version-cannot-bind-local-without-column routine-error UnknownColumn version=23 catalog=versioned <<SQL
+DECLARE
+  local_only NUMBER := 1;
+  prior_value NUMBER;
+BEGIN
+  UPDATE inventory SET qty=qty+1 RETURNING OLD local_only INTO prior_value;
+END;
+/
+SQL
+
+case oracle-returning-row-version-binds-column-before-local routine-valid version=23 catalog=versioned <<SQL
+DECLARE
+  qty NUMBER := 100;
+BEGIN
+  UPDATE inventory SET qty=qty+1 RETURNING OLD qty INTO qty;
+END;
+/
+SQL
+
+case oracle-merge-returning-source-column-is-out-of-scope semantic-error UnknownColumn version=23 catalog=versioned <<SQL
+MERGE INTO inventory t USING delivery d ON (t.id=d.id)
+WHEN MATCHED THEN UPDATE SET t.qty=d.shipped_qty
+RETURNING d.shipped_qty INTO :source_qty;
+SQL
+
+case oracle-merge-returning-delete-branch-unavailable unsupported version=23 catalog=versioned <<SQL
+MERGE INTO inventory t USING delivery d ON (t.id=d.id)
+WHEN MATCHED THEN UPDATE SET t.qty=d.shipped_qty DELETE WHERE t.qty=0
+RETURNING NEW t.qty INTO :after_value;
+SQL
+
+case oracle-merge-with-insert-branch-rejects-returning-aggregate semantic-error InvalidQueryShape version=23 catalog=versioned <<SQL
+MERGE INTO inventory t USING delivery d ON (t.id=d.id)
+WHEN MATCHED THEN UPDATE SET t.qty=d.shipped_qty
+WHEN NOT MATCHED THEN INSERT (id,qty,caption) VALUES(d.id,d.shipped_qty,'new')
+RETURNING SUM(NEW t.qty) INTO :total;
+SQL
+
+case oracle-returning-row-version-keeps-single-group-rules semantic-error InvalidQueryShape version=23 catalog=versioned <<SQL
+UPDATE inventory SET qty=qty+1 RETURNING SUM(OLD qty)+NEW qty INTO :total;
+SQL

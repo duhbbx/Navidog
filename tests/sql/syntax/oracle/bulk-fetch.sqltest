@@ -1,0 +1,296 @@
+catalog batch <<DDL
+CREATE TABLE inventory (id NUMBER PRIMARY KEY, qty NUMBER, caption VARCHAR2(30));
+CREATE TABLE DUAL (dummy VARCHAR2(1));
+DDL
+
+case oracle-fetch-bulk-scalar-collection-no-limit routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  selected ids_t;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected;
+  CLOSE items;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-explicit-cursor-argument-and-variable-limit routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+  batch_size PLS_INTEGER := 2;
+  CURSOR items(min_qty NUMBER) IS SELECT id FROM inventory WHERE qty>=min_qty ORDER BY id;
+BEGIN
+  OPEN items(min_qty=>10);
+  FETCH items BULK COLLECT INTO selected LIMIT batch_size + 1;
+  CLOSE items;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-with-fractional-numeric-limit routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected LIMIT 1.6;
+  CLOSE items;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-into-parallel-collections routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  TYPE captions_t IS TABLE OF VARCHAR2(30);
+  selected ids_t;
+  captions captions_t;
+  CURSOR items IS SELECT id,caption FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected,captions LIMIT TRUNC(2.5);
+  CLOSE items;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-collection-of-records routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE row_t IS RECORD (id NUMBER, label VARCHAR2(30));
+  TYPE rows_t IS TABLE OF row_t INDEX BY PLS_INTEGER;
+  selected rows_t;
+  CURSOR items IS SELECT id,caption FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected LIMIT 2;
+  DBMS_OUTPUT.PUT_LINE(selected(1).label);
+  CLOSE items;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-record-of-collection-fields routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  TYPE captions_t IS TABLE OF VARCHAR2(30);
+  TYPE output_t IS RECORD (ids ids_t, captions captions_t);
+  selected output_t;
+  CURSOR items IS SELECT id,caption FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected LIMIT 2;
+  CLOSE items;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-record-collection-member routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE output_t IS RECORD (ids ids_t);
+  TYPE outputs_t IS TABLE OF output_t INDEX BY PLS_INTEGER;
+  selected outputs_t;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected(1).ids LIMIT 2;
+  CLOSE items;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-contextual-collection-and-field-identifiers routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE output_t IS RECORD (rows ids_t);
+  TYPE outputs_t IS TABLE OF output_t INDEX BY PLS_INTEGER;
+  stored outputs_t;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO stored(1).rows LIMIT 2;
+  DBMS_OUTPUT.PUT_LINE(stored(1).rows(2));
+  CLOSE items;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-nested-collection-element routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE row_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE grid_t IS TABLE OF row_t INDEX BY PLS_INTEGER;
+  selected grid_t;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected(1) LIMIT 2;
+  CLOSE items;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-strong-ref-cursor-rowtype routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE item_cursor_t IS REF CURSOR RETURN inventory%ROWTYPE;
+  TYPE rows_t IS TABLE OF inventory%ROWTYPE;
+  results rows_t;
+  items item_cursor_t;
+BEGIN
+  OPEN items FOR SELECT * FROM inventory ORDER BY id;
+  FETCH items BULK COLLECT INTO results LIMIT 2;
+  CLOSE items;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-weak-ref-cursor-dynamic-query routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+  items SYS_REFCURSOR;
+BEGIN
+  OPEN items FOR 'SELECT id FROM inventory ORDER BY id';
+  FETCH items BULK COLLECT INTO selected LIMIT 2;
+  CLOSE items;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-cursor-lifecycle-is-checked-at-runtime routine-valid version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  FETCH items BULK COLLECT INTO selected LIMIT 2;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-cannot-target-scalar routine-error InvalidQueryShape version=19 catalog=batch <<SQL
+DECLARE
+  selected NUMBER;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-cannot-target-string-index routine-error InvalidQueryShape version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER INDEX BY VARCHAR2(16);
+  selected ids_t;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected LIMIT 3;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-requires-writable-collection routine-error InvalidQueryShape version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  PROCEDURE read_items(selected IN ids_t) IS
+    CURSOR items IS SELECT id FROM inventory;
+  BEGIN
+    OPEN items;
+    FETCH items BULK COLLECT INTO selected LIMIT 2;
+  END;
+BEGIN
+  NULL;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-explicit-cursor-known-width-mismatch routine-error InvalidQueryShape version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+  CURSOR items IS SELECT id,qty FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-strong-ref-cursor-known-width-mismatch routine-error InvalidQueryShape version=19 catalog=batch <<SQL
+DECLARE
+  TYPE row_t IS RECORD (id NUMBER, qty NUMBER);
+  TYPE item_cursor_t IS REF CURSOR RETURN row_t;
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+  items item_cursor_t;
+BEGIN
+  OPEN items FOR SELECT id,qty FROM inventory;
+  FETCH items BULK COLLECT INTO selected;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-limit-rejects-string-literal routine-error InvalidQueryShape version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected LIMIT '2';
+END;
+/
+SQL
+
+case oracle-fetch-bulk-limit-rejects-string-variable routine-error InvalidQueryShape version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+  batch_size VARCHAR2(10) := '2';
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected LIMIT batch_size;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-limit-rejects-null routine-error InvalidQueryShape version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected LIMIT NULL;
+END;
+/
+SQL
+
+case oracle-fetch-bulk-limit-rejects-collection routine-error InvalidQueryShape version=19 catalog=batch <<SQL
+DECLARE
+  TYPE ids_t IS TABLE OF NUMBER;
+  selected ids_t;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items BULK COLLECT INTO selected LIMIT selected;
+END;
+/
+SQL
+
+case oracle-fetch-scalar-cannot-have-limit routine-error version=19 catalog=batch <<SQL
+DECLARE
+  selected NUMBER;
+  CURSOR items IS SELECT id FROM inventory;
+BEGIN
+  OPEN items;
+  FETCH items INTO selected LIMIT 2;
+END;
+/
+SQL

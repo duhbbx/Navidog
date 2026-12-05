@@ -82,11 +82,17 @@ struct ScriptContext::Impl {
     bool unknown = false;
   };
   PgPathState pgSessionPath, pgEffectivePath;
+  LocalNamePolicy pgDefaultRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
+  LocalNamePolicy pgSessionRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
+  LocalNamePolicy pgEffectiveRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
+  std::optional<bool> polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation;
   bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
     std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits, duckDbMacroEdits;
     std::size_t routines, bytes, cursorGeneration;
     PgPathState pgSessionPath, pgEffectivePath;
+    LocalNamePolicy pgSessionRoutinePolicy, pgEffectiveRoutinePolicy;
+    std::optional<bool> polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation;
     bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited;
   };
   struct Savepoint {
@@ -147,7 +153,9 @@ struct ScriptContext::Impl {
     return {relationUndo.size(), objectUndo.size(), pgSchemaUndo.size(), pgRoutineSchemaUndo.size(),
             pgForeignImportUndo.size(), duckDbMacroUndo.size(),
             routines.size(), bytes, cursorGeneration,
-            pgSessionPath, pgEffectivePath, pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
+            pgSessionPath, pgEffectivePath, pgSessionRoutinePolicy, pgEffectiveRoutinePolicy,
+            polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation,
+            pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
   }
   void begin(bool fromSavepoint = false) {
     if (!transactionStart) {
@@ -171,6 +179,10 @@ struct ScriptContext::Impl {
     bytes = state.bytes;
     pgSessionPath = std::move(state.pgSessionPath);
     pgEffectivePath = std::move(state.pgEffectivePath);
+    pgSessionRoutinePolicy = state.pgSessionRoutinePolicy;
+    pgEffectiveRoutinePolicy = state.pgEffectiveRoutinePolicy;
+    polarSessionSkipPartitionValidation = state.polarSessionSkipPartitionValidation;
+    polarEffectiveSkipPartitionValidation = state.polarEffectiveSkipPartitionValidation;
     pgSessionPrincipalUnknown = state.pgSessionPrincipalUnknown;
     pgEffectivePrincipalUnknown = state.pgEffectivePrincipalUnknown;
     inherited = state.inherited;
@@ -189,6 +201,8 @@ struct ScriptContext::Impl {
   }
   void finish() {
     pgEffectivePath = pgSessionPath;
+    pgEffectiveRoutinePolicy = pgSessionRoutinePolicy;
+    polarEffectiveSkipPartitionValidation = polarSessionSkipPartitionValidation;
     pgEffectivePrincipalUnknown = pgSessionPrincipalUnknown;
     transactionStart.reset();
     savepoints.clear();
@@ -675,11 +689,17 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->names = parent->namesAtStatement(std::move(d->names));
   if (dialect == Dialect::PostgreSQL) {
-    if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
+    d->pgDefaultRoutinePolicy = d->names.postgresRoutineNamePolicy;
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base)) {
       d->names.cockroachTransactionTimestamp = parent->namesAtStatement({}).cockroachTransactionTimestamp;
-  }
-  if (dialect == Dialect::PostgreSQL)
+      d->pgDefaultRoutinePolicy = parent->d->pgDefaultRoutinePolicy;
+      d->names.postgresRoutineNamePolicy = parent->d->pgEffectiveRoutinePolicy;
+      d->names.polarSkipPartitionValidation = parent->d->polarEffectiveSkipPartitionValidation;
+    }
+    d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy = d->names.postgresRoutineNamePolicy;
+    d->polarSessionSkipPartitionValidation = d->polarEffectiveSkipPartitionValidation = d->names.polarSkipPartitionValidation;
     d->pgSessionPath = d->pgEffectivePath = {d->names.postgresSearchPath, d->names.postgresSearchPathUnknown};
+  }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive =
       base ? base->relationNameEquals("A", "a")
@@ -705,6 +725,10 @@ void ScriptContext::invalidate() {
   d->trinoSchema.reset();
   d->names.trinoRoutinePath.reset();
   d->names.damengIdentityInsert.reset();
+  d->names.firebirdDecFloat = {};
+  d->names.firebirdTimeZone.reset();
+  d->polarSessionSkipPartitionValidation.reset();
+  d->polarEffectiveSkipPartitionValidation.reset();
   d->oracleGroupByPosition.reset();
   d->oracleTablespaces.clear();
   d->names.tiDbReadContext = TiDbReadContext::Current;
@@ -715,6 +739,7 @@ void ScriptContext::invalidate() {
     d->names.schema.clear();
     d->names.db2SchemaUnknown = true;
     d->names.db2SessionIsolation.reset();
+    d->names.db2LockTimeoutSeconds.reset();
     d->names.db2RoutinePath.reset();
   }
 }
@@ -744,6 +769,8 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->dialect == Dialect::TiDB) result.tiDbReadContext = d->names.tiDbReadContext;
   if (d->dialect == Dialect::PostgreSQL) {
     result.cockroachTransactionTimestamp = d->names.cockroachTransactionTimestamp;
+    result.postgresRoutineNamePolicy = d->pgEffectiveRoutinePolicy;
+    result.polarSkipPartitionValidation = d->polarEffectiveSkipPartitionValidation;
     result.postgresSearchPath = d->pgEffectivePath.entries;
     result.postgresSearchPathUnknown = d->pgEffectivePath.unknown ||
         (d->pgEffectivePrincipalUnknown && !result.postgresSearchPath);
@@ -770,7 +797,12 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
     result.schema = d->names.schema;
     result.db2SchemaUnknown = d->names.db2SchemaUnknown;
     result.db2SessionIsolation = d->names.db2SessionIsolation;
+    result.db2LockTimeoutSeconds = d->names.db2LockTimeoutSeconds;
     result.db2RoutinePath = d->names.db2RoutinePath;
+  }
+  if (d->dialect == Dialect::Firebird) {
+    result.firebirdDecFloat = d->names.firebirdDecFloat;
+    result.firebirdTimeZone = d->names.firebirdTimeZone;
   }
   if (d->dialect == Dialect::SQLServer) {
     result.sqlServerTables = d->names.sqlServerTables;
@@ -987,6 +1019,21 @@ std::optional<SqlType> ScriptContext::findMariaDbSequenceType(const NameResoluti
     return found->second && !found->second->detail.empty() ?
         catalogTypeFromText(Dialect::MariaDB, found->second->detail) : std::nullopt;
   return d->baseCurrent() ? d->base->findMariaDbSequenceType(ctx, name) : std::nullopt;
+}
+std::optional<CatalogObjectDefinition> ScriptContext::findSqlServerType(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  if (ctx.dialect != Dialect::SQLServer || name.empty() || name.size() > 2) return {};
+  const auto find = [&](const std::string &owner) -> std::optional<CatalogObjectDefinition> {
+    const std::vector<std::string> qualified{owner, name.back()};
+    const auto key = d->objectKey(CatalogObjectKind::Type, ctx, qualified, {});
+    const auto entry = d->objects.find(key);
+    if (entry != d->objects.end()) return entry->second;
+    return d->baseCurrent() ? d->base->findSqlServerType(ctx, qualified) : std::nullopt;
+  };
+  if (name.size() == 2) return find(name.front());
+  if (!ctx.schema.empty() && !relationNameEquals(ctx.schema, "dbo"))
+    if (auto type = find(ctx.schema)) return type;
+  return find("dbo");
 }
 std::optional<CatalogObjectDefinition> ScriptContext::findPostgresType(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
@@ -2086,12 +2133,14 @@ ScriptContext::declareRoutine(const std::vector<std::string> &name,
 }
 std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routine) {
   const auto &ast = routine.ast;
-  if (ast.oraclePackageBody || ast.mysqlEvent || (ast.firebirdModule && ast.firebirdModule->trigger)) {
-    if (ast.oraclePackageBody) d->oracleTransaction = Impl::OracleTransaction::Current;
+  if (ast.oraclePackageBody || ast.mysqlEvent || ast.mySqlTrigger || ast.damengTrigger ||
+      (ast.firebirdModule && ast.firebirdModule->trigger)) {
+    if (ast.oraclePackageBody || ast.damengTrigger) d->oracleTransaction = Impl::OracleTransaction::Current;
     return {};
   }
   if (!ast.anonymousBlock) {
-    auto result = declareRoutine(ast.name, routineSignature(ast), ast.origin, ast.ifNotExists);
+    auto result = declareRoutine(ast.name, routineSignature(ast), ast.origin,
+                                 ast.ifNotExists && ast.action != RoutineDefinitionAction::CreateOrReplace);
     if (!result && d->dialect == Dialect::Oracle)
       d->oracleTransaction = Impl::OracleTransaction::Current;
     return result;
@@ -2100,9 +2149,20 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
   for (const auto &node : routine.model.nodes) {
     if (node.syntax.dynamicSqlArguments || node.syntax.oracleDynamicSql || node.syntax.firebirdDynamicSql ||
         std::any_of(node.code.queries.begin(), node.code.queries.end(),
-                    [](const auto &query) { return query.kind == StatementKind::Call; })) {
+                    [](const auto &query) {
+                      return query.kind == StatementKind::Call ||
+                          (query.firebirdSession && std::holds_alternative<FirebirdSessionReset>(query.firebirdSession->action));
+                    })) {
       invalidate();
       return {};
+    }
+    for (const auto &query : node.code.queries) {
+      if (!query.firebirdSession) continue;
+      // Runtime control flow can select a different setting.
+      if (std::holds_alternative<FirebirdTimeZoneSetting>(query.firebirdSession->action))
+        d->names.firebirdTimeZone.reset();
+      else
+        d->names.firebirdDecFloat = {};
     }
   }
   return {};
@@ -2140,13 +2200,21 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       d->postgresNotificationChannels.insert(*channel);
     return {};
   }
+  const auto rememberUserVariable = [&](const std::string &spelling) {
+    if (d->mysqlUserVariables.size() >= 2048 || spelling.size() > 4 * 64 + 3) return;
+    const auto name = mySqlUserVariableName(spelling);
+    if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), spelling);
+  };
+  if (q.mysqlExpressionWrites && (!q.mysqlExplain || q.mysqlExplain->analyze))
+    for (const auto &write : *q.mysqlExpressionWrites) {
+      if (d->mysqlUserVariables.size() >= 2048) break;
+      rememberUserVariable(write.userVariable);
+    }
   if (const auto &targets = q.mysqlSetTargets) {
     for (const auto &target : *targets) {
       if (d->mysqlUserVariables.size() >= 2048) break;
-      if (target.kind != MySqlSetTargetKind::UserVariable || target.name.size() != 1 ||
-          target.name.front().size() > 4 * 64 + 3) continue;
-      const auto name = mySqlUserVariableName(target.name.front());
-      if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), target.name.front());
+      if (target.kind == MySqlSetTargetKind::UserVariable && target.name.size() == 1)
+        rememberUserVariable(target.name.front());
     }
     return {};
   }
@@ -2154,9 +2222,15 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (load->inputFields)
       for (const auto &field : *load->inputFields) {
         if (d->mysqlUserVariables.size() >= 2048) break;
-        const auto name = mySqlUserVariableName(field.userVariable);
-        if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), field.userVariable);
+        rememberUserVariable(field.userVariable);
       }
+    return {};
+  }
+  if (const auto &into = q.mysqlSelectInto) {
+    for (const auto &target : into->targets) {
+      if (d->mysqlUserVariables.size() >= 2048) break;
+      if (target.userVariable) rememberUserVariable(target.name);
+    }
     return {};
   }
   if (const auto &setting = q.postgresSearchPath) {
@@ -2169,10 +2243,28 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return {};
   }
   if (const auto &setting = q.postgresRuntimeSetting) {
+    if (setting->system) {
+      if (d->transactionStart)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, setting->system->origin,
+                          "ALTER SYSTEM cannot run inside a PostgreSQL transaction block"};
+      return {}; // Persisted settings do not replace explicit session settings.
+    }
     const bool local = setting->action == PgSettingAction::SetLocal;
     if (setting->action == PgSettingAction::Show || (local && !d->transactionStart)) return {};
-    if (setting->action == PgSettingAction::Reset && setting->form == PgSettingForm::All)
+    if (setting->action == PgSettingAction::Reset && setting->form == PgSettingForm::All) {
       d->pgSessionPath = d->pgEffectivePath = Impl::PgPathState{{}, true};
+      d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy = d->pgDefaultRoutinePolicy;
+      d->polarSessionSkipPartitionValidation.reset();
+      d->polarEffectiveSkipPartitionValidation.reset();
+    }
+    if (const auto &policy = setting->routineNamePolicy) {
+      d->pgEffectiveRoutinePolicy = policy->value.value_or(d->pgDefaultRoutinePolicy);
+      if (!local) d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy;
+    }
+    if (const auto &policy = setting->polarPartitionValidation) {
+      d->polarEffectiveSkipPartitionValidation = policy->skip;
+      if (!local) d->polarSessionSkipPartitionValidation = policy->skip;
+    }
     if (setting->parameter.size() == 1) {
       const auto parameter = asciiUpper(setting->parameter.front());
       if (parameter == "ROLE" || parameter == "SESSION_AUTHORIZATION") {
@@ -2209,6 +2301,22 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   }
   if (q.db2SetIsolation) {
     d->names.db2SessionIsolation = q.db2SetIsolation->level;
+    return {};
+  }
+  if (q.db2SetLockTimeout) {
+    d->names.db2LockTimeoutSeconds = q.db2SetLockTimeout->seconds;
+    return {};
+  }
+  if (q.firebirdSession) {
+    const auto &action = q.firebirdSession->action;
+    if (const auto *rounding = std::get_if<FirebirdDecFloatRounding>(&action))
+      d->names.firebirdDecFloat.rounding = *rounding;
+    else if (const auto *traps = std::get_if<FirebirdDecFloatTraps>(&action))
+      d->names.firebirdDecFloat.traps = *traps;
+    else if (const auto *zone = std::get_if<FirebirdTimeZoneSetting>(&action))
+      d->names.firebirdTimeZone = zone->zone ? std::make_shared<const std::string>(*zone->zone) : nullptr;
+    else
+      invalidate(); // The reset rolls back active work, runs attachment triggers, and reloads connection defaults.
     return {};
   }
   if (q.db2Schema) {
@@ -2332,8 +2440,14 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
           d->sqlServerCursors.count({false, fold(name.name)}))
         return Diagnostic{DiagnosticCode::DuplicateAlias, name.origin,
                           "SQL Server variable is already declared in this batch: " + name.name};
-      variables->push_back(declaration.binding);
+      if (const auto &type = declaration.tableType) {
+        if (auto issue = declareSqlServerLocalTable(active, {type, name.origin, type, false, name.name}))
+          return issue;
+      } else {
+        variables->push_back(declaration.binding);
+      }
     }
+    d->names.sqlServerTables = std::move(active.sqlServerTables);
     d->names.sqlServerScalars = std::move(variables);
     return {};
   }
@@ -2917,7 +3031,44 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   if (!q.ddl)
     return {};
   const auto &ddl = *q.ddl;
-  if (ddl.object == ObjectKind::Type) return d->observePostgresType(q, *this);
+  if (ddl.postgresPartitionLink && ddl.postgresPartitionLink->polarSkipConstraintValidation &&
+      d->polarEffectiveSkipPartitionValidation == false)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, *ddl.postgresPartitionLink->polarSkipConstraintValidation,
+                      "NOCHECK_CONSTRAINT requires polar_enable_skip_partition_constraint_check to be enabled"};
+  if (ddl.object == ObjectKind::Type) {
+    if (d->dialect != Dialect::SQLServer) return d->observePostgresType(q, *this);
+    if (ddl.name.empty() || (q.kind != StatementKind::Create && q.kind != StatementKind::Drop)) return {};
+    auto typeContext = q.context;
+    if (typeContext.schema.empty()) typeContext.schema = "dbo";
+    const bool create = q.kind == StatementKind::Create;
+    auto key = d->objectKey(CatalogObjectKind::Type, typeContext, ddl.name, {});
+    if (!create)
+      if (const auto type = findSqlServerType(typeContext, ddl.name))
+        key = d->objectKey(CatalogObjectKind::Type, typeContext, {type->schema, type->name}, {});
+    const auto existing = d->objects.find(key);
+    if (existing != d->objects.end() && create == existing->second.has_value()) {
+      if (!create && ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+          create ? "table type already declared in this script" : "type already dropped in this script"};
+    }
+    const auto charge = sizeof(Impl::Objects::value_type) + 3 * (q.origin.end - q.origin.begin) +
+        ddl.definitions.size() * (sizeof(ColumnDefinition) + sizeof(SqlType));
+    if ((existing == d->objects.end() && d->objects.size() >= 4096) || charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script table type context exceeds its budget"};
+    std::optional<CatalogObjectDefinition> entry;
+    if (create) {
+      auto shape = sqlServerTableShape(q);
+      shape.kind = ObjectKind::Type;
+      shape.database = typeContext.database;
+      shape.schema = ddl.name.size() == 2 ? ddl.name.front() : typeContext.schema;
+      entry = CatalogObjectDefinition{CatalogObjectKind::Type, shape.database, shape.schema, shape.name,
+                                      {}, "SQL Server table type"};
+      entry->sqlServerTableType = std::make_shared<const TableDefinition>(std::move(shape));
+    }
+    d->putObject(std::move(key), std::move(entry));
+    d->bytes += charge;
+    return {};
+  }
   if (ddl.duckDbMacro) return d->observeDuckDbMacro(program, q);
   constexpr auto tableGroup = CatalogObjectKind::TableGroup;
   if (ddl.object == ObjectKind::TableGroup && !ddl.name.empty()) {
@@ -2934,6 +3085,13 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (!create && known == false) {
       if (drop && ddl.ifExists) return {};
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "table group already dropped in this script"};
+    }
+    for (const auto &member : ddl.oceanBaseTableGroupMembers) {
+      const auto relation = findTable(q.context, member.table);
+      if (!relation && tableLookupComplete(q.context, member.table))
+        return Diagnostic{DiagnosticCode::UnknownTable, member.origin, "table group member does not exist"};
+      if (relation && relation->kindKnown && relation->kind != ObjectKind::Table)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, member.origin, "table group members must be tables"};
     }
     if (!create && !drop) return {};
     const auto &name = ddl.name.back();
@@ -2989,7 +3147,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     return Diagnostic{DiagnosticCode::ResourceLimit, q.origin,
                       "script declaration column/action budget exceeded"};
   if (d->dialect == Dialect::PostgreSQL &&
-      ((program.sourceExtension == SqlExtension::None &&
+      ((usesCoreSqlGrammar(program.sourceExtension) &&
         (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema)) ||
        (program.sourceExtension == SqlExtension::OpenGauss && ddl.object == ObjectKind::Database)) &&
       (q.kind == StatementKind::Create || q.kind == StatementKind::Alter || q.kind == StatementKind::Drop)) {
@@ -3188,7 +3346,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   const bool replacingView = q.kind == StatementKind::Alter && ddl.object == ObjectKind::View && q.source;
   if (q.kind == StatementKind::Create || replacingView) {
     const bool nativeOracleView = program.sourceDialect == Dialect::Oracle &&
-        program.sourceExtension == SqlExtension::None && ddl.object == ObjectKind::View;
+        usesCoreSqlGrammar(program.sourceExtension) && ddl.object == ObjectKind::View;
     const bool onPrebuilt = oracleView && oracleView->build == OracleMaterializedBuild::Prebuilt;
     if (replacingView) {
       const auto target = findTable(q.context, ddl.name);

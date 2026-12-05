@@ -9,6 +9,7 @@
 #include "navidog/query_context.hpp"
 #include "metadata_relation_proofs.hpp"
 #include "postgres_type_metadata.hpp"
+#include "sqlserver_type_metadata.hpp"
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QHash>
@@ -437,11 +438,14 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     parameters =
         "SELECT s.name,o.name,CASE WHEN o.type IN('P','PC') THEN 'procedure' "
         "ELSE 'function' "
-        "END,CONVERT(varchar(20),o.object_id),p.parameter_id,p.name,TYPE_NAME("
-        "p.user_type_id),CASE WHEN p.is_output=1 THEN 'INOUT' ELSE 'IN' "
-        "END,1,p.has_default_value,0 FROM sys.objects o JOIN sys.schemas s ON "
-        "s.schema_id=o.schema_id JOIN sys.parameters p ON "
-        "p.object_id=o.object_id WHERE o.type "
+        "END,CONVERT(varchar(20),o.object_id),p.parameter_id,p.name,"
+        "CASE WHEN p.is_readonly=1 AND ts.name IS NOT NULL THEN QUOTENAME(ts.name)+N'.'+QUOTENAME(t.name) "
+        "ELSE TYPE_NAME(p.user_type_id) END,"
+        "CASE WHEN p.is_readonly=1 THEN 'READONLY' WHEN p.is_output=1 THEN 'INOUT' ELSE 'IN' END,"
+        "1,p.has_default_value,0 FROM sys.objects o JOIN sys.schemas s ON "
+        "s.schema_id=o.schema_id JOIN sys.parameters p ON p.object_id=o.object_id "
+        "LEFT JOIN sys.types t ON t.user_type_id=p.user_type_id "
+        "LEFT JOIN sys.schemas ts ON ts.schema_id=t.schema_id WHERE o.type "
         "IN('P','PC','FN','IF','TF','FS','FT') AND o.is_ms_shipped=0 AND "
         "p.parameter_id>0 ORDER BY o.object_id,p.parameter_id";
   } else
@@ -673,7 +677,10 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       "SELECT '',name COLLATE DATABASE_DEFAULT,'schema','',CONVERT(nvarchar(20),schema_id) FROM sys.schemas UNION ALL "
       "SELECT s.name COLLATE DATABASE_DEFAULT,i.name COLLATE DATABASE_DEFAULT,'index',o.name COLLATE DATABASE_DEFAULT,CONCAT(o.object_id,':',i.index_id) FROM sys.indexes i JOIN sys.objects o ON o.object_id=i.object_id JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE i.name IS NOT NULL AND o.is_ms_shipped=0 AND i.is_disabled=0 AND i.is_hypothetical=0 UNION ALL "
       "SELECT s.name COLLATE DATABASE_DEFAULT,o.name COLLATE DATABASE_DEFAULT,CASE o.type WHEN 'SO' THEN 'sequence' WHEN 'SN' THEN 'synonym' ELSE 'trigger' END,'',CONVERT(nvarchar(20),o.object_id) FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE o.type IN('SO','SN','TR','TA') AND o.is_ms_shipped=0 UNION ALL "
-      "SELECT s.name COLLATE DATABASE_DEFAULT,t.name COLLATE DATABASE_DEFAULT,'type','',CONVERT(nvarchar(20),t.user_type_id) FROM sys.types t JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE t.is_user_defined=1";
+      "SELECT s.name COLLATE DATABASE_DEFAULT,t.name COLLATE DATABASE_DEFAULT,'type',"
+      "CASE WHEN t.is_table_type=1 THEN '" + QString::fromLatin1(metadata_detail::sqlServerTableType) +
+      "' ELSE '' END,CONVERT(nvarchar(20),t.user_type_id) FROM sys.types t "
+      "JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE t.is_user_defined=1";
   }
   if (p.driver == DatabaseKind::PostgreSQL) {
     extraObjects +=
@@ -820,9 +827,43 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return out;
   }
   if (p.driver == DatabaseKind::SQLServer && !cancel->load() && elapsed.elapsed() < 12000) {
-    QHash<QString, int> indexes;
-    for (int i = 0; i < out.objects.size(); ++i)
-      if (out.objects[i].kind == "index") indexes.insert(out.objects[i].key, i);
+    QHash<QString, int> indexes, tableTypes;
+    for (int i = 0; i < out.objects.size(); ++i) {
+      const auto &object = out.objects[i];
+      if (object.kind == "index") indexes.insert(object.key, i);
+      if (object.kind == "type" && object.type == metadata_detail::sqlServerTableType)
+        tableTypes.insert(object.key, i);
+    }
+    if (!tableTypes.isEmpty()) {
+      const auto previousBytes = total;
+      try {
+        const auto rows = query(QString::fromLatin1(metadata_detail::sqlServerTableTypeColumns), 20000);
+        if (rows.truncated || rows.cellTruncated)
+          throw std::runtime_error("SQL Server table type fields exceeded the metadata budget");
+        QHash<int, QVector<MetadataColumn>> fields;
+        for (const auto &row : rows.rows) {
+          if (row.size() != 6) throw std::runtime_error("unexpected SQL Server table type column shape");
+          const auto key = metadataObjectFingerprint("type", row[0].toString(), row[1].toString());
+          const auto object = tableTypes.constFind(key);
+          if (object == tableTypes.cend()) continue;
+          auto &columns = fields[*object];
+          const auto ordinal = row[2].toInt();
+          const auto name = row[3].toString();
+          const auto type = row[4].toString();
+          const auto nullable = row[5].toBool() ? metadata_detail::sqlServerTableTypeNullable :
+                                                   metadata_detail::sqlServerTableTypeNotNull;
+          if (ordinal != columns.size() + 1 || name.isEmpty() || type.isEmpty() || row[5].isNull())
+            throw std::runtime_error("incomplete SQL Server table type column metadata");
+          columns.push_back({name, type, QString::fromLatin1(nullable), ordinal});
+        }
+        for (auto it = fields.begin(); it != fields.end(); ++it)
+          out.objects[it.key()].columns = std::move(it.value());
+      } catch (const std::exception &) {
+        if (cancel->load()) throw;
+        total = previousBytes;
+        if (out.objectWarning.isEmpty()) out.objectWarning = "SQL Server 表类型的字段目录未完成";
+      }
+    }
     if (!indexes.isEmpty()) {
       const auto previousBytes = total;
       try {

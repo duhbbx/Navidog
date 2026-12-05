@@ -1,0 +1,93 @@
+case table-type-ordered-inline-index-with-include valid version=15 <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT NOT NULL, seq INT, label NVARCHAR(50),
+  INDEX ix_sort NONCLUSTERED (id DESC, seq ASC) INCLUDE (label));
+DECLARE @rows dbo.Indexed;
+SELECT id, seq, label FROM @rows;
+SQL
+
+case table-type-column-index valid version=12 <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT INDEX ix_id NONCLUSTERED, seq INT);
+SQL
+
+case table-type-column-index-with-explicit-forward-key valid version=12 <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT INDEX ix_seq NONCLUSTERED (seq DESC), seq INT);
+SQL
+
+case table-type-index-can-precede-its-key-column valid version=12 <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (INDEX ix_id (id), id INT);
+SQL
+
+case table-type-unique-inline-index valid version=13 <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT, INDEX ix_id UNIQUE NONCLUSTERED (id DESC));
+SQL
+
+case table-type-clustered-index-and-default-primary-key valid version=12 <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT PRIMARY KEY, seq INT, INDEX ix_seq CLUSTERED (seq));
+SQL
+
+case declare-local-table-with-inline-index valid version=15 <<SQL
+DECLARE @rows TABLE (id INT INDEX ix_id NONCLUSTERED, seq INT, label NVARCHAR(50),
+  INDEX ix_seq (seq DESC) INCLUDE (label));
+INSERT INTO @rows VALUES (1, 2, N'label');
+SELECT label FROM @rows;
+SQL
+
+case procedure-local-table-with-inline-index routine-valid version=15 <<SQL
+CREATE PROCEDURE dbo.show_rows AS
+BEGIN
+  DECLARE @rows TABLE (id INT, label NVARCHAR(50), INDEX ix_id (id) INCLUDE (label));
+  SELECT label FROM @rows;
+END;
+SQL
+
+case inline-index-has-sql-server-2014-boundary syntax-error UnsupportedVersion version=11 <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT, INDEX ix_id (id));
+SQL
+
+case unique-inline-index-has-sql-server-2016-boundary syntax-error UnsupportedVersion version=12 <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT, INDEX ix_id UNIQUE (id));
+SQL
+
+case inline-include-has-sql-server-2019-boundary syntax-error UnsupportedVersion version=14 <<SQL
+DECLARE @rows TABLE (id INT, label NVARCHAR(40), INDEX ix_id NONCLUSTERED (id) INCLUDE (label));
+SQL
+
+case inline-index-column-must-exist semantic-error UnknownColumn <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT, INDEX ix_id (missing_col));
+SQL
+
+case inline-index-included-column-must-exist semantic-error UnknownColumn <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT, INDEX ix_id (id) INCLUDE (missing_col));
+SQL
+
+case inline-index-key-must-be-unique-in-list semantic-error DuplicateAlias <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT, INDEX ix_id (id, id DESC));
+SQL
+
+case inline-index-included-column-must-not-repeat-key semantic-error DuplicateAlias <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT, INDEX ix_id (id) INCLUDE (id));
+SQL
+
+case inline-index-included-column-must-be-unique-in-list semantic-error DuplicateAlias <<SQL
+DECLARE @rows TABLE (id INT, label NVARCHAR(40), INDEX ix_id (id) INCLUDE (label, label));
+SQL
+
+case inline-index-name-must-be-unique semantic-error DuplicateAlias <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT, seq INT, INDEX ix_sort (id), INDEX ix_sort (seq));
+SQL
+
+case local-column-allows-only-one-attached-index syntax-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT INDEX ix_id INDEX ix_other);
+SQL
+
+case inline-clustered-index-cannot-include-column semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT, label NVARCHAR(40), INDEX ix_id CLUSTERED (id) INCLUDE (label));
+SQL
+
+case local-table-can-have-only-one-clustered-index semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT NOT NULL PRIMARY KEY CLUSTERED, seq INT, INDEX ix_seq CLUSTERED (seq));
+SQL
+
+case local-table-has-no-filtered-index syntax-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.Indexed AS TABLE (id INT, INDEX ix_id (id) WHERE id > 5);
+SQL

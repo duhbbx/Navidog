@@ -1,0 +1,23 @@
+case do-expression-list valid <<SQL
+DO 1 + 2, ABS(-4);
+SQL
+
+case do-from-not-allowed syntax-error ExpectedToken <<SQL
+DO amount FROM stock;
+SQL
+
+case function-do-local routine-valid <<SQL
+CREATE FUNCTION check_amount(seed INT) RETURNS INT DETERMINISTIC
+BEGIN
+  DO ABS(seed);
+  RETURN seed + 1;
+END;
+SQL
+
+case function-result-set-rejected routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION check_amount(seed INT) RETURNS INT DETERMINISTIC
+BEGIN
+  SELECT seed;
+  RETURN seed + 1;
+END;
+SQL

@@ -1,0 +1,121 @@
+case keyed-navigation-and-existence routine-valid version=19 <<SQL
+DECLARE
+  TYPE keyed_values IS TABLE OF NUMBER INDEX BY VARCHAR2(10);
+  entries keyed_values;
+  item_key VARCHAR2(10);
+BEGIN
+  entries('first') := 1;
+  entries('last') := 2;
+  IF entries.EXISTS('first') AND NOT entries.EXISTS(NULL) THEN
+    item_key := entries.NEXT(entries.FIRST);
+    item_key := entries.PRIOR(entries.LAST());
+  END IF;
+END;
+SQL
+
+case mutate-varray-and-discard-all-elements routine-valid version=19 <<SQL
+DECLARE
+  values_list SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(5, 7);
+  copied values_list%TYPE := values_list;
+  quantity PLS_INTEGER;
+BEGIN
+  copied.EXTEND(1, 2);
+  copied.TRIM(1);
+  quantity := copied.COUNT() + copied.LIMIT;
+  copied.DELETE;
+END;
+SQL
+
+case nested-table-range-delete routine-valid version=19 <<SQL
+DECLARE
+  TYPE values_type IS TABLE OF NUMBER;
+  entries values_type := values_type(1, 3, 5, 7);
+  item_key PLS_INTEGER;
+BEGIN
+  entries.DELETE(2, 3);
+  item_key := entries.NEXT(1);
+  entries.DELETE(4);
+END;
+SQL
+
+case methods-on-outer-qualified-collection routine-valid version=19 <<SQL
+<<owner_block>>
+DECLARE
+  TYPE values_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  entries values_type;
+BEGIN
+  entries(1) := 7;
+  DECLARE entries NUMBER;
+  BEGIN
+    entries := owner_block.entries.FIRST;
+    owner_block.entries.DELETE;
+  END;
+END owner_block;
+SQL
+
+case quoted-uppercase-method routine-valid version=19 <<SQL
+DECLARE entries SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8); quantity PLS_INTEGER;
+BEGIN quantity := entries."COUNT"; END;
+SQL
+
+case sql-qualifier-shadows-collection-receiver routine-valid version=23 <<SQL
+DECLARE entries SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8); quantity PLS_INTEGER;
+BEGIN
+  SELECT entries."COUNT" INTO quantity FROM (SELECT 10 AS "COUNT" FROM DUAL) entries;
+END;
+SQL
+
+case methods-cannot-be-used-in-embedded-sql routine-error InvalidQueryShape version=23 <<SQL
+DECLARE entries SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8); quantity PLS_INTEGER;
+BEGIN SELECT entries.COUNT INTO quantity FROM DUAL; END;
+SQL
+
+case method-rejects-named-index routine-error RoutineArgumentName version=23 <<SQL
+DECLARE entries SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8);
+BEGIN IF entries.EXISTS(n => 1) THEN NULL; END IF; END;
+SQL
+
+case method-requires-index routine-error RoutineArgumentCount version=19 <<SQL
+DECLARE entries SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8);
+BEGIN IF entries.EXISTS THEN NULL; END IF; END;
+SQL
+
+case count-rejects-argument routine-error RoutineArgumentCount version=19 <<SQL
+DECLARE entries SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8); quantity PLS_INTEGER;
+BEGIN quantity := entries.COUNT(1); END;
+SQL
+
+case unknown-member-diagnostic routine-error UnknownRoutine version=19 <<SQL
+DECLARE entries SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8); quantity PLS_INTEGER;
+BEGIN quantity := entries."count"; END;
+SQL
+
+case procedure-not-valid-as-value routine-error InvalidQueryShape version=19 <<SQL
+DECLARE entries SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8); quantity PLS_INTEGER;
+BEGIN quantity := entries.TRIM(1); END;
+SQL
+
+case scalar-method-not-valid-as-procedure routine-error InvalidQueryShape version=19 <<SQL
+DECLARE entries SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8);
+BEGIN entries.COUNT; END;
+SQL
+
+case mutable-method-rejects-constant routine-error InvalidQueryShape version=19 <<SQL
+DECLARE entries CONSTANT SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8);
+BEGIN entries.EXTEND; END;
+SQL
+
+case varray-delete-rejects-index routine-error RoutineArgumentCount version=19 <<SQL
+DECLARE entries SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8);
+BEGIN entries.DELETE(1); END;
+SQL
+
+case trim-is-unavailable-for-associative-array routine-error InvalidQueryShape version=19 <<SQL
+DECLARE TYPE values_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER; entries values_type;
+BEGIN entries.TRIM; END;
+SQL
+
+case invalid-index-type-for-exists routine-error InvalidQueryShape version=23 <<SQL
+DECLARE entries SYS.ODCINUMBERLIST := SYS.ODCINUMBERLIST(4, 8);
+BEGIN IF entries.EXISTS(DATE '2026-12-04') THEN NULL; END IF; END;
+SQL

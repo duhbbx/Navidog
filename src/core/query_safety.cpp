@@ -5,6 +5,7 @@
 #include "navidog/query_context.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/redis_commands.hpp"
+#include "navidog/sql/compiler/conversion.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -469,6 +470,52 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         options.shouldStop = [stop, deadline] { return (stop && stop->load()) || Clock::now() >= deadline; };
         return sc::compile(frontend.dialect, std::string(sql), options);
     };
+    struct InspectionUnit {
+        std::size_t index, begin;
+        std::string_view sql;
+        bool procedural = false, uncertain = false;
+    };
+    std::vector<InspectionUnit> units;
+    for (std::size_t i = 0; i < spans.size(); ++i) {
+        const auto span = spans[i];
+        const auto original = sql::statementSource(source, span, dialect);
+        if (dialect != sql::Dialect::SQLServer || !span.compound || sql::isCompoundDefinition(original, dialect)) {
+            units.push_back({i, span.begin, original});
+            continue;
+        }
+        if (stop && stop->load()) break;
+        sc::RoutineCompilation batch;
+        if (original.size() <= 1024 * 1024 && Clock::now() < deadline) {
+            sc::LanguageOptions options;
+            options.limits.nodes = 12000;
+            options.limits.tokens = 30000;
+            options.limits.diagnostics = 1;
+            options.shouldStop = [stop, deadline] { return (stop && stop->load()) || Clock::now() >= deadline; };
+            batch = sc::compileSqlServerBatch(std::string(original), options);
+        }
+        if (batch.ok()) {
+            const auto first = units.size();
+            for (const auto &node : batch.ast.nodes) {
+                const auto range = node.expression;
+                if (node.kind != sc::ProceduralKind::Sql || range.begin >= range.end) continue;
+                units.push_back({i, span.begin + range.begin, original.substr(range.begin, range.end - range.begin), true});
+            }
+            std::sort(units.begin() + first, units.end(),
+                [](const auto &a, const auto &b) { return a.begin < b.begin; });
+        } else {
+            // Keep destructive operations visible even when a batch falls outside the local grammar.
+            const auto first = units.size();
+            for (const auto token : sql::lex(original, dialect).tokens) {
+                if (token.kind != sql::TokenKind::Word) continue;
+                const auto word = original.substr(token.begin, token.end - token.begin);
+                const auto operation = fromSql(word).toUpper();
+                if (operation != "UPDATE" && operation != "DELETE" && operation != "TRUNCATE" && operation != "DROP")
+                    continue;
+                units.push_back({i, span.begin + token.begin, word, true, true});
+                if (units.size() - first >= 64) break;
+            }
+        }
+    }
     std::size_t lastByte = 0;
     int position = 0, line = 1;
     const auto advance = [&](std::size_t byte) {
@@ -477,10 +524,9 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         line += int(part.count('\n'));
         lastByte = byte;
     };
-    for (std::size_t i = 0; i < spans.size(); ++i) {
+    for (const auto &unit : units) {
         if (stop && stop->load()) break;
-        const auto span = spans[i];
-        const auto original = sql::statementSource(source, span, dialect);
+        const auto original = unit.sql;
         bool explainStart = false;
         auto head = mutationHead(original, dialect, &explainStart,
                                  kind == DatabaseKind::MySQL || kind == DatabaseKind::TiDB);
@@ -526,11 +572,11 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                     if (owner->syntaxValid && owner->statements.size() == 1) {
                         const auto& outer = explainedWrite ? *explainedWrite : owner->statements.front();
                         if (auto dynamic = inspectTrinoImmediateWrite(*owner, outer, dialect, parse)) {
-                            advance(span.begin + dynamic->source.begin);
-                            dynamic->finding.index = int(i);
+                            advance(unit.begin + dynamic->source.begin);
+                            dynamic->finding.index = int(unit.index);
                             dynamic->finding.line = line;
                             dynamic->finding.begin = position;
-                            advance(span.begin + dynamic->source.end);
+                            advance(unit.begin + dynamic->source.end);
                             dynamic->finding.end = position;
                             out << std::move(dynamic->finding);
                         }
@@ -541,12 +587,12 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
             }
         }
         if (head.operation.isEmpty()) continue;
-        advance(span.begin + head.begin);
+        advance(unit.begin + head.begin);
         QuerySafetyFinding item;
-        item.index = int(i);
+        item.index = int(unit.index);
         item.line = line;
         item.begin = position;
-        advance(span.begin + head.end);
+        advance(unit.begin + head.end);
         item.end = position;
         item.operation = head.operation;
         const bool partitionOperation = head.operation.endsWith("PARTITION") || head.operation.endsWith("PARTITIONS");
@@ -559,7 +605,7 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         item.impact = {ImpactStatus::Unavailable, 0, -1, false, "此写入形式没有可安全生成的预查"};
         if (replicationOperation) item.impact.detail = "此操作影响日志或复制状态，无法按行数预查";
         if (oracleStorageOperation) item.impact.detail = "此操作删除表空间或数据库文件，无法按行数预查";
-        if (!head.opaque && original.size() <= 1024 * 1024 && Clock::now() < deadline) {
+        if (!unit.uncertain && !head.opaque && original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
                 auto parsed = parsedExplain ? std::move(parsedExplain) : parse(original);
                 item.syntaxError = !parsed->syntaxValid && std::any_of(
@@ -666,6 +712,11 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
             } catch (const std::exception&) {
                 // Keep the conservative lexical finding for unsupported SQL.
             }
+        }
+        if (unit.procedural) {
+            item.impact = {ImpactStatus::Unavailable, 0, -1, false, "控制流批次的执行路径和局部变量由服务器确定，无法单独预查"};
+            item.table.clear();
+            item.predicate.clear();
         }
         out << std::move(item);
     }

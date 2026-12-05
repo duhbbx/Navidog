@@ -1,0 +1,121 @@
+case in-memory-table-type-hash-and-nonclustered-index valid version=12 <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (
+  id int NOT NULL, seq int NOT NULL,
+  INDEX ix_id HASH (id) WITH (BUCKET_COUNT = 48),
+  INDEX ix_seq NONCLUSTERED (seq DESC)
+) WITH (MEMORY_OPTIMIZED = ON);
+DECLARE @rows dbo.FastRows;
+SELECT id, seq FROM @rows;
+SQL
+
+case in-memory-table-type-default-implicit-column-hash-key valid version=12 <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int NOT NULL INDEX ix HASH WITH (BUCKET_COUNT=64))
+  WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case in-memory-table-type-column-primary-key-hash valid version=12 <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int PRIMARY KEY NONCLUSTERED HASH WITH (BUCKET_COUNT=64))
+  WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case in-memory-table-type-explicit-primary-key-hash valid version=12 <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int NOT NULL, PRIMARY KEY NONCLUSTERED HASH (id) WITH (BUCKET_COUNT=48))
+  WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case in-memory-table-type-supports-unique-index valid version=13 <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int NOT NULL, INDEX ix UNIQUE NONCLUSTERED HASH (id) WITH (BUCKET_COUNT=16))
+  WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case in-memory-table-type-supports-unique-constraint valid version=16 <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int NOT NULL UNIQUE NONCLUSTERED)
+  WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case in-memory-table-type-supports-computed-columns-since-2017 valid version=14 <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int NOT NULL INDEX ix, doubled AS id*2) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case in-memory-table-type-accepts-identity-one-one valid version=16 <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int IDENTITY(1,1) NOT NULL INDEX ix) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case explicit-memory-off-preserves-disk-table-type valid version=12 <<SQL
+CREATE TYPE dbo.DiskRows AS TABLE (id int, INDEX ix (id DESC)) WITH (MEMORY_OPTIMIZED=OFF);
+SQL
+
+case disk-primary-key-ignore-duplicate-keys valid version=11 <<SQL
+CREATE TYPE dbo.DiskRows AS TABLE (id int NOT NULL, PRIMARY KEY (id) WITH (IGNORE_DUP_KEY=ON));
+SQL
+
+case memory-optimization-requires-sql-server-2014 syntax-error UnsupportedVersion version=11 <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int NOT NULL PRIMARY KEY NONCLUSTERED) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case memory-optimization-requires-index semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int NOT NULL) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case memory-optimization-rejects-clustered-index semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int NOT NULL, INDEX ix CLUSTERED (id)) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case memory-optimization-requires-explicit-nonclustered-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int PRIMARY KEY) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case memory-optimization-rejects-include semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int, seq int, INDEX ix NONCLUSTERED(id) INCLUDE(seq)) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case disk-table-type-rejects-hash-index semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.DiskRows AS TABLE (id int, INDEX ix HASH(id) WITH (BUCKET_COUNT=32)) WITH (MEMORY_OPTIMIZED=OFF);
+SQL
+
+case inline-table-variable-cannot-use-hash semantic-error InvalidQueryShape <<SQL
+DECLARE @rows TABLE (id int, INDEX ix HASH(id) WITH (BUCKET_COUNT=32));
+SQL
+
+case inline-table-variable-cannot-set-memory-optimization syntax-error InvalidQueryShape <<SQL
+DECLARE @rows TABLE (id int, INDEX ix (id)) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case hash-index-disallows-sorting semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int, INDEX ix HASH (id DESC) WITH (BUCKET_COUNT=64)) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case hash-primary-key-disallows-sorting semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int NOT NULL, PRIMARY KEY NONCLUSTERED HASH (id ASC) WITH (BUCKET_COUNT=64))
+  WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case hash-index-requires-explicit-bucket-count syntax-error ExpectedToken <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int, INDEX ix HASH (id)) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case hash-index-rejects-zero-buckets syntax-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int, INDEX ix HASH (id) WITH (BUCKET_COUNT=0)) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case hash-index-rejects-buckets-over-native-limit syntax-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int, INDEX ix HASH (id) WITH (BUCKET_COUNT=1073741825)) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case memory-optimized-pk-rejects-ignore-dup-key semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int NOT NULL, PRIMARY KEY NONCLUSTERED (id) WITH (IGNORE_DUP_KEY=ON))
+  WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case memory-optimized-table-type-checks-identity-seed-and-increment semantic-error InvalidQueryShape <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int IDENTITY(2,1) NOT NULL INDEX ix) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case memory-optimized-computed-column-version-boundary semantic-error UnsupportedVersion version=13 <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int INDEX ix, doubled AS id*2) WITH (MEMORY_OPTIMIZED=ON);
+SQL
+
+case memory-optimized-index-count-before-sql-server-2017 semantic-error UnsupportedVersion version=13 <<SQL
+CREATE TYPE dbo.FastRows AS TABLE (id int, INDEX i1 (id), INDEX i2 (id), INDEX i3 (id),
+ INDEX i4 (id), INDEX i5 (id), INDEX i6 (id), INDEX i7 (id), INDEX i8 (id), INDEX i9 (id)) WITH (MEMORY_OPTIMIZED=ON);
+SQL

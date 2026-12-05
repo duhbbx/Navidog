@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
+#include "navidog/sql/compiler/formatter.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include <future>
 #include <iostream>
@@ -18,6 +19,243 @@ SqlType declared(Dialect d,const std::string &text) {
 }
 const SqlType &projected(const Compilation &c,std::size_t column=0) {
   const auto &q=c.model.front();return c.model.types.get(q.expressions.at(q.projections.at(column).expression).sqlType);
+}
+void firebirdExtendedTypes() {
+  constexpr auto fb = Dialect::Firebird;
+  const auto wide = declared(fb, "INT128");
+  check(wide.family == TypeFamily::Integer && wide.bits == 128 && wide.unsignedInteger == false,
+        "Firebird INT128 lost its signed range");
+  const auto decimal = declared(fb, "DECIMAL");
+  const auto numeric = declared(fb, "NUMERIC(4,2)");
+  check(decimal.precision == 9 && decimal.bits == 32 && numeric.bits == 16 && numeric.scale == 2,
+        "Firebird fixed-point declarations use different physical domains");
+  const auto decfloat = catalogTypeFromText(fb, "decfloat(16)");
+  const auto zoned = catalogTypeFromText(fb, "timestamp with time zone");
+  check(decfloat && decfloat->precision == 16 && decfloat->flavor == "firebird-decfloat",
+        "Firebird decimal floating-point catalog type was confused with binary FLOAT");
+  check(zoned && zoned->family == TypeFamily::Timestamp && zoned->timeZone == TimeZoneKind::With &&
+        zoned->precision == 4, "Firebird zoned time lost its fractional precision or zone");
+
+  const std::string source = "SELECT 2147483648, -2147483648, 9223372036854775808, -9223372036854775808, "
+      "170141183460469231731687303715884105727, -170141183460469231731687303715884105728, "
+      "170141183460469231731687303715884105728, 92233720368547758.08, "
+      "CAST(1 AS INT128) * 3.14, CAST(1 AS BIGINT) / 2, "
+      "CAST(1 AS DECFLOAT(16)) + CAST(2 AS DECFLOAT(16)), CAST(1 AS DECFLOAT(16)) * 2, "
+      "CAST(1 AS FLOAT(24)), CAST(1 AS FLOAT(25)) FROM RDB$DATABASE;";
+  const auto values = parse(fb, source);
+  check(projected(*values, 0).bits == 64 && projected(*values, 1).bits == 32 &&
+        projected(*values, 2).bits == 128 && projected(*values, 3).bits == 64,
+        "Firebird integer literals lost asymmetric signed boundaries");
+  check(projected(*values, 4).bits == 128 && projected(*values, 5).bits == 128 &&
+        projected(*values, 6).family == TypeFamily::Floating && projected(*values, 6).precision == 34,
+        "Firebird literal overflow must promote only past the signed 128-bit boundary");
+  check(projected(*values, 7).bits == 128 && projected(*values, 7).scale == 2 &&
+        projected(*values, 8).family == TypeFamily::Decimal && projected(*values, 8).scale == 2 &&
+        projected(*values, 9).family == TypeFamily::Integer && projected(*values, 9).bits == 128,
+        "Firebird exact numeric arithmetic changed width or scale");
+  check(projected(*values, 10).precision == 16 && projected(*values, 11).precision == 34 &&
+        projected(*values, 12).bits == 32 && projected(*values, 13).bits == 64,
+        "Firebird arithmetic or FLOAT precision lost the decimal and binary distinction");
+  const auto generated = generateSql(values->model, fb);
+  check(generated.ok() && generated.sql.find("AS INT128") != std::string::npos &&
+        generated.sql.find("AS DECFLOAT(16)") != std::string::npos, "Firebird built-in type names were quoted as domains");
+  const auto replay = parse(fb, generated.sql);
+  for (std::size_t i = 0; i < 14; ++i)
+    check(projected(*replay, i) == projected(*values, i), "Firebird generated SQL changed a result type");
+  const auto aggregates = parse(fb, "SELECT SUM(CAST(1 AS BIGINT)), AVG(CAST(1 AS BIGINT)), "
+      "SUM(CAST(1 AS DECFLOAT(16))), AVG(CAST(1 AS DECFLOAT(16))), "
+      "MIN(CAST(1 AS NUMERIC(10,3))) FROM RDB$DATABASE;");
+  check(projected(*aggregates, 0).bits == 128 && projected(*aggregates, 1).bits == 64 &&
+        projected(*aggregates, 2).precision == 34 && projected(*aggregates, 3).precision == 16 &&
+        projected(*aggregates, 4).scale == 3 && projected(*aggregates, 0).nullability == Nullability::Nullable,
+        "Firebird aggregate promotions or NULL handling do not match the native result");
+  const auto ddl = convertSql(fb, Dialect::PostgreSQL, "CREATE TABLE t (x DECIMAL(19,0));");
+  check(!ddl.ok() && ddl.sql.empty(), "Firebird physical decimal range was silently narrowed");
+
+  const auto nullArithmetic = parse(fb, "SELECT CAST(1 AS REAL)+NULL, CAST(1 AS NUMERIC(9,2))*NULL, "
+      "NULL / CAST(1 AS BIGINT), CAST(1 AS DECFLOAT(16))/NULL FROM RDB$DATABASE;");
+  check(projected(*nullArithmetic, 0).bits == 64 && projected(*nullArithmetic, 1).scale == 4 &&
+        projected(*nullArithmetic, 2).bits == 128 && projected(*nullArithmetic, 3).precision == 16 &&
+        projected(*nullArithmetic, 2).nullability == Nullability::Nullable,
+        "Firebird untyped NULL did not participate in native arithmetic promotion");
+  const auto hex = parse(fb, "SELECT 0xffffffff, 0x000000001, 0x80000000000000000000000000000000 FROM RDB$DATABASE;");
+  check(projected(*hex, 0).bits == 32 && projected(*hex, 1).bits == 64 && projected(*hex, 2).bits == 128 &&
+        projected(*hex, 2).unsignedInteger == false, "Firebird hexadecimal literal lost its signed width");
+  const auto hexReplay = generateSql(hex->model, fb);
+  check(hexReplay.ok() && hexReplay.sql.find("0x80000000000000000000000000000000") != std::string::npos,
+        "Firebird hexadecimal literal failed to round trip");
+
+  LanguageOptions legacy;
+  legacy.nativeProductVersion = parseEngineVersion("3.0.13");
+  const std::string legacySql = "SELECT CAST(1 AS FLOAT(7)), CAST(1 AS FLOAT(8)), CAST(5 AS BIGINT)/2 FROM RDB$DATABASE;";
+  const auto old = compile(fb, legacySql, legacy);
+  check(old->ok() && projected(*old, 0).bits == 32 && projected(*old, 1).bits == 64 && projected(*old, 2).bits == 64,
+        "Firebird 3 used Firebird 4 floating-point precision or integer arithmetic");
+  const auto converted = generateSql(old->model, fb);
+  check(converted.ok() && converted.sql.find("DOUBLE PRECISION") != std::string::npos,
+        "Firebird FLOAT regeneration lost precision across server versions");
+  check(projected(*parse(fb, converted.sql), 1).bits == 64,
+        "regenerated Firebird 3 FLOAT changed storage width on Firebird 4 or newer");
+}
+void firebirdDecimalSessionContext() {
+  constexpr auto fb = Dialect::Firebird;
+  const auto session = parse(fb, "SET DECFLOAT ROUND HALF_EVEN; SET DECFLOAT TRAPS TO OVERFLOW; "
+      "SAVEPOINT checkpoint; SET DECFLOAT ROUND FLOOR; SET DECFLOAT TRAPS TO; "
+      "ROLLBACK TO SAVEPOINT checkpoint; SELECT 1 FROM RDB$DATABASE; COMMIT; "
+      "ALTER SESSION RESET; SELECT 2 FROM RDB$DATABASE;");
+  const auto root = [&](std::size_t index) -> const ModelStatement & {
+    return session->model.at(session->model.roots.at(index) - 1);
+  };
+  check(root(0).firebirdSession && root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit,
+        "Firebird DECFLOAT setting was treated as transactional");
+  check(root(3).context.firebirdDecFloat.rounding == FirebirdDecFloatRounding::HalfEven &&
+        root(6).context.firebirdDecFloat.rounding == FirebirdDecFloatRounding::Floor &&
+        root(6).context.firebirdDecFloat.traps && root(6).context.firebirdDecFloat.traps->mask == 0,
+        "Firebird rollback restored the DECFLOAT session settings or lost explicit empty traps");
+  check(root(8).transactionEffect == TransactionEffect::Dynamic &&
+        !root(9).context.firebirdDecFloat.rounding && !root(9).context.firebirdDecFloat.traps,
+        "Firebird reset guessed the connection's initial DECFLOAT settings");
+  check(dumpAST(*session).find("\"traps\":[\"OVERFLOW\"]") != std::string::npos &&
+        dumpModel(*session).find("\"firebirdDecFloatRounding\":\"FLOOR\"") != std::string::npos,
+        "Firebird session settings or their effective context were omitted from the compiler output");
+}
+void firebirdTimeZoneExpressions() {
+  constexpr auto fb = Dialect::Firebird;
+  const auto session = parse(fb, "SET TIME ZONE '+05:30'; SET DECFLOAT ROUND FLOOR; SAVEPOINT mark; "
+      "SET TIME ZONE '-03:45'; ROLLBACK TO SAVEPOINT mark; "
+      "SELECT TIME '12:00:00' AT LOCAL, TIMESTAMP '2026-12-04 12:00:00' AT TIME ZONE NULL, "
+      "EXTRACT(TIMEZONE_MINUTE FROM CURRENT_TIME), EXTRACT(SECOND FROM CURRENT_TIME) FROM RDB$DATABASE; "
+      "SET TIME ZONE LOCAL; SELECT 1 FROM RDB$DATABASE; SET TIME ZONE 'UTC'; COMMIT; "
+      "ALTER SESSION RESET; SELECT 2 FROM RDB$DATABASE;");
+  const auto root = [&](std::size_t index) -> const ModelStatement & {
+    return session->model.at(session->model.roots.at(index) - 1);
+  };
+  const auto setting = std::get_if<FirebirdTimeZoneSetting>(&root(0).firebirdSession->action);
+  check(setting && setting->zone == "+05:30" && root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit,
+        "Firebird SET TIME ZONE did not lower as attachment state");
+  check(root(5).context.firebirdTimeZone && *root(5).context.firebirdTimeZone == "-03:45" &&
+        root(5).context.firebirdDecFloat.rounding == FirebirdDecFloatRounding::Floor,
+        "Firebird rollback or time zone setting changed the attachment settings");
+  check(!root(7).context.firebirdTimeZone && root(7).context.firebirdDecFloat.rounding == FirebirdDecFloatRounding::Floor &&
+        !root(11).context.firebirdTimeZone && !root(11).context.firebirdDecFloat.rounding,
+        "Firebird LOCAL guessed the default zone or reset unrelated state");
+  const auto projection = [&](std::size_t index) -> const SqlType & {
+    const auto &q = root(5);
+    return session->model.types.get(q.expressions.at(q.projections.at(index).expression).sqlType);
+  };
+  check(projection(0).family == TypeFamily::Time && projection(0).timeZone == TimeZoneKind::With && projection(0).precision == 4 &&
+        projection(1).family == TypeFamily::Timestamp && projection(1).timeZone == TimeZoneKind::With &&
+        projection(1).nullability == Nullability::Nullable,
+        "Firebird AT lost the native result zone, family or NULL propagation");
+  check(projection(2).family == TypeFamily::Integer && projection(2).bits == 16 &&
+        projection(3).family == TypeFamily::Decimal && projection(3).bits == 32 && projection(3).scale == 4,
+        "Firebird EXTRACT changed the native descriptor type");
+  check(dumpAST(*session).find("\"timeZone\":\"+05:30\"") != std::string::npos &&
+        dumpModel(*session).find("\"firebirdTimeZone\":\"-03:45\"") != std::string::npos,
+        "Firebird time zone spelling or effective state was omitted from the compiler output");
+  const std::string sql = "SELECT TIME '12:00:00' AT TIME ZONE 'UTC' AT LOCAL FROM RDB$DATABASE;";
+  const auto native = convertSql(fb, fb, sql);
+  check(native.ok() && projected(*parse(fb, native.sql)).timeZone == TimeZoneKind::With,
+        "Firebird AT lost its type after native regeneration");
+  check(!convertSql(fb, Dialect::PostgreSQL, sql).ok() &&
+        !convertSql(fb, Dialect::PostgreSQL, "SET TIME ZONE LOCAL").ok(),
+        "Firebird time zone behavior crossed into a different session model");
+  ConversionOptions legacy;
+  legacy.targetLanguage.emplace().nativeProductVersion = parseEngineVersion("3.0.13");
+  check(!convertSql(fb, fb, sql, legacy).ok() &&
+        !convertSql(fb, fb, "SELECT EXTRACT(TIMEZONE_HOUR FROM CURRENT_TIME) FROM RDB$DATABASE;", legacy).ok(),
+        "Firebird zone expressions bypassed the target version boundary");
+}
+void firebirdTemporalLiterals() {
+  constexpr auto fb = Dialect::Firebird;
+  const std::string sql =
+      "SELECT TIME '12:00:00 America/New_York', TIMESTAMP '2026-07-10 12:00:00-04:00', "
+      "TIME '02:15.1234', TIMESTAMP '2026-07-10' FROM RDB$DATABASE";
+  const auto typed = parse(fb, sql);
+  check(projected(*typed, 0).family == TypeFamily::Time && projected(*typed, 0).timeZone == TimeZoneKind::With &&
+        projected(*typed, 1).family == TypeFamily::Timestamp && projected(*typed, 1).timeZone == TimeZoneKind::With &&
+        projected(*typed, 2).timeZone == TimeZoneKind::Without && projected(*typed, 3).timeZone == TimeZoneKind::Without,
+        "Firebird typed literals lost the zone selected by the value");
+  const auto emitted = convertSql(fb, fb, sql);
+  check(emitted.ok() && emitted.sql.find("TIMESTAMP '2026-07-10 12:00:00-04:00'") != std::string::npos &&
+        projected(*parse(fb, emitted.sql), 1) == projected(*typed, 1),
+        "Firebird zoned literal spelling or type changed after regeneration");
+  const auto diagnostic = compile(fb, "SELECT TIME /* zone */ '12:00:00+14:01' FROM RDB$DATABASE");
+  check(!diagnostic->ok() && diagnostic->syntaxValid &&
+        diagnostic->source.slice(diagnostic->diagnostics.front().range) == "+14:01",
+        "Firebird offset diagnostic did not highlight the written zone");
+
+  ConversionOptions legacyTarget;
+  legacyTarget.targetLanguage.emplace().nativeProductVersion = parseEngineVersion("3.0.13");
+  check(!convertSql(fb, fb, sql, legacyTarget).ok() &&
+        !convertSql(fb, fb, "SELECT TIME '12:34.01' FROM RDB$DATABASE", legacyTarget).ok() &&
+        convertSql(fb, fb, "SELECT TIME '12:34:56.1234', DATE '4 DEC 2026' FROM RDB$DATABASE", legacyTarget).ok(),
+        "Firebird downgrade emitted a zoned literal or changed the parsed clock value");
+  ConversionOptions legacySource;
+  legacySource.language.nativeProductVersion = parseEngineVersion("3.0.13");
+  legacySource.targetLanguage.emplace().nativeProductVersion = parseEngineVersion("5.0.4");
+  check(!convertSql(fb, fb, "SELECT TIME '12:34-14:00' FROM RDB$DATABASE", legacySource).ok() &&
+        !convertSql(fb, fb, "SELECT DATE 'TODAY' FROM RDB$DATABASE", legacySource).ok() &&
+        convertSql(fb, fb, "SELECT DATE '2026-12-04' FROM RDB$DATABASE", legacySource).ok(),
+        "Firebird upgrade changed a legacy date or clock literal");
+}
+void firebirdStringLiterals() {
+  constexpr auto fb = Dialect::Firebird;
+  const std::string sql = "SELECT X'55 54' /* bytes */ '43' AS octets, "
+      "'a''b' /* text */ 'c' AS text_value, X'' AS empty FROM RDB$DATABASE";
+  const auto source = parse(fb, sql);
+  const auto &query = source->model.front();
+  const auto &bytes = query.expressions.at(query.projections[0].expression);
+  const auto &text = query.expressions.at(query.projections[1].expression);
+  check(bytes.kind == ExprKind::BinaryLiteral && bytes.value == "555443" &&
+        text.kind == ExprKind::String && text.value == "a'bc",
+        "Firebird segmented literals did not produce one typed value");
+  check(projected(*source).family == TypeFamily::Binary && projected(*source).length == 3 &&
+        projected(*source).characterSet == std::vector<std::string>{"OCTETS"} &&
+        projected(*source, 2).length == 0,
+        "Firebird binary literals lost their fixed byte width or charset");
+  const auto formatted = formatSql(fb, sql);
+  check(formatted.ok() && formatted.sql.find("/* bytes */") != std::string::npos &&
+        formatted.sql.find("/* text */") != std::string::npos && parse(fb, formatted.sql)->ok(),
+        "Firebird formatter changed a segmented literal or lost its comments");
+  ConversionOptions oldTarget;
+  oldTarget.targetLanguage.emplace().nativeProductVersion = parseEngineVersion("3.0.13");
+  const auto compact = convertSql(fb, fb, sql, oldTarget);
+  check(compact.ok() && compact.sql.find("X'555443'") != std::string::npos &&
+        compact.sql.find("'a''bc'") != std::string::npos,
+        "Firebird IR emission did not produce a single literal for the older grammar");
+  const auto broken = compile(fb, "SELECT TIME '12:00:00' /* input */ '+14:01' FROM RDB$DATABASE");
+  check(broken->syntaxValid && !broken->ok() &&
+        broken->source.slice(broken->diagnostics.front().range) == "+14:01",
+        "Firebird diagnostic did not map a logical zone back across literal segments");
+}
+void firebirdLiteralCharsets() {
+  constexpr auto fb = Dialect::Firebird;
+  const std::string sql = "SELECT _UTF8 X'53C3A46765', _OCTETS 'ab', _ASCII X'00', _UTF8 'é' FROM RDB$DATABASE;";
+  const auto source = parse(fb, sql);
+  check(projected(*source, 0).family == TypeFamily::Character && projected(*source, 0).length == 4 &&
+        projected(*source, 0).characterSet == std::vector<std::string>{"UTF8"} &&
+        projected(*source, 1).family == TypeFamily::Binary && projected(*source, 1).length == 2 &&
+        projected(*source, 2).length == 1 && projected(*source, 3).length == 1,
+        "Firebird introduced literals lost their declared encoding or character width");
+  const auto emitted = convertSql(fb, fb, sql);
+  check(emitted.ok() && emitted.sql.find("_UTF8 X'53C3A46765'") != std::string::npos &&
+        emitted.sql.find("_OCTETS 'ab'") != std::string::npos &&
+        projected(*parse(fb, emitted.sql)) == projected(*source),
+        "Firebird introduced literals changed encoding after regeneration");
+  check(dumpAST(*source).find("\"firebirdLiteralCharset\":{\"name\":\"UTF8\"") != std::string::npos &&
+        dumpModel(*source).find("\"firebirdLiteralCharset\":{\"name\":\"OCTETS\"") != std::string::npos &&
+        !convertSql(fb, Dialect::PostgreSQL, "SELECT _OCTETS 'ab' FROM RDB$DATABASE").ok(),
+        "Firebird character set was not retained in the compiler outputs or conversion guard");
+  const auto zone = parse(fb, "SET TIME ZONE _ASCII X'2B30313A3032'; SELECT 1 FROM RDB$DATABASE");
+  const auto setting = std::get_if<FirebirdTimeZoneSetting>(&zone->model.front().firebirdSession->action);
+  const auto &effectiveZone = zone->model.queries.back().context.firebirdTimeZone;
+  check(setting && setting->binary && setting->zone == "+01:02" && setting->charset && setting->charset->name == "ASCII" &&
+        effectiveZone && *effectiveZone == "+01:02",
+        "Firebird encoded time zone literal did not establish the effective zone");
+  const auto settingSql = generateSql(zone->model, fb);
+  check(settingSql.ok() && settingSql.sql.find("SET TIME ZONE _ASCII X'2B30313A3032'") != std::string::npos,
+        "Firebird SET TIME ZONE lost the binary spelling or character set");
 }
 void duckDbNumericDomains() {
   constexpr auto pg = Dialect::PostgreSQL;
@@ -806,6 +1044,12 @@ void mysqlNumericArithmetic() {
 
 }
 int main(){try{
+  firebirdExtendedTypes();
+  firebirdDecimalSessionContext();
+  firebirdTimeZoneExpressions();
+  firebirdTemporalLiterals();
+  firebirdStringLiterals();
+  firebirdLiteralCharsets();
   duckDbNumericDomains();
   damengNumericDomains();
   trinoStructuredTypes();

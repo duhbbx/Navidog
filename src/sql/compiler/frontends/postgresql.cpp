@@ -2,13 +2,37 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "../postgresql_keywords.hpp"
+#include "../polardb_postgres.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <set>
 namespace navidog::sql::compiler {
+namespace {
+
+std::optional<bool> partitionValidationSwitch(const PgSettingValue &value) {
+  const auto text = std::string_view(value.value);
+  if (value.kind == PgSettingValueKind::Number && !text.empty()) {
+    auto digits = text;
+    if (digits.front() == '+') digits.remove_prefix(1);
+    int number = 0;
+    const auto *end = digits.data() + digits.size();
+    const auto parsed = std::from_chars(digits.data(), end, number);
+    if (parsed.ec == std::errc{} && parsed.ptr == end && (number == 0 || number == 1)) return number == 1;
+  }
+  if (value.kind != PgSettingValueKind::Text || text.empty()) return {};
+  const auto word = asciiUpper(text);
+  const auto prefix = [&](std::string_view choice) { return choice.substr(0, word.size()) == word; };
+  if (word == "1" || word == "ON" || prefix("TRUE") || prefix("YES")) return true;
+  if (word == "0" || prefix("FALSE") || prefix("NO") || (word.size() > 1 && prefix("OFF"))) return false;
+  return {};
+}
+
+} // namespace
+
 bool PostgreSQLParser::sessionStatementAhead() const {
-  if (context_.options.extension != SqlExtension::None) return false;
+  if (!usesCoreSqlGrammar(context_.options.extension)) return false;
+  if (at("ALTER") && at("SYSTEM", 1)) return true;
   if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return true;
   if (!at("SET") && !at("SHOW") && !at("RESET"))
     return false;
@@ -27,51 +51,87 @@ bool PostgreSQLParser::sessionStatementAhead() const {
 
 Statement PostgreSQLParser::sessionStatement() {
   if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return notificationStatement();
+  std::optional<PgRuntimeSetting::SystemOptions> system;
+  if (eat("ALTER")) {
+    auto &scope = system.emplace();
+    scope.origin.begin = previous().range.begin;
+    expect("SYSTEM");
+    if (!context_.options.postgresAtLeast(9))
+      fail("ALTER SYSTEM requires PostgreSQL 9.4 or later", DiagnosticCode::UnsupportedVersion);
+    const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::PolarDbAlterSystemOptions);
+    const auto offer = [&](std::initializer_list<const char *> candidates) {
+      if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
+      nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), candidates.begin(), candidates.end());
+      nameCompletionProbe_->keywordPunctuation = true;
+    };
+    if (status == FeatureStatus::Available) {
+      offer({"FOR CLUSTER"});
+      if (eat("FOR")) {
+        const auto begin = previous().range.begin;
+        offer({"CLUSTER"});
+        expect("CLUSTER");
+        scope.cluster = SourceRange{begin, previous().range.end};
+      }
+      offer({"RELOAD"});
+      if (eat("RELOAD")) scope.reload = previous().range;
+      offer({"FORCE"});
+      if (eat("FORCE")) scope.force = previous().range;
+    } else if (at("FOR") || at("RELOAD") || at("FORCE")) {
+      fail("ALTER SYSTEM FOR CLUSTER, RELOAD and FORCE require PolarDB PostgreSQL 15 or later",
+           status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax);
+    }
+    scope.origin.end = previous().range.end;
+    offer({"SET", "RESET"});
+    if (!at("SET") && !at("RESET")) fail("ALTER SYSTEM requires SET or RESET");
+  }
   const bool set = at("SET");
-  const std::size_t offset = set && (at("LOCAL", 1) || (at("SESSION", 1) && !at("AUTHORIZATION", 2))) ? 2 : 1;
+  const std::size_t offset = set && !system && (at("LOCAL", 1) || (at("SESSION", 1) && !at("AUTHORIZATION", 2))) ? 2 : 1;
   const auto &parameter = tokens_[std::min(cursor_ + offset, tokens_.size() - 1)];
-  if (!at(".", offset + 1) && (asciiUpper(parameter.value) == "SEARCH_PATH" ||
+  if (!system && !at(".", offset + 1) && (asciiUpper(parameter.value) == "SEARCH_PATH" ||
       (set && at("SCHEMA", offset) && !at("TO", offset + 1) && !at("=", offset + 1))))
     return searchPathStatement();
 
   Statement statement;
   statement.kind = StatementKind::PostgresRuntimeSetting;
   auto setting = std::make_shared<PgRuntimeSetting>();
+  setting->system = std::move(system);
+  const bool persistent = setting->system.has_value();
   statement.postgresRuntimeSetting = setting;
   if (eat("SHOW")) setting->action = PgSettingAction::Show;
   else if (eat("RESET")) setting->action = PgSettingAction::Reset;
   else {
     expect("SET");
-    if (eat("LOCAL")) setting->action = PgSettingAction::SetLocal;
+    if (!persistent && eat("LOCAL")) setting->action = PgSettingAction::SetLocal;
     else if (offset == 2) eat("SESSION");
   }
   if (setting->action == PgSettingAction::Show && at("TABLES"))
     fail("SHOW TABLES is a MySQL statement, not a PostgreSQL run-time setting", DiagnosticCode::UnsupportedSyntax);
   setting->parameterOrigin.begin = current().range.begin;
+  if (persistent && completionNameAhead()) nameCompletionProbe_->postgresSystemParameter = true;
   bool namesAlias = false;
   bool principalAlias = false;
   if (!set && eat("ALL")) {
     setting->form = PgSettingForm::All;
-  } else if (at("TIME") && at("ZONE", 1)) {
+  } else if (!persistent && at("TIME") && at("ZONE", 1)) {
     take();
     take();
     setting->form = PgSettingForm::TimeZone;
     setting->parameter = {"timezone"};
-  } else if (at("SESSION") && at("AUTHORIZATION", 1)) {
+  } else if (!persistent && at("SESSION") && at("AUTHORIZATION", 1)) {
     take();
     take();
     principalAlias = true;
     setting->parameter = {"session_authorization"};
-  } else if (!set && at("TRANSACTION") && at("ISOLATION", 1)) {
+  } else if (!persistent && !set && at("TRANSACTION") && at("ISOLATION", 1)) {
     take();
     take();
     expect("LEVEL");
     setting->parameter = {"transaction_isolation"};
-  } else if (set && at("ROLE") && !at("TO", 1) && !at("=", 1) && !at(".", 1)) {
+  } else if (!persistent && set && at("ROLE") && !at("TO", 1) && !at("=", 1) && !at(".", 1)) {
     take();
     principalAlias = true;
     setting->parameter = {"role"};
-  } else if (set && at("NAMES") && !at("TO", 1) && !at("=", 1) && !at(".", 1)) {
+  } else if (!persistent && set && at("NAMES") && !at("TO", 1) && !at("=", 1) && !at(".", 1)) {
     take();
     namesAlias = true;
     setting->parameter = {"client_encoding"};
@@ -84,6 +144,25 @@ Statement PostgreSQLParser::sessionStatement() {
     } while (eat("."));
   }
   setting->parameterOrigin.end = previous().range.end;
+  const auto &parameters = setting->parameter;
+  if (persistent && parameters.size() == 1) {
+    const auto &name = parameters.front();
+    if (name == "data_directory" || name == "config_file" || name == "allow_alter_system" ||
+        name == "server_encoding" || name == "server_version" || name == "server_version_num" ||
+        name == "role" || name == "session_authorization")
+      if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+        analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, setting->parameterOrigin,
+                                        "this parameter cannot be changed with ALTER SYSTEM"});
+  }
+  const bool variableConflict = setting->form == PgSettingForm::Parameter &&
+      ((parameters.size() == 2 && parameters[0] == "plpgsql" && parameters[1] == "variable_conflict") ||
+       (parameters.size() == 1 && parameters.front() == "plpgsql.variable_conflict"));
+  if (variableConflict && setting->action != PgSettingAction::Show)
+    setting->routineNamePolicy.emplace();
+  if (setting->form == PgSettingForm::Parameter && parameters.size() == 1 &&
+      parameters.front() == polarSkipPartitionValidationParameter &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::PolarDbSkipPartitionConstraintValidation) == FeatureStatus::Available)
+    setting->polarPartitionValidation.emplace();
   if (!set) return statement;
   const bool zone = setting->form == PgSettingForm::TimeZone;
   if (!zone && !namesAlias && !principalAlias && !eat("TO") && !eat("=")) {
@@ -97,9 +176,13 @@ Statement PostgreSQLParser::sessionStatement() {
                          : std::vector<std::string>{"DEFAULT"};
     if (!zone && !namesAlias && !principalAlias && setting->parameter.size() == 1) {
       const auto &parameter = setting->parameter.front();
-      if (parameter == "jit" || parameter == "enable_seqscan" || parameter == "standard_conforming_strings")
+      if (parameter == "jit" || parameter == "enable_seqscan" || parameter == "standard_conforming_strings" ||
+          setting->polarPartitionValidation)
         nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), {"ON", "OFF"});
     }
+    if (variableConflict)
+      nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(),
+                                            {"ERROR", "USE_VARIABLE", "USE_COLUMN"});
   }
   const bool defaultAllowed = !principalAlias || setting->parameter.front() != "role";
   const bool implicitDefault = namesAlias && (at(";") || current().kind == TokenKind::End);
@@ -126,6 +209,35 @@ Statement PostgreSQLParser::sessionStatement() {
         fail("PostgreSQL setting value count exceeds the local analysis limit", DiagnosticCode::ResourceLimit);
       setting->values.push_back(runtimeSettingValue(zone));
     } while (!zone && eat(","));
+  }
+  const auto reportPolicy = [&](SourceRange where, const char *message) {
+    if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+      analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, where, message});
+  };
+  if (variableConflict) {
+    if (setting->values.size() != 1) {
+      reportPolicy(setting->values.at(1).origin, "plpgsql.variable_conflict accepts one value");
+    } else {
+      const auto &value = setting->values.front();
+      const auto name = asciiUpper(value.value);
+      if (value.kind == PgSettingValueKind::Text && name == "USE_VARIABLE")
+        setting->routineNamePolicy->value = LocalNamePolicy::PreferLocals;
+      else if (value.kind == PgSettingValueKind::Text && name == "USE_COLUMN")
+        setting->routineNamePolicy->value = LocalNamePolicy::PreferColumns;
+      else if (value.kind == PgSettingValueKind::Text && name == "ERROR")
+        setting->routineNamePolicy->value = LocalNamePolicy::ErrorOnConflict;
+      else if (value.kind != PgSettingValueKind::Default)
+        reportPolicy(value.origin, "plpgsql.variable_conflict requires error, use_variable, use_column or DEFAULT");
+    }
+  }
+  if (auto &policy = setting->polarPartitionValidation) {
+    if (setting->values.size() != 1) {
+      reportPolicy(setting->values.at(1).origin, "PolarDB partition constraint policy accepts one Boolean value");
+    } else if (const auto &value = setting->values.front(); value.kind != PgSettingValueKind::Default) {
+      policy->skip = partitionValidationSwitch(value);
+      if (!policy->skip)
+        reportPolicy(value.origin, "PolarDB partition constraint policy requires a Boolean value or DEFAULT");
+    }
   }
   if (context_.options.postgresMajor && context_.options.postgresAtLeast(19) &&
       setting->parameter.size() == 1 && setting->parameter.front() == "standard_conforming_strings" &&
@@ -893,7 +1005,7 @@ ExprId PostgreSQLParser::paginationValue(bool restricted) {
   return value;
 }
 void PostgreSQLParser::selectPrefix(SelectStatement &s) {
-  if (s.distinct && at("ON") && context_.options.extension != SqlExtension::None)
+  if (s.distinct && at("ON") && !usesCoreSqlGrammar(context_.options.extension))
     fail("DISTINCT ON requires dialect-specific row selection rules", DiagnosticCode::UnsupportedSyntax);
   distinctOnClause(s);
 }
@@ -975,7 +1087,7 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
   }
 }
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
-  if (context_.options.extension == SqlExtension::None) {
+  if (usesCoreSqlGrammar(context_.options.extension)) {
     if (current().kind == TokenKind::Symbol &&
         (postgresRegexMatchOperator(current().value) || postgresOverlapOrRangeOperator(current().value)))
       return {current().value, 70};

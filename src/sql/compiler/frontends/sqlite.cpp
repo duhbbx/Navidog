@@ -1,6 +1,12 @@
 #include "frontends.hpp"
 #include <unordered_set>
 namespace navidog::sql::compiler {
+void CloudflareD1Parser::validateDialectStatement(const Statement &statement) {
+  if (statement.kind != StatementKind::Transaction) return;
+  context_.report(DiagnosticCode::UnsupportedSyntax, statement.range,
+                  "Cloudflare D1 manages transactions through its batch API");
+  throw ParseFailure{};
+}
 bool Parser::sqliteJoinOperator(JoinKind &kind, bool &natural, bool &comma) {
   if (eat(",")) {
     kind = JoinKind::Cross;

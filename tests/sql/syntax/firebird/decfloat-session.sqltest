@@ -1,0 +1,75 @@
+case all-rounding-modes valid version=4.0 <<SQL
+SET DECFLOAT ROUND CEILING;
+SET DECFLOAT ROUND UP;
+SET DECFLOAT ROUND HALF_UP;
+SET DECFLOAT ROUND HALF_EVEN;
+SET DECFLOAT ROUND HALF_DOWN;
+SET DECFLOAT ROUND DOWN;
+SET DECFLOAT ROUND FLOOR;
+SET DECFLOAT ROUND REROUND;
+SQL
+
+case explicit-traps valid <<SQL
+SET DECFLOAT TRAPS TO division_by_zero, INEXACT, INVALID_OPERATION, OVERFLOW, UNDERFLOW;
+SQL
+
+case empty-traps valid <<SQL
+SET DECFLOAT TRAPS TO;
+SQL
+
+case duplicate-trap-is-idempotent valid <<SQL
+SET DECFLOAT TRAPS TO OVERFLOW, OVERFLOW;
+SQL
+
+case reset-session valid version=4.0 <<SQL
+ALTER SESSION RESET;
+SQL
+
+case session-context-survives-transactions script-valid version=5.0.4 <<SQL
+SET DECFLOAT ROUND HALF_EVEN;
+SET DECFLOAT TRAPS TO OVERFLOW, DIVISION_BY_ZERO;
+SAVEPOINT checkpoint;
+SET DECFLOAT ROUND FLOOR;
+SET DECFLOAT TRAPS TO;
+ROLLBACK TO SAVEPOINT checkpoint;
+SELECT RDB$GET_CONTEXT('SYSTEM','DECFLOAT_ROUND'), CAST('12.345678901234565' AS DECFLOAT(16)) FROM RDB$DATABASE;
+COMMIT;
+ALTER SESSION RESET;
+SQL
+
+case settings-inside-psql routine-valid version=5.0.4 <<SQL
+EXECUTE BLOCK RETURNS (mode_name VARCHAR(20)) AS BEGIN
+  SET DECFLOAT ROUND HALF_EVEN;
+  SET DECFLOAT TRAPS TO OVERFLOW;
+  mode_name = RDB$GET_CONTEXT('SYSTEM','DECFLOAT_ROUND');
+  SUSPEND;
+END
+SQL
+
+case round-mode-must-be-keyword syntax-error ExpectedToken <<SQL
+SET DECFLOAT ROUND 'HALF_EVEN';
+SQL
+
+case unknown-round-mode syntax-error ExpectedToken <<SQL
+SET DECFLOAT ROUND HALF_ODD;
+SQL
+
+case traps-require-to syntax-error ExpectedToken <<SQL
+SET DECFLOAT TRAPS OVERFLOW;
+SQL
+
+case unknown-trap-name syntax-error ExpectedToken <<SQL
+SET DECFLOAT TRAPS TO DIVISON_BY_ZERO;
+SQL
+
+case trailing-trap-comma syntax-error ExpectedToken <<SQL
+SET DECFLOAT TRAPS TO OVERFLOW,;
+SQL
+
+case decfloat-session-release-boundary syntax-error UnsupportedVersion version=3.0.13 <<SQL
+SET DECFLOAT ROUND HALF_EVEN;
+SQL
+
+case reset-session-release-boundary syntax-error UnsupportedVersion version=3.0.13 <<SQL
+ALTER SESSION RESET;
+SQL

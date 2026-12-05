@@ -1,0 +1,115 @@
+case result-with-column-shapes valid <<SQL
+EXEC dbo.recalculate WITH RESULT SETS
+(( [value id] INT NOT NULL,
+   label NVARCHAR(24) COLLATE Latin1_General_CI_AS NULL ),
+ ( amount DECIMAL(12, 2) ));
+SQL
+
+case result-mixed-reference-kinds valid <<SQL
+EXEC dbo.recalculate WITH RESULT SETS
+(AS OBJECT audit.dbo.logs, AS TYPE dbo.ledger_type, AS FOR XML);
+SQL
+
+case result-object-default-schema valid <<SQL
+EXEC dbo.recalculate WITH RESULT SETS (AS OBJECT audit..logs);
+SQL
+
+case result-object-unqualified valid <<SQL
+EXEC dbo.recalculate WITH RESULT SETS (AS OBJECT logs);
+SQL
+
+case result-typed-xml-column valid <<SQL
+EXEC dbo.recalculate WITH RESULT SETS ((payload XML(CONTENT dbo.documents)));
+SQL
+
+case result-table-type-unqualified valid <<SQL
+EXEC dbo.recalculate WITH RESULT SETS (AS TYPE ledger_type);
+SQL
+
+case result-duplicate-column-names-valid valid <<SQL
+EXEC (N'SELECT 1, 2;') WITH RESULT SETS ((repeated INT, repeated INT));
+SQL
+
+case result-dynamic-batch-with-recompile valid <<SQL
+EXEC (N'SELECT 1;') WITH RECOMPILE, RESULT SETS ((id INT));
+SQL
+
+case result-named-module-with-recompile valid <<SQL
+EXEC dbo.recalculate @year = 2026 WITH RESULT SETS ((v INT)), RECOMPILE;
+SQL
+
+case result-options-inside-procedure routine-valid <<SQL
+CREATE PROCEDURE dbo.check_result @command NVARCHAR(MAX)
+AS BEGIN
+  EXEC (@command) WITH RESULT SETS ((v NUMERIC(18, 2) NOT NULL));
+END;
+SQL
+
+case result-sqlserver-2008-unavailable syntax-error UnsupportedVersion version=10 <<SQL
+EXEC dbo.recalculate WITH RESULT SETS ((v INT));
+SQL
+
+case result-none-sqlserver-2008-unavailable syntax-error UnsupportedVersion version=10 <<SQL
+EXEC dbo.recalculate WITH RESULT SETS NONE;
+SQL
+
+case result-sqlserver-2012-options valid version=11 <<SQL
+EXEC dbo.recalculate WITH RESULT SETS UNDEFINED;
+EXEC dbo.recalculate WITH RESULT SETS NONE;
+SQL
+
+case result-repeated-option-rejected syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate WITH RESULT SETS ((v INT)), RESULT SETS NONE;
+SQL
+
+case result-empty-list syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate WITH RESULT SETS ();
+SQL
+
+case result-empty-column-list syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate WITH RESULT SETS (());
+SQL
+
+case result-missing-column-type syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate WITH RESULT SETS ((v));
+SQL
+
+case result-no-column-default syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate WITH RESULT SETS ((v INT DEFAULT 2));
+SQL
+
+case result-collation-requires-character semantic-error InvalidQueryShape <<SQL
+EXEC dbo.recalculate WITH RESULT SETS ((v INT COLLATE Latin1_General_CI_AS));
+SQL
+
+case result-collation-database-default valid <<SQL
+EXEC dbo.recalculate WITH RESULT SETS ((v NVARCHAR(24) COLLATE DATABASE_DEFAULT));
+SQL
+
+case result-collation-must-be-unquoted syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate WITH RESULT SETS ((v NVARCHAR(24) COLLATE [Latin1_General_CI_AS]));
+SQL
+
+case result-invalid-type-size semantic-error InvalidQueryShape <<SQL
+EXEC dbo.recalculate WITH RESULT SETS ((v DECIMAL(7, 9)));
+SQL
+
+case result-as-object-no-temp-table semantic-error InvalidQueryShape <<SQL
+EXEC dbo.recalculate WITH RESULT SETS (AS OBJECT #stock);
+SQL
+
+case result-as-object-no-linked-server semantic-error InvalidQueryShape <<SQL
+EXEC dbo.recalculate WITH RESULT SETS (AS OBJECT [remote].audit.dbo.stock);
+SQL
+
+case result-as-object-no-table-variable syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate WITH RESULT SETS (AS OBJECT @stock);
+SQL
+
+case result-as-type-no-database-qualifier syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate WITH RESULT SETS (AS TYPE audit.dbo.stock_type);
+SQL
+
+case result-as-object-no-function-call syntax-error ExpectedToken <<SQL
+EXEC dbo.recalculate WITH RESULT SETS (AS OBJECT dbo.stock_report());
+SQL

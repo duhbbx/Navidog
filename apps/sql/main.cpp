@@ -246,7 +246,9 @@ int main(int argc, char **argv) {
   auto usage = [] {
     std::cerr << "Usage: navidog-sql --dialect "
                  "mysql|postgresql|oracle|sqlite|sqlserver|mariadb|oceanbase|tidb|"
-                 "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss|h2|db2|firebird|dameng|trino "
+                 "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss|h2|db2|firebird|dameng|trino|"
+                 "dolt|greatsql|polardb-mysql|selectdb|timescaledb|turso|cloudflare-d1|rqlite|"
+                 "sparksql|hive|databricks-sql|googlesql|bigquery|spanner "
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
@@ -385,13 +387,19 @@ int main(int argc, char **argv) {
     return 2;
   }
   const auto acceptsProductVersion = [](DialectProfile profile) {
-    return profile.extension != SqlExtension::None || profile.dialect == Dialect::H2 || profile.dialect == Dialect::Trino;
+    return profile.extension != SqlExtension::None || profile.dialect == Dialect::H2 ||
+        profile.dialect == Dialect::Trino || profile.dialect == Dialect::Firebird;
   };
   if ((options.nativeProductVersion && !acceptsProductVersion({*dialect, extension})) ||
       (targetLanguage.nativeProductVersion && (!convertDialect || !acceptsProductVersion(*convertDialect)))) {
-    std::cerr << "Product version options require H2, Trino, or a compatibility profile on the corresponding side of conversion\n";
+    std::cerr << "Product version options require H2, Trino, Firebird, or a compatibility profile on the corresponding side of conversion\n";
     return 2;
   }
+  if (extension == SqlExtension::PolarDbPostgres && options.nativeProductVersion && !options.postgresMajor)
+    options.postgresMajor = options.nativeProductVersion->major;
+  if (convertDialect && convertDialect->extension == SqlExtension::PolarDbPostgres &&
+      targetLanguage.nativeProductVersion && !targetLanguage.postgresMajor)
+    targetLanguage.postgresMajor = targetLanguage.nativeProductVersion->major;
   if ((options.duckDbIntegerDivision && extension != SqlExtension::DuckDb) ||
       (targetLanguage.duckDbIntegerDivision &&
        (!convertDialect || convertDialect->extension != SqlExtension::DuckDb))) {

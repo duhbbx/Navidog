@@ -1,0 +1,165 @@
+catalog warehouse <<SQL
+CREATE TABLE stock (id INT PRIMARY KEY, amount INT, old_amount INT);
+CREATE TABLE audit_stock (amount INT);
+SQL
+
+case before-row-trigger routine-valid version=8.1.3.162 catalog=warehouse <<SQL
+CREATE OR REPLACE TRIGGER stock_guard BEFORE INSERT OR UPDATE OF amount ON stock
+FOR EACH ROW WHEN (NEW.amount < 0)
+BEGIN
+  :NEW.amount := 0;
+END stock_guard;
+/
+SQL
+
+case encrypted-row-trigger-with-aliases routine-valid version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard WITH ENCRYPTION BEFORE UPDATE ON stock
+REFERENCING OLD ROW AS previous_row NEW ROW AS current_row
+FOR EACH ROW WHEN (:current_row.amount < 0)
+DECLARE
+  amount_delta INT := 1;
+BEGIN
+  :current_row.amount := :previous_row.amount + amount_delta;
+END;
+/
+SQL
+
+case colon-row-is-separate-from-a-local routine-valid version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard BEFORE INSERT ON stock FOR EACH ROW
+DECLARE
+  new INT := 2;
+BEGIN
+  :NEW.amount := new;
+END;
+/
+SQL
+
+case after-trigger-may-read-row-inside-sql routine-valid version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_audit AFTER DELETE ON stock FOR EACH ROW
+BEGIN
+  INSERT INTO audit_stock VALUES (:OLD.amount);
+END;
+/
+SQL
+
+case statement-level-trigger-may-write-an-audit-table routine-valid version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_audit AFTER UPDATE ON stock FOR EACH STATEMENT
+BEGIN
+  INSERT INTO audit_stock VALUES (1);
+END;
+/
+SQL
+
+case view-trigger-defaults-to-row-level routine-valid version=8.1.3.162 <<SQL
+CREATE TRIGGER stock_view_update INSTEAD OF UPDATE ON stock_view
+BEGIN
+  INSERT INTO audit_stock VALUES (:NEW.amount);
+END;
+/
+SQL
+
+case unknown-trigger-relation routine-error UnknownTable version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard BEFORE INSERT ON unknown_stock BEGIN NULL; END;
+/
+SQL
+
+case unknown-update-column routine-error UnknownColumn version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard BEFORE UPDATE OF missing ON stock BEGIN NULL; END;
+/
+SQL
+
+case instead-of-trigger-cannot-target-a-base-table routine-error InvalidQueryShape version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard INSTEAD OF UPDATE ON stock BEGIN NULL; END;
+/
+SQL
+
+case unknown-target-field routine-error UnknownColumn version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard BEFORE INSERT ON stock FOR EACH ROW
+BEGIN
+  :NEW.missing := 0;
+END;
+/
+SQL
+
+case unknown-expression-field routine-error UnknownColumn version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_audit AFTER DELETE ON stock FOR EACH ROW
+BEGIN
+  INSERT INTO audit_stock VALUES (:OLD.missing);
+END;
+/
+SQL
+
+case unknown-when-field routine-error UnknownColumn version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_audit AFTER DELETE ON stock FOR EACH ROW WHEN (OLD.missing < 0)
+BEGIN NULL; END;
+/
+SQL
+
+case a-custom-when-alias-requires-colon routine-error UnknownColumn version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard BEFORE UPDATE ON stock
+REFERENCING NEW AS proposed FOR EACH ROW WHEN (proposed.amount < 0)
+BEGIN NULL; END;
+/
+SQL
+
+case when-requires-predicate routine-error InvalidQueryShape version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_audit AFTER DELETE ON stock FOR EACH ROW WHEN (123)
+BEGIN NULL; END;
+/
+SQL
+
+case old-is-read-only routine-error InvalidQueryShape version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard BEFORE UPDATE ON stock FOR EACH ROW
+BEGIN
+  :OLD.amount := 0;
+END;
+/
+SQL
+
+case new-is-read-only-in-after-trigger routine-error InvalidQueryShape version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard AFTER UPDATE ON stock FOR EACH ROW
+BEGIN
+  :NEW.amount := 0;
+END;
+/
+SQL
+
+case new-is-read-only-in-delete-only-trigger routine-error InvalidQueryShape version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard BEFORE DELETE ON stock FOR EACH ROW
+BEGIN
+  :NEW.amount := 0;
+END;
+/
+SQL
+
+case statement-level-trigger-cannot-read-a-row routine-error UnknownColumn version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_audit AFTER DELETE ON stock
+BEGIN
+  INSERT INTO audit_stock VALUES (:OLD.amount);
+END;
+/
+SQL
+
+case statement-level-trigger-cannot-use-when routine-error InvalidQueryShape version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard BEFORE INSERT ON stock WHEN (NEW.amount < 0) BEGIN NULL; END;
+/
+SQL
+
+case alias-replaces-default-old-name routine-error UnknownColumn version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_audit AFTER DELETE ON stock
+REFERENCING OLD AS previous_row FOR EACH ROW
+BEGIN
+  INSERT INTO audit_stock VALUES (:OLD.amount);
+END;
+/
+SQL
+
+case duplicate-event routine-error InvalidQueryShape version=8.1.3.162 catalog=warehouse <<SQL
+CREATE TRIGGER stock_guard BEFORE UPDATE OR UPDATE ON stock BEGIN NULL; END;
+/
+SQL
+
+case instead-of-update-of-unavailable routine-error InvalidQueryShape version=8.1.3.162 <<SQL
+CREATE TRIGGER stock_guard INSTEAD OF UPDATE OF amount ON stock_view BEGIN NULL; END;
+/
+SQL

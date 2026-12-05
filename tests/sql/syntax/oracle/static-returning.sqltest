@@ -1,0 +1,278 @@
+catalog returning <<DDL
+CREATE TABLE products (id NUMBER PRIMARY KEY, qty NUMBER, label VARCHAR2(30));
+DDL
+
+case oracle-returning-host-bind valid version=19 catalog=returning <<SQL
+UPDATE products SET qty=qty+1 WHERE id=1 RETURNING qty INTO :selected_qty;
+SQL
+
+case oracle-returning-basic-scalar routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  picked NUMBER;
+BEGIN
+  UPDATE products SET qty=qty+1 WHERE id=1 RETURNING qty INTO picked;
+END;
+/
+SQL
+
+case oracle-returning-keyword-short-form routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  picked NUMBER;
+BEGIN
+  DELETE FROM products WHERE id=2 RETURN qty INTO picked;
+END;
+/
+SQL
+
+case oracle-returning-variable-name-matches-column routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  qty NUMBER;
+BEGIN
+  UPDATE products SET qty=qty+1 WHERE id=1 RETURNING qty INTO qty;
+END;
+/
+SQL
+
+case oracle-returning-scalar-record routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE row_t IS RECORD (item_id NUMBER, item_label VARCHAR2(30));
+  picked row_t;
+BEGIN
+  DELETE FROM products WHERE id=2 RETURNING id,label INTO picked;
+END;
+/
+SQL
+
+case oracle-returning-record-fields routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE row_t IS RECORD (item_id NUMBER, item_label VARCHAR2(30));
+  picked row_t;
+BEGIN
+  INSERT INTO products VALUES(5,10,'sample') RETURNING id,label INTO picked.item_id,picked.item_label;
+END;
+/
+SQL
+
+case oracle-returning-associative-array-element routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  output_values nums;
+BEGIN
+  UPDATE products SET qty=qty+1 WHERE id=1 RETURNING qty INTO output_values(1);
+END;
+/
+SQL
+
+case oracle-returning-record-array-element routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE row_t IS RECORD (item_id NUMBER, item_label VARCHAR2(30));
+  TYPE rows_t IS TABLE OF row_t INDEX BY PLS_INTEGER;
+  picked rows_t;
+BEGIN
+  DELETE FROM products WHERE id=2 RETURNING id,label INTO picked(1);
+END;
+/
+SQL
+
+case oracle-returning-bulk-parallel-collections routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE labels IS TABLE OF VARCHAR2(30);
+  product_ids nums;
+  product_labels labels;
+BEGIN
+  DELETE FROM products WHERE qty=0 RETURNING id,label BULK COLLECT INTO product_ids,product_labels;
+END;
+/
+SQL
+
+case oracle-returning-bulk-single-record-collection routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE product_t IS RECORD (id NUMBER, label VARCHAR2(30));
+  TYPE products_t IS TABLE OF product_t INDEX BY PLS_INTEGER;
+  collected products_t;
+BEGIN
+  UPDATE products SET qty=0 RETURNING id,label BULK COLLECT INTO collected;
+END;
+/
+SQL
+
+case oracle-returning-bulk-rowtype-collection routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE products_t IS TABLE OF products%ROWTYPE INDEX BY PLS_INTEGER;
+  collected products_t;
+BEGIN
+  UPDATE products SET qty=0 RETURNING id,qty,label BULK COLLECT INTO collected;
+END;
+/
+SQL
+
+case oracle-returning-bulk-record-of-collections routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE labels IS TABLE OF VARCHAR2(30);
+  TYPE product_result IS RECORD (ids nums, captions labels);
+  collected product_result;
+BEGIN
+  UPDATE products SET qty=0 RETURNING id,label BULK COLLECT INTO collected;
+END;
+/
+SQL
+
+case oracle-returning-bulk-record-field-destination routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  TYPE result_t IS RECORD (ids nums);
+  collected result_t;
+BEGIN
+  UPDATE products SET qty=0 RETURNING id BULK COLLECT INTO collected.ids;
+END;
+/
+SQL
+
+case oracle-returning-bulk-with-forall routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  inputs nums;
+  collected nums;
+BEGIN
+  inputs(1) := 5;
+  inputs(3) := 9;
+  FORALL i IN INDICES OF inputs SAVE EXCEPTIONS
+    UPDATE products SET qty=qty+1 WHERE id=inputs(i) RETURNING id BULK COLLECT INTO collected;
+  DBMS_OUTPUT.PUT_LINE(SQL%BULK_ROWCOUNT(1));
+END;
+/
+SQL
+
+case oracle-returning-bulk-with-aggregate routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER;
+  collected nums;
+BEGIN
+  DELETE FROM products RETURNING SUM(qty) BULK COLLECT INTO collected;
+END;
+/
+SQL
+
+case oracle-returning-aggregate-with-literal valid version=19 catalog=returning <<SQL
+DELETE FROM products WHERE id=1 RETURNING SUM(qty)+1,42 INTO :total,:constant_value;
+SQL
+
+case oracle-insert-returning-rejects-aggregate semantic-error InvalidQueryShape version=19 catalog=returning <<SQL
+INSERT INTO products VALUES(5,10,'sample') RETURNING SUM(qty) INTO :total;
+SQL
+
+case oracle-returning-aggregate-rejects-ungrouped-column semantic-error InvalidQueryShape version=19 catalog=returning <<SQL
+UPDATE products SET qty=qty+1 RETURNING SUM(qty)+id INTO :total;
+SQL
+
+case oracle-returning-aggregate-rejects-distinct semantic-error InvalidQueryShape version=19 catalog=returning <<SQL
+DELETE FROM products RETURNING COUNT(DISTINCT id) INTO :total;
+SQL
+
+case oracle-returning-cannot-write-constant routine-error InvalidQueryShape version=19 catalog=returning <<SQL
+DECLARE
+  bad_target CONSTANT NUMBER := 0;
+BEGIN
+  DELETE FROM products RETURNING id INTO bad_target;
+END;
+/
+SQL
+
+case oracle-returning-output-count-mismatch routine-error InvalidQueryShape version=19 catalog=returning <<SQL
+DECLARE
+  selected_id NUMBER;
+BEGIN
+  DELETE FROM products RETURNING id,label INTO selected_id;
+END;
+/
+SQL
+
+case oracle-returning-bulk-output-count-mismatch routine-error InvalidQueryShape version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER;
+  selected_ids nums;
+BEGIN
+  DELETE FROM products RETURNING id,label BULK COLLECT INTO selected_ids;
+END;
+/
+SQL
+
+case oracle-returning-bulk-record-count-mismatch routine-error InvalidQueryShape version=19 catalog=returning <<SQL
+DECLARE
+  TYPE product_t IS RECORD (id NUMBER, label VARCHAR2(30));
+  TYPE products_t IS TABLE OF product_t INDEX BY PLS_INTEGER;
+  collected products_t;
+BEGIN
+  UPDATE products SET qty=0 RETURNING id BULK COLLECT INTO collected;
+END;
+/
+SQL
+
+case oracle-returning-bulk-requires-collection routine-error InvalidQueryShape version=19 catalog=returning <<SQL
+DECLARE
+  selected_id NUMBER;
+BEGIN
+  DELETE FROM products RETURNING id BULK COLLECT INTO selected_id;
+END;
+/
+SQL
+
+case oracle-returning-bulk-rejects-string-index routine-error InvalidQueryShape version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER INDEX BY VARCHAR2(20);
+  selected_ids nums;
+BEGIN
+  DELETE FROM products RETURNING id BULK COLLECT INTO selected_ids;
+END;
+/
+SQL
+
+case oracle-returning-bulk-rejects-scalar-element routine-error InvalidQueryShape version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  selected_ids nums;
+BEGIN
+  DELETE FROM products RETURNING id BULK COLLECT INTO selected_ids(1);
+END;
+/
+SQL
+
+case oracle-returning-forall-index-is-unavailable-in-destination routine-error InvalidQueryShape version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  inputs nums;
+  collected nums;
+BEGIN
+  inputs(1) := 5;
+  FORALL i IN INDICES OF inputs
+    UPDATE products SET qty=qty+1 WHERE id=inputs(i) RETURNING id INTO collected(i);
+END;
+/
+SQL
+
+case oracle-delete-short-return-without-a-where-clause routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER;
+  picked nums;
+BEGIN
+  DELETE FROM products RETURN id BULK COLLECT INTO picked;
+END;
+/
+SQL
+
+case oracle-delete-return-remains-a-valid-table-alias valid version=19 catalog=returning <<SQL
+DELETE FROM products return WHERE return.qty = 0;
+SQL
+
+case oracle-returning-bulk-indexed-collection-element routine-valid version=19 catalog=returning <<SQL
+DECLARE
+  TYPE nums IS TABLE OF NUMBER;
+  TYPE collection_t IS TABLE OF nums;
+  picked collection_t := collection_t(nums());
+BEGIN
+  DELETE FROM products RETURNING id BULK COLLECT INTO picked(1);
+END;
+/
+SQL

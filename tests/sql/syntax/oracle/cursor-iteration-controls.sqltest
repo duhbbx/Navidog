@@ -1,0 +1,192 @@
+case legacy-oracle-query-iteration routine-valid version=19 <<SQL
+BEGIN
+  FOR item IN (SELECT 7 AS id FROM DUAL) LOOP
+    DBMS_OUTPUT.PUT_LINE(item.id);
+  END LOOP;
+END;
+SQL
+
+case oracle-query-stopping-and-skipping-predicates routine-valid version=21 <<SQL
+BEGIN
+  FOR item IN (SELECT LEVEL AS id FROM DUAL CONNECT BY LEVEL <= 5)
+      WHILE item.id < 4 WHEN item.id > 1 LOOP
+    DBMS_OUTPUT.PUT_LINE(item.id);
+  END LOOP;
+END;
+SQL
+
+case oracle-query-stopping-predicate-requires-21c routine-error UnsupportedVersion version=19 <<SQL
+BEGIN FOR item IN (SELECT 1 AS id FROM DUAL) WHILE item.id = 1 LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-explicit-mutable-record-fields-use-declared-names routine-valid version=21 <<SQL
+DECLARE
+  TYPE item_t IS RECORD (item_id NUMBER, message VARCHAR2(10));
+BEGIN
+  FOR item MUTABLE item_t IN (SELECT 1 AS original_id, 'ok' AS original_message FROM DUAL)
+      WHEN item.item_id=1 LOOP
+    item.item_id := item.item_id + 1;
+    DBMS_OUTPUT.PUT_LINE(item.message);
+  END LOOP;
+END;
+SQL
+
+case oracle-explicit-scalar-cannot-bind-cursor-row routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR value PLS_INTEGER IN (SELECT 1 AS id FROM DUAL) LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-immutable-cursor-iterand-cannot-change-field routine-error InvalidQueryShape version=21 <<SQL
+BEGIN
+  FOR item IMMUTABLE IN (SELECT 1 AS id FROM DUAL) LOOP item.id := 2; END LOOP;
+END;
+SQL
+
+case oracle-implicit-cursor-only-iterand-is-writable routine-valid version=21 <<SQL
+BEGIN
+  FOR item IN (SELECT 1 AS id FROM DUAL), (SELECT 2 AS id FROM DUAL) LOOP item.id := 3; END LOOP;
+END;
+SQL
+
+case oracle-cursor-then-values-iterand-default-readonly routine-error InvalidQueryShape version=21 <<SQL
+BEGIN
+  FOR item IN (SELECT 1 AS id FROM DUAL), VALUES OF (SELECT 2 AS id FROM DUAL)
+  LOOP item.id := 3; END LOOP;
+END;
+SQL
+
+case oracle-explicit-record-width-check routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE item_t IS RECORD (id NUMBER, message VARCHAR2(10));
+BEGIN FOR item item_t IN (SELECT 1 AS id FROM DUAL) LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-explicit-record-scalar-kind-check routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE item_t IS RECORD (id NUMBER);
+BEGIN FOR item item_t IN (SELECT '7' AS id FROM DUAL) LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-explicit-record-control-labels-can-differ routine-valid version=21 <<SQL
+DECLARE TYPE item_t IS RECORD (bound_id NUMBER);
+BEGIN
+  FOR item item_t IN (SELECT 1 AS id FROM DUAL), (SELECT 2 AS alternative FROM DUAL)
+      LOOP DBMS_OUTPUT.PUT_LINE(item.bound_id); END LOOP;
+END;
+SQL
+
+case oracle-cursor-rowtype-iterand-takes-fields-from-declared-cursor routine-valid version=21 <<SQL
+DECLARE CURSOR reference_shape IS SELECT 1 AS bound_id, 'a' AS label_value FROM DUAL;
+BEGIN
+  FOR item reference_shape%ROWTYPE IN (SELECT 8 AS original_id, 'v' AS text_value FROM DUAL)
+      WHEN item.bound_id = 8 LOOP
+    DBMS_OUTPUT.PUT_LINE(item.bound_id || ':' || item.label_value);
+  END LOOP;
+END;
+SQL
+
+case oracle-implicit-record-control-labels-must-match routine-error InvalidQueryShape version=21 <<SQL
+BEGIN
+  FOR item IN (SELECT 1 AS id FROM DUAL), (SELECT 2 AS alternative FROM DUAL)
+      LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-implicit-record-control-types-must-match routine-error InvalidQueryShape version=21 <<SQL
+BEGIN
+  FOR item IN (SELECT 1 AS id FROM DUAL), (SELECT '2' AS id FROM DUAL)
+      LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-cursor-iteration-cannot-read-uninitialized-row routine-error InvalidQueryShape version=21 <<SQL
+BEGIN
+  FOR item IN (SELECT item.id AS id FROM DUAL) WHEN item.id IS NOT NULL
+      LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-later-sql-source-can-read-established-iterand routine-valid version=21 <<SQL
+BEGIN
+  FOR item IN (SELECT 1 AS id FROM DUAL),
+      (SELECT item.id + 3 AS id FROM DUAL) WHEN item.id > 1
+      LOOP DBMS_OUTPUT.PUT_LINE(item.id); END LOOP;
+END;
+SQL
+
+case oracle-static-cursor-arguments-and-predicates routine-valid version=21 <<SQL
+DECLARE CURSOR lookup_item(wanted NUMBER) IS SELECT wanted AS id FROM DUAL;
+BEGIN
+  FOR item IN lookup_item(wanted => 2) WHILE item.id < 3 WHEN item.id > 1
+      LOOP DBMS_OUTPUT.PUT_LINE(item.id); END LOOP;
+END;
+SQL
+
+case oracle-qualified-explicit-cursor-source routine-valid version=21 <<SQL
+<<root_scope>>
+DECLARE CURSOR lookup_item(wanted NUMBER) IS SELECT wanted AS id FROM DUAL;
+BEGIN
+  FOR item IN root_scope.lookup_item(2) WHEN item.id > 1
+      LOOP DBMS_OUTPUT.PUT_LINE(item.id); END LOOP;
+END;
+SQL
+
+case oracle-explicit-cursor-arguments-cannot-reference-its-iterand routine-error InvalidQueryShape version=21 <<SQL
+DECLARE CURSOR lookup_item(wanted NUMBER) IS SELECT wanted AS id FROM DUAL;
+BEGIN
+  FOR item IN (SELECT 1 AS id FROM DUAL), lookup_item(item.id + 1)
+      LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-cursor-control-cannot-reverse routine-error InvalidQueryShape version=21 <<SQL
+BEGIN FOR item IN REVERSE (SELECT 1 AS id FROM DUAL) LOOP NULL; END LOOP; END;
+SQL
+
+case oracle-values-of-select routine-valid version=21 <<SQL
+BEGIN
+  FOR item IN VALUES OF (SELECT 1 AS id FROM DUAL) WHEN item.id > 0
+      LOOP DBMS_OUTPUT.PUT_LINE(item.id); END LOOP;
+END;
+SQL
+
+case oracle-values-of-select-default-immutable routine-error InvalidQueryShape version=21 <<SQL
+BEGIN
+  FOR item IN VALUES OF (SELECT 1 AS id FROM DUAL) LOOP item.id := 2; END LOOP;
+END;
+SQL
+
+case oracle-values-of-select-explicitly-mutable routine-valid version=21 <<SQL
+BEGIN
+  FOR item MUTABLE IN VALUES OF (SELECT 1 AS id FROM DUAL) LOOP item.id := 2; END LOOP;
+END;
+SQL
+
+case oracle-indices-of-select-runs-numeric-loop routine-valid version=21 <<SQL
+BEGIN
+  FOR key_value IN INDICES OF (SELECT LEVEL AS id FROM DUAL CONNECT BY LEVEL <= 3)
+      WHEN key_value > 1 LOOP DBMS_OUTPUT.PUT_LINE(key_value + 1); END LOOP;
+END;
+SQL
+
+case oracle-query-pairs-with-mutability-on-record routine-valid version=21 <<SQL
+BEGIN
+  FOR key_value, item MUTABLE IN PAIRS OF (SELECT LEVEL AS id FROM DUAL CONNECT BY LEVEL <= 3)
+      WHEN key_value > 1 LOOP item.id := item.id + 1; END LOOP;
+END;
+SQL
+
+case oracle-query-pairs-require-index-readonly routine-error InvalidQueryShape version=21 <<SQL
+BEGIN
+  FOR key_value MUTABLE, item IN PAIRS OF (SELECT 1 AS id FROM DUAL) LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-query-control-predicate-requires-boolean routine-error InvalidQueryShape version=21 <<SQL
+BEGIN
+  FOR item IN (SELECT 1 AS id FROM DUAL) WHILE item.id LOOP NULL; END LOOP;
+END;
+SQL
+
+case oracle-query-control-unknown-record-member routine-error UnknownColumn version=21 <<SQL
+BEGIN
+  FOR item IN (SELECT 1 AS id FROM DUAL) WHEN item.missing = 1 LOOP NULL; END LOOP;
+END;
+SQL

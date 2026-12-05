@@ -1,5 +1,7 @@
 #include "sql_literal.hpp"
+#include "sqlserver_dynamic.hpp"
 #include "parser.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 
 namespace navidog::sql::compiler {
@@ -41,6 +43,35 @@ PostgresStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
 }
 } // namespace
 
+bool validFirebirdCharsetName(std::string_view name) {
+  return !name.empty() &&
+      name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$") == name.npos;
+}
+
+std::optional<std::string> decodeHexOctets(std::string_view digits) {
+  if (digits.size() % 2) return {};
+  std::string bytes;
+  bytes.reserve(digits.size() / 2);
+  for (std::size_t i = 0; i < digits.size(); i += 2) {
+    const int high = hexDigit(digits[i]), low = hexDigit(digits[i + 1]);
+    if (high < 0 || low < 0) return {};
+    bytes += static_cast<char>((high << 4) | low);
+  }
+  return bytes;
+}
+
+std::string encodeHexOctets(std::string_view bytes) {
+  constexpr std::string_view hex = "0123456789ABCDEF";
+  std::string digits;
+  digits.reserve(bytes.size() * 2);
+  for (const auto ch : bytes) {
+    const auto byte = static_cast<unsigned char>(ch);
+    digits += hex[byte >> 4];
+    digits += hex[byte & 15];
+  }
+  return digits;
+}
+
 std::optional<std::size_t> postgresStringContinuation(std::string_view text, std::size_t at) {
   bool sawNewline = false;
   while (at < text.size()) {
@@ -55,6 +86,25 @@ std::optional<std::size_t> postgresStringContinuation(std::string_view text, std
       return {};
     }
     ++at;
+  }
+  return {};
+}
+
+std::optional<std::size_t> firebirdStringContinuation(std::string_view text, std::size_t afterQuote) {
+  auto at = afterQuote;
+  while (at < text.size()) {
+    at = text.find_first_not_of(" \t\r\n\f\v", at);
+    if (at == text.npos) return {};
+    if (text.substr(at, 2) == "--") {
+      at = text.find_first_of("\r\n", at + 2);
+      if (at == text.npos) return {};
+    } else if (text.substr(at, 2) == "/*") {
+      const auto end = text.find("*/", at + 2);
+      if (end == text.npos) return {};
+      at = end + 2;
+    } else {
+      return at > afterQuote && text[at] == '\'' ? std::optional<std::size_t>{at} : std::nullopt;
+    }
   }
   return {};
 }
@@ -108,6 +158,9 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
   if (literal.begin >= literal.end || literal.end > source.size()) return {};
   const auto text = source.substr(literal.begin, literal.end - literal.begin);
   const bool mysql = isMySqlDialect(dialect);
+  const bool postgresString = dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.extension);
+  const bool firebirdString = dialect == Dialect::Firebird &&
+      featureStatus(dialect, options, SqlFeature::FirebirdSegmentedStrings) == FeatureStatus::Available;
   SqlLiteralMap map;
   map.size = decodedSize;
   std::size_t opening = 1, closing = 1;
@@ -151,7 +204,7 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
       checkAt = pos + 1024;
     }
     const auto ch = source[pos];
-    if (dialect == Dialect::PostgreSQL && options.extension == SqlExtension::None &&
+    if (dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(options.extension) &&
         ch == '\\' && map.backslash) {
       const auto escape = decodePostgresStringEscape(source.substr(pos, map.payload.end - pos));
       if (!escape) return {};
@@ -162,8 +215,10 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
       if (pos + 1 >= map.payload.end) return {};
       const auto escaped = source[pos + 1];
       if (ch == map.quote && escaped != ch) {
-        if (dialect != Dialect::PostgreSQL || options.extension != SqlExtension::None) return {};
-        const auto next = postgresStringContinuation(source.substr(0, map.payload.end), pos + 1);
+        if (!postgresString && !firebirdString) return {};
+        const auto text = source.substr(0, map.payload.end);
+        const auto next = postgresString ? postgresStringContinuation(text, pos + 1)
+                                         : firebirdStringContinuation(text, pos + 1);
         if (!next) return {};
         map.escapes.push_back({pos, decoded, *next - pos + 1, 0});
         pos = *next + 1;
@@ -237,14 +292,12 @@ void SqlLiteralMap::appendEncoded(std::string &out, std::string_view text) const
   }
 }
 
-namespace {
-bool isCheckedCommand(const Token &token) {
+bool isCheckedSqlLiteralHead(const Token &token) {
   if (token.kind != TokenKind::Word) return false;
   const auto word = asciiUpper(token.value);
   return word == "SELECT" || word == "TABLE" || word == "VALUES" || word == "WITH" ||
          word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "MERGE" ||
          word == "REPLACE";
-}
 }
 
 void checkSqlLiteral(Dialect dialect, const LanguageOptions &options, std::string_view source,
@@ -259,7 +312,7 @@ void checkSqlLiteral(Dialect dialect, const LanguageOptions &options, std::strin
   auto parsed = compile(dialect, expression.value, language);
   const auto first = std::find_if(parsed->tokens.begin(), parsed->tokens.end(),
                                  [](const auto &token) { return token.kind != TokenKind::Comment; });
-  if (first == parsed->tokens.end() || !isCheckedCommand(*first)) return;
+  if (first == parsed->tokens.end() || !isCheckedSqlLiteralHead(*first)) return;
   const auto map = SqlLiteralMap::create(dialect, options, source, expression.origin,
                                         expression.value.size());
   if (!map) return;
@@ -278,13 +331,15 @@ void checkSqlLiteral(Dialect dialect, const LanguageOptions &options, std::strin
     add(parsed->statements[1].range, "PREPARE accepts one SQL statement");
 }
 
-void checkStatementSqlLiterals(const Compilation &outer, std::vector<Diagnostic> &warnings) {
+void checkStatementSqlLiterals(const Compilation &outer, std::vector<Diagnostic> &warnings,
+                               const CatalogSnapshot *catalog) {
   if (!outer.options.checkEmbeddedSql) return;
   const auto check = [&](const ModelStatement &statement, ExprId id, bool single) {
     if (id)
       checkSqlLiteral(outer.dialect, outer.options, outer.source.text(),
                       statement.expressions.at(id), warnings, single);
   };
+  auto remainingBytes = std::min<std::size_t>(outer.options.limits.sourceBytes, 192 * 1024);
   for (const auto id : outer.model.roots) {
     const auto &root = outer.model.at(id - 1);
     if (root.prepared && root.prepared->action == PreparedAction::Prepare)
@@ -292,12 +347,13 @@ void checkStatementSqlLiterals(const Compilation &outer, std::vector<Diagnostic>
     if (root.tiDbIndexAdvisor)
       check(root, root.tiDbIndexAdvisor->queryText, false);
     if (const auto &execute = root.sqlServerExecute) {
-      if (execute->spExecuteSql)
-        check(root, execute->spExecuteSql->statement, false);
-      if (const auto &command = execute->dynamic)
-        if (!command->linkedServer && command->principalKind == SqlServerExecutionPrincipal::None &&
-            command->command.size() == 1 && root.arguments.empty())
-          check(root, command->command.front(), false);
+      const auto batch = execute->embeddedBatch ? execute->embeddedBatch
+          : analyzeSqlServerDynamicBatch(outer, root, catalog, remainingBytes);
+      if (batch)
+        for (const auto &advisory : batch->advisories) {
+          if (warnings.size() >= outer.options.limits.diagnostics) break;
+          warnings.push_back(advisory);
+        }
     }
   }
 }

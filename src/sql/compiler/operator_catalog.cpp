@@ -1,5 +1,6 @@
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "firebird_numeric.hpp"
 #include "parser.hpp"
 #include <limits>
 #include <stdexcept>
@@ -16,7 +17,9 @@ constexpr unsigned mask(Dialect d) {
 constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  SS=mask(Dialect::SQLServer), SQ=mask(Dialect::SQLite),
  TI=mask(Dialect::TiDB), OB=mask(Dialect::OceanBase),
- H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), FB=mask(Dialect::Firebird), TR=mask(Dialect::Trino), MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2;
+ H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), FB=mask(Dialect::Firebird), TR=mask(Dialect::Trino),
+ WH=mask(Dialect::SparkSql)|mask(Dialect::GoogleSql),
+ MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
   SqlType type;
@@ -191,6 +194,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("CHAR_LENGTH",scalar,PG|MY|FB,1,1,ValueType::Integer);
     add("CHARACTER_LENGTH",scalar,FB,1,1,ValueType::Integer);
     add("BIT_LENGTH",scalar,FB,1,1,ValueType::Integer);
+    add("DECODE",scalar,PG,2,2,ValueType::Binary);
     add("OCTET_LENGTH",scalar,PG|MY|SQ|FB,1,1,ValueType::Integer);
     add("LEN",scalar,SS,1,1,ValueType::Integer);
     add("INSTR",scalar,ORA|MY|SQ,2,4,ValueType::Integer);
@@ -285,8 +289,8 @@ const std::unordered_map<std::string, Entries> &registry() {
         info.nativeParameters = std::make_shared<const std::vector<SqlType>>(std::move(parameters));
       if (!formals.empty())
         info.nativeFormals = std::make_shared<const std::vector<RoutineFormalParameter>>(std::move(formals));
-      info.fixedResult = valueCategory(*result);
-      insert(std::move(info), mask(profile.dialect), true);
+      if (result) info.fixedResult = valueCategory(*result);
+      insert(std::move(info), mask(profile.dialect), profile.extension != SqlExtension::TimescaleDb);
     };
     SqlType stamp;
     stamp.family = TypeFamily::Timestamp;
@@ -305,6 +309,17 @@ const std::unordered_map<std::string, Entries> &registry() {
     constexpr auto volatileCall = FunctionVolatility::Volatile;
     constexpr DialectProfile cockroach{Dialect::PostgreSQL, SqlExtension::CockroachDb};
     constexpr DialectProfile openGauss{Dialect::PostgreSQL, SqlExtension::OpenGauss};
+    constexpr DialectProfile timescale{Dialect::PostgreSQL, SqlExtension::TimescaleDb};
+    constexpr DialectProfile turso{Dialect::SQLite, SqlExtension::Turso};
+    addProfile(timescale, "TIME_BUCKET", scalar, 2, 5, FunctionVolatility::Immutable, {}, true);
+    const auto binary = nativeType(TypeFamily::Binary);
+    const auto real = nativeType(TypeFamily::Floating);
+    for (const auto name : {"VECTOR", "VECTOR32", "VECTOR64"})
+      addProfile(turso, name, scalar, 1, 1, FunctionVolatility::Immutable, binary, false);
+    addProfile(turso, "VECTOR_EXTRACT", scalar, 1, 1, FunctionVolatility::Immutable,
+               nativeType(TypeFamily::String), false);
+    addProfile(turso, "VECTOR_DISTANCE_COS", scalar, 2, 2, FunctionVolatility::Immutable, real, false);
+    addProfile(turso, "VECTOR_DISTANCE_L2", scalar, 2, 2, FunctionVolatility::Immutable, real, false);
     addProfile(cockroach, "FOLLOWER_READ_TIMESTAMP", scalar, 0, 0, volatileCall, timestamp, true);
     addProfile(cockroach, "WITH_MAX_STALENESS", scalar, 1, 2, volatileCall, timestamp, true, {interval, boolean});
     addProfile(cockroach, "WITH_MIN_TIMESTAMP", scalar, 1, 2, volatileCall, timestamp, true, {*timestamp, boolean});
@@ -508,6 +523,8 @@ TypeResolution resolveAggregateType(Dialect dialect, std::string_view function, 
                                     const Db2AggregateOptions &db2) {
   const auto name = asciiUpper(function);
   if (dialect == Dialect::Db2) return db2AggregateType(name, input, db2);
+  if (dialect == Dialect::Firebird && (name == "SUM" || name == "AVG" || name == "MIN" || name == "MAX"))
+    return firebirdAggregateType(name, input, true);
   TypeResolution out;auto &type=out.type;type.nullability=Nullability::Nullable;
   auto integer=[&](int bits){type.family=TypeFamily::Integer;type.bits=bits;type.unsignedInteger=false;};
   auto decimal=[&]{type.family=TypeFamily::Decimal;};
@@ -685,13 +702,14 @@ bool builtinAcceptsDistinctAll(Dialect dialect,std::string_view spelling) {
 }
 RoutineKind callKind(const ModelExpression& e,Dialect dialect) {
   if(e.kind==ExprKind::AggregateFilter)return RoutineKind::Aggregate;
-  if(e.kind!=ExprKind::Call)return RoutineKind::Unknown;
+  if(e.kind!=ExprKind::Call || e.oracleCollectionSubscript)return RoutineKind::Unknown;
   if(e.postgresJson)return RoutineKind::Scalar;
   if(e.routineResolved)return e.routineKind;
   auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
   return op ? op->kind : e.aggregateInputOrder ? RoutineKind::Aggregate : RoutineKind::Unknown;
 }
 FunctionVolatility callVolatility(const ModelExpression& e,Dialect dialect) {
+  if(e.oracleCollectionSubscript)return FunctionVolatility::Unknown;
   if(e.routineResolved)return e.routineVolatility;
   auto op=builtinOperator(dialect,e.name,e.nameQuoted,e.argumentCount());
   return op?op->volatility:FunctionVolatility::Unknown;

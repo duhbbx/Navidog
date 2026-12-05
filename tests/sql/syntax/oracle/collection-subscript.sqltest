@@ -1,0 +1,82 @@
+case sparse-associative-collection-read-and-write routine-valid version=19 <<SQL
+DECLARE
+  TYPE amounts_type IS TABLE OF NUMBER INDEX BY VARCHAR2(20);
+  amounts amounts_type;
+BEGIN
+  amounts('first') := 2;
+  amounts('second') := amounts('first') + 3;
+END;
+SQL
+
+case collection-elements-can-be-referenced-in-embedded-sql routine-valid version=21 <<SQL
+DECLARE
+  TYPE amounts_type IS VARRAY(5) OF NUMBER;
+  amounts amounts_type := amounts_type(1,2,3);
+  total NUMBER;
+BEGIN
+  SELECT amounts(1) + amounts(2) INTO total FROM DUAL;
+  amounts(3) := total;
+END;
+SQL
+
+case collection-element-in-qualified-owner-scope routine-valid version=21 <<SQL
+<<outer_block>>
+DECLARE
+  TYPE amounts_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+  amounts amounts_type;
+BEGIN
+  amounts(1) := 10;
+  DECLARE amounts NUMBER;
+  BEGIN
+    amounts := outer_block.amounts(1);
+    outer_block.amounts(2) := amounts;
+  END;
+END outer_block;
+SQL
+
+case system-collection-varray-subscript routine-valid version=21 <<SQL
+DECLARE
+  labels SYS.ODCIVARCHAR2LIST := SYS.ODCIVARCHAR2LIST('one', 'two');
+BEGIN
+  labels(2) := labels(1) || ' more';
+END;
+SQL
+
+case anchored-system-collection-preserves-subscript routine-valid version=21 <<SQL
+DECLARE
+  labels SYS.ODCIVARCHAR2LIST := SYS.ODCIVARCHAR2LIST('one', 'two');
+  copied labels%TYPE := labels;
+BEGIN
+  copied(2) := copied(1);
+END;
+SQL
+
+case written-subscript-must-be-single-index routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE data_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER; data_set data_type;
+BEGIN data_set(1,2) := 4; END;
+SQL
+
+case read-subscript-must-be-single-index routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE data_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER; data_set data_type; n NUMBER;
+BEGIN n := data_set(1,2); END;
+SQL
+
+case read-subscript-must-be-positional routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE data_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER; data_set data_type; n NUMBER;
+BEGIN n := data_set(position => 1); END;
+SQL
+
+case written-numeric-index-rejects-a-date routine-error InvalidQueryShape version=23 <<SQL
+DECLARE TYPE values_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER; items values_type;
+BEGIN items(DATE '2026-01-01') := 4; END;
+SQL
+
+case read-numeric-index-rejects-a-date routine-error InvalidQueryShape version=23 <<SQL
+DECLARE TYPE values_type IS TABLE OF NUMBER INDEX BY PLS_INTEGER; items values_type; output NUMBER;
+BEGIN output := items(DATE '2026-01-01'); END;
+SQL
+
+case constant-collection-does-not-allow-element-assignment routine-error InvalidQueryShape version=23 <<SQL
+DECLARE TYPE data_type IS VARRAY(3) OF NUMBER; data_set CONSTANT data_type := data_type(1,2);
+BEGIN data_set(1) := 4; END;
+SQL

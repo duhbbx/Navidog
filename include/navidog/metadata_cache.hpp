@@ -146,6 +146,8 @@ public:
       const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;
   std::optional<sql::compiler::CatalogObjectDefinition> findPostgresType(
       const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;
+  std::optional<sql::compiler::CatalogObjectDefinition> findSqlServerType(
+      const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;
   std::optional<sql::compiler::SqlType> findMariaDbSequenceType(
       const sql::compiler::NameResolutionContext &, const std::vector<std::string> &) const override;
   std::vector<std::string> listTableIndexes(const sql::compiler::NameResolutionContext &,

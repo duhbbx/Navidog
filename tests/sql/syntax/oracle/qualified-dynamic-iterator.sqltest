@@ -1,0 +1,80 @@
+case associative-dynamic-cursor-with-explicit-record routine-valid version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER, label VARCHAR2(20));
+ TYPE result_t IS TABLE OF VARCHAR2(20) INDEX BY PLS_INTEGER;
+ command VARCHAR2(200) := 'SELECT :i, :s FROM dual'; n result_t;
+BEGIN n := result_t(FOR r row_t IN (EXECUTE IMMEDIATE command USING IN 7, 'text')
+    WHEN r.id > 0 INDEX r.id => r.label); END;
+SQL
+
+case associative-dynamic-cursor-with-scalar-iterand routine-valid version=21 <<SQL
+DECLARE TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR v NUMBER IN (EXECUTE IMMEDIATE 'SELECT :x+:x FROM dual' USING 8, IN 9) INDEX v => v*10); END;
+SQL
+
+case associative-dynamic-pairs-derive-row-number routine-valid version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER);
+ TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR k, r row_t IN PAIRS OF (EXECUTE IMMEDIATE 'SELECT 8 FROM dual') INDEX k => r.id); END;
+SQL
+
+case associative-dynamic-cursor-can-use-earlier-query-record routine-valid version=21 <<SQL
+DECLARE TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR r IN (SELECT 1 id FROM dual), (EXECUTE IMMEDIATE 'SELECT 2 id FROM dual') SEQUENCE => r.id); END;
+SQL
+
+case associative-dynamic-cursor-can-bind-typed-null routine-valid version=21 <<SQL
+DECLARE TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR v NUMBER IN (EXECUTE IMMEDIATE 'SELECT :x FROM dual' USING CAST(NULL AS NUMBER)) SEQUENCE => v); END;
+SQL
+
+case associative-dynamic-cursor-requires-first-iterand-type routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR r IN (EXECUTE IMMEDIATE 'SELECT 1 FROM dual') SEQUENCE => 7); END;
+SQL
+
+case associative-dynamic-cursor-rejects-reverse routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR r NUMBER IN REVERSE (EXECUTE IMMEDIATE 'SELECT 1 FROM dual') SEQUENCE => r); END;
+SQL
+
+case associative-dynamic-cursor-indices-require-static-shape routine-error UnsupportedSyntax version=21 <<SQL
+DECLARE TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR k IN INDICES OF (EXECUTE IMMEDIATE 'SELECT 1 FROM dual') INDEX k => 7); END;
+SQL
+
+case associative-dynamic-cursor-rejects-output-bind routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t; v NUMBER;
+BEGIN n := result_t(FOR r NUMBER IN (EXECUTE IMMEDIATE 'SELECT :x FROM dual' USING IN OUT v) SEQUENCE => r); END;
+SQL
+
+case associative-dynamic-cursor-rejects-untyped-null-bind routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR r NUMBER IN (EXECUTE IMMEDIATE 'SELECT :x FROM dual' USING NULL) SEQUENCE => r); END;
+SQL
+
+case associative-dynamic-cursor-rejects-noncharacter-command routine-error InvalidQueryShape version=21 <<SQL
+DECLARE TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR r NUMBER IN (EXECUTE IMMEDIATE 42) SEQUENCE => r); END;
+SQL
+
+case associative-dynamic-cursor-checks-explicit-record-fields routine-error UnknownColumn version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER);
+ TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR r row_t IN (EXECUTE IMMEDIATE 'SELECT 1 id FROM dual') INDEX r.other => r.id); END;
+SQL
+
+case associative-dynamic-cursor-reports-positional-bind-count routine-runtime version=21 <<SQL
+DECLARE TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR r NUMBER IN (EXECUTE IMMEDIATE 'SELECT :x+:x FROM dual' USING 7) SEQUENCE => r); END;
+SQL
+
+case associative-dynamic-cursor-reports-literal-row-width routine-runtime version=21 <<SQL
+DECLARE TYPE row_t IS RECORD(id NUMBER);
+ TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR r row_t IN (EXECUTE IMMEDIATE 'SELECT 5 id, 6 other FROM dual') INDEX r.id => r.id); END;
+SQL
+
+case associative-dynamic-cursor-reports-statement-without-row-set routine-runtime version=21 <<SQL
+DECLARE TYPE result_t IS TABLE OF NUMBER INDEX BY PLS_INTEGER; n result_t;
+BEGIN n := result_t(FOR r NUMBER IN (EXECUTE IMMEDIATE 'DELETE FROM stock') SEQUENCE => r); END;
+SQL

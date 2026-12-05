@@ -1,0 +1,148 @@
+catalog compilation_stock <<DDL
+CREATE TABLE stock (amount integer, sku integer);
+DDL
+
+case directive-use-variable routine-valid catalog=compilation_stock <<SQL
+CREATE FUNCTION current_amount(amount integer) RETURNS integer LANGUAGE plpgsql AS $body$
+#variable_conflict use_variable
+DECLARE chosen integer;
+BEGIN
+  SELECT amount INTO chosen FROM stock;
+  RETURN chosen;
+END;
+$body$;
+SQL
+
+case directive-use-column routine-valid catalog=compilation_stock <<SQL
+CREATE FUNCTION current_amount(amount integer) RETURNS integer LANGUAGE plpgsql AS $body$
+#variable_conflict use_column
+DECLARE chosen integer;
+BEGIN
+  SELECT amount INTO chosen FROM stock;
+  RETURN chosen;
+END;
+$body$;
+SQL
+
+case directive-error routine-error AmbiguousColumn catalog=compilation_stock <<SQL
+CREATE FUNCTION current_amount(amount integer) RETURNS integer LANGUAGE plpgsql AS $body$
+#variable_conflict error
+DECLARE chosen integer;
+BEGIN
+  SELECT amount INTO chosen FROM stock;
+  RETURN chosen;
+END;
+$body$;
+SQL
+
+case directive-final-policy-controls-anonymous-block routine-valid catalog=compilation_stock <<SQL
+DO $$
+#variable_conflict error
+#variable_conflict use_column
+DECLARE amount integer := 20; chosen integer;
+BEGIN SELECT amount INTO chosen FROM stock; END;
+$$;
+SQL
+
+case directive-final-error-overrides-preference routine-error AmbiguousColumn catalog=compilation_stock <<SQL
+DO $$
+#variable_conflict use_column
+#variable_conflict ERROR
+DECLARE amount integer := 20; chosen integer;
+BEGIN SELECT amount INTO chosen FROM stock; END;
+$$;
+SQL
+
+case directive-nonconflicting-variable-with-column-preference routine-valid catalog=compilation_stock <<SQL
+DO $$
+#variable_conflict use_column
+DECLARE fallback_amount integer := 20; chosen integer;
+BEGIN SELECT fallback_amount INTO chosen FROM stock; END;
+$$;
+SQL
+
+case directive-select-scalar-tail routine-valid catalog=compilation_stock <<SQL
+DO $$
+#variable_conflict use_variable
+DECLARE amount integer := 20; chosen integer;
+BEGIN chosen := amount FROM stock WHERE sku = 1; END;
+$$;
+SQL
+
+case directive-nested-shadowed-column routine-valid catalog=compilation_stock <<SQL
+DO $$
+#variable_conflict use_variable
+DECLARE amount integer := 5; chosen integer;
+BEGIN
+  DECLARE amount integer := 20;
+  BEGIN SELECT amount INTO chosen FROM stock; END;
+END;
+$$;
+SQL
+
+case directive-explicit-label-and-relation routine-valid catalog=compilation_stock <<SQL
+DO $$
+#variable_conflict error
+<<scope_amount>>
+DECLARE amount integer := 20; chosen integer;
+BEGIN SELECT scope_amount.amount + s.amount INTO chosen FROM stock AS s; END;
+$$;
+SQL
+
+case directive-unknown-qualified-column-still-rejected routine-error UnknownColumn catalog=compilation_stock <<SQL
+DO $$
+#variable_conflict use_variable
+DECLARE amount integer := 20; chosen integer;
+BEGIN SELECT s.invalid_amount INTO chosen FROM stock AS s; END;
+$$;
+SQL
+
+case directive-strict-parameters routine-valid catalog=compilation_stock <<SQL
+CREATE FUNCTION current_amount(target_sku integer) RETURNS integer AS $body$
+-- This comment is part of the body.
+#PRINT_STRICT_PARAMS ON
+DECLARE chosen integer;
+BEGIN SELECT amount INTO STRICT chosen FROM stock WHERE sku = target_sku; RETURN chosen; END;
+$body$ LANGUAGE plpgsql;
+SQL
+
+case directive-options-in-source-order routine-valid <<SQL
+DO LANGUAGE plpgsql $$
+#option dump
+#print_strict_params on
+#print_strict_params off
+BEGIN NULL; END;
+$$;
+SQL
+
+case directive-value-spelling routine-error ExpectedToken <<SQL
+DO $$ #variable_conflict use_local BEGIN NULL; END; $$;
+SQL
+
+case directive-strict-invalid-value routine-error ExpectedToken <<SQL
+DO $$ #print_strict_params yes BEGIN NULL; END; $$;
+SQL
+
+case directive-missing-value routine-error ExpectedToken <<SQL
+DO $$ #variable_conflict $$;
+SQL
+
+case directive-unknown-name routine-error ExpectedToken <<SQL
+DO $$ #strict_params on BEGIN NULL; END; $$;
+SQL
+
+case directive-option-invalid-value routine-error ExpectedToken <<SQL
+DO $$ #option trace BEGIN NULL; END; $$;
+SQL
+
+case directive-extra-semicolon routine-error ExpectedToken <<SQL
+DO $$ #variable_conflict error; BEGIN NULL; END; $$;
+SQL
+
+case directive-after-begin routine-error ExpectedToken <<SQL
+DO $$ BEGIN #variable_conflict use_column NULL; END; $$;
+SQL
+
+case directive-not-a-sql-language-statement routine-error ExpectedToken <<SQL
+CREATE FUNCTION f() RETURNS integer LANGUAGE SQL AS $$ #option dump SELECT 1; $$;
+SQL

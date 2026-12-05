@@ -1,0 +1,138 @@
+catalog triggers <<DDL
+CREATE TABLE stock (id INT PRIMARY KEY, quantity INT, comment_text VARCHAR(100));
+CREATE TABLE audit_log (item_id INT, prior_quantity INT, event_name VARCHAR(100));
+DDL
+
+case mariadb-before-insert-compound-locals-branches routine-valid version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER normalize_stock BEFORE INSERT ON stock FOR EACH ROW
+BEGIN
+  DECLARE adjustment INT DEFAULT 2;
+  IF NEW.quantity < 0 THEN
+    SET NEW.quantity = 0;
+  END IF;
+  SET NEW.quantity = NEW.quantity + adjustment;
+END;
+SQL
+
+case mariadb-replace-trigger-and-definer routine-valid version=11.4 catalog=triggers <<SQL
+CREATE OR REPLACE DEFINER = `operator`@`localhost` TRIGGER normalize_stock BEFORE INSERT ON stock FOR EACH ROW
+BEGIN
+  SET NEW.quantity = GREATEST(NEW.quantity,0);
+END;
+SQL
+
+case mariadb-trigger-current-role-definer routine-valid version=11.4 catalog=triggers <<SQL
+CREATE OR REPLACE DEFINER = CURRENT_ROLE TRIGGER normalize_stock BEFORE UPDATE ON stock FOR EACH ROW
+BEGIN
+  SET NEW.quantity = OLD.quantity + 1;
+END;
+SQL
+
+case mariadb-trigger-named-role-definer routine-valid version=11.4 catalog=triggers <<SQL
+CREATE DEFINER = `inventory_operator` TRIGGER add_history AFTER INSERT ON stock FOR EACH ROW
+INSERT INTO audit_log VALUES(NEW.id, NEW.quantity, 'insert');
+SQL
+
+case mariadb-trigger-if-not-exists-precedes-trigger routine-valid version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER IF NOT EXISTS fill_comment BEFORE UPDATE ON stock FOR EACH ROW PRECEDES normalize_stock
+BEGIN
+  SET NEW.comment_text = COALESCE(NEW.comment_text,'entry');
+END;
+SQL
+
+case mariadb-trigger-labeled-block-exit routine-valid version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER record_update AFTER UPDATE ON stock FOR EACH ROW
+record_change: BEGIN
+  IF OLD.quantity = NEW.quantity THEN
+    LEAVE record_change;
+  END IF;
+  INSERT INTO audit_log VALUES(NEW.id, OLD.quantity, 'update');
+END record_change;
+SQL
+
+case mariadb-trigger-select-into-and-handler routine-valid version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER record_delete AFTER DELETE ON stock FOR EACH ROW
+BEGIN
+  DECLARE prior_qty INT;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET prior_qty = 0;
+  SELECT prior_quantity INTO prior_qty FROM audit_log WHERE item_id = OLD.id LIMIT 1;
+  INSERT INTO audit_log VALUES(OLD.id, prior_qty, 'delete');
+END;
+SQL
+
+case mariadb-trigger-column-types-of-fields routine-valid version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER quantity_type BEFORE UPDATE ON stock FOR EACH ROW
+BEGIN
+  DECLARE projected TYPE OF stock.quantity;
+  SET projected = OLD.quantity + 5;
+  SET NEW.quantity = projected;
+END;
+SQL
+
+case mariadb-trigger-discarded-do-expression routine-valid version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER observe_insert AFTER INSERT ON stock FOR EACH ROW
+BEGIN
+  DO NEW.quantity + 1;
+END;
+SQL
+
+case mariadb-trigger-conflicting-create-guards routine-error InvalidQueryShape version=11.4 catalog=triggers <<SQL
+CREATE OR REPLACE TRIGGER IF NOT EXISTS add_history AFTER INSERT ON stock FOR EACH ROW
+INSERT INTO audit_log VALUES(NEW.id, NEW.quantity, 'insert');
+SQL
+
+case mariadb-trigger-reject-old-in-insert routine-error InvalidQueryShape version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER missing_old BEFORE INSERT ON stock FOR EACH ROW
+BEGIN
+  SET NEW.quantity = OLD.quantity;
+END;
+SQL
+
+case mariadb-trigger-reject-new-in-delete routine-error InvalidQueryShape version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER missing_new BEFORE DELETE ON stock FOR EACH ROW
+BEGIN
+  INSERT INTO audit_log VALUES(NEW.id,OLD.quantity,'delete');
+END;
+SQL
+
+case mariadb-trigger-reject-write-to-after-image routine-error InvalidQueryShape version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER invalid_write AFTER UPDATE ON stock FOR EACH ROW
+BEGIN
+  SET NEW.quantity = OLD.quantity + 1;
+END;
+SQL
+
+case mariadb-trigger-reject-write-to-old-image routine-error InvalidQueryShape version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER invalid_write BEFORE UPDATE ON stock FOR EACH ROW
+BEGIN
+  SET OLD.quantity = 0;
+END;
+SQL
+
+case mariadb-trigger-missing-row-field routine-error UnknownColumn version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER unknown_field BEFORE UPDATE ON stock FOR EACH ROW
+BEGIN
+  SET NEW.quantity = OLD.unknown_field;
+END;
+SQL
+
+case mariadb-trigger-reject-client-result-set routine-error InvalidQueryShape version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER invalid_result AFTER UPDATE ON stock FOR EACH ROW
+BEGIN
+  SELECT NEW.quantity;
+END;
+SQL
+
+case mariadb-trigger-reject-transaction-control routine-error InvalidQueryShape version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER invalid_commit AFTER UPDATE ON stock FOR EACH ROW
+BEGIN
+  COMMIT;
+END;
+SQL
+
+case mariadb-trigger-reject-dynamic-prepared-statement routine-error InvalidQueryShape version=11.4 catalog=triggers <<SQL
+CREATE TRIGGER invalid_prepare AFTER UPDATE ON stock FOR EACH ROW
+BEGIN
+  PREPARE run_query FROM 'SELECT 1';
+END;
+SQL
