@@ -100,6 +100,29 @@ public:
     else
       out << "null";
   }
+  template <class Name> void value(const BasicCrateColumnPath<Name> &path) {
+    out << "{\"column\":";
+    value(path.column);
+    key("fields"); list(path.fields);
+    key("range"); range(path.origin);
+    out << '}';
+  }
+  template <class Name> void value(const BasicCrateFullText<Name> &index) {
+    out << "{\"name\":";
+    value(index.name);
+    key("columns"); list(index.columns);
+    if (index.analyzer) { key("analyzer"); value(*index.analyzer); }
+    key("range"); range(index.origin);
+    out << '}';
+  }
+  void value(const CrateTableSetting &setting) {
+    out << "{\"name\":";
+    value(setting.name);
+    if (setting.expression) { key("expression"); out << setting.expression; }
+    if (setting.reset) { key("reset"); value(true); }
+    key("range"); range(setting.origin);
+    out << '}';
+  }
   void value(const HologresPropertyColumn &column) {
     constexpr const char *modes[]{"default", "asc", "desc", "on", "off", "auto"};
     out << "{\"name\":";
@@ -673,6 +696,15 @@ public:
     }
     key("collation");
     list(col.collation);
+    if (col.crateIndex) {
+      const auto &index = *col.crateIndex;
+      constexpr const char *kinds[]{"off", "plain", "fulltext"};
+      key("crateIndex"); out << "{\"kind\":";
+      value(std::string(kinds[static_cast<std::size_t>(index.kind)]));
+      if (index.analyzer) { key("analyzer"); value(*index.analyzer); }
+      key("range"); range(index.origin);
+      out << '}';
+    }
     if (col.cqlStatic) {
       key("cqlStatic");
       value(true);
@@ -2236,6 +2268,18 @@ public:
     if (d.drdsLayout) {
       key("drdsLayout");
       drdsLayout(*d.drdsLayout);
+    }
+    if (d.crateTable) {
+      const auto &table = *d.crateTable;
+      key("crateTable"); out << "{\"partitions\":";
+      list(table.partitions);
+      if (table.routing) { key("routing"); value(*table.routing); }
+      if (table.shards) { key("shards"); out << *table.shards; }
+      if (table.clusterOrigin) { key("clusterRange"); range(*table.clusterOrigin); }
+      if (table.settingsOrigin) { key("settingsRange"); range(*table.settingsOrigin); }
+      if (!table.fullTextIndexes.empty()) { key("fullTextIndexes"); list(table.fullTextIndexes); }
+      if (!table.settings.empty()) { key("settings"); list(table.settings); }
+      out << '}';
     }
     if (d.ydbTable) {
       const auto &layout = *d.ydbTable;

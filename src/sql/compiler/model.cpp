@@ -4546,6 +4546,11 @@ public:
         validateSpannerDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
       if (c.options.extension == SqlExtension::Hologres)
         validateHologresDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
+      if (c.options.extension == SqlExtension::CrateDb) {
+        if (ddl.crateTable)
+          for (const auto &setting : ddl.crateTable->settings) bindDdl(setting.expression, false);
+        validateCrateTable(c, m);
+      }
       if (c.dialect == Dialect::Ydb) {
         if (ddl.ydbTable)
           for (const auto &setting : ddl.ydbTable->settings) bindDdl(setting.expression, false);

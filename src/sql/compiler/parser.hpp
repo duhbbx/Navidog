@@ -65,6 +65,7 @@ std::vector<std::size_t> relationLeaves(const ModelStatement &, RelationId,
 void validateModelSemantics(Compilation &, const std::vector<QueryId> &bindingOrder);
 void validateShardLayouts(Compilation &);
 void validateSingleStoreLayouts(Compilation &);
+void validateCrateTable(Compilation &, const ModelStatement &);
 void validateHologresDdl(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateMonetDbDdl(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateYdbTable(Compilation &, const ModelStatement &, const TableDefinition *);

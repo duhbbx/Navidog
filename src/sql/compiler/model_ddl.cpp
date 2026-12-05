@@ -161,6 +161,8 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     for (const auto &datum : bounds.lower) work.push_back(datum.expression);
     for (const auto &datum : bounds.upper) work.push_back(datum.expression);
   }
+  if (d.crateTable)
+    for (const auto &setting : d.crateTable->settings) work.push_back(setting.expression);
   if (d.ydbTable)
     for (const auto &setting : d.ydbTable->settings) work.push_back(setting.expression);
   if (d.monetDbTable) work.push_back(d.monetDbTable->key);
@@ -244,6 +246,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.flinkMetadata = col.flinkMetadata;
     out.singleStoreSeriesTimestamp = col.singleStoreSeriesTimestamp;
     out.cqlStatic = col.cqlStatic;
+    out.crateIndex = col.crateIndex;
     if (!out.manticoreText && c.options.extension == SqlExtension::ManticoreSearch && out.type.name.size() == 1) {
       const auto family = asciiUpper(out.type.name.front());
       if (family == "TEXT") out.manticoreText = ManticoreTextProperties{true, true, false};
@@ -936,6 +939,28 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.singleStoreLayout = std::move(layout);
   }
   out.hologresProperties = in.hologresProperties;
+  if (in.crateTable) {
+    const auto &source = *in.crateTable;
+    auto &layout = out.crateTable.emplace();
+    const auto path = [&](const BasicCrateColumnPath<NamePart> &column) {
+      return BasicCrateColumnPath<std::string>{name(column.column), column.fields, column.origin};
+    };
+    for (const auto &partition : source.partitions) layout.partitions.push_back(path(partition));
+    if (source.routing) layout.routing = path(*source.routing);
+    layout.shards = source.shards;
+    layout.clusterOrigin = source.clusterOrigin;
+    layout.settingsOrigin = source.settingsOrigin;
+    for (const auto &entry : source.fullTextIndexes) {
+      auto &index = layout.fullTextIndexes.emplace_back();
+      index.name = name(entry.name);
+      for (const auto &column : entry.columns) index.columns.push_back(path(column));
+      index.analyzer = entry.analyzer;
+      index.nameOrigin = entry.nameOrigin;
+      index.origin = entry.origin;
+    }
+    layout.settings = source.settings;
+    for (auto &setting : layout.settings) setting.expression = id(setting.expression);
+  }
   if (in.ydbTable) {
     const auto &source = *in.ydbTable;
     auto &layout = out.ydbTable.emplace();

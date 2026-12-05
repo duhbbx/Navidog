@@ -97,6 +97,7 @@ protected:
   void lockingRead(SelectStatement &) override;
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
+  bool typeNameToken() const override;
 
 private:
   Statement searchPathStatement();
@@ -129,7 +130,6 @@ private:
   bool paginationPrimary(std::size_t begin,ExprId) const;
   bool nameToken() const override;
   bool functionNameToken() const override;
-  bool typeNameToken() const override;
   bool bareProjectionAliasToken() const override;
   ExprId postfix(ExprId) override;
   DdlGrammar ddlGrammar() const override;
@@ -152,6 +152,26 @@ public:
 
 private:
   void materializedViewOptions(DdlSyntax &) override;
+};
+class CrateDbParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool typeNameToken() const override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  bool customAliasBoundary() const override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool customTableElement(DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) override;
+  std::optional<std::string> analyzer();
+  BasicCrateColumnPath<NamePart> columnPath();
+  std::vector<BasicCrateColumnPath<NamePart>> keyColumns();
+  void settings(DdlSyntax &, SourceRange start, bool reset);
 };
 class YdbParser final : public Parser {
 public:

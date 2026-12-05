@@ -795,6 +795,35 @@ std::optional<TypeResolution> resolveIvorySqlType(
 }
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::CrateDb && syntax.name.size() == 1 &&
+      (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
+    const auto name = upper(syntax.name.front());
+    if (name == "OBJECT") {
+      TypeResolution result;
+      auto &type = result.type;
+      type.arrayDimensions = syntax.arrayDimensions;
+      type.flavor = "crate-object";
+      type.opaqueName = {"OBJECT"};
+      type.opaqueModifiers = syntax.modifiers;
+      if (!syntax.structured) return result;
+      auto fields = std::make_shared<StructuredSqlType>();
+      fields->kind = StructuredTypeKind::Row;
+      for (const auto &item : syntax.structured->fields) {
+        auto field = resolveDeclaredType(item, profile, use);
+        if (!field.error.empty()) return field;
+        fields->fields.push_back(std::move(field.type));
+      }
+      for (const auto &field : syntax.structured->names)
+        fields->names.push_back(field.empty() ? std::string{} : field.front());
+      type.structured = std::move(fields);
+      return result;
+    }
+    auto input = syntax;
+    if (name == "STRING") input.name.front() = "TEXT";
+    auto result = resolveDeclaredType(input, profile.dialect, use);
+    result.type.arrayDimensions = syntax.arrayDimensions;
+    return result;
+  }
   if (profile.extension == SqlExtension::Vastbase && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto type = upper(syntax.name.front());

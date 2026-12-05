@@ -133,7 +133,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -200,7 +200,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::SunDb || profile.extension == SqlExtension::Oscar ||
          profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::HighGo ||
          profile.extension == SqlExtension::HighGoMySql || profile.extension == SqlExtension::SingleStore ||
-         profile.extension == SqlExtension::Hologres ||
+         profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
          profile.dialect == Dialect::Ydb;
 }
@@ -2634,6 +2634,12 @@ struct FlinkMetadataColumn {
   std::optional<std::string> key;
   bool virtualColumn = false;
 };
+enum class CrateColumnIndexKind { Off, Plain, FullText };
+struct CrateColumnIndex {
+  CrateColumnIndexKind kind = CrateColumnIndexKind::Off;
+  std::optional<std::string> analyzer;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
@@ -2657,6 +2663,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<ManticoreTextProperties> manticoreText;
   std::optional<VastbaseColumnCompression> vastbaseCompression;
   std::optional<FlinkMetadataColumn> flinkMetadata;
+  std::optional<CrateColumnIndex> crateIndex;
   bool cqlStatic = false;
 };
 struct IndexElement {
@@ -3670,6 +3677,31 @@ template <class Name, class Qualified> struct BasicYdbTable {
   std::optional<BasicYdbTtl<Name, Qualified>> ttl;
   bool resetTtl = false;
 };
+template <class Name> struct BasicCrateColumnPath {
+  Name column;
+  std::vector<std::string> fields;
+  SourceRange origin;
+};
+template <class Name> struct BasicCrateFullText {
+  Name name;
+  std::vector<BasicCrateColumnPath<Name>> columns;
+  std::optional<std::string> analyzer;
+  SourceRange nameOrigin, origin;
+};
+struct CrateTableSetting {
+  std::string name;
+  ExprId expression = 0;
+  bool reset = false;
+  SourceRange origin;
+};
+template <class Name> struct BasicCrateTable {
+  std::vector<BasicCrateColumnPath<Name>> partitions;
+  std::optional<BasicCrateColumnPath<Name>> routing;
+  std::optional<std::uint64_t> shards;
+  std::optional<SourceRange> clusterOrigin, settingsOrigin;
+  std::vector<BasicCrateFullText<Name>> fullTextIndexes;
+  std::vector<CrateTableSetting> settings;
+};
 enum class MonetDbTableKind { Regular, Merge, Replica };
 enum class MonetDbPartitionStrategy { None, Range, Values };
 enum class MonetDbPartitionBound { None, Range, Values, NullOnly };
@@ -3925,6 +3957,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicSingleStoreLayout<Name>> singleStoreLayout = {};
   std::shared_ptr<const std::vector<HologresProperty>> hologresProperties = {};
   std::optional<BasicYdbTable<Name, Qualified>> ydbTable;
+  std::optional<BasicCrateTable<Name>> crateTable;
   std::optional<MonetDbTableLayout> monetDbTable;
   std::optional<BasicMonetDbTableLink<Qualified>> monetDbLink;
   std::shared_ptr<const PolarDbXDatabaseOptions> polarDbXDatabase = {};

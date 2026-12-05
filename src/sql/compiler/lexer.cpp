@@ -117,6 +117,7 @@ public:
     const bool cql = c.dialect == Dialect::Cassandra;
     const bool monetDb = c.dialect == Dialect::MonetDb;
     const bool ydb = c.dialect == Dialect::Ydb;
+    const bool crate = c.options.extension == SqlExtension::CrateDb;
     const bool snowflake = c.dialect == Dialect::Snowflake;
     const bool impala = c.dialect == Dialect::Impala;
     const bool databend = c.dialect == Dialect::Databend;
@@ -460,7 +461,7 @@ public:
                            c.dialect == Dialect::Kylin || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
                            c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
                            isIgniteSql(c.dialect) || isInterSystemsSql(c.dialect) || c.dialect == Dialect::Access ||
-                           isEmbeddedJavaSql(c.dialect) || cql || monetDb ||
+                           isEmbeddedJavaSql(c.dialect) || cql || monetDb || crate ||
                            (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
@@ -615,15 +616,16 @@ public:
         else emit(TokenKind::Word,start);
         continue;
       }
-      if (ydb && static_cast<unsigned char>(s[i]) >= 128) {
+      if ((ydb || crate) && static_cast<unsigned char>(s[i]) >= 128) {
         i += utf8CharacterBytes(std::string_view(s).substr(i), false);
-        error(start, "YDB names with non-ASCII characters must be quoted");
+        error(start, ydb ? "YDB names with non-ASCII characters must be quoted" :
+                          "CrateDB names with non-ASCII characters must be quoted");
         continue;
       }
       if (alpha(s[i]) || (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
         ++i;
-        while (i < s.size() && word(s[i]) && (!ydb || ((alpha(s[i]) || digit(s[i])) &&
-                                                       static_cast<unsigned char>(s[i]) < 128)))
+        while (i < s.size() && word(s[i]) &&
+               (!(ydb || crate) || static_cast<unsigned char>(s[i]) < 128) && (!ydb || s[i] != '$'))
           ++i;
         emit(TokenKind::Word, start);
         continue;
@@ -815,6 +817,7 @@ private:
     }
   }
   bool postgresOperator() {
+    const bool crate = c.options.extension == SqlExtension::CrateDb;
     if (i < trailingSignsEnd) {
       ++i;
       return true;
@@ -827,7 +830,7 @@ private:
     while (end < s.size()) {
       const auto ch = s[end];
       const bool customCharacter = custom.find(ch) != std::string_view::npos;
-      if ((!customCharacter && ordinary.find(ch) == std::string_view::npos) ||
+      if ((crate && ch == '?') || (!customCharacter && ordinary.find(ch) == std::string_view::npos) ||
           s.compare(end, 2, "--") == 0 || s.compare(end, 2, "/*") == 0)
         break;
       if ((end & 4095u) == 0) checkStop(c);

@@ -657,6 +657,30 @@ void singleStoreSqlFrontend() {
   CHECK(temporary.temporary && temporary.globalTemporary && temporary.singleStoreLayout->rowstore);
   CHECK(dumpModel(*result).find("\"singleStoreLayout\":") != std::string::npos);
 }
+void crateDbTableModel() {
+  LanguageOptions options;
+  options.extension = SqlExtension::CrateDb;
+  const auto result = compile(Dialect::PostgreSQL,
+      "CREATE TABLE doc.events (id BIGINT, title TEXT INDEX USING FULLTEXT WITH (analyzer='simple'), "
+      "tags ARRAY(ARRAY(TEXT)), attributes OBJECT(STRICT) AS (day DATE, label TEXT), "
+      "INDEX search USING FULLTEXT (title, attributes['label'])) "
+      "PARTITIONED BY (attributes['day']) CLUSTERED BY (id) INTO 2 SHARDS "
+      "WITH (number_of_replicas='0-all');", options);
+  success(*result);
+  const auto &query = result->model.front();
+  CHECK(query.ddl->name == (std::vector<std::string>{"doc", "events"}));
+  const auto &layout = *query.ddl->crateTable;
+  CHECK(layout.routing->column == "id" && layout.shards == 2 && layout.clusterOrigin);
+  CHECK(layout.partitions.front().column == "attributes" &&
+        layout.partitions.front().fields == std::vector<std::string>{"day"});
+  CHECK(layout.fullTextIndexes.front().columns.at(1).fields == std::vector<std::string>{"label"});
+  CHECK(query.ddl->definitions.at(1).crateIndex->analyzer == "simple");
+  CHECK(query.ddl->definitions.at(2).type.arrayDimensions == 2);
+  const auto &object = query.ddl->definitions.at(3).type;
+  CHECK(object.structured && object.modifiers == std::vector<std::string>{"STRICT"});
+  CHECK(query.expressions.at(layout.settings.front().expression).value == "0-all");
+  CHECK(dumpModel(*result).find("\"crateTable\":") != std::string::npos);
+}
 void ydbTableAndParameterModel() {
   const auto result = compile(Dialect::Ydb,
       "DECLARE $Id AS Uint64?; DECLARE $Id AS Uint32; SELECT $Id; "
@@ -10408,6 +10432,7 @@ int main() {
       {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
       {"Hologres table properties retain typed column modes", hologresTableOptions},
       {"MonetDB merge table keys and partition bounds survive lowering", monetDbMergeTableModel},
+      {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},
       {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
       {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},
