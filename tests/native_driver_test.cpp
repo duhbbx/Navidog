@@ -14,6 +14,7 @@
 #include "navidog/server_accounts.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/duckdb_schema_export.hpp"
+#include "navidog/firebird_schema_export.hpp"
 #include "navidog/db2_materialized_query.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/metadata_cache.hpp"
@@ -5619,6 +5620,97 @@ private slots:
         const auto view = reader.read(profile, request, token);
         QVERIFY2(view.error.isEmpty(), qPrintable(view.error));
         QVERIFY(!view.editable);
+    }
+
+    void ownedFirebirdSchemaExport() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
+        const auto password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
+            !port || password.isEmpty() || !availableDrivers().contains(DatabaseKind::Firebird))
+            QSKIP("需要专用的 Firebird 测试实例");
+        const QDir runtime(QCoreApplication::applicationDirPath() + "/firebird");
+        const auto isql = runtime.filePath("bin/isql");
+        if (!QFileInfo(isql).isExecutable()) QSKIP("需要同一 SDK 提供的 Firebird isql");
+        ConnectionProfile source;
+        source.driver = DatabaseKind::Firebird;
+        source.host = "127.0.0.1";
+        source.port = port;
+        source.tls = false;
+        source.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER");
+        source.password = password;
+        source.database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
+        const auto db = connectDatabase(source);
+        const auto token = cancellation();
+        const auto run = [&](Database& database, const QString& statement) {
+            const auto result = database.executeDefinition(statement, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        run(*db, "CREATE TABLE NDG_EXPORT_PARENT (ID INTEGER NOT NULL PRIMARY KEY, LABEL VARCHAR(40))");
+        run(*db, "CREATE TABLE NDG_EXPORT_CHILD (ID INTEGER PRIMARY KEY, PID INTEGER REFERENCES NDG_EXPORT_PARENT(ID))");
+        run(*db, "CREATE INDEX NDG_EXPORT_IX ON NDG_EXPORT_PARENT(LABEL)");
+        run(*db, "CREATE VIEW NDG_EXPORT_VIEW AS SELECT ID,LABEL FROM NDG_EXPORT_PARENT");
+        run(*db, "CREATE PROCEDURE NDG_EXPORT_PLUS (I INTEGER) RETURNS (J INTEGER) AS BEGIN J=I+1; SUSPEND; END");
+        run(*db, "COMMENT ON TABLE NDG_EXPORT_PARENT IS 'export''s comment'");
+        run(*db, "INSERT INTO NDG_EXPORT_PARENT VALUES (41, 'source row must be absent')");
+
+        const auto firebird = [&](const QStringList& args, const QByteArray& input) {
+            QProcess process;
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert("ISC_USER", source.user);
+            env.insert("ISC_PASSWORD", source.password);
+            env.insert("FIREBIRD", runtime.absolutePath());
+            env.insert("FIREBIRD_MSG", runtime.absolutePath());
+            process.setProcessEnvironment(env);
+            process.start(isql, QStringList{"-b", "-ch", "UTF8"} + args);
+            if (!process.waitForStarted(5000)) throw std::runtime_error("Unable to start the fixture isql");
+            if (!input.isEmpty()) process.write(input);
+            process.closeWriteChannel();
+            if (!process.waitForFinished(30000)) {
+                process.kill();
+                process.waitForFinished(3000);
+                throw std::runtime_error("Fixture isql timed out");
+            }
+            if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+                auto output = QString::fromUtf8(process.readAllStandardError() + process.readAllStandardOutput());
+                output.replace(password, "[redacted]");
+                throw std::runtime_error(output.toStdString());
+            }
+        };
+        const CatalogNode scope{"database", source.database, source.database};
+        QVERIFY(nodeActions(scope, true, source.driver).contains(NodeAction::DumpDatabaseSql));
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        const auto output = files.filePath("firebird-structure.sql");
+        const auto error = exportFirebirdSchemaSql(source, scope, output, {token, {}});
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QFile script(output);
+        QVERIFY(script.open(QIODevice::ReadOnly));
+        const auto content = script.readAll();
+        QVERIFY(content.contains("NDG_EXPORT_VIEW"));
+        QVERIFY(content.contains("SET TERM"));
+        QVERIFY(!content.contains("CREATE DATABASE"));
+        QVERIFY(!content.contains("source row must be absent"));
+        QVERIFY(!content.contains(password.toUtf8()));
+        QVERIFY(!exportFirebirdSchemaSql(source, scope, output, {token, {}}).isEmpty());
+        const auto cancelled = cancellation();
+        cancelled->store(true);
+        const auto unused = files.filePath("unused.sql");
+        QVERIFY(!exportFirebirdSchemaSql(source, scope, unused, {cancelled, {}}).isEmpty());
+        QVERIFY(!QFileInfo::exists(unused));
+
+        auto target = source;
+        target.database = QFileInfo(source.database).path() + "/restore_" +
+                          QUuid::createUuid().toString(QUuid::Id128).left(12) + ".fdb";
+        const auto address = "inet://127.0.0.1:" + QString::number(port) + '/' + target.database;
+        firebird({}, ("CREATE DATABASE '" + address + "' DEFAULT CHARACTER SET UTF8;\n").toUtf8());
+        firebird({"-i", output, address}, {});
+        const auto restored = connectDatabase(target);
+        QCOMPARE(run(*restored, "SELECT COUNT(*) FROM NDG_EXPORT_VIEW").rows.front().front().toInt(), 0);
+        QCOMPARE(run(*restored, "SELECT J FROM NDG_EXPORT_PLUS(41)").rows.front().front().toInt(), 42);
+        run(*restored, "INSERT INTO NDG_EXPORT_PARENT VALUES(7,'restored')");
+        run(*restored, "INSERT INTO NDG_EXPORT_CHILD VALUES(1,7)");
+        QCOMPARE(run(*restored, "SELECT ID FROM NDG_EXPORT_VIEW").rows.front().front().toInt(), 7);
     }
 
     void duckDbSchemaOperations() {

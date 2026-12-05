@@ -23,6 +23,13 @@ for plugin in "$destination/plugins/"*.dylib; do
     fi
   done
 done
+if [[ -x "$sdk/bin/isql" ]]; then
+  mkdir -p "$destination/bin"
+  cp "$sdk/bin/isql" "$destination/bin/"
+  codesign --force --sign - "$destination/bin/isql"
+  sed -E '/^[[:space:]]*(Providers|WireCrypt)[[:space:]]*=/d' "$sdk/firebird.conf" > "$destination/firebird.conf"
+  printf '\nProviders = Remote\nWireCrypt = Required\n' >> "$destination/firebird.conf"
+fi
 for library in "$destination/lib/"*.dylib "$destination/plugins/"*.dylib; do
   codesign --force --sign - "$library"
 done

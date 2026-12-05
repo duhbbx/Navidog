@@ -259,7 +259,8 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema) {
     return kind == K::SQLServer || kind == K::PostgreSQL ||
-           (schema ? kind == K::Oracle || kind == K::DuckDb : kind == K::SQLite || isMySqlFamily(kind));
+           (schema ? kind == K::Oracle || kind == K::DuckDb
+                   : kind == K::SQLite || kind == K::Firebird || isMySqlFamily(kind));
 }
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {

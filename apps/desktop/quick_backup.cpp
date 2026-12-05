@@ -8,6 +8,7 @@
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/duckdb_schema_export.hpp"
+#include "navidog/firebird_schema_export.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -247,10 +248,11 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     auto target = databaseToolProfile(id, node);
     if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema")) return;
     if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::Oracle ||
-        target->driver == DatabaseKind::DuckDb) {
+        target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird) {
         if (withData || target->http.enabled) return;
         const QString subject = target->driver == DatabaseKind::Oracle ? "Oracle Schema 结构"
-            : target->driver == DatabaseKind::DuckDb ? "DuckDB Schema 结构" : "SQL Server 结构";
+            : target->driver == DatabaseKind::DuckDb ? "DuckDB Schema 结构"
+            : target->driver == DatabaseKind::Firebird ? "Firebird 数据库结构" : "SQL Server 结构";
         const QString title = "导出 " + subject;
         const auto destination = navidog::ui::chooseExportFile(this, title,
             navidog::ui::exportContext(*target, node.database, node.kind == "schema" ? node.schema : QString{}),
@@ -259,6 +261,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             startBackupOperation([profile = *target, node, destination](const navidog::TaskContext& task) {
                 if (profile.driver == DatabaseKind::Oracle) return navidog::exportOracleSchemaSql(profile, node, destination, task);
                 if (profile.driver == DatabaseKind::DuckDb) return navidog::exportDuckDbSchemaSql(profile, node, destination, task);
+                if (profile.driver == DatabaseKind::Firebird) return navidog::exportFirebirdSchemaSql(profile, node, destination, task);
                 return navidog::exportSqlServerSchemaSql(profile, node, destination, task);
             }, title, destination, false, target->id + "/" + target->database);
         return;
