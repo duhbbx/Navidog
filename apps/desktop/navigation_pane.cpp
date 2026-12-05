@@ -1381,8 +1381,8 @@ void NavigationPane::refreshFolder(const QString &id,
         return;
     }
     auto *item = findCatalogItem(id, [&](const auto &node) {
-        return node.kind == kind && node.database == context.database &&
-               node.schema == context.schema;
+        return node.kind == kind && node.database == context.database && node.schema == context.schema &&
+               (kind != "indexes" || context.object.isEmpty() || node.object == context.object);
     });
     if (item && (!onlyExpanded || item->isExpanded())) {
         if(kind=="views") {

@@ -58,6 +58,11 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         return "由 Db2 的默认存储组自动分配容器。";
     if ((action == Action::Create || action == Action::AddFile) && family == Family::Dameng)
         return "请填写达梦服务器上的新数据文件路径。初始大小由服务器按数据库页大小校验。";
+    if (action == Action::SetDatabaseDefault) {
+        if (family == Family::PostgreSql)
+            return "迁移会移动原默认表空间内的数据库文件。执行前请关闭目标数据库的会话，目标表空间须无此库对象。";
+        return "Oracle 会调整用户的默认存储位置。已有对象仍保留在原表空间。";
+    }
     if (action == Action::Offline)
         return "脱机后，位于此表空间中的对象暂时不可用。";
     if (action == Action::ReadOnly)
@@ -79,8 +84,10 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     if (!target || !navidog::tablespaceActions(*target, node).contains(action))
         return;
     const auto family = navidog::tablespaceFamily(target->driver);
-    const auto title = navidog::tablespaceActionName(action);
-    const auto context = node.object.isEmpty() ? target->name : target->name + " / " + node.object;
+    const bool moveDatabase = action == Action::SetDatabaseDefault && node.kind == "database";
+    const auto title = moveDatabase ? QString("迁移数据库表空间") : navidog::tablespaceActionName(action);
+    const auto targetName = moveDatabase ? node.database : node.object;
+    const auto context = targetName.isEmpty() ? target->name : target->name + " / " + targetName;
     const bool create = action == Action::Create;
     const bool configureGrowth = action == Action::ConfigureFileGrowth;
     const bool drop = action == Action::Drop || action == Action::DropWithContents;
@@ -135,6 +142,18 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         size->setValue(64);
         size->setSuffix(" MiB");
         fields->addRow("初始大小", size);
+    }
+    auto* defaultSpace = action == Action::SetDatabaseDefault ? appearance::message("正在读取…") : nullptr;
+    if (defaultSpace) {
+        defaultSpace->setObjectName("tablespaceCurrentDefault");
+        fields->addRow("当前默认表空间", defaultSpace);
+    }
+    auto* destination = moveDatabase ? new ui::Select(form) : nullptr;
+    if (destination) {
+        destination->setObjectName("databaseDefaultTablespaceTarget");
+        destination->addItem("正在读取表空间…");
+        destination->setEnabled(false);
+        fields->addRow("目标表空间", destination);
     }
     auto* file = configureGrowth ? new ui::Select(form) : nullptr;
     auto* autoExtend = configureGrowth ? new ui::CheckBox("启用自动扩展", form) : nullptr;
@@ -192,7 +211,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     request.action = action;
     const auto rebuild = [&] {
         feedback->hide();
-        request.name = name ? name->text().trimmed() : QString{};
+        request.name = destination ? destination->currentData().toString() : name ? name->text().trimmed() : QString{};
         request.location = location ? location->text().trimmed() : QString{};
         request.owner = owner ? owner->text().trimmed() : QString{};
         request.comment = comment ? comment->toPlainText() : QString{};
@@ -238,6 +257,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     for (auto* control : {name, owner, location, confirmation}) {
         if (control) connect(control, &QLineEdit::textChanged, &dialog, rebuild);
     }
+    if (destination) connect(destination, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (comment) connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
     if (relative) connect(relative, &QCheckBox::toggled, &dialog, rebuild);
     if (size) connect(size, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
@@ -283,7 +303,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         status_->setText(result.cancelled ? "表空间操作已停止" : "表空间操作失败");
     });
     rebuild();
-    if (file) {
+    if (file || defaultSpace) {
         const auto refreshFile = [&] {
             const auto info = file->currentData().toMap();
             const QSignalBlocker extendSignal(autoExtend), stepSignal(step), limitSignal(limit);
@@ -298,16 +318,33 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             autoExtend->setChecked(info.value("autoExtend").toBool());
             rebuild();
         };
-        connect(file, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshFile);
-        connect(autoExtend, &QCheckBox::toggled, &dialog, rebuild);
-        connect(step, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
-        connect(limit, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
+        if (file) {
+            connect(file, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refreshFile);
+            connect(autoExtend, &QCheckBox::toggled, &dialog, rebuild);
+            connect(step, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
+            connect(limit, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
+        }
         const auto detailsId = QUuid::createUuid().toString(QUuid::Id128);
         connect(&service_, &navidog::QueryService::objectDetailsCompleted, &dialog,
                 [&, detailsId, refreshFile](const QString& done, const navidog::CatalogObjectDetails& result) {
             if (done != detailsId) return;
-            const auto choices = result.settings.value("files").toList();
-            {
+            if (defaultSpace) {
+                request.expectedDefault = result.settings.value("databaseDefault").toString();
+                defaultSpace->setText(request.expectedDefault.isEmpty() ? "无法读取" : request.expectedDefault);
+                if (destination) {
+                    request.expectedDatabase = result.settings.value("databaseIdentity").toString();
+                    const auto spaces = result.settings.value("databaseTablespaces").toStringList();
+                    const QSignalBlocker block(destination);
+                    destination->clear();
+                    destination->addItem("选择目标表空间");
+                    for (const auto& space : spaces)
+                        if (space != request.expectedDefault) destination->addItem(space, space);
+                    destination->setEnabled(destination->count() > 1 && !request.expectedDatabase.isEmpty());
+                }
+                rebuild();
+            }
+            if (file) {
+                const auto choices = result.settings.value("files").toList();
                 const QSignalBlocker block(file);
                 file->clear();
                 file->addItem(choices.isEmpty() ? "没有可用数据文件" : "选择要设置的数据文件");
@@ -317,15 +354,18 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
                 }
                 file->setEnabled(!choices.isEmpty());
             }
-            refreshFile();
+            if (file) refreshFile();
             const auto message = result.error.isEmpty() ? result.warning : result.error;
             if (!message.isEmpty()) {
                 feedback->setText(message);
                 feedback->show();
             }
         });
-        if (!service_.objectDetails(*target, node, detailsId)) {
-            file->setItemText(0, "未能读取数据文件");
+        const auto detailsProfile = moveDatabase ? navidog::databaseTablespaceAdmin(*target, node) : *target;
+        if (!service_.objectDetails(detailsProfile, node, detailsId)) {
+            if (destination) destination->setItemText(0, "未能读取表空间");
+            if (file) file->setItemText(0, "未能读取数据文件");
+            if (defaultSpace) defaultSpace->setText("无法读取");
             feedback->setText("请等待当前数据库操作完成后重试。");
             feedback->show();
         }
@@ -334,7 +374,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     dialog.exec();
     if (refresh) {
         QTimer::singleShot(0, this, [this, id, node, action] {
-            if (action == Action::DropWithContents)
+            if (action == Action::DropWithContents || node.kind == "database")
                 navigation_->queueRefresh(id);
             else
                 navigation_->refreshFolder(id, node, "tablespaces");

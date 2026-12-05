@@ -436,7 +436,8 @@ QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) 
         const auto object = literal(node.object, p.driver);
         const auto name = literal(node.name, p.driver);
         if (node.kind == "view")
-            return "SELECT RDB$VIEW_SOURCE AS definition FROM RDB$RELATIONS WHERE RDB$RELATION_NAME=" + object;
+            return "SELECT RDB$VIEW_SOURCE AS definition, RDB$RELATION_ID FROM RDB$RELATIONS "
+                   "WHERE RDB$RELATION_TYPE=1 AND COALESCE(RDB$SYSTEM_FLAG,0)=0 AND RDB$RELATION_NAME=" + object;
         if (node.kind == "function" || node.kind == "procedure") {
             const auto component = node.kind.toUpper();
             return "SELECT RDB$" + component + "_SOURCE AS definition FROM RDB$" + component +

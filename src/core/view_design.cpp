@@ -49,14 +49,14 @@ DatabaseKind viewSqlKind(DatabaseKind k) {
 bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
     return k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
-        k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || k==K::Dameng ||
+        k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || k==K::Dameng || k==K::Firebird ||
         k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     const auto k=viewSqlKind(p.driver);QStringList parts;
     if(isMySqlFamily(k) || isAnalyticalMySql(k) || k==K::ClickHouse || k==K::Databend)
         parts<< (n.database.isEmpty()?p.database:n.database);
-    else {
+    else if (k != K::Firebird) {
         if(isTrinoFamily(k))parts<<(n.database.isEmpty()?p.database:n.database);
         else if(k==K::DuckDb && !n.database.isEmpty() && n.database!=p.database)parts<<n.database;
         parts<<n.schema;

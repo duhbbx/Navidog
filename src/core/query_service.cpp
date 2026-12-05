@@ -1,3 +1,4 @@
+#include "navidog/cql_indexes.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/operation_timing.hpp"
 #include "navidog/query_service.hpp"
@@ -61,7 +62,7 @@ public:
         const auto matches=[&](const Session& s){return s.db && s.profile.id==profile.id && s.profile.database==profile.database;};
         for(const auto& entry:sessions)
             if(matches(entry.second) && entry.second.db->transactionState()!=TransactionState::Idle)
-                return "Firebird 查询会话仍有未结束的事务；请先提交或回滚，再修改例程或触发器。";
+                return "Firebird 查询会话仍有未结束的事务；请先提交或回滚，再修改对象定义。";
         for(auto& entry:sessions)if(matches(entry.second)) {
             auto& session=entry.second;
             if(session.protectedSessionContext)return "Firebird 查询会话包含 SET 会话设置，已保留该连接；请先显式断开相关查询连接，再修改定义。";
@@ -1073,6 +1074,21 @@ bool QueryService::createNamespace(const ConnectionProfile& p,const NamespaceDra
         auto result=navidog::createNamespace(p,draft,token);
         QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit namespaceCompleted(id,result);},Qt::QueuedConnection);
     },Qt::QueuedConnection);return true;
+}
+bool QueryService::changeCqlIndex(const ConnectionProfile& profile, const CatalogNode& node,
+                                  const CqlIndexRequest& request, const QString& id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, request, id, token] {
+        const auto result = applyCqlIndex(profile, node, request, token);
+        QMetaObject::invokeMethod(this, [this, id, profile, result] {
+            busy_ = false;
+            if (result.applied || result.cancelled) invalidateMetadata(profile.id, {});
+            emit objectChangeCompleted(id, result);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
 }
 bool QueryService::changeTablespace(const ConnectionProfile& profile, const CatalogNode& node,
                                     const TablespaceRequest& request, const QString& id) {

@@ -58,6 +58,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::EditDatabase:
   case A::EditTableChild:
   case A::ManageTablespace:
+  case A::SetDatabaseTablespace:
   case A::EditMaterializedViewSettings:
   case A::EditSequence:
   case A::EditSource:
@@ -70,6 +71,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::DropTable:
   case A::DropSource:
   case A::DropCascade:
+  case A::DropCqlIndex:
   case A::DeleteTableGroup:
   case A::DeleteTableChild:
   case A::MongoDropIndex:
@@ -83,6 +85,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::ServerAccounts: return Icon::Users;
   case A::NewDatabase: return Icon::Database;
   case A::NewSchema:
+  case A::NewCqlIndex:
   case A::NewTableChild:
   case A::MongoCreateCollection:
   case A::MongoCreateIndex:
@@ -172,6 +175,24 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
   for (auto action : navidog::nodeActions(actionNode, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
+    case A::SetDatabaseTablespace:
+      if (profile != profiles_.cend() &&
+          navidog::tablespaceActions(*profile, node).contains(navidog::TablespaceAction::SetDatabaseDefault)) {
+        added = menu.addAction("迁移数据库表空间", this, [this, id, node] {
+          tablespaceDialog(id, node, navidog::TablespaceAction::SetDatabaseDefault);
+        });
+        added->setEnabled(idle);
+      }
+      break;
+    case A::NewCqlIndex:
+    case A::DropCqlIndex: {
+      const bool drop = action == A::DropCqlIndex;
+      added = menu.addAction(drop ? "删除索引" : "新建索引", this, [this, id, node, drop] {
+        cqlIndexDialog(id, node, drop);
+      });
+      added->setEnabled(idle && !readOnly);
+      break;
+    }
     case A::NewTablespace:
       if (profile != profiles_.cend() &&
           navidog::tablespaceActions(*profile, node).contains(navidog::TablespaceAction::Create)) {

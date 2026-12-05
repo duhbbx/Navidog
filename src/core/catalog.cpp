@@ -1,3 +1,4 @@
+#include "navidog/cql_indexes.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/package_members.hpp"
 #include "navidog/package_design.hpp"
@@ -291,8 +292,10 @@ CatalogResult loadCassandraCatalog(Database &db,const CatalogNode &parent,const 
   }
   if (parent.kind == "table" || parent.kind == "view") {
     out.nodes << child(parent,"columns","字段与主键");
+    if (parent.kind == "table") out.nodes << child(parent,"indexes","索引");
     return out;
   }
+  if (parent.kind == "indexes") return loadCqlIndexes(db, parent, cancel);
   QString query,kind;
   QVector<QVariant> params;
   if (parent.kind == "connection") {

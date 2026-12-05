@@ -1,3 +1,4 @@
+#include "navidog/cql_indexes.hpp"
 #include <QUuid>
 #include <QScopeGuard>
 #include "navidog/query_context.hpp"
@@ -2123,6 +2124,79 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, readKeyspaceSettings(*db, draft.name, token));
     }
 
+    void ownedCqlIndexLifecycle() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+            port <= 0 || (kind != "cassandra" && kind != "scylla"))
+            QSKIP("需要独立、已启用认证的 Cassandra 或 ScyllaDB 测试实例");
+        ConnectionProfile profile;
+        profile.driver = kind == "cassandra" ? DatabaseKind::Cassandra : DatabaseKind::ScyllaDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "cassandra";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.tls = false;
+        const auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        CatalogNode table;
+        table.kind = "table";
+        table.schema = "ndg_index_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+        table.object = table.name = "items";
+        const auto target = table.schema + ".items";
+        const auto cleanup = qScopeGuard([&] {
+            try { db->execute("DROP KEYSPACE IF EXISTS " + table.schema, {}, token); } catch (const std::exception&) {}
+        });
+        const auto created = db->execute("CREATE KEYSPACE " + table.schema +
+            " WITH replication={'class':'SimpleStrategy','replication_factor':1}", {}, token);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        const auto relation = db->execute("CREATE TABLE " + target + " (id int PRIMARY KEY, label text)", {}, token);
+        QVERIFY2(relation.error.isEmpty(), qPrintable(relation.error));
+        const auto row = db->execute("INSERT INTO " + target + " (id,label) VALUES (1,'owned')", {}, token);
+        QVERIFY2(row.error.isEmpty(), qPrintable(row.error));
+        const auto children = loadCatalog(*db, profile, table, token);
+        QVERIFY2(children.error.isEmpty(), qPrintable(children.error));
+        QVERIFY(std::any_of(children.nodes.cbegin(), children.nodes.cend(), [](const auto& node) {
+            return node.kind == "indexes";
+        }));
+        QVERIFY(nodeActions(table, true, profile.driver).contains(NodeAction::NewCqlIndex));
+        CqlIndexRequest request{.name="ndg_label_ix", .column="missing"};
+        QVERIFY(!applyCqlIndex(profile, table, request, token).applied);
+        request.column = "label";
+        const auto indexed = applyCqlIndex(profile, table, request, token);
+        QVERIFY2(indexed.applied, qPrintable(indexed.error));
+        const auto indexes = loadCqlIndexes(*db, table, token);
+        QVERIFY2(indexes.error.isEmpty(), qPrintable(indexes.error));
+        QCOMPARE(indexes.nodes.size(), 1);
+        const auto index = indexes.nodes.front();
+        QCOMPARE(index.name, request.name);
+        QVERIFY(nodeActions(index, true, profile.driver).contains(NodeAction::DropCqlIndex));
+        const auto details = readCatalogObjectDetails(*db, profile, index, token);
+        QVERIFY2(details.error.isEmpty(), qPrintable(details.error));
+        QVERIFY(std::any_of(details.properties.cbegin(), details.properties.cend(), [](const auto& property) {
+            return property.first == "索引目标" && property.second.contains("label");
+        }));
+        const auto queryable = [&] {
+            try {
+                const auto selected = db->execute("SELECT id FROM " + target + " WHERE label='owned'", {}, token);
+                return selected.error.isEmpty() && selected.rows.size() == 1 && selected.rows[0][0].toInt() == 1;
+            } catch (const std::exception&) {
+                return false;
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(queryable(), 12000);
+        auto stale = index;
+        stale.detail = "STALE";
+        request.drop = true;
+        QVERIFY(!applyCqlIndex(profile, stale, request, token).applied);
+        const auto removed = applyCqlIndex(profile, index, request, token);
+        QVERIFY2(removed.applied, qPrintable(removed.error));
+        QVERIFY(loadCqlIndexes(*db, table, token).nodes.isEmpty());
+        const auto kept = db->execute("SELECT label FROM " + target + " WHERE id=1", {}, token);
+        QVERIFY2(kept.error.isEmpty(), qPrintable(kept.error));
+        QCOMPARE(kept.rows.front().value(0).toString(), QString("owned"));
+    }
+
     void ownedCqlRoleLifecycle() {
         using Action = AccountAction;
         using Scope = AccountScope;
@@ -2742,6 +2816,23 @@ private slots:
         QVERIFY2(design.error.isEmpty(), qPrintable(design.error));
         QVERIFY2(design.refreshError.isEmpty(), qPrintable(design.refreshError));
         QCOMPARE(design.definition.tablespace, renamed);
+        auto indexed = design.definition;
+        TableObject index;
+        index.name = "ndg_gauss_storage_ix";
+        index.expression = "id";
+        index.tablespace = renamed;
+        indexed.objects << index;
+        design = applyTableChanges(p, design.definition, indexed, token);
+        QVERIFY2(design.error.isEmpty(), qPrintable(design.error));
+        QVERIFY2(design.refreshError.isEmpty(), qPrintable(design.refreshError));
+        QCOMPARE(design.definition.objects.last().tablespace, renamed);
+        indexed = design.definition;
+        indexed.objects.last().tablespace = "pg_default";
+        design = applyTableChanges(p, design.definition, indexed, token);
+        QVERIFY2(design.error.isEmpty(), qPrintable(design.error));
+        QVERIFY2(design.refreshError.isEmpty(), qPrintable(design.refreshError));
+        QCOMPARE(design.appliedStatements, 1);
+        QVERIFY(design.definition.objects.last().tablespace != renamed);
         auto ddl = execute("INSERT INTO " + table + " VALUES (42)");
         QVERIFY2(ddl.error.isEmpty(), qPrintable(ddl.error));
         request.action = Action::Drop;
@@ -3054,10 +3145,11 @@ private slots:
         };
         const auto cleanup = qScopeGuard([&] {
             try {
+                if (!db) db = connectDatabase(profile);
                 auto quotedTable = quoteIdentifier(object, profile.driver);
                 db->execute((kind == "oracle" ? "DROP TABLE " : "DROP TABLE IF EXISTS ") + quotedTable +
                     (kind == "oracle" ? " PURGE" : ""), {}, token);
-                for (const auto& target : {name, newName}) {
+                for (const auto& target : {name, newName, name + "_big"}) {
                     auto node = find(target);
                     if (node.kind == "tablespace") {
                         TablespaceRequest remove;
@@ -3116,6 +3208,33 @@ private slots:
                 return property.second == file.location;
             }));
             verifyTablespaceFileGrowth(*db, profile, node, file.location.section('/', -1), token);
+            auto bigfile = create;
+            bigfile.name += "_big";
+            bigfile.location = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PATH") + "/" + bigfile.name + ".dbf";
+            bigfile.bigfile = true;
+            result = applyTablespace(profile, folder, bigfile, token);
+            QVERIFY2(result.applied, qPrintable(result.error));
+            const auto big = find(bigfile.name);
+            QCOMPARE(big.tableProperties.value("bigfile").toString(), QString("YES"));
+            verifyTablespaceFileGrowth(*db, profile, big, bigfile.location.section('/', -1), token);
+            const auto originalDefault = files.settings.value("databaseDefault").toString();
+            QVERIFY(!originalDefault.isEmpty());
+            QVERIFY(tablespaceActions(profile, node).contains(Action::SetDatabaseDefault));
+            TablespaceRequest setDefault;
+            setDefault.action = Action::SetDatabaseDefault;
+            setDefault.expectedDefault = originalDefault;
+            result = applyTablespace(profile, node, setDefault, token);
+            QVERIFY2(result.applied, qPrintable(result.error));
+            const auto current = readTablespaceDetails(*db, profile, node, token);
+            QCOMPARE(current.settings.value("databaseDefault").toString(), newName);
+            result = applyTablespace(profile, node, setDefault, token);
+            QVERIFY(!result.applied);
+            QVERIFY(result.error.contains("已变化"));
+            setDefault.expectedDefault = newName;
+            result = applyTablespace(profile, find(originalDefault), setDefault, token);
+            QVERIFY2(result.applied, qPrintable(result.error));
+            const auto restored = readTablespaceDetails(*db, profile, node, token);
+            QCOMPARE(restored.settings.value("databaseDefault").toString(), originalDefault);
         }
         const auto table = quoteIdentifier(object, profile.driver);
         const auto space = quoteIdentifier(newName, profile.driver);
@@ -3211,6 +3330,47 @@ private slots:
         }
         const auto removed = db->execute("DROP TABLE " + table + (kind == "oracle" ? " PURGE" : ""), {}, token);
         QVERIFY2(removed.error.isEmpty(), qPrintable(removed.error));
+        if (kind == "postgres") {
+            const auto marker = db->execute("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY)", {}, token);
+            QVERIFY2(marker.error.isEmpty(), qPrintable(marker.error));
+            const auto inserted = db->execute("INSERT INTO " + table + " VALUES (27)", {}, token);
+            QVERIFY2(inserted.error.isEmpty(), qPrintable(inserted.error));
+            CatalogNode database;
+            database.kind = "database";
+            database.database = database.name = profile.database;
+            QVERIFY(nodeActions(database, true, profile.driver).contains(NodeAction::SetDatabaseTablespace));
+            const auto admin = databaseTablespaceAdmin(profile, database);
+            const auto maintenance = connectDatabase(admin);
+            const auto initialStorage = readDatabaseTablespaceSettings(*maintenance, admin, database, token);
+            QVERIFY2(initialStorage.error.isEmpty(), qPrintable(initialStorage.error));
+            const auto originalSpace = initialStorage.settings.value("databaseDefault").toString();
+            QVERIFY(initialStorage.settings.value("databaseTablespaces").toStringList().contains(newName));
+            TablespaceRequest move;
+            move.action = Action::SetDatabaseDefault;
+            move.name = newName;
+            move.expectedDatabase = initialStorage.settings.value("databaseIdentity").toString();
+            move.expectedDefault = originalSpace;
+            result = applyTablespace(profile, database, move, token);
+            QVERIFY(!result.applied);
+            QVERIFY(!result.error.isEmpty());
+            db.reset();
+            result = applyTablespace(profile, database, move, token);
+            QVERIFY2(result.applied, qPrintable(result.error));
+            const auto changed = readDatabaseTablespaceSettings(*maintenance, admin, database, token);
+            QCOMPARE(changed.settings.value("databaseDefault").toString(), newName);
+            db = connectDatabase(profile);
+            const auto saved = db->execute("SELECT id FROM " + table, {}, token);
+            QVERIFY2(saved.error.isEmpty(), qPrintable(saved.error));
+            QCOMPARE(saved.rows.front().front().toInt(), 27);
+            db.reset();
+            move.expectedDefault = newName;
+            move.name = originalSpace;
+            result = applyTablespace(profile, database, move, token);
+            QVERIFY2(result.applied, qPrintable(result.error));
+            db = connectDatabase(profile);
+            const auto clean = db->execute("DROP TABLE " + table, {}, token);
+            QVERIFY2(clean.error.isEmpty(), qPrintable(clean.error));
+        }
         result = applyTablespace(profile, node, drop, token);
         QVERIFY2(result.applied, qPrintable(result.error));
         QCOMPARE(find(newName).kind, QString("connection"));
@@ -4973,6 +5133,97 @@ private slots:
         QVERIFY(lookup().name.isEmpty());
         dropPrincipal(rolePrincipal);
         roleCreated = false;
+    }
+
+    void firebirdOwnedViewLifecycle() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
+        const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
+            !port || database.isEmpty() || !availableDrivers().contains(DatabaseKind::Firebird))
+            QSKIP("需要独立、可写入的 Firebird 测试数据库");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Firebird;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER", "SYSDBA");
+        p.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        p.database = database;
+        p.tls = false;
+        auto db = connectDatabase(p);
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+        const auto table = "NDG_VT_" + suffix, view = "NDG_V_" + suffix, dependent = "NDG_VD_" + suffix;
+        const auto run = [&](const QString& sql) { return db->execute(sql, {}, token); };
+        const auto cleanup = qScopeGuard([&] {
+            if (!db) {
+                try { db = connectDatabase(p); } catch (const std::exception&) { return; }
+            }
+            for (const auto& name : {dependent, view}) {
+                try { run("DROP VIEW " + name); } catch (const std::exception&) {}
+            }
+            try { run("DROP TABLE " + table); } catch (const std::exception&) {}
+        });
+        const auto seed = run("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY)");
+        QVERIFY2(seed.error.isEmpty(), qPrintable(seed.error));
+        auto written = run("INSERT INTO " + table + " VALUES (1)");
+        QVERIFY2(written.error.isEmpty(), qPrintable(written.error));
+        written = run("INSERT INTO " + table + " VALUES (2)");
+        QVERIFY2(written.error.isEmpty(), qPrintable(written.error));
+        CatalogNode node;
+        node.kind = "view";
+        node.database = database;
+        node.name = node.object = view;
+        QVERIFY(nodeActions("views", true, p.driver).contains(NodeAction::NewSource));
+        QVERIFY(nodeActions(node, true, p.driver).contains(NodeAction::EditSource));
+        QVERIFY(nodeActions(node, true, p.driver).contains(NodeAction::DropSource));
+        QVERIFY(sourceTemplate(p, node).contains("FROM RDB$DATABASE"));
+        const auto created = applySourceChanges(p, {}, node, "CREATE VIEW " + view + " (\"item id\") AS SELECT id FROM " +
+            table + " WHERE id > 0 WITH CHECK OPTION", false, token);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        QVERIFY2(created.refreshError.isEmpty(), qPrintable(created.refreshError));
+        QVERIFY(created.applied);
+        const auto& before = created.definition;
+        QVERIFY(before.sql.contains("\"item id\""));
+        QVERIFY(before.sql.contains("WITH CHECK OPTION", Qt::CaseInsensitive));
+        QVERIFY(!before.creationContext.value("relationId").toString().isEmpty());
+        auto action = run("GRANT SELECT ON " + view + " TO PUBLIC");
+        QVERIFY2(action.error.isEmpty(), qPrintable(action.error));
+        action = run("CREATE VIEW " + dependent + " AS SELECT \"item id\" FROM " + view);
+        QVERIFY2(action.error.isEmpty(), qPrintable(action.error));
+        auto definition = before.sql;
+        definition.replace("id > 0", "id > 1", Qt::CaseInsensitive);
+        QVERIFY(definition != before.sql);
+        const auto saved = applySourceChanges(p, before, before.node, definition, false, token);
+        QVERIFY2(saved.error.isEmpty(), qPrintable(saved.error));
+        QVERIFY2(saved.refreshError.isEmpty(), qPrintable(saved.refreshError));
+        QCOMPARE(saved.definition.creationContext, before.creationContext);
+        QVERIFY(saved.definition.sql.contains("id > 1", Qt::CaseInsensitive));
+        // Reopen the attachment, as the desktop does before DDL, so the engine
+        // does not reuse this session's cached view metadata.
+        db = connectDatabase(p);
+        const auto current = run("SELECT * FROM " + view);
+        QVERIFY2(current.error.isEmpty(), qPrintable(current.error));
+        QCOMPARE(current.rows.size(), 1);
+        const auto rows = run("SELECT * FROM " + dependent);
+        QVERIFY2(rows.error.isEmpty(), qPrintable(rows.error));
+        QCOMPARE(rows.columns, QStringList{"item id"});
+        QCOMPARE(rows.rows.size(), 1);
+        QCOMPARE(rows.rows.front().value(0).toInt(), 2);
+        const auto grants = db->executeBound("SELECT COUNT(*) FROM RDB$USER_PRIVILEGES "
+            "WHERE RDB$RELATION_NAME=? AND RDB$USER='PUBLIC' AND RDB$PRIVILEGE='S'", {view}, {}, token);
+        QVERIFY2(grants.error.isEmpty(), qPrintable(grants.error));
+        QCOMPARE(grants.rows.front().value(0).toInt(), 1);
+        const auto stale = applySourceChanges(p, before, before.node, before.sql, false, token);
+        QVERIFY(!stale.applied);
+        QVERIFY(stale.error.contains("其他会话"));
+        const auto guarded = applySourceChanges(p, saved.definition, saved.definition.node, {}, true, token);
+        QVERIFY(!guarded.applied);
+        action = run("DROP VIEW " + dependent);
+        QVERIFY2(action.error.isEmpty(), qPrintable(action.error));
+        db.reset();
+        const auto dropped = applySourceChanges(p, saved.definition, saved.definition.node, {}, true, token);
+        QVERIFY2(dropped.error.isEmpty(), qPrintable(dropped.error));
+        QVERIFY(dropped.applied && dropped.deleted);
     }
 
     void firebirdOwnedTableGridEditing() {

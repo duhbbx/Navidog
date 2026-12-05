@@ -1,3 +1,4 @@
+#include "navidog/cql_indexes.hpp"
 #include "navidog/standard_routines.hpp"
 #include "navidog/databend_routines.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
@@ -336,7 +337,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
     return (driver==K::SQLite && kind=="builtin") || supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
            (isTrinoFamily(driver) && kind == "materializedView") ||
            (tableMetadataSupported(driver) && (kind == "table" || tableChild(kind))) ||
-           (driver == K::MongoDb && kind == "database") ||
+           (driver == K::MongoDb && kind == "database") || (isCqlFamily(driver) && kind == "index") ||
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
@@ -506,6 +507,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                                               const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind == "tablespace")
         return readTablespaceDetails(db, original, node, cancel);
+    if (isCqlFamily(original.driver) && node.kind == "index")
+        return readCqlIndexDetails(db, node, cancel);
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
     CatalogObjectDetails details;
     auto& props = details.properties;
@@ -679,6 +682,13 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         if (node.kind == "database" || node.kind == "schema") {
             if (profile.driver != K::SQLite) addRow(details, read(db, definitionSql(profile, node), cancel, 2));
+            if (node.kind == "database" && supportsDatabaseTablespaceMove(profile.driver)) {
+                const auto storage = readDatabaseTablespaceSettings(db, profile, node, cancel);
+                details.settings = storage.settings;
+                if (storage.error.isEmpty()) add(props, "默认表空间", storage.settings.value("databaseDefault").toString());
+                else details.warning = storage.error;
+                details.cancelled = storage.cancelled;
+            }
             return details;
         }
         if (isTrinoFamily(profile.driver) && node.kind == "materializedView") {

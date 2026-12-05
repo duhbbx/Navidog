@@ -18,6 +18,7 @@
 #include <array>
 
 namespace navidog {
+struct CqlIndexRequest;
 class QueryWorker;
 struct QueryLane;
 struct DataReadLane;
@@ -50,6 +51,7 @@ public:
     bool tableTask(const ConnectionProfile&,const TableTask&,QString requestId);
     bool namespaceOptions(const ConnectionProfile&, NamespaceKind, QString requestId, const QString& keyspace = {});
     bool createNamespace(const ConnectionProfile&,const NamespaceDraft&,QString requestId);
+    bool changeCqlIndex(const ConnectionProfile&, const CatalogNode&, const CqlIndexRequest&, const QString& requestId);
     bool changeTablespace(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&, const QString& requestId);
     bool dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,QString requestId,bool cascade=false);
     bool isConnected(const QString& id) const { return connectedProfiles_.contains(id); }
