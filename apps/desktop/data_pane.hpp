@@ -1,4 +1,5 @@
 #pragma once
+#include "navidog/cql_table_design.hpp"
 #include "export_paths.hpp"
 #include "workspace_pane.hpp"
 #include "navidog/data_edit.hpp"
@@ -79,6 +80,7 @@ signals:
     void errorOccurred(const QString &title, const QString &detail);
     void tabTitleChanged(const QString &title);
     void tableDesignRequested();
+    void cqlTableEditRequested(const navidog::CatalogNode&, navidog::CqlTableAction);
     void tablePropertiesRequested();
     void tableTaskRequested(navidog::TableAction);
 
@@ -99,6 +101,7 @@ private:
     QAction *autoRefreshOff_;
     QToolButton *autoRefreshButton_, *columns_, *columnJump_, *advancedCriteria_;
     QVector<QToolButton*> objectButtons_;
+    QToolButton* cqlTableStructure_ = nullptr;
     QVector<QAction*> writeTools_;
     std::optional<navidog::ConnectionProfile> autoRefreshProfile_;
 

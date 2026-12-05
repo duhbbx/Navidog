@@ -1059,6 +1059,10 @@ DataPane *MainWindow::createDataPane(const navidog::ConnectionProfile &p,
     connect(pane, &DataPane::tableDesignRequested, this, [this, pane] {
         openTableDesigner(pane->profileId, pane->tableNode(), true);
     });
+    connect(pane, &DataPane::cqlTableEditRequested, this,
+            [this, pane](const navidog::CatalogNode& table, navidog::CqlTableAction action) {
+                cqlTableDialog(pane->profileId, table, action);
+            });
     connect(pane, &DataPane::tablePropertiesRequested, this, [this, pane] {
         showObjectProperties(pane->profileId, pane->tableNode());
     });

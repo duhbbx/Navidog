@@ -62,6 +62,10 @@ public:
 
 void MainWindow::cqlTableDialog(const QString& id, const navidog::CatalogNode& node, Action action) {
     if (service_.busy() || workspaceCloseFlow_) return;
+    if (action != Action::Create && hasTableDataDraft(id, node)) {
+        showError("表数据还有草稿", "请先提交或放弃此表的数据修改，再编辑表结构。");
+        return;
+    }
     const auto profile = databaseToolProfile(id, node);
     if (!profile || profile->readOnly || profile->http.enabled ||
         !navidog::supportsCqlTableAction(profile->driver, node, action)) return;

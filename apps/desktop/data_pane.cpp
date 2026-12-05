@@ -524,6 +524,25 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
         auto* design = button("表结构", "dataEditTableStructure", Icon::EditTable);
         connect(design, &QToolButton::clicked, this, &DataPane::tableDesignRequested);
         objectButtons_ << design;
+    } else if (navidog::isCqlFamily(p.driver) && node.kind == "table" &&
+               !p.readOnly && !p.http.enabled && !navidog::isSystemKeyspace(node.schema)) {
+        cqlTableStructure_ = button("表结构", "dataEditTableStructure", Icon::EditTable);
+        auto* menu = navidog::ui::attachToolbarMenu(cqlTableStructure_);
+        using CqlAction = navidog::CqlTableAction;
+        const struct { CqlAction action; const char* label; Icon icon; } commands[] = {
+            {CqlAction::EditOptions, "编辑表属性", Icon::Settings},
+            {CqlAction::AddColumn, "添加字段", Icon::Add},
+            {CqlAction::DropColumn, "删除字段", Icon::Remove},
+            {CqlAction::RenameKeyColumn, "重命名主键字段", Icon::EditTable},
+        };
+        for (const auto& [action,label,icon] : commands) {
+            navidog::ui::addIconAction(*menu, icon, label, this, [this,action] {
+                const auto& table = page.schema.node;
+                if (loaded && !dirty() && !busy_ && !blocked &&
+                    navidog::supportsCqlTableAction(driver_,table,action))
+                    emit cqlTableEditRequested(table, action);
+            });
+        }
     }
     if (actions.contains(NodeAction::ObjectProperties)) {
         auto* properties = button(node.kind == "view" ? "视图属性" : "表属性", "dataShowTableProperties", Icon::Info);
@@ -687,6 +706,10 @@ void DataPane::updateActions() {
     columnJump_->setEnabled(columns_->isEnabled());
     for (auto* button : objectButtons_)
         button->setEnabled(!busy_ && !blocked);
+    if (cqlTableStructure_) {
+        cqlTableStructure_->setEnabled(loaded && !busy_ && !blocked && !dirty &&
+            navidog::supportsCqlTableAction(driver_,page.schema.node,navidog::CqlTableAction::EditOptions));
+    }
     for (auto* action : writeTools_)
         action->setEnabled(loaded && !dirty && !busy_ && !blocked);
     stop->setEnabled(operation_ != Operation::Idle);

@@ -10894,6 +10894,14 @@ a
         DataPane readOnlyTable(profile,table,service,resolver);
         editable.resize(2000,650);
         editable.show();
+        auto* structure = editable.findChild<QToolButton*>("dataEditTableStructure");
+        QVERIFY(structure && structure->menu());
+        QStringList commands;
+        for (const auto* action : structure->menu()->actions()) commands << action->text();
+        QCOMPARE(commands,(QStringList{"编辑表属性","添加字段","删除字段","重命名主键字段"}));
+        QVERIFY(!structure->isEnabled());
+        QVERIFY(!readOnlyView.findChild<QToolButton*>("dataEditTableStructure"));
+        QVERIFY(!readOnlyTable.findChild<QToolButton*>("dataEditTableStructure"));
         for (const auto* name : {"insertDataRow","deleteDataRow","commitData","discardData"}) {
             auto* control = editable.findChild<QToolButton*>(name);
             QVERIFY(control);
