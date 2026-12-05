@@ -2450,6 +2450,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     if (!fromFirst && eat("FROM"))
       fromClause(s);
     historicalReadClause(s);
+    afterSelectFrom(s);
     if (s.tables.empty() && !requiredFromMessage().empty())
       fail(std::string(requiredFromMessage()));
     if (context_.options.extension == SqlExtension::ClickHouse && eat("PREWHERE")) {

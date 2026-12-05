@@ -807,6 +807,7 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive = dialect != Dialect::Cassandra && dialect != Dialect::Druid && dialect != Dialect::Pinot &&
+      dialect != Dialect::KsqlDb &&
       (caseInsensitiveIdentifiers(dialect) ||
        (base ? base->relationNameEquals("A", "a") : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite)));
   if (dialect == Dialect::SqlAnywhere && !d->sqlAnywhereVariables.empty()) d->rebuildSqlAnywhereScope();
@@ -4229,6 +4230,29 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     table.kind = ddl.object;
     table.sessionTemporary = d->dialect == Dialect::SqlAnywhere ? key.localTemporary : ddl.temporary;
     table.sqlAnywhereTemporaryTable = ddl.sqlAnywhereTemporaryTable;
+    if (ddl.ksqlSource) {
+      table.ksqlSource = static_cast<const KsqlSourceCatalog &>(*ddl.ksqlSource);
+      if (!q.source && ddl.definitions.empty()) table.complete = table.arityKnown = false;
+      const auto addMetadataColumn = [&](const char *name, int bits) {
+        SqlType type;
+        type.family = TypeFamily::Integer;
+        type.bits = bits;
+        type.nullability = Nullability::NotNull;
+        type.unsignedInteger = false;
+        table.columns.push_back({name, ValueType::Integer,
+            std::make_shared<const SqlType>(std::move(type)), true, true});
+        table.columns.back().writable = false;
+      };
+      addMetadataColumn("ROWTIME", 64);
+      addMetadataColumn("ROWPARTITION", 32);
+      addMetadataColumn("ROWOFFSET", 64);
+      for (std::size_t index = 0; index < ddl.definitions.size(); ++index) {
+        const auto &column = ddl.definitions[index];
+        if (column.ksqlColumn && (column.ksqlColumn->role == KsqlColumnRole::Header ||
+                                  column.ksqlColumn->role == KsqlColumnRole::Headers))
+          table.columns[index].writable = false;
+      }
+    }
     if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::MaterializedView)
       table.postgresMaterializedViewPopulated = !ddl.withNoData;
     if (d->dialect == Dialect::Oracle && ddl.object == ObjectKind::Table) {

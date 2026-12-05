@@ -1,0 +1,188 @@
+# Confluent ksqlDB 0.29.0. Grammar agreement does not depend on a running broker.
+case ksql-source-stream-with-key valid <<SQL
+CREATE STREAM orders (order_id BIGINT KEY, amount DECIMAL(12, 2)) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SELECT order_id, amount FROM orders EMIT CHANGES;
+SQL
+case ksql-source-table-primary-key valid <<SQL
+CREATE TABLE accounts (account_id BIGINT PRIMARY KEY, label STRING) WITH (KAFKA_TOPIC='accounts', VALUE_FORMAT='JSON');
+SELECT label FROM accounts WHERE account_id = 4;
+SQL
+case ksql-source-key-members-valid valid <<SQL
+CREATE TABLE accounts (shop_id BIGINT PRIMARY KEY, account_id INT PRIMARY KEY, label VARCHAR) WITH (KAFKA_TOPIC='accounts', KEY_FORMAT='JSON', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-registered-key-schema valid <<SQL
+CREATE TABLE accounts WITH (KAFKA_TOPIC='accounts', KEY_FORMAT='AVRO', KEY_SCHEMA_ID=12, VALUE_FORMAT='JSON');
+SELECT provisional_label FROM accounts;
+SQL
+case ksql-source-definition-needs-topic semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (order_id INT) WITH (VALUE_FORMAT='JSON');
+SQL
+case ksql-source-topic-needs-string semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (order_id INT) WITH (KAFKA_TOPIC=42, VALUE_FORMAT='JSON');
+SQL
+case ksql-source-topic-cannot-be-empty semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (order_id INT) WITH (KAFKA_TOPIC='', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-properties-duplicate syntax-error ExpectedToken <<SQL
+CREATE STREAM orders (order_id INT) WITH (KAFKA_TOPIC='old', 'kafka_topic'='new', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-mixed-format-properties semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (order_id INT) WITH (KAFKA_TOPIC='orders', FORMAT='JSON', KEY_FORMAT='KAFKA');
+SQL
+case ksql-source-partition-positive semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (order_id INT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON', PARTITIONS=0);
+SQL
+case ksql-source-partition-integer semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (order_id INT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON', PARTITIONS=2.5);
+SQL
+case ksql-source-replicas-short semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (order_id INT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON', REPLICAS=32768);
+SQL
+case ksql-source-kind-guarded valid <<SQL
+CREATE STREAM IF NOT EXISTS orders (order_id INT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+DROP STREAM IF EXISTS orders DELETE TOPIC;
+SQL
+case ksql-source-kind-matches-drop semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (order_id INT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+DROP TABLE orders;
+SQL
+case ksql-source-table-missing-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE orders (order_id INT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-table-stream-key-not-valid semantic-error InvalidQueryShape <<SQL
+CREATE TABLE orders (order_id INT KEY) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-stream-table-key-not-valid semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (order_id INT PRIMARY KEY) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-key-format-none-conflict semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (order_id INT KEY) WITH (KAFKA_TOPIC='orders', KEY_FORMAT='NONE', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-column-names-uppercase valid <<SQL
+CREATE STREAM 2orders (item@code BIGINT, label STRING) WITH (KAFKA_TOPIC='order''s', VALUE_FORMAT='JSON');
+SELECT ITEM@CODE, 2e2, label FROM 2ORDERS EMIT CHANGES;
+SQL
+case ksql-source-quoted-names-exact valid <<SQL
+CREATE STREAM `MixedOrders` (`myId` INT, "Other" INT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SELECT `myId`, "Other" FROM `MixedOrders` EMIT CHANGES;
+SQL
+case ksql-source-quoted-column-mismatch semantic-error UnknownColumn <<SQL
+CREATE STREAM orders (`myId` INT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SELECT myid FROM orders EMIT CHANGES;
+SQL
+case ksql-source-unquoted-unicode syntax-error LexicalError <<SQL
+SELECT 编号 FROM orders EMIT CHANGES;
+SQL
+case ksql-source-backslash-and-comment valid <<SQL
+SELECT 'a\b''c' AS message /* example */ FROM orders -- comment
+EMIT CHANGES;
+SQL
+case ksql-source-read-only-blocks-insert semantic-error InvalidQueryShape <<SQL
+CREATE SOURCE STREAM orders (order_id INT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+INSERT INTO orders VALUES (1);
+SQL
+case ksql-source-read-only-blocks-topic-deletion semantic-error InvalidQueryShape <<SQL
+CREATE SOURCE TABLE accounts (account_id INT PRIMARY KEY) WITH (KAFKA_TOPIC='accounts', VALUE_FORMAT='JSON');
+DROP TABLE accounts DELETE TOPIC;
+SQL
+case ksql-source-header-bytes valid <<SQL
+CREATE STREAM orders (id INT KEY, v STRING, trace BYTES HEADER('trace-id')) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SELECT trace FROM orders EMIT CHANGES;
+SQL
+case ksql-source-header-not-string semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (v STRING, trace VARCHAR HEADER('trace-id')) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-headers-structure valid <<SQL
+CREATE STREAM orders (v STRING, meta ARRAY<STRUCT<key STRING, value BYTES>> HEADERS) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-headers-structure-mismatch semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (v STRING, meta ARRAY<STRUCT<key STRING, wrong BYTES>> HEADERS) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-nested-type valid <<SQL
+CREATE STREAM orders (payload MAP<STRING, ARRAY<STRUCT<order_id BIGINT, amount DOUBLE>>>, values_list STRING ARRAY) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-map-key-must-be-string semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (payload MAP<INT, STRING>) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-duplicate-struct-member syntax-error ExpectedToken <<SQL
+CREATE STREAM orders (payload STRUCT<item INT, ITEM INT>) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SQL
+case ksql-source-default-event-time valid <<SQL
+CREATE STREAM orders (id BIGINT KEY, created STRING) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON', TIMESTAMP='CREATED', TIMESTAMP_FORMAT='yyyy-MM-dd');
+SQL
+case ksql-source-timestamp-format-needs-timestamp semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (created STRING) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON', TIMESTAMP_FORMAT='yyyy-MM-dd');
+SQL
+case ksql-source-timestamp-format-needs-string semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (created BIGINT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON', TIMESTAMP='CREATED', TIMESTAMP_FORMAT='yyyy-MM-dd');
+SQL
+case ksql-ctas-query-inherits-column-shape valid <<SQL
+CREATE STREAM orders (order_id INT, value_amount DOUBLE) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+CREATE STREAM orders_output AS SELECT order_id, value_amount AS total FROM orders;
+SELECT total FROM orders_output EMIT CHANGES;
+SQL
+case ksql-ctas-unknown-column semantic-error UnknownColumn <<SQL
+CREATE STREAM orders (order_id INT, value_amount DOUBLE) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+CREATE STREAM orders_output AS SELECT missing FROM orders;
+SQL
+case ksql-tumbling-query-valid valid <<SQL
+SELECT customer, COUNT(*) AS occurrences FROM orders WINDOW TUMBLING (SIZE 10 SECONDS) GROUP BY customer EMIT CHANGES LIMIT 100;
+SQL
+case ksql-named-hopping-with-window-settings valid <<SQL
+SELECT customer, SUM(amount) FROM orders WINDOW period_win HOPPING (SIZE 10 MINUTES, ADVANCE BY 30 SECONDS, RETENTION 1 DAY, GRACE PERIOD 0 MILLISECONDS) GROUP BY customer EMIT FINAL;
+SQL
+case ksql-session-window-valid valid <<SQL
+SELECT customer, COUNT(*) FROM orders WINDOW SESSION (1 HOUR, GRACE PERIOD 1 MINUTE) GROUP BY customer EMIT CHANGES;
+SQL
+case ksql-window-is-placed-before-where valid <<SQL
+SELECT customer, MAX(amount) FROM orders WINDOW TUMBLING (SIZE 5 MINUTES) WHERE amount > 0 GROUP BY customer HAVING MAX(amount) > 100 EMIT FINAL;
+SQL
+case ksql-window-zero-size-invalid semantic-error InvalidQueryShape <<SQL
+SELECT customer, COUNT(*) FROM orders WINDOW TUMBLING (SIZE 0 MINUTES) GROUP BY customer EMIT CHANGES;
+SQL
+case ksql-window-milliseconds-overflow semantic-error InvalidQueryShape <<SQL
+SELECT customer, COUNT(*) FROM orders WINDOW SESSION (9223372036854775807 DAYS) GROUP BY customer EMIT CHANGES;
+SQL
+case ksql-window-hopping-advance-too-large semantic-error InvalidQueryShape <<SQL
+SELECT customer, COUNT(*) FROM orders WINDOW HOPPING (SIZE 5 MINUTES, ADVANCE BY 6 MINUTES) GROUP BY customer EMIT CHANGES;
+SQL
+case ksql-window-hopping-retention-too-short semantic-error InvalidQueryShape <<SQL
+SELECT customer, COUNT(*) FROM orders WINDOW HOPPING (SIZE 5 MINUTES, ADVANCE BY 1 MINUTE, RETENTION 8 MINUTES, GRACE PERIOD 4 MINUTES) GROUP BY customer EMIT FINAL;
+SQL
+case ksql-window-needs-grouping semantic-error InvalidQueryShape <<SQL
+SELECT customer FROM orders WINDOW TUMBLING (SIZE 5 MINUTES) EMIT CHANGES;
+SQL
+case ksql-window-rejects-units-outside-native-list syntax-error ExpectedToken <<SQL
+SELECT customer, COUNT(*) FROM orders WINDOW TUMBLING (SIZE 2 WEEKS) GROUP BY customer EMIT CHANGES;
+SQL
+case ksql-emit-final-requires-window semantic-error InvalidQueryShape <<SQL
+SELECT COUNT(*) FROM orders EMIT FINAL;
+SQL
+case ksql-select-requires-source syntax-error ExpectedToken <<SQL
+SELECT 1;
+SQL
+case ksql-select-no-distinct syntax-error ExpectedToken <<SQL
+SELECT DISTINCT id FROM orders EMIT CHANGES;
+SQL
+case ksql-select-no-order syntax-error ExpectedToken <<SQL
+SELECT id FROM orders ORDER BY id;
+SQL
+case ksql-select-no-set syntax-error ExpectedToken <<SQL
+SELECT id FROM orders UNION ALL SELECT id FROM other_orders;
+SQL
+case ksql-select-no-derived-sources semantic-error InvalidQueryShape <<SQL
+SELECT s.id FROM (SELECT id FROM orders) s EMIT CHANGES;
+SQL
+case ksql-select-no-cross-catalog-source semantic-error InvalidQueryShape <<SQL
+SELECT id FROM db.orders EMIT CHANGES;
+SQL
+case ksql-source-pseudo-columns-are-addressable valid <<SQL
+CREATE STREAM orders (order_id INT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SELECT ROWTIME, ROWPARTITION, ROWOFFSET FROM orders EMIT CHANGES;
+SQL
+case ksql-source-pseudo-column-duplicated semantic-error InvalidQueryShape <<SQL
+CREATE STREAM orders (rowtime INT) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+SQL
+case ksql-window-needs-aggregate semantic-error InvalidQueryShape <<SQL
+SELECT customer FROM orders WINDOW TUMBLING (SIZE 5 MINUTES) GROUP BY customer EMIT CHANGES;
+SQL

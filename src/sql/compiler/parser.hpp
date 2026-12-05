@@ -95,6 +95,7 @@ void validateDruidIngestion(Compilation &, ModelStatement &, const ModelStatemen
 void validateDruidOverwrite(Compilation &, ModelStatement &);
 void validatePinotRequest(Compilation &, QueryId root);
 void validateCubrid(Compilation &, QueryId root, const ScriptContext &);
+void validateKsqlDb(Compilation &, QueryId root, const ScriptContext &);
 void validateSqlAnywhere(Compilation &, QueryId root, const ScriptContext &);
 std::string decodeSqlAnywhereQuoted(std::string_view raw, bool identifier);
 bool sqlAnywhereLimitInKeywordList(std::string_view);
@@ -666,6 +667,7 @@ protected:
   Statement statement(bool nested = false);
   virtual std::optional<Statement> dialectStatement() { return std::nullopt; }
   void ifNotExists(DdlSyntax &);
+  void ifExists(DdlSyntax &);
   std::uint64_t ddlUnsignedInteger();
   ExprId sequenceIntegerLiteral(bool allowSign);
   bool damengAutoIncrementOption(DdlSyntax &);
@@ -675,6 +677,7 @@ protected:
   virtual void selectPrefix(SelectStatement &statement);
   virtual bool historicalReadAhead() const { return false; }
   virtual void historicalReadClause(SelectStatement &) {}
+  virtual void afterSelectFrom(SelectStatement &) {}
   void distinctOnClause(SelectStatement &);
   virtual void hierarchyClause(SelectStatement &) {}
   virtual void selectAfterBody(SelectStatement &) {}
@@ -852,7 +855,6 @@ private:
   bool tiDbTtlOption(DdlSyntax &, bool alter = false);
   void noteTiDbTtlOptions(const DdlSyntax &);
   void tableGroupSharding(DdlSyntax &);
-  void ifExists(DdlSyntax &);
   void requireOracleExistenceGuard(ObjectKind);
   Statement merge();
   bool h2MergeUsingAhead() const;

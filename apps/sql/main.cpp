@@ -391,7 +391,7 @@ int main(int argc, char **argv) {
     return profile.extension != SqlExtension::None || profile.dialect == Dialect::H2 ||
         profile.dialect == Dialect::Trino || profile.dialect == Dialect::Firebird ||
         profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid ||
-        profile.dialect == Dialect::SqlAnywhere;
+        profile.dialect == Dialect::SqlAnywhere || profile.dialect == Dialect::KsqlDb;
   };
   if ((options.nativeProductVersion && !acceptsProductVersion({*dialect, extension})) ||
       (targetLanguage.nativeProductVersion && (!convertDialect || !acceptsProductVersion(*convertDialect)))) {

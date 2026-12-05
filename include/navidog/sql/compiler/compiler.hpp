@@ -64,6 +64,7 @@ enum class Dialect {
   Pinot,
   Cubrid,
   SqlAnywhere,
+  KsqlDb,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -215,7 +216,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
          profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill || profile.dialect == Dialect::Druid ||
-         profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid || profile.dialect == Dialect::SqlAnywhere ||
+         profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid || profile.dialect == Dialect::SqlAnywhere || profile.dialect == Dialect::KsqlDb ||
          profile.extension == SqlExtension::SynapseDedicated || isFireboltFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -2686,6 +2687,13 @@ struct PinotColumnSyntax {
   std::optional<std::string> format, granularity;
   SourceRange origin, formatOrigin, granularityOrigin;
 };
+enum class KsqlColumnRole { Value, Key, PrimaryKey, Header, Headers };
+struct KsqlColumn {
+  KsqlColumnRole role = KsqlColumnRole::Value;
+  std::string header;
+  SourceRange origin;
+};
+
 enum class SqlAnywhereNumberingMode { Identity, AutoIncrement, GlobalAutoIncrement };
 struct SqlAnywhereNumbering {
   SqlAnywhereNumberingMode mode;
@@ -2718,6 +2726,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<CrateColumnIndex> crateIndex;
   std::optional<PinotColumnSyntax> pinot;
   std::optional<SqlAnywhereNumbering> sqlAnywhereNumbering;
+  std::optional<KsqlColumn> ksqlColumn;
   std::optional<MppColumnEncoding> mppEncoding;
   std::optional<FireboltColumnCompression> fireboltCompression;
   bool cqlStatic = false;
@@ -4104,6 +4113,23 @@ struct CqlWriteOptions {
   ExprId ttl = 0, timestamp = 0;
   bool ifNotExists = false;
 };
+enum class KsqlSourceKind { Stream, Table };
+struct KsqlSourceCatalog {
+  KsqlSourceKind kind = KsqlSourceKind::Stream;
+  bool readOnly = false;
+};
+struct KsqlProperty {
+  std::string name;
+  TokenKind valueKind;
+  std::string value;
+  SourceRange origin, valueOrigin;
+};
+struct KsqlSource : KsqlSourceCatalog {
+  bool deleteTopic = false;
+  std::vector<KsqlProperty> properties;
+  SourceRange origin;
+};
+
 enum class SqlAnywhereTemporaryScope { Global, Local, DeclaredLocal, HashLocal };
 enum class SqlAnywhereCommitRows { Delete, Preserve, NonTransactional };
 struct SqlAnywhereTemporaryTable {
@@ -4265,6 +4291,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<SourceRange> cubridSerial;
   std::optional<Name> cubridSerialOwner;
   std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
+  std::optional<KsqlSource> ksqlSource;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
@@ -4371,6 +4398,27 @@ struct PinotQueryOption {
   SourceRange origin, valueOrigin;
 };
 using PinotQueryOptions = std::vector<PinotQueryOption>;
+enum class KsqlTimeUnit { Millisecond, Second, Minute, Hour, Day };
+struct KsqlDuration {
+  std::uint64_t value;
+  KsqlTimeUnit unit;
+  SourceRange origin;
+};
+enum class KsqlWindowKind { Tumbling, Hopping, Session };
+struct KsqlWindow {
+  KsqlWindowKind kind;
+  std::optional<std::string> name;
+  KsqlDuration size;
+  std::optional<KsqlDuration> advance, retention, grace;
+  SourceRange origin;
+};
+enum class KsqlEmitMode { Pull, Changes, Final };
+struct KsqlQuery {
+  std::optional<KsqlWindow> window;
+  KsqlEmitMode emit = KsqlEmitMode::Pull;
+  SourceRange emitOrigin;
+};
+
 enum class SqlAnywhereOptionKind { QuotedIdentifier, ReservedKeywords, NonKeywords };
 struct SqlAnywhereSetting {
   SqlAnywhereOptionKind kind;
@@ -4565,6 +4613,7 @@ struct Statement {
   std::vector<RowLockSyntax> rowLocks;
   ExprId sqlAnywhereStartAt = 0;
   std::optional<BasicSqlAnywhereCursor<NamePart>> sqlAnywhereCursor;
+  std::optional<KsqlQuery> ksqlQuery;
   ExprId cubridOrderFilter = 0;
   std::optional<BasicCubridIndexHints<QualifiedName>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
@@ -4662,6 +4711,7 @@ struct TableDefinition {
   std::vector<std::vector<std::string>> strictUniqueKeys;
   bool sessionTemporary=false;
   std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
+  std::optional<KsqlSourceCatalog> ksqlSource;
   // Procedural records may contain record-valued fields. A null entry means
   // the field is a record whose shape is not available at compile time.
   using NestedRecords = std::map<std::string, std::shared_ptr<const TableDefinition>, std::less<>>;
@@ -5361,6 +5411,7 @@ struct ModelStatement {
   std::vector<ModelRowLock> rowLocks;
   ExprId sqlAnywhereStartAt = 0;
   std::optional<BasicSqlAnywhereCursor<std::string>> sqlAnywhereCursor;
+  std::optional<KsqlQuery> ksqlQuery;
   ExprId cubridOrderFilter = 0;
   std::optional<BasicCubridIndexHints<std::vector<std::string>>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;

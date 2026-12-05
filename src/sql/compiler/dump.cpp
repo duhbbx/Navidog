@@ -3223,6 +3223,36 @@ void ydbDeclarationJson(std::ostream &out, const Compilation &c,
   range(out, declaration->nameOrigin);
   out << '}';
 }
+void ksqlQueryJson(std::ostream &out, const std::optional<KsqlQuery> &query) {
+  if (!query) return;
+  constexpr const char *modes[]{"pull", "changes", "final"};
+  out << ",\"ksqlQuery\":{\"emit\":" << json(modes[static_cast<std::size_t>(query->emit)]);
+  if (query->emit != KsqlEmitMode::Pull) {
+    out << ",\"emitRange\":";
+    range(out, query->emitOrigin);
+  }
+  if (query->window) {
+    const auto &window = *query->window;
+    constexpr const char *kinds[]{"tumbling", "hopping", "session"};
+    out << ",\"window\":{\"kind\":" << json(kinds[static_cast<std::size_t>(window.kind)]);
+    if (window.name) out << ",\"name\":" << json(*window.name);
+    const auto duration = [&](const char *field, const KsqlDuration &value) {
+      constexpr const char *units[]{"millisecond", "second", "minute", "hour", "day"};
+      out << ',' << json(field) << ":{\"value\":" << value.value << ",\"unit\":"
+          << json(units[static_cast<std::size_t>(value.unit)]) << ",\"range\":";
+      range(out, value.origin);
+      out << '}';
+    };
+    duration("size", window.size);
+    if (window.advance) duration("advance", *window.advance);
+    if (window.retention) duration("retention", *window.retention);
+    if (window.grace) duration("grace", *window.grace);
+    out << ",\"range\":";
+    range(out, window.origin);
+    out << '}';
+  }
+  out << '}';
+}
 template <class StatementType, class WriteQualified, class WriteColumn>
 void sqlAnywhereJson(std::ostream &out, const Compilation &c, const StatementType &statement,
                      WriteQualified writeQualified, WriteColumn writeColumn) {
@@ -3956,6 +3986,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                   [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
   pinotOptionsJson(out, "pinotOptions", s.pinotOptions);
+  ksqlQueryJson(out, s.ksqlQuery);
   sqlAnywhereJson(out, c, s, [&](const auto &name) { names(out, c, name); },
                   [&](const auto &column) { names(out, c, {column}); });
   cubridIndexHintsJson(out, s.cubridIndexHints, [&](const auto &name) { names(out, c, name); });
@@ -4337,6 +4368,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     pinotOptionsJson(out, "pinotOptions", m.pinotOptions);
     pinotOptionsJson(out, "pinotEffectiveOptions", m.pinotEffectiveOptions);
     if (m.pinotMultiStage) out << ",\"pinotMultiStage\":" << (*m.pinotMultiStage ? "true" : "false");
+    ksqlQueryJson(out, m.ksqlQuery);
     sqlAnywhereJson(out, c, m, [&](const auto &name) { strings(out, name); },
                     [&](const auto &column) { out << json(column); });
     cubridIndexHintsJson(out, m.cubridIndexHints, [&](const auto &name) { strings(out, name); });

@@ -167,6 +167,15 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if(syntax.name.empty())return result;
   if (dialect == Dialect::Pinot && (use == TypeUse::Declaration || use == TypeUse::Catalog))
     return resolvePinotType(syntax, use);
+  if (dialect == Dialect::KsqlDb && syntax.name.size() == 1 &&
+      (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
+    const auto name = upper(syntax.name.front());
+    if (name == "STRING" || name == "VARCHAR" || name == "BYTES") {
+      type.family = name == "BYTES" ? TypeFamily::Bytes : TypeFamily::String;
+      if (!syntax.arguments.empty()) result.error = "ksqlDB string and byte types have no declared length";
+      return result;
+    }
+  }
   if (dialect == Dialect::Ydb && syntax.name.size() == 1) {
     const auto name = upper(syntax.name.front());
     const bool unsignedInteger = name.compare(0, 4, "UINT") == 0;
@@ -217,7 +226,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     const auto &input = *syntax.structured;
     const bool map = input.kind == StructuredTypeKind::Map;
     const bool supported = dialect == Dialect::Trino || dialect == Dialect::SparkSql || dialect == Dialect::Flink || dialect == Dialect::Cassandra ||
-        dialect == Dialect::GoogleSql || dialect == Dialect::Impala;
+        dialect == Dialect::GoogleSql || dialect == Dialect::Impala || dialect == Dialect::KsqlDb;
     if (!supported || (map && (input.fields.size() != 2 || !input.names.empty())) ||
         (!map && (input.fields.empty() || input.fields.size() != input.names.size()))) {
       result.error = "invalid structured SQL type";
@@ -228,6 +237,11 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     for (const auto &item : input.fields) {
       auto field = resolveDeclaredType(item, dialect, use);
       if (!field.error.empty()) return field;
+      if (dialect == Dialect::KsqlDb && map && fields->fields.empty() &&
+          (field.type.family != TypeFamily::String || field.type.arrayDimensions || field.type.structured)) {
+        result.error = "ksqlDB MAP keys must be STRING";
+        return result;
+      }
       fields->fields.push_back(std::move(field.type));
     }
     for (const auto &name : input.names)

@@ -192,6 +192,31 @@ private:
   void serialOptions(DdlSyntax &, bool alter);
   void validateDialectStatement(const Statement &) override;
 };
+class KsqlDbParser final : public Parser {
+public:
+  using Parser::Parser;
+
+protected:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  std::optional<Statement> dialectStatement() override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void selectBeforeQuantifier(SelectStatement &) override;
+  bool contextualIdentifier(std::string_view) const override;
+  bool customAliasBoundary() const override;
+  void afterSelectFrom(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
+  void validateDialectStatement(const Statement &) override;
+  std::string_view requiredFromMessage() const override { return "ksqlDB SELECT requires FROM"; }
+
+private:
+  Statement sourceStatement(bool drop);
+  BasicColumnSpec<NamePart, QualifiedName> sourceColumn();
+  std::vector<KsqlProperty> sourceProperties();
+  KsqlDuration duration();
+};
+
 class SqlAnywhereParser final : public Parser {
 public:
   explicit SqlAnywhereParser(Compilation &);

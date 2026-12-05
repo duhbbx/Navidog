@@ -224,6 +224,7 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
   case Dialect::Pinot:
   case Dialect::Cubrid:
   case Dialect::SqlAnywhere:
+  case Dialect::KsqlDb:
   case Dialect::GoogleSql: options.nativeProductVersion = parsed; break;
   case Dialect::Oracle:
     options.oracleMajor = parsed->major;

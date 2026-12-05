@@ -124,6 +124,10 @@ public:
     const bool pinot = c.dialect == Dialect::Pinot;
     const bool cubrid = c.dialect == Dialect::Cubrid;
     const bool sqlAnywhere = c.dialect == Dialect::SqlAnywhere;
+    const bool ksql = c.dialect == Dialect::KsqlDb;
+    const auto ksqlWord = [](char ch) {
+      return (alpha(ch) && static_cast<unsigned char>(ch) < 128) || digit(ch) || ch == '@';
+    };
     const bool snowflake = c.dialect == Dialect::Snowflake;
     const bool impala = c.dialect == Dialect::Impala;
     const bool databend = c.dialect == Dialect::Databend;
@@ -400,7 +404,7 @@ public:
                (mysql && !identifier && !c.options.mysqlNoBackslashEscapes));
         continue;
       }
-      if (s[i] == '`' && (mysql || sqlite || flink || ydb || cubrid || sqlAnywhere || c.dialect == Dialect::IoTDbTree)) {
+      if (s[i] == '`' && (mysql || sqlite || flink || ydb || cubrid || sqlAnywhere || ksql || c.dialect == Dialect::IoTDbTree)) {
         quoted(start, '`', TokenKind::Identifier, ydb && !c.options.ydbAnsiLexer);
         continue;
       }
@@ -580,6 +584,26 @@ public:
       if (digit(s[i]) || (!ydb && s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]) && !mysqlBinaryName(i + 1))) {
         while (i < s.size() && digit(s[i]))
           ++i;
+        if (ksql && i > start && i < s.size() && ksqlWord(s[i])) {
+          const auto endDigits = i;
+          auto identifierEnd = i;
+          while (identifierEnd < s.size() && ksqlWord(s[identifierEnd])) {
+            if ((identifierEnd & 4095u) == 0) checkStop(c);
+            ++identifierEnd;
+          }
+          const bool exponent = s[i] == 'e' || s[i] == 'E';
+          const bool signedExponent = identifierEnd == i + 1 && exponent &&
+              identifierEnd + 1 < s.size() && (s[identifierEnd] == '+' || s[identifierEnd] == '-') &&
+              digit(s[identifierEnd + 1]);
+          const bool unsignedExponent = exponent && i + 1 < identifierEnd &&
+              std::all_of(s.begin() + i + 1, s.begin() + identifierEnd, digit);
+          if (!signedExponent && !unsignedExponent) {
+            i = identifierEnd;
+            emit(TokenKind::Word, start);
+            continue;
+          }
+          i = endDigits;
+        }
         // Oracle treats a storage suffix as a following word. In expression
         // context the same token can be an alias, while E+3 is an exponent.
         if (oracle && i > start && i < s.size() && std::string_view("kKmMgGtTpPeE").find(s[i]) != std::string_view::npos &&
@@ -642,7 +666,7 @@ public:
         else emit(TokenKind::Word,start);
         continue;
       }
-      if ((ydb || crate || firebolt) && static_cast<unsigned char>(s[i]) >= 128) {
+      if ((ydb || crate || firebolt || ksql) && static_cast<unsigned char>(s[i]) >= 128) {
         i += utf8CharacterBytes(std::string_view(s).substr(i), false);
         error(start, "names with non-ASCII characters must be quoted for this dialect");
         continue;
@@ -651,7 +675,8 @@ public:
       if (alpha(s[i]) || (sqlAnywhere && sqlAnywhereNameSign(s[i])) ||
           (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
         ++i;
-        while (i < s.size() && (word(s[i]) || (cubrid && s[i] == '#') || (sqlAnywhere && sqlAnywhereNameSign(s[i]))) &&
+        while (i < s.size() && (ksql ? ksqlWord(s[i]) :
+               word(s[i]) || (cubrid && s[i] == '#') || (sqlAnywhere && sqlAnywhereNameSign(s[i]))) &&
                (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt) || static_cast<unsigned char>(s[i]) < 128) &&
                (!(ydb || firebolt) || s[i] != '$'))
           ++i;
@@ -662,7 +687,7 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
-      if ((pg || oracle) && s.compare(i, 2, "=>") == 0) {
+      if ((pg || oracle || ksql) && s.compare(i, 2, "=>") == 0) {
         i += 2;
         emit(TokenKind::Symbol, start);
         continue;
@@ -673,8 +698,8 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
-      if ((c.dialect == Dialect::MySQL || c.dialect == Dialect::TiDB) && s.compare(i, 2, "->") == 0) {
-        i += s.compare(i, 3, "->>") == 0 ? 3 : 2;
+      if ((c.dialect == Dialect::MySQL || c.dialect == Dialect::TiDB || ksql) && s.compare(i, 2, "->") == 0) {
+        i += !ksql && s.compare(i, 3, "->>") == 0 ? 3 : 2;
         emit(TokenKind::Symbol, start);
         continue;
       }
@@ -703,7 +728,7 @@ public:
           (oracle && s[i] == '@') || (c.dialect == Dialect::Access && s[i] == '&') ||
           (isInterSystemsSql(c.dialect) && s[i] == '[') || ((pg || google || spark || snowflake || isDataFusionSql(c.dialect) ||
           c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird ||
-          c.dialect == Dialect::Ignite3 || drill) &&
+          c.dialect == Dialect::Ignite3 || drill || ksql) &&
           (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {

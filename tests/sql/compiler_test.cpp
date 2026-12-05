@@ -1257,6 +1257,31 @@ void sqlAnywherePagingAndScopeModel() {
   CHECK(dumpModel(*result).find("\"sqlAnywhereStartAt\":") != std::string::npos);
   CHECK(dumpAST(*result).find("\"sqlAnywhereSetting\":") != std::string::npos);
 }
+void ksqlStreamWindowModel() {
+  const auto result = compile(Dialect::KsqlDb,
+      "CREATE STREAM orders (shop BIGINT KEY, trace BYTES HEADER('Trace-ID'), amount INT) "
+      "WITH (KAFKA_TOPIC='order-events', VALUE_FORMAT='JSON'); "
+      "SELECT shop, COUNT(*) AS item_count FROM orders "
+      "WINDOW w HOPPING (SIZE 4 MINUTES, ADVANCE BY 30 SECONDS, RETENTION 1 DAY, "
+      "GRACE PERIOD 0 MILLISECONDS) GROUP BY shop EMIT FINAL LIMIT 20;");
+  success(*result);
+  const auto &ddl = *result->model.front().ddl;
+  CHECK(ddl.ksqlSource->kind == KsqlSourceKind::Stream);
+  CHECK(ddl.ksqlSource->properties.front().value == "order-events");
+  CHECK(ddl.definitions.front().ksqlColumn->role == KsqlColumnRole::Key);
+  CHECK(ddl.definitions.at(1).ksqlColumn->header == "Trace-ID");
+  const auto &query = result->model.at(result->model.roots.back() - 1);
+  CHECK(query.ksqlQuery->emit == KsqlEmitMode::Final);
+  const auto &window = *query.ksqlQuery->window;
+  CHECK(window.name == "W" && window.kind == KsqlWindowKind::Hopping);
+  CHECK(window.size.value == 4 && window.size.unit == KsqlTimeUnit::Minute);
+  CHECK(window.advance->value == 30 && window.advance->unit == KsqlTimeUnit::Second);
+  CHECK(window.grace->value == 0 && query.limit);
+  CHECK(query.tables.front().definition->ksqlSource->kind == KsqlSourceKind::Stream);
+  CHECK(query.tables.front().definition->columns.back().hidden);
+  CHECK(dumpModel(*result).find("\"ksqlQuery\":") != std::string::npos);
+  CHECK(dumpAST(*result).find("\"ksqlColumn\":") != std::string::npos);
+}
 void pinotTableModel() {
   const auto result = compile(Dialect::Pinot,
       "CREATE TABLE analytics.Events (id LONG NOT NULL, tags STRING DIMENSION ARRAY, "
@@ -10757,6 +10782,7 @@ int main() {
       {"Pinot query settings apply to one request and reach the model", pinotRequestOptionsModel},
       {"Pinot table types, column roles and physical table names are modeled", pinotTableModel},
       {"SQL Anywhere paging keeps one-based positions, scoped types and cursor intent", sqlAnywherePagingAndScopeModel},
+      {"ksqlDB retains Kafka source columns and window timing in the IR", ksqlStreamWindowModel},
       {"CUBRID serial values, paging and query hints reach the model", cubridSerialAndQueryModel},
       {"Druid ingestion retains overwrite intervals and script datasource columns", druidIngestionModel},
       {"CQL secondary index IR preserves selectors and Scylla local partition keys", cqlIndexModel},

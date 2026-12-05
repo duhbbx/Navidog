@@ -842,6 +842,7 @@ public:
       m.transactionEffect = syntax.database && syntax.action != SqlAnywhereVariableAction::Assign
           ? TransactionEffect::ImplicitCommit : TransactionEffect::NonTransactionalWithoutCommit;
     }
+    m.ksqlQuery = s.ksqlQuery;
     if (s.sqlAnywhereCursor) {
       const auto &cursor = *s.sqlAnywhereCursor;
       auto &out = m.sqlAnywhereCursor.emplace();
@@ -9784,6 +9785,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       validateCubrid(c, root, script);
     if (c.dialect == Dialect::SqlAnywhere && c.diagnostics.size() == errors)
       validateSqlAnywhere(c, root, script);
+    if (c.dialect == Dialect::KsqlDb && c.diagnostics.size() == errors)
+      validateKsqlDb(c, root, script);
     if (c.dialect == Dialect::Pinot) {
       if (c.diagnostics.size() == errors) validatePinotRequest(c, root);
       if (c.diagnostics.size() != errors) script.endPinotRequest();

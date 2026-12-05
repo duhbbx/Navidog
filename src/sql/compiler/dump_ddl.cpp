@@ -657,6 +657,15 @@ public:
     out << col.generated;
     key("identity");
     out << int(col.identity);
+    if (col.ksqlColumn && col.ksqlColumn->role != KsqlColumnRole::Value) {
+      const auto &column = *col.ksqlColumn;
+      constexpr const char *roles[]{"value", "key", "primary-key", "header", "headers"};
+      key("ksqlColumn"); out << "{\"role\":";
+      value(std::string(roles[static_cast<std::size_t>(column.role)]));
+      if (column.role == KsqlColumnRole::Header) { key("header"); value(column.header); }
+      key("range"); range(column.origin);
+      out << '}';
+    }
     if (col.sqlAnywhereNumbering) {
       const auto &spec = *col.sqlAnywhereNumbering;
       constexpr const char *modes[]{"identity", "auto-increment", "global-auto-increment"};
@@ -2489,6 +2498,27 @@ public:
     }
     if (d.cubridSerial) { key("cubridSerial"); range(*d.cubridSerial); }
     if (d.cubridSerialOwner) { key("cubridSerialOwner"); value(*d.cubridSerialOwner); }
+    if (d.ksqlSource) {
+      const auto &source = *d.ksqlSource;
+      key("ksqlSource"); out << "{\"kind\":";
+      value(std::string(source.kind == KsqlSourceKind::Stream ? "stream" : "table"));
+      key("readOnly"); value(source.readOnly);
+      key("deleteTopic"); value(source.deleteTopic);
+      key("properties"); out << '[';
+      bool comma = false;
+      for (const auto &property : source.properties) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"name\":"; value(property.name);
+        key("value"); value(property.value);
+        key("valueKind"); out << int(property.valueKind);
+        key("range"); range(property.origin);
+        out << '}';
+      }
+      out << ']';
+      key("range"); range(source.origin);
+      out << '}';
+    }
     if (d.sqlAnywhereTemporaryTable) {
       const auto &table = *d.sqlAnywhereTemporaryTable;
       constexpr const char *scopes[]{"global", "local", "declared-local", "hash-local"};
