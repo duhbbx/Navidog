@@ -2176,6 +2176,136 @@ private slots:
         }));
     }
 
+    void ownedClickHouseMaterializedViews() {
+        using Change = CatalogObjectChange;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_OWNED") != 1 || port <= 0 ||
+            qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_KIND") != "clickhouse")
+            QSKIP("需要专用 ClickHouse 测试实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::ClickHouse;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "navidog_owned";
+        profile.user = "navidog";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_PASSWORD");
+        profile.tls = false;
+        profile.advanced.readTimeout = 10;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10);
+        auto database = CatalogNode{};
+        database.kind = "database";
+        database.name = database.database = profile.database;
+        const auto makeView = [&](const QString& prefix) {
+            auto node = database;
+            node.kind = "materializedView";
+            node.name = node.object = prefix + suffix;
+            return node;
+        };
+        const auto draft = makeView("ndg_mv_"), scheduled = makeView("ndg_mvs_");
+        const auto rename = makeView("ndg renamed ");
+        const auto table = profile.database + ".ndg_history_" + suffix;
+        const auto target = profile.database + ".ndg_projection_" + suffix;
+        const auto qualified = [&](const CatalogNode& node) { return viewQualifiedName(profile, node); };
+        const auto run = [&](const QString& sql) { return db->execute(sql, {}, token); };
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& node : {draft, scheduled, rename})
+                try { run("DROP VIEW IF EXISTS " + qualified(node) + " SYNC"); } catch (const std::exception&) {}
+            for (const auto& relation : {target, table})
+                try { run("DROP TABLE IF EXISTS " + relation + " SYNC"); } catch (const std::exception&) {}
+        });
+        for (const auto& relation : {target, table}) {
+            const auto ready = run("CREATE TABLE " + relation + " (id UInt64) ENGINE=MergeTree ORDER BY id");
+            QVERIFY2(ready.error.isEmpty(), qPrintable(ready.error));
+        }
+        const auto catalog = loadCatalog(*db, profile, database, token);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        CatalogNode folder, views;
+        for (const auto& node : catalog.nodes) {
+            if (node.kind == "materializedViews") folder = node;
+            if (node.kind == "views") views = node;
+        }
+        QCOMPARE(folder.kind, QString("materializedViews"));
+        QVERIFY(nodeActions(folder, true, profile.driver).contains(NodeAction::NewSource));
+        const auto find = [&](const CatalogNode& parent, const QString& name) {
+            const auto list = loadCatalog(*db, profile, parent, token);
+            if (!list.error.isEmpty()) throw std::runtime_error(list.error.toStdString());
+            for (const auto& node : list.nodes)
+                if (node.object == name) return node;
+            return CatalogNode{};
+        };
+        QVERIFY(sourceTemplate(profile, draft).contains("ENGINE = MergeTree"));
+        const auto created = applySourceChanges(profile, {}, draft,
+            "CREATE MATERIALIZED VIEW " + qualified(draft) + " TO " + target +
+            " AS SELECT id FROM " + table + " AS events COMMENT 'keep me'", false, token);
+        QVERIFY2(created.applied, qPrintable(created.error));
+        QVERIFY2(created.refreshError.isEmpty(), qPrintable(created.refreshError));
+        const auto incremental = find(folder, draft.object);
+        QVERIFY(!incremental.key.isEmpty());
+        QCOMPARE(incremental.key, created.definition.node.key);
+        QVERIFY(find(views, draft.object).object.isEmpty());
+        const auto menu = nodeActions(incremental, true, profile.driver);
+        QVERIFY(menu.contains(NodeAction::EditSource));
+        QVERIFY(menu.contains(NodeAction::RenameObject));
+        QVERIFY(!menu.contains(NodeAction::RefreshMaterializedView));
+        QVERIFY(!changeCatalogObject(profile, incremental, Change::RefreshMaterializedView, token).applied);
+        auto result = run("INSERT INTO " + table + " VALUES (1)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        auto sql = created.definition.sql;
+        QVERIFY(sql.contains("SELECT id"));
+        sql.replace("SELECT id", "SELECT id * 2 AS id");
+        const auto changed = applySourceChanges(profile, created.definition, incremental, sql, false, token);
+        QVERIFY2(changed.applied, qPrintable(changed.error));
+        QVERIFY2(changed.refreshError.isEmpty(), qPrintable(changed.refreshError));
+        QCOMPARE(changed.definition.node.key, incremental.key);
+        QVERIFY(!applySourceChanges(profile, created.definition, incremental, sql, false, token).applied);
+        result = run("INSERT INTO " + table + " VALUES (2)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = run("SELECT id FROM " + target + " ORDER BY id");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.rows.size(), 2);
+        QCOMPARE(result.rows.last().front().toULongLong(), 4ULL);
+        QCOMPARE(find(folder, draft.object).comment, QString("keep me"));
+        const auto renamed = changeCatalogObject(profile, incremental, Change::Rename, token, rename.object);
+        QVERIFY2(renamed.applied, qPrintable(renamed.error));
+        const auto current = find(folder, rename.object);
+        QCOMPARE(current.key, incremental.key);
+        const auto deleted = changeCatalogObject(profile, current, Change::Drop, token);
+        QVERIFY2(deleted.applied, qPrintable(deleted.error));
+        result = run("SELECT count() FROM " + target);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.rows.front().front().toULongLong(), 2ULL);
+
+        const auto refreshable = applySourceChanges(profile, {}, scheduled,
+            "CREATE MATERIALIZED VIEW " + qualified(scheduled) +
+            " REFRESH EVERY 1 DAY ENGINE=MergeTree ORDER BY id EMPTY AS SELECT id FROM " + table,
+            false, token);
+        QVERIFY2(refreshable.applied, qPrintable(refreshable.error));
+        QVERIFY2(refreshable.refreshError.isEmpty(), qPrintable(refreshable.refreshError));
+        const auto periodic = find(folder, scheduled.object);
+        QVERIFY(periodic.tableProperties["scheduledRefresh"].toBool());
+        QVERIFY(nodeActions(periodic, true, profile.driver).contains(NodeAction::RefreshMaterializedView));
+        auto stale = periodic;
+        stale.key = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QVERIFY(!changeCatalogObject(profile, stale, Change::Drop, token).applied);
+        const auto refreshed = changeCatalogObject(profile, periodic, Change::RefreshMaterializedView, token);
+        QVERIFY2(refreshed.applied, qPrintable(refreshed.error));
+        DataPageRequest request;
+        request.node = periodic;
+        request.order = {{"id", true}};
+        const auto rows = readDataPage(profile, request, token);
+        QVERIFY2(rows.error.isEmpty(), qPrintable(rows.error));
+        QCOMPARE(rows.result.rows.size(), 2);
+        QVERIFY(!rows.editable);
+        const auto details = readCatalogObjectDetails(*db, profile, periodic, token);
+        QVERIFY(details.sql.contains("REFRESH EVERY"));
+        QVERIFY(std::any_of(details.properties.cbegin(), details.properties.cend(),
+                           [](const auto& prop) { return prop.first == "刷新状态"; }));
+        const auto removed = changeCatalogObject(profile, periodic, Change::Drop, token);
+        QVERIFY2(removed.applied, qPrintable(removed.error));
+    }
+
     void ownedAnalyticalDataBrowsing() {
         const auto kind = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_KIND");
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_PORT");

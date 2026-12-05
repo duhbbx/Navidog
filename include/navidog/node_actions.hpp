@@ -118,6 +118,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
+        if (driver == DatabaseKind::ClickHouse) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
         if (!materializedViewSettings(driver).isEmpty()) actions << A::EditMaterializedViewSettings;
@@ -418,6 +419,14 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     if((driver==DatabaseKind::Inceptor || driver==DatabaseKind::ArgoDb || (driver==DatabaseKind::Oscar && n.kind=="procedure")) && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::DropSource);
     if(driver==DatabaseKind::Oscar && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::CompileObject);
     if(driver==DatabaseKind::ClickHouse && n.kind=="view" && !n.detail.isEmpty() && n.detail!="View")for(auto a:{NodeAction::EditSource,NodeAction::NewSource,NodeAction::DropSource,NodeAction::RenameObject})actions.removeAll(a);
+    if (driver == DatabaseKind::ClickHouse && n.kind == "materializedView") {
+        if (!hasClickHouseMaterializedViewIdentity(n)) {
+            for (auto a : {NodeAction::EditSource, NodeAction::DropSource, NodeAction::RenameObject,
+                           NodeAction::RefreshMaterializedView}) actions.removeAll(a);
+        } else if (!n.tableProperties["scheduledRefresh"].toBool()) {
+            actions.removeAll(NodeAction::RefreshMaterializedView);
+        }
+    }
     if(isPackageMember(n))for(auto a:{NodeAction::NewSource,NodeAction::DropSource,NodeAction::DropCascade,NodeAction::RenameObject,NodeAction::DebugSource})actions.removeAll(a);
     return actions;
 }

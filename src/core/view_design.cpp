@@ -1,5 +1,6 @@
 #include "navidog/view_design.hpp"
 #include "navidog/database_sql.hpp"
+#include <QUuid>
 #include <stdexcept>
 
 namespace navidog {
@@ -83,14 +84,85 @@ QString viewAlterStatement(const ConnectionProfile& p,const QString& definition,
 }
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
     return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || k==K::Oracle ||
-        k==K::Trino || k==K::OpenGauss;
+        k==K::Trino || k==K::OpenGauss || k==K::ClickHouse;
+}
+bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
+    return n.kind == "materializedView" && !QUuid(n.key).isNull();
+}
+QString readClickHouseMaterializedViewIdentity(Database& db, const ConnectionProfile& p,
+                                              const CatalogNode& node, const Cancellation& cancel) {
+    const auto database = node.database.isEmpty() ? p.database : node.database;
+    if (database.isEmpty() || node.object.isEmpty()) fail("请选择带完整名称的 ClickHouse 物化视图");
+    const auto result = db.executeBound(
+        "SELECT toString(uuid) FROM system.tables WHERE database={ndg_b1:String} AND name={ndg_b2:String} AND engine='MaterializedView'",
+        {database, node.object}, {2, 4096, 1024}, cancel);
+    if (result.cancelled || cancel->load()) fail("操作已停止");
+    if (!result.error.isEmpty()) fail(result.error);
+    if (result.truncated || result.cellTruncated || result.rows.size() != 1)
+        fail("未能确认对应的 ClickHouse 物化视图");
+    const auto identity = result.rows.front().value(0).toString();
+    if (hasClickHouseMaterializedViewIdentity(node) && identity != node.key)
+        fail("物化视图已变化，请刷新目录后重新选择");
+    return QUuid(identity).isNull() ? QString{} : identity;
+}
+
+QString clickHouseMaterializedViewAlterSql(const ConnectionProfile& p, const CatalogNode& node,
+                                          const QString& definition, const QString& baseline) {
+    struct Parts { QString header, query, comment; };
+    const auto split = [](const QString& text) -> Parts {
+        const auto bytes = text.toUtf8();
+        const auto lexed = sql::lex(bytes.toStdString(), sql::Dialect::MySQL);
+        if (!lexed.diagnostics.empty()) fail("物化视图定义包含词法错误");
+        QVector<sql::Token> tokens;
+        for (auto token : lexed.tokens)
+            if (token.kind != sql::TokenKind::Comment) tokens << token;
+        if (tokens.isEmpty()) fail("请输入物化视图定义");
+        const auto value = [&](const sql::Token& token) {
+            return bytes.mid(token.begin, token.end - token.begin);
+        };
+        if (value(tokens.last()) == ";") tokens.removeLast();
+        int depth = 0, as = -1, comment = -1;
+        for (int i = 0; i < tokens.size(); ++i) {
+            const auto word = value(tokens[i]).toUpper();
+            if (word == "(") ++depth;
+            else if (word == ")") --depth;
+            else if (depth == 0 && word == "AS" && as < 0) as = i;
+            else if (depth == 0 && word == "COMMENT" && i + 2 == tokens.size() &&
+                     tokens[i + 1].kind == sql::TokenKind::String) comment = i;
+        }
+        if (as < 0) fail("未找到物化视图的 AS 查询");
+        int first = as + 1;
+        int last = (comment < 0 ? int(tokens.size()) : comment) - 1;
+        if (first < last && value(tokens[first]) == "(" && value(tokens[last]) == ")") {
+            ++first;
+            --last;
+        }
+        if (first > last || !QList<QByteArray>{"SELECT", "WITH"}.contains(value(tokens[first]).toUpper()))
+            fail("物化视图定义需要 AS SELECT 或 AS WITH 查询");
+        return {QString::fromUtf8(bytes.left(tokens[as].begin)).trimmed(),
+                QString::fromUtf8(bytes.mid(tokens[first].begin, tokens[last].end - tokens[first].begin)).trimmed(),
+                comment < 0 ? QString{} : QString::fromUtf8(
+                    bytes.mid(tokens[comment].begin, tokens.last().end - tokens[comment].begin))};
+    };
+    const auto oldParts = split(baseline), newParts = split(definition);
+    if (oldParts.header != newParts.header || oldParts.comment != newParts.comment)
+        fail("编辑物化视图时只能修改 SELECT 查询。");
+    return "ALTER TABLE " + viewQualifiedName(p, node) + " MODIFY QUERY " + newParts.query;
 }
 QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
-    if(n.object.isEmpty() || n.schema.isEmpty() || n.object.contains(QChar(0)) || n.schema.contains(QChar(0)) || n.database.contains(QChar(0)))fail("请重新选择带完整名称的物化视图");
+    const bool clickhouse = p.driver == K::ClickHouse;
+    if(n.object.isEmpty() || (clickhouse ? n.database.isEmpty() && p.database.isEmpty() : n.schema.isEmpty()) ||
+       n.object.contains(QChar(0)) || n.schema.contains(QChar(0)) || n.database.contains(QChar(0)))
+        fail("请重新选择带完整名称的物化视图");
     if(p.readOnly || p.http.enabled)fail("刷新数据需要可写的直连或 SSH 连接");
     if (isSystemCatalogNode(p.driver, n)) fail("此菜单只操作用户对象");
     const auto name=viewQualifiedName(p,n);
+    if (clickhouse) {
+        if (!hasClickHouseMaterializedViewIdentity(n) || !n.tableProperties["scheduledRefresh"].toBool())
+            fail("只有具有定时刷新策略的物化视图可手动刷新");
+        return "SYSTEM REFRESH VIEW " + name;
+    }
     if(p.driver==K::Oracle){auto value=name;value.replace("'","''");return "DECLARE targets DBMS_UTILITY.UNCL_ARRAY; BEGIN targets(1) := '"+value+"'; DBMS_MVIEW.REFRESH(tab => targets); END;";}
     const bool incremental = p.driver == K::OpenGauss && n.tableProperties["incremental"].toBool();
     return QString(incremental ? "REFRESH INCREMENTAL MATERIALIZED VIEW " : "REFRESH MATERIALIZED VIEW ") + name;

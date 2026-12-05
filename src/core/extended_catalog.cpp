@@ -1,4 +1,5 @@
 #include "navidog/table_design.hpp"
+#include "navidog/view_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "extended_catalog.hpp"
 #include "table_design_internal.hpp"
@@ -32,7 +33,8 @@ QString tableListSql(DatabaseKind kind, const QString& scope, bool includeCommen
                " FROM RDB$RELATIONS" + (includeSystem ? "" : " WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0") +
                " ORDER BY 1";
     if (kind == DatabaseKind::ClickHouse)
-        return QString("SELECT name, if(positionCaseInsensitive(engine,'view') > 0, 'VIEW', 'TABLE'), engine") +
+        return QString("SELECT name, if(positionCaseInsensitive(CAST(engine AS String),'view') > 0, 'VIEW', 'TABLE'), "
+                       "CAST(engine AS String)") +
                (includeComments ? ", comment" : "") +
                " FROM system.tables WHERE database = " + match + " ORDER BY name";
     if (includeComments && kind == DatabaseKind::DuckDb)
@@ -230,7 +232,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         node.expandable = expandable;
         if (type == "database") { node.database = name; node.schema.clear(); }
         else if (type == "schema") { node.schema = name; if (node.database.isEmpty()) node.database = profile.database; }
-        else if (type == "table" || type == "view" || type == "mongoCollection" ||
+        else if (type == "table" || type == "view" || type == "materializedView" || type == "mongoCollection" ||
                  (kind == DatabaseKind::Firebird && (type == "function" || type == "procedure"))) node.object = name;
         result.nodes << std::move(node);
     };
@@ -346,6 +348,33 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         add("tables", "表");
         add("views", "视图");
         if(supportsCrossDatabaseTriggers(kind))add("triggers","触发器");
+        if (kind == DatabaseKind::ClickHouse) add("materializedViews", "物化视图");
+    } else if (node == "materializedViews" && kind == DatabaseKind::ClickHouse) {
+        const auto database = literal(scopeName(profile, parent), kind);
+        const auto select = "SELECT name, toString(uuid), comment, ";
+        const auto from = " FROM system.tables WHERE engine='MaterializedView' AND database=" +
+            database + " ORDER BY name";
+        const auto refreshable = "name IN (SELECT view FROM system.view_refreshes WHERE database=" + database + ")";
+        for (const auto& row : rows(select + refreshable + from, QString(select) + "0" + from)) {
+            if (row.value(0).toString().isEmpty()) continue;
+            const auto uuid = row.value(1).toString();
+            const bool scheduled = row.value(3).toBool();
+            add("materializedView", row[0].toString(), scheduled ? "定时刷新" : "写入触发", true,
+                row.value(2).toString());
+            auto& view = result.nodes.last();
+            view.key = uuid == "00000000-0000-0000-0000-000000000000" ? QString{} : uuid;
+            view.tableProperties["scheduledRefresh"] = scheduled;
+        }
+    } else if ((node == "tables" || node == "views") && kind == DatabaseKind::ClickHouse) {
+        const bool views = node == "views";
+        const auto database = literal(scopeName(profile, parent), kind);
+        const auto selected = " FROM system.tables WHERE database=" + database +
+            " AND engine <> 'MaterializedView' AND positionCaseInsensitive(engine, 'view')" +
+            QString(views ? ">0" : "=0") + " ORDER BY name";
+        for (const auto& row : rows("SELECT name, CAST(engine AS String), comment" + selected,
+                                    "SELECT name, CAST(engine AS String)" + selected))
+            add(views ? "view" : "table", row.value(0).toString(), row.value(1).toString(),
+                true, row.value(2).toString());
     } else if (node == "tables" || node == "views") {
         const auto scope = scopeName(profile, parent);
         for (const auto& row : rows(tableListSql(kind, scope, true), tableListSql(kind, scope))) {
@@ -353,7 +382,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             if (view == (node == "views"))
                 add(view ? "view" : "table", row.value(0).toString(), row.value(2).toString(), true, row.value(3).toString());
         }
-    } else if (node == "table" || node == "view") {
+    } else if (node == "table" || node == "view" || node == "materializedView") {
         add("columns", "字段");
         if(supportsCrossDatabaseTriggers(kind))add("triggers","触发器");
         if (node == "table") {
@@ -448,6 +477,8 @@ QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) 
     if (p.driver == DatabaseKind::OpenGauss && (node.kind == "function" || node.kind == "procedure"))
         return "SELECT routine_name, routine_type, routine_definition AS definition "
                "FROM information_schema.routines WHERE routine_schema=" + scope + " AND routine_name=" + name;
+    if (p.driver == DatabaseKind::ClickHouse && node.kind == "materializedView")
+        return "SHOW CREATE TABLE " + viewQualifiedName(p, node);
     if (p.driver == DatabaseKind::ClickHouse || p.driver == DatabaseKind::CockroachDb || isAnalyticalMySql(p.driver))
         return "SHOW CREATE " + QString(node.kind == "view" && p.driver != DatabaseKind::ClickHouse ? "VIEW " : "TABLE ") + qualified(p,node);
     return columnsSql(p.driver, scopeName(p,node), node.object);
@@ -491,7 +522,8 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
         object.database = p.database;
         if (schemaLayer) object.schema = scope;
         else object.database = scope;
-        object.kind = row.value(1).toString().contains("VIEW",Qt::CaseInsensitive) ? "view" : "table";
+        object.kind = kind == DatabaseKind::ClickHouse && row.value(2).toString() == "MaterializedView" ?
+            "materializedView" : row.value(1).toString().contains("VIEW",Qt::CaseInsensitive) ? "view" : "table";
         object.name = row.value(0).toString();
         object.key = scope + ':' + object.kind + ':' + object.name;
         indexes.insert(object.name,out.objects.size());

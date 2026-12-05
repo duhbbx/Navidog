@@ -710,11 +710,15 @@ CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const
 }
 } // namespace
 QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
+  if (driver == DatabaseKind::ClickHouse) {
+    name.replace("\\", "\\\\").replace("`", "\\`");
+    return "`" + name + "`";
+  }
   if (driver == navidog::DatabaseKind::SQLServer || driver == navidog::DatabaseKind::Access) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::ClickHouse || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver)) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver)) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }

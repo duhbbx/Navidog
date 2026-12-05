@@ -93,8 +93,13 @@ QString compileMessages(Database& db, const ConnectionProfile& profile, const Ca
 
 void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profile,
                                     const CatalogNode& node, const Cancellation& cancel) {
-    if (node.kind != "materializedView" || node.key.isEmpty() ||
-        (!usesNativePostgres(profile.driver) && profile.driver != K::OpenGauss))
+    if (node.kind != "materializedView") return;
+    if (profile.driver == K::ClickHouse) {
+        if (!hasClickHouseMaterializedViewIdentity(node)) fail("请刷新目录并选择具有 UUID 的物化视图");
+        readClickHouseMaterializedViewIdentity(db, profile, node, cancel);
+        return;
+    }
+    if (node.key.isEmpty() || (!usesNativePostgres(profile.driver) && profile.driver != K::OpenGauss))
         return;
     const auto row = read(db, "SELECT c.oid::text FROM pg_catalog.pg_class c "
         "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='m' AND n.nspname=" +
@@ -178,7 +183,7 @@ QString renameSql(const ConnectionProfile& profile, const CatalogNode& node, con
             "ALTER TRIGGER " + quote(oldName) + " ON " + table + " RENAME TO " + replacement;
     if (driver==K::Oracle)
         return "RENAME " + quote(oldName) + " TO " + replacement; // Verified against the session and current schema.
-    if (isMySqlFamily(driver)) {
+    if (isMySqlFamily(driver) || (driver == K::ClickHouse && node.kind == "materializedView")) {
         auto target = node;
         target.object = newName;
         return "RENAME TABLE " + table + " TO " + tableQualifiedName(profile, target);
@@ -355,7 +360,7 @@ bool supportsObjectRename(K driver, const QString& kind) {
     if(kind=="view")driver=viewSqlKind(driver);
     if(kind=="sequence")return supportsSequenceRename(driver);
     if(kind=="view" && (driver==K::H2 || driver==K::DuckDb || usesPostgresCompatibleSql(driver)))return true;
-    if (kind == "materializedView" && driver == K::OpenGauss) return true;
+    if (kind == "materializedView" && (driver == K::OpenGauss || driver == K::ClickHouse)) return true;
     if (usesNativePostgres(driver))
         return kind=="view" || kind=="materializedView" || routine(kind) || tableChild(kind);
     if (driver==K::Oracle) return kind=="view" || tableChild(kind);
@@ -424,6 +429,10 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     const auto name = tableChild(node.kind) ? node.name : node.object;
     if (name.isEmpty() || name.contains(QChar(0))) fail("请选择有效的数据库对象");
     if (profile.readOnly || profile.http.enabled) fail("此操作需要可写的直连或 SSH 连接");
+    if (kind == K::ClickHouse && node.kind == "materializedView") {
+        if (isSystemCatalogNode(kind, node)) fail("此菜单只操作用户对象");
+        if (!hasClickHouseMaterializedViewIdentity(node)) fail("请刷新目录并选择具有 UUID 的物化视图");
+    }
     if ((usesOracleSql(kind) || usesNativePostgres(kind) || kind == K::OpenGauss || kind == K::SQLServer) && node.schema.isEmpty())
         fail("请刷新导航树并重新选择带有 Schema 的对象");
     const auto schema = node.schema.toLower();
@@ -683,6 +692,23 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 add(props, "表空间", row.value(1).toString());
                 add(props, "注释", row.value(2).toString());
             }
+        } else if (node.kind == "materializedView" && profile.driver == K::ClickHouse) {
+            add(props, "物化方式", node.detail);
+            add(props, "注释", node.comment);
+            if (node.tableProperties["scheduledRefresh"].toBool()) {
+                const auto metadata = db.executeBound(
+                    "SELECT status, toString(last_success_time), toString(next_refresh_time), exception "
+                    "FROM system.view_refreshes WHERE database={ndg_b1:String} AND view={ndg_b2:String}",
+                    {database, node.object}, {2, 4 * 1024 * 1024, 16384}, cancel);
+                if (!metadata.error.isEmpty()) details.warning = metadata.error;
+                if (metadata.rows.size() == 1) {
+                    const auto& row = metadata.rows.front();
+                    add(props, "刷新状态", row.value(0).toString());
+                    add(props, "最近成功刷新", row.value(1).toString());
+                    add(props, "下次刷新", row.value(2).toString());
+                    if (!row.value(3).toString().isEmpty()) details.warning = row.value(3).toString();
+                }
+            }
         } else if (node.kind == "materializedView" && profile.driver == K::Oracle) {
             const auto metadata = read(db, "SELECT REFRESH_METHOD,REFRESH_MODE,REWRITE_ENABLED,STALENESS,"
                 "LAST_REFRESH_DATE FROM all_mviews WHERE owner=" + literal(node.schema, profile.driver) +
@@ -778,7 +804,10 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if(change==Change::EnableTrigger || change==Change::DisableTrigger){
             const auto d=readTriggerDefinition(*db,profile,node,cancel);
             read(*db,triggerStateSql(profile,d,change==Change::EnableTrigger),cancel);
-        }else read(*db, sql, cancel);
+        } else if (change == Change::RefreshMaterializedView && profile.driver == K::ClickHouse) {
+            read(*db, sql, cancel);
+            read(*db, "SYSTEM WAIT VIEW " + viewQualifiedName(profile, node), cancel);
+        } else read(*db, sql, cancel);
         result.applied = true;
         if(change==Change::Compile && profile.driver==K::XuguDb && routine(node.kind)){const auto d=readVendorRoutine(*db,profile,node,cancel);if(d.creationContext["status"].toString().compare("T",Qt::CaseInsensitive)!=0)result.error="服务器重新编译后例程仍处于无效状态";return result;}
         if(change==Change::Compile && profile.driver==K::SapHana) {
