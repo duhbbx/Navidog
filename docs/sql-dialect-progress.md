@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,377 条用例全部通过**，本批新增 47 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,420 条用例全部通过**，本批新增 43 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -31,6 +31,7 @@
 | 19 | GBase 8a、GBase 8s | 独立前端保留 8a 分布键与复制表，以及 8s 日志、表类型、锁和分片谓词。8s 已对照 8.8 实库。 | 对照 8a 实库，补 8s ALTER FRAGMENT、区间分片和 SPL 过程。 |
 | 20 | IoTDB 树模型 | 树路径、通配符、测点建模、对齐写入和读取、时间字面量、删除与目录检查。精确设备路径上的测点及别名可在脚本内绑定类型。已对照 2.0.11。 | 补分组窗口、持续查询、设备模板、通配路径目录展开和时间表达式。 |
 | 21 | XuguDB、GBase 8c | XuguDB 覆盖两级列表、范围、哈希分区和自动时间分区、分区读、相邻值元组写入。GBase 8c 覆盖 Hash、Modulo、复制策略、节点归属及存储参数。 | 两者的分布式实库验收待做。继续补 XuguDB 分区维护和 GBase 8c 的 LIST/RANGE 分布。 |
+| 22 | GoldenDB、Manticore Search | GoldenDB Hash/Range 分片、分片组和全局索引。Manticore 全文 MATCH、排序权重、查询参数、字段属性及 SHOW META。Manticore 已对照 32.1.3。 | GoldenDB 集群验证、复杂分片维护待做。Manticore 后续补向量、分布式表和更多查询控制项。 |
 
 ## 待接入的 SQL 前端
 
@@ -51,7 +52,8 @@
 | 已接入基础 | TDSQL MySQL、OpenTenBase、PolarDB-X DRDS | 待覆盖项见第 18 项和各产品的用例统计。 |
 | 已接入基础 | GBase 8a、GBase 8s | 待覆盖项见第 19 项和各产品用例统计。 |
 | 已接入基础 | XuguDB、GBase 8c | 待覆盖项见第 21 项和各产品用例统计。 |
-| 待接入 | GoldenDB、HighGo、Vastbase、OSCAR、SUNDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
+| 已接入基础 | GoldenDB、Manticore Search | 待覆盖项见第 22 项和各产品用例统计。 |
+| 待接入 | HighGo、Vastbase、OSCAR、SUNDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
 | 已接入基础 | IoTDB 树模型 | 待覆盖项见第 20 项，同时保留表模型连接配置。 |
@@ -127,6 +129,8 @@
 | GBase 8s | 25 | 日志、NLS、表空间、锁、RAW 约束、分片谓词和 REMAINDER |
 | XuguDB | 27 | 两级分区、分区值与界限、自动扩展、分区读和相邻值元组写入 |
 | GBase 8c | 20 | 创建和修改分布、CTAS 分布键绑定、节点组和存储参数 |
+| GoldenDB | 17 | Hash/Range 分片、分片组、边界及独立和表内全局索引 |
+| Manticore Search | 26 | 全文表达式、参数权重、存储字段、隐式文档 ID、元数据查询 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -319,3 +323,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · IoTDB 树模型使用独立解析入口。IR 区分路径通配符和同形引用标识符，并保留测点编码、压缩、标签、读写对齐和时间字面量。精确路径可使用脚本内创建的测点和别名，未知测点保持为服务端查询未匹配。新增 50 条回归，与 IoTDB 2.0.11 对照。 [IoTDB 树模型 SQL 手册](https://iotdb.apache.org/UserGuide/latest/SQL-Manual/SQL-Manual_apache)
 
 - 2026-12-05 · 新增 XuguDB 与 GBase 8c 方言前端及 47 条回归。XuguDB 保留两级分区策略和读分区标记，校验分区键、范围顺序和自动时间分区。GBase 8c 保留分布键、指定节点和存储配置。两者按官方手册验证本地语法，XuguDB 测试镜像的 JDBC 登录返回 E50027，GBase 8c 的集群执行仍待验证。 [XuguDB 分区表](https://help.xugudb.com/content/reference/object/table/partition) [GBase 8c SQL 参考](https://www.gbase.cn/docs/gbase-8c/04%20%E5%8F%82%E8%80%83%E6%89%8B%E5%86%8C/02%20SQL%E5%8F%82%E8%80%83/SQL%E8%AF%AD%E6%B3%95/)
+
+- 2026-12-05 · GoldenDB 与 Manticore 增加 43 条回归。GoldenDB 的 Hash/Range 分片及全局索引用法对照 V6 厂商报告中的 SQL 示例，新增分片组和全局索引作用域的 IR 字段。Manticore 32.1.3 对照执行字段属性、MATCH、评分选项及 SHOW META，脚本上下文保留隐式文档 ID。 [GoldenDB V6 白皮书](https://www.zte.com.cn/content/dam/zte-site/res-www-zte-com-cn/goldendb/251212-%E5%86%85%E5%AE%B9%E6%9B%B4%E6%96%B0%E7%B4%A0%E6%9D%90/%E4%B8%AD%E5%85%B4%E9%80%9A%E8%AE%AFGoldenDB%E6%95%B0%E6%8D%AE%E5%BA%93V6%E6%8A%80%E6%9C%AF%E7%99%BD%E7%9A%AE%E4%B9%A6.pdf#page=111) [Manticore 查询手册](https://manual.manticoresearch.com/querying)

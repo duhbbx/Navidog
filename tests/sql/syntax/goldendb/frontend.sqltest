@@ -1,0 +1,54 @@
+catalog inventory <<SQL
+CREATE TABLE events (id INT PRIMARY KEY, label VARCHAR(30), created DATETIME);
+SQL
+case hash-with-node-groups valid <<SQL
+CREATE TABLE events (label VARCHAR(40), id INT KEY) DISTRIBUTED BY HASH(id)(g1,g2);
+SQL
+case named-inline-global-unique-index valid <<SQL
+CREATE TABLE events (id INT PRIMARY KEY, label VARCHAR(40), GLOBAL UNIQUE INDEX uq_label(label)) DISTRIBUTED BY HASH(id)(g1,g2);
+SQL
+case anonymous-inline-global-index valid <<SQL
+CREATE TABLE events (id INT PRIMARY KEY, label VARCHAR(40), GLOBAL INDEX(label)) DISTRIBUTED BY HASH(id)(g1,g2);
+SQL
+case standalone-global-index valid catalog=inventory <<SQL
+CREATE GLOBAL INDEX ix_label ON events(label);
+SQL
+case standalone-global-unique-index valid catalog=inventory <<SQL
+CREATE GLOBAL UNIQUE INDEX uq_label ON events(label);
+SQL
+case create-function-index valid catalog=inventory <<SQL
+CREATE INDEX ix_month ON events ((MONTH(created)));
+SQL
+case range-shards valid <<SQL
+CREATE TABLE events (id INT PRIMARY KEY, label VARCHAR(40)) DISTRIBUTED BY RANGE(id)(early VALUES LESS THAN(10), later VALUES LESS THAN(MAXVALUE));
+SQL
+case range-signed-bound valid <<SQL
+CREATE TABLE events (id INT PRIMARY KEY) DISTRIBUTED BY RANGE(id)(a VALUES LESS THAN(-7), b VALUES LESS THAN(0), c VALUES LESS THAN(MAXVALUE));
+SQL
+case unknown-slot semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id INT) DISTRIBUTED BY HASH(missing)(a,b);
+SQL
+case duplicate-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) DISTRIBUTED BY HASH(id,ID)(a,b);
+SQL
+case maxvalue-must-be-final semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) DISTRIBUTED BY RANGE(id)(a VALUES LESS THAN(MAXVALUE), b VALUES LESS THAN(9));
+SQL
+case bound-must-be-a-literal semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) DISTRIBUTED BY RANGE(id)(a VALUES LESS THAN(id+1), b VALUES LESS THAN(MAXVALUE));
+SQL
+case shard-bound-width semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT, tenant INT) DISTRIBUTED BY RANGE(tenant,id)(a VALUES LESS THAN(1), b VALUES LESS THAN(MAXVALUE));
+SQL
+case missing-group-list syntax-error <<SQL
+CREATE TABLE events (id INT) DISTRIBUTED BY HASH(id);
+SQL
+case duplicate-distribution syntax-error <<SQL
+CREATE TABLE events (id INT) DISTRIBUTED BY HASH(id)(a,b) DISTRIBUTED BY HASH(id)(c,d);
+SQL
+case ordinary-query-remains-supported valid catalog=inventory <<SQL
+SELECT label, COUNT(*) FROM events GROUP BY label;
+SQL
+case explicit-missing-index-column semantic-error UnknownColumn catalog=inventory <<SQL
+CREATE GLOBAL INDEX ix_label ON events(missing);
+SQL

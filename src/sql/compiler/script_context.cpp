@@ -3504,6 +3504,16 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
           table.columns.back().nonNullKnown = true;
         }
       }
+      if (program.sourceExtension == SqlExtension::ManticoreSearch &&
+          std::none_of(table.columns.begin(), table.columns.end(), [](const auto &column) {
+            return asciiUpper(column.name) == "ID";
+          })) {
+        BasicColumnSpec<std::string, std::vector<std::string>> idColumn;
+        idColumn.name = "id";
+        idColumn.type.name = {"BIGINT"};
+        idColumn.nullable = false;
+        table.columns.insert(table.columns.begin(), declaredColumn(idColumn, d->dialect));
+      }
       if (ddl.tdengineSuperTable)
         for (const auto &tag : ddl.tdengineTags) table.columns.push_back(declaredColumn(tag, d->dialect));
       if (ddl.kwDbTimeSeriesTable)

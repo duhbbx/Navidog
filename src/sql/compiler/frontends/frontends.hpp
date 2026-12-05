@@ -21,6 +21,28 @@ protected:
   int precedence(std::string_view op) const override;
   bool contextualIdentifier(std::string_view word) const override { return word=="QUICK"; }
 };
+class GoldenDbParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  bool takeGlobalIndexPrefix(DdlSyntax &) override;
+  bool customTableElement(DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
+};
+class ManticoreParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  bool customAliasBoundary() const override;
+  ExprId specializedValue() override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
+  Statement inspectionStatement() override;
+  void queryTail(SelectStatement &) override;
+};
 class TdSqlParser final : public MySQLParser {
 public:
   using MySQLParser::MySQLParser;

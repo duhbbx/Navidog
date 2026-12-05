@@ -77,6 +77,9 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.kwDbTimeSeriesTable)
     for (const auto &tag : d.kwDbTimeSeriesTable->tags) column(tag);
   if (d.mppLayout) work.push_back(d.mppLayout->segmentation);
+  if (d.goldenDistribution)
+    for (const auto &shard : d.goldenDistribution->shards)
+      work.insert(work.end(), shard.bound.begin(), shard.bound.end());
   if (d.xuguPartitions) {
     const auto &partition = *d.xuguPartitions;
     const auto collect = [&](const auto &level) {
@@ -216,6 +219,12 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.visibility = col.visibility;
     out.cnosDbCodec = col.cnosDbCodec;
     out.iotDbRole = col.iotDbRole;
+    out.manticoreText = col.manticoreText;
+    if (!out.manticoreText && c.options.extension == SqlExtension::ManticoreSearch && out.type.name.size() == 1) {
+      const auto family = asciiUpper(out.type.name.front());
+      if (family == "TEXT") out.manticoreText = ManticoreTextProperties{true, true, false};
+      else if (family == "STRING") out.manticoreText = ManticoreTextProperties{false, false, true};
+    }
     out.nullabilityOrigin=col.nullabilityOrigin;
     out.defaultValue = id(col.defaultValue);
     out.defaultParenthesized = col.defaultParenthesized;
@@ -328,6 +337,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     BasicTableIndex<std::string> result;
     if (index.name) result.name = name(*index.name);
     result.unique = index.unique;
+    result.global = index.global;
     result.method = index.method;
     result.origin = index.origin;
     result.mysqlSpecialIndex = lowerSpecialIndex(index.mysqlSpecialIndex);
@@ -584,6 +594,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.globalTemporary = in.globalTemporary;
   out.unlogged = in.unlogged;
   out.unique = in.unique;
+  out.globalIndex = in.globalIndex;
   out.withNoData = in.withNoData;
   out.timescaleContinuousAggregate = in.timescaleContinuousAggregate;
   out.purge = in.purge;
@@ -820,6 +831,22 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     table.hashSize = source.hashSize;
     table.origin = source.origin;
   }
+  if (in.goldenDistribution) {
+    const auto &source = *in.goldenDistribution;
+    auto &distribution = out.goldenDistribution.emplace();
+    distribution.range = source.range;
+    distribution.keyOrigins = source.keyOrigins;
+    for (const auto &key : source.keys) distribution.keys.push_back(name(key));
+    distribution.origin = source.origin;
+    for (const auto &shard : source.shards) {
+      auto &result = distribution.shards.emplace_back();
+      result.group = name(shard.group);
+      result.maximum = shard.maximum;
+      for (const auto value : shard.bound) result.bound.push_back(id(value));
+      result.origin = shard.origin;
+    }
+  }
+  out.manticoreTableOptions = in.manticoreTableOptions;
   if (in.xuguPartitions) {
     auto &layout = out.xuguPartitions.emplace();
     const auto lowerLevel = [&](const auto &source, auto &level) {

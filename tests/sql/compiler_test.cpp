@@ -657,6 +657,42 @@ void xuguAndGBase8cFrontends() {
   CHECK(alter.placement == MppPlacement::Modulo);
   CHECK(alter.targetNodes == (std::vector<std::string>{"dn1", "dn2"}));
 }
+void goldenDbAndManticoreFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::GoldenDb;
+  const auto golden = compile(Dialect::MySQL,
+      "CREATE TABLE archive (id INT PRIMARY KEY, tag VARCHAR(30), GLOBAL UNIQUE INDEX uq_tag(tag)) "
+      "DISTRIBUTED BY RANGE(id)(older VALUES LESS THAN(100), current_group VALUES LESS THAN(MAXVALUE)); "
+      "CREATE GLOBAL INDEX search_tag ON archive(tag);", options);
+  success(*golden);
+  const auto &ddl = *golden->model.at(0).ddl;
+  CHECK(ddl.tableIndexes[0].global && ddl.tableIndexes[0].unique);
+  const auto &distribution = *ddl.goldenDistribution;
+  CHECK(distribution.range && distribution.keys == std::vector<std::string>{"id"});
+  CHECK(distribution.shards[0].group == "older" && distribution.shards[1].maximum);
+  CHECK(golden->model.at(0).expressions.at(distribution.shards[0].bound[0]).value == "100");
+  CHECK(golden->model.at(1).ddl->globalIndex);
+  CHECK(dumpModel(*golden).find("\"globalIndex\":true") != std::string::npos);
+
+  options.extension = SqlExtension::ManticoreSearch;
+  const auto search = compile(Dialect::MySQL,
+      "CREATE TABLE posts (title TEXT, tag STRING ATTRIBUTE INDEXED, content TEXT STORED) morphology='stem_en'; "
+      "SELECT id, WEIGHT() FROM posts WHERE MATCH('@title navidog') "
+      "OPTION ranker=expr('sum(lcs)'), max_matches=100, field_weights=(title=10); SHOW META LIKE 'total%';", options);
+  success(*search);
+  const auto &fields = search->model.at(0).ddl->definitions;
+  CHECK(fields[0].manticoreText->stored && fields[0].manticoreText->indexed);
+  CHECK(fields[1].manticoreText->attribute && !fields[1].manticoreText->stored);
+  const auto &query = search->model.at(1);
+  CHECK(query.expressions.at(query.projections[0].expression).binding);
+  CHECK(search->model.types.get(query.expressions.at(query.projections[1].expression).sqlType).bits == 64);
+  CHECK(query.expressions.at(query.where).value == "MANTICORE_MATCH");
+  CHECK(query.manticoreOptions->size() == 3);
+  CHECK((query.manticoreOptions->at(2).weights ==
+         std::vector<std::pair<std::string, std::uint64_t>>{{"title", 10}}));
+  CHECK(search->model.at(2).inspection->kind == InspectionKind::ManticoreMeta);
+  CHECK(dumpModel(*search).find("\"manticoreOptions\":") != std::string::npos);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -10008,6 +10044,7 @@ int main() {
       {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
       {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},
       {"XuguDB and GBase 8c preserve partition and distribution clauses", xuguAndGBase8cFrontends},
+      {"GoldenDB and Manticore retain global indexes and full-text options", goldenDbAndManticoreFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

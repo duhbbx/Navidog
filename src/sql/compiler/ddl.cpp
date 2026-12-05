@@ -1697,7 +1697,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   }
   mysqlViewHeader(d);
   if (g.oracle && context_.options.extension == SqlExtension::None) oracleViewHeader(d);
-  if (eat("GLOBAL")) {
+  if (!takeGlobalIndexPrefix(d) && eat("GLOBAL")) {
     expect("TEMPORARY");
     d.temporary = d.globalTemporary = true;
     if (!g.oracle && !g.postgres && !g.h2)

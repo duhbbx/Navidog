@@ -67,6 +67,8 @@ void validateShardLayouts(Compilation &);
 void validateGBase8sLayouts(Compilation &);
 void validateIoTDbTree(Compilation &, const Statement &, const ModelStatement &);
 void validateXuguPartitions(Compilation &);
+void validateGoldenDistribution(Compilation &);
+void validateManticore(Compilation &);
 void validateTypedDialectSemantics(Compilation &);
 void validateSqliteJsonWalks(Compilation &);
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkKind(std::string_view);
@@ -590,7 +592,10 @@ protected:
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
   virtual void tableStorePrefix(DdlSyntax &) {}
+  BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
+                                      bool *ifNotExists = nullptr);
   virtual bool customTableElement(DdlSyntax &) { return false; }
+  virtual bool takeGlobalIndexPrefix(DdlSyntax &) { return false; }
   virtual bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool supportsGeneratedIdentity() const;
@@ -741,8 +746,6 @@ private:
                                                                  bool subpartition, bool named);
   OraclePartitionQuantity<NamePart> oraclePartitionQuantity();
   std::vector<NamePart> oraclePartitionTablespaces();
-  BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
-                                      bool *ifNotExists = nullptr);
   IndexElement mysqlIndexKey(const DdlSyntax &owner, bool special, bool alter = false);
   ExprId tiDbIndexPredicate(const DdlSyntax &owner);
   void tableIndexMethod(BasicTableIndex<NamePart> &);

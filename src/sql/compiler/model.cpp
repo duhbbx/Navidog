@@ -2355,6 +2355,18 @@ public:
     }
     m.prewhere = ids[s.prewhere];
     m.qualify = ids[s.qualify];
+    if (s.manticoreOptions) {
+      auto options = std::make_shared<std::vector<BasicManticoreQueryOption<std::string>>>();
+      for (const auto &written : *s.manticoreOptions) {
+        auto &option = options->emplace_back();
+        option.name = identifier(c, written.name);
+        option.value = ids.at(written.value);
+        option.origin = written.origin;
+        for (const auto &[key, weight] : written.weights)
+          option.weights.emplace_back(identifier(c, key), weight);
+      }
+      m.manticoreOptions = std::move(options);
+    }
     if (s.tdengineWindow) {
       m.tdengineWindow = s.tdengineWindow;
       for (auto &key : m.tdengineWindow->keys) key = ids.at(key);
@@ -5213,6 +5225,8 @@ private:
       if (t.unpivot) for (const auto &input:t.unpivot->inputs)
         work.insert(work.end(),input.labels.begin(),input.labels.end());
     }
+    if (s.manticoreOptions)
+      for (const auto &option : *s.manticoreOptions) work.push_back(option.value);
     if (s.inspection) {
       work.push_back(s.inspection->pattern);
       work.push_back(s.inspection->escape);

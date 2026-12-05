@@ -335,6 +335,10 @@ const std::unordered_map<std::string, Entries> &registry() {
     constexpr DialectProfile openGauss{Dialect::PostgreSQL, SqlExtension::OpenGauss};
     constexpr DialectProfile timescale{Dialect::PostgreSQL, SqlExtension::TimescaleDb};
     constexpr DialectProfile turso{Dialect::SQLite, SqlExtension::Turso};
+    constexpr DialectProfile manticore{Dialect::MySQL, SqlExtension::ManticoreSearch};
+    addProfile(manticore, "MATCH", scalar, 1, 1, FunctionVolatility::Stable,
+               nativeType(TypeFamily::Boolean), false);
+    addProfile(manticore, "WEIGHT", scalar, 0, 0, FunctionVolatility::Stable, integer, false);
     addProfile(timescale, "TIME_BUCKET", scalar, 2, 5, FunctionVolatility::Immutable, {}, true);
     const auto binary = nativeType(TypeFamily::Binary);
     const auto real = nativeType(TypeFamily::Floating);

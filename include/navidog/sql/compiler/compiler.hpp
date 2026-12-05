@@ -129,7 +129,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -147,7 +147,8 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::OpenTenBase:
   case SqlExtension::PolarDbX:
   case SqlExtension::GBase8a:
-  case SqlExtension::GBase8c: return true;
+  case SqlExtension::GBase8c:
+  case SqlExtension::GoldenDb: return true;
   default: return false;
   }
 }
@@ -177,7 +178,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::KwDb || profile.extension == SqlExtension::TdSql ||
          profile.extension == SqlExtension::OpenTenBase || profile.extension == SqlExtension::PolarDbX ||
          profile.extension == SqlExtension::GBase8a || profile.extension == SqlExtension::GBase8c ||
-         profile.extension == SqlExtension::XuguDb;
+         profile.extension == SqlExtension::XuguDb || profile.extension == SqlExtension::GoldenDb ||
+         profile.extension == SqlExtension::ManticoreSearch;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -1805,7 +1807,7 @@ enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
                             TableGroups, DdlStatus, DdlJobs, ReplicaStatus, Replicas,
                             BinaryLogStatus, BinaryLogs, Warnings, Errors,
                             Catalogs, Schemas, Functions, SessionProperties, TableStatistics,
-                            Roles, CurrentRoles, RoleGrants, Grants };
+                            Roles, CurrentRoles, RoleGrants, Grants, ManticoreMeta, ManticoreVersion };
 enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup, Sequence,
                               Schema, MaterializedView };
 enum class InspectionScope { Default, Session, Global };
@@ -2584,6 +2586,9 @@ struct PgForeignOption {
 struct ColumnVisibility { bool visible; SourceRange origin; };
 struct CodecOption { std::string name; SourceRange origin; };
 enum class IoTDbColumnRole { Time, Tag, Attribute, Field };
+struct ManticoreTextProperties {
+  bool indexed = false, stored = false, attribute = false;
+};
 template <class Name, class Qualified> struct BasicColumnSpec {
   Name name;
   BasicTypeSpec<Qualified> type;
@@ -2603,6 +2608,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<CodecOption> cnosDbCodec;
   std::optional<IoTDbColumnRole> iotDbRole;
   std::optional<bool> identityCycle;
+  std::optional<ManticoreTextProperties> manticoreText;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
@@ -2625,7 +2631,7 @@ template <class Name> struct BasicTableIndex {
   std::optional<Name> name;
   std::vector<IndexElement> keys;
   TableIndexMethod method = TableIndexMethod::Default;
-  bool unique = false;
+  bool unique = false, global = false;
   std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
   std::optional<MySqlIndexVisibility> visibility;
   ExprId predicate = 0; // TiDB partial index on CREATE TABLE or ALTER TABLE.
@@ -3586,7 +3592,33 @@ struct GBase8cStorage {
   std::optional<std::uint64_t> fillFactor;
   SourceRange origin;
 };
+template <class Name> struct BasicGoldenShard {
+  Name group;
+  bool maximum = false;
+  std::vector<ExprId> bound;
+  SourceRange origin;
+};
+template <class Name> struct BasicGoldenDistribution {
+  bool range = false;
+  std::vector<Name> keys;
+  std::vector<SourceRange> keyOrigins;
+  std::vector<BasicGoldenShard<Name>> shards;
+  SourceRange origin;
+};
+struct ManticoreTableOption {
+  std::string name, value;
+  SourceRange origin;
+};
+template <class Name> struct BasicManticoreQueryOption {
+  Name name;
+  ExprId value = 0;
+  std::vector<std::pair<Name, std::uint64_t>> weights;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicGoldenDistribution<Name>> goldenDistribution;
+  std::vector<ManticoreTableOption> manticoreTableOptions;
+  bool globalIndex = false;
   std::optional<BasicXuguPartitionLayout<Name>> xuguPartitions;
   std::optional<GBase8cStorage> gbase8cStorage;
   std::optional<BasicIoTDbTreeDdl<Name>> iotDbTree;
@@ -3805,6 +3837,7 @@ struct Statement {
   std::optional<DdlSyntax> ddl;
   std::optional<InspectionSyntax> inspection;
   std::shared_ptr<const BasicIoTDbTreeCommand<NamePart>> iotDbCommand;
+  std::shared_ptr<const std::vector<BasicManticoreQueryOption<NamePart>>> manticoreOptions;
   std::optional<IoTDbTreeRead> iotDbRead;
   bool iotDbAlignedWrite = false;
   std::optional<TiDbRecoverySyntax> tiDbRecovery = {};
@@ -4554,6 +4587,7 @@ struct ModelStatement {
   std::optional<ModelDdl> ddl;
   std::optional<ModelInspection> inspection;
   std::shared_ptr<const BasicIoTDbTreeCommand<std::string>> iotDbCommand;
+  std::shared_ptr<const std::vector<BasicManticoreQueryOption<std::string>>> manticoreOptions;
   std::optional<IoTDbTreeRead> iotDbRead;
   bool iotDbAlignedWrite = false;
   std::optional<ModelTiDbRecovery> tiDbRecovery = {};

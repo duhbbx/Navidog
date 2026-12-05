@@ -2338,6 +2338,8 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (c.options.extension == SqlExtension::KwDb) validateKwDbTables(c);
   if (c.options.extension == SqlExtension::GBase8s) validateGBase8sLayouts(c);
   if (c.options.extension == SqlExtension::XuguDb) validateXuguPartitions(c);
+  if (c.options.extension == SqlExtension::GoldenDb) validateGoldenDistribution(c);
+  if (c.options.extension == SqlExtension::ManticoreSearch) validateManticore(c);
   if (c.options.extension == SqlExtension::TdSql || c.options.extension == SqlExtension::OpenTenBase ||
       c.options.extension == SqlExtension::PolarDbX) validateShardLayouts(c);
 }

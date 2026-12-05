@@ -4087,7 +4087,7 @@ private slots:
         for (const auto kind : {Kind::Ignite2, Kind::Ignite3, Kind::Cloudberry, Kind::RisingWave,
                                 Kind::Materialize, Kind::Access, Kind::Iris, Kind::Cache, Kind::HsqlDb, Kind::Derby,
                                 Kind::YashanDb, Kind::KwDb, Kind::TdSql, Kind::OpenTenBase, Kind::PolarDbX,
-                                Kind::GBase8a, Kind::GBase8s, Kind::GBase8c, Kind::XuguDb}) {
+                                Kind::GBase8a, Kind::GBase8s, Kind::GBase8c, Kind::XuguDb, Kind::GoldenDb, Kind::ManticoreSearch}) {
             const auto profile = compilerProfileFor(kind);
             QVERIFY(profile && analysisOnlyProfile(*profile));
             QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));

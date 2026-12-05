@@ -719,6 +719,32 @@ void iotDbTreeJson(std::ostream &out, const std::optional<IoTDbTreeRead> &read, 
     out << "]}";
   }
 }
+template <class Name, class WriteName>
+void manticoreOptionsJson(std::ostream &out,
+    const std::shared_ptr<const std::vector<BasicManticoreQueryOption<Name>>> &options, WriteName writeName) {
+  if (!options) return;
+  out << ",\"manticoreOptions\":[";
+  bool first = true;
+  for (const auto &option : *options) {
+    if (!first) out << ',';
+    first = false;
+    out << "{\"name\":";
+    writeName(option.name);
+    out << ",\"value\":" << option.value << ",\"weights\":[";
+    bool firstWeight = true;
+    for (const auto &[label, weight] : option.weights) {
+      if (!firstWeight) out << ',';
+      firstWeight = false;
+      out << "{\"name\":";
+      writeName(label);
+      out << ",\"weight\":" << weight << '}';
+    }
+    out << "],\"range\":";
+    range(out, option.origin);
+    out << '}';
+  }
+  out << ']';
+}
 void tdengineWindowJson(std::ostream &out, const std::optional<TdengineWindow> &window) {
   if (!window) return;
   out << ",\"tdengineWindow\":{\"range\":";
@@ -3964,6 +3990,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   if (s.irisNoLock) { out << ",\"irisNoLock\":"; range(out, *s.irisNoLock); }
   questDbQueryJson(out, s.questDbLatest, s.questDbSample);
   tdengineWindowJson(out, s.tdengineWindow);
+  manticoreOptionsJson(out, s.manticoreOptions,
+                        [&](const auto &name) { out << json(c.ast.identifier(name.identifier)); });
   iotDbTreeJson(out, s.iotDbRead, s.iotDbAlignedWrite, s.iotDbCommand,
                 [&](const auto &path) { names(out, c, path); });
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
@@ -4486,6 +4514,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     if (m.irisNoLock) { out << ",\"irisNoLock\":"; range(out, *m.irisNoLock); }
     questDbQueryJson(out, m.questDbLatest, m.questDbSample);
     tdengineWindowJson(out, m.tdengineWindow);
+    manticoreOptionsJson(out, m.manticoreOptions, [&](const auto &name) { out << json(name); });
     iotDbTreeJson(out, m.iotDbRead, m.iotDbAlignedWrite, m.iotDbCommand,
                   [&](const auto &path) { strings(out, path); });
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });

@@ -40,6 +40,10 @@ public:
     else out << "null";
     key("unique");
     value(index.unique);
+    if (index.global) {
+      key("global");
+      value(true);
+    }
     key("method");
     out << int(index.method);
     if (index.mysqlSpecialIndex) mysqlSpecialIndex(*index.mysqlSpecialIndex);
@@ -522,6 +526,16 @@ public:
     }
     key("stored");
     value(col.stored);
+    if (col.manticoreText) {
+      key("manticoreText");
+      out << "{\"indexed\":";
+      value(col.manticoreText->indexed);
+      key("stored");
+      value(col.manticoreText->stored);
+      key("attribute");
+      value(col.manticoreText->attribute);
+      out << '}';
+    }
     if (col.iotDbRole) {
       key("iotDbRole");
       const char *role = "";
@@ -1195,6 +1209,10 @@ public:
     value(d.unlogged);
     key("unique");
     value(d.unique);
+    if (d.globalIndex) {
+      key("globalIndex");
+      value(true);
+    }
     key("withNoData");
     value(d.withNoData);
     if (const auto &settings = d.timescaleContinuousAggregate) {
@@ -1630,6 +1648,61 @@ public:
     if (d.teradataMultiset) {
       key("teradataMultiset");
       out << (*d.teradataMultiset ? "true" : "false");
+    }
+    if (d.goldenDistribution) {
+      const auto &distribution = *d.goldenDistribution;
+      key("goldenDistribution");
+      out << "{\"method\":";
+      value(std::string(distribution.range ? "RANGE" : "HASH"));
+      key("keys");
+      out << '[';
+      for (std::size_t i = 0; i < distribution.keys.size(); ++i) {
+        if (i) out << ',';
+        value(distribution.keys[i]);
+      }
+      out << ']';
+      key("shards");
+      out << '[';
+      bool first = true;
+      for (const auto &shard : distribution.shards) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"group\":";
+        value(shard.group);
+        key("maximum");
+        value(shard.maximum);
+        key("bound");
+        out << '[';
+        for (std::size_t i = 0; i < shard.bound.size(); ++i) {
+          if (i) out << ',';
+          out << shard.bound[i];
+        }
+        out << ']';
+        key("range");
+        range(shard.origin);
+        out << '}';
+      }
+      out << ']';
+      key("range");
+      range(distribution.origin);
+      out << '}';
+    }
+    if (!d.manticoreTableOptions.empty()) {
+      key("manticoreTableOptions");
+      out << '[';
+      bool first = true;
+      for (const auto &option : d.manticoreTableOptions) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(option.name);
+        key("value");
+        value(option.value);
+        key("range");
+        range(option.origin);
+        out << '}';
+      }
+      out << ']';
     }
     if (d.xuguPartitions) {
       const auto write = [&](const auto &level) {
