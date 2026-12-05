@@ -882,6 +882,8 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if(n.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return definitionSql(sqlProfile,n);}
   if(isPackageObject(n.kind))return packageDefinitionSql(p,n);
+  if (p.driver == DatabaseKind::OceanBase && n.kind == "materializedView")
+    return "SHOW CREATE TABLE " + viewQualifiedName(p,n);
   if(n.kind=="sequence")return sequenceDetailsSql(p,n);
   if (isSearchService(p.driver) && (n.kind == "searchIndex" || n.kind == "searchAlias"))
     return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","mapping"},{"index",n.object}}).toJson(QJsonDocument::Compact));
@@ -1251,8 +1253,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       if(p.driver==DatabaseKind::SQLite || supportsRoutineDesign(p.driver,"function"))folder("functions", "函数");
       if(p.driver==DatabaseKind::SQLite)folder("triggers","触发器");
       if (mysql(p)) {
-        if (p.driver == DatabaseKind::MySQL && !isSystemCatalogNode(p.driver,n) &&
-            mysqlHeatWaveAvailable(db,cancel))
+        if (!isSystemCatalogNode(p.driver,n) &&
+            ((p.driver == DatabaseKind::MySQL && mysqlHeatWaveAvailable(db,cancel)) ||
+             (p.driver == DatabaseKind::OceanBase && oceanBaseMySqlMaterializedViewsAvailable(db,cancel))))
           folder("materializedViews", "物化视图");
         if(supportsSourceDesign(p.driver,"procedure"))folder("procedures", "存储过程");
         if (supportsSourceDesign(p.driver,"trigger")) folder("triggers", "触发器");
@@ -1377,6 +1380,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         }
         out.nodes.push_back(std::move(table));
       }
+    } else if (p.driver == DatabaseKind::OceanBase && n.kind == "materializedViews") {
+      query("SELECT MVIEW_NAME, REFRESH_MODE FROM oceanbase.DBA_MVIEWS WHERE OWNER=" +
+            database + " ORDER BY MVIEW_NAME","materializedView");
     } else if (p.driver == DatabaseKind::MySQL && (n.kind == "views" || n.kind == "materializedViews") &&
                !isSystemCatalogNode(p.driver,n) && mysqlHeatWaveAvailable(db,cancel)) {
       // MySQL stores HeatWave views as ordinary VIEW rows in INFORMATION_SCHEMA.
@@ -1422,7 +1428,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     else if (n.kind == "parameters") {
       const auto type = n.tableProperties.value("routineType").toString();
       const bool maria = p.driver == DatabaseKind::MariaDB;
-      const auto routineType = (p.driver == DatabaseKind::MySQL || maria) && (type == "FUNCTION" || type == "PROCEDURE")
+      const auto routineType = (p.driver == DatabaseKind::MySQL || p.driver == DatabaseKind::OceanBase || maria) && (type == "FUNCTION" || type == "PROCEDURE")
         ? " AND routine_type = " + literal(type) : QString{};
       const auto version = maria ? mariaDbVersionNumbers(db.serverVersion()) : std::nullopt;
       const bool defaultCatalog = version && *version >= std::make_pair(12,2);

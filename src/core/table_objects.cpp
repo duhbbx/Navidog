@@ -26,7 +26,7 @@ QString storageIdentifier(const QString& name, K kind) {
 }
 QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail("外键操作不支持："+s);return value;}
 QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(!o.tablespace.isEmpty())fail("唯一约束的索引表空间请通过专用 SQL 指定");if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+quoteIdentifier(o.name,k)+" ";
-    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=k==K::TiDB && o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
+    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=(k==K::TiDB || k==K::OceanBase) && o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
         if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle))
             n.schema=table.schema;
         if (k==K::DuckDb) {
@@ -152,7 +152,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         out += " TABLESPACE " + storageIdentifier(o.tablespace, k);
     }
     if(!o.predicate.trimmed().isEmpty()){if(k!=K::SQLite && k!=K::PostgreSQL && k!=K::OpenGauss && k!=K::Firebird && !usesPostgresTableDesignJdbc(k) && !isDistributedPostgres(k) && k!=K::SQLServer && k!=K::TiDB)fail("该引擎不支持筛选索引");out+=" WHERE "+o.predicate;}
-    if (k == K::TiDB && !o.enabled) out += " INVISIBLE";
+    if ((k == K::TiDB || k == K::OceanBase) && !o.enabled) out += " INVISIBLE";
     if (mysql(k) && !o.comment.isEmpty()) out += " COMMENT " + ddlLiteral(o.comment, k);
     if (k == K::TiDB) validateTiDbIndexSql(p, d, out);
     return out;
@@ -231,11 +231,12 @@ QString stateSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     }
     if (k==K::Firebird && o.kind==TableObjectKind::Index && !o.constraint)
         return "ALTER INDEX " + name + (o.enabled ? " ACTIVE" : " INACTIVE");
-    if (k == K::TiDB && o.kind == TableObjectKind::Index && !o.constraint && o.protectedReason.isEmpty())
+    if ((k == K::TiDB || k == K::OceanBase) && o.kind == TableObjectKind::Index &&
+        !o.constraint && o.protectedReason.isEmpty())
         return "ALTER TABLE " + table + " ALTER INDEX " + name + (o.enabled ? " VISIBLE" : " INVISIBLE");
     if((o.kind==TableObjectKind::Check || o.kind==TableObjectKind::ForeignKey) && !o.constraint){if(navidog::usesNativePostgres(k) && o.enabled)return "ALTER TABLE "+table+" VALIDATE CONSTRAINT "+name;if(usesSchemaOnlyJdbc(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(usesOracleSql(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE VALIDATE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(k==K::SQLServer)return "ALTER TABLE "+table+(o.enabled?" WITH CHECK CHECK CONSTRAINT ":" NOCHECK CONSTRAINT ")+name;if(mysql(k) && o.kind==TableObjectKind::Check){if(k==K::MariaDB)fail("MariaDB 不支持逐个启停 CHECK 约束。");return "ALTER TABLE "+table+(k==K::TiDB?" ALTER CONSTRAINT ":" ALTER CHECK ")+name+(o.enabled?" ENFORCED":" NOT ENFORCED");}}return {};}
 bool renamedOceanBaseIndex(const TableObject& old, const TableObject& current, K kind) {
-    if (kind!=K::OceanBaseOracle || old.kind!=TableObjectKind::Index || old.constraint ||
+    if (!isOceanBase(kind) || old.kind!=TableObjectKind::Index || old.constraint ||
         !old.protectedReason.isEmpty() || !old.sql.isEmpty() || old.name==current.name)
         return false;
     auto comparison=current;
@@ -356,7 +357,12 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
             continue;
         }
         if (old!=before.objects.end() && renamedOceanBaseIndex(*old,o,k)) {
-            out<<"ALTER INDEX "+qualifiedObject(p,after.node,old->name)+" RENAME TO "+quoteIdentifier(o.name,k);
+            if (k == K::OceanBase)
+                out << "ALTER TABLE " + table + " RENAME INDEX " + quoteIdentifier(old->name,k) +
+                    " TO " + quoteIdentifier(o.name,k);
+            else
+                out << "ALTER INDEX " + qualifiedObject(p,after.node,old->name) + " RENAME TO " +
+                    quoteIdentifier(o.name,k);
             continue;
         }
         if (old!=before.objects.end() && commentOnly(*old,o,k)) {
@@ -394,7 +400,7 @@ bool supportsIndexTablespace(DatabaseKind kind) {
 bool supportsTableTablespace(DatabaseKind kind, bool existing) {
     if (kind == K::Db2 || kind == K::YashanDb) return !existing;
     return (usesNativePostgres(kind) && kind != K::CockroachDb) || kind == K::OpenGauss ||
-        usesOracleSql(kind) || kind == K::Dameng || kind == K::MySQL;
+        usesOracleSql(kind) || kind == K::Dameng || kind == K::MySQL || kind == K::OceanBase;
 }
 
 namespace {
@@ -441,9 +447,11 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
                 fail("只有 InnoDB 表可以使用此表空间迁移操作");
             out << "ALTER TABLE " + table + " TABLESPACE=" + space;
         } else {
+            if (k == K::OceanBase && before.node.tableProperties.value("partitionedTable").toBool())
+                fail("OceanBase 分区表的表空间需按分区调整。");
             out << "ALTER TABLE " + table +
                 (k == K::Oracle || k == K::Dameng ? " MOVE TABLESPACE " :
-                 k == K::OceanBaseOracle ? " TABLESPACE " : " SET TABLESPACE ") + space;
+                 isOceanBase(k) ? " TABLESPACE " : " SET TABLESPACE ") + space;
         }
     }
     for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});auto comment=old==before.columns.end()?QString{}:old->comment;if(comment==c.comment)continue;if(navidog::usesNativePostgres(k) || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::DuckDb || k==K::Firebird || hasJdbcTableObjects(k))out<<"COMMENT ON COLUMN "+table+"."+quoteIdentifier(c.name,k)+" IS "+lit(c.comment,k);}

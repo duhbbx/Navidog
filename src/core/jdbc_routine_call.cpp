@@ -112,7 +112,7 @@ MySqlCall mysqlCall(DatabaseKind kind,const SourceDefinition& definition, const 
             hasReturn = true;
             continue;
         }
-        if (function && mode.output && !maria) fail("MySQL 函数只支持输入参数。");
+        if (function && mode.output && !maria) fail("此方言的函数调用仅支持输入参数。");
         const auto input = arguments.value(i);
         if (input.mode == JdbcRoutineArgumentMode::Default) {
             if (!maria || mode.output || !parameter.tableProperties.value("defaulted").toBool())
@@ -280,7 +280,8 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
 }
 
 bool supportsNativeMySqlRoutineCall(DatabaseKind kind) {
-    return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB;
+    return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+        kind == DatabaseKind::OceanBase;
 }
 
 QString mysqlRoutineCallSql(DatabaseKind kind,const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& args) {
@@ -294,7 +295,7 @@ QString mysqlRoutineCallSql(DatabaseKind kind,const SourceDefinition& definition
 QueryResult executeMySqlRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
                                const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
     if (!supportsNativeMySqlRoutineCall(profile.driver) || profile.readOnly || profile.http.enabled)
-        fail("调用例程需要可写的 MySQL 或 MariaDB 直连或 SSH 连接。");
+        fail("调用此例程需要可写的直连或 SSH 连接。");
     const auto call = mysqlCall(profile.driver,definition,args);
     auto target = scopeDatabase(profile,definition.node);
     target.advanced.initialSql.clear();
@@ -310,7 +311,7 @@ QueryResult executeMySqlRoutine(const ConnectionProfile& profile, const SourceDe
             current.parameters[i].tableProperties.value("defaulted") != definition.parameters[i].tableProperties.value("defaulted"))
             fail("例程参数已变化，请重新读取后调用。");
     }
-    if (profile.driver == DatabaseKind::MariaDB) {
+    if (profile.driver == DatabaseKind::MariaDB || profile.driver == DatabaseKind::OceanBase) {
         const auto mode = current.creationContext.value("packageSpecSqlMode").toString(current.sqlMode);
         if (!QRegularExpression("^[A-Z0-9_,]*$").match(mode).hasMatch()) fail("例程的 SQL 模式无法复用。");
         const auto result = db->executeBound("SET SESSION sql_mode=?", {mode.isEmpty() ? QStringLiteral("") : mode}, {1,8192,1024}, cancel);

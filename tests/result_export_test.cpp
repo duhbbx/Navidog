@@ -2,6 +2,7 @@
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/dameng_schema_export.hpp"
 #include "navidog/jdbc_routine_call.hpp"
+#include "navidog/mysql_accounts.hpp"
 #include "navidog/server_accounts.hpp"
 #include "navidog/table_actions.hpp"
 #include "navidog/database_tools.hpp"
@@ -31,20 +32,26 @@ public:
     bool canReadIdentity = true, temporary = false, heatWave = true;
     quint64 id = 42;
     QString version = "9.5.0", pdAddress = "pd-a:2379";
+    quint64 tablet = 900;
+    QString tenant = "dev";
     bool tiDb() const { return version.contains("TiDB"); }
+    bool oceanBase() const { return version.contains("OceanBase"); }
 
     QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
-        if (sql == "SELECT @@SESSION.sql_mode" && (tiDb() || version.contains("MariaDB")))
+        if (sql == "SELECT @@SESSION.sql_mode" && (tiDb() || oceanBase() || version.contains("MariaDB")))
             return mockRows({{"STRICT_TRANS_TABLES"}});
         if (tiDb()) {
             if (sql.contains("information_schema.CLUSTER_INFO"))
                 return canReadIdentity ? mockRows({{pdAddress},{"pd-b:2379"}}) : QueryResult{};
+        }
+        if (tiDb() || oceanBase()) {
             if (sql.startsWith("SELECT engine,table_collation,row_format,table_comment"))
                 return mockRows({{"InnoDB","utf8mb4_bin","Compact",""}});
             if (sql.startsWith("SELECT index_name,non_unique"))
                 return mockRows({{"PRIMARY",0,1,"id",QVariant{},"A","BTREE",""}});
             if (sql.startsWith("SELECT TIDB_PK_TYPE")) return mockRows({{"NONCLUSTERED"}});
             if (sql.contains("information_schema.referential_constraints")) return {};
+            if (sql.contains("FROM information_schema.triggers")) return {};
         }
         if (sql.startsWith("SHOW GLOBAL STATUS")) return mockRows({{"rapid_plugin_bootstrapped",heatWave ? "YES" : "NO"}});
         if (sql == "SELECT DATABASE()") return mockRows({{"sample"}});
@@ -55,10 +62,15 @@ public:
                 ddl = "CREATE TABLE `items` (`id` INT NOT NULL, PRIMARY KEY (`id`) "
                       "/*T![clustered_index] NONCLUSTERED */, CONSTRAINT `positive` "
                       "CHECK ((`id` > 0)) /*!80016 NOT ENFORCED */) ENGINE=InnoDB";
+            if (oceanBase() && !temporary)
+                ddl = "CREATE TABLE `items` (`id` INT NOT NULL, PRIMARY KEY (`id`), "
+                      "CONSTRAINT `positive` CHECK ((`id` > 0)) NOT ENFORCED) TABLESPACE `storage`";
             auto result = mockRows({{"items",ddl}});
             result.columns = {"Table","Create Table"};
             return result;
         }
+        if (oceanBase() && sql.startsWith("SHOW CREATE DATABASE "))
+            return mockRows({{"sample","CREATE DATABASE `default tablespace preview` DEFAULT TABLESPACE `space``name`"}});
         if (sql.startsWith("SELECT column_name,column_type"))
             return mockRows({{"id","int","NO",QVariant{},"PRI","","","",QVariant{}}});
         if (sql.contains("FROM information_schema.views")) return mockRows({{"normal_view"},{"snapshot_view"}});
@@ -76,6 +88,10 @@ public:
                              const Cancellation&) override {
         if (args != QVector<QVariant>{"sample","items"})
             throw std::runtime_error("MySQL fixture lookup escaped its scope");
+        if (oceanBase() && sql.contains("DBA_OB_TABLE_LOCATIONS"))
+            return canReadIdentity ? mockRows({{1002,tenant,"1733010000.000010",id,tablet},
+                                               {1002,tenant,"1733010000.000010",id,tablet+1}})
+                                   : QueryResult{};
         if (tiDb() && sql.startsWith("SELECT TIDB_TABLE_ID"))
             return mockRows({{id}});
         const bool maria = version.contains("MariaDB");
@@ -301,6 +317,78 @@ private slots:
         db.canReadIdentity = false;
         const auto fallback = queryDataSource(db, profile, "SELECT * FROM items", cancel, &snapshot);
         QVERIFY(fallback && !fallback->editableSnapshot);
+    }
+    void oceanBaseMySqlCachedEditingPinsTenantAndTablets() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBase;
+        profile.database = "sample";
+        MySqlCatalog db;
+        db.version = "5.7.25-OceanBase_CE-v4.3.5.5";
+        QueryResult snapshot;
+        snapshot.columns = {"id"};
+        snapshot.rows = {{1}};
+        const auto cancel = cancellation();
+        const auto source = queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(source && source->editableSnapshot);
+        const auto node = source->editableSnapshot->table.node;
+        const auto identity = node.tableProperties.value("queryEditIdentity").toString();
+        QVERIFY(!identity.isEmpty());
+        QCOMPARE(queryEditTableIdentity(db,node,cancel,profile.driver),identity);
+        ++db.tablet;
+        QVERIFY(queryEditTableIdentity(db,node,cancel,profile.driver) != identity);
+        --db.tablet;
+        db.tenant = "other";
+        QVERIFY(queryEditTableIdentity(db,node,cancel,profile.driver) != identity);
+        db.canReadIdentity = false;
+        const auto fallback = queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(fallback && !fallback->editableSnapshot);
+        const auto table = readTableDefinition(db,profile,node,cancel);
+        QCOMPARE(table.tablespace,QString("storage"));
+        QVERIFY(std::any_of(table.objects.cbegin(),table.objects.cend(),[](const auto& o) {
+            return o.kind == TableObjectKind::Check && o.name == "positive" && !o.enabled;
+        }));
+    }
+    void oceanBaseMySqlStorageStatementsFollowServerCapabilities() {
+        using Action = TablespaceAction;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBase;
+        profile.serverVersion = "5.7.25-OceanBase-v5.0.1.0";
+        QVERIFY(supportsOceanBaseMySqlDefaultTablespace(profile.serverVersion));
+        QVERIFY(!supportsOceanBaseMySqlDefaultTablespace("5.7.25-OceanBase_CE-v4.3.5.5"));
+        CatalogNode database;
+        database.kind = "database";
+        database.database = "sample";
+        MySqlCatalog db;
+        db.version = profile.serverVersion;
+        const auto settings = readDatabaseTablespaceSettings(db,profile,database,cancellation());
+        QVERIFY2(settings.error.isEmpty(),qPrintable(settings.error));
+        QCOMPARE(settings.settings.value("databaseDefault").toString(),QString("space`name"));
+        TablespaceRequest request;
+        request.action = Action::SetDatabaseDefault;
+        request.expectedDatabase = settings.settings.value("databaseIdentity").toString();
+        request.expectedDefault = settings.settings.value("databaseDefault").toString();
+        QCOMPARE(tablespaceSql(profile,database,request),QString("ALTER DATABASE `sample` DEFAULT TABLESPACE NULL"));
+        CatalogNode folder;
+        folder.kind = "tablespaces";
+        request.action = Action::Create;
+        request.name = "new space";
+        QCOMPARE(tablespaceSql(profile,folder,request),QString("CREATE TABLESPACE `new space`"));
+        request.action = Action::Encrypt;
+        request.encryption = "SM4-GCM";
+        QCOMPARE(tablespaceSql(profile,folder,request),QString("ALTER TABLESPACE `new space` ENCRYPTION='SM4-GCM'"));
+        request.action = Action::Drop;
+        QVERIFY_EXCEPTION_THROWN(tablespaceSql(profile,folder,request),std::runtime_error);
+        request.confirmation = request.name;
+        QCOMPARE(tablespaceSql(profile,folder,request),QString("DROP TABLESPACE `new space`"));
+        MySqlAccountChange account;
+        account.key = {"test","localhost"};
+        account.password = "fixture-secret";
+        account.defaultTablespace = "space`name";
+        const auto preview = previewMySqlAccountChange(profile.driver,account,false);
+        QVERIFY(preview.endsWith("DEFAULT TABLESPACE `space``name`"));
+        QVERIFY(!preview.contains(account.password));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"sample",true),QString("DROP DATABASE `sample`;"));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"oceanbase",true),std::runtime_error);
     }
     void tidbResultEditingPinsTheClusterAndTableIdentity() {
         ConnectionProfile profile;

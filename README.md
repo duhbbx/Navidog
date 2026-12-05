@@ -13,6 +13,8 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+[0.57.44 OceanBase MySQL object operations](docs/release-0.57.44.md)
+
 [0.57.38 OceanBase Oracle object operations and data editing](docs/release-0.57.38.md)
 
 [0.57.37 Oracle object operations, data tools and routine calls](docs/release-0.57.37.md)

@@ -16,6 +16,7 @@ public:
     std::function<QueryResult(const QString&)> answer;
     QStringList statements;
     QVector<QVariant> bindings;
+    QString version = "owned fixture";
     QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
         statements << sql;
         return answer(sql);
@@ -26,7 +27,7 @@ public:
         return execute(sql, limits, cancel);
     }
     QStringList tables() override { return {}; }
-    QString serverVersion() override { return "owned fixture"; }
+    QString serverVersion() override { return version; }
 };
 QueryResult rows(QVector<QVector<QVariant>> values, QStringList columns={"definition"}) {
     QueryResult r; r.columns=columns; r.rows=values; return r;
@@ -218,6 +219,39 @@ private slots:
         const auto definition = readSourceDefinition(db, profile, node, cancellation());
         QCOMPARE(definition.sql, ddl);
         QCOMPARE(db.bindings, (QVector<QVariant>{"Report", "Owner"}));
+    }
+    void oceanBaseMySqlMaterializedViewsUseTenantCatalogAndNativeCommands() {
+        using Change = CatalogObjectChange;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBase;
+        profile.database = "sample";
+        auto node = viewNode({}, "mv1");
+        node.database = profile.database;
+        auto ordinary = node;
+        node.kind = "materializedView";
+        ViewCatalog db;
+        db.version = "5.7.25-OceanBase_CE-v4.4.2.2";
+        auto definition = QString("CREATE MATERIALIZED VIEW `sample`.`mv1` REFRESH COMPLETE ON DEMAND AS SELECT 1");
+        db.answer = [&](const QString& sql) {
+            if (sql.contains("WHERE 1=0")) return rows({},{"MVIEW_NAME"});
+            return rows({{"mv1",definition}},{"View","Create View"});
+        };
+        const auto cancel = cancellation();
+        QVERIFY(oceanBaseMySqlMaterializedViewsAvailable(db,cancel));
+        QCOMPARE(readSourceDefinition(db,profile,node,cancel).sql,definition);
+        QCOMPARE(db.statements.last(),QString("SHOW CREATE TABLE `sample`.`mv1`"));
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,ordinary,cancel),std::runtime_error);
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::Drop),QString("DROP MATERIALIZED VIEW `sample`.`mv1`"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::RefreshMaterializedView),
+                 QString("CALL DBMS_MVIEW.REFRESH(CONVERT(X'6d7631' USING utf8mb4))"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::SetMaterializedViewParallel,"2"),
+                 QString("ALTER MATERIALIZED VIEW `sample`.`mv1` PARALLEL 2"));
+        QCOMPARE(catalogObjectChangeSql(profile,ordinary,Change::Compile),
+                 QString("ALTER VIEW `sample`.`mv1` COMPILE"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::Rename,"mv2"),
+                 QString("RENAME TABLE `sample`.`mv1` TO `sample`.`mv2`"));
+        db.version = "5.7.25-OceanBase_CE-v4.2.5.0";
+        QVERIFY(!oceanBaseMySqlMaterializedViewsAvailable(db,cancel));
     }
     void oceanBasePrimaryKeyReplacementUsesOneNativeOperation() {
         ConnectionProfile profile;

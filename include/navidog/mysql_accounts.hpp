@@ -27,6 +27,7 @@ struct MySqlAccountCatalog {
     QString notice;
     bool accountLocking = false;
     bool partialRevokes = false;
+    bool defaultTablespace = false;
 };
 
 enum class MySqlPrivilegeScope { Global, Database, Table };
@@ -48,7 +49,7 @@ enum class MySqlAccountAction {
 struct MySqlAccountChange {
     MySqlAccountAction action = MySqlAccountAction::Create;
     MySqlAccountKey key;
-    QString newHost, password;
+    QString newHost, password, defaultTablespace;
     MySqlPrivilegeTarget privilegesOn;
     QStringList privileges;
     bool grantOption = false;

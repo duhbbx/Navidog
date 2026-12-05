@@ -294,6 +294,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         controls->setEnabled(idle);
         for (const auto task : available) {
           using Task = navidog::TablespaceAction;
+          if (task == Task::Create) continue;
           const auto icon = task == Task::Drop || task == Task::DropWithContents || task == Task::DropFile ? Icon::Remove
             : task == Task::AddFile ? Icon::Add
             : task == Task::ConfigureFileGrowth || task == Task::ResizeFile || task == Task::SetLogging || task == Task::SetForceLogging ? Icon::Settings

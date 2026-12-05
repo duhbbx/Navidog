@@ -96,6 +96,19 @@ bool mysqlHeatWaveAvailable(Database& db, const Cancellation& cancel) {
     }
 }
 
+bool oceanBaseMySqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel) {
+    const auto version = compilerDistributedMySqlVersion(K::OceanBase,DatabaseVersion::Auto,
+                                                        DatabaseVersion::Unknown,db.serverVersion());
+    if (!version || !version->couldMeet(4,3) || cancel->load()) return false;
+    try {
+        const auto result = db.execute("SELECT MVIEW_NAME FROM oceanbase.DBA_MVIEWS WHERE 1=0",
+                                       {1,8192,1024},cancel);
+        return result.error.isEmpty() && !result.cancelled;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 bool isMySqlMaterializedViewDefinition(const QString& definition) {
     const auto bytes = definition.toUtf8();
     const auto parsed = sql::lex(bytes.toStdString(),sql::Dialect::MySQL);
@@ -131,7 +144,7 @@ std::optional<bool> mysqlViewMaterialization(Database& db, const ConnectionProfi
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
     return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || usesOracleSql(k) ||
-        k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || k==K::MySQL;
+        k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || k==K::MySQL || k==K::OceanBase;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
     return n.kind == "materializedView" && !QUuid(n.key).isNull();
@@ -203,13 +216,20 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
     const bool clickhouse = p.driver == K::ClickHouse;
     const bool mysql = p.driver == K::MySQL;
-    if(n.object.isEmpty() || ((clickhouse || mysql) ? n.database.isEmpty() && p.database.isEmpty() : n.schema.isEmpty()) ||
+    const bool oceanBase = p.driver == K::OceanBase;
+    if(n.object.isEmpty() || ((clickhouse || mysql || oceanBase) ? n.database.isEmpty() && p.database.isEmpty() : n.schema.isEmpty()) ||
        n.object.contains(QChar(0)) || n.schema.contains(QChar(0)) || n.database.contains(QChar(0)))
         fail("请重新选择带完整名称的物化视图");
     if(p.readOnly || p.http.enabled)fail("刷新数据需要可写的直连或 SSH 连接");
     if (isSystemCatalogNode(p.driver, n)) fail("此菜单只操作用户对象");
     const auto name=viewQualifiedName(p,n);
     if (mysql) return "SELECT COUNT(*) FROM " + name;
+    if (oceanBase) {
+        if (n.database.isEmpty() || n.object.contains('.') || n.object.contains(','))
+            fail("请选择所在数据库明确且名称不包含点或逗号的物化视图。");
+        return "CALL DBMS_MVIEW.REFRESH(CONVERT(X'" +
+            QString::fromLatin1(n.object.toUtf8().toHex()) + "' USING utf8mb4))";
+    }
     if (clickhouse) {
         if (!hasClickHouseMaterializedViewIdentity(n) || !n.tableProperties["scheduledRefresh"].toBool())
             fail("只有具有定时刷新策略的物化视图可手动刷新");

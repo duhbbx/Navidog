@@ -219,6 +219,11 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         return "DROP KEYSPACE " + quoteIdentifier(name, profile.driver) + ";";
     }
     identifier(name,profile.driver);
+    if (kind == NamespaceKind::Database && profile.driver == DatabaseKind::OceanBase) {
+        require(!QStringList{"mysql","sys","information_schema","performance_schema","oceanbase","__recyclebin"}
+                 .contains(name,Qt::CaseInsensitive), "此入口只删除用户数据库。");
+        return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
+    }
     if (kind == NamespaceKind::Schema && profile.driver == DatabaseKind::DuckDb) {
         require(!protectedSchema(profile.driver, name), "此入口只操作用户 Schema。");
         require(!profile.database.isEmpty(), "请先选择 DuckDB 数据库文件。");
@@ -269,7 +274,8 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             return db->dropDb2Schema(name, cancel);
         }
         if (isCqlFamily(profile.driver)) administration.database.clear();
-        if (profile.driver == DatabaseKind::DuckDb) administration.advanced.initialSql.clear();
+        if (profile.driver == DatabaseKind::DuckDb || profile.driver == DatabaseKind::OceanBase)
+            administration.advanced.initialSql.clear();
         if(kind==NamespaceKind::Database) {
             if(profile.driver==DatabaseKind::SQLServer)administration.database="master";
             else if(profile.driver==DatabaseKind::MongoDb)administration.database=name;

@@ -178,7 +178,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::OceanBase || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
-        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || kind==K::MySQL;
+        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || kind==K::MySQL || kind==K::OceanBase;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -191,8 +191,10 @@ QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
     if(isRoutineObject(n.kind) && hasSpecializedRoutineDesign(original.driver))return routineTemplate(original,n);
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
-    if (n.kind == "materializedView" && p.driver == K::MySQL)
-        return "CREATE MATERIALIZED VIEW " + name + " AS\nSELECT id FROM source_table;";
+    if (n.kind == "materializedView" && (p.driver == K::MySQL || p.driver == K::OceanBase))
+        return "CREATE MATERIALIZED VIEW " + name +
+            (p.driver == K::OceanBase ? " REFRESH COMPLETE ON DEMAND" : "") +
+            " AS\nSELECT id FROM source_table;";
     if (n.kind == "materializedView" && p.driver == K::ClickHouse)
         return "CREATE MATERIALIZED VIEW " + name +
             "\nENGINE = MergeTree ORDER BY id\nAS\nSELECT 1 AS id;";
@@ -452,11 +454,11 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     }
     const auto result = checked(db, query, cancel, limits);
     if(result.truncated || result.cellTruncated)fail("对象定义超过完整读取上限，未载入不完整内容");if(result.rows.size()!=1)fail("对象不存在或无法唯一定位");int column=0;
-    if(mysql(p.driver) || (node.kind=="view" && (isAnalyticalMySql(p.driver) || p.driver==K::Databend))){column=-1;for(int i=0;i<result.columns.size();++i){auto name=result.columns[i].toLower();if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && (name=="character_set_client" || name=="collation_connection" || name=="database collation"))out.creationContext[name]=result.rows[0][i].toString();if(name=="create "+node.kind || (node.kind=="materializedView" && p.driver==K::MySQL && name=="create view") || (node.kind=="view" && p.driver==K::Databend && name=="create table") || (node.kind=="trigger" && name=="sql original statement"))column=i;if(name=="sql_mode")out.sqlMode=result.rows[0][i].toString();}if(column<0)fail("服务器未返回完整 CREATE 定义");}
+    if(mysql(p.driver) || (node.kind=="view" && (isAnalyticalMySql(p.driver) || p.driver==K::Databend))){column=-1;for(int i=0;i<result.columns.size();++i){auto name=result.columns[i].toLower();if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && (name=="character_set_client" || name=="collation_connection" || name=="database collation"))out.creationContext[name]=result.rows[0][i].toString();if(name=="create "+node.kind || (node.kind=="materializedView" && ((p.driver==K::MySQL && name=="create view") || (p.driver==K::OceanBase && (name=="create view" || name=="create table")))) || (node.kind=="view" && p.driver==K::Databend && name=="create table") || (node.kind=="trigger" && name=="sql original statement"))column=i;if(name=="sql_mode")out.sqlMode=result.rows[0][i].toString();}if(column<0)fail("服务器未返回完整 CREATE 定义");}
     if(p.driver==K::CockroachDb && node.kind=="view")column=1;
     if(column>=result.rows[0].size())fail("服务器未返回完整 CREATE 定义");
     out.sql=result.rows[0][column].toString();if(out.sql.trimmed().isEmpty())fail("无权读取完整对象定义，或对象定义已加密");out.exists=true;
-    if (p.driver == K::MySQL && isSourceRelation(node.kind) &&
+    if ((p.driver == K::MySQL || p.driver == K::OceanBase) && isSourceRelation(node.kind) &&
         isMySqlMaterializedViewDefinition(out.sql) != (node.kind == "materializedView"))
         fail("视图类型已变化，请刷新目录后重新选择。");
     if(node.kind=="view" && p.driver==K::SQLServer){
@@ -524,7 +526,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         auto parametersNode = node;
         parametersNode.kind = "parameters";
         const bool maria = original.driver == K::MariaDB;
-        if (original.driver == K::MySQL || maria)
+        if (original.driver == K::MySQL || original.driver == K::OceanBase || maria)
             parametersNode.tableProperties["routineType"] = node.kind.toUpper();
         const auto parameters = loadCatalog(db,original,parametersNode,cancel);
         if (!parameters.error.isEmpty()) fail(parameters.error);
@@ -578,7 +580,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
         const bool clickHouseMaterializedView = node.kind == "materializedView" && p.driver == K::ClickHouse;
         const bool heatWaveView = node.kind == "materializedView" && p.driver == K::MySQL;
-        if ((clickHouseMaterializedView || heatWaveView || p.driver == K::YashanDb) && isSystemCatalogNode(p.driver, node)) fail("此菜单只操作用户对象");
+        const bool oceanBaseView = node.kind == "materializedView" && p.driver == K::OceanBase;
+        if ((clickHouseMaterializedView || heatWaveView || oceanBaseView || p.driver == K::YashanDb) && isSystemCatalogNode(p.driver, node)) fail("此菜单只操作用户对象");
         if (clickHouseMaterializedView && before.exists && !hasClickHouseMaterializedViewIdentity(before.node))
             fail("请刷新目录并选择具有 UUID 的物化视图");
         if(isSourceRelation(node.kind) && before.exists && (before.node.kind!=node.kind || before.node.object!=node.object ||
@@ -605,6 +608,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         db=connectDatabase(connection);
         if (heatWaveView && !mysqlHeatWaveAvailable(*db,cancel))
             fail("物化视图编辑需要启用 HeatWave 的 MySQL 9.5 或更高版本。");
+        if (oceanBaseView && !oceanBaseMySqlMaterializedViewsAvailable(*db,cancel))
+            fail("当前 OceanBase 版本或账号未提供物化视图目录。");
         if(original.driver==K::IvorySql && isRoutineObject(node.kind) && !remove){const auto found=target(statement.toUtf8(),K::PostgreSQL);auto bytes=statement.toUtf8();bytes.replace(found.begin,found.end-found.begin,ivorySqlRoutineTarget(node,ivorySqlInterchangesCase(*db,cancel)).toUtf8());statement=QString::fromUtf8(bytes);}
         const auto transact=[&](TransactionAction action,const Cancellation& token){
             const auto r=db->transaction(action,token);if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);

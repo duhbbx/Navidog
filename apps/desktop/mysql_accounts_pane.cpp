@@ -608,7 +608,7 @@ void MySqlAccountsPane::editAccount(MySqlAccountAction action) {
         dialog.setWindowTitle(actionLabel(action));
         auto *form = new QFormLayout(&dialog);
         TextInput *username = nullptr, *host = nullptr, *secret = nullptr,
-                  *repeat = nullptr;
+                  *repeat = nullptr, *defaultTablespace = nullptr;
         if (action == MySqlAccountAction::Create) {
             username = new TextInput;
             username->setMaxLength(128);
@@ -633,6 +633,12 @@ void MySqlAccountsPane::editAccount(MySqlAccountAction action) {
             }
             form->addRow("密码", secret);
             form->addRow("确认密码", repeat);
+        }
+        if (action == MySqlAccountAction::Create && catalog_.defaultTablespace) {
+            defaultTablespace = new TextInput;
+            defaultTablespace->setMaxLength(64);
+            defaultTablespace->setPlaceholderText("留空以继承租户默认值");
+            form->addRow("默认表空间", defaultTablespace);
         }
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok |
                                              QDialogButtonBox::Cancel);
@@ -664,6 +670,8 @@ void MySqlAccountsPane::editAccount(MySqlAccountAction action) {
             change.newHost = host->text().trimmed();
         if (secret)
             change.password = secret->text();
+        if (defaultTablespace)
+            change.defaultTablespace = defaultTablespace->text().trimmed();
     }
     confirmChange(std::move(change));
 }

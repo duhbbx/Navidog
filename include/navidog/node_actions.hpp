@@ -33,7 +33,11 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "tablespace") return {A::ObjectProperties, A::CopyName};
     }
     if (tablespaceFamily(driver) != TablespaceFamily::Unsupported) {
-        if (kind == "tablespaces") return {A::NewTablespace, A::Separator, A::Refresh, A::CopyName};
+        if (kind == "tablespaces") {
+            if (driver == DatabaseKind::OceanBase)
+                return {A::NewTablespace, A::ManageTablespace, A::Separator, A::Refresh, A::CopyName};
+            return {A::NewTablespace, A::Separator, A::Refresh, A::CopyName};
+        }
         if (kind == "tablespace") return {A::ObjectProperties, A::ManageTablespace, A::Separator, A::CopyName};
     }
     if(supportsPackages(driver)) {
@@ -110,7 +114,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (isRoutineObject(routineKind) && supportsSourceDesign(driver,routineKind)) {
         if (!isRoutineObject(kind)) return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
         QVector<A> actions{A::EditSource,A::CallSource};
-        if(debugCapabilities(driver).backend!=DebugBackend::None || supportsMySqlTestCopy(driver))actions<<A::DebugSource;
+        if(debugCapabilities(driver).backend!=DebugBackend::None || supportsAssistedRoutineDebug(driver))actions<<A::DebugSource;
         if(supportsObjectCompile(driver,kind))actions<<A::CompileObject;
         actions<<A::NewSource<<A::DropSource;
         if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;

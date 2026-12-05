@@ -34,8 +34,9 @@ bool copiesCatalogTable(K kind) { return kind == K::OceanBaseOracle || usesSchem
 bool usesTableTransaction(K kind) { return kind == K::Firebird || copiesCatalogTable(kind); }
 bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
+bool distributedMySqlTableFiles(K kind) { return kind == K::TiDB || kind == K::OceanBase; }
 bool csvBinaryField(const QString& type, K kind) {
-    if (kind == K::TiDB && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
+    if (distributedMySqlTableFiles(kind) && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
     if (kind == K::DuckDb) return type.compare("BLOB", Qt::CaseInsensitive) == 0;
     if (kind == K::Firebird && type.startsWith("BLOB SUB_TYPE ", Qt::CaseInsensitive)) {
         const auto subtype = type.section(' ', -1).toInt();
@@ -228,8 +229,8 @@ TableTaskResult postgresDump(const ConnectionProfile& p,const TableTask& task,co
     if(process.exitStatus()!=QProcess::NormalExit || process.exitCode()!=0)fail(QString::fromUtf8(errors));if(cancel->load())fail("导出已停止");if(!file.commit())fail(file.errorString());out.applied=true;out.report="已使用 PostgreSQL 官方 pg_dump 保存完整表脚本。";return out;
 }
 QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset,
-                const QStringList& ordering = {}) {
-    auto sql="SELECT * FROM "+tableQualifiedName(p,n);
+                const QStringList& ordering = {}, const QStringList& columns = {}) {
+    auto sql="SELECT " + (columns.isEmpty() ? "*" : columns.join(", ")) + " FROM "+tableQualifiedName(p,n);
     if(p.driver==K::SQLServer)return sql+" ORDER BY (SELECT NULL) OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
     if(typedTableData(p.driver))return sql+" ORDER BY ROWID OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
     if (p.driver == K::Firebird) return sql;
@@ -256,6 +257,7 @@ bool supportsTableAction(K k,A a) {
         copiesCatalogTable(k);
     if(a==A::ExportSql)return k==K::SQLite || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
     if (k == K::TiDB && (a == A::Repair || a == A::Optimize)) return false;
+    if (k == K::OceanBase && (a == A::Check || a == A::Repair)) return false;
     if(a==A::Repair)return mysql(k);
     if(a==A::Check)return k==K::SQLite || mysql(k) || k==K::SQLServer;
     if(a==A::Optimize)return k==K::SQLite || navidog::usesNativePostgres(k) || mysql(k) || k==K::SQLServer;
@@ -269,7 +271,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("请选择 Cassandra 或 ScyllaDB 的普通用户表。");
     const bool preview = task.action == A::GenerateData && task.generation.preview;
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
-    if ((copiesCatalogTable(p.driver) || p.driver == K::TiDB) && tableActionWrites(task.action) && !preview &&
+    if ((copiesCatalogTable(p.driver) || distributedMySqlTableFiles(p.driver)) && tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
         fail("不能通过此菜单修改系统表。");
     if(task.action == A::GenerateData && !preview && p.http.enabled)
@@ -334,9 +336,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
         const bool cql = isCqlFamily(p.driver);
         const bool tiDb = p.driver == K::TiDB;
+        const bool distributedFiles = distributedMySqlTableFiles(p.driver);
+        const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase;
         const bool damengCascade = p.driver == K::Dameng && a == A::Drop && task.cascade;
-        if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || tiDb)) ||
-            (tiDb && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
+        if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || distributedFiles)) ||
+            (distributedFiles && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
             (a == A::ExportSql && typedTableData(p.driver)) ||
             (p.driver == K::Dameng && a == A::Analyze)) connection.advanced.initialSql.clear();
         if (cql) {
@@ -431,12 +435,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 run(ddl);
                 const bool firstStatement = !created;
                 created = true;
-                if (firstStatement && copiesCatalogTable(p.driver))
+                if (firstStatement && guardedCopy)
                     destinationIdentity = queryEditTableIdentity(*db, destination, cancel, p.driver);
             }
             if(a==A::CopyData) {
                 if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
-                if (copiesCatalogTable(p.driver)) begin();
+                if (guardedCopy) begin();
                 auto schema=readTableDefinition(*db,p,task.node,cancel,false);QStringList columns;
                 if(navidog::usesNativePostgres(p.driver)) {
                     auto r=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(task.node.schema,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND is_generated='NEVER' ORDER BY ordinal_position");for(auto row:r.rows)columns<<quoteIdentifier(row[0].toString(),p.driver);
@@ -457,7 +461,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (backgroundProgress) backgroundProgress({0, 0, TaskUnit::Rows, "正在读取表定义"});
             QSaveFile output(task.path);if(!output.open(QIODevice::WriteOnly))fail(output.errorString());auto write=[&](const QByteArray& bytes){if(cancel->load())fail("操作已停止");if(output.write(bytes)!=bytes.size())fail(output.errorString());};
             if(navidog::usesNativePostgres(p.driver)){run("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");transaction=true;}
-            else if(mysql(p.driver)){run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");run("START TRANSACTION WITH CONSISTENT SNAPSHOT");transaction=true;}
+            else if(mysql(p.driver)){
+                run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+                run(p.driver == K::OceanBase
+                    ? "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"
+                    : "START TRANSACTION WITH CONSISTENT SNAPSHOT");
+                transaction=true;
+            }
             else if(p.driver==K::SQLite || nativeCsv(p.driver))begin();
             else if (copiesCatalogTable(p.driver) && (a == A::ExportCsv || (a == A::ExportSql && task.withData))) {
                 if (usesSchemaOnlyJdbc(p.driver)) begin();
@@ -472,7 +482,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 transaction = true;
             }
             auto schema=readDefinition();
-            if(mysql(p.driver) && p.driver != K::TiDB)for(auto c:schema.columns)if(QRegularExpression("\\b(tinyblob|mediumblob|longblob|blob|binary|varbinary|bit|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\\b",QRegularExpression::CaseInsensitiveOption).match(c.type).hasMatch() && a!=A::Dictionary)fail("此驱动的二进制字段导出尚未接通，未写出不完整文件");
+            if(mysql(p.driver) && !distributedFiles)for(auto c:schema.columns)if(QRegularExpression("\\b(tinyblob|mediumblob|longblob|blob|binary|varbinary|bit|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\\b",QRegularExpression::CaseInsensitiveOption).match(c.type).hasMatch() && a!=A::Dictionary)fail("此驱动的二进制字段导出尚未接通，未写出不完整文件");
             if(a==A::Dictionary) {
                 auto escape=[](QString s){s.replace("|","\\|");s.replace('\n'," ");return s;};
                 write(("# "+task.node.object+"\n\n| 字段 | 类型 | 允许 NULL | 主键顺序 | 默认值 |\n| --- | --- | --- | --- | --- |\n").toUtf8());
@@ -500,15 +510,19 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     }
                 }
                 QStringList projected, expectedColumns, ordering;
-                if (tiDb && (a == A::ExportCsv || task.withData)) {
+                if (distributedFiles && (a == A::ExportCsv || task.withData)) {
                     for (const auto key : primaryKeyColumns(schema))
                         ordering << quoteIdentifier(schema.columns[key].name,p.driver);
                     if (ordering.isEmpty())
-                        ordering << quoteIdentifier("_tidb_rowid",p.driver);
+                        ordering << quoteIdentifier(tiDb ? "_tidb_rowid" : "__pk_increment", p.driver);
                 }
                 if (tiDb && a == A::ExportSql && task.withData)
                     write("SET @navidog_auto_random = @@SESSION.allow_auto_random_explicit_insert;\n"
                           "SET SESSION allow_auto_random_explicit_insert=1;\n");
+                if (p.driver == K::OceanBase) {
+                    for (const auto& field : schema.columns)
+                        projected << quoteIdentifier(field.name,p.driver);
+                }
                 QByteArray pagingState;
                 if (cql) {
                     for (const auto& field : schema.columns) {
@@ -536,8 +550,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             fail("服务器返回了重复的 CQL 分页状态。");
                         pagingState = std::move(fetched.nextState);
                         page = std::move(fetched.result);
-                    } else page = checked(*db,pageSql(p,task.node,offset,ordering),cancel,limits);
-                    if (a == A::ExportSql && (copiesCatalogTable(p.driver) || p.driver == K::TiDB)) {
+                    } else page = checked(*db,pageSql(p,task.node,offset,ordering,projected),cancel,limits);
+                    if (a == A::ExportSql && (copiesCatalogTable(p.driver) || distributedFiles)) {
                         QueryResult inserts;
                         inserts.rows.resize(page.rows.size());
                         for (int col = 0; col < page.columns.size(); ++col) {
@@ -551,7 +565,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             for (int row = 0; row < page.rows.size(); ++row)
                                 inserts.rows[row] << page.rows.at(row).value(col);
                         }
-                        const auto owner = p.driver == K::TiDB ? schema.node.database : schema.node.schema;
+                        const auto owner = distributedFiles ? schema.node.database : schema.node.schema;
                         write(exportInsertRows(inserts, p.driver, owner, schema.node.object, cancel));
                         out.rows += inserts.rows.size();
                         offset += page.rows.size();
@@ -589,12 +603,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (backgroundProgress) backgroundProgress({0, sourceBytes, TaskUnit::Bytes, "正在读取 CSV"});
             if(file.peek(3)==QByteArray::fromHex("efbbbf"))file.read(3);QVector<CsvField> row;if(!csvRow(file,row,cancel))fail("CSV 文件为空");
             const bool typed = typedTableData(p.driver);
-            const bool bound = nativeCsv(p.driver) || typed || p.driver == K::TiDB;
+            const bool bound = nativeCsv(p.driver) || typed || distributedFiles;
             if (p.driver == K::Oracle) {
                 run("ALTER SESSION SET NLS_CALENDAR='GREGORIAN'");
                 run("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
             }
             if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
+            if (p.driver == K::OceanBase) run("SET SESSION foreign_key_checks=1");
             if (bound) begin();
             if (p.driver == K::Oracle) run("LOCK TABLE " + tableQualifiedName(p, task.node) + " IN ROW EXCLUSIVE MODE NOWAIT");
             if (copiesCatalogTable(p.driver) && queryEditTableIdentity(*db, task.node, cancel, p.driver).isEmpty())
@@ -665,18 +680,19 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 out.rolledBack=!committing;
             } catch(...) { db.reset();out.rolledBack=!committing; }
         }
-        if (created && db && copiesCatalogTable(p.driver) && !out.commitUnknown && !destinationIdentity.isEmpty()) {
+        const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase;
+        if (created && db && guardedCopy && !out.commitUnknown && !destinationIdentity.isEmpty()) {
             try {
                 if (queryEditTableIdentity(*db, destination, cancellation(), p.driver) == destinationIdentity) {
                     checked(*db, "DROP TABLE " + tableQualifiedName(p, destination), cancellation());
                     created = false;
                 }
             } catch (...) {}
-        } else if (created && !out.rolledBack && db && !copiesCatalogTable(p.driver)) {
+        } else if (created && !out.rolledBack && db && !guardedCopy) {
             try { checked(*db, "DROP TABLE " + tableQualifiedName(p, destination), cancellation()); created = false; }
             catch (...) {}
         }
-        out.partial = (created && copiesCatalogTable(p.driver)) ||
+        out.partial = (created && guardedCopy) ||
             ((created || (irreversibleStarted && a == A::DeleteRows)) && !out.rolledBack);
     }
     return out;

@@ -1,4 +1,5 @@
 #include "navidog/tablespaces.hpp"
+#include "navidog/database_sql.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/sql.hpp"
 #include <algorithm>
@@ -16,7 +17,7 @@ QString identifier(const QString& value, const ConnectionProfile& profile) {
     const auto family = tablespaceFamily(profile.driver);
     const int limit = family == Family::OceanBaseOracle ? 30
         : family == Family::Oracle || family == Family::Dameng || family == Family::Db2 ? 128
-        : family == Family::MySql || family == Family::YashanDb ? 64 : 63;
+        : family == Family::MySql || family == Family::OceanBaseMySql || family == Family::YashanDb ? 64 : 63;
     const auto utf8 = value.toUtf8();
     const auto length = family == Family::MySql ? value.size() : utf8.size();
     if (value.trimmed().isEmpty() || value.contains(QChar(0)) || length > limit)
@@ -99,7 +100,7 @@ bool reserved(const CatalogNode& node, Family family) {
         return name.startsWith("pg_");
     if (family == Family::Oracle)
         return oracleSystemSpace(name) || node.detail == "UNDO";
-    if (family == Family::OceanBaseOracle)
+    if (family == Family::OceanBaseOracle || family == Family::OceanBaseMySql)
         return oracleSystemSpace(name) || name == "temp" || name.startsWith("undo");
     if (family == Family::MySql)
         return name == "mysql" || name.startsWith("innodb_");
@@ -143,7 +144,7 @@ struct SpaceRows {
 };
 
 SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel,
-                 const QString& name = {}) {
+                 const QString& name = {}, bool encryptionId = false) {
     const auto family = tablespaceFamily(profile.driver);
     const bool one = !name.isEmpty();
     const int limit = one ? 2 : 1000;
@@ -225,6 +226,40 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
             spaces.nodes << item(name, {}, "租户逻辑表空间", {
                 {"encryption", row.value(1)}, {"compression", row.value(2)}, {"canEncrypt", alterEncryption}
             });
+        }
+    } else if (family == Family::OceanBaseMySql) {
+        if (!encryptionId) {
+            try {
+                result = read(db,
+                    "SELECT s.TABLESPACE_NAME,s.TABLESPACE_ID FROM oceanbase.__ALL_VIRTUAL_TENANT_TABLESPACE s "
+                    "JOIN oceanbase.DBA_OB_TENANTS t ON t.TENANT_ID=s.TENANT_ID "
+                    "WHERE t.TENANT_TYPE='USER' AND t.COMPATIBILITY_MODE='MYSQL'" +
+                    QString(one ? " AND BINARY s.TABLESPACE_NAME=?" : "") +
+                    " ORDER BY s.TABLESPACE_NAME",cancel,args,limit);
+                for (const auto& row : result.rows) {
+                    const auto name = row.value(0).toString();
+                    const auto id = row.value(1).toString();
+                    if (name.isEmpty() || id.isEmpty()) continue;
+                    spaces.nodes << item(name,id,"租户逻辑表空间",{});
+                }
+                spaces.truncated = result.truncated || result.cellTruncated;
+                return spaces;
+            } catch (const std::exception&) {
+                if (cancel->load() || one) throw;
+            }
+        }
+        // Some tenant accounts can only see the encryption view, in which
+        // names are unavailable. Keep ID-only entries read-only.
+        result = read(db, "SELECT TABLESPACE_ID, ENCRYPTIONALG, ENCRYPTED, STATUS "
+            "FROM oceanbase.V$ENCRYPTED_TABLESPACES" + QString(one ? " WHERE TABLESPACE_ID=?" : "") +
+            " ORDER BY TABLESPACE_ID",cancel,args,limit);
+        for (const auto& row : result.rows) {
+            const auto id = row.value(0).toString();
+            if (id.isEmpty()) continue;
+            auto space = item(id,id,"加密逻辑表空间",{{"encryption",row.value(1)},{"encrypted",row.value(2)},
+                                                         {"status",row.value(3)},{"encryptionId",true}});
+            space.name = "表空间 #" + id;
+            spaces.nodes << std::move(space);
         }
     } else if (family == Family::MySql) {
         const auto version = mysqlVersion(db.serverVersion());
@@ -382,7 +417,7 @@ QString growthSnapshotKey(const QVector<QVariant>& file) {
 
 CatalogNode currentSpace(Database& db, const ConnectionProfile& profile, const CatalogNode& baseline,
                          const Cancellation& cancel) {
-    const auto result = spaces(db, profile, cancel, baseline.object);
+    const auto result = spaces(db, profile, cancel, baseline.object, baseline.tableProperties.value("encryptionId").toBool());
     if (result.truncated || result.nodes.size() != 1 || result.nodes[0].object != baseline.object ||
         (!baseline.key.isEmpty() && baseline.key != result.nodes[0].key))
         fail("表空间已变化，请刷新目录并核对所选对象");
@@ -390,8 +425,15 @@ CatalogNode currentSpace(Database& db, const ConnectionProfile& profile, const C
 }
 }
 
+bool supportsOceanBaseMySqlDefaultTablespace(const QString& serverVersion) {
+    const auto version = compilerDistributedMySqlVersion(DatabaseKind::OceanBase,DatabaseVersion::Auto,
+                                                         DatabaseVersion::Unknown,serverVersion);
+    return version && std::make_tuple(version->major,version->minor.value_or(0),version->patch.value_or(0)) >=
+        std::make_tuple(5,0,1);
+}
+
 ConnectionProfile databaseTablespaceAdmin(ConnectionProfile profile, const CatalogNode& node) {
-    if (profile.database.isEmpty() || profile.database == node.database)
+    if (profile.driver != DatabaseKind::OceanBase && (profile.database.isEmpty() || profile.database == node.database))
         profile.database = node.database == "postgres" ? "template1" : "postgres";
     profile.advanced.initialSql.clear();
     return profile;
@@ -402,9 +444,42 @@ CatalogObjectDetails readDatabaseTablespaceSettings(Database& db, const Connecti
     CatalogObjectDetails details;
     try {
         if (!supportsDatabaseTablespaceMove(profile.driver) || node.kind != "database" || node.database.isEmpty())
-            fail("请选择 PostgreSQL 数据库。");
-        details.settings = postgresDatabaseStorage(db, node, cancel);
-        details.settings["databaseTablespaces"] = postgresDatabaseStorageTargets(db, cancel);
+            fail("请选择支持设置默认表空间的数据库。");
+        if (profile.driver == DatabaseKind::OceanBase) {
+            if (!supportsOceanBaseMySqlDefaultTablespace(db.serverVersion()))
+                fail("数据库默认表空间需要 OceanBase 5.0.1 或更高版本。");
+            const auto result = read(db,"SHOW CREATE DATABASE " + quoteIdentifier(node.database,profile.driver),
+                                     cancel,{},2);
+            const auto ddl = result.rows.value(0).value(1).toString();
+            if (result.rows.size()!=1 || result.truncated || result.cellTruncated || ddl.isEmpty())
+                fail("无法读取当前数据库定义。");
+            const auto bytes = ddl.toUtf8();
+            const auto parsed = sql::lex(std::string_view(bytes.constData(),bytes.size()),sql::Dialect::MySQL);
+            if (!parsed.diagnostics.empty()) fail("无法识别当前数据库定义。");
+            const auto spelling = [&](const sql::Token& token) {
+                return QString::fromUtf8(bytes.mid(token.begin,token.end-token.begin));
+            };
+            QString name;
+            for (size_t i = 0; i + 2 < parsed.tokens.size(); ++i) {
+                const auto& first = parsed.tokens[i];
+                const auto& second = parsed.tokens[i+1];
+                const auto& value = parsed.tokens[i+2];
+                if (first.kind != sql::TokenKind::Word || second.kind != sql::TokenKind::Word ||
+                    spelling(first).compare("DEFAULT",Qt::CaseInsensitive)!=0 ||
+                    spelling(second).compare("TABLESPACE",Qt::CaseInsensitive)!=0)
+                    continue;
+                const auto actual = spelling(value);
+                if (value.kind == sql::TokenKind::Identifier)
+                    name = actual.mid(1,actual.size()-2).replace("``","`");
+                else if (value.kind == sql::TokenKind::Word && actual.compare("NULL",Qt::CaseInsensitive)!=0)
+                    name = actual;
+                break;
+            }
+            details.settings = {{"databaseDefault",name},{"databaseIdentity",ddl}};
+        } else {
+            details.settings = postgresDatabaseStorage(db,node,cancel);
+            details.settings["databaseTablespaces"] = postgresDatabaseStorageTargets(db,cancel);
+        }
     } catch (const std::exception& error) {
         details.cancelled = cancel->load();
         if (!details.cancelled) details.error = QString::fromUtf8(error.what());
@@ -422,6 +497,8 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
         return Family::Oracle;
     case DatabaseKind::OceanBaseOracle:
         return Family::OceanBaseOracle;
+    case DatabaseKind::OceanBase:
+        return Family::OceanBaseMySql;
     case DatabaseKind::MySQL:
         return Family::MySql;
     case DatabaseKind::MariaDB:
@@ -442,9 +519,15 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
     if (family == Family::Unsupported || family == Family::MariaDb || profile.readOnly || profile.http.enabled)
         return {};
     if (node.kind == "tablespaces")
-        return {Action::Create};
+        return family == Family::OceanBaseMySql
+            ? QVector<Action>{Action::Create,Action::Encrypt,Action::Decrypt,Action::Drop}
+            : QVector<Action>{Action::Create};
     if (node.kind == "database" && supportsDatabaseTablespaceMove(profile.driver) && !node.database.isEmpty() &&
-        node.database != "template0" && node.database != "template1") return {Action::SetDatabaseDefault};
+        node.database != "template0" && node.database != "template1" &&
+        !isSystemCatalogNode(profile.driver,node) &&
+        (profile.driver != DatabaseKind::OceanBase ||
+         supportsOceanBaseMySqlDefaultTablespace(profile.serverVersion)))
+        return {Action::SetDatabaseDefault};
     if ((family == Family::Oracle || family == Family::OceanBaseOracle || family == Family::Dameng || family == Family::YashanDb) &&
         node.kind == "index" && !node.schema.isEmpty() &&
         !node.object.isEmpty() && !node.name.isEmpty() && !protectedSchema(profile.driver, node.schema))
@@ -453,6 +536,9 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         return {};
     if (family == Family::PostgreSql)
         return {Action::Rename, Action::SetOwner, Action::SetComment, Action::Drop};
+    if (family == Family::OceanBaseMySql)
+        return node.tableProperties.value("encryptionId").toBool()
+            ? QVector<Action>{} : QVector<Action>{Action::Encrypt,Action::Decrypt,Action::Drop};
     if (family == Family::OceanBaseOracle)
         return node.tableProperties.value("canEncrypt").toBool()
             ? QVector<Action>{Action::Encrypt, Action::Drop} : QVector<Action>{Action::Drop};
@@ -574,10 +660,34 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             " REBUILD" + segment + " TABLESPACE " + identifier(request.name, profile);
     }
     if (request.action == Action::SetDatabaseDefault && node.kind == "database") {
+        if (family == Family::OceanBaseMySql) {
+            if (request.expectedDatabase.isEmpty()) fail("未能确认当前数据库定义。");
+            if (request.name == request.expectedDefault) fail("默认表空间设置已生效。");
+            return "ALTER DATABASE " + identifier(node.database,profile) + " DEFAULT TABLESPACE " +
+                (request.name.isEmpty() ? "NULL" : identifier(request.name,profile));
+        }
         if (request.expectedDefault.isEmpty() || request.expectedDatabase.isEmpty()) fail("未能确认当前默认表空间。");
         if (request.name == request.expectedDefault) fail("此表空间已是数据库默认表空间。");
         if (request.name == "pg_global") fail("系统表空间 pg_global 不能作为数据库默认表空间。");
         return "ALTER DATABASE " + identifier(node.database, profile) + " SET TABLESPACE " + identifier(request.name, profile);
+    }
+    if (family == Family::OceanBaseMySql && (node.kind == "tablespaces" || node.kind == "tablespace")) {
+        const auto target = node.kind == "tablespaces" ? request.name : node.object;
+        const auto name = identifier(target,profile);
+        if (oracleSystemSpace(target) || target.compare("temp",Qt::CaseInsensitive)==0)
+            fail("请选择用户表空间。");
+        if (request.action == Action::Drop) {
+            if (request.confirmation != target) fail("请输入完整表空间名称确认删除。");
+            return "DROP TABLESPACE " + name;
+        }
+        const bool create = request.action == Action::Create;
+        const auto encryption = request.action == Action::Decrypt ? QString("N") : request.encryption.toUpper();
+        if (create && encryption.isEmpty()) return "CREATE TABLESPACE " + name;
+        const QStringList algorithms{"N","Y","AES-256","AES-256-GCM","AES-128","AES-128-GCM",
+                                     "AES-192","AES-192-GCM","SM4-CBC","SM4-GCM"};
+        if (!algorithms.contains(encryption)) fail("请选择有效的 OceanBase 表空间加密方式。");
+        return QString(create ? "CREATE TABLESPACE " : "ALTER TABLESPACE ") + name +
+            " ENCRYPTION=" + literal(encryption,family);
     }
     const auto name = identifier(request.action == Action::Create ? request.name : node.object, profile);
     const auto alter = "ALTER TABLESPACE " + name;
@@ -832,6 +942,27 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
             add("日志模式", fields["logging"]);
             add("加密", fields["encryption"]);
             add("压缩", fields["compression"]);
+        } else if (family == Family::OceanBaseMySql) {
+            add("表空间 ID", node.key);
+            QVariantMap encryption = fields;
+            if (!fields.value("encryptionId").toBool()) {
+                try {
+                    const auto info = read(db,
+                        "SELECT ENCRYPTIONALG,ENCRYPTED,STATUS FROM oceanbase.V$ENCRYPTED_TABLESPACES "
+                        "WHERE TABLESPACE_ID=?",cancel,{node.key},2);
+                    if (info.rows.size()==1 && !info.truncated && !info.cellTruncated) {
+                        encryption["encryption"] = info.rows.front().value(0);
+                        encryption["encrypted"] = info.rows.front().value(1);
+                        encryption["status"] = info.rows.front().value(2);
+                    }
+                } catch (const std::exception&) {
+                    if (cancel->load()) throw;
+                }
+            }
+            add("加密算法", encryption["encryption"]);
+            add("已完成加密", encryption["encrypted"]);
+            add("状态", encryption["status"]);
+            add("存储方式", "OceanBase 租户管理数据文件");
         } else if (family == Family::OceanBaseOracle) {
             add("加密", fields["encryption"]);
             add("默认压缩", fields["compression"]);
@@ -1008,7 +1139,9 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         target.advanced.initialSql.clear();
         const auto db = connectDatabase(target);
         const bool moveIndex = request.action == Action::MoveIndex;
-        const auto actionTarget = moveDatabase || moveIndex || request.action == Action::Create ? node : currentSpace(*db, target, node, cancel);
+        const bool byName = target.driver == DatabaseKind::OceanBase && node.kind == "tablespaces";
+        const auto actionTarget = moveDatabase || moveIndex || byName || request.action == Action::Create
+            ? node : currentSpace(*db, target, node, cancel);
         const auto sql = tablespaceSql(target, actionTarget, request);
         if (moveIndex) {
             const auto details = readIndexTablespaceSettings(*db, target, node, cancel);
@@ -1028,7 +1161,14 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
                 !details.settings.value("databaseTablespaces").toStringList().contains(request.name))
                 fail("索引段或目标表空间已变化，请重新选择。");
         }
-        if (moveDatabase) {
+        if (moveDatabase && target.driver == DatabaseKind::OceanBase) {
+            const auto details = readDatabaseTablespaceSettings(*db,target,node,cancel);
+            if (details.cancelled) fail("操作已停止");
+            if (!details.error.isEmpty()) fail(details.error);
+            if (details.settings.value("databaseIdentity").toString() != request.expectedDatabase ||
+                details.settings.value("databaseDefault").toString() != request.expectedDefault)
+                fail("数据库默认表空间已变化，请重新打开设置。");
+        } else if (moveDatabase) {
             const auto current = postgresDatabaseStorage(*db, node, cancel);
             if (current.value("databaseIdentity").toString() != request.expectedDatabase ||
                 current.value("databaseDefault").toString() != request.expectedDefault)

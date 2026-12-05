@@ -196,7 +196,8 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return driver == DatabaseKind::MySQL || driver == DatabaseKind::MariaDB ||
-        driver == DatabaseKind::TiDB || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+        driver == DatabaseKind::TiDB || driver == DatabaseKind::OceanBase ||
+        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
@@ -250,6 +251,32 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         }
         return QString::fromLatin1(QCryptographicHash::hash(input, QCryptographicHash::Sha256).toHex()) +
                '/' + QString::number(id);
+    }
+    if (driver == DatabaseKind::OceanBase) {
+        if (isSystemCatalogNode(driver,node) || node.database.isEmpty() || node.object.isEmpty())
+            return {};
+        const auto identity = database.executeBound(
+            "SELECT DISTINCT t.TENANT_ID,t.TENANT_NAME,UNIX_TIMESTAMP(t.CREATE_TIME),l.TABLE_ID,l.TABLET_ID "
+            "FROM oceanbase.DBA_OB_TENANTS t CROSS JOIN oceanbase.DBA_OB_TABLE_LOCATIONS l "
+            "WHERE t.TENANT_TYPE='USER' AND t.COMPATIBILITY_MODE='MYSQL' "
+            "AND BINARY l.DATABASE_NAME=? AND BINARY l.TABLE_NAME=? AND l.TABLE_TYPE='USER TABLE' "
+            "ORDER BY l.TABLET_ID",
+            {node.database,node.object}, {4096,1024*1024,1024}, cancel);
+        if (identity.rows.isEmpty() || identity.cancelled || identity.truncated ||
+            identity.cellTruncated || !identity.error.isEmpty()) return {};
+        const auto& first = identity.rows.front();
+        if (first.value(0).toULongLong() == 0 || first.value(1).toString().isEmpty() ||
+            first.value(2).toString().isEmpty() || first.value(3).toULongLong() == 0) return {};
+        QCryptographicHash fingerprint(QCryptographicHash::Sha256);
+        for (int column = 0; column < 4; ++column)
+            fingerprint.addData(first.value(column).toByteArray() + '\0');
+        for (const auto& row : identity.rows) {
+            for (int column = 0; column < 4; ++column)
+                if (row.value(column) != first.value(column)) return {};
+            if (row.value(4).toULongLong() == 0) return {};
+            fingerprint.addData(row.value(4).toByteArray() + '\0');
+        }
+        return QString::fromLatin1(fingerprint.result().toHex());
     }
     if (driver == DatabaseKind::Dameng) {
         if (isSystemCatalogNode(driver, node)) return {};
@@ -344,7 +371,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
     const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 ||
         (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind));
     if (profile.readOnly || cancel->load() ||
-        (kind != K::SQLite && kind != K::SQLServer && kind != K::MySQL && kind != K::MariaDB && kind != K::TiDB &&
+        (kind != K::SQLite && kind != K::SQLServer && kind != K::MySQL && kind != K::MariaDB && kind != K::TiDB && kind != K::OceanBase &&
          kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
         return {};
     try {
@@ -377,7 +404,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 return {};
             return QueryDataSource{"main", "main", row.value(1).toString(), relation->filter};
         }
-        if (kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB) {
+        if (kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB || kind == K::OceanBase) {
             QString db;
             if (owned) {
                 db = relation->names.first();

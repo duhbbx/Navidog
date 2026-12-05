@@ -1,5 +1,6 @@
 #include "navidog/mysql_accounts.hpp"
 #include "navidog/catalog.hpp"
+#include "navidog/tablespaces.hpp"
 #include <QRegularExpression>
 
 namespace navidog {
@@ -115,8 +116,16 @@ QString changeSql(DatabaseKind kind, const MySqlAccountChange &change,
             ? (preview ? "'[密码已隐藏]'" : passwordLiteral(change.password))
             : QString{};
     switch (change.action) {
-    case MySqlAccountAction::Create:
-        return "CREATE USER " + user + " IDENTIFIED BY " + password;
+    case MySqlAccountAction::Create: {
+        auto sql = "CREATE USER " + user + " IDENTIFIED BY " + password;
+        if (!change.defaultTablespace.isEmpty()) {
+            if (kind != DatabaseKind::OceanBase)
+                fail("当前连接不支持设置用户默认表空间。");
+            validateName(change.defaultTablespace, 64);
+            sql += " DEFAULT TABLESPACE " + quote(change.defaultTablespace);
+        }
+        return sql;
+    }
     case MySqlAccountAction::RenameHost:
         return "RENAME USER " + user + " TO " +
                account({change.key.user, change.newHost});
@@ -164,7 +173,8 @@ QStringList values(const QueryResult &result, int max, const QString &error) {
 } // namespace
 
 bool supportsMySqlAccountWorkbench(DatabaseKind kind) {
-    return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB;
+    return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+           kind == DatabaseKind::OceanBase;
 }
 
 QString mySqlAccountLabel(const MySqlAccountKey &key) {
@@ -176,6 +186,8 @@ MySqlAccountCatalog readMySqlAccountCatalog(Database &db, DatabaseKind kind,
     if (!supportsMySqlAccountWorkbench(kind))
         fail("当前连接不支持用户与权限工作台。");
     MySqlAccountCatalog catalog;
+    catalog.defaultTablespace = kind == DatabaseKind::OceanBase &&
+        supportsOceanBaseMySqlDefaultTablespace(db.serverVersion());
     const auto sql =
         kind == DatabaseKind::MariaDB
             ? "SELECT User,Host,JSON_VALUE(Priv,'$.plugin'),"
@@ -318,6 +330,10 @@ void applyMySqlAccountChange(Database &db, const ConnectionProfile &profile,
          change.action == MySqlAccountAction::Revoke) &&
         change.privilegesOn.scope == MySqlPrivilegeScope::Database)
         literalDatabase = partialRevokes(db, profile.driver, cancel);
+    if (!change.defaultTablespace.isEmpty() &&
+        (profile.driver != DatabaseKind::OceanBase ||
+         !supportsOceanBaseMySqlDefaultTablespace(db.serverVersion())))
+        fail("设置用户默认表空间需要 OceanBase MySQL 5.0.1 或更新版本。");
     const auto sql = changeSql(profile.driver, change, literalDatabase, false);
     const bool password = usesPassword(change.action);
     if (password || (profile.driver == DatabaseKind::MariaDB &&

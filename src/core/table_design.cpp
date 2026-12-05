@@ -500,6 +500,10 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             const bool indexCreate = createIndex.match(statement).hasMatch() && statement.contains(" ON "+table+" ");
             const bool indexDrop = statement.startsWith("DROP INDEX ") && statement.endsWith(suffix);
             // TiDB validates a multi-action ALTER against the pre-change schema.
+            if (k == K::OceanBase && statement.startsWith(prefix+"TABLESPACE ")) {
+                remaining << statement;
+                continue;
+            }
             if (k == K::TiDB && (indexCreate || indexDrop || statement.startsWith(prefix+"RENAME INDEX ") ||
                                  statement.startsWith(prefix+"DROP CONSTRAINT ") ||
                                  statement.startsWith(prefix+"ALTER CONSTRAINT ") ||
@@ -550,7 +554,13 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         }
         auto statements=tableChangeSql(p,before,after);if(statements.isEmpty()){result.definition=after;return result;}
         if(cancel->load()) {result.cancelled=true;return result;}
-        if(!db)db=connectDatabase(p);
+        if (!db) {
+            auto connection = p;
+            if (p.driver == K::OceanBase) connection.advanced.initialSql.clear();
+            db = connectDatabase(connection);
+        }
+        if (p.driver == K::OceanBase)
+            checked(*db,"SET SESSION foreign_key_checks=1",cancel);
         if (p.driver == K::TiDB) {
             const auto addedOrChanged = [&](TableObjectKind kind) {
                 return std::any_of(after.objects.cbegin(), after.objects.cend(), [&](const auto &object) {
@@ -573,9 +583,14 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                     fail("当前集群的 tidb_enable_check_constraint 已关闭，请先启用检查约束。");
             }
         }
-        if (p.driver == K::OceanBaseOracle && before.exists && primary(before) != primary(after, true) &&
-            QVersionNumber::fromString(db->serverVersion()).majorVersion() < 4)
-            fail("在已有表上新增、替换或删除主键需要 OceanBase 4.0 或更高版本。");
+        if (isOceanBase(p.driver) && before.exists && primary(before) != primary(after, true)) {
+            const auto version = db->serverVersion();
+            const auto mysqlVersion = compilerDistributedMySqlVersion(
+                p.driver, DatabaseVersion::Auto, DatabaseVersion::Unknown, version);
+            if (p.driver == K::OceanBase ? !mysqlVersion || !mysqlVersion->couldMeet(4,0)
+                                       : QVersionNumber::fromString(version).majorVersion() < 4)
+                fail("在已有表上新增、替换或删除主键需要 OceanBase 4.0 或更高版本。");
+        }
         if (usesSchemaOnlyJdbc(p.driver) || p.driver == K::DuckDb)
             applyQuerySchema(*db, p, after.node.schema, cancel);
         const bool rebuild=p.driver==K::SQLite && before.exists && requiresSqliteRebuild(before,after);

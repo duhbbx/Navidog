@@ -3,7 +3,7 @@
 #include "navidog/object_management.hpp"
 
 namespace navidog {
-enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle, YashanDb };
+enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle, YashanDb, OceanBaseMySql };
 enum class Db2TablespaceType { Regular, Large, UserTemporary };
 enum class IndexStorageKind { Index, Partition, Subpartition };
 enum class TablespaceAction {
@@ -48,8 +48,10 @@ struct Db2TableMoveResult {
 };
 
 constexpr bool supportsDatabaseTablespaceMove(DatabaseKind kind) {
-    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb;
+    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb ||
+           kind == DatabaseKind::OceanBase;
 }
+bool supportsOceanBaseMySqlDefaultTablespace(const QString& serverVersion);
 ConnectionProfile databaseTablespaceAdmin(ConnectionProfile, const CatalogNode&);
 CatalogObjectDetails readDatabaseTablespaceSettings(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 TablespaceFamily tablespaceFamily(DatabaseKind);

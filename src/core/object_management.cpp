@@ -1,5 +1,6 @@
 #include <QScopeGuard>
 #include "navidog/database_tools.hpp"
+#include "navidog/database_sql.hpp"
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/sqlserver_indexed_views.hpp"
@@ -211,7 +212,7 @@ QString compileMessages(Database& db, const ConnectionProfile& profile, const Ca
 void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profile,
                                     const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind != "materializedView") return;
-    if (profile.driver == K::MySQL) {
+    if (profile.driver == K::MySQL || profile.driver == K::OceanBase) {
         readSourceDefinition(db,profile,node,cancel);
         return;
     }
@@ -315,7 +316,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
         if (kind == "index") return {driver, M::SqlServerIndex};
     }
     if (kind == "view" || kind == "materializedView") {
-        if (driver == K::ClickHouse || (kind == "view" &&
+        if (driver == K::ClickHouse || driver == K::OceanBase || (kind == "view" &&
             (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::PolarDbMySql)))
             return {driver, M::QualifiedTable};
         if ((kind == "view" && usesOracleSql(driver)) ||
@@ -329,7 +330,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
         if (usesNativePostgres(driver) || driver == K::Oracle || driver == K::SQLite) return {driver, M::Column};
     }
     if (kind == "index") {
-        if (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::PolarDbMySql)
+        if (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::OceanBase || driver == K::PolarDbMySql)
             return {driver, M::MySqlIndex};
         if (usesNativePostgres(driver) || driver == K::Oracle) return {driver, M::Index};
     }
@@ -704,6 +705,7 @@ bool supportsObjectCompile(K driver, const QString& kind) {
     if(driver==K::Iris && (routine(kind) || kind=="trigger"))return true;
     if(driver==K::SapHana && kind=="procedure")return true;
     if (driver == K::Dameng && (kind == "view" || kind == "materializedView")) return true;
+    if (driver == K::OceanBase && kind == "view") return true;
     if(routine(kind) && driver==K::GaussDb)return true;
     if(routine(kind))driver=routineSqlKind(driver);
     if(kind=="trigger" && usesOracleTriggers(driver))return true;
@@ -722,6 +724,8 @@ QVector<CatalogObjectChange> materializedViewSettings(K driver) {
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
                 Change::SetMaterializedViewRewrite};
     if (driver == K::OceanBaseOracle)
+        return {Change::SetMaterializedViewParallel, Change::SetMaterializedViewNestedRefresh};
+    if (driver == K::OceanBase)
         return {Change::SetMaterializedViewParallel, Change::SetMaterializedViewNestedRefresh};
     if (driver == K::Oracle)
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
@@ -849,11 +853,11 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
             QStringList{"INDIVIDUAL", "INCONSISTENT", "CONSISTENT"}.contains(value))
             return prefix + " REFRESH " + value;
         if (change == Change::SetMaterializedViewParallel) {
-            if (value == "DEFAULT" && kind != K::OceanBaseOracle) return prefix + " PARALLEL";
+            if (value == "DEFAULT" && !isOceanBase(kind)) return prefix + " PARALLEL";
             static const QRegularExpression positive("^[1-9][0-9]{0,8}$");
             if (positive.match(value).hasMatch())
                 return prefix + (value == "1" ? QString(" NOPARALLEL") : " PARALLEL " + value);
-            fail(kind == K::OceanBaseOracle ? "请输入正整数，1 表示关闭并行。" :
+            fail(isOceanBase(kind) ? "请输入正整数，1 表示关闭并行。" :
                 "请输入正整数、1（关闭并行）或 DEFAULT。");
         }
         fail("请选择数据库支持的设置值");
@@ -863,6 +867,8 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (change == Change::Compile) {
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
+        if (original.driver == K::OceanBase && node.kind == "view")
+            return "ALTER VIEW " + viewQualifiedName(original,node) + " COMPILE";
         if(original.driver==K::Iris)fail("IRIS 类编译通过官方源码接口执行，没有对应的 ALTER COMPILE SQL");
         if(routine(node.kind) && (original.driver==K::SapHana || original.driver==K::SunDb || original.driver==K::Oscar || original.driver==K::XuguDb))return vendorRoutineCompileSql(original,node);
         if(routine(node.kind) && usesGaussRoutines(original.driver))
@@ -1105,10 +1111,11 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         if (node.kind == "database" || node.kind == "schema") {
             if (profile.driver != K::SQLite) addRow(details, read(db, definitionSql(profile, node), cancel, 2));
-            if (node.kind == "database" && supportsDatabaseTablespaceMove(profile.driver)) {
+            if (node.kind == "database" && supportsDatabaseTablespaceMove(profile.driver) &&
+                (profile.driver != K::OceanBase || supportsOceanBaseMySqlDefaultTablespace(db.serverVersion()))) {
                 const auto storage = readDatabaseTablespaceSettings(db, profile, node, cancel);
                 details.settings = storage.settings;
-                if (storage.error.isEmpty()) add(props, "默认表空间", storage.settings.value("databaseDefault").toString());
+                if (storage.error.isEmpty()) add(props, "默认表空间", storage.settings.value("databaseDefault").toString().isEmpty() ? QString("继承租户设置") : storage.settings.value("databaseDefault").toString());
                 else details.warning = storage.error;
                 details.cancelled = storage.cancelled;
             }
@@ -1316,8 +1323,12 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         const bool damengCascade = profile.driver == K::Dameng && change == Change::DropCascade &&
             (node.kind == "table" || node.kind == "view");
         const bool heatWaveRefresh = profile.driver == K::MySQL && change == Change::RefreshMaterializedView;
-        const bool tiDbRename = profile.driver == K::TiDB && change == Change::Rename;
-        if (damengCascade || heatWaveRefresh || tiDbRename) targetProfile.advanced.initialSql.clear();
+        const bool checkedViewRename = (profile.driver == K::TiDB || profile.driver == K::OceanBase) &&
+            node.kind == "view" && change == Change::Rename;
+        const bool oceanBaseRefresh = profile.driver == K::OceanBase && change == Change::RefreshMaterializedView;
+        if (oceanBaseRefresh) targetProfile.database = node.database;
+        if (damengCascade || heatWaveRefresh || checkedViewRename || oceanBaseRefresh ||
+            (profile.driver == K::TiDB && change == Change::Rename)) targetProfile.advanced.initialSql.clear();
         auto db = connectDatabase(targetProfile);
         if (damengCascade) prepareDamengCascade(*db, cancel);
         if (isCqlRelation(profile.driver, node)) {
@@ -1368,12 +1379,23 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                     fail("对象已不再是序列，请刷新目录。");
             }
         }
-        if (tiDbRename && node.kind == "view") {
-            const auto current = read(*db, "SHOW CREATE VIEW " + viewQualifiedName(profile, node), cancel);
-            if (current.rows.size() != 1 || current.rows.front().value(1).toString().isEmpty())
-                fail("对象已不再是视图，请刷新目录。");
+        if (checkedViewRename || (profile.driver == K::OceanBase && node.kind == "view" && change == Change::Compile))
+            readSourceDefinition(*db,profile,node,cancel);
+        if (profile.driver == K::OceanBase && node.kind == "view" && change == Change::Compile) {
+            const auto version = compilerDistributedMySqlVersion(profile.driver,DatabaseVersion::Auto,
+                                               DatabaseVersion::Unknown,db->serverVersion());
+            if (!version || !version->couldMeet(5,0,1))
+                fail("OceanBase MySQL 独立编译视图需要 5.0.1 或更高版本。");
         }
         verifyRoutineIdentity(*db, profile, node, cancel);
+        if (profile.driver == K::OceanBase && node.kind == "materializedView" &&
+            (change == Change::SetMaterializedViewParallel || change == Change::SetMaterializedViewNestedRefresh ||
+             change == Change::Rename)) {
+            const auto version = compilerDistributedMySqlVersion(profile.driver,DatabaseVersion::Auto,
+                                               DatabaseVersion::Unknown,db->serverVersion());
+            if (!version || !version->couldMeet(4,4,2))
+                fail("修改 OceanBase MySQL 物化视图属性或名称需要 4.4.2 或更高版本。");
+        }
         verifyMaterializedViewIdentity(*db, profile, node, cancel);
         if (change == Change::Rename && profile.driver == K::ClickHouse && node.kind == "view") {
             // Enforce both dependency checks in the DDL session, including ordinary dependent views.

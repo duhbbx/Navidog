@@ -39,7 +39,7 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
             return "只能删除空表空间。MySQL 会移除关联的数据文件。";
         if (family == Family::Oracle)
             return "只能删除空表空间。由 Oracle 管理的关联文件可能同时被删除。";
-        if (family == Family::OceanBaseOracle)
+        if (family == Family::OceanBaseOracle || family == Family::OceanBaseMySql)
             return "只能删除没有对象的逻辑表空间。物理存储由 OceanBase 管理。";
         if (family == Family::Dameng)
             return "只能删除空表空间。达梦会同时移除该表空间的数据文件。";
@@ -54,7 +54,7 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         }
         return "请填写 PostgreSQL 服务器上已存在的空目录，该目录应由数据库服务账户拥有。";
     }
-    if (action == Action::Create && family == Family::OceanBaseOracle)
+    if (action == Action::Create && (family == Family::OceanBaseOracle || family == Family::OceanBaseMySql))
         return "创建当前租户的逻辑表空间。物理存储由 OceanBase 管理。";
     if (action == Action::Create && family == Family::Oracle)
         return temporary
@@ -118,9 +118,12 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     if (!target || !navidog::tablespaceActions(*target, node).contains(action))
         return;
     const auto family = navidog::tablespaceFamily(target->driver);
+    const bool byName = family == Family::OceanBaseMySql && node.kind == "tablespaces";
     const bool moveDatabase = action == Action::SetDatabaseDefault && node.kind == "database";
+    const bool oceanBaseDefault = moveDatabase && family == Family::OceanBaseMySql;
     const bool moveIndex = action == Action::MoveIndex;
-    const auto title = moveDatabase ? QString("迁移数据库表空间") : navidog::tablespaceActionName(action);
+    const auto title = oceanBaseDefault ? QString("设置数据库默认表空间") :
+        moveDatabase ? QString("迁移数据库表空间") : navidog::tablespaceActionName(action);
     const auto targetName = moveDatabase ? node.database : moveIndex ? node.name : node.object;
     const auto context = targetName.isEmpty() ? target->name : target->name + " / " + targetName;
     const bool create = action == Action::Create;
@@ -149,8 +152,10 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         fields->addRow(label, box);
         return box;
     };
-    auto* name = create || action == Action::Rename
-        ? input(create ? "表空间名称" : "新名称", "tablespaceName", node.object) : nullptr;
+    auto* name = create || byName || oceanBaseDefault || action == Action::Rename
+        ? input(create || byName || oceanBaseDefault ? "表空间名称" : "新名称", "tablespaceName",
+                byName || oceanBaseDefault ? QString{} : node.object) : nullptr;
+    if (oceanBaseDefault) name->setPlaceholderText("留空继承租户默认表空间");
     auto* owner = (create && family == Family::PostgreSql) || action == Action::SetOwner
         ? input("所有者", "tablespaceOwner", node.tableProperties.value("owner").toString()) : nullptr;
     if (owner && create) owner->setPlaceholderText("当前角色");
@@ -166,17 +171,19 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         bigfile->setObjectName("tablespaceBigfile");
         fields->addRow("大文件模式", bigfile);
     }
-    auto* location = (create && family != Family::Db2 && family != Family::OceanBaseOracle) || action == Action::AddFile
+    auto* location = (create && family != Family::Db2 && family != Family::OceanBaseOracle && family != Family::OceanBaseMySql) || action == Action::AddFile
         ? input(family == Family::PostgreSql ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
     auto* newFilePath = renameFile ? input("新服务器路径", "tablespaceNewFilePath") : nullptr;
     if (location && family == Family::Oracle) location->setPlaceholderText("可由 Oracle 管理");
-    auto* encryption = family == Family::OceanBaseOracle && (create || action == Action::Encrypt)
+    auto* encryption = (family == Family::OceanBaseOracle || family == Family::OceanBaseMySql) &&
+        (create || action == Action::Encrypt)
         ? new ui::Select(form) : nullptr;
     if (encryption) {
         encryption->setObjectName("tablespaceEncryption");
         if (create) encryption->addItem("不加密", QString{});
-        for (const auto& algorithm : QStringList{"AES-256", "AES-128", "AES-192", "SM4-CBC"})
-            encryption->addItem(algorithm, algorithm);
+        auto algorithms = QStringList{"AES-256", "AES-128", "AES-192", "SM4-CBC"};
+        if (family == Family::OceanBaseMySql) algorithms << "AES-256-GCM" << "AES-128-GCM" << "AES-192-GCM" << "SM4-GCM";
+        for (const auto& algorithm : algorithms) encryption->addItem(algorithm,algorithm);
         fields->addRow("加密算法", encryption);
     }
     auto* relative = create && target->driver == navidog::DatabaseKind::OpenGauss
@@ -219,7 +226,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         segment->setEnabled(false);
         fields->addRow("索引段", segment);
     }
-    auto* destination = moveDatabase || moveIndex ? new ui::Select(form) : nullptr;
+    auto* destination = (moveDatabase && !oceanBaseDefault) || moveIndex ? new ui::Select(form) : nullptr;
     if (destination) {
         destination->setObjectName(moveIndex ? "oracleIndexTablespaceTarget" : "databaseDefaultTablespaceTarget");
         destination->addItem("正在读取表空间…");
@@ -350,7 +357,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
                 (!autoExtendSize || qint64(request.sizeMiB) * 1048576 != node.tableProperties.value("autoExtendBytes").toLongLong()) &&
                 (!setLogging || request.enableSetting != oldLogging);
             apply->setEnabled(changed && growthChanged && (!confirmation ||
-                request.confirmation == (dropFile ? request.location : node.object)));
+                request.confirmation == (dropFile ? request.location : byName ? request.name : node.object)));
         } catch (const std::exception& error) {
             preview->clear();
             preview->setPlaceholderText(QString::fromUtf8(error.what()));
@@ -463,7 +470,10 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             if (defaultSpace) {
                 request.expectedDefault = result.settings.value("databaseDefault").toString();
                 request.expectedDatabase = result.settings.value("databaseIdentity").toString();
-                defaultSpace->setText(request.expectedDefault.isEmpty() ? "无法读取" : request.expectedDefault);
+                defaultSpace->setText(request.expectedDefault.isEmpty()
+                    ? (oceanBaseDefault && !request.expectedDatabase.isEmpty() ? "继承租户默认表空间" : "无法读取")
+                    : request.expectedDefault);
+                if (oceanBaseDefault && !request.expectedDatabase.isEmpty()) name->setText(request.expectedDefault);
                 if (destination) {
                     const auto spaces = result.settings.value("databaseTablespaces").toStringList();
                     const QSignalBlocker block(destination);
