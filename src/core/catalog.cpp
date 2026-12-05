@@ -948,6 +948,13 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SELECT pg_catalog.pg_get_viewdef(c.oid, true) FROM pg_catalog.pg_class c "
            "JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE c.relkind='m' AND s.nspname=" +
            sqlLiteral(n.schema, p) + " AND c.relname=" + sqlLiteral(n.object, p);
+  if (p.driver==DatabaseKind::CockroachDb) {
+    if (n.kind=="table" || n.kind=="materializedView")
+      return "SELECT create_statement FROM [SHOW CREATE " + qualified(p,n) + "]";
+    if (n.kind=="database")
+      return "SELECT database_name, owner, primary_region, regions, survival_goal FROM [SHOW DATABASES] "
+             "WHERE database_name=" + sqlLiteral(n.database,p);
+  }
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
   if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver) ||
       p.driver == DatabaseKind::OpenGauss)
@@ -1181,7 +1188,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
     return out;
   }
-  if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver) ||
+  const bool cockroachRoutine=p.driver==DatabaseKind::CockroachDb &&
+      (isRoutineObject(n.kind) || n.kind=="functions" || n.kind=="procedures" || n.kind=="parameters");
+  if ((usesExtendedCatalog(p.driver) && !cockroachRoutine) || isMongoFamily(p.driver) ||
       (p.driver == DatabaseKind::OpenGauss && n.kind == "constraints"))
     return loadExtendedCatalog(db,p,n,cancel);
   if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)

@@ -339,6 +339,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             }
         } else {
             const auto sql = kind == DatabaseKind::ClickHouse ? QString("SELECT name FROM system.databases ORDER BY name") :
+                kind==DatabaseKind::CockroachDb ? QString("SELECT database_name FROM [SHOW DATABASES] ORDER BY 1") :
                 schemaLayer ? QString("SELECT datname FROM pg_catalog.pg_database ORDER BY datname") : QString("SHOW DATABASES");
             for (const auto& row : rows(sql)) add("database", row.value(0).toString());
         }
@@ -349,7 +350,12 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         add("tables", "表");
         add("views", "视图");
         if(supportsCrossDatabaseTriggers(kind))add("triggers","触发器");
-        if (kind == DatabaseKind::ClickHouse) add("materializedViews", "物化视图");
+        if (kind == DatabaseKind::ClickHouse || kind == DatabaseKind::CockroachDb)
+            add("materializedViews", "物化视图");
+        if (kind==DatabaseKind::CockroachDb) {
+            add("functions","函数");
+            add("procedures","存储过程");
+        }
     } else if (node == "materializedViews" && kind == DatabaseKind::ClickHouse) {
         const auto database = literal(scopeName(profile, parent), kind);
         const auto select = "SELECT name, toString(uuid), comment, ";
@@ -365,6 +371,19 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             auto& view = result.nodes.last();
             view.key = uuid == "00000000-0000-0000-0000-000000000000" ? QString{} : uuid;
             view.tableProperties["scheduledRefresh"] = scheduled;
+        }
+    } else if (kind==DatabaseKind::CockroachDb &&
+               (node=="tables" || node=="views" || node=="materializedViews")) {
+        const auto type = node=="tables" ? "table" : node=="views" ? "view" : "materialized view";
+        const auto target = node=="materializedViews" ? "materializedView" : type;
+        for (const auto& row : rows("SELECT t.table_name,c.oid::text,obj_description(c.oid,'pg_class') "
+                "FROM [SHOW TABLES] t JOIN pg_catalog.pg_namespace s ON s.nspname=t.schema_name "
+                "JOIN pg_catalog.pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name "
+                "WHERE t.schema_name=" + literal(parent.schema,kind) + " AND t.type=" + literal(type,kind) +
+                " ORDER BY t.table_name")) {
+            const auto before=result.nodes.size();
+            add(target,row.value(0).toString(),{},true,row.value(2).toString());
+            if (result.nodes.size()>before) result.nodes.last().key=row.value(1).toString();
         }
     } else if ((node == "tables" || node == "views") && kind == DatabaseKind::ClickHouse) {
         const bool views = node == "views";

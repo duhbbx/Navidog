@@ -276,8 +276,8 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (withData)
-        return kind == K::SQLServer || usesUpstreamPostgres(kind) || (schema ? kind == K::Oracle : kind == K::SQLite || isMySqlFamily(kind));
-    return kind == K::SQLServer || usesUpstreamPostgres(kind) ||
+        return kind == K::SQLServer || usesTypedPgwireValues(kind) || (schema ? kind == K::Oracle : kind == K::SQLite || isMySqlFamily(kind));
+    return kind == K::SQLServer || usesTypedPgwireValues(kind) ||
            (schema ? kind == K::Oracle || kind == K::Dameng || kind == K::DuckDb || kind == K::Db2 || isCqlFamily(kind)
                    : kind == K::SQLite || kind == K::Firebird || kind == K::ClickHouse || isMySqlFamily(kind));
 }

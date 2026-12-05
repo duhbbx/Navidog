@@ -4,6 +4,8 @@
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/postgres_routine.hpp"
 #include "navidog/timescale_design.hpp"
+#include "navidog/cockroach_schema_export.hpp"
+#include "navidog/cockroach_materialized_view.hpp"
 #include "navidog/dameng_schema_export.hpp"
 #include "navidog/jdbc_routine_call.hpp"
 #include "navidog/mysql_accounts.hpp"
@@ -204,6 +206,60 @@ public:
     }
     QStringList tables() override { return {}; }
     QString serverVersion() override { return version; }
+};
+
+class CockroachOperationsCatalog final : public Database {
+public:
+    QStringList statements;
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "CockroachDB CCL v26.2.1"; }
+    QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel) override {
+        return executeBound(sql,{},limits,cancel);
+    }
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>&,QueryLimits,const Cancellation&) override {
+        statements << sql;
+        if (sql.startsWith("BEGIN") || sql.startsWith("SET autocommit_before_ddl") ||
+            sql=="ROLLBACK" || sql=="COMMIT") return {};
+        if (sql=="SELECT current_database()") return mockRows({{"metrics"}});
+        if (sql.contains("[SHOW CREATE DATABASE")) return mockRows({{"CREATE DATABASE metrics"}});
+        if (sql.contains("crdb_internal.create_schema_statements")) return mockRows({{"CREATE SCHEMA series"}});
+        if (sql.contains("crdb_internal.create_type_statements") || sql.contains("create_function_statements") ||
+            sql.contains("create_procedure_statements") || sql.contains("pg_catalog.pg_depend")) return {};
+        if (sql.contains("SELECT descriptor_id,schema_name,descriptor_name,descriptor_type")) {
+            const QVector<QVariant> table{192,"series","samples","table",
+                "CREATE TABLE series.samples (id INT PRIMARY KEY, value DECIMAL, parent INT)",
+                R"sql(["ALTER TABLE series.samples ADD CONSTRAINT ref FOREIGN KEY (parent) REFERENCES series.samples(id)"])sql",
+                R"sql(["ALTER TABLE series.samples VALIDATE CONSTRAINT ref"])sql","[]"};
+            if (sql.contains("descriptor_name=$2")) return mockRows({table});
+            return mockRows({{191,"series","rollup","view",
+                "CREATE MATERIALIZED VIEW series.rollup AS SELECT count(*) FROM series.samples","[]","[]","[]"},table});
+        }
+        if (sql.contains("backward_dependencies")) return mockRows({{191,192}});
+        if (sql.contains("identity_generation='ALWAYS'")) return {};
+        if (sql.contains("[SHOW COLUMNS FROM")) return mockRows({{"id"},{"value"},{"parent"}});
+        if (sql.contains("[SHOW INDEXES FROM")) return mockRows({{"id","ASC"}});
+        if (sql.startsWith("SELECT \"id\", \"value\", \"parent\"")) {
+            auto result=mockRows({{1,"10000000000000000001.25",QVariant{}}});
+            result.columns={"id","value","parent"};
+            result.columnTypes={"BIGINT","NUMERIC","BIGINT"};
+            return result;
+        }
+        if (sql.contains("[SHOW TRIGGERS FROM")) return {};
+        if (sql.startsWith("CREATE TABLE \"series\".\"copies\"") || sql.startsWith("ALTER TABLE \"series\".\"copies\""))
+            return {};
+        if (sql.startsWith("INSERT INTO \"series\".\"copies\"")) {
+            QueryResult result;
+            result.affectedRows=2;
+            return result;
+        }
+        if (sql.startsWith("SELECT current_database(),c.oid::text")) return mockRows({{"metrics","191","root","rollup"}});
+        if (sql=="SELECT create_statement FROM [SHOW CREATE \"series\".\"rollup\"]") {
+            return mockRows({{"CREATE MATERIALIZED VIEW series.rollup AS SELECT count(*) FROM series.samples"}});
+        }
+        if (sql.startsWith("SELECT pg_get_indexdef")) return {};
+        if (sql.startsWith("SELECT a.attname,col_description")) return mockRows({{"count",QVariant{}}});
+        throw std::runtime_error(("Unexpected offline CockroachDB query: "+sql).toStdString());
+    }
 };
 
 class TimescaleOperationsCatalog final : public Database {
@@ -501,6 +557,79 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void cockroachLogicalDumpOrdersDataAndDependencies() {
+        CockroachOperationsCatalog fixture;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::CockroachDb;
+        profile.database="metrics";
+        CatalogNode scope;
+        scope.kind="database";
+        scope.name=scope.database=profile.database;
+        QBuffer output;
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        const TaskContext task{cancellation(),{}};
+        writeCockroachSchemaSql(fixture,profile,scope,output,task,true);
+        const auto script=output.data();
+        QVERIFY(script.indexOf("CREATE TABLE series.samples")>=0);
+        QVERIFY(script.indexOf("INSERT INTO")>script.indexOf("CREATE TABLE series.samples"));
+        QVERIFY(script.indexOf("CREATE MATERIALIZED VIEW")>script.indexOf("INSERT INTO"));
+        QVERIFY(script.indexOf("VALIDATE CONSTRAINT")>script.indexOf("ADD CONSTRAINT"));
+        QVERIFY(script.contains("10000000000000000001.25"));
+        QVERIFY(!script.contains("OVERRIDING SYSTEM VALUE"));
+        QCOMPARE(fixture.statements.last(),QString("ROLLBACK"));
+        QVERIFY(baseNodeActions("database",true,profile.driver).contains(NodeAction::DropCascade));
+        QVERIFY(baseNodeActions("schema",true,profile.driver).contains(NodeAction::DatabaseConsole));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"metrics",true),QString("DROP DATABASE \"metrics\" CASCADE;"));
+    }
+    void cockroachCopyRetargetsSelfReferencesAndPreservesKey() {
+        CockroachOperationsCatalog fixture;
+        CatalogNode source;
+        source.kind="table";
+        source.database="metrics";
+        source.schema="series";
+        source.object=source.name="samples";
+        QCOMPARE(copyCockroachTable(fixture,source,"copies",{cancellation(),{}},true),2);
+        QVERIFY(fixture.statements.join('\n').contains(
+            R"sql(ALTER TABLE "series"."copies" ADD CONSTRAINT ref FOREIGN KEY (parent) REFERENCES "series"."copies"(id))sql"));
+        QCOMPARE(fixture.statements.last(),QString("COMMIT"));
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::CockroachDb;
+        profile.database=source.database;
+        auto before=TableDefinition{};
+        before.node=source;
+        before.exists=true;
+        before.primaryKeyName="main_key";
+        before.columns={{.originalName="id",.name="id",.type="BIGINT",.nullable=false,.primaryKey=1}};
+        auto after=before;
+        after.columns.front().primaryKey=0;
+        const auto ddl=tableChangeSql(profile,before,after);
+        QCOMPARE(ddl.size(),1);
+        QVERIFY(ddl.front().contains("NOT VISIBLE NOT NULL DEFAULT unique_rowid()"));
+        QVERIFY(ddl.front().contains(R"sql(DROP CONSTRAINT "main_key", ADD CONSTRAINT "main_key" PRIMARY KEY)sql"));
+    }
+    void cockroachMaterializedViewAndTriggerActionsAreNative() {
+        CockroachOperationsCatalog fixture;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::CockroachDb;
+        profile.database="metrics";
+        CatalogNode node;
+        node.kind="materializedView";
+        node.database="metrics";
+        node.schema="series";
+        node.name=node.object="rollup";
+        node.key="191";
+        const auto definition=readSourceDefinition(fixture,profile,node,cancellation());
+        QVERIFY(definition.sql.startsWith("CREATE MATERIALIZED VIEW"));
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::EditSource));
+        QCOMPARE(materializedViewRefreshSql(profile,node),QString("REFRESH MATERIALIZED VIEW \"series\".\"rollup\""));
+        QVERIFY(sourceDropSql(profile,node).startsWith("DROP MATERIALIZED VIEW"));
+        node.kind="trigger";
+        node.name=node.object="on_write";
+        node.key="samples";
+        const auto sql=catalogObjectChangeSql(profile,node,CatalogObjectChange::DisableTrigger);
+        QCOMPARE(sql,QString("ALTER TABLE \"series\".\"samples\" DISABLE TRIGGER \"on_write\""));
+    }
+
     void timescaleHypertableDesignAndCopyRetainNativeDimensions() {
         TimescaleOperationsCatalog fixture;
         ConnectionProfile profile;

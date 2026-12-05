@@ -200,10 +200,30 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return isMySqlFamily(driver) || usesUpstreamPostgres(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isMySqlFamily(driver) || usesTypedPgwireValues(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver == DatabaseKind::CockroachDb) {
+        if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
+            isSystemCatalogNode(driver,node)) return {};
+        const auto result=database.executeBound(
+            "SELECT d.oid::text,n.oid::text,c.oid::text "
+            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "JOIN pg_catalog.pg_database d ON d.datname=current_database() "
+            "WHERE d.datname=$1 AND n.nspname=$2 AND c.relname=$3 AND c.relkind='r' AND c.relpersistence='p'",
+            {node.database,node.schema,node.object},{2,8192,1024},cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
+            result.rows.size()!=1 || result.rows.front().size()!=3) return {};
+        QStringList verified;
+        for (const auto& column:result.rows.front()) {
+            bool ok=false;
+            const auto id=column.toUInt(&ok);
+            if (!ok || id==0) return {};
+            verified << QString::number(id);
+        }
+        return verified.join('/');
+    }
     if (usesUpstreamPostgres(driver)) {
         if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
             isSystemCatalogNode(driver,node)) return {};
@@ -455,7 +475,7 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     }
     const auto identity = queryEditTableIdentity(db, node, cancel, profile.driver);
     if (identity.isEmpty()) return {};
-    if (usesUpstreamPostgres(profile.driver)) {
+    if (usesTypedPgwireValues(profile.driver)) {
         const auto oid = identity.section('/', 2, 2).toUInt();
         if (snapshot.columnTableOids.size() != snapshot.columns.size() || snapshot.columnTableOids.isEmpty() ||
             std::any_of(snapshot.columnTableOids.cbegin(), snapshot.columnTableOids.cend(),
@@ -481,7 +501,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
     using K = DatabaseKind;
     const auto kind = profile.driver;
     const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 ||
-        (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind) && kind != K::SQLServer && !usesUpstreamPostgres(kind));
+        (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind) && kind != K::SQLServer && !usesTypedPgwireValues(kind));
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && !isMySqlFamily(kind) &&
          kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
@@ -595,7 +615,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                                row.value(2).toString(), relation->filter};
         if (source.database.isEmpty() || source.schema.isEmpty() || source.object.isEmpty())
             return {};
-        if ((kind==K::SQLServer || usesUpstreamPostgres(kind)) && snapshot) {
+        if ((kind==K::SQLServer || usesTypedPgwireValues(kind)) && snapshot) {
             try {
                 source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
             } catch (const std::exception&) {

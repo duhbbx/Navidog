@@ -114,7 +114,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (isRoutineObject(routineKind) && supportsSourceDesign(driver,routineKind)) {
         if (!isRoutineObject(kind)) return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
         QVector<A> actions{A::EditSource,A::CallSource};
-        if(debugCapabilities(driver).backend!=DebugBackend::None || supportsAssistedRoutineDebug(driver))actions<<A::DebugSource;
+        if(debugCapabilities(driver).backend!=DebugBackend::None || supportsAssistedRoutineDebug(driver) || driver==DatabaseKind::CockroachDb)actions<<A::DebugSource;
         if(supportsObjectCompile(driver,kind))actions<<A::CompileObject;
         actions<<A::NewSource<<A::DropSource;
         if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;
@@ -140,7 +140,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
-        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || usesUpstreamPostgres(driver)) actions << A::EditSource;
+        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || driver == DatabaseKind::CockroachDb || usesUpstreamPostgres(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
         if (!materializedViewSettings(driver).isEmpty()) actions << A::EditMaterializedViewSettings;
@@ -277,7 +277,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="index") return {A::Definition,A::ObjectProperties,A::MongoDropIndex,A::Separator,A::CopyName};
         return {A::CopyName};
     }
-    if(usesExtendedCatalog(driver) || driver==DatabaseKind::OpenGauss) {
+    if((usesExtendedCatalog(driver) && driver != DatabaseKind::CockroachDb) || driver==DatabaseKind::OpenGauss) {
         const bool tableDesigner = hasExtendedTableDesigner(driver);
         if(kind=="database" || kind=="schema") {
             QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,A::Separator};
@@ -353,7 +353,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="database" && supportsDatabaseTablespaceMove(driver))a<<A::SetDatabaseTablespace;
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(supportsNamespace(driver,NamespaceKind::Schema))a<<A::NewSchema;
-        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && !usesUpstreamPostgres(driver))))
+        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && driver!=DatabaseKind::CockroachDb && !usesUpstreamPostgres(driver))))
             a<<A::DropNamespace;
         if(supportsObjectCascade(driver,kind))a<<A::DropCascade;
         a<<A::NamespaceProperties;
@@ -379,6 +379,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return details(actions);
     }
     if(QStringList{"columns","indexes","foreignKeys","checks","triggers"}.contains(kind))return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
+    if(kind=="constraints" && driver==DatabaseKind::CockroachDb)return {A::Refresh,A::CopyName};
     if(kind=="primaryKey")return details({A::EditTableChild,A::DeleteTableChild,A::Separator,A::Refresh,A::CopyName});
     if(QStringList{"column","index","foreignKey","check","trigger"}.contains(kind)){
         QVector<A> a={A::EditTableChild,A::NewTableChild,A::DeleteTableChild};

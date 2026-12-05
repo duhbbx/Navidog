@@ -1,5 +1,6 @@
 #include "navidog/postgres_routine.hpp"
 #include "navidog/postgres_materialized_view.hpp"
+#include "navidog/cockroach_materialized_view.hpp"
 #include "navidog/timescale_design.hpp"
 #include "navidog/package_members.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
@@ -194,7 +195,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
-        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb;
+        kind==K::TimescaleDb || kind==K::CockroachDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -391,7 +392,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     if(isPackageObject(definition.node.kind))fail("请选择包中具体的函数或过程编写调用 SQL");
     if((original.driver==K::H2 || original.driver==K::H2Legacy) && definition.creationContext.value("overloads").toInt()>1)
         fail("此 H2 ALIAS 含多个 Java 重载，请按定义选择参数个数后手动编写调用");
-    if (usesUpstreamPostgres(original.driver) && definition.creationContext.contains("pgCallOverloaded"))
+    if (usesTypedPgwireValues(original.driver) && definition.creationContext.contains("pgCallOverloaded"))
         return postgresRoutineCallSql(definition);
     if (original.driver==K::SQLServer && definition.creationContext.contains("sqlServerModuleType"))
         return sqlServerRoutineCallSql(definition,{});
@@ -427,6 +428,8 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?ivorySqlRoutineTarget(n,n.tableProperties.value("ivoryCaseSwitch",true).toBool()):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
+    if (original.driver==K::CockroachDb && node.kind=="materializedView")
+        return readCockroachMaterializedView(db,original,node,cancel);
     if (usesUpstreamPostgres(original.driver) && node.kind=="materializedView") {
         if (original.driver==K::TimescaleDb) {
             if (auto aggregate=readTimescaleContinuousAggregate(db,node,cancel)) return *aggregate;
@@ -588,7 +591,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             ? "CREATE INCREMENTAL MATERIALIZED VIEW " : "CREATE MATERIALIZED VIEW ") + qualified(p, node) + " AS\n" + out.sql;
     }
     if(node.kind=="view"){const auto identity=target(out.sql.toUtf8(),p.driver);if(identity.kind!="view")fail("此对象不是普通视图，请使用对应的专用操作");}
-    if (isRoutineObject(node.kind) && usesUpstreamPostgres(original.driver)) {
+    if (isRoutineObject(node.kind) && usesTypedPgwireValues(original.driver)) {
         readPostgresRoutineCall(db,original,out,cancel);
         return out;
     }
@@ -673,6 +676,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
+        const bool cockroachView = node.kind == "materializedView" && p.driver==K::CockroachDb;
         const bool postgresMaterializedView = node.kind == "materializedView" && usesUpstreamPostgres(p.driver);
         const bool clickHouseMaterializedView = node.kind == "materializedView" && p.driver == K::ClickHouse;
         const bool heatWaveView = node.kind == "materializedView" && usesStandardMySqlDialect(p.driver);
@@ -690,7 +694,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(isSourceRelation(node.kind) && before.exists && (before.node.kind!=node.kind || before.node.object!=node.object ||
             before.node.database!=node.database || before.node.schema!=node.schema))
             fail("编辑目标与原对象不一致，请重新打开对象；重命名请使用导航菜单");
-        if(!remove && before.exists && node.kind=="materializedView" && !clickHouseMaterializedView && !heatWaveView && !postgresMaterializedView)
+        if(!remove && before.exists && node.kind=="materializedView" && !clickHouseMaterializedView && !heatWaveView && !postgresMaterializedView && !cockroachView)
             fail("修改物化视图定义请先生成专用迁移 SQL");
         QString statement;if(!remove){if(sql.contains(QChar(0)))fail("对象定义包含空字符");const auto bytes=sql.toUtf8();if(bytes.size()>4*1024*1024)fail("定义超过 4 MB");
             const auto span=definitionSpan(bytes,p.driver);
@@ -703,7 +707,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (clickHouseMaterializedView && before.exists)
                 statement = clickHouseMaterializedViewAlterSql(p, node, QString::fromUtf8(definition), before.sql);
             else
-                statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !postgresMaterializedView && !replaceTdSqlView && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView);
+                statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView);
         }
         if(node.kind=="view" && before.exists && !remove)statement=viewAlterStatement(original,statement,before.sql);
         if(original.driver==K::YugabyteDb && before.exists && !remove && isRoutineObject(node.kind) && pgParameterDeclarations(statement)!=pgParameterDeclarations(before.sql))
@@ -715,8 +719,15 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (!node.database.isEmpty()) connection.database = node.database;
             connection.advanced.initialSql.clear();
         }
-        if (postgresMaterializedView && !node.database.isEmpty()) connection.database = node.database;
+        if ((postgresMaterializedView || p.driver==K::CockroachDb) && !node.database.isEmpty())
+            connection.database = node.database;
+        if (p.driver==K::CockroachDb) {
+            if (isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象。");
+            connection.advanced.initialSql.clear();
+        }
         db=connectDatabase(connection);
+        if (cockroachView && before.exists && !remove)
+            return replaceCockroachMaterializedView(*db,connection,before,statement,cancel);
         if (postgresMaterializedView && before.exists && !remove)
             return replacePostgresMaterializedView(*db,original,before,node,statement,cancel);
         if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
@@ -758,7 +769,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         };
         if(original.driver==K::CockroachDb)checked(*db,"SET autocommit_before_ddl=false",cancel);
         if(p.driver==K::SQLite){checked(*db,"BEGIN IMMEDIATE",cancel);transaction=true;}
-        else if((usesNativePostgres(p.driver) && original.driver!=K::YugabyteDb) || p.driver==K::SQLServer ||
+        else if((usesNativePostgres(p.driver) && original.driver!=K::YugabyteDb && !cockroachView) || p.driver==K::SQLServer ||
                 (node.kind=="view" && (usesPostgresCompatibleSql(p.driver) || p.driver==K::DuckDb || p.driver==K::Db2 ||
                     p.driver==K::Firebird) && original.driver!=K::YugabyteDb)) {
             transact(TransactionAction::Begin,cancel);transaction=true;

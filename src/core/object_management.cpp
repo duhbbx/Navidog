@@ -1,6 +1,7 @@
 #include "navidog/postgres_routine.hpp"
 #include "navidog/postgres_materialized_view.hpp"
 #include "navidog/timescale_design.hpp"
+#include "navidog/cockroach_materialized_view.hpp"
 #include <QScopeGuard>
 #include "navidog/database_tools.hpp"
 #include "navidog/database_sql.hpp"
@@ -749,7 +750,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::OceanBaseOracle || driver == K::YashanDb) return kind == "table";
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
-    if (usesUpstreamPostgres(driver) && kind == "database") return true;
+    if (usesTypedPgwireValues(driver) && kind == "database") return true;
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
@@ -780,6 +781,8 @@ bool supportsObjectRename(K driver, const CatalogNode& node) {
 QVector<CatalogObjectChange> materializedViewSettings(K driver, const CatalogNode& node) {
     if (driver == K::TimescaleDb && node.tableProperties.value("timescaleContinuous").toBool())
         return {Change::SetContinuousAggregateMode,Change::SetMaterializedViewOwner,Change::SetMaterializedViewComment};
+    if (driver == K::CockroachDb)
+        return {Change::SetMaterializedViewOwner,Change::SetMaterializedViewComment};
     if (usesSchemaOnlyJdbc(driver))
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
                 Change::SetMaterializedViewRewrite};
@@ -856,7 +859,7 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
-    if ((profile.driver==K::SQLServer || usesUpstreamPostgres(profile.driver)) && node.kind=="database" && change==Change::DropCascade)
+    if ((profile.driver==K::SQLServer || usesTypedPgwireValues(profile.driver)) && node.kind=="database" && change==Change::DropCascade)
         return dropNamespaceSql(profile,NamespaceKind::Database,node.database,true);
     if (profile.driver==K::SQLServer && change==Change::DropCascade)
         return sqlServerCascadePreview(profile,node);
@@ -890,7 +893,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     scopeNode.database = db;
     if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind == K::TiDB || kind == K::PolarDbX || kind == K::Dolt || kind == K::TdSql) &&
          isSystemCatalogNode(kind, scopeNode)) ||
-        (kind == K::TimescaleDb && isSystemCatalogNode(kind,scopeNode)) ||
+        ((kind == K::TimescaleDb || kind == K::CockroachDb) && isSystemCatalogNode(kind,scopeNode)) ||
         ((usesNativePostgres(kind) || kind == K::OpenGauss) &&
             (schema.startsWith("pg_") || schema == "information_schema")) ||
         (isMySqlFamily(kind) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(db)) ||
@@ -935,7 +938,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
             }
             if (newName.size() > 4096 || newName.contains(QChar(0)))
                 fail("物化视图注释应在 4096 字符内");
-            return "COMMENT ON MATERIALIZED VIEW " + name + " IS " +
+            return QString(kind==K::CockroachDb ? "COMMENT ON TABLE " : "COMMENT ON MATERIALIZED VIEW ") + name + " IS " +
                 (newName.isEmpty() && kind != K::Oracle ? QString("NULL") : literal(newName, kind));
         }
         if (change == Change::SetMaterializedViewOwner || change == Change::SetMaterializedViewTablespace) {
@@ -1062,6 +1065,16 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if (profile.driver == K::CockroachDb && node.kind == "materializedView") {
+            const auto definition=readCockroachMaterializedView(db,profile,node,cancel);
+            const auto& context=definition.creationContext;
+            add(props,"所有者",context.value("owner").toString());
+            add(props,"注释",context.value("comment").toString());
+            details.settings={{"owner",context.value("owner").toString()},
+                              {"comment",context.value("comment").toString()}};
+            details.sql=definition.sql;
+            return details;
+        }
         if (profile.driver == K::TimescaleDb && node.kind == "materializedView") {
             if (const auto aggregate=readTimescaleContinuousAggregate(db,node,cancel)) {
                 const auto context=aggregate->creationContext;
@@ -1531,7 +1544,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
-        if ((profile.driver==K::SQLServer || usesUpstreamPostgres(profile.driver)) && node.kind=="database" && change==Change::DropCascade) {
+        if ((profile.driver==K::SQLServer || usesTypedPgwireValues(profile.driver)) && node.kind=="database" && change==Change::DropCascade) {
             const auto dropped=dropNamespace(profile,NamespaceKind::Database,node.database,cancel,true);
             result.error=dropped.error;
             result.applied=dropped.applied;
@@ -1571,11 +1584,13 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if ((profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) ||
             (usesUpstreamPostgres(profile.driver) && change == Change::Compile) ||
-            (profile.driver == K::TimescaleDb && node.kind == "materializedView")) {
+            (profile.driver == K::TimescaleDb && node.kind == "materializedView") || profile.driver==K::CockroachDb) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
         auto db = connectDatabase(targetProfile);
+        if (profile.driver==K::CockroachDb && node.kind=="materializedView")
+            readCockroachMaterializedView(*db,targetProfile,node,cancel);
         if (profile.driver == K::TimescaleDb && node.kind == "materializedView" &&
             (change == Change::RefreshMaterializedView || change == Change::SetContinuousAggregateMode ||
              node.tableProperties.value("timescaleContinuous").toBool())) {
@@ -1787,11 +1802,18 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                     fail("已提交 ALTER TRIGGER，但无法确认状态，请刷新目录。");
             }
         } else if(change==Change::EnableTrigger || change==Change::DisableTrigger){
+            if (profile.driver==K::CockroachDb &&
+                QVersionNumber::fromString(cockroachVersionNumber(db->serverVersion()))<QVersionNumber(26,2))
+                fail("CockroachDB 需要 26.2 或更高版本才能切换触发器状态。");
             const auto d=profile.driver==K::GreatSql ? readSourceDefinition(*db,profile,node,cancel)
                                                     : readTriggerDefinition(*db,profile,node,cancel);
             if (profile.driver==K::GreatSql && !d.creationContext["enabled"].isBool())
                 fail("当前 GreatSQL 内核没有返回触发器状态。");
-            read(*db,triggerStateSql(profile,d,change==Change::EnableTrigger),cancel);
+            const bool enable=change==Change::EnableTrigger;
+            read(*db,triggerStateSql(profile,d,enable),cancel);
+            if (profile.driver==K::CockroachDb &&
+                readTriggerDefinition(*db,profile,node,cancel).creationContext["enabled"].toBool()!=enable)
+                fail("已提交状态修改，请刷新目录核对触发器状态。");
         } else if (change == Change::RefreshMaterializedView && profile.driver == K::ClickHouse) {
             read(*db, sql, cancel);
             read(*db, "SYSTEM WAIT VIEW " + viewQualifiedName(profile, node), cancel);

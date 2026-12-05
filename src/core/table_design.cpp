@@ -368,8 +368,17 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                 fail("达梦不支持原地删除或替换聚集主键");
         }
     }
-    if (k==K::CockroachDb && keyChanged && primary(after).isEmpty())
-        fail("CockroachDB 请在设计器中指定替代主键");
+    const bool cockroachImplicitKey=k==K::CockroachDb && keyChanged && requestedPrimary.isEmpty();
+    if (cockroachImplicitKey) {
+        if (before.primaryKeyName.isEmpty()) fail("请重新读取现有主键。");
+        if (before.columns.size()!=after.columns.size() || before.objects!=after.objects)
+            fail("请先单独保存 CockroachDB 显式主键的移除。");
+        for (int i=0;i<before.columns.size();++i) {
+            auto candidate=after.columns[i];
+            candidate.primaryKey=before.columns[i].primaryKey;
+            if (candidate!=before.columns[i]) fail("请先单独保存 CockroachDB 显式主键的移除。");
+        }
+    }
     if (k==K::YugabyteDb && keyChanged && !primary(before).isEmpty())
         fail("YugabyteDB 更换现有主键会重建表及其存储布局，请使用 SQL 操作");
     const bool tiDbReplacePrimary = k==K::TiDB && keyChanged &&
@@ -503,11 +512,25 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
 
         statements<<"ALTER TABLE "+table+(usesOracleSql(k)?" ADD (":" ADD ")+columnSql(c,k,false)+(usesOracleSql(k)?")":"");
     }
+    if (cockroachImplicitKey) {
+        const auto keyName=quoteIdentifier(before.primaryKeyName,k);
+        const auto fieldName="navidog_rowid_" + QString::fromLatin1(QCryptographicHash::hash(
+            (before.node.schema + '/' + before.node.object + '/' + before.primaryKeyName).toUtf8(),
+            QCryptographicHash::Sha256).toHex().left(14));
+        const auto field=quoteIdentifier(fieldName,k);
+        statements << "ALTER TABLE " + table + " ADD COLUMN " + field +
+            " INT8 NOT VISIBLE NOT NULL DEFAULT unique_rowid(), DROP CONSTRAINT " + keyName +
+            ", ADD CONSTRAINT " + keyName + " PRIMARY KEY (" + field + ")";
+    }
     if (keyChanged && !requestedPrimary.isEmpty()) {
         auto keys = requestedPrimary;
         for (auto& key : keys) key = quoteIdentifier(key, k);
-        if (k==K::CockroachDb)
-            statements<<"ALTER TABLE "+table+" ALTER PRIMARY KEY USING COLUMNS ("+keys.join(", ")+")";
+        if (k==K::CockroachDb) {
+            const auto action=existingPrimary.isEmpty() ? " ADD CONSTRAINT " +
+                quoteIdentifier(before.primaryKeyName.isEmpty() ? "primary" : before.primaryKeyName,k) + " PRIMARY KEY ("
+                : QString(" ALTER PRIMARY KEY USING COLUMNS (");
+            statements<<"ALTER TABLE "+table+action+keys.join(", ")+")";
+        }
         else if (oceanBaseReplaceKey)
             statements << "ALTER TABLE " + table + " MODIFY PRIMARY KEY (" + keys.join(", ") + ")";
         else {

@@ -1,3 +1,4 @@
+#include <QVersionNumber>
 #include "navidog/package_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "main_window.hpp"
@@ -545,6 +546,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                    : op == 4 ? "禁用"
                              : "设计") +
                   label;
+      if (op==2 && kind=="primaryKey" && driver==navidog::DatabaseKind::CockroachDb)
+        text="移除显式主键（使用自动行 ID）";
       auto *childAction = menu.addAction(
           text, this, [this, item, op] { editTableChild(item, op); });
       childAction->setObjectName(op == 1   ? "contextNewTableChild"
@@ -671,9 +674,21 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::EnableTrigger:
-    case A::DisableTrigger:
-      added=menu.addAction(action==A::EnableTrigger?"启用触发器":"禁用触发器",this,[this,id,node,action]{changeObject(id,node,action==A::EnableTrigger?navidog::CatalogObjectChange::EnableTrigger:navidog::CatalogObjectChange::DisableTrigger);});
-      added->setEnabled(idle && sourceWritable);added=nullptr;break;
+    case A::DisableTrigger: {
+      const auto change = action==A::EnableTrigger ? navidog::CatalogObjectChange::EnableTrigger
+                                                  : navidog::CatalogObjectChange::DisableTrigger;
+      added=menu.addAction(action==A::EnableTrigger?"启用触发器":"禁用触发器",this,
+                           [this,id,node,change]{changeObject(id,node,change);});
+      bool supported = true;
+      if (driver==navidog::DatabaseKind::CockroachDb && profile!=profiles_.cend()) {
+        const auto version=QVersionNumber::fromString(navidog::cockroachVersionNumber(profile->serverVersion));
+        supported=version.isNull() || version>=QVersionNumber(26,2);
+        if (!supported) added->setToolTip("CockroachDB 26.2 或更高版本支持触发器启停");
+      }
+      added->setEnabled(idle && sourceWritable && supported);
+      added=nullptr;
+      break;
+    }
     case A::TriggerFunction:
       added=menu.addAction("打开触发函数",this,[this,id,node]{openTriggerFunction(id,node);});break;
     case A::EditMaterializedViewSettings:
@@ -709,34 +724,39 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::DebugSource:
     case A::CallSource: {
-      const bool directCall = navidog::supportsNativeMySqlRoutineCall(driver) || navidog::usesSchemaOnlyJdbc(driver);
-      added = menu.addAction(action==A::DebugSource ? "调试例程" :
+      const bool traceCall = action==A::DebugSource && driver==navidog::DatabaseKind::CockroachDb;
+      const bool directCall = navidog::usesTypedPgwireValues(driver) || driver==navidog::DatabaseKind::SQLServer ||
+          navidog::supportsNativeMySqlRoutineCall(driver) || navidog::usesSchemaOnlyJdbc(driver);
+      added = menu.addAction(action==A::DebugSource ? (traceCall ? "跟踪例程调用" : "调试例程") :
           directCall ? "调用例程" : "生成调用 SQL",
-          this, [this, item, action] {
+          this, [this, item, action, traceCall] {
+        const auto invoke=[this,action,traceCall](SourcePane* pane) {
+            if(action==A::DebugSource && !traceCall)emit pane->debugRequested();
+            else callSource(pane,traceCall);
+        };
         openSource(item, true);
         auto *p = dynamic_cast<SourcePane *>(tabs_->currentWidget());
         if (!p)
           return;
         if (p->loaded) {
-          if(action==A::DebugSource)emit p->debugRequested();else callSource(p);
+          invoke(p);
         }
         else {
           auto id = p->requestId;
           auto connection = std::make_shared<QMetaObject::Connection>();
           *connection = connect(
               &service_, &navidog::QueryService::sourceDesignCompleted, p,
-              [this, p, id, action,
-               connection](const QString &done,
+              [p, id, invoke, connection](const QString &done,
                            const navidog::SourceDesignResult &result) {
                 if (done != id)
                   return;
                 disconnect(*connection);
                 if (result.error.isEmpty() && !result.cancelled)
-                  QTimer::singleShot(0, p, [this, p, action] { if(action==A::DebugSource)emit p->debugRequested();else callSource(p); });
+                  QTimer::singleShot(0, p, [p, invoke] { invoke(p); });
               });
         }
       });
-      added->setEnabled(idle && (action == A::DebugSource || !directCall || sourceWritable));
+      added->setEnabled(idle && ((action == A::DebugSource && !traceCall) || !directCall || sourceWritable));
       break;
     }
     case A::Definition:

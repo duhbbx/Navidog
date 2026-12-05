@@ -244,7 +244,7 @@ class MainWindow final : public QMainWindow {
     void changeObject(const QString &profileId, const navidog::CatalogNode &, navidog::CatalogObjectChange);
     void openTriggerFunction(const QString&,const navidog::CatalogNode&);
     void dropSource(QTreeWidgetItem *);
-    void callSource(SourcePane *);
+    void callSource(SourcePane *, bool trace = false);
     void showError(const QString &, const QString &);
     bool promptPassword(navidog::ConnectionProfile &);
     void syncConnections();

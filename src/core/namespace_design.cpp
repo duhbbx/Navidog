@@ -228,6 +228,13 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         target.database=profile.database;
         require(!isSystemCatalogNode(profile.driver,target),"系统 Schema 不能通过此入口删除。");
     }
+    if (profile.driver==DatabaseKind::CockroachDb && kind==NamespaceKind::Database) {
+        CatalogNode node;
+        node.kind="database";
+        node.database=name;
+        require(!isSystemCatalogNode(profile.driver,node),"不能删除系统数据库。");
+        return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
+    }
     if (usesUpstreamPostgres(profile.driver) && kind == NamespaceKind::Database) {
         require(name != "template0" && name != "template1", "内置模板数据库不能通过此入口删除。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
@@ -323,7 +330,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             return db->dropDb2Schema(name, cancel);
         }
         if (isCqlFamily(profile.driver)) administration.database.clear();
-        if (usesUpstreamPostgres(profile.driver) && kind == NamespaceKind::Database) {
+        if (usesTypedPgwireValues(profile.driver) && kind == NamespaceKind::Database) {
             administration.advanced.initialSql.clear();
             if (profile.driver == DatabaseKind::TimescaleDb) administration.driver = DatabaseKind::PostgreSQL;
         }

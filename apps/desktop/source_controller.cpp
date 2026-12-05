@@ -267,7 +267,8 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     if (profile == profiles_.cend() || (!navidog::supportsSourceDesign(profile->driver, node.kind) &&
         !((profile->driver==navidog::DatabaseKind::OpenGauss || profile->driver==navidog::DatabaseKind::GaussDb) && existing && navidog::isRoutineObject(node.kind)))) return;
     if (existing && node.kind == "materializedView" &&
-        profile->driver != navidog::DatabaseKind::ClickHouse && !navidog::usesStandardMySqlDialect(profile->driver)) {
+        profile->driver != navidog::DatabaseKind::ClickHouse && profile->driver != navidog::DatabaseKind::CockroachDb &&
+        !navidog::usesUpstreamPostgres(profile->driver) && !navidog::usesStandardMySqlDialect(profile->driver)) {
         showObjectProperties(id, node);
         return;
     }
@@ -665,21 +666,22 @@ void MainWindow::dropSource(QTreeWidgetItem* item) {
 }
 namespace {
 void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connection,
-                     const navidog::SourceDefinition& definition) {
+                     const navidog::SourceDefinition& definition, bool trace) {
     namespace ui = navidog::ui;
     using Mode = navidog::JdbcRoutineArgumentMode;
     ui::Dialog dialog(parent);
     const bool mysql = navidog::supportsNativeMySqlRoutineCall(connection.driver);
     const bool sqlServer = connection.driver==navidog::DatabaseKind::SQLServer;
-    const bool postgres = navidog::usesUpstreamPostgres(connection.driver);
+    const bool postgres = navidog::usesTypedPgwireValues(connection.driver);
     dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" :
         postgres ? "postgresRoutineCall" : "jdbcRoutineCall");
-    dialog.setWindowTitle("调用 " + (mysql ? definition.node.database : definition.node.schema) + "." + definition.node.object);
+    dialog.setWindowTitle(QString(trace ? "跟踪调用 " : "调用 ") + (mysql ? definition.node.database : definition.node.schema) + "." + definition.node.object);
     dialog.resize(800, 620);
     auto* layout = new QVBoxLayout(&dialog);
     auto* note = new QLabel("调用使用独立会话并自动提交。文本无需加引号，二进制值使用十六进制。");
     if (sqlServer) note->setText(note->text()+" 有声明默认值的输入参数可选择默认值。");
     if (postgres) note->setText(note->text()+" 可省略末尾带默认值的参数。重载例程需要全部输入参数。");
+    if (trace) note->setText(note->text()+" 此次调用会返回服务器会话跟踪。");
     note->setWordWrap(true);
     layout->addWidget(note);
     auto* form = new QWidget;
@@ -789,10 +791,10 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             page->deleteLater();
         }
         results->hide();
-        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql,sqlServer,postgres] {
+        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql,sqlServer,postgres,trace] {
             if (mysql) return navidog::executeMySqlRoutine(connection,definition,parameters,cancel);
             if (sqlServer) return navidog::executeSqlServerRoutine(connection,definition,parameters,cancel);
-            if (postgres) return navidog::executePostgresRoutine(connection,definition,parameters,cancel);
+            if (postgres) return navidog::executePostgresRoutine(connection,definition,parameters,cancel,trace);
             return navidog::executeJdbcRoutine(connection,definition,parameters,cancel);
         },[&](std::optional<navidog::QueryResult> result,const QString& error) {
             const bool cancelled=token && token->load();
@@ -804,10 +806,11 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
                 status->setText("调用已停止，请核对例程的执行结果。");
                 return;
             }
-            if (!result || !result->error.isEmpty()) {
+            if (!result || (!trace && !result->error.isEmpty())) {
                 status->setText(result ? result->error : error);
                 return;
             }
+            const auto callError=result->error;
             bool clipped = false;
             const auto append = [&](navidog::QueryResult part) {
                 clipped |= part.truncated || part.cellTruncated;
@@ -823,7 +826,10 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             append(std::move(*result));
             for (auto& part : more) append(std::move(part));
             results->setVisible(results->count() > 0);
-            status->setText(clipped ? "调用完成，部分结果超过缓存上限。" : "调用完成。");
+            if (trace && results->count())
+                results->setTabText(results->count()-1, "会话跟踪");
+            status->setText(!callError.isEmpty() ? callError :
+                clipped ? "调用完成，部分结果超过缓存上限。" : "调用完成。");
         });
     });
     update();
@@ -914,7 +920,7 @@ QString prepareOracleCall(QWidget* parent, const navidog::ConnectionProfile& pro
 }
 }
 
-void MainWindow::callSource(SourcePane* pane) {
+void MainWindow::callSource(SourcePane* pane, bool trace) {
     if (tabs_->indexOf(pane) < 0 || !pane->run->isEnabled()) return;
     const auto& node = pane->baseline.node;
     if (navidog::isSourceRelation(node.kind)) {
@@ -925,13 +931,13 @@ void MainWindow::callSource(SourcePane* pane) {
         return;
     }
     if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SQLServer ||
-        navidog::usesUpstreamPostgres(pane->profile.driver) || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
+        navidog::usesTypedPgwireValues(pane->profile.driver) || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
         if (auto target = databaseToolProfile(pane->profileId,node)) {
             if (target->readOnly || target->http.enabled) {
                 showError("无法调用例程","例程调用需要可写的数据库连接。");
                 return;
             }
-            showRoutineCall(this,*target,pane->baseline);
+            showRoutineCall(this,*target,pane->baseline,trace);
         }
         return;
     }
@@ -954,7 +960,16 @@ void MainWindow::openTriggerFunction(const QString& id,const navidog::CatalogNod
         const auto d=navidog::readTriggerDefinition(*db,target,node,cancel);
         const auto oid=d.creationContext["functionOid"].toString();
         if(!QRegularExpression("^[0-9]+$").match(oid).hasMatch())throw std::runtime_error("无法定位触发函数");
-        const auto r=db->execute("SELECT pg_get_functiondef("+oid+"::oid)",{1,2*1024*1024,1024*1024},cancel);
+        auto sql="SELECT pg_get_functiondef("+oid+"::oid)";
+        if (target.driver==navidog::DatabaseKind::CockroachDb) {
+            auto function=d.node;
+            function.kind="function";
+            function.schema=d.creationContext["functionSchema"].toString();
+            function.object=function.name=d.creationContext["functionName"].toString();
+            function.key=oid;
+            sql=navidog::definitionSql(target,function);
+        }
+        const auto r=db->execute(sql,{1,2*1024*1024,1024*1024},cancel);
         if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());
         if(r.truncated || r.cellTruncated || r.rows.size()!=1 || r.rows[0][0].toString().isEmpty())throw std::runtime_error("未能读取完整触发函数");
         return r.rows[0][0].toString();

@@ -298,7 +298,7 @@ bool supportsCrossDatabaseTriggers(K k) {
            usesPostgresTriggers(k) || usesOracleTriggers(k);
 }
 bool supportsTriggerState(K k) {
-    return k==K::SapHana || (usesPostgresTriggers(k) && k != K::CockroachDb && k!=K::Doltgres) || usesOracleTriggers(k) ||
+    return k==K::SapHana || (usesPostgresTriggers(k) && k!=K::Doltgres) || usesOracleTriggers(k) ||
            k == K::SQLServer || k==K::Firebird || k==K::GreatSql || k==K::GoldenDb;
 }
 QString triggerDesignHint(K k) {
@@ -604,8 +604,22 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
     if(k==K::CockroachDb) {
         const auto state=run(db,"SELECT enabled FROM [SHOW TRIGGERS FROM "+qualified(scope,input.key,k)+"] WHERE trigger_name="+lit(input.object,k),c,2);
         if(state.rows.size()!=1)fail("触发器身份已变化，请刷新目录");
-        d.node.key=input.key;d.creationContext={{"table",input.key},{"tableSchema",scope},{"enabled",state.rows[0][0].toBool()}};
-        d.exists=true;return d;
+        d.node.key=input.key;
+        d.creationContext={{"table",input.key},{"tableSchema",scope},{"enabled",state.rows[0][0].toBool()}};
+        const auto function=db.executeBound(
+            "SELECT f.oid::text,n.nspname,f.proname FROM pg_catalog.pg_trigger t "
+            "JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace "
+            "JOIN pg_catalog.pg_proc f ON f.oid=t.tgfoid JOIN pg_catalog.pg_namespace n ON n.oid=f.pronamespace "
+            "WHERE s.nspname=$1 AND c.relname=$2 AND t.tgname=$3",{scope,input.key,input.object},{2,8192,2048},c);
+        if (function.cancelled || c->load()) fail("操作已停止");
+        if (function.error.isEmpty() && !function.truncated && !function.cellTruncated && function.rows.size()==1) {
+            const auto row=function.rows.front();
+            d.creationContext["functionOid"]=row.value(0).toString();
+            d.creationContext["functionSchema"]=row.value(1).toString();
+            d.creationContext["functionName"]=row.value(2).toString();
+        }
+        d.exists=true;
+        return d;
     }
     if (usesPostgresTriggers(k)) {
         const auto result =

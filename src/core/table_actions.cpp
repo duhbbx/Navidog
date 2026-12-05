@@ -11,6 +11,7 @@
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/timescale_design.hpp"
 #include "navidog/timescale_export.hpp"
+#include "navidog/cockroach_schema_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/query_data_source.hpp"
@@ -288,6 +289,7 @@ bool supportsTableAction(K k,A a) {
     if(a==A::CopyData || a==A::CopyStructure)return k==K::SQLite || k==K::SQLServer || navidog::usesNativePostgres(k) || mysql(k) ||
         copiesCatalogTable(k);
     if(a==A::ExportSql)return k==K::SQLite || k==K::SQLServer || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
+    if (k == K::CockroachDb && a == A::Optimize) return false;
     if (k == K::Dolt && (a == A::Check || a == A::Repair || a == A::Optimize)) return false;
     if ((k == K::TdSql || k == K::GoldenDb) && a == A::Repair) return false;
     if (k == K::TiDB && (a == A::Repair || a == A::Optimize)) return false;
@@ -308,7 +310,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
     if((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && p.http.enabled)
         fail("此数据库的表工具需要直连或 SSH 会话。");
-    if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver) || p.driver==K::TimescaleDb) &&
+    if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver) || usesTypedPgwireValues(p.driver)) &&
         tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
         fail("不能通过此菜单修改系统表。");
@@ -323,6 +325,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+(navidog::usesNativePostgres(k)?" ON TABLE ":" ON ")+table+(task.revoke?" FROM ":" TO ")+principal;
     }
     case A::TablePrivileges:
+        if(k==K::CockroachDb)return "SHOW GRANTS ON TABLE " + table;
         if(navidog::usesNativePostgres(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.role_table_grants WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
         if(mysql(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.table_privileges WHERE table_schema="+literal(task.node.database,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
         if(k==K::SQLServer)return "SELECT USER_NAME(grantee_principal_id) AS grantee,permission_name,state_desc FROM sys.database_permissions WHERE class=1 AND major_id=OBJECT_ID("+literal(table,k)+") ORDER BY grantee,permission_name";
@@ -335,11 +338,12 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::Rename:{validName(task.targetName,k);auto target=task.node;target.object=task.targetName;if(mysql(k))return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);if(k==K::SQLServer)return "EXEC sp_rename "+literal(table,k)+", "+literal(task.targetName,k)+", 'OBJECT'";return "ALTER TABLE "+table+" RENAME TO "+quoteIdentifier(task.targetName,k);}
     case A::Drop:
         return task.cascade ? catalogObjectChangeSql(p, task.node, CatalogObjectChange::DropCascade)
-                            : "DROP TABLE "+table;
-    case A::DeleteRows:return "DELETE FROM "+table+(k==K::TdSql ? " WHERE 1=1" : "");
-    case A::Truncate:return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(navidog::usesNativePostgres(k)?" RESTART IDENTITY":"");
+                            : "DROP TABLE "+table+(k==K::CockroachDb ? " RESTRICT" : "");
+    case A::DeleteRows:return "DELETE FROM "+table+(k==K::TdSql || k==K::CockroachDb ? " WHERE 1=1" : "");
+    case A::Truncate:return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(k==K::CockroachDb ? " RESTRICT" : navidog::usesNativePostgres(k) ? " RESTART IDENTITY" : "");
     case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table;
     case A::Analyze:
+        if (k==K::CockroachDb) return "ANALYZE " + table;
         if (usesSchemaOnlyJdbc(k))
             return "CALL SYS.DBMS_STATS.GATHER_TABLE_STATS(" + literal(task.node.schema,k) + ", " +
                 literal(task.node.object,k) + ")";
@@ -375,6 +379,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.report="已保存 TimescaleDB 表 SQL 脚本。";
             return out;
         }
+        if (a == A::ExportSql && p.driver == K::CockroachDb) {
+            const auto error=exportCockroachSchemaSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
+            if (!error.isEmpty()) fail(error);
+            out.applied=true;
+            out.report="已保存 CockroachDB 表 SQL 脚本。";
+            return out;
+        }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
         auto connection = p;
         // Generation opens an isolated session. Profile startup SQL must not
@@ -397,7 +408,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         if (sqlServerTransfer) connection.advanced.initialSql.clear();
         if (p.driver == K::PolarDbX && (a == A::CopyStructure || a == A::CopyData))
             connection.database = task.node.database;
-        if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::TimescaleDb) {
+        if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::TimescaleDb || p.driver == K::CockroachDb) {
             if (!task.node.database.isEmpty()) connection.database = task.node.database;
             connection.advanced.initialSql.clear();
         }
@@ -415,6 +426,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
+        if (p.driver==K::CockroachDb && (a==A::CopyData || a==A::CopyStructure)) {
+            out.rows=copyCockroachTable(*db,task.node,task.targetName,{cancel,backgroundProgress},a==A::CopyData);
+            out.applied=true;
+            out.report=QString("已复制为 %1，复制 %2 行。").arg(task.targetName).arg(out.rows);
+            return out;
+        }
         if (sqlServerTransfer) {
             const TaskContext context{cancel, backgroundProgress};
             if (a == A::ExportSql) {
@@ -555,7 +572,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     auto r=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND extra NOT LIKE '%VIRTUAL GENERATED%' AND extra NOT LIKE '%STORED GENERATED%' ORDER BY ordinal_position");for(auto row:r.rows)columns<<quoteIdentifier(row[0].toString(),p.driver);
                 }else for(const auto& c:schema.columns)if(c.protectedReason.isEmpty() && c.generatedExpression.isEmpty())columns<<quoteIdentifier(c.name,p.driver);
                 if(columns.isEmpty())fail("未读取到可复制字段");
-                auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+(navidog::usesNativePostgres(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
+                auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+(navidog::usesNativePostgres(p.driver) && p.driver!=K::CockroachDb?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
                 if(navidog::usesNativePostgres(p.driver) && out.rows>0) {
                     auto identity=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(task.node.schema,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND is_identity='YES'");
                     for(auto row:identity.rows){auto column=row[0].toString();auto seq="pg_get_serial_sequence("+literal(tableQualifiedName(p,destination),p.driver)+", "+literal(column,p.driver)+")";run("SELECT setval("+seq+", (SELECT CASE WHEN (SELECT seqincrement FROM pg_sequence WHERE seqrelid=("+seq+")::regclass)>0 THEN MAX("+quoteIdentifier(column,p.driver)+") ELSE MIN("+quoteIdentifier(column,p.driver)+") END FROM "+tableQualifiedName(p,destination)+"), true)");}
@@ -567,7 +584,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             protectSourceFile(p, task.path);
             if (backgroundProgress) backgroundProgress({0, 0, TaskUnit::Rows, "正在读取表定义"});
             QSaveFile output(task.path);if(!output.open(QIODevice::WriteOnly))fail(output.errorString());auto write=[&](const QByteArray& bytes){if(cancel->load())fail("操作已停止");if(output.write(bytes)!=bytes.size())fail(output.errorString());};
-            if(navidog::usesNativePostgres(p.driver)){run("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");transaction=true;}
+            if(navidog::usesNativePostgres(p.driver)){
+                run(p.driver==K::CockroachDb ? "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY"
+                                              : "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+                transaction=true;
+            }
             else if(p.driver == K::Dolt) begin();
             else if(mysql(p.driver)){
                 if (p.driver == K::PolarDbX) run("SET SESSION TRANSACTION_POLICY='TSO'");

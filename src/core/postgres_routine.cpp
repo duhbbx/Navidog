@@ -123,7 +123,7 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
 
 void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, SourceDefinition& definition,
                              const Cancellation& cancel) {
-    if (!usesUpstreamPostgres(profile.driver)) return;
+    if (!usesTypedPgwireValues(profile.driver)) return;
     auto& node = definition.node;
     const auto id = oidText(node.key);
     const auto identity = read(db, "SELECT pg_catalog.current_database(),n.nspname,p.proname,p.prokind,"
@@ -181,8 +181,8 @@ QString postgresRoutineCallSql(const SourceDefinition& definition, const QHash<i
 }
 
 QueryResult executePostgresRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
-                                   const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
-    if (!usesUpstreamPostgres(profile.driver) || profile.readOnly || profile.http.enabled)
+                                   const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel, bool trace) {
+    if (!usesTypedPgwireValues(profile.driver) || profile.readOnly || profile.http.enabled)
         fail("调用需要可写的 PostgreSQL 直连或 SSH 连接。");
     const auto call = plan(definition,args);
     auto target = scopeDatabase(profile,definition.node);
@@ -195,7 +195,24 @@ QueryResult executePostgresRoutine(const ConnectionProfile& profile, const Sourc
             [](const auto& a, const auto& b) { return a.name == b.name && a.detail == b.detail &&
                 a.tableProperties == b.tableProperties; }))
         fail("定义或参数已变化，请重新读取后调用。");
-    return db->executeBound(call.boundSql,call.values,{5000,15*1024*1024,1024*1024},cancel);
+    if (trace && profile.driver!=DatabaseKind::CockroachDb) fail("此引擎不支持 CockroachDB 会话跟踪。");
+    if (trace) read(*db,"SET tracing = on",cancel);
+    auto result=db->executeBound(call.boundSql,call.values,{5000,15*1024*1024,1024*1024},cancel);
+    if (trace && !result.cancelled && !cancel->load()) {
+        auto ended=db->execute("SET tracing = off",{},cancel);
+        if (ended.error.isEmpty() && !ended.cancelled) {
+            auto traceRows=db->execute("SHOW TRACE FOR SESSION",{2000,4*1024*1024,8192},cancel);
+            if (!traceRows.error.isEmpty()) ended.error=traceRows.error;
+            else if (!traceRows.cancelled) result.moreResults << std::move(traceRows);
+        }
+        if (!ended.error.isEmpty()) {
+            QueryResult diagnostic;
+            diagnostic.columns={"会话跟踪"};
+            diagnostic.rows={{ended.error}};
+            result.moreResults << std::move(diagnostic);
+        }
+    }
+    return result;
 }
 
 QString postgresRoutineValidationPreview(const ConnectionProfile& profile, const CatalogNode& node) {
