@@ -3747,6 +3747,16 @@ void druidIngestionJson(std::ostream &out, const std::optional<DruidIngestion> &
     out << ",\"clusterRange\":";
     range(out, load.clusterOrigin);
   }
+  if (load.overwriteIntervals) {
+    out << ",\"overwriteIntervals\":[";
+    bool comma = false;
+    for (const auto &interval : *load.overwriteIntervals) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"startMillis\":" << interval.startMillis << ",\"endMillis\":" << interval.endMillis << '}';
+    }
+    out << ']';
+  }
   out << ",\"clusteredBy\":[";
   bool comma = false;
   for (const auto &key : load.clusteredBy) {

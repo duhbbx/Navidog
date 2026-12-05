@@ -157,3 +157,108 @@ SQL
 case druid-unavailable-generic-create-table unsupported <<SQL
 CREATE TABLE staging (id INT);
 SQL
+case druid-ingest-values-query-all valid <<SQL
+INSERT INTO stages VALUES (1, 'a'), (2, 'b') PARTITIONED BY ALL;
+SQL
+case druid-ingest-named-values-day valid <<SQL
+INSERT INTO stages SELECT v.event_time AS __time, v.event_id FROM
+  (VALUES (TIMESTAMP '1969-12-31 00:00:00', 1), (TIMESTAMP '1970-01-01 00:00:00', 2)) AS v(event_time,event_id)
+PARTITIONED BY DAY CLUSTERED BY event_id;
+SELECT event_id FROM stages;
+SQL
+case druid-ingest-values-day-needs-time-alias semantic-error InvalidQueryShape <<SQL
+INSERT INTO stages VALUES (TIMESTAMP '2026-01-01 00:00:00', 1) PARTITIONED BY DAY;
+SQL
+case druid-overwrite-month-alignment semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '2026-01-02 00:00:00' AND __time < TIMESTAMP '2026-02-01 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-overwrite-open-range-rejected semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '2026-01-01 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-overwrite-all-granularity-cannot-overwrite-a-finite-range semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '2026-01-01 00:00:00' AND __time < TIMESTAMP '2026-02-01 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY ALL;
+SQL
+case druid-overwrite-inclusive-end-at-millisecond-valid valid catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time > TIMESTAMP '2025-12-31 23:59:59.999' AND __time <= TIMESTAMP '2026-01-31 23:59:59.999'
+SELECT __time FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-overwrite-inclusive-end-overlaps-next-bucket semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time BETWEEN TIMESTAMP '2026-01-01 00:00:00' AND TIMESTAMP '2026-02-01 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-overwrite-nested-disjunction-valid valid catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE
+  (__time >= TIMESTAMP '2026-02-01 00:00:00' AND __time < TIMESTAMP '2026-03-01 00:00:00') OR
+  (__time >= TIMESTAMP '2026-05-01 00:00:00' AND __time < TIMESTAMP '2026-06-01 00:00:00')
+SELECT __time FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-overwrite-adjacent-ranges-merge-before-alignment valid catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE
+  (__time >= TIMESTAMP '2026-01-01 00:00:00' AND __time < TIMESTAMP '2026-01-15 00:00:00') OR
+  (__time >= TIMESTAMP '2026-01-15 00:00:00' AND __time < TIMESTAMP '2026-02-01 00:00:00')
+SELECT __time FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-overwrite-intersection-empty semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '2026-02-01 00:00:00' AND __time < TIMESTAMP '2026-01-01 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-overwrite-negated-disjunction-valid valid catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE NOT (__time < TIMESTAMP '2026-01-01 00:00:00' OR __time >= TIMESTAMP '2026-02-01 00:00:00')
+SELECT __time FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-overwrite-valid-utc-week-boundary valid catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '2026-01-05 00:00:00' AND __time < TIMESTAMP '2026-01-12 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY WEEK;
+SQL
+case druid-overwrite-invalid-utc-week-boundary semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '2026-01-04 00:00:00' AND __time < TIMESTAMP '2026-01-11 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY WEEK;
+SQL
+case druid-overwrite-old-timestamps-valid valid catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '1969-12-01 00:00:00' AND __time < TIMESTAMP '1970-01-01 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY MONTH;
+SQL
+case druid-overwrite-leap-day-valid valid catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '2000-02-29 00:00:00' AND __time < TIMESTAMP '2000-03-01 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY DAY;
+SQL
+case druid-overwrite-impossible-date-invalid semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '1900-02-29 00:00:00' AND __time < TIMESTAMP '1900-03-01 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY DAY;
+SQL
+case druid-overwrite-partial-second-rejected semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '2026-01-01 00:00:00.001' AND __time < TIMESTAMP '2026-01-01 00:00:02.000'
+SELECT __time FROM source_events PARTITIONED BY 'PT1S';
+SQL
+case druid-overwrite-distinguishes-minute-and-month valid catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '2026-01-01 06:15:00' AND __time < TIMESTAMP '2026-01-01 06:30:00'
+SELECT __time FROM source_events PARTITIONED BY 'PT15M';
+SQL
+case druid-overwrite-utc-quarter-boundary-valid valid catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '2026-04-01 00:00:00' AND __time < TIMESTAMP '2026-07-01 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY 'P3M';
+SQL
+case druid-overwrite-utc-quarter-boundary-invalid semantic-error InvalidQueryShape catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time >= TIMESTAMP '2026-02-01 00:00:00' AND __time < TIMESTAMP '2026-05-01 00:00:00'
+SELECT __time FROM source_events PARTITIONED BY 'P3M';
+SQL
+case druid-no-granularity-unquoted-none-forbidden syntax-error ExpectedToken catalog=druid_input <<SQL
+INSERT INTO stages SELECT __time FROM source_events PARTITIONED BY NONE;
+SQL
+case druid-quote-none-granularity-valid valid catalog=druid_input <<SQL
+INSERT INTO stages SELECT __time FROM source_events PARTITIONED BY "NONE";
+SQL
+
+case druid-overwrite-infix-not-between-uses-druid-39-bounds valid catalog=druid_input <<SQL
+REPLACE INTO stages OVERWRITE WHERE __time NOT BETWEEN TIMESTAMP '2026-12-01 00:00:00' AND TIMESTAMP '2026-12-01 23:59:59.999'
+SELECT __time FROM source_events PARTITIONED BY DAY;
+SQL
+case druid-unquoted-second-granularity-reserved syntax-error ExpectedToken catalog=druid_input <<SQL
+INSERT INTO stages SELECT __time FROM source_events PARTITIONED BY SECOND;
+SQL
+case druid-quoted-minute-granularity-valid valid catalog=druid_input <<SQL
+INSERT INTO stages SELECT __time FROM source_events PARTITIONED BY "MiNuTe";
+SQL

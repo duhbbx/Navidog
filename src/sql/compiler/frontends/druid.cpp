@@ -26,14 +26,6 @@ std::string_view canonicalGranularity(std::string_view value, Granularity syntax
   return {};
 }
 
-bool timestampLiteral(const ModelExpression &expression) {
-  return expression.kind == ExprKind::TypedLiteral && expression.castType &&
-      expression.castType->name.size() == 1 && asciiUpper(expression.castType->name.front()) == "TIMESTAMP";
-}
-
-bool timestampColumn(const ModelExpression &expression) {
-  return expression.kind == ExprKind::Name && expression.name.size() == 1 && expression.name.front() == "__time";
-}
 } // namespace
 
 std::optional<Statement> DruidParser::dialectStatement() {
@@ -78,8 +70,8 @@ Statement DruidParser::ingestionStatement() {
     }
     load.overwriteOrigin = {begin, previous().range.end};
   }
-  if (!at("SELECT") && !at("WITH") && !at("("))
-    fail("Druid ingestion requires a SELECT query");
+  if (!at("SELECT") && !at("VALUES") && !at("WITH") && !at("("))
+    fail("Druid ingestion requires a source query");
   result.source = storeQuery(select(false, true));
   partitionGranularity(load);
   if (eat("CLUSTERED")) {
@@ -138,6 +130,8 @@ void DruidParser::partitionGranularity(DruidIngestion &load) {
     load.granularitySyntax = Granularity::Literal;
     value = asciiUpper(take().value);
   } else {
+    if (at("NONE") || at("SECOND") || at("MINUTE"))
+      fail("quote this name to use it as a Druid partition granularity");
     const auto granularity = namePart(true);
     value = asciiUpper(context_.ast.identifier(granularity.identifier));
   }
@@ -166,7 +160,7 @@ void DruidParser::validateDialectStatement(const Statement &statement) {
     fail("Druid executes SELECT, EXPLAIN and SQL ingestion statements in this grammar", DiagnosticCode::UnsupportedSyntax);
 }
 
-void validateDruidIngestion(Compilation &c, const ModelStatement &query, const ModelStatement &input,
+void validateDruidIngestion(Compilation &c, ModelStatement &query, const ModelStatement &input,
                             const TableDefinition &output) {
   const auto &load = *query.druidIngestion;
   const auto error = [&](SourceRange where, std::string message) {
@@ -210,30 +204,6 @@ void validateDruidIngestion(Compilation &c, const ModelStatement &query, const M
     }
   }
 
-  if (!load.overwriteWhere) return;
-  std::vector<ExprId> search{load.overwriteWhere};
-  while (!search.empty()) {
-    checkStop(c);
-    const auto id = search.back();
-    search.pop_back();
-    const auto &expr = query.expressions.at(id);
-    const auto operation = asciiUpper(expr.value);
-    if ((expr.kind == ExprKind::Binary && (operation == "AND" || operation == "OR")) ||
-        (expr.kind == ExprKind::Unary && operation == "NOT")) {
-      search.insert(search.end(), expr.operands.begin(), expr.operands.end());
-      continue;
-    }
-    if (expr.kind == ExprKind::Binary && expr.operands.size() == 2 &&
-        (operation == "<" || operation == "<=" || operation == ">" || operation == ">=")) {
-      const auto &left = query.expressions.at(expr.operands[0]);
-      const auto &right = query.expressions.at(expr.operands[1]);
-      if (timestampColumn(left) && timestampLiteral(right)) continue;
-    }
-    if (expr.kind == ExprKind::Between && expr.operands.size() == 3 &&
-        timestampColumn(query.expressions.at(expr.operands[0])) &&
-        timestampLiteral(query.expressions.at(expr.operands[1])) &&
-        timestampLiteral(query.expressions.at(expr.operands[2]))) continue;
-    error(expr.origin, "Druid OVERWRITE WHERE compares __time against TIMESTAMP literals");
-  }
+  if (load.overwriteWhere) validateDruidOverwrite(c, query);
 }
 } // namespace navidog::sql::compiler

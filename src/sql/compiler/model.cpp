@@ -3227,7 +3227,7 @@ public:
       for (std::size_t i = 0; i < width; ++i) {
         auto name = (c.dialect == Dialect::H2 ? "C" : "column") + std::to_string(i + 1);
         if (c.dialect == Dialect::MySQL) name = "column_" + std::to_string(i);
-        if (c.dialect == Dialect::Drill) name = "EXPR$" + std::to_string(i);
+        if (c.dialect == Dialect::Drill || c.dialect == Dialect::Druid) name = "EXPR$" + std::to_string(i);
         definition.columns.push_back({name, ValueType::Unknown});
         ModelExpression column;
         column.kind = ExprKind::Name;

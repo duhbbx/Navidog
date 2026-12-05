@@ -1206,6 +1206,9 @@ void druidIngestionModel() {
   const auto &replace = result->model.at(result->model.roots.at(1) - 1);
   CHECK(replace.replaceExisting && replace.druidIngestion->overwrite == DruidOverwriteMode::Filter);
   CHECK(replace.expressions.at(replace.druidIngestion->overwriteWhere).value == "AND");
+  const auto &interval = replace.druidIngestion->overwriteIntervals->front();
+  CHECK(interval.startMillis == 1796083200000LL && interval.endMillis == 1796169600000LL);
+  CHECK(dumpModel(*result).find("\"overwriteIntervals\":[") != std::string::npos);
   CHECK(dumpModel(*result).find("\"granularity\":\"P1D\"") != std::string::npos);
 }
 void cqlKeyspaceCatalogModel() {

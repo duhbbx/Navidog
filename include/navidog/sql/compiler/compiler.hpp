@@ -4312,11 +4312,15 @@ using TiDbRecoverySyntax = BasicTiDbRecovery<QualifiedName, NamePart>;
 using ModelTiDbRecovery = BasicTiDbRecovery<std::vector<std::string>, std::string>;
 enum class DruidOverwriteMode { Append, All, Filter };
 enum class DruidGranularitySyntax { Identifier, Literal, Floor, TimeFloor };
+struct DruidTimeInterval {
+  std::int64_t startMillis, endMillis;
+};
 struct DruidIngestion {
   DruidOverwriteMode overwrite = DruidOverwriteMode::Append;
   DruidGranularitySyntax granularitySyntax = DruidGranularitySyntax::Identifier;
   std::string granularity;
   ExprId overwriteWhere = 0;
+  std::optional<std::vector<DruidTimeInterval>> overwriteIntervals;
   std::vector<OrderItem> clusteredBy;
   SourceRange origin, partitionOrigin, overwriteOrigin, clusterOrigin;
 };
