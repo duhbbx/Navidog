@@ -4512,7 +4512,7 @@ enum class KsqlEmitMode { Pull, Changes, Final };
 struct KsqlQuery {
   std::optional<KsqlWindow> window;
   std::optional<KsqlPartition> partition;
-  KsqlEmitMode emit = KsqlEmitMode::Pull;
+  KsqlEmitMode emission = KsqlEmitMode::Pull;
   SourceRange emitOrigin;
 };
 

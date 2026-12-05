@@ -544,10 +544,10 @@ void KsqlDbParser::queryTail(SelectStatement &query) {
     if (!query.ksqlQuery) query.ksqlQuery.emplace();
     auto &output = *query.ksqlQuery;
     output.emitOrigin.begin = previous().range.begin;
-    if (eat("CHANGES")) output.emit = KsqlEmitMode::Changes;
+    if (eat("CHANGES")) output.emission = KsqlEmitMode::Changes;
     else {
       expect("FINAL");
-      output.emit = KsqlEmitMode::Final;
+      output.emission = KsqlEmitMode::Final;
     }
     output.emitOrigin.end = previous().range.end;
   }
@@ -585,7 +585,7 @@ void validateKsqlDb(Compilation &c, QueryId root, const ScriptContext &catalog) 
     validateJoins(c, query);
     if (!query.ksqlQuery) continue;
     const auto &stream = *query.ksqlQuery;
-    if (stream.emit == KsqlEmitMode::Final && !stream.window)
+    if (stream.emission == KsqlEmitMode::Final && !stream.window)
       report(stream.emitOrigin, "ksqlDB EMIT FINAL requires a windowed aggregate");
     if (!stream.window) continue;
     const auto &window = *stream.window;

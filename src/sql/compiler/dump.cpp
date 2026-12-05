@@ -3273,8 +3273,8 @@ void ksqlJoinJson(std::ostream &out, const std::shared_ptr<const KsqlJoinWindow>
 void ksqlQueryJson(std::ostream &out, const std::optional<KsqlQuery> &query) {
   if (!query) return;
   constexpr const char *modes[]{"pull", "changes", "final"};
-  out << ",\"ksqlQuery\":{\"emit\":" << json(modes[static_cast<std::size_t>(query->emit)]);
-  if (query->emit != KsqlEmitMode::Pull) {
+  out << ",\"ksqlQuery\":{\"emit\":" << json(modes[static_cast<std::size_t>(query->emission)]);
+  if (query->emission != KsqlEmitMode::Pull) {
     out << ",\"emitRange\":";
     range(out, query->emitOrigin);
   }

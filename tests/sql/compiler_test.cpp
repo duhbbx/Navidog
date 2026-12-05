@@ -1271,7 +1271,7 @@ void ksqlStreamWindowModel() {
   CHECK(ddl.definitions.front().ksqlColumn->role == KsqlColumnRole::Key);
   CHECK(ddl.definitions.at(1).ksqlColumn->header == "Trace-ID");
   const auto &query = result->model.at(result->model.roots.back() - 1);
-  CHECK(query.ksqlQuery->emit == KsqlEmitMode::Final);
+  CHECK(query.ksqlQuery->emission == KsqlEmitMode::Final);
   const auto &window = *query.ksqlQuery->window;
   CHECK(window.name == "W" && window.kind == KsqlWindowKind::Hopping);
   CHECK(window.size.value == 4 && window.size.unit == KsqlTimeUnit::Minute);
