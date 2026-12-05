@@ -2282,6 +2282,39 @@ public:
       value(std::string(storage == HsqlTableStorage::Memory ? "MEMORY" :
                         storage == HsqlTableStorage::Cached ? "CACHED" : "TEXT"));
     }
+    if (d.igniteZone) {
+      const auto &zone = *d.igniteZone;
+      key("igniteZone");
+      out << "{\"makeDefault\":";
+      value(zone.makeDefault);
+      key("legacySyntax"); value(zone.legacySyntax);
+      key("renameTo"); value(zone.renameTo);
+      key("origin"); range(zone.origin);
+      key("storageProfiles"); out << '[';
+      bool first = true;
+      for (const auto &profile : zone.storageProfiles) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":"; value(profile.name);
+        key("origin"); range(profile.origin);
+        out << '}';
+      }
+      out << ']';
+      key("options"); out << '[';
+      first = true;
+      for (const auto &option : zone.options) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"kind\":"; value(std::string(igniteZoneParameterName(option.kind)));
+        key("value");
+        if (const auto *n = std::get_if<std::int64_t>(&option.value)) out << *n;
+        else if (const auto *text = std::get_if<std::string>(&option.value)) value(*text);
+        else value(std::string(std::get<IgniteZoneKeywordValue>(option.value) == IgniteZoneKeywordValue::All ? "ALL" : "OFF"));
+        key("origin"); range(option.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
     if (d.igniteTable) {
       const auto &table = *d.igniteTable;
       key("igniteTable");

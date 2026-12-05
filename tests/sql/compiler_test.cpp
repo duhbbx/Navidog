@@ -434,6 +434,28 @@ void igniteSqlFrontends() {
   CHECK(index.method == IgnitePrimaryIndex::Sorted);
   CHECK(index.descending == (std::vector<std::optional<bool>>{true, false}));
   CHECK(dumpModel(*modern).find("\"ignitePrimaryKey\":{\"method\":\"SORTED\"") != std::string::npos);
+
+  const auto zones = compile(Dialect::Ignite3, R"S(
+      CREATE ZONE app."EventZone" (PARTITIONS 16, REPLICAS ALL, AUTO SCALE UP OFF)
+      STORAGE PROFILES ['default', 'with, comma'];
+      ALTER ZONE IF EXISTS app."EventZone" RENAME TO renamed;
+      ALTER ZONE renamed SET DEFAULT;
+      DROP ZONE IF EXISTS renamed;
+  )S");
+  success(*zones);
+  const auto &createZone = *zones->model.at(0).ddl;
+  CHECK(createZone.object == ObjectKind::IgniteZone);
+  CHECK(createZone.name == (std::vector<std::string>{"APP", "EventZone"}));
+  CHECK(createZone.igniteZone->storageProfiles.at(1).name == "with, comma");
+  const auto &options = createZone.igniteZone->options;
+  CHECK(options.front().kind == IgniteZoneParameter::Partitions);
+  CHECK(std::get<std::int64_t>(options.front().value) == 16);
+  CHECK(std::get<IgniteZoneKeywordValue>(options.at(1).value) == IgniteZoneKeywordValue::All);
+  CHECK(std::get<IgniteZoneKeywordValue>(options.at(2).value) == IgniteZoneKeywordValue::Off);
+  CHECK(zones->model.at(1).ddl->igniteZone->renameTo == "RENAMED");
+  CHECK(zones->model.at(2).ddl->igniteZone->makeDefault);
+  CHECK(zones->model.at(3).ddl->ifExists);
+  CHECK(dumpModel(*zones).find("\"igniteZone\":") != std::string::npos);
 }
 void accessAndInterSystemsFrontends() {
   const auto access = compile(Dialect::Access,

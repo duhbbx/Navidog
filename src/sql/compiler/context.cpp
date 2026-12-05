@@ -180,6 +180,8 @@ const char *objectKindName(ObjectKind k) {
     return "TYPE";
   case ObjectKind::Timeseries:
     return "TIMESERIES";
+  case ObjectKind::IgniteZone:
+    return "ZONE";
   }
   return "UNKNOWN";
 }

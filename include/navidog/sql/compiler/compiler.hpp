@@ -2104,7 +2104,7 @@ struct Relation {
 };
 enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
-  LoadableFunction, Column, Function, Procedure, Routine, Macro, Type, Timeseries
+  LoadableFunction, Column, Function, Procedure, Routine, Macro, Type, Timeseries, IgniteZone
 };
 enum class OracleRoutineObject { Function, Procedure, Package };
 enum class OraclePackageCompilePart { Default, Package, Specification, Body };
@@ -3513,6 +3513,25 @@ template <class Name> struct BasicIgniteTable {
   std::optional<Name> zone;
   std::optional<std::string> storageProfile;
 };
+enum class IgniteZoneParameter { Partitions, Replicas, NodesFilter, ScaleUp, ScaleDown, Consistency, Quorum };
+enum class IgniteZoneKeywordValue { All, Off };
+const char *igniteZoneParameterName(IgniteZoneParameter);
+struct IgniteZoneOption {
+  IgniteZoneParameter kind;
+  std::variant<std::int64_t, std::string, IgniteZoneKeywordValue> value;
+  SourceRange origin;
+};
+struct IgniteStorageProfile {
+  std::string name;
+  SourceRange origin;
+};
+template <class Name> struct BasicIgniteZone {
+  std::vector<IgniteZoneOption> options;
+  std::vector<IgniteStorageProfile> storageProfiles;
+  std::optional<Name> renameTo;
+  bool makeDefault = false, legacySyntax = false;
+  SourceRange origin;
+};
 enum class HsqlTableStorage { Memory, Cached, Text };
 enum class YashanTableOrganization { Heap, Tac, Lsc };
 enum class YashanMaintenance { Transform, Compact, BuildAc, Mcol };
@@ -3789,6 +3808,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicKwDbTimeSeriesTable<Name, Qualified>> kwDbTimeSeriesTable;
   std::optional<HsqlTableStorage> hsqlTableStorage;
   std::optional<BasicIgniteTable<Name>> igniteTable;
+  std::shared_ptr<const BasicIgniteZone<Name>> igniteZone = {};
   bool tdengineSuperTable = false;
   std::vector<BasicColumnSpec<Name, Qualified>> tdengineTags;
   std::optional<BasicTdengineSubtable<Name>> tdengineSubtable;

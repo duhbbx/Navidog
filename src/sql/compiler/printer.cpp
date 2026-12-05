@@ -10075,6 +10075,7 @@ void Printer::ddl(const ModelStatement &q) {
     case ObjectKind::Routine:
     case ObjectKind::Macro:
     case ObjectKind::Timeseries:
+    case ObjectKind::IgniteZone:
       fail("invalid CREATE object dispatch", DiagnosticCode::InvalidQueryShape);
     }
   } else if (q.kind == StatementKind::Alter) {

@@ -672,8 +672,11 @@ public:
   using IgniteParser::IgniteParser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
   bool customTableOption(DdlSyntax &) override;
   bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) override;
+  void zoneOptions(BasicIgniteZone<NamePart> &, bool creating);
+  void zoneOption(BasicIgniteZone<NamePart> &);
 };
 class AccessParser final : public Parser {
 public:

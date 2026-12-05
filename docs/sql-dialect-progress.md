@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,706 条用例全部通过**，本批新增 30 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,743 条用例全部通过**，本批新增 37 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -23,7 +23,7 @@
 | 11 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 已接入前端并对照执行。QuestDB 支持指定时间列与采样。InfluxDB 支持 SQL 查询、选择器与补点。CnosDB 支持隐式时间列、标签及字段编码。 | 补 QuestDB 的时间序列 JOIN、动态时间列和显式采样边界，InfluxDB 补点条件推导，以及 CnosDB 的数据库选项和 ALTER。 |
 | 12 | TDengine、IoTDB 表模型 | 已接入前端并对照执行。覆盖 TDengine 超级表和间隔窗口、IoTDB 列角色、隐式时间和 TTL。 | 补 TDengine 会话和状态窗口、IoTDB 表模型设备管理。树模型见第 20 项。 |
 | 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区和唯一键限制、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
-| 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；已对照 2.17.0 和 3.1.0。 | 补 Ignite 3 分布区 DDL、两代产品的索引选项和复杂写入语句。 |
+| 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；Ignite 3 分布区支持创建、修改、重命名、设默认与删除。已对照 2.17.0 和 3.1.0。 | 补两代产品的索引选项、复杂写入语句，以及 Ignite 3 分布区的目录依赖和默认状态。 |
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
 | 16 | HSQLDB、Apache Derby | 两个独立前端已接入并对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 会话临时表、游标和锁定读。 |
 | 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
@@ -126,7 +126,7 @@
 | RisingWave | 14 | APPEND ONLY、水位线、TTL、时间类型与物化视图 EMIT 策略 |
 | Materialize | 12 | 物化视图 IN CLUSTER、ASSERT NOT NULL、PARTITION BY 与查询输出校验 |
 | Apache Ignite 2 | 24 | JDBC 问号参数、TOP、LIMIT、FETCH、EXPLAIN PLAN FOR、缓存选项和亲和键 |
-| Apache Ignite 3 | 23 | JDBC 问号参数、LIMIT/FETCH、EXPLAIN、共置键、分布区、存储 profile、排序/散列主键 |
+| Apache Ignite 3 | 60 | JDBC 问号参数、LIMIT/FETCH、EXPLAIN、共置键、排序与散列主键、分布区 DDL、存储配置、复制与 quorum 检查 |
 | Microsoft Access | 21 | 方括号名称、日期与时间字面量、货币精度、TOP PERCENT、DISTINCTROW 和 DELETE * |
 | InterSystems IRIS | 22 | DISTINCT BY 输入列绑定、TOP、LIMIT/FETCH、%NOLOCK、%STARTSWITH 和包含谓词 |
 | InterSystems Caché | 7 | DISTINCT BY、TOP、%NOLOCK、前缀和包含谓词，保留独立连接与编译身份 |
@@ -365,3 +365,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Kyuubi 增加显式会话引擎识别，覆盖 Spark SQL、Hive SQL、Flink SQL、Trino 和指定数据库类型的 JDBC 引擎。配置缺失或未知时，本地诊断报告引擎未知。Qt 回归验证配置隔离、查询分析选用 Flink 前端和统一 IR。实际集群的默认引擎及会话复用待验收。 [Kyuubi Hive JDBC URL](https://kyuubi.readthedocs.io/en/v1.8.3/client/jdbc/hive_jdbc.html)
 
 - 2026-12-05 · PolarDB-X 补建库 AUTO / DRDS、按主键自动分区、全局和聚簇索引，IR 分开保留主表分区与索引分区。检查覆盖字段及索引分区键，同时保留 MySQL 的唯一键分区规则。新增 29 条 PolarDB-X 用例及 1 条 MySQL 隔离用例。用 PolarDB-X 5.4.19 官方解析器对照语法，语义规则参考产品文档，待 CN 集群执行对照。 [AUTO 建表](https://doc.polardbx.com/en/dev-guide/topics/create-table2.html) [创建索引](https://doc.polardbx.com/en/dev-guide/topics/create-index2.html) [索引诊断](https://doc.polardbx.com/en/dev-guide/topics/error-code.html#pxc-5316-err_global_secondary_index_index_and_sharding_columns_not_match)
+
+- 2026-12-05 · Ignite 3 新增分布区 DDL，用类型化 IR 表示节点过滤、分区数、副本、quorum、自动伸缩与存储配置。保留 3.1.0 同时支持的赋值语法和新版参数列表，验证了分区数不可更新、复制与 quorum 约束、配置值大小写、重命名和默认分布区。新增 37 条本地回归，临时 Ignite 3.1.0 实例对照。实际存储配置和表依赖由集群目录校验。 [Ignite 3 分布区语法](https://ignite.apache.org/docs/ignite3/latest/sql-reference/distribution-zones)

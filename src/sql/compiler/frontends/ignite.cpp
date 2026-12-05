@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <set>
 
 namespace navidog::sql::compiler {
@@ -103,6 +104,158 @@ bool Ignite2Parser::customTableOption(DdlSyntax &ddl) {
     }
   } while (eat(","));
   return true;
+}
+
+const char *igniteZoneParameterName(IgniteZoneParameter kind) {
+  switch (kind) {
+  case IgniteZoneParameter::Partitions: return "PARTITIONS";
+  case IgniteZoneParameter::Replicas: return "REPLICAS";
+  case IgniteZoneParameter::NodesFilter: return "NODES FILTER";
+  case IgniteZoneParameter::ScaleUp: return "AUTO SCALE UP";
+  case IgniteZoneParameter::ScaleDown: return "AUTO SCALE DOWN";
+  case IgniteZoneParameter::Consistency: return "CONSISTENCY MODE";
+  case IgniteZoneParameter::Quorum: return "QUORUM SIZE";
+  }
+  return "";
+}
+
+std::optional<Statement> Ignite3Parser::dialectStatement() {
+  if (!(at("CREATE") || at("ALTER") || at("DROP")) || !at("ZONE", 1)) return {};
+  Statement statement;
+  statement.kind = eat("CREATE") ? StatementKind::Create :
+                   eat("ALTER") ? StatementKind::Alter : StatementKind::Drop;
+  const bool creating = statement.kind == StatementKind::Create;
+  if (statement.kind == StatementKind::Drop) expect("DROP");
+  const auto begin = previous().range.begin;
+  expect("ZONE");
+  auto &ddl = statement.ddl.emplace();
+  ddl.object = ObjectKind::IgniteZone;
+  if (creating) ifNotExists(ddl);
+  else if (eat("IF")) {
+    expect("EXISTS");
+    ddl.ifExists = true;
+  }
+  ddl.name = qualifiedName();
+  auto zone = std::make_shared<BasicIgniteZone<NamePart>>();
+  zone->origin.begin = begin;
+  if (creating) zoneOptions(*zone, true);
+  else if (statement.kind == StatementKind::Alter) {
+    if (eat("RENAME")) {
+      expect("TO");
+      zone->renameTo = namePart();
+      if (at(".")) fail("Ignite RENAME TO requires an unqualified zone name");
+    } else {
+      expect("SET");
+      if (eat("DEFAULT")) zone->makeDefault = true;
+      else zoneOptions(*zone, false);
+    }
+  }
+  zone->origin.end = previous().range.end;
+  ddl.igniteZone = std::move(zone);
+  return statement;
+}
+
+void Ignite3Parser::zoneOptions(BasicIgniteZone<NamePart> &zone, bool creating) {
+  zone.legacySyntax = creating ? eat("WITH") : at("=", 1);
+  if (zone.legacySyntax) {
+    do { zoneOption(zone); } while (eat(","));
+    return;
+  }
+  if (eat("(")) {
+    do { zoneOption(zone); } while (eat(","));
+    expect(")");
+  } else if (!creating) {
+    zoneOption(zone);
+    if (at(",")) fail("multiple Ignite SET options require parentheses");
+  }
+  if (!creating) return;
+  expect("STORAGE");
+  expect("PROFILES");
+  expect("[");
+  do {
+    checkStop(context_);
+    if (zone.storageProfiles.size() >= context_.options.limits.columnsPerQuery)
+      fail("Ignite storage profile list exceeds the configured limit", DiagnosticCode::ResourceLimit);
+    if (current().kind != TokenKind::String) fail("Ignite STORAGE PROFILES requires string literals");
+    if (current().value.empty()) fail("Ignite storage profiles cannot be empty");
+    const auto profile = take();
+    zone.storageProfiles.push_back({profile.value, profile.range});
+  } while (eat(","));
+  expect("]");
+}
+
+void Ignite3Parser::zoneOption(BasicIgniteZone<NamePart> &zone) {
+  syntaxNode();
+  if (zone.options.size() >= context_.options.limits.columnsPerQuery)
+    fail("Ignite zone options exceed the configured limit", DiagnosticCode::ResourceLimit);
+  using Parameter = IgniteZoneParameter;
+  const auto begin = current().range.begin;
+  std::optional<Parameter> kind;
+  if (zone.legacySyntax) {
+    if (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier)
+      fail("Ignite zone option requires a name");
+    const auto key = asciiUpper(take().value);
+    expect("=");
+    if (key == "STORAGE_PROFILES") {
+      if (!zone.storageProfiles.empty()) fail("duplicate Ignite STORAGE_PROFILES option");
+      if (current().kind != TokenKind::String) fail("Ignite STORAGE_PROFILES requires a string");
+      const auto profiles = take();
+      std::string_view remaining(profiles.value);
+      while (true) {
+        checkStop(context_);
+        if (zone.storageProfiles.size() >= context_.options.limits.columnsPerQuery)
+          fail("Ignite storage profile list exceeds the configured limit", DiagnosticCode::ResourceLimit);
+        const auto comma = remaining.find(',');
+        zone.storageProfiles.push_back({std::string(trimOption(remaining.substr(0, comma))), profiles.range});
+        if (comma == std::string_view::npos) break;
+        remaining.remove_prefix(comma + 1);
+      }
+      return;
+    }
+    if (key == "PARTITIONS") kind = Parameter::Partitions;
+    else if (key == "REPLICAS") kind = Parameter::Replicas;
+    else if (key == "DATA_NODES_FILTER") kind = Parameter::NodesFilter;
+    else if (key == "DATA_NODES_AUTO_ADJUST_SCALE_UP") kind = Parameter::ScaleUp;
+    else if (key == "DATA_NODES_AUTO_ADJUST_SCALE_DOWN") kind = Parameter::ScaleDown;
+    else if (key == "CONSISTENCY_MODE") kind = Parameter::Consistency;
+    else if (key == "QUORUM_SIZE") kind = Parameter::Quorum;
+    else fail("unknown Ignite zone option: " + key, DiagnosticCode::UnsupportedSyntax);
+  } else if (eat("PARTITIONS")) kind = Parameter::Partitions;
+  else if (eat("REPLICAS")) kind = Parameter::Replicas;
+  else if (eat("NODES")) {
+    expect("FILTER");
+    kind = Parameter::NodesFilter;
+  } else if (eat("AUTO")) {
+    expect("SCALE");
+    if (eat("UP")) kind = Parameter::ScaleUp;
+    else {
+      expect("DOWN");
+      kind = Parameter::ScaleDown;
+    }
+  } else if (eat("CONSISTENCY")) {
+    expect("MODE");
+    kind = Parameter::Consistency;
+  } else if (eat("QUORUM")) {
+    expect("SIZE");
+    kind = Parameter::Quorum;
+  } else fail("expected an Ignite zone parameter");
+
+  auto &option = zone.options.emplace_back(IgniteZoneOption{*kind, std::int64_t{}, {begin, 0}});
+  if (*kind == Parameter::Replicas && eat("ALL")) option.value = IgniteZoneKeywordValue::All;
+  else if (!zone.legacySyntax && (*kind == Parameter::ScaleUp || *kind == Parameter::ScaleDown) && eat("OFF"))
+    option.value = IgniteZoneKeywordValue::Off;
+  else if (*kind == Parameter::NodesFilter || *kind == Parameter::Consistency) {
+    if (current().kind != TokenKind::String) fail("Ignite zone parameter requires a string");
+    option.value = take().value;
+  } else {
+    const bool negative = zone.legacySyntax && eat("-");
+    if (!negative && zone.legacySyntax) eat("+");
+    const auto value = ddlUnsignedInteger();
+    if (value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+      fail("Ignite zone parameter is outside the integer range", DiagnosticCode::InvalidQueryShape);
+    option.value = negative ? -static_cast<std::int64_t>(value) : static_cast<std::int64_t>(value);
+  }
+  option.origin.end = previous().range.end;
 }
 
 bool Ignite3Parser::customTableOption(DdlSyntax &ddl) {

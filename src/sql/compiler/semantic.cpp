@@ -1974,10 +1974,68 @@ void validateEmbeddedJavaTables(Compilation &c) {
   }
 }
 
+void validateIgniteZone(Compilation &c, const ModelStatement &query) {
+  const auto &zone = *query.ddl->igniteZone;
+  const bool creating = query.kind == StatementKind::Create;
+  const bool altering = query.kind == StatementKind::Alter;
+  if (creating && (zone.storageProfiles.empty() ||
+      std::all_of(zone.storageProfiles.begin(), zone.storageProfiles.end(),
+                  [](const auto &profile) { return profile.name.empty(); })))
+    c.report(DiagnosticCode::InvalidQueryShape, zone.origin, "Ignite CREATE ZONE requires storage profiles");
+  if (altering && !zone.storageProfiles.empty())
+    c.report(DiagnosticCode::InvalidQueryShape, zone.storageProfiles.front().origin,
+             "Ignite ALTER ZONE cannot change storage profiles");
+  using Parameter = IgniteZoneParameter;
+  std::set<Parameter> seen;
+  std::optional<std::int64_t> replicas = creating ? std::optional<std::int64_t>{1} : std::nullopt;
+  const IgniteZoneOption *quorum = nullptr;
+  for (const auto &option : zone.options) {
+    checkStop(c);
+    const auto parameter = igniteZoneParameterName(option.kind);
+    const auto report = [&](std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, option.origin, std::move(message));
+    };
+    if (!seen.insert(option.kind).second) {
+      report(std::string("duplicate Ignite zone parameter: ") + parameter);
+      continue;
+    }
+    if (altering && (option.kind == Parameter::Partitions || option.kind == Parameter::Consistency)) {
+      report(std::string("Ignite ALTER ZONE cannot change ") + parameter);
+      continue;
+    }
+    if (option.kind == Parameter::Consistency) {
+      const auto &mode = std::get<std::string>(option.value);
+      if (mode != "STRONG_CONSISTENCY" && mode != "HIGH_AVAILABILITY")
+        report("Ignite consistency mode must be STRONG_CONSISTENCY or HIGH_AVAILABILITY");
+    }
+    if (option.kind == Parameter::Replicas) {
+      if (const auto *value = std::get_if<std::int64_t>(&option.value)) replicas = *value;
+      else replicas = std::numeric_limits<std::int32_t>::max();
+    }
+    if (option.kind == Parameter::Quorum) quorum = &option;
+    if (const auto *value = std::get_if<std::int64_t>(&option.value)) {
+      const auto min = option.kind == Parameter::ScaleUp || option.kind == Parameter::ScaleDown ? 0 : 1;
+      const auto max = option.kind == Parameter::Partitions ? 65000 : std::numeric_limits<std::int32_t>::max();
+      if (*value < min || *value > max)
+        report(std::string(parameter) + " must be between " + std::to_string(min) + " and " + std::to_string(max));
+    }
+  }
+  if (quorum && replicas && *replicas >= 1 && *replicas <= std::numeric_limits<std::int32_t>::max()) {
+    const auto value = std::get<std::int64_t>(quorum->value);
+    const auto min = std::min<std::int64_t>(2, *replicas);
+    const auto max = std::max(min, (*replicas + 1) / 2);
+    if (value >= 1 && (value < min || value > max))
+      c.report(DiagnosticCode::InvalidQueryShape, quorum->origin,
+               "Ignite quorum size must be between " + std::to_string(min) +
+               " and " + std::to_string(max) + " for the supplied replica count");
+  }
+}
+
 void validateIgniteTables(Compilation &c) {
   const bool legacy = c.dialect == Dialect::Ignite2;
   for (const auto &query : c.model.queries) {
     checkStop(c);
+    if (query.ddl && query.ddl->igniteZone) validateIgniteZone(c, query);
     if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table) continue;
     const auto &ddl = *query.ddl;
     using Constraint = BasicConstraint<std::string, std::vector<std::string>>;

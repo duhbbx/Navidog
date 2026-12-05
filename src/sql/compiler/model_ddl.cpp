@@ -859,6 +859,17 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.spannerInterleave = BasicSpannerInterleave<std::vector<std::string>>{
         qualified(source.parent), source.enforceParent, source.onDelete, source.origin};
   }
+  if (in.igniteZone) {
+    const auto &source = *in.igniteZone;
+    auto zone = std::make_shared<BasicIgniteZone<std::string>>();
+    zone->options = source.options;
+    zone->storageProfiles = source.storageProfiles;
+    if (source.renameTo) zone->renameTo = name(*source.renameTo);
+    zone->makeDefault = source.makeDefault;
+    zone->legacySyntax = source.legacySyntax;
+    zone->origin = source.origin;
+    out.igniteZone = std::move(zone);
+  }
   if (in.igniteTable) {
     const auto &source = *in.igniteTable;
     auto &table = out.igniteTable.emplace();
