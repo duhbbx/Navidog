@@ -547,6 +547,25 @@ public:
         }
         continue;
       }
+      if (google && googleSqlHexIntegerPrefix(std::string_view(s).substr(i))) {
+        i += 2;
+        const auto firstDigit = i;
+        while (i < s.size() && (digit(s[i]) || (s[i] >= 'a' && s[i] <= 'f') ||
+                               (s[i] >= 'A' && s[i] <= 'F'))) {
+          if ((i & 4095u) == 0) checkStop(c);
+          ++i;
+        }
+        if (i == firstDigit || (i < s.size() && word(s[i]))) {
+          while (i < s.size() && word(s[i])) {
+            if ((i & 4095u) == 0) checkStop(c);
+            ++i;
+          }
+          error(start, "expected a hexadecimal integer followed by a token separator");
+        } else {
+          emit(TokenKind::Number, start);
+        }
+        continue;
+      }
       if ((mssql || sqlAnywhere) && (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0)) {
         i += 2;
         while (i < s.size() && word(s[i])) ++i;

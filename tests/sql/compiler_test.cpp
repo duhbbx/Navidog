@@ -176,6 +176,18 @@ void warehouseSqlFrontends() {
   CHECK(dumpAST(*arrayConstructors).find("\"arrayType\":") != std::string::npos);
   CHECK(dumpModel(*arrayConstructors).find("\"arrayType\":") != std::string::npos);
 
+  const auto integerLiterals = compile(Dialect::GoogleSql,
+      "SELECT 0x5e2, - /* minimum */ 0x8000000000000000, 5e2;", options);
+  success(*integerLiterals);
+  const auto &hex = projection(*integerLiterals, 0);
+  const auto &minimum = projection(*integerLiterals, 1);
+  CHECK(hex.kind == ExprKind::Number && hex.value == "0x5e2");
+  CHECK(minimum.kind == ExprKind::Number && minimum.value == "-0x8000000000000000");
+  CHECK(integerLiterals->source.slice(minimum.origin) == "- /* minimum */ 0x8000000000000000");
+  CHECK(integerLiterals->model.types.get(hex.sqlType).family == TypeFamily::Integer);
+  CHECK(integerLiterals->model.types.get(minimum.sqlType).bits == 64);
+  CHECK(integerLiterals->model.types.get(projection(*integerLiterals, 2).sqlType).family == TypeFamily::Floating);
+
   options.extension = SqlExtension::Spanner;
   const auto spanner = compile(Dialect::GoogleSql,
       "CREATE TABLE Accounts (id INT64, region STRING(12) NOT NULL) PRIMARY KEY (id DESC, region ASC); "

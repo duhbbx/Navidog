@@ -1,0 +1,70 @@
+# Hexadecimal integers are INT64. A direct minus admits the minimum signed magnitude.
+case hexadecimal-integers valid <<SQL
+SELECT 0x0, 0X99, 0x5e2, 0x000000000000000000000000a;
+SQL
+case unsigned-looking-max-is-signed valid <<SQL
+SELECT 0x7fffFFFFffffFFFF, 9223372036854775807;
+SQL
+case signed-minimum-with-trivia valid <<SQL
+SELECT - /* minimum */ 0x8000000000000000, - 9223372036854775808, (-9223372036854775808);
+SQL
+case arithmetic-and-hex valid <<SQL
+SELECT 0x10 - 0x06, +0Xc, -0xFF, 0x1e2 + 3;
+SQL
+case hex-array-coercion valid <<SQL
+SELECT ARRAY<INT64>[0xE, 0xdead, -0XFA];
+SQL
+case decimal-point-and-exponent valid <<SQL
+SELECT .5, 58., 5.e2, 0123, 1e-400;
+SQL
+case no-hex-digits syntax-error LexicalError <<SQL
+SELECT 0x;
+SQL
+case wrong-hex-digit syntax-error LexicalError <<SQL
+SELECT 0XG;
+SQL
+case hex-alias-needs-whitespace syntax-error LexicalError <<SQL
+SELECT 0x84xyz;
+SQL
+case hex-underscore-not-a-separator syntax-error LexicalError <<SQL
+SELECT 0x1_000;
+SQL
+case hex-followed-by-alias valid <<SQL
+SELECT 0x84 xyz;
+SQL
+case binary-integer-prefix-rejected syntax-error LexicalError <<SQL
+SELECT 0b01;
+SQL
+case truncated-exponent-rejected syntax-error LexicalError <<SQL
+SELECT 1e+;
+SQL
+case positive-decimal-overflow semantic-error InvalidQueryShape <<SQL
+SELECT 9223372036854775808;
+SQL
+case positive-hex-overflow semantic-error InvalidQueryShape <<SQL
+SELECT 0x8000000000000000;
+SQL
+case unsigned-magnitude-overflow semantic-error InvalidQueryShape <<SQL
+SELECT 0xFFFFFFFFFFFFFFFFF;
+SQL
+case negative-decimal-overflow semantic-error InvalidQueryShape <<SQL
+SELECT -9223372036854775809;
+SQL
+case negative-hex-overflow semantic-error InvalidQueryShape <<SQL
+SELECT -0x8000000000000001;
+SQL
+case positive-sign-still-overflows semantic-error InvalidQueryShape <<SQL
+SELECT +9223372036854775808;
+SQL
+case subtraction-does-not-affect-literal-range semantic-error InvalidQueryShape <<SQL
+SELECT 0 - 9223372036854775808;
+SQL
+case parentheses-stop-direct-literal-sign semantic-error InvalidQueryShape <<SQL
+SELECT -(9223372036854775808);
+SQL
+case negating-signed-minimum-overflows semantic-error InvalidQueryShape <<SQL
+SELECT -(-9223372036854775808);
+SQL
+case wider-cast-does-not-change-literal-range semantic-error InvalidQueryShape <<SQL
+SELECT CAST(9223372036854775808 AS BIGNUMERIC);
+SQL

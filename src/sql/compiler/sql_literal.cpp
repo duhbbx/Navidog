@@ -3,6 +3,8 @@
 #include "parser.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
+#include <charconv>
+#include <limits>
 
 namespace navidog::sql::compiler {
 namespace {
@@ -42,6 +44,35 @@ DecodedStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
   return result;
 }
 } // namespace
+
+bool googleSqlHexIntegerPrefix(std::string_view text) {
+  return text.size() >= 2 && text.front() == '0' && (text[1] == 'x' || text[1] == 'X');
+}
+
+bool googleSqlIntegerToken(std::string_view text) {
+  if (!text.empty() && (text.front() == '+' || text.front() == '-')) text.remove_prefix(1);
+  return !text.empty() && (googleSqlHexIntegerPrefix(text) || text.find_first_of(".eE") == text.npos);
+}
+
+std::optional<std::int64_t> googleSqlInteger(std::string_view text, bool leadingMinus) {
+  bool negative = leadingMinus;
+  if (!text.empty() && (text.front() == '+' || text.front() == '-')) {
+    if (leadingMinus) return {};
+    negative = text.front() == '-';
+    text.remove_prefix(1);
+  }
+  const bool hex = googleSqlHexIntegerPrefix(text);
+  if (hex) text.remove_prefix(2);
+  if (text.empty()) return {};
+  std::uint64_t magnitude = 0;
+  const auto *end = text.data() + text.size();
+  const auto result = std::from_chars(text.data(), end, magnitude, hex ? 16 : 10);
+  constexpr auto max = std::uint64_t{std::numeric_limits<std::int64_t>::max()};
+  if (result.ec != std::errc{} || result.ptr != end || magnitude > max + negative) return {};
+  if (magnitude > max) return std::numeric_limits<std::int64_t>::min();
+  const auto value = static_cast<std::int64_t>(magnitude);
+  return negative ? -value : value;
+}
 
 bool validFirebirdCharsetName(std::string_view name) {
   return !name.empty() &&

@@ -21,6 +21,9 @@ struct DecodedStringEscape {
 };
 std::optional<DecodedStringEscape> decodePostgresStringEscape(std::string_view, bool allowZero = false);
 std::optional<DecodedStringEscape> decodeGoogleSqlEscape(std::string_view, bool bytes);
+bool googleSqlHexIntegerPrefix(std::string_view);
+bool googleSqlIntegerToken(std::string_view);
+std::optional<std::int64_t> googleSqlInteger(std::string_view, bool leadingMinus = false);
 
 class SqlLiteralMap {
 public:

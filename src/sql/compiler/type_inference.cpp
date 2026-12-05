@@ -2261,9 +2261,14 @@ class Inference {
                  e.value.find_first_not_of("0123456789") == std::string::npos) {
         type = trinoIntegerLiteralType(e.value);
       } else if (c.dialect == Dialect::GoogleSql) {
-        type.family = e.value.find_first_of(".eE") == std::string::npos ? TypeFamily::Integer : TypeFamily::Floating;
+        const bool integer = googleSqlIntegerToken(e.value);
+        type.family = integer ? TypeFamily::Integer : TypeFamily::Floating;
         type.bits = 64;
-        if (type.family == TypeFamily::Integer) type.unsignedInteger = false;
+        if (integer) {
+          type.unsignedInteger = false;
+          if (!googleSqlInteger(e.value))
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL integer literal is outside the INT64 range");
+        }
         type.nullability = Nullability::NotNull;
         e.type = valueCategory(type);
       } else if (c.dialect == Dialect::MySQL) {
@@ -2489,6 +2494,11 @@ class Inference {
       if(e.value=="IS NULL" || e.value=="IS NOT NULL")type=categoryType(ValueType::Boolean,Nullability::NotNull);
       else {type=e.value=="NOT"?categoryType(ValueType::Boolean):child(0);type.nullability=combined(operands);}
       if (e.value == "PRIOR") type.nullability = Nullability::Nullable;
+      if (c.dialect == Dialect::GoogleSql && e.value == "-" && type.family == TypeFamily::Integer) {
+        const auto &operand = q.expressions.at(e.operands.front());
+        if (operand.kind == ExprKind::Number && googleSqlInteger(operand.value) == std::numeric_limits<std::int64_t>::min())
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "negating the GoogleSQL INT64 minimum would overflow");
+      }
       if (c.dialect == Dialect::PostgreSQL && e.value == "-" && e.operands.size() == 1) {
         // PostgreSQL folds chains of raw negative constants before choosing
         // int4/int8/numeric. Unary plus and casts remain actual operators.

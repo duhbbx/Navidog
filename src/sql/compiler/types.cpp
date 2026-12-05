@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "sqlserver_syntax.hpp"
+#include "sql_literal.hpp"
 #include "sqlserver_type_methods.hpp"
 #include <algorithm>
 #include <charconv>
@@ -551,10 +552,10 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
         const auto &argument = syntax.arguments.front();
         const bool maximum = argument.kind == TokenKind::Word && upper(argument.value) == "MAX";
         if (!maximum) {
-          const auto length = arg(0);
-          if (argument.kind != TokenKind::Number || !length || *length < 1)
+          const auto length = googleSqlInteger(argument.value);
+          if (argument.kind != TokenKind::Number || !length || *length < 1 || *length > std::numeric_limits<int>::max())
             error("GoogleSQL type length must be a positive integer or MAX");
-          else type.length = *length;
+          else type.length = static_cast<int>(*length);
         }
       }
       type.lengthUnit = name == "STRING" ? LengthUnit::Characters : LengthUnit::Bytes;

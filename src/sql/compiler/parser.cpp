@@ -6,10 +6,12 @@
 #include "postgresql_keywords.hpp"
 #include "sqlserver_session.hpp"
 #include "sqlserver_syntax.hpp"
+#include "sql_literal.hpp"
 #include "trino_binary.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <set>
 #include <unordered_set>
 #include <utility>
@@ -614,9 +616,20 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
              (context_.dialect == Dialect::Oracle && !at(".", 1) &&
               (at("PRIOR") || at("CONNECT_BY_ROOT")))) {
     auto op = asciiUpper(take().value);
+    const bool googleMinimum = context_.dialect == Dialect::GoogleSql && op == "-" &&
+        current().kind == TokenKind::Number &&
+        googleSqlInteger(current().value, true) == std::numeric_limits<std::int64_t>::min();
     auto operand = expression(precedence("UNARY"),postgresqlRestricted);
-    left = node(
-        {ExprKind::Unary, {begin, previous().range.end}, op, {}, {operand}});
+    if (googleMinimum && context_.ast.expression(operand).kind == ExprKind::Number) {
+      // GoogleSQL's INT64 minimum is one signed literal. Its positive magnitude has no INT64 value.
+      auto &literal = context_.ast.mutableExpression(operand);
+      literal.value.insert(literal.value.begin(), '-');
+      literal.range.begin = begin;
+      left = operand;
+    } else {
+      left = node(
+          {ExprKind::Unary, {begin, previous().range.end}, op, {}, {operand}});
+    }
   } else
     left = postfix(window(primary()));
   while (true) {
