@@ -57,6 +57,7 @@ enum class Dialect {
   IoTDbTree,
   Flink,
   Cassandra,
+  MonetDb,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -199,7 +200,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::HighGo ||
          profile.extension == SqlExtension::HighGoMySql || profile.extension == SqlExtension::SingleStore ||
          profile.extension == SqlExtension::Hologres ||
-         profile.dialect == Dialect::Cassandra;
+         profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -3627,6 +3628,26 @@ template <class Name> struct BasicSingleStoreLayout {
   std::optional<SourceRange> columnGroup;
   std::vector<SingleStoreTableOption> options;
 };
+enum class MonetDbTableKind { Regular, Merge, Replica };
+enum class MonetDbPartitionStrategy { None, Range, Values };
+enum class MonetDbPartitionBound { None, Range, Values, NullOnly };
+enum class MonetDbTableAction { Add, Set, Drop };
+struct MonetDbTableLayout {
+  MonetDbTableKind kind = MonetDbTableKind::Regular;
+  MonetDbPartitionStrategy strategy = MonetDbPartitionStrategy::None;
+  ExprId key = 0;
+  bool namedColumn = false;
+  SourceRange origin;
+};
+template <class Qualified> struct BasicMonetDbTableLink {
+  MonetDbTableAction action = MonetDbTableAction::Add;
+  Qualified relation;
+  MonetDbPartitionBound bound = MonetDbPartitionBound::None;
+  ExprId lower = 0, upper = 0;
+  std::vector<ExprId> values;
+  bool withNullValues = false, cascade = false, restrict = false;
+  SourceRange origin, relationOrigin;
+};
 enum class HologresPropertyKind {
   Other, Orientation, Distribution, Clustering, EventTime, Bitmap, Dictionary, TableGroup, Ttl, StorageMode
 };
@@ -3861,6 +3882,8 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<SourceRange> polarDbXPartitionPrefix;
   std::shared_ptr<const BasicSingleStoreLayout<Name>> singleStoreLayout = {};
   std::shared_ptr<const std::vector<HologresProperty>> hologresProperties = {};
+  std::optional<MonetDbTableLayout> monetDbTable;
+  std::optional<BasicMonetDbTableLink<Qualified>> monetDbLink;
   std::shared_ptr<const PolarDbXDatabaseOptions> polarDbXDatabase = {};
   std::shared_ptr<const BasicPolarDbXIndex<Name>> polarDbXIndex = {};
   std::optional<BasicYashanTable<Name>> yashanTable;
@@ -4331,6 +4354,8 @@ struct TableDefinition {
   // Disengaged means unknown. An empty string means no designated timestamp.
   std::optional<std::string> questDbTimestamp;
   std::optional<std::vector<std::string>> tdengineTagNames;
+  std::optional<MonetDbTableKind> monetDbTableKind;
+  std::optional<MonetDbPartitionStrategy> monetDbPartitionStrategy;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;

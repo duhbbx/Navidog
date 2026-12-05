@@ -3718,6 +3718,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         table.arityKnown = inheritedColumns.arityKnown;
       }
     }
+    if (d->dialect == Dialect::MonetDb && ddl.object == ObjectKind::Table) {
+      table.monetDbTableKind = ddl.monetDbTable ? ddl.monetDbTable->kind : MonetDbTableKind::Regular;
+      table.monetDbPartitionStrategy = ddl.monetDbTable ? ddl.monetDbTable->strategy : MonetDbPartitionStrategy::None;
+    }
     table.noDescendantsKnown = d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table &&
         !ddl.postgresPartition && !ddl.postgresForeignTable;
     if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {

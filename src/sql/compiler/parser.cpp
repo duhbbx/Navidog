@@ -1315,7 +1315,8 @@ ExprId Parser::primary() {
     take();
     return node({ExprKind::BinaryLiteral, token.range, asciiUpper(bytes), {}, {}});
   }
-  if (context_.dialect == Dialect::Firebird && token.kind == TokenKind::BinaryLiteral) {
+  if ((context_.dialect == Dialect::Firebird || context_.dialect == Dialect::MonetDb) &&
+      token.kind == TokenKind::BinaryLiteral) {
     auto bytes = take();
     return node({ExprKind::BinaryLiteral, bytes.range, std::move(bytes.value), {}, {}});
   }

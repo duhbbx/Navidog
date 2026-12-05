@@ -161,6 +161,12 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     for (const auto &datum : bounds.lower) work.push_back(datum.expression);
     for (const auto &datum : bounds.upper) work.push_back(datum.expression);
   }
+  if (d.monetDbTable) work.push_back(d.monetDbTable->key);
+  if (d.monetDbLink) {
+    work.push_back(d.monetDbLink->lower);
+    work.push_back(d.monetDbLink->upper);
+    work.insert(work.end(), d.monetDbLink->values.begin(), d.monetDbLink->values.end());
+  }
   if (d.sqlServerAlterIndex) work.push_back(d.sqlServerAlterIndex->partition);
   work.push_back(d.predicate);
   work.push_back(d.commentValue);
@@ -928,6 +934,25 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.singleStoreLayout = std::move(layout);
   }
   out.hologresProperties = in.hologresProperties;
+  if (in.monetDbTable) {
+    out.monetDbTable = in.monetDbTable;
+    out.monetDbTable->key = id(in.monetDbTable->key);
+  }
+  if (in.monetDbLink) {
+    const auto &source = *in.monetDbLink;
+    auto &link = out.monetDbLink.emplace();
+    link.action = source.action;
+    link.relation = qualified(source.relation);
+    link.bound = source.bound;
+    link.lower = id(source.lower);
+    link.upper = id(source.upper);
+    for (auto value : source.values) link.values.push_back(id(value));
+    link.withNullValues = source.withNullValues;
+    link.cascade = source.cascade;
+    link.restrict = source.restrict;
+    link.origin = source.origin;
+    link.relationOrigin = source.relationOrigin;
+  }
   out.polarDbXPartitionPrefix = in.polarDbXPartitionPrefix;
   out.polarDbXDatabase = in.polarDbXDatabase;
   out.polarDbXIndex = lowerDistributedIndex(in.polarDbXIndex);

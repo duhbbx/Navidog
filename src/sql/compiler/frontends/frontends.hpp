@@ -153,6 +153,19 @@ public:
 private:
   void materializedViewOptions(DdlSyntax &) override;
 };
+class MonetDbParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  bool customAliasBoundary() const override;
+  ExprId postfix(ExprId) override;
+  void tableStorePrefix(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  void createTableQueryTail(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+};
 class HologresParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;

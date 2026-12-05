@@ -57,7 +57,8 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::Derby, "derby", makeParser<DerbyParser>},
     {Dialect::IoTDbTree, "iotdb-tree", makeParser<IoTDbTreeParser>},
     {Dialect::Flink, "flink", makeParser<FlinkParser>},
-    {Dialect::Cassandra, "cassandra", makeParser<CqlParser>}
+    {Dialect::Cassandra, "cassandra", makeParser<CqlParser>},
+    {Dialect::MonetDb, "monetdb", makeParser<MonetDbParser>}
 };
 
 struct NamedProfile {

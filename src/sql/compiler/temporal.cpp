@@ -57,6 +57,11 @@ bool validExtractField(std::string_view field,Dialect d) {
   static const std::set<std::string> oracle={"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND","TIMEZONE_HOUR","TIMEZONE_MINUTE","TIMEZONE_REGION","TIMEZONE_ABBR"};
   if(d==Dialect::PostgreSQL)return pg.count(spelling);
   if(d==Dialect::Oracle)return oracle.count(spelling);
+  if (d == Dialect::MonetDb)
+    return field == "CENTURY" || field == "DECADE" || field == "YEAR" ||
+           field == "QUARTER" || field == "MONTH" || field == "WEEK" ||
+           field == "DAY" || field == "DOW" || field == "DOY" ||
+           field == "HOUR" || field == "MINUTE" || field == "SECOND";
   if (d == Dialect::Firebird)
     return std::find(firebirdExtractFields.begin(), firebirdExtractFields.end(), field) != firebirdExtractFields.end() ||
            std::find(firebirdTimeZoneExtractFields.begin(), firebirdTimeZoneExtractFields.end(), field) !=

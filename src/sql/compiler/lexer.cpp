@@ -115,6 +115,7 @@ public:
     const bool spark = c.dialect == Dialect::SparkSql;
     const bool flink = c.dialect == Dialect::Flink;
     const bool cql = c.dialect == Dialect::Cassandra;
+    const bool monetDb = c.dialect == Dialect::MonetDb;
     const bool snowflake = c.dialect == Dialect::Snowflake;
     const bool impala = c.dialect == Dialect::Impala;
     const bool databend = c.dialect == Dialect::Databend;
@@ -267,6 +268,31 @@ public:
         }
         continue;
       }
+      if (monetDb && i + 1 < s.size() && s[i + 1] == '\'') {
+        const auto prefix = s[i];
+        if (prefix == 'e' || prefix == 'E' || prefix == 'r' || prefix == 'R') {
+          const bool escapes = prefix == 'e' || prefix == 'E';
+          ++i;
+          quoted(start, '\'', TokenKind::String, escapes);
+          continue;
+        }
+        if (prefix == 'x' || prefix == 'X') {
+          i += 2;
+          std::string digits;
+          while (i < s.size() && (cqlHex(s[i]) || space(s[i]))) {
+            if ((i & 4095u) == 0) checkStop(c);
+            if (cqlHex(s[i])) digits += s[i];
+            ++i;
+          }
+          if (i == s.size() || s[i] != '\'' || digits.size() % 2)
+            error(start, "invalid MonetDB hexadecimal blob");
+          else {
+            ++i;
+            emit(TokenKind::BinaryLiteral, start, asciiUpper(digits));
+          }
+          continue;
+        }
+      }
       if ((pg && (s[i] == 'e' || s[i] == 'E')) ||
           (mssql && (s[i] == 'n' || s[i] == 'N'))) {
         if (i + 1 < s.size() && s[i + 1] == '\'') {
@@ -283,7 +309,7 @@ public:
       }
       if (s[i] == '\'') {
         quoted(start, '\'', TokenKind::String,
-               snowflake || databend || (mysql && !c.options.mysqlNoBackslashEscapes));
+               monetDb || snowflake || databend || (mysql && !c.options.mysqlNoBackslashEscapes));
         continue;
       }
       if (databend && s[i] == '`') {
@@ -390,7 +416,7 @@ public:
                            c.dialect == Dialect::Kylin || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
                            c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
                            isIgniteSql(c.dialect) || isInterSystemsSql(c.dialect) || c.dialect == Dialect::Access ||
-                           isEmbeddedJavaSql(c.dialect) || cql ||
+                           isEmbeddedJavaSql(c.dialect) || cql || monetDb ||
                            (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
@@ -857,6 +883,7 @@ private:
     const bool postgresString = pg && usesCoreSqlGrammar(c.options.extension) && close == '\'' &&
         kind == TokenKind::String;
     const bool firebirdString = c.dialect == Dialect::Firebird && close == '\'' && kind == TokenKind::String;
+    const bool monetDbString = c.dialect == Dialect::MonetDb && close == '\'' && kind == TokenKind::String;
     std::string value;
     while (i < s.size()) {
       char ch = s[i++];
@@ -911,10 +938,11 @@ private:
       if (ch == '\\' && escapes) {
         if (i == s.size())
           break;
-        if (postgresString) {
+        if (postgresString || monetDbString) {
           const auto escape = decodePostgresStringEscape(std::string_view(s).substr(i - 1));
           if (!escape) {
-            error(start, "invalid Unicode or zero-byte escape in PostgreSQL string");
+            error(start, monetDbString ? "invalid Unicode or zero-byte escape in MonetDB string"
+                                       : "invalid Unicode or zero-byte escape in PostgreSQL string");
             return;
           }
           value.append(escape->bytes.data(), escape->decodedWidth);

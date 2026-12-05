@@ -657,6 +657,28 @@ void singleStoreSqlFrontend() {
   CHECK(temporary.temporary && temporary.globalTemporary && temporary.singleStoreLayout->rowstore);
   CHECK(dumpModel(*result).find("\"singleStoreLayout\":") != std::string::npos);
 }
+void monetDbMergeTableModel() {
+  const auto result = compile(Dialect::MonetDb,
+      "CREATE MERGE TABLE audit (id INT, event_date DATE) PARTITION BY RANGE ON(event_date); "
+      "ALTER TABLE audit ADD TABLE archived AS PARTITION FROM RANGE MINVALUE "
+      "TO DATE '2026-07-01' WITH NULL VALUES;");
+  success(*result);
+  const auto &table = result->model.front();
+  const auto &layout = *table.ddl->monetDbTable;
+  CHECK(layout.kind == MonetDbTableKind::Merge && layout.strategy == MonetDbPartitionStrategy::Range);
+  CHECK(layout.namedColumn && table.expressions.at(layout.key).binding);
+  CHECK(table.expressions.at(layout.key).name == std::vector<std::string>{"event_date"});
+  const auto &link = *result->model.at(1).ddl->monetDbLink;
+  CHECK(link.action == MonetDbTableAction::Add && link.bound == MonetDbPartitionBound::Range);
+  CHECK(!link.lower && link.upper && link.withNullValues);
+  CHECK(link.relation == std::vector<std::string>{"archived"});
+  const auto strings = compile(Dialect::MonetDb, R"sql(SELECT R'	', E'	', X'0 0';)sql");
+  success(*strings);
+  const auto &query = strings->model.front();
+  CHECK(query.expressions.at(query.projections.at(0).expression).value == "\t");
+  CHECK(query.expressions.at(query.projections.at(1).expression).value == "	");
+  CHECK(query.expressions.at(query.projections.at(2).expression).value == "00");
+}
 void hologresTableOptions() {
   const auto dialect = parseDialectProfile("hologres");
   CHECK(dialect && dialect->dialect == Dialect::PostgreSQL && dialect->extension == SqlExtension::Hologres);
@@ -10364,6 +10386,7 @@ int main() {
       {"Distributed table placement and partition rules survive lowering", shardSqlFrontends},
       {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
       {"Hologres table properties retain typed column modes", hologresTableOptions},
+      {"MonetDB merge table keys and partition bounds survive lowering", monetDbMergeTableModel},
       {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
       {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},
       {"XuguDB and GBase 8c preserve partition and distribution clauses", xuguAndGBase8cFrontends},

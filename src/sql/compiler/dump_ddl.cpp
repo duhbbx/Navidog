@@ -2237,6 +2237,50 @@ public:
       key("drdsLayout");
       drdsLayout(*d.drdsLayout);
     }
+    if (d.monetDbTable) {
+      constexpr const char *kinds[]{"regular", "merge", "replica"};
+      constexpr const char *strategies[]{"none", "range", "values"};
+      const auto &layout = *d.monetDbTable;
+      key("monetDbTable");
+      out << "{\"kind\":";
+      value(std::string(kinds[static_cast<std::size_t>(layout.kind)]));
+      key("partitionStrategy"); value(std::string(strategies[static_cast<std::size_t>(layout.strategy)]));
+      key("range"); range(layout.origin);
+      if (layout.key) {
+        key("key"); out << layout.key;
+        key("namedColumn"); value(layout.namedColumn);
+      }
+      out << '}';
+    }
+    if (d.monetDbLink) {
+      constexpr const char *actions[]{"add", "set", "drop"};
+      constexpr const char *bounds[]{"none", "range", "values", "null-only"};
+      const auto &link = *d.monetDbLink;
+      key("monetDbLink");
+      out << "{\"action\":";
+      value(std::string(actions[static_cast<std::size_t>(link.action)]));
+      key("relation"); list(link.relation);
+      key("relationRange"); range(link.relationOrigin);
+      key("bound"); value(std::string(bounds[static_cast<std::size_t>(link.bound)]));
+      key("range"); range(link.origin);
+      key("withNullValues"); value(link.withNullValues);
+      if (link.lower) { key("lower"); out << link.lower; }
+      if (link.upper) { key("upper"); out << link.upper; }
+      if (!link.values.empty()) {
+        key("values");
+        out << '[';
+        bool comma = false;
+        for (const auto expression : link.values) {
+          if (comma) out << ',';
+          comma = true;
+          out << expression;
+        }
+        out << ']';
+      }
+      if (link.restrict) { key("restrict"); value(true); }
+      if (link.cascade) { key("cascade"); value(true); }
+      out << '}';
+    }
     if (d.hologresProperties) {
       key("hologresProperties");
       list(*d.hologresProperties);

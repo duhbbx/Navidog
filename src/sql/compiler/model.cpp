@@ -2692,7 +2692,7 @@ public:
       const bool createsTable = (s.kind == StatementKind::Create ||
           s.kind == StatementKind::DeclareTableVariable) && (ddl.object == ObjectKind::Table ||
           (c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type));
-      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable || ddl.postgresPartition ||
+      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable || ddl.monetDbTable || ddl.postgresPartition ||
                             ddl.postgresPartitionLink)) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
         ModelTable local;
@@ -3488,7 +3488,8 @@ public:
       }
       m.oracleMultiInsert = std::move(insert);
     }
-    if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout || m.ddl->mppLayout || m.ddl->questDbTable)) {
+    if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout || m.ddl->mppLayout ||
+                             m.ddl->questDbTable || m.ddl->monetDbTable)) {
       auto &table=m.tables.front();
       auto combined=*table.definition;
       auto source=output(c.model.queries[m.source-1]);
@@ -3496,7 +3497,8 @@ public:
       std::set<std::string> known;
       const auto shapeKey = [&](const auto &column) {
         return isLakehouseSql(c.dialect) || c.dialect == Dialect::Exasol ||
-            c.options.extension == SqlExtension::Cloudberry ? column.name : asciiUpper(column.name);
+            c.options.extension == SqlExtension::Cloudberry || c.dialect == Dialect::MonetDb
+            ? column.name : asciiUpper(column.name);
       };
       for (const auto &column:combined.columns) known.insert(shapeKey(column));
       for (auto &column:source.columns)
@@ -4176,7 +4178,8 @@ public:
             }))
           c.report(DiagnosticCode::UnknownColumn, index.origin, "unknown Transwarp secondary index column: " + index.column);
       }
-      const auto ddlShape = m.source && (!ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable)
+      const auto ddlShape = m.source && (!ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout ||
+                                       ddl.questDbTable || ddl.monetDbTable)
           ? shapeForTables(m, visible) : visibleShape;
       Visible generationScope = visible;
       auto generationShape = ddlShape;
@@ -4528,6 +4531,14 @@ public:
         validateSpannerDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
       if (c.options.extension == SqlExtension::Hologres)
         validateHologresDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
+      if (ddl.monetDbTable) bindDdl(ddl.monetDbTable->key, true);
+      if (ddl.monetDbLink) {
+        const auto &link = *ddl.monetDbLink;
+        bindDdl(link.lower, false);
+        bindDdl(link.upper, false);
+        for (auto value : link.values) bindDdl(value, false);
+        validateMonetDbDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
+      }
       bindDdl(ddl.commentValue, false);
       if (ddl.duckDbMacro)
         for (const auto &parameter : ddl.duckDbMacro->parameters) {
