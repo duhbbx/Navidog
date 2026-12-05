@@ -40,6 +40,7 @@ constexpr bool supportsRestrictedSchemaDdl(DatabaseKind kind) {
     return kind == DatabaseKind::Db2 || kind == DatabaseKind::Dameng || kind == DatabaseKind::H2;
 }
 bool protectedSchema(DatabaseKind, const QString& name);
+bool supportsDb2SchemaCascade(const QString& name);
 KeyspaceSettings readKeyspaceSettings(Database&, const QString& name, const Cancellation&);
 std::optional<QString> editableKeyspaceReplication(const KeyspaceSettings&);
 bool supportsNamespaceDrop(DatabaseKind,NamespaceKind);

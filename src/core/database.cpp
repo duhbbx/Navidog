@@ -1,6 +1,7 @@
 #include "navidog/driver_packages.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/database.hpp"
+#include "navidog/namespace_design.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "navidog/native_wire_profiles.hpp"
@@ -39,6 +40,10 @@
 #endif
 
 namespace navidog {
+NamespaceResult Database::dropDb2Schema(const QString&, const Cancellation&) {
+    return {"此驱动未提供 Db2 Schema 级联删除"};
+}
+
 void configureSqliteCompiler(sql::compiler::LanguageOptions &options) {
     struct JsonModules {
         std::optional<bool> text;
@@ -832,6 +837,9 @@ public:
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
     }
+    NamespaceResult dropDb2Schema(const QString& schema, const Cancellation& cancel) override {
+        return database_->dropDb2Schema(schema, cancel);
+    }
     QString readDb2SchemaDdl(const QString& schema, const Cancellation& cancel) override {
         return database_->readDb2SchemaDdl(schema, cancel);
     }
@@ -890,6 +898,9 @@ public:
     }
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
+    }
+    NamespaceResult dropDb2Schema(const QString& schema, const Cancellation& cancel) override {
+        return database_->dropDb2Schema(schema, cancel);
     }
     QString readDb2SchemaDdl(const QString& schema, const Cancellation& cancel) override {
         return database_->readDb2SchemaDdl(schema, cancel);

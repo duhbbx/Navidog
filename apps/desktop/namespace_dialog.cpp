@@ -432,6 +432,9 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
       : driver == navidog::DatabaseKind::Firebird ? "将永久删除服务器上的数据库文件及关联文件。Firebird 会拒绝删除仍有其他活动连接的数据库。"
       : database
           ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"
+          : cascade && driver == navidog::DatabaseKind::Db2
+                    ? "将删除此 Schema 及其中对象。发现其他 Schema 中的目录依赖时，应用会停止。"
+            "操作需要 Db2 的 ADMIN_DROP_SCHEMA 权限和 SYSTOOLSPACE 表空间。"
           : cascade && driver == navidog::DatabaseKind::DuckDb
                     ? "将删除此 Schema 及其中的对象。其他 Schema 中引用这些对象的视图可能失效。"
           : cascade ? "将删除此对象及其中的内容，也可能删除其他 Schema 中的依赖对象。"

@@ -6,6 +6,7 @@
 namespace navidog {
 struct CatalogNode;
 struct CatalogResult;
+struct NamespaceResult;
 enum class JdbcMetadata : quint8 {
     Schemas, Tables, Columns, PrimaryKeys, Functions, Procedures,
     CurrentSchema = 6, ExportedKeys = 7, CurrentCatalog = 8, FunctionColumns = 9, ProcedureColumns = 10, SpannerDatabaseDdl = 11
@@ -54,6 +55,7 @@ public:
     virtual QueryResult jdbcMetadata(JdbcMetadata, const QString&, const QString&, QueryLimits, const Cancellation&) {
         throw std::runtime_error("此驱动未提供 JDBC 元数据");
     }
+    virtual NamespaceResult dropDb2Schema(const QString&, const Cancellation&);
     virtual QString readDb2SchemaDdl(const QString&, const Cancellation&) {
         throw std::runtime_error("此驱动未提供 Db2 结构导出");
     }

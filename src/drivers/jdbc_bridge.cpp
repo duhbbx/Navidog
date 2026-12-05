@@ -1,5 +1,6 @@
 #include "jdbc_bridge.hpp"
 #include "navidog/driver_packages.hpp"
+#include "navidog/namespace_design.hpp"
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QDir>
@@ -20,7 +21,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -483,6 +484,32 @@ private:
     }
 
 public:
+    NamespaceResult dropDb2Schema(const QString& schema, const Cancellation& token) override {
+        if (!db2_ || !autoCommit_ || schema.isEmpty() || schema.toUtf8().size() > 128)
+            fail("Db2 Schema 删除需要独立的 JDBC 会话及有效名称。");
+        NamespaceResult result;
+        if (token->load()) {
+            result.cancelled = true;
+            return result;
+        }
+        QByteArray data;
+        QDataStream out(&data, QIODevice::WriteOnly);
+        configure(out);
+        out << schema;
+        try {
+            if (!exchange(Operation::Db2DropSchema, data, 300000, token, [&](QDataStream& in) {
+                in >> result.applied >> result.partial >> result.error;
+            })) {
+                result.cancelled = true;
+                result.partial = true;
+                result.error = "操作已停止，请刷新 Db2 目录核对实际删除结果。";
+            }
+        } catch (const std::exception& error) {
+            result.error = QString::fromUtf8(error.what());
+            result.partial = true;
+        }
+        return result;
+    }
     QString readDb2SchemaDdl(const QString& schema, const Cancellation& token) override {
         if (!db2_ || !autoCommit_ || schema.isEmpty() || schema.toUtf8().size() > 128)
             fail("Db2 Schema 结构导出需要独立的 JDBC 会话及有效名称。");

@@ -182,6 +182,10 @@ bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
         usesNativePostgres(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer ||
         driver==DatabaseKind::MongoDb || driver==DatabaseKind::Firebird;
 }
+bool supportsDb2SchemaCascade(const QString& name) {
+    return !name.trimmed().isEmpty() && name.toUtf8().size() <= 128 &&
+        !name.contains(QChar(0)) && !protectedSchema(DatabaseKind::Db2, name);
+}
 bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
     return driver!=DatabaseKind::SQLite && supportsNamespace(driver,kind);
 }
@@ -209,6 +213,14 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(!protectedSchema(profile.driver, name), "此入口只操作用户 Schema。");
         require(!profile.database.isEmpty(), "请先选择 DuckDB 数据库文件。");
         return "DROP SCHEMA " + quoteIdentifier(name, profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
+    }
+    if (kind == NamespaceKind::Schema && profile.driver == DatabaseKind::Db2 && cascade) {
+        require(!profile.http.enabled && !profile.database.isEmpty(), "请选择 Db2 用户 Schema。");
+        require(supportsDb2SchemaCascade(name), "请选择完整的 Db2 用户 Schema 名称。");
+        auto exact = name;
+        exact.replace("'", "''");
+        return "-- 诊断表名称在执行时由应用分配\nCALL SYSPROC.ADMIN_DROP_SCHEMA('" +
+            exact + "', NULL, ?, ?);";
     }
     if (kind == NamespaceKind::Schema && supportsRestrictedSchemaDdl(profile.driver)) {
         require(!protectedSchema(profile.driver, name), "此入口只操作用户 Schema。");
@@ -241,6 +253,11 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 #endif
         }
         auto administration=profile;
+        if (profile.driver == DatabaseKind::Db2 && kind == NamespaceKind::Schema && cascade) {
+            administration.advanced.initialSql.clear();
+            auto db = connectDatabase(administration);
+            return db->dropDb2Schema(name, cancel);
+        }
         if (isCqlFamily(profile.driver)) administration.database.clear();
         if (profile.driver == DatabaseKind::DuckDb) administration.advanced.initialSql.clear();
         if(kind==NamespaceKind::Database) {

@@ -17,7 +17,7 @@ public final class Bridge {
     private static final int MAX_COLUMNS = 4096;
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
-    private static final int DB2_SCHEMA_DDL = 11;
+    private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -169,6 +169,7 @@ public final class Bridge {
                             case METADATA -> metadata(request, connection, data, response);
                             case IRIS_SOURCE -> irisSource(request, connection, data, response);
                             case DB2_SCHEMA_DDL -> db2SchemaDdl(request, connection, data, response);
+                            case DB2_DROP_SCHEMA -> db2DropSchema(request, connection, data, response);
                             default -> throw new IOException("未知 JDBC 操作");
                         }
                     } finally {
@@ -353,6 +354,132 @@ public final class Bridge {
         }
         request.checkCancelled();
         writeText(response.data, script.toString());
+    }
+
+    private static String quoteDb2Name(String name) {
+        return "\"" + name.replace("\"", "\"\"") + "\"";
+    }
+
+    private static String db2CatalogValue(Request request, Connection connection, String sql,
+                                          String... values) throws SQLException, InterruptedIOException {
+        request.checkCancelled();
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (int i = 0; i < values.length; ++i) statement.setString(i + 1, values[i]);
+            request.statement = statement;
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? rows.getString(1) : null;
+            } finally {
+                request.statement = null;
+            }
+        }
+    }
+
+    private static void checkDb2DropDependencies(Request request, Connection connection, String schema)
+                                                 throws SQLException, InterruptedIOException {
+        // The target and dependency reads run at repeatable read in the same transaction.
+        final String[][] references = {
+            {"TABDEP", "TABSCHEMA", "TABNAME", "BSCHEMA", ""},
+            {"ROUTINEDEP", "ROUTINESCHEMA", "SPECIFICNAME", "BSCHEMA", ""},
+            {"TRIGDEP", "TRIGSCHEMA", "TRIGNAME", "BSCHEMA", ""},
+            {"PACKAGEDEP", "PKGSCHEMA", "PKGNAME", "BSCHEMA", ""},
+            {"VARIABLEDEP", "VARSCHEMA", "VARNAME", "BSCHEMA", ""},
+            {"INDEXDEP", "INDSCHEMA", "INDNAME", "BSCHEMA", ""},
+            {"CONSTDEP", "TABSCHEMA", "CONSTNAME", "BSCHEMA", ""},
+            {"CONTROLDEP", "DSCHEMA", "DNAME", "BSCHEMA", ""},
+            {"DATATYPEDEP", "TYPESCHEMA", "TYPENAME", "BSCHEMA", ""},
+            {"SEQUENCES", "SEQSCHEMA", "SEQNAME", "BASE_SEQSCHEMA", ""},
+            {"REFERENCES", "TABSCHEMA", "TABNAME", "REFTABSCHEMA", ""},
+            {"TRIGGERS", "TRIGSCHEMA", "TRIGNAME", "TABSCHEMA", ""},
+            // Db2-owned enforcement indexes belong to the target table's constraints.
+            {"INDEXES", "INDSCHEMA", "INDNAME", "TABSCHEMA", " AND NOT (INDSCHEMA='SYSIBM' AND SYSTEM_REQUIRED<>0)"},
+            {"TABLES", "TABSCHEMA", "TABNAME", "BASE_TABSCHEMA", " AND TYPE='A'"}
+        };
+        for (String[] lookup : references) {
+            final String owner = lookup[1];
+            final String object = db2CatalogValue(request, connection,
+                "SELECT RTRIM(" + owner + ") || '.' || RTRIM(" + lookup[2] + ") FROM SYSCAT." + lookup[0] +
+                " WHERE " + lookup[3] + "=? AND " + owner + "<>?" + lookup[4] +
+                " FETCH FIRST 1 ROW ONLY WITH RR", schema, schema);
+            if (object != null)
+                throw new SQLException("其他 Schema 中存在依赖对象 " + object +
+                    "（SYSCAT." + lookup[0] + "），已停止删除。");
+        }
+    }
+
+    private static void db2DropSchema(Request request, Connection connection, DataInputStream input,
+                                     Bytes response) throws Exception {
+        final String schema = readText(input);
+        final String folded = schema.toUpperCase(Locale.ROOT);
+        if (schema.isBlank() || schema.getBytes(StandardCharsets.UTF_8).length > 128 ||
+            schema.chars().anyMatch(Character::isISOControl) || folded.startsWith("SYS") ||
+            Set.of("SQLJ", "NULLID").contains(folded))
+            throw new IOException("请选择完整的 Db2 用户 Schema 名称。");
+        if (!connection.getAutoCommit()) throw new SQLException("级联删除需要独立的 Db2 JDBC 会话。");
+
+        final String schemaExists = "SELECT SCHEMANAME FROM SYSCAT.SCHEMATA WHERE SCHEMANAME=? WITH RR";
+        final String tableExists = "SELECT TABNAME FROM SYSCAT.TABLES WHERE TABSCHEMA=? AND TABNAME=? WITH RR";
+        final String errorTable = "NAVIDOG_DROP_" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
+        boolean applied = false, procedureStarted = false, partial = false;
+        String error = "";
+        connection.setAutoCommit(false);
+        try {
+            try (Statement settings = connection.createStatement()) { settings.execute("SET CURRENT LOCK TIMEOUT 8"); }
+            if (!schema.equals(db2CatalogValue(request, connection, schemaExists, schema)))
+                throw new SQLException("找不到目标 Db2 Schema，请刷新目录。");
+            if (db2CatalogValue(request, connection,
+                "SELECT TBSPACE FROM SYSCAT.TABLESPACES WHERE TBSPACE='SYSTOOLSPACE' WITH RR") == null)
+                throw new SQLException("Db2 原生过程需要已配置的 SYSTOOLSPACE 表空间。");
+            checkDb2DropDependencies(request, connection, schema);
+
+            String errorSchema = db2CatalogValue(request, connection, "VALUES SESSION_USER");
+            if (schema.equals(errorSchema) || db2CatalogValue(request, connection, schemaExists, errorSchema) == null)
+                errorSchema = "SYSTOOLS";
+            if (db2CatalogValue(request, connection, tableExists, errorSchema, errorTable) != null)
+                throw new SQLException("诊断表名称已被使用，请重试。");
+            request.checkCancelled();
+            try (CallableStatement remove = connection.prepareCall("CALL SYSPROC.ADMIN_DROP_SCHEMA(?,?,?,?)")) {
+                remove.setString(1, schema);
+                remove.setNull(2, Types.VARCHAR);
+                remove.setString(3, errorSchema);
+                remove.setString(4, errorTable);
+                remove.registerOutParameter(3, Types.VARCHAR);
+                remove.registerOutParameter(4, Types.VARCHAR);
+                request.statement = remove;
+                procedureStarted = true;
+                try {
+                    remove.execute();
+                } finally {
+                    request.statement = null;
+                }
+                final String returnedSchema = remove.getString(3);
+                final String returnedTable = remove.getString(4);
+                if (returnedSchema != null || returnedTable != null) {
+                    if (!errorSchema.equals(returnedSchema) || !errorTable.equals(returnedTable))
+                        throw new SQLException("Db2 返回了范围外的诊断表标识，已停止操作。");
+                    final String qualified = quoteDb2Name(errorSchema) + "." + quoteDb2Name(errorTable);
+                    final String detail = db2CatalogValue(request, connection,
+                        "SELECT RTRIM(OBJECT_TYPE) || ' ' || RTRIM(OBJECT_NAME) || ' ' || RTRIM(SQLSTATE) " +
+                        "FROM " + qualified + " FETCH FIRST 1 ROW ONLY");
+                    throw new SQLException("Db2 未能删除全部对象" + (detail == null ? "。" : "，首项失败 " + detail + "。"));
+                }
+            }
+            if (db2CatalogValue(request, connection, schemaExists, schema) != null)
+                throw new SQLException("目标 Schema 仍存在，请检查 Db2 返回的日志。");
+            request.checkCancelled();
+            connection.commit();
+            applied = true;
+        } catch (SQLException | InterruptedIOException failure) {
+            error = failure.getMessage() == null ? "Db2 Schema 删除已停止。" : failure.getMessage();
+            try {
+                connection.rollback();
+            } catch (SQLException rollback) {
+                partial = procedureStarted;
+                error += "\n未能确认 Db2 回滚结果，请刷新目录。";
+            }
+        }
+        response.data.writeBoolean(applied);
+        response.data.writeBoolean(partial);
+        writeText(response.data, error);
     }
 
     private static void irisSource(Request request,Connection connection,DataInputStream input,Bytes response) throws Exception {

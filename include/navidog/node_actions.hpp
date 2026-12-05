@@ -458,7 +458,11 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     if (driver == DatabaseKind::Db2) {
         using A = NodeAction;
         const bool available = supportsDb2Mqt(driver, n);
-        if (isSystemCatalogNode(driver, n)) actions.removeAll(A::DumpDatabaseSql);
+        if (isSystemCatalogNode(driver, n)) {
+            actions.removeAll(A::DumpDatabaseSql);
+            if (n.kind == "schema") actions.removeAll(A::DropNamespace);
+        }
+        if (n.kind == "schema" && !supportsDb2SchemaCascade(n.schema)) actions.removeAll(A::DropCascade);
         if (n.kind == "materializedViews") {
             actions = {A::Refresh, A::CopyName};
             if (available) actions.prepend(A::NewDb2Mqt);

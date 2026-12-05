@@ -4121,6 +4121,125 @@ private slots:
         QVERIFY(find(delayed).key.isEmpty());
     }
 
+    void ownedDb2SchemaCascade() {
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 ||
+            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2")
+            QSKIP("需要专用 Db2 LUW 测试实例及官方 JDBC 驱动");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Db2;
+        profile.host = "127.0.0.1";
+        profile.port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
+        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.jdbcDriverJar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        const auto cancel = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(8).toUpper();
+        const auto source = "NDG_DROP_" + suffix;
+        const auto external = "NDG_EXT_" + suffix;
+        const auto locked = "NDG_LOCK_" + suffix;
+        const auto run = [&](const QString& sql) {
+            const auto result = db->execute(sql,{},cancel);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& ddl : QStringList{"DROP VIEW " + external + ".INSPECT", "DROP ALIAS " + external + ".MIRROR",
+                "DROP TABLE " + external + ".CHILD", "DROP TABLE " + external + ".MARKER",
+                "DROP VIEW " + source + ".ITEMS_VIEW", "DROP SEQUENCE " + source + ".ITEM_SEQ",
+                "DROP TABLE " + source + ".ITEMS", "DROP TABLE " + locked + ".A_MARKER",
+                "DROP TABLE " + locked + ".Z_LOCKED", "DROP SCHEMA " + source + " RESTRICT",
+                "DROP SCHEMA " + external + " RESTRICT", "DROP SCHEMA " + locked + " RESTRICT"}) {
+                try { run(ddl); } catch (const std::exception&) {}
+            }
+        });
+        for (const auto& schema : {source, external, locked}) run("CREATE SCHEMA " + schema);
+        run("CREATE TABLE " + source + ".ITEMS (ID INT NOT NULL PRIMARY KEY)");
+        run("INSERT INTO " + source + ".ITEMS VALUES (1)");
+        run("CREATE INDEX " + source + ".IDX ON " + source + ".ITEMS (ID DESC)");
+        run("CREATE VIEW " + source + ".ITEMS_VIEW AS SELECT ID FROM " + source + ".ITEMS");
+        run("CREATE SEQUENCE " + source + ".ITEM_SEQ");
+        run("CREATE TABLE " + external + ".CHILD (ID INT, PARENT INT REFERENCES " + source + ".ITEMS(ID))");
+        run("CREATE VIEW " + external + ".INSPECT AS SELECT ID FROM " + source + ".ITEMS");
+        run("CREATE ALIAS " + external + ".MIRROR FOR " + source + ".ITEMS");
+        run("CREATE TABLE " + external + ".MARKER (ID INT)");
+        run("INSERT INTO " + external + ".MARKER VALUES (42)");
+        const auto scopeExists = [&](const QString& schema) {
+            return run("SELECT COUNT(*) FROM SYSCAT.SCHEMATA WHERE SCHEMANAME='" + schema + "'").rows.value(0).value(0).toInt();
+        };
+        CatalogNode node;
+        node.kind = "schema";
+        node.database = profile.database;
+        node.schema = source;
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::DropCascade));
+        node.schema = "SYSIBM";
+        QVERIFY(!nodeActions(node,true,profile.driver).contains(NodeAction::DropCascade));
+        QVERIFY(!dropNamespace(profile,NamespaceKind::Schema,node.schema,cancel,true).applied);
+        node.schema = "Mixed Name";
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::DropCascade));
+        QVERIFY(dropNamespaceSql(profile,NamespaceKind::Schema,source,true).contains("CALL SYSPROC.ADMIN_DROP_SCHEMA"));
+        QVERIFY(!dropNamespace(profile,NamespaceKind::Schema,source,cancel,false).applied);
+        auto readOnly = profile;
+        readOnly.readOnly = true;
+        QVERIFY(!dropNamespace(readOnly,NamespaceKind::Schema,source,cancel,true).applied);
+
+        auto refused = dropNamespace(profile,NamespaceKind::Schema,source,cancel,true);
+        QVERIFY2(!refused.applied && !refused.partial && refused.error.contains("其他 Schema"), qPrintable(refused.error));
+        QCOMPARE(scopeExists(source),1);
+        QCOMPARE(run("SELECT COUNT(*) FROM " + external + ".INSPECT").rows.value(0).value(0).toInt(),1);
+        run("DROP VIEW " + external + ".INSPECT");
+        refused = dropNamespace(profile,NamespaceKind::Schema,source,cancel,true);
+        QVERIFY2(!refused.applied && refused.error.contains("其他 Schema"), qPrintable(refused.error));
+        run("DROP TABLE " + external + ".CHILD");
+        refused = dropNamespace(profile,NamespaceKind::Schema,source,cancel,true);
+        QVERIFY2(!refused.applied && refused.error.contains("其他 Schema"), qPrintable(refused.error));
+        run("DROP ALIAS " + external + ".MIRROR");
+
+        const auto removed = dropNamespace(profile,NamespaceKind::Schema,source,cancel,true);
+        QVERIFY2(removed.applied, qPrintable(removed.error));
+        QCOMPARE(scopeExists(source),0);
+        QCOMPARE(run("SELECT ID FROM " + external + ".MARKER").rows.value(0).value(0).toInt(),42);
+
+        run("CREATE TABLE " + locked + ".A_MARKER (ID INT)");
+        run("INSERT INTO " + locked + ".A_MARKER VALUES (7)");
+        run("CREATE TABLE " + locked + ".Z_LOCKED (ID INT)");
+        {
+            auto blocker = connectDatabase(profile);
+            blocker->setAutoCommit(false);
+            const auto unlock = qScopeGuard([&] { blocker->transaction(TransactionAction::Rollback,cancel); });
+            const auto lock = blocker->execute("LOCK TABLE " + locked + ".Z_LOCKED IN EXCLUSIVE MODE",{},cancel);
+            QVERIFY2(lock.error.isEmpty(), qPrintable(lock.error));
+            refused = dropNamespace(profile,NamespaceKind::Schema,locked,cancel,true);
+        }
+        QVERIFY2(!refused.applied && !refused.partial, qPrintable(refused.error));
+        QCOMPARE(scopeExists(locked),1);
+        QCOMPARE(run("SELECT ID FROM " + locked + ".A_MARKER").rows.value(0).value(0).toInt(),7);
+        QCOMPARE(run("SELECT COUNT(*) FROM " + locked + ".Z_LOCKED").rows.value(0).value(0).toInt(),0);
+        QCOMPARE(run("SELECT COUNT(*) FROM SYSCAT.TABLES WHERE TABNAME LIKE 'NAVIDOG_DROP_%'")
+                     .rows.value(0).value(0).toInt(),0);
+
+        const auto mixed = "Ndg Case " + suffix;
+        const auto upper = mixed.toUpper();
+        const auto original = quoteIdentifier(mixed, profile.driver);
+        const auto sibling = quoteIdentifier(upper, profile.driver);
+        const auto removeCases = qScopeGuard([&] {
+            for (const auto& schema : {original,sibling}) {
+                try { run("DROP TABLE " + schema + ".MARKER"); } catch (const std::exception&) {}
+                try { run("DROP SCHEMA " + schema + " RESTRICT"); } catch (const std::exception&) {}
+            }
+        });
+        for (const auto& schema : {original,sibling}) {
+            run("CREATE SCHEMA " + schema);
+            run("CREATE TABLE " + schema + ".MARKER (ID INT)");
+        }
+        const auto mixedResult = dropNamespace(profile, NamespaceKind::Schema, mixed, cancel, true);
+        QVERIFY2(mixedResult.applied, qPrintable(mixedResult.error));
+        QCOMPARE(scopeExists(mixed),0);
+        QCOMPARE(scopeExists(upper),1);
+    }
+
     void ownedDb2TableMove() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
         const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");

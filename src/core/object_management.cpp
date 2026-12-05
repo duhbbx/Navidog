@@ -567,7 +567,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if(kind=="view")driver=viewSqlKind(driver);
     if(kind=="sequence")return supportsSequenceCascade(driver);
     if (driver == K::Oracle) return kind == "table" || kind == "view" || kind == "schema";
-    if (driver == K::Dameng || driver == K::H2 || driver == K::DuckDb) return kind == "schema";
+    if (driver == K::Dameng || driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
