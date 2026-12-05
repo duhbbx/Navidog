@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **9,654 条用例全部通过**，本批新增 57 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **9,705 条用例全部通过**，本批新增 51 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -130,9 +130,9 @@
 | Firebird | 269 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型、跨版本时间字面量、二进制和分段字符串、字符集引导符、`AT`、`EXTRACT`、时区与 `DECFLOAT` 会话上下文 |
 | 达梦 DM8 | 116 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器 |
 | Trino | 149 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句 |
-| Spark SQL | 48 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定 |
-| Hive | 21 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束 |
-| Databricks SQL | 12 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW` 及其生成列绑定 |
+| Spark SQL | 76 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、带后缀的数值及十六进制字节 |
+| Hive | 37 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界 |
+| Databricks SQL | 19 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、带后缀的数值及十六进制字节 |
 | BigQuery | 251 | 带引号的表路径和目录绑定、字符串与 BYTES、参数模式、显式数组与结构体类型、`UNNEST WITH OFFSET`、值表投影、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
 | Firebolt | 41 | 标识符及参数、Fact／Dimension、主索引、分区表达式、存储选项、CTAS 前缀别名、CLONE、主索引维护 |
 | Firebolt Core | 43 | 运行环境特性、主索引、表与列压缩、CTAS 输出列、外键与咨询性唯一约束的目录绑定 |
@@ -500,3 +500,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · BigQuery 与 Spanner GoogleSQL 新增 52 条值表投影用例。SELECT AS STRUCT 与 SELECT AS VALUE 在 AST 和 IR 中保留投影策略、字段绑定、行类型和源码范围。支持星号展开、整行别名、数组与标量子查询，检查单列约束及集合操作的类型兼容。两个模拟器对照了典型行结构和错误边界。另为 UNNEST 保留关系层的原始 JOIN ON 条件。 [BigQuery 值表](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#value_tables) [Spanner SELECT](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/query-syntax)
 
 - 2026-12-06 · Spark SQL、Hive 与 Databricks 新增 57 条 `LATERAL VIEW` 用例。IR 保留生成函数及实参、左侧作用域、默认列与重命名、OUTER 补空行为及源码位置。对照 Spark 3.5.5 和 Hive 4.0.1 验证数组、映射、结构体、别名和生成列类型。Databricks 依文档覆盖旧式调用，尚未连接 Databricks Runtime。 [Spark LATERAL VIEW](https://spark.apache.org/docs/3.5.6/sql-ref-syntax-qry-select-lateral-view.html) [Hive LATERAL VIEW](https://hive.apache.org/docs/latest/language/languagemanual-lateralview/) [Databricks LATERAL VIEW](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-lateral-view)
+
+- 2026-12-06 · Spark、Hive、Databricks 新增 51 条字面量用例。保留邻接后缀与前导数字标识符的词法区别，解析定宽整数、浮点数、指数与 DECIMAL 精度，诊断整数和显式数值越界。Spark 和 Databricks 支持十六进制字节及负数最小值，Hive 将负号保留为一元运算。对照 Spark 3.5.5、Hive 4.0.1 及 Databricks 文档。 [Spark 字面量](https://spark.apache.org/docs/3.5.6/sql-ref-literals.html) [Hive 类型](https://hive.apache.org/docs/latest/language/languagemanual-types/) [Databricks DECIMAL](https://docs.databricks.com/aws/en/sql/language-manual/data-types/decimal-type)

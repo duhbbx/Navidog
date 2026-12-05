@@ -269,7 +269,7 @@ ExprId Parser::warehouseStructConstructor() {
   expect("(");
   if (!at(")")) do {
     if (structure.operands.size() >= context_.options.limits.columnsPerQuery)
-      fail("GoogleSQL STRUCT field count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
+      fail("STRUCT field count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
     const auto field = expression();
     requireScalar(field);
     structure.operands.push_back(field);
@@ -304,6 +304,21 @@ ExprId WarehouseSqlParser::specializedValue() {
     return node({kind, literal.range, std::move(literal.value), {}, {}});
   }
   if (context_.dialect != Dialect::SparkSql) return 0;
+  const bool hive = context_.options.extension == SqlExtension::Hive;
+  if (hive && at(".") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Number)
+    fail("Hive numeric literals require a digit before the decimal point");
+  if (at("X") && current().kind == TokenKind::Word && cursor_ + 1 < tokens_.size() &&
+      tokens_[cursor_ + 1].kind == TokenKind::String) {
+    if (hive) fail("Hive does not accept the Spark X prefix on string literals");
+    const auto start = take().range.begin;
+    const auto text = std::string_view(current().value);
+    if (text.find_first_not_of("0123456789abcdefABCDEF") != text.npos)
+      fail("Spark binary literals require hexadecimal digits", DiagnosticCode::InvalidQueryShape);
+    auto hex = asciiUpper(text);
+    if (hex.size() % 2) hex.insert(hex.begin(), '0');
+    const auto end = take().range.end;
+    return node({ExprKind::BinaryLiteral, {start, end}, std::move(hex), {}, {}});
+  }
   if (at("STRUCT") && at("(", 1)) return warehouseStructConstructor();
   if (at(":") && context_.options.extension != SqlExtension::Hive) {
     const auto marker = take();

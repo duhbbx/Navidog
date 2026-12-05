@@ -619,9 +619,11 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     const bool googleMinimum = context_.dialect == Dialect::GoogleSql && op == "-" &&
         current().kind == TokenKind::Number &&
         googleSqlInteger(current().value, true) == std::numeric_limits<std::int64_t>::min();
+    const bool sparkSignedLiteral = context_.dialect == Dialect::SparkSql &&
+        context_.options.extension != SqlExtension::Hive && op == "-" && current().kind == TokenKind::Number;
     auto operand = expression(precedence("UNARY"),postgresqlRestricted);
-    if (googleMinimum && context_.ast.expression(operand).kind == ExprKind::Number) {
-      // GoogleSQL's INT64 minimum is one signed literal. Its positive magnitude has no INT64 value.
+    if ((googleMinimum || sparkSignedLiteral) && context_.ast.expression(operand).kind == ExprKind::Number) {
+      // The signed minimum is representable even when its positive magnitude is not.
       auto &literal = context_.ast.mutableExpression(operand);
       literal.value.insert(literal.value.begin(), '-');
       literal.range.begin = begin;

@@ -207,6 +207,36 @@ void warehouseSqlFrontends() {
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[0].expression).sqlType).nullability == Nullability::Nullable);
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[1].expression).sqlType).nullability == Nullability::NotNull);
 }
+void sparkTypedLiterals() {
+  const auto compiled = compile(Dialect::SparkSql,
+      "SELECT - /* tiny */ 128y, -32768S, -2147483648, -9223372036854775808L, "
+      "9223372036854775808, 0123.4500BD, 1e-3BD, 1e3BD, 2.0F, 2e0, X 'abc';");
+  success(*compiled);
+  const auto type = [&](std::size_t column) -> const SqlType & {
+    return compiled->model.types.get(projection(*compiled, column).sqlType);
+  };
+  CHECK(type(0).bits == 8 && type(1).bits == 16 && type(2).bits == 32 && type(3).bits == 64);
+  CHECK(compiled->source.slice(projection(*compiled, 0).origin) == "- /* tiny */ 128y");
+  CHECK(type(4).family == TypeFamily::Decimal && type(4).precision == 19 && type(4).scale == 0);
+  CHECK(type(5).family == TypeFamily::Decimal && type(5).precision == 7 && type(5).scale == 4);
+  CHECK(type(6).precision == 3 && type(6).scale == 3 && type(7).precision == 4 && type(7).scale == 0);
+  CHECK(type(8).family == TypeFamily::Floating && type(8).bits == 32);
+  CHECK(type(9).family == TypeFamily::Floating && type(9).bits == 64);
+  const auto &hex = projection(*compiled, 10);
+  CHECK(hex.kind == ExprKind::BinaryLiteral && hex.value == "0ABC" && type(10).length == 2);
+  CHECK(compiled->source.slice(hex.origin) == "X 'abc'");
+
+  LanguageOptions hive;
+  hive.extension = SqlExtension::Hive;
+  const auto dialect = compile(Dialect::SparkSql, "SELECT 123.4500BD, 1.25F, 9D, -128Y;", hive);
+  CHECK(has(*dialect, DiagnosticCode::InvalidQueryShape));
+  const auto &types = dialect->model.types;
+  const auto &decimal = types.get(projection(*dialect, 0).sqlType);
+  CHECK(decimal.precision == 5 && decimal.scale == 2);
+  const auto &number = types.get(projection(*dialect, 1).sqlType);
+  CHECK(number.family == TypeFamily::Decimal);
+  CHECK(types.get(projection(*dialect, 2).sqlType).bits == 64);
+}
 void sparkLateralViews() {
   const auto compiled = compile(Dialect::SparkSql,
       "SELECT p.pos, p.key, p.value, q.pos FROM (SELECT map('a',1) AS entries) t "
@@ -10927,6 +10957,7 @@ int main() {
       {"dialects", dialects},
       {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
       {"Spark lateral views bind generated columns with scoped types", sparkLateralViews},
+      {"Spark typed literals preserve widths, precision and source ranges", sparkTypedLiterals},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

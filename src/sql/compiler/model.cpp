@@ -33,6 +33,7 @@
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sql_literal.hpp"
+#include "spark_literals.hpp"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -5909,6 +5910,7 @@ private:
     }
     switch (value.kind) {
     case ExprKind::Number:
+      if (spark) return sparkNumericType(value.value, c.options.extension == SqlExtension::Hive).type;
       if (google) {
         SqlType type;
         type.family = googleSqlIntegerToken(value.value) ? TypeFamily::Integer : TypeFamily::Floating;
@@ -5920,7 +5922,7 @@ private:
     case ExprKind::Unary:
       if ((value.value == "-" || value.value == "+") && value.operands.size() == 1) {
         const auto &operand = query.expressions.at(value.operands.front());
-        if (google) return earlyRowSourceType(query, value.operands.front(), depth + 1);
+        if (google || spark) return earlyRowSourceType(query, value.operands.front(), depth + 1);
         if (operand.kind == ExprKind::Number &&
             operand.value.find_first_not_of("0123456789") == std::string::npos)
           return trinoIntegerLiteralType(operand.value, value.value == "-");

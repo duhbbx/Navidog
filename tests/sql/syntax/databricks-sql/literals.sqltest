@@ -1,0 +1,22 @@
+# Databricks lexical rules follow the corresponding Spark typed literals.
+case databricks-signed-minima valid <<SQL
+SELECT -128Y, -32768S, -9223372036854775808L;
+SQL
+case databricks-tinyint-overflow semantic-error InvalidQueryShape <<SQL
+SELECT 128Y;
+SQL
+case databricks-scientific-decimal valid <<SQL
+SELECT 1.25e3BD, 0.01BD, 1E-4BD;
+SQL
+case databricks-float-and-double valid <<SQL
+SELECT 1.22F, 1e3D;
+SQL
+case databricks-binary-literal valid <<SQL
+SELECT X'00aB', x '1', X'';
+SQL
+case databricks-binary-literal-invalid syntax-error InvalidQueryShape <<SQL
+SELECT X'AB 12';
+SQL
+case databricks-number-and-named-parameter valid <<SQL
+SELECT coalesce(:take, 1L);
+SQL

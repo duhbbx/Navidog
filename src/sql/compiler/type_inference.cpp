@@ -10,6 +10,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "sql_literal.hpp"
+#include "spark_literals.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "trino_types.hpp"
@@ -2439,8 +2440,12 @@ class Inference {
       } else if (c.dialect == Dialect::SQLServer) {
         type = sqlServerNumericLiteral(e.value);
         e.type = valueCategory(type);
-      } else if ((c.dialect == Dialect::Trino || c.dialect == Dialect::SparkSql) &&
-                 e.value.find_first_not_of("0123456789") == std::string::npos) {
+      } else if (c.dialect == Dialect::SparkSql) {
+        auto literal = sparkNumericType(e.value, c.options.extension == SqlExtension::Hive);
+        if (!literal.error.empty()) c.report(DiagnosticCode::InvalidQueryShape, e.origin, std::move(literal.error));
+        type = std::move(literal.type);
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::Trino && e.value.find_first_not_of("0123456789") == std::string::npos) {
         type = trinoIntegerLiteralType(e.value);
       } else if (c.dialect == Dialect::GoogleSql) {
         const bool integer = googleSqlIntegerToken(e.value);

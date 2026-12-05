@@ -4,6 +4,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/warehouse_quoted_token.hpp"
 #include "sql_literal.hpp"
+#include "spark_literals.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include <algorithm>
 #include <cctype>
@@ -603,7 +604,12 @@ public:
         emit(TokenKind::YdbNumber, start);
         continue;
       }
-      if (digit(s[i]) || (!ydb && s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]) && !mysqlBinaryName(i + 1))) {
+      const bool leadingFraction = s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]);
+      if (spark && (digit(s[i]) || (c.options.extension != SqlExtension::Hive && leadingFraction))) {
+        sparkNumber();
+        continue;
+      }
+      if (digit(s[i]) || (!spark && !ydb && leadingFraction && !mysqlBinaryName(i + 1))) {
         while (i < s.size() && digit(s[i]))
           ++i;
         if (ksql && i > start && i < s.size() && ksqlWord(s[i])) {
@@ -946,6 +952,55 @@ private:
     trailingSignsEnd = end;
     i = keepsTrailingSigns ? end : std::max(i + 1, lastNonSign);
     return true;
+  }
+  void sparkNumber() {
+    const auto start = i;
+    const bool hive = c.options.extension == SqlExtension::Hive;
+    const auto takeDigits = [&] {
+      while (i < s.size() && digit(s[i])) {
+        if ((i & 4095u) == 0) checkStop(c);
+        ++i;
+      }
+    };
+    takeDigits();
+    const auto integerEnd = i;
+    const bool dot = i < s.size() && s[i] == '.';
+    if (dot) {
+      ++i;
+      takeDigits();
+    }
+    const auto exponentStart = i;
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+      ++i;
+      if (i < s.size() && (s[i] == '-' || s[i] == '+')) ++i;
+      const auto firstDigit = i;
+      takeDigits();
+      if (i == firstDigit) i = exponentStart;
+    }
+    const auto suffix = sparkNumericSuffix(std::string_view(s).substr(i), !dot && i == exponentStart, hive);
+    const auto end = i + suffix;
+    if (dot && !hive && end < s.size() && word(s[end])) {
+      // Spark requires a boundary after a decimal. Leave the dot for field access.
+      i = integerEnd;
+      if (i == start) {
+        ++i;
+        emit(TokenKind::Symbol, start);
+      } else {
+        emit(TokenKind::Number, start);
+      }
+      return;
+    }
+    i = end;
+    if (!dot && i < s.size() && word(s[i]) &&
+        std::string_view(s).substr(start, i - start).find_first_of("+-") == std::string_view::npos) {
+      while (i < s.size() && word(s[i])) {
+        if ((i & 4095u) == 0) checkStop(c);
+        ++i;
+      }
+      emit(TokenKind::Word, start);
+      return;
+    }
+    emit(TokenKind::Number, start);
   }
   void emit(TokenKind kind, std::size_t start) {
     emit(kind, start, s.substr(start, i - start));
