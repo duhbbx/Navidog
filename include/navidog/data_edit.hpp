@@ -29,6 +29,7 @@ struct DataPageRequest {
     QString filterExpression;
     QVector<DataSortTerm> order;
     bool matchAny = false;
+    QByteArray cqlCursor;
 };
 struct DataRowChange {
     DataRowState state=DataRowState::Clean;
@@ -44,6 +45,7 @@ struct DataPageResult {
     bool hasMore=false,editable=false,keyset=false;
     QString readOnlyReason,error;
     bool cancelled=false;
+    QByteArray nextCqlCursor;
 };
 struct DataCommitResult {
     QString error;
@@ -52,6 +54,8 @@ struct DataCommitResult {
 };
 bool supportsDataEditing(DatabaseKind);
 bool supportsDataBrowsing(DatabaseKind);
+bool cqlDataFilterColumn(const TableDefinition&, const QString&);
+bool cqlDataSortColumn(const TableDefinition&, const QString&);
 QString dataWhereExpression(DatabaseKind, const QString&);
 QVector<int> primaryKeyColumns(const TableDefinition&);
 class DataPageReader {

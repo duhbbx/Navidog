@@ -2,9 +2,13 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/sql.hpp"
 #include <algorithm>
+#include <QCryptographicHash>
+#include <QDataStream>
 #include <QElapsedTimer>
+#include <QIODevice>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QUuid>
 #include <stdexcept>
 namespace navidog {
 namespace {
@@ -111,6 +115,198 @@ int dataColumn(const TableDefinition& schema, const QString& name) {
         if (schema.columns[i].name == name)
             return i;
     fail(QString("字段“%1”已不存在，请检查筛选与排序").arg(name));
+}
+
+struct CqlDataQuery {
+    QString sql;
+    QVector<QVariant> bindings;
+};
+
+QString cqlDataRelationName(const CatalogNode& node, DatabaseKind kind) {
+    if (node.schema.isEmpty() || node.object.isEmpty() || node.schema.contains(QChar(0)) || node.object.contains(QChar(0)))
+        fail("请选择带有完整键空间和名称的 CQL 对象。");
+    return quoteIdentifier(node.schema, kind) + '.' + quoteIdentifier(node.object, kind);
+}
+
+QString cqlDataIdentity(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+    if (node.kind != "table" && node.kind != "view") fail("请选择 CQL 表或物化视图");
+    cqlDataRelationName(node, K::Cassandra);
+    const auto sql = node.kind == "table"
+        ? "SELECT id FROM system_schema.tables WHERE keyspace_name=? AND table_name=?"
+        : "SELECT id FROM system_schema.views WHERE keyspace_name=? AND view_name=?";
+    const auto result = check(db, sql, {node.schema, node.object}, cancel, {2, 4096, 256});
+    const auto identity = QUuid(result.rows.value(0).value(0).toString());
+    if (result.truncated || result.cellTruncated || result.rows.size() != 1 || identity.isNull() ||
+        (!node.key.isEmpty() && QUuid(node.key) != identity))
+        fail("表或物化视图已变化，请刷新目录后重新打开。");
+    return identity.toString(QUuid::WithoutBraces);
+}
+
+TableDefinition readCqlDataTable(Database& db, const ConnectionProfile& profile, CatalogNode node,
+                                 const QString& identity, const Cancellation& cancel) {
+    auto folder = node;
+    folder.kind = "columns";
+    const auto result = loadCatalog(db, profile, folder, cancel);
+    if (result.cancelled || cancel->load()) fail("操作已停止");
+    if (!result.error.isEmpty()) fail(result.error);
+    if (result.truncated || result.nodes.isEmpty() || result.nodes.size() > 1024)
+        fail("未能完整读取 CQL 字段，请确认表及其访问权限。");
+    QVector<CatalogNode> partition, clustering, remaining;
+    for (const auto& column : result.nodes) {
+        const auto role = column.tableProperties.value("cqlColumnKind").toString();
+        if (role == "partition_key") partition << column;
+        else if (role == "clustering") clustering << column;
+        else remaining << column;
+    }
+    if (partition.isEmpty()) fail("未能确定此对象的分区键。");
+    const auto comparePosition = [](const CatalogNode& left, const CatalogNode& right) {
+        return left.tableProperties.value("cqlColumnPosition").toInt() < right.tableProperties.value("cqlColumnPosition").toInt();
+    };
+    std::sort(partition.begin(), partition.end(), comparePosition);
+    std::sort(clustering.begin(), clustering.end(), comparePosition);
+
+    TableDefinition schema;
+    schema.exists = true;
+    schema.node = std::move(node);
+    schema.node.key = identity;
+    QStringList partitionFields, clusteringFields;
+    QVariantMap keyOrder;
+    for (const auto& item : partition) partitionFields << item.name;
+    for (const auto& item : clustering) {
+        clusteringFields << item.name;
+        keyOrder[item.name] = item.tableProperties.value("cqlColumnOrder");
+    }
+    schema.node.tableProperties["cqlPartitionFields"] = partitionFields;
+    schema.node.tableProperties["cqlClusteringFields"] = clusteringFields;
+    schema.node.tableProperties["cqlClusteringOrder"] = keyOrder;
+    auto all = partition;
+    all << clustering << remaining;
+    const int keyCount = int(partition.size() + clustering.size());
+    for (int pos = 0; pos < all.size(); ++pos) {
+        const auto& item = all.at(pos);
+        TableColumn column;
+        column.originalName = column.name = item.name;
+        column.type = item.tableProperties.value("cqlColumnType").toString();
+        if (column.name.isEmpty() || column.type.isEmpty()) fail("CQL 字段目录不完整。");
+        if (pos < keyCount) {
+            column.primaryKey = pos + 1;
+            column.nullable = false;
+        }
+        schema.columns << std::move(column);
+    }
+    return schema;
+}
+
+bool cqlDataScalar(const QString& type) {
+    static const QSet<QString> types{
+        "text", "varchar", "ascii", "tinyint", "smallint", "int", "bigint",
+        "uuid", "timeuuid", "boolean", "float", "double", "blob"
+    };
+    return types.contains(type);
+}
+
+QVariant cqlDataValue(const QVariant& input, const TableColumn& column) {
+    if (isNull(input)) fail("CQL 主键条件必须填写值。");
+    const auto value = input.toString();
+    if (column.type == "boolean") {
+        if (value.compare("true", Qt::CaseInsensitive) == 0) return true;
+        if (value.compare("false", Qt::CaseInsensitive) == 0) return false;
+        fail("布尔条件请输入 true 或 false。");
+    }
+    if (column.type == "blob" && input.userType() != QMetaType::QByteArray) {
+        const auto raw = value.startsWith("0x", Qt::CaseInsensitive) ? value.mid(2) : value;
+        static const QRegularExpression hex("^(?:[a-fA-F0-9]{2})*$");
+        if (!hex.match(raw).hasMatch()) fail("BLOB 筛选值需要完整的十六进制字节。");
+        return QByteArray::fromHex(raw.toLatin1());
+    }
+    return input;
+}
+
+CqlDataQuery cqlDataQuery(const ConnectionProfile& profile, const TableDefinition& schema, const DataPageRequest& request) {
+    if (!request.filterExpression.isEmpty() || (!request.filters.isEmpty() && request.matchAny))
+        fail("CQL 数据页使用 AND 组合主键条件。");
+    if (request.filters.size() > maxDataFilterTerms || request.order.size() > maxDataSortTerms)
+        fail("筛选或排序字段数量超出上限。");
+    const auto partition = schema.node.tableProperties.value("cqlPartitionFields").toStringList();
+    const auto clustering = schema.node.tableProperties.value("cqlClusteringFields").toStringList();
+    const auto clusteringOrder = schema.node.tableProperties.value("cqlClusteringOrder").toMap();
+    auto filters = request.filters;
+    if (filters.isEmpty() && request.filter != DataFilter::None) {
+        if (request.filterColumn < 0 || request.filterColumn >= schema.columns.size()) fail("筛选字段无效");
+        filters << DataFilterTerm{schema.columns.at(request.filterColumn).name, request.filter, request.filterValue};
+    }
+    auto order = request.order;
+    if (order.isEmpty() && request.sortColumn >= 0) {
+        if (request.sortColumn >= schema.columns.size()) fail("排序字段无效");
+        order << DataSortTerm{schema.columns.at(request.sortColumn).name, request.descending};
+    }
+    CqlDataQuery query;
+    QStringList predicates;
+    QSet<QString> equalities;
+    QHash<QString, int> bounds;
+    for (const auto& filter : filters) {
+        const auto column = schema.columns.at(dataColumn(schema, filter.column));
+        if (!column.primaryKey || !cqlDataScalar(column.type))
+            fail("此字段的类型不支持 CQL 主键筛选。");
+        QString operation;
+        int bound = 0;
+        switch (filter.operation) {
+        case DataFilter::Equal: operation = "="; bound = 4; break;
+        case DataFilter::Greater: operation = ">"; bound = 1; break;
+        case DataFilter::AtLeast: operation = ">="; bound = 1; break;
+        case DataFilter::Less: operation = "<"; bound = 2; break;
+        case DataFilter::AtMost: operation = "<="; bound = 2; break;
+        default: fail("CQL 数据页可使用等于和范围条件。");
+        }
+        if (partition.contains(filter.column) && bound != 4)
+            fail("分区字段只能使用等于条件。");
+        const auto previous = bounds.value(filter.column);
+        if ((previous & bound) || (previous && (bound == 4 || previous == 4)))
+            fail("同一字段只能使用一项等于条件，或一组上下界条件。");
+        bounds[filter.column] = previous | bound;
+        if (bound == 4) equalities.insert(filter.column);
+        predicates << quoteIdentifier(filter.column, profile.driver) + " " + operation + " ?";
+        query.bindings << cqlDataValue(filter.value, column);
+    }
+    if ((!predicates.isEmpty() || !order.isEmpty()) &&
+        !std::all_of(partition.cbegin(), partition.cend(), [&](const QString& column) { return equalities.contains(column); }))
+        fail("请为每个分区字段填写等于条件。");
+    bool previousEqual = true;
+    for (const auto& column : clustering) {
+        if (bounds.contains(column) && !previousEqual) fail("聚簇字段筛选需按键顺序填写，范围前的字段需使用等于。");
+        previousEqual = previousEqual && equalities.contains(column);
+    }
+    QStringList ordering;
+    if (!order.isEmpty()) {
+        int position = 0;
+        while (position < clustering.size() && clustering.at(position) != order.front().column &&
+               equalities.contains(clustering.at(position))) ++position;
+        const auto naturalDesc = [&](const QString& column) {
+            return clusteringOrder.value(column).toString().compare("desc", Qt::CaseInsensitive) == 0;
+        };
+        const bool reversed = order.front().descending != naturalDesc(order.front().column);
+        for (const auto& key : order) {
+            if (position >= clustering.size() || key.column != clustering.at(position++))
+                fail("请依照聚簇键顺序选择排序字段。");
+            if ((key.descending != naturalDesc(key.column)) != reversed)
+                fail("排序方向需与表的聚簇顺序全部一致，或全部反向。");
+            ordering << quoteIdentifier(key.column, profile.driver) + (key.descending ? " DESC" : " ASC");
+        }
+    }
+    query.sql = "SELECT " + names(schema, profile.driver).join(", ") + " FROM " +
+        cqlDataRelationName(schema.node, profile.driver);
+    if (!predicates.isEmpty()) query.sql += " WHERE " + predicates.join(" AND ");
+    if (!ordering.isEmpty()) query.sql += " ORDER BY " + ordering.join(", ");
+    return query;
+}
+
+QByteArray cqlQueryFingerprint(const ConnectionProfile& p, const TableDefinition& schema,
+                               const CqlDataQuery& query, const DataPageRequest& request) {
+    QByteArray description;
+    QDataStream stream(&description, QIODevice::WriteOnly);
+    stream << p.id << p.host << p.port << p.user << p.database << static_cast<int>(p.driver)
+           << schema.node.key << query.sql << query.bindings << request.pageSize;
+    return QCryptographicHash::hash(description, QCryptographicHash::Sha256);
 }
 
 struct DataOrder {
@@ -349,7 +545,16 @@ bool supportsDataEditing(DatabaseKind kind) {
         mysqlEditing(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
-    return supportsDataEditing(kind) || kind == K::ClickHouse || kind == K::Trino;
+    return supportsDataEditing(kind) || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
+}
+bool cqlDataFilterColumn(const TableDefinition& schema, const QString& name) {
+    const auto field = std::find_if(schema.columns.cbegin(), schema.columns.cend(), [&](const auto& column) {
+        return column.name == name;
+    });
+    return field != schema.columns.cend() && field->primaryKey > 0 && cqlDataScalar(field->type);
+}
+bool cqlDataSortColumn(const TableDefinition& schema, const QString& name) {
+    return schema.node.tableProperties.value("cqlClusteringFields").toStringList().contains(name);
 }
 QVector<int> primaryKeyColumns(const TableDefinition& d){QVector<int> out;for(int i=0;i<d.columns.size();++i)if(d.columns[i].primaryKey)out<<i;std::stable_sort(out.begin(),out.end(),[&](int a,int b){return d.columns[a].primaryKey<d.columns[b].primaryKey;});return out;}
 QVector<int> dataPageCursorColumns(const TableDefinition& schema, const DataPageRequest& request) {
@@ -367,18 +572,51 @@ QVector<int> dataPageCursorColumns(const TableDefinition& schema, const DataPage
 }
 
 struct DataPageReader::Cache {
+    struct Continuation {
+        QString profileId, database;
+        QByteArray fingerprint, pagingState;
+    };
     ConnectionProfile profile;
     std::unique_ptr<Database> database;
     TableDefinition schema;
     CatalogNode requestedNode;
     QString editRestriction;
     QElapsedTimer lastRead, schemaAge;
+    QHash<QByteArray, Continuation> cqlContinuations;
+    QList<QByteArray> cqlCursorOrder;
+
+    QByteArray rememberCqlCursor(const ConnectionProfile& target, QByteArray fingerprint, QByteArray pagingState) {
+        if (pagingState.isEmpty()) return {};
+        for (auto it = cqlContinuations.cbegin(); it != cqlContinuations.cend(); ++it) {
+            if (it->fingerprint == fingerprint && it->pagingState == pagingState)
+                return it.key();
+        }
+        constexpr int retainedPages = 256;
+        if (cqlCursorOrder.size() >= retainedPages)
+            cqlContinuations.remove(cqlCursorOrder.takeFirst());
+        const auto token = QUuid::createUuid().toRfc4122();
+        cqlCursorOrder << token;
+        cqlContinuations.insert(token, {target.id, target.database, std::move(fingerprint), std::move(pagingState)});
+        return token;
+    }
+
+    void expireCqlCursors(const QString& profileId, const QString& database) {
+        for (auto it = cqlContinuations.begin(); it != cqlContinuations.end();) {
+            if (it->profileId != profileId || (!database.isEmpty() && database != it->database)) {
+                ++it;
+                continue;
+            }
+            cqlCursorOrder.removeOne(it.key());
+            it = cqlContinuations.erase(it);
+        }
+    }
 };
 
 DataPageReader::DataPageReader() : cache_(std::make_unique<Cache>()) {}
 DataPageReader::~DataPageReader() = default;
 
 void DataPageReader::invalidate(const QString &profileId, const QString &database, bool disconnect) {
+    cache_->expireCqlCursors(profileId, database);
     if (cache_->profile.id != profileId ||
         (!database.isEmpty() && database != cache_->profile.database &&
          database != cache_->requestedNode.database && database != cache_->schema.node.database))
@@ -421,12 +659,14 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         const bool analytical = k == K::ClickHouse || k == K::Trino;
         const auto &node = request.node;
         const auto &old = cached.requestedNode;
+        const auto cqlIdentity = isCqlFamily(k) ? cqlDataIdentity(*db, node, cancel) : QString{};
         if (request.refreshSchema || !cached.schemaAge.isValid() || cached.schemaAge.hasExpired(30000) ||
             old.database != node.database || old.schema != node.schema || old.object != node.object ||
-            old.kind != node.kind) {
+            old.kind != node.kind || (!cqlIdentity.isEmpty() && cqlIdentity != cached.schema.node.key)) {
             cached.schemaAge.invalidate();
-            auto definition = analytical ? readAnalyticalDataTable(*db, p, node, cancel)
-                                         : readTableDefinition(*db, p, node, cancel, false);
+            auto definition = isCqlFamily(k) ? readCqlDataTable(*db, p, node, cqlIdentity, cancel)
+                : analytical ? readAnalyticalDataTable(*db, p, node, cancel)
+                : readTableDefinition(*db, p, node, cancel, false);
             if (k == K::DuckDb && !node.database.isEmpty() &&
                 node.database != p.database && node.database != definition.node.database)
                 fail("该表不在当前 DuckDB Catalog 中");
@@ -445,6 +685,38 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         }
         out.request.refreshSchema = false;
         out.schema = cached.schema;
+        if (isCqlFamily(k)) {
+            const auto query = cqlDataQuery(p, out.schema, request);
+            const auto fingerprint = cqlQueryFingerprint(p, out.schema, query, request);
+            QByteArray state;
+            if (!request.cqlCursor.isEmpty()) {
+                const auto cursor = cached.cqlContinuations.constFind(request.cqlCursor);
+                if (cursor == cached.cqlContinuations.cend() || cursor->fingerprint != fingerprint)
+                    fail("分页已失效，请返回首页或刷新后继续浏览。");
+                state = cursor->pagingState;
+            } else if (request.offset != 0) {
+                fail("请从首页重新浏览 CQL 数据。");
+            }
+            auto page = db->readCqlPage(query.sql, query.bindings, state,
+                                        {.maxRows = request.pageSize}, cancel);
+            if (page.result.cancelled || cancel->load()) {
+                out.cancelled = true;
+                return out;
+            }
+            if (!page.result.error.isEmpty()) fail(page.result.error);
+            if (page.result.columns.size() != out.schema.columns.size() ||
+                !std::equal(page.result.columns.cbegin(), page.result.columns.cend(), out.schema.columns.cbegin(),
+                    [](const auto& column, const auto& definition) { return column == definition.name; }))
+                fail("CQL 字段目录在读取期间发生变化，请刷新后重试。");
+            out.result = std::move(page.result);
+            if (!out.result.truncated)
+                out.nextCqlCursor = cached.rememberCqlCursor(p, fingerprint, std::move(page.nextState));
+            out.hasMore = !out.nextCqlCursor.isEmpty();
+            out.readOnlyReason = out.result.truncated ? "超过本页缓存上限，请缩小每页行数后重新读取。"
+                : "CQL 只读浏览。按分区键筛选，分区内可按聚簇键排序。";
+            if (out.result.cellTruncated) out.readOnlyReason += "部分单元格超过显示上限，已截断。";
+            return out;
+        }
         const auto columns = names(out.schema, k);
         const auto keys = primaryKeyColumns(out.schema);
         QVector<QVariant> args;

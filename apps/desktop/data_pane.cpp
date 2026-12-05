@@ -69,11 +69,14 @@ class DataCriteriaDialog final : public navidog::ui::Dialog {
 public:
     DataCriteriaDialog(const navidog::TableDefinition& schema, navidog::DataPageRequest request,
                        navidog::DatabaseKind driver, QWidget* parent)
-        : Dialog(parent), request_(std::move(request)), driver_(driver) {
+        : Dialog(parent), request_(std::move(request)), driver_(driver), cql_(navidog::isCqlFamily(driver)) {
         namespace ui = navidog::ui;
         using Icon = ui::QuickActionIcon;
-        for (const auto& field : schema.columns)
-            fields_ << field.name;
+        for (const auto& field : schema.columns) {
+            if (!cql_ || navidog::cqlDataFilterColumn(schema, field.name)) filterFields_ << field.name;
+            if (!cql_ || navidog::cqlDataSortColumn(schema, field.name)) sortFields_ << field.name;
+        }
+        cqlPartition_ = schema.node.tableProperties.value("cqlPartitionFields").toStringList();
         setObjectName("dataCriteriaDialog");
         setWindowTitle("筛选与排序");
         resize(720, 500);
@@ -87,6 +90,11 @@ public:
         auto* layout = new QVBoxLayout(body);
         layout->setContentsMargins(0, 0, 4, 0);
         scroll->setWidget(body);
+        if (cql_) {
+            auto* hint = new QLabel("为每个分区键设置等于条件。聚簇键可在同一分区内筛选范围与排序。");
+            hint->setWordWrap(true);
+            layout->addWidget(hint);
+        }
         auto* filterHeader = new QHBoxLayout;
         filterHeader->addWidget(new QLabel("筛选条件"));
         filterHeader->addStretch();
@@ -100,6 +108,7 @@ public:
         whereMode->setObjectName("useCustomDataWhere");
         whereMode_ = whereMode;
         filterHeader->addWidget(whereMode_);
+        whereMode_->setVisible(!cql_);
         layout->addLayout(filterHeader);
         auto* guidedWidget = new QWidget;
         auto* guided = new QVBoxLayout(guidedWidget);
@@ -119,11 +128,11 @@ public:
         layout->addWidget(where_);
         const auto switchMode = [this, guidedWidget](bool raw) {
             guidedWidget->setVisible(!raw);
-            mode_->setVisible(!raw);
+            mode_->setVisible(!raw && !cql_);
             where_->setVisible(raw);
         };
         connect(whereMode_, &QCheckBox::toggled, this, switchMode);
-        whereMode_->setChecked(!request_.filterExpression.isEmpty());
+        whereMode_->setChecked(!cql_ && !request_.filterExpression.isEmpty());
         switchMode(whereMode_->isChecked());
 
         auto* sortHeading = new QLabel("排序优先级");
@@ -138,8 +147,8 @@ public:
         const auto& initial = request_;
         auto filters = initial.filters;
         if (filters.isEmpty() && initial.filter != Filter::None &&
-            initial.filterColumn >= 0 && initial.filterColumn < fields_.size())
-            filters << navidog::DataFilterTerm{fields_[initial.filterColumn], initial.filter, initial.filterValue};
+            initial.filterColumn >= 0 && initial.filterColumn < schema.columns.size())
+            filters << navidog::DataFilterTerm{schema.columns.at(initial.filterColumn).name, initial.filter, initial.filterValue};
         for (const auto& filter : filters)
             addFilter(filter);
         for (const auto& sort : selectedOrder(initial, schema))
@@ -184,7 +193,8 @@ private:
     };
     navidog::DataPageRequest request_;
     navidog::DatabaseKind driver_;
-    QStringList fields_;
+    bool cql_;
+    QStringList filterFields_, sortFields_, cqlPartition_;
     QVBoxLayout *filterRows_, *sortRows_;
     QToolButton *addFilter_, *addSort_;
     navidog::ui::Select* mode_;
@@ -193,7 +203,7 @@ private:
     QLabel* feedback_;
     QVector<Rule> filters_, sorts_;
 
-    Rule row(const QString& field, const char* objectName, const char* fieldLabel) {
+    Rule row(const QString& field, const QStringList& fields, const char* objectName, const char* fieldLabel) {
         auto* widget = new QWidget;
         widget->setObjectName(objectName);
         auto* controls = new QHBoxLayout(widget);
@@ -204,9 +214,9 @@ private:
         column->setAccessibleName(fieldLabel);
         column->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         column->setMinimumContentsLength(12);
-        for (const auto& choice : fields_)
+        for (const auto& choice : fields)
             column->addItem(choice, choice);
-        if (!field.isEmpty() && !fields_.contains(field))
+        if (!field.isEmpty() && !fields.contains(field))
             column->addItem(field + "（已不存在）", field);
         if (!field.isEmpty())
             column->setCurrentIndex(column->findData(field));
@@ -218,13 +228,24 @@ private:
     }
 
     void addFilter(const navidog::DataFilterTerm& initial) {
-        if (filters_.size() >= navidog::maxDataFilterTerms)
+        if (filterFields_.isEmpty() || filters_.size() >= navidog::maxDataFilterTerms)
             return;
-        auto filter = row(initial.column, "dataConditionRow", "筛选字段");
-        for (const auto& [label, op] : filterOperations())
-            filter.op->addItem(label, int(op));
+        auto filter = row(initial.column, filterFields_, "dataConditionRow", "筛选字段");
+        const auto operations = [this, filter](Filter preferred) {
+            filter.op->clear();
+            const bool partition = cqlPartition_.contains(filter.field->currentData().toString());
+            for (const auto& [label, op] : filterOperations()) {
+                const bool range = op == Filter::Less || op == Filter::AtMost || op == Filter::Greater || op == Filter::AtLeast;
+                if (!cql_ || op == Filter::Equal || (!partition && range))
+                    filter.op->addItem(label, int(op));
+            }
+            filter.op->setCurrentIndex(qMax(0, filter.op->findData(int(preferred))));
+        };
+        operations(initial.operation);
+        if (cql_) connect(filter.field, qOverload<int>(&QComboBox::currentIndexChanged), filter.widget, [filter, operations] {
+            operations(static_cast<Filter>(filter.op->currentData().toInt()));
+        });
         filter.op->setAccessibleName("筛选运算符");
-        filter.op->setCurrentIndex(qMax(0, filter.op->findData(int(initial.operation))));
         auto* controls = static_cast<QHBoxLayout*>(filter.widget->layout());
         filter.value = new navidog::ui::TextInput;
         filter.value->setObjectName("dataCriteriaValue");
@@ -244,9 +265,9 @@ private:
     }
 
     void addSort(const navidog::DataSortTerm& initial) {
-        if (sorts_.size() >= navidog::maxDataSortTerms)
+        if (sortFields_.isEmpty() || sorts_.size() >= navidog::maxDataSortTerms)
             return;
-        auto sort = row(initial.column, "dataOrderingRow", "排序字段");
+        auto sort = row(initial.column, sortFields_, "dataOrderingRow", "排序字段");
         sort.op->setAccessibleName("排序方向");
         sort.op->addItems({"升序", "降序"});
         sort.op->setCurrentIndex(initial.descending ? 1 : 0);
@@ -286,8 +307,8 @@ private:
     }
 
     void updateButtons() {
-        addFilter_->setEnabled(filters_.size() < navidog::maxDataFilterTerms);
-        addSort_->setEnabled(sorts_.size() < navidog::maxDataSortTerms);
+        addFilter_->setEnabled(!filterFields_.isEmpty() && filters_.size() < navidog::maxDataFilterTerms);
+        addSort_->setEnabled(!sortFields_.isEmpty() && sorts_.size() < navidog::maxDataSortTerms);
         for (int i = 0; i < sorts_.size(); ++i) {
             sorts_[i].widget->findChild<QToolButton*>("moveDataOrderUp")->setEnabled(i > 0);
             sorts_[i].widget->findChild<QToolButton*>("moveDataOrderDown")->setEnabled(i + 1 < sorts_.size());
@@ -311,7 +332,7 @@ private:
         }
         for (const auto& filter : filters_) {
             const auto name = filter.field->currentData().toString();
-            if (expression.isEmpty() && !fields_.contains(name)) {
+            if (expression.isEmpty() && !filterFields_.contains(name)) {
                 notify("筛选条件中有字段已不存在，请重新选择。");
                 return;
             }
@@ -320,7 +341,7 @@ private:
         }
         for (const auto& sort : sorts_) {
             const auto name = sort.field->currentData().toString();
-            if (!fields_.contains(name) || sorted.contains(name)) {
+            if (!sortFields_.contains(name) || sorted.contains(name)) {
                 notify("排序字段必须存在，且每个字段只能使用一次。");
                 return;
             }
@@ -330,13 +351,14 @@ private:
         request_.filters = std::move(filters);
         request_.filterExpression = std::move(expression);
         request_.order = std::move(order);
-        request_.matchAny = mode_->currentIndex() == 1;
+        request_.matchAny = !cql_ && mode_->currentIndex() == 1;
         request_.filterColumn = request_.sortColumn = -1;
         request_.filter = Filter::None;
         request_.filterValue.clear();
         request_.descending = false;
         request_.offset = 0;
         request_.afterKey.clear();
+        request_.cqlCursor.clear();
         accept();
     }
 };
@@ -490,6 +512,12 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
         if (writes)
             writeTools_ << item;
     }
+    if (navidog::isCqlFamily(driver_)) {
+        for (auto* write : {add, remove, commit, discard}) {
+            write->hide();
+            toolbarButtons.removeAll(write);
+        }
+    }
     toolbar->complete(std::move(toolbarButtons));
     layout->addWidget(toolbar);
     auto* filter=new QWidget;filter->setObjectName("dataFilterToolbar");auto* controls=new QHBoxLayout(filter);navidog::ui::compactToolbarRow(controls,3,3);
@@ -506,6 +534,12 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     controls->addWidget(apply);
     advancedCriteria_ = new navidog::ui::Button("筛选与排序", "editDataCriteria", Icon::Settings);
     controls->addWidget(advancedCriteria_);
+    if (navidog::isCqlFamily(driver_)) {
+        for (QWidget* basic : QList<QWidget*>{filterColumn, filterOp, filterValue, sortColumn, direction, apply})
+            basic->hide();
+        advancedCriteria_->setText("分区筛选与排序");
+        controls->addStretch();
+    }
     connect(advancedCriteria_, &QToolButton::clicked, this, &DataPane::editDataCriteria);
     layout->addWidget(filter);
     grid=new navidog::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->setWordWrap(false);layout->addWidget(grid,1);
@@ -514,7 +548,11 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     connect(grid->horizontalHeader(), &QWidget::customContextMenuRequested, this, &DataPane::showColumnSortMenu);
     auto* footer=new QWidget;auto* nav=new QHBoxLayout(footer);navidog::ui::compactToolbarRow(nav,3,3);
     first=new navidog::ui::Button("首页","firstDataPage", navidog::ui::QuickActionIcon::First);previous=new navidog::ui::Button("上一页","previousDataPage", navidog::ui::QuickActionIcon::Previous);next=new navidog::ui::Button("下一页","nextDataPage", navidog::ui::QuickActionIcon::Next);nav->addWidget(first);nav->addWidget(previous);nav->addWidget(next);
-    pageSize=new navidog::ui::Select;pageSize->setObjectName("dataPageSize");for(int size:{100,250,500,1000})pageSize->addItem(QString::number(size)+" 行 / 页",size);nav->addWidget(pageSize);summary=new QLabel("点击刷新加载数据");summary->setObjectName("dataSummary");summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);nav->addWidget(summary,1);auto* exportButton=new navidog::ui::Button("导出","exportDataCsv", navidog::ui::QuickActionIcon::Export);nav->addWidget(exportButton);layout->addWidget(footer);
+    pageSize=new navidog::ui::Select;pageSize->setObjectName("dataPageSize");
+    const auto pageSizes = navidog::isCqlFamily(driver_) ? QList<int>{25,50,100,250,500,1000} : QList<int>{100,250,500,1000};
+    for (int size : pageSizes) pageSize->addItem(QString::number(size) + " 行 / 页", size);
+    pageSize->setCurrentIndex(pageSize->findData(page.request.pageSize));
+    nav->addWidget(pageSize);summary=new QLabel("点击刷新加载数据");summary->setObjectName("dataSummary");summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);nav->addWidget(summary,1);auto* exportButton=new navidog::ui::Button("导出","exportDataCsv", navidog::ui::QuickActionIcon::Export);nav->addWidget(exportButton);layout->addWidget(footer);
     columns_ = new navidog::ui::Button("显示字段", "dataResultColumns", Icon::Columns);
     columnJump_ = new navidog::ui::Button("跳转列", "dataResultColumnJump", Icon::Locate);
     nav->insertWidget(nav->count() - 1, columns_);
@@ -538,13 +576,15 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     connect(exportButton, &QToolButton::clicked, this, &DataPane::exportData);
     connect(refresh,&QToolButton::clicked,this,&DataPane::requestRefresh);
     connect(apply,&QToolButton::clicked,this,[this]{if(confirmDiscard())queue(controlsRequest(),{});});connect(filterValue,&QLineEdit::returnPressed,apply,&QToolButton::click);
-    connect(first,&QToolButton::clicked,this,[this]{auto request=page.request;request.offset=0;request.afterKey.clear();queue(request,{});});
+    connect(first,&QToolButton::clicked,this,[this]{auto request=page.request;request.offset=0;request.afterKey.clear();request.cqlCursor.clear();queue(request,{});});
     connect(previous,&QToolButton::clicked,this,[this]{if(history_.isEmpty())return;auto history=history_;auto request=history.takeLast();queue(request,history);});
     connect(next, &QToolButton::clicked, this, [this] {
         auto request = page.request;
         request.offset += page.result.rows.size();
         request.afterKey.clear();
-        if (!page.result.rows.isEmpty() && !page.result.cellTruncated) {
+        if (navidog::isCqlFamily(driver_)) {
+            request.cqlCursor = page.nextCqlCursor;
+        } else if (!page.result.rows.isEmpty() && !page.result.cellTruncated) {
             const auto &last = page.result.rows.constLast();
             for (int key : navidog::dataPageCursorColumns(page.schema, request)) {
                 if (nullValue(last[key]) && page.schema.columns[key].primaryKey) {
@@ -602,7 +642,7 @@ void DataPane::updateActions() {
     for (auto* action : writeTools_)
         action->setEnabled(loaded && !dirty && !busy_ && !blocked);
     stop->setEnabled(operation_ != Operation::Idle);
-    first->setEnabled(!busy_ && loaded && !dirty && page.request.offset > 0);
+    first->setEnabled(!busy_ && loaded && !dirty && (page.request.offset > 0 || !page.request.cqlCursor.isEmpty()));
     previous->setEnabled(!busy_ && !dirty && !history_.isEmpty());
     next->setEnabled(!busy_ && loaded && !dirty && page.hasMore && !page.result.truncated);
     const bool basicFilter = canFilter && page.request.filters.isEmpty() && page.request.filterExpression.isEmpty();
@@ -743,8 +783,10 @@ void DataPane::finishPage(const QString &id, const navidog::DataPageResult &resu
         return;
     }
     emit statusChanged(applyPageResult(result));
-    if (!result.error.isEmpty() && !result.cancelled)
-        emit errorOccurred("数据加载失败", result.error);
+    if (!result.error.isEmpty() && !result.cancelled) {
+        if (navidog::isCqlFamily(driver_)) transaction->setText(result.error);
+        else emit errorOccurred("数据加载失败", result.error);
+    }
     emit operationFinished();
 }
 
@@ -867,6 +909,7 @@ namespace {
 void readViewSettings(navidog::DataPageRequest& request, const QJsonObject& view) {
     request.offset = 0;
     request.afterKey.clear();
+    request.cqlCursor.clear();
     request.filterColumn = view["filterColumn"].toInt(-1);
     request.filter = static_cast<Filter>(view.value("filter").toInt(view["filterOp"].toInt()));
     request.filterValue = view.contains("value") ? view["value"].toVariant() : view["filterValue"].toVariant();
@@ -914,6 +957,8 @@ void DataPane::showColumnSortMenu(const QPoint& pos) {
     if (busy_ || column < 0 || column >= page.schema.columns.size())
         return;
     const auto name = page.schema.columns[column].name;
+    if (navidog::isCqlFamily(driver_) && !navidog::cqlDataSortColumn(page.schema, name))
+        return;
     navidog::ui::ContextMenu menu(this);
     using Icon = navidog::ui::QuickActionIcon;
     const auto order = selectedOrder(page.request, page.schema);
@@ -989,6 +1034,7 @@ navidog::DataPageRequest DataPane::controlsRequest() const {
     request.node = node;
     request.offset = 0;
     request.afterKey.clear();
+    request.cqlCursor.clear();
     if (!loaded) return request;
     if (pageSize->currentIndex() >= 0)
         request.pageSize = pageSize->currentData().toInt();
@@ -1016,11 +1062,17 @@ void DataPane::requestRefresh() {
     if (!busy_ && confirmDiscard()) {
         auto request = page.request;
         request.refreshSchema = true;
+        if (navidog::isCqlFamily(driver_)) {
+            request.offset = 0;
+            request.cqlCursor.clear();
+            queue(request, {});
+            return;
+        }
         queue(request, history_);
     }
 }
 
-void DataPane::prepareFirstPage(){auto request=page.request;request.offset=0;request.afterKey.clear();pending=request;pendingHistory_.clear();}
+void DataPane::prepareFirstPage(){auto request=page.request;request.offset=0;request.afterKey.clear();request.cqlCursor.clear();pending=request;pendingHistory_.clear();}
 void DataPane::invalidateTable(const QString &replacementName) {
     if (!replacementName.isEmpty())
         node.name = node.object = replacementName;
@@ -1033,7 +1085,7 @@ void DataPane::invalidateTable(const QString &replacementName) {
         page.request.order.clear();
         page.request.matchAny = false;
     }
-    page.request.offset=0;page.request.afterKey.clear();pending=page.request;history_.clear();pendingHistory_.clear();
+    page.request.offset=0;page.request.afterKey.clear();page.request.cqlCursor.clear();pending=page.request;history_.clear();pendingHistory_.clear();
     blocked=true;loaded=false;model->editable=false;updateActions();transaction->setText(node.kind=="view" || node.kind=="materializedView"?"视图已变化，请刷新后继续查询。":"表已变化，请刷新后继续编辑。");
     emit tabTitleChanged(tabTitle());
 }

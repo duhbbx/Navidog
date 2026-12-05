@@ -341,6 +341,20 @@ public:
     }
     QueryResult executeBound(const QString &query,const QVector<QVariant> &params,
                              QueryLimits limits,const Cancellation &token) override {
+        QByteArray ignored;
+        return executePaged(query, params, limits, token, nullptr, ignored);
+    }
+    CqlPage readCqlPage(const QString& query, const QVector<QVariant>& params, const QByteArray& state,
+                        QueryLimits limits, const Cancellation& token) override {
+        if (limits.maxRows < 1 || limits.maxRows > 1000 || state.size() > 65536)
+            fail("CQL 分页参数超出限制");
+        CqlPage page;
+        page.result = executePaged(query, params, limits, token, &state, page.nextState);
+        return page;
+    }
+private:
+    QueryResult executePaged(const QString &query, const QVector<QVariant> &params, QueryLimits limits,
+                             const Cancellation &token, const QByteArray* firstState, QByteArray& nextState) {
         native::Collector out(limits);
         if (token && token->load()) { out.result.cancelled=true; return out.result; }
         if (query.size() > 1024*1024 || params.size() > 65535) fail("CQL 语句或参数数量超出限制");
@@ -363,7 +377,9 @@ public:
             }
         }
         check(cass_statement_set_consistency(stmt.get(),consistency_));
-        check(cass_statement_set_paging_size(stmt.get(),qMin(128,limits.maxRows + 1)));
+        check(cass_statement_set_paging_size(stmt.get(), firstState ? limits.maxRows : qMin(128,limits.maxRows + 1)));
+        if (firstState && !firstState->isEmpty())
+            check(cass_statement_set_paging_state_token(stmt.get(), firstState->constData(), size_t(firstState->size())));
         for (;;) {
             if (token && token->load()) { out.result.cancelled=true; return out.result; }
             Future future(cass_session_execute(session_.get(),stmt.get()),cass_future_free);
@@ -392,14 +408,18 @@ public:
                 if (!out.add(std::move(values))) return out.result;
             }
             if (!cass_result_has_more_pages(page.get())) return out.result;
-            if (out.result.rows.size() >= limits.maxRows) { out.result.truncated=true; return out.result; }
+            if (!firstState && out.result.rows.size() >= limits.maxRows) { out.result.truncated=true; return out.result; }
             const char *paging = nullptr;
             size_t size = 0;
             check(cass_result_paging_state_token(page.get(),&paging,&size));
+            if (firstState) {
+                if (!size || size > 65536) fail("服务器返回无效的 CQL 分页状态");
+                nextState = QByteArray(paging, qsizetype(size));
+                return out.result;
+            }
             check(cass_statement_set_paging_state_token(stmt.get(),paging,size));
         }
     }
-private:
     Session session_;
     CassConsistency consistency_;
     QString keyspace_,version_;

@@ -2213,6 +2213,115 @@ private slots:
         QCOMPARE(kept.rows.front().value(0).toString(), QString("owned"));
     }
 
+    void ownedCqlDataBrowsing() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+            port <= 0 || (kind != "cassandra" && kind != "scylla"))
+            QSKIP("需要独立的 Cassandra 或 ScyllaDB 测试实例");
+        ConnectionProfile profile;
+        profile.id = "owned-cql-data-grid";
+        profile.driver = kind == "cassandra" ? DatabaseKind::Cassandra : DatabaseKind::ScyllaDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "cassandra";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.tls = false;
+        const auto db = connectDatabase(profile);
+        const auto cancel = cancellation();
+        CatalogNode table;
+        table.kind = "table";
+        table.schema = "ndg_grid_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+        table.object = table.name = "Items";
+        const auto source = table.schema + ".\"Items\"";
+        const auto cleanup = qScopeGuard([&] {
+            try { db->execute("DROP KEYSPACE IF EXISTS " + table.schema, {}, cancel); } catch (const std::exception&) {}
+        });
+        db->execute("CREATE KEYSPACE " + table.schema +
+            " WITH replication={'class':'SimpleStrategy','replication_factor':1}", {}, cancel);
+        db->execute("CREATE TABLE " + source + "(tenant int, region text, item int, tie int, label text,"
+            "PRIMARY KEY ((tenant,region),item,tie)) WITH CLUSTERING ORDER BY (item DESC,tie ASC)", {}, cancel);
+        for (int item = 1; item <= 5; ++item)
+            for (int tie : {1, 2})
+                db->executeBound("INSERT INTO " + source + "(tenant,region,item,tie,label) VALUES(?,?,?,?,?)",
+                    {7, "east", item, tie, QString("note-%1").arg(item)}, {}, cancel);
+        db->execute("INSERT INTO " + source + "(tenant,region,item,tie,label) VALUES(8,'west',1,1,'outside')", {}, cancel);
+
+        auto folder = table;
+        folder.kind = "tables";
+        const auto relations = loadCatalog(*db, profile, folder, cancel);
+        QVERIFY2(relations.error.isEmpty(), qPrintable(relations.error));
+        QCOMPARE(relations.nodes.size(), 1);
+        table = relations.nodes.front();
+        QVERIFY(!QUuid(table.key).isNull());
+        DataPageReader reader;
+        DataPageRequest request{.node = table, .pageSize = 3};
+        const auto scanFirst = reader.read(profile, request, cancel);
+        QVERIFY2(scanFirst.error.isEmpty(), qPrintable(scanFirst.error));
+        QCOMPARE(scanFirst.result.rows.size(), 3);
+        QVERIFY(scanFirst.hasMore);
+        QVERIFY(!scanFirst.editable);
+        auto scan = request;
+        QSet<QPair<int, QPair<int, int>>> seen;
+        for (int i = 0; i < 8; ++i) {
+            const auto batch = reader.read(profile, scan, cancel);
+            QVERIFY2(batch.error.isEmpty(), qPrintable(batch.error));
+            for (const auto& row : batch.result.rows) {
+                const auto key = qMakePair(row.value(0).toInt(), qMakePair(row.value(2).toInt(), row.value(3).toInt()));
+                QVERIFY(!seen.contains(key));
+                seen.insert(key);
+            }
+            if (!batch.hasMore) break;
+            scan.offset += batch.result.rows.size();
+            scan.cqlCursor = batch.nextCqlCursor;
+        }
+        QCOMPARE(seen.size(), 11);
+
+        request.filters = {{"tenant", DataFilter::Equal, "7"}, {"region", DataFilter::Equal, "east"}};
+        const auto first = reader.read(profile, request, cancel);
+        QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
+        QCOMPARE(first.result.columns, (QStringList{"tenant", "region", "item", "tie", "label"}));
+        QVERIFY(cqlDataFilterColumn(first.schema, "tenant"));
+        QVERIFY(!cqlDataFilterColumn(first.schema, "label"));
+        QVERIFY(cqlDataSortColumn(first.schema, "item"));
+        QCOMPARE(first.result.rows.front().value(2).toInt(), 5);
+        QCOMPARE(first.result.rows.front().value(3).toInt(), 1);
+        QVERIFY(first.hasMore && !first.nextCqlCursor.isEmpty());
+        auto next = request;
+        next.offset = 3;
+        next.cqlCursor = first.nextCqlCursor;
+        const auto second = reader.read(profile, next, cancel);
+        QVERIFY2(second.error.isEmpty(), qPrintable(second.error));
+        QCOMPARE(second.result.rows.front().value(2).toInt(), 4);
+        QCOMPARE(second.result.rows.front().value(3).toInt(), 2);
+        const auto revisit = reader.read(profile, next, cancel);
+        QCOMPARE(revisit.result.rows, second.result.rows);
+        next.filters[1].value = "west";
+        QVERIFY(!reader.read(profile, next, cancel).error.isEmpty());
+        next = request;
+        next.cqlCursor = "unknown";
+        QVERIFY(!reader.read(profile, next, cancel).error.isEmpty());
+
+        auto filtered = request;
+        filtered.pageSize = 10;
+        filtered.filters << DataFilterTerm{"item", DataFilter::AtLeast, 2} << DataFilterTerm{"item", DataFilter::AtMost, 3};
+        filtered.order = {{"item", false}, {"tie", true}};
+        const auto ascending = reader.read(profile, filtered, cancel);
+        QVERIFY2(ascending.error.isEmpty(), qPrintable(ascending.error));
+        QCOMPARE(ascending.result.rows.size(), 4);
+        QCOMPARE(ascending.result.rows.front().value(2).toInt(), 2);
+        QCOMPARE(ascending.result.rows.front().value(3).toInt(), 2);
+        filtered.filters.removeFirst();
+        QVERIFY(reader.read(profile, filtered, cancel).error.contains("每个分区字段"));
+        filtered = request;
+        filtered.order = {{"tie", false}};
+        QVERIFY(reader.read(profile, filtered, cancel).error.contains("聚簇键顺序"));
+        reader.invalidate(profile.id, profile.database, true);
+        next = request;
+        next.cqlCursor = first.nextCqlCursor;
+        QVERIFY(reader.read(profile, next, cancel).error.contains("分页已失效"));
+    }
+
     void ownedCqlRelationDetails() {
         const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");

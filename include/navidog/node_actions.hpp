@@ -136,9 +136,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             A::EditDatabase, A::NewSchema, A::DropNamespace, A::Separator, A::NewQuery, A::Refresh, A::CopyName};
     if (isCqlFamily(driver)) {
         if (kind == "views") return {A::NewCqlView, A::Separator, A::Refresh, A::CopyName};
-        if (kind == "table") return {A::Preview, A::Definition, A::ObjectProperties, A::NewQuery, A::NewCqlIndex,
+        if (kind == "table") return {A::Preview, A::TableViews, A::Definition, A::ObjectProperties, A::NewQuery, A::NewCqlIndex,
                                      A::NewCqlView, A::DropSource, A::Refresh, A::CopyName};
-        if (kind == "view") return {A::Preview, A::Definition, A::ObjectProperties, A::NewQuery,
+        if (kind == "view") return {A::Preview, A::TableViews, A::Definition, A::ObjectProperties, A::NewQuery,
                                     A::EditCqlView, A::DropSource, A::Refresh, A::CopyName};
         if (kind == "indexes") return {A::NewCqlIndex, A::Refresh, A::CopyName};
         if (kind == "index") return {A::ObjectProperties, A::DropCqlIndex, A::Refresh, A::CopyName};

@@ -15,6 +15,10 @@ struct IrisSourceRequest {
     IrisSourceAction action=IrisSourceAction::ReadMethod;
     QString className,memberName,expectedBody,body;
 };
+struct CqlPage {
+    QueryResult result;
+    QByteArray nextState;
+};
 
 class Database {
 protected:
@@ -43,6 +47,10 @@ public:
     }
     virtual QueryResult transaction(TransactionAction,const Cancellation&);
     virtual CatalogResult nativeCatalog(const CatalogNode&,const Cancellation&);
+    virtual CqlPage readCqlPage(const QString&, const QVector<QVariant>&, const QByteArray&,
+                                QueryLimits, const Cancellation&) {
+        throw std::runtime_error("此驱动不提供 CQL 分页");
+    }
     virtual QueryResult jdbcMetadata(JdbcMetadata, const QString&, const QString&, QueryLimits, const Cancellation&) {
         throw std::runtime_error("此驱动未提供 JDBC 元数据");
     }
