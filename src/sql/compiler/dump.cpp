@@ -1977,6 +1977,24 @@ void sqlServerPermissionJson(std::ostream &out, const std::shared_ptr<const Spec
   if (command->revokeTo) out << ",\"revokeTo\":true";
   out << '}';
 }
+template<class Name, class WriteName>
+void couchbaseSourceJson(std::ostream &out, const std::optional<BasicCouchbaseSource<Name>> &source,
+                         WriteName writeName) {
+  if (!source) return;
+  constexpr const char *kinds[]{"keyspace", "expression", "unnest"};
+  out << ",\"couchbaseSource\":{\"kind\":" << json(kinds[static_cast<std::size_t>(source->kind)]);
+  if (source->nameSpace) {
+    out << ",\"namespace\":";
+    writeName(*source->nameSpace);
+  }
+  if (source->expression) out << ",\"expression\":" << source->expression;
+  if (source->keys) out << ",\"useKeys\":" << source->keys;
+  if (source->flatten) out << ",\"flatten\":true";
+  out << ",\"range\":";
+  range(out, source->origin);
+  out << '}';
+}
+
 void couchbaseProjectionJson(std::ostream &out, std::optional<CouchbaseProjectionMode> projection) {
   if (!projection) return;
   constexpr const char *modes[]{"raw", "value", "element"};
@@ -4321,6 +4339,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     comma = true;
     out << "{\"name\":";
     names(out, c, t.name);
+    couchbaseSourceJson(out, t.couchbaseSource, [&](const auto &name) { namePartJson(out, c, name); });
     if (t.xuguSubpartition) out << ",\"xuguSubpartition\":true";
     if (!t.iotDbWildcards.empty()) {
       out << ",\"iotDbWildcards\":";
@@ -4702,6 +4721,11 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ",\"outputColumn\":" << *e.outputColumn;
       if (e.expandedOutputField)
         out << ",\"expandedOutputField\":" << e.expandedOutputField;
+      if (e.couchbaseField) {
+        const auto &field = *e.couchbaseField;
+        out << ",\"couchbaseFieldBinding\":{\"table\":" << field.table << ",\"scope\":" << field.scope
+            << ",\"firstField\":" << field.firstField << '}';
+      }
       out << ",\"operands\":";
       numbers(out, e.operands);
       if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
@@ -4846,6 +4870,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       pc = true;
       out << "{\"name\":";
       strings(out, t.name);
+      couchbaseSourceJson(out, t.couchbaseSource, [&](const auto &name) { out << json(name); });
       if (t.xuguSubpartition) out << ",\"xuguSubpartition\":true";
       if (!t.iotDbWildcards.empty()) {
         out << ",\"iotDbWildcards\":";

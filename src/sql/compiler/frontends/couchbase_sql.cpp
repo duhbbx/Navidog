@@ -52,6 +52,79 @@ Parser::DmlGrammar CouchbaseSqlParser::dmlGrammar() const {
   return grammar;
 }
 
+bool CouchbaseSqlParser::dialectRowSourceAhead() const {
+  return !(at("(") && queryAhead(1));
+}
+
+TableSource CouchbaseSqlParser::dialectRowSource() {
+  TableSource source;
+  const auto begin = current().range.begin;
+  auto &detail = source.couchbaseSource.emplace();
+  const bool namespacePrefix = at(":", 1) && (nameToken() || at("DEFAULT") || at("SYSTEM"));
+  const bool dotted = at(".", 1);
+  const bool fullPath = dotted && at(".", 3) && !at("[", 5) && !at(".", 5);
+  const bool expressionFollows = at("(", 1) || at("[", 1) || at("+", 1) || at("-", 1) ||
+      at("*", 1) || at("/", 1) || at("%", 1) || at("||", 1);
+  if (namespacePrefix || (nameToken() && !expressionFollows && (!dotted || fullPath))) {
+    if (namespacePrefix) {
+      if (at("DEFAULT") || at("SYSTEM")) {
+        const bool system = at("SYSTEM");
+        const auto token = take();
+        detail.nameSpace = NamePart{context_.ast.intern(system ? "system" : "default"), false, token.range};
+        context_.identifierRanges.push_back(token.range);
+      } else {
+        detail.nameSpace = namePart();
+        const auto &name = context_.ast.identifier(detail.nameSpace->identifier);
+        if (name != "default" && name != "system")
+          fail("Couchbase SQL++ namespace must be default or system");
+      }
+      expect(":");
+    }
+    source.name = referencedName(NameCompletionKind::RowSource);
+    if (source.name.size() != 1 && source.name.size() != 3)
+      fail("Couchbase SQL++ keyspaces use a collection or bucket.scope.collection");
+  } else {
+    detail.kind = CouchbaseSourceKind::Expression;
+    detail.expression = expression();
+    requireScalar(detail.expression);
+  }
+  source.alias = alias(true);
+  if (eat("USE")) {
+    if (detail.kind != CouchbaseSourceKind::Keyspace) fail("USE KEYS requires a named keyspace");
+    expect("KEYS");
+    detail.keys = expression();
+    requireScalar(detail.keys);
+  }
+  source.range = detail.origin = {begin, previous().range.end};
+  return source;
+}
+
+std::optional<TableSource> CouchbaseSqlParser::dialectLateralJoin() {
+  const auto unnest = [&](std::size_t offset) { return at("UNNEST", offset) || at("FLATTEN", offset); };
+  const bool left = at("LEFT") && (unnest(1) || (at("OUTER", 1) && unnest(2)));
+  const bool inner = at("INNER") && unnest(1);
+  if (!left && !inner && !unnest(0)) return {};
+  const auto begin = current().range.begin;
+  if (left || inner) take();
+  if (left) eat("OUTER");
+  TableSource source;
+  source.join = left ? JoinKind::Left : JoinKind::Inner;
+  auto &detail = source.couchbaseSource.emplace();
+  detail.kind = CouchbaseSourceKind::Unnest;
+  detail.flatten = eat("FLATTEN");
+  if (!detail.flatten) expect("UNNEST");
+  detail.expression = expression();
+  requireScalar(detail.expression);
+  source.alias = alias(true);
+  if (!source.alias) {
+    const auto &value = context_.ast.expression(detail.expression);
+    if ((value.kind == ExprKind::Name || value.kind == ExprKind::CouchbaseField) && !value.name.empty())
+      source.alias = value.name.back();
+  }
+  source.range = detail.origin = {begin, previous().range.end};
+  return source;
+}
+
 ExprId CouchbaseSqlParser::specializedValue() {
   const auto begin = current().range.begin;
   if (eat("MISSING")) return node({ExprKind::CouchbaseMissing, previous().range, {}, {}, {}});
@@ -172,8 +245,15 @@ void CouchbaseSqlParser::pagination(SelectStatement &query) {
 }
 
 void CouchbaseSqlParser::validateDialectStatement(const Statement &statement) {
-  if (statement.kind == StatementKind::Select && !statement.valuesQuery && statement.tableQuery == TableQuerySyntax::None)
+  if (statement.kind == StatementKind::Select && !statement.valuesQuery && statement.tableQuery == TableQuerySyntax::None) {
+    for (const auto &relation : statement.relations)
+      if (relation.join == JoinKind::Cross && !relation.comma) {
+        context_.report(DiagnosticCode::UnsupportedSyntax, relation.range,
+                        "Couchbase SQL++ has comma joins and ANSI JOIN with ON");
+        throw ParseFailure{};
+      }
     return;
+  }
   context_.report(DiagnosticCode::UnsupportedSyntax, statement.range,
                   "this Couchbase SQL++ statement is outside the local frontend's current coverage");
   throw ParseFailure{};

@@ -147,6 +147,11 @@ private:
   bool nameToken() const override;
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
+  std::optional<TableSource> dialectLateralJoin() override;
+  bool fullJoin() const override { return false; }
+  bool nullOrdering() const override { return true; }
   ExprId specializedValue() override;
   ExprId postfix(ExprId) override;
   ExprId dialectPredicate(ExprId, int precedence) override;

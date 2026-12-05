@@ -824,7 +824,8 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
     d->ivorySessionMode = d->ivoryEffectiveMode = d->names.ivorySqlMode;
   }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
-  d->insensitive = dialect != Dialect::Cassandra && dialect != Dialect::Druid && dialect != Dialect::Pinot &&
+  d->insensitive = dialect != Dialect::CouchbaseSql &&
+      dialect != Dialect::Cassandra && dialect != Dialect::Druid && dialect != Dialect::Pinot &&
       dialect != Dialect::KsqlDb && dialect != Dialect::Netezza &&
       (caseInsensitiveIdentifiers(dialect) ||
        (base ? base->relationNameEquals("A", "a") : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite)));

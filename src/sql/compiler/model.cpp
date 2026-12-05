@@ -371,7 +371,8 @@ public:
            const NameResolutionContext &names, std::vector<QueryId> &bindingOrder)
       : c(c), catalog(catalog), names(names),
         foldCteCase(c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
-                    c.options.extension == SqlExtension::DuckDb || (catalog && catalog->relationNameEquals("A", "a"))),
+                    c.options.extension == SqlExtension::DuckDb ||
+                    (c.dialect != Dialect::CouchbaseSql && catalog && catalog->relationNameEquals("A", "a"))),
         bindingOrder(bindingOrder) {}
   QueryId run(const SelectStatement &s, const Ctes &parentCtes = {}, Frames outer = {},
               const CommonTableExpression *recursiveCte = nullptr, bool commandBody = false,
@@ -1906,6 +1907,16 @@ public:
       if (!t.name.empty())
         out.sourceNameOrigin={t.name.front().range.begin,t.name.back().range.end};
       out.alias = t.alias ? identifier(c, *t.alias) : "";
+      if (t.couchbaseSource) {
+        const auto &written = *t.couchbaseSource;
+        auto &source = out.couchbaseSource.emplace();
+        source.kind = written.kind;
+        if (written.nameSpace) source.nameSpace = identifier(c, *written.nameSpace);
+        source.expression = ids.at(written.expression);
+        source.keys = ids.at(written.keys);
+        source.flatten = written.flatten;
+        source.origin = written.origin;
+      }
       out.inheritance = t.inheritance;
       out.partitionSelection = qualified(c, t.partitionSelection);
       out.partitionSelectionRange = t.partitionSelectionRange;
@@ -1965,10 +1976,12 @@ public:
         out.ordinalityColumn=identifier(c,*t.ordinalityColumn);
       const bool explicitLateral = t.lateralLeft && !t.jsonTable && !t.postgresTableFunction &&
                                    !t.postgresJsonTable && !t.oracleRowSource && !t.trinoUnnest &&
-                                   !t.googleSqlUnnest && !t.sparkGenerator && !t.firebirdProcedure;
+                                   !t.googleSqlUnnest && !t.sparkGenerator && !t.firebirdProcedure &&
+                                   !t.couchbaseSource;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
-      const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink
+      const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink &&
+          !(out.couchbaseSource && out.couchbaseSource->nameSpace)
           ? ctes.find(cteKey(out.name.front())) : nullptr;
       if (t.doltRevision) {
         out.doltRevision = t.doltRevision;
@@ -1980,7 +1993,27 @@ public:
           bind(m, revision.expression, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
         }
       }
-      if (t.sqliteJsonWalk) {
+      if (out.couchbaseSource && out.couchbaseSource->expression) {
+        const auto &source = *out.couchbaseSource;
+        auto visible = lateralTableInputs(s, t, m.tables.size() - tableOffset);
+        for (auto &index : visible) index += tableOffset;
+        const auto shape = shapeForTables(m, visible);
+        bind(m, source.expression, visible, false, ctes, outer, pendingQueries, shape);
+        if (out.alias.empty()) {
+          c.report(DiagnosticCode::InvalidQueryShape, source.origin,
+                   "Couchbase SQL++ expression row sources require a name or alias");
+        } else {
+          auto definition = std::make_shared<TableDefinition>();
+          definition->name = out.alias;
+          definition->complete = definition->arityKnown = false;
+          definition->columns.push_back({out.alias, ValueType::Unknown});
+          chargeColumns(1);
+          out.definition = std::move(definition);
+        }
+        m.catalogChecked = false;
+      } else if (out.couchbaseSource && out.couchbaseSource->nameSpace == "system") {
+        m.catalogChecked = false;
+      } else if (t.sqliteJsonWalk) {
         if (cte ||
             (catalog && catalog->tableLookupComplete(names, out.name) && catalog->findTable(names, out.name)))
           c.report(DiagnosticCode::InvalidQueryShape, t.range,
@@ -2376,7 +2409,15 @@ public:
             definition = sqliteJsonWalkOutput(out.alias.empty() ? out.name.back() : out.alias);
           }
         }
+        if (definition && out.couchbaseSource &&
+            (definition->name != out.name.back() ||
+             (out.name.size() == 3 && (definition->database != out.name[0] || definition->schema != out.name[1]))))
+          definition.reset();
         if (definition) {
+          if (out.couchbaseSource) {
+            definition->complete = definition->arityKnown = false;
+            m.catalogChecked = false;
+          }
           chargeColumns(definition->columns.size());
           out.definition =
               std::make_shared<const TableDefinition>(std::move(*definition));
@@ -2470,6 +2511,11 @@ public:
         if (m.targetTable==m.tables.size())
           c.report(DiagnosticCode::InvalidQueryShape,t.unpivot->origin,"an UNPIVOT result is not a writable target");
         applyUnpivot(*t.unpivot,ids,m,out);
+      }
+      if (out.couchbaseSource && out.couchbaseSource->keys) {
+        auto visible = lateralTableInputs(s, t, m.tables.size() - tableOffset);
+        for (auto &index : visible) index += tableOffset;
+        bind(m, out.couchbaseSource->keys, visible, false, ctes, outer, pendingQueries, shapeForTables(m, visible));
       }
       const auto symbol = out.alias.empty() && !out.name.empty() ? out.name.back() : out.alias;
       for (const auto &existing : m.scope.tables)
@@ -5651,6 +5697,10 @@ private:
       if (t.trinoUnnest)
         work.insert(work.end(), t.trinoUnnest->arguments.begin(), t.trinoUnnest->arguments.end());
       if (t.googleSqlUnnest) work.push_back(t.googleSqlUnnest->expression);
+      if (t.couchbaseSource) {
+        work.push_back(t.couchbaseSource->expression);
+        work.push_back(t.couchbaseSource->keys);
+      }
       if (t.sparkGenerator)
         work.insert(work.end(), t.sparkGenerator->arguments.begin(), t.sparkGenerator->arguments.end());
       if (t.firebirdProcedure)
@@ -9160,8 +9210,64 @@ private:
     if (result.bindings.empty()) result.bindings = std::move(hiddenRowids);
     return result;
   }
+  void bindCouchbaseName(ModelSelect &m, ModelExpression &e, const Visible &visible, const Frames &outer) {
+    if (e.name.empty() || e.kind != ExprKind::Name || e.localSymbol) return;
+    const auto setBinding = [&](const ModelSelect &query, std::size_t index, std::size_t firstField) {
+      e.couchbaseField = CouchbaseFieldBinding{index, firstField, query.id};
+      const auto &table = query.tables[index];
+      if (!table.definition || e.name.size() > firstField + 1) return;
+      const bool readsValue = firstField == e.name.size() && table.couchbaseSource &&
+                               table.couchbaseSource->kind != CouchbaseSourceKind::Keyspace;
+      if (!readsValue && firstField == e.name.size()) return;
+      const auto &field = readsValue ? table.alias : e.name[firstField];
+      const auto &columns = table.definition->columns;
+      const auto column = std::find_if(columns.begin(), columns.end(),
+                                      [&](const auto &item) { return item.name == field; });
+      if (column != columns.end()) {
+        e.binding = ColumnBinding{index, static_cast<std::size_t>(column - columns.begin()), query.id};
+        e.type = column->type;
+      }
+    };
+    const auto findAlias = [&](const ModelSelect &query, const Visible &inputs) {
+      for (const auto index : inputs) {
+        const auto &table = query.tables[index];
+        const auto &alias = table.alias.empty() && !table.name.empty() ? table.name.back() : table.alias;
+        if (alias == e.name.front()) {
+          setBinding(query, index, 1);
+          return true;
+        }
+      }
+      return false;
+    };
+    if (findAlias(m, visible)) return;
+    for (auto it = outer.rbegin(); it != outer.rend(); ++it)
+      if (findAlias(*it->query, it->visible)) return;
+    // With one document source, an unqualified path belongs to that document,
+    // even when sampled metadata has never contained the field.
+    if (visible.size() == 1) {
+      setBinding(m, visible.front(), 0);
+      return;
+    }
+    if (visible.empty()) {
+      for (auto it = outer.rbegin(); it != outer.rend(); ++it) {
+        if (it->visible.empty()) continue;
+        if (it->visible.size() == 1) {
+          setBinding(*it->query, it->visible.front(), 0);
+          return;
+        }
+        break;
+      }
+    }
+    c.report(DiagnosticCode::AmbiguousColumn, e.origin,
+             "Couchbase SQL++ field requires an unambiguous document source: " + e.name.front());
+  }
+
   void bindName(ModelSelect &m, ModelExpression &e, const Visible &visible,
                 const Frames &outer, std::shared_ptr<const Shape> shape, bool returningColumn = false) {
+    if (c.dialect == Dialect::CouchbaseSql) {
+      bindCouchbaseName(m, e, visible, outer);
+      return;
+    }
     if (mySqlTransitionRow(m.context, e)) return;
     if (c.options.extension == SqlExtension::IvorySql && m.context.ivorySqlMode == IvorySqlMode::Oracle &&
         e.kind == ExprKind::Name && e.name.size() == 1 &&

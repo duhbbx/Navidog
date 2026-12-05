@@ -312,7 +312,8 @@ NamePart Parser::namePart(bool qualified) {
 QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind) {
   noteReferencedName(kind);
   QualifiedName name{namePart()};
-  std::size_t limit = 4;
+  std::size_t limit = context_.dialect == Dialect::CouchbaseSql && allowStar
+      ? std::max<std::size_t>(4, std::min<std::size_t>(64, context_.options.limits.nesting)) : 4;
   bool oracleRecord = false;
   while (eat(".")) {
     if (name.size() == 4 && context_.dialect == Dialect::Oracle && allowStar) {

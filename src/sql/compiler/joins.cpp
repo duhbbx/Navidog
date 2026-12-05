@@ -222,7 +222,7 @@ TableSource Parser::finishPostgresTableFunction(TableSource source,
   return source;
 }
 RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordered_set<std::string> *aliases) {
-  if (at("(") && !derivedTableAhead()) {
+  if (at("(") && !derivedTableAhead() && !dialectRowSourceAhead()) {
     if (depth_ >= context_.options.limits.nesting)
       fail("join nesting limit exceeded", DiagnosticCode::ResourceLimit);
     struct Guard {
@@ -271,7 +271,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
   source.sourceLateralKeyword |= lateralKeyword;
   if (lateralDerived) source.range.begin = lateralBegin;
   if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource || source.trinoUnnest ||
-      source.googleSqlUnnest || source.firebirdProcedure || (source.sparkGenerator && source.sourceLateralKeyword))
+      source.googleSqlUnnest || source.firebirdProcedure || (source.sparkGenerator && source.sourceLateralKeyword) ||
+      (source.couchbaseSource && source.couchbaseSource->expression))
     source.lateralOuter = preceding;
   Relation r;
   r.table = s.tables.size();
@@ -284,6 +285,22 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
   const bool sqlite = context_.dialect == Dialect::SQLite;
   while (true) {
     const auto begin = s.relations[left - 1].range.begin;
+    if (auto source = dialectLateralJoin()) {
+      source->lateralLeft = left;
+      source->lateralOuter = preceding;
+      Relation leaf;
+      leaf.table = s.tables.size();
+      leaf.range = source->range;
+      Relation joined;
+      joined.left = left;
+      joined.right = relation(s, std::move(leaf));
+      joined.join = source->join;
+      joined.lateral = joined.implicitLateral = true;
+      joined.range = {begin, source->range.end};
+      s.tables.push_back(std::move(*source));
+      left = relation(s, std::move(joined));
+      continue;
+    }
     JoinKind kind;
     bool apply = false;
     bool fixedOrder = false;
@@ -367,10 +384,13 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         (genericPostgresFunction || rightTable->postgresFunction != PostgresRowFunction::None);
     const bool unnest = rightTable && (rightTable->trinoUnnest || rightTable->googleSqlUnnest);
     const bool sparkLateral = rightTable && rightTable->sparkGenerator && rightTable->sourceLateralKeyword;
+    const bool couchbaseLateral = rightTable && rightTable->couchbaseSource &&
+        rightTable->couchbaseSource->kind == CouchbaseSourceKind::Expression &&
+        (kind == JoinKind::Inner || kind == JoinKind::Left);
     if (sparkLateral && (natural || kind == JoinKind::Right || kind == JoinKind::Full))
       fail("Spark LATERAL table functions require a non-NATURAL CROSS, INNER or LEFT join");
     const bool postgresLateral = lateralKeyword || postgresFunction;
-    r.implicitLateral = !rightRelation.left && s.tables[rightRelation.table].jsonTable != nullptr;
+    r.implicitLateral = couchbaseLateral || (!rightRelation.left && s.tables[rightRelation.table].jsonTable != nullptr);
     if (r.implicitLateral && (natural ||
         (kind != JoinKind::Cross && kind != JoinKind::Inner && kind != JoinKind::Left)))
       fail("JSON_TABLE requires a CROSS, INNER or LEFT join to the preceding relation",
@@ -443,7 +463,8 @@ void Parser::fromClause(Statement &s) {
     r.comma = true;
     r.range = {s.relations[left - 1].range.begin, previous().range.end};
     if (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Trino ||
-        context_.dialect == Dialect::GoogleSql || context_.dialect == Dialect::SparkSql)
+        context_.dialect == Dialect::GoogleSql || context_.dialect == Dialect::SparkSql ||
+        context_.dialect == Dialect::CouchbaseSql)
       r.lateral = std::any_of(s.tables.begin() + firstRightTable, s.tables.end(),
                              [&](const auto &table) { return table.lateralOuter == left; });
     if (!s.relations[r.right - 1].left) {

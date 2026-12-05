@@ -423,6 +423,39 @@ void couchbaseSqlJsonAndProjection() {
   CHECK(dumpAST(*result).find("\"couchbaseProjection\":\"value\"") != std::string::npos);
   CHECK(dumpModel(*result).find("\"couchbaseProjection\":\"value\"") != std::string::npos);
 }
+void couchbaseSqlDocumentScope() {
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"probe", "catalog", "products", {{"Name", ValueType::String}}});
+  const auto compiled = compile(Dialect::CouchbaseSql, R"sql(
+    SELECT p.Name, p.absent, part.sku
+    FROM default:`probe`.`catalog`.products p USE KEYS ["p1"]
+    LEFT OUTER FLATTEN p.parts AS part;
+  )sql", {}, &catalog);
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(query.tables.size() == 2);
+  const auto &keyspace = query.tables.front();
+  CHECK(keyspace.couchbaseSource && keyspace.couchbaseSource->keys && keyspace.couchbaseSource->nameSpace == "default");
+  CHECK(keyspace.definition && !keyspace.definition->complete);
+  const auto &unnest = *query.tables.back().couchbaseSource;
+  CHECK(unnest.kind == CouchbaseSourceKind::Unnest && unnest.flatten && unnest.expression);
+  CHECK(query.relations.back().join == JoinKind::Left && query.relations.back().implicitLateral);
+  const auto expression = [&](std::size_t index) -> const ModelExpression & {
+    return query.expressions.at(query.projections.at(index).expression);
+  };
+  CHECK(expression(0).binding && expression(0).binding->table == 0 && expression(0).type == ValueType::String);
+  CHECK(!expression(1).binding && expression(1).couchbaseField && expression(1).couchbaseField->firstField == 1);
+  CHECK(expression(2).couchbaseField && expression(2).couchbaseField->firstField == 1 &&
+        expression(2).couchbaseField->table == 1);
+  const auto relative = compile(Dialect::CouchbaseSql,
+      "SELECT RAW P.Name FROM `probe`.`catalog`.products p;", {}, &catalog);
+  success(*relative);
+  const auto &single = relative->model.at(relative->model.roots.front() - 1);
+  const auto &field = single.expressions.at(single.projections.front().expression);
+  CHECK(field.couchbaseField && field.couchbaseField->firstField == 0 && !field.binding);
+  CHECK(dumpAST(*compiled).find("\"couchbaseSource\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"couchbaseFieldBinding\":") != std::string::npos);
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11608,6 +11641,7 @@ int main() {
       {"Aurora DSQL constraint jobs retain pending validation in the catalog", auroraDsqlConstraintValidationJobs},
       {"Aurora DSQL scripts model snapshot timing and rejected transaction boundaries", auroraDsqlTransactionState},
       {"Couchbase SQL++ preserves JSON access, missing values and raw projections", couchbaseSqlJsonAndProjection},
+      {"Couchbase SQL++ binds case-sensitive document paths and lateral inputs", couchbaseSqlDocumentScope},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

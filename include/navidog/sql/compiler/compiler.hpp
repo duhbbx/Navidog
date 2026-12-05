@@ -974,6 +974,15 @@ struct IoTDbTreeRead {
   IoTDbTreeAlignment alignment = IoTDbTreeAlignment::Default;
   std::optional<std::uint64_t> seriesLimit, seriesOffset;
 };
+enum class CouchbaseSourceKind { Keyspace, Expression, Unnest };
+template<class Name> struct BasicCouchbaseSource {
+  CouchbaseSourceKind kind = CouchbaseSourceKind::Keyspace;
+  std::optional<Name> nameSpace;
+  ExprId expression = 0, keys = 0;
+  bool flatten = false;
+  SourceRange origin;
+};
+
 struct TableSource {
   QualifiedName name;
   bool xuguSubpartition = false;
@@ -1018,6 +1027,7 @@ struct TableSource {
   std::optional<TrinoUnnest> trinoUnnest = {};
   std::shared_ptr<const BasicGoogleSqlUnnest<NamePart>> googleSqlUnnest = {};
   std::shared_ptr<const BasicSparkGenerator<QualifiedName>> sparkGenerator = {};
+  std::optional<BasicCouchbaseSource<NamePart>> couchbaseSource;
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ClickHouseOrderFill {
@@ -5365,6 +5375,10 @@ struct ColumnBinding {
   std::size_t table = 0, column = 0;
   QueryId scope = 0;
 };
+struct CouchbaseFieldBinding {
+  std::size_t table, firstField;
+  QueryId scope;
+};
 struct RowBinding {
   std::size_t table = 0;
   QueryId scope = 0;
@@ -5411,6 +5425,7 @@ struct ModelExpression {
   std::shared_ptr<const IntervalSpec> interval = {};
   std::optional<ColumnBinding> binding;
   std::optional<RowBinding> rowBinding;
+  std::optional<CouchbaseFieldBinding> couchbaseField;
   std::vector<ColumnBinding> coalescedBindings;
   QueryId query = 0;
   bool distinct = false;
@@ -5557,6 +5572,7 @@ struct ModelTable {
   std::shared_ptr<const ModelTrinoUnnest> trinoUnnest = {};
   std::shared_ptr<const ModelGoogleSqlUnnest> googleSqlUnnest = {};
   std::shared_ptr<const ModelSparkGenerator> sparkGenerator = {};
+  std::optional<BasicCouchbaseSource<std::string>> couchbaseSource;
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ScopeSymbol {

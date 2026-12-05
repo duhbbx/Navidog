@@ -737,6 +737,7 @@ protected:
   virtual void tableRevisionAfterAlias(TableSource &, bool) {}
   virtual bool dialectRowSourceAhead() const { return false; }
   virtual TableSource dialectRowSource();
+  virtual std::optional<TableSource> dialectLateralJoin() { return std::nullopt; }
   virtual void implicitRowSource(TableSource &, const std::unordered_set<std::string> &) {}
   virtual Statement update();
   void columnList(std::vector<NamePart> &);
