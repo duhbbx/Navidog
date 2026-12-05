@@ -119,7 +119,7 @@ void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &
         const bool supportsRoleVersion = p.driver == DatabaseKind::PolarDbXStandard || p.driver == DatabaseKind::GreatSql;
         const auto version = supportsRoleVersion ? QVersionNumber::fromString(db.serverVersion()) : QVersionNumber{};
         QSet<QPair<QString,QString>> memberships;
-        if (p.driver != DatabaseKind::TdSql && (version.isNull() || version >= QVersionNumber(8,0))) readSection(out.notice, cancel, "角色目录", [&] {
+        if (p.driver != DatabaseKind::TdSql && p.driver != DatabaseKind::GoldenDb && (version.isNull() || version >= QVersionNumber(8,0))) readSection(out.notice, cancel, "角色目录", [&] {
             try {
                 for (const auto &row : read(db, "SELECT DISTINCT FROM_USER,FROM_HOST FROM mysql.role_edges LIMIT 5001", cancel).rows)
                     memberships.insert({row.value(0).toString(), row.value(1).toString()});
@@ -139,7 +139,7 @@ void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &
                 try {
                     return read(db, "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host LIMIT 5001", cancel);
                 } catch (const std::exception&) {
-                    if ((!supportsRoleVersion && p.driver != DatabaseKind::Dolt && p.driver != DatabaseKind::TdSql) ||
+                    if ((!supportsRoleVersion && p.driver != DatabaseKind::Dolt && p.driver != DatabaseKind::TdSql && p.driver != DatabaseKind::GoldenDb) ||
                         cancel->load()) throw;
                     const auto self = read(db,"SELECT CURRENT_USER()",cancel).rows.value(0).value(0).toString();
                     const auto separator = self.lastIndexOf('@');

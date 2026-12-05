@@ -40,7 +40,7 @@ QVector<Clause> preservedClauses(const QByteArray& bytes,K kind) {
 }
 DatabaseKind viewSqlKind(DatabaseKind k) {
     switch(k){
-    case K::CustomMySql:case K::GoldenDb:return K::MySQL;
+    case K::CustomMySql:return K::MySQL;
     case K::CustomPostgres:case K::Doltgres:case K::Cloudberry:case K::OpenTenBase:
     case K::HighGo:case K::Vastbase:case K::GBase8c:case K::IvorySql:case K::MogDb:return K::PostgreSQL;
     case K::SelectDb:return K::Doris;
@@ -63,7 +63,8 @@ QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
         parts<<n.schema;
     }
     parts<<n.object;QStringList quoted;
-    for(const auto& part:parts)if(!part.isEmpty())quoted<<quoteIdentifier(part,k);
+    const auto quoteKind = k == K::GoldenDb && n.kind == "materializedView" ? K::Oracle : k;
+    for(const auto& part:parts)if(!part.isEmpty())quoted<<quoteIdentifier(part,quoteKind);
     return quoted.join('.');
 }
 QString viewAlterStatement(const ConnectionProfile& p,const QString& definition,const QString& baseline) {
@@ -239,7 +240,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
     return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || k==K::MySQL || k==K::OceanBase ||
-        k==K::PolarDbMySql || k==K::PolarDbX;
+        k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
     return n.kind == "materializedView" && !QUuid(n.key).isNull();
@@ -313,7 +314,8 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
     const bool mysql = p.driver == K::MySQL;
     const bool oceanBase = p.driver == K::OceanBase;
     const bool polar = p.driver == K::PolarDbMySql || p.driver == K::PolarDbX;
-    if(n.object.isEmpty() || ((clickhouse || mysql || oceanBase || polar) ? n.database.isEmpty() && p.database.isEmpty() : n.schema.isEmpty()) ||
+    const bool golden = p.driver == K::GoldenDb;
+    if(n.object.isEmpty() || ((clickhouse || mysql || oceanBase || polar || golden) ? n.database.isEmpty() && p.database.isEmpty() : n.schema.isEmpty()) ||
        n.object.contains(QChar(0)) || n.schema.contains(QChar(0)) || n.database.contains(QChar(0)))
         fail("请重新选择带完整名称的物化视图");
     if(p.readOnly || p.http.enabled)fail("刷新数据需要可写的直连或 SSH 连接");
@@ -321,6 +323,13 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
     const auto name=viewQualifiedName(p,n);
     if (mysql) return "SELECT COUNT(*) FROM " + name;
     if (polar) return "REFRESH MATERIALIZED VIEW " + name;
+    if (golden) {
+        const auto owner = n.database.isEmpty() ? p.database : n.database;
+        static const QRegularExpression simple("^[A-Za-z_][A-Za-z0-9_$#]*$");
+        if (!simple.match(owner).hasMatch() || !simple.match(n.object).hasMatch())
+            fail("通过原生 SQL 刷新含特殊字符的 GoldenDB 物化视图名。");
+        return "CALL SYS.DBMS_MVIEW.REFRESH('" + owner + "." + n.object + "')";
+    }
     if (oceanBase) {
         if (n.database.isEmpty() || n.object.contains('.') || n.object.contains(','))
             fail("请选择所在数据库明确且名称不包含点或逗号的物化视图。");

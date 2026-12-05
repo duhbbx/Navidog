@@ -666,6 +666,8 @@ QString mysqlEditRestriction(Database& db, const ConnectionProfile& profile, con
             return "仅普通持久表支持事务编辑";
         return {};
     }
+    if (profile.driver == K::GoldenDb && isSystemCatalogNode(profile.driver,table))
+        return "系统表仅供查看。";
     if (profile.driver == K::TdSql) {
         if (isSystemCatalogNode(profile.driver,table)) return "系统表仅供查看。";
         if (!tdSqlSupportsDistributedTransactions(db))
@@ -1226,7 +1228,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
-            p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql)
+            p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb)
             connection.advanced.initialSql.clear();
         if (p.driver == K::Dolt) {
             connection.database = schema.node.tableProperties.value("doltWorkingBranch").toString();
@@ -1297,6 +1299,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (currentSchema.columns != schema.columns ||
             (p.driver == K::TdSql && (currentSchema.tdSqlShardKey != schema.tdSqlShardKey ||
                                      currentSchema.tdSqlLayout != schema.tdSqlLayout)) ||
+            (p.driver == K::GoldenDb && currentSchema.goldenDbPlacement != schema.goldenDbPlacement) ||
             (p.driver == K::DuckDb && currentSchema.node.database != schema.node.database))
             fail("表结构已改变，请重新加载后编辑");
         const auto cols=names(schema,p.driver);qint64 bytes=0;
@@ -1329,6 +1332,14 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 ? QString(" OUTPUT %1 INTO #navidog_edit_rows").arg(writes + 1) : QString{};
             if(change.state==DataRowState::Inserted) {
                 QStringList fields,values;for(int index:touched){fields<<cols[index];values<<bindColumn(args,change.values[index],p.driver,schema.columns[index]);}
+                if (p.driver == K::GoldenDb) {
+                    for (const auto& key : schema.goldenDbShardKeys) {
+                        const auto index = dataColumn(schema,key);
+                        if (!touched.contains(index) && schema.columns[index].autoIncrement) continue;
+                        if (!touched.contains(index) || isNull(change.values[index]))
+                            fail("新增记录必须填写非空分表键。");
+                    }
+                }
                 if (p.driver == K::TdSql && !schema.tdSqlShardKey.isEmpty()) {
                     const auto key = dataColumn(schema,schema.tdSqlShardKey);
                     const auto& field = schema.columns[key];
@@ -1363,6 +1374,12 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     sql += " (" + fields.join(", ") + ")" + output + " VALUES (" + values.join(", ") + ")";
             } else if(change.state==DataRowState::Modified) {
                 if(touched.isEmpty())continue;QStringList fields;for(int index:touched)fields<<cols[index]+" = "+bindColumn(args,change.values[index],p.driver,schema.columns[index]);
+                if (p.driver == K::GoldenDb && std::any_of(touched.cbegin(), touched.cend(), [&](int field) {
+                        return schema.goldenDbShardKeys.contains(schema.columns.value(field).name);
+                    }))
+                    fail("请通过原生 SQL 迁移 GoldenDB 分表键。");
+                if (p.driver == K::GoldenDb && !schema.goldenDbPlacement.isEmpty() && schema.goldenDbShardKeys.isEmpty())
+                    fail("此表采用高级分布方式，请通过原生 SQL 修改记录。");
                 if (p.driver == K::TdSql && !schema.tdSqlShardKey.isEmpty() &&
                     touched.contains(dataColumn(schema,schema.tdSqlShardKey)))
                     fail("TDSQL 分表键不能更新。");

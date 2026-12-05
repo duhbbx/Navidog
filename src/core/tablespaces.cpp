@@ -2,6 +2,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/sql.hpp"
+#include "navidog/goldendb.hpp"
 #include <algorithm>
 
 #include <QRegularExpression>
@@ -109,7 +110,7 @@ bool reserved(const CatalogNode& node, Family family) {
     if (family == Family::YashanDb)
         return QStringList{"system", "sysaux", "users", "users_aim", "temp", "undo", "swap", "cache"}.contains(name) ||
             node.detail == "UNDO" || node.detail == "SWAP";
-    if (family == Family::MariaDb) return false;
+    if (family == Family::MariaDb || family == Family::GoldenDb) return false;
     if (family == Family::Db2)
         return name.startsWith("sys") || name == "tempspace1" || name == "userspace1";
     return true;
@@ -189,6 +190,26 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
                 {"system", oracleSystemSpace(name) || type == "UNDO"}
             });
         }
+    } else if (family == Family::GoldenDb) {
+        const auto pick = [&](const QString& view) {
+            return goldenDbCatalogAvailable(db,
+                "SELECT tablespace_name,contents,status FROM " + view + " WHERE 1=0",cancel);
+        };
+        const QString view = pick("dba_tablespaces") ? "dba_tablespaces" :
+                             pick("user_tablespaces") ? "user_tablespaces" : "";
+        const auto filter = QString(one ? " AND tablespace_name=?" : "");
+        if (view.isEmpty()) {
+            result = read(db, "SELECT DISTINCT tablespace_name FROM information_schema.FILES "
+                          "WHERE tablespace_name IS NOT NULL" + filter + " ORDER BY tablespace_name",
+                          cancel,args,limit);
+        } else {
+            result = read(db, "SELECT tablespace_name,contents,status FROM " + view +
+                          " WHERE tablespace_name IS NOT NULL" + filter + " ORDER BY tablespace_name",
+                          cancel,args,limit);
+        }
+        for (const auto& row : result.rows)
+            spaces.nodes << item(row.value(0).toString(),{},row.value(1).toString(),
+                                 {{"status",row.value(2)},{"catalog",view}});
     } else if (family == Family::YashanDb) {
         const auto select = [&](const QString& view) {
             return read(db, "SELECT tablespace_name,id,contents,status,block_size,total_bytes,user_bytes,"
@@ -413,6 +434,15 @@ QueryResult storageFiles(Database& db, const ConnectionProfile& profile, const C
             "CAST(MAX_SIZE AS BIGINT)*1048576, CREATE_TIME FROM SYS.V$DATAFILE "
             "WHERE GROUP_ID=CAST(? AS INTEGER) ORDER BY PATH", cancel, {node.key}, 250);
     }
+    if (family == Family::GoldenDb) {
+        if (!node.tableProperties.value("catalog").toString().isEmpty()) {
+            const QString view = node.detail == "TEMPORARY" ? "DBA_TEMP_FILES" : "DBA_DATA_FILES";
+            return read(db,"SELECT file_name,bytes,autoextensible FROM " + view +
+                        " WHERE tablespace_name=? ORDER BY file_name",cancel,{node.object},250);
+        }
+        return read(db,"SELECT DISTINCT FILE_NAME FROM information_schema.FILES "
+                    "WHERE TABLESPACE_NAME=? AND FILE_NAME IS NOT NULL ORDER BY FILE_NAME",cancel,{node.object},250);
+    }
     if (family == Family::MySql) {
         const QString view = mysqlVersion(db.serverVersion()) >= QVersionNumber(8,0) ?
             "INNODB_DATAFILES" : "INNODB_SYS_DATAFILES";
@@ -524,6 +554,8 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
         return Family::Db2;
     case DatabaseKind::YashanDb:
         return Family::YashanDb;
+    case DatabaseKind::GoldenDb:
+        return Family::GoldenDb;
     default:
         return Family::Unsupported;
     }
@@ -531,7 +563,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
 
 QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, const CatalogNode& node) {
     const auto family = tablespaceFamily(profile.driver);
-    if (family == Family::Unsupported || family == Family::MariaDb || profile.readOnly || profile.http.enabled ||
+    if (family == Family::Unsupported || family == Family::MariaDb || family == Family::GoldenDb || profile.readOnly || profile.http.enabled ||
         profile.driver == DatabaseKind::PolarDbXStandard)
         return {};
     if (profile.driver == DatabaseKind::PolarDbMySql &&
@@ -951,6 +983,8 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
                     result.warning = "无法读取数据库默认表空间。\n" + QString::fromUtf8(error.what());
                 }
             }
+        } else if (family == Family::GoldenDb) {
+            add("状态", fields["status"]);
         } else if (family == Family::YashanDb) {
             add("表空间 ID", node.key);
             add("状态", fields["status"]);

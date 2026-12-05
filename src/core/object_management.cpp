@@ -1,6 +1,7 @@
 #include <QScopeGuard>
 #include "navidog/database_tools.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/goldendb.hpp"
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/sqlserver_indexed_views.hpp"
@@ -196,7 +197,7 @@ CatalogObjectDetails readCqlRelationDetails(Database& db, const ConnectionProfil
 QString oraclePredicate(const ConnectionProfile& profile, const CatalogNode& node, const QString& nameField,
                         const QString& typeField) {
     const auto name = isPackageMember(node)?node.tableProperties.value("packageName").toString():tableChild(node.kind) ? node.name : node.object;
-    return QString(profile.driver==K::Db2 && isPackageObject(node.kind) ? " object_schema=" : profile.driver==K::SunDb && isPackageObject(node.kind) ? " schema_name=" : " owner=") + literal(node.schema, profile.driver) + " AND " + nameField + "=" +
+    return QString(profile.driver==K::Db2 && isPackageObject(node.kind) ? " object_schema=" : profile.driver==K::SunDb && isPackageObject(node.kind) ? " schema_name=" : " owner=") + literal(profile.driver==K::GoldenDb && node.schema.isEmpty() ? node.database : node.schema, profile.driver) + " AND " + nameField + "=" +
            literal(name, profile.driver) + " AND " + typeField + "=" + literal(isPackageMember(node)?QString("PACKAGE BODY"):keyword(node.kind), profile.driver);
 }
 QString compileMessages(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
@@ -225,6 +226,10 @@ QueryResult readPolarDbXViewSchedule(Database& db, const CatalogNode& node, cons
 void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profile,
                                     const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind != "materializedView") return;
+    if (profile.driver == K::GoldenDb) {
+        verifyGoldenDbMaterializedView(db,node,cancel);
+        return;
+    }
     if (profile.driver == K::PolarDbX) {
         readPolarDbXMaterializedViewDefinition(db,profile,node,cancel);
         return;
@@ -345,7 +350,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
     if (kind == "view" || kind == "materializedView") {
         if (driver == K::ClickHouse || driver == K::OceanBase || (kind == "view" &&
             (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::PolarDbMySql ||
-             driver == K::PolarDbXStandard || driver == K::GreatSql || driver == K::Dolt)))
+             driver == K::PolarDbXStandard || driver == K::GreatSql || driver == K::Dolt || driver == K::GoldenDb)))
             return {driver, M::QualifiedTable};
         if ((kind == "view" && usesOracleSql(driver)) ||
             (kind == "materializedView" && driver == K::OceanBaseOracle))
@@ -728,6 +733,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
     if(driver==K::Oscar && kind=="trigger")return false;
+    if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
     if((driver==K::SunDb || driver==K::Oscar || driver==K::XuguDb) && routine(kind))return true;
     if(isPackageObject(kind))return supportsPackageCompile(driver);
     if(driver==K::Iris && (routine(kind) || kind=="trigger"))return true;
@@ -761,6 +767,8 @@ QVector<CatalogObjectChange> materializedViewSettings(K driver) {
         return {Change::CreateMaterializedViewSchedule,Change::SetMaterializedViewTaskState};
     if (driver == K::GreatSql)
         return {Change::SetMaterializedViewComment};
+    if (driver == K::GoldenDb)
+        return {Change::SetMaterializedViewRefreshMethod,Change::SetMaterializedViewRefreshMode};
     if (driver == K::Oracle)
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
                 Change::SetMaterializedViewRewrite, Change::SetMaterializedViewLogging,
@@ -931,12 +939,20 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (change == Change::Compile) {
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
+        if (original.driver == K::GoldenDb && (routine(node.kind) || node.kind=="trigger")) {
+            const auto owner = node.schema.isEmpty() ? node.database : node.schema;
+            if (owner.isEmpty() || owner.contains(QChar(0)))
+                fail("请选择具体 GoldenDB 用户数据库中的对象。");
+            return "ALTER " + keyword(node.kind) + " " + quoteIdentifier(owner,K::Oracle) + "." +
+                   quoteIdentifier(node.object,K::Oracle) + " COMPILE";
+        }
         if (original.driver == K::OceanBase && node.kind == "view")
             return "ALTER VIEW " + viewQualifiedName(original,node) + " COMPILE";
         if(original.driver==K::Iris)fail("IRIS 类编译通过官方源码接口执行，没有对应的 ALTER COMPILE SQL");
         if(routine(node.kind) && (original.driver==K::SapHana || original.driver==K::SunDb || original.driver==K::Oscar || original.driver==K::XuguDb))return vendorRoutineCompileSql(original,node);
         if(routine(node.kind) && usesGaussRoutines(original.driver))
             return "ALTER "+node.kind.toUpper()+" "+tableQualifiedName(profile,node)+" COMPILE";
+        if (isPackageObject(node.kind) && original.driver == K::GoldenDb) return packageCompileSql(original,node);
         if (!supportsObjectCompile(kind, node.kind) || node.schema.isEmpty()) fail("此对象不支持独立编译");
         if(isPackageObject(node.kind))return packageCompileSql(profile,node);
         auto target = node;
@@ -1136,8 +1152,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             details.warning=supportsSequenceAlter(profile.driver)?"属性读取不消耗序列值；修改使用 ALTER，不删除重建序列。":"属性读取不消耗序列值。此连接提供序列新建、查看和删除操作。";
             return details;
         }
-        if(node.kind=="trigger" && (supportsCrossDatabaseTriggers(profile.driver) || profile.driver==K::GreatSql)){
-            const auto d=profile.driver==K::GreatSql ? readSourceDefinition(db,profile,node,cancel)
+        if(node.kind=="trigger" && (supportsCrossDatabaseTriggers(profile.driver) || profile.driver==K::GreatSql || profile.driver==K::GoldenDb)){
+            const auto d=profile.driver==K::GreatSql || profile.driver==K::GoldenDb ? readSourceDefinition(db,profile,node,cancel)
                                                     : readTriggerDefinition(db,profile,node,cancel);
             details.sql=d.sql;
             const QMap<QString,QString> labels{{"className","所属类"},{"memberName","类成员"},{"table","所属表"},{"tableSchema","表 Schema"},{"state","激活模式"},{"timing","触发时机"},{"event","触发事件"},{"functionName","触发函数"},{"functionSchema","函数 Schema"}};
@@ -1311,6 +1327,16 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                     if (!row.value(3).toString().isEmpty()) details.warning = row.value(3).toString();
                 }
             }
+        } else if (node.kind == "materializedView" && profile.driver == K::GoldenDb) {
+            const auto metadata = db.executeBound("SELECT refresh_method,refresh_mode FROM all_mviews "
+                "WHERE owner=? AND mview_name=?",{node.database,node.object},{2,8192,2048},cancel);
+            if (metadata.cancelled || cancel->load()) fail("操作已停止。");
+            if (metadata.error.isEmpty() && !metadata.truncated && !metadata.cellTruncated && metadata.rows.size()==1) {
+                const auto& row = metadata.rows.front();
+                details.settings = {{"refreshMethod",row.value(0)},{"refreshMode",row.value(1)}};
+                add(props,"刷新方式",row.value(0).toString());
+                add(props,"刷新时机",row.value(1).toString());
+            }
         } else if (node.kind == "materializedView" && profile.driver == K::YashanDb) {
             const auto metadata = db.executeBound("SELECT refresh_method,refresh_mode,rewrite_enabled,"
                 "refresh_start_date,refresh_next_date,build_mode FROM SYS.ALL_MVIEWS WHERE owner=? AND mview_name=?",
@@ -1386,9 +1412,9 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         const auto definition = readSourceDefinition(db, original, node, cancel);
         details.sql = isPackageObject(node.kind)?packageScript(db,original,node,cancel):definition.sql;
         if (node.kind == "materializedView") {
-            if (profile.driver == K::Oracle) {
+            if (profile.driver == K::Oracle || profile.driver == K::GoldenDb) {
                 details.incompleteDefinition = definition.creationContext.value("queryOnly").toBool();
-                add(props, "SQL 来源", details.incompleteDefinition ? "Oracle 查询正文" : "Oracle 原生完整定义");
+                add(props, "SQL 来源", details.incompleteDefinition ? "查询正文" : "原生完整定义");
                 if (details.incompleteDefinition) {
                     if (!details.warning.isEmpty()) details.warning += '\n';
                     details.warning += definition.creationContext.value("definitionNotice").toString();
@@ -1445,7 +1471,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         const bool heatWaveRefresh = profile.driver == K::MySQL && change == Change::RefreshMaterializedView;
         const bool checkedViewRename = (profile.driver == K::TiDB || profile.driver == K::OceanBase ||
             profile.driver == K::PolarDbMySql || profile.driver == K::PolarDbXStandard || profile.driver == K::GreatSql ||
-            profile.driver == K::Dolt) && node.kind == "view" && change == Change::Rename;
+            profile.driver == K::Dolt || profile.driver == K::GoldenDb) && node.kind == "view" && change == Change::Rename;
         const bool polarView = profile.driver == K::PolarDbMySql && node.kind == "materializedView";
         const bool polarXView = profile.driver == K::PolarDbX && node.kind == "materializedView";
         const bool greatSqlView = profile.driver == K::GreatSql && node.kind == "materializedView";
@@ -1459,7 +1485,28 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if (!node.database.isEmpty()) targetProfile.database = node.database;
             targetProfile.advanced.initialSql.clear();
         }
+        if (profile.driver == K::GoldenDb) {
+            if (!node.database.isEmpty()) targetProfile.database = node.database;
+            targetProfile.advanced.initialSql.clear();
+        }
         auto db = connectDatabase(targetProfile);
+        if (profile.driver == K::GoldenDb && change == Change::Compile) {
+            const auto target = isPackageMember(node) ? packageMemberBody(node) : node;
+            if (isPackageObject(target.kind)) {
+                verifyPackageWriteScope(*db,profile,target,cancel);
+                readPackageDefinition(*db,profile,target,cancel);
+            } else {
+                const auto owner = target.schema.isEmpty() ? target.database : target.schema;
+                const auto source = db->executeBound(
+                    "SELECT DISTINCT owner,name,type FROM all_source WHERE owner=? AND name=? AND type=?",
+                    {owner,target.object,target.kind.toUpper()},{2,8192,2048},cancel);
+                if (source.cancelled || cancel->load()) fail("操作已停止。");
+                if (!source.error.isEmpty() || source.truncated || source.cellTruncated ||
+                    source.rows.size()!=1 || source.rows.front().value(0).toString()!=owner ||
+                    source.rows.front().value(1).toString()!=target.object)
+                    fail("此操作需要 Oracle 兼容租户的可见例程源码目录。");
+            }
+        }
         if (profile.driver == K::Dolt) prepareDoltWrite(*db,targetProfile.database,cancel);
         if (damengCascade) prepareDamengCascade(*db, cancel);
         if (isCqlRelation(profile.driver, node)) {
@@ -1537,6 +1584,12 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             readSourceDefinition(*db,profile,node,cancel);
         }
         verifyMaterializedViewIdentity(*db, profile, node, cancel);
+        if (profile.driver == K::GoldenDb && !materializedViewSettingKey(change).isEmpty() &&
+            !goldenDbCatalogAvailable(*db,"SELECT refresh_method,refresh_mode FROM all_mviews WHERE 1=0",cancel))
+            fail("当前 GoldenDB 租户未公开物化视图刷新策略。");
+        if (profile.driver == K::GoldenDb && change == Change::RefreshMaterializedView &&
+            !goldenDbMaterializedViewRefreshAvailable(*db,cancel))
+            fail("当前 GoldenDB 租户未提供可见的 DBMS_MVIEW.REFRESH 接口。");
         if (polarXView && (change == Change::CreateMaterializedViewSchedule ||
                           change == Change::SetMaterializedViewTaskState)) {
             const auto scheduled = readPolarDbXViewSchedule(*db,node,cancel);
@@ -1596,7 +1649,17 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                 compiled.error = "服务器重新编译后包体仍处于无效状态。";
             return compiled;
         }
-        if(change==Change::EnableTrigger || change==Change::DisableTrigger){
+        if ((change==Change::EnableTrigger || change==Change::DisableTrigger) && profile.driver==K::GoldenDb) {
+            const auto state = goldenDbTriggerState(*db,node,cancel);
+            if (!state) fail("当前 GoldenDB 租户或权限未提供触发器启用状态。");
+            const bool enable = change==Change::EnableTrigger;
+            if (*state != enable) {
+                read(*db,sql,cancel);
+                const auto after = goldenDbTriggerState(*db,node,cancel);
+                if (!after || *after != enable)
+                    fail("已提交 ALTER TRIGGER，但无法确认状态，请刷新目录。");
+            }
+        } else if(change==Change::EnableTrigger || change==Change::DisableTrigger){
             const auto d=profile.driver==K::GreatSql ? readSourceDefinition(*db,profile,node,cancel)
                                                     : readTriggerDefinition(*db,profile,node,cancel);
             if (profile.driver==K::GreatSql && !d.creationContext["enabled"].isBool())
@@ -1630,7 +1693,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                 result.diagnostics=compileMessages(*db,profile,spec,cancel);
                 const auto bodyMessages=compileMessages(*db,profile,body,cancel);
                 if(!bodyMessages.isEmpty())result.diagnostics+="\n"+bodyMessages;
-                const auto invalid=read(*db,"SELECT object_type FROM "+QString(profile.driver==K::SunDb?"DICTIONARY_SCHEMA.ALL_OBJECTS WHERE schema_name=":"all_objects WHERE owner=")+literal(node.schema,profile.driver)+" AND object_name="+literal(node.object,profile.driver)+" AND object_type IN('PACKAGE','PACKAGE BODY') AND status<>'VALID'",cancel,2);
+                const auto invalid=read(*db,"SELECT object_type FROM "+QString(profile.driver==K::SunDb?"DICTIONARY_SCHEMA.ALL_OBJECTS WHERE schema_name=":"all_objects WHERE owner=")+literal(profile.driver==K::GoldenDb && node.schema.isEmpty() ? node.database : node.schema,profile.driver)+" AND object_name="+literal(node.object,profile.driver)+" AND object_type IN('PACKAGE','PACKAGE BODY') AND status<>'VALID'",cancel,2);
                 if(!invalid.rows.isEmpty())result.error="服务器编译后包头或包体仍处于无效状态";
                 return result;
             }

@@ -166,6 +166,8 @@ namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
     if (driver == K::Dolt && name == "dolt_cluster") return true;
+    if (driver == K::GoldenDb && QStringList{"sys","system","outln","xdb","dbsnmp","audsys"}.contains(name))
+        return true;
     if (driver == K::TdSql && (name == "sysdb" || name == "__tencentdb__" || name == "__recyclebin")) return true;
     if (driver == K::TiDB && (name == "metrics_schema" || name == "inspection_schema"))
         return true;
@@ -413,7 +415,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     // Only request a driver-enforced read-only session where one is supported.
     // Other adapters execute the fixed catalog/SELECT queries with the account's permissions.
     target.readOnly = profile.readOnly || isFileDatabase(profile.driver) ||
-        (isMySqlFamily(profile.driver) && profile.driver != K::Dolt && profile.driver != K::TdSql) ||
+        (isMySqlFamily(profile.driver) && profile.driver != K::Dolt && profile.driver != K::TdSql && profile.driver != K::GoldenDb) ||
         usesNativePostgres(profile.driver);
     target.advanced.initialSql.clear();
     target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
@@ -736,7 +738,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
 DatabaseDictionary loadDatabaseDictionary(const ConnectionProfile& profile, const QString& schema,
                                           const Cancellation& cancel) {
     auto target = profile;
-    target.readOnly = profile.readOnly || (profile.driver != K::Dolt && profile.driver != K::TdSql);
+    target.readOnly = profile.readOnly || (profile.driver != K::Dolt && profile.driver != K::TdSql && profile.driver != K::GoldenDb);
     target.advanced.initialSql.clear();
     auto db = connectDatabase(target);
     auto tables = inventory(*db, target, schema, true, cancel);

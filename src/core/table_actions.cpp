@@ -39,7 +39,7 @@ bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(k
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
 bool typedMySqlTableFiles(K kind) {
     return kind == K::TiDB || kind == K::OceanBase || kind == K::PolarDbMySql || kind == K::PolarDbX ||
-           kind == K::PolarDbXStandard || kind == K::GreatSql || kind == K::Dolt || kind == K::TdSql;
+           kind == K::PolarDbXStandard || kind == K::GreatSql || kind == K::Dolt || kind == K::TdSql || kind == K::GoldenDb;
 }
 bool csvBinaryField(const QString& type, K kind) {
     if (typedMySqlTableFiles(kind) && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
@@ -101,7 +101,7 @@ QueryResult checked(Database& db,const QString& sql,const Cancellation& cancel,Q
 }
 QString rewriteCreate(const QString& ddl,const QString& newName,K k,bool index=false,const QString& newTable={}) {
     auto bytes=ddl.toUtf8();auto lexed=sql::lex(std::string_view(bytes.constData(),bytes.size()),
-        (k == K::PolarDbX || k == K::TdSql) ? sql::Dialect::MySQL : sql::Dialect::SQLite);
+        (k == K::PolarDbX || k == K::TdSql || k == K::GoldenDb) ? sql::Dialect::MySQL : sql::Dialect::SQLite);
     if(!lexed.diagnostics.empty())fail("原始建表 SQL 无法读取");
     auto tokens=lexed.tokens;
     tokens.erase(std::remove_if(tokens.begin(),tokens.end(),[](auto t){return t.kind==sql::TokenKind::Comment;}),tokens.end());
@@ -134,7 +134,7 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
         return statements;
     }
     if(mysql(p.driver)) {
-        if (!destination.isEmpty() && p.driver != K::PolarDbX && p.driver != K::TdSql)
+        if (!destination.isEmpty() && p.driver != K::PolarDbX && p.driver != K::TdSql && p.driver != K::GoldenDb)
             return {"CREATE TABLE " + tableQualifiedName(p,target) + " LIKE " + tableQualifiedName(p,node)};
         const auto result = checked(db,"SHOW CREATE TABLE " + tableQualifiedName(p,node),cancel);
         const auto ddl = result.rows.value(0).value(1).toString();
@@ -271,7 +271,7 @@ bool supportsTableAction(K k,A a) {
         copiesCatalogTable(k);
     if(a==A::ExportSql)return k==K::SQLite || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
     if (k == K::Dolt && (a == A::Check || a == A::Repair || a == A::Optimize)) return false;
-    if (k == K::TdSql && a == A::Repair) return false;
+    if ((k == K::TdSql || k == K::GoldenDb) && a == A::Repair) return false;
     if (k == K::TiDB && (a == A::Repair || a == A::Optimize)) return false;
     if (k == K::OceanBase && a == A::Check) return false;
     if ((k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbX) && a == A::Repair) return false;
@@ -288,7 +288,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("请选择 Cassandra 或 ScyllaDB 的普通用户表。");
     const bool preview = task.action == A::GenerateData && task.generation.preview;
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
-    if((p.driver == K::Dolt || p.driver == K::TdSql) && p.http.enabled)
+    if((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && p.http.enabled)
         fail("此数据库的表工具需要直连或 SSH 会话。");
     if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver)) && tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
@@ -359,7 +359,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         const bool exactMySqlFiles = typedMySqlTableFiles(p.driver);
         const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
             p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard ||
-            p.driver == K::GreatSql || p.driver == K::Dolt || p.driver == K::TdSql;
+            p.driver == K::GreatSql || p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb;
         const bool damengCascade = p.driver == K::Dameng && a == A::Drop && task.cascade;
         if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || exactMySqlFiles)) ||
             (exactMySqlFiles && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
@@ -367,7 +367,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             (p.driver == K::Dameng && a == A::Analyze)) connection.advanced.initialSql.clear();
         if (p.driver == K::PolarDbX && (a == A::CopyStructure || a == A::CopyData))
             connection.database = task.node.database;
-        if (p.driver == K::Dolt || p.driver == K::TdSql) {
+        if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) {
             if (!task.node.database.isEmpty()) connection.database = task.node.database;
             connection.advanced.initialSql.clear();
         }
@@ -777,7 +777,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
             p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard ||
-            p.driver == K::GreatSql || p.driver == K::Dolt || p.driver == K::TdSql;
+            p.driver == K::GreatSql || p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb;
         if (created && db && guardedCopy && !out.commitUnknown && !destinationIdentity.isEmpty()) {
             try {
                 if (queryEditTableIdentity(*db, destination, cancellation(), p.driver) == destinationIdentity) {

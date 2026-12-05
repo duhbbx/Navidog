@@ -5,6 +5,7 @@
 #include "navidog/database_tools.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/tdsql_table.hpp"
+#include "navidog/goldendb.hpp"
 #include "dolt_catalog.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
@@ -203,6 +204,7 @@ bool supportsCachedQueryEditing(DatabaseKind driver) {
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
     if (driver == DatabaseKind::TdSql) return tdSqlTableIdentity(database,node,cancel);
+    if (driver == DatabaseKind::GoldenDb) return goldenDbTableIdentity(database,node,cancel);
     if (driver == DatabaseKind::Dolt) {
         if (node.database.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node))
             return {};

@@ -1753,7 +1753,7 @@ class PackageTest : public QObject {
             QVERIFY_EXCEPTION_THROWN(
                 readPackageDefinition(db, p, n, cancellation()),
                 std::runtime_error);
-            QVERIFY(!supportsPackageCompile(k));
+            QCOMPARE(supportsPackageCompile(k),k == DatabaseKind::GoldenDb);
         }
         Fixture plainPostgres;
         plainPostgres.reader = [](const QString &query) {

@@ -15,6 +15,9 @@
 #include "navidog/bulk_tables.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/tdsql_table.hpp"
+#include "navidog/goldendb.hpp"
+#include "navidog/package_design.hpp"
+#include "navidog/trigger_design.hpp"
 #include "../src/core/dolt_catalog.hpp"
 #include "navidog/query_data_source.hpp"
 #include "navidog/namespace_design.hpp"
@@ -45,6 +48,7 @@ public:
     QString currentDatabase = "sample", branch = "main", head = "head", workingTable = "table";
     bool dolt() const { return version.contains("Dolt"); }
     bool tdSql() const { return version.contains("TDSQL"); }
+    bool goldenDb() const { return version.contains("GoldenDB"); }
     bool showMaterialized = false;
     bool tiDb() const { return version.contains("TiDB"); }
     bool oceanBase() const { return version.contains("OceanBase"); }
@@ -131,6 +135,10 @@ public:
                 ddl = "CREATE TABLE `items` (`id` INT NOT NULL, PRIMARY KEY (`id`), "
                       "CONSTRAINT `positive` CHECK ((`id` > 0)) NOT ENFORCED) TABLESPACE `storage`";
             if (tdSql()) ddl += " SHARDKEY=id";
+            if (goldenDb()) {
+                ddl += " DISTRIBUTED BY HASH(`id`)(g1,g2)";
+                if (!distributedTableDdl.isEmpty()) ddl = distributedTableDdl;
+            }
             auto result = mockRows({{"items",ddl}});
             result.columns = {"Table","Create Table"};
             return result;
@@ -157,6 +165,12 @@ public:
             return mockRows({{head,workingTable}});
         if (args != QVector<QVariant>{"sample","items"})
             throw std::runtime_error("MySQL fixture lookup escaped its scope");
+        if (goldenDb() && sql.startsWith("SELECT @@server_uuid,o.OBJECT_ID,o.DATA_OBJECT_ID"))
+            return canReadIdentity ? mockRows({{"goldendb-catalog",id,tablet}}) : QueryResult{};
+        if (goldenDb() && sql.startsWith("SELECT owner,mview_name FROM all_mviews"))
+            return showMaterialized ? mockRows({{"sample","items"}}) : QueryResult{};
+        if (goldenDb() && sql.startsWith("SELECT owner,trigger_name,status FROM all_triggers"))
+            return mockRows({{"sample","items","ENABLED"}});
         if (tdSql() && sql.startsWith("/*sets:set_a*/SELECT @@server_uuid"))
             return mockRows({{"instance_a",id}});
         if (tdSql() && sql.startsWith("/*sets:set_b*/SELECT @@server_uuid"))
@@ -539,6 +553,93 @@ private slots:
                  QString("GRANT SELECT, INDEX ON `sample_dev`.* TO `sample`@`localhost`"));
         account.privilegesOn.scope = MySqlPrivilegeScope::Global;
         QVERIFY_EXCEPTION_THROWN(previewMySqlAccountChange(profile.driver,account,false),std::runtime_error);
+    }
+    void goldenDbRetainsShardPlacementAndCatalogIdentity() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::GoldenDb;
+        profile.database="sample";
+        MySqlCatalog db;
+        db.version="8.0.30-GoldenDB";
+        const auto cancel=cancellation();
+        QueryResult snapshot;
+        snapshot.columns={"id"};
+        snapshot.rows={{1}};
+        const auto found=queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(found && found->editableSnapshot);
+        const auto& source=found->editableSnapshot->table;
+        QCOMPARE(source.goldenDbShardKeys,QStringList{"id"});
+        QCOMPARE(source.goldenDbGroups,(QStringList{"g1","g2"}));
+        QCOMPARE(source.goldenDbPlacement,QString("DISTRIBUTED BY HASH(`id`)(g1,g2)"));
+        const auto identity=source.node.tableProperties.value("queryEditIdentity").toString();
+        QVERIFY(!identity.isEmpty());
+        ++db.tablet;
+        QVERIFY(goldenDbTableIdentity(db,source.node,cancel)!=identity);
+        db.canReadIdentity=false;
+        const auto fallback=queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(fallback && !fallback->editableSnapshot);
+        db.distributedTableDdl="CREATE TABLE items (id INT PRIMARY KEY) DISTRIBUTED BY DUPLICATE(g1,g2)";
+        const auto advanced=readTableDefinition(db,profile,source.node,cancel,false);
+        QVERIFY(!advanced.goldenDbPlacement.isEmpty());
+        QVERIFY(advanced.goldenDbShardKeys.isEmpty());
+    }
+    void goldenDbValidatesShardDesignAndNativeIndexSql() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::GoldenDb;
+        TableDefinition draft;
+        draft.node.kind="table";
+        draft.node.database="sample";
+        draft.node.object="inventory";
+        TableColumn id;
+        id.name="item_id";
+        id.type="INTEGER";
+        id.primaryKey=1;
+        id.nullable=false;
+        draft.columns << id;
+        draft.goldenDbShardKeys={"item_id"};
+        draft.goldenDbGroups={"g1","g2"};
+        TableObject index;
+        index.name="global_id";
+        index.method="GLOBAL";
+        index.expression="`item_id`";
+        draft.objects << index;
+        const auto statements=tableChangeSql(profile,{},draft);
+        QVERIFY(statements.front().endsWith("DISTRIBUTED BY HASH(`item_id`)(g1, g2)"));
+        QCOMPARE(statements.value(1),QString("CREATE GLOBAL INDEX `global_id` ON `sample`.`inventory` (`item_id`)"));
+        const auto restored=tableDefinitionFromJson(tableDefinitionJson(draft));
+        QCOMPARE(restored.goldenDbGroups,draft.goldenDbGroups);
+        QCOMPARE(restored.goldenDbShardKeys,draft.goldenDbShardKeys);
+        draft.goldenDbGroups={"g1","G1"};
+        QVERIFY_EXCEPTION_THROWN(createTableSql(profile,draft),std::runtime_error);
+        draft.goldenDbGroups={"g1","g2; SELECT 1"};
+        QVERIFY_EXCEPTION_THROWN(createTableSql(profile,draft),std::runtime_error);
+        draft.goldenDbGroups={"g1","g2"};
+        draft.columns.front().nullable=true;
+        QVERIFY_EXCEPTION_THROWN(createTableSql(profile,draft),std::runtime_error);
+    }
+    void goldenDbObjectOperationsRequireTheExactNamespace() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::GoldenDb;
+        profile.database="sample";
+        CatalogNode node;
+        node.database="sample";
+        node.name=node.object="items";
+        node.kind="materializedView";
+        MySqlCatalog db;
+        db.version="8.0.30-GoldenDB";
+        const auto cancel=cancellation();
+        QVERIFY_EXCEPTION_THROWN(verifyGoldenDbMaterializedView(db,node,cancel),std::runtime_error);
+        db.showMaterialized=true;
+        verifyGoldenDbMaterializedView(db,node,cancel);
+        QCOMPARE(materializedViewRefreshSql(profile,node),QString("CALL SYS.DBMS_MVIEW.REFRESH('sample.items')"));
+        node.kind="trigger";
+        QVERIFY(goldenDbTriggerState(db,node,cancel).value_or(false));
+        QCOMPARE(catalogObjectChangeSql(profile,node,CatalogObjectChange::DisableTrigger),
+                 QString(R"(ALTER TRIGGER "sample"."items" DISABLE)"));
+        node.kind="procedure";
+        QCOMPARE(catalogObjectChangeSql(profile,node,CatalogObjectChange::Compile),
+                 QString(R"(ALTER PROCEDURE "sample"."items" COMPILE)"));
+        node.kind="packageBody";
+        QCOMPARE(packageCompileSql(profile,node),QString(R"(ALTER PACKAGE "sample"."items" COMPILE BODY)"));
     }
     void tdSqlCacheRequiresAllShardedPhysicalTables() {
         using K = DatabaseKind;

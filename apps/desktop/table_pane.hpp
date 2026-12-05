@@ -88,7 +88,8 @@ private:
     navidog::ConnectionProfile profile;
     navidog::TableDefinition baseline;
     navidog::ui::ContextSelect *createSchema_ = nullptr, *tablespacePicker_ = nullptr;
-    navidog::ui::ContextSelect *tdSqlLayout_ = nullptr, *tdSqlShardKey_ = nullptr;
+    navidog::ui::ContextSelect *placementMode_ = nullptr, *placementKey_ = nullptr;
+    QLineEdit *goldenDbGroups_ = nullptr;
     ReferenceLoader referenceLoader_;
     bool designInProgress_ = false, workspaceBusy_ = false, exclusiveOperation_ = false;
     bool loaded = false, needsReload = false;

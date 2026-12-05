@@ -6,6 +6,7 @@
 #include "table_design_internal.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
+#include "navidog/goldendb.hpp"
 #include "navidog/database_sql.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
@@ -279,17 +280,21 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     if(out.columns.isEmpty())fail("未读取到表字段，请确认表存在且账号具有查看权限");
     if (k == K::TdSql && node.kind == "table" && !isSystemCatalogNode(k,node))
         readTdSqlTableRouting(db,p,out,cancel);
+    if (k == K::GoldenDb && node.kind == "table" && !isSystemCatalogNode(k,node))
+        readGoldenDbPlacement(db,p,out,cancel);
     if(details && node.kind!="view")readTableDetails(db,p,out,cancel);
     return out;
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
     if (p.driver == K::TdSql) validateTdSqlTableDesign({},after);
+    if (p.driver == K::GoldenDb) validateGoldenDbTableDesign({},after);
     int autoCount=0,keyCount=0;for(const auto& c:after.columns){autoCount+=c.autoIncrement;keyCount+=c.primaryKey>0;}if(autoCount>1 && (mysql(p.driver) || p.driver==K::SQLite || p.driver==K::SQLServer || p.driver==K::Dameng))fail("此引擎一张表最多一个自增 / 标识字段");if(p.driver==K::SQLite && autoCount && after.withoutRowid)fail("WITHOUT ROWID 表不能使用 AUTOINCREMENT");if(p.driver==K::SQLite && autoCount && keyCount!=1)fail("SQLite 自增字段必须是唯一的 INTEGER 主键");
     QStringList cols;bool inlineKey=false;for(const auto& c:after.columns){cols<<columnSql(c,p.driver);inlineKey|=p.driver==K::SQLite && c.autoIncrement;}
     auto keys=primary(after);for(auto& key:keys)key=quoteIdentifier(key,p.driver);
     if(!keys.isEmpty() && !inlineKey)cols<<(after.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(after.primaryKeyName,p.driver)+" ")+(p.driver==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")";
     cols<<tableConstraints(p,after);return "CREATE TABLE "+tableQualifiedName(p,after.node)+" (\n    "+cols.join(",\n    ")+"\n)"+tableOptionsSql(p,after)+
-        (p.driver == K::TdSql ? tdSqlTableSuffix(after) : QString{});
+        (p.driver == K::TdSql ? tdSqlTableSuffix(after) :
+         p.driver == K::GoldenDb ? goldenDbTableSuffix(after) : QString{});
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
     auto after=input;
@@ -301,6 +306,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     }
     const auto k=p.driver;const auto table=tableQualifiedName(p,after.node);QStringList statements;QSet<QString> names,origins;
     if (k == K::TdSql) validateTdSqlTableDesign(before,after);
+    if (k == K::GoldenDb) validateGoldenDbTableDesign(before,after);
     if(after.node.object.trimmed().isEmpty() || after.node.object.contains(QChar::Null))fail("请填写表名");
     if(after.columns.isEmpty())fail("至少需要一个字段");
     if(after.columns.size()>512)fail("表设计最多支持 512 个字段");
@@ -560,7 +566,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                 node->database=catalog;
             }
         }
-        if ((p.driver == K::Dolt || p.driver == K::TdSql) && isSystemCatalogNode(p.driver,after.node))
+        if ((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && isSystemCatalogNode(p.driver,after.node))
             fail("系统表仅供查看。");
         auto statements=tableChangeSql(p,before,after);if(statements.isEmpty()){result.definition=after;return result;}
         if(cancel->load()) {result.cancelled=true;return result;}
@@ -569,7 +575,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
-            if (p.driver == K::Dolt || p.driver == K::TdSql) {
+            if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) {
                 if (!after.node.database.isEmpty()) connection.database = after.node.database;
                 connection.advanced.initialSql.clear();
             }
@@ -579,7 +585,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
             checked(*db,"SET SESSION foreign_key_checks=1",cancel);
         if (p.driver == K::TiDB || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
-            p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql) {
+            p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb) {
             const auto addedOrChanged = [&](TableObjectKind kind) {
                 return std::any_of(after.objects.cbegin(), after.objects.cend(), [&](const auto &object) {
                     return object.kind == kind && std::find(before.objects.cbegin(), before.objects.cend(), object) ==
@@ -588,6 +594,11 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             };
             const bool foreign = addedOrChanged(TableObjectKind::ForeignKey);
             const bool check = addedOrChanged(TableObjectKind::Check);
+            if (p.driver == K::GoldenDb && check && !readsEnforcedMySqlChecks(*db,cancel))
+                fail("当前 GoldenDB 租户未提供可验证的 CHECK 约束目录。");
+            if (p.driver == K::GoldenDb && foreign &&
+                !goldenDbCatalogAvailable(*db,"SELECT constraint_name FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE 1=0",cancel))
+                fail("当前 GoldenDB 租户未提供外键约束目录。");
             if (p.driver == K::TdSql && check &&
                 (QVersionNumber::fromString(db->serverVersion()) < QVersionNumber(8,0,16) ||
                  !readsEnforcedMySqlChecks(*db,cancel)))

@@ -3,7 +3,7 @@
 #include "navidog/object_management.hpp"
 
 namespace navidog {
-enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle, YashanDb, OceanBaseMySql };
+enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle, YashanDb, OceanBaseMySql, GoldenDb };
 enum class Db2TablespaceType { Regular, Large, UserTemporary };
 enum class IndexStorageKind { Index, Partition, Subpartition };
 enum class TablespaceAction {

@@ -77,7 +77,7 @@ QString packageIdentifier(const QString &name, K kind) {
     // The conversion is its own inverse, so encode stable catalog names here.
     return quoteIdentifier(kind == K::IvorySql ? ivoryIdentifierCase(name, true)
                                                  : name,
-                           transwarp(kind) ? K::MariaDB : kind);
+                           transwarp(kind) ? K::MariaDB : kind == K::GoldenDb ? K::Oracle : kind);
 }
 QString lit(QString s, K k) {
     if (transwarp(k)) {
@@ -1077,8 +1077,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
-    return (oracle(k) && k != K::Db2 && k != K::PolarDbPostgres &&
-            k != K::GoldenDb) ||
+    return (oracle(k) && k != K::Db2 && k != K::PolarDbPostgres) ||
            k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase;
 }
 bool supportsPackageBodyDrop(K k) {
@@ -1289,6 +1288,9 @@ QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
                 : n.kind == "packageSpec" ? "SPECIFICATION"
                                           : "PACKAGE") +
                (p.driver == K::OpenTenBase ? " REUSE SETTINGS" : "");
+    if (p.driver == K::GoldenDb)
+        return "ALTER PACKAGE " + qualified(p,n) + " COMPILE" +
+               (n.kind == "packageBody" ? " BODY" : n.kind == "packageSpec" ? " SPECIFICATION" : "");
     if (!supportsPackageCompile(p.driver))
         fail("此数据库通过保存定义编译包，不提供独立编译命令");
     return "ALTER PACKAGE " + qualified(p, n) + " COMPILE" +

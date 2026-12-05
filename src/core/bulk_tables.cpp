@@ -166,7 +166,7 @@ QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, Catalog
         if (node.kind!="table" && node.kind!="cassandraTable" && node.kind!="streamTable") continue;
         if (node.database.isEmpty()) node.database=scope.database;
         if (node.object.isEmpty() || systemScope(node.schema,k) || systemScope(node.database,k) ||
-            ((k == K::Dolt || k == K::TdSql) && isSystemCatalogNode(k,node))) continue;
+            ((k == K::Dolt || k == K::TdSql || k == K::GoldenDb) && isSystemCatalogNode(k,node))) continue;
         auto key=tableKey(node,k);
         if (seen.contains(key)) continue;
         seen.insert(key);
@@ -378,7 +378,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     else if (sqlServer) out.transaction="BEGIN TRANSACTION";
     else if (nativePg || (k==K::DuckDb && internal.isEmpty())) out.transaction="BEGIN";
     else if (oracle(k) && action==A::DeleteRows) out.transaction="JDBC_TX";
-    else if (k==K::Dolt && action==A::DeleteRows) out.transaction="START TRANSACTION";
+    else if ((k==K::Dolt || k==K::GoldenDb) && action==A::DeleteRows) out.transaction="START TRANSACTION";
     else if (k==K::TdSql && action==A::DeleteRows) out.transaction="BEGIN";
     else if (isMySqlFamily(k) && action==A::DeleteRows && k!=K::TiDB) {
         const bool innodb=std::all_of(in.tables.cbegin(),in.tables.cend(),[](const auto& node) {
@@ -391,7 +391,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         else out.notes<<"范围包含非 InnoDB 表或引擎状态未知，逐表执行的改动可能无法回滚。";
     }
     if (p.http.enabled && (!out.transaction.isEmpty() || !out.beforeTransaction.isEmpty())) out.blockers<<"此操作需要独立的数据库会话，请使用直连或 SSH 隧道。";
-    if (k==K::Dolt && p.http.enabled)
+    if ((k==K::Dolt || k==K::GoldenDb) && p.http.enabled)
         out.blockers<<"Dolt 批量操作需要直连或 SSH 会话。";
     if (k==K::DuckDb && !internal.isEmpty())
         out.notes<<"按依赖顺序逐表提交，以便 DuckDB 在处理父表时识别子表已清空。";

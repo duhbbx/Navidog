@@ -9,6 +9,7 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/view_design.hpp"
+#include "navidog/goldendb.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/mysql_trigger_design.hpp"
@@ -33,11 +34,14 @@ QString qualified(const ConnectionProfile& p,const CatalogNode& n){if(isPackageM
 
 SourceDefinition readOracleMaterializedView(Database& db, const ConnectionProfile& profile,
                                             const CatalogNode& node, const Cancellation& cancel) {
-    if (node.schema.isEmpty() || node.object.isEmpty()) fail("请选择带有完整名称的 Oracle 物化视图");
+    const bool golden = profile.driver == K::GoldenDb;
+    const auto owner = golden ? node.database : node.schema;
+    if (owner.isEmpty() || node.object.isEmpty()) fail("请选择带有完整名称的物化视图");
+    if (golden) verifyGoldenDbMaterializedView(db,node,cancel);
     constexpr QueryLimits limits{2, 4 * 1024 * 1024, 1024 * 1024};
     const auto read = [&](const QString& sql) {
         if (cancel->load()) fail("操作已停止");
-        const auto result = db.executeBound(sql, {node.object, node.schema}, limits, cancel);
+        const auto result = db.executeBound(sql, {node.object, owner}, limits, cancel);
         if (result.cancelled || cancel->load()) fail("操作已停止");
         if (!result.error.isEmpty()) fail(result.error);
         if (result.truncated || result.cellTruncated || result.rows.size() != 1)
@@ -51,14 +55,16 @@ SourceDefinition readOracleMaterializedView(Database& db, const ConnectionProfil
     result.node = node;
     result.exists = true;
     try {
-        result.sql = read(oceanBase
-            ? "SELECT SYS.DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW', ?, ?) FROM dual"
+        result.sql = read(golden
+            ? "SELECT DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW', ?, ?) FROM dual"
+            : oceanBase ? "SELECT SYS.DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW', ?, ?) FROM dual"
             : "SELECT SYS.DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW', :1, :2) FROM dual");
     } catch (const std::exception& error) {
         if (cancel->load()) throw;
         const auto metadataError = QString::fromUtf8(error.what());
-        result.sql = read(oceanBase
-            ? "SELECT query FROM sys.all_mviews WHERE mview_name=? AND owner=?"
+        result.sql = read(golden
+            ? "SELECT query FROM all_mviews WHERE mview_name=? AND owner=?"
+            : oceanBase ? "SELECT query FROM sys.all_mviews WHERE mview_name=? AND owner=?"
             : "SELECT query FROM all_mviews WHERE mview_name=:1 AND owner=:2");
         result.creationContext["queryOnly"] = true;
         result.creationContext["definitionNotice"] = "当前只读取到查询正文。完整定义需要对象所有者或具有目录权限的账号。\n" + metadataError;
@@ -90,7 +96,7 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
             ? QString("materializedView") : w=="PROC" ? QString("procedure") : w.toLower();
         index=i+1;break;}}
     if(index<0 || index>=tokens.size())fail("未找到视图、函数、存储过程或触发器名称");if(index+2<tokens.size() && word(index).compare("IF",Qt::CaseInsensitive)==0 && word(index+1).compare("NOT",Qt::CaseInsensitive)==0 && word(index+2).compare("EXISTS",Qt::CaseInsensitive)==0){out.ifNotExists=true;index+=3;}
-    auto name=[&](int i){if(i>=tokens.size())fail("对象名称不完整");auto token=tokens[i];auto value=word(i);if(token.kind==sql::TokenKind::Identifier || (kind==K::GreatSql && token.kind==sql::TokenKind::String && value.startsWith('"'))){auto quote=value.left(1);value=value.mid(1,value.size()-2);if (kind == K::ClickHouse && quote == "`") {
+    auto name=[&](int i){if(i>=tokens.size())fail("对象名称不完整");auto token=tokens[i];auto value=word(i);if(token.kind==sql::TokenKind::Identifier || ((kind==K::GreatSql || kind==K::GoldenDb) && token.kind==sql::TokenKind::String && value.startsWith('"'))){auto quote=value.left(1);value=value.mid(1,value.size()-2);if (kind == K::ClickHouse && quote == "`") {
         QString identifier;
         for (qsizetype j = 0; j < value.size(); ++j) {
             const auto ch = value[j];
@@ -182,7 +188,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
-        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || kind==K::MySQL || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql;
+        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || kind==K::MySQL || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -438,7 +444,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         source.exists = true;
         return source;
     }
-    if (usesOracleSql(p.driver) && node.kind == "materializedView")
+    if ((usesOracleSql(p.driver) || p.driver == K::GoldenDb) && node.kind == "materializedView")
         return readOracleMaterializedView(db, p, node, cancel);
     if(usesSchemaOnlyJdbc(original.driver) && isRoutineObject(node.kind)) {
         const auto r=checked(db,"SELECT DBMS_METADATA.GET_DDL("+literal(node.kind.toUpper(),p.driver)+","+literal(node.object,p.driver)+","+literal(node.schema,p.driver)+") FROM dual",cancel,{2,4*1024*1024,1024*1024});
@@ -497,6 +503,15 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if (node.kind=="trigger") {
         out.creationContext = readMysqlTriggerContext(db,p,node,cancel);
         out.node.key = out.creationContext["table"].toString();
+        if (original.driver==K::GoldenDb) {
+            if (const auto state = goldenDbTriggerState(db,node,cancel); state) {
+                out.creationContext["enabled"] = *state;
+                if (!*state) {
+                    out.creationContext["readOnlyDefinition"] = true;
+                    out.creationContext["readOnlyReason"] = "先启用触发器，再编辑定义。";
+                }
+            }
+        }
         if (p.driver==K::GreatSql) {
             for (int i=0; i<result.columns.size(); ++i) {
                 if (result.columns[i].compare("Status",Qt::CaseInsensitive)!=0 &&
@@ -611,6 +626,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if(node.kind=="sequence")return applySequenceChanges(p,before,node,sql,remove,cancel);
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return applyTriggerChanges(p,before,node,sql,remove,cancel);
     SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool transaction=false,dropped=false,commitAttempted=false,ddlAttempted=false,created=false;QStringList grants;auto connection=original;
+    const bool goldenMaterialized = p.driver == K::GoldenDb && node.kind == "materializedView";
     const bool replaceTdSqlView = p.driver == K::TdSql && node.kind == "view" && before.exists && !remove;
     QString stagedViewDrop;
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
@@ -623,7 +639,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         const bool polarXView = node.kind == "materializedView" && p.driver == K::PolarDbX;
         const bool greatSqlView = node.kind == "materializedView" && p.driver == K::GreatSql;
         const bool greatSqlRoutine = p.driver == K::GreatSql && (isRoutineObject(node.kind) || node.kind=="trigger");
-        if (greatSqlRoutine && !remove && before.exists && before.creationContext["readOnlyDefinition"].toBool())
+        if ((greatSqlRoutine || (original.driver==K::GoldenDb && node.kind=="trigger")) &&
+            !remove && before.exists && before.creationContext["readOnlyDefinition"].toBool())
             fail(before.creationContext["readOnlyReason"].toString());
         if ((clickHouseMaterializedView || heatWaveView || oceanBaseView || polarView || polarXView || greatSqlView || p.driver == K::YashanDb) && isSystemCatalogNode(p.driver, node)) fail("此菜单只操作用户对象");
         if (clickHouseMaterializedView && before.exists && !hasClickHouseMaterializedViewIdentity(before.node))
@@ -650,13 +667,17 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(original.driver==K::YugabyteDb && before.exists && !remove && isRoutineObject(node.kind) && pgParameterDeclarations(statement)!=pgParameterDeclarations(before.sql))
             fail("YugabyteDB 已有例程需保留参数名称、类型和模式；请新建重载后再迁移调用。定义未提交。此数据库默认不支持事务块内回滚 DDL。");
         if (polarView || polarXView || greatSqlView || (greatSqlRoutine && before.exists)) connection.advanced.initialSql.clear();
-        if (p.driver == K::Dolt || p.driver == K::TdSql) {
+        if (p.driver == K::Dolt || p.driver == K::TdSql || original.driver == K::GoldenDb) {
             if (isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象");
             if (!node.database.isEmpty()) connection.database = node.database;
             connection.advanced.initialSql.clear();
         }
         db=connectDatabase(connection);
         if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
+        if (original.driver == K::GoldenDb && isSystemCatalogNode(original.driver,node))
+            fail("此菜单只操作 GoldenDB 用户对象。");
+        if (goldenMaterialized && !goldenDbMaterializedViewsAvailable(*db,cancel))
+            fail("当前 GoldenDB 租户或账号未提供物化视图目录。");
         const bool replaceGreatSql = greatSqlRoutine && before.exists && !remove &&
             QVersionNumber::fromString(db->serverVersion()) >= QVersionNumber(8,0,32);
         if (replaceGreatSql) statement = createMode(statement,p.driver,true);

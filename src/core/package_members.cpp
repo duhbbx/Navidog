@@ -270,7 +270,7 @@ SourceDefinition publicPackageSpecification(Database& db, const ConnectionProfil
     return readPackageDefinition(db, profile, scope, cancel);
 }
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || usesSchemaOnlyJdbc(k);}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
@@ -278,7 +278,7 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
         if(n.kind=="parameters"){auto member=n;member.kind=n.tableProperties.value("routineKind").toString();out.nodes=readPackageMember(db,p,member,c).parameters;return out;}
         if(isPackageMember(n)){auto folder=n;folder.kind="parameters";folder.name="参数";folder.tableProperties["routineKind"]=n.kind;out.nodes<<folder;return out;}
         if (p.driver == K::Dameng) return damengMembers(db, n, c);
-        if (p.driver == K::YashanDb || p.driver == K::MariaDB) {
+        if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb) {
             const auto members = publicPackageMembers(publicPackageSpecification(db,p,n,c),p.driver);
             for (const auto& member : members) out.nodes << member.node;
             return out;
@@ -295,7 +295,7 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
 }
 SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     if(!supportsPackageMembers(p.driver) || !isPackageMember(n))fail("此数据库未提供独立包成员目录");
-    if (p.driver == K::YashanDb || p.driver == K::MariaDB) {
+    if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb) {
         const auto specification = publicPackageSpecification(db, p, n, c);
         const auto declarations = publicPackageMembers(specification,p.driver);
         QVector<PublicPackageMember> matches;
@@ -315,6 +315,12 @@ SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const
         definition.node = n;
         definition.exists = true;
         definition.parameters = matches.front().parameters;
+        if (p.driver == K::GoldenDb) {
+            const auto count = std::count_if(declarations.cbegin(),declarations.cend(),[&](const auto& member) {
+                return member.node.kind==n.kind && member.node.object==n.object;
+            });
+            definition.creationContext["goldenDbMemberOverloaded"] = count > 1;
+        }
         if (p.driver == K::MariaDB)
             definition.creationContext["packageSpecSqlMode"] = specification.sqlMode;
         definition.creationContext["memberSpecHash"] = QString::fromLatin1(
@@ -360,7 +366,7 @@ SourceDesignResult applyPackageMember(const ConnectionProfile& p,const SourceDef
         if(p.readOnly || p.http.enabled)fail("保存包成员需要可写直连或 SSH 会话");
         auto db=connectDatabase(p);const auto fresh=readPackageMember(*db,p,n,c);
         if(fresh.creationContext["memberSpecHash"]!=before.creationContext["memberSpecHash"])fail("包规范已变化，请重新读取后保存包体");
-        auto baseline=before;baseline.node=packageMemberBody(n);baseline.creationContext.remove("memberSpecHash");baseline.creationContext.remove("selectable");
+        auto baseline=before;baseline.node=packageMemberBody(n);baseline.creationContext.remove("memberSpecHash");baseline.creationContext.remove("selectable");baseline.creationContext.remove("goldenDbMemberOverloaded");
         out=applyPackageChanges(*db,p,baseline,baseline.node,text,false,c);
         if(out.applied && out.refreshError.isEmpty() && usesOracleSql(p.driver)){
             const auto errors=run(*db,"SELECT line,position,text FROM all_errors WHERE owner="+lit(n.schema)+" AND name="+lit(packageName(n))+" AND type='PACKAGE BODY' AND attribute='ERROR' ORDER BY sequence",c);

@@ -94,12 +94,15 @@ MySqlCall mysqlCall(DatabaseKind kind,const SourceDefinition& definition, const 
     if (!definition.exists || (!function && node.kind != "procedure") ||
         isSystemCatalogNode(kind,node) || definition.parameters.size() > 256)
         fail("请选择已读取完整签名的用户函数或存储过程。");
-    auto target = identifier(node.database,kind) + ".";
+    const auto identifierKind = kind == DatabaseKind::GoldenDb && isPackageMember(node) ? DatabaseKind::Oracle : kind;
+    auto target = identifier(node.database,identifierKind) + ".";
     if (isPackageMember(node)) {
-        if (!maria) fail("此连接不支持包成员调用。");
-        target += identifier(node.tableProperties.value("packageName").toString(),kind) + ".";
+        if (!maria && kind != DatabaseKind::GoldenDb) fail("此连接不支持包成员调用。");
+        if (kind == DatabaseKind::GoldenDb && definition.creationContext.value("goldenDbMemberOverloaded").toBool())
+            fail("此包成员存在重载。请用原生 SQL 及明确的类型调用。");
+        target += identifier(node.tableProperties.value("packageName").toString(),identifierKind) + ".";
     }
-    target += identifier(node.object,kind);
+    target += identifier(node.object,identifierKind);
     MySqlCall call;
     QStringList variables, outputs;
     bool hasReturn = false, omittedDefault = false;
@@ -115,7 +118,7 @@ MySqlCall mysqlCall(DatabaseKind kind,const SourceDefinition& definition, const 
         if (function && mode.output && !maria) fail("此方言的函数调用仅支持输入参数。");
         const auto input = arguments.value(i);
         if (input.mode == JdbcRoutineArgumentMode::Default) {
-            if (!maria || mode.output || !parameter.tableProperties.value("defaulted").toBool())
+            if ((!maria && kind != DatabaseKind::GoldenDb) || mode.output || !parameter.tableProperties.value("defaulted").toBool())
                 fail("此参数没有可用的默认值。");
             omittedDefault = true;
             continue;
@@ -131,7 +134,7 @@ MySqlCall mysqlCall(DatabaseKind kind,const SourceDefinition& definition, const 
                 type.startsWith("MULTI") || type == "GEOMETRYCOLLECTION")
                 fail("空间参数请在 SQL 编辑器中使用空间构造函数。");
             const bool binary = type == "BINARY" || type == "VARBINARY" || type.endsWith("BLOB");
-            const bool numeric = type == "DECIMAL" || type == "NUMERIC" || type == "DEC" ||
+            const bool numeric = type == "DECIMAL" || type == "NUMERIC" || type == "DEC" || type == "NUMBER" ||
                 type == "FLOAT" || type == "DOUBLE" || type == "REAL" || type.endsWith("INT") ||
                 type == "INTEGER" || type == "BIT" || type == "YEAR";
             value = valueFor(input.text, binary ? -3 : numeric ? 3 : 12);

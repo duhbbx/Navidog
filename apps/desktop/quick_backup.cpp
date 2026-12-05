@@ -210,6 +210,9 @@ QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QS
         if (profile.driver == DatabaseKind::TdSql)
             args << "--complete-insert" << "--column-statistics=0" << "--skip-lock-tables" << "--skip-add-locks"
                  << "--skip-triggers";
+        else if (profile.driver == DatabaseKind::GoldenDb)
+            args << "--complete-insert" << "--column-statistics=0" << "--skip-lock-tables" << "--skip-add-locks"
+                 << "--routines" << "--triggers" << "--skip-add-drop-trigger";
         else
             args << "--events" << "--routines" << "--triggers" << "--skip-add-drop-trigger";
         if (!maria) args << "--set-gtid-purged=OFF";

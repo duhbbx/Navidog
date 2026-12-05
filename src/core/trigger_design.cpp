@@ -299,7 +299,7 @@ bool supportsCrossDatabaseTriggers(K k) {
 }
 bool supportsTriggerState(K k) {
     return k==K::SapHana || (usesPostgresTriggers(k) && k != K::CockroachDb && k!=K::Doltgres) || usesOracleTriggers(k) ||
-           k == K::SQLServer || k==K::Firebird || k==K::GreatSql;
+           k == K::SQLServer || k==K::Firebird || k==K::GreatSql || k==K::GoldenDb;
 }
 QString triggerDesignHint(K k) {
     if(k==K::GreatSql)return "GreatSQL 新版可原位替换启用中的触发器，保留创建会话设置和执行顺序。已禁用的定义可查看，状态使用原生 ALTER TRIGGER 管理。";
@@ -696,11 +696,12 @@ QString triggerStateSql(const ConnectionProfile &p, const SourceDefinition &d, b
     if (!supportsTriggerState(p.driver))
         fail("此数据库不提供独立启用／禁用触发器操作");
     const auto &n = d.node;
-    if (p.driver == K::GreatSql) {
+    if (p.driver == K::GreatSql || p.driver == K::GoldenDb) {
         const auto database = n.database.isEmpty() ? p.database : n.database;
         if (n.kind != "trigger" || database.isEmpty() || n.object.isEmpty())
             fail("请选择数据库下的触发器。");
-        return "ALTER TRIGGER " + qualified(database,n.object,p.driver) + (enabled ? " ENABLE" : " DISABLE");
+        return "ALTER TRIGGER " + qualified(database,n.object,p.driver==K::GoldenDb ? K::Oracle : p.driver) +
+               (enabled ? " ENABLE" : " DISABLE");
     }
     const auto table =
         qualified(d.creationContext["tableSchema"].toString(n.schema), n.key, p.driver);

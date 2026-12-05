@@ -7,6 +7,7 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/tablespaces.hpp"
+#include "navidog/goldendb.hpp"
 #include "navidog/native_wire_profiles.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
@@ -886,6 +887,8 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SHOW CREATE TABLE " + viewQualifiedName(p,n);
   if (p.driver == DatabaseKind::PolarDbMySql && n.kind == "materializedView")
     return "SHOW CREATE VIEW " + viewQualifiedName(p,n);
+  if (p.driver == DatabaseKind::GoldenDb && n.kind == "materializedView")
+    return "SELECT query FROM all_mviews WHERE owner=" + sqlLiteral(n.database,p) + " AND mview_name=" + sqlLiteral(n.object,p);
   if (p.driver == DatabaseKind::GreatSql && n.kind == "materializedView")
     return "SHOW CREATE MATERIALIZED VIEW " + viewQualifiedName(p,n);
   if(n.kind=="sequence")return sequenceDetailsSql(p,n);
@@ -1262,7 +1265,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             (p.driver == DatabaseKind::PolarDbX || (p.driver == DatabaseKind::MySQL && mysqlHeatWaveAvailable(db,cancel)) ||
              (p.driver == DatabaseKind::OceanBase && oceanBaseMySqlMaterializedViewsAvailable(db,cancel)) ||
              (p.driver == DatabaseKind::PolarDbMySql && polarDbMySqlMaterializedViewsAvailable(db,cancel)) ||
-             (p.driver == DatabaseKind::GreatSql && greatSqlMaterializedViewsAvailable(db,cancel))))
+             (p.driver == DatabaseKind::GreatSql && greatSqlMaterializedViewsAvailable(db,cancel)) ||
+             (p.driver == DatabaseKind::GoldenDb && goldenDbMaterializedViewsAvailable(db,cancel))))
           folder("materializedViews", "物化视图");
         if(supportsSourceDesign(p.driver,"procedure"))folder("procedures", "存储过程");
         if (supportsSourceDesign(p.driver,"trigger")) folder("triggers", "触发器");
@@ -1368,6 +1372,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       if (p.driver == DatabaseKind::GreatSql && greatSqlMaterializedViewsAvailable(db,cancel))
         filter += " AND NOT EXISTS (SELECT 1 FROM information_schema.MATERIALIZED_VIEWS mv WHERE mv.VIEW_SCHEMA=" +
                   database + " AND BINARY mv.VIEW_NAME=BINARY information_schema.tables.table_name)";
+      if (p.driver == DatabaseKind::GoldenDb && goldenDbMaterializedViewsAvailable(db,cancel))
+        filter += " AND NOT EXISTS (SELECT 1 FROM all_mviews mv WHERE mv.owner=" +
+                  database + " AND BINARY mv.mview_name=BINARY information_schema.tables.table_name)";
       // Compatible servers differ in which statistics columns they expose.
       const auto rows = db.execute("SELECT * FROM information_schema.tables" + filter +
           " AND table_type = 'BASE TABLE' ORDER BY table_name", {1000, 8 * 1024 * 1024, 4096}, cancel);
@@ -1411,6 +1418,14 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       if (!out.cancelled && out.error.isEmpty())
         for (const auto& row : relations.rows)
           if (row.value(1).toString()==kind) out.nodes << child(n,kind,row.value(0).toString());
+    } else if (p.driver == DatabaseKind::GoldenDb && n.kind == "materializedViews") {
+      query("SELECT mview_name FROM all_mviews WHERE owner=" + database + " ORDER BY mview_name",
+            "materializedView");
+    } else if (p.driver == DatabaseKind::GoldenDb && n.kind == "views" &&
+               goldenDbMaterializedViewsAvailable(db,cancel)) {
+      query("SELECT v.table_name FROM information_schema.views v WHERE v.table_schema=" +
+            database + " AND NOT EXISTS (SELECT 1 FROM all_mviews mv WHERE mv.owner=" + database +
+            " AND BINARY mv.mview_name=BINARY v.table_name) ORDER BY v.table_name","view");
     } else if (p.driver == DatabaseKind::GreatSql && n.kind == "materializedViews") {
       query("SELECT VIEW_NAME, CASE FLUSH_MODE WHEN 1 THEN 'FAST' ELSE 'COMPLETE' END "
             "FROM information_schema.MATERIALIZED_VIEWS WHERE VIEW_SCHEMA=" + database +
@@ -1746,7 +1761,8 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   };
   const bool routineScope=(n.kind=="schema" || (n.kind=="database" &&
       (isMySqlFamily(p.driver) || routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Firebird)));
-  if (n.kind == "connection" && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported) {
+  if (n.kind == "connection" && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported &&
+      (p.driver != DatabaseKind::GoldenDb || goldenDbTablespacesAvailable(db,cancel))) {
     auto folder = child(n, "tablespaces", "表空间");
     folder.database.clear();
     folder.schema.clear();

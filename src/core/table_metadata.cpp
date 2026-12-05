@@ -1,4 +1,5 @@
 #include "table_design_internal.hpp"
+#include "navidog/goldendb.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/database_sql.hpp"
 #include <QMap>
@@ -595,6 +596,16 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             d.engine.compare("InnoDB",Qt::CaseInsensitive)==0))
             readMySqlFamilyTableStorage(db,p,d,cancel);
         r=q("SELECT index_name,non_unique,seq_in_index,column_name,sub_part,collation,index_type,index_comment FROM information_schema.statistics"+filter+" ORDER BY index_name,seq_in_index");QMap<QString,int> indexes;for(auto row:r.rows){auto name=row[0].toString();if(name=="PRIMARY"){if(k==K::OceanBase && row[3].toString()=="__pk_increment" && std::none_of(d.columns.cbegin(),d.columns.cend(),[](const auto& c){return c.name=="__pk_increment";}))continue;d.primaryKeyName=name;for(auto& column:d.columns)if(column.name==row[3].toString())column.primaryKey=row[2].toInt();continue;}if(!indexes.contains(name)){TableObject o;o.originalName=o.name=name;o.unique=!row[1].toBool();o.method=row[6].toString();o.comment=row[7].toString();indexes[name]=d.objects.size();d.objects<<o;}auto& o=d.objects[indexes[name]];if(row[3].isNull()){o.protectedReason="表达式索引请使用完整定义编辑";continue;}QString field=quoteIdentifier(row[3].toString(),k);if(!row[4].isNull())field+="("+row[4].toString()+")";if(row[5].toString()=="D")field+=" DESC";if(!o.expression.isEmpty())o.expression+=", ";o.expression+=field;}
+        if (k == K::GoldenDb && !d.rawSql.isEmpty()) {
+            readGoldenDbIndexes(d);
+            if (goldenDbCatalogAvailable(db,"SELECT owner,table_name,tablespace_name FROM all_tables WHERE 1=0",cancel)) {
+                const auto space = db.executeBound("SELECT tablespace_name FROM all_tables WHERE owner=? AND table_name=?",
+                    {d.node.database,d.node.object},{2,8192,2048},cancel);
+                if (space.cancelled || cancel->load()) fail("操作已停止");
+                if (space.error.isEmpty() && !space.truncated && !space.cellTruncated && space.rows.size()==1)
+                    d.tablespace=space.rows.front().value(0).toString();
+            }
+        }
         if (k == K::TiDB) readTiDbIndexOptions(db, d, indexes, cancel);
         if (k == K::PolarDbX) {
             const auto definition = q("SHOW CREATE TABLE " + table);
@@ -607,7 +618,8 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 if (indexes.contains(row[0].toString()))
                     d.objects[indexes.value(row[0].toString())].enabled = row[1].toString() != "NO";
         }
-        if (k != K::TdSql) {
+        if (k != K::TdSql && (k != K::GoldenDb ||
+            goldenDbCatalogAvailable(db,"SELECT constraint_name FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE 1=0",cancel))) {
         r=q("SELECT k.constraint_name,k.column_name,k.referenced_table_schema,k.referenced_table_name,k.referenced_column_name,r.delete_rule,r.update_rule FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r ON r.constraint_schema=k.constraint_schema AND r.constraint_name=k.constraint_name AND r.table_name=k.table_name WHERE k.table_schema="+l(d.node.database)+" AND k.table_name="+l(d.node.object)+" ORDER BY k.constraint_name,k.ordinal_position");QMap<QString,int> fks;for(auto row:r.rows){auto name=row[0].toString();if(!fks.contains(name)){TableObject o;o.kind=TableObjectKind::ForeignKey;o.originalName=o.name=name;o.referenceSchema=row[2].toString();o.referenceTable=row[3].toString();o.onDelete=row[5].toString();o.onUpdate=row[6].toString();fks[name]=d.objects.size();d.objects<<o;}auto& o=d.objects[fks[name]];o.columns<<row[1].toString();o.referenceColumns<<row[4].toString();}
         }
         const auto serverVersion = db.serverVersion();
@@ -620,12 +632,12 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             }
             if (nativeVersion && nativeVersion->couldMeet(7,2))
                 readMySqlFamilyChecks(q("SHOW CREATE TABLE " + table).rows.value(0).value(1).toString(), k, d);
-        } else if (k == K::OceanBase || k == K::Dolt || (k == K::TdSql && !d.rawSql.isEmpty())) {
+        } else if (k == K::OceanBase || k == K::Dolt || ((k == K::TdSql || k == K::GoldenDb) && !d.rawSql.isEmpty())) {
             if (k == K::Dolt)
                 d.rawSql = q("SHOW CREATE TABLE " + table).rows.value(0).value(1).toString();
             readMySqlFamilyChecks(d.rawSql,k,d);
-        } else if ((k == K::PolarDbMySql || k == K::PolarDbX || k == K::PolarDbXStandard || k == K::GreatSql) ? readsEnforcedMySqlChecks(db,cancel) :
-                   version != DatabaseVersion::MySQL5_7 && version != DatabaseVersion::Unknown) {
+        } else if (k != K::GoldenDb && ((k == K::PolarDbMySql || k == K::PolarDbX || k == K::PolarDbXStandard || k == K::GreatSql) ? readsEnforcedMySqlChecks(db,cancel) :
+                   version != DatabaseVersion::MySQL5_7 && version != DatabaseVersion::Unknown)) {
             r=q("SELECT c.constraint_name,c.check_clause"+QString(k==K::MySQL || k==K::PolarDbMySql || k==K::PolarDbX || k==K::PolarDbXStandard || k==K::GreatSql?",t.enforced":"")+" FROM information_schema.check_constraints c JOIN information_schema.table_constraints t ON t.constraint_schema=c.constraint_schema AND t.constraint_name=c.constraint_name"+QString(k==K::MariaDB?" AND c.table_name=t.table_name":"")+" WHERE t.table_schema="+l(d.node.database)+" AND t.table_name="+l(d.node.object)+" AND t.constraint_type='CHECK' ORDER BY c.constraint_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Check;o.originalName=o.name=row[0].toString();o.expression=row[1].toString();if(k==K::MySQL || k==K::PolarDbMySql || k==K::PolarDbX || k==K::PolarDbXStandard || k==K::GreatSql)o.expression=design::mysqlMetadataExpression(o.expression,o.protectedReason);else if(k==K::MariaDB && o.expression.contains('\\'))o.protectedReason="检查表达式含复杂转义，请使用完整 SQL 修改该约束。";if(row.size()>2)o.enabled=row[2].toString()!="NO";d.objects<<o;}}
         if (k != K::TiDB && k != K::PolarDbX && k != K::TdSql) {
         r=q("SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema="+l(d.node.database)+" AND event_object_table="+l(d.node.object)+" ORDER BY trigger_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.originalName=o.name=row[0].toString();auto ddl=q("SHOW CREATE TRIGGER "+qualifiedObject(p,d.node,o.name));if(ddl.rows.isEmpty())fail("未读取到触发器定义");int col=ddl.columns.indexOf("SQL Original Statement");if(col<0)col=2;if(ddl.rows[0].size()<=col)fail("触发器定义格式不完整");o.sql=ddl.rows[0][col].toString();if(ddl.rows[0].size()>1)o.sqlMode=ddl.rows[0][1].toString();

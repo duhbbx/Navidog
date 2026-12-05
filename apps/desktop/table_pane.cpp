@@ -589,39 +589,53 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         auto* encoding = formStyle::section(settingsColumn, "字符集与排序", "globe");
         option(encoding, "charset", "默认字符集");
         option(encoding, "collation", "默认排序规则");
-        if (p.driver == K::TdSql) {
+        if (p.driver == K::TdSql || p.driver == K::GoldenDb) {
+            const bool golden = p.driver == K::GoldenDb;
             auto* routing = formStyle::section(settingsColumn,"数据分布","database");
-            tdSqlLayout_ = new navidog::ui::ContextSelect;
-            tdSqlLayout_->setObjectName("tdSqlTableLayout");
-            tdSqlLayout_->addItem("单表","single");
-            tdSqlLayout_->addItem("哈希分表","hash");
-            tdSqlLayout_->addItem("广播表","broadcast");
-            tdSqlShardKey_ = new navidog::ui::ContextSelect;
-            tdSqlShardKey_->setObjectName("tdSqlTableShardKey");
-            tdSqlShardKey_->setEditable(true);
-            tdSqlShardKey_->setInsertPolicy(QComboBox::NoInsert);
-            tdSqlShardKey_->setSearchPlaceholder("搜索主键字段");
-            tdSqlShardKey_->lineEdit()->setPlaceholderText("选择分表键");
-            tdSqlShardKey_->setEnabled(false);
-            tdSqlShardKey_->opening = [this] {
-                const auto current = tdSqlShardKey_->currentText();
-                const QSignalBlocker comboGuard(tdSqlShardKey_);
-                const QSignalBlocker entryGuard(tdSqlShardKey_->lineEdit());
-                tdSqlShardKey_->clear();
+            placementMode_ = new navidog::ui::ContextSelect;
+            placementMode_->setObjectName(golden ? "goldenDbTablePlacement" : "tdSqlTableLayout");
+            placementMode_->addItem(golden ? "使用服务端默认分布" : "单表","single");
+            placementMode_->addItem("哈希分表","hash");
+            if (!golden) placementMode_->addItem("广播表","broadcast");
+            placementKey_ = new navidog::ui::ContextSelect;
+            placementKey_->setObjectName(golden ? "goldenDbTableShardKey" : "tdSqlTableShardKey");
+            placementKey_->setEditable(true);
+            placementKey_->setInsertPolicy(QComboBox::NoInsert);
+            placementKey_->setSearchPlaceholder("搜索主键字段");
+            placementKey_->lineEdit()->setPlaceholderText("选择分表键");
+            placementKey_->setEnabled(false);
+            placementKey_->opening = [this] {
+                const auto current = placementKey_->currentText();
+                const QSignalBlocker comboGuard(placementKey_);
+                const QSignalBlocker entryGuard(placementKey_->lineEdit());
+                placementKey_->clear();
                 for (const auto& column : model->columns)
-                    if (column.primaryKey && !column.nullable) tdSqlShardKey_->addItem(column.name);
-                tdSqlShardKey_->setEditText(current);
-                tdSqlShardKey_->refreshDisplay();
+                    if (column.primaryKey && !column.nullable) placementKey_->addItem(column.name);
+                placementKey_->setEditText(current);
+                placementKey_->refreshDisplay();
             };
-            routing->addRow("分布类型",tdSqlLayout_);
-            routing->addRow("分表键",tdSqlShardKey_);
-            connect(tdSqlLayout_,&QComboBox::currentIndexChanged,this,[this] {
-                tdSqlShardKey_->setEnabled(!baseline.exists && !profile.readOnly &&
-                    tdSqlLayout_->currentData() == QString("hash"));
+            routing->addRow("分布类型",placementMode_);
+            routing->addRow("分表键",placementKey_);
+            if (golden) {
+                goldenDbGroups_ = new navidog::ui::TextInput;
+                goldenDbGroups_->setObjectName("goldenDbTableGroups");
+                goldenDbGroups_->setPlaceholderText("现有 DBGroup，例如 g1, g2");
+                goldenDbGroups_->setEnabled(false);
+                routing->addRow("分片组",goldenDbGroups_);
+                connect(goldenDbGroups_,&QLineEdit::textChanged,this,[this] {
+                    updateSql();
+                    emit draftChanged();
+                });
+            }
+            connect(placementMode_,&QComboBox::currentIndexChanged,this,[this] {
+                const auto hash = !baseline.exists && !profile.readOnly &&
+                    placementMode_->currentData() == QString("hash");
+                placementKey_->setEnabled(hash);
+                if (goldenDbGroups_) goldenDbGroups_->setEnabled(hash);
                 updateSql();
                 emit draftChanged();
             });
-            connect(tdSqlShardKey_,&QComboBox::editTextChanged,this,[this] {
+            connect(placementKey_,&QComboBox::editTextChanged,this,[this] {
                 updateSql();
                 emit draftChanged();
             });
@@ -697,14 +711,22 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         order->setEnabled(!profile.readOnly && model->adjacentPrimaryKey(index.row(), offset) >= 0);
     }
     menu.execAt(fields->viewport()->mapToGlobal(at),fields);});
-    if (tdSqlLayout_) baseline.tdSqlLayout = "single";
+    if (p.driver == K::TdSql) baseline.tdSqlLayout = "single";
     if(!existing){navidog::TableColumn c;c.name="id";c.type=navidog::usesOracleSql(p.driver)?"NUMBER":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
 }
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
-    if (tdSqlLayout_) {
-        d.tdSqlLayout = tdSqlLayout_->currentData().toString();
+    if (goldenDbGroups_ && !d.exists) {
+        d.goldenDbShardKeys.clear();
+        d.goldenDbGroups.clear();
+        if (placementMode_->currentData() == QString("hash")) {
+            d.goldenDbShardKeys << placementKey_->currentText().trimmed();
+            for (const auto& group : goldenDbGroups_->text().split(','))
+                d.goldenDbGroups << group.trimmed();
+        }
+    } else if (profile.driver == K::TdSql) {
+        d.tdSqlLayout = placementMode_->currentData().toString();
         d.tdSqlShardKey = d.tdSqlLayout == "single" || d.tdSqlLayout == "broadcast"
-            ? QString{} : tdSqlShardKey_->currentText().trimmed();
+            ? QString{} : placementKey_->currentText().trimmed();
     }
     return d;
 }
@@ -852,10 +874,12 @@ void TablePane::setBusy(bool busy) {
         if (!supported) tablespacePicker_->setToolTip("已有 Db2 表的表空间通过专用迁移 SQL 调整");
         else if (partitioned) tablespacePicker_->setToolTip("分区表需要针对各分区管理表空间");
     }
-    if (tdSqlLayout_) {
+    if (placementMode_) {
         const auto choosePlacement = interactive && loaded && !baseline.exists && !profile.readOnly;
-        tdSqlLayout_->setEnabled(choosePlacement);
-        tdSqlShardKey_->setEnabled(choosePlacement && tdSqlLayout_->currentData() == QString("hash"));
+        placementMode_->setEnabled(choosePlacement);
+        const auto hash = choosePlacement && placementMode_->currentData() == QString("hash");
+        placementKey_->setEnabled(hash);
+        if (goldenDbGroups_) goldenDbGroups_->setEnabled(hash);
     }
     stop->setEnabled(designInProgress_);
     save->setEnabled(false);
@@ -894,22 +918,34 @@ QString TablePane::applyDesignResult(const navidog::TableDesignResult &result, b
     return detail;
 }
 void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;if(createSchema_){const QSignalBlocker blocker(createSchema_);createSchema_->setEditText(d.node.schema);createSchema_->refreshDisplay();}loaded=true;needsReload=d.exists && !d.detailsLoaded;kind=navidog::WorkspaceTabKind::AlterTable;name->setText(d.node.object);name->setReadOnly(true);model->resetColumns(d.columns);if(model->rowCount())fields->setCurrentIndex(model->index(0,0));for(auto* m:objectModels)m->resetObjects(d.objects);{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}
-    if (tdSqlLayout_) {
-        const QSignalBlocker layoutGuard(tdSqlLayout_);
-        const QSignalBlocker keyGuard(tdSqlShardKey_);
-        if (d.tdSqlLayout == "range" && tdSqlLayout_->findData("range") < 0)
-            tdSqlLayout_->addItem("范围分区","range");
-        if (d.tdSqlLayout == "list" && tdSqlLayout_->findData("list") < 0)
-            tdSqlLayout_->addItem("列表分区","list");
-        tdSqlLayout_->setCurrentIndex(qMax(0,tdSqlLayout_->findData(d.tdSqlLayout)));
-        tdSqlShardKey_->setEditText(d.tdSqlShardKey);
-        tdSqlShardKey_->refreshDisplay();
+    if (placementMode_) {
+        const QSignalBlocker layoutGuard(placementMode_);
+        const QSignalBlocker keyGuard(placementKey_);
+        if (goldenDbGroups_) {
+            const QSignalBlocker groupsGuard(goldenDbGroups_);
+            const bool hash = !d.goldenDbShardKeys.isEmpty();
+            const bool advanced = !d.goldenDbPlacement.isEmpty() && !hash;
+            if (advanced && placementMode_->findData("advanced") < 0)
+                placementMode_->addItem("原生分布","advanced");
+            placementMode_->setCurrentIndex(placementMode_->findData(advanced ? "advanced" : hash ? "hash" : "single"));
+            placementMode_->setToolTip(d.goldenDbPlacement);
+            placementKey_->setEditText(d.goldenDbShardKeys.join(", "));
+            goldenDbGroups_->setText(d.goldenDbGroups.join(", "));
+        } else {
+            if (d.tdSqlLayout == "range" && placementMode_->findData("range") < 0)
+                placementMode_->addItem("范围分区","range");
+            if (d.tdSqlLayout == "list" && placementMode_->findData("list") < 0)
+                placementMode_->addItem("列表分区","list");
+            placementMode_->setCurrentIndex(qMax(0,placementMode_->findData(d.tdSqlLayout)));
+            placementKey_->setEditText(d.tdSqlShardKey);
+        }
+        placementKey_->refreshDisplay();
     }
     reload->show();updateTools();setBusy(workspaceBusy_);syncTriggerEditor();if(!pendingKind.isEmpty()){auto k=pendingKind,n=pendingName;auto op=pendingOperation;pendingKind.clear();focusObject(k,n,op);}}
 QJsonObject TablePane::sessionState()const {return {{"kind",baseline.exists?"alterTable":"createTable"},{"profileId",profileId},{"database",database},{"schema",baseline.node.schema},{"object",baseline.node.object},{"tableName",name->text()},{"baseline",navidog::tableDefinitionJson(baseline)},{"draft",navidog::tableDefinitionJson(definition())},{"loaded",loaded},{"needsReload",needsReload},{"tableObjectsV1",true},{"section",sections->currentIndex()}};}
 void TablePane::restoreState(const QJsonObject& state){auto before=state["baseline"],draft=state["draft"];bool legacy=before.isArray();if(legacy){before=QJsonObject{{"columns",before}};draft=QJsonObject{{"columns",state["columns"]}};}auto savedNode=baseline.node;bool exists=baseline.exists;auto b=navidog::tableDefinitionFromJson(before.toObject());b.node=savedNode;b.exists=exists;auto after=navidog::tableDefinitionFromJson(draft.toObject());after.node=savedNode;after.node.object=after.node.name=state["tableName"].toString();after.exists=exists;acceptDefinition(after);baseline=b;kind=exists?navidog::WorkspaceTabKind::AlterTable:navidog::WorkspaceTabKind::CreateTable;name->setReadOnly(exists);reload->setVisible(exists);loaded=state["loaded"].toBool();needsReload=state["needsReload"].toBool() || (exists &&
         ((navidog::usesPostgresTableDesignJdbc(profile.driver) || profile.driver==K::Db2) && !state["tableObjectsV1"].toBool())) ||
-        (exists && (!b.detailsLoaded || (profile.driver == K::Dameng && b.rawSql.isEmpty())));sections->setCurrentIndex(qBound(0,state["section"].toInt(),sections->count()-1));setBusy(workspaceBusy_);}
+        (exists && (!b.detailsLoaded || ((profile.driver == K::Dameng || profile.driver == K::GoldenDb) && b.rawSql.isEmpty())));sections->setCurrentIndex(qBound(0,state["section"].toInt(),sections->count()-1));setBusy(workspaceBusy_);}
 void TablePane::updateTools() {
     const bool column = sections->currentWidget() == fieldPage_;
     const auto value = sections->currentWidget()->property("objectKind");
