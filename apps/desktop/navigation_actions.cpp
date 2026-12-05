@@ -554,7 +554,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::NewTable:
-      added = menu.addAction("新建表", this,
+      added = menu.addAction(kind == "timescaleHypertables" ? "新建超表" : "新建表", this,
                              [this, item] { openTableDesigner(item, false); });
       added->setEnabled(!readOnly && idle);
       added = nullptr;
@@ -626,6 +626,15 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added=nullptr;
       break;
     case A::NewSource: {
+      if (driver == navidog::DatabaseKind::TimescaleDb && (kind=="timescaleAggregates" ||
+          node.tableProperties.value("timescaleContinuous").toBool())) {
+        auto target=node;
+        target.kind="materializedView";
+        target.tableProperties["timescaleContinuous"]=true;
+        menu.addAction("新建连续聚合",this,[this,id,target]{openSource(id,target,false);})
+            ->setEnabled(idle && sourceWritable);
+        break;
+      }
       auto object = kind;
       if (object.endsWith('s')) object.chop(1);
       menu.addAction(object=="sequence" ? "新建序列（SQL 定义）" : "新建" + navidog::catalogObjectTypeName(object),
@@ -679,7 +688,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setEnabled(idle && sourceWritable);added=nullptr;break;
     case A::CompileObject:
       added = menu.addAction(driver==navidog::DatabaseKind::SQLServer ? QString("下次运行时重新编译") :
-        driver==navidog::DatabaseKind::PostgreSQL ? QString("验证例程定义") : navidog::isPackageMember(node)?QString("编译所属包体"):"编译" + navidog::catalogObjectTypeName(kind), this,
+        navidog::usesUpstreamPostgres(driver) ? QString("验证例程定义") : navidog::isPackageMember(node)?QString("编译所属包体"):"编译" + navidog::catalogObjectTypeName(kind), this,
         [this, id, node] { changeObject(id, node, navidog::CatalogObjectChange::Compile); });
       added->setObjectName("contextCompileObject");
       added->setEnabled(idle && sourceWritable);

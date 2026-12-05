@@ -98,7 +98,7 @@ QStringList attributes(const SourceDefinition& definition) {
 
 SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProfile& profile,
                                               const CatalogNode& node, const Cancellation& cancel) {
-    if (profile.driver != engine || node.kind != "materializedView") fail("请选择 PostgreSQL 物化视图。");
+    if (!usesUpstreamPostgres(profile.driver) || node.kind != "materializedView") fail("请选择 PostgreSQL 物化视图。");
     const auto identity = read(db, "SELECT pg_catalog.current_database(),n.nspname,c.relname,c.oid::text,"
         "pg_catalog.pg_get_viewdef(c.oid,false),pg_catalog.pg_get_userbyid(c.relowner),c.relispopulated,"
         "COALESCE(am.amname,''),COALESCE(s.spcname,''),pg_catalog.obj_description(c.oid,'pg_class'),"
@@ -236,7 +236,7 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
     result.definition = before;
     bool transaction = false, committing = false;
     try {
-        if (profile.driver != engine || profile.readOnly || profile.http.enabled || !before.exists ||
+        if (!usesUpstreamPostgres(profile.driver) || profile.readOnly || profile.http.enabled || !before.exists ||
             node.kind != "materializedView" || node.schema != before.node.schema ||
             node.object != before.node.object || node.database != before.node.database)
             fail("物化视图编辑的目标已变化。");

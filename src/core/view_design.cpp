@@ -309,6 +309,13 @@ QString clickHouseMaterializedViewAlterSql(const ConnectionProfile& p, const Cat
 }
 QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
+    if (p.driver==K::TimescaleDb && n.tableProperties.value("timescaleContinuous").toBool()) {
+        if (p.readOnly || p.http.enabled || isSystemCatalogNode(p.driver,n))
+            fail("请选择可操作的用户连续聚合。");
+        auto target=viewQualifiedName(p,n);
+        target.replace("\\","\\\\").replace("'","''");
+        return "CALL refresh_continuous_aggregate(E'" + target + "'::regclass, NULL, NULL)";
+    }
     const bool clickhouse = p.driver == K::ClickHouse;
     const bool mysql = usesStandardMySqlDialect(p.driver);
     const bool oceanBase = p.driver == K::OceanBase;

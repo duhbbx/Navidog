@@ -1,5 +1,6 @@
 #include "navidog/postgres_routine.hpp"
 #include "navidog/postgres_materialized_view.hpp"
+#include "navidog/timescale_design.hpp"
 #include <QScopeGuard>
 #include "navidog/database_tools.hpp"
 #include "navidog/database_sql.hpp"
@@ -601,6 +602,19 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             }
         }
         add(fields, "表空间", storage);
+        QStringList timescalePartition;
+        if (profile.driver == K::TimescaleDb) {
+            const auto hyper=readTimescaleHypertable(db,table,cancel);
+            if (hyper.exists) {
+                add(fields,"时序对象","超表");
+                add(fields,"分块数",QString::number(hyper.chunks));
+                add(fields,"分块存储",hyper.compressed?QString("启用列存储"):QString("行存储"));
+                add(fields,"附加表空间",hyper.tablespaces.join("，"));
+                for (const auto& dimension:hyper.dimensions)
+                    add(fields,"分区键 "+dimension.column,dimension.partitions?QString::number(dimension.partitions)+" 个分区":dimension.interval);
+                timescalePartition=timescalePartitionSql(table,hyper.dimensions,hyper.extensionSchema);
+            }
+        }
         for (const auto& field : catalogTableFields()) {
             auto value = catalogTableValue(field, node.tableProperties.value(field.key), true);
             if (qstrcmp(field.key, "TABLE_COMMENT") == 0 && !definition.comment.isEmpty())
@@ -616,7 +630,11 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             if (profile.driver == K::Firebird &&
                 definition.node.tableProperties.value("firebirdRelationType", -1).toInt() != 0) {
                 details.warning = "此表使用特殊存储，完整定义可使用 Firebird 原生工具读取。";
-                return;
+                if (!timescalePartition.isEmpty() && !details.sql.isEmpty()) {
+            if (!details.sql.trimmed().endsWith(';')) details.sql += ';';
+            details.sql += "\n\n" + timescalePartition.join(";\n") + ';';
+        }
+        return;
             }
             try {
                 details.sql = createTableSql(profile, definition);
@@ -731,13 +749,13 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::OceanBaseOracle || driver == K::YashanDb) return kind == "table";
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
-    if (driver == K::PostgreSQL && kind == "database") return true;
+    if (usesUpstreamPostgres(driver) && kind == "database") return true;
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
-    if ((driver == K::SQLServer || driver == K::PostgreSQL) && (routine(kind) || kind=="trigger")) return true;
+    if ((driver == K::SQLServer || usesUpstreamPostgres(driver)) && (routine(kind) || kind=="trigger")) return true;
     if(driver==K::Oscar && kind=="trigger")return false;
     if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
     if((driver==K::SunDb || driver==K::Oscar || driver==K::XuguDb) && routine(kind))return true;
@@ -759,7 +777,9 @@ bool supportsObjectRename(K driver, const CatalogNode& node) {
     return canRenameNode(objectRename(driver, node.kind), node);
 }
 
-QVector<CatalogObjectChange> materializedViewSettings(K driver) {
+QVector<CatalogObjectChange> materializedViewSettings(K driver, const CatalogNode& node) {
+    if (driver == K::TimescaleDb && node.tableProperties.value("timescaleContinuous").toBool())
+        return {Change::SetContinuousAggregateMode,Change::SetMaterializedViewOwner,Change::SetMaterializedViewComment};
     if (usesSchemaOnlyJdbc(driver))
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
                 Change::SetMaterializedViewRewrite};
@@ -789,6 +809,7 @@ QVector<CatalogObjectChange> materializedViewSettings(K driver) {
 
 QString materializedViewSettingName(Change option) {
     switch (option) {
+    case Change::SetContinuousAggregateMode: return "实时聚合";
     case Change::SetMaterializedViewOwner: return "所有者";
     case Change::SetMaterializedViewTablespace: return "表空间";
     case Change::SetMaterializedViewComment: return "注释";
@@ -806,6 +827,7 @@ QString materializedViewSettingName(Change option) {
 
 QString materializedViewSettingKey(Change option) {
     switch (option) {
+    case Change::SetContinuousAggregateMode: return "timescaleAggregateMode";
     case Change::SetMaterializedViewOwner: return "owner";
     case Change::SetMaterializedViewTablespace: return "tablespace";
     case Change::SetMaterializedViewComment: return "comment";
@@ -834,7 +856,7 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
-    if ((profile.driver==K::SQLServer || profile.driver==K::PostgreSQL) && node.kind=="database" && change==Change::DropCascade)
+    if ((profile.driver==K::SQLServer || usesUpstreamPostgres(profile.driver)) && node.kind=="database" && change==Change::DropCascade)
         return dropNamespaceSql(profile,NamespaceKind::Database,node.database,true);
     if (profile.driver==K::SQLServer && change==Change::DropCascade)
         return sqlServerCascadePreview(profile,node);
@@ -868,17 +890,22 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     scopeNode.database = db;
     if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind == K::TiDB || kind == K::PolarDbX || kind == K::Dolt || kind == K::TdSql) &&
          isSystemCatalogNode(kind, scopeNode)) ||
+        (kind == K::TimescaleDb && isSystemCatalogNode(kind,scopeNode)) ||
         ((usesNativePostgres(kind) || kind == K::OpenGauss) &&
             (schema.startsWith("pg_") || schema == "information_schema")) ||
         (isMySqlFamily(kind) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(db)) ||
         (kind == K::SQLServer && (schema == "sys" || schema == "information_schema")))
         fail("此菜单只操作用户对象");
     if (!materializedViewSettingKey(change).isEmpty()) {
-        if (node.kind != "materializedView" || !materializedViewSettings(kind).contains(change))
+        if (node.kind != "materializedView" || !materializedViewSettings(kind,node).contains(change))
             fail("此物化视图不支持所选设置");
         const auto name = viewQualifiedName(profile, node);
         const auto prefix = "ALTER MATERIALIZED VIEW " + name;
         const auto value = newName.trimmed();
+        if (change == Change::SetContinuousAggregateMode) {
+            if (value!="true" && value!="false") fail("请选择连续聚合的数据模式。");
+            return prefix + " SET (timescaledb.materialized_only = " + value + ")";
+        }
         if (change == Change::CreateMaterializedViewSchedule) {
             const auto fields = value.simplified().split(' ');
             if (value.size()>128 || fields.size()<6 || fields.size()>7 ||
@@ -949,7 +976,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (change == Change::Compile) {
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
-        if (original.driver == K::PostgreSQL) return postgresRoutineValidationPreview(original,node);
+        if (usesUpstreamPostgres(original.driver)) return postgresRoutineValidationPreview(original,node);
         if (original.driver == K::SQLServer)
             return "EXEC sys.sp_recompile @objname=" + literal(
                 quoteIdentifier(node.schema,K::SQLServer) + "." + quoteIdentifier(node.object,K::SQLServer),K::SQLServer);
@@ -1035,6 +1062,23 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if (profile.driver == K::TimescaleDb && node.kind == "materializedView") {
+            if (const auto aggregate=readTimescaleContinuousAggregate(db,node,cancel)) {
+                const auto context=aggregate->creationContext;
+                const auto mode=context.value("timescaleMaterializedOnly").toBool();
+                const auto owner=context.value("timescaleOwner").toString();
+                add(props,"类型","连续聚合");
+                add(props,"数据源",context.value("timescaleSource").toString());
+                add(props,"物化超表",context.value("timescaleMaterialization").toString());
+                add(props,"所有者",owner);
+                add(props,"聚合模式",mode?QString("仅已物化数据"):QString("实时聚合"));
+                details.settings={{"timescaleAggregateMode",mode?QString("true"):QString("false")},{"owner",owner}};
+                details.sql=aggregate->sql;
+                details.warning=context.value("readOnlyReason").toString();
+                return details;
+            }
+            if (node.tableProperties.value("timescaleContinuous").toBool()) fail("连续聚合已变化，请刷新目录。");
+        }
         if (profile.driver == K::Db2 && node.kind == "materializedView")
             return readDb2Mqt(db, profile, node, cancel);
         if (profile.driver == K::MongoDb && (node.kind == "mongoCollection" || node.kind == "index"))
@@ -1425,7 +1469,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         const auto definition = readSourceDefinition(db, original, node, cancel);
         details.sql = isPackageObject(node.kind)?packageScript(db,original,node,cancel):definition.sql;
-        if (original.driver==K::PostgreSQL && node.kind=="materializedView") {
+        if (usesUpstreamPostgres(original.driver) && node.kind=="materializedView" &&
+            definition.creationContext.contains("pgMatOid")) {
             details.sql=postgresMaterializedViewScript(definition);
             details.warning=definition.creationContext.value("readOnlyReason").toString();
         }
@@ -1486,7 +1531,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
-        if ((profile.driver==K::SQLServer || profile.driver==K::PostgreSQL) && node.kind=="database" && change==Change::DropCascade) {
+        if ((profile.driver==K::SQLServer || usesUpstreamPostgres(profile.driver)) && node.kind=="database" && change==Change::DropCascade) {
             const auto dropped=dropNamespace(profile,NamespaceKind::Database,node.database,cancel,true);
             result.error=dropped.error;
             result.applied=dropped.applied;
@@ -1525,17 +1570,30 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             targetProfile.advanced.initialSql.clear();
         }
         if ((profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) ||
-            (profile.driver == K::PostgreSQL && change == Change::Compile)) {
+            (usesUpstreamPostgres(profile.driver) && change == Change::Compile) ||
+            (profile.driver == K::TimescaleDb && node.kind == "materializedView")) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
         auto db = connectDatabase(targetProfile);
+        if (profile.driver == K::TimescaleDb && node.kind == "materializedView" &&
+            (change == Change::RefreshMaterializedView || change == Change::SetContinuousAggregateMode ||
+             node.tableProperties.value("timescaleContinuous").toBool())) {
+            const auto aggregate=readTimescaleContinuousAggregate(*db,node,cancel);
+            if (!aggregate && (node.tableProperties.value("timescaleContinuous").toBool() ||
+                change == Change::SetContinuousAggregateMode)) fail("连续聚合已变化，请刷新目录。");
+            if (aggregate && change == Change::RefreshMaterializedView) {
+                const auto schema=timescaleExtensionSchema(*db,cancel);
+                sql="CALL " + quoteIdentifier(schema,profile.driver) + ".refresh_continuous_aggregate(" +
+                    literal(viewQualifiedName(profile,node),profile.driver) + "::regclass, NULL, NULL)";
+            }
+        }
         if (profile.driver == K::SQLServer && change == Change::DropCascade) {
             executeSqlServerCascade(*db,targetProfile,node,cancel);
             result.applied=true;
             return result;
         }
-        if (profile.driver == K::PostgreSQL && change == Change::Compile) {
+        if (usesUpstreamPostgres(profile.driver) && change == Change::Compile) {
             validatePostgresRoutine(*db,targetProfile,node,cancel);
             result.applied = true;
             return result;

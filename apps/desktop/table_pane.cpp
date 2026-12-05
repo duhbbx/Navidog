@@ -647,6 +647,33 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         form->addRow(withoutRowid);
         form->addRow(strict);
     }
+    if (p.driver == K::TimescaleDb && !existing && n.tableProperties.value("timescaleHypertableDraft").toBool()) {
+        auto* form = formStyle::section(settingsColumn, "超表分区", "clock");
+        timescaleTimeColumn_ = new navidog::ui::ContextSelect;
+        timescaleTimeColumn_->setObjectName("timescaleTimeColumn");
+        timescaleTimeColumn_->setEditable(true);
+        timescaleTimeColumn_->lineEdit()->setPlaceholderText("选择非空时间字段");
+        timescaleInterval_ = new navidog::ui::TextInput;
+        timescaleInterval_->setObjectName("timescaleChunkInterval");
+        timescaleInterval_->setPlaceholderText("例如 7 days，整数键填正整数");
+        form->addRow("时间字段", timescaleTimeColumn_);
+        form->addRow("分块间隔", timescaleInterval_);
+        const auto reloadColumns = [this] {
+            const auto selected=timescaleTimeColumn_->currentText();
+            const QSignalBlocker guard(timescaleTimeColumn_);
+            timescaleTimeColumn_->clear();
+            for (const auto& column:model->columns) timescaleTimeColumn_->addItem(column.name);
+            timescaleTimeColumn_->setEditText(selected);
+            timescaleTimeColumn_->refreshDisplay();
+        };
+        connect(model,&QAbstractItemModel::dataChanged,this,reloadColumns);
+        connect(model,&QAbstractItemModel::rowsInserted,this,reloadColumns);
+        connect(model,&QAbstractItemModel::rowsRemoved,this,reloadColumns);
+        connect(model,&QAbstractItemModel::modelReset,this,reloadColumns);
+        connect(timescaleTimeColumn_,&QComboBox::editTextChanged,this,[this]{updateSql();emit draftChanged();});
+        connect(timescaleInterval_,&QLineEdit::textChanged,this,[this]{updateSql();emit draftChanged();});
+        reloadColumns();
+    }
     if (p.driver != K::SQLite) {
         withoutRowid->hide();
         strict->hide();
@@ -715,6 +742,10 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     if(!existing){navidog::TableColumn c;c.name="id";c.type=navidog::usesOracleSql(p.driver)?"NUMBER":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
 }
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
+    if (timescaleTimeColumn_) {
+        d.timescaleTimeColumn=timescaleTimeColumn_->currentText().trimmed();
+        d.timescaleChunkInterval=timescaleInterval_->text().trimmed();
+    }
     if (goldenDbGroups_ && !d.exists) {
         d.goldenDbShardKeys.clear();
         d.goldenDbGroups.clear();
@@ -866,6 +897,11 @@ void TablePane::setBusy(bool busy) {
     sections->setEnabled(interactive && loaded);
     name->setEnabled(interactive);
     if (createSchema_) createSchema_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
+    if (timescaleTimeColumn_) {
+        const bool writable=interactive && loaded && !baseline.exists && !profile.readOnly;
+        timescaleTimeColumn_->setEnabled(writable);
+        timescaleInterval_->setEnabled(writable);
+    }
     if (tablespacePicker_) {
         const auto supported = navidog::supportsTableTablespace(profile.driver, baseline.exists);
         const auto partitioned = baseline.node.tableProperties.value("partitionedTable").toBool();
@@ -918,6 +954,13 @@ QString TablePane::applyDesignResult(const navidog::TableDesignResult &result, b
     return detail;
 }
 void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;if(createSchema_){const QSignalBlocker blocker(createSchema_);createSchema_->setEditText(d.node.schema);createSchema_->refreshDisplay();}loaded=true;needsReload=d.exists && !d.detailsLoaded;kind=navidog::WorkspaceTabKind::AlterTable;name->setText(d.node.object);name->setReadOnly(true);model->resetColumns(d.columns);if(model->rowCount())fields->setCurrentIndex(model->index(0,0));for(auto* m:objectModels)m->resetObjects(d.objects);{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}
+    if (timescaleTimeColumn_) {
+        const QSignalBlocker timeGuard(timescaleTimeColumn_);
+        const QSignalBlocker intervalGuard(timescaleInterval_);
+        timescaleTimeColumn_->setEditText(d.timescaleTimeColumn);
+        timescaleTimeColumn_->refreshDisplay();
+        timescaleInterval_->setText(d.timescaleChunkInterval);
+    }
     if (placementMode_) {
         const QSignalBlocker layoutGuard(placementMode_);
         const QSignalBlocker keyGuard(placementKey_);

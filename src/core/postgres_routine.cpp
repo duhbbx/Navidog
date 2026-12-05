@@ -123,7 +123,7 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
 
 void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, SourceDefinition& definition,
                              const Cancellation& cancel) {
-    if (profile.driver != engine) return;
+    if (!usesUpstreamPostgres(profile.driver)) return;
     auto& node = definition.node;
     const auto id = oidText(node.key);
     const auto identity = read(db, "SELECT pg_catalog.current_database(),n.nspname,p.proname,p.prokind,"
@@ -182,7 +182,7 @@ QString postgresRoutineCallSql(const SourceDefinition& definition, const QHash<i
 
 QueryResult executePostgresRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
                                    const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
-    if (profile.driver != engine || profile.readOnly || profile.http.enabled)
+    if (!usesUpstreamPostgres(profile.driver) || profile.readOnly || profile.http.enabled)
         fail("调用需要可写的 PostgreSQL 直连或 SSH 连接。");
     const auto call = plan(definition,args);
     auto target = scopeDatabase(profile,definition.node);
@@ -199,7 +199,7 @@ QueryResult executePostgresRoutine(const ConnectionProfile& profile, const Sourc
 }
 
 QString postgresRoutineValidationPreview(const ConnectionProfile& profile, const CatalogNode& node) {
-    if (profile.driver != engine || profile.readOnly || profile.http.enabled ||
+    if (!usesUpstreamPostgres(profile.driver) || profile.readOnly || profile.http.enabled ||
         isSystemCatalogNode(engine,node) || node.schema.isEmpty() || node.object.isEmpty())
         fail("请选择可写的 PostgreSQL 用户例程。");
     if (node.kind == "trigger") return "-- 验证触发器绑定的 PostgreSQL 触发函数 " + quoted(node.schema,node.object);

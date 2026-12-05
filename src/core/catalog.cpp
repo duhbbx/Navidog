@@ -15,6 +15,7 @@
 #include "navidog/table_design.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/view_design.hpp"
+#include "navidog/timescale_design.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
@@ -785,8 +786,12 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
     if (node.kind == "timescaleAggregates")
       return "SELECT view_name FROM timescaledb_information.continuous_aggregates WHERE view_schema = " +
              sqlLiteral(node.schema, p) + " ORDER BY view_name";
+    if (node.kind == "timescaleChunk")
+      return "SELECT * FROM " + qualified(p,node) + " LIMIT 100";
     if (node.kind == "timescaleChunks")
-      return "SELECT chunk_schema, chunk_name FROM timescaledb_information.chunks WHERE hypertable_schema = " +
+      return "SELECT chunk_schema, chunk_name, is_compressed, "
+             "COALESCE(range_start::text,range_start_integer::text),COALESCE(range_end::text,range_end_integer::text) "
+             "FROM timescaledb_information.chunks WHERE hypertable_schema = " +
              sqlLiteral(node.schema, p) + " AND hypertable_name = " + sqlLiteral(node.object, p) + " ORDER BY chunk_name";
   }
   if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && !isMySqlFamily(p.driver)) {
@@ -1211,23 +1216,41 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   auto sch = literal(n.schema), obj = literal(n.object),
        database = literal(n.database);
   if (p.driver == DatabaseKind::TimescaleDb) {
-    if (n.kind == "connection") {
-      query("SELECT current_database()", "database");
-      return out;
-    }
     if (n.kind == "timescaleHypertables") {
-      query(previewSql(p,n), "timescaleHypertable");
+      query(previewSql(p,n), "table");
+      for (auto& node : out.nodes) node.tableProperties["timescaleHypertable"] = true;
       return out;
     }
     if (n.kind == "timescaleAggregates") {
-      query(previewSql(p,n), "timescaleAggregate", false);
+      query("SELECT a.view_name, CASE WHEN a.materialized_only THEN '已物化' ELSE '实时' END, c.oid::text "
+            "FROM timescaledb_information.continuous_aggregates a JOIN pg_catalog.pg_namespace s ON s.nspname=a.view_schema "
+            "JOIN pg_catalog.pg_class c ON c.relnamespace=s.oid AND c.relname=a.view_name "
+            "WHERE a.view_schema=" + sch + " ORDER BY a.view_name", "materializedView", false);
+      for (auto& node : out.nodes) node.tableProperties["timescaleContinuous"] = true;
       return out;
     }
     if (n.kind == "timescaleHypertable") {
-      folder("timescaleChunks", "Chunks");
+      folder("timescaleChunks", "分块");
       return out;
     }
-    if (n.kind == "timescaleChunks") return out;
+    if (n.kind == "timescaleChunks") {
+      const auto chunks = db.execute(previewSql(p,n), {5000,8*1024*1024,8192}, cancel);
+      out.error=chunks.error;
+      out.truncated=chunks.truncated || chunks.cellTruncated;
+      out.cancelled=chunks.cancelled;
+      for (const auto& row : chunks.rows) {
+        auto node=child(n,"timescaleChunk",row.value(1).toString(),false);
+        node.schema=row.value(0).toString();
+        node.object=node.name;
+        node.detail=row.value(3).toString()+" → "+row.value(4).toString();
+        node.tableProperties["timescaleCompressed"]=QStringList{"1","true","t"}.contains(row.value(2).toString());
+        out.nodes << std::move(node);
+      }
+      return out;
+    }
+    if (n.kind == "table" && n.tableProperties.value("timescaleHypertable").toBool())
+      folder("timescaleChunks", "分块");
+
   }
   if (n.kind == "connection") {
     if (p.driver == navidog::DatabaseKind::SQLite) {
@@ -1278,9 +1301,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     else if (p.driver == navidog::DatabaseKind::SQLServer)
       query("SELECT name FROM sys.schemas ORDER BY name", "schema");
   } else if (n.kind == "schema") {
-    if (p.driver == DatabaseKind::TimescaleDb) {
-      folder("timescaleHypertables", "Hypertables");
-      folder("timescaleAggregates", "Continuous aggregates");
+    if (p.driver == DatabaseKind::TimescaleDb && !isSystemCatalogNode(p.driver,n) &&
+        !timescaleExtensionSchema(db,cancel,false).isEmpty()) {
+      folder("timescaleHypertables", "超表");
+      folder("timescaleAggregates", "连续聚合");
     }
     folder("tables", "表");
     folder("views", "视图");
@@ -1535,17 +1559,29 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "JOIN pg_namespace s ON s.nspname=v.schemaname "
             "JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=v.matviewname "
             "WHERE v.schemaname=" + sch + " ORDER BY matviewname", "materializedView");
-    else if (n.kind == "tables" || n.kind == "views")
-      query("SELECT t.table_name, t.table_type, NULL, obj_description(c.oid, 'pg_class') AS navidog_comment "
+    else if (n.kind == "tables" || n.kind == "views") {
+      const bool extension=p.driver==DatabaseKind::TimescaleDb &&
+                           !timescaleExtensionSchema(db,cancel,false).isEmpty();
+      const auto hypertable = extension && n.kind=="tables"
+            ? "EXISTS (SELECT 1 FROM timescaledb_information.hypertables h WHERE h.hypertable_schema=t.table_schema "
+              "AND h.hypertable_name=t.table_name)::int" : "NULL";
+      const auto excludeAggregates = extension && n.kind=="views"
+            ? " AND NOT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates a "
+              "WHERE a.view_schema=t.table_schema AND a.view_name=t.table_name)" : "";
+      query(QString("SELECT t.table_name, t.table_type, ")+hypertable+", obj_description(c.oid, 'pg_class') AS navidog_comment "
             "FROM information_schema.tables t "
             "JOIN pg_namespace s ON s.nspname=t.table_schema "
             "JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name "
             "WHERE t.table_schema = " +
                 sch + " AND table_type = " +
-                literal(n.kind == "tables" ? "BASE TABLE" : "VIEW") +
+                literal(n.kind == "tables" ? "BASE TABLE" : "VIEW") + excludeAggregates +
                 " ORDER BY table_name",
             n.kind == "tables" ? "table" : "view");
-    else if (n.kind == "columns")
+      if (extension && n.kind=="tables") for (auto& table:out.nodes) {
+        if (table.key=="1") table.tableProperties["timescaleHypertable"]=true;
+        table.key.clear();
+      }
+    } else if (n.kind == "columns")
       query("SELECT a.attname, format_type(a.atttypid,a.atttypmod) || "
             "CASE WHEN a.attnotnull THEN ' · NOT NULL' ELSE '' END, NULL, "
             "col_description(c.oid,a.attnum) AS navidog_comment FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "

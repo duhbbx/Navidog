@@ -1,3 +1,4 @@
+#include "navidog/timescale_export.hpp"
 #include "navidog/operation_timing.hpp"
 #include "main_window.hpp"
 #include "export_paths.hpp"
@@ -260,7 +261,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     auto target = databaseToolProfile(id, node);
     if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema", withData)) return;
     const bool cql = navidog::isCqlFamily(target->driver);
-    if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::Oracle ||
+    if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
+        target->driver == DatabaseKind::Oracle ||
         target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird ||
         target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::Dameng ||
         target->driver == DatabaseKind::ClickHouse || target->driver == DatabaseKind::Dolt || cql) {
@@ -277,6 +279,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::Dameng ? "达梦 Schema 结构"
             : target->driver == DatabaseKind::ClickHouse ? "ClickHouse 数据库结构"
             : target->driver == DatabaseKind::Dolt ? (withData ? "Dolt 数据库结构和数据" : "Dolt 数据库结构")
+            : target->driver == DatabaseKind::TimescaleDb ? (withData ? "TimescaleDB 结构和数据" : "TimescaleDB 结构")
             : (withData ? "SQL Server 结构和数据" : "SQL Server 结构");
         const QString title = "导出 " + subject;
         const auto destination = navidog::ui::chooseExportFile(this, title,
@@ -284,6 +287,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             subject, cql ? "CQL 文件 (*.cql)" : "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
         if (!destination.isEmpty())
             startBackupOperation([profile = *target, node, destination, withData](const navidog::TaskContext& task) {
+                if (profile.driver == DatabaseKind::TimescaleDb)
+                    return navidog::exportTimescaleSql(profile,node,destination,task,withData);
                 if (profile.driver == DatabaseKind::Oracle) return navidog::exportOracleSchemaSql(profile, node, destination, task, withData);
                 if (profile.driver == DatabaseKind::DuckDb) return navidog::exportDuckDbSchemaSql(profile, node, destination, task);
                 if (profile.driver == DatabaseKind::Firebird) return navidog::exportFirebirdSchemaSql(profile, node, destination, task);

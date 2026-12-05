@@ -182,7 +182,7 @@ QString debugStateName(DebugState s) {
 }
 DebugCapabilities debugCapabilities(K k, const QString &version) {
     DebugCapabilities c;
-    if (k == K::PostgreSQL || k == K::PolarDbPostgres) {
+    if (usesUpstreamPostgres(k) || k == K::PolarDbPostgres) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::Postgres;
         c.context = true;

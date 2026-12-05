@@ -13,7 +13,7 @@ enum class CatalogObjectChange {
     SetMaterializedViewOwner, SetMaterializedViewTablespace, SetMaterializedViewComment,
     SetMaterializedViewRefreshMethod, SetMaterializedViewRefreshMode, SetMaterializedViewRewrite,
     SetMaterializedViewLogging, SetMaterializedViewParallel, SetMaterializedViewNestedRefresh,
-    SetMaterializedViewTaskState, CreateMaterializedViewSchedule
+    SetMaterializedViewTaskState, CreateMaterializedViewSchedule, SetContinuousAggregateMode
 };
 struct CatalogObjectDetails {
     QVector<QPair<QString, QString>> properties;
@@ -33,7 +33,7 @@ bool supportsObjectCompile(DatabaseKind, const QString& kind);
 bool supportsObjectRename(DatabaseKind, const QString& kind);
 bool supportsObjectRename(DatabaseKind, const CatalogNode&);
 bool supportsObjectBatchDrop(DatabaseKind, const QString& kind);
-QVector<CatalogObjectChange> materializedViewSettings(DatabaseKind);
+QVector<CatalogObjectChange> materializedViewSettings(DatabaseKind, const CatalogNode& = {});
 QString materializedViewSettingName(CatalogObjectChange);
 QString materializedViewSettingKey(CatalogObjectChange);
 bool supportsObjectBatchSql(DatabaseKind, const QString& kind, std::optional<StatementTemplate>);

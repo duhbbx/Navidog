@@ -74,9 +74,11 @@ constexpr bool usesOracleSql(DatabaseKind kind) {
 constexpr bool isStreamingSql(DatabaseKind kind) {
     return kind == DatabaseKind::RisingWave || kind == DatabaseKind::Materialize;
 }
+constexpr bool usesUpstreamPostgres(DatabaseKind kind) {
+    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb;
+}
 constexpr bool usesNativePostgres(DatabaseKind kind) {
-    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::PolarDbPostgres || kind == DatabaseKind::TimescaleDb ||
-        isDistributedPostgres(kind);
+    return usesUpstreamPostgres(kind) || kind == DatabaseKind::PolarDbPostgres || isDistributedPostgres(kind);
 }
 constexpr bool usesPostgresCompatibleSql(DatabaseKind kind) {
     return usesNativePostgres(kind) || kind == DatabaseKind::Kingbase ||

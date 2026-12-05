@@ -1005,6 +1005,13 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
     auto id = item->data(0, Qt::UserRole).toString();
     for (const auto &p : profiles_)
         if (p.id == id) {
+            if (p.driver == navidog::DatabaseKind::TimescaleDb && node.kind == "timescaleHypertable") {
+                node.kind="table";
+                node.tableProperties["timescaleHypertable"]=true;
+            } else if (p.driver == navidog::DatabaseKind::TimescaleDb && node.kind == "timescaleAggregate") {
+                node.kind="materializedView";
+                node.tableProperties["timescaleContinuous"]=true;
+            }
             if(navidog::isPackageObject(node.kind)){openSource(item,true);return;}
             if((p.driver==navidog::DatabaseKind::SQLite && node.kind=="builtin") || (navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(p.driver,node.kind) && navidog::supportsObjectProperties(p.driver,node.kind))) {
                 showObjectProperties(id,node);return;
@@ -1181,7 +1188,7 @@ void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bo
     if (existing ? n.kind != "table"
                  : (n.kind != "schema" && n.kind != "database" &&
                     n.kind != "tables" && n.kind != "tableGroup" &&
-                    n.kind != "table"))
+                    n.kind != "table" && n.kind != "timescaleHypertables"))
         return;
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](auto p) { return p.id == id; });
@@ -1195,11 +1202,11 @@ void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bo
                 return;
             }
     if (!existing) {
+        if (n.kind == "timescaleHypertables") n.tableProperties["timescaleHypertableDraft"] = true;
         n.kind = "table";
         n.object.clear();
         n.name.clear();
-        if (it->driver == navidog::DatabaseKind::PostgreSQL &&
-            n.schema.isEmpty())
+        if (navidog::usesUpstreamPostgres(it->driver) && n.schema.isEmpty())
             n.schema = "public";
         if (it->driver == navidog::DatabaseKind::SQLServer &&
             n.schema.isEmpty())

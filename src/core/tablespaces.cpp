@@ -411,7 +411,7 @@ QPair<QString, QString> oracleDefaultTablespace(Database& db, bool temporary, co
 QueryResult storageFiles(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                          const Cancellation& cancel) {
     const auto family = tablespaceFamily(profile.driver);
-    if (profile.driver == DatabaseKind::PostgreSQL) {
+    if (usesUpstreamPostgres(profile.driver)) {
         return read(db, "SELECT pg_catalog.pg_relation_filepath(c.oid),pg_catalog.pg_relation_size(c.oid),"
             "pg_catalog.format('%I.%I',n.nspname,c.relname),c.oid::text "
             "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
@@ -592,7 +592,7 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
          supportsOceanBaseMySqlDefaultTablespace(profile.serverVersion)))
         return {Action::SetDatabaseDefault};
     if ((family == Family::Oracle || family == Family::OceanBaseOracle || family == Family::Dameng ||
-         family == Family::YashanDb || profile.driver == DatabaseKind::PostgreSQL) &&
+         family == Family::YashanDb || usesUpstreamPostgres(profile.driver)) &&
         node.kind == "index" && !node.schema.isEmpty() &&
         !node.object.isEmpty() && !node.name.isEmpty() && !protectedSchema(profile.driver, node.schema))
         return {Action::MoveIndex};
@@ -701,7 +701,7 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             request.name == request.expectedIndexTablespace)
             fail("请选择索引段和不同的目标表空间。");
         if (protectedSchema(profile.driver, request.indexOwner)) fail("此菜单只操作用户索引。");
-        if (profile.driver == DatabaseKind::PostgreSQL) {
+        if (usesUpstreamPostgres(profile.driver)) {
             if (request.indexStorageKind != IndexStorageKind::Index || !request.indexSegment.isEmpty() ||
                 request.expectedIndexTablespace.isEmpty() || request.name == "pg_global" || node.schema != request.indexOwner)
                 fail("请选择普通用户索引和有效的目标表空间。");
@@ -980,7 +980,7 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         if (family == Family::PostgreSql) {
             add("所有者", fields["owner"]);
             add("服务器目录", fields["location"]);
-            if (profile.driver == DatabaseKind::PostgreSQL) {
+            if (usesUpstreamPostgres(profile.driver)) {
                 if (fields.value("location").toString().isEmpty())
                     add("服务器目录", node.name == "pg_global" ? "PGDATA/global" : "PGDATA/base");
                 try {
@@ -1094,11 +1094,11 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         QVariantList selectable;
         for (const auto& row : files.rows) {
             const auto suffix = QString::number(++fileNumber);
-            add((profile.driver == DatabaseKind::PostgreSQL ? QString("主文件起始路径 ") : QString("数据文件 ")) + suffix,
+            add((usesUpstreamPostgres(profile.driver) ? QString("主文件起始路径 ") : QString("数据文件 ")) + suffix,
                 row.value(0));
-            add((profile.driver == DatabaseKind::PostgreSQL ? QString("主文件总大小（字节） ") : QString("文件大小（字节） ")) + suffix,
+            add((usesUpstreamPostgres(profile.driver) ? QString("主文件总大小（字节） ") : QString("文件大小（字节） ")) + suffix,
                 row.value(1));
-            if (profile.driver == DatabaseKind::PostgreSQL)
+            if (usesUpstreamPostgres(profile.driver))
                 add("文件所属对象 " + suffix, row.value(2));
             else add("自动扩展 " + suffix, row.value(2));
             if (row.size() >= 6) {
@@ -1127,7 +1127,7 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
     CatalogObjectDetails result;
     try {
         if (!tablespaceActions(profile, node).contains(Action::MoveIndex)) fail("请选择支持该操作的用户索引。");
-        if (profile.driver == DatabaseKind::PostgreSQL) {
+        if (usesUpstreamPostgres(profile.driver)) {
             const auto indexes = read(db, "SELECT pg_catalog.current_database(),s.nspname,i.relname,"
                 "i.oid::text,sp.spcname,pg_catalog.pg_get_indexdef(i.oid),t.oid::text "
                 "FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class i ON i.oid=x.indexrelid "
@@ -1257,7 +1257,7 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         tablespaceSql(profile, node, request);
         if (cancel->load()) { result.cancelled = true; return result; }
         const bool moveDatabase = request.action == Action::SetDatabaseDefault && node.kind == "database";
-        const bool postgresIndex = request.action == Action::MoveIndex && profile.driver == DatabaseKind::PostgreSQL;
+        const bool postgresIndex = request.action == Action::MoveIndex && usesUpstreamPostgres(profile.driver);
         auto target = moveDatabase ? databaseTablespaceAdmin(profile, node) : profile;
         // All tablespace DDL runs on an isolated connection in autocommit mode.
         target.advanced.initialSql.clear();

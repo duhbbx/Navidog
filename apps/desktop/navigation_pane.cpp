@@ -816,7 +816,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "kafkaBrokers", "kafkaGroup",
                     "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup", "searchIndex", "searchAlias",
                     "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "natsConsumer",
-                    "timescaleAggregate", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",
+                    "timescaleAggregate", "timescaleChunk", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",
                     "serviceBusSubscription"}.contains(node.kind))
         emit previewRequested(item);
     else if (node.kind=="trigger" && std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==item->data(0,ProfileRole).toString() && navidog::supportsSourceDesign(p.driver,"trigger");}))

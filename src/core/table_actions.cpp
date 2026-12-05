@@ -9,6 +9,8 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
+#include "navidog/timescale_design.hpp"
+#include "navidog/timescale_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/query_data_source.hpp"
@@ -144,7 +146,20 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
         if (ddl.isEmpty()) fail("未读取到表定义");
         return {destination.isEmpty() ? ddl : rewriteCreate(ddl,destination,p.driver)};
     }
-    if(navidog::usesNativePostgres(p.driver) && !destination.isEmpty())return {"CREATE TABLE "+tableQualifiedName(p,target)+" (LIKE "+tableQualifiedName(p,node)+" INCLUDING ALL)"};
+    if (navidog::usesNativePostgres(p.driver) && !destination.isEmpty()) {
+        QStringList statements{"CREATE TABLE " + tableQualifiedName(p,target) + " (LIKE " +
+                               tableQualifiedName(p,node) + " INCLUDING ALL)"};
+        if (p.driver==K::TimescaleDb) {
+            const auto info=readTimescaleHypertable(db,node,cancel);
+            if (info.exists) {
+                statements << timescalePartitionSql(target,info.dimensions,info.extensionSchema);
+                for (const auto& space:info.tablespaces)
+                    statements << "SELECT " + quoteIdentifier(info.extensionSchema,p.driver) + ".attach_tablespace(" +
+                        literal(space,p.driver) + ',' + literal(tableQualifiedName(p,target),p.driver) + "::regclass,true)";
+            }
+        }
+        return statements;
+    }
     if(copiesCatalogTable(p.driver) && !destination.isEmpty()){
         auto base = readTableDefinition(db, p, node, cancel);
         if (base.columns.isEmpty() || (p.driver == K::YashanDb && base.engine != "HEAP") ||
@@ -293,7 +308,8 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
     if((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && p.http.enabled)
         fail("此数据库的表工具需要直连或 SSH 会话。");
-    if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver)) && tableActionWrites(task.action) && !preview &&
+    if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver) || p.driver==K::TimescaleDb) &&
+        tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
         fail("不能通过此菜单修改系统表。");
     if(task.action == A::GenerateData && !preview && p.http.enabled)
@@ -352,6 +368,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
     try {
         auto sql=tableTaskSql(p,task);
         if (cancel->load()) fail("操作已停止");
+        if (a == A::ExportSql && p.driver == K::TimescaleDb) {
+            const auto message=exportTimescaleSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
+            if (!message.isEmpty()) fail(message);
+            out.applied=true;
+            out.report="已保存 TimescaleDB 表 SQL 脚本。";
+            return out;
+        }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
         auto connection = p;
         // Generation opens an isolated session. Profile startup SQL must not
@@ -374,7 +397,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         if (sqlServerTransfer) connection.advanced.initialSql.clear();
         if (p.driver == K::PolarDbX && (a == A::CopyStructure || a == A::CopyData))
             connection.database = task.node.database;
-        if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) {
+        if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::TimescaleDb) {
             if (!task.node.database.isEmpty()) connection.database = task.node.database;
             connection.advanced.initialSql.clear();
         }

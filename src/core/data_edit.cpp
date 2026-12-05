@@ -1228,7 +1228,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
         const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
-        const bool postgresCached = p.driver == K::PostgreSQL && !queryEditIdentity.isEmpty();
+        const bool postgresCached = usesUpstreamPostgres(p.driver) && !queryEditIdentity.isEmpty();
         if (p.driver == K::SQLServer || postgresCached) {
             if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
             connection.advanced.initialSql.clear();
@@ -1299,7 +1299,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         }
         if (postgresCached) {
             check(*db, "SET LOCAL lock_timeout = '5s'", {}, cancel);
-            check(*db, "LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE", {}, cancel);
+            check(*db, "LOCK TABLE ONLY " + table + " IN ROW EXCLUSIVE MODE", {}, cancel);
         }
         if (supportsCachedQueryEditing(p.driver) && !queryEditIdentity.isEmpty() &&
             queryEditTableIdentity(*db, schema.node, cancel, p.driver) != queryEditIdentity)

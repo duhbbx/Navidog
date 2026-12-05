@@ -1,3 +1,4 @@
+#include "navidog/timescale_design.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/query_context.hpp"
@@ -284,6 +285,18 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     if (k == K::GoldenDb && node.kind == "table" && !isSystemCatalogNode(k,node))
         readGoldenDbPlacement(db,p,out,cancel);
     if(details && node.kind!="view")readTableDetails(db,p,out,cancel);
+    if (details && p.driver==K::TimescaleDb && node.kind=="table") {
+        const auto hyper=readTimescaleHypertable(db,node,cancel);
+        if (hyper.exists) {
+            out.node.tableProperties["timescaleHypertable"]=true;
+            out.node.tableProperties["timescaleAttachedSpaces"]=hyper.tablespaces;
+            if (!hyper.dimensions.isEmpty()) {
+                out.timescaleTimeColumn=hyper.dimensions.front().column;
+                out.timescaleChunkInterval=hyper.dimensions.front().interval;
+            }
+        }
+        out.node.tableProperties.remove("timescaleHypertableDraft");
+    }
     return out;
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
@@ -321,7 +334,13 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     }
     if(usesJdbcCatalog(k) && !hasJdbcTableObjects(k) && (before.objects!=after.objects || before.comment!=after.comment))
         fail("此 JDBC 驱动的表设计支持字段和主键。其他表对象请用 SQL 修改。");
-    if(!before.exists){TableDefinition empty;return QStringList{createTableSql(p,after)}+tableObjectCreates(p,empty,after)+tablePropertySql(p,empty,after);}
+    if (!before.exists) {
+        TableDefinition empty;
+        QStringList creation{createTableSql(p,after)};
+        if (p.driver == K::TimescaleDb && after.node.tableProperties.value("timescaleHypertableDraft").toBool())
+            creation << timescaleNewHypertableSql(after,after.node.tableProperties.value("timescaleExtensionSchema").toString());
+        return creation + tableObjectCreates(p,empty,after) + tablePropertySql(p,empty,after);
+    }
     if(k==K::SQLite && requiresSqliteRebuild(before,after))return sqliteRebuildSql(p,before,after);
     statements=tableObjectDrops(p,before,after);
     if(before.node.object!=after.node.object || before.node.schema!=after.node.schema || before.node.database!=after.node.database)fail("修改页的表与数据库不可更改");
@@ -569,6 +588,15 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         }
         if ((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql) && isSystemCatalogNode(p.driver,after.node))
             fail("系统表仅供查看。");
+        if (p.driver == K::TimescaleDb) {
+            if (isSystemCatalogNode(p.driver,after.node)) fail("系统分块和目录仅供查看。");
+            auto scoped=p;
+            if (!after.node.database.isEmpty()) scoped.database=after.node.database;
+            scoped.advanced.initialSql.clear();
+            db=connectDatabase(scoped);
+            if (!before.exists && after.node.tableProperties.value("timescaleHypertableDraft").toBool())
+                after.node.tableProperties["timescaleExtensionSchema"]=timescaleExtensionSchema(*db,cancel);
+        }
         auto statements=tableChangeSql(p,before,after);if(statements.isEmpty()){result.definition=after;return result;}
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {

@@ -1,5 +1,6 @@
 #include "navidog/postgres_routine.hpp"
 #include "navidog/postgres_materialized_view.hpp"
+#include "navidog/timescale_design.hpp"
 #include "navidog/package_members.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/package_design.hpp"
@@ -201,6 +202,9 @@ bool supportsSourceDesign(K kind,const QString& object){
          usesOracleSql(kind) || kind==K::SQLServer);
 }
 QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
+    if (original.driver==K::TimescaleDb && n.kind=="materializedView" &&
+        n.tableProperties.value("timescaleContinuous").toBool())
+        return timescaleContinuousTemplate(n);
     if(isPackageObject(n.kind))return packageTemplate(original,n);
     if((isRoutineObject(n.kind) || n.kind=="trigger") && !supportsSourceDesign(original.driver,n.kind))fail("此数据库不支持此对象的定义编辑");
     if(isRoutineObject(n.kind) && hasSpecializedRoutineDesign(original.driver))return routineTemplate(original,n);
@@ -387,7 +391,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     if(isPackageObject(definition.node.kind))fail("请选择包中具体的函数或过程编写调用 SQL");
     if((original.driver==K::H2 || original.driver==K::H2Legacy) && definition.creationContext.value("overloads").toInt()>1)
         fail("此 H2 ALIAS 含多个 Java 重载，请按定义选择参数个数后手动编写调用");
-    if (original.driver==K::PostgreSQL && definition.creationContext.contains("pgCallOverloaded"))
+    if (usesUpstreamPostgres(original.driver) && definition.creationContext.contains("pgCallOverloaded"))
         return postgresRoutineCallSql(definition);
     if (original.driver==K::SQLServer && definition.creationContext.contains("sqlServerModuleType"))
         return sqlServerRoutineCallSql(definition,{});
@@ -423,8 +427,14 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?ivorySqlRoutineTarget(n,n.tableProperties.value("ivoryCaseSwitch",true).toBool()):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
-    if (original.driver==K::PostgreSQL && node.kind=="materializedView")
+    if (usesUpstreamPostgres(original.driver) && node.kind=="materializedView") {
+        if (original.driver==K::TimescaleDb) {
+            if (auto aggregate=readTimescaleContinuousAggregate(db,node,cancel)) return *aggregate;
+            if (node.tableProperties.value("timescaleContinuous").toBool())
+                fail("连续聚合已变化，请刷新目录。");
+        }
         return readPostgresMaterializedView(db,original,node,cancel);
+    }
     if(isPackageMember(node))return readPackageMember(db,original,node,cancel);
     if(isPackageObject(node.kind))return readPackageDefinition(db,original,node,cancel);
     if((isRoutineObject(node.kind) || node.kind=="trigger") && !supportsSourceDesign(original.driver,node.kind))fail("此数据库不支持此对象的定义编辑");
@@ -578,7 +588,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             ? "CREATE INCREMENTAL MATERIALIZED VIEW " : "CREATE MATERIALIZED VIEW ") + qualified(p, node) + " AS\n" + out.sql;
     }
     if(node.kind=="view"){const auto identity=target(out.sql.toUtf8(),p.driver);if(identity.kind!="view")fail("此对象不是普通视图，请使用对应的专用操作");}
-    if (isRoutineObject(node.kind) && original.driver == K::PostgreSQL) {
+    if (isRoutineObject(node.kind) && usesUpstreamPostgres(original.driver)) {
         readPostgresRoutineCall(db,original,out,cancel);
         return out;
     }
@@ -663,7 +673,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
-        const bool postgresMaterializedView = node.kind == "materializedView" && p.driver == K::PostgreSQL;
+        const bool postgresMaterializedView = node.kind == "materializedView" && usesUpstreamPostgres(p.driver);
         const bool clickHouseMaterializedView = node.kind == "materializedView" && p.driver == K::ClickHouse;
         const bool heatWaveView = node.kind == "materializedView" && usesStandardMySqlDialect(p.driver);
         const bool oceanBaseView = node.kind == "materializedView" && p.driver == K::OceanBase;

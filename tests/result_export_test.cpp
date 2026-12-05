@@ -3,6 +3,7 @@
 #include "navidog/sqlserver_dependency_drop.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/postgres_routine.hpp"
+#include "navidog/timescale_design.hpp"
 #include "navidog/dameng_schema_export.hpp"
 #include "navidog/jdbc_routine_call.hpp"
 #include "navidog/mysql_accounts.hpp"
@@ -203,6 +204,39 @@ public:
     }
     QStringList tables() override { return {}; }
     QString serverVersion() override { return version; }
+};
+
+class TimescaleOperationsCatalog final : public Database {
+public:
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "2.20.1"; }
+    QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel) override {
+        return executeBound(sql,{},limits,cancel);
+    }
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+        if (sql.startsWith("SELECT hypertable_name,hypertable_schema") && args==QVector<QVariant>{"series","samples"})
+            return mockRows({{"samples","series",2,"19","t","metrics"}});
+        if (sql.startsWith("SELECT n.nspname FROM pg_catalog.pg_extension"))
+            return mockRows({{"ts api"}});
+        if (sql.startsWith("SELECT dimension_number,column_name") && args==QVector<QVariant>{"series","samples"})
+            return mockRows({{1,"instant","Time","7 days",QVariant{},QVariant{}},
+                             {2,"sensor","Space",QVariant{},QVariant{},10}});
+        if (sql.startsWith("SELECT d.column_name,d.partitioning_func_schema"))
+            return mockRows({{"instant",QVariant{},QVariant{},QVariant{},QVariant{}},
+                             {"sensor","series","shard_hash",QVariant{},QVariant{}}});
+        if (sql.contains(".show_tablespaces"))
+            return mockRows({{"archive"},{"fast"}});
+        if (sql.startsWith("SELECT view_owner,view_definition") && args==QVector<QVariant>{"series","hourly"})
+            return mockRows({{"owner","SELECT time_bucket('1 hour',instant) FROM series.samples GROUP BY 1;",
+                              "t","t","f","series","samples","_timescaledb_internal","_materialized_hypertable_20","metrics","70"}});
+        if (sql.startsWith("SELECT chunk_schema, chunk_name, is_compressed"))
+            return mockRows({{"_timescaledb_internal","_hyper_20_39_chunk","t","2026-01-01","2026-01-08"}});
+        if (sql.startsWith("SELECT a.view_name, CASE WHEN a.materialized_only"))
+            return mockRows({{"hourly","已物化","70"}});
+        if (sql.startsWith("SELECT hypertable_name, num_chunks"))
+            return mockRows({{"samples","19"}});
+        throw std::runtime_error(("Unexpected disconnected TimescaleDB query: " + sql).toStdString());
+    }
 };
 
 class PostgresOperationsCatalog final : public Database {
@@ -467,6 +501,72 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void timescaleHypertableDesignAndCopyRetainNativeDimensions() {
+        TimescaleOperationsCatalog fixture;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::TimescaleDb;
+        profile.database="metrics";
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.database=profile.database;
+        table.node.schema="series";
+        table.node.name=table.node.object="samples";
+        table.node.tableProperties["timescaleHypertableDraft"]=true;
+        table.columns={TableColumn{.name="instant",.type="TIMESTAMPTZ",.nullable=false,.primaryKey=1},
+                       TableColumn{.name="sensor",.type="integer",.nullable=false}};
+        table.timescaleTimeColumn="instant";
+        table.timescaleChunkInterval="7 days";
+        auto sql=tableChangeSql(profile,{},table);
+        QCOMPARE(sql.size(),2);
+        QVERIFY(sql.front().startsWith("CREATE TABLE"));
+        QVERIFY(sql.back().contains("chunk_time_interval => E'7 days'::interval"));
+        QCOMPARE(tableDefinitionFromJson(tableDefinitionJson(table)).timescaleTimeColumn,QString("instant"));
+        const auto loaded=readTimescaleHypertable(fixture,table.node,cancellation());
+        QVERIFY(loaded.exists);
+        QCOMPARE(loaded.chunks,19);
+        QCOMPARE(loaded.tablespaces,(QStringList{"archive","fast"}));
+        const auto copy=timescalePartitionSql(table.node,loaded.dimensions,loaded.extensionSchema);
+        QVERIFY(copy.front().contains(R"sql("ts api".create_hypertable)sql"));
+        QVERIFY(copy.back().contains("number_partitions => 10"));
+        QVERIFY(copy.back().contains(R"sql("series"."shard_hash")sql"));
+        table.timescaleChunkInterval="7 days; SELECT 1";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, timescaleNewHypertableSql(table));
+        QVERIFY(supportsDatabaseSqlDump(profile.driver,true,true));
+        QVERIFY(supportsDatabaseSqlDump(profile.driver,false,false));
+    }
+    void timescaleCatalogAndContinuousAggregateUseSpecializedActions() {
+        TimescaleOperationsCatalog fixture;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::TimescaleDb;
+        profile.database="metrics";
+        CatalogNode node;
+        node.kind="timescaleAggregates";
+        node.database=profile.database;
+        node.schema="series";
+        const auto cancel=cancellation();
+        const auto catalog=loadCatalog(fixture,profile,node,cancel);
+        QCOMPARE(catalog.nodes.size(),1);
+        const auto continuous=catalog.nodes.front();
+        QVERIFY(continuous.tableProperties.value("timescaleContinuous").toBool());
+        QCOMPARE(continuous.kind,QString("materializedView"));
+        QVERIFY(nodeActions(continuous,true,profile.driver).contains(NodeAction::EditMaterializedViewSettings));
+        const auto definition=readSourceDefinition(fixture,profile,continuous,cancel);
+        QVERIFY(definition.creationContext.value("readOnlyDefinition").toBool());
+        QVERIFY(definition.sql.contains("timescaledb.materialized_only = true"));
+        QVERIFY(definition.sql.endsWith("WITH NO DATA;"));
+        const auto refreshed=catalogObjectChangeSql(profile,continuous,CatalogObjectChange::RefreshMaterializedView);
+        QVERIFY(refreshed.startsWith("CALL refresh_continuous_aggregate("));
+        const auto mode=catalogObjectChangeSql(profile,continuous,CatalogObjectChange::SetContinuousAggregateMode,"false");
+        QVERIFY(mode.endsWith("SET (timescaledb.materialized_only = false)"));
+        node.kind="timescaleChunks";
+        node.object="samples";
+        const auto chunks=loadCatalog(fixture,profile,node,cancel);
+        QCOMPARE(chunks.nodes.size(),1);
+        QCOMPARE(chunks.nodes.front().kind,QString("timescaleChunk"));
+        QCOMPARE(chunks.nodes.front().schema,QString("_timescaledb_internal"));
+        QVERIFY(isSystemCatalogNode(profile.driver,chunks.nodes.front()));
+        QVERIFY(previewSql(profile,chunks.nodes.front()).endsWith("LIMIT 100"));
+    }
     void postgresResultCacheUsesServerProvenanceAndRetainsNativeTypes() {
         PostgresOperationsCatalog fixture;
         ConnectionProfile p;

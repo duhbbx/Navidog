@@ -38,10 +38,10 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& cancel, i
 QStringList databaseSchemas(Database& db, const ConnectionProfile& profile, QString schema,
                             const Cancellation& cancel) {
     if (!schema.isEmpty()) return {schema};
-    if (profile.driver != K::PostgreSQL && profile.driver != K::SQLServer)
+    if (!usesUpstreamPostgres(profile.driver) && profile.driver != K::SQLServer)
         return {QString{}};
 
-    const auto query = profile.driver == K::PostgreSQL
+    const auto query = usesUpstreamPostgres(profile.driver)
         ? "SELECT schema_name FROM information_schema.schemata WHERE schema_name <> 'information_schema' "
           "AND left(schema_name, 3) <> 'pg_' ORDER BY schema_name"
         : "SELECT name FROM sys.schemas WHERE name NOT IN ('sys','INFORMATION_SCHEMA') "
@@ -123,7 +123,9 @@ bool isSystemSchema(K driver, const QString& schema) {
     if (usesPostgresCompatibleSql(driver)) {
         return schema == "information_schema" || schema == "pg_catalog" || schema == "pg_toast" ||
             schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||
-            (driver == K::CockroachDb && schema == "crdb_internal");
+            (driver == K::CockroachDb && schema == "crdb_internal") ||
+            (driver == K::TimescaleDb && (schema.startsWith("_timescaledb_") ||
+              schema == "timescaledb_information" || schema == "timescaledb_experimental"));
     }
     if (usesOracleSql(driver)) {
         static const QSet<QString> owners{"SYS", "SYSTEM", "OUTLN", "XDB", "MDSYS", "CTXSYS",
@@ -274,8 +276,8 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (withData)
-        return kind == K::SQLServer || kind == K::PostgreSQL || (schema ? kind == K::Oracle : kind == K::SQLite || isMySqlFamily(kind));
-    return kind == K::SQLServer || kind == K::PostgreSQL ||
+        return kind == K::SQLServer || usesUpstreamPostgres(kind) || (schema ? kind == K::Oracle : kind == K::SQLite || isMySqlFamily(kind));
+    return kind == K::SQLServer || usesUpstreamPostgres(kind) ||
            (schema ? kind == K::Oracle || kind == K::Dameng || kind == K::DuckDb || kind == K::Db2 || isCqlFamily(kind)
                    : kind == K::SQLite || kind == K::Firebird || kind == K::ClickHouse || isMySqlFamily(kind));
 }
@@ -305,7 +307,7 @@ DatabaseProperties loadDatabaseProperties(const ConnectionProfile& profile, cons
     if (isMySqlFamily(target.driver)) {
         properties.charset = row.value(1).toString();
         properties.collation = row.value(2).toString();
-    } else if (target.driver == K::PostgreSQL) {
+    } else if (usesUpstreamPostgres(target.driver)) {
         properties.owner = row.value(1).toString();
         properties.charset = row.value(2).toString();
         properties.collation = row.value(3).toString();

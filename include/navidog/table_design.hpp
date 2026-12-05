@@ -33,7 +33,7 @@ struct TableDefinition {
     QVector<TableObject> objects;
     QString comment,primaryKeyName,engine,charset,collation,rowFormat,tablespace,rawSql,sqlMode;
     QString tdSqlLayout, tdSqlShardKey;
-    QString goldenDbPlacement;
+    QString goldenDbPlacement, timescaleTimeColumn, timescaleChunkInterval;
     QStringList goldenDbShardKeys, goldenDbGroups;
     bool exists=false,withoutRowid=false,strict=false,detailsLoaded=false;
 };

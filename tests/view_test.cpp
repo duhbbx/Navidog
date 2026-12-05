@@ -509,7 +509,7 @@ private slots:
             if(k==DatabaseKind::Trino)QVERIFY(sql.contains("\"owned.catalog\".\"quoted.schema\""));
             const auto actions=nodeActions(n,true,k);
             QVERIFY(actions.contains(NodeAction::Refresh));QVERIFY(actions.contains(NodeAction::RefreshMaterializedView));
-            QVERIFY(!actions.contains(NodeAction::EditSource));
+            QCOMPARE(actions.contains(NodeAction::EditSource), usesUpstreamPostgres(k));
             if(k!=DatabaseKind::Trino)QVERIFY(actions.contains(NodeAction::DropSource));
             p.readOnly=true;QVERIFY_EXCEPTION_THROWN(materializedViewRefreshSql(p,n),std::runtime_error);
             p.readOnly=false;p.http.enabled=true;QVERIFY_EXCEPTION_THROWN(materializedViewRefreshSql(p,n),std::runtime_error);

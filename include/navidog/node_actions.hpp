@@ -124,6 +124,14 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(isRoutineObject(kind) && supportsObjectProperties(driver,kind))
         return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
     if(kind=="functions" || kind=="procedures")return {A::Refresh,A::CopyName};
+    if (driver == DatabaseKind::TimescaleDb && kind == "timescaleHypertables")
+        return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
+    if (driver == DatabaseKind::TimescaleDb && kind == "timescaleAggregates")
+        return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
+    if (driver == DatabaseKind::TimescaleDb && kind == "timescaleChunks")
+        return {A::Refresh,A::CopyName};
+    if (driver == DatabaseKind::TimescaleDb && kind == "timescaleChunk")
+        return {A::Preview,A::NewQuery,A::CopyName};
     if (kind == "materializedViews") {
         if (supportsSourceDesign(driver, "materializedView"))
             return {A::NewSource, A::Separator, A::Refresh, A::CopyName};
@@ -132,7 +140,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
-        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL) actions << A::EditSource;
+        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || usesUpstreamPostgres(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
         if (!materializedViewSettings(driver).isEmpty()) actions << A::EditMaterializedViewSettings;
@@ -345,7 +353,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="database" && supportsDatabaseTablespaceMove(driver))a<<A::SetDatabaseTablespace;
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(supportsNamespace(driver,NamespaceKind::Schema))a<<A::NewSchema;
-        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && driver!=DatabaseKind::PostgreSQL)))
+        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && !usesUpstreamPostgres(driver))))
             a<<A::DropNamespace;
         if(supportsObjectCascade(driver,kind))a<<A::DropCascade;
         a<<A::NamespaceProperties;
@@ -537,7 +545,7 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     }
     if(isPackageMember(n))for(auto a:{NodeAction::NewSource,NodeAction::DropSource,NodeAction::DropCascade,NodeAction::DebugSource})actions.removeAll(a);
     if (!supportsObjectRename(driver, n)) actions.removeAll(NodeAction::RenameObject);
-    if ((usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::PostgreSQL) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
+    if ((usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || usesUpstreamPostgres(driver)) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
         ConnectionProfile profile;
         profile.driver = driver;
         if (tablespaceActions(profile, n).contains(TablespaceAction::MoveIndex)) {

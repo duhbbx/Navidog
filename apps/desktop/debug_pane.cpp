@@ -79,7 +79,7 @@ QString routineBody(const navidog::SourceDefinition &d,
             text.replace(0, prefix.capturedEnd(), prefix.captured(1));
         return text;
     }
-    if (kind == navidog::DatabaseKind::PostgreSQL ||
+    if (navidog::usesUpstreamPostgres(kind) ||
         kind == navidog::DatabaseKind::PolarDbPostgres) {
         QRegularExpression tag("\\$[a-zA-Z_0-9]*\\$");
         auto first = tag.match(d.sql);
@@ -682,7 +682,7 @@ void DebugPane::start() {
     const bool yashan = capabilities_.backend == navidog::DebugBackend::YashanDb;
     const bool jdbc = dameng || yashan;
     if (!capabilities_.context) mode->removeItem(1);
-    const bool postgres = profile_.driver == navidog::DatabaseKind::PostgreSQL &&
+    const bool postgres = navidog::usesUpstreamPostgres(profile_.driver) &&
         definition_.creationContext.contains("pgCallOverloaded");
     for (int index = 0; index < definition_.parameters.size(); ++index) {
         const auto& p = definition_.parameters[index];

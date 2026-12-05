@@ -373,7 +373,7 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
     if (service_.busy() || workspaceCloseFlow_) return;
     const auto profile = databaseToolProfile(id, node);
     if (!profile || profile->readOnly || profile->http.enabled) return;
-    const auto changes = navidog::materializedViewSettings(profile->driver);
+    const auto changes = navidog::materializedViewSettings(profile->driver,node);
     if (node.kind != "materializedView" || changes.isEmpty()) return;
 
     class SettingsDialog final : public ui::Dialog {
@@ -448,7 +448,10 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
         const auto property = selected();
         const auto prior = current.value(navidog::materializedViewSettingKey(property)).toString();
         choice->clear();
-        if (property == Change::SetMaterializedViewRefreshMethod) {
+        if (property == Change::SetContinuousAggregateMode) {
+            choice->addItem("仅已物化数据","true");
+            choice->addItem("实时聚合","false");
+        } else if (property == Change::SetMaterializedViewRefreshMethod) {
             if (profile->driver != navidog::DatabaseKind::YashanDb) choice->addItem("快速（FAST）", "FAST");
             choice->addItem("完全（COMPLETE）", "COMPLETE");
             choice->addItem("强制（FORCE）", "FORCE");
@@ -616,7 +619,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                 } else if (change == Change::Compile) {
                     status_->setText(driver==navidog::DatabaseKind::SQLServer
                         ? "已标记，下次运行时重新编译" :
-                        driver==navidog::DatabaseKind::PostgreSQL ? "服务器已验证例程定义" : "服务器已编译对象");
+                        navidog::usesUpstreamPostgres(driver) ? "服务器已验证例程定义" : "服务器已编译对象");
                     if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
                 } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
                 } else if(result.applied && change==Change::RefreshMaterializedView){
@@ -668,7 +671,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     ui::Dialog dialog(parent);
     const bool mysql = navidog::supportsNativeMySqlRoutineCall(connection.driver);
     const bool sqlServer = connection.driver==navidog::DatabaseKind::SQLServer;
-    const bool postgres = connection.driver==navidog::DatabaseKind::PostgreSQL;
+    const bool postgres = navidog::usesUpstreamPostgres(connection.driver);
     dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" :
         postgres ? "postgresRoutineCall" : "jdbcRoutineCall");
     dialog.setWindowTitle("调用 " + (mysql ? definition.node.database : definition.node.schema) + "." + definition.node.object);
@@ -922,7 +925,7 @@ void MainWindow::callSource(SourcePane* pane) {
         return;
     }
     if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SQLServer ||
-        pane->profile.driver==navidog::DatabaseKind::PostgreSQL || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
+        navidog::usesUpstreamPostgres(pane->profile.driver) || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
         if (auto target = databaseToolProfile(pane->profileId,node)) {
             if (target->readOnly || target->http.enabled) {
                 showError("无法调用例程","例程调用需要可写的数据库连接。");
