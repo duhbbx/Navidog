@@ -132,6 +132,7 @@ public:
     const bool voltDb = c.dialect == Dialect::VoltDb;
     const bool couchbase = c.dialect == Dialect::CouchbaseSql;
     const bool db2z = c.options.extension == SqlExtension::Db2ForZos;
+    const bool rangePunctuation = pg || oracle || c.options.extension == SqlExtension::MariaDbOracle;
     const bool db2NationalNames = isDb2ForI(c.options.extension) || db2z;
     const auto ksqlWord = [](char ch) {
       return (alpha(ch) && static_cast<unsigned char>(ch) < 128) || digit(ch) || ch == '@';
@@ -675,7 +676,7 @@ public:
           emit(TokenKind::Number, start);
           continue;
         }
-        if (i < s.size() && s[i] == '.' && (!(pg || oracle) || s.compare(i, 2, "..") != 0)) {
+        if (i < s.size() && s[i] == '.' && (!rangePunctuation || s.compare(i, 2, "..") != 0)) {
           ++i;
           while (i < s.size() && digit(s[i]))
             ++i;
@@ -774,7 +775,7 @@ public:
         continue;
       }
       bool combined = false;
-      if ((pg || oracle) && s.compare(i, 2, "..") == 0) {
+      if (rangePunctuation && s.compare(i, 2, "..") == 0) {
         i += 2;
         emit(TokenKind::Symbol, start);
         continue;

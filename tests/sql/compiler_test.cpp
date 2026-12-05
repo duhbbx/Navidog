@@ -3520,6 +3520,59 @@ void mariaDbRoutineAnchors() {
   versioned.targetLanguage = versions;
   CHECK(convertSql(dialect, dialect, twoFields, versioned).ok());
 }
+void mariaDbOracleRoutineScope() {
+  constexpr auto dialect = Dialect::MariaDB;
+  LanguageOptions options;
+  options.extension = SqlExtension::MariaDbOracle;
+  options.mariaDbVersion = {11, 8};
+  const std::string source =
+      "CREATE FUNCTION scoped_amount(p NUMBER) RETURN NUMBER AS "
+      "  CURSOR amounts(value DECIMAL(12,2)) IS SELECT value AS amount; "
+      "  amount_row amounts%ROWTYPE; "
+      "  day DATE := CAST('2025-01-01' AS DATE); "
+      "  total p%TYPE := p; "
+      "BEGIN "
+      "  OPEN amounts(total); "
+      "  FETCH amounts INTO amount_row; "
+      "  CLOSE amounts; "
+      "  FOR element IN amounts(amount_row.amount) LOOP "
+      "    total := total + element.amount; "
+      "  END LOOP; "
+      "  RETURN total; "
+      "EXCEPTION WHEN TOO_MANY_ROWS THEN RETURN 0; END;";
+  const auto parsed = compileRoutine(dialect, source, options);
+  if (!parsed.ok()) throw std::runtime_error(parsed.diagnostics.front().message);
+  if (!parsed.runtimeDiagnostics.empty()) throw std::runtime_error(parsed.runtimeDiagnostics.front().message);
+  CHECK(parsed.ast.extension == SqlExtension::MariaDbOracle);
+  const auto &symbols = parsed.ast.symbols;
+  const auto &cursor = parsed.ast.cursors.at(1);
+  CHECK(cursor.name == "amounts" && cursor.parameters.size() == 1);
+  CHECK(symbols.at(cursor.parameters.front().symbol).kind == SymbolKind::CursorParameter);
+  const auto record = std::find_if(symbols.begin(), symbols.end(), [](const auto &symbol) {
+    return symbol.name == "amount_row";
+  });
+  CHECK(record != symbols.end() && record->typeCursor == cursor.id);
+  CHECK(parsed.records.at(record->id)->columns.size() == 1);
+  const auto &precision = *parsed.records.at(record->id)->columns.front().sqlType;
+  CHECK(precision.precision == 12 && precision.scale == 2);
+  const auto loop = std::find_if(parsed.model.nodes.begin(), parsed.model.nodes.end(), [](const auto &node) {
+    return node.syntax.kind == ProceduralKind::QueryForSource;
+  });
+  CHECK(loop != parsed.model.nodes.end() && loop->syntax.cursor->cursor == cursor.id);
+  CHECK(parsed.queryLoopRecords.at(loop->syntax.loopBodyScope).second->columns.front().name == "amount");
+  const auto handler = std::find_if(parsed.model.nodes.begin(), parsed.model.nodes.end(), [](const auto &node) {
+    return node.syntax.kind == ProceduralKind::ExceptionHandler;
+  });
+  CHECK(handler != parsed.model.nodes.end());
+  CHECK(handler->syntax.conditions.front().errorCode == 1172);
+  auto invalid = source;
+  invalid.replace(invalid.find("element.amount"), std::string_view("element.amount").size(), "element.missing");
+  const auto unknown = compileRoutine(dialect, invalid, options);
+  CHECK(std::any_of(unknown.diagnostics.begin(), unknown.diagnostics.end(), [](const auto &error) {
+    return error.code == DiagnosticCode::UnknownColumn && error.message.find("record: missing") != std::string::npos;
+  }));
+  CHECK(!compileRoutine(dialect, source).ok());
+}
 void routineScopeLookupPrecedence() {
   const auto shadowed = compileRoutine(Dialect::MariaDB,
       "CREATE PROCEDURE scope_fixture() BEGIN DECLARE seed INT; "
@@ -12350,6 +12403,7 @@ int main() {
       {"MariaDB sequence expressions retain names, result types and evaluation order", mariaDbSequenceValues},
       {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
       {"MariaDB anchored routine types keep native record scope and invisible fields", mariaDbRoutineAnchors},
+      {"MariaDB Oracle-mode routines lower scoped cursor rows and conditions", mariaDbOracleRoutineScope},
       {"MySQL-family routine SET preserves ordered local assignments and native defaults", mySqlOrderedRoutineSet},
       {"Datetime zone operators preserve dialect precedence, result type and generation", timeZoneOperators},
       {"openGauss time-zone operators follow native compatibility mode and coercions", openGaussTimeZones},
