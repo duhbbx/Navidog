@@ -1683,6 +1683,18 @@ public:
       key("damengAutoIncrementStart");
       out << *d.damengAutoIncrementStart;
     }
+    if (d.sapAseTableLock) {
+      key("sapAseTableLock");
+      out << "{\"scheme\":";
+      switch (d.sapAseTableLock->scheme) {
+      case SapAseLockScheme::AllPages: value(std::string("ALLPAGES")); break;
+      case SapAseLockScheme::DataPages: value(std::string("DATAPAGES")); break;
+      case SapAseLockScheme::DataRows: value(std::string("DATAROWS")); break;
+      }
+      out << ",\"range\":";
+      range(d.sapAseTableLock->origin);
+      out << '}';
+    }
     if (d.athenaPartitionChange) {
       const auto &change = *d.athenaPartitionChange;
       key("athenaPartitionChange");

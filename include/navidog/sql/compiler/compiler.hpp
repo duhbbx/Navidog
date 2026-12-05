@@ -141,7 +141,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -223,6 +223,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill || profile.dialect == Dialect::Druid ||
          profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid || profile.dialect == Dialect::SqlAnywhere || profile.dialect == Dialect::KsqlDb || profile.dialect == Dialect::VoltDb ||
          profile.extension == SqlExtension::SynapseDedicated || profile.extension == SqlExtension::AlloyDb ||
+         profile.extension == SqlExtension::SapAse ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -325,6 +326,10 @@ struct LanguageOptions : ServerVersionOptions {
   // MySQL/MariaDB/TiDB native function-token lookup skips whitespace in this mode.
   bool mysqlIgnoreSpace = false;
   bool sqlServerQuotedIdentifier = true;
+  std::optional<bool> sapAseQuotedIdentifier;
+  bool tsqlQuotedIdentifier() const {
+    return extension == SqlExtension::SapAse ? sapAseQuotedIdentifier.value_or(false) : sqlServerQuotedIdentifier;
+  }
   bool ydbAnsiLexer = false;
   bool cubridAnsiQuotes = true;
   bool cubridBackslashEscapes = false;
@@ -1037,7 +1042,7 @@ struct GroupedRowLimit {
   std::vector<OrderItem> order;
   SourceRange origin;
 };
-enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection, HsqlPrefix, SqlAnywhereFirst, SqlAnywhereTop, TimesTenFirst, TimesTenRows };
+enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection, HsqlPrefix, SqlAnywhereFirst, SqlAnywhereTop, TimesTenFirst, TimesTenRows, SapAseRows };
 struct TdengineDuration {
   std::uint64_t amount;
   char unit;
@@ -1131,6 +1136,17 @@ struct FirebirdSessionSyntax {
 struct FirebirdDecFloatContext {
   std::optional<FirebirdDecFloatRounding> rounding;
   std::optional<FirebirdDecFloatTraps> traps;
+};
+
+struct SapAseIsolation {
+  std::uint8_t level = 0;
+  bool numeric = false;
+  SourceRange origin;
+};
+enum class SapAseLockScheme { AllPages, DataPages, DataRows };
+struct SapAseTableLock {
+  SapAseLockScheme scheme;
+  SourceRange origin;
 };
 
 struct Db2ReadOptions {
@@ -4411,6 +4427,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;
   std::shared_ptr<const BasicAthenaPartitionChange<Name>> athenaPartitionChange;
+  std::optional<SapAseTableLock> sapAseTableLock;
   std::optional<BasicOlapLayout<Name>> olap;
   std::shared_ptr<const BasicRedshiftLayout<Name>> redshiftLayout;
   std::optional<BasicSpannerInterleave<Qualified>> spannerInterleave, spannerIndexInterleave;
@@ -4815,6 +4832,7 @@ struct Statement {
   ExprId cubridOrderFilter = 0;
   std::optional<BasicCubridIndexHints<QualifiedName>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
+  std::optional<SapAseIsolation> sapAseIsolation;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
   std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
@@ -5647,6 +5665,7 @@ struct ModelStatement {
   ExprId cubridOrderFilter = 0;
   std::optional<BasicCubridIndexHints<std::vector<std::string>>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
+  std::optional<SapAseIsolation> sapAseIsolation;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
   std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;

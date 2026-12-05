@@ -754,6 +754,10 @@ public:
     m.tableQuery = s.tableQuery;
     m.valuesQuery = s.valuesQuery;
     m.db2Read = s.db2Read;
+    m.sapAseIsolation = s.sapAseIsolation;
+    if (m.sapAseIsolation && (loweringDepth != 1 || s.sqlServerOutput))
+      c.report(DiagnosticCode::InvalidQueryShape, m.sapAseIsolation->origin,
+               "SAP ASE AT ISOLATION requires an outer SELECT without FOR BROWSE");
     m.db2WriteIsolation = s.db2WriteIsolation;
     for (const auto &lock : s.rowLocks) {
       ModelRowLock out{lock.strength, lock.wait, {}, lock.legacyShare, lock.origin,
@@ -814,7 +818,7 @@ public:
       }
       names.sqlServerAnsiNulls = language.sqlServerAnsiNulls;
       names.synapseMultiColumnDistribution = language.synapseMultiColumnDistribution;
-      names.sqlServerQuotedIdentifier = language.sqlServerQuotedIdentifier;
+      names.sqlServerQuotedIdentifier = language.tsqlQuotedIdentifier();
       scalarDeclarationNames.clear();
       if (s.sqlServerScalarDeclarations)
         for (const auto &declaration : *s.sqlServerScalarDeclarations) {
@@ -2647,6 +2651,15 @@ public:
       const auto &ddl = *m.ddl;
       if (ddl.athenaTable) validateAthenaTable(c, ddl);
       if (ddl.athenaPartitionChange) validateAthenaPartitionChange(c, m, catalog);
+      if (ddl.sapAseTableLock && s.kind == StatementKind::Alter && catalog) {
+        const auto relation = catalog->findTable(names, ddl.name);
+        const auto &target = s.ddl->name;
+        const SourceRange origin{target.front().range.begin, target.back().range.end};
+        if (!relation && catalog->tableLookupComplete(names, ddl.name))
+          c.report(DiagnosticCode::UnknownTable, origin, "SAP ASE table to alter was not found");
+        else if (relation && relation->kindKnown && relation->kind != ObjectKind::Table)
+          c.report(DiagnosticCode::InvalidQueryShape, origin, "SAP ASE LOCK scheme requires a base table");
+      }
       if (c.options.extension == SqlExtension::Spanner && s.kind == StatementKind::Create && ddl.object == ObjectKind::Table)
         validateSpannerGoogleTable(c, ddl, *s.ddl);
       if (ddl.spannerInterleave && catalog && catalog->current()) {
@@ -5115,7 +5128,7 @@ public:
 
 private:
   void validateSqlServerXmlModify(const SqlType *type, ValueType category, SourceRange origin) {
-    if (!names.sqlServerQuotedIdentifier.value_or(c.options.sqlServerQuotedIdentifier))
+    if (!names.sqlServerQuotedIdentifier.value_or(c.options.tsqlQuotedIdentifier()))
       c.report(DiagnosticCode::InvalidQueryShape, origin, "XML modify requires SET QUOTED_IDENTIFIER ON");
     if ((type && (type->family != TypeFamily::Unknown || !type->opaqueName.empty()) &&
          sqlServerMethodOwner(type->opaqueName) != SqlServerMethodOwner::Xml) ||
@@ -6321,7 +6334,7 @@ private:
           c.report(DiagnosticCode::InvalidQueryShape, argument.origin,
                    "the XML nodes method's XQuery argument must be a string literal");
       }
-      if (!m.context.sqlServerQuotedIdentifier.value_or(c.options.sqlServerQuotedIdentifier))
+      if (!m.context.sqlServerQuotedIdentifier.value_or(c.options.tsqlQuotedIdentifier()))
         c.report(DiagnosticCode::InvalidQueryShape, origin, "the XML nodes method requires SET QUOTED_IDENTIFIER ON");
       const auto &receiver = m.expressions.at(function.xmlReceiver);
       auto type = c.model.types.get(receiver.sqlType);

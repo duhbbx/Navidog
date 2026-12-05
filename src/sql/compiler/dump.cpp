@@ -812,6 +812,14 @@ void questDbQueryJson(std::ostream &out, const std::optional<QuestDbLatest> &lat
     out << "]}";
   }
 }
+void sapAseIsolationJson(std::ostream &out, const std::optional<SapAseIsolation> &read) {
+  if (!read) return;
+  out << ",\"sapAseIsolation\":{\"level\":" << static_cast<unsigned>(read->level)
+      << ",\"numeric\":" << (read->numeric ? "true" : "false") << ",\"range\":";
+  range(out, read->origin);
+  out << '}';
+}
+
 void db2ReadJson(std::ostream &out, const std::optional<Db2ReadOptions> &read) {
   if (!read) return;
   out << ",\"db2Read\":{\"range\":";
@@ -4348,6 +4356,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                 [&](const auto &path) { names(out, c, path); });
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
   db2ReadJson(out, s.db2Read);
+  sapAseIsolationJson(out, s.sapAseIsolation);
   db2IsolationJson(out, "db2SetIsolation", s.db2SetIsolation);
   db2LockTimeoutJson(out, s.db2SetLockTimeout);
   firebirdSessionJson(out, s.firebirdSession);
@@ -4898,6 +4907,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                   [&](const auto &path) { strings(out, path); });
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
     db2ReadJson(out, m.db2Read);
+    sapAseIsolationJson(out, m.sapAseIsolation);
     db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);
     db2LockTimeoutJson(out, m.db2SetLockTimeout);
     firebirdSessionJson(out, m.firebirdSession);

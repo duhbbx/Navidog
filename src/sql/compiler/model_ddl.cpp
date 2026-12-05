@@ -1038,6 +1038,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
                                           source.ttl->batchSize, source.ttl->maxFrequency, source.ttl->origin};
     }
   }
+  out.sapAseTableLock = in.sapAseTableLock;
   if (in.athenaPartitionChange) {
     const auto &source = *in.athenaPartitionChange;
     auto change = std::make_shared<BasicAthenaPartitionChange<std::string>>();

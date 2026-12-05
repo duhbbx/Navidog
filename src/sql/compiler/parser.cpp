@@ -2722,7 +2722,7 @@ void Parser::offsetFetch(SelectStatement &s, bool requireOrder) {
 void Parser::parse() {
   std::size_t count = 0;
   bool batchExclusive=false;
-  const bool initialQuotedIdentifier = context_.options.sqlServerQuotedIdentifier;
+  const bool initialQuotedIdentifier = context_.options.tsqlQuotedIdentifier();
   bool quotedIdentifier = initialQuotedIdentifier;
   std::size_t quotesClassifiedThrough = 0;
   auto sourceToken = context_.tokens.begin();

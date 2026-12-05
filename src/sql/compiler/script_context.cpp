@@ -939,7 +939,12 @@ void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
   if (d->sqlAnywhereQuotedIdentifier) options.sqlAnywhereQuotedIdentifier = *d->sqlAnywhereQuotedIdentifier;
   if (d->sqlAnywhereLimitKeyword) options.sqlAnywhereLimitKeyword = *d->sqlAnywhereLimitKeyword;
   if (d->sqlAnywhereLimitNonKeyword) options.sqlAnywhereLimitNonKeyword = *d->sqlAnywhereLimitNonKeyword;
-  if (d->sqlServerQuotedIdentifier) options.sqlServerQuotedIdentifier = *d->sqlServerQuotedIdentifier;
+  if (d->sqlServerQuotedIdentifier) {
+    if (options.extension == SqlExtension::SapAse)
+      options.sapAseQuotedIdentifier = d->sqlServerQuotedIdentifier;
+    else
+      options.sqlServerQuotedIdentifier = *d->sqlServerQuotedIdentifier;
+  }
   if (d->synapseMultiColumnDistribution) options.synapseMultiColumnDistribution = *d->synapseMultiColumnDistribution;
   if (d->sqlServerAnsiNulls) {
     // The deprecated OFF mode still works in SQL Server 2022 (16.x).

@@ -1268,6 +1268,9 @@ class SQLServerParser : public Parser {
 public:
   using Parser::Parser;
 
+protected:
+  bool nameToken() const override;
+
 private:
   ExprId postfix(ExprId base) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
@@ -1275,7 +1278,6 @@ private:
   Statement sessionStatement() override;
   bool privilegeStatementAhead() const override;
   Statement privilegeStatement() override;
-  bool nameToken() const override;
   bool functionNameToken() const override;
   bool contextualIdentifier(std::string_view) const override;
   void selectPrefix(SelectStatement &) override;
@@ -1286,6 +1288,22 @@ private:
   ExprId limitValue() override;
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;
+};
+class SapAseParser final : public SQLServerParser {
+public:
+  using SQLServerParser::SQLServerParser;
+
+private:
+  bool nameToken() const override;
+  void selectPrefix(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
+  void dmlTop(Statement &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  void validateDialectStatement(const Statement &) override;
+  ExprId unsignedCount(std::string_view clause);
+  ExprId pageCount();
 };
 class SynapseParser final : public SQLServerParser {
 public:

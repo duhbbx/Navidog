@@ -242,6 +242,45 @@ void athenaExternalTables() {
   CHECK(dumpAST(*compiled).find("\"athenaTable\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"athenaTable\":") != std::string::npos);
 }
+void sapAseProfile() {
+  const auto profile = parseDialectProfile("sap-ase");
+  CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::SapAse);
+  CHECK(parseDialectProfile("sybase-ase") == profile);
+  LanguageOptions options;
+  options.extension = profile->extension;
+  const auto compiled = compile(profile->dialect, R"sql(
+    SELECT "a ""quoted"" string" AS message;
+    SET QUOTED_IDENTIFIER ON;
+    CREATE TABLE "order report" ("order number" INT) LOCK DATAROWS;
+    SELECT TOP 4294967295 "order number" FROM "order report" AT ISOLATION REPEATABLE READ;
+    SELECT "order number" FROM "order report" ORDER BY "order number" ROWS OFFSET 2 LIMIT 5;
+    ALTER TABLE "order report" LOCK DATAPAGES;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 6);
+  const auto &literal = compiled->model.at(roots.front() - 1);
+  CHECK(literal.expressions.at(literal.projections.front().expression).value == "a \"quoted\" string");
+  CHECK(!literal.context.sqlServerQuotedIdentifier.value_or(true));
+  const auto &table = *compiled->model.at(roots.at(2) - 1).ddl;
+  CHECK(table.sapAseTableLock && table.sapAseTableLock->scheme == SapAseLockScheme::DataRows);
+  const auto &top = compiled->model.at(roots.at(3) - 1);
+  CHECK(top.context.sqlServerQuotedIdentifier.value_or(false));
+  CHECK(top.limitSyntax == LimitSyntax::Top && top.expressions.at(top.limit).value == "4294967295");
+  CHECK(top.sapAseIsolation && top.sapAseIsolation->level == 2 && !top.sapAseIsolation->numeric);
+  CHECK(compiled->source.slice(top.sapAseIsolation->origin) == "AT ISOLATION REPEATABLE READ");
+  const auto &paged = compiled->model.at(roots.at(4) - 1);
+  CHECK(paged.limitSyntax == LimitSyntax::SapAseRows);
+  CHECK(paged.expressions.at(paged.limit).value == "5" && paged.expressions.at(paged.offset).value == "2");
+  const auto &alter = *compiled->model.at(roots.at(5) - 1).ddl;
+  CHECK(alter.sapAseTableLock && alter.sapAseTableLock->scheme == SapAseLockScheme::DataPages);
+  CHECK(dumpAST(*compiled).find("\"sapAseIsolation\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"sapAseTableLock\":") != std::string::npos);
+
+  LanguageOptions quoted = options;
+  quoted.sapAseQuotedIdentifier = true;
+  success(*compile(profile->dialect, "CREATE TABLE \"order report\" (id INT);", quoted));
+}
 void athenaPartitionMaintenance() {
   LanguageOptions options;
   options.extension = SqlExtension::Athena;
@@ -11136,6 +11175,7 @@ int main() {
       {"Athena UNLOAD preserves a bound source query and storage properties", athenaUnload},
       {"Athena external tables preserve Hive types, storage and lexer mode", athenaExternalTables},
       {"Athena partition maintenance preserves operations and known keys", athenaPartitionMaintenance},
+      {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

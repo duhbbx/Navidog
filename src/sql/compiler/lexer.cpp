@@ -402,7 +402,7 @@ public:
       if (s[i] == '"') {
         const bool identifier = sqlAnywhere ? c.options.sqlAnywhereQuotedIdentifier :
             cubrid ? c.options.cubridAnsiQuotes :
-            ydb ? c.options.ydbAnsiLexer : mssql ? c.options.sqlServerQuotedIdentifier :
+            ydb ? c.options.ydbAnsiLexer : mssql ? c.options.tsqlQuotedIdentifier() :
             c.dialect != Dialect::Access && c.dialect != Dialect::IoTDbTree &&
                 (!mysql || c.options.mysqlAnsiQuotes);
         quoted(start, '"',

@@ -1024,7 +1024,7 @@ class Completer {
       }
       const bool identifierQuote =
           (ch == '`' && (mysql(dialect) || dialect == Dialect::SQLite)) ||
-          (ch == '"' && (dialect == Dialect::SQLServer ? options.language.sqlServerQuotedIdentifier
+          (ch == '"' && (dialect == Dialect::SQLServer ? options.language.tsqlQuotedIdentifier()
                                                       : !mysql(dialect) || options.language.mysqlAnsiQuotes)) ||
           (ch == '[' &&
            (dialect == Dialect::SQLServer || dialect == Dialect::SQLite));

@@ -2634,7 +2634,7 @@ class Inference {
           c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[1]).origin,
                    "GetAncestor does not accept a negative level count");
       if (*owner == SqlServerMethodOwner::Xml) {
-        if (!q.context.sqlServerQuotedIdentifier.value_or(c.options.sqlServerQuotedIdentifier))
+        if (!q.context.sqlServerQuotedIdentifier.value_or(c.options.tsqlQuotedIdentifier()))
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                    "XML scalar methods require SET QUOTED_IDENTIFIER ON");
         for (std::size_t i = 1; i < e.operands.size(); ++i) {
