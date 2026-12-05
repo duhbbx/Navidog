@@ -1,0 +1,100 @@
+catalog inventory <<CQL
+CREATE TABLE demo.events (
+ tenant text, shard int, ts timestamp, id timeuuid, label text, state text STATIC,
+ PRIMARY KEY ((tenant, shard), ts, id)
+) WITH CLUSTERING ORDER BY (ts DESC, id ASC) AND default_time_to_live = 3600;
+CREATE TABLE demo.payloads (id uuid PRIMARY KEY, payload blob, label text, "ExactCase" text);
+CQL
+case query-by-composite-key valid catalog=inventory <<CQL
+SELECT tenant, shard, label FROM demo.events WHERE tenant='north' AND shard=5 ORDER BY ts DESC PER PARTITION LIMIT 2 LIMIT 9;
+CQL
+case per-partition-limit-marker valid catalog=inventory <<CQL
+SELECT tenant, label FROM demo.events PER PARTITION LIMIT :per_tenant LIMIT ?;
+CQL
+case allow-filtering valid catalog=inventory <<CQL
+SELECT label AS value FROM demo.events WHERE label='id' ALLOW FILTERING;
+CQL
+case lowercase-canonicalization valid catalog=inventory <<CQL
+SELECT TENANT, Label FROM DEMO.Events WHERE SHARD = 2 ALLOW FILTERING;
+CQL
+case quoted-name-retains-exact-name valid catalog=inventory <<CQL
+SELECT "ExactCase" FROM demo.payloads;
+CQL
+case quoted-case-sensitive-mismatch semantic-error UnknownColumn catalog=inventory <<CQL
+SELECT "exactcase" FROM demo.payloads;
+CQL
+case case-insensitive-unquoted-cannot-name-case-sensitive-column semantic-error UnknownColumn catalog=inventory <<CQL
+SELECT ExactCase FROM demo.payloads;
+CQL
+case rejects-backticks syntax-error LexicalError <<CQL
+SELECT `tenant` FROM demo.events;
+CQL
+case key-and-literal-binding valid catalog=inventory <<CQL
+SELECT label FROM demo.payloads WHERE id=7123dead-a047-4aaf-bc3d-379c6e57e704;
+CQL
+case uuid-blob-and-dollarquoted-string valid catalog=inventory <<CQL
+INSERT INTO demo.payloads (id, payload, label) VALUES (7123dead-a047-4aaf-bc3d-379c6e57e704, 0xa3b5, $$text 'apostrophe'; tail$$) IF NOT EXISTS USING TTL 3600;
+CQL
+case empty-blob valid catalog=inventory <<CQL
+INSERT INTO demo.payloads (id, payload) VALUES (a123dead-a047-4aaf-bc3d-379c6e57e704, 0x);
+CQL
+case invalid-blob-odd-characters syntax-error LexicalError <<CQL
+INSERT INTO demo.payloads (id, payload) VALUES (a123dead-a047-4aaf-bc3d-379c6e57e704, 0x123);
+CQL
+case bad-hex-character syntax-error LexicalError <<CQL
+INSERT INTO demo.payloads (id, payload) VALUES (a123dead-a047-4aaf-bc3d-379c6e57e704, 0x1u3);
+CQL
+case using-ttl-and-timestamp valid catalog=inventory <<CQL
+INSERT INTO demo.payloads (id, label) VALUES (:item_id, 'a') USING TIMESTAMP 1730000000000000 AND TTL :ttl;
+CQL
+case zero-ttl-removes-default-valid valid catalog=inventory <<CQL
+INSERT INTO demo.payloads (id, label) VALUES (?, 'a') USING TTL 0;
+CQL
+case conditional-write-cannot-use-client-timestamp semantic-error InvalidQueryShape catalog=inventory <<CQL
+INSERT INTO demo.payloads (id, label) VALUES (?, 'a') IF NOT EXISTS USING TIMESTAMP 1;
+CQL
+case negative-ttl semantic-error InvalidQueryShape catalog=inventory <<CQL
+INSERT INTO demo.payloads (id, label) VALUES (?, 'a') USING TTL -1;
+CQL
+case zero-per-partition-limit semantic-error InvalidQueryShape catalog=inventory <<CQL
+SELECT label FROM demo.events PER PARTITION LIMIT 0;
+CQL
+case negative-limit semantic-error InvalidQueryShape catalog=inventory <<CQL
+SELECT label FROM demo.events LIMIT -1;
+CQL
+case unsupported-join semantic-error InvalidQueryShape catalog=inventory <<CQL
+SELECT tenant FROM demo.events JOIN demo.payloads ON demo.events.id = demo.payloads.id;
+CQL
+case unsupported-table-alias semantic-error InvalidQueryShape catalog=inventory <<CQL
+SELECT e.label FROM demo.events AS e;
+CQL
+case unknown-relation semantic-error UnknownTable catalog=inventory <<CQL
+SELECT tenant FROM demo.eventz;
+CQL
+case unknown-column semantic-error UnknownColumn catalog=inventory <<CQL
+SELECT missing_name FROM demo.events;
+CQL
+case table-collections-and-composite-key valid <<CQL
+CREATE TABLE logs (tenant text, shard int, ts timestamp, state text STATIC, scores list<int>, labels set<text>, properties map<text, text>, record frozen<tuple<int,text>>, PRIMARY KEY ((tenant, shard), ts)) WITH CLUSTERING ORDER BY (ts DESC) AND default_time_to_live=3600;
+CQL
+case inline-primary-key valid <<CQL
+CREATE TABLE ids (id uuid PRIMARY KEY, host inet, value varint);
+CQL
+case requires-primary-key semantic-error InvalidQueryShape <<CQL
+CREATE TABLE no_key (id int);
+CQL
+case invalid-static-without-clustering-key semantic-error InvalidQueryShape <<CQL
+CREATE TABLE bad_static (id int PRIMARY KEY, note text STATIC);
+CQL
+case static-cannot-be-a-primary-key semantic-error InvalidQueryShape <<CQL
+CREATE TABLE bad_static (id int STATIC, ts timestamp, PRIMARY KEY (id, ts));
+CQL
+case missing-partition-key semantic-error UnknownColumn <<CQL
+CREATE TABLE sample (tenant text, ts timestamp, PRIMARY KEY ((tenant, unknown), ts));
+CQL
+case wrong-clustering-order semantic-error InvalidQueryShape <<CQL
+CREATE TABLE sample (tenant text, ts timestamp, id int, PRIMARY KEY (tenant, ts, id)) WITH CLUSTERING ORDER BY (id DESC, ts ASC);
+CQL
+case duplicated-primary-key semantic-error InvalidQueryShape <<CQL
+CREATE TABLE sample (tenant text, id int, PRIMARY KEY (tenant, id, id));
+CQL

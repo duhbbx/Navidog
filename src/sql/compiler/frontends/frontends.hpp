@@ -338,6 +338,26 @@ protected:
   ExprId specializedValue() override;
   bool nullOrdering() const override { return true; }
 };
+class CqlParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  bool nameToken() const override { return at("VALUE") || Parser::nameToken(); }
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool customAliasBoundary() const override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) override;
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) override;
+  void pagination(SelectStatement &) override;
+  ExprId specializedValue() override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  std::string_view requiredFromMessage() const override { return "CQL SELECT requires one table"; }
+  void writeStatementTail(Statement &) override;
+  ExprId integerOperand(bool signedValue);
+};
 class FlinkParser final : public WarehouseSqlParser {
 public:
   using WarehouseSqlParser::WarehouseSqlParser;

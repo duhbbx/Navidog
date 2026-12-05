@@ -411,6 +411,10 @@ public:
     value(k.deferrable);
     key("initiallyDeferred");
     value(k.initiallyDeferred);
+    if (k.cqlPartitionCount) {
+      key("cqlPartitionCount");
+      out << *k.cqlPartitionCount;
+    }
     if (k.notEnforced) {
       key("notEnforced");
       value(true);
@@ -561,6 +565,10 @@ public:
     }
     key("collation");
     list(col.collation);
+    if (col.cqlStatic) {
+      key("cqlStatic");
+      value(true);
+    }
     if (col.flinkMetadata) {
       key("flinkMetadata");
       out << "{\"key\":";
@@ -1723,6 +1731,26 @@ public:
       value(d.transwarpSecondaryIndex->add);
       key("range");
       range(d.transwarpSecondaryIndex->origin);
+      out << '}';
+    }
+    if (d.cqlLayout) {
+      const auto &layout = *d.cqlLayout;
+      key("cqlLayout");
+      out << "{\"clusteringOrder\":[";
+      for (std::size_t i = 0; i < layout.clusteringOrder.size(); ++i) {
+        if (i) out << ',';
+        const auto &column = layout.clusteringOrder[i];
+        out << "{\"column\":";
+        value(column.name);
+        key("descending");
+        value(column.descending);
+        out << '}';
+      }
+      out << ']';
+      if (layout.defaultTtl) {
+        key("defaultTtl");
+        out << *layout.defaultTtl;
+      }
       out << '}';
     }
     if (d.flinkLayout) {

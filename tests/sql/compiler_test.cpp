@@ -867,6 +867,33 @@ void flinkFrontend() {
   CHECK(read.expressions.at(read.projections.at(1).expression).binding);
   CHECK(dumpModel(*compiled).find("\"notEnforced\":true") != std::string::npos);
 }
+void cqlFrontends() {
+  const auto query = compile(Dialect::Cassandra,
+      "CREATE TABLE events(tenant text, bucket int, ts timestamp, note text STATIC, "
+      "PRIMARY KEY ((tenant,bucket),ts)) WITH CLUSTERING ORDER BY(ts DESC) AND default_time_to_live=60; "
+      "INSERT INTO events(tenant,bucket,ts,note) VALUES('new',1,'2026-12-05','note') USING TTL 12; "
+      "SELECT tenant FROM events PER PARTITION LIMIT :row_count LIMIT 7 ALLOW FILTERING;");
+  success(*query);
+  const auto &model = query->model;
+  const auto &ddl = *model.at(0).ddl;
+  CHECK(ddl.constraints.front().cqlPartitionCount == 2);
+  CHECK(ddl.definitions.back().cqlStatic);
+  CHECK(ddl.cqlLayout->clusteringOrder.at(0).name == "ts" && ddl.cqlLayout->clusteringOrder.at(0).descending);
+  CHECK(ddl.cqlLayout->defaultTtl == 60);
+  const auto &insert = model.at(1);
+  CHECK(insert.expressions.at(insert.cqlWrite->ttl).value == "12");
+  const auto &select = model.at(2);
+  CHECK(select.cqlRead->allowFiltering);
+  CHECK(select.expressions.at(select.cqlRead->perPartitionLimit).value == ":row_count");
+  CHECK(dumpModel(*query).find("\"cqlPartitionCount\":2") != std::string::npos);
+
+  LanguageOptions scylla;
+  scylla.extension = SqlExtension::ScyllaDb;
+  const auto read = compile(Dialect::Cassandra, "SELECT id FROM logs LIMIT 0 BYPASS CACHE;", scylla);
+  success(*read);
+  CHECK(read->model.at(0).cqlRead->bypassCache);
+  CHECK(!compile(Dialect::Cassandra, "SELECT id FROM logs LIMIT 0;")->ok());
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -10224,6 +10251,7 @@ int main() {
       {"SUNDB placement and OSCAR tablespace settings survive lowering", sunDbAndOscarFrontends},
       {"Vastbase typed columns and HighGo schema selection survive lowering", vastbaseAndHighGoFrontends},
       {"Flink streaming table attributes survive lowering", flinkFrontend},
+      {"Cassandra and Scylla preserve CQL primary keys, TTL and read controls", cqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

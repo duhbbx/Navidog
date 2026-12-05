@@ -1,0 +1,30 @@
+catalog inventory <<CQL
+CREATE TABLE test.events (tenant text, ts timestamp, info blob, PRIMARY KEY (tenant, ts)) WITH CLUSTERING ORDER BY (ts DESC);
+CQL
+case bypass-cache valid catalog=inventory <<CQL
+SELECT tenant, info FROM test.events WHERE tenant='abc' PER PARTITION LIMIT 3 LIMIT 5 BYPASS CACHE;
+CQL
+case bypass-cache-with-allow-filtering valid catalog=inventory <<CQL
+SELECT info FROM test.events WHERE ts > '2026-12-05' ALLOW FILTERING BYPASS CACHE;
+CQL
+case zero-per-partition-limit valid catalog=inventory <<CQL
+SELECT info FROM test.events PER PARTITION LIMIT 0;
+CQL
+case zero-global-limit valid catalog=inventory <<CQL
+SELECT info FROM test.events LIMIT 0;
+CQL
+case negative-global-limit valid catalog=inventory <<CQL
+SELECT info FROM test.events LIMIT -1;
+CQL
+case marker-limits valid catalog=inventory <<CQL
+SELECT info FROM test.events PER PARTITION LIMIT ? LIMIT ? BYPASS CACHE;
+CQL
+case unknown-column semantic-error UnknownColumn catalog=inventory <<CQL
+SELECT missing FROM test.events BYPASS CACHE;
+CQL
+case empty-blob-in-write valid catalog=inventory <<CQL
+INSERT INTO test.events (tenant, ts, info) VALUES ('abc', '2026-12-05T00:00:00Z', 0x);
+CQL
+case odd-sized-blob syntax-error LexicalError catalog=inventory <<CQL
+INSERT INTO test.events (tenant, ts, info) VALUES ('abc', '2026-12-05T00:00:00Z', 0x123);
+CQL

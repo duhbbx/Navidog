@@ -160,7 +160,8 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     }
   } else if (at("TIME") || (ddlGrammar().mysql && at("SET")) || (ddlGrammar().sqlserver && at("DOUBLE")) ||
              (context_.dialect == Dialect::Trino && at("ROW") && at("(", 1)) ||
-             (context_.dialect == Dialect::Flink && at("ROW") && at("<", 1))) {
+             (context_.dialect == Dialect::Flink && at("ROW") && at("<", 1)) ||
+             (context_.dialect == Dialect::Cassandra && at("SET") && at("<", 1))) {
     auto token = take();
     type.name.push_back({context_.ast.intern(token.value), false, token.range});
   } else

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,636 条用例全部通过**，本批新增 36 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,676 条用例全部通过**，本批新增 40 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -36,8 +36,8 @@
 | 24 | Doltgres、IvorySQL | Doltgres 历史表来源、历史 DESCRIBE 和版本控制函数。IvorySQL 会话兼容模式、类型和 DUAL，跟踪事务及脚本作用域。已对照 Doltgres 1.4.0、IvorySQL 5.6。 | 补 Doltgres 后续版本的 SHOW 历史形式与更多版本函数，补 IvorySQL 连接初始模式识别、Oracle 模式的 PL/iSQL 和后续版本语法。 |
 | 25 | SUNDB、OSCAR | SUNDB 克隆、Hash、Range、List 及 REBALANCE，保留集群组与分片边界并校验键。OSCAR 支持文档中的创建表空间、数据文件自动扩展、版本函数及索引与目标表同名检查。 | 两者实库验收待做。SUNDB 补分片拆分及合并、跨语句唯一索引验证；OSCAR 补表空间维护和完整模式命名冲突。 |
 | 26 | Vastbase G100、HighGo PG / MySQL | Vastbase 保留行列存储、列压缩和局部聚簇键，绑定兼容类型。HighGo 按独立 PG 和 MySQL 配置解析，MySQL 模式的 USE 更新脚本 schema，并检查建表和索引的 9.0.5 版本门槛。 | 补 Vastbase 表空间和兼容模式；补 HighGo Oracle 模式、桌面 MySQL 模式选择、实际连接模式识别与实库验收。 |
-
 | 27 | Apache Flink SQL | 独立词法及大小写敏感绑定，流表的计算列、元数据列、分区、非强制主键、水位线和连接器选项。 | 补窗口表值函数、时态连接、LIKE 和完整类型系统。 |
+| 28 | Cassandra CQL、ScyllaDB | 支持 CQL 字面量、带引号的大小写规则、复合分区键、静态列、集合类型、分区限行和插入 TTL。ScyllaDB 保留 `BYPASS CACHE` 及限行边界差异。 | 补键空间上下文、集合字面量、UPDATE / DELETE 选项、二级索引及基于目录的分区键条件校验。 |
 
 ## 待接入的 SQL 前端
 
@@ -50,6 +50,7 @@
 | 已接入基础 | Impala、Dremio、Databend | 待覆盖项见上表第 8 项，验收范围见各产品的统计和本轮记录。 |
 | 已接入基础 | Kylin、SAP HANA、Phoenix | 待覆盖项见上表第 9 项，验收范围见各产品的统计和本轮记录。 |
 | 已接入基础 | Apache Flink SQL | 覆盖范围见第 27 项和用例统计。 |
+| 已接入基础 | Cassandra CQL、ScyllaDB | 覆盖范围见第 28 项和用例统计。 |
 | 待识别后端模式 | Kyuubi | 从会话配置识别 SQL 引擎，再选择对应编译前端。 |
 | 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
 | 已接入基础 | Apache Ignite 2／3 | 待覆盖项见第 14 项和各产品的用例统计。 |
@@ -147,6 +148,8 @@
 | IvorySQL | 19 | 会话兼容模式、事务回滚、DUAL、时间伪列和 Oracle 兼容类型 |
 | SUNDB | 31 | 四种表放置方式、分片值及组、REBALANCE、列与主键约束 |
 | OSCAR | 16 | 表空间、文件大小及自动扩展、版本函数、查询列和索引名称 |
+| Cassandra CQL | 31 | 标识符、UUID、Blob、美元引号、复合键、静态列、限行和写入选项 |
+| ScyllaDB | 9 | BYPASS CACHE、非正限行值、写入及目录绑定 |
 | Apache Flink SQL | 36 | 反引号、精确大小写、流表、水位线、计算列、虚拟元数据列和写入限制 |
 | Vastbase G100 | 26 | 行／列存储、列压缩、局部聚簇键、存储参数和兼容类型 |
 | HighGo PG | 6 | PostgreSQL 查询、RETURNING、冲突更新、会话设置和方言边界 |
@@ -355,3 +358,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Vastbase G100 按厂商资料实现行／列存储、列压缩、局部聚簇键、NUMBER、VARCHAR2、NVARCHAR2、CLOB 和字节长度。瀚高桌面连接沿用 PG 模式配置，MySQL 模式可通过 `navidog-sql --dialect highgo-mysql` 选择，`USE` 只切换 schema 并保留当前数据库。两者新增 50 条本地用例。Vastbase 镜像许可过期，HighGo V9 服务暂无可用测试实例，因此均待实库验收。 [Vastbase G100 SQL 参考](https://mkp-res.hc-cdn.com/marketplace/public/app/attachment/80E/2E3/E57/000000000080E2E3E57.20241016090900.46461646773718889648065420517317.pdf#page=28) [HighGo V9 MySQL 兼容语法](https://www.highgo.com/document/v9/zh-cn/compatibility/compMySql3.html)
 
 - 2026-12-05 · Apache Flink SQL 独立前端增加 36 条用例。覆盖流表计算列、连接器元数据列、水位线、NOT ENFORCED 主键与分区布置，并按读写方向区分虚拟列。用原生 Flink 2.2.0 TableEnvironment 对照了 11 个场景，包括大小写敏感、毫秒水位线精度、非强制主键、计算列写入限制和重复连接器选项。 [Flink 2.2 流表语法](https://nightlies.apache.org/flink/flink-docs-release-2.2/docs/dev/table/sql/create/)
+
+- 2026-12-05 · Cassandra 4.1.9 和 ScyllaDB 6.2.3 实库对照了复合分区键、静态列、UUID、Blob、美元字符串、TTL、条件写入和查询限行。在这些版本中 Cassandra 拒绝非正限行值，ScyllaDB 接受 `LIMIT 0` 和负值以及 `PER PARTITION LIMIT 0`。`BYPASS CACHE` 在 ScyllaDB 可用。两种模式新增 40 条本地用例。 [Cassandra CQL 查询与写入](https://cassandra.apache.org/doc/stable/cassandra/developing/cql/dml.html)

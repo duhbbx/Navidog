@@ -2353,6 +2353,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
 }
 void validateTypedDialectSemantics(Compilation &c) {
   if (c.dialect == Dialect::Flink) validateFlinkLayouts(c);
+  if (c.dialect == Dialect::Cassandra) validateCqlSemantics(c);
   if (c.options.extension == SqlExtension::GBase8s)
     for (const auto &query : c.model.queries) {
       checkStop(c);

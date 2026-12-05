@@ -56,6 +56,7 @@ enum class Dialect {
   Derby,
   IoTDbTree,
   Flink,
+  Cassandra,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -130,7 +131,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -188,7 +189,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Doltgres || profile.extension == SqlExtension::IvorySql ||
          profile.extension == SqlExtension::SunDb || profile.extension == SqlExtension::Oscar ||
          profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::HighGo ||
-         profile.extension == SqlExtension::HighGoMySql;
+         profile.extension == SqlExtension::HighGoMySql || profile.dialect == Dialect::Cassandra;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -322,7 +323,8 @@ enum class TokenKind {
   AggregateFilter, // operands: [aggregate call, boolean predicate].
   Duration,
   AccessDateTime,
-  IoTDbTreeDateTime
+  IoTDbTreeDateTime,
+  CqlUuid
 };
 struct Token {
   TokenKind kind;
@@ -2533,6 +2535,7 @@ template <class Name, class Qualified> struct BasicConstraint {
                   onUpdate = ReferenceAction::None;
   std::optional<bool> deferrable, initiallyDeferred;
   bool notEnforced = false;
+  std::optional<std::size_t> cqlPartitionCount;
   PrimaryKeyClustering clustering = PrimaryKeyClustering::Unspecified;
   SourceRange origin;
   std::vector<YugabytePrimaryKeyPart> yugabyteKeyOrder = {};
@@ -2635,6 +2638,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<ManticoreTextProperties> manticoreText;
   std::optional<VastbaseColumnCompression> vastbaseCompression;
   std::optional<FlinkMetadataColumn> flinkMetadata;
+  bool cqlStatic = false;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
@@ -3716,7 +3720,26 @@ template<class Name> struct BasicFlinkLayout {
   std::vector<SourceRange> partitionOrigins;
   std::vector<FlinkTableOption> options;
 };
+template<class Name> struct BasicCqlLayout {
+  struct OrderColumn {
+    Name name;
+    bool descending;
+    SourceRange origin;
+  };
+  std::vector<OrderColumn> clusteringOrder;
+  std::optional<std::uint64_t> defaultTtl;
+  SourceRange origin;
+};
+struct CqlReadOptions {
+  ExprId perPartitionLimit = 0;
+  bool allowFiltering = false, bypassCache = false;
+};
+struct CqlWriteOptions {
+  ExprId ttl = 0, timestamp = 0;
+  bool ifNotExists = false;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicCqlLayout<Name>> cqlLayout;
   std::optional<BasicFlinkLayout<Name>> flinkLayout;
   std::optional<BasicVastbaseLayout<Name>> vastbaseLayout;
   std::optional<BasicSunDbLayout<Name>> sunDbLayout;
@@ -4061,6 +4084,8 @@ struct Statement {
   std::vector<TableSource> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   std::optional<GroupedRowLimit> limitBy;
+  std::optional<CqlReadOptions> cqlRead;
+  std::optional<CqlWriteOptions> cqlWrite;
   std::optional<QuestDbLatest> questDbLatest;
   std::optional<QuestDbSample> questDbSample;
   std::optional<TdengineWindow> tdengineWindow;
@@ -4823,6 +4848,8 @@ struct ModelStatement {
   std::vector<ModelTable> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   std::optional<GroupedRowLimit> limitBy;
+  std::optional<CqlReadOptions> cqlRead;
+  std::optional<CqlWriteOptions> cqlWrite;
   std::optional<QuestDbLatest> questDbLatest;
   std::optional<QuestDbSample> questDbSample;
   std::optional<TdengineWindow> tdengineWindow;

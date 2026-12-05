@@ -199,6 +199,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.deferrable = k.deferrable;
     out.initiallyDeferred = k.initiallyDeferred;
     out.notEnforced = k.notEnforced;
+    out.cqlPartitionCount = k.cqlPartitionCount;
     out.clustering = k.clustering;
     out.sqlServerKeyDescending = k.sqlServerKeyDescending;
     out.sqlServerHashBuckets = k.sqlServerHashBuckets;
@@ -229,6 +230,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.manticoreText = col.manticoreText;
     out.vastbaseCompression = col.vastbaseCompression;
     out.flinkMetadata = col.flinkMetadata;
+    out.cqlStatic = col.cqlStatic;
     if (!out.manticoreText && c.options.extension == SqlExtension::ManticoreSearch && out.type.name.size() == 1) {
       const auto family = asciiUpper(out.type.name.front());
       if (family == "TEXT") out.manticoreText = ManticoreTextProperties{true, true, false};
@@ -860,6 +862,14 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     const auto &source = *in.transwarpSecondaryIndex;
     out.transwarpSecondaryIndex = BasicTranswarpSecondaryIndex<std::string>{
         name(source.column), source.add, source.origin};
+  }
+  if (in.cqlLayout) {
+    const auto &source = *in.cqlLayout;
+    auto &layout = out.cqlLayout.emplace();
+    layout.defaultTtl = source.defaultTtl;
+    layout.origin = source.origin;
+    for (const auto &entry : source.clusteringOrder)
+      layout.clusteringOrder.push_back({name(entry.name), entry.descending, entry.origin});
   }
   if (in.flinkLayout) {
     const auto &source = *in.flinkLayout;

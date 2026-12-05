@@ -3760,6 +3760,19 @@ void tiDbRecoveryJson(std::ostream &out, const std::optional<Spec> &recovery,
   range(out, recovery->origin);
   out << '}';
 }
+template<class Query> void cqlOptionsJson(std::ostream &out, const Query &query) {
+  if (query.cqlRead) {
+    const auto &read = *query.cqlRead;
+    out << ",\"cqlRead\":{\"perPartitionLimit\":" << read.perPartitionLimit
+        << ",\"allowFiltering\":" << (read.allowFiltering ? "true" : "false")
+        << ",\"bypassCache\":" << (read.bypassCache ? "true" : "false") << '}';
+  }
+  if (query.cqlWrite) {
+    const auto &write = *query.cqlWrite;
+    out << ",\"cqlWrite\":{\"ttl\":" << write.ttl << ",\"timestamp\":" << write.timestamp
+        << ",\"ifNotExists\":" << (write.ifNotExists ? "true" : "false") << '}';
+  }
+}
 void syntaxQuery(std::ostream &out, const Compilation &c,
                  const SelectStatement &s) {
   out << "{\"kind\":" << json(statementKindName(s.kind)) << ",\"range\":";
@@ -3994,6 +4007,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   if (s.groupQuantifier)
     out << ",\"groupQuantifier\":" << json(s.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct");
   limitByJson(out, s.limitBy);
+  cqlOptionsJson(out, s);
   if (s.accessDistinctRow) out << ",\"accessDistinctRow\":true";
   if (s.irisDistinctBy) { out << ",\"irisDistinctBy\":"; range(out, *s.irisDistinctBy); }
   if (s.irisNoLock) { out << ",\"irisNoLock\":"; range(out, *s.irisNoLock); }
@@ -4522,6 +4536,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << ",\"groupQuantifier\":" << json(m.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct")
           << ",\"groupingSetMultiplicityResolved\":" << (m.groupingSetMultiplicityResolved ? "true" : "false");
     limitByJson(out, m.limitBy);
+    cqlOptionsJson(out, m);
     if (m.accessDistinctRow) out << ",\"accessDistinctRow\":true";
     if (m.irisDistinctBy) { out << ",\"irisDistinctBy\":"; range(out, *m.irisDistinctBy); }
     if (m.irisNoLock) { out << ",\"irisNoLock\":"; range(out, *m.irisNoLock); }

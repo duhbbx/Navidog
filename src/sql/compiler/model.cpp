@@ -2394,6 +2394,15 @@ public:
     m.systemTime = ids[s.systemTime];
     m.groupByAll = s.groupByAll;
     m.groupQuantifier = s.groupQuantifier;
+    if (s.cqlRead) {
+      m.cqlRead = s.cqlRead;
+      m.cqlRead->perPartitionLimit = ids.at(s.cqlRead->perPartitionLimit);
+    }
+    if (s.cqlWrite) {
+      m.cqlWrite = s.cqlWrite;
+      m.cqlWrite->ttl = ids.at(s.cqlWrite->ttl);
+      m.cqlWrite->timestamp = ids.at(s.cqlWrite->timestamp);
+    }
     if (s.limitBy) {
       m.limitBy = *s.limitBy;
       m.limitBy->count = ids.at(m.limitBy->count);
@@ -5290,6 +5299,11 @@ private:
     if (s.questDbSample)
       for (const auto &fill : s.questDbSample->fill) work.push_back(fill.value);
     work.push_back(s.systemTime);
+    if (s.cqlRead) work.push_back(s.cqlRead->perPartitionLimit);
+    if (s.cqlWrite) {
+      work.push_back(s.cqlWrite->ttl);
+      work.push_back(s.cqlWrite->timestamp);
+    }
     if (s.limitBy) {
       work.push_back(s.limitBy->count);
       work.push_back(s.limitBy->offset);

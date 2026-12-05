@@ -47,6 +47,18 @@ std::size_t ioTDbDateTimeLength(std::string_view value) {
   return end;
 }
 bool word(unsigned char c) { return alpha(c) || digit(c) || c == '$'; }
+bool cqlHex(char ch) {
+  return digit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+bool cqlUuid(std::string_view text) {
+  if (text.size() < 36 || (text.size() > 36 && word(text[36]))) return false;
+  for (std::size_t i = 0; i < 36; ++i) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (text[i] != '-') return false;
+    } else if (!cqlHex(text[i])) return false;
+  }
+  return true;
+}
 bool space(unsigned char c) {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f';
 }
@@ -102,6 +114,7 @@ public:
     const bool google = c.dialect == Dialect::GoogleSql;
     const bool spark = c.dialect == Dialect::SparkSql;
     const bool flink = c.dialect == Dialect::Flink;
+    const bool cql = c.dialect == Dialect::Cassandra;
     const bool snowflake = c.dialect == Dialect::Snowflake;
     const bool impala = c.dialect == Dialect::Impala;
     const bool databend = c.dialect == Dialect::Databend;
@@ -116,6 +129,36 @@ public:
         break;
       }
       const auto start = i;
+      if (cql) {
+        if (s.compare(i, 2, "$$") == 0) {
+          const auto close = s.find("$$", i + 2);
+          if (close == std::string::npos) {
+            i = s.size();
+            error(start, "unterminated CQL dollar string");
+          } else {
+            i = close + 2;
+            emit(TokenKind::String, start, s.substr(start + 2, close - start - 2));
+          }
+          continue;
+        }
+        if (cqlHex(s[i]) && cqlUuid(std::string_view(s).substr(i))) {
+          i += 36;
+          emit(TokenKind::CqlUuid, start);
+          continue;
+        }
+        if (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0) {
+          i += 2;
+          while (i < s.size() && cqlHex(s[i])) {
+            if ((i & 4095u) == 0) checkStop(c);
+            ++i;
+          }
+          const auto digits = i - start - 2;
+          if (digits % 2 || (i < s.size() && word(s[i])))
+            error(start, "invalid CQL hexadecimal blob literal");
+          else emit(TokenKind::BinaryLiteral, start);
+          continue;
+        }
+      }
       if (google || spark || impala) {
         if (const auto literal = ::navidog::sql::detail::warehouseQuotedToken(s, i, google, !impala)) {
           warehouseQuoted(start, *literal, google);
@@ -347,7 +390,7 @@ public:
                            c.dialect == Dialect::Kylin || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
                            c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
                            isIgniteSql(c.dialect) || isInterSystemsSql(c.dialect) || c.dialect == Dialect::Access ||
-                           isEmbeddedJavaSql(c.dialect) ||
+                           isEmbeddedJavaSql(c.dialect) || cql ||
                            (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)

@@ -71,6 +71,7 @@ void validateGoldenDistribution(Compilation &);
 void validateSunDbLayouts(Compilation &);
 void validateVastbaseLayouts(Compilation &);
 void validateFlinkLayouts(Compilation &);
+void validateCqlSemantics(Compilation &);
 void validateOscarIndexNames(Compilation &);
 void validateManticore(Compilation &);
 void validateTranswarpLayouts(Compilation &);

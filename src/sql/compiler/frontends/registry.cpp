@@ -56,7 +56,8 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::HsqlDb, "hsqldb", makeParser<HsqlDbParser>},
     {Dialect::Derby, "derby", makeParser<DerbyParser>},
     {Dialect::IoTDbTree, "iotdb-tree", makeParser<IoTDbTreeParser>},
-    {Dialect::Flink, "flink", makeParser<FlinkParser>}
+    {Dialect::Flink, "flink", makeParser<FlinkParser>},
+    {Dialect::Cassandra, "cassandra", makeParser<CqlParser>}
 };
 
 struct NamedProfile {
@@ -121,6 +122,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"vastbase", {Dialect::PostgreSQL, SqlExtension::Vastbase}, makeParser<VastbaseParser>},
     {"highgo", {Dialect::PostgreSQL, SqlExtension::HighGo}, makeParser<PostgreSQLParser>},
     {"highgo-mysql", {Dialect::MySQL, SqlExtension::HighGoMySql}, makeParser<HighGoMySqlParser>},
+    {"scylladb", {Dialect::Cassandra, SqlExtension::ScyllaDb}, makeParser<CqlParser>},
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

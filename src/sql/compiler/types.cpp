@@ -179,7 +179,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if (syntax.structured) {
     const auto &input = *syntax.structured;
     const bool map = input.kind == StructuredTypeKind::Map;
-    const bool supported = dialect == Dialect::Trino || dialect == Dialect::SparkSql || dialect == Dialect::Flink ||
+    const bool supported = dialect == Dialect::Trino || dialect == Dialect::SparkSql || dialect == Dialect::Flink || dialect == Dialect::Cassandra ||
         dialect == Dialect::GoogleSql || dialect == Dialect::Impala;
     if (!supported || (map && (input.fields.size() != 2 || !input.names.empty())) ||
         (!map && (input.fields.empty() || input.fields.size() != input.names.size()))) {
@@ -450,6 +450,19 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     count(0);
     type.family = TypeFamily::String;
     return result;
+  }
+  if (dialect == Dialect::Cassandra) {
+    if (name == "UUID" || name == "TIMEUUID" || name == "INET") {
+      count(0);
+      type.opaqueName = syntax.name;
+      return result;
+    }
+    if (name == "ASCII" || name == "VARINT" || name == "COUNTER") {
+      count(0);
+      type.family = name == "ASCII" ? TypeFamily::String : name == "VARINT" ? TypeFamily::Numeric : TypeFamily::Integer;
+      if (name == "COUNTER") type.bits = 64;
+      return result;
+    }
   }
   if (dialect == Dialect::Flink && (name == "TIMESTAMP" || name == "TIMESTAMP_LTZ" || name == "TIMESTAMP_WITH_LOCAL_TIME_ZONE")) {
     count(1);
