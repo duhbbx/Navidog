@@ -7,6 +7,7 @@
 #include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/object_management.hpp"
+#include "navidog/view_design.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
 #include <QHash>
@@ -301,6 +302,7 @@ QString catalogObjectTypeName(const QString& kind) {
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
+    if(kind=="materializedView" && supportsMaterializedViewRefresh(driver))return true;
     return (driver==K::SQLite && kind=="builtin") || supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
            (isTrinoFamily(driver) && kind == "materializedView") ||
            (tableMetadataSupported(driver) && (kind == "table" || tableChild(kind))) ||
@@ -308,6 +310,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
     if(routine(kind))driver=routineSqlKind(driver);
+    if(kind=="view")driver=viewSqlKind(driver);
     if(kind=="sequence")return supportsSequenceCascade(driver);
     if (driver == K::Oracle) return kind == "table" || kind == "view" || kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
@@ -327,6 +330,7 @@ bool supportsObjectCompile(K driver, const QString& kind) {
 bool supportsObjectRename(K driver, const QString& kind) {
     if(driver==K::Doltgres && routine(kind))return false;
     if(routine(kind))driver=routineSqlKind(driver);
+    if(kind=="view")driver=viewSqlKind(driver);
     if(kind=="sequence")return supportsSequenceRename(driver);
     if(kind=="view" && (driver==K::H2 || driver==K::DuckDb || usesPostgresCompatibleSql(driver)))return true;
     if (usesNativePostgres(driver))
@@ -349,12 +353,14 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 }
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
-    auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);
+    auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
     if(node.kind=="sequence") {
         if(change==Change::Rename)return sequenceRenameSql(profile,node,newName);
         if(change==Change::Drop || change==Change::DropCascade)return sequenceDropSql(profile,node,change==Change::DropCascade);
         fail("序列不支持所选操作");
     }
+    if(node.kind=="view" && original.driver==K::ClickHouse && !node.detail.isEmpty() && node.detail!="View")fail("此对象不是普通视图，请使用专用 SQL 管理");
+    if(change==Change::RefreshMaterializedView)return materializedViewRefreshSql(profile,node);
     const auto kind = profile.driver;
     const auto name = tableChild(node.kind) ? node.name : node.object;
     if (name.isEmpty() || name.contains(QChar(0))) fail("请选择有效的数据库对象");
@@ -396,7 +402,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
 
 CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProfile& original,
                                               const CatalogNode& node, const Cancellation& cancel) {
-    auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);
+    auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
     CatalogObjectDetails details;
     auto& props = details.properties;
     const auto database = node.database.isEmpty() ? profile.database : node.database;
@@ -410,6 +416,12 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if(profile.driver==K::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View") {
+            add(props,"引擎",node.detail);
+            const auto result=read(db,definitionSql(profile,node),cancel,2);
+            if(result.rows.size()!=1 || result.rows[0].value(0).toString().trimmed().isEmpty())fail("未能读取完整视图定义");
+            details.sql=result.rows[0][0].toString();return details;
+        }
         if(isPackageObject(node.kind)) {
             const auto d=readPackageDefinition(db,profile,node,cancel);
             details.sql=packageScript(db,profile,node,cancel);

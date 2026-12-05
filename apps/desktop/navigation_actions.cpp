@@ -93,6 +93,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::DatabaseConsole: return Icon::Terminal;
   case A::RunDatabaseSqlFile:
   case A::CompileObject:
+  case A::RefreshMaterializedView:
   case A::CallSource: return Icon::Run;
   case A::DatabaseDictionary:
   case A::Definition:
@@ -521,6 +522,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setEnabled(idle && sourceWritable);added=nullptr;break;
     case A::TriggerFunction:
       added=menu.addAction("打开触发函数",this,[this,id,node]{openTriggerFunction(id,node);});break;
+    case A::RefreshMaterializedView:
+      added=menu.addAction("刷新物化视图数据",this,[this,id,node]{changeObject(id,node,navidog::CatalogObjectChange::RefreshMaterializedView);});
+      added->setObjectName("contextRefreshMaterializedView");
+      added->setEnabled(idle && sourceWritable);added=nullptr;break;
     case A::CompileObject:
       added = menu.addAction(navidog::isPackageMember(node)?QString("编译所属包体"):"编译" + navidog::catalogObjectTypeName(kind), this,
         [this, id, node] { changeObject(id, node, navidog::CatalogObjectChange::Compile); });

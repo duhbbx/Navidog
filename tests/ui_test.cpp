@@ -8107,7 +8107,11 @@ a
         using namespace navidog;
         for(auto kind:{DatabaseKind::SQLite,DatabaseKind::MySQL,DatabaseKind::PostgreSQL,
                        DatabaseKind::H2,DatabaseKind::Db2,DatabaseKind::Dameng,
-                       DatabaseKind::DuckDb,DatabaseKind::OpenGauss,DatabaseKind::Kingbase}) {
+                       DatabaseKind::DuckDb,DatabaseKind::OpenGauss,DatabaseKind::Kingbase,
+                       DatabaseKind::GreatSql,DatabaseKind::PolarDbXStandard,DatabaseKind::Cloudberry,
+                       DatabaseKind::IvorySql,DatabaseKind::MogDb,DatabaseKind::ClickHouse,
+                       DatabaseKind::Doris,DatabaseKind::StarRocks,DatabaseKind::SelectDb,
+                       DatabaseKind::Trino,DatabaseKind::PrestoSql,DatabaseKind::Databend}) {
             ConnectionProfile p;p.id="owned-view-controls";p.driver=kind;p.database="owned";
             CatalogNode n;n.kind="view";n.schema="app";n.name=n.object="owned_view";
             SourcePane pane(p,n,false);QVERIFY(pane.save->isEnabled());QVERIFY(!pane.query->isEnabled());

@@ -10,6 +10,7 @@
 #include "navidog/redis_commands.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/source_design.hpp"
+#include "navidog/view_design.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
@@ -729,6 +730,7 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
+  if(node.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return previewSql(sqlProfile,node);}
   if(node.kind=="sequence")return sequenceDetailsSql(p,node);
   if(node.kind=="sequences")return sequenceListSql(p,node);
   if (isStreamingSql(p.driver)) {
@@ -845,6 +847,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if(n.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return definitionSql(sqlProfile,n);}
   if(isPackageObject(n.kind))return packageDefinitionSql(p,n);
   if(n.kind=="sequence")return sequenceDetailsSql(p,n);
   if (isSearchService(p.driver) && (n.kind == "searchIndex" || n.kind == "searchAlias"))
@@ -861,7 +864,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (isTrinoFamily(p.driver) && n.kind == "materializedView")
     return "SHOW CREATE MATERIALIZED VIEW " + analyticalObjectName(n, p.driver);
   if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
-    return QString(n.kind == "view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
+    return QString(n.kind == "view" && p.driver != DatabaseKind::Databend ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
   if(p.driver==DatabaseKind::CockroachDb && isRoutineObject(n.kind)) {
     if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())throw std::runtime_error("请刷新目录并选择带精确 OID 的例程");
     const auto type=n.kind=="procedure"?QString("procedure"):QString("function");
@@ -996,6 +999,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
 static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                                       const CatalogNode &n, const Cancellation &cancel,
                                       std::optional<TableDefinition> &definition) {
+  if(viewSqlKind(p.driver)!=p.driver && (n.kind=="views" || n.kind=="view" || n.kind=="columns")){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return loadBaseCatalog(db,sqlProfile,n,cancel,definition);}
   if(p.driver==DatabaseKind::Doltgres && (n.kind=="functions" || n.kind=="procedures")) {
     CatalogResult out;const auto c=sqlLiteral(n.schema,p);
     const auto rows=db.execute("SELECT p.proname,p.oid::text,p.pronargs FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+c+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
@@ -1534,11 +1538,12 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
     if(supportsSourceDesign(p.driver,"procedure"))appendFolder("procedures","存储过程");
     if(supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
   }
+  if(supportsViewDesign(p.driver) && (n.kind=="schema" || (n.kind=="database" && (isMySqlFamily(viewSqlKind(p.driver)) || isAnalyticalMySql(viewSqlKind(p.driver))))))appendFolder("views","视图");
   if(n.kind=="table" && supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
   // Protocol presets formerly exposed only service information. Add namespaces
   // for sequence browsing without pretending every preset supports PG tables.
   if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && n.kind == "connection" &&
-      (supportsPackages(p.driver) || supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure"))) {
+      (supportsPackages(p.driver) || supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure") || supportsSourceDesign(p.driver,"view"))) {
     const auto protocol=nativeWireProfile(p.driver)->protocol;
     const bool mysql=protocol==DatabaseKind::MySQL;
     const auto rows=db.execute("SELECT schema_name FROM information_schema.schemata ORDER BY schema_name",{1000,1024*1024,8192},cancel);

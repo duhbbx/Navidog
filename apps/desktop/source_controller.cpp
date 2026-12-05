@@ -382,7 +382,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
         }
         return false;
     };
-    if (change != Change::Compile && hasDirtyDraft()) {
+    if (change != Change::Compile && change != Change::RefreshMaterializedView && hasDirtyDraft()) {
         showError("还有未保存的定义", "请先处理此对象的定义草稿。");
         return;
     }
@@ -394,12 +394,12 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
             newName = *chosen;
         } else {
             const auto preview = navidog::catalogObjectChangeSql(previewProfile, node, change);
-            if (change!=Change::Compile && change!=Change::EnableTrigger && change!=Change::DisableTrigger && !navidog::ui::confirmObjectDrop(this, previewProfile, node, change, preview))
+            if (change!=Change::Compile && change!=Change::RefreshMaterializedView && change!=Change::EnableTrigger && change!=Change::DisableTrigger && !navidog::ui::confirmObjectDrop(this, previewProfile, node, change, preview))
                 return;
         }
         const auto target = databaseToolProfile(id, node);
         if (!target || service_.busy() || workspaceCloseFlow_ || target->driver != previewProfile.driver ||
-            (change != Change::Compile && hasDirtyDraft()))
+            (change != Change::Compile && change != Change::RefreshMaterializedView && hasDirtyDraft()))
             return;
         const auto request = QUuid::createUuid().toString(QUuid::Id128);
         if (!service_.changeObject(*target, node, change, request, newName)) return;
@@ -409,15 +409,19 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                 if (done != request) return;
                 disconnect(*completion);
                 if (result.applied || result.cancelled) navigation_->queueRefresh(id);
+                if(change==Change::RefreshMaterializedView && (result.applied || result.cancelled))
+                    for(int i=0;i<tabs_->count();++i)if(auto* data=qobject_cast<DataPane*>(tabs_->widget(i));data && data->matchesTable(id,node))data->invalidateTable();
                 if (result.cancelled) status_->setText("操作已停止，正在刷新目录核对");
                 else if (!result.error.isEmpty()) {
-                    status_->setText(change==Change::Compile ? "编译失败" : change==Change::Rename ? "重命名失败" : change==Change::EnableTrigger || change==Change::DisableTrigger ? "触发器状态修改失败" : "删除失败");
+                    status_->setText(change==Change::RefreshMaterializedView ? "刷新数据失败" : change==Change::Compile ? "编译失败" : change==Change::Rename ? "重命名失败" : change==Change::EnableTrigger || change==Change::DisableTrigger ? "触发器状态修改失败" : "删除失败");
                     showError(status_->text(), result.error +
                               (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
                 } else if (change == Change::Compile) {
                     status_->setText("服务器已编译对象");
                     if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
                 } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
+                } else if(result.applied && change==Change::RefreshMaterializedView){
+                    status_->setText("物化视图数据已刷新，数据页请重新读取");
                 } else if (result.applied) {
                     for (int i = tabs_->count() - 1; i >= 0; --i) {
                         auto* pane = tabs_->widget(i);
@@ -447,7 +451,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                 emit queryFinished();
             });
         refreshWorkspaceActivity();
-        status_->setText(change==Change::Compile ? "正在编译对象…" : change==Change::Rename ? "正在重命名对象…" : change==Change::EnableTrigger ? "正在启用触发器…" : change==Change::DisableTrigger ? "正在禁用触发器…" : "正在删除对象…");
+        status_->setText(change==Change::RefreshMaterializedView ? "正在刷新物化视图数据…" : change==Change::Compile ? "正在编译对象…" : change==Change::Rename ? "正在重命名对象…" : change==Change::EnableTrigger ? "正在启用触发器…" : change==Change::DisableTrigger ? "正在禁用触发器…" : "正在删除对象…");
     } catch (const std::exception& error) {
         showError("无法操作对象", QString::fromUtf8(error.what()));
     }

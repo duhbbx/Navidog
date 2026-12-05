@@ -64,6 +64,52 @@ private slots:
         started_=true; profile_.id="owned-pg-test"; profile_.name="Owned temporary PG"; profile_.driver=navidog::DatabaseKind::PostgreSQL;
         profile_.host=dir_.path(); profile_.port=55438; profile_.database="postgres"; profile_.user="navidog_test"; profile_.tls=false;
     }
+    void viewAliasesAndMaterializedRefreshUseOwnedDatabase() {
+        using namespace navidog;
+        const auto token=cancellation();auto db=connectDatabase(profile_);
+        QVERIFY(db->execute("CREATE SCHEMA owned_view_extensions",{},token).error.isEmpty());
+        QVERIFY(db->execute("CREATE TABLE owned_view_extensions.base(id integer)",{},token).error.isEmpty());
+        QVERIFY(db->execute("INSERT INTO owned_view_extensions.base VALUES(1)",{},token).error.isEmpty());
+        auto p=profile_;p.driver=DatabaseKind::Cloudberry; // Exercise the real native alias transport against the owned PG fixture.
+        CatalogNode n;n.kind="view";n.schema="owned_view_extensions";n.database=p.database;n.object=n.name="extension.view";
+        SourceDefinition missing;missing.node=n;
+        auto created=applySourceChanges(p,missing,n,"CREATE OR REPLACE VIEW \"owned_view_extensions\".\"extension.view\" AS SELECT id AS renamed FROM owned_view_extensions.base",false,token);
+        QVERIFY2(created.applied,qPrintable(created.error));QVERIFY(created.refreshError.isEmpty());
+        auto folder=n;folder.kind="views";
+        const auto catalog=loadCatalog(*db,p,folder,token);QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+        QVERIFY(std::any_of(catalog.nodes.cbegin(),catalog.nodes.cend(),[&](const auto& x){return x.object==n.object;}));
+        QVERIFY(db->execute("CREATE ROLE owned_view_reader",{},token).error.isEmpty());
+        QVERIFY(db->execute("GRANT SELECT ON \"owned_view_extensions\".\"extension.view\" TO owned_view_reader",{},token).error.isEmpty());
+        auto sql=created.definition.sql;sql.replace("id AS renamed","id + 1 AS renamed");
+        QVERIFY(sql!=created.definition.sql);
+        auto changed=applySourceChanges(p,created.definition,n,sql,false,token);
+        QVERIFY2(changed.applied,qPrintable(changed.error));QVERIFY(changed.refreshError.isEmpty());
+        QCOMPARE(db->execute("SELECT renamed FROM \"owned_view_extensions\".\"extension.view\"",{},token).rows[0][0].toInt(),2);
+        QVERIFY(db->execute("SELECT has_table_privilege('owned_view_reader','owned_view_extensions.\"extension.view\"','SELECT')",{},token).rows[0][0].toBool());
+        auto stale=applySourceChanges(p,created.definition,n,sql,false,token);QVERIFY(!stale.applied);QVERIFY(stale.error.contains("其他会话"));
+        const auto invalid=applySourceChanges(p,changed.definition,n,"CREATE VIEW \"owned_view_extensions\".\"extension.view\" AS SELECT missing FROM owned_view_extensions.base",false,token);
+        QVERIFY(!invalid.applied);QVERIFY(invalid.rolledBack);
+        QCOMPARE(db->execute("SELECT renamed FROM \"owned_view_extensions\".\"extension.view\"",{},token).rows[0][0].toInt(),2);
+        const auto renamed=changeCatalogObject(p,n,CatalogObjectChange::Rename,token,"moved.view");
+        QVERIFY2(renamed.applied,qPrintable(renamed.error));
+        QCOMPARE(db->execute("SELECT renamed FROM \"owned_view_extensions\".\"moved.view\"",{},token).rows[0][0].toInt(),2);
+        auto moved=n;moved.object=moved.name="moved.view";
+        const auto restoredName=changeCatalogObject(p,moved,CatalogObjectChange::Rename,token,n.object);
+        QVERIFY2(restoredName.applied,qPrintable(restoredName.error));
+        QVERIFY(db->execute("CREATE MATERIALIZED VIEW owned_view_extensions.mv AS SELECT id FROM owned_view_extensions.base",{},token).error.isEmpty());
+        QVERIFY(db->execute("INSERT INTO owned_view_extensions.base VALUES(8)",{},token).error.isEmpty());
+        QCOMPARE(db->execute("SELECT count(*) FROM owned_view_extensions.mv",{},token).rows[0][0].toInt(),1);
+        auto mv=n;mv.kind="materializedView";mv.object=mv.name="mv";
+        const auto refreshed=changeCatalogObject(profile_,mv,CatalogObjectChange::RefreshMaterializedView,token);
+        QVERIFY2(refreshed.applied,qPrintable(refreshed.error));
+        QCOMPARE(db->execute("SELECT count(*) FROM owned_view_extensions.mv",{},token).rows[0][0].toInt(),2);
+        auto readonly=profile_;readonly.readOnly=true;
+        QVERIFY(!changeCatalogObject(readonly,mv,CatalogObjectChange::RefreshMaterializedView,token).applied);
+        const auto removed=applySourceChanges(p,changed.definition,n,{},true,token);
+        QVERIFY2(removed.applied,qPrintable(removed.error));
+        QVERIFY(db->execute("DROP SCHEMA owned_view_extensions CASCADE",{},token).error.isEmpty());
+        QVERIFY(db->execute("DROP ROLE owned_view_reader",{},token).error.isEmpty());
+    }
     void bulkTablesPostgresPreservesCircularForeignKeysAndBlocksOtherSchemas() {
         using namespace navidog;
         const auto token=cancellation();

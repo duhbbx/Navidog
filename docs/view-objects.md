@@ -15,18 +15,32 @@
 | 数据库 | 定义来源与编辑方式 |
 | --- | --- |
 | SQLite | schema 中的完整 CREATE VIEW；在事务内删除重建并恢复视图触发器 |
-| MySQL、MariaDB、TiDB、OceanBase MySQL、PolarDB MySQL | SHOW CREATE VIEW；修改使用 CREATE OR REPLACE VIEW |
-| PostgreSQL、PolarDB PostgreSQL、TimescaleDB、YugabyteDB、KingbaseES、UXDB、GaussDB、openGauss | 查询定义、列名和视图选项；修改使用 CREATE OR REPLACE VIEW |
+| MySQL、MariaDB、TiDB、OceanBase MySQL、PolarDB MySQL、GreatSQL、Dolt、TDSQL、GoldenDB、PolarDB-X、PolarDB-X 标准版、Custom MySQL | SHOW CREATE VIEW；修改使用 CREATE OR REPLACE VIEW |
+| PostgreSQL、PolarDB PostgreSQL、TimescaleDB、YugabyteDB、KingbaseES、UXDB、GaussDB、openGauss、DoltgreSQL、Cloudberry、OpenTenBase、HighGo、Vastbase、GBase 8c、IvorySQL、MogDB、Custom PostgreSQL | 查询定义、列名和视图选项；修改使用 CREATE OR REPLACE VIEW |
 | CockroachDB | SHOW CREATE VIEW 的完整定义；修改使用 CREATE OR REPLACE VIEW |
 | Oracle、OceanBase Oracle、达梦 | DBMS_METADATA.GET_DDL；修改使用 CREATE OR REPLACE VIEW |
 | SQL Server | OBJECT_DEFINITION 和定义会话设置；修改使用 ALTER VIEW |
 | H2 | INFORMATION_SCHEMA 中的查询定义和列名；修改使用 CREATE OR REPLACE VIEW |
 | DuckDB | duckdb_views() 中的完整定义；修改使用 CREATE OR REPLACE VIEW |
 | Db2 LUW | SYSCAT.VIEWS 中的完整定义；修改使用 CREATE OR REPLACE VIEW |
+| ClickHouse | SHOW CREATE TABLE 的完整普通视图定义；修改使用 CREATE OR REPLACE VIEW |
+| Doris、StarRocks、SelectDB | SHOW CREATE VIEW；修改使用 ALTER VIEW，保留列注释；视图级注释和 SECURITY 选项需保持原值 |
+| Trino、PrestoSQL | SHOW CREATE VIEW；修改使用 CREATE OR REPLACE VIEW，保留完整 catalog.schema.view 目标和 SECURITY 子句 |
+| Databend | SHOW CREATE TABLE 的 CREATE VIEW 加上 DESCRIBE 中的输出列别名；修改使用 CREATE OR REPLACE VIEW |
 
-驱动必须在当前安装中可用，账号需要相应的目录读取和 DDL 权限。数据库兼容模式和服务器版本可能限制语法。不在此表中的连接沿用其已有浏览能力；协议相同的其他连接类型不自动开放编辑。普通视图操作不自动用于物化视图、连续聚合或其他特殊视图。
+驱动必须在当前安装中可用，账号需要相应的目录读取和 DDL 权限。数据库兼容模式和服务器版本可能限制语法。不在此表中的连接沿用其已有浏览能力；协议相同的其他连接类型不自动开放编辑。普通视图操作不自动用于物化视图、连续聚合或其他特殊视图。ClickHouse 的 MaterializedView / LiveView / WindowView 保留查询和定义入口，普通视图编辑和删除不可用。
 
 只读连接可以查看定义和查询，保存、新建、删除不可用。HTTP 隧道沿用定义读取能力，写入对象需要直连或 SSH 连接。结果数据页沿用视图只读规则；需要通过可更新视图写入时，使用查询编辑器编写数据库支持的 DML。
+
+## 物化视图
+
+PostgreSQL、PolarDB PostgreSQL、TimescaleDB、Oracle、Trino 的物化视图右键提供「刷新物化视图数据」，在后台执行服务器刷新，保留打开的定义和查询标签，并让已有数据页重新读取。目录菜单中的「刷新」仍只刷新目录。只读连接和 HTTP 隧道不能刷新数据；Trino 是否允许写入取决于连接器。
+
+PostgreSQL、PolarDB PostgreSQL、TimescaleDB、Oracle 可新建、读取属性和删除物化视图。已有物化视图的查询定义修改仍需要专用迁移 SQL，以便明确处理索引、授权、依赖和刷新策略。连续聚合和 ClickHouse 物化视图沿用各自的浏览能力。
+
+## 尚未接入专用编辑器的连接
+
+Hive、Spark SQL、Firebird、H2 Legacy、HSQLDB、Derby，以及 Snowflake、Redshift、SAP HANA、Informix 等其他手动 JDBC 连接，当前没有普通视图定义编辑适配器。它们保留各自已有的浏览、查询或元数据能力；SQL 编辑器可执行服务器支持的 DDL。视图结果网格仍为只读。
 
 ## 保存校验
 
@@ -41,3 +55,12 @@
 - [PostgreSQL CREATE VIEW](https://www.postgresql.org/docs/current/sql-createview.html)
 - [Db2 CREATE VIEW](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-create-view) 和 [SYSCAT.VIEWS](https://www.ibm.com/docs/en/db2/11.1.0?topic=views-syscatviews)
 - [达梦视图](https://eco.dameng.com/document/dm/zh-cn/pm/view) 和 [DBMS_METADATA](https://eco.dameng.com/document/dm/zh-cn/pm/dbms_metadata-package)
+
+- [ClickHouse CREATE VIEW](https://clickhouse.com/docs/reference/statements/create/view)
+- [Doris ALTER VIEW](https://doris.apache.org/docs/dev/sql-manual/sql-statements/table-and-view/view/ALTER-VIEW/)
+- [StarRocks ALTER VIEW](https://docs.starrocks.io/docs/sql-reference/sql-statements/View/ALTER_VIEW/)
+- [Trino CREATE VIEW](https://trino.io/docs/current/sql/create-view.html) 和 [REFRESH MATERIALIZED VIEW](https://trino.io/docs/current/sql/refresh-materialized-view.html)
+- [PostgreSQL REFRESH MATERIALIZED VIEW](https://www.postgresql.org/docs/current/sql-refreshmaterializedview.html)
+- [Oracle DBMS_MVIEW](https://docs.oracle.com/en/database/oracle/oracle-database/26/arpls/DBMS_MVIEW.html)
+
+- [Databend 视图定义生成](https://github.com/databendlabs/databend/blob/main/src/query/service/src/interpreters/interpreter_table_show_create.rs)

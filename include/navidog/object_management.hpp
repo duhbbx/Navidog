@@ -8,7 +8,7 @@ class QIODevice;
 #include <QPair>
 
 namespace navidog {
-enum class CatalogObjectChange { Drop, DropCascade, Compile, Rename, EnableTrigger, DisableTrigger };
+enum class CatalogObjectChange { Drop, DropCascade, Compile, Rename, EnableTrigger, DisableTrigger, RefreshMaterializedView };
 struct CatalogObjectDetails {
     QVector<QPair<QString, QString>> properties;
     QString sql, warning, error;

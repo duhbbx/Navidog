@@ -384,7 +384,7 @@ void DataPane::invalidateTable(const QString &replacementName) {
         page.request.filter=navidog::DataFilter::None;page.request.filterValue.clear();page.request.descending=false;
     }
     page.request.offset=0;page.request.afterKey.clear();pending=page.request;history_.clear();pendingHistory_.clear();
-    blocked=true;loaded=false;model->editable=false;updateActions();transaction->setText(node.kind=="view" || node.kind=="materializedView"?"视图定义已变化，请刷新后继续查询。":"表已变化，请刷新后继续编辑。");
+    blocked=true;loaded=false;model->editable=false;updateActions();transaction->setText(node.kind=="view" || node.kind=="materializedView"?"视图已变化，请刷新后继续查询。":"表已变化，请刷新后继续编辑。");
     emit tabTitleChanged(tabTitle());
 }
 void DataPane::acceptPage(const navidog::DataPageResult& result){
