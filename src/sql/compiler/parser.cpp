@@ -873,10 +873,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           continue;
         }
         std::vector<ExprId> args{left};
-        // SQLite explicitly permits IN () and NOT IN (); the other supported
-        // dialects require at least one element. Preserve the empty set in IR
-        // so NULL IN () is false rather than nullable.
-        if (context_.dialect != Dialect::SQLite || !at(")"))
+        const bool emptyAllowed = context_.dialect == Dialect::SQLite ||
+            (context_.dialect == Dialect::H2 && !restrictedH2Mode(context_.options.extension));
+        if (!emptyAllowed || !at(")"))
           do { args.push_back(expression()); } while (eat(","));
         expect(")");
         left = node({ExprKind::In,
@@ -1359,8 +1358,11 @@ ExprId Parser::primary() {
     take();
     return node({ExprKind::BinaryLiteral, token.range, std::move(*bytes), {}, {}});
   }
-  if (context_.dialect == Dialect::SQLite && token.kind == TokenKind::BinaryLiteral) {
-    const auto bytes = token.value.substr(2, token.value.size() - 3);
+  if ((context_.dialect == Dialect::SQLite || context_.dialect == Dialect::H2) &&
+      token.kind == TokenKind::BinaryLiteral) {
+    auto bytes = token.value.substr(2, token.value.size() - 3);
+    if (context_.dialect == Dialect::H2)
+      bytes.erase(std::remove(bytes.begin(), bytes.end(), ' '), bytes.end());
     if (bytes.size() % 2 || bytes.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
       fail("binary literals require pairs of hexadecimal digits");
     take();

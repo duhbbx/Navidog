@@ -22,6 +22,7 @@ struct DecodedStringEscape {
 std::optional<DecodedStringEscape> decodePostgresStringEscape(std::string_view, bool allowZero = false);
 std::optional<DecodedStringEscape> decodeGoogleSqlEscape(std::string_view, bool bytes);
 std::optional<DecodedStringEscape> decodeCouchbaseSqlEscape(std::string_view);
+std::optional<std::string> decodeH2UnicodeQuote(std::string_view, std::string_view escape, Compilation &);
 bool googleSqlHexIntegerPrefix(std::string_view);
 bool googleSqlIntegerToken(std::string_view);
 std::optional<std::int64_t> googleSqlInteger(std::string_view, bool leadingMinus = false);

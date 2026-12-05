@@ -55,7 +55,7 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   }
   if (profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::SapAse ||
       profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish ||
-      profile.extension == SqlExtension::SapIq)
+      profile.extension == SqlExtension::SapIq || dialect == Dialect::H2)
     column.type = valueCategory(type);
   if (profile.extension == SqlExtension::Babelfish && type.flavor == "rowversion") column.writable = false;
   type.nullability=syntax.nullable?(*syntax.nullable?Nullability::Nullable:Nullability::NotNull):
@@ -1017,7 +1017,7 @@ class Inference {
       const bool spanner = c.options.extension == SqlExtension::Spanner;
       const bool auroraDsql = c.options.extension == SqlExtension::AuroraDsql;
       const bool nativeType = spanner || auroraDsql || c.options.extension == SqlExtension::MariaDbOracle ||
-          c.options.extension == SqlExtension::EdbAdvancedServer;
+          c.options.extension == SqlExtension::EdbAdvancedServer || c.dialect == Dialect::H2;
       auto column=declaredColumn(syntax, nativeType ? c.model.sourceProfile() : DialectProfile{c.dialect});
       auto type=*column.sqlType;
       for(const auto &key:q.ddl->constraints)if(!spanner && key.kind==ConstraintKind::PrimaryKey &&
@@ -2237,7 +2237,10 @@ class Inference {
       std::vector<SqlType> columns;for(const auto &column:e.coalescedBindings)columns.push_back(binding(column,depth+1));
       type=common(columns);type.nullability=Nullability::Unknown;
     } else switch(e.kind) {
-    case ExprKind::Null:type=categoryType(ValueType::Null);break;
+    case ExprKind::Null:
+      type = c.options.extension == SqlExtension::H2Oracle
+          ? categoryType(ValueType::Null, Nullability::Nullable) : categoryType(ValueType::Null);
+      break;
     case ExprKind::MariaDbTriggerPredicate:
       type = categoryType(ValueType::Boolean, Nullability::NotNull);
       break;
@@ -2291,7 +2294,11 @@ class Inference {
       type.nullability=Nullability::NotNull;
       break;
     case ExprKind::SequenceValue:
-      if (c.dialect == Dialect::Cubrid) {
+      if (c.dialect == Dialect::H2) {
+        type = c.model.types.get(e.sqlType);
+        type.nullability = Nullability::NotNull;
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::Cubrid) {
         type.family = TypeFamily::Decimal;
         type.precision = 38;
         type.scale = 0;
@@ -2455,7 +2462,10 @@ class Inference {
       }
       else if (c.dialect == Dialect::H2) {
         type.family = TypeFamily::VarCharacter;
-        type.lengthUnit = LengthUnit::Characters;
+        type.lengthUnit = LengthUnit::Utf16CodeUnits;
+        type.length = 0;
+        for (const unsigned char byte : e.value)
+          if ((byte & 0xc0) != 0x80) *type.length += byte < 0xf0 ? 1 : 2;
       }
       break;
     case ExprKind::Parameter:
@@ -2486,6 +2496,21 @@ class Inference {
       }
       break;
     case ExprKind::Number:
+      if (c.dialect == Dialect::H2 && googleSqlHexIntegerPrefix(e.value)) {
+        auto digits = std::string_view(e.value).substr(2);
+        const auto first = digits.find_first_not_of('0');
+        if (first == std::string_view::npos) digits = {};
+        else digits.remove_prefix(first);
+        const auto fits32 = digits.size() < 8 || (digits.size() == 8 && digits.front() < '8');
+        const auto fits64 = digits.size() < 16 || (digits.size() == 16 && digits.front() < '8');
+        type.family = fits64 ? TypeFamily::Integer : TypeFamily::Numeric;
+        if (fits64) {
+          type.bits = fits32 ? 32 : 64;
+          type.unsignedInteger = false;
+        } else type.scale = 0;
+        type.nullability = Nullability::NotNull;
+        break;
+      }
       if (c.dialect == Dialect::Ydb) {
         type = sqlServerNumericLiteral(e.value);
         if (e.value.find('.') != std::string::npos) {
@@ -2892,6 +2917,26 @@ class Inference {
           break;
         }
       }
+      if (c.options.extension == SqlExtension::H2Oracle && e.value == "CONCAT" &&
+          !a.arrayDimensions && !b.arrayDimensions && a.family != TypeFamily::Unknown && b.family != TypeFamily::Unknown) {
+        using Family = TypeFamily;
+        const auto binary = [](const SqlType &value) {
+          return value.family == Family::Null || value.family == Family::Binary ||
+              value.family == Family::VarBinary || value.family == Family::Bytes;
+        };
+        const bool bothBinary = binary(a) && binary(b);
+        type.family = bothBinary ? Family::VarBinary : Family::VarCharacter;
+        type.lengthUnit = bothBinary ? LengthUnit::Bytes : LengthUnit::Utf16CodeUnits;
+        type.nullability = bothBinary ? combined(operands) :
+            a.nullability == Nullability::NotNull || b.nullability == Nullability::NotNull
+                ? Nullability::NotNull : Nullability::Nullable;
+        if (a.length && b.length && a.lengthUnit == type.lengthUnit && b.lengthUnit == type.lengthUnit &&
+            *a.length <= std::numeric_limits<std::uint64_t>::max() - *b.length)
+          type.length = *a.length + *b.length;
+        else if (!bothBinary && a.family == Family::Null) type.length = b.length;
+        else if (!bothBinary && b.family == Family::Null) type.length = a.length;
+        break;
+      }
       if (c.options.extension == SqlExtension::MariaDbOracle && e.value == "CONCAT") {
         type = mariaDbOracleConcatType(operands);
         break;
@@ -3084,8 +3129,7 @@ class Inference {
         break;
       }
       type.nullability = e.query ? Nullability::Nullable :
-          c.dialect == Dialect::SQLite && operands.size() == 1 ?
-              Nullability::NotNull : combined(operands);
+          operands.size() == 1 ? Nullability::NotNull : combined(operands);
       break;
     case ExprKind::Quantified: {
       type.nullability=Nullability::Nullable;
@@ -3972,6 +4016,19 @@ class Inference {
         }
       }
       const bool h2 = c.dialect == Dialect::H2;
+      if (c.options.extension == SqlExtension::H2Oracle && name == "HEXTORAW" && operands.size() == 1) {
+        type.family = TypeFamily::VarBinary;
+        type.lengthUnit = LengthUnit::Bytes;
+        type.nullability = child(0).nullability;
+        const auto &argument = q.expressions.at(e.operands.front());
+        if (argument.kind == ExprKind::String) {
+          const auto size = argument.value.size();
+          if (size % 2 || argument.value.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+            c.report(DiagnosticCode::InvalidQueryShape, argument.origin, "H2 HEXTORAW requires pairs of hexadecimal digits");
+          else type.length = size / 2;
+        }
+        break;
+      }
       const bool openGaussMySql = c.options.extension == SqlExtension::OpenGauss &&
           c.options.openGaussMode == OpenGaussMode::MySql;
       if(pg || ora || my || h2 || c.dialect==Dialect::SQLServer) {
@@ -3979,7 +4036,18 @@ class Inference {
            (c.dialect==Dialect::SQLServer && (name=="GETUTCDATE" || name=="SYSUTCDATETIME" || name=="SYSDATETIMEOFFSET"))) {
           type={};type.family=TypeFamily::Timestamp;
           type.timeZone=(pg && (name=="NOW" || name=="CURRENT_TIMESTAMP")) || (ora && (name=="SYSTIMESTAMP" || name=="CURRENT_TIMESTAMP"))?TimeZoneKind::With:TimeZoneKind::Without;
-          if (h2 && name == "CURRENT_TIMESTAMP") type.timeZone = TimeZoneKind::With;
+          if (h2 && (name == "CURRENT_TIMESTAMP" || name == "SYSTIMESTAMP")) type.timeZone = TimeZoneKind::With;
+          if (c.options.extension == SqlExtension::H2Oracle) {
+            if (name == "SYSDATE") type.precision = 0;
+            if (name == "SYSTIMESTAMP") {
+              if (e.operands.empty()) type.precision = 6;
+              else {
+                const auto &value = q.expressions.at(e.operands.front()).value;
+                if (value.size() == 1 && value.front() >= '0' && value.front() <= '9')
+                  type.precision = value.front() - '0';
+              }
+            }
+          }
           if (c.options.extension == SqlExtension::OpenGauss && (name == "CURRENT_TIMESTAMP" || name == "NOW")) {
             if (openGaussMySql) type.timeZone = TimeZoneKind::Without;
             else if (!c.options.openGaussMode) type.timeZone = TimeZoneKind::Unknown;
@@ -4074,10 +4142,10 @@ class Inference {
           type.unsignedInteger = false;
         }
         if(c.dialect==Dialect::SQLServer && (name=="COUNT" || name=="COUNT_BIG"))type.nullability=Nullability::Unknown;
-      } else if(name=="COALESCE" || ((c.dialect == Dialect::MariaDB || q.context.edbCompatibility) && name=="NVL")) {
+      } else if(name=="COALESCE" || ((c.dialect == Dialect::H2 || c.dialect == Dialect::MariaDB || q.context.edbCompatibility) && name=="NVL")) {
         type=commonResult(operands, e.origin);
         for(const auto &operand:operands)if(operand.nullability==Nullability::NotNull){type.nullability=Nullability::NotNull;break;}
-      } else if ((c.dialect == Dialect::MariaDB || q.context.edbCompatibility) && name == "NVL2" && operands.size() == 3) {
+      } else if ((c.dialect == Dialect::H2 || c.dialect == Dialect::MariaDB || q.context.edbCompatibility) && name == "NVL2" && operands.size() == 3) {
         type = commonResult({operands[1], operands[2]}, e.origin);
       } else if (c.options.extension == SqlExtension::MariaDbOracle && name == "CONCAT") {
         type = mariaDbOracleConcatType(operands);

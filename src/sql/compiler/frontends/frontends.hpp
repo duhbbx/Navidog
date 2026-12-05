@@ -673,6 +673,9 @@ private:
   void lockingRead(SelectStatement &) override;
   bool fullJoin() const override { return false; }
   bool nullOrdering() const override { return true; }
+  ExprId specializedValue() override;
+  std::optional<Statement> dialectStatement() override;
+  bool alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &) override;
   std::pair<std::string, int> binaryOperator() const override;
 };
 class TrinoParser : public Parser {

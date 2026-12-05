@@ -131,6 +131,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("%EXACT",scalar,IS,1,1,ValueType::String,false,false,false);
     add("TIDB_VERSION",scalar,TI,0,0,ValueType::String,false,false,false);
     add("H2VERSION",scalar,H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
+    add("CURRENT_SCHEMA",scalar,H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     add("RANDOM_UUID",scalar,H2,0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Volatile);
     add("TIDB_CURRENT_TSO",scalar,TI,0,0,ValueType::Integer,false,false,false,FunctionVolatility::Volatile);
     add("OB_VERSION",scalar,OB,0,0,ValueType::String,false,false,false);
@@ -236,16 +237,18 @@ const std::unordered_map<std::string, Entries> &registry() {
     for(auto name:{"LEFT","RIGHT"})add(name,scalar,PG|MY|SS|FB,2,2,ValueType::String);
     add("IFNULL",scalar,MY|SQ,2,2,ValueType::Unknown,false,true);
     add("IF",scalar,MY,3,3,ValueType::Unknown,false,true);
-    add("NVL",scalar,ORA|mask(Dialect::MariaDB),2,2,ValueType::Unknown,false,true);
-    add("NVL2",scalar,ORA|mask(Dialect::MariaDB),3,3);
-    add("DECODE",scalar,ORA,3,many);
+    add("NVL",scalar,H2|ORA|mask(Dialect::MariaDB),2,2,ValueType::Unknown,false,true);
+    add("NVL2",scalar,H2|ORA|mask(Dialect::MariaDB),3,3);
+    add("DECODE",scalar,ORA|H2,3,many);
+    add("HEXTORAW",scalar,H2,1,1,ValueType::String,false,false,true);
+    add("RAWTOHEX",scalar,H2,1,1,ValueType::String,false,false,true);
     add("DECODE",scalar,mask(Dialect::MariaDB),2,2,ValueType::Binary);
     add("SYSDATE",scalar,mask(Dialect::MariaDB),0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Volatile);
     add("SYS_CONNECT_BY_PATH",scalar,ORA,2,2,ValueType::String,false,false,false,
         FunctionVolatility::Stable);
     add("ISNULL",scalar,SS,2,2,ValueType::Unknown,true);
     for(auto name:{"TO_CHAR","TO_DATE","TO_NUMBER"})add(name,scalar,PG|ORA,1,3);
-    for(auto name:{"GREATEST","LEAST"})add(name,scalar,PG|ORA|MY,1,many,ValueType::Unknown,false,true,false);
+    for(auto name:{"GREATEST","LEAST"})add(name,scalar,PG|ORA|MY|H2,1,many,ValueType::Unknown,false,true,false);
     for(auto name:{"DATE_TRUNC","EXTRACT","SPLIT_PART"})add(name,scalar,PG,1,3);
     for(auto name:{"DATE_FORMAT","DATE_ADD","DATE_SUB","ADDDATE","SUBDATE"})add(name,scalar,MY,2,2);
     for (auto name : {"DAY", "DAYOFMONTH", "DAYOFWEEK", "DAYOFYEAR", "HOUR", "MICROSECOND",
@@ -410,6 +413,12 @@ const std::unordered_map<std::string, Entries> &registry() {
 
     constexpr DialectProfile mariaOracle{Dialect::MariaDB, SqlExtension::MariaDbOracle};
     addProfile(mariaOracle, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
+
+    constexpr DialectProfile h2Oracle{Dialect::H2, SqlExtension::H2Oracle};
+    addProfile(h2Oracle, "SYSDATE", scalar, 0, 0, FunctionVolatility::Stable, {}, false);
+    addProfile(h2Oracle, "SYSTIMESTAMP", scalar, 0, 1, FunctionVolatility::Stable, {}, false);
+    addProfile(h2Oracle, "HEXTORAW", scalar, 1, 1, FunctionVolatility::Immutable,
+               {}, true);
 
     constexpr DialectProfile edb{Dialect::PostgreSQL, SqlExtension::EdbAdvancedServer};
     SqlType edbSystemDate;

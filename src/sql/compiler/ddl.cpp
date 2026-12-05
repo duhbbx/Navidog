@@ -174,7 +174,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       if (type.name.size()>=4) fail("at most four type name components are supported",DiagnosticCode::UnsupportedSyntax);
       type.name.push_back(namePart(true));
     }
-  } else if (at("TIME") || (ddlGrammar().mysql && at("SET")) || (ddlGrammar().sqlserver && at("DOUBLE")) ||
+  } else if (at("TIME") || (ddlGrammar().h2 && at("IDENTITY")) || (ddlGrammar().mysql && at("SET")) || (ddlGrammar().sqlserver && at("DOUBLE")) ||
              (context_.dialect == Dialect::Trino && at("ROW") && at("(", 1)) ||
              (context_.dialect == Dialect::Flink && at("ROW") && at("<", 1)) ||
              (context_.dialect == Dialect::Cassandra && at("SET") && at("<", 1))) {
@@ -191,6 +191,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       ((base == "CHARACTER" || base == "CHAR" || base == "BIT") &&
        eat("VARYING")))
     type.modifiers.push_back(asciiUpper(previous().value));
+  if (ddlGrammar().h2 && base == "LONG" && eat("RAW")) type.modifiers.push_back("RAW");
   if (mysqlChoices) {
     expect("(");
     do {
@@ -229,7 +230,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       syntaxNode();
       auto token = take();
       type.arguments.push_back({token.kind, sign+token.value});
-      if (ddlGrammar().oracle && (at("CHAR") || at("BYTE")))
+      if ((ddlGrammar().oracle || context_.options.extension == SqlExtension::H2Oracle) && (at("CHAR") || at("BYTE")))
         type.lengthSemantics = asciiUpper(take().value);
     } while (eat(","));
     expect(")");
@@ -854,6 +855,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       }
       random.origin.end = previous().range.end;
     } else if (eat("AUTO_INCREMENT")) {
+      if (restrictedH2Mode(context_.options.extension))
+        fail("AUTO_INCREMENT is unavailable in this H2 mode; use GENERATED AS IDENTITY", DiagnosticCode::UnsupportedSyntax);
       if (!ddlGrammar().mysql && !ddlGrammar().h2 && !damengIdentity)
         fail("AUTO_INCREMENT requires a dialect with automatic increment support");
       if (damengIdentity && (col.identity != IdentityKind::None || col.generated))
@@ -1345,6 +1348,8 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
          DiagnosticCode::UnsupportedSyntax);
   if (g.sqlserver && featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
     fail("sequences require SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
+  if (g.h2 && !alter && eat("AS"))
+    d.h2SequenceType = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec());
   using Option = SequenceOptionKind;
   const auto group = [](Option option) {
     if (option == Option::NoMinimum) return Option::Minimum;
@@ -1377,6 +1382,7 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
         choices.emplace_back("CACHE");
         if (g.oracle || g.sqlserver) choices.emplace_back(g.oracle ? "NOCACHE" : "NO CACHE");
       }
+      if (g.h2 && alter && !used(Option::Restart)) choices.emplace_back("RESTART");
       if (oceanBaseOracle) {
         if (!used(Option::Order)) choices.insert(choices.end(), {"ORDER", "NOORDER"});
         if (alter && !used(Option::Restart)) choices.emplace_back("RESTART");
@@ -1387,11 +1393,11 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
     if (eat("START")) {
       if (g.sqlserver && alter) fail("ALTER SEQUENCE uses RESTART, not START");
       offer({"WITH"});
-      if (g.sqlserver || oceanBaseOracle) expect("WITH"); else eat("WITH");
+      if (g.sqlserver || g.h2 || oceanBaseOracle) expect("WITH"); else eat("WITH");
       kind = SequenceOptionKind::Start;
     } else if (eat("INCREMENT")) {
       offer({"BY"});
-      if (g.sqlserver || oceanBaseOracle) expect("BY"); else eat("BY");
+      if (g.sqlserver || g.h2 || oceanBaseOracle) expect("BY"); else eat("BY");
       kind = SequenceOptionKind::Increment;
     } else if (eat("MINVALUE"))
       kind = SequenceOptionKind::Minimum;
@@ -1411,28 +1417,32 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
         kind = SequenceOptionKind::NoMinimum;
       else if (eat("MAXVALUE"))
         kind = SequenceOptionKind::NoMaximum;
-      else if (g.sqlserver && eat("CACHE"))
+      else if ((g.sqlserver || g.h2) && eat("CACHE"))
         kind = SequenceOptionKind::NoCache;
       else {
         expect("CYCLE");
         kind = SequenceOptionKind::NoCycle;
       }
-    } else if (g.oracle && eat("NOCACHE")) {
+    } else if ((g.oracle || g.h2) && eat("NOCACHE")) {
       kind = SequenceOptionKind::NoCache;
       value = false;
-    } else if (g.oracle && eat("NOCYCLE")) {
+    } else if ((g.oracle || g.h2) && eat("NOCYCLE")) {
       kind = SequenceOptionKind::NoCycle;
       value = false;
-    } else if (g.oracle && eat("NOMINVALUE")) {
+    } else if ((g.oracle || g.h2) && eat("NOMINVALUE")) {
       kind = SequenceOptionKind::NoMinimum;
       value = false;
-    } else if (g.oracle && eat("NOMAXVALUE")) {
+    } else if ((g.oracle || g.h2) && eat("NOMAXVALUE")) {
       kind = SequenceOptionKind::NoMaximum;
       value = false;
     } else if (oceanBaseOracle && (at("ORDER") || at("NOORDER"))) {
       if (eat("ORDER")) kind = Option::Order;
       else { expect("NOORDER"); kind = Option::NoOrder; }
       value = false;
+    } else if (g.h2 && eat("RESTART")) {
+      if (!alter) fail("RESTART requires ALTER SEQUENCE");
+      kind = SequenceOptionKind::Restart;
+      value = eat("WITH");
     } else if (oceanBaseOracle && at("RESTART")) {
       if (!alter) fail("RESTART is only available in ALTER SEQUENCE");
       take();
@@ -1441,7 +1451,7 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
       value = false;
     } else
       break;
-    if ((g.sqlserver || g.postgres || g.oracle) ? used(kind) :
+    if ((g.sqlserver || g.postgres || g.oracle || g.h2) ? used(kind) :
         std::any_of(d.sequenceOptions.begin(), d.sequenceOptions.end(), [&](const auto &option) { return option.first == kind; }))
       fail("duplicate sequence option");
     if (g.sqlserver && kind==SequenceOptionKind::Cache &&
@@ -2067,6 +2077,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     sequenceOptions(d);
     return;
   }
+  if (g.h2 && d.object == ObjectKind::Schema && d.name.size() != 1)
+    fail("H2 schema names are unqualified");
   if (g.oracle || g.sqlite)
     fail("administrative schema/database creation requires a separate grammar "
          "in this dialect",
@@ -2112,6 +2124,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
        context_.dialect != Dialect::MariaDB))
     fail("object kind is unavailable for DROP in this dialect");
   if (d.ifExists && !g.postgres && !g.oracle &&
+      !(g.h2 && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)) &&
       !(context_.dialect == Dialect::Trino && d.object == ObjectKind::MaterializedView) &&
       !(maria && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)))
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
@@ -2682,6 +2695,8 @@ void Parser::dropDdl(DdlSyntax &d) {
       return;
     }
   }
+  if (g.h2 && d.object == ObjectKind::Schema && (d.names.size() != 1 || d.name.size() != 1))
+    fail("H2 DROP SCHEMA requires one unqualified schema name");
   if (g.sqlserver && d.object==ObjectKind::Sequence)
     for (const auto &name:d.names) if (name.size()>2)
       fail("SQL Server sequence names permit at most a schema qualifier");

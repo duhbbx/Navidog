@@ -45,6 +45,57 @@ DecodedStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
 }
 } // namespace
 
+std::optional<std::string> decodeH2UnicodeQuote(std::string_view text, std::string_view escape, Compilation &c) {
+  std::string decoded;
+  decoded.reserve(text.size());
+  const auto point = [](std::string_view digits) -> std::optional<std::uint32_t> {
+    std::uint32_t value = 0;
+    for (const auto ch : digits) {
+      const int digit = hexDigit(ch);
+      if (digit < 0) return {};
+      value = value * 16 + static_cast<std::uint32_t>(digit);
+    }
+    return value;
+  };
+  std::size_t cancellation = 0;
+  for (std::size_t position = 0; position < text.size();) {
+    if (position >= cancellation) {
+      checkStop(c);
+      cancellation = position + 4096;
+    }
+    if (text.substr(position, escape.size()) != escape) {
+      decoded += text[position++];
+      continue;
+    }
+    position += escape.size();
+    if (text.substr(position, escape.size()) == escape) {
+      decoded += escape;
+      position += escape.size();
+      continue;
+    }
+    const bool wide = position < text.size() && text[position] == '+';
+    if (wide) ++position;
+    const auto width = wide ? 6u : 4u;
+    if (text.size() - position < width) return {};
+    auto value = point(text.substr(position, width));
+    position += width;
+    if (!value) return {};
+    if (*value >= 0xd800 && *value <= 0xdbff && !wide) {
+      if (text.substr(position, escape.size()) != escape) return {};
+      position += escape.size();
+      if (text.size() - position < 4) return {};
+      const auto low = point(text.substr(position, 4));
+      if (!low || *low < 0xdc00 || *low > 0xdfff) return {};
+      *value = 0x10000 + ((*value - 0xd800) << 10) + (*low - 0xdc00);
+      position += 4;
+    }
+    if (*value > 0x10ffff || (*value >= 0xd800 && *value <= 0xdfff)) return {};
+    const auto utf8 = utf8Escape(*value, width);
+    decoded.append(utf8.bytes.data(), utf8.decodedWidth);
+  }
+  return decoded;
+}
+
 bool googleSqlHexIntegerPrefix(std::string_view text) {
   return text.size() >= 2 && text.front() == '0' && (text[1] == 'x' || text[1] == 'X');
 }

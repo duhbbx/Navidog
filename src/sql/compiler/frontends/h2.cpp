@@ -278,21 +278,114 @@ bool H2Parser::nameToken() const {
 
 ExprId H2Parser::postfix(ExprId base) {
   std::size_t depth = 0;
-  while (eat("[")) {
+  while (at("[") || at("::")) {
     if (++depth >= context_.options.limits.nesting)
-      fail("H2 subscript nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      fail("H2 postfix expression nesting limit exceeded", DiagnosticCode::ResourceLimit);
     const auto begin = context_.ast.expression(base).range.begin;
-    const auto index = expression();
-    expect("]");
-    base = node({ExprKind::Subscript, {begin, previous().range.end},
-                 std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, index}});
+    if (eat("::")) {
+      auto type = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec());
+      Expr cast{ExprKind::Cast, {begin, previous().range.end}, "::", {}, {base}};
+      cast.castType = std::move(type);
+      base = node(std::move(cast));
+    } else {
+      take();
+      const auto index = expression();
+      expect("]");
+      base = node({ExprKind::Subscript, {begin, previous().range.end},
+                   std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, index}});
+    }
   }
   return base;
 }
 
+std::optional<Statement> H2Parser::dialectStatement() {
+  if (!at("SET") || !at("SCHEMA", 1)) return {};
+  take();
+  take();
+  Statement statement;
+  statement.kind = StatementKind::UseSchema;
+  if (current().kind == TokenKind::String) {
+    auto schema = take();
+    if (schema.value.empty()) fail("H2 schema name must be nonempty");
+    statement.useSchema = NamePart{context_.ast.intern(schema.value), true, schema.range};
+  } else {
+    auto schema = referencedName(NameCompletionKind::Schema);
+    if (schema.size() != 1) fail("H2 SET SCHEMA expects an unqualified schema name");
+    statement.useSchema = schema.front();
+  }
+  return statement;
+}
+
+ExprId H2Parser::specializedValue() {
+  if (at("CURRENT_SCHEMA") && !at(".", 1)) {
+    const auto name = take();
+    if (eat("(")) expect(")");
+    return node({ExprKind::Call, {name.range.begin, previous().range.end}, "KEYWORD",
+                 {{context_.ast.intern("CURRENT_SCHEMA"), false, name.range}}, {}});
+  }
+  if ((at("NEXT") || at("CURRENT")) && at("VALUE", 1) && at("FOR", 2)) {
+    const auto next = at("NEXT");
+    const auto start = take().range.begin;
+    take();
+    take();
+    auto sequence = referencedName(NameCompletionKind::Sequence);
+    if (sequence.size() > 2) fail("H2 sequences allow at most one schema qualifier");
+    return node({ExprKind::SequenceValue, {start, previous().range.end},
+                 next ? "NEXT VALUE FOR" : "CURRENT VALUE FOR", std::move(sequence), {}});
+  }
+  if (context_.options.extension != SqlExtension::H2Oracle ||
+      (!at("SYSDATE") && !at("SYSTIMESTAMP")) || at(".", 1)) return 0;
+  const auto token = take();
+  const auto name = asciiUpper(token.value);
+  std::vector<ExprId> operands;
+  if (eat("(") && !eat(")")) {
+    if (name == "SYSDATE") fail("H2 SYSDATE does not accept arguments");
+    const auto origin = current().range.begin;
+    const bool negative = eat("-");
+    if (!negative) eat("+");
+    const auto precision = current();
+    int value = 0;
+    const auto last = precision.value.data() + precision.value.size();
+    const auto parsed = std::from_chars(precision.value.data(), last, value);
+    if (precision.kind != TokenKind::Number || parsed.ec != std::errc{} || parsed.ptr != last ||
+        value < 0 || value > 9 || (negative && value != 0))
+      fail("H2 SYSTIMESTAMP precision must be an integer from 0 through 9");
+    take();
+    operands.push_back(node({ExprKind::Number, {origin, precision.range.end}, std::to_string(value), {}, {}}));
+    expect(")");
+  }
+  return node({ExprKind::Call, {token.range.begin, previous().range.end},
+               {}, {{context_.ast.intern(name), false, token.range}}, std::move(operands)});
+}
+
+bool H2Parser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
+  if (context_.options.extension != SqlExtension::H2Oracle || !eat("MODIFY")) return false;
+  const bool grouped = eat("(");
+  if (!grouped) eat("COLUMN");
+  if (!grouped && (at("NOT", 1) || at("NULL", 1))) {
+    action.name = namePart();
+    if (eat("NOT")) {
+      expect("NULL");
+      action.kind = AlterKind::SetNotNull;
+    } else {
+      expect("NULL");
+      action.kind = AlterKind::DropNotNull;
+    }
+  } else {
+    action.kind = AlterKind::ModifyColumn;
+    action.column = columnSpec();
+    action.name = action.column->name;
+  }
+  if (grouped) expect(")");
+  return true;
+}
+
 void H2Parser::selectPrefix(SelectStatement &statement) {
   distinctOnClause(statement);
-  if (!eat("TOP")) return;
+  if (!at("TOP")) return;
+  if (restrictedH2Mode(context_.options.extension))
+    fail("TOP is unavailable in this H2 compatibility mode; use FETCH", DiagnosticCode::UnsupportedSyntax);
+  take();
   statement.limit.count = limitValue();
   statement.limit.syntax = LimitSyntax::Top;
 }
@@ -302,6 +395,8 @@ void H2Parser::pagination(SelectStatement &statement) {
   if (statement.limit.syntax == LimitSyntax::Top)
     fail("TOP cannot be combined with another row limit");
   if (at("LIMIT")) {
+    if (restrictedH2Mode(context_.options.extension))
+      fail("LIMIT is unavailable in this H2 compatibility mode; use FETCH", DiagnosticCode::UnsupportedSyntax);
     if (at("ALL", 1)) fail("H2 LIMIT requires a row count expression");
     limitOffset(statement, true, false);
     return;

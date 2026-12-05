@@ -386,6 +386,7 @@ struct ScriptContext::Impl {
     }
     if (mysql(dialect) && !ctx.separateMySqlSchema)
       out.schema = out.database;
+    if (dialect == Dialect::H2 && out.schema.empty()) out.schema = "PUBLIC";
     if (dialect == Dialect::Pinot) out.schema.clear();
     out.database = canonical(out.database);
     out.schema = canonical(out.schema);
@@ -432,6 +433,12 @@ struct ScriptContext::Impl {
          (mysql(dialect) || dialect == Dialect::SQLServer || dialect == Dialect::CouchbaseSql));
     if (kind == CatalogObjectKind::Index && mysql(dialect)) object.name = fold(std::move(object.name));
     return {kind, std::move(object), tableOwned ? canonical(parent) : std::string{}};
+  }
+  State h2SchemaState(const Key &object) const {
+    if (dialect != Dialect::H2) return State::Unknown;
+    const auto state = objects.find({CatalogObjectKind::Schema, {object.database, {}, object.schema}, {}});
+    if (state == objects.end()) return State::Unknown;
+    return state->second ? State::Present : State::Absent;
   }
   bool baseCurrent() const { return inherited && !pgEffectivePrincipalUnknown && base && base->current(); }
   bool baseMySqlAccountsCurrent() const { return inheritedMySqlAccounts && base && base->current(); }
@@ -1223,7 +1230,8 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
     return it->second.state == State::Present
                ? std::optional<TableDefinition>{it->second.table}
                : std::optional<TableDefinition>{};
-  if (d->cqlShadowsBase(key.schema) || d->couchbaseShadowsBase(key) || !d->baseCurrent()) return {};
+  if (d->h2SchemaState(key) != State::Unknown || d->cqlShadowsBase(key.schema) ||
+      d->couchbaseShadowsBase(key) || !d->baseCurrent()) return {};
   if (d->pgSchemaOrigins.empty()) return d->base->findTable(ctx, name);
   const auto physical = d->postgresPhysicalName(key, name);
   auto table = physical ? d->base->findTable(ctx, *physical) : std::nullopt;
@@ -1375,7 +1383,7 @@ bool ScriptContext::tableLookupComplete(
   if (d->dialect == Dialect::Pinot && d->pinotPhysicalState(key)) return true;
   if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state != State::Unknown;
-  if (d->cqlShadowsBase(key.schema) || d->couchbaseShadowsBase(key)) return true;
+  if (d->h2SchemaState(key) != State::Unknown || d->cqlShadowsBase(key.schema) || d->couchbaseShadowsBase(key)) return true;
   if (d->pgForeignImports.count({key.database, {}, key.schema})) return false;
   if (!d->pgSchemaOrigins.empty()) {
     const auto physical = d->postgresPhysicalName(key, name);
@@ -1427,6 +1435,20 @@ ScriptContext::postgresPathRelation(const NameResolutionContext &ctx, const std:
     if (consider(entry.name)) break;
   return {std::move(table), complete};
 }
+ScriptContext::H2SequenceBinding ScriptContext::findH2Sequence(
+    const NameResolutionContext &context, const std::vector<std::string> &name) const {
+  const auto key = d->objectKey(CatalogObjectKind::Sequence, context, name, {});
+  for (auto scope = d.get(); scope;) {
+    if (const auto entry = scope->objects.find(key); entry != scope->objects.end())
+      return entry->second ? H2SequenceBinding{entry->second->h2SequenceType} : H2SequenceBinding{{}, true};
+    if (scope->h2SchemaState(std::get<1>(key)) != State::Unknown)
+      return {{}, true};
+    const auto *parent = scope->inherited ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
+    scope = parent && parent->d->dialect == Dialect::H2 ? parent->d.get() : nullptr;
+  }
+  return {};
+}
+
 std::optional<bool> ScriptContext::cubridSerialPresence(
     const NameResolutionContext &context, const std::vector<std::string> &name) const {
   const auto key = d->objectKey(CatalogObjectKind::Sequence, context, name, {});
@@ -3100,6 +3122,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (d->dialect == Dialect::H2 && d->transactionStart && q.transactionEffect == TransactionEffect::ImplicitCommit)
+    d->finish();
   if (program.sourceExtension == SqlExtension::Babelfish) {
     if (q.sqlServerSet)
       if (const auto estimated = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::BabelfishShowplanAll)) {
@@ -3404,6 +3428,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     return d->vitessVSchema->observe(q, *this);
   }
   if (q.useSchema) {
+    if (d->dialect == Dialect::H2 && d->h2SchemaState(d->key(q.context, {*q.useSchema, ""})) == State::Absent)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "H2 schema was dropped earlier: " + *q.useSchema};
     if (d->dialect == Dialect::Cassandra && d->cqlKeyspaceState(*q.useSchema) == State::Absent)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                         "CQL keyspace was dropped earlier in this script: " + *q.useSchema};
@@ -3756,7 +3782,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         snapshot.reset();
     }
     const bool tracked = d->dialect == Dialect::PostgreSQL || d->dialect == Dialect::SQLite ||
-        d->dialect == Dialect::Netezza;
+        d->dialect == Dialect::Netezza || d->dialect == Dialect::H2;
     if (!tracked) {
       if (control.release == TransactionEndOption::Yes)
         invalidate();
@@ -3782,7 +3808,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (d->transactionStart) {
         d->rewind(*d->transactionStart, program.sourceExtension == SqlExtension::YugabyteDb);
         d->finish();
-      } else {
+      } else if (d->dialect != Dialect::H2) {
         invalidate();
       }
       if (control.chain == TransactionEndOption::Yes) d->begin();
@@ -3803,7 +3829,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       const auto found = std::find_if(d->savepoints.rbegin(), d->savepoints.rend(),
                                      [&](const auto &point) { return point.name == name; });
       if (found == d->savepoints.rend()) {
-        invalidate(); // The transaction may have started outside this script.
+        // H2 DDL is already committed even if the savepoint is session-local.
+        if (d->dialect != Dialect::H2) invalidate();
         break;
       }
       if (control.action == TransactionAction::RollbackTo) {
@@ -4382,11 +4409,54 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (standalone) d->finish();
     return error;
   }
+  if (d->dialect == Dialect::H2 && ddl.object == ObjectKind::Schema && !ddl.name.empty()) {
+    const auto schema = d->key(q.context, {ddl.name.back(), ""});
+    const auto current = d->h2SchemaState(schema);
+    const auto identity = d->objectKey(CatalogObjectKind::Schema, q.context, ddl.name, {});
+    const bool create = q.kind == StatementKind::Create;
+    if (create && current == State::Present) {
+      if (ddl.ifNotExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "H2 schema is already declared: " + ddl.name.back()};
+    }
+    if (create && ddl.ifNotExists && current == State::Unknown) return {};
+    if (q.kind == StatementKind::Drop && current == State::Absent) {
+      if (ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "H2 schema was already dropped: " + ddl.name.back()};
+    }
+    if (!create && q.kind != StatementKind::Drop) return {};
+    const auto owns = [&](const Key &object) {
+      return object.database == schema.database && object.schema == schema.schema;
+    };
+    if (!create && ddl.dropBehavior != DropBehavior::Cascade &&
+        (std::any_of(d->relations.begin(), d->relations.end(), [&](const auto &relation) {
+           return owns(relation.first) && relation.second.state == State::Present;
+         }) || std::any_of(d->objects.begin(), d->objects.end(), [&](const auto &object) {
+           return owns(std::get<1>(object.first)) && object.second.has_value();
+         })))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "H2 DROP SCHEMA requires an empty schema or CASCADE"};
+    const auto charge = sizeof(identity) + sizeof(CatalogObjectDefinition) + ddl.name.back().size() * 2;
+    if ((current == State::Unknown && d->objects.size() >= 1024) || charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "H2 schema catalog exceeds its budget"};
+    d->bytes += charge;
+    if (create) {
+      d->putObject(identity, CatalogObjectDefinition{CatalogObjectKind::Schema, schema.database, {}, ddl.name.back()});
+    } else {
+      for (auto &[name, relation] : d->relations)
+        if (owns(name)) relation = {State::Absent, {}};
+      for (auto &[name, object] : d->objects)
+        if (owns(std::get<1>(name))) object.reset();
+      d->putObject(identity, std::nullopt);
+    }
+    return {};
+  }
   if (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema) {
     if (d->dialect == Dialect::Db2) d->clearDeclarations();
     else invalidate();
     return {};
   }
+  if (d->dialect == Dialect::H2 && !ddl.name.empty() && d->h2SchemaState(d->key(q.context,
+      ddl.indexedTable.empty() ? ddl.name : ddl.indexedTable)) == State::Absent)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "H2 DDL targets a schema dropped earlier in this script"};
   if (d->dialect == Dialect::Cassandra && ddl.object == ObjectKind::Table &&
       !ddl.name.empty() && d->cqlKeyspaceState(d->key(q.context, ddl.name).schema) == State::Absent)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "CQL table belongs to a dropped keyspace"};
@@ -4469,6 +4539,31 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     const auto kind = ddl.object==ObjectKind::Index ?
         CatalogObjectKind::Index : CatalogObjectKind::Sequence;
     const bool mariaSequence = d->dialect == Dialect::MariaDB && ddl.object == ObjectKind::Sequence;
+    const bool h2Sequence = d->dialect == Dialect::H2 && ddl.object == ObjectKind::Sequence;
+    std::shared_ptr<const SqlType> h2SequenceType;
+    if (h2Sequence && q.kind == StatementKind::Create) {
+      SqlType type;
+      if (ddl.h2SequenceType) {
+        const auto &syntax = *ddl.h2SequenceType;
+        auto resolved = resolveDeclaredType(syntax, program.sourceProfile(), TypeUse::Declaration);
+        if (!resolved.error.empty())
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, syntax.origin, std::move(resolved.error)};
+        type = std::move(resolved.type);
+        if (type.arrayDimensions || (type.family != TypeFamily::Integer && type.family != TypeFamily::Floating &&
+              !((type.family == TypeFamily::Numeric || type.family == TypeFamily::Decimal) && type.scale.value_or(0) == 0)))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, syntax.origin, "H2 requires an integral sequence domain"};
+      } else if (program.sourceExtension == SqlExtension::H2Oracle) {
+        type.family = TypeFamily::Decimal;
+        type.precision = 19;
+        type.scale = 0;
+      } else {
+        type.family = TypeFamily::Integer;
+        type.bits = 64;
+        type.unsignedInteger = false;
+      }
+      type.nullability = Nullability::NotNull;
+      h2SequenceType = std::make_shared<const SqlType>(std::move(type));
+    }
     std::string detail = "script declaration";
     if (mariaSequence && (q.kind == StatementKind::Create || ddl.mariaDbSequenceType)) {
       const auto key = d->objectKey(kind, q.context, ddl.name, {});
@@ -4534,10 +4629,31 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if(d->objects.size()>=1024 || charge>8*1024*1024-d->bytes)
         return Diagnostic{DiagnosticCode::ResourceLimit,q.origin,"script object context budget exceeded"};
       d->bytes+=charge;
-      if(present)d->putObject(std::move(objectKey),CatalogObjectDefinition{kind,key.database,key.schema,name.empty()?std::string{}:name.back(),parent,detail,std::move(keys)});
-      else d->putObject(std::move(objectKey),std::nullopt);
+      if (present) {
+        CatalogObjectDefinition object{kind, key.database, key.schema, name.empty() ? std::string{} : name.back(),
+                                      parent, detail, std::move(keys)};
+        if (h2Sequence) {
+          object.schema = std::get<1>(objectKey).schema;
+          object.h2SequenceType = h2SequenceType;
+        }
+        d->putObject(std::move(objectKey), std::move(object));
+      } else d->putObject(std::move(objectKey), std::nullopt);
       return {};
     };
+    if (h2Sequence) {
+      const auto sequence = findH2Sequence(q.context, ddl.name);
+      if (q.kind == StatementKind::Create) {
+        if (ddl.ifNotExists && !sequence.dropped) return {};
+        if (sequence.type)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "H2 sequence is already declared"};
+      } else if (q.kind == StatementKind::Alter || q.kind == StatementKind::Drop) {
+        if (sequence.dropped) {
+          if (ddl.ifExists) return {};
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "H2 sequence is absent from the script catalog"};
+        }
+        if (q.kind == StatementKind::Alter) return {};
+      }
+    }
     if(q.kind==StatementKind::Create)return put(ddl.name,true);
     if (q.kind == StatementKind::Alter && ddl.cubridSerialOwner) {
       const auto &owner = *ddl.cubridSerialOwner;
@@ -4841,7 +4957,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
             program.sourceExtension == SqlExtension::Babelfish || program.sourceExtension == SqlExtension::SapIq ||
             program.sourceExtension == SqlExtension::AuroraDsql || program.sourceExtension == SqlExtension::MariaDbOracle ||
             program.sourceExtension == SqlExtension::EdbAdvancedServer || program.sourceExtension == SqlExtension::MySqlNdb ||
-            isDb2ForI(program.sourceExtension))
+            isDb2ForI(program.sourceExtension) || d->dialect == Dialect::H2)
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {
@@ -5414,7 +5530,7 @@ std::optional<Diagnostic> applyTableAlterations(
       profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish ||
       profile.extension == SqlExtension::SapIq || profile.extension == SqlExtension::AuroraDsql ||
       profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::EdbAdvancedServer ||
-      profile.extension == SqlExtension::MySqlNdb
+      profile.extension == SqlExtension::MySqlNdb || dialect == Dialect::H2
           ? profile : DialectProfile{dialect};
   if (profile.extension == SqlExtension::AuroraDsql) {
     if (auto error = applyAuroraDsqlTableChanges(table, ddl)) return error;

@@ -80,6 +80,7 @@
 | 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 补 COPY、SELECT INTO、查询时间旅行、平台函数及云端验收。 |
 | 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词、数据库链接和版本化层级查询。脚本分析记录三项 Redwood 设置及其事务作用域。 | 补类型与过程的同义词绑定、SPL、ROWID 及实库验收。 |
 | 61 | MySQL NDB Cluster | 独立 mysql-ndb 配置。分析显式 NDB 表的表／列注释选项、分区键、索引、缺省值、自动增长和外键操作。 | 继续补表空间和磁盘存储、原生集群元数据及多表重命名。 |
+| 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema 和 DDL 隐式提交。 | 补 MERGE 分支语法、基于连接的自动选择、会话级 SET MODE 和其他兼容模式。 |
 
 ## 待接入的 SQL 前端
 
@@ -135,6 +136,7 @@
 | 已接入本地编译 | Microsoft Fabric Warehouse | 支持第 59 项范围。通过官网语法和本地 SQL 夹具验收。云端执行、工作区和驱动仍待验收。 |
 | 已接入本地编译 | EDB Postgres Advanced Server | 支持第 60 项范围。使用 EDB 参考与本地回归验收，待商业实例验证。 |
 | 已接入本地编译 | MySQL NDB Cluster | 第 61 项的 100 条用例通过 NDB 8.4.11 原生对照，覆盖脚本内引擎切换、独立索引、表改名和分区选择。 |
+| 已接入本地编译 | H2 2.x Oracle / STRICT | 第 62 项的 Regular、Oracle、STRICT 新增用例均已在 H2 2.5.252 对照。桌面连接的模式映射仍待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -250,7 +252,9 @@
 | HighGo PG | 6 | PostgreSQL 查询、RETURNING、冲突更新、会话设置和方言边界 |
 | HighGo MySQL | 18 | USE schema、标识符、建表与索引版本、写入及目录绑定 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
-| H2 | 84 | 查询、行函数、类型化表、`MERGE` |
+| H2 Regular | 99 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
+| H2 Oracle 模式 | 98 | 标识符、字面量、DATE、NUMBER、空字符串、时间函数、序列、部分 MODIFY COLUMN、schema 与事务上下文 |
+| H2 STRICT 模式 | 25 | 禁用兼容式分页、MINUS、空 IN 和旧自增语法，保留 FETCH、标准序列和事务上下文 |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
@@ -643,3 +647,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · MySQL NDB Cluster（`mysql-ndb` / `ndbcluster`）首批 60 条用例通过隔离的 8.4.11 原生服务器对照。AST 保留索引前缀和 COMMENT 原文，IR 记录生效的存储选项、整列索引及已弃用的非 KEY 分区。原生实例默认引擎为 InnoDB。`SET DEFAULT` 可写入外键定义，实际父键的更新和删除仍由服务器拒绝。全库 12,061 条。 [NDB 语法差异](https://dev.mysql.com/doc/refman/8.4/en/mysql-cluster-limitations-syntax.html) · [注释选项](https://dev.mysql.com/doc/refman/8.4/en/create-table-ndb-comment-options.html) · [索引差异](https://dev.mysql.com/doc/refman/8.4/en/mysql-cluster-limitations-unsupported.html)
 
 - 2026-12-06 · MySQL NDB Cluster 新增 40 条脚本用例，全部通过 NDB 8.4.11 原生对照。脚本目录跟随 `ALTER TABLE … ENGINE`、`CREATE TABLE … LIKE` 和单表改名，绑定独立索引与 `ALTER TABLE`，在已知 NDB 表上诊断显式分区选择。列属性和前缀来自定义，缺少引擎信息时沿用 MySQL 基础规则。全库 12,101 条。 [SQL 语法差异](https://dev.mysql.com/doc/refman/8.4/en/mysql-cluster-limitations-syntax.html)
+
+- 2026-12-06 · H2 2.x 新增 `h2-oracle`、`h2-strict`，补齐 Regular 的相关基础语法。138 条新增用例通过 H2 2.5.252 原生对照。AST 保留字面量和类型的原始写法，IR 区分 Oracle 模式的空字符串、`DATE` 列类型、时间函数及序列值。脚本目录支持 `SET SCHEMA`、DROP SCHEMA 和 DDL 隐式提交。全库 12,239 条。 [兼容模式](https://h2database.com/html/features.html#compatibility) · [H2 命令](https://h2database.com/html/commands.html)

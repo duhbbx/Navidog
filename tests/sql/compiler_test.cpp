@@ -2434,6 +2434,77 @@ void edbHierarchicalQueryModel() {
   CHECK(ordinaryLevel.kind == ExprKind::Name && ordinaryLevel.binding && ordinaryLevel.binding->column == 2);
   CHECK(!compile(dialect, sql, {}, &catalog)->ok());
 }
+void h2CompatibilityModel() {
+  constexpr auto dialect = Dialect::H2;
+  constexpr DialectProfile oracle{dialect, SqlExtension::H2Oracle};
+  constexpr DialectProfile strict{dialect, SqlExtension::H2Strict};
+  CHECK(parseDialectProfile("h2-oracle") == oracle && parseDialectProfile("h2-strict") == strict);
+  CHECK(analysisOnlyProfile(oracle) && analysisOnlyProfile(strict));
+  LanguageOptions options;
+  options.extension = oracle.extension;
+  const auto result = compile(dialect,
+      "CREATE TABLE item (d DATE, title VARCHAR2(20 BYTE), payload RAW(24), price NUMBER);"
+      "SELECT d, title, payload, price FROM item;"
+      "SELECT '', U&'\\+01F600', X'00 ff', 0x80000000, 0x8000000000000000, DATE '2026-06-05', "
+      "'name'||NULL, SYSDATE, SYSTIMESTAMP(4), HEXTORAW('6162'), CAST('' AS CHAR(10)) FROM DUAL;"
+      "CREATE SEQUENCE s AS SMALLINT; SELECT NEXT VALUE FOR PUBLIC.s, s.NEXTVAL;"
+      "CREATE SEQUENCE ds; SELECT ds.NEXTVAL FROM DUAL;", options);
+  success(*result);
+  const auto query = [&](std::size_t i) -> const auto & {
+    return result->model.at(result->model.roots.at(i) - 1);
+  };
+  const auto expr = [&](std::size_t i, std::size_t column) -> const auto & {
+    return query(i).expressions.at(query(i).projections.at(column).expression);
+  };
+  const auto type = [&](std::size_t i, std::size_t column) -> const auto & {
+    return result->model.types.get(expr(i, column).sqlType);
+  };
+  CHECK(type(1, 0).family == TypeFamily::Timestamp && type(1, 0).precision == 0);
+  CHECK(type(1, 1).family == TypeFamily::VarCharacter && type(1, 1).length == 20 &&
+        type(1, 1).lengthUnit == LengthUnit::Utf16CodeUnits);
+  CHECK(type(1, 2).family == TypeFamily::VarBinary && type(1, 2).length == 24);
+  CHECK(type(1, 3).family == TypeFamily::Floating && type(1, 3).precision == 40);
+  CHECK(result->ast.expression(result->statements.at(2).projections.front().expression).kind == ExprKind::String);
+  CHECK(expr(2, 0).kind == ExprKind::Null && type(2, 0).family == TypeFamily::Null);
+  CHECK(result->source.slice(expr(2, 0).origin) == "''");
+  CHECK(expr(2, 1).value == "😀" && type(2, 1).length == 2);
+  CHECK(expr(2, 2).kind == ExprKind::BinaryLiteral && expr(2, 2).value == "00FF");
+  CHECK(type(2, 3).family == TypeFamily::Integer && type(2, 3).bits == 64);
+  CHECK(type(2, 4).family == TypeFamily::Numeric && type(2, 4).scale == 0);
+  CHECK(type(2, 5).family == TypeFamily::Date);
+  CHECK(type(2, 6).nullability == Nullability::NotNull && type(2, 6).length == 4);
+  CHECK(type(2, 7).family == TypeFamily::Timestamp && type(2, 7).precision == 0 &&
+        type(2, 7).timeZone == TimeZoneKind::Without);
+  CHECK(type(2, 8).family == TypeFamily::Timestamp && type(2, 8).precision == 4 &&
+        type(2, 8).timeZone == TimeZoneKind::With);
+  CHECK(type(2, 9).family == TypeFamily::VarBinary && type(2, 9).length == 2);
+  CHECK(type(2, 10).nullability == Nullability::Nullable);
+  CHECK(query(2).tables.front().definition->columns.empty());
+  CHECK(expr(4, 0).kind == ExprKind::SequenceValue && expr(4, 1).kind == ExprKind::SequenceValue);
+  CHECK(type(4, 0).bits == 16 && type(4, 1).bits == 16);
+  CHECK(type(6, 0).family == TypeFamily::Decimal && type(6, 0).precision == 19);
+  const auto regular = compile(dialect, "SELECT '', CAST('2026-06-05' AS DATE), NULL IN ();");
+  success(*regular);
+  CHECK(projection(*regular).kind == ExprKind::String);
+  CHECK(regular->model.types.get(projection(*regular, 1).sqlType).family == TypeFamily::Date);
+  CHECK(regular->model.types.get(projection(*regular, 2).sqlType).nullability == Nullability::NotNull);
+
+  const auto session = compile(dialect,
+      "CREATE SCHEMA studio; BEGIN; SET SCHEMA studio; CREATE TABLE item(label VARCHAR2(20)); "
+      "ROLLBACK; CREATE SEQUENCE ids AS SMALLINT; SELECT item.label, ids.NEXTVAL, CURRENT_SCHEMA FROM item;",
+      options);
+  success(*session);
+  const auto selected = [&](std::size_t i) -> const auto & {
+    return session->model.at(session->model.roots.at(i) - 1);
+  };
+  CHECK(selected(0).transactionEffect == TransactionEffect::ImplicitCommit);
+  CHECK(selected(2).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(selected(3).transactionEffect == TransactionEffect::ImplicitCommit);
+  CHECK(selected(6).context.schema == "STUDIO");
+  CHECK(selected(6).tables.front().definition->schema == "STUDIO");
+  const auto &sequence = selected(6).expressions.at(selected(6).projections.at(1).expression);
+  CHECK(sequence.kind == ExprKind::SequenceValue && session->model.types.get(sequence.sqlType).bits == 16);
+}
 void mysqlNdbStorageModel() {
   constexpr auto dialect = Dialect::MySQL;
   constexpr DialectProfile profile{dialect, SqlExtension::MySqlNdb};
@@ -12635,6 +12706,7 @@ int main() {
       {"EDB exponent range, identifier and routine parameters remain bound", edbLexicalRoutineModel},
       {"EDB binds transactional synonyms and redacts database link credentials", edbSynonymAndDatabaseLinkModel},
       {"EDB binds hierarchy parent, root and level expressions within each query", edbHierarchicalQueryModel},
+      {"H2 compatibility modes preserve literal, temporal and sequence semantics", h2CompatibilityModel},
       {"MySQL NDB binds engine options and distinguishes physical index prefixes", mysqlNdbStorageModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},

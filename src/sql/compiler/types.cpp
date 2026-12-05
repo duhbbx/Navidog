@@ -1094,6 +1094,68 @@ std::optional<TypeResolution> mariaDbOracleType(
   return {};
 }
 
+std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string>> &syntax,
+                                     DialectProfile profile, TypeUse use) {
+  if (syntax.name.size() != 1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) return {};
+  const bool oracle = profile.extension == SqlExtension::H2Oracle;
+  const auto original = upper(syntax.name.front());
+  if (restrictedH2Mode(profile.extension) && (original == "SERIAL" || original == "BIGSERIAL" || original == "IDENTITY"))
+    return TypeResolution{{}, "legacy identity types are unavailable in this H2 mode"};
+  if (original == "DATE") {
+    if (!syntax.arguments.empty())
+      return TypeResolution{{}, "H2 DATE does not accept type arguments"};
+    if (!oracle || use == TypeUse::Literal) return {};
+    auto canonical = syntax;
+    canonical.name.front() = "TIMESTAMP";
+    canonical.arguments = {{TokenKind::Number, "0"}};
+    return resolveDeclaredType(canonical, Dialect::H2, use);
+  }
+  if (original == "DECFLOAT" || (original == "NUMBER" && syntax.arguments.empty())) {
+    const auto precision = syntax.arguments.empty() ? std::optional<int>{40} : integer(syntax.arguments.front().value);
+    if (syntax.arguments.size() > 1 || !precision || *precision < 1 || *precision > 100000)
+      return TypeResolution{{}, "H2 DECFLOAT precision must be between 1 and 100000"};
+    auto result = resolveDeclaredType(syntax, Dialect::H2, use);
+    if (!result.error.empty()) return result;
+    auto &type = result.type;
+    type.opaqueName.clear();
+    type.opaqueArguments.clear();
+    type.family = TypeFamily::Floating;
+    type.flavor = "decfloat";
+    type.precision = *precision;
+    return result;
+  }
+  auto canonical = syntax;
+  if (original == "NUMBER") canonical.name.front() = "NUMERIC";
+  else if (original == "SERIAL" || original == "BIGSERIAL" || original == "IDENTITY")
+    canonical.name.front() = original == "SERIAL" ? "INTEGER" : "BIGINT";
+  else if (original == "VARCHAR2") canonical.name.front() = "VARCHAR";
+  else if (original == "NVARCHAR2") canonical.name.front() = "NVARCHAR";
+  else if (original == "RAW") canonical.name.front() = "VARBINARY";
+  else if (original == "LONG") {
+    const bool raw = canonical.modifiers == std::vector<std::string>{"RAW"};
+    canonical.name.front() = raw ? "VARBINARY" : "BIGINT";
+    if (raw) canonical.modifiers.clear();
+  } else if (original == "BINARY_FLOAT" || original == "BINARY_DOUBLE") {
+    if (!oracle) return TypeResolution{{}, "this binary floating type requires H2 Oracle mode"};
+    canonical.name.front() = original == "BINARY_FLOAT" ? "REAL" : "DOUBLE";
+  }
+  if (syntax.lengthSemantics) {
+    const bool character = original == "CHAR" || original == "CHARACTER" || original == "VARCHAR" ||
+        original == "VARCHAR2" || original == "NCHAR" || original == "NVARCHAR" || original == "NVARCHAR2";
+    if (!oracle || !character)
+      return TypeResolution{{}, "H2 Oracle length semantics apply only to character types"};
+    canonical.lengthSemantics.reset();
+  }
+  if (canonical.name != syntax.name || syntax.lengthSemantics) {
+    auto result = resolveDeclaredType(canonical, Dialect::H2, use);
+    if (!result.type.length && (result.type.family == TypeFamily::VarCharacter ||
+                               result.type.family == TypeFamily::VarBinary))
+      result.type.length = 1000000000;
+    return result;
+  }
+  return {};
+}
+
 std::optional<TypeResolution> edbType(const BasicTypeSpec<std::vector<std::string>> &syntax, TypeUse use) {
   if (syntax.name.size() != 1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) return {};
   const auto original = upper(syntax.name.front());
@@ -1137,6 +1199,8 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
                                    DialectProfile profile, TypeUse use) {
   if (profile.extension == SqlExtension::EdbAdvancedServer)
     if (auto type = edbType(syntax, use)) return *type;
+  if (profile.dialect == Dialect::H2)
+    if (auto type = h2Type(syntax, profile, use)) return *type;
   if (profile.dialect == Dialect::MariaDB)
     if (auto type = mariaDbOracleType(syntax, profile.extension == SqlExtension::MariaDbOracle, use)) return *type;
   if (profile.extension == SqlExtension::Babelfish && !syntax.name.empty() &&

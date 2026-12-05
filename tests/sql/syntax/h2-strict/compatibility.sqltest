@@ -1,0 +1,83 @@
+case strict-top-unsupported unsupported <<SQL
+SELECT TOP 1 42;
+SQL
+case strict-limit-unsupported unsupported <<SQL
+SELECT 42 LIMIT 1;
+SQL
+case strict-fetch-and-offset valid <<SQL
+SELECT 1 OFFSET 0 ROWS FETCH NEXT 1 ROW ONLY;
+SQL
+case strict-offset-without-rows-keyword valid <<SQL
+SELECT 1 OFFSET 1;
+SQL
+case strict-minus-unsupported unsupported <<SQL
+SELECT 1 MINUS SELECT 2;
+SQL
+case strict-except-valid valid <<SQL
+SELECT 1 EXCEPT SELECT 2;
+SQL
+case strict-union-all-valid valid <<SQL
+SELECT 1 UNION ALL SELECT 2;
+SQL
+case strict-empty-in-unsupported syntax-error ExpectedToken <<SQL
+SELECT 1 WHERE NULL IN ();
+SQL
+case strict-empty-not-in-unsupported syntax-error ExpectedToken <<SQL
+SELECT 1 WHERE NULL NOT IN ();
+SQL
+case strict-nonempty-in-valid valid <<SQL
+SELECT 1 WHERE 2 IN (1,2);
+SQL
+case strict-auto-increment-unsupported unsupported <<SQL
+CREATE TABLE t (id INTEGER AUTO_INCREMENT PRIMARY KEY);
+SQL
+case strict-small-serial-alias-unsupported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id SERIAL PRIMARY KEY);
+SQL
+case strict-bigserial-alias-unsupported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id BIGSERIAL PRIMARY KEY);
+SQL
+case strict-identity-type-unsupported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id IDENTITY PRIMARY KEY);
+SQL
+case strict-standard-identity-valid valid <<SQL
+CREATE TABLE t (id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
+SQL
+case strict-empty-string-remains-text valid <<SQL
+SELECT '' IS NOT NULL, N'' IS NOT NULL, $$$$ IS NOT NULL, X'' IS NOT NULL;
+SQL
+case strict-varchar2-remains-a-compatible-type valid <<SQL
+SELECT CAST('a' AS VARCHAR2(20));
+SQL
+case strict-varchar2-length-qualifier-unavailable syntax-error ExpectedToken <<SQL
+SELECT CAST('a' AS VARCHAR2(20 CHAR));
+SQL
+case strict-h2-date-remains-ansi-date valid <<SQL
+SELECT DATE '2026-06-05', CAST('2026-06-05' AS DATE);
+SQL
+case strict-sequence-sql-standard script-valid <<SQL
+CREATE SEQUENCE ss AS BIGINT START WITH 20 NO CACHE;
+SELECT NEXT VALUE FOR ss, CURRENT VALUE FOR ss;
+SQL
+case strict-unicode-string-supported valid <<SQL
+SELECT U&'!6587' UESCAPE '!';
+SQL
+case strict-line-comment-ends-the-text-continuation syntax-error <<SQL
+SELECT 'first' -- segments of one literal
+       'second';
+SQL
+case strict-accepts-hexadecimal-numeric-literal valid <<SQL
+SELECT 0xFFFFFFFF;
+SQL
+case strict-ddl-implicitly-commits script-valid <<SQL
+BEGIN WORK;
+CREATE TABLE ledger (id INTEGER);
+ROLLBACK;
+SELECT id FROM ledger;
+SQL
+case strict-session-schema-selects-local-sequence script-valid <<SQL
+CREATE SCHEMA studio;
+SET SCHEMA studio;
+CREATE SEQUENCE x AS SMALLINT;
+SELECT NEXT VALUE FOR x;
+SQL

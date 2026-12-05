@@ -142,7 +142,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, EdbAdvancedServer, MySqlNdb, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, EdbAdvancedServer, MySqlNdb, H2Oracle, H2Strict, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -155,6 +155,9 @@ constexpr bool isFireboltFamily(SqlExtension extension) {
 }
 constexpr bool isDb2ForI(SqlExtension extension) {
   return extension == SqlExtension::Db2ForI || extension == SqlExtension::Db2ForISystem;
+}
+constexpr bool restrictedH2Mode(SqlExtension extension) {
+  return extension == SqlExtension::H2Oracle || extension == SqlExtension::H2Strict;
 }
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -237,7 +240,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Db2ForZos ||
          profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::FabricWarehouse ||
          profile.extension == SqlExtension::EdbAdvancedServer || profile.extension == SqlExtension::MySqlNdb ||
-         profile.dialect == Dialect::CouchbaseSql ||
+         restrictedH2Mode(profile.extension) || profile.dialect == Dialect::CouchbaseSql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -4923,6 +4926,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicTimesTenTable<Name>> timesTenTable;
   std::optional<BasicVoltTable<Name>> voltDbTable;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
+  std::shared_ptr<const BasicTypeSpec<Qualified>> h2SequenceType = {};
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
 using ModelDdl = BasicDdl<std::string, std::vector<std::string>>;
@@ -5649,6 +5653,7 @@ struct CatalogObjectDefinition {
   std::shared_ptr<const OracleDatabaseLinkState> oracleDatabaseLinkState = {};
   std::shared_ptr<const PostgresTypeDefinition> postgresType = {};
   std::shared_ptr<const TableDefinition> sqlServerTableType = {};
+  std::shared_ptr<const SqlType> h2SequenceType = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot

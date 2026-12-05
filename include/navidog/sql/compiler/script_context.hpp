@@ -40,6 +40,11 @@ public:
   void endPinotRequest();
   std::optional<bool> cubridSerialPresence(const NameResolutionContext &,
                                           const std::vector<std::string> &) const;
+  struct H2SequenceBinding {
+    std::shared_ptr<const SqlType> type;
+    bool dropped = false;
+  };
+  H2SequenceBinding findH2Sequence(const NameResolutionContext &, const std::vector<std::string> &) const;
   bool sqlAnywhereVariableWasDropped(const NameResolutionContext &,
                                      const std::vector<std::string> &) const;
   void applyLanguageOptions(LanguageOptions &) const;

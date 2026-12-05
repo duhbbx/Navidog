@@ -118,6 +118,7 @@ public:
     const bool flink = c.dialect == Dialect::Flink;
     const bool cql = c.dialect == Dialect::Cassandra;
     const bool monetDb = c.dialect == Dialect::MonetDb;
+    const bool h2 = c.dialect == Dialect::H2;
     const bool ydb = c.dialect == Dialect::Ydb;
     const bool crate = c.options.extension == SqlExtension::CrateDb;
     const bool firebolt = isFireboltFamily(c.options.extension);
@@ -226,7 +227,7 @@ public:
       }
       if ((s.compare(i, 2, "--") == 0 &&
            (!mysql || i + 2 == s.size() || space(s[i + 2]))) ||
-          ((mysql || google) && s[i] == '#') || ((drill || sqlAnywhere) && s.compare(i, 2, "//") == 0)) {
+          ((mysql || google) && s[i] == '#') || ((drill || sqlAnywhere || h2) && s.compare(i, 2, "//") == 0)) {
         while (i < s.size() && s[i] != '\r' && s[i] != '\n')
           ++i;
         if (ydb && c.tokens.empty() && s.compare(start, i - start, "--!ansi_lexer") == 0)
@@ -257,7 +258,7 @@ public:
         i += 2;
         std::size_t depth = 1;
         while (i < s.size() && depth) {
-          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || spark || sqlAnywhere)) {
+          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || spark || sqlAnywhere || h2)) {
             ++depth;
             i += 2;
           } else if (s.compare(i, 2, "*/") == 0) {
@@ -279,7 +280,7 @@ public:
         emit(TokenKind::Parameter, start);
         continue;
       }
-      if (s[i] == '$' && (pg || ((snowflake || databend) && s.compare(i, 2, "$$") == 0))) {
+      if (s[i] == '$' && (pg || ((h2 || snowflake || databend) && s.compare(i, 2, "$$") == 0))) {
         if (i + 1 < s.size() && digit(s[i + 1])) {
           i += 2;
           while (i < s.size() && digit(s[i]))
@@ -328,6 +329,11 @@ public:
         }
         continue;
       }
+      if (h2 && (s[i] == 'u' || s[i] == 'U') && i + 2 < s.size() && s[i + 1] == '&' &&
+          (s[i + 2] == '\'' || s[i + 2] == '"')) {
+        h2UnicodeQuoted(start);
+        continue;
+      }
       if (monetDb && i + 1 < s.size() && s[i + 1] == '\'') {
         const auto prefix = s[i];
         if (prefix == 'e' || prefix == 'E' || prefix == 'r' || prefix == 'R') {
@@ -354,7 +360,7 @@ public:
         }
       }
       if ((pg && (s[i] == 'e' || s[i] == 'E')) ||
-          ((mssql || sqlAnywhere) && (s[i] == 'n' || s[i] == 'N'))) {
+          ((mssql || sqlAnywhere || h2) && (s[i] == 'n' || s[i] == 'N'))) {
         if (i + 1 < s.size() && s[i + 1] == '\'') {
           const bool escapes = pg;
           ++i;
@@ -574,7 +580,7 @@ public:
           continue;
         }
       }
-      if ((sqlite || c.dialect == Dialect::Trino) && (s[i] == 'x' || s[i] == 'X') && i + 1 < s.size() && s[i+1] == '\'') {
+      if ((sqlite || h2 || c.dialect == Dialect::Trino) && (s[i] == 'x' || s[i] == 'X') && i + 1 < s.size() && s[i+1] == '\'') {
         const auto end = s.find('\'', i + 2);
         if (end == std::string::npos) {
           i = s.size();
@@ -585,13 +591,13 @@ public:
         }
         continue;
       }
-      if (google && googleSqlHexIntegerPrefix(std::string_view(s).substr(i))) {
+      if ((google || h2) && googleSqlHexIntegerPrefix(std::string_view(s).substr(i))) {
         i += 2;
         const auto firstDigit = i;
-        while (i < s.size() && (digit(s[i]) || (s[i] >= 'a' && s[i] <= 'f') ||
-                               (s[i] >= 'A' && s[i] <= 'F'))) {
+        while (i < s.size() && cqlHex(s[i])) {
           if ((i & 4095u) == 0) checkStop(c);
           ++i;
+          if (h2 && i + 1 < s.size() && s[i] == '_' && cqlHex(s[i + 1])) ++i;
         }
         if (i == firstDigit || (i < s.size() && word(s[i]))) {
           while (i < s.size() && word(s[i])) {
@@ -599,6 +605,10 @@ public:
             ++i;
           }
           error(start, "expected a hexadecimal integer followed by a token separator");
+        } else if (h2) {
+          auto value = s.substr(start, i - start);
+          value.erase(std::remove(value.begin(), value.end(), '_'), value.end());
+          emit(TokenKind::Number, start, std::move(value));
         } else {
           emit(TokenKind::Number, start);
         }
@@ -1330,12 +1340,72 @@ private:
     }
     emit(TokenKind::BinaryLiteral, start, asciiUpper(digits));
   }
+  std::size_t h2TriviaEnd(std::size_t position, bool continuingText = false) {
+    while (position < s.size()) {
+      if ((position & 4095u) == 0) checkStop(c);
+      if (space(s[position])) {
+        ++position;
+      } else if ((!continuingText && s.compare(position, 2, "--") == 0) ||
+                 s.compare(position, 2, "//") == 0) {
+        position = s.find_first_of("\r\n", position + 2);
+        if (position == std::string::npos) return s.size();
+      } else if (s.compare(position, 2, "/*") == 0) {
+        position += 2;
+        std::size_t depth = 1;
+        while (position < s.size() && depth) {
+          if ((position & 4095u) == 0) checkStop(c);
+          if (s.compare(position, 2, "/*") == 0) {
+            ++depth;
+            position += 2;
+          } else if (s.compare(position, 2, "*/") == 0) {
+            --depth;
+            position += 2;
+          } else ++position;
+        }
+      } else break;
+    }
+    return position;
+  }
+
+  void h2UnicodeQuoted(std::size_t start) {
+    i += 2;
+    const auto delimiter = s[i];
+    const auto previousCount = c.tokens.size();
+    quoted(start, delimiter, delimiter == '\'' ? TokenKind::String : TokenKind::Identifier, false);
+    if (c.tokens.size() == previousCount) return;
+    auto token = std::move(c.tokens.back());
+    c.tokens.pop_back();
+    std::string escape = "\\";
+    const auto tail = h2TriviaEnd(i);
+    if (tail + 7 <= s.size() && asciiUpper(s.substr(tail, 7)) == "UESCAPE" &&
+        (tail + 7 == s.size() || !word(s[tail + 7]))) {
+      i = h2TriviaEnd(tail + 7);
+      if (i == s.size() || s[i] != '\'') {
+        error(start, "H2 UESCAPE requires a character literal");
+        return;
+      }
+      quoted(i, '\'', TokenKind::String, false);
+      if (c.tokens.size() == previousCount) return;
+      escape = std::move(c.tokens.back().value);
+      c.tokens.pop_back();
+      if (escape.empty() || utf8CharacterBytes(escape, false) != escape.size() || space(escape.front()) ||
+          std::string_view(R"(0123456789abcdefABCDEF+'")").find(escape) != std::string_view::npos) {
+        error(start, "invalid H2 Unicode escape character");
+        return;
+      }
+    }
+    auto text = decodeH2UnicodeQuote(token.value, escape, c);
+    if (!text) error(start, "invalid H2 Unicode quoted literal");
+    else emit(token.kind, start, std::move(*text));
+  }
+
   void quoted(std::size_t start, char close, TokenKind kind, bool escapes) {
     const auto opening = i++;
     const bool databendString = c.dialect == Dialect::Databend && kind == TokenKind::String;
     const bool postgresString = pg && (usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension) ||
         c.options.extension == SqlExtension::Yellowbrick) && close == '\'' &&
         kind == TokenKind::String;
+    const bool h2String = c.dialect == Dialect::H2 && close == '\'' && kind == TokenKind::String;
     const bool firebirdString = c.dialect == Dialect::Firebird && close == '\'' && kind == TokenKind::String;
     const bool monetDbString = c.dialect == Dialect::MonetDb && close == '\'' && kind == TokenKind::String;
     const bool ydb = c.dialect == Dialect::Ydb;
@@ -1378,6 +1448,13 @@ private:
               }
               decoded.remove_prefix(bytes);
             }
+          }
+        }
+        if (h2String) {
+          const auto next = h2TriviaEnd(i, true);
+          if (next < s.size() && s[next] == '\'') {
+            i = next + 1;
+            continue;
           }
         }
         if (firebirdString) {

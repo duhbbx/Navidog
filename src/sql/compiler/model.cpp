@@ -561,7 +561,10 @@ public:
       c.report(DiagnosticCode::InvalidQueryShape, m.db2Schema->origin,
                "SET SCHEMA DEFAULT selects the IBM i library list");
     m.postgresSearchPath = s.postgresSearchPath;
-    if (s.useSchema) m.useSchema = identifier(c, *s.useSchema);
+    if (s.useSchema) {
+      m.useSchema = identifier(c, *s.useSchema);
+      if (c.dialect == Dialect::H2) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    }
     if (s.vitessTarget) m.vitessTarget = lowerVitessTarget(c, *s.vitessTarget);
     if (s.vitessVSchema) {
       m.vitessVSchema = lowerVitessVSchema(c, *s.vitessVSchema);
@@ -843,7 +846,7 @@ public:
     if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 || c.dialect == Dialect::Trino ||
          c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Firebird || c.dialect == Dialect::Drill ||
          c.dialect == Dialect::Cassandra || c.dialect == Dialect::Pinot || c.dialect == Dialect::SqlAnywhere ||
-         names.separateMySqlSchema || c.options.extension == SqlExtension::Vitess) &&
+         c.dialect == Dialect::H2 || names.separateMySqlSchema || c.options.extension == SqlExtension::Vitess) &&
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
@@ -1273,7 +1276,8 @@ public:
         checkStop(c);
       const auto &e = c.ast.expression(id);
       ModelExpression out;
-      out.kind = e.kind;
+      out.kind = c.options.extension == SqlExtension::H2Oracle && e.kind == ExprKind::String && e.value.empty()
+          ? ExprKind::Null : e.kind;
       if (e.kind == ExprKind::MySqlUserVariableAssignment) {
         const auto &assigned = c.ast.expression(e.operands.front());
         if (assigned.kind == ExprKind::Row)
@@ -1332,6 +1336,33 @@ public:
       }
       for (const auto &part : e.name)
         out.nameQuoted.push_back(part.quoted);
+      if (c.dialect == Dialect::H2) {
+        const bool explicitSequence = out.kind == ExprKind::SequenceValue;
+        const bool qualifiedSequence = c.options.extension == SqlExtension::H2Oracle &&
+            out.kind == ExprKind::Name && out.name.size() >= 2 && out.name.size() <= 3 &&
+            !out.nameQuoted.back() && (out.name.back() == "NEXTVAL" || out.name.back() == "CURRVAL");
+        if (explicitSequence || qualifiedSequence)
+          if (const auto *script = dynamic_cast<const ScriptContext *>(catalog)) {
+            auto name = out.name;
+            if (qualifiedSequence) name.pop_back();
+            const auto sequence = script->findH2Sequence(names, name);
+            if (sequence.type) {
+              if (qualifiedSequence) {
+                out.value = std::move(out.name.back());
+                out.name.pop_back();
+                out.nameQuoted.pop_back();
+                out.kind = ExprKind::SequenceValue;
+              }
+              try {
+                out.sqlType = c.model.types.intern(*sequence.type, c.options.limits.types);
+              } catch (const std::length_error &error) {
+                limit(error.what());
+              }
+            } else if (explicitSequence && sequence.dropped) {
+              c.report(DiagnosticCode::InvalidQueryShape, out.origin, "H2 sequence is absent from the script catalog");
+            }
+          }
+      }
       if (c.dialect == Dialect::SQLServer && e.kind == ExprKind::String) {
         const auto raw = c.source.slice(e.range);
         out.unicodeString =
@@ -2444,6 +2475,10 @@ public:
           definition->name = "dual";
           definition->columns.push_back({"dummy", ValueType::String});
         }
+        if (!definition && c.dialect == Dialect::H2 && out.name.size() == 1 && out.name.front() == "DUAL") {
+          definition.emplace();
+          definition->name = "DUAL";
+        }
         if (!definition && c.options.extension == SqlExtension::Dameng &&
             out.name.size() == 1 && out.name.front() == "DUAL") {
           // DM8 exposes DUAL as an unqualified system synonym. A visible
@@ -3010,7 +3045,7 @@ public:
         m.transactionEffect = ddl.sqlAnywhereTemporaryTable &&
             ddl.sqlAnywhereTemporaryTable->scope == SqlAnywhereTemporaryScope::DeclaredLocal
             ? TransactionEffect::NonTransactionalWithoutCommit : TransactionEffect::ImplicitCommit;
-      else if (c.dialect == Dialect::Oracle)
+      else if (c.dialect == Dialect::Oracle || c.dialect == Dialect::H2)
         m.transactionEffect = TransactionEffect::ImplicitCommit;
       else if (isMySqlDialect(c.dialect))
         m.transactionEffect =
@@ -3056,7 +3091,8 @@ public:
                 c.options.extension == SqlExtension::GBase8c ||
                 isIgniteSql(c.dialect) || c.dialect == Dialect::Access || isInterSystemsSql(c.dialect) || isEmbeddedJavaSql(c.dialect) ||
                 c.dialect == Dialect::Flink)
-              def.columns.push_back(declaredColumn(col, c.dialect));
+              def.columns.push_back(declaredColumn(col,
+                  c.dialect == Dialect::H2 ? c.model.sourceProfile() : DialectProfile{c.dialect}));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
                                                     : typeCategory(col.type.name, c.dialect)});

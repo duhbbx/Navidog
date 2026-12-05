@@ -140,6 +140,8 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"singlestore", {Dialect::MySQL, SqlExtension::SingleStore}, makeParser<SingleStoreParser>},
     {"synapse-dedicated", {Dialect::SQLServer, SqlExtension::SynapseDedicated}, makeParser<SynapseParser>},
     {"fabric-warehouse", {Dialect::SQLServer, SqlExtension::FabricWarehouse}, makeParser<FabricWarehouseParser>},
+    {"h2-oracle", {Dialect::H2, SqlExtension::H2Oracle}, makeParser<H2Parser>},
+    {"h2-strict", {Dialect::H2, SqlExtension::H2Strict}, makeParser<H2Parser>},
     {"microsoft-fabric-warehouse", {Dialect::SQLServer, SqlExtension::FabricWarehouse}, makeParser<FabricWarehouseParser>},
     {"babelfish", {Dialect::SQLServer, SqlExtension::Babelfish}, makeParser<BabelfishParser>},
     {"babelfish-tsql", {Dialect::SQLServer, SqlExtension::Babelfish}, makeParser<BabelfishParser>},
