@@ -1,5 +1,6 @@
 #include "main_window.hpp"
 #include "database_action_form.hpp"
+#include "data_pane.hpp"
 #include "navigation_pane.hpp"
 #include "navidog/tablespaces.hpp"
 
@@ -25,6 +26,8 @@ private:
 };
 
 QString operationHint(Family family, navidog::DatabaseKind kind, Action action, bool temporary, bool relative) {
+    if (action == Action::DropWithContents)
+        return "Db2 会永久删除该表空间及其中的数据，关联对象可能被删除或失效。";
     if (action == Action::Drop) {
         if (family == Family::MySql)
             return "只能删除空表空间。MySQL 会移除关联的数据文件。";
@@ -48,6 +51,8 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
             : "文件路径留空时，由 Oracle 创建数据文件。这需要服务器已配置 Oracle Managed Files。";
     if (action == Action::Create && family == Family::MySql)
         return "请填写 MySQL 服务器上的新 .ibd 文件名，或已配置的外部目录中的路径。";
+    if (action == Action::Create && family == Family::Db2)
+        return "由 Db2 的默认存储组自动分配容器。";
     if ((action == Action::Create || action == Action::AddFile) && family == Family::Dameng)
         return "请填写达梦服务器上的新数据文件路径。初始大小由服务器按数据库页大小校验。";
     if (action == Action::Offline)
@@ -63,13 +68,18 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
 void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode& node, Action action) {
     if (service_.busy())
         return;
+    if (action == Action::DropWithContents && hasConnectionDrafts(id)) {
+        status_->setText("请先处理此连接的对象草稿和未提交事务");
+        return;
+    }
     const auto target = databaseToolProfile(id, node);
     if (!target || !navidog::tablespaceActions(*target, node).contains(action))
         return;
     const auto family = navidog::tablespaceFamily(target->driver);
     const auto title = navidog::tablespaceActionName(action);
     const auto context = node.object.isEmpty() ? target->name : target->name + " / " + node.object;
-    const bool create = action == Action::Create, drop = action == Action::Drop;
+    const bool create = action == Action::Create;
+    const bool drop = action == Action::Drop || action == Action::DropWithContents;
     TablespaceDialog dialog(this);
     dialog.setObjectName("tablespaceDialog");
     dialog.setProperty("databaseAction", true);
@@ -93,18 +103,18 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         ? input("所有者", "tablespaceOwner", node.tableProperties.value("owner").toString()) : nullptr;
     if (owner && create) owner->setPlaceholderText("当前角色");
 
-    auto* type = create && family == Family::Oracle ? new ui::Select(form) : nullptr;
+    auto* type = create && (family == Family::Oracle || family == Family::Db2) ? new ui::Select(form) : nullptr;
     if (type) {
         type->setObjectName("tablespaceType");
-        type->addItems({"永久", "临时"});
+        type->addItems(family == Family::Db2 ? QStringList{"常规", "大型", "用户临时"} : QStringList{"永久", "临时"});
         fields->addRow("类型", type);
     }
-    auto* bigfile = type ? new ui::CheckBox("使用单个大文件", form) : nullptr;
+    auto* bigfile = type && family == Family::Oracle ? new ui::CheckBox("使用单个大文件", form) : nullptr;
     if (bigfile) {
         bigfile->setObjectName("tablespaceBigfile");
         fields->addRow("大文件模式", bigfile);
     }
-    auto* location = create || action == Action::AddFile
+    auto* location = (create && family != Family::Db2) || action == Action::AddFile
         ? input(family == Family::PostgreSql ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
     if (location && type) location->setPlaceholderText("可由 Oracle 管理");
     auto* relative = create && target->driver == navidog::DatabaseKind::OpenGauss
@@ -159,7 +169,12 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         request.owner = owner ? owner->text().trimmed() : QString{};
         request.comment = comment ? comment->toPlainText() : QString{};
         request.sizeMiB = size ? size->value() : 64;
-        request.temporary = type && type->currentIndex() == 1;
+        request.temporary = type && family == Family::Oracle && type->currentIndex() == 1;
+        if (type && family == Family::Db2) {
+            using Type = navidog::Db2TablespaceType;
+            request.db2Type = type->currentIndex() == 1 ? Type::Large
+                : type->currentIndex() == 2 ? Type::UserTemporary : Type::Regular;
+        }
         request.bigfile = bigfile && bigfile->isChecked();
         request.relative = relative && relative->isChecked();
         hint->setText(operationHint(family, target->driver, action, request.temporary, request.relative));
@@ -208,6 +223,10 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         refreshWorkspaceActivity();
         refresh = result.applied || result.cancelled;
         if (result.applied) {
+            if (action == Action::DropWithContents)
+                for (int i = 0; i < tabs_->count(); ++i)
+                    if (auto* pane = qobject_cast<DataPane*>(tabs_->widget(i)); pane && pane->profileId == id)
+                        pane->preventEditingAfterSchemaChange();
             status_->setText(title + "完成");
             dialog.accept();
             return;
@@ -223,8 +242,11 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     if (name) name->selectAll();
     dialog.exec();
     if (refresh) {
-        QTimer::singleShot(0, this, [this, id, node] {
-            navigation_->refreshFolder(id, node, "tablespaces");
+        QTimer::singleShot(0, this, [this, id, node, action] {
+            if (action == Action::DropWithContents)
+                navigation_->queueRefresh(id);
+            else
+                navigation_->refreshFolder(id, node, "tablespaces");
         });
     }
 }

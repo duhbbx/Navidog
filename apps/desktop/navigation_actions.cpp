@@ -188,7 +188,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         controls->setEnabled(idle);
         for (const auto task : available) {
           using Task = navidog::TablespaceAction;
-          const auto icon = task == Task::Drop ? Icon::Remove
+          const auto icon = task == Task::Drop || task == Task::DropWithContents ? Icon::Remove
             : task == Task::AddFile ? Icon::Add
             : task == Task::Encrypt || task == Task::Decrypt ? Icon::Protection : Icon::Edit;
           addIconAction(*controls, icon, navidog::tablespaceActionName(task), this, [this, id, node, task] {

@@ -3,16 +3,18 @@
 #include "navidog/object_management.hpp"
 
 namespace navidog {
-enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng };
+enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2 };
+enum class Db2TablespaceType { Regular, Large, UserTemporary };
 enum class TablespaceAction {
     Create, Rename, SetOwner, SetComment, Drop, Online, Offline, ReadOnly, ReadWrite,
-    AddFile, Encrypt, Decrypt
+    AddFile, Encrypt, Decrypt, DropWithContents
 };
 struct TablespaceRequest {
     TablespaceAction action = TablespaceAction::Create;
     QString name, location, owner, comment;
     int sizeMiB = 64;
     bool temporary = false, bigfile = false, relative = false;
+    Db2TablespaceType db2Type = Db2TablespaceType::Regular;
 };
 
 TablespaceFamily tablespaceFamily(DatabaseKind);

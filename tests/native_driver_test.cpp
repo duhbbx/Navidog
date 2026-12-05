@@ -2213,6 +2213,89 @@ private slots:
         QVERIFY2(changed.applied, qPrintable(changed.error));
     }
 
+    void ownedDb2Tablespaces() {
+        using Action = TablespaceAction;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2")
+            QSKIP("需要专用 Db2 LUW 测试实例及官方 JDBC 驱动");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Db2;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
+        p.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
+        p.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        p.jdbcDriverJar = jar;
+        p.tls = false;
+        auto db = connectDatabase(p);
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+        const auto name = "NDG_TS_" + suffix, renamed = "NDG_RTS_" + suffix;
+        const auto table = "NDG_OWNED_" + suffix;
+        const auto run = [&](const QString& sql) {
+            return db->execute(sql, {}, token);
+        };
+        const auto cleanup = qScopeGuard([&] {
+            try { run("DROP TABLE " + table); } catch (const std::exception&) {}
+            for (const auto& space : {renamed, name}) {
+                try { run("DROP TABLESPACE " + space); } catch (const std::exception&) {}
+            }
+        });
+        CatalogNode folder;
+        folder.kind = "tablespaces";
+        const auto root = loadCatalog(*db, p, {}, token);
+        QVERIFY2(root.error.isEmpty(), qPrintable(root.error));
+        QVERIFY(std::any_of(root.nodes.cbegin(), root.nodes.cend(), [](const auto& node) {
+            return node.kind == "tablespaces";
+        }));
+        const auto find = [&](const QString& target) {
+            const auto listing = loadTablespaces(*db, p, token);
+            if (!listing.error.isEmpty()) throw std::runtime_error(listing.error.toStdString());
+            for (const auto& node : listing.nodes)
+                if (node.object == target) return node;
+            return CatalogNode{};
+        };
+        const auto builtin = find("SYSCATSPACE");
+        QVERIFY(tablespaceActions(p, builtin).isEmpty());
+        TablespaceRequest request;
+        request.action = Action::Create;
+        request.name = name;
+        request.db2Type = Db2TablespaceType::Large;
+        const auto created = applyTablespace(p, folder, request, token);
+        QVERIFY2(created.applied, qPrintable(created.error));
+        const auto original = find(name);
+        QCOMPARE(original.kind, QString("tablespace"));
+        QCOMPARE(original.detail, QString("大型"));
+        request.action = Action::Rename;
+        request.name = renamed;
+        auto changed = applyTablespace(p, original, request, token);
+        QVERIFY2(changed.applied, qPrintable(changed.error));
+        const auto target = find(renamed);
+        QCOMPARE(target.key, original.key);
+        const auto props = readTablespaceDetails(*db, p, target, token);
+        QVERIFY2(props.error.isEmpty(), qPrintable(props.error));
+
+        auto result = run("CREATE TABLE " + table + "(ID INT NOT NULL PRIMARY KEY) IN " + renamed);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = run("INSERT INTO " + table + " VALUES (1)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        request.action = Action::Drop;
+        QVERIFY(!applyTablespace(p, target, request, token).applied);
+        request.action = Action::DropWithContents;
+        QVERIFY(!applyTablespace(p, original, request, token).applied);
+        changed = applyTablespace(p, target, request, token);
+        QVERIFY2(changed.applied, qPrintable(changed.error));
+        QVERIFY(find(renamed).object.isEmpty());
+        try {
+            result = run("SELECT * FROM " + table);
+            QVERIFY(!result.error.isEmpty());
+        } catch (const std::runtime_error& failure) {
+            QVERIFY(QString::fromUtf8(failure.what()).contains("42704"));
+        }
+    }
+
     void ownedDamengTablespaces() {
         using Action = TablespaceAction;
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");

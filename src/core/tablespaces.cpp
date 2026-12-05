@@ -12,7 +12,7 @@ using Action = TablespaceAction;
 
 QString identifier(const QString& value, const ConnectionProfile& profile) {
     const auto family = tablespaceFamily(profile.driver);
-    const int limit = family == Family::Oracle || family == Family::Dameng ? 128
+    const int limit = family == Family::Oracle || family == Family::Dameng || family == Family::Db2 ? 128
         : family == Family::MySql ? 64 : 63;
     const auto utf8 = value.toUtf8();
     const auto length = family == Family::MySql ? value.size() : utf8.size();
@@ -54,6 +54,8 @@ bool reserved(const CatalogNode& node, Family family) {
         return name == "mysql" || name.startsWith("innodb_");
     if (family == Family::Dameng)
         return QStringList{"system", "rlog", "roll", "temp", "main", "hmain"}.contains(name);
+    if (family == Family::Db2)
+        return name.startsWith("sys") || name == "tempspace1" || name == "userspace1";
     return true;
 }
 
@@ -158,6 +160,19 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
                 {"status", states.value(status)}, {"pages", row[4]}, {"files", row[5]}
             });
         }
+    } else if (family == Family::Db2) {
+        result = read(db, QString("SELECT TBSPACE, TBSPACEID, CHAR(CREATE_TIME), OWNER, OWNERTYPE, "
+            "TBSPACETYPE, DATATYPE, PAGESIZE, EXTENTSIZE, BUFFERPOOLID FROM SYSCAT.TABLESPACES") +
+            (one ? " WHERE TBSPACE=?" : "") + " ORDER BY TBSPACE", cancel, args, limit);
+        for (const auto& row : result.rows) {
+            const auto type = row[6].toString();
+            const QString label = type == "U" ? "用户临时" : type == "T" ? "系统临时"
+                : type == "L" ? "大型" : "常规";
+            spaces.nodes << item(row[0].toString(), row[1].toString() + "/" + row[2].toString(),
+                label, {{"owner", row[3]}, {"system", row[4].toString() == "S" || type == "T"},
+                        {"storage", row[5].toString() == "D" ? "数据库管理" : "系统管理"},
+                        {"pageSize", row[7]}, {"extentSize", row[8]}, {"bufferPoolId", row[9]}});
+        }
     } else {
         fail("该数据库尚未接入独立表空间管理");
     }
@@ -187,6 +202,8 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
         return Family::MySql;
     case DatabaseKind::Dameng:
         return Family::Dameng;
+    case DatabaseKind::Db2:
+        return Family::Db2;
     default:
         return Family::Unsupported;
     }
@@ -211,6 +228,8 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
             result << Action::AddFile;
         return result << Action::Drop;
     }
+    if (family == Family::Db2)
+        return {Action::Rename, Action::DropWithContents};
     if (family == Family::Dameng) {
         QVector<Action> result{Action::Rename, Action::Drop};
         const auto status = node.tableProperties.value("status").toString();
@@ -235,6 +254,7 @@ QString tablespaceActionName(TablespaceAction action) {
     case Action::SetOwner: return "修改所有者";
     case Action::SetComment: return "修改注释";
     case Action::Drop: return "删除表空间";
+    case Action::DropWithContents: return "删除表空间及其对象";
     case Action::Online: return "联机";
     case Action::Offline: return "脱机";
     case Action::ReadOnly: return "设为只读";
@@ -281,17 +301,35 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             return "CREATE TABLESPACE " + name + " ADD DATAFILE " + location() + " ENGINE=InnoDB";
         if (family == Family::Dameng)
             return "CREATE TABLESPACE " + name + " DATAFILE " + location() + fileSize();
+        if (family == Family::Db2) {
+            if (request.name.startsWith("SYS", Qt::CaseInsensitive))
+                fail("Db2 的表空间名称不能以 SYS 开头");
+            QString type;
+            switch (request.db2Type) {
+            case Db2TablespaceType::Regular: type = "REGULAR "; break;
+            case Db2TablespaceType::Large: type = "LARGE "; break;
+            case Db2TablespaceType::UserTemporary: type = "USER TEMPORARY "; break;
+            }
+            return "CREATE " + type + "TABLESPACE " + name + " MANAGED BY AUTOMATIC STORAGE";
+        }
         return QString(request.bigfile ? "CREATE BIGFILE " : "CREATE SMALLFILE ") +
             (request.temporary ? "TEMPORARY TABLESPACE " : "TABLESPACE ") + name +
             (request.temporary ? " TEMPFILE" : " DATAFILE") +
             (request.location.isEmpty() ? QString{} : " " + location()) + fileSize();
-    case Action::Rename: return alter + " RENAME TO " + identifier(request.name, profile);
+    case Action::Rename:
+        if (family == Family::Db2) {
+            if (request.name.startsWith("SYS", Qt::CaseInsensitive))
+                fail("Db2 的表空间名称不能以 SYS 开头");
+            return "RENAME TABLESPACE " + name + " TO " + identifier(request.name, profile);
+        }
+        return alter + " RENAME TO " + identifier(request.name, profile);
     case Action::SetOwner: return alter + " OWNER TO " + identifier(request.owner, profile);
     case Action::SetComment:
         if (request.comment.size() > 4096) fail("注释不能超过 4096 字符");
         return "COMMENT ON TABLESPACE " + name + " IS " +
             (request.comment.isEmpty() ? QString("NULL") : literal(request.comment, family));
-    case Action::Drop: return "DROP TABLESPACE " + name;
+    case Action::Drop:
+    case Action::DropWithContents: return "DROP TABLESPACE " + name;
     case Action::Online: return alter + " ONLINE";
     case Action::Offline: return alter + (family == Family::Dameng ? " OFFLINE" : " OFFLINE NORMAL");
     case Action::ReadOnly: return alter + " READ ONLY";
@@ -345,6 +383,12 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
             add("块大小（字节）", fields["blockSize"]);
             add("区管理", fields["extents"]);
             add("段空间管理", fields["segments"]);
+        } else if (family == Family::Db2) {
+            add("所有者", fields["owner"]);
+            add("存储管理", fields["storage"]);
+            add("页大小（字节）", fields["pageSize"]);
+            add("区大小（页数）", fields["extentSize"]);
+            add("缓冲池 ID", fields["bufferPoolId"]);
         } else if (family == Family::Dameng) {
             add("状态", fields["status"]);
             add("总页数", fields["pages"]);
