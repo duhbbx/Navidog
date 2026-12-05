@@ -41,6 +41,7 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   column.hidden = syntax.visibility && !syntax.visibility->visible;
   if (dialect == Dialect::Flink)
     column.writable = !syntax.generated && !(syntax.flinkMetadata && syntax.flinkMetadata->virtualColumn);
+  if (dialect == Dialect::H2) column.writable = !syntax.generated;
   if (dialect == Dialect::PostgreSQL) {
     column.postgresGenerated = PostgresGeneratedStorage::Ordinary;
     if (syntax.generated)

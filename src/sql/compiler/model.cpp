@@ -4136,6 +4136,8 @@ public:
                      "ksqlDB INSERT VALUES cannot write metadata column: " + name);
         }
       }
+      if (c.dialect == Dialect::H2 && definition && !m.rows.empty())
+        validateH2GeneratedValueRows(m, *definition);
       if (m.firebirdUpsert)
         validateFirebirdUpsert(m, s, definition);
       if (m.nativeUpsert && definition && definition->primaryKeyKnown) {
@@ -8258,6 +8260,36 @@ private:
       }
     }
   }
+  void validateH2GeneratedValueRows(const ModelSelect &m, const TableDefinition &table) {
+    if (std::all_of(table.columns.begin(), table.columns.end(), [](const auto &column) { return column.writable; }))
+      return;
+    std::vector<std::pair<std::size_t, std::string_view>> generated;
+    if (m.columns.empty()) {
+      if (!table.complete || !table.arityKnown) return;
+      std::size_t index = 0;
+      for (const auto &column : table.columns) {
+        if (column.hidden) continue;
+        if (!column.writable) generated.emplace_back(index, column.name);
+        ++index;
+      }
+    } else for (std::size_t index = 0; index < m.columns.size(); ++index) {
+      checkStop(c);
+      const auto &name = m.columns[index];
+      if (std::any_of(table.columns.begin(), table.columns.end(), [&](const auto &column) {
+            return !column.writable && columnEquals(column.name, name);
+          })) generated.emplace_back(index, name);
+    }
+    for (const auto &row : m.rows) {
+      checkStop(c);
+      for (const auto &[index, name] : generated) {
+        if (index >= row.size()) continue;
+        const auto &value = m.expressions.at(row[index]);
+        if (value.kind != ExprKind::Default)
+          c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                   "H2 generated column only accepts DEFAULT in a VALUES row: " + std::string(name));
+      }
+    }
+  }
   void validateImplicitInsertWidth(const ModelSelect &m, std::size_t supplied,
                                    SourceRange origin) {
     if (!m.target || !m.target->definition || !m.target->definition->complete ||
@@ -8269,9 +8301,13 @@ private:
     const bool skipIdentity = dameng && generated && generated->kind == IdentityKind::Identity;
     const auto width = static_cast<std::size_t>(std::count_if(definition.columns.begin(), definition.columns.end(),
         [&](const auto &field) {
-          return !field.hidden && field.writable && (!skipIdentity || !columnEquals(generated->name, field.name));
+          return !field.hidden && (field.writable || c.dialect == Dialect::H2) &&
+              (!skipIdentity || !columnEquals(generated->name, field.name));
         }));
-    if (c.dialect == Dialect::Db2 && m.kind == StatementKind::Merge && supplied != width)
+    if (c.dialect == Dialect::H2 && supplied != width)
+      c.report(DiagnosticCode::InvalidQueryShape, origin,
+               "H2 VALUES without a target list requires one value per visible column");
+    else if (c.dialect == Dialect::Db2 && m.kind == StatementKind::Merge && supplied != width)
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "Db2 MERGE INSERT without a column list must supply one value per visible target column");
     else if (c.dialect == Dialect::KsqlDb && m.insertSource == InsertSource::Values && supplied != width)

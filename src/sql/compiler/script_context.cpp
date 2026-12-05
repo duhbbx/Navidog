@@ -5728,6 +5728,8 @@ std::optional<Diagnostic> applyTableAlterations(
       } else if (postgresGeneratedColumn(storage)) {
         return reject("generated columns do not have an independent DEFAULT");
       }
+    } else if (dialect == Dialect::H2 && action.kind == AlterKind::DropGenerationExpression && column != table.columns.end()) {
+      column->writable = true;
     } else if(action.kind==AlterKind::SetNotNull || action.kind==AlterKind::DropNotNull) {
       if(column!=table.columns.end()) {
         auto type=column->sqlType?*column->sqlType:categoryType(column->type);

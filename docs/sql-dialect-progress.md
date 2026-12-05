@@ -80,7 +80,7 @@
 | 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 补 COPY、SELECT INTO、查询时间旅行、平台函数及云端验收。 |
 | 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词、数据库链接和版本化层级查询。脚本分析记录三项 Redwood 设置及其事务作用域。 | 补类型与过程的同义词绑定、SPL、ROWID 及实库验收。 |
 | 61 | MySQL NDB Cluster | 独立 mysql-ndb 配置。分析显式 NDB 表的表／列注释选项、分区键、索引、缺省值、自动增长和外键操作。 | 继续补表空间和磁盘存储、原生集群元数据及多表重命名。 |
-| 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支与 ALTER COLUMN。 | 补基于连接的模式选择、会话级 SET MODE、其他兼容模式和数据约束验证。 |
+| 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | 补基于连接的模式选择、会话级 SET MODE、其他兼容模式和运行时数据约束验证。 |
 
 ## 待接入的 SQL 前端
 
@@ -253,7 +253,7 @@
 | HighGo MySQL | 18 | USE schema、标识符、建表与索引版本、写入及目录绑定 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 Regular | 100 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
-| H2 Oracle 模式 | 128 | 字面量、兼容类型、时间函数、序列、schema 与事务上下文、MERGE 的更新／删除条件、列变更及类型化行函数 |
+| H2 Oracle 模式 | 137 | 字面量、兼容类型、时间函数、序列、schema 与事务上下文、MERGE 的更新／删除条件、列变更及类型化行函数 |
 | H2 STRICT 模式 | 28 | 禁用兼容式分页、MINUS、空 IN 和旧自增语法，保留 FETCH、标准序列、事务上下文和列类型变更 |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
@@ -651,3 +651,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · H2 2.x 新增 `h2-oracle`、`h2-strict`，补齐 Regular 的相关基础语法。138 条新增用例通过 H2 2.5.252 原生对照。AST 保留字面量和类型的原始写法，IR 区分 Oracle 模式的空字符串、`DATE` 列类型、时间函数及序列值。脚本目录支持 `SET SCHEMA`、DROP SCHEMA 和 DDL 隐式提交。全库 12,239 条。 [兼容模式](https://h2database.com/html/features.html#compatibility) · [H2 命令](https://h2database.com/html/commands.html)
 
 - 2026-12-06 · H2 增加 34 条原生对照用例。Oracle 模式在匹配的 MERGE 更新或删除分支上支持动作后的 `WHERE`，条件在匹配分支的表作用域内解析。ALTER COLUMN 支持类型和 USING、空值约束、重命名与存在性保护。普通表、类型化 TABLE 源共用兼容类型解析。全库 12,273 条。 [MERGE 和 ALTER 参考](https://h2database.com/html/commands.html#merge_using)
+
+- 2026-12-06 · H2 生成列新增 9 条 H2 2.5.252 原生对照用例。直接 VALUES 与旧式 MERGE VALUES 要为生成列传入 DEFAULT。无列名清单时根据完整物理列序检查宽度，DROP EXPRESSION 后恢复该列的可写性。INSERT SELECT 和条件分支沿用依赖实际行的服务器校验。全库 12,282 条。 [生成列与 INSERT](https://h2database.com/html/commands.html#create_table)
