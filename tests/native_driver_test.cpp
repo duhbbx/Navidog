@@ -3894,6 +3894,10 @@ private slots:
         run(*source, "CREATE VIEW " + scope + "z_existing AS SELECT id,score FROM " + scope + "Parent");
         run(*source, "CREATE VIEW " + scope + "a_dependent AS SELECT id FROM " + scope + "z_existing");
         run(*source, "ALTER VIEW " + scope + "a_dependent AS SELECT score FROM " + scope + "z_existing");
+        const CatalogNode indexed{"view", "IndexedParent", sourceName, schema, "IndexedParent"};
+        const SqlServerIndexedViewDraft view{"SELECT id,score FROM " + scope + "Parent", "IX_Materialized", {"id"}, {}};
+        const auto built = createSqlServerIndexedView(profile, indexed, view, token);
+        QVERIFY2(built.applied, qPrintable(built.error));
         run(*source, "CREATE SYNONYM " + scope + "ParentAlias FOR " + scope + "Parent");
         run(*source, "CREATE TRIGGER " + scope + "tr_child ON " + scope + "Child AFTER UPDATE AS BEGIN SET NOCOUNT ON; END");
         run(*source, "DISABLE TRIGGER " + scope + "tr_child ON " + scope + "Child");
@@ -3942,6 +3946,7 @@ private slots:
         QCOMPARE(rows[0][1].toString(), QString("未填写"));
         QCOMPARE(rows[0][2].toInt(), 42);
         QCOMPARE(run(*destination, "SELECT score FROM " + scope + "a_dependent").rows[0][0].toInt(), 41);
+        QCOMPARE(run(*destination, "SELECT score FROM " + scope + "IndexedParent WITH (NOEXPAND)").rows[0][0].toInt(), 41);
         QCOMPARE(run(*destination, "SELECT NEXT VALUE FOR " + scope + "Numbers").rows[0][0].toInt(), 17);
         QCOMPARE(run(*destination, "SELECT is_disabled FROM sys.triggers WHERE name=N'tr_child'").rows[0][0].toInt(), 1);
         QCOMPARE(run(*destination, "SELECT is_not_trusted FROM sys.check_constraints WHERE name=N'CK_Child'").rows[0][0].toInt(), 1);

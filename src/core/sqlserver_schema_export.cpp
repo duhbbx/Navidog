@@ -101,7 +101,12 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
         } else {
             definition += ' ' + columnType(field.value(1).toString(), field.value(2).toInt(),
                                            field.value(3).toInt(), field.value(4).toInt());
-            if (!field.value(6).isNull()) definition += " COLLATE " + ident(field.value(6).toString());
+            if (!field.value(6).isNull()) {
+                static const QRegularExpression collationName("^[A-Za-z0-9_]+$");
+                const auto collation = field.value(6).toString();
+                if (!collationName.match(collation).hasMatch()) fail("字段 " + name + " 的排序规则无法导出。");
+                definition += " COLLATE " + collation;
+            }
             if (field.value(16).toBool()) definition += " SPARSE";
             if (!field.value(12).isNull()) {
                 static const QRegularExpression signedInteger("^-?[0-9]{1,38}$");
