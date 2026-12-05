@@ -2656,7 +2656,7 @@ public:
                 c.dialect == Dialect::QuestDb || c.dialect == Dialect::CnosDb ||
                 c.dialect == Dialect::IoTDbTable || c.dialect == Dialect::Tdengine ||
                 c.options.extension == SqlExtension::RisingWave || isIgniteSql(c.dialect) ||
-                c.dialect == Dialect::Access || isInterSystemsSql(c.dialect))
+                c.dialect == Dialect::Access || isInterSystemsSql(c.dialect) || isEmbeddedJavaSql(c.dialect))
               def.columns.push_back(declaredColumn(col, c.dialect));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
@@ -3439,6 +3439,17 @@ public:
       combined.complete=source.complete;
       combined.arityKnown=source.arityKnown;
       table.definition=std::make_shared<const TableDefinition>(std::move(combined));
+    }
+    if (m.source && m.ddl && isEmbeddedJavaSql(c.dialect) &&
+        m.kind == StatementKind::Create && m.ddl->object == ObjectKind::Table &&
+        !m.ddl->columns.empty()) {
+      const auto shape = output(c.model.queries[m.source - 1]);
+      if (shape.arityKnown && shape.columns.size() != m.ddl->columns.size())
+        c.report(DiagnosticCode::InvalidQueryShape, m.origin, "CREATE TABLE AS column list does not match the query width");
+      std::set<std::string_view> seen;
+      for (const auto &column : m.ddl->columns)
+        if (!seen.insert(column).second)
+          c.report(DiagnosticCode::DuplicateAlias, m.origin, "duplicate CREATE TABLE AS output column: " + column);
     }
     if (m.source && m.ddl && m.ddl->materializeView) {
       const auto &view = *m.ddl->materializeView;

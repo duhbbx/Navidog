@@ -287,6 +287,17 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     }
   }
   const auto name=upper(syntax.name.back());
+  if (dialect == Dialect::Derby && syntax.name.size() == 1 &&
+      std::find(syntax.modifiers.begin(), syntax.modifiers.end(), "FOR BIT DATA") != syntax.modifiers.end()) {
+    auto plain = syntax;
+    plain.name = {name == "VARCHAR" ? "VARBINARY" : "BINARY"};
+    plain.modifiers.erase(std::remove(plain.modifiers.begin(), plain.modifiers.end(), "FOR BIT DATA"), plain.modifiers.end());
+    auto resolved = resolveDeclaredType(plain, dialect, use);
+    if (resolved.type.length && *resolved.type.length > (name == "VARCHAR" ? 32672u : 254u))
+      resolved.error = "Derby binary column length exceeds the supported limit";
+    resolved.type.flavor = "derby-for-bit-data";
+    return resolved;
+  }
   if (dialect == Dialect::Access && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     if (name == "CURRENCY") {

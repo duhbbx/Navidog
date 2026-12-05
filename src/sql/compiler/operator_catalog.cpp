@@ -28,7 +28,8 @@ constexpr DialectMask PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  TSDB=mask(Dialect::Tdengine), IOT=mask(Dialect::IoTDbTable),
  IG=mask(Dialect::Ignite2)|mask(Dialect::Ignite3),
  AC=mask(Dialect::Access), IS=mask(Dialect::Iris)|mask(Dialect::Cache),
- MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH|IFX|VE|TD|EX|QU|INF|CN|TSDB|IOT|IG|AC|IS;
+ EJ=mask(Dialect::HsqlDb)|mask(Dialect::Derby),
+ MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH|IFX|VE|TD|EX|QU|INF|CN|TSDB|IOT|IG|AC|IS|EJ;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
   SqlType type;

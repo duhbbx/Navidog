@@ -870,10 +870,9 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       if (eat("IDENTITY")) {
         if (damengIdentity)
           fail("Dameng identity columns use IDENTITY or IDENTITY(seed, increment)");
-        if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2)
-          fail("generated identity is unavailable in this dialect");
+        if (!supportsGeneratedIdentity()) fail("generated identity is unavailable in this dialect");
         col.identity = mode;
-        identityOptions(false);
+        if (!customIdentityOptions(col)) identityOptions(false);
       } else {
         if (postgres && mode != IdentityKind::GeneratedAlways)
           fail("PostgreSQL generated expressions require GENERATED ALWAYS");
@@ -1563,6 +1562,11 @@ void Parser::materializedViewQueryTail(DdlSyntax &ddl) {
   if (!ddlGrammar().postgres) fail("materialized WITH DATA is PostgreSQL-specific");
   ddl.withNoData = eat("NO");
   expect("DATA");
+}
+
+bool Parser::supportsGeneratedIdentity() const {
+  const auto grammar = ddlGrammar();
+  return grammar.postgres || grammar.oracle || grammar.h2;
 }
 
 void Parser::createTableQueryTail(DdlSyntax &ddl) {

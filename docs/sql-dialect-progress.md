@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,115 条用例全部通过**，本批新增 50 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,162 条用例全部通过**，本批新增 47 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -25,6 +25,7 @@
 | 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区和唯一键限制、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
 | 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；已对照 2.17.0 和 3.1.0。 | 补 Ignite 3 分布区 DDL、两代产品的索引选项和复杂写入语句。 |
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
+| 16 | HSQLDB、Apache Derby | 两个独立前端已接入并对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 会话临时表、游标和锁定读。 |
 
 ## 待接入的 SQL 前端
 
@@ -40,7 +41,7 @@
 | 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
 | 已接入基础 | Apache Ignite 2／3 | 待覆盖项见第 14 项和各产品的用例统计。 |
 | 已接入基础 | Access、InterSystems IRIS／Caché | 待覆盖项见第 15 项和各产品的用例统计。 |
-| 待接入 | HSQLDB、Apache Derby | 核对表存储、从查询建表、分页、自动编号和物理类型。 |
+| 已接入基础 | HSQLDB、Apache Derby | 待覆盖项见第 16 项和各产品的用例统计。 |
 | 待接入 | TDSQL、GoldenDB、GBase 8a／8s、HighGo、Vastbase、YashanDB、KWDB、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
@@ -105,6 +106,8 @@
 | Microsoft Access | 21 | 方括号名称、日期与时间字面量、货币精度、TOP PERCENT、DISTINCTROW 和 DELETE * |
 | InterSystems IRIS | 22 | DISTINCT BY 输入列绑定、TOP、LIMIT/FETCH、%NOLOCK、%STARTSWITH 和包含谓词 |
 | InterSystems Caché | 7 | DISTINCT BY、TOP、%NOLOCK、前缀和包含谓词，保留独立连接与编译身份 |
+| HSQLDB | 24 | MEMORY/CACHED/TEXT、IDENTITY、SELECT LIMIT/TOP、ANSI 分页、EXPLAIN 以及带数据和空表 CTAS |
+| Apache Derby | 23 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列和 FOR BIT DATA |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -135,6 +138,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · 新增 HSQLDB 和 Apache Derby。HSQLDB 的表存储模式、前置 LIMIT、分页和 CTAS 数据标志写入 IR。Derby 强制 CTAS 使用 WITH NO DATA，绑定输出列名与宽度，保留 FOR BIT DATA、自动编号的起始值、步长和循环，跨语句保留直接投影的列类型。HSQLDB 2.7.4 和 Derby 10.17.1.0 使用临时嵌入库对照执行了分页、建表、类型和预期失败。新增 47 条本地用例。 [HyperSQL 数据访问](https://hsqldb.org/doc/2.0/guide/dataaccess-chapt.html) [Derby CREATE TABLE](https://db.apache.org/derby/docs/10.17/ref/rrefsqlj24513.html)
 
 - 2026-12-05 · 新增 Access、InterSystems IRIS 与 Caché 的本地 SQL 前端。Access IR 保留 TOP 的百分比、排序时的并列语义和 DISTINCTROW，日期保持原文、货币保持四位小数。UCanAccess 5.2.0 已对照日期、金额、TOP、LIKE 和 DISTINCTROW。ACE 文档所述 TOP PERCENT 与并列语义仍待 Windows 验收，UCanAccess 对这两处行为有差异。IRIS 2026.3.0.212 对照验证了 DISTINCT BY 输入绑定、%NOLOCK、前缀与包含匹配、TOP 及分页。Caché 2018.1 参考产品文档覆盖共享语法，待独立实例验收。新增 50 条本地用例。 [Access 选择谓词](https://learn.microsoft.com/en-us/office/vba/access/concepts/structured-query-language/all-distinct-distinctrow-top-predicates-microsoft-access-sql) [IRIS SELECT](https://docs.intersystems.com/irislatest/csp/docbook/Doc.View.cls?KEY=RSQL_select) [Caché DISTINCT](https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=RSQL_distinct)
 

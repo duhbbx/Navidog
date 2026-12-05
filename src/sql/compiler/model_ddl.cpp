@@ -208,6 +208,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.generated = id(col.generated);
     out.identityStart = id(col.identityStart);
     out.identityIncrement = id(col.identityIncrement);
+    out.identityCycle = col.identityCycle;
     out.identity = col.identity;
     out.autoRandom = col.autoRandom;
     out.stored = col.stored;
@@ -755,6 +756,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     if (source.zone) table.zone = name(*source.zone);
     table.storageProfile = source.storageProfile;
   }
+  out.hsqlTableStorage = in.hsqlTableStorage;
   out.informixNoLog = in.informixNoLog;
   out.teradataMultiset = in.teradataMultiset;
   if (in.mppLayout) {

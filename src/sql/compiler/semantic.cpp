@@ -1842,6 +1842,53 @@ void validateSpannerPostgres(Compilation &c) {
                "Spanner ON CONFLICT DO UPDATE must assign every inserted column");
   }
 }
+void validateEmbeddedJavaTables(Compilation &c) {
+  const bool derby = c.dialect == Dialect::Derby;
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table) continue;
+    const auto &ddl = *query.ddl;
+    bool hasIdentity = false;
+    for (const auto &column : ddl.definitions) {
+      checkStop(c);
+      if (column.identity == IdentityKind::None) continue;
+      const auto report = [&](SourceRange range, std::string message) {
+        c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
+      };
+      if (std::exchange(hasIdentity, true)) report(column.origin, "only one identity column is permitted per table");
+      const auto type = resolveDeclaredType(column.type, c.dialect);
+      const bool integer = type.type.family == TypeFamily::Integer && !type.type.arrayDimensions;
+      const bool decimal = !derby && type.type.family == TypeFamily::Decimal &&
+          type.type.scale.value_or(0) == 0 && !type.type.arrayDimensions;
+      if (!integer && !decimal && type.type.family != TypeFamily::Unknown)
+        report(column.origin, derby ? "Derby identity columns require SMALLINT, INTEGER or BIGINT" :
+              "HyperSQL identity columns require an integer or a decimal with zero scale");
+      const auto parse = [&](ExprId id) -> std::optional<std::int64_t> {
+        const auto &value = query.expressions.at(id);
+        const auto &magnitude = value.kind == ExprKind::Unary ? query.expressions.at(value.operands.front()) : value;
+        const auto number = value.kind == ExprKind::Unary && value.value == "-" ? "-" + magnitude.value : magnitude.value;
+        std::int64_t parsed = 0;
+        const auto end = number.data() + number.size();
+        const auto result = std::from_chars(number.data(), end, parsed);
+        if (result.ec == std::errc{} && result.ptr == end) return parsed;
+        report(value.origin, "identity sequence option is outside the signed 64-bit range");
+        return {};
+      };
+      if (column.identityStart) {
+        if (const auto start = parse(column.identityStart); start && integer && type.type.bits && *type.type.bits < 64) {
+          const auto limit = std::int64_t{1} << (*type.type.bits - 1);
+          if (*start < -limit || *start >= limit)
+            report(query.expressions.at(column.identityStart).origin, "identity start is outside the column type range");
+        }
+      }
+      if (column.identityIncrement) {
+        if (const auto step = parse(column.identityIncrement); derby && step == 0)
+          report(query.expressions.at(column.identityIncrement).origin, "Derby identity increment cannot be zero");
+      }
+    }
+  }
+}
+
 void validateIgniteTables(Compilation &c) {
   const bool legacy = c.dialect == Dialect::Ignite2;
   for (const auto &query : c.model.queries) {
@@ -2203,6 +2250,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (c.dialect == Dialect::IoTDbTable) validateIoTDbTables(c);
   if (c.dialect == Dialect::Tdengine) validateTdengine(c);
   if (isIgniteSql(c.dialect)) validateIgniteTables(c);
+  if (isEmbeddedJavaSql(c.dialect)) validateEmbeddedJavaTables(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   if (c.options.extension == SqlExtension::RisingWave)

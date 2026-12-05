@@ -52,8 +52,11 @@ enum class Dialect {
   Access,
   Iris,
   Cache,
+  HsqlDb,
+  Derby,
   Count
 };
+constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
 constexpr bool isInterSystemsSql(Dialect dialect) { return dialect == Dialect::Iris || dialect == Dialect::Cache; }
 constexpr bool isIgniteSql(Dialect dialect) { return dialect == Dialect::Ignite2 || dialect == Dialect::Ignite3; }
 constexpr bool isMySqlDialect(Dialect dialect) {
@@ -160,7 +163,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::QuestDb || isDataFusionSql(profile.dialect) ||
          profile.dialect == Dialect::Tdengine || profile.dialect == Dialect::IoTDbTable || isIgniteSql(profile.dialect) ||
          profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres ||
-         profile.dialect == Dialect::Access || isInterSystemsSql(profile.dialect) ||
+         profile.dialect == Dialect::Access || isInterSystemsSql(profile.dialect) || isEmbeddedJavaSql(profile.dialect) ||
          profile.extension == SqlExtension::Cloudberry || profile.extension == SqlExtension::RisingWave ||
          profile.extension == SqlExtension::Materialize;
 }
@@ -915,7 +918,7 @@ struct GroupedRowLimit {
   std::vector<OrderItem> order;
   SourceRange origin;
 };
-enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection };
+enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection, HsqlPrefix };
 struct TdengineDuration {
   std::uint64_t amount;
   char unit;
@@ -2568,6 +2571,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<ColumnVisibility> visibility = {};
   std::optional<CodecOption> cnosDbCodec;
   std::optional<IoTDbColumnRole> iotDbRole;
+  std::optional<bool> identityCycle;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
@@ -3429,7 +3433,9 @@ template <class Name> struct BasicIgniteTable {
   std::optional<Name> zone;
   std::optional<std::string> storageProfile;
 };
+enum class HsqlTableStorage { Memory, Cached, Text };
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<HsqlTableStorage> hsqlTableStorage;
   std::optional<BasicIgniteTable<Name>> igniteTable;
   bool tdengineSuperTable = false;
   std::vector<BasicColumnSpec<Name, Qualified>> tdengineTags;

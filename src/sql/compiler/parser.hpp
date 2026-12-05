@@ -588,6 +588,8 @@ protected:
   virtual bool customTableElement(DdlSyntax &) { return false; }
   virtual bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
+  virtual bool supportsGeneratedIdentity() const;
+  virtual bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customTableOption(DdlSyntax &) { return false; }
   virtual void createTableQueryTail(DdlSyntax &);
   virtual void materializedViewQueryTail(DdlSyntax &);

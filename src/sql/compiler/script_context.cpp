@@ -600,7 +600,18 @@ struct ScriptContext::Impl {
           name = e.name.back();
         if (name.empty())
           out.complete = false;
-        out.columns.push_back({std::move(name), e.type,std::make_shared<const SqlType>(program.types.get(e.sqlType))});
+        auto type = program.types.get(e.sqlType);
+        if (!e.sqlType && isEmbeddedJavaSql(dialect) && e.kind == ExprKind::Name && e.binding &&
+            e.binding->scope == id && e.binding->table < q.tables.size()) {
+          // The next statement binds before batch-wide type inference. Preserve
+          // the storage type already known for a direct column projection.
+          const auto &table = q.tables[e.binding->table].definition;
+          if (table && e.binding->column < table->columns.size() && table->columns[e.binding->column].sqlType) {
+            type = *table->columns[e.binding->column].sqlType;
+            type.nullability = Nullability::Unknown;
+          }
+        }
+        out.columns.push_back({std::move(name), e.type, std::make_shared<const SqlType>(std::move(type))});
       }
     }
     return out;

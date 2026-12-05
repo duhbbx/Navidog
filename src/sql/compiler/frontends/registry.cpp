@@ -52,7 +52,9 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::Ignite3, "ignite3", makeParser<Ignite3Parser>},
     {Dialect::Access, "access", makeParser<AccessParser>},
     {Dialect::Iris, "iris", makeParser<InterSystemsParser>},
-    {Dialect::Cache, "intersystems-cache", makeParser<InterSystemsParser>}
+    {Dialect::Cache, "intersystems-cache", makeParser<InterSystemsParser>},
+    {Dialect::HsqlDb, "hsqldb", makeParser<HsqlDbParser>},
+    {Dialect::Derby, "derby", makeParser<DerbyParser>}
 };
 
 struct NamedProfile {

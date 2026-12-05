@@ -511,6 +511,41 @@ private:
   void pagination(SelectStatement &) override;
   std::pair<std::string, int> binaryOperator() const override;
 };
+class EmbeddedJavaParser : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nullOrdering() const override { return true; }
+  bool supportsGeneratedIdentity() const override { return true; }
+  bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool ctasColumnListAhead() const;
+};
+class HsqlDbParser final : public EmbeddedJavaParser {
+public:
+  using EmbeddedJavaParser::EmbeddedJavaParser;
+
+private:
+  bool dialectExplainAhead() const override { return at("EXPLAIN") && at("PLAN", 1); }
+  Statement dialectExplain() override;
+  void tableStorePrefix(DdlSyntax &) override;
+  void selectPrefix(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  std::pair<std::string, int> binaryOperator() const override;
+};
+class DerbyParser final : public EmbeddedJavaParser {
+public:
+  using EmbeddedJavaParser::EmbeddedJavaParser;
+
+private:
+  void validateDialectStatement(const Statement &) override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void pagination(SelectStatement &) override;
+  std::pair<std::string, int> binaryOperator() const override;
+};
 class FirebirdParser final : public Parser {
 public:
   using Parser::Parser;

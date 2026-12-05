@@ -516,6 +516,10 @@ public:
     out << col.identityStart;
     key("identityIncrement");
     out << col.identityIncrement;
+    if (col.identityCycle) {
+      key("identityCycle");
+      value(*col.identityCycle);
+    }
     key("stored");
     value(col.stored);
     if (col.iotDbRole) {
@@ -1626,6 +1630,12 @@ public:
     if (d.teradataMultiset) {
       key("teradataMultiset");
       out << (*d.teradataMultiset ? "true" : "false");
+    }
+    if (d.hsqlTableStorage) {
+      key("hsqlTableStorage");
+      const auto storage = *d.hsqlTableStorage;
+      value(std::string(storage == HsqlTableStorage::Memory ? "MEMORY" :
+                        storage == HsqlTableStorage::Cached ? "CACHED" : "TEXT"));
     }
     if (d.igniteTable) {
       const auto &table = *d.igniteTable;
