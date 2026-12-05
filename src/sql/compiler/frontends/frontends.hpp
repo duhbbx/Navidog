@@ -784,6 +784,26 @@ private:
   bool customTableOption(DdlSyntax &) override;
   ExprId postfix(ExprId) override;
 };
+class NetezzaParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DdlGrammar ddlGrammar() const override { return {}; }
+  DmlGrammar dmlGrammar() const override;
+  bool customAliasBoundary() const override;
+  void pagination(SelectStatement &) override;
+  ExprId postfix(ExprId) override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  std::optional<Statement> dialectStatement() override;
+  void validateDialectStatement(const Statement &) override;
+  void placement(DdlSyntax &, bool distribution);
+  NetezzaBackup backup();
+  std::uint64_t retention(bool temporary);
+  Statement statistics();
+  Statement groom();
+};
 class TeradataParser final : public Parser {
 public:
   using Parser::Parser;

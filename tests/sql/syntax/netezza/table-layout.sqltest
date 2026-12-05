@@ -1,0 +1,183 @@
+# IBM Netezza Performance Server. Default uppercase identifier policy.
+catalog sale <<SQL
+CREATE TABLE sales.orders (store_id BIGINT, order_id INT, qty INT, price DECIMAL(12,2), ordered TIMESTAMP, notes VARCHAR(80));
+SQL
+case netezza-unquoted-case-folding valid catalog=sale <<SQL
+SELECT STORE_ID, order_id FROM SaLeS.Orders WHERE qty > 0 LIMIT 4 OFFSET 2;
+SQL
+case netezza-delimited-name-case-sensitive valid <<SQL
+CREATE TABLE "Ledger Entry" ("Txn Id" BIGINT, notes VARCHAR(64)) DISTRIBUTE ON ("Txn Id");
+SELECT "Txn Id", NOTES FROM "Ledger Entry";
+SQL
+case netezza-quoted-name-does-not-fold semantic-error UnknownColumn <<SQL
+CREATE TABLE "Ledger Entry" ("Txn Id" BIGINT);
+SELECT txn_id FROM "Ledger Entry";
+SQL
+case netezza-identifier-starts-with-letter syntax-error LexicalError <<SQL
+CREATE TABLE _orders (order_id INTEGER);
+SQL
+case netezza-identifier-dollar-inside valid <<SQL
+CREATE TABLE order$events (order_id INTEGER);
+SELECT order_id FROM ORDER$EVENTS;
+SQL
+case netezza-quoted-reserved-words valid <<SQL
+CREATE TABLE "Table" ("select" INTEGER) DISTRIBUTE ON ("select");
+SQL
+case netezza-positional-parameter-valid valid catalog=sale <<SQL
+SELECT notes FROM sales.orders WHERE order_id = ?;
+SQL
+case netezza-double-colon-cast valid catalog=sale <<SQL
+SELECT order_id::BIGINT FROM sales.orders;
+SQL
+case netezza-hash-placement-without-keyword valid <<SQL
+CREATE TABLE sale (shop INT, order_id BIGINT, sale_time TIMESTAMP)
+DISTRIBUTE ON (shop, order_id) ORGANIZE ON (sale_time);
+SQL
+case netezza-hash-placement-explicit valid <<SQL
+CREATE TABLE sale (shop INT, order_id BIGINT) DISTRIBUTE ON HASH (shop);
+SQL
+case netezza-random-placement-valid valid <<SQL
+CREATE TABLE orders (order_id BIGINT) DISTRIBUTE ON RANDOM;
+SQL
+case netezza-random-has-no-key-list syntax-error ExpectedToken <<SQL
+CREATE TABLE orders (order_id BIGINT) DISTRIBUTE ON RANDOM (order_id);
+SQL
+case netezza-placement-maximum-4-keys valid <<SQL
+CREATE TABLE checks (a INT,b INT,c INT,d INT,e INT) DISTRIBUTE ON HASH (a,b,c,d);
+SQL
+case netezza-placement-more-than-4-keys syntax-error InvalidQueryShape <<SQL
+CREATE TABLE checks (a INT,b INT,c INT,d INT,e INT) DISTRIBUTE ON HASH (a,b,c,d,e);
+SQL
+case netezza-placement-empty-keys syntax-error ExpectedToken <<SQL
+CREATE TABLE checks (a INT) DISTRIBUTE ON HASH ();
+SQL
+case netezza-placement-duplicate-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE checks (a INT) DISTRIBUTE ON HASH (a,A);
+SQL
+case netezza-placement-unknown-key semantic-error UnknownColumn <<SQL
+CREATE TABLE checks (a INT,b INT) DISTRIBUTE ON (unknown);
+SQL
+case netezza-placement-duplicate-clause syntax-error ExpectedToken <<SQL
+CREATE TABLE checks (a INT,b INT) DISTRIBUTE ON (a) DISTRIBUTE ON (b);
+SQL
+case netezza-organize-none-valid valid <<SQL
+CREATE TABLE checks (a INT) DISTRIBUTE ON RANDOM ORGANIZE ON NONE;
+SQL
+case netezza-organize-unknown-key semantic-error UnknownColumn <<SQL
+CREATE TABLE checks (a INT,b INT) ORGANIZE ON (other);
+SQL
+case netezza-organize-too-many-keys syntax-error InvalidQueryShape <<SQL
+CREATE TABLE checks (a INT,b INT,c INT,d INT,e INT) ORGANIZE ON (a,b,c,d,e);
+SQL
+case netezza-backup-and-row-security valid <<SQL
+CREATE TABLE checks (a INT,b INT) DISTRIBUTE ON RANDOM BACKUP DATA OFF ROW SECURITY;
+SQL
+case netezza-backup-unknown-mode syntax-error ExpectedToken <<SQL
+CREATE TABLE checks (a INT) BACKUP ALWAYS;
+SQL
+case netezza-storagetype-block-valid valid <<SQL
+CREATE TABLE checks (a INT) DATA_VERSION_RETENTION_TIME 12 STORAGETYPE 'BLOCK';
+SQL
+case netezza-storagetype-object-valid valid <<SQL
+CREATE TABLE checks (a INT) DATA_VERSION_RETENTION_TIME 99 STORAGETYPE 'Object';
+SQL
+case netezza-storagetype-invalid-value syntax-error ExpectedToken <<SQL
+CREATE TABLE checks (a INT) STORAGETYPE 'memory';
+SQL
+case netezza-storagetype-needs-string syntax-error ExpectedToken <<SQL
+CREATE TABLE checks (a INT) STORAGETYPE BLOCK;
+SQL
+case netezza-retention-over-99 syntax-error InvalidQueryShape <<SQL
+CREATE TABLE checks (a INT) DATA_VERSION_RETENTION_TIME 100;
+SQL
+case netezza-temporary-no-retention syntax-error InvalidQueryShape <<SQL
+CREATE TEMP TABLE checks (a INT) DATA_VERSION_RETENTION_TIME 2;
+SQL
+case netezza-ctas-layout-after-select valid catalog=sale <<SQL
+CREATE TABLE copied AS SELECT store_id, ordered, qty FROM sales.orders DISTRIBUTE ON HASH(store_id) ORGANIZE ON(ordered) BACKUP ON;
+SELECT qty FROM copied;
+SQL
+case netezza-ctas-layout-uses-output-alias valid catalog=sale <<SQL
+CREATE TABLE copied AS SELECT store_id AS id, ordered FROM sales.orders DISTRIBUTE ON (id);
+SQL
+case netezza-ctas-explicit-output-name valid catalog=sale <<SQL
+CREATE TEMPORARY TABLE copied (store_key, when_ordered) AS SELECT store_id, ordered FROM sales.orders DISTRIBUTE ON (store_key) ORGANIZE ON (when_ordered);
+SELECT store_key FROM copied;
+SQL
+case netezza-ctas-alias-width-mismatch semantic-error InvalidQueryShape catalog=sale <<SQL
+CREATE TABLE copied (store_key) AS SELECT store_id, ordered FROM sales.orders;
+SQL
+case netezza-ctas-input-name-not-output-name semantic-error UnknownColumn catalog=sale <<SQL
+CREATE TABLE copied AS SELECT store_id AS store_key FROM sales.orders DISTRIBUTE ON (store_id);
+SQL
+case netezza-advisory-keys-valid valid <<SQL
+CREATE TABLE owners (id INT PRIMARY KEY);
+CREATE TABLE checks (id INT, owner_id INT, CONSTRAINT check_pk PRIMARY KEY(id), CONSTRAINT owner_fk FOREIGN KEY (owner_id) REFERENCES owners(id));
+SQL
+case netezza-alter-organize-valid valid catalog=sale <<SQL
+ALTER TABLE sales.orders ORGANIZE ON (ordered);
+ALTER TABLE sales.orders ORGANIZE ON NONE;
+SQL
+case netezza-alter-organize-unknown semantic-error UnknownColumn catalog=sale <<SQL
+ALTER TABLE sales.orders ORGANIZE ON (unknown_col);
+SQL
+case netezza-alter-retention-supported valid catalog=sale <<SQL
+ALTER TABLE sales.orders DATA_VERSION_RETENTION_TIME 14;
+ALTER TABLE sales.orders BACKUP OFF;
+SQL
+case netezza-updating-key-prohibited semantic-error InvalidQueryShape <<SQL
+CREATE TABLE checks (a INT,b INT) DISTRIBUTE ON HASH (a);
+UPDATE checks SET a=1 WHERE b=0;
+SQL
+case netezza-updating-other-field-valid valid <<SQL
+CREATE TABLE checks (a INT,b INT) DISTRIBUTE ON HASH (a);
+UPDATE checks SET b=1 WHERE a=0;
+SQL
+case netezza-renamed-distribution-key-protected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE checks (a INT,b INT) DISTRIBUTE ON HASH (a);
+ALTER TABLE checks RENAME COLUMN a TO renamed;
+UPDATE checks SET renamed=1 WHERE b=0;
+SQL
+case netezza-dropping-distribution-key-prohibited semantic-error InvalidQueryShape <<SQL
+CREATE TABLE checks (a INT,b INT) DISTRIBUTE ON HASH (a);
+ALTER TABLE checks DROP COLUMN a;
+SQL
+case netezza-statistics-all-valid valid <<SQL
+GENERATE STATISTICS;
+SQL
+case netezza-statistics-table-and-columns valid catalog=sale <<SQL
+GENERATE STATISTICS ON sales.orders(store_id, order_id);
+SQL
+case netezza-statistics-unknown-column semantic-error UnknownColumn catalog=sale <<SQL
+GENERATE STATISTICS ON sales.orders(store_id, missing);
+SQL
+case netezza-statistics-duplicate-column semantic-error InvalidQueryShape catalog=sale <<SQL
+GENERATE STATISTICS ON sales.orders(store_id, STORE_ID);
+SQL
+case netezza-groom-records-ready valid catalog=sale <<SQL
+GROOM TABLE sales.orders RECORDS READY RECLAIM BACKUPSET DEFAULT;
+SQL
+case netezza-groom-pages-start valid catalog=sale <<SQL
+GROOM TABLE sales.orders PAGES START RECLAIM BACKUPSET 20261001000000;
+SQL
+case netezza-groom-versions valid catalog=sale <<SQL
+GROOM TABLE sales.orders VERSIONS RECLAIM BACKUPSET NONE;
+SQL
+case netezza-groom-malformed-mode syntax-error ExpectedToken catalog=sale <<SQL
+GROOM TABLE sales.orders RECORDS START;
+SQL
+case netezza-groom-unknown-table semantic-error UnknownTable catalog=sale <<SQL
+GROOM TABLE sales.missing PAGES ALL;
+SQL
+case netezza-groom-needs-base-table semantic-error InvalidQueryShape catalog=sale <<SQL
+CREATE VIEW sales.order_totals AS SELECT store_id, SUM(price) AS total FROM sales.orders GROUP BY store_id;
+GROOM TABLE sales.order_totals;
+SQL
+case netezza-groom-cannot-run-in-transaction semantic-error InvalidQueryShape catalog=sale <<SQL
+BEGIN;
+GROOM TABLE sales.orders VERSIONS;
+ROLLBACK;
+SQL
+case netezza-indexes-require-native-layout unsupported <<SQL
+CREATE INDEX idx ON sales.orders(order_id);
+SQL

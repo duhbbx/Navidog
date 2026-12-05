@@ -843,6 +843,17 @@ public:
           ? TransactionEffect::ImplicitCommit : TransactionEffect::NonTransactionalWithoutCommit;
     }
     m.ksqlQuery = s.ksqlQuery;
+    if (s.netezzaMaintenance) {
+      const auto &command = *s.netezzaMaintenance;
+      auto &out = m.netezzaMaintenance.emplace();
+      out.table = qualified(c, command.table);
+      for (const auto &column : command.columns) out.columns.push_back(identifier(c, column));
+      out.groom = command.groom;
+      out.reclaim = command.reclaim;
+      out.backupSet = command.backupSet;
+      out.origin = command.origin;
+      m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
+    }
     if (s.sqlAnywhereCursor) {
       const auto &cursor = *s.sqlAnywhereCursor;
       auto &out = m.sqlAnywhereCursor.emplace();
@@ -2766,8 +2777,9 @@ public:
       const bool createsTable = (s.kind == StatementKind::Create ||
           s.kind == StatementKind::DeclareTableVariable) && (ddl.object == ObjectKind::Table ||
           (c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type));
+      const bool namedCtasShape = s.source && (usesPartialCtasNames(c.options.extension) || ddl.netezzaTable);
       if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable || ddl.monetDbTable || ddl.postgresPartition ||
-                            ddl.postgresPartitionLink || (s.source && usesPartialCtasNames(c.options.extension)))) ||
+                            ddl.postgresPartitionLink || namedCtasShape)) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
         ModelTable local;
         local.name =
@@ -3595,11 +3607,12 @@ public:
     }
     if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout || m.ddl->mppLayout ||
                              m.ddl->questDbTable || m.ddl->monetDbTable ||
-                             (usesPartialCtasNames(c.options.extension) && m.ddl->object == ObjectKind::Table))) {
+                             ((usesPartialCtasNames(c.options.extension) || m.ddl->netezzaTable) &&
+                              m.ddl->object == ObjectKind::Table))) {
       auto &table=m.tables.front();
       auto combined=*table.definition;
       auto source=output(c.model.queries[m.source-1]);
-      if (usesPartialCtasNames(c.options.extension)) {
+      if (usesPartialCtasNames(c.options.extension) || m.ddl->netezzaTable) {
         const auto &declared = m.ddl->columns;
         if (source.arityKnown && declared.size() > source.columns.size())
           c.report(DiagnosticCode::InvalidQueryShape, m.origin, "too many CTAS column names for the query width");
@@ -3619,7 +3632,7 @@ public:
       chargeColumns(source.columns.size());
       std::set<std::string> known;
       const auto shapeKey = [&](const auto &column) {
-        return isLakehouseSql(c.dialect) || c.dialect == Dialect::Exasol ||
+        return isLakehouseSql(c.dialect) || c.dialect == Dialect::Exasol || c.dialect == Dialect::Netezza ||
             usesPartialCtasNames(c.options.extension) || c.dialect == Dialect::MonetDb
             ? column.name : asciiUpper(column.name);
       };
@@ -9789,6 +9802,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       validateKsqlDb(c, root, script);
     if (c.options.extension == SqlExtension::AlloyDb && c.diagnostics.size() == errors)
       validateAlloyDbIndex(c, c.model.queries.at(root - 1));
+    if (c.dialect == Dialect::Netezza && c.diagnostics.size() == errors)
+      validateNetezza(c, c.model.at(root - 1), script);
     if (c.dialect == Dialect::Pinot) {
       if (c.diagnostics.size() == errors) validatePinotRequest(c, root);
       if (c.diagnostics.size() != errors) script.endPinotRequest();

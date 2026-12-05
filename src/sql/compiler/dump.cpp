@@ -3223,6 +3223,27 @@ void ydbDeclarationJson(std::ostream &out, const Compilation &c,
   range(out, declaration->nameOrigin);
   out << '}';
 }
+template <class Command, class WriteTable, class WriteColumns>
+void netezzaMaintenanceJson(std::ostream &out, const Command &command,
+                            WriteTable table, WriteColumns columns) {
+  if (!command) return;
+  out << ",\"netezzaMaintenance\":{\"table\":";
+  table(command->table);
+  out << ",\"columns\":";
+  columns(command->columns);
+  if (command->groom) {
+    constexpr const char *modes[]{"default", "records-ready", "records-all", "pages-all", "pages-start", "versions"};
+    out << ",\"groom\":" << json(modes[static_cast<std::size_t>(*command->groom)]);
+  }
+  if (command->reclaim) {
+    constexpr const char *modes[]{"none", "default", "named"};
+    out << ",\"reclaim\":" << json(modes[static_cast<std::size_t>(*command->reclaim)]);
+    if (*command->reclaim == NetezzaReclaimMode::Named) out << ",\"backupSet\":" << json(command->backupSet);
+  }
+  out << ",\"range\":";
+  range(out, command->origin);
+  out << '}';
+}
 void ksqlQueryJson(std::ostream &out, const std::optional<KsqlQuery> &query) {
   if (!query) return;
   constexpr const char *modes[]{"pull", "changes", "final"};
@@ -3986,6 +4007,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                   [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
   pinotOptionsJson(out, "pinotOptions", s.pinotOptions);
+  netezzaMaintenanceJson(out, s.netezzaMaintenance, [&](const auto &n) { names(out, c, n); },
+                         [&](const auto &n) { names(out, c, n); });
   ksqlQueryJson(out, s.ksqlQuery);
   sqlAnywhereJson(out, c, s, [&](const auto &name) { names(out, c, name); },
                   [&](const auto &column) { names(out, c, {column}); });
@@ -4368,6 +4391,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     pinotOptionsJson(out, "pinotOptions", m.pinotOptions);
     pinotOptionsJson(out, "pinotEffectiveOptions", m.pinotEffectiveOptions);
     if (m.pinotMultiStage) out << ",\"pinotMultiStage\":" << (*m.pinotMultiStage ? "true" : "false");
+    netezzaMaintenanceJson(out, m.netezzaMaintenance, [&](const auto &n) { strings(out, n); },
+                           [&](const auto &n) { strings(out, n); });
     ksqlQueryJson(out, m.ksqlQuery);
     sqlAnywhereJson(out, c, m, [&](const auto &name) { strings(out, name); },
                     [&](const auto &column) { out << json(column); });

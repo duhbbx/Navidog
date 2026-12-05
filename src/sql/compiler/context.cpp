@@ -120,7 +120,8 @@ std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
   if (quoted && d != Dialect::Impala && d != Dialect::IoTDbTable)
     return value;
   if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird || d == Dialect::Snowflake ||
-      d == Dialect::Kylin || d == Dialect::SapHana || d == Dialect::Phoenix || d == Dialect::Exasol || d == Dialect::KsqlDb || isIgniteSql(d) || isEmbeddedJavaSql(d))
+      d == Dialect::Kylin || d == Dialect::SapHana || d == Dialect::Phoenix || d == Dialect::Exasol || d == Dialect::KsqlDb || d == Dialect::Netezza ||
+      isIgniteSql(d) || isEmbeddedJavaSql(d))
     return asciiUpper(value);
   if (d == Dialect::PostgreSQL || d == Dialect::Informix || d == Dialect::Cassandra || d == Dialect::MonetDb || isLakehouseSql(d) || isDataFusionSql(d) || d == Dialect::IoTDbTable)
     for (char &c : value)
@@ -300,6 +301,8 @@ const char *statementKindName(StatementKind k) {
     return "pinot-set-option";
   case StatementKind::SqlAnywhereSetOption:
     return "SET OPTION";
+  case StatementKind::NetezzaMaintenance:
+    return "NETEZZA MAINTENANCE";
   case StatementKind::SqlAnywhereVariable:
     return "VARIABLE";
   case StatementKind::DrillCommand:

@@ -2498,6 +2498,21 @@ public:
     }
     if (d.cubridSerial) { key("cubridSerial"); range(*d.cubridSerial); }
     if (d.cubridSerialOwner) { key("cubridSerialOwner"); value(*d.cubridSerialOwner); }
+    if (d.netezzaTable) {
+      const auto &table = *d.netezzaTable;
+      key("netezzaTable"); out << "{\"range\":"; range(table.origin);
+      if (table.backup) {
+        constexpr const char *options[]{"on", "off", "data-off"};
+        key("backup"); value(std::string(options[static_cast<std::size_t>(*table.backup)]));
+      }
+      if (table.storage) {
+        key("storage"); value(std::string(*table.storage == NetezzaStorage::Block ? "block" : "object"));
+      }
+      if (table.retentionDays) { key("retentionDays"); out << *table.retentionDays; }
+      key("organizeNone"); value(table.organizeNone);
+      key("rowSecurity"); value(table.rowSecurity);
+      out << '}';
+    }
     if (d.alloyDbScann) {
       const auto &index = *d.alloyDbScann;
       const auto &putInteger = [&](const char *name, const std::optional<std::uint64_t> &n) {

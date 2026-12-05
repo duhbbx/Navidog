@@ -807,7 +807,7 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive = dialect != Dialect::Cassandra && dialect != Dialect::Druid && dialect != Dialect::Pinot &&
-      dialect != Dialect::KsqlDb &&
+      dialect != Dialect::KsqlDb && dialect != Dialect::Netezza &&
       (caseInsensitiveIdentifiers(dialect) ||
        (base ? base->relationNameEquals("A", "a") : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite)));
   if (dialect == Dialect::SqlAnywhere && !d->sqlAnywhereVariables.empty()) d->rebuildSqlAnywhereScope();
@@ -2647,6 +2647,12 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (q.netezzaMaintenance) {
+    if (d->transactionStart)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.netezzaMaintenance->origin,
+                        "Netezza maintenance must run outside a transaction"};
+    return {};
+  }
   if (q.sqlAnywhereVariable) return d->observeSqlAnywhereVariable(program, q, *this);
   if (q.sqlAnywhereSetting) {
     const auto &setting = *q.sqlAnywhereSetting;
@@ -3228,7 +3234,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if (control.action == TransactionAction::Commit || control.action == TransactionAction::Rollback)
         snapshot.reset();
     }
-    const bool tracked = d->dialect == Dialect::PostgreSQL || d->dialect == Dialect::SQLite;
+    const bool tracked = d->dialect == Dialect::PostgreSQL || d->dialect == Dialect::SQLite ||
+        d->dialect == Dialect::Netezza;
     if (!tracked) {
       if (control.release == TransactionEndOption::Yes)
         invalidate();
@@ -4230,6 +4237,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     table.kind = ddl.object;
     table.sessionTemporary = d->dialect == Dialect::SqlAnywhere ? key.localTemporary : ddl.temporary;
     table.sqlAnywhereTemporaryTable = ddl.sqlAnywhereTemporaryTable;
+    if (ddl.netezzaTable) {
+      if (ddl.mppLayout) table.netezzaDistribution = ddl.mppLayout->distributionColumns;
+      table.netezzaRetentionDays = ddl.temporary ? std::optional<std::uint64_t>{0} : ddl.netezzaTable->retentionDays;
+    }
     if (ddl.ksqlSource) {
       table.ksqlSource = static_cast<const KsqlSourceCatalog &>(*ddl.ksqlSource);
       if (!q.source && ddl.definitions.empty()) table.complete = table.arityKnown = false;
@@ -4445,6 +4456,12 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
+    if (ddl.netezzaTable && ddl.netezzaTable->retentionDays) {
+      if (table.sessionTemporary)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, ddl.netezzaTable->origin,
+                          "Netezza temporary tables do not have historical retention"};
+      table.netezzaRetentionDays = ddl.netezzaTable->retentionDays;
+    }
     if (d->dialect == Dialect::Trino && ddl.object == ObjectKind::MaterializedView) {
       if (ddl.renames.empty()) return {};
       const auto &target = ddl.renames.front().second;
@@ -4633,8 +4650,13 @@ std::optional<Diagnostic> applyTableAlterations(
       if (column == table.columns.end() && table.complete && !action.ifExists)
         return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
                           "ALTER column not found in this script context"};
-      if (column != table.columns.end())
+      if (column != table.columns.end()) {
+        if (std::find(table.netezzaDistribution.begin(), table.netezzaDistribution.end(), column->name) !=
+            table.netezzaDistribution.end())
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                            "Netezza cannot drop a column used as a distribution key"};
         table.columns.erase(column);
+      }
     } else if (action.kind == AlterKind::RenameColumn && action.newName) {
       if (column == table.columns.end() && table.complete)
         return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
@@ -4648,8 +4670,10 @@ std::optional<Diagnostic> applyTableAlterations(
         return Diagnostic{
             DiagnosticCode::InvalidQueryShape, action.origin,
             "renamed column already exists in this script context"};
-      if (column != table.columns.end())
+      if (column != table.columns.end()) {
+        std::replace(table.netezzaDistribution.begin(), table.netezzaDistribution.end(), column->name, *action.newName);
         column->name = *action.newName;
+      }
       if (altersTtlField) table.tiDbTtlColumn = *action.newName;
     } else if (action.kind == AlterKind::SetColumnVisibility && action.columnVisibility) {
       if (column != table.columns.end()) column->hidden = !action.columnVisibility->visible;

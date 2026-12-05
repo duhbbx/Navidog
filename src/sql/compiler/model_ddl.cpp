@@ -992,6 +992,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   if (in.cubridSerialOwner) out.cubridSerialOwner = name(*in.cubridSerialOwner);
   out.sqlAnywhereTemporaryTable = in.sqlAnywhereTemporaryTable;
   out.ksqlSource = in.ksqlSource;
+  out.netezzaTable = in.netezzaTable;
   if (in.drillTable)
     out.drillTable = BasicDrillTable<std::string>{qualified(in.drillTable->partitions), in.drillTable->partitionOrigins};
   if (in.crateTable) {

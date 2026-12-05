@@ -28,7 +28,7 @@ constexpr DialectMask PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  TSDB=mask(Dialect::Tdengine), IOT=mask(Dialect::IoTDbTable)|mask(Dialect::IoTDbTree),
  IG=mask(Dialect::Ignite2)|mask(Dialect::Ignite3),
  AC=mask(Dialect::Access), IS=mask(Dialect::Iris)|mask(Dialect::Cache),
- EJ=mask(Dialect::HsqlDb)|mask(Dialect::Derby), CU=mask(Dialect::Cubrid), SA=mask(Dialect::SqlAnywhere), KS=mask(Dialect::KsqlDb),
+ EJ=mask(Dialect::HsqlDb)|mask(Dialect::Derby), CU=mask(Dialect::Cubrid), SA=mask(Dialect::SqlAnywhere), KS=mask(Dialect::KsqlDb), NZ=mask(Dialect::Netezza),
  MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH|IFX|VE|TD|EX|QU|INF|CN|TSDB|IOT|IG|AC|IS|EJ;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
@@ -121,7 +121,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     };
     const auto agg=RoutineKind::Aggregate, scalar=RoutineKind::Scalar, win=RoutineKind::Window;
     add("GROUPING",scalar,PG|ORA|SS|MY|KY,1,64,ValueType::Integer,false,false,false);
-    add("COUNT",agg,(ALL & ~QU)|DB2|FB|TR|CU|SA|KS,1,1,ValueType::Integer);
+    add("COUNT",agg,(ALL & ~QU)|DB2|FB|TR|CU|SA|KS|NZ,1,1,ValueType::Integer);
     for (const auto *name : {"ROWNUM", "INST_NUM", "GROUPBY_NUM", "ORDERBY_NUM"})
       add(name,scalar,CU,0,0,ValueType::Integer,false,false,false);
     add("COUNT",agg,QU,0,1,ValueType::Integer);
@@ -135,9 +135,9 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("OB_VERSION",scalar,OB,0,0,ValueType::String,false,false,false);
     for (auto name : {"DATABASE", "SCHEMA"})
       add(name, scalar, MY, 0, 0, ValueType::String, false, false, false, FunctionVolatility::Stable);
-    for(auto name:{"SUM","MIN","MAX"})add(name,agg,ALL|DB2|FB|TR|CU|SA|KS,1,1,ValueType::Unknown,true);
+    for(auto name:{"SUM","MIN","MAX"})add(name,agg,ALL|DB2|FB|TR|CU|SA|KS|NZ,1,1,ValueType::Unknown,true);
     add("LIST",agg,SA,1,2,ValueType::String);
-    add("AVG",agg,ALL|DB2|FB|TR|CU|SA|KS,1,1,ValueType::Decimal);
+    add("AVG",agg,ALL|DB2|FB|TR|CU|SA|KS|NZ,1,1,ValueType::Decimal);
     add("TOTAL",agg,SQ,1,1,ValueType::Decimal);
     for(auto name:{"STDDEV","STDDEV_POP","STDDEV_SAMP","VARIANCE","VAR_POP","VAR_SAMP"})
       add(name,agg,PG|ORA|MY,1,1,ValueType::Decimal);

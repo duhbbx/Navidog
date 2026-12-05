@@ -46,7 +46,7 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   type.nullability=syntax.nullable?(*syntax.nullable?Nullability::Nullable:Nullability::NotNull):
       dialect==Dialect::SQLServer?Nullability::Unknown:Nullability::Nullable;
   column.nonNullKnown=syntax.nullable && !*syntax.nullable;
-  for(const auto &key:syntax.constraints)if(key.kind==ConstraintKind::PrimaryKey) {
+  for(const auto &key:syntax.constraints)if(key.kind==ConstraintKind::PrimaryKey && dialect != Dialect::Netezza) {
     const bool sqliteInteger=dialect==Dialect::SQLite && syntax.type.name.size()==1 && asciiUpper(syntax.type.name[0])=="INTEGER" && syntax.type.arguments.empty() &&
       (syntax.type.nameQuoted.empty() || !syntax.type.nameQuoted[0]);
     if(key.deferrable!=true && (dialect!=Dialect::SQLite || sqliteInteger))type.nullability=Nullability::NotNull;

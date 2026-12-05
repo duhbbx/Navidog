@@ -65,6 +65,7 @@ enum class Dialect {
   Cubrid,
   SqlAnywhere,
   KsqlDb,
+  Netezza,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -182,7 +183,7 @@ struct DialectProfile {
   bool operator!=(const DialectProfile &other) const { return !(*this == other); }
 };
 constexpr bool isMppSql(Dialect dialect) {
-  return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::Exasol;
+  return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::Exasol || dialect == Dialect::Netezza;
 }
 constexpr bool caseInsensitiveIdentifiers(Dialect dialect) {
   return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::QuestDb ||
@@ -1238,7 +1239,7 @@ enum class StatementKind {
   MySqlDo,
   UseSchema,
   YdbDeclare,
-  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable
+  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance
 };
 
 enum class SqlServerSetOption {
@@ -4114,6 +4115,16 @@ struct CqlWriteOptions {
   ExprId ttl = 0, timestamp = 0;
   bool ifNotExists = false;
 };
+enum class NetezzaBackup { On, Off, DataOff };
+enum class NetezzaStorage { Block, Object };
+struct NetezzaTableOptions {
+  std::optional<NetezzaBackup> backup;
+  std::optional<NetezzaStorage> storage;
+  std::optional<std::uint64_t> retentionDays;
+  bool organizeNone = false, rowSecurity = false;
+  SourceRange origin;
+};
+
 enum class AlloyDbDistance { L2, DotProduct, Cosine };
 enum class AlloyDbScannMode { Auto, Manual };
 enum class AlloyDbQuantizer { Flat, Sq8, Ah };
@@ -4308,6 +4319,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
   std::optional<KsqlSource> ksqlSource;
   std::optional<AlloyDbScannIndex> alloyDbScann;
+  std::optional<NetezzaTableOptions> netezzaTable;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
@@ -4414,6 +4426,17 @@ struct PinotQueryOption {
   SourceRange origin, valueOrigin;
 };
 using PinotQueryOptions = std::vector<PinotQueryOption>;
+enum class NetezzaGroomMode { Default, RecordsReady, RecordsAll, PagesAll, PagesStart, Versions };
+enum class NetezzaReclaimMode { None, Default, Named };
+template <class Qualified, class Name> struct BasicNetezzaMaintenance {
+  Qualified table;
+  std::vector<Name> columns;
+  std::optional<NetezzaGroomMode> groom;
+  std::optional<NetezzaReclaimMode> reclaim;
+  std::string backupSet;
+  SourceRange origin;
+};
+
 enum class KsqlTimeUnit { Millisecond, Second, Minute, Hour, Day };
 struct KsqlDuration {
   std::uint64_t value;
@@ -4556,6 +4579,7 @@ struct Statement {
   std::optional<BasicYdbDeclaration<QualifiedName>> ydbDeclaration;
   std::optional<SqlAnywhereSetting> sqlAnywhereSetting;
   std::optional<BasicSqlAnywhereVariable<QualifiedName>> sqlAnywhereVariable;
+  std::optional<BasicNetezzaMaintenance<QualifiedName, NamePart>> netezzaMaintenance;
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const PgExtensionSyntax> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
@@ -4728,6 +4752,8 @@ struct TableDefinition {
   bool sessionTemporary=false;
   std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
   std::optional<KsqlSourceCatalog> ksqlSource;
+  std::vector<std::string> netezzaDistribution;
+  std::optional<std::uint64_t> netezzaRetentionDays;
   // Procedural records may contain record-valued fields. A null entry means
   // the field is a record whose shape is not available at compile time.
   using NestedRecords = std::map<std::string, std::shared_ptr<const TableDefinition>, std::less<>>;
@@ -5341,6 +5367,7 @@ struct ModelStatement {
   std::optional<BasicYdbDeclaration<std::vector<std::string>>> ydbDeclaration;
   std::optional<SqlAnywhereSetting> sqlAnywhereSetting;
   std::optional<BasicSqlAnywhereVariable<std::vector<std::string>>> sqlAnywhereVariable;
+  std::optional<BasicNetezzaMaintenance<std::vector<std::string>, std::string>> netezzaMaintenance;
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.

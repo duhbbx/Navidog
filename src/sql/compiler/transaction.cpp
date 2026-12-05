@@ -23,7 +23,7 @@ bool Parser::transactionAhead() const {
          ((pg || sqlite || dmlGrammar().mysql) && at("RELEASE")) ||
          ((pg || sqlite) && at("END")) || (pg && at("ABORT")) ||
          ((pg || dmlGrammar().mysql) && at("START")) ||
-         (at("BEGIN") && (pg || sqlite || dmlGrammar().mysql ||
+         (at("BEGIN") && (pg || sqlite || dmlGrammar().mysql || context_.dialect == Dialect::Netezza ||
                         (mssql && (at("TRAN", 1) || at("TRANSACTION", 1)))));
 }
 

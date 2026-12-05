@@ -125,6 +125,7 @@ public:
     const bool cubrid = c.dialect == Dialect::Cubrid;
     const bool sqlAnywhere = c.dialect == Dialect::SqlAnywhere;
     const bool ksql = c.dialect == Dialect::KsqlDb;
+    const bool netezza = c.dialect == Dialect::Netezza;
     const auto ksqlWord = [](char ch) {
       return (alpha(ch) && static_cast<unsigned char>(ch) < 128) || digit(ch) || ch == '@';
     };
@@ -680,7 +681,8 @@ public:
                (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt) || static_cast<unsigned char>(s[i]) < 128) &&
                (!(ydb || firebolt) || s[i] != '$'))
           ++i;
-        emit(TokenKind::Word, start);
+        if (netezza && s[start] == '_') error(start, "Netezza regular identifiers must start with a letter");
+        else emit(TokenKind::Word, start);
         continue;
       }
       if (pg && postgresOperator()) {
