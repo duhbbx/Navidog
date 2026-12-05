@@ -300,7 +300,7 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
   }
   const bool tables = node.kind == "tables" || node.kind == "tableGroup";
   if (tables)
-    definitionOnly_ = navidog::usesExtendedCatalog(p.driver) && p.driver != navidog::DatabaseKind::DuckDb;
+    definitionOnly_ = navidog::usesExtendedCatalog(p.driver) && !navidog::hasExtendedTableDesigner(p.driver);
   else if (node.kind == "sequences")
     definitionOnly_ = !navidog::supportsSequenceAlter(p.driver);
   else {

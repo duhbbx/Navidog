@@ -463,9 +463,10 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (profile == profiles_.cend()) return;
                 const bool duckDbChild = profile->driver == navidog::DatabaseKind::DuckDb &&
                     (node.kind == "column" || node.kind == "index");
-                const bool gaussChild = profile->driver == navidog::DatabaseKind::OpenGauss &&
+                const bool designerChild = (profile->driver == navidog::DatabaseKind::OpenGauss ||
+                    profile->driver == navidog::DatabaseKind::Firebird || navidog::isDistributedPostgres(profile->driver)) &&
                     QStringList{"column","index","primaryKey","foreignKey","check"}.contains(node.kind);
-                if (duckDbChild || gaussChild) {
+                if (duckDbChild || designerChild) {
                     editTableChild(item);
                 } else if (navidog::usesExtendedCatalog(profile->driver) ||
                            profile->driver == navidog::DatabaseKind::OpenGauss ||
@@ -1123,7 +1124,7 @@ void MainWindow::openTableDesigner(QTreeWidgetItem *item, bool existing) {
         return;
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](auto p) { return p.id == id; });
-    if (it == profiles_.end() || (navidog::usesExtendedCatalog(it->driver) && it->driver != navidog::DatabaseKind::DuckDb) || navidog::isCommandDatabase(it->driver))
+    if (it == profiles_.end() || (navidog::usesExtendedCatalog(it->driver) && !navidog::hasExtendedTableDesigner(it->driver)) || navidog::isCommandDatabase(it->driver))
         return;
     if (existing)
         for (int i = 0; i < tabs_->count(); ++i)
@@ -2108,7 +2109,7 @@ void MainWindow::updateNodeActions() {
                  node.kind == "tableGroup" || node.kind == "table" ||
                  node.kind == "database");
     const bool writable = idle && p != profiles_.cend() && !p->readOnly &&
-                          (!navidog::usesExtendedCatalog(p->driver) || p->driver == navidog::DatabaseKind::DuckDb);
+                          (!navidog::usesExtendedCatalog(p->driver) || navidog::hasExtendedTableDesigner(p->driver));
     if (newTableAction_)
         newTableAction_->setEnabled(create && writable);
     if (alterTableAction_)

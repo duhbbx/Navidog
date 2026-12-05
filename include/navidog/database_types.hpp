@@ -79,6 +79,17 @@ constexpr bool usesPostgresCompatibleSql(DatabaseKind kind) {
     return usesNativePostgres(kind) || kind == DatabaseKind::Kingbase ||
            kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb || kind == DatabaseKind::OpenGauss;
 }
+constexpr bool usesPostgresTableDesignJdbc(DatabaseKind kind) {
+    return kind == DatabaseKind::Kingbase || kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb;
+}
+constexpr bool hasJdbcTableObjects(DatabaseKind kind) {
+    return usesPostgresTableDesignJdbc(kind) || kind == DatabaseKind::Db2 ||
+           kind == DatabaseKind::H2 || kind == DatabaseKind::OpenGauss;
+}
+constexpr bool hasExtendedTableDesigner(DatabaseKind kind) {
+    return kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird ||
+           kind == DatabaseKind::OpenGauss || isDistributedPostgres(kind);
+}
 constexpr bool isInterSystems(DatabaseKind kind) {
     return kind == DatabaseKind::Iris || kind == DatabaseKind::Cache;
 }

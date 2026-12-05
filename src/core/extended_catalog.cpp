@@ -1,6 +1,7 @@
 #include "navidog/table_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "extended_catalog.hpp"
+#include "table_design_internal.hpp"
 #include "navidog/document_commands.hpp"
 #include "postgres_type_metadata.hpp"
 #include <QElapsedTimer>
@@ -48,27 +49,12 @@ QString tableListSql(DatabaseKind kind, const QString& scope, bool includeCommen
     return "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = " +
         match + catalogFilter + " ORDER BY table_name";
 }
-QString firebirdFieldTypeSql() {
-    return "CASE WHEN COALESCE(f.RDB$DIMENSIONS,0)>0 THEN 'ARRAY' "
-           "WHEN f.RDB$FIELD_TYPE IN (7,8,16,26) AND f.RDB$FIELD_SUB_TYPE IN (1,2) "
-           "AND f.RDB$FIELD_PRECISION IS NOT NULL THEN "
-           "CASE WHEN f.RDB$FIELD_SUB_TYPE=1 THEN 'NUMERIC(' ELSE 'DECIMAL(' END || "
-           "f.RDB$FIELD_PRECISION || ',' || (-f.RDB$FIELD_SCALE) || ')' "
-           "WHEN f.RDB$FIELD_TYPE=7 THEN 'SMALLINT' WHEN f.RDB$FIELD_TYPE=8 THEN 'INTEGER' "
-           "WHEN f.RDB$FIELD_TYPE=16 THEN 'BIGINT' WHEN f.RDB$FIELD_TYPE=26 THEN 'INT128' "
-           "WHEN f.RDB$FIELD_TYPE=14 THEN 'CHAR(' || COALESCE(f.RDB$CHARACTER_LENGTH,f.RDB$FIELD_LENGTH) || ')' "
-           "WHEN f.RDB$FIELD_TYPE=37 THEN 'VARCHAR(' || COALESCE(f.RDB$CHARACTER_LENGTH,f.RDB$FIELD_LENGTH) || ')' "
-           "WHEN f.RDB$FIELD_TYPE=24 THEN 'DECFLOAT(16)' WHEN f.RDB$FIELD_TYPE=25 THEN 'DECFLOAT(34)' "
-           "WHEN f.RDB$FIELD_TYPE=28 THEN 'TIME WITH TIME ZONE' "
-           "WHEN f.RDB$FIELD_TYPE=29 THEN 'TIMESTAMP WITH TIME ZONE' "
-           "WHEN f.RDB$FIELD_TYPE=27 THEN 'DOUBLE PRECISION' ELSE TRIM(t.RDB$TYPE_NAME) END";
-}
 QString columnsSql(DatabaseKind kind, const QString& scope, const QString& object = {},
                    bool includeComments = false, bool includeSystem = false) {
     const auto name = literal(scope, kind);
     if (kind == DatabaseKind::Firebird)
         return "SELECT TRIM(TRAILING FROM r.RDB$RELATION_NAME), TRIM(TRAILING FROM r.RDB$FIELD_NAME), " +
-               firebirdFieldTypeSql() + ", r.RDB$FIELD_POSITION+1, COALESCE(r.RDB$NULL_FLAG,f.RDB$NULL_FLAG,0)" +
+               design::firebirdFieldTypeSql() + ", r.RDB$FIELD_POSITION+1, COALESCE(r.RDB$NULL_FLAG,f.RDB$NULL_FLAG,0)" +
                (includeComments ? ", CAST(SUBSTRING(r.RDB$DESCRIPTION FROM 1 FOR 2000) AS VARCHAR(2000))" : "") +
                " FROM RDB$RELATION_FIELDS r JOIN RDB$RELATIONS a ON a.RDB$RELATION_NAME=r.RDB$RELATION_NAME "
                "JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME=r.RDB$FIELD_SOURCE LEFT JOIN RDB$TYPES t "
@@ -155,7 +141,7 @@ QString firebirdRoutineParametersSql(bool procedure, const QString &name = {}) {
         : "CASE WHEN r.RDB$ARGUMENT_POSITION=p.RDB$RETURN_ARGUMENT THEN 1 ELSE 0 END";
     const auto id = QStringLiteral("RDB$%1_NAME").arg(object);
     return "SELECT TRIM(r." + id + "), TRIM(r.RDB$PACKAGE_NAME), TRIM(r." + member + "), " +
-           firebirdFieldTypeSql() + ", r." + ordinal + ", " + direction +
+           design::firebirdFieldTypeSql() + ", r." + ordinal + ", " + direction +
            ", CASE WHEN r.RDB$DEFAULT_SOURCE IS NOT NULL THEN 1 ELSE 0 END "
            "FROM RDB$" + QString(arguments) + " r JOIN RDB$" + object + "S p ON r." + id + "=p." + id +
            " AND r.RDB$PACKAGE_NAME IS NOT DISTINCT FROM p.RDB$PACKAGE_NAME "
@@ -294,7 +280,21 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             }
         } else if (node == "table" || node == "view") {
             add("columns", "字段");
-            if (node == "table") add("constraints", "约束");
+            if (node == "table") {
+                add("constraints", "约束");
+                add("indexes", "索引");
+                add("foreignKeys", "外键");
+                add("checks", "检查");
+                add("triggers", "触发器");
+            }
+        } else if (node == "indexes" || node == "foreignKeys" || node == "checks") {
+            const auto table = readTableDefinition(db, profile, parent, cancel);
+            const auto category = node == "indexes" ? TableObjectKind::Index :
+                node == "foreignKeys" ? TableObjectKind::ForeignKey : TableObjectKind::Check;
+            if (category == TableObjectKind::Index)
+                add("primaryKey", table.primaryKeyName, "PRIMARY KEY", false);
+            for (const auto& entry : table.objects)
+                if (entry.kind == category) add(tableObjectKindKey(category), entry.name, entry.expression, false);
         } else if (node == "columns") {
             for (const auto &row : rows(columnsSql(kind, {}, parent.object, true), columnsSql(kind, {}, parent.object)))
                 add("column", row.value(1).toString(), row.value(2).toString(), false, row.value(5).toString());
@@ -360,7 +360,23 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             add("indexes", "索引");
             if (kind == DatabaseKind::DuckDb || usesPostgresCompatibleSql(kind))
                 add("constraints", "约束");
+            if (isDistributedPostgres(kind)) {
+                add("foreignKeys", "外键");
+                add("checks", "检查");
+            }
         }
+    } else if (isDistributedPostgres(kind) &&
+               (node == "indexes" || node == "foreignKeys" || node == "checks")) {
+        const auto definition = readTableDefinition(db, profile, parent, cancel);
+        const auto category = node=="indexes" ? TableObjectKind::Index :
+            node=="foreignKeys" ? TableObjectKind::ForeignKey : TableObjectKind::Check;
+        if (category==TableObjectKind::Index) {
+            const bool visibleKey = std::any_of(definition.columns.cbegin(), definition.columns.cend(),
+                [](const auto& column) { return column.primaryKey>0; });
+            if (visibleKey) add("primaryKey",definition.primaryKeyName,"PRIMARY KEY",false);
+        }
+        for (const auto& object : definition.objects)
+            if (object.kind==category) add(tableObjectKindKey(category),object.name,object.expression,false);
     } else if (node == "indexes") {
         QSet<QString> names;
         for (const auto& row : rows(indexSql(profile,parent,false))) {
@@ -400,6 +416,9 @@ QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) 
         if (node.kind == "sequence")
             return "SELECT TRIM(RDB$GENERATOR_NAME) AS name, RDB$INITIAL_VALUE AS initial_value, "
                    "RDB$GENERATOR_INCREMENT AS increment_by FROM RDB$GENERATORS WHERE RDB$GENERATOR_NAME=" + name;
+        if (node.kind == "index")
+            return "SELECT RDB$INDEX_NAME,RDB$EXPRESSION_SOURCE,RDB$UNIQUE_FLAG,RDB$INDEX_TYPE "
+                   "FROM RDB$INDICES WHERE RDB$RELATION_NAME=" + object + " AND RDB$INDEX_NAME=" + name;
         if (node.kind == "constraint")
             return "SELECT TRIM(RDB$CONSTRAINT_TYPE) AS constraint_type, TRIM(RDB$INDEX_NAME) AS index_name "
                    "FROM RDB$RELATION_CONSTRAINTS WHERE RDB$RELATION_NAME=" + object + " AND RDB$CONSTRAINT_NAME=" + name;
