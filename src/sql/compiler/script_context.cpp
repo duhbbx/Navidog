@@ -3782,11 +3782,11 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       table.primaryKey.clear();
       for (const auto &col : ddl.definitions)
         for (const auto &constraint : col.constraints)
-          if (constraint.kind == ConstraintKind::PrimaryKey &&
+          if (constraint.kind == ConstraintKind::PrimaryKey && !constraint.notEnforced &&
               constraint.deferrable != true)
             table.primaryKey.push_back(col.name);
       for (const auto &constraint : ddl.constraints)
-        if (constraint.kind == ConstraintKind::PrimaryKey &&
+        if (constraint.kind == ConstraintKind::PrimaryKey && !constraint.notEnforced &&
             constraint.deferrable != true && !postgresWithoutOverlaps(constraint))
           table.primaryKey = constraint.columns;
       if(d->dialect==Dialect::SQLite && !table.primaryKey.empty()) {

@@ -657,6 +657,34 @@ void singleStoreSqlFrontend() {
   CHECK(temporary.temporary && temporary.globalTemporary && temporary.singleStoreLayout->rowstore);
   CHECK(dumpModel(*result).find("\"singleStoreLayout\":") != std::string::npos);
 }
+void synapseDedicatedTableModel() {
+  LanguageOptions options;
+  options.extension = SqlExtension::SynapseDedicated;
+  const auto statements = compile(Dialect::SQLServer,
+      "CREATE TABLE [warehouse].[Audit] (id BIGINT NOT NULL PRIMARY KEY NONCLUSTERED NOT ENFORCED, "
+      "tenant INT, day_id INT) WITH (DISTRIBUTION=HASH(tenant,id), CLUSTERED COLUMNSTORE INDEX ORDER(day_id), "
+      "PARTITION (day_id RANGE RIGHT FOR VALUES (20260101,20260201))); "
+      "SELECT id FROM [warehouse].[Audit];", options);
+  success(*statements);
+  const auto &table = statements->model.front();
+  const auto &layout = *table.ddl->synapseTable;
+  CHECK(layout.distribution == SynapseDistribution::Hash);
+  CHECK(layout.distributionKeys == (std::vector<std::string>{"tenant", "id"}));
+  CHECK(layout.storage == SynapseStorage::Columnstore && layout.indexKeys.at(0).column == "day_id");
+  CHECK(layout.partition && layout.partition->right && layout.partition->column == "day_id");
+  CHECK(table.expressions.at(layout.partition->boundaries.at(0)).value == "20260101");
+  CHECK(table.ddl->definitions.at(0).constraints.at(0).notEnforced);
+  const auto &query = statements->model.at(statements->model.roots.at(1) - 1);
+  CHECK(query.tables.at(0).definition && query.tables.at(0).definition->primaryKey.empty());
+  CHECK(dumpModel(*statements).find("\"synapseTable\":") != std::string::npos);
+
+  const std::string example = "CREATE TABLE t(a INTEGER,b INT) WITH (DISTRIBUTION=HASH(a,b));";
+  options.synapseMultiColumnDistribution = false;
+  CHECK(!compile(Dialect::SQLServer, example, options)->ok());
+  options.synapseMultiColumnDistribution = true;
+  success(*compile(Dialect::SQLServer, example, options));
+  CHECK(!compile(Dialect::SQLServer, example)->ok());
+}
 void drillWorkspaceAndFilesModel() {
   const auto result = compile(Dialect::Drill,
       "USE DFS.TMP; CREATE TABLE `Folder/Outcome` (a) PARTITION BY (A) AS SELECT 1 AS x; "
@@ -10459,6 +10487,7 @@ int main() {
       {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
       {"Hologres table properties retain typed column modes", hologresTableOptions},
       {"MonetDB merge table keys and partition bounds survive lowering", monetDbMergeTableModel},
+      {"Synapse physical layout and informational keys are modeled", synapseDedicatedTableModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},

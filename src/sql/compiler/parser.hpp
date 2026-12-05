@@ -66,6 +66,7 @@ void validateModelSemantics(Compilation &, const std::vector<QueryId> &bindingOr
 void validateShardLayouts(Compilation &);
 void validateSingleStoreLayouts(Compilation &);
 TableDefinition drillCommandOutput(DrillCommandKind);
+void validateSynapseLayout(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateCrateTable(Compilation &, const ModelStatement &);
 void validateHologresDdl(Compilation &, const ModelStatement &, const TableDefinition *);

@@ -111,6 +111,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"opentenbase", {Dialect::PostgreSQL, SqlExtension::OpenTenBase}, makeParser<OpenTenBaseParser>},
     {"polardbx", {Dialect::MySQL, SqlExtension::PolarDbX}, makeParser<PolarDbXParser>},
     {"singlestore", {Dialect::MySQL, SqlExtension::SingleStore}, makeParser<SingleStoreParser>},
+    {"synapse-dedicated", {Dialect::SQLServer, SqlExtension::SynapseDedicated}, makeParser<SynapseParser>},
     {"cratedb", {Dialect::PostgreSQL, SqlExtension::CrateDb}, makeParser<CrateDbParser>},
     {"hologres", {Dialect::PostgreSQL, SqlExtension::Hologres}, makeParser<HologresParser>},
     {"gbase8a", {Dialect::MySQL, SqlExtension::GBase8a}, makeParser<GBase8aParser>},

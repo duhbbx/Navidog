@@ -9,6 +9,7 @@ add_library(navidog_sql_frontend STATIC
     frontends/hologres.cpp
     frontends/cratedb.cpp
     frontends/drill.cpp
+    frontends/synapse.cpp
     frontends/monetdb.cpp
     frontends/ydb.cpp frontends/gbase.cpp frontends/iotdb_tree.cpp frontends/gbase8c.cpp frontends/xugu.cpp frontends/golden.cpp frontends/manticore.cpp frontends/transwarp.cpp frontends/doltgres.cpp frontends/ivorysql.cpp frontends/sundb.cpp frontends/oscar.cpp frontends/vastbase.cpp frontends/highgo.cpp frontends/flink.cpp frontends/cql.cpp
     sqlserver_statistics.cpp sqlserver_fulltext.cpp sqlserver_local_scalar.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp oracle_qualified_iterator.cpp sqlserver_type_methods.cpp frontends/sqlserver_json.cpp

@@ -1002,7 +1002,7 @@ public:
 private:
   void validateDialectStatement(const Statement &) override;
 };
-class SQLServerParser final : public Parser {
+class SQLServerParser : public Parser {
 public:
   using Parser::Parser;
 
@@ -1024,6 +1024,16 @@ private:
   ExprId limitValue() override;
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;
+};
+class SynapseParser final : public SQLServerParser {
+public:
+  using SQLServerParser::SQLServerParser;
+
+private:
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) override;
+  void validateColumnType(const BasicTypeSpec<QualifiedName> &) override;
+  void layoutOptions(BasicSynapseTable<NamePart> &);
 };
 // Distinct product frontends share the supported MySQL-compatible grammar.
 // MariaDB extensions and OceanBase Oracle mode are deliberately not advertised.

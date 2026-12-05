@@ -161,6 +161,8 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     for (const auto &datum : bounds.lower) work.push_back(datum.expression);
     for (const auto &datum : bounds.upper) work.push_back(datum.expression);
   }
+  if (d.synapseTable && d.synapseTable->partition)
+    for (const auto bound : d.synapseTable->partition->boundaries) work.push_back(bound);
   if (d.crateTable)
     for (const auto &setting : d.crateTable->settings) work.push_back(setting.expression);
   if (d.ydbTable)
@@ -939,6 +941,25 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.singleStoreLayout = std::move(layout);
   }
   out.hologresProperties = in.hologresProperties;
+  if (in.synapseTable) {
+    const auto &source = *in.synapseTable;
+    auto &layout = out.synapseTable.emplace();
+    layout.distribution = source.distribution;
+    layout.storage = source.storage;
+    layout.distributionKeys = qualified(source.distributionKeys);
+    layout.distributionOrigins = source.distributionOrigins;
+    for (const auto &key : source.indexKeys)
+      layout.indexKeys.push_back({name(key.column), key.descending, key.origin});
+    if (source.partition) {
+      auto &partition = layout.partition.emplace();
+      partition.column = name(source.partition->column);
+      partition.right = source.partition->right;
+      partition.columnOrigin = source.partition->columnOrigin;
+      partition.origin = source.partition->origin;
+      for (const auto bound : source.partition->boundaries) partition.boundaries.push_back(id(bound));
+    }
+    layout.origin = source.origin;
+  }
   if (in.drillTable)
     out.drillTable = BasicDrillTable<std::string>{qualified(in.drillTable->partitions), in.drillTable->partitionOrigins};
   if (in.crateTable) {

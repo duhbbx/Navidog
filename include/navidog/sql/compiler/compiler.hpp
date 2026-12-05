@@ -134,7 +134,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -203,7 +203,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::HighGoMySql || profile.extension == SqlExtension::SingleStore ||
          profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
-         profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill;
+         profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill ||
+         profile.extension == SqlExtension::SynapseDedicated;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -257,6 +258,7 @@ struct ServerVersionOptions {
   std::optional<DialectProfile> queryEngine;
   std::optional<int> postgresMajor, oracleMajor, oracleReleaseUpdate, sqlServerMajor;
   std::optional<int> sqlServerCompatibilityLevel;
+  std::optional<bool> synapseMultiColumnDistribution;
   std::optional<bool> sqlServerCaseSensitiveIdentifiers;
   std::optional<std::pair<int, int>> mariaDbVersion;
   std::optional<MySqlVersion> mySqlVersion;
@@ -270,6 +272,7 @@ struct ServerVersionOptions {
     return postgresMajor == other.postgresMajor && oracleMajor == other.oracleMajor &&
         oracleReleaseUpdate == other.oracleReleaseUpdate && sqlServerMajor == other.sqlServerMajor &&
         sqlServerCompatibilityLevel == other.sqlServerCompatibilityLevel &&
+        synapseMultiColumnDistribution == other.synapseMultiColumnDistribution &&
         sqlServerCaseSensitiveIdentifiers == other.sqlServerCaseSensitiveIdentifiers &&
         mySqlVersion == other.mySqlVersion && mariaDbVersion == other.mariaDbVersion &&
         db2Aggregates == other.db2Aggregates &&
@@ -3651,6 +3654,28 @@ template <class Qualified> struct BasicDrillCommand {
   std::optional<std::string> pattern;
   SourceRange origin;
 };
+enum class SynapseDistribution { Default, RoundRobin, Hash, Replicate };
+enum class SynapseStorage { Default, Heap, ClusteredIndex, Columnstore };
+template <class Name> struct BasicSynapseIndexKey {
+  Name column;
+  std::optional<bool> descending;
+  SourceRange origin;
+};
+template <class Name> struct BasicSynapsePartition {
+  Name column;
+  bool right = false;
+  std::vector<ExprId> boundaries;
+  SourceRange columnOrigin, origin;
+};
+template <class Name> struct BasicSynapseTable {
+  SynapseDistribution distribution = SynapseDistribution::Default;
+  SynapseStorage storage = SynapseStorage::Default;
+  std::vector<Name> distributionKeys;
+  std::vector<SourceRange> distributionOrigins;
+  std::vector<BasicSynapseIndexKey<Name>> indexKeys;
+  std::optional<BasicSynapsePartition<Name>> partition;
+  SourceRange origin;
+};
 template <class Name> struct BasicDrillTable {
   std::vector<Name> partitions;
   std::vector<SourceRange> partitionOrigins;
@@ -3973,6 +3998,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const std::vector<HologresProperty>> hologresProperties = {};
   std::optional<BasicYdbTable<Name, Qualified>> ydbTable;
   std::optional<BasicDrillTable<Name>> drillTable;
+  std::optional<BasicSynapseTable<Name>> synapseTable;
   std::optional<BasicCrateTable<Name>> crateTable;
   std::optional<MonetDbTableLayout> monetDbTable;
   std::optional<BasicMonetDbTableLink<Qualified>> monetDbLink;

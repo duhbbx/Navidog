@@ -2269,6 +2269,44 @@ public:
       key("drdsLayout");
       drdsLayout(*d.drdsLayout);
     }
+    if (d.synapseTable) {
+      const auto &layout = *d.synapseTable;
+      constexpr const char *distributions[]{"default", "round-robin", "hash", "replicate"};
+      constexpr const char *storage[]{"default", "heap", "clustered-index", "columnstore"};
+      key("synapseTable"); out << "{\"distribution\":";
+      value(std::string(distributions[static_cast<std::size_t>(layout.distribution)]));
+      key("distributionKeys"); list(layout.distributionKeys);
+      key("storage"); value(std::string(storage[static_cast<std::size_t>(layout.storage)]));
+      if (!layout.indexKeys.empty()) {
+        key("indexKeys"); out << '[';
+        bool comma = false;
+        for (const auto &index : layout.indexKeys) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"column\":"; value(index.column);
+          if (index.descending) { key("descending"); value(*index.descending); }
+          key("range"); range(index.origin);
+          out << '}';
+        }
+        out << ']';
+      }
+      if (layout.partition) {
+        key("partition"); out << "{\"column\":"; value(layout.partition->column);
+        key("right"); value(layout.partition->right);
+        key("boundaries"); out << '[';
+        bool comma = false;
+        for (const auto bound : layout.partition->boundaries) {
+          if (comma) out << ',';
+          comma = true;
+          out << bound;
+        }
+        out << ']';
+        key("range"); range(layout.partition->origin);
+        out << '}';
+      }
+      key("range"); range(layout.origin);
+      out << '}';
+    }
     if (d.drillTable) {
       key("drillTable"); out << "{\"partitionColumns\":";
       list(d.drillTable->partitions);
