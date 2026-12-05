@@ -2,6 +2,7 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sql.hpp"
+#include <QRegularExpression>
 #include <QSet>
 
 namespace navidog {
@@ -89,20 +90,96 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind) {
         QString::fromUtf8(bytes.mid(tokens[i].begin, tokens[end - 1].end - tokens[i].begin)));
     return relation;
 }
+
+std::optional<QueryDataSource> catalogTable(Database& database, const ConnectionProfile& profile,
+                                            const Relation& relation, const Cancellation& cancel) {
+    using K = DatabaseKind;
+    const auto kind = profile.driver;
+    if (profile.database.isEmpty()) return {};
+    const bool qualified = relation.names.size() == 2;
+    constexpr QueryLimits limits{3, 16384, 4096};
+    bool foldUpper = true, foldLower = false;
+    if (kind == K::H2) {
+        const auto settings = database.execute("SELECT SETTING_NAME, SETTING_VALUE FROM INFORMATION_SCHEMA.SETTINGS "
+            "WHERE SETTING_NAME IN ('DATABASE_TO_UPPER','DATABASE_TO_LOWER','CASE_INSENSITIVE_IDENTIFIERS')", {8, 16384, 4096}, cancel);
+        if (!settings.error.isEmpty() || settings.cancelled || settings.truncated || settings.cellTruncated)
+            return {};
+        for (const auto& entry : settings.rows) {
+            const auto enabled = entry.value(1).toString().compare("TRUE", Qt::CaseInsensitive) == 0;
+            const auto key = entry.value(0).toString();
+            if (key == "DATABASE_TO_UPPER") foldUpper = enabled;
+            if (key == "DATABASE_TO_LOWER") foldLower = enabled;
+            if (key == "CASE_INSENSITIVE_IDENTIFIERS" && enabled) return {};
+        }
+    }
+    static const QRegularExpression regularName("^[A-Za-z_][A-Za-z_0-9$]*$");
+    QStringList names;
+    for (int i = 0; i < relation.names.size(); ++i) {
+        const auto& spelling = relation.identifiers[i];
+        const auto& name = relation.names[i];
+        if (spelling.startsWith('"')) names << name;
+        else {
+            if (spelling != name || !regularName.match(name).hasMatch()) return {};
+            names << (foldLower ? name.toLower() : foldUpper ? name.toUpper() : name);
+        }
+    }
+    const auto table = names.last();
+    const auto owner = qualified ? names.first() : QString{};
+    QVector<QVariant> bindings{table};
+    if (qualified) bindings << owner;
+    QueryResult result;
+    if (kind == K::Firebird) {
+        if (qualified) return {};
+        result = database.executeBound("SELECT '', TRIM(TRAILING FROM RDB$RELATION_NAME) FROM RDB$RELATIONS "
+            "WHERE RDB$RELATION_NAME=? AND RDB$RELATION_TYPE=0 AND COALESCE(RDB$SYSTEM_FLAG,0)=0", bindings, limits, cancel);
+    } else if (kind == K::Db2) {
+        result = database.executeBound(QString("SELECT TABSCHEMA, TABNAME FROM SYSCAT.TABLES "
+            "WHERE TABNAME=? AND TABSCHEMA NOT IN ('SESSION','SYSIBM','SYSCAT','SYSSTAT') AND TYPE='T' "
+            "AND OWNERTYPE<>'S' AND TABSCHEMA=") + (qualified ? "?" : "CURRENT SCHEMA"), bindings, limits, cancel);
+    } else if (kind == K::H2) {
+        result = database.executeBound(QString("SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, STORAGE_TYPE "
+            "FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME=? AND (TABLE_TYPE='LOCAL TEMPORARY' OR "
+            "(TABLE_SCHEMA<>'INFORMATION_SCHEMA' AND TABLE_SCHEMA=") + (qualified ? "?))" : "CURRENT_SCHEMA))"),
+            bindings, limits, cancel);
+        if (result.rows.size() != 1) return {};
+        const auto& row = result.rows.front();
+        const auto storage = row.value(3).toString();
+        if (row.value(2).toString() != "BASE TABLE" || (storage != "MEMORY" && storage != "CACHED")) return {};
+    } else if (kind == K::Oracle) {
+        if (profile.oracle.addressKind != OracleAddressKind::ServiceName) return {};
+        result = database.executeBound(QString("SELECT t.owner,t.table_name FROM all_tables t "
+            "WHERE t.table_name=:1 AND t.owner<>'SYS' AND t.temporary='N' AND t.nested='NO' "
+            "AND t.secondary='N' AND t.tablespace_name IS NOT NULL "
+            "AND t.owner=") + (qualified ? ":2" : "SYS_CONTEXT('USERENV','CURRENT_SCHEMA')") +
+            " AND LOWER(SYS_CONTEXT('USERENV','SERVICE_NAME'))=LOWER(:" + (qualified ? "3)" : "2)") +
+            " AND NOT EXISTS (SELECT 1 FROM all_mviews v WHERE v.owner=t.owner AND v.mview_name=t.table_name) "
+            "AND NOT EXISTS (SELECT 1 FROM all_external_tables e WHERE e.owner=t.owner AND e.table_name=t.table_name)",
+            bindings << profile.database, limits, cancel);
+    }
+    if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated || result.rows.size() != 1)
+        return {};
+    const auto& row = result.rows.front();
+    const auto name = row.value(1).toString();
+    if (name.isEmpty() || name != table) return {};
+    return QueryDataSource{profile.database, row.value(0).toString(), name, relation.filter};
+}
 }
 
 std::optional<QueryDataSource> queryDataSource(Database& database, const ConnectionProfile& profile,
                                                const QString& text, const Cancellation& cancel) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
+    const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 || kind == K::Oracle;
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && kind != K::MySQL && kind != K::MariaDB && kind != K::TiDB &&
-         kind != K::OpenGauss && !usesNativePostgres(kind)))
+         kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
         return {};
     try {
         const auto relation = simpleSelect(text, kind);
         if (!relation)
             return {};
+        if (directCatalog)
+            return catalogTable(database, profile, *relation, cancel);
         const auto name = relation->names.last();
         const auto owned = relation->names.size() == 2;
         const auto target = relation->identifiers.join('.');

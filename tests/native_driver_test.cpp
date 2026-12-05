@@ -3141,6 +3141,15 @@ private slots:
         }
         const auto used = db->execute("INSERT INTO " + table + " VALUES (1)", {}, token);
         QVERIFY2(used.error.isEmpty(), qPrintable(used.error));
+        if (kind == "oracle") {
+            const auto source = queryDataSource(*db, profile, "SELECT * FROM SYSTEM." + table + " WHERE id = 1", token);
+            QVERIFY(source);
+            QCOMPARE(source->database, profile.database);
+            QCOMPARE(source->schema, QString("SYSTEM"));
+            QCOMPARE(source->object, object);
+            QVERIFY(!queryDataSource(*db, profile, "SELECT * FROM SYSTEM." + table + " FETCH FIRST 1 ROWS ONLY", token));
+            QVERIFY(!queryDataSource(*db, profile, "SELECT * FROM SYS.DUAL", token));
+        }
         if (kind == "postgres" || kind == "oracle") {
             if (kind == "oracle") {
                 const auto committed = db->execute("COMMIT", {}, token);
@@ -4218,6 +4227,14 @@ private slots:
         DataPageRequest request;
         request.node.kind = "table";
         request.node.object = request.node.name = name;
+        if (kind == "db2") {
+            const auto source = queryDataSource(*db, profile, "SELECT * FROM " + name.toLower() + " WHERE id=1", token);
+            QVERIFY(source);
+            QCOMPARE(source->schema, profile.user.toUpper());
+            QCOMPARE(source->object, name);
+            QCOMPARE(source->filter, QString("id=1"));
+            QVERIFY(!queryDataSource(*db, profile, "SELECT * FROM " + view, token));
+        }
         if (openGauss) {
             request.node.database = profile.database;
             request.node.schema = "public";
@@ -4327,6 +4344,15 @@ private slots:
         request.node.kind = "table";
         request.node.name = request.node.object = "ITEMS";
         request.node.schema = "OWNED";
+        const auto source = queryDataSource(*db, profile, "SELECT * FROM owned.items WHERE id=1", token);
+        QVERIFY(source);
+        QCOMPARE(source->database, profile.database);
+        QCOMPARE(source->schema, QString("OWNED"));
+        QCOMPARE(source->object, QString("ITEMS"));
+        QVERIFY(!queryDataSource(*db, profile, "SELECT * FROM owned.item_view", token));
+        const auto localTableCreated = db->execute("CREATE LOCAL TEMPORARY TABLE LOCAL_SOURCE_ITEMS (id INTEGER)", {}, token);
+        QVERIFY2(localTableCreated.error.isEmpty(), qPrintable(localTableCreated.error));
+        QVERIFY(!queryDataSource(*db, profile, "SELECT * FROM local_source_items", token));
         request.node.database = profile.database;
         request.pageSize = 2;
         request.sortColumn = 1;
@@ -4865,6 +4891,13 @@ private slots:
             QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
         }
         createdTemp = true;
+        const auto source = queryDataSource(*db, p, "SELECT * FROM " + table.toLower() + " WHERE id>0", token);
+        QVERIFY(source);
+        QCOMPARE(source->database, p.database);
+        QCOMPARE(source->object, table);
+        QVERIFY(source->schema.isEmpty());
+        QVERIFY(!queryDataSource(*db, p, "SELECT * FROM " + temporary, token));
+        QVERIFY(!queryDataSource(*db, p, "SELECT * FROM RDB$RELATIONS", token));
 
         DataPageRequest request;
         request.node.kind = "table";
