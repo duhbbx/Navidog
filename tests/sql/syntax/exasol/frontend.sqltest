@@ -1,0 +1,32 @@
+catalog events <<SQL
+CREATE TABLE sales.events (id BIGINT, "Written Name" VARCHAR(50), day_id DATE, amount DECIMAL(18, 2),
+  DISTRIBUTE BY id, PARTITION BY day_id);
+SQL
+case uppercase-unquoted-names valid catalog=events <<SQL
+SELECT id, "Written Name" FROM sales.events;
+SQL
+case quoted-spelling-is-exact semantic-error UnknownColumn catalog=events <<SQL
+SELECT "written name" FROM sales.events;
+SQL
+case limit-offset valid catalog=events <<SQL
+SELECT id FROM sales.events ORDER BY id LIMIT 3 OFFSET 1;
+SQL
+case multidimensional-distribution valid <<SQL
+CREATE TABLE sales.events (id BIGINT, source_id BIGINT, day_id DATE, amount DECIMAL(18, 2),
+  DISTRIBUTE BY id, source_id, PARTITION BY day_id);
+SQL
+case typed-partition-key valid <<SQL
+CREATE TABLE events (id INT, day_id DATE, PARTITION BY day_id);
+SQL
+case unknown-distribution-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id BIGINT, DISTRIBUTE BY missing);
+SQL
+case duplicate-partition-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT, PARTITION BY id, ID);
+SQL
+case variable-length-partition-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (s VARCHAR(50), PARTITION BY s);
+SQL
+case duplicate-distribution-clause syntax-error <<SQL
+CREATE TABLE events (id INT, DISTRIBUTE BY id, DISTRIBUTE BY id);
+SQL

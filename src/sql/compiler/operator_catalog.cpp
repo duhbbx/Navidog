@@ -21,7 +21,8 @@ constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  WH=mask(Dialect::SparkSql)|mask(Dialect::GoogleSql)|mask(Dialect::Snowflake)|
     mask(Dialect::Impala)|mask(Dialect::Dremio)|mask(Dialect::Databend),
  KY=mask(Dialect::Kylin), HA=mask(Dialect::SapHana), PH=mask(Dialect::Phoenix),
- MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH;
+ IFX=mask(Dialect::Informix), VE=mask(Dialect::Vertica), TD=mask(Dialect::Teradata), EX=mask(Dialect::Exasol),
+ MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH|IFX|VE|TD|EX;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
   SqlType type;
@@ -222,6 +223,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("DAYS_BETWEEN",scalar,HA,2,2,ValueType::Integer);
     add("TO_NVARCHAR",scalar,HA,1,2,ValueType::String);
     add("REGEXP_SUBSTR",scalar,PH,2,3,ValueType::String);
+    add("HASH",scalar,VE,1,many,ValueType::Integer);
     add("YEARWEEK",scalar,MY,1,2,ValueType::Integer);
     for (auto name : {"CEIL", "CEILING", "FLOOR", "TIME_TO_SEC"}) add(name,scalar,MY,1,1);
     add("MOD",scalar,MY|ORA,2,2);

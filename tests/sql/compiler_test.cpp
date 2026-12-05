@@ -266,6 +266,41 @@ void enterpriseSqlFrontends() {
   CHECK(query.limitSyntax == LimitSyntax::Fetch && query.projections.front().alias == "AMOUNT");
   CHECK(query.expressions.at(query.limit).value == "3" && query.expressions.at(query.offset).value == "2");
 }
+void mppAndInformixFrontends() {
+  const auto informix = compile(Dialect::Informix,
+      "CREATE TEMP TABLE events (id SERIAL8) WITH NO LOG; SELECT SKIP 1 FIRST ? id FROM events;");
+  success(*informix);
+  CHECK(informix->source.slice(*informix->model.at(0).ddl->informixNoLog) == "WITH NO LOG");
+  const auto &paged = informix->model.at(1);
+  CHECK(paged.limitSyntax == LimitSyntax::InformixProjection);
+  CHECK(paged.expressions.at(paged.limit).kind == ExprKind::Parameter);
+  CHECK(paged.expressions.at(paged.offset).value == "1");
+
+  const auto vertica = compile(Dialect::Vertica,
+      "SELECT item, total FROM events LIMIT 2 OVER (PARTITION BY kind ORDER BY total DESC NULLS LAST);");
+  success(*vertica);
+  const auto &grouped = *vertica->model.at(0).limitBy;
+  CHECK(grouped.keys.size() == 1 && grouped.order.size() == 1 && grouped.order.front().descending);
+  CHECK(grouped.order.front().nulls == "LAST" && vertica->model.at(0).limit == 0);
+  CHECK(vertica->model.at(0).expressions.at(grouped.order.front().expression).name == std::vector<std::string>{"total"});
+  CHECK(dumpModel(*vertica).find("\"limitBy\":{") != std::string::npos);
+
+  const auto teradata = compile(Dialect::Teradata,
+      "CREATE SET TABLE events (id BIGINT PRIMARY KEY, shard BIGINT) UNIQUE PRIMARY INDEX pi_events(shard);");
+  success(*teradata);
+  const auto &ddl = *teradata->model.at(0).ddl;
+  CHECK(ddl.teradataMultiset == false && ddl.mppLayout);
+  CHECK(ddl.mppLayout->primaryIndex == TeradataPrimaryIndex::Unique);
+  CHECK(ddl.mppLayout->primaryIndexName == "pi_events");
+  CHECK(ddl.mppLayout->distributionColumns == std::vector<std::string>{"shard"});
+
+  const auto exasol = compile(Dialect::Exasol,
+      "CREATE TABLE events (shard INT, day_id DATE, DISTRIBUTE BY shard, PARTITION BY day_id);");
+  success(*exasol);
+  const auto &keys = *exasol->model.at(0).ddl->mppLayout;
+  CHECK(keys.distributionColumns == std::vector<std::string>{"SHARD"});
+  CHECK(keys.partitionColumns == std::vector<std::string>{"DAY_ID"});
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9605,6 +9640,7 @@ int main() {
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},
       {"Kylin, SAP HANA and Phoenix preserve pagination, mutations and storage in IR", enterpriseSqlFrontends},
+      {"Informix, Vertica, Teradata and Exasol preserve pagination and tables in IR", mppAndInformixFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

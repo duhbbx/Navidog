@@ -71,6 +71,7 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   };
   for (const auto &col : d.definitions)
     column(col);
+  if (d.mppLayout) work.push_back(d.mppLayout->segmentation);
   if (d.phoenixLayout)
     work.insert(work.end(), d.phoenixLayout->splitPoints.begin(), d.phoenixLayout->splitPoints.end());
   if (d.lakehouseLayout) {
@@ -695,6 +696,20 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     const auto &source = *in.spannerInterleave;
     out.spannerInterleave = BasicSpannerInterleave<std::vector<std::string>>{
         qualified(source.parent), source.enforceParent, source.onDelete, source.origin};
+  }
+  out.informixNoLog = in.informixNoLog;
+  out.teradataMultiset = in.teradataMultiset;
+  if (in.mppLayout) {
+    const auto &source = *in.mppLayout;
+    auto &layout = out.mppLayout.emplace();
+    for (const auto &column : source.distributionColumns) layout.distributionColumns.push_back(name(column));
+    for (const auto &column : source.partitionColumns) layout.partitionColumns.push_back(name(column));
+    for (const auto &column : source.sortColumns) layout.sortColumns.push_back(name(column));
+    layout.segmentation = id(source.segmentation);
+    layout.replicated = source.replicated;
+    layout.primaryIndex = source.primaryIndex;
+    if (source.primaryIndexName) layout.primaryIndexName = name(*source.primaryIndexName);
+    layout.origin = source.origin;
   }
   out.hanaStorage = in.hanaStorage;
   if (in.phoenixLayout) {

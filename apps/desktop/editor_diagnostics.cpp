@@ -235,6 +235,10 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
         : dialect == Dialect::Kylin ? navidog::sql::Dialect::Kylin
         : dialect == Dialect::SapHana ? navidog::sql::Dialect::SapHana
         : dialect == Dialect::Phoenix ? navidog::sql::Dialect::Phoenix
+        : dialect == Dialect::Informix ? navidog::sql::Dialect::Informix
+        : dialect == Dialect::Vertica ? navidog::sql::Dialect::Vertica
+        : dialect == Dialect::Teradata ? navidog::sql::Dialect::Teradata
+        : dialect == Dialect::Exasol ? navidog::sql::Dialect::Exasol
                                      : navidog::sql::Dialect::MySQL;
     const auto source = std::string(bytes.constData(), bytes.size());
     const auto originalTokens = navidog::sql::lex(source, lexicalKind);

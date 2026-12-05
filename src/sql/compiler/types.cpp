@@ -344,7 +344,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     for(const auto &arg:syntax.arguments)type.opaqueArguments.push_back(std::to_string(int(arg.kind))+":"+arg.value);
   };
   const bool postgresType = name=="BYTEA" || name=="TIMESTAMPTZ" || name=="TIMETZ" ||
-      ((name=="INT2" || name=="INT4" || name=="INT8") && dialect!=Dialect::TiDB && dialect!=Dialect::Databend);
+      ((name=="INT2" || name=="INT4" || name=="INT8") && dialect!=Dialect::TiDB && dialect!=Dialect::Databend && dialect!=Dialect::Informix);
   if((postgresType && dialect!=Dialect::PostgreSQL) ||
      ((name=="VARCHAR2" || name=="NVARCHAR2" || (name=="NUMBER" && dialect!=Dialect::Snowflake) ||
        name=="RAW" || name=="PLS_INTEGER" || name=="BINARY_INTEGER" || name=="BINARY_FLOAT" || name=="BINARY_DOUBLE") && dialect!=Dialect::Oracle) ||
@@ -418,6 +418,14 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if ((dialect == Dialect::SparkSql || isLakehouseSql(dialect)) && name == "STRING") {
     count(0);
     type.family = TypeFamily::String;
+    return result;
+  }
+  if (dialect == Dialect::Informix && (name == "SERIAL" || name == "SERIAL8" || name == "BIGSERIAL" || name == "INT8")) {
+    count(name == "INT8" ? 0 : 1);
+    type.family = TypeFamily::Integer;
+    type.bits = name == "SERIAL" ? 32 : 64;
+    type.unsignedInteger = false;
+    type.flavor = name == "INT8" ? "informix-int8" : "informix-generated-serial";
     return result;
   }
   if (dialect == Dialect::SapHana && name == "SECONDDATE") {

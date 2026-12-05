@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **6,846 条用例全部通过**，本轮新增 54 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **6,892 条用例全部通过**，本轮新增 46 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -19,7 +19,8 @@
 | 7 | Spanner PostgreSQL、Redshift、Snowflake | 三个本地前端已接入。Spanner PostgreSQL 支持交错表、主键和 UPSERT 检查。Redshift 支持表分布和排序键以及窗口过滤。Snowflake 支持标识符大小写、半结构化路径和窗口过滤。 | Spanner PostgreSQL 补 TTL、索引交错、提交时间戳及系统函数。Redshift 补列级编码和布局、SUPER 路径及大小写会话设置。Snowflake 补 `FLATTEN`、`VARIANT` 内置函数目录、Time Travel、Stage 和脚本语言。 |
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
-| 10 | 下一批新前端 | Informix、Vertica、Teradata、Exasol 列入待办。 | 核对产品原生分页、表布局以及 SQL 子句的语义和 IR。 |
+| 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
+| 11 | 下一批新前端 | QuestDB、InfluxDB 3 Core SQL、CnosDB 列入待办，已开始实库语法验证。 | 实现时序采样、选择器、时间列及字段/标签绑定。 |
 
 ## 待接入的 SQL 前端
 
@@ -32,7 +33,8 @@
 | 已接入基础 | Impala、Dremio、Databend | 待覆盖项见上表第 8 项，验收范围见各产品的统计和本轮记录。 |
 | 已接入基础 | Kylin、SAP HANA、Phoenix | 待覆盖项见上表第 9 项，验收范围见各产品的统计和本轮记录。 |
 | 待识别后端模式 | Kyuubi | 从会话配置识别 SQL 引擎，再选择对应编译前端。 |
-| 待接入 | Informix、Teradata、Vertica、Exasol、Access、Ignite 2／3、InterSystems IRIS／Caché | 按产品实现词法、基础查询和数据类型。 |
+| 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
+| 待接入 | Access、Ignite 2／3、InterSystems IRIS／Caché | 按产品实现词法、基础查询和数据类型。 |
 | 待接入 | TDSQL、GoldenDB、GBase 8a／8s、HighGo、Vastbase、YashanDB、Cloudberry、KWDB、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
 | 待接入 | TDengine、IoTDB、CnosDB、QuestDB、InfluxDB 3 SQL、RisingWave、Materialize | 优先验证时序和流式查询的语义与 IR。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、Doltgres、OpenTenBase、GBase 8c、IvorySQL、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -77,6 +79,10 @@
 | Kylin | 15 | 查询与 VALUES、CTE、分组集、命名窗口、动态参数、LIMIT / OFFSET / FETCH、标识符折叠与名称绑定 |
 | SAP HANA | 18 | 系统 DUMMY 表、SELECT TOP／LIMIT、行列存储表、LOADABLE、SECONDDATE、UPSERT／REPLACE、分区目标与主键验证 |
 | Phoenix | 21 | SELECT 分页、UNSIGNED_LONG、SALT_BUCKETS、IMMUTABLE_ROWS、SPLIT ON、UPSERT VALUES／SELECT、原子更新与版本门槛 |
+| Informix | 12 | 前置 SKIP/FIRST/LIMIT、尾部 LIMIT、绑定参数、SERIAL8、引用限定名、临时表 WITH NO LOG |
+| Vertica | 14 | 大小写不敏感的名称查找、类型转换、LIMIT OVER 的分组与排序、表排序和分段／复制 |
+| Teradata | 11 | 大小写不敏感的名称查找、QUALIFY、TOP WITH TIES、SET／MULTISET 与主索引名称及字段校验 |
+| Exasol | 9 | 模式与字段名称绑定、分页、分布键、分区键及分区类型验证 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -107,6 +113,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · 新增 Informix、Vertica、Teradata、Exasol 本地前端。统一模型保留了 Informix 分页的计数和偏移、Vertica 分区限行的分组及排序、Teradata 主索引和主键的区别，以及 Exasol 的分布和分区键。新增 46 条本地回归。四种产品仍需服务端验收。 [Informix 分页](https://www.ibm.com/docs/en/informix-servers/14.10.0?topic=clause-restricting-return-values-skip-limit-first-options) · [Vertica LIMIT](https://docs.vertica.com/24.2.x/en/sql-reference/statements/select/limit-clause/) · [Teradata 主索引](https://docs.teradata.com/r/Lake-Working-with-SQL/SQL-Commands/SQL-Data-Definition-Language/Table-Statements/CREATE-TABLE-and-CREATE-TABLE-AS/CREATE-TABLE-Index-Definition-Clause/PRIMARY-KEY-and-UNIQUE-Constraints-or-Primary-Indexes?contentId=Z5ZehAA2s8PqvopByD1wMA) · [Exasol CREATE TABLE](https://docs.exasol.com/db/latest/sql/create_table.htm)
 
 - 2026-12-05 · 新增 Kylin、SAP HANA、Phoenix 本地前端。Kylin 用外部目录绑定只读查询。SAP HANA 在 AST 和 IR 保留表存储、装载方式、UPSERT 的分区与匹配策略。Phoenix 保留分片选项、拆分点和原子写入动作，并检查更新目标和版本。Phoenix 5.2.1 原生解析器对照了 11 条合法语句与 2 条不支持的写入语句。Calcite 1.40.0 对照了 6 条 Kylin 使用的查询形式。三种数据库的完整服务端连接与执行验收待做。 [Kylin SQL](https://kylin.apache.org/docs/query/specification/sql_spec/) · [SAP HANA UPSERT](https://help.sap.com/docs/HANA_CLOUD_DATABASE_CN/e982e0f3783f4c099bb1d97cbe445673/ea8b6773be584203bcd99da76844c5ed.html) · [Phoenix SQL](https://phoenix.apache.org/docs/grammar/)
 

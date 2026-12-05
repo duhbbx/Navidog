@@ -1,0 +1,39 @@
+catalog events <<SQL
+CREATE TABLE news.events (id SERIAL8 PRIMARY KEY, "Event Title" VARCHAR(40), score INTEGER);
+SQL
+case lowercase-unquoted-name valid catalog=events <<SQL
+SELECT ID, "Event Title" FROM NEWS.EVENTS;
+SQL
+case quoted-spelling-exact semantic-error UnknownColumn catalog=events <<SQL
+SELECT "event title" FROM news.events;
+SQL
+case skip-first valid catalog=events <<SQL
+SELECT SKIP 2 FIRST 10 id FROM news.events ORDER BY id;
+SQL
+case skip-limit-synonym valid catalog=events <<SQL
+SELECT SKIP 2 LIMIT 10 id FROM news.events ORDER BY id;
+SQL
+case skip-only valid catalog=events <<SQL
+SELECT SKIP 2 id FROM news.events ORDER BY id;
+SQL
+case first-host-parameter valid catalog=events <<SQL
+SELECT FIRST ? id FROM news.events;
+SQL
+case trailing-limit valid catalog=events <<SQL
+SELECT id FROM news.events ORDER BY id LIMIT 10;
+SQL
+case duplicate-limit syntax-error InvalidQueryShape catalog=events <<SQL
+SELECT FIRST 3 id FROM news.events LIMIT 10;
+SQL
+case insert-select-with-prefix valid catalog=events <<SQL
+INSERT INTO news.events ("Event Title", score) SELECT SKIP 1 FIRST 3 "Event Title", score FROM news.events;
+SQL
+case temp-table-no-log valid <<SQL
+CREATE TEMP TABLE session_events (id INT, label VARCHAR(40)) WITH NO LOG;
+SQL
+case non-temp-table-cannot-disable-logging syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) WITH NO LOG;
+SQL
+case temporary-table-duplicate-no-log syntax-error <<SQL
+CREATE TEMP TABLE events (id INT) WITH NO LOG WITH NO LOG;
+SQL

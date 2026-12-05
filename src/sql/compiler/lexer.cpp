@@ -294,6 +294,7 @@ public:
                            c.dialect == Dialect::Trino || c.dialect == Dialect::Db2 ||
                            c.options.extension == SqlExtension::Dameng || google || snowflake || c.dialect == Dialect::Dremio ||
                            c.dialect == Dialect::Kylin || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
+                           c.dialect == Dialect::Informix || isMppSql(c.dialect) ||
                            (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)

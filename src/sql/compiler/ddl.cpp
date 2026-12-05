@@ -1793,10 +1793,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
         if (g.mysql && (at("INDEX") || at("KEY") || at("FULLTEXT") || at("SPATIAL") ||
                         (at("UNIQUE") && (at("INDEX",1) || at("KEY",1)))))
           d.tableIndexes.push_back(tableIndex(d));
-        else if (constraintStart())
-          d.constraints.push_back(constraintSpec());
-        else
-          d.definitions.push_back(columnSpec());
+        else if (!customTableElement(d)) {
+          if (constraintStart()) d.constraints.push_back(constraintSpec());
+          else d.definitions.push_back(columnSpec());
+        }
       } while (eat(","));
       expect(")");
     }

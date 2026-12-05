@@ -673,7 +673,21 @@ void limitByJson(std::ostream &out, const std::optional<GroupedRowLimit> &limit)
     if (i) out << ',';
     out << limit->keys[i];
   }
-  out << "]}";
+  out << ']';
+  if (!limit->order.empty()) {
+    out << ",\"range\":";
+    range(out, limit->origin);
+    out << ",\"order\":[";
+    for (std::size_t i = 0; i < limit->order.size(); ++i) {
+      if (i) out << ',';
+      const auto &item = limit->order[i];
+      out << "{\"expression\":" << item.expression
+          << ",\"descending\":" << (item.descending ? "true" : "false")
+          << ",\"nulls\":" << json(item.nulls) << '}';
+    }
+    out << ']';
+  }
+  out << '}';
 }
 void db2ReadJson(std::ostream &out, const std::optional<Db2ReadOptions> &read) {
   if (!read) return;

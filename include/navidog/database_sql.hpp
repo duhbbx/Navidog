@@ -14,6 +14,10 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
     if (kind == DatabaseKind::Kylin) return sql::Dialect::Kylin;
     if (kind == DatabaseKind::SapHana) return sql::Dialect::SapHana;
     if (kind == DatabaseKind::Phoenix) return sql::Dialect::Phoenix;
+    if (kind == DatabaseKind::Informix) return sql::Dialect::Informix;
+    if (kind == DatabaseKind::Vertica) return sql::Dialect::Vertica;
+    if (kind == DatabaseKind::Teradata) return sql::Dialect::Teradata;
+    if (kind == DatabaseKind::Exasol) return sql::Dialect::Exasol;
     if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)
         return sql::Dialect::MySQL;
     if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby)

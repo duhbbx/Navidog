@@ -37,7 +37,11 @@ enum class Dialect {
   Databend,
   Kylin,
   SapHana,
-  Phoenix
+  Phoenix,
+  Informix,
+  Vertica,
+  Teradata,
+  Exasol
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
@@ -124,9 +128,16 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   }
 }
 struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
+constexpr bool isMppSql(Dialect dialect) {
+  return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::Exasol;
+}
+constexpr bool caseInsensitiveIdentifiers(Dialect dialect) {
+  return dialect == Dialect::Vertica || dialect == Dialect::Teradata;
+}
 constexpr bool analysisOnlyProfile(DialectProfile profile) {
   return isWarehouseSql(profile.dialect) || isLakehouseSql(profile.dialect) || profile.dialect == Dialect::Snowflake ||
          profile.dialect == Dialect::Kylin || profile.dialect == Dialect::SapHana || profile.dialect == Dialect::Phoenix ||
+         profile.dialect == Dialect::Informix || isMppSql(profile.dialect) ||
          profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -141,7 +152,7 @@ constexpr bool supportsQualify(SqlExtension extension) {
 }
 constexpr bool supportsQualify(Dialect dialect, SqlExtension extension) {
   return dialect == Dialect::H2 || dialect == Dialect::Snowflake || dialect == Dialect::Dremio ||
-         dialect == Dialect::Databend || supportsQualify(extension);
+         dialect == Dialect::Databend || dialect == Dialect::Teradata || supportsQualify(extension);
 }
 constexpr bool isDorisGrammar(SqlExtension extension) {
   return extension == SqlExtension::Doris || extension == SqlExtension::SelectDb;
@@ -874,8 +885,10 @@ struct GroupedRowLimit {
   ExprId count = 0, offset = 0;
   std::vector<ExprId> keys;
   bool all = false;
+  std::vector<OrderItem> order;
+  SourceRange origin;
 };
-enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows };
+enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection };
 struct RowNumberRange {
   ExprId first = 0, last = 0;
   SourceRange origin;
@@ -3293,7 +3306,19 @@ struct PhoenixTableLayout {
   std::vector<ExprId> splitPoints;
   SourceRange origin;
 };
+enum class TeradataPrimaryIndex { None, NonUnique, Unique };
+template <class Name> struct BasicMppTableLayout {
+  std::vector<Name> distributionColumns, partitionColumns, sortColumns;
+  ExprId segmentation = 0;
+  bool replicated = false;
+  std::optional<TeradataPrimaryIndex> primaryIndex;
+  std::optional<Name> primaryIndexName;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicMppTableLayout<Name>> mppLayout;
+  std::optional<bool> teradataMultiset;
+  std::optional<SourceRange> informixNoLog;
   std::optional<HanaTableStorage> hanaStorage;
   std::optional<PhoenixTableLayout> phoenixLayout;
   ObjectKind object = ObjectKind::Table;

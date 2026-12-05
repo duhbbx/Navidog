@@ -2340,6 +2340,7 @@ public:
       m.limitBy->count = ids.at(m.limitBy->count);
       m.limitBy->offset = ids.at(m.limitBy->offset);
       for (auto &key : m.limitBy->keys) key = ids.at(key);
+      for (auto &item : m.limitBy->order) item.expression = ids.at(item.expression);
     }
     m.where = ids[s.where];
     if (const auto &cursor = s.currentOf) {
@@ -2618,7 +2619,7 @@ public:
       const bool createsTable = (s.kind == StatementKind::Create ||
           s.kind == StatementKind::DeclareTableVariable) && (ddl.object == ObjectKind::Table ||
           (c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type));
-      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.postgresPartition ||
+      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.postgresPartition ||
                             ddl.postgresPartitionLink)) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
         ModelTable local;
@@ -2633,7 +2634,8 @@ public:
           }
           def.name = local.name.back();
           for (const auto &col : ddl.definitions) {
-            if (isLakehouseSql(c.dialect) || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix)
+            if (isLakehouseSql(c.dialect) || isMppSql(c.dialect) || c.dialect == Dialect::Informix ||
+                c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix)
               def.columns.push_back(declaredColumn(col, c.dialect));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
@@ -3400,14 +3402,14 @@ public:
       }
       m.oracleMultiInsert = std::move(insert);
     }
-    if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout)) {
+    if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout || m.ddl->mppLayout)) {
       auto &table=m.tables.front();
       auto combined=*table.definition;
       auto source=output(c.model.queries[m.source-1]);
       chargeColumns(source.columns.size());
       std::set<std::string> known;
       const auto shapeKey = [&](const auto &column) {
-        return isLakehouseSql(c.dialect) ? column.name : asciiUpper(column.name);
+        return isLakehouseSql(c.dialect) || c.dialect == Dialect::Exasol ? column.name : asciiUpper(column.name);
       };
       for (const auto &column:combined.columns) known.insert(shapeKey(column));
       for (auto &column:source.columns)
@@ -3542,13 +3544,16 @@ public:
     }
     bind(m, m.qualify, visible, true, ctes, outer, pendingQueries, visibleShape,
          1, false, c.dialect == Dialect::H2 || isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) ||
-             c.dialect == Dialect::Snowflake || c.options.extension == SqlExtension::Redshift);
+             c.dialect == Dialect::Snowflake || c.dialect == Dialect::Teradata ||
+             c.options.extension == SqlExtension::Redshift);
     bind(m, m.systemTime, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
     if (m.limitBy) {
       bind(m, m.limitBy->count, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       bind(m, m.limitBy->offset, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       for (auto key : m.limitBy->keys)
         bind(m, key, visible, true, ctes, outer, pendingQueries, visibleShape);
+      for (const auto &item : m.limitBy->order)
+        bind(m, item.expression, visible, true, ctes, outer, pendingQueries, visibleShape);
     }
     const bool mysqlAliases = isMySqlDialect(c.dialect);
     const bool expressionAliases = mysqlAliases || c.dialect == Dialect::SQLite ||
@@ -4018,7 +4023,7 @@ public:
           });
         }
       }
-      const auto ddlShape = m.source && (!ddl.tableIndexes.empty() || ddl.lakehouseLayout)
+      const auto ddlShape = m.source && (!ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout)
           ? shapeForTables(m, visible) : visibleShape;
       Visible generationScope = visible;
       auto generationShape = ddlShape;
@@ -4059,6 +4064,43 @@ public:
              1, false, false, false, generation);
       };
       auto constraint = [&](const auto &k) { bindDdl(k.check, true); };
+      if (ddl.mppLayout) {
+        const auto &layout = *ddl.mppLayout;
+        bindDdl(layout.segmentation, true);
+        if (!visible.empty() && m.tables[visible.front()].definition) {
+          const auto &definition = *m.tables[visible.front()].definition;
+          const auto comparisonKey = [&](std::string_view name) {
+            return caseInsensitiveIdentifiers(c.dialect) ? asciiUpper(name) : std::string(name);
+          };
+          std::unordered_map<std::string, const ColumnDefinition *> columns;
+          for (const auto &column : definition.columns) columns.emplace(comparisonKey(column.name), &column);
+          const auto checkColumns = [&](const auto &names, const auto &syntax, bool partition) {
+            std::unordered_set<std::string> seen;
+            for (std::size_t i = 0; i < names.size(); ++i) {
+              checkStop(c);
+              const auto key = comparisonKey(names[i]);
+              const auto found = columns.find(key);
+              const auto range = syntax[i].range;
+              if (!seen.insert(key).second)
+                c.report(DiagnosticCode::InvalidQueryShape, range, "duplicate table layout column: " + names[i]);
+              if (found == columns.end()) {
+                if (definition.complete)
+                  c.report(DiagnosticCode::UnknownColumn, range, "unknown table layout column: " + names[i]);
+              } else if (partition && c.dialect == Dialect::Exasol && found->second->sqlType) {
+                const auto &type = *found->second->sqlType;
+                if (type.family == TypeFamily::Character || type.family == TypeFamily::VarCharacter ||
+                    type.family == TypeFamily::String || type.family == TypeFamily::Time || type.arrayDimensions)
+                  c.report(DiagnosticCode::InvalidQueryShape, range,
+                           "Exasol partition columns require fixed-size sortable types");
+              }
+            }
+          };
+          const auto &layoutSyntax = *s.ddl->mppLayout;
+          checkColumns(layout.distributionColumns, layoutSyntax.distributionColumns, false);
+          checkColumns(layout.partitionColumns, layoutSyntax.partitionColumns, true);
+          checkColumns(layout.sortColumns, layoutSyntax.sortColumns, false);
+        }
+      }
       if (ddl.phoenixLayout)
         for (auto split : ddl.phoenixLayout->splitPoints)
           bind(m, split, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
@@ -5004,6 +5046,7 @@ private:
       work.push_back(s.limitBy->count);
       work.push_back(s.limitBy->offset);
       work.insert(work.end(), s.limitBy->keys.begin(), s.limitBy->keys.end());
+      for (const auto &item : s.limitBy->order) work.push_back(item.expression);
     }
     work.push_back(s.where);
     if (s.rowPolicy) work.push_back(s.rowPolicy->check);
@@ -6813,7 +6856,7 @@ private:
   bool columnEquals(std::string_view a, std::string_view b) const {
     return a == b || (catalog && catalog->columnNameEquals(a, b)) ||
            ((mysqlColumnNames() || c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino ||
-             c.options.extension == SqlExtension::DuckDb) &&
+             c.options.extension == SqlExtension::DuckDb || caseInsensitiveIdentifiers(c.dialect)) &&
             asciiUpper(a) == asciiUpper(b));
   }
   void validateTargetColumns(const std::vector<std::string> &columns,
@@ -6949,7 +6992,8 @@ private:
   }
   bool relationEquals(std::string_view a, std::string_view b) const {
     if (c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino ||
-        c.dialect == Dialect::SparkSql || c.options.extension == SqlExtension::DuckDb)
+        c.dialect == Dialect::SparkSql || c.options.extension == SqlExtension::DuckDb ||
+        caseInsensitiveIdentifiers(c.dialect))
       return asciiUpper(a) == asciiUpper(b);
     return catalog ? catalog->relationNameEquals(a, b) : a == b;
   }

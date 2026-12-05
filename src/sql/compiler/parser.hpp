@@ -585,6 +585,7 @@ protected:
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
   virtual void tableStorePrefix(DdlSyntax &) {}
+  virtual bool customTableElement(DdlSyntax &) { return false; }
   virtual bool customTableOption(DdlSyntax &) { return false; }
   virtual std::optional<NativeUpsertMode> nativeUpsertMode() const { return {}; }
   virtual void nativeUpsertTail(Statement &) {}

@@ -1,0 +1,46 @@
+catalog events <<SQL
+CREATE TABLE Sales."Events" ("Item ID" INT, Category VARCHAR(80), Units INT, created DATE);
+SQL
+case names-compare-case-insensitively valid catalog=events <<SQL
+SELECT e."item id", E.CATEGORY FROM SALES."events" AS E;
+SQL
+case wrong-name semantic-error UnknownColumn catalog=events <<SQL
+SELECT e.missing FROM SALES.events e;
+SQL
+case typed-cast valid catalog=events <<SQL
+SELECT units::BIGINT FROM sales.events;
+SQL
+case global-pagination valid catalog=events <<SQL
+SELECT units FROM sales.events ORDER BY units DESC LIMIT 5 OFFSET 2;
+SQL
+case per-partition-window valid catalog=events <<SQL
+SELECT "Item ID", category, units FROM sales.events
+LIMIT 2 OVER (PARTITION BY category ORDER BY units DESC NULLS LAST, "Item ID");
+SQL
+case per-partition-order-binds-column semantic-error UnknownColumn catalog=events <<SQL
+SELECT "Item ID" FROM sales.events LIMIT 2 OVER (PARTITION BY category ORDER BY missing);
+SQL
+case per-partition-requires-order syntax-error catalog=events <<SQL
+SELECT units FROM sales.events LIMIT 2 OVER (PARTITION BY category);
+SQL
+case per-partition-does-not-allow-all syntax-error InvalidQueryShape catalog=events <<SQL
+SELECT units FROM sales.events LIMIT ALL OVER (PARTITION BY category ORDER BY units);
+SQL
+case per-partition-does-not-allow-offset syntax-error InvalidQueryShape catalog=events <<SQL
+SELECT units FROM sales.events LIMIT 2 OVER (PARTITION BY category ORDER BY units) OFFSET 1;
+SQL
+case sorted-segmented-table valid <<SQL
+CREATE TABLE events (id INT, v VARCHAR(20)) ORDER BY id SEGMENTED BY HASH(id) ALL NODES;
+SQL
+case replicated-table valid <<SQL
+CREATE TABLE dim (id INT) UNSEGMENTED ALL NODES;
+SQL
+case missing-segmentation-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id INT) SEGMENTED BY HASH(missing) ALL NODES;
+SQL
+case segmentation-duplication syntax-error <<SQL
+CREATE TABLE events (id INT) UNSEGMENTED ALL NODES SEGMENTED BY HASH(id) ALL NODES;
+SQL
+case table-order-unknown-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id INT) ORDER BY missing;
+SQL

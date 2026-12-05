@@ -48,6 +48,10 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::Kylin: return View::Kylin;
   case sc::Dialect::SapHana: return View::SapHana;
   case sc::Dialect::Phoenix: return View::Phoenix;
+  case sc::Dialect::Informix: return View::Informix;
+  case sc::Dialect::Vertica: return View::Vertica;
+  case sc::Dialect::Teradata: return View::Teradata;
+  case sc::Dialect::Exasol: return View::Exasol;
   case sc::Dialect::H2:
   case sc::Dialect::PostgreSQL: return View::PostgreSQL;
   }

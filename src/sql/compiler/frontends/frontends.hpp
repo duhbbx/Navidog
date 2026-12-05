@@ -310,6 +310,52 @@ private:
   void nativeUpsertTail(Statement &) override;
   void validateDialectStatement(const Statement &) override;
 };
+class InformixParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nameToken() const override;
+  void selectBeforeQuantifier(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  bool customTableOption(DdlSyntax &) override;
+};
+class VerticaParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nullOrdering() const override { return true; }
+  void pagination(SelectStatement &) override;
+  bool customTableOption(DdlSyntax &) override;
+  ExprId postfix(ExprId) override;
+};
+class TeradataParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  void selectPrefix(SelectStatement &) override;
+  void tableStorePrefix(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+};
+class ExasolParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nullOrdering() const override { return true; }
+  void pagination(SelectStatement &) override;
+  bool customTableElement(DdlSyntax &) override;
+};
 class FirebirdParser final : public Parser {
 public:
   using Parser::Parser;

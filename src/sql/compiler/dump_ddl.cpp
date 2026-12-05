@@ -1517,6 +1517,54 @@ public:
       range(interleave.origin);
       out << '}';
     }
+    if (d.informixNoLog) {
+      key("informixNoLog");
+      range(*d.informixNoLog);
+    }
+    if (d.teradataMultiset) {
+      key("teradataMultiset");
+      out << (*d.teradataMultiset ? "true" : "false");
+    }
+    if (d.mppLayout) {
+      const auto &layout = *d.mppLayout;
+      key("mppLayout");
+      out << "{\"range\":";
+      range(layout.origin);
+      const auto list = [&](const char *label, const auto &columns) {
+        if (columns.empty()) return;
+        key(label);
+        out << '[';
+        bool first = true;
+        for (const auto &column : columns) {
+          if (!first) out << ',';
+          first = false;
+          value(column);
+        }
+        out << ']';
+      };
+      list("distributionColumns", layout.distributionColumns);
+      list("partitionColumns", layout.partitionColumns);
+      list("sortColumns", layout.sortColumns);
+      if (layout.segmentation) {
+        key("segmentation");
+        out << layout.segmentation;
+      }
+      if (layout.replicated) {
+        key("replicated");
+        out << "true";
+      }
+      if (layout.primaryIndex) {
+        key("primaryIndex");
+        const auto index = *layout.primaryIndex;
+        value(std::string(index == TeradataPrimaryIndex::None ? "NONE" :
+                          index == TeradataPrimaryIndex::Unique ? "UNIQUE" : "NONUNIQUE"));
+      }
+      if (layout.primaryIndexName) {
+        key("primaryIndexName");
+        value(*layout.primaryIndexName);
+      }
+      out << '}';
+    }
     if (d.hanaStorage) {
       const auto &storage = *d.hanaStorage;
       key("hanaStorage");

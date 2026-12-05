@@ -702,8 +702,8 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive =
-      base ? base->relationNameEquals("A", "a")
-           : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite);
+      caseInsensitiveIdentifiers(dialect) ||
+      (base ? base->relationNameEquals("A", "a") : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite));
 }
 ScriptContext::~ScriptContext() = default;
 void ScriptContext::invalidate() {

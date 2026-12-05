@@ -208,6 +208,10 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
   case Dialect::Kylin:
   case Dialect::SapHana:
   case Dialect::Phoenix:
+  case Dialect::Informix:
+  case Dialect::Vertica:
+  case Dialect::Teradata:
+  case Dialect::Exasol:
   case Dialect::GoogleSql: options.nativeProductVersion = parsed; break;
   case Dialect::Oracle:
     options.oracleMajor = parsed->major;

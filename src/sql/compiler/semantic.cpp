@@ -1521,7 +1521,11 @@ public:
         walk(q, id, false, false);
       }
       walk(q, q.systemTime, false, false);
-      if (q.limitBy) for (auto id : q.limitBy->keys) walk(q, id, false, false);
+      if (q.limitBy) {
+        for (auto id : q.limitBy->keys) walk(q, id, false, false);
+        for (const auto &item : q.limitBy->order) walk(q, item.expression, false, false);
+      }
+      if (q.ddl && q.ddl->mppLayout) walk(q, q.ddl->mppLayout->segmentation, false, false);
       if (q.trigger && q.trigger->when) {
         walk(q, q.trigger->when, false, false);
         if (q.trigger->postgres) {
@@ -1912,7 +1916,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (c.options.extension == SqlExtension::TimescaleDb) validateTimescaleContinuousAggregates(c);
   if (c.options.extension == SqlExtension::Dolt) validateDoltHistoricalWrites(c);
   if (isWarehouseSql(c.dialect) || c.dialect == Dialect::Snowflake ||
-      c.dialect == Dialect::Dremio) validateWarehouseQualify(c);
+      c.dialect == Dialect::Dremio || c.dialect == Dialect::Teradata) validateWarehouseQualify(c);
   if (c.options.extension == SqlExtension::Redshift) validateRedshift(c);
   if (c.options.extension == SqlExtension::SpannerPostgres) validateSpannerPostgres(c);
   if (c.dialect == Dialect::Databend) validateDatabendClustering(c);
