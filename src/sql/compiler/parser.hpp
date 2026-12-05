@@ -75,6 +75,7 @@ void validateSynapseLayout(Compilation &, const ModelStatement &, const TableDef
 void validateGreenplumTable(Compilation &, const ModelStatement &);
 TypeResolution resolveSapIqType(const BasicTypeSpec<std::vector<std::string>> &, TypeUse);
 void validateSapIqIndex(Compilation &, const ModelStatement &);
+void validateAuroraDsqlIndexes(Compilation &);
 void validateYellowbrickLayout(Compilation &, ModelStatement &, TableDefinition);
 void validateYellowbrickPartitions(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);

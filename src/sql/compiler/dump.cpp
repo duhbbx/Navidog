@@ -897,6 +897,7 @@ void rowLocksJson(std::ostream &out, const std::vector<BasicRowLock<Name>> &lock
     out << "{\"strength\":" << json(rowLockStrengthName(lock.strength))
         << ",\"wait\":" << json(rowLockWaitName(lock.wait))
         << ",\"legacyShare\":" << (lock.legacyShare ? "true" : "false");
+    if (lock.checkAtCommit) out << ",\"checkAtCommit\":true";
     if (lock.waitSeconds) out << ",\"waitSeconds\":" << json(*lock.waitSeconds);
     if (lock.explicitWait)
       out << ",\"waitInterval\":" << json(lock.explicitWait->interval)

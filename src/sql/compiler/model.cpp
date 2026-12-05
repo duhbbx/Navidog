@@ -761,7 +761,7 @@ public:
     m.db2WriteIsolation = s.db2WriteIsolation;
     for (const auto &lock : s.rowLocks) {
       ModelRowLock out{lock.strength, lock.wait, {}, lock.legacyShare, lock.origin,
-                       lock.waitSeconds, lock.explicitWait};
+                       lock.waitSeconds, lock.explicitWait, lock.checkAtCommit};
       for (const auto &target : lock.targets)
         out.targets.push_back(qualified(c, target));
       const auto *interval = lock.explicitWait ? &lock.explicitWait->interval :
@@ -5073,6 +5073,11 @@ public:
 
   std::shared_ptr<const TableDefinition> queryOutput(QueryId id) {
     const auto &statement = c.model.queries.at(id - 1);
+    if (statement.ddl && statement.ddl->auroraDsqlAsync) {
+      auto definition = std::make_shared<TableDefinition>();
+      definition->columns.push_back({"job_id", ValueType::String});
+      return definition;
+    }
     if (statement.sqlServerAssignsFromSelect() || statement.mysqlSelectInto || statement.mysqlFileOutput)
       return {};
     if (statement.postgresSearchPath && statement.postgresSearchPath->action == PgSearchPathAction::Show) {

@@ -1959,6 +1959,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
         key.yugabyteOrder = YugabyteIndexOrder::Hash;
         key.yugabyteOrderOrigin = previous().range;
       } else {
+        if (d.auroraDsqlAsync && (at("ASC") || at("DESC")))
+          fail("Aurora DSQL CREATE INDEX ASYNC does not support explicit key direction", DiagnosticCode::UnsupportedSyntax);
         key.descending = eat("DESC");
         const bool ascending = !key.descending && eat("ASC");
         if (yugabyte && (ascending || key.descending))

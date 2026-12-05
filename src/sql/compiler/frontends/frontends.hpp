@@ -139,6 +139,15 @@ private:
   bool nullOrdering() const override { return true; }
   int precedence(std::string_view op) const override;
 };
+class AuroraDsqlParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool createDialectNamespace(DdlSyntax &) override;
+  void lockingRead(SelectStatement &) override;
+  void validateDialectStatement(const Statement &) override;
+};
 class YellowbrickParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;

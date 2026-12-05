@@ -141,7 +141,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -156,6 +156,7 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
   case SqlExtension::None:
   case SqlExtension::PolarDbPostgres:
+  case SqlExtension::AuroraDsql:
   case SqlExtension::GreatSql:
   case SqlExtension::PolarDbMySql:
   case SqlExtension::TimescaleDb:
@@ -224,7 +225,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid || profile.dialect == Dialect::SqlAnywhere || profile.dialect == Dialect::KsqlDb || profile.dialect == Dialect::VoltDb ||
          profile.extension == SqlExtension::SynapseDedicated || profile.extension == SqlExtension::AlloyDb ||
          profile.extension == SqlExtension::SapAse || profile.extension == SqlExtension::Yellowbrick ||
-         profile.extension == SqlExtension::Babelfish ||
+         profile.extension == SqlExtension::Babelfish || profile.extension == SqlExtension::AuroraDsql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -1106,6 +1107,7 @@ template<class Name> struct BasicRowLock {
   SourceRange origin;
   std::optional<std::string> waitSeconds = {}; // Native numeric spelling, including fractional waits.
   std::optional<RowLockDuration> explicitWait = {};
+  bool checkAtCommit = false;
 };
 using RowLockSyntax = BasicRowLock<QualifiedName>;
 using ModelRowLock = BasicRowLock<std::vector<std::string>>;
@@ -4473,6 +4475,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<SapAseTableLock> sapAseTableLock;
   std::optional<bool> sapIqRlvStore;
   std::optional<SapIqIndex> sapIqIndex;
+  std::optional<SourceRange> auroraDsqlAsync;
   std::optional<BasicSapAseSelectInto<Name>> sapAseSelectInto;
   std::shared_ptr<const BasicYellowbrickLayout<Name>> yellowbrickLayout;
   std::optional<BasicOlapLayout<Name>> olap;

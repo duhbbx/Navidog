@@ -1742,6 +1742,10 @@ public:
       range(d.sapAseSelectInto->origin);
       out << '}';
     }
+    if (d.auroraDsqlAsync) {
+      key("auroraDsqlAsync");
+      range(*d.auroraDsqlAsync);
+    }
     if (d.sapIqIndex) {
       const auto &index = *d.sapIqIndex;
       key("sapIqIndex");

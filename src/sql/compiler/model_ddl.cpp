@@ -1005,6 +1005,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.sqlAnywhereTemporaryTable = in.sqlAnywhereTemporaryTable;
   out.sapIqRlvStore = in.sapIqRlvStore;
   out.sapIqIndex = in.sapIqIndex;
+  out.auroraDsqlAsync = in.auroraDsqlAsync;
   out.ksqlSource = in.ksqlSource;
   out.netezzaTable = in.netezzaTable;
   if (in.timesTenTable) {

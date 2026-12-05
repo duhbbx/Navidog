@@ -130,6 +130,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"sybase-ase", {Dialect::SQLServer, SqlExtension::SapAse}, makeParser<SapAseParser>},
     {"firebolt", {Dialect::PostgreSQL, SqlExtension::Firebolt}, makeParser<FireboltParser>},
     {"firebolt-core", {Dialect::PostgreSQL, SqlExtension::FireboltCore}, makeParser<FireboltParser>},
+    {"aurora-dsql", {Dialect::PostgreSQL, SqlExtension::AuroraDsql}, makeParser<AuroraDsqlParser>},
     {"alloydb", {Dialect::PostgreSQL, SqlExtension::AlloyDb}, makeParser<AlloyDbParser>},
     {"alloydb-omni", {Dialect::PostgreSQL, SqlExtension::AlloyDb}, makeParser<AlloyDbParser>},
     {"timesten", {Dialect::Oracle, SqlExtension::TimesTen}, makeParser<TimesTenParser>},

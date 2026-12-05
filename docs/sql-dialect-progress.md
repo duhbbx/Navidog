@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,379 条用例全部通过**，本批新增 38 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,431 条用例全部通过**，本批新增 52 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -70,6 +70,8 @@
 
 | 52 | SAP IQ（Sybase IQ） | 独立 SQL Anywhere 家族配置。处理标识符、行限制、精确数值和字节类型、临时表、dbspace、RLV、IQ UNIQUE 和原生索引。 | 补分区布局、LOAD TABLE 及服务端验收。 |
 
+| 53 | Amazon Aurora DSQL | 独立 PostgreSQL 家族配置，支持 CREATE INDEX ASYNC、索引键类型和函数校验、异步任务 ID 及提交阶段行锁冲突标记。 | 补存储类型、约束维护、序列及事务边界，待服务端验收。 |
+
 ## 待接入的 SQL 前端
 
 连接入口和 JDBC 预设记录驱动类别。下表按是否已有本地 Lexer、Parser、语义及 IR 路由记录方言进度。
@@ -115,6 +117,7 @@
 | 已接入本地编译 | Yellowbrick Data Warehouse | 覆盖范围见第 50 项。原生节点与桌面连接待接入。 |
 | 已接入本地编译 | Babelfish for PostgreSQL（TDS） | 覆盖范围见第 51 项。已在 Babelfish 4.4、5.4 和 6.1 的 TDS 端验证，桌面连接待接入。 |
 | 已接入本地编译 | SAP IQ（Sybase IQ） | 覆盖范围见第 52 项。服务端与桌面连接待接入。 |
+| 已接入本地编译 | Aurora DSQL | 覆盖范围见第 53 项。服务端与桌面连接待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -150,6 +153,7 @@
 | Yellowbrick | 125 | 标识符、查询绑定、字节长度和 DECIMAL、分布、排序、聚簇、临时表选项、CTAS 列清单、咨询性键约束及 RANGE/HASH 分区 |
 | Babelfish | 74 | T-SQL 词法与目录绑定、GO、TOP 百分比、版本化 OFFSET/FETCH、FOR 输出限制、执行计划、ROWVERSION 配置和写入语义 |
 | SAP IQ | 83 | 标识符、行限制、无符号整数、原生时间与大字段类型、精确数值、字节长度、dbspace、RLV、IQ UNIQUE、HG/CMP/WD 等索引及列绑定 |
+| Aurora DSQL | 52 | 标识符、字符串、CTE、查询绑定、异步索引、索引表达式和类型、提交阶段行锁 |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -550,3 +554,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · SAP IQ 接入独立的 SQL Anywhere 家族配置，保留双引号和方括号词法、分页及 LIMIT 会话选项，绑定查询列和脚本目录。原生类型支持微秒时间、无符号整型、最长 32767 字节的有界字符及二进制类型、精度 126 的 DECIMAL。建表 IR 保留 dbspace、RLV 选项与 IQ UNIQUE 基数。基于 SAP IQ 16.2 参考验证 45 条新增用例，共 10,341 条。 [SAP IQ SQL 参考](https://help.sap.com/doc/a8a09d8584f210159116cca5d43a8400/16.2.0/en-US/SAP_IQ_SQL_Reference_en.pdf)
 
 - 2026-12-06 · SAP IQ 新增原生索引。默认为 HG，可解析 CMP、DATE、DTTM、HNG、TEXT、TIME、WD，并按产品版本识别旧版 LF。索引 IR 保留 dbspace、通知频率、分隔符和词长。目录绑定检查目标对象、重复键、CMP 类型匹配、临时表存储类型和 WD/HG 特有限制。新增 38 条用例，共 10,379 条。 [SAP IQ CREATE INDEX](https://help.sap.com/docs/r/a898e08b84f21015969fa437e89860c8/16.2.0/en-US/a617ca4484f21015b2cdfdebbf4a5eee.html)
+
+- 2026-12-06 · Aurora DSQL 接入独立配置，沿用 PostgreSQL 家族的标识符、字符串和表达式。异步索引 IR 保留源码位置及字符串 job_id 输出，检查索引键类型和表达式。FOR UPDATE、FOR KEY SHARE 记录提交时冲突。共享查询行为用 PostgreSQL 18 对照，专属语法依据 AWS SQL 参考。新增 52 条用例，共 10,431 条。 [CREATE INDEX ASYNC](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/create-index-syntax-support.html) · [并发控制](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-concurrency-control.html)

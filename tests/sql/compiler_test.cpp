@@ -242,6 +242,38 @@ void athenaExternalTables() {
   CHECK(dumpAST(*compiled).find("\"athenaTable\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"athenaTable\":") != std::string::npos);
 }
+void auroraDsqlIndexesAndReads() {
+  const auto profile = parseDialectProfile("aurora-dsql");
+  CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::AuroraDsql);
+  CHECK(analysisOnlyProfile(*profile));
+  LanguageOptions options;
+  options.extension = profile->extension;
+  options.describeQueryOutput = true;
+  const auto index = compile(profile->dialect,
+      "CREATE UNIQUE INDEX ASYNC IF NOT EXISTS by_key ON app.jobs ((lower(label)) NULLS FIRST) "
+      "INCLUDE (category) NULLS NOT DISTINCT WHERE enabled;", options);
+  success(*index);
+  const auto &ddl = index->model.at(index->model.roots.front() - 1).ddl;
+  CHECK(ddl && ddl->auroraDsqlAsync && ddl->unique && ddl->ifNotExists);
+  CHECK(index->source.slice(*ddl->auroraDsqlAsync) == "ASYNC");
+  CHECK(ddl->keys.at(0).nulls == "FIRST" && ddl->postgresIndexNullsDistinct == false);
+  CHECK(ddl->includeColumns == std::vector<std::string>{"category"});
+  CHECK(index->queryOutput && index->queryOutput->columns.size() == 1);
+  CHECK(index->queryOutput->columns.front().name == "job_id");
+  CHECK(index->queryOutput->columns.front().type == ValueType::String);
+  CHECK(dumpAST(*index).find("\"auroraDsqlAsync\":") != std::string::npos);
+  CHECK(dumpModel(*index).find("\"auroraDsqlAsync\":") != std::string::npos);
+  const auto read = compile(profile->dialect,
+      "CREATE TABLE app.jobs (id INT PRIMARY KEY, state TEXT); "
+      "SELECT j.id FROM app.jobs AS j FOR KEY SHARE OF j;", options);
+  success(*read);
+  const auto &query = read->model.at(read->model.roots.back() - 1);
+  CHECK(query.rowLocks.size() == 1 && query.rowLocks.front().strength == RowLockStrength::KeyShare);
+  CHECK(query.rowLocks.front().checkAtCommit);
+  CHECK(query.rowLocks.front().targets == std::vector<std::vector<std::string>>{{"j"}});
+  CHECK(dumpAST(*read).find("\"checkAtCommit\":true") != std::string::npos);
+  CHECK(dumpModel(*read).find("\"checkAtCommit\":true") != std::string::npos);
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11421,6 +11453,7 @@ int main() {
       {"Athena UNLOAD preserves a bound source query and storage properties", athenaUnload},
       {"Athena external tables preserve Hive types, storage and lexer mode", athenaExternalTables},
       {"Athena partition maintenance preserves operations and known keys", athenaPartitionMaintenance},
+      {"Aurora DSQL indexes retain job output and optimistic row-read semantics", auroraDsqlIndexesAndReads},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
