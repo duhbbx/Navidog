@@ -1318,6 +1318,32 @@ template<class Name, class Qualified> struct BasicVitessVSchema {
 };
 using VitessVSchemaSyntax = BasicVitessVSchema<NamePart, QualifiedName>;
 using ModelVitessVSchema = BasicVitessVSchema<std::string, std::vector<std::string>>;
+enum class VitessShowKind : std::uint8_t {
+  Keyspaces, Shards, Tablets, Target, ReplicationStatus, MetadataVariables,
+  VSchemaTables, VSchemaKeyspaces, VSchemaVindexes, Migrations, MigrationLogs,
+  ThrottledApps, ThrottlerStatus, GlobalGtid, GlobalVGtid
+};
+template<class Qualified> struct BasicVitessShow {
+  VitessShowKind kind = VitessShowKind::Keyspaces;
+  Qualified table;
+  std::shared_ptr<const VitessRoutingTarget> route;
+  std::optional<std::string> migrationId;
+  ExprId pattern = 0, filter = 0;
+  bool filterIgnored = false;
+  SourceRange origin;
+};
+using VitessShowSyntax = BasicVitessShow<QualifiedName>;
+using ModelVitessShow = BasicVitessShow<std::vector<std::string>>;
+enum class VitessExplainMode : std::uint8_t { Plan, Queries, All, Trace, Keys };
+struct VitessExplain {
+  VitessExplainMode mode = VitessExplainMode::Plan;
+  std::optional<SourceRange> executeDmlDirective;
+  bool allowDml = false;
+  bool executes() const {
+    return mode == VitessExplainMode::Queries || mode == VitessExplainMode::All || mode == VitessExplainMode::Trace;
+  }
+  SourceRange origin;
+};
 enum class StatementKind {
   Select,
   Insert,
@@ -4940,6 +4966,8 @@ struct Statement {
   std::optional<NamePart> useSchema;
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
   std::shared_ptr<const VitessVSchemaSyntax> vitessVSchema;
+  std::shared_ptr<const VitessShowSyntax> vitessShow;
+  std::shared_ptr<const VitessExplain> vitessExplain;
   ExprId vitessRows = 0;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
@@ -5788,6 +5816,8 @@ struct ModelStatement {
   std::optional<std::string> useSchema;
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
   std::shared_ptr<const ModelVitessVSchema> vitessVSchema;
+  std::shared_ptr<const ModelVitessShow> vitessShow;
+  std::shared_ptr<const VitessExplain> vitessExplain;
   ExprId vitessRows = 0;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};

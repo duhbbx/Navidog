@@ -90,6 +90,8 @@ std::optional<std::string> parseVitessTarget(VitessRoutingTarget &target) {
 std::optional<Statement> VitessParser::dialectStatement() {
   if (at("USE")) return useTarget();
   if (at("ALTER") && at("VSCHEMA", 1)) return alterVSchema();
+  if (at("VEXPLAIN")) return vitessExplain();
+  if (at("SHOW")) return vitessShow();
   return {};
 }
 

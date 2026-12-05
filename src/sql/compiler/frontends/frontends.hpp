@@ -34,6 +34,8 @@ private:
   ExprId listBind();
   Statement useTarget();
   Statement alterVSchema();
+  std::optional<Statement> vitessShow();
+  Statement vitessExplain();
   QualifiedName vSchemaObject();
   void vindexOptions(VitessVSchemaSyntax &);
 };

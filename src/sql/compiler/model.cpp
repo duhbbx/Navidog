@@ -1,4 +1,5 @@
 #include "vitess_vschema.hpp"
+#include "vitess_inspection.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/script_context.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -440,6 +441,7 @@ public:
     m.h2Explain = s.h2Explain;
     m.db2Explain = s.db2Explain;
     m.mysqlExplain = s.mysqlExplain;
+    m.vitessExplain = s.vitessExplain;
     m.tiDbExplain = s.tiDbExplain;
     m.trinoExplain = s.trinoExplain;
     if (m.trinoExplain) {
@@ -3452,17 +3454,31 @@ public:
                    {in.target.front().range.begin, in.target.back().range.end},
                    "inspection target not found in supplied catalog snapshot");
       }
-      auto definition = inspectionOutput(inspection, names, c.options);
-      chargeColumns(definition.columns.size());
-      ModelTable output;
-      output.name = {definition.name}; output.pseudo = true;
-      output.definition = std::make_shared<const TableDefinition>(std::move(definition));
-      m.tables.push_back(std::move(output));
-      m.scope.tables.push_back({"__inspection_output", 0});
-      ModelRelation leaf; leaf.table = 0;
-      m.relations.push_back(leaf); m.from = RelationId(m.relations.size());
+      addInspectionOutput(m, inspectionOutput(inspection, names, c.options));
       m.inspection = std::move(inspection);
     }
+    if (s.vitessShow) {
+      const auto &syntax = *s.vitessShow;
+      auto show = std::make_shared<ModelVitessShow>();
+      show->kind = syntax.kind;
+      show->table = qualified(c, syntax.table);
+      show->migrationId = syntax.migrationId;
+      show->pattern = ids.at(syntax.pattern);
+      show->filter = ids.at(syntax.filter);
+      show->filterIgnored = syntax.filterIgnored;
+      show->origin = syntax.origin;
+      show->route = syntax.route;
+      if (show->kind == VitessShowKind::Migrations || show->kind == VitessShowKind::MigrationLogs) {
+        const auto &route = names.vitessTarget;
+        if (route && route->tablet != VitessTablet::Default && route->tablet != VitessTablet::Unknown &&
+            route->tablet != VitessTablet::Primary)
+          c.report(DiagnosticCode::InvalidQueryShape, show->origin, "Vitess migration inspection requires a primary tablet route");
+      }
+      addInspectionOutput(m, vitessShowOutput(*show));
+      m.vitessShow = std::move(show);
+    }
+    if (m.vitessExplain) addInspectionOutput(m, vitessExplainOutput(m.vitessExplain->mode));
+
 
     if (s.target) {
       ModelTable reference;
@@ -3745,7 +3761,16 @@ public:
         m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
                        s.h2Explain || s.db2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain ||
                            s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || s.trinoExplain ||
-                           createAs || prepared || (c.dialect == Dialect::Trino && m.prepared), oracleSequenceSource);
+                           s.vitessExplain || createAs || prepared || (c.dialect == Dialect::Trino && m.prepared), oracleSequenceSource);
+      }
+      if (m.vitessExplain && m.vitessExplain->executes()) {
+        const auto &source = c.model.queries.at(m.source - 1);
+        if (source.kind != StatementKind::Select) {
+          m.transactionEffect = TransactionEffect::Dynamic;
+          if (m.vitessExplain->mode != VitessExplainMode::Trace && !m.vitessExplain->allowDml)
+            c.report(DiagnosticCode::InvalidQueryShape, m.vitessExplain->origin,
+                     "VEXPLAIN QUERIES and ALL require the EXECUTE_DML_QUERIES directive for writes");
+        }
       }
       if (c.dialect == Dialect::GoogleSql && m.kind == StatementKind::Create && m.ddl &&
           m.ddl->object == ObjectKind::Table && c.model.queries.at(m.source - 1).googleSqlValueTable)
@@ -5821,6 +5846,10 @@ private:
       work.push_back(s.inspection->escape);
       if (s.inspection->doltRevision) work.push_back(s.inspection->doltRevision->expression);
     }
+    if (s.vitessShow) {
+      work.push_back(s.vitessShow->pattern);
+      work.push_back(s.vitessShow->filter);
+    }
     if (s.trinoSession) work.push_back(s.trinoSession->value);
     if (s.athenaUnload)
       for (const auto &property : s.athenaUnload->properties) work.push_back(property.value);
@@ -7698,6 +7727,19 @@ private:
     c.report(DiagnosticCode::ResourceLimit, {}, message);
     throw CompilationAborted{};
   }
+  void addInspectionOutput(ModelStatement &statement, TableDefinition definition) {
+    chargeColumns(definition.columns.size());
+    ModelTable output;
+    output.name = {definition.name};
+    output.pseudo = true;
+    output.definition = std::make_shared<const TableDefinition>(std::move(definition));
+    statement.scope.tables.push_back({output.name.front(), 0});
+    statement.tables.push_back(std::move(output));
+    ModelRelation leaf;
+    statement.relations.push_back(leaf);
+    statement.from = RelationId(statement.relations.size());
+  }
+
   void chargeColumns(std::size_t count) {
     checkStop(c);
     if (count > c.options.limits.columnsPerQuery ||
@@ -9257,7 +9299,7 @@ private:
     if (!qualified && frame.shape) {
       result.complete = frame.shape->complete;
       for (const auto &col : frame.shape->columns)
-        if (m.inspection ? asciiUpper(col.name) == asciiUpper(e.name.back())
+        if ((m.inspection || m.vitessShow) ? asciiUpper(col.name) == asciiUpper(e.name.back())
                          : columnEquals(col.name, e.name.back())) {
           if (!col.bindings.empty())
             result.bindings.push_back(col.bindings.front());

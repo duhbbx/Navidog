@@ -1,3 +1,4 @@
+#include "vitess_inspection.hpp"
 #include "cockroach_explain.hpp"
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
@@ -2086,6 +2087,36 @@ void vitessTargetJson(std::ostream &out, const VitessRoutingTarget &target, cons
     out << ",\"tabletCell\":" << json(*target.tabletCell) << ",\"tabletUid\":" << target.tabletUid;
   out << ",\"range\":";
   range(out, target.origin);
+  out << '}';
+}
+
+template<class Command, class WriteNames>
+void vitessShowJson(std::ostream &out, const Command &show, WriteNames names) {
+  out << ",\"vitessShow\":{\"command\":" << json(vitessShowName(show.kind));
+  if (!show.table.empty()) {
+    out << ",\"table\":";
+    names(show.table);
+  }
+  if (show.route) vitessTargetJson(out, *show.route, "route");
+  if (show.migrationId) out << ",\"migrationId\":" << json(*show.migrationId);
+  if (show.pattern) out << ",\"pattern\":" << show.pattern;
+  if (show.filter) out << ",\"filter\":" << show.filter;
+  if (show.filterIgnored) out << ",\"filterIgnored\":true";
+  out << ",\"range\":";
+  range(out, show.origin);
+  out << '}';
+}
+
+void vitessExplainJson(std::ostream &out, const VitessExplain &explain, QueryId source) {
+  out << ",\"vitessExplain\":{\"mode\":" << json(vitessExplainName(explain.mode))
+      << ",\"source\":" << source << ",\"executes\":" << (explain.executes() ? "true" : "false")
+      << ",\"allowDml\":" << (explain.allowDml ? "true" : "false");
+  if (explain.executeDmlDirective) {
+    out << ",\"executeDmlDirective\":";
+    range(out, *explain.executeDmlDirective);
+  }
+  out << ",\"range\":";
+  range(out, explain.origin);
   out << '}';
 }
 
@@ -4369,6 +4400,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   if (s.vitessVSchema)
     vitessVSchemaJson(out, *s.vitessVSchema, [&](const auto &name) { namePartJson(out, c, name); },
                     [&](const auto &q) { names(out, c, q); });
+  if (s.vitessShow) vitessShowJson(out, *s.vitessShow, [&](const auto &q) { names(out, c, q); });
+  if (s.vitessExplain) vitessExplainJson(out, *s.vitessExplain, s.source);
   if (s.vitessRows) out << ",\"vitessRows\":" << s.vitessRows;
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
@@ -4777,6 +4810,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       vitessVSchemaJson(out, *m.vitessVSchema, [&](const auto &name) { out << json(name); },
                       [&](const auto &q) { strings(out, q); });
     if (m.context.vitessTarget) vitessTargetJson(out, *m.context.vitessTarget, "vitessSessionTarget");
+    if (m.vitessShow) vitessShowJson(out, *m.vitessShow, [&](const auto &q) { strings(out, q); });
+    if (m.vitessExplain) vitessExplainJson(out, *m.vitessExplain, m.source);
     if (m.vitessRows) out << ",\"vitessRows\":" << m.vitessRows;
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });

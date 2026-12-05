@@ -730,6 +730,49 @@ void vitessVSchemaLifecycle() {
   CHECK(has(*mismatch, DiagnosticCode::InvalidQueryShape));
   CHECK(!compile(Dialect::MySQL, "ALTER VSCHEMA ADD TABLE commerce.records;")->ok());
 }
+void vitessInspectionAndExplain() {
+  const auto profile = *parseDialectProfile("vitess");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto source = R"sql(
+    USE commerce;
+    SHOW VSCHEMA VINDEXES ON commerce.orders;
+    SHOW VITESS_TABLETS WHERE intentionally_unresolved='PRIMARY';
+    SHOW VITESS_MIGRATIONS FROM commerce WHERE MIGRATION_STATUS='ready' AND rows_copied>10;
+    VEXPLAIN KEYS DELETE FROM orders WHERE id=1;
+    VEXPLAIN /*vt+ EXECUTE_DML_QUERIES */ QUERIES DELETE FROM orders WHERE id=1;
+    VEXPLAIN TRACE DELETE FROM orders WHERE id=1;
+  )sql";
+  const auto compiled = compile(profile.dialect, source, options);
+  success(*compiled);
+  const auto query = [&](std::size_t root) -> const ModelStatement & {
+    return compiled->model.at(compiled->model.roots.at(root) - 1);
+  };
+  const auto &vindexes = query(1);
+  CHECK(vindexes.vitessShow && vindexes.vitessShow->kind == VitessShowKind::VSchemaVindexes);
+  CHECK(vindexes.vitessShow->table == (std::vector<std::string>{"commerce", "orders"}));
+  CHECK(vindexes.tables.front().definition->columns.front().name == "Columns");
+  const auto &tablets = query(2);
+  CHECK(tablets.vitessShow->filterIgnored && tablets.vitessShow->filter && !tablets.where);
+  const auto &migration = query(3);
+  CHECK(migration.vitessShow->route->keyspace == "commerce");
+  CHECK(migration.where && migration.vitessShow->filter == migration.where);
+  CHECK(std::count_if(migration.expressions.begin(), migration.expressions.end(),
+      [](const auto &expression) { return expression.kind == ExprKind::Name && expression.binding; }) == 2);
+  const auto &keys = query(4);
+  CHECK(keys.vitessExplain && keys.vitessExplain->mode == VitessExplainMode::Keys && !keys.vitessExplain->executes());
+  CHECK(keys.tables.front().definition->columns.front().name == "ColumnUsage");
+  CHECK(compiled->model.at(keys.source - 1).kind == StatementKind::Delete);
+  const auto &queries = query(5);
+  CHECK(queries.vitessExplain->allowDml && queries.vitessExplain->executes());
+  CHECK(queries.transactionEffect == TransactionEffect::Dynamic);
+  CHECK(queries.tables.front().definition->columns.size() == 4);
+  CHECK(compiled->source.slice(*queries.vitessExplain->executeDmlDirective) == "/*vt+ EXECUTE_DML_QUERIES */");
+  CHECK(query(6).vitessExplain->executes() && !query(6).vitessExplain->allowDml);
+  CHECK(dumpModel(*compiled).find("\"filterIgnored\":true") != std::string::npos);
+  CHECK(dumpAST(*compiled).find("\"mode\":\"QUERIES\"") != std::string::npos);
+  CHECK(!compile(Dialect::MySQL, "VEXPLAIN PLAN SELECT 1;")->ok());
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11923,6 +11966,7 @@ int main() {
       {"Couchbase SQL++ binds index keys, hints and collection-local identity", couchbaseIndexCatalog},
       {"Vitess preserves shard targets, query offsets and list binds", vitessRoutingAndBindParameters},
       {"Vitess VSchema keeps routing declarations and binds known columns", vitessVSchemaLifecycle},
+      {"Vitess inspection output and VEXPLAIN modes preserve native behavior", vitessInspectionAndExplain},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
