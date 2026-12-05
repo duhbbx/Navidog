@@ -101,6 +101,7 @@ public:
   void run() {
     const bool google = c.dialect == Dialect::GoogleSql;
     const bool spark = c.dialect == Dialect::SparkSql;
+    const bool flink = c.dialect == Dialect::Flink;
     const bool snowflake = c.dialect == Dialect::Snowflake;
     const bool impala = c.dialect == Dialect::Impala;
     const bool databend = c.dialect == Dialect::Databend;
@@ -250,6 +251,11 @@ public:
         quoted(start, '#', TokenKind::AccessDateTime, false);
         continue;
       }
+      if (flink && s[i] == '"') {
+        ++i;
+        error(start, "Flink uses backticks for quoted identifiers and single quotes for strings");
+        continue;
+      }
       if (s[i] == '"') {
         const bool identifier = mssql ? c.options.sqlServerQuotedIdentifier :
             c.dialect != Dialect::Access && c.dialect != Dialect::IoTDbTree &&
@@ -259,7 +265,7 @@ public:
                mysql && !identifier && !c.options.mysqlNoBackslashEscapes);
         continue;
       }
-      if (s[i] == '`' && (mysql || sqlite || c.dialect == Dialect::IoTDbTree)) {
+      if (s[i] == '`' && (mysql || sqlite || flink || c.dialect == Dialect::IoTDbTree)) {
         quoted(start, '`', TokenKind::Identifier, false);
         continue;
       }

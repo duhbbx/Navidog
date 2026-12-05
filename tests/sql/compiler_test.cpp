@@ -845,6 +845,28 @@ void vastbaseAndHighGoFrontends() {
   success(*next);
   CHECK(next->model.at(0).context.schema == "archive");
 }
+void flinkFrontend() {
+  const auto compiled = compile(Dialect::Flink,
+      "CREATE TABLE Events (Id BIGINT, EventTime TIMESTAMP_LTZ(3), OffsetId BIGINT METADATA FROM 'offset' VIRTUAL, "
+      "Processing AS PROCTIME(), WATERMARK FOR EventTime AS EventTime - INTERVAL '5' SECOND, "
+      "PRIMARY KEY(Id) NOT ENFORCED) WITH ('connector'='kafka', 'topic'='events'); "
+      "SELECT Id, OffsetId FROM Events;");
+  success(*compiled);
+  const auto &create = compiled->model.at(0);
+  const auto &ddl = *create.ddl;
+  CHECK(ddl.name == std::vector<std::string>{"Events"});
+  CHECK(ddl.flinkLayout->watermark->column == "EventTime");
+  CHECK(ddl.flinkLayout->options.at(1).value == "events");
+  CHECK(ddl.constraints.at(0).notEnforced);
+  CHECK(ddl.definitions.at(2).flinkMetadata->virtualColumn && ddl.definitions.at(2).flinkMetadata->key == "offset");
+  const auto &call = create.expressions.at(ddl.definitions.at(3).generated);
+  const auto &clock = compiled->model.types.get(call.sqlType);
+  CHECK(clock.family == TypeFamily::Timestamp && clock.timeZone == TimeZoneKind::Local && clock.precision == 3);
+  const auto &read = compiled->model.at(1);
+  CHECK(read.tables.at(0).definition->columns.at(2).writable == false);
+  CHECK(read.expressions.at(read.projections.at(1).expression).binding);
+  CHECK(dumpModel(*compiled).find("\"notEnforced\":true") != std::string::npos);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -10201,6 +10223,7 @@ int main() {
       {"Doltgres history and IvorySQL session modes survive lowering", doltgresAndIvorySqlFrontends},
       {"SUNDB placement and OSCAR tablespace settings survive lowering", sunDbAndOscarFrontends},
       {"Vastbase typed columns and HighGo schema selection survive lowering", vastbaseAndHighGoFrontends},
+      {"Flink streaming table attributes survive lowering", flinkFrontend},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

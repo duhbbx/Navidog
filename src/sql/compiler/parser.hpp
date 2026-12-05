@@ -70,6 +70,7 @@ void validateXuguPartitions(Compilation &);
 void validateGoldenDistribution(Compilation &);
 void validateSunDbLayouts(Compilation &);
 void validateVastbaseLayouts(Compilation &);
+void validateFlinkLayouts(Compilation &);
 void validateOscarIndexNames(Compilation &);
 void validateManticore(Compilation &);
 void validateTranswarpLayouts(Compilation &);
@@ -599,6 +600,11 @@ protected:
   BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
                                       bool *ifNotExists = nullptr);
   virtual bool customTableElement(DdlSyntax &) { return false; }
+  BasicConstraint<NamePart, QualifiedName>
+  constraintSpec(std::optional<NamePart> column = {});
+  bool constraintStart() const;
+  virtual bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) { return false; }
+  virtual void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) {}
   virtual bool takeGlobalIndexPrefix(DdlSyntax &) { return false; }
   virtual bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
@@ -731,11 +737,7 @@ private:
   ObjectKind objectKind();
   void postgresCreateType(DdlSyntax &);
   ColumnVisibility columnVisibility();
-  BasicConstraint<NamePart, QualifiedName>
-  constraintSpec(std::optional<NamePart> column = {});
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
-  bool constraintStart() const;
-  virtual bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) { return false; }
   void postgresKeyColumns(std::vector<NamePart> &, std::optional<SourceRange> &temporal, bool foreign);
   void oracleDomainIndex(DdlSyntax &);
   void oracleIndexDdl(DdlSyntax &, OracleIndexOperation);

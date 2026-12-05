@@ -338,6 +338,17 @@ protected:
   ExprId specializedValue() override;
   bool nullOrdering() const override { return true; }
 };
+class FlinkParser final : public WarehouseSqlParser {
+public:
+  using WarehouseSqlParser::WarehouseSqlParser;
+
+private:
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  void pagination(SelectStatement &) override;
+};
 class SparkSqlParser : public WarehouseSqlParser {
 public:
   using WarehouseSqlParser::WarehouseSqlParser;

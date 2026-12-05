@@ -24,7 +24,8 @@ const char *intervalUnitName(IntervalUnit u) {const auto i=static_cast<std::size
 std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   const bool my=isMySqlDialect(d);
   const bool pg=d==Dialect::PostgreSQL,ora=d==Dialect::Oracle,h2=d==Dialect::H2,trino=d==Dialect::Trino;
-  if(!my && !pg && !ora && !h2 && !trino)return "interval syntax is unavailable in target dialect";
+  const bool flink = d == Dialect::Flink;
+  if(!my && !pg && !ora && !h2 && !trino && !flink)return "interval syntax is unavailable in target dialect";
   if(static_cast<unsigned>(s.leading)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.trailing)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.mysqlUnit)>static_cast<unsigned>(IntervalUnit::SecondMicrosecond))return "invalid interval unit";
@@ -40,6 +41,7 @@ std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   if(ora && s.leading==IntervalField::None)return "Oracle interval requires a leading field";
   if(h2 && s.leading==IntervalField::None)return "H2 interval requires a leading field";
   if (trino && s.leading == IntervalField::None) return "Trino interval requires a leading field";
+  if (flink && s.leading == IntervalField::None) return "Flink interval requires a leading field";
   if(s.trailing!=IntervalField::None &&
      (s.leading==IntervalField::None || s.trailing<=s.leading || (s.leading<=IntervalField::Month && s.trailing>IntervalField::Month)))return "invalid interval field range";
   const auto end=s.trailing==IntervalField::None?s.leading:s.trailing;
@@ -137,7 +139,7 @@ ExprId Parser::intervalExpression() {
   } else {
     const bool h2 = context_.dialect == Dialect::H2;
     const bool standardPrecision = ddlGrammar().oracle || h2;
-    if(!ddlGrammar().postgres && !standardPrecision)
+    if(!ddlGrammar().postgres && !standardPrecision && context_.dialect != Dialect::Flink)
       fail("INTERVAL literals are unavailable in this dialect",DiagnosticCode::ExpectedToken);
     auto precision=[&](int maximum) {
       if(current().kind!=TokenKind::Number || current().value.empty() || current().value.size()>2 ||

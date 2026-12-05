@@ -336,6 +336,12 @@ const std::unordered_map<std::string, Entries> &registry() {
     constexpr DialectProfile timescale{Dialect::PostgreSQL, SqlExtension::TimescaleDb};
     constexpr DialectProfile turso{Dialect::SQLite, SqlExtension::Turso};
     constexpr DialectProfile manticore{Dialect::MySQL, SqlExtension::ManticoreSearch};
+    SqlType processingTimestamp;
+    processingTimestamp.family = TypeFamily::Timestamp;
+    processingTimestamp.timeZone = TimeZoneKind::Local;
+    processingTimestamp.precision = 3;
+    addProfile({Dialect::Flink}, "PROCTIME", scalar, 0, 0, volatileCall,
+               std::make_shared<const SqlType>(std::move(processingTimestamp)), false);
     constexpr DialectProfile oscar{Dialect::Oracle, SqlExtension::Oscar};
     addProfile(oscar, "VERSION", scalar, 0, 0, FunctionVolatility::Stable,
                nativeType(TypeFamily::String), false);

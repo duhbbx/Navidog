@@ -55,6 +55,7 @@ enum class Dialect {
   HsqlDb,
   Derby,
   IoTDbTree,
+  Flink,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -65,7 +66,7 @@ constexpr bool isMySqlDialect(Dialect dialect) {
          dialect == Dialect::OceanBase || dialect == Dialect::TiDB;
 }
 constexpr bool isWarehouseSql(Dialect dialect) {
-  return dialect == Dialect::SparkSql || dialect == Dialect::GoogleSql;
+  return dialect == Dialect::SparkSql || dialect == Dialect::GoogleSql || dialect == Dialect::Flink;
 }
 constexpr bool isLakehouseSql(Dialect dialect) {
   return dialect == Dialect::Impala || dialect == Dialect::Dremio || dialect == Dialect::Databend;
@@ -2531,6 +2532,7 @@ template <class Name, class Qualified> struct BasicConstraint {
   ReferenceAction onDelete = ReferenceAction::None,
                   onUpdate = ReferenceAction::None;
   std::optional<bool> deferrable, initiallyDeferred;
+  bool notEnforced = false;
   PrimaryKeyClustering clustering = PrimaryKeyClustering::Unspecified;
   SourceRange origin;
   std::vector<YugabytePrimaryKeyPart> yugabyteKeyOrder = {};
@@ -2607,6 +2609,10 @@ struct ManticoreTextProperties {
   bool indexed = false, stored = false, attribute = false;
 };
 enum class VastbaseColumnCompression { Delta, Prefix, Dictionary, Numstr, None };
+struct FlinkMetadataColumn {
+  std::optional<std::string> key;
+  bool virtualColumn = false;
+};
 template <class Name, class Qualified> struct BasicColumnSpec {
   Name name;
   BasicTypeSpec<Qualified> type;
@@ -2628,6 +2634,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<bool> identityCycle;
   std::optional<ManticoreTextProperties> manticoreText;
   std::optional<VastbaseColumnCompression> vastbaseCompression;
+  std::optional<FlinkMetadataColumn> flinkMetadata;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
@@ -3694,7 +3701,23 @@ template<class Name> struct BasicVastbaseLayout {
   std::vector<SourceRange> clusterKeyOrigins;
   SourceRange clusterOrigin;
 };
+struct FlinkTableOption {
+  std::string key, value;
+  SourceRange origin;
+};
+template<class Name> struct BasicFlinkLayout {
+  struct Watermark {
+    Name column;
+    ExprId expression;
+    SourceRange columnOrigin;
+  };
+  std::optional<Watermark> watermark;
+  std::vector<Name> partitionColumns;
+  std::vector<SourceRange> partitionOrigins;
+  std::vector<FlinkTableOption> options;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicFlinkLayout<Name>> flinkLayout;
   std::optional<BasicVastbaseLayout<Name>> vastbaseLayout;
   std::optional<BasicSunDbLayout<Name>> sunDbLayout;
   std::optional<BasicTranswarpLayout<Name, Qualified>> transwarpLayout;
@@ -4117,6 +4140,7 @@ struct ColumnDefinition {
   bool hidden=false; // Explicitly addressable but absent from wildcard expansion.
   PostgresGeneratedStorage postgresGenerated = PostgresGeneratedStorage::Unknown;
   std::shared_ptr<const OracleCollectionBinding> oracleCollection = {};
+  bool writable = true;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);

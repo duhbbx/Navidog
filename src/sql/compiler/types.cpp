@@ -179,7 +179,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if (syntax.structured) {
     const auto &input = *syntax.structured;
     const bool map = input.kind == StructuredTypeKind::Map;
-    const bool supported = dialect == Dialect::Trino || dialect == Dialect::SparkSql ||
+    const bool supported = dialect == Dialect::Trino || dialect == Dialect::SparkSql || dialect == Dialect::Flink ||
         dialect == Dialect::GoogleSql || dialect == Dialect::Impala;
     if (!supported || (map && (input.fields.size() != 2 || !input.names.empty())) ||
         (!map && (input.fields.empty() || input.fields.size() != input.names.size()))) {
@@ -445,10 +445,19 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if ((dialect == Dialect::SparkSql || isLakehouseSql(dialect) || dialect == Dialect::QuestDb ||
+  if ((dialect == Dialect::SparkSql || dialect == Dialect::Flink || isLakehouseSql(dialect) || dialect == Dialect::QuestDb ||
        dialect == Dialect::CnosDb || dialect == Dialect::IoTDbTable || dialect == Dialect::IoTDbTree) && name == "STRING") {
     count(0);
     type.family = TypeFamily::String;
+    return result;
+  }
+  if (dialect == Dialect::Flink && (name == "TIMESTAMP" || name == "TIMESTAMP_LTZ" || name == "TIMESTAMP_WITH_LOCAL_TIME_ZONE")) {
+    count(1);
+    type.family = TypeFamily::Timestamp;
+    type.timeZone = name == "TIMESTAMP" && !has("WITH LOCAL TIME ZONE") ? TimeZoneKind::Without : TimeZoneKind::Local;
+    type.precision = syntax.arguments.empty() ? std::optional<int>(6) : arg(0);
+    if (!type.precision || *type.precision < 0 || *type.precision > 9)
+      error("Flink timestamp precision must be between 0 and 9");
     return result;
   }
   if (dialect == Dialect::QuestDb && (name == "TIMESTAMP" || name == "TIMESTAMP_NS")) {

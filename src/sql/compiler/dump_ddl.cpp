@@ -411,6 +411,10 @@ public:
     value(k.deferrable);
     key("initiallyDeferred");
     value(k.initiallyDeferred);
+    if (k.notEnforced) {
+      key("notEnforced");
+      value(true);
+    }
     if (k.postgres) {
       const auto &options = *k.postgres;
       if (options.withoutOverlaps) { key("withoutOverlaps"); range(*options.withoutOverlaps); }
@@ -557,6 +561,14 @@ public:
     }
     key("collation");
     list(col.collation);
+    if (col.flinkMetadata) {
+      key("flinkMetadata");
+      out << "{\"key\":";
+      value(col.flinkMetadata->key);
+      key("virtual");
+      value(col.flinkMetadata->virtualColumn);
+      out << '}';
+    }
     if (col.vastbaseCompression) {
       constexpr const char *modes[]{"DELTA", "PREFIX", "DICTIONARY", "NUMSTR", "NOCOMPRESS"};
       key("vastbaseCompression");
@@ -1712,6 +1724,33 @@ public:
       key("range");
       range(d.transwarpSecondaryIndex->origin);
       out << '}';
+    }
+    if (d.flinkLayout) {
+      const auto &layout = *d.flinkLayout;
+      key("flinkLayout");
+      out << "{\"partitionColumns\":";
+      list(layout.partitionColumns);
+      if (layout.watermark) {
+        key("watermark");
+        out << "{\"column\":";
+        value(layout.watermark->column);
+        key("expression");
+        out << layout.watermark->expression;
+        out << '}';
+      }
+      key("options");
+      out << '[';
+      bool first = true;
+      for (const auto &option : layout.options) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"key\":";
+        value(option.key);
+        key("value");
+        value(option.value);
+        out << '}';
+      }
+      out << "]}";
     }
     if (d.vastbaseLayout) {
       const auto &layout = *d.vastbaseLayout;

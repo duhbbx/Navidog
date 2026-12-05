@@ -98,6 +98,7 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     for (const auto &entry : d.gbase8sLayout->fragmentation->entries)
       work.push_back(entry.predicate);
   if (d.risingWaveWatermark) work.push_back(d.risingWaveWatermark->expression);
+  if (d.flinkLayout && d.flinkLayout->watermark) work.push_back(d.flinkLayout->watermark->expression);
   if (d.phoenixLayout)
     work.insert(work.end(), d.phoenixLayout->splitPoints.begin(), d.phoenixLayout->splitPoints.end());
   if (d.lakehouseLayout) {
@@ -197,6 +198,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.onUpdate = k.onUpdate;
     out.deferrable = k.deferrable;
     out.initiallyDeferred = k.initiallyDeferred;
+    out.notEnforced = k.notEnforced;
     out.clustering = k.clustering;
     out.sqlServerKeyDescending = k.sqlServerKeyDescending;
     out.sqlServerHashBuckets = k.sqlServerHashBuckets;
@@ -226,6 +228,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.iotDbRole = col.iotDbRole;
     out.manticoreText = col.manticoreText;
     out.vastbaseCompression = col.vastbaseCompression;
+    out.flinkMetadata = col.flinkMetadata;
     if (!out.manticoreText && c.options.extension == SqlExtension::ManticoreSearch && out.type.name.size() == 1) {
       const auto family = asciiUpper(out.type.name.front());
       if (family == "TEXT") out.manticoreText = ManticoreTextProperties{true, true, false};
@@ -857,6 +860,16 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     const auto &source = *in.transwarpSecondaryIndex;
     out.transwarpSecondaryIndex = BasicTranswarpSecondaryIndex<std::string>{
         name(source.column), source.add, source.origin};
+  }
+  if (in.flinkLayout) {
+    const auto &source = *in.flinkLayout;
+    auto &layout = out.flinkLayout.emplace();
+    layout.options = source.options;
+    layout.partitionOrigins = source.partitionOrigins;
+    for (const auto &key : source.partitionColumns) layout.partitionColumns.push_back(name(key));
+    if (source.watermark)
+      layout.watermark = BasicFlinkLayout<std::string>::Watermark{name(source.watermark->column),
+          id(source.watermark->expression), source.watermark->columnOrigin};
   }
   if (in.vastbaseLayout) {
     const auto &source = *in.vastbaseLayout;

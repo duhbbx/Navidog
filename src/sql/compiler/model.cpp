@@ -2704,7 +2704,8 @@ public:
                 c.dialect == Dialect::IoTDbTable || c.dialect == Dialect::Tdengine ||
                 c.options.extension == SqlExtension::RisingWave || c.options.extension == SqlExtension::GBase8a ||
                 c.options.extension == SqlExtension::GBase8c ||
-                isIgniteSql(c.dialect) || c.dialect == Dialect::Access || isInterSystemsSql(c.dialect) || isEmbeddedJavaSql(c.dialect))
+                isIgniteSql(c.dialect) || c.dialect == Dialect::Access || isInterSystemsSql(c.dialect) || isEmbeddedJavaSql(c.dialect) ||
+                c.dialect == Dialect::Flink)
               def.columns.push_back(declaredColumn(col, c.dialect));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
@@ -3544,6 +3545,15 @@ public:
       const auto *definition = m.target ? m.target->definition.get() : nullptr;
       const auto label = m.h2MergeKeys ? "MERGE" : m.firebirdUpsert ? "UPDATE OR INSERT" : "INSERT";
       validateTargetColumns(m.columns, s.columns, definition, label);
+      if (c.dialect == Dialect::Flink && definition)
+        for (std::size_t i = 0; i < m.columns.size(); ++i) {
+          checkStop(c);
+          const auto &name = m.columns[i];
+          if (std::any_of(definition->columns.begin(), definition->columns.end(),
+                          [&](const auto &column) { return column.name == name && !column.writable; }))
+            c.report(DiagnosticCode::InvalidQueryShape, s.columns[i].range,
+                     "Flink INSERT cannot write computed or virtual metadata column: " + name);
+        }
       if (m.firebirdUpsert)
         validateFirebirdUpsert(m, s, definition);
       if (m.nativeUpsert && definition && definition->primaryKeyKnown) {
@@ -4218,6 +4228,8 @@ public:
           }
         }
       }
+      if (ddl.flinkLayout && ddl.flinkLayout->watermark)
+        bindDdl(ddl.flinkLayout->watermark->expression, true);
       if (ddl.risingWaveWatermark) {
         const auto &watermark = *ddl.risingWaveWatermark;
         bindDdl(watermark.expression, true);
@@ -7215,7 +7227,9 @@ private:
     const bool dameng = c.options.extension == SqlExtension::Dameng;
     const bool skipIdentity = dameng && generated && generated->kind == IdentityKind::Identity;
     const auto width = static_cast<std::size_t>(std::count_if(definition.columns.begin(), definition.columns.end(),
-        [&](const auto &field) { return !field.hidden && (!skipIdentity || !columnEquals(generated->name, field.name)); }));
+        [&](const auto &field) {
+          return !field.hidden && field.writable && (!skipIdentity || !columnEquals(generated->name, field.name));
+        }));
     if (c.dialect == Dialect::Db2 && m.kind == StatementKind::Merge && supplied != width)
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "Db2 MERGE INSERT without a column list must supply one value per visible target column");

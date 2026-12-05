@@ -32,6 +32,8 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   const auto dialect = profile.dialect;
   ColumnDefinition column;column.name=syntax.name;
   column.hidden = syntax.visibility && !syntax.visibility->visible;
+  if (dialect == Dialect::Flink)
+    column.writable = !syntax.generated && !(syntax.flinkMetadata && syntax.flinkMetadata->virtualColumn);
   if (dialect == Dialect::PostgreSQL) {
     column.postgresGenerated = PostgresGeneratedStorage::Ordinary;
     if (syntax.generated)

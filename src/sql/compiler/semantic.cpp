@@ -1528,6 +1528,8 @@ public:
       if (q.ddl && q.ddl->mppLayout) walk(q, q.ddl->mppLayout->segmentation, false, false);
       if (q.ddl && q.ddl->risingWaveWatermark)
         walk(q, q.ddl->risingWaveWatermark->expression, false, false, "RisingWave watermark");
+      if (q.ddl && q.ddl->flinkLayout && q.ddl->flinkLayout->watermark)
+        walk(q, q.ddl->flinkLayout->watermark->expression, false, false, "Flink watermark");
       if (q.trigger && q.trigger->when) {
         walk(q, q.trigger->when, false, false);
         if (q.trigger->postgres) {
@@ -2350,6 +2352,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
       c.options.extension == SqlExtension::PolarDbX) validateShardLayouts(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
+  if (c.dialect == Dialect::Flink) validateFlinkLayouts(c);
   if (c.options.extension == SqlExtension::GBase8s)
     for (const auto &query : c.model.queries) {
       checkStop(c);
