@@ -1673,6 +1673,27 @@ public:
       range(interleave.origin);
       out << '}';
     }
+    if (d.spannerIndexInterleave) {
+      key("spannerIndexInterleave"); out << "{\"parent\":";
+      list(d.spannerIndexInterleave->parent);
+      key("range"); range(d.spannerIndexInterleave->origin);
+      out << '}';
+    }
+    if (d.spannerTtl) {
+      const auto &ttl = *d.spannerTtl;
+      key("spannerTtl"); out << "{\"action\":";
+      constexpr const char *actions[]{"create", "add", "alter", "drop"};
+      value(std::string(actions[static_cast<std::size_t>(ttl.action)]));
+      if (ttl.column) {
+        key("column"); value(*ttl.column);
+        key("interval"); value(ttl.interval);
+        key("days"); if (ttl.days) out << *ttl.days; else out << "null";
+        key("columnOrigin"); range(ttl.columnOrigin);
+        key("intervalOrigin"); range(ttl.intervalOrigin);
+      }
+      key("range"); range(ttl.origin);
+      out << '}';
+    }
     if (d.tdengineSuperTable) {
       key("tdengineSuperTable");
       out << "true";

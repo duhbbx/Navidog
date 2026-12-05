@@ -221,7 +221,10 @@ public:
 private:
   DmlGrammar dmlGrammar() const override;
   bool customTableOption(DdlSyntax &) override;
+  void customIndexTail(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
   void validateDialectStatement(const Statement &) override;
+  void ttl(DdlSyntax &, SpannerTtlAction, std::size_t begin);
 };
 class OpenGaussParser final : public PostgreSQLParser {
 public:

@@ -174,6 +174,25 @@ void cloudSqlFrontends() {
   CHECK((parent->parent == std::vector<std::string>{"public", "parent"}));
   CHECK(dumpModel(*interleaved).find("\"spannerInterleave\"") != std::string::npos);
 
+  const auto retention = compile(spanner->dialect,
+      "CREATE TABLE messages (id BIGINT PRIMARY KEY, expires TIMESTAMPTZ) "
+      "TTL INTERVAL '0.049 year 24:00:00' ON expires; "
+      "ALTER TABLE messages ALTER TTL INTERVAL 'P2D' ON expires; "
+      "DROP TABLE messages;", options);
+  success(*retention);
+  const auto &policy = *retention->model.front().ddl->spannerTtl;
+  CHECK(policy.action == SpannerTtlAction::Create && policy.column == "expires");
+  CHECK(policy.days == 31);
+  CHECK(retention->source.slice(policy.intervalOrigin) == "'0.049 year 24:00:00'");
+  CHECK(retention->model.at(1).ddl->spannerTtl->action == SpannerTtlAction::Alter);
+  CHECK(retention->model.at(1).ddl->spannerTtl->days == 2);
+  const auto indexOnChild = compile(spanner->dialect,
+      "CREATE INDEX indexed ON app.child(id) INTERLEAVE IN app.parent WHERE id IS NOT NULL;", options);
+  success(*indexOnChild);
+  const auto &indexPlacement = *indexOnChild->model.front().ddl->spannerIndexInterleave;
+  CHECK(indexPlacement.parent == (std::vector<std::string>{"app", "parent"}));
+  CHECK(dumpModel(*indexOnChild).find("\"spannerIndexInterleave\":") != std::string::npos);
+
   const auto path = compile(snowflake->dialect,
       "SELECT e.payload:Metrics.\"daily total\"[0] AS Amount, $$a;\\d+$$ AS message, "
       "CAST(1 AS NUMBER(18,2)) AS n FROM events AS e;");

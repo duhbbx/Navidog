@@ -1,0 +1,160 @@
+catalog warehouse <<SQL
+CREATE TABLE parent (code VARCHAR(20) NOT NULL, id BIGINT NOT NULL, PRIMARY KEY (code,id));
+CREATE TABLE wider (code VARCHAR(30) NOT NULL, id BIGINT NOT NULL, PRIMARY KEY (code,id));
+CREATE TABLE video (id BIGINT PRIMARY KEY, src_code VARCHAR(20) NOT NULL, account BIGINT NOT NULL, maybe_code VARCHAR(20) NULL, received TIMESTAMPTZ);
+CREATE TABLE messages (id BIGINT PRIMARY KEY, expires TIMESTAMPTZ) TTL INTERVAL '1 day' ON expires;
+SQL
+case ttl-on-quoted-timestamptz valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, "Created" TIMESTAMPTZ) TTL INTERVAL '2 days' ON "Created";
+SQL
+case ttl-includes-column-type-alias valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMP WITH TIME ZONE) TTL INTERVAL '24 hours' ON created;
+SQL
+case ttl-zero-days valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '0 days' ON created;
+SQL
+case ttl-month-duration valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '1 month -29 days' ON created;
+SQL
+case ttl-iso-month-and-days valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL 'P1M3D' ON created;
+SQL
+case ttl-extended-iso-duration valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL 'P0001-02-03T00:00:00' ON created;
+SQL
+case ttl-parse-clock-duration valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '2 days 24:00:00' ON created;
+SQL
+case ttl-parse-day-clock-duration valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '2 00:00:00' ON created;
+SQL
+case ttl-signed-time-components valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '1 day 2 hours -120 minutes' ON created;
+SQL
+case ttl-fractional-days-cancel valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '1.5 days 12 hours' ON created;
+SQL
+case ttl-unquoted-interval syntax-error <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL 2 DAY ON created;
+SQL
+case ttl-duplicate-clause syntax-error <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '1 day' ON created TTL INTERVAL '1 day' ON created;
+SQL
+case ttl-missing-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY) TTL INTERVAL '1 day' ON created;
+SQL
+case ttl-wrong-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created DATE) TTL INTERVAL '1 day' ON created;
+SQL
+case ttl-wrong-timestamp-timezone semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMP WITHOUT TIME ZONE) TTL INTERVAL '1 day' ON created;
+SQL
+case ttl-subday-duration semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '2 days 1 minute' ON created;
+SQL
+case ttl-negative-duration semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '@ 2 days ago' ON created;
+SQL
+case ttl-repeated-unit semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '2 days 2 minutes -2 minutes' ON created;
+SQL
+case ttl-invalid-duration semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL 'foo days' ON created;
+SQL
+case ttl-interval-component-range semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '3650000000 days' ON created;
+SQL
+case ttl-add-existing-table valid catalog=warehouse <<SQL
+ALTER TABLE video ADD TTL INTERVAL '2 days' ON received;
+SQL
+case ttl-known-missing-alter semantic-error InvalidQueryShape catalog=warehouse <<SQL
+ALTER TABLE video ALTER TTL INTERVAL '2 days' ON received;
+SQL
+case ttl-known-missing-drop semantic-error InvalidQueryShape catalog=warehouse <<SQL
+ALTER TABLE video DROP TTL;
+SQL
+case ttl-known-existing-add semantic-error InvalidQueryShape catalog=warehouse <<SQL
+ALTER TABLE messages ADD TTL INTERVAL '2 days' ON expires;
+SQL
+case ttl-allow-existing-change valid catalog=warehouse <<SQL
+ALTER TABLE messages ALTER TTL INTERVAL '2 days' ON expires;
+SQL
+case ttl-unknown-column-in-alter semantic-error UnknownColumn catalog=warehouse <<SQL
+ALTER TABLE video ADD TTL INTERVAL '2 days' ON missing;
+SQL
+case ttl-duplicate-alter-action syntax-error catalog=warehouse <<SQL
+ALTER TABLE video ADD TTL INTERVAL '2 days' ON received, ADD COLUMN day DATE;
+SQL
+case ttl-drop-required-before-column-drop semantic-error InvalidQueryShape catalog=warehouse <<SQL
+ALTER TABLE messages DROP COLUMN expires;
+SQL
+case ttl-typed-alter-column-validation semantic-error InvalidQueryShape catalog=warehouse <<SQL
+ALTER TABLE messages ALTER COLUMN expires TYPE DATE;
+SQL
+case ttl-lifecycle script-valid <<SQL
+CREATE TABLE messages(id BIGINT PRIMARY KEY, expires TIMESTAMPTZ, created TIMESTAMPTZ);
+ALTER TABLE messages ADD TTL INTERVAL '2 days' ON expires;
+ALTER TABLE messages ALTER TTL INTERVAL '4 days' ON created;
+ALTER TABLE messages DROP COLUMN expires;
+ALTER TABLE messages DROP TTL;
+ALTER TABLE messages DROP COLUMN created;
+SQL
+case ttl-state-in-script script-error InvalidQueryShape <<SQL
+CREATE TABLE messages(id BIGINT PRIMARY KEY, expires TIMESTAMPTZ);
+ALTER TABLE messages ADD TTL INTERVAL '2 days' ON expires;
+ALTER TABLE messages ADD TTL INTERVAL '3 days' ON expires;
+SQL
+case table-interleave-precedes-ttl valid catalog=warehouse <<SQL
+CREATE TABLE detail(code VARCHAR(20) NOT NULL, id BIGINT NOT NULL, logged TIMESTAMPTZ, PRIMARY KEY(code,id)) INTERLEAVE IN PARENT parent ON DELETE CASCADE TTL INTERVAL '3 days' ON logged;
+SQL
+case ttl-precedes-table-interleave-illegal syntax-error catalog=warehouse <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, created TIMESTAMPTZ) TTL INTERVAL '3 days' ON created INTERLEAVE IN PARENT video;
+SQL
+case interleaved-index-different-names valid catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video(src_code, account) INTERLEAVE IN parent;
+SQL
+case interleaved-index-after-include valid catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video(src_code, account) INCLUDE(received) INTERLEAVE IN parent WHERE received IS NOT NULL;
+SQL
+case interleaved-index-filter-proves-nonnull valid catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video(maybe_code, account) INTERLEAVE IN parent WHERE maybe_code IS NOT NULL;
+SQL
+case index-filter-allows-implicit-base-primary-key valid catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (received) WHERE id IS NOT NULL;
+SQL
+case index-filter-without-catalog valid <<SQL
+CREATE INDEX ix_video ON video (received) WHERE id IS NOT NULL;
+SQL
+case index-filter-must-address-indexed-columns semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (received) WHERE src_code IS NOT NULL;
+SQL
+case index-filter-predicate-clause semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (received) WHERE received IS NULL;
+SQL
+case index-filter-and-conjunction valid catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (maybe_code, received) WHERE maybe_code IS NOT NULL AND received IS NOT NULL;
+SQL
+case index-filter-disjunction-rejected semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (maybe_code, received) WHERE maybe_code IS NOT NULL OR received IS NOT NULL;
+SQL
+case interleaved-index-missing-parent semantic-error UnknownTable catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (src_code, account) INTERLEAVE IN missing;
+SQL
+case interleaved-index-parent-cols-too-few semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (src_code) INTERLEAVE IN parent;
+SQL
+case interleaved-index-parent-cols-type-mismatch semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (received, account) INTERLEAVE IN parent;
+SQL
+case interleaved-index-parent-cols-length-mismatch semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (src_code, account) INTERLEAVE IN wider;
+SQL
+case interleaved-index-parent-cols-sort-mismatch semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (src_code DESC, account) INTERLEAVE IN parent;
+SQL
+case interleaved-index-parent-cols-nullability-mismatch semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (maybe_code, account) INTERLEAVE IN parent;
+SQL
+case interleaved-index-cannot-include-base-primary-key semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE INDEX ix_video ON video (src_code, account) INCLUDE(id) INTERLEAVE IN parent;
+SQL

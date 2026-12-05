@@ -81,56 +81,6 @@ void RedshiftParser::validateDialectStatement(const Statement &statement) {
     fail("Redshift does not support UNLOGGED tables", DiagnosticCode::UnsupportedSyntax);
 }
 
-Parser::DmlGrammar SpannerPostgresParser::dmlGrammar() const {
-  auto grammar = PostgreSQLParser::dmlGrammar();
-  grammar.updateFrom = false;
-  grammar.deleteUsing = false;
-  grammar.defaultValues = false;
-  return grammar;
-}
-
-bool SpannerPostgresParser::customTableOption(DdlSyntax &ddl) {
-  if (ddl.object != ObjectKind::Table || !at("INTERLEAVE")) return false;
-  if (ddl.spannerInterleave) fail("duplicate Spanner INTERLEAVE clause");
-  const auto begin = take().range.begin;
-  expect("IN");
-  BasicSpannerInterleave<QualifiedName> layout;
-  layout.enforceParent = eat("PARENT");
-  layout.parent = referencedName(NameCompletionKind::Table);
-  if (at("ON") && at("DELETE", 1)) {
-    take();
-    take();
-    if (!layout.enforceParent)
-      fail("Spanner ON DELETE requires INTERLEAVE IN PARENT", DiagnosticCode::InvalidQueryShape);
-    if (eat("CASCADE")) layout.onDelete = ReferenceAction::Cascade;
-    else {
-      expect("NO");
-      expect("ACTION");
-      layout.onDelete = ReferenceAction::NoAction;
-    }
-  }
-  layout.origin = {begin, previous().range.end};
-  ddl.spannerInterleave = std::move(layout);
-  return true;
-}
-
-void SpannerPostgresParser::validateDialectStatement(const Statement &statement) {
-  if (statement.kind == StatementKind::Create && statement.ddl &&
-      statement.ddl->object == ObjectKind::Table && (statement.ddl->temporary || statement.ddl->unlogged))
-    fail("Spanner requires a persistent CREATE TABLE", DiagnosticCode::UnsupportedSyntax);
-  if (statement.conflicts.empty()) return;
-  const auto &conflict = statement.conflicts.front();
-  const bool nonColumnTarget = std::any_of(conflict.targets.begin(), conflict.targets.end(), [&](const auto &target) {
-    const auto &column = context_.ast.expression(target.expression);
-    return column.kind != ExprKind::Name || column.name.size() != 1 || target.parenthesized ||
-           !target.collation.empty() || !target.operatorClass.empty() || target.sort != ConflictSort::Unspecified;
-  });
-  if (!conflict.constraint && !conflict.targetWhere && !conflict.where && !nonColumnTarget) return;
-  context_.report(DiagnosticCode::UnsupportedSyntax, conflict.origin,
-                  "Spanner ON CONFLICT accepts primary-key columns and an unconditional action");
-  throw ParseFailure{};
-}
-
 Parser::DmlGrammar SnowflakeParser::dmlGrammar() const {
   DmlGrammar grammar;
   grammar.updateFrom = true;

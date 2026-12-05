@@ -3427,6 +3427,14 @@ template <class Qualified> struct BasicSpannerInterleave {
   std::optional<ReferenceAction> onDelete;
   SourceRange origin;
 };
+enum class SpannerTtlAction { Create, Add, Alter, Drop };
+template<class Name> struct BasicSpannerTtl {
+  SpannerTtlAction action = SpannerTtlAction::Create;
+  std::optional<Name> column;
+  std::string interval;
+  std::optional<std::int64_t> days;
+  SourceRange origin, columnOrigin, intervalOrigin;
+};
 enum class LakehouseTransform { Identity, Year, Month, Day, Hour, Bucket, Truncate };
 enum class LakehouseClustering { Linear, Hilbert };
 template <class Name> struct BasicLakehousePartition {
@@ -3883,7 +3891,8 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::optional<BasicOlapLayout<Name>> olap;
   std::shared_ptr<const BasicRedshiftLayout<Name>> redshiftLayout;
-  std::optional<BasicSpannerInterleave<Qualified>> spannerInterleave;
+  std::optional<BasicSpannerInterleave<Qualified>> spannerInterleave, spannerIndexInterleave;
+  std::optional<BasicSpannerTtl<Name>> spannerTtl;
   std::optional<BasicLakehouseLayout<Name>> lakehouseLayout;
   std::optional<std::uint32_t> tabletCount;
   std::vector<YugabyteSplitPoint> yugabyteSplitPoints;
@@ -4255,6 +4264,8 @@ struct TableDefinition {
   std::shared_ptr<const NestedRecords> nestedRecords = {};
   // An empty value proves the table has no TTL rule; a disengaged value is unknown.
   std::optional<std::string> tiDbTtlColumn = {};
+  // Empty means no policy. A disengaged value means the policy is unknown.
+  std::optional<std::string> spannerTtlColumn = {};
   std::optional<OraclePartitionMethod> oraclePartitionMethod = {}, oracleSubpartitionMethod = {};
   std::size_t oraclePartitionArity = 0, oracleSubpartitionArity = 0;
   bool oracleRangeHasUnboundedEnd = false;

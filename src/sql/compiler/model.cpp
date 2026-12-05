@@ -4524,6 +4524,8 @@ public:
         for (const auto &bound : point.bounds) bindDdl(bound.expression, false);
       if (ddl.sqlServerAlterIndex) bindDdl(ddl.sqlServerAlterIndex->partition, false);
       bindDdl(ddl.predicate, true);
+      if (c.options.extension == SqlExtension::SpannerPostgres)
+        validateSpannerDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
       bindDdl(ddl.commentValue, false);
       if (ddl.duckDbMacro)
         for (const auto &parameter : ddl.duckDbMacro->parameters) {

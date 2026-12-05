@@ -64,6 +64,10 @@ std::vector<std::size_t> relationLeaves(const ModelStatement &, RelationId,
                                        const std::function<void()> &checkCancellation);
 void validateModelSemantics(Compilation &, const std::vector<QueryId> &bindingOrder);
 void validateShardLayouts(Compilation &);
+void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
+std::optional<Diagnostic> checkSpannerTtl(const TableDefinition &, const BasicSpannerTtl<std::string> &);
+std::optional<Diagnostic> checkSpannerTtlColumnChange(
+    const TableDefinition &, const BasicAlterAction<std::string, std::vector<std::string>> &);
 void validateGBase8sLayouts(Compilation &);
 void validateIoTDbTree(Compilation &, const Statement &, const ModelStatement &);
 void validateXuguPartitions(Compilation &);

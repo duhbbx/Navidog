@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,772 条用例全部通过**，本批新增 29 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,821 条用例全部通过**，本批新增 49 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -16,7 +16,7 @@
 | 4 | Firebird、Trino 与 PrestoSQL 的方言前端 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 | 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。 | GoogleSQL 补 `UNNEST WITH OFFSET`、字节字面量、扩展转义、带类型的数组字面量和 Spanner 表级主键 DDL。Spark 家族补命名窗口、`LATERAL VIEW`、分区写入、数据源 DDL 及目录验收。 |
-| 7 | Spanner PostgreSQL、Redshift、Snowflake | 三个本地前端已接入。Spanner PostgreSQL 支持交错表、主键和 UPSERT 检查。Redshift 支持表分布和排序键以及窗口过滤。Snowflake 支持标识符大小写、半结构化路径和窗口过滤。 | Spanner PostgreSQL 补 TTL、索引交错、提交时间戳及系统函数。Redshift 补列级编码和布局、SUPER 路径及大小写会话设置。Snowflake 补 `FLATTEN`、`VARIANT` 内置函数目录、Time Travel、Stage 和脚本语言。 |
+| 7 | Spanner PostgreSQL、Redshift、Snowflake | 三个本地前端已接入。Spanner PostgreSQL 支持交错表、交错索引、TTL、主键和 UPSERT 检查。Redshift 支持表分布和排序键以及窗口过滤。Snowflake 支持标识符大小写、半结构化路径和窗口过滤。 | Spanner PostgreSQL 补提交时间戳、从服务器目录读取 TTL、生成列依赖及系统函数。Redshift 补列级编码和布局、SUPER 路径及大小写会话设置。Snowflake 补 `FLATTEN`、`VARIANT` 内置函数目录、Time Travel、Stage 和脚本语言。 |
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
 | 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
@@ -103,7 +103,7 @@
 | Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
 | BigQuery | 17 | 带引号的表路径和目录绑定、字符串与原始字符串、参数模式、数组与结构体、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
 | Spanner GoogleSQL | 5 | 命名参数、数组、`INT64`／`TIMESTAMP`、派生表列绑定及 `QUALIFY` 方言边界 |
-| Spanner PostgreSQL | 19 | PostgreSQL 参数与名称解析、`RETURNING`、UPSERT 主键及赋值约束、交错表和参照行为、主键前缀名称及类型检查 |
+| Spanner PostgreSQL | 68 | PostgreSQL 参数与名称解析、UPSERT、交错表与交错索引、索引过滤谓词、TTL 时长求值及脚本内策略生命周期 |
 | Redshift | 16 | `QUALIFY` 别名、`TOP` 与分页、默认引号大小写行为、`DISTSTYLE`／`DISTKEY`／`SORTKEY`、`BACKUP` 和 `ENCODE AUTO` |
 | Snowflake | 19 | 大小写及引号、美元引号字符串、半结构化路径与类型、数值和时间戳类型检查、`TOP`／`FETCH`、窗口与名称绑定 |
 | Impala | 13 | 反引号和名称大小写、字符串列别名、复合列类型、`LIMIT … OFFSET`、分区列、文件格式、存储路径、排序键和 CTAS 分区列顺序 |
@@ -369,3 +369,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Ignite 3 新增分布区 DDL，用类型化 IR 表示节点过滤、分区数、副本、quorum、自动伸缩与存储配置。保留 3.1.0 同时支持的赋值语法和新版参数列表，验证了分区数不可更新、复制与 quorum 约束、配置值大小写、重命名和默认分布区。新增 37 条本地回归，临时 Ignite 3.1.0 实例对照。实际存储配置和表依赖由集群目录校验。 [Ignite 3 分布区语法](https://ignite.apache.org/docs/ignite3/latest/sql-reference/distribution-zones)
 
 - 2026-12-05 · Ignite 2 与 3 二级索引新增 29 条回归。Ignite 2 保留匿名索引、INLINE_SIZE、PARALLEL，Ignite 3.1 保留 SORTED / HASH 和排序索引的空值次序。校验重名索引键和缺失字段。用临时 2.17.0 和 3.1.0 实例对照了 35 条语句。空间索引的语法可识别，其执行依赖 Ignite 2 的地理索引模块。 [Ignite 2 索引语法](https://ignite.apache.org/docs/ignite2/latest/sql-reference/ddl#create-index) [Ignite 3 索引语法](https://ignite.apache.org/docs/ignite3/latest/sql-reference/ddl#create-index)
+
+- 2026-12-05 · Spanner PostgreSQL 新增 TTL 创建、添加、修改和删除的类型化 IR。检查目标列类型、整日时长及脚本中已有策略。交错索引使用父表主键检查前缀宽度、类型、排序和空值约束，允许列名不同。新增 49 条回归。71 个建表 TTL 场景的接受与拒绝结果与官方 1.5.59 模拟器一致，另外对照执行了交错索引和 ALTER TTL。云端目录同步及 TTL 后台清理未验收。 [Spanner PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language) [TTL](https://docs.cloud.google.com/spanner/docs/ttl/working-with-ttl)

@@ -1,0 +1,503 @@
+#include "frontends.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <set>
+
+namespace navidog::sql::compiler {
+namespace {
+constexpr std::int64_t microsecondsPerDay = 86'400'000'000;
+
+enum class IntervalUnit { Millennium, Century, Decade, Year, Month, Week, Day, Hour, Minute, Second, Millisecond, Microsecond };
+struct UnitSize {
+  std::int64_t days, microseconds;
+};
+constexpr std::array<UnitSize, 12> unitSizes{{
+    {360000, 0}, {36000, 0}, {3600, 0}, {360, 0}, {30, 0}, {7, 0}, {1, 0},
+    {0, 3'600'000'000}, {0, 60'000'000}, {0, 1'000'000}, {0, 1000}, {0, 1}
+}};
+
+bool digit(char byte) { return byte >= '0' && byte <= '9'; }
+bool alpha(char byte) { return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z'); }
+void skipSpaces(std::string_view &input) {
+  const auto first = input.find_first_not_of(" \t\r\n\f\v");
+  input.remove_prefix(first == std::string_view::npos ? input.size() : first);
+}
+
+struct IntervalNumber {
+  std::int64_t integer = 0;
+  long double fraction = 0;
+  int sign = 1;
+};
+
+std::optional<IntervalNumber> intervalNumber(std::string_view &input, bool signedValue = true) {
+  IntervalNumber number;
+  if (signedValue && !input.empty() && (input.front() == '+' || input.front() == '-')) {
+    if (input.front() == '-') number.sign = -1;
+    input.remove_prefix(1);
+  }
+  bool hasDigit = false;
+  while (!input.empty() && digit(input.front())) {
+    hasDigit = true;
+    number.integer = number.integer * 10 + input.front() - '0';
+    if (number.integer > std::numeric_limits<std::int32_t>::max()) return {};
+    input.remove_prefix(1);
+  }
+  if (!input.empty() && input.front() == '.') {
+    input.remove_prefix(1);
+    long double place = .1L;
+    while (!input.empty() && digit(input.front())) {
+      hasDigit = true;
+      number.fraction += place * (input.front() - '0');
+      place *= .1L;
+      input.remove_prefix(1);
+    }
+  }
+  return hasDigit ? std::optional(number) : std::nullopt;
+}
+
+std::optional<IntervalUnit> intervalUnit(std::string_view input) {
+  using Unit = IntervalUnit;
+  const auto end = std::find_if_not(input.begin(), input.end(), alpha);
+  const auto label = asciiUpper(input.substr(0, static_cast<std::size_t>(end - input.begin())));
+  constexpr std::pair<std::string_view, Unit> names[]{
+      {"MIL", Unit::Millennium}, {"MILS", Unit::Millennium}, {"MILLENNIUM", Unit::Millennium}, {"MILLENNIA", Unit::Millennium},
+      {"C", Unit::Century}, {"CENT", Unit::Century}, {"CENTURY", Unit::Century}, {"CENTURIES", Unit::Century},
+      {"DEC", Unit::Decade}, {"DECS", Unit::Decade}, {"DECADE", Unit::Decade}, {"DECADES", Unit::Decade},
+      {"Y", Unit::Year}, {"YR", Unit::Year}, {"YRS", Unit::Year}, {"YEAR", Unit::Year}, {"YEARS", Unit::Year},
+      {"MON", Unit::Month}, {"MONS", Unit::Month}, {"MONTH", Unit::Month}, {"MONTHS", Unit::Month},
+      {"W", Unit::Week}, {"WEEK", Unit::Week}, {"WEEKS", Unit::Week},
+      {"D", Unit::Day}, {"DAY", Unit::Day}, {"DAYS", Unit::Day},
+      {"H", Unit::Hour}, {"HR", Unit::Hour}, {"HRS", Unit::Hour}, {"HOUR", Unit::Hour}, {"HOURS", Unit::Hour},
+      {"M", Unit::Minute}, {"MIN", Unit::Minute}, {"MINS", Unit::Minute}, {"MINUTE", Unit::Minute}, {"MINUTES", Unit::Minute},
+      {"S", Unit::Second}, {"SEC", Unit::Second}, {"SECS", Unit::Second}, {"SECOND", Unit::Second}, {"SECONDS", Unit::Second},
+      {"MS", Unit::Millisecond}, {"MSEC", Unit::Millisecond}, {"MSECS", Unit::Millisecond},
+      {"MILLISECOND", Unit::Millisecond}, {"MILLISECONDS", Unit::Millisecond},
+      {"US", Unit::Microsecond}, {"USEC", Unit::Microsecond}, {"USECS", Unit::Microsecond},
+      {"MICROSECOND", Unit::Microsecond}, {"MICROSECONDS", Unit::Microsecond},
+  };
+  const auto found = std::find_if(std::begin(names), std::end(names),
+                                  [&](const auto &item) { return label == item.first; });
+  return found == std::end(names) ? std::nullopt : std::optional(found->second);
+}
+
+class TtlInterval {
+public:
+  bool append(IntervalNumber number, IntervalUnit unit) {
+    const auto index = static_cast<std::size_t>(unit);
+    if (present[index]) return false;
+    present[index] = true;
+    const auto size = unitSizes[index];
+    const auto wholeMicros = number.integer * size.microseconds;
+    const auto extraDays = unit <= IntervalUnit::Year
+        ? std::nearbyint(number.fraction * (size.days / 30)) * 30
+        : number.fraction * size.days;
+    const auto extraWholeDays = static_cast<std::int64_t>(extraDays);
+    days += number.sign * (number.integer * size.days + wholeMicros / microsecondsPerDay + extraWholeDays);
+    const auto fractionalMicros = (extraDays - extraWholeDays) * microsecondsPerDay + number.fraction * size.microseconds;
+    microseconds += number.sign * (wholeMicros % microsecondsPerDay + std::llround(fractionalMicros));
+    days += microseconds / microsecondsPerDay;
+    microseconds %= microsecondsPerDay;
+    return true;
+  }
+
+  bool clock(std::string_view &input, const IntervalNumber &hours) {
+    if (hours.fraction != 0 || !append(hours, IntervalUnit::Hour)) return false;
+    input.remove_prefix(1);
+    auto minutes = intervalNumber(input, false);
+    if (!minutes || minutes->integer >= 60 || minutes->fraction != 0) return false;
+    minutes->sign = hours.sign;
+    if (!append(*minutes, IntervalUnit::Minute)) return false;
+    if (!input.empty() && input.front() == ':') {
+      input.remove_prefix(1);
+      auto seconds = intervalNumber(input, false);
+      if (!seconds || seconds->integer >= 60) return false;
+      seconds->sign = hours.sign;
+      if (!append(*seconds, IntervalUnit::Second)) return false;
+    }
+    return true;
+  }
+
+  std::int64_t days = 0, microseconds = 0;
+private:
+  std::array<bool, unitSizes.size()> present{};
+};
+
+bool parseIsoInterval(std::string_view input, TtlInterval &span) {
+  using Unit = IntervalUnit;
+  input.remove_prefix(1);
+  const auto date = input;
+  if (const auto years = intervalNumber(input, false);
+      years && !input.empty() && input.front() == '-') {
+    input.remove_prefix(1);
+    const auto months = intervalNumber(input, false);
+    if (!months || input.empty() || input.front() != '-') return false;
+    input.remove_prefix(1);
+    const auto days = intervalNumber(input, false);
+    if (!days || !span.append(*years, Unit::Year) ||
+        !span.append(*months, Unit::Month) || !span.append(*days, Unit::Day)) return false;
+    if (input.empty()) return true;
+    if (input.front() != 'T') return false;
+    input.remove_prefix(1);
+    const auto hours = intervalNumber(input, false);
+    return hours && !input.empty() && input.front() == ':' && span.clock(input, *hours) && input.empty();
+  }
+  input = date;
+  bool time = false, found = false;
+  while (!input.empty()) {
+    if (!time && input.front() == 'T') {
+      time = true;
+      input.remove_prefix(1);
+    }
+    const auto number = intervalNumber(input);
+    if (!number || input.empty()) return false;
+    std::optional<Unit> unit;
+    if (input.front() == 'M') unit = time ? Unit::Minute : Unit::Month;
+    else if (time) {
+      if (input.front() == 'H') unit = Unit::Hour;
+      if (input.front() == 'S') unit = Unit::Second;
+    } else {
+      if (input.front() == 'Y') unit = Unit::Year;
+      if (input.front() == 'W') unit = Unit::Week;
+      if (input.front() == 'D') unit = Unit::Day;
+    }
+    if (!unit || !span.append(*number, *unit)) return false;
+    found = true;
+    input.remove_prefix(1);
+  }
+  return found;
+}
+
+bool parsePgInterval(std::string_view input, TtlInterval &span) {
+  using Unit = IntervalUnit;
+  if (!input.empty() && input.front() == '@') {
+    input.remove_prefix(1);
+    skipSpaces(input);
+  }
+  bool found = false;
+  while (!input.empty()) {
+    if (found && asciiUpper(input) == "AGO") {
+      span.days = -span.days;
+      span.microseconds = -span.microseconds;
+      return true;
+    }
+    const auto number = intervalNumber(input);
+    if (!number) return false;
+    found = true;
+    if (!input.empty() && input.front() == ':') {
+      if (!span.clock(input, *number)) return false;
+    } else if (!input.empty() && input.front() == '-' && number->fraction == 0) {
+      input.remove_prefix(1);
+      auto months = intervalNumber(input, false);
+      if (!months || months->fraction != 0 || months->integer >= 12) return false;
+      months->sign = number->sign;
+      if (!span.append(*number, Unit::Year) || !span.append(*months, Unit::Month)) return false;
+    } else {
+      skipSpaces(input);
+      auto unit = intervalUnit(input);
+      if (unit) {
+        const auto end = std::find_if_not(input.begin(), input.end(), alpha);
+        input.remove_prefix(static_cast<std::size_t>(end - input.begin()));
+      } else if (input.empty() || asciiUpper(input) == "AGO") {
+        unit = Unit::Second;
+      } else {
+        const auto colon = input.find(':');
+        if (colon == std::string_view::npos || colon == 0 ||
+            !std::all_of(input.begin(), input.begin() + colon, digit)) return false;
+        unit = Unit::Day;
+      }
+      if (!span.append(*number, *unit)) return false;
+    }
+    skipSpaces(input);
+  }
+  return found;
+}
+
+std::optional<std::int64_t> ttlDays(Compilation &c, std::string_view interval, SourceRange origin) {
+  skipSpaces(interval);
+  const auto right = interval.find_last_not_of(" \t\r\n\f\v");
+  if (right != std::string_view::npos) interval = interval.substr(0, right + 1);
+  TtlInterval duration;
+  bool valid = false;
+  if (!interval.empty()) {
+    if (interval.front() == 'P') {
+      valid = parseIsoInterval(interval, duration);
+    } else {
+      valid = parsePgInterval(interval, duration);
+    }
+  }
+  if (!valid)
+    c.report(DiagnosticCode::InvalidQueryShape, origin, "invalid Spanner TTL interval");
+  else if (duration.days < 0 || (duration.days == 0 && duration.microseconds < 0))
+    c.report(DiagnosticCode::InvalidQueryShape, origin, "Spanner TTL interval cannot be negative");
+  else if (duration.microseconds)
+    c.report(DiagnosticCode::InvalidQueryShape, origin, "Spanner TTL requires a whole number of days");
+  else return duration.days;
+  return {};
+}
+} // namespace
+
+Parser::DmlGrammar SpannerPostgresParser::dmlGrammar() const {
+  auto grammar = PostgreSQLParser::dmlGrammar();
+  grammar.updateFrom = false;
+  grammar.deleteUsing = false;
+  grammar.defaultValues = false;
+  return grammar;
+}
+
+bool SpannerPostgresParser::customTableOption(DdlSyntax &ddl) {
+  if (ddl.object != ObjectKind::Table) return false;
+  if (at("TTL")) {
+    if (ddl.spannerTtl) fail("duplicate Spanner TTL clause");
+    ttl(ddl, SpannerTtlAction::Create, current().range.begin);
+    return true;
+  }
+  if (!at("INTERLEAVE")) return false;
+  if (ddl.spannerTtl) fail("Spanner INTERLEAVE must precede TTL");
+  if (ddl.spannerInterleave) fail("duplicate Spanner INTERLEAVE clause");
+  const auto begin = take().range.begin;
+  expect("IN");
+  BasicSpannerInterleave<QualifiedName> layout;
+  layout.enforceParent = eat("PARENT");
+  layout.parent = referencedName(NameCompletionKind::Table);
+  if (at("ON") && at("DELETE", 1)) {
+    take();
+    take();
+    if (!layout.enforceParent)
+      fail("Spanner ON DELETE requires INTERLEAVE IN PARENT", DiagnosticCode::InvalidQueryShape);
+    if (eat("CASCADE")) layout.onDelete = ReferenceAction::Cascade;
+    else {
+      expect("NO");
+      expect("ACTION");
+      layout.onDelete = ReferenceAction::NoAction;
+    }
+  }
+  layout.origin = {begin, previous().range.end};
+  ddl.spannerInterleave = std::move(layout);
+  return true;
+}
+
+void SpannerPostgresParser::ttl(DdlSyntax &ddl, SpannerTtlAction action, std::size_t begin) {
+  expect("TTL");
+  auto &policy = ddl.spannerTtl.emplace();
+  policy.action = action;
+  if (action != SpannerTtlAction::Drop) {
+    expect("INTERVAL");
+    if (current().kind != TokenKind::String) fail("Spanner TTL requires a quoted interval");
+    if (current().value.size() > 4096) fail("Spanner TTL interval is too long", DiagnosticCode::ResourceLimit);
+    auto interval = take();
+    policy.interval = std::move(interval.value);
+    policy.intervalOrigin = interval.range;
+    expect("ON");
+    policy.column = namePart();
+    policy.columnOrigin = policy.column->range;
+  }
+  policy.origin = {begin, previous().range.end};
+}
+
+bool SpannerPostgresParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (ddl.object != ObjectKind::Table || !at("TTL", 1)) return false;
+  const auto begin = current().range.begin;
+  if (eat("ADD")) ttl(ddl, SpannerTtlAction::Add, begin);
+  else if (eat("ALTER")) ttl(ddl, SpannerTtlAction::Alter, begin);
+  else if (eat("DROP")) ttl(ddl, SpannerTtlAction::Drop, begin);
+  else return false;
+  if (at(",")) fail("a Spanner TTL change must be the only ALTER TABLE action");
+  return true;
+}
+
+void SpannerPostgresParser::customIndexTail(DdlSyntax &ddl) {
+  if (!eat("INTERLEAVE")) return;
+  const auto begin = previous().range.begin;
+  expect("IN");
+  auto &layout = ddl.spannerIndexInterleave.emplace();
+  layout.parent = referencedName(NameCompletionKind::Table);
+  layout.origin = {begin, previous().range.end};
+}
+
+void SpannerPostgresParser::validateDialectStatement(const Statement &statement) {
+  if (statement.kind == StatementKind::Create && statement.ddl &&
+      statement.ddl->object == ObjectKind::Table && (statement.ddl->temporary || statement.ddl->unlogged))
+    fail("Spanner requires a persistent CREATE TABLE", DiagnosticCode::UnsupportedSyntax);
+  if (statement.conflicts.empty()) return;
+  const auto &conflict = statement.conflicts.front();
+  const bool nonColumnTarget = std::any_of(conflict.targets.begin(), conflict.targets.end(), [&](const auto &target) {
+    const auto &column = context_.ast.expression(target.expression);
+    return column.kind != ExprKind::Name || column.name.size() != 1 || target.parenthesized ||
+           !target.collation.empty() || !target.operatorClass.empty() || target.sort != ConflictSort::Unspecified;
+  });
+  if (!conflict.constraint && !conflict.targetWhere && !conflict.where && !nonColumnTarget) return;
+  context_.report(DiagnosticCode::UnsupportedSyntax, conflict.origin,
+                  "Spanner ON CONFLICT accepts primary-key columns and an unconditional action");
+  throw ParseFailure{};
+}
+
+namespace {
+const ColumnDefinition *findColumn(const TableDefinition &table, std::string_view name) {
+  const auto found = std::find_if(table.columns.begin(), table.columns.end(),
+                                  [&](const auto &column) { return column.name == name; });
+  return found == table.columns.end() ? nullptr : &*found;
+}
+
+void validateSpannerIndex(Compilation &c, const ModelStatement &query, const TableDefinition *source,
+                          const CatalogSnapshot *catalog) {
+  const auto &ddl = *query.ddl;
+  std::set<std::string_view> keyColumns, storedColumns, filteredColumns;
+  const bool knownPrimaryKey = source && source->primaryKeyKnown;
+  const auto primaryContains = [&](std::string_view name) {
+    return knownPrimaryKey &&
+        std::find(source->primaryKey.begin(), source->primaryKey.end(), name) != source->primaryKey.end();
+  };
+  for (const auto &key : ddl.keys) {
+    const auto &expr = query.expressions.at(key.expression);
+    if (expr.kind == ExprKind::Name && expr.name.size() == 1) keyColumns.insert(expr.name.front());
+  }
+  for (const auto &name : ddl.includeColumns) {
+    checkStop(c);
+    if (keyColumns.count(name) || !storedColumns.insert(name).second || primaryContains(name))
+      c.report(DiagnosticCode::InvalidQueryShape, query.origin,
+               "Spanner stored index column is repeated or is already a key: " + name);
+  }
+  std::vector<ExprId> predicates;
+  if (ddl.predicate) predicates.push_back(ddl.predicate);
+  while (!predicates.empty()) {
+    checkStop(c);
+    const auto &expr = query.expressions.at(predicates.back());
+    predicates.pop_back();
+    if (expr.kind == ExprKind::Binary && expr.value == "AND") {
+      predicates.insert(predicates.end(), expr.operands.begin(), expr.operands.end());
+    } else if (expr.kind == ExprKind::IsNull && expr.value == "IS NOT NULL" && expr.operands.size() == 1) {
+      const auto &column = query.expressions.at(expr.operands.front());
+      if (column.kind == ExprKind::Name && column.name.size() == 1) {
+        const auto &name = column.name.front();
+        if (keyColumns.count(name) || storedColumns.count(name) || primaryContains(name) || !knownPrimaryKey)
+          filteredColumns.insert(name);
+        else c.report(DiagnosticCode::InvalidQueryShape, column.origin,
+                      "Spanner index predicate column must be an index key or INCLUDE column: " + name);
+      } else {
+        c.report(DiagnosticCode::InvalidQueryShape, expr.origin,
+                 "Spanner index predicates require a column name before IS NOT NULL");
+      }
+    } else {
+      c.report(DiagnosticCode::InvalidQueryShape, expr.origin,
+               "Spanner index predicates allow only column IS NOT NULL conditions combined with AND");
+    }
+  }
+
+  if (!ddl.spannerIndexInterleave || !catalog || !catalog->current()) return;
+  const auto &interleave = *ddl.spannerIndexInterleave;
+  const auto parent = catalog->findTable(query.context, interleave.parent);
+  if (!parent) {
+    if (catalog->tableLookupComplete(query.context, interleave.parent))
+      c.report(DiagnosticCode::UnknownTable, interleave.origin, "Spanner index interleave parent is not in the catalog");
+    return;
+  }
+  if (parent->kindKnown && parent->kind != ObjectKind::Table) {
+    c.report(DiagnosticCode::InvalidQueryShape, interleave.origin, "Spanner index interleave parent must be a table");
+    return;
+  }
+  if (!parent->primaryKeyKnown) return;
+  if (parent->primaryKey.size() > ddl.keys.size()) {
+    c.report(DiagnosticCode::InvalidQueryShape, interleave.origin, "Spanner index keys must start with the full parent primary key");
+    return;
+  }
+  for (std::size_t i = 0; i < parent->primaryKey.size(); ++i) {
+    checkStop(c);
+    const auto &key = ddl.keys[i];
+    const auto &expression = query.expressions.at(key.expression);
+    if (key.descending)
+      c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+               "Spanner index key order must match the ascending parent primary key");
+    if (!source || expression.kind != ExprKind::Name || expression.name.size() != 1) continue;
+    const auto *srcColumn = findColumn(*source, expression.name.front());
+    const auto *pkColumn = findColumn(*parent, parent->primaryKey[i]);
+    if (!srcColumn || !pkColumn || !srcColumn->sqlType || !pkColumn->sqlType) continue;
+    const auto &src = *srcColumn->sqlType;
+    const auto &pk = *pkColumn->sqlType;
+    if (src.family != TypeFamily::Unknown && pk.family != TypeFamily::Unknown &&
+        (src.family != pk.family || src.arrayDimensions != pk.arrayDimensions ||
+         (src.bits && pk.bits && src.bits != pk.bits) ||
+         (src.length && pk.length && src.length != pk.length))) {
+      c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+               "Spanner index key type must match the corresponding parent primary-key type");
+    }
+    if (src.nullability == Nullability::Nullable &&
+        (pkColumn->nonNullKnown || pk.nullability == Nullability::NotNull) &&
+        !filteredColumns.count(expression.name.front()))
+      c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+               "Spanner interleaved index key may be null where the parent primary key is not");
+  }
+}
+} // namespace
+
+bool possibleSpannerTtlColumn(const SqlType *type) {
+  return !type || type->family == TypeFamily::Unknown ||
+         (type->family == TypeFamily::Timestamp && !type->arrayDimensions &&
+          type->timeZone != TimeZoneKind::Without);
+}
+
+std::optional<Diagnostic> checkSpannerTtl(const TableDefinition &table, const BasicSpannerTtl<std::string> &policy) {
+  if (table.spannerTtlColumn) {
+    const bool present = !table.spannerTtlColumn->empty();
+    if (present && policy.action == SpannerTtlAction::Add)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, policy.origin, "Spanner table already has a TTL policy"};
+    if (!present && (policy.action == SpannerTtlAction::Alter || policy.action == SpannerTtlAction::Drop))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, policy.origin, "Spanner table has no TTL policy to change"};
+  }
+  if (policy.column) {
+    const auto *column = findColumn(table, *policy.column);
+    if (!column && table.complete && table.arityKnown)
+      return Diagnostic{DiagnosticCode::UnknownColumn, policy.columnOrigin, "Spanner TTL column is not present: " + *policy.column};
+    if (column && !possibleSpannerTtlColumn(column->sqlType.get()))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, policy.columnOrigin, "Spanner TTL requires a TIMESTAMPTZ column"};
+  }
+  return {};
+}
+
+std::optional<Diagnostic> checkSpannerTtlColumnChange(
+    const TableDefinition &table, const BasicAlterAction<std::string, std::vector<std::string>> &action) {
+  if (!action.name || !table.spannerTtlColumn || table.spannerTtlColumn->empty() ||
+      *action.name != *table.spannerTtlColumn) return {};
+  if (action.kind == AlterKind::DropColumn)
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "drop the Spanner TTL policy before removing its column"};
+  if (action.kind == AlterKind::AlterType && action.type) {
+    const auto type = resolveDeclaredType(*action.type, {Dialect::PostgreSQL, SqlExtension::SpannerPostgres},
+                                          TypeUse::Declaration).type;
+    if (!possibleSpannerTtlColumn(&type))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "the Spanner TTL column must remain TIMESTAMPTZ"};
+  }
+  return {};
+}
+
+void validateSpannerDdl(Compilation &c, ModelStatement &query, const TableDefinition *table,
+                        const CatalogSnapshot *catalog) {
+  auto &ddl = *query.ddl;
+  if (query.kind == StatementKind::Create && ddl.object == ObjectKind::Index)
+    validateSpannerIndex(c, query, table, catalog);
+  if (table && query.kind == StatementKind::Alter)
+    for (const auto &action : ddl.actions)
+      if (const auto error = checkSpannerTtlColumnChange(*table, action))
+        c.report(error->code, error->range, error->message);
+  if (!ddl.spannerTtl) return;
+  auto &policy = *ddl.spannerTtl;
+  if (policy.action != SpannerTtlAction::Drop)
+    policy.days = ttlDays(c, policy.interval, policy.intervalOrigin);
+  if (policy.action == SpannerTtlAction::Create) {
+    const auto &name = *policy.column;
+    const auto column = std::find_if(ddl.definitions.begin(), ddl.definitions.end(),
+                                    [&](const auto &definition) { return definition.name == name; });
+    if (column == ddl.definitions.end()) {
+      c.report(DiagnosticCode::UnknownColumn, policy.columnOrigin, "Spanner TTL column is not declared: " + name);
+    } else {
+      const auto type = resolveDeclaredType(column->type, c.model.sourceProfile(), TypeUse::Declaration).type;
+      if (!possibleSpannerTtlColumn(&type))
+        c.report(DiagnosticCode::InvalidQueryShape, policy.columnOrigin, "Spanner TTL requires a TIMESTAMPTZ column");
+    }
+  } else if (table) {
+    if (const auto error = checkSpannerTtl(*table, policy)) c.report(error->code, error->range, error->message);
+  }
+}
+
+} // namespace navidog::sql::compiler

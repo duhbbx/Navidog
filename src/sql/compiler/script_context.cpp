@@ -327,6 +327,7 @@ struct ScriptContext::Impl {
         key.schema.size() + key.name.size() + relation.table.name.size() +
         relation.table.database.size() + relation.table.schema.size() +
         (relation.table.tiDbTtlColumn ? relation.table.tiDbTtlColumn->size() : 0) +
+        (relation.table.spannerTtlColumn ? relation.table.spannerTtlColumn->size() : 0) +
         (relation.table.postgresForeignServer ? relation.table.postgresForeignServer->size() : 0);
     for (const auto &column : relation.table.columns) charge += sizeof(column) + column.name.size();
     for (const auto &name : relation.table.primaryKey) charge += sizeof(name) + name.size();
@@ -3662,6 +3663,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if (ddl.tiDbTtl)
         if (auto error = applyTiDbTtl(table, *ddl.tiDbTtl)) return error;
     }
+    if (program.sourceExtension == SqlExtension::SpannerPostgres && ddl.object == ObjectKind::Table) {
+      table.spannerTtlColumn = std::string{};
+      if (ddl.spannerTtl && ddl.spannerTtl->column) table.spannerTtlColumn = *ddl.spannerTtl->column;
+    }
     if (ddl.postgresForeignTable) {
       const auto &foreign = *ddl.postgresForeignTable;
       if (!foreign.server || d->droppedPostgresForeignServer(q.context, *foreign.server))
@@ -3908,6 +3913,11 @@ std::optional<Diagnostic> applyTableAlterations(
     TableDefinition &table, const ModelDdl &ddl, Dialect dialect,
     const std::function<bool(std::string_view, std::string_view)> &columnNameEquals) {
   if (ddl.tiDbTtl) return applyTiDbTtl(table, *ddl.tiDbTtl);
+  if (ddl.spannerTtl) {
+    if (auto error = checkSpannerTtl(table, *ddl.spannerTtl)) return error;
+    table.spannerTtlColumn = ddl.spannerTtl->column.value_or(std::string{});
+    return {};
+  }
   if (ddl.actions.empty() && !ddl.mysqlAlterDirectives.empty() && !ddl.partition && !ddl.partitionOperation)
     return {};
   if (!ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
@@ -3951,6 +3961,7 @@ std::optional<Diagnostic> applyTableAlterations(
         table.tiDbTtlColumn && !table.tiDbTtlColumn->empty() && columnNameEquals(*table.tiDbTtlColumn, *name);
     if (altersTtlField && action.kind == AlterKind::DropColumn)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "remove TTL before dropping its column"};
+    if (auto error = checkSpannerTtlColumnChange(table, action)) return error;
     if (action.kind == AlterKind::PostgresForeignOptions) {
       if (action.name && column == table.columns.end() && table.complete)
         return Diagnostic{DiagnosticCode::UnknownColumn, action.origin, "foreign table column not found in this script context"};

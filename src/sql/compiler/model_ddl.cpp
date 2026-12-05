@@ -854,10 +854,22 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     layout->origin = source.origin;
     out.redshiftLayout = std::move(layout);
   }
-  if (in.spannerInterleave) {
-    const auto &source = *in.spannerInterleave;
-    out.spannerInterleave = BasicSpannerInterleave<std::vector<std::string>>{
-        qualified(source.parent), source.enforceParent, source.onDelete, source.origin};
+  const auto lowerInterleave = [&](const auto &source) -> std::optional<BasicSpannerInterleave<std::vector<std::string>>> {
+    if (!source) return {};
+    return BasicSpannerInterleave<std::vector<std::string>>{
+        qualified(source->parent), source->enforceParent, source->onDelete, source->origin};
+  };
+  out.spannerInterleave = lowerInterleave(in.spannerInterleave);
+  out.spannerIndexInterleave = lowerInterleave(in.spannerIndexInterleave);
+  if (in.spannerTtl) {
+    const auto &source = *in.spannerTtl;
+    auto &ttl = out.spannerTtl.emplace();
+    ttl.action = source.action;
+    if (source.column) ttl.column = name(*source.column);
+    ttl.interval = source.interval;
+    ttl.origin = source.origin;
+    ttl.intervalOrigin = source.intervalOrigin;
+    ttl.columnOrigin = source.columnOrigin;
   }
   out.igniteIndex = in.igniteIndex;
   if (in.igniteZone) {

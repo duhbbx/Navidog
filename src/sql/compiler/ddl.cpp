@@ -2005,6 +2005,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     }
     if (yugabyteTabletOption(d) && at("SPLIT"))
       fail("duplicate SPLIT clause");
+    customIndexTail(d);
     if (g.tidb) {
       tiDbIndexOptions(d, tiDbOptions);
       d.predicate = tiDbOptions.predicate;
@@ -2020,7 +2021,6 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
           [&](ExprId id)->const Expr & {return context_.ast.expression(id);}))
         fail("SQL Server filtered indexes require column predicates joined by AND and literal comparison values with at most one CAST/CONVERT");
     }
-    customIndexTail(d);
     if (g.postgres && (storedColumnsAhead() || at("NULLS") || at("WITH") || at("TABLESPACE") || at("WHERE")))
       fail(cockroach ? "index stored-column clause must appear once, before WHERE" :
                      "PostgreSQL index clauses must appear once in order: INCLUDE, NULLS, WITH, TABLESPACE, WHERE");
