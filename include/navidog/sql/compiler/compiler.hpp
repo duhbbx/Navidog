@@ -1269,7 +1269,7 @@ enum class StatementKind {
   MySqlDo,
   UseSchema,
   YdbDeclare,
-  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance
+  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload
 };
 
 enum class SqlServerSetOption {
@@ -3481,6 +3481,11 @@ template<class Name> struct BasicTrinoProperty {
   ExprId value = 0; // DEFAULT when no expression is written.
   SourceRange origin;
 };
+template<class Name> struct BasicAthenaUnload {
+  std::string destination;
+  SourceRange destinationOrigin, origin;
+  std::vector<BasicTrinoProperty<Name>> properties;
+};
 template<class Qualified> struct BasicTrinoTableLike {
   Qualified table;
   std::size_t beforeColumn = 0;
@@ -4655,6 +4660,7 @@ struct Statement {
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::optional<BasicTrinoSession<QualifiedName>> trinoSession;
+  std::shared_ptr<const BasicAthenaUnload<NamePart>> athenaUnload;
   std::optional<BasicDamengIdentityInsert<QualifiedName>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::optional<NamePart> useSchema;
@@ -5472,6 +5478,7 @@ struct ModelStatement {
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
   std::optional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
+  std::shared_ptr<const BasicAthenaUnload<std::string>> athenaUnload;
   std::optional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::optional<std::string> useSchema;

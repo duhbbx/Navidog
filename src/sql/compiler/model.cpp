@@ -3266,6 +3266,20 @@ public:
     }
     if (s.kind == StatementKind::UnlockTables)
       m.transactionEffect = TransactionEffect::Dynamic;
+    if (s.athenaUnload) {
+      auto command = std::make_shared<BasicAthenaUnload<std::string>>();
+      const auto &syntax = *s.athenaUnload;
+      command->destination = syntax.destination;
+      command->destinationOrigin = syntax.destinationOrigin;
+      command->origin = syntax.origin;
+      for (const auto &property : syntax.properties) {
+        checkStop(c);
+        if (const auto range = trinoColumnOrQuery(c, property.value))
+          c.report(DiagnosticCode::InvalidQueryShape, *range, "Athena UNLOAD properties cannot reference columns or subqueries");
+        command->properties.push_back({identifier(c, property.name), ids.at(property.value), property.origin});
+      }
+      m.athenaUnload = std::move(command);
+    }
     if (s.trinoSession) {
       const auto &syntax = *s.trinoSession;
       auto &command = m.trinoSession.emplace();
@@ -3742,6 +3756,8 @@ public:
     if (c.options.extension == SqlExtension::Athena && m.source && m.kind == StatementKind::Create &&
         m.ddl && m.ddl->object == ObjectKind::Table && m.ddl->trino)
       validateAthenaCtas(c, m, output(c.model.queries.at(m.source - 1)));
+    if (m.source && m.athenaUnload)
+      validateAthenaUnload(c, m, output(c.model.queries.at(m.source - 1)));
     if (m.source && m.ddl && isEmbeddedJavaSql(c.dialect) &&
         m.kind == StatementKind::Create && m.ddl->object == ObjectKind::Table &&
         !m.ddl->columns.empty()) {
@@ -5593,6 +5609,8 @@ private:
       if (s.inspection->doltRevision) work.push_back(s.inspection->doltRevision->expression);
     }
     if (s.trinoSession) work.push_back(s.trinoSession->value);
+    if (s.athenaUnload)
+      for (const auto &property : s.athenaUnload->properties) work.push_back(property.value);
     if (s.pragma) work.push_back(s.pragma->argument);
     if (s.sqliteMaintenance) work.push_back(s.sqliteMaintenance->filename);
     if (s.trigger) work.push_back(s.trigger->when);

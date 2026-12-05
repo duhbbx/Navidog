@@ -207,6 +207,27 @@ void warehouseSqlFrontends() {
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[0].expression).sqlType).nullability == Nullability::Nullable);
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[1].expression).sqlType).nullability == Nullability::NotNull);
 }
+void athenaUnload() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Athena;
+  const auto compiled = compile(Dialect::Trino,
+      "CREATE TABLE source_events AS SELECT 1 AS id, 'ea' AS region WITH NO DATA; "
+      "UNLOAD (SELECT id, region FROM source_events WHERE id > 0) TO 's3://example-export/events/' "
+      "WITH (format='PARQUET', partitioned_by=ARRAY['region']);", options);
+  success(*compiled);
+  const auto &command = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(command.kind == StatementKind::AthenaUnload && command.athenaUnload && command.source);
+  const auto &unload = *command.athenaUnload;
+  CHECK(unload.destination == "s3://example-export/events/");
+  CHECK(compiled->source.slice(unload.destinationOrigin) == "'s3://example-export/events/'");
+  CHECK(unload.properties.size() == 2 && unload.properties.at(1).name == "partitioned_by");
+  const auto &partitioned = command.expressions.at(unload.properties.at(1).value);
+  CHECK(partitioned.kind == ExprKind::ArrayConstructor && partitioned.operands.size() == 1);
+  const auto &source = compiled->model.at(command.source - 1);
+  CHECK(source.where && source.expressions.at(source.projections.at(1).expression).binding);
+  CHECK(dumpAST(*compiled).find("\"athenaUnload\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"athenaUnload\":") != std::string::npos);
+}
 void athenaCtas() {
   const auto profile = parseDialectProfile("athena");
   CHECK(profile && profile->dialect == Dialect::Trino && profile->extension == SqlExtension::Athena);
@@ -11040,6 +11061,7 @@ int main() {
       {"Spark tuple generators retain typed and nullable columns", sparkTupleGenerators},
       {"Spark FROM functions bind explicit LATERAL inputs and ON conditions", sparkTableFunctions},
       {"Athena CTAS binds storage properties and preserves result schema", athenaCtas},
+      {"Athena UNLOAD preserves a bound source query and storage properties", athenaUnload},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

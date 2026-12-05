@@ -2848,6 +2848,25 @@ void damengIdentityInsertJson(std::ostream &out, const std::optional<BasicDameng
   out << "}";
 }
 
+
+template<class Name, class WriteName>
+void athenaUnloadJson(std::ostream &out, const BasicAthenaUnload<Name> &unload, WriteName writeName) {
+  out << ",\"athenaUnload\":{\"destination\":" << json(unload.destination) << ",\"destinationRange\":";
+  range(out, unload.destinationOrigin);
+  out << ",\"range\":";
+  range(out, unload.origin);
+  out << ",\"properties\":[";
+  for (std::size_t i = 0; i < unload.properties.size(); ++i) {
+    if (i) out << ',';
+    const auto &property = unload.properties[i];
+    out << "{\"name\":";
+    writeName(property.name);
+    out << ",\"value\":" << property.value << ",\"range\":";
+    range(out, property.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 template<class QName, class WriteName>
 void trinoSessionJson(std::ostream &out, const std::optional<BasicTrinoSession<QName>> &spec, WriteName writeName) {
   if (!spec) return;
@@ -4112,6 +4131,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
   trinoSessionJson(out, s.trinoSession, [&](const auto &q) { names(out, c, q); });
+  if (s.athenaUnload)
+    athenaUnloadJson(out, *s.athenaUnload, [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
   damengIdentityInsertJson(out, s.damengIdentityInsert, [&](const auto &q) { names(out, c, q); });
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   if (s.useSchema) out << ",\"useSchema\":" << json(c.ast.identifier(s.useSchema->identifier));
@@ -4507,6 +4528,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
     trinoSessionJson(out, m.trinoSession, [&](const auto &q) { strings(out, q); });
+    if (m.athenaUnload)
+      athenaUnloadJson(out, *m.athenaUnload, [&](const std::string &name) { out << json(name); });
     damengIdentityInsertJson(out, m.damengIdentityInsert, [&](const auto &q) { strings(out, q); });
     postgresSearchPathJson(out, m.postgresSearchPath.get());
     if (m.useSchema) out << ",\"useSchema\":" << json(*m.useSchema);

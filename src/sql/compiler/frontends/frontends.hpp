@@ -585,6 +585,7 @@ public:
   using TrinoParser::TrinoParser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
 };
 class PrestoSqlParser final : public TrinoParser {

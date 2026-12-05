@@ -9,6 +9,27 @@
 
 namespace navidog::sql::compiler {
 
+std::optional<Statement> AthenaParser::dialectStatement() {
+  if (!eat("UNLOAD")) return {};
+  auto unload = std::make_shared<BasicAthenaUnload<NamePart>>();
+  unload->origin.begin = previous().range.begin;
+  expect("(");
+  Statement statement;
+  statement.kind = StatementKind::AthenaUnload;
+  statement.source = storeQuery(select(true, true));
+  expect(")");
+  expect("TO");
+  if (current().kind != TokenKind::String) fail("Athena UNLOAD TO requires an S3 URI string literal");
+  auto destination = take();
+  unload->destinationOrigin = destination.range;
+  unload->destination = std::move(destination.value);
+  expect("WITH");
+  unload->properties = trinoProperties(true);
+  unload->origin.end = previous().range.end;
+  statement.athenaUnload = std::move(unload);
+  return statement;
+}
+
 bool AthenaParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table)
     return TrinoParser::createDialectDdl(statement, ddl);
@@ -70,11 +91,27 @@ constexpr std::array rules{
     Rule{"VACUUM_MAX_SNAPSHOT_AGE_SECONDS", PropertyType::Bigint, TableType::Iceberg, true}
 };
 
-struct CtasProperty {
+struct AthenaProperty {
   const BasicTrinoProperty<std::string> *syntax = nullptr;
   const ModelExpression *value = nullptr;
 };
-using PropertyIndex = std::unordered_map<std::string, CtasProperty>;
+using PropertyIndex = std::unordered_map<std::string, AthenaProperty>;
+
+PropertyIndex indexProperties(Compilation &c, const ModelStatement &query,
+                              const std::vector<BasicTrinoProperty<std::string>> &entries) {
+  PropertyIndex result;
+  for (const auto &property : entries) {
+    checkStop(c);
+    result.emplace(asciiUpper(property.name), AthenaProperty{
+        &property, property.value ? &query.expressions.at(property.value) : nullptr});
+  }
+  return result;
+}
+
+AthenaProperty findProperty(const PropertyIndex &properties, std::string_view name) {
+  const auto found = properties.find(std::string(name));
+  return found == properties.end() ? AthenaProperty{} : found->second;
+}
 
 std::optional<std::int64_t> integralProperty(const ModelStatement &query, const ModelExpression &entry) {
   const ModelExpression *number = &entry;
@@ -175,16 +212,8 @@ void validateAthenaCtas(Compilation &c, const ModelStatement &query, const Table
   const auto report = [&](SourceRange range, std::string message) {
     c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
   };
-  PropertyIndex properties;
-  for (const auto &property : query.ddl->trino->properties) {
-    checkStop(c);
-    properties.emplace(asciiUpper(property.name), CtasProperty{
-        &property, property.value ? &query.expressions.at(property.value) : nullptr});
-  }
-  const auto get = [&](const char *name) -> CtasProperty {
-    const auto found = properties.find(name);
-    return found == properties.end() ? CtasProperty{} : found->second;
-  };
+  const auto properties = indexProperties(c, query, query.ddl->trino->properties);
+  const auto get = [&](std::string_view name) { return findProperty(properties, name); };
   const auto &target = query.ddl->name;
   const auto catalog = target.size() == 3 ? target.front() : query.context.database;
   const bool managedS3 = asciiUpper(catalog).rfind("S3TABLESCATALOG/", 0) == 0;
@@ -298,7 +327,7 @@ void validateAthenaCtas(Compilation &c, const ModelStatement &query, const Table
       c.report(DiagnosticCode::DuplicateAlias, query.origin, "duplicate Athena CTAS output column: " + column.name);
     }
   }
-  const auto checkLayout = [&](const CtasProperty &property, bool iceberg, bool ordered) {
+  const auto checkLayout = [&](const AthenaProperty &property, bool iceberg, bool ordered) {
     if (!property.value || property.value->kind != ExprKind::ArrayConstructor) return;
     const auto &elements = property.value->operands;
     std::unordered_set<std::string> seen;
@@ -337,6 +366,85 @@ void validateAthenaCtas(Compilation &c, const ModelStatement &query, const Table
   checkLayout(get("PARTITIONED_BY"), false, true);
   checkLayout(get("BUCKETED_BY"), false, false);
   checkLayout(get("PARTITIONING"), true, false);
+}
+
+void validateAthenaUnload(Compilation &c, const ModelStatement &query, const TableDefinition &output) {
+  const auto &unload = *query.athenaUnload;
+  const auto report = [&](SourceRange range, std::string message) {
+    c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
+  };
+  if (!s3Location(unload.destination))
+    report(unload.destinationOrigin, "Athena UNLOAD destination must be an S3 URI");
+  const auto properties = indexProperties(c, query, unload.properties);
+  const auto get = [&](std::string_view name) { return findProperty(properties, name); };
+  const std::array expected{
+      Rule{"FORMAT", PropertyType::Text}, Rule{"COMPRESSION", PropertyType::Text},
+      Rule{"COMPRESSION_LEVEL", PropertyType::Int}, Rule{"FIELD_DELIMITER", PropertyType::Text},
+      Rule{"PARTITIONED_BY", PropertyType::TextArray}};
+  for (const auto &rule : expected) {
+    const auto property = get(rule.name);
+    if (property.syntax && (!property.value || !couldHaveType(*property.value, rule.type)))
+      report(property.syntax->origin, "invalid value type for Athena UNLOAD property " + property.syntax->name);
+  }
+  const auto format = get("FORMAT");
+  std::string fileFormat;
+  if (!format.syntax) report(unload.origin, "Athena UNLOAD requires a format property");
+  if (format.value && format.value->kind == ExprKind::String) {
+    fileFormat = asciiUpper(format.value->value);
+    if (fileFormat != "ORC" && fileFormat != "PARQUET" && fileFormat != "AVRO" &&
+        fileFormat != "JSON" && fileFormat != "TEXTFILE")
+      report(format.value->origin, "Athena UNLOAD format must be ORC, PARQUET, AVRO, JSON or TEXTFILE");
+  }
+  const auto compression = get("COMPRESSION");
+  if (compression.syntax && fileFormat == "AVRO")
+    report(compression.syntax->origin, "Athena UNLOAD does not accept compression for AVRO output");
+  if (const auto level = get("COMPRESSION_LEVEL"); level.syntax) {
+    const auto &version = c.options.nativeProductVersion;
+    if (version && !version->couldMeet(3, 0))
+      c.report(DiagnosticCode::UnsupportedVersion, level.syntax->origin, "Athena UNLOAD compression_level requires engine version 3");
+    if (!compression.syntax || (compression.value && compression.value->kind == ExprKind::String &&
+                                 asciiUpper(compression.value->value) != "ZSTD"))
+      report(level.syntax->origin, "Athena UNLOAD compression_level requires ZSTD compression");
+    if (level.value && (level.value->kind == ExprKind::Number || (level.value->kind == ExprKind::Unary &&
+        level.value->operands.size() == 1 && query.expressions.at(level.value->operands.front()).kind == ExprKind::Number))) {
+      const auto value = integralProperty(query, *level.value);
+      if (!value || *value < 1 || *value > 22)
+        report(level.value->origin, "Athena ZSTD compression_level must be between 1 and 22");
+    }
+  }
+  const auto delimiter = get("FIELD_DELIMITER");
+  if (delimiter.value && delimiter.value->kind == ExprKind::String &&
+      (utf8LiteralCharacters(delimiter.value->value) != 1 || (!fileFormat.empty() && fileFormat != "TEXTFILE")))
+    report(delimiter.value->origin, "Athena UNLOAD field_delimiter requires one character and TEXTFILE output");
+
+  const auto partitions = get("PARTITIONED_BY");
+  if (!partitions.value || partitions.value->kind != ExprKind::ArrayConstructor) return;
+  const auto &elements = partitions.value->operands;
+  std::unordered_set<std::string> seen;
+  std::unordered_set<std::string> names;
+  for (const auto &column : output.columns) {
+    checkStop(c);
+    if (!column.name.empty()) names.insert(asciiUpper(column.name));
+  }
+  for (std::size_t i = 0; i < elements.size(); ++i) {
+    checkStop(c);
+    const auto &entry = query.expressions.at(elements[i]);
+    if (entry.kind != ExprKind::String) {
+      if (entry.kind == ExprKind::Number || entry.kind == ExprKind::Boolean || entry.kind == ExprKind::Null)
+        report(entry.origin, "Athena UNLOAD partitioned_by requires an array of strings");
+      continue;
+    }
+    const auto name = asciiUpper(entry.value);
+    if (!seen.insert(name).second)
+      c.report(DiagnosticCode::DuplicateAlias, entry.origin, "duplicate Athena UNLOAD partition column");
+    if (!names.count(name)) {
+      if (output.complete)
+        c.report(DiagnosticCode::UnknownColumn, entry.origin, "Athena UNLOAD partitioned_by refers to an unknown output column");
+    } else if (output.arityKnown && (elements.size() > output.columns.size() ||
+               asciiUpper(output.columns[output.columns.size() - elements.size() + i].name) != name)) {
+      report(entry.origin, "Athena UNLOAD partitioned_by columns must appear last, in the same order as the property");
+    }
+  }
 }
 
 } // namespace navidog::sql::compiler

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **9,880 条用例全部通过**，本批新增 54 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **9,915 条用例全部通过**，本批新增 35 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -60,7 +60,7 @@
 | 46 | VoltDB / Volt Active Data | 独立前端，覆盖表和流、分区键、分区内唯一约束、TTL、导出和迁移、旧版类型边界。已对照 10.1.1 官方目录编译器。 | 补程序声明、主题对象、索引选项与集群执行。 |
 | 47 | Oracle TimesTen Classic／Scaleout | 两种本地配置共用 Oracle 家族词法，以独立解析器覆盖 FIRST 和 ROWS 分页、原生类型、表与全局临时表、哈希索引、Classic 老化策略和 Scaleout 三种分布方案。 | 补缓存组、压缩、独立索引 DDL、跨表共置检查和实库验收。 |
 
-| 48 | Amazon Athena 引擎 SQL | 新增独立本地配置，查询共享 Trino 前端。CTAS 区分 Hive、Iceberg 和显式 S3 Tables 目录，覆盖分区和分桶、S3 位置、压缩属性、版本及结果列绑定。 | 补 `UNLOAD`、外部表与 Iceberg 的 Hive 风格 DDL，再做 AWS 原生会话验收。专属属性按 AWS 文档回归，查询语法在 Trino 484 对照执行。 |
+| 48 | Amazon Athena 引擎 SQL | 新增独立本地配置，查询共享 Trino 前端。CTAS 区分 Hive、Iceberg 和显式 S3 Tables 目录，覆盖分区和分桶、S3 位置、压缩属性、版本及结果列绑定。`UNLOAD` 保留查询、目的路径和导出属性。 | 补外部表与 Iceberg 的 Hive 风格 DDL，再做 AWS 原生会话验收。专属属性按 AWS 文档回归，查询语法在 Trino 484 对照执行。 |
 
 ## 待接入的 SQL 前端
 
@@ -133,7 +133,7 @@
 | Firebird | 269 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型、跨版本时间字面量、二进制和分段字符串、字符集引导符、`AT`、`EXTRACT`、时区与 `DECFLOAT` 会话上下文 |
 | 达梦 DM8 | 116 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器 |
 | Trino | 149 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句 |
-| Amazon Athena | 54 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查及脚本目录 |
+| Amazon Athena | 89 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查、脚本目录、`UNLOAD` 与预处理参数 |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -512,3 +512,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Spark、Databricks 新增 63 条 FROM 表值函数用例。覆盖生成函数的列别名、显式 LATERAL 及 JOIN ON、命名实参、Spark 3.4／3.5 与 Databricks 12.2／13.3／16.1 的版本差异，以及 `RANGE` 的参数和 BIGINT 输出。对照 Spark 3.5.5 和 Databricks 文档。生成函数直接作为 SELECT 投影、LATERAL 派生查询和 Databricks 云端验收待做。 [Spark 3.4 发行说明](https://spark.apache.org/releases/spark-release-3-4-0.html) [Spark 3.5 发行说明](https://spark.apache.org/releases/spark-release-3-5-0.html) [Databricks 表值函数](https://docs.databricks.com/aws/en/sql/language-manual/functions/explode_outer)
 
 - 2026-12-06 · 新增 Amazon Athena 本地方言与 54 条用例。保留 CTAS 的数据选项与属性表达式，并将输出列绑定到后续语句。Hive 分区必须位于投影末尾，Iceberg 验证隐藏分区变换和存储位置。显式 S3 Tables 目录采用托管 Iceberg 规则。对照 Trino 484 执行共有的查询与 CTAS 语法，AWS 专属约束依官方文档验证。 [Athena CTAS](https://docs.aws.amazon.com/athena/latest/ug/create-table-as.html) [S3 Tables CTAS](https://docs.aws.amazon.com/athena/latest/ug/gdc-register-s3-table-bucket-cat.html) [ZSTD 压缩级别](https://docs.aws.amazon.com/athena/latest/ug/compression-support-zstd-levels.html)
+
+- 2026-12-06 · Athena 新增 35 条 `UNLOAD` 用例，覆盖嵌套查询与目录绑定、S3 目标、五类文件格式、ZSTD 等级和引擎版本检查、分区列尾部顺序，以及预处理中的查询参数。AST 和 IR 保存来源查询、目标字符串、属性与源码范围。AWS 云端执行待验收。 [Athena UNLOAD](https://docs.aws.amazon.com/athena/latest/ug/unload.html) [ZSTD 压缩等级](https://docs.aws.amazon.com/athena/latest/ug/compression-support-zstd-levels.html)

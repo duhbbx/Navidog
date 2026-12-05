@@ -75,6 +75,7 @@ void validateSynapseLayout(Compilation &, const ModelStatement &, const TableDef
 void validateGreenplumTable(Compilation &, const ModelStatement &);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateAthenaCtas(Compilation &, const ModelStatement &, const TableDefinition &);
+void validateAthenaUnload(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateCrateTable(Compilation &, const ModelStatement &);
 void validateHologresDdl(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateMonetDbDdl(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
