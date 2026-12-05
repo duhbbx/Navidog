@@ -527,7 +527,8 @@ void MainWindow::loadQuickAutomation() {
         navidog::LocalStore store(navidog::localStorePath(dataDirectory_));
         if (const auto state = store.document(scheduleKey)) {
             quickBackupSchedule_ = QJsonDocument::fromJson(*state).object();
-            if (quickBackupSchedule_["enabled"].toBool()) quickBackupTimer_->start();
+            if (autoConnectOnStartup_ && quickBackupSchedule_["enabled"].toBool())
+                quickBackupTimer_->start();
         }
     } catch (const std::exception& e) {
         status_->setText(QString("无法读取自动备份设置  %1").arg(QString::fromUtf8(e.what())));

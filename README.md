@@ -13,6 +13,7 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.57.61 Restore without opening database sessions](docs/release-0.57.61.md)
 - [0.57.60 openGauss object operations](docs/release-0.57.60.md)
 - [0.57.59 IvorySQL object operations](docs/release-0.57.59.md)
 - [0.57.58 PolarDB PostgreSQL object operations](docs/release-0.57.58.md)

@@ -60,7 +60,7 @@ class MainWindow final : public QMainWindow {
     Q_OBJECT
   public:
     explicit MainWindow(const QString &dataDirectory, QWidget *parent = nullptr,
-                        StartupTiming *startup = nullptr);
+                        StartupTiming *startup = nullptr, bool autoConnectOnStartup = true);
     ~MainWindow() override;
     void runCurrent();
     void analyzeCurrent();
@@ -147,6 +147,7 @@ class MainWindow final : public QMainWindow {
     void saveTableView(QTreeWidgetItem *);
     void openTableView(QTreeWidgetItem *, const QJsonObject &);
     bool restoredSession_ = false;
+    bool autoConnectOnStartup_ = true;
     void restoreSession();
     void setupMenus();
     navidog::CatalogNode quickEntryContext(QString &profileId) const;

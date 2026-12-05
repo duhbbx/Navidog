@@ -46,6 +46,7 @@ int main(int argc, char** argv) {
 
     parser.addOption({"verify-app-icon", "Validate the embedded application icon and exit"});
     parser.addOption({"data-dir", "Local workspace directory", "path"});
+    parser.addOption({"no-auto-connect", "Restore the workspace without opening database connections at startup"});
     parser.addOption({"screenshot", "Run demo, save a screenshot and exit", "path"});
     parser.process(app);
     if (parser.isSet("verify-app-icon"))
@@ -66,8 +67,9 @@ int main(int argc, char** argv) {
     }
     startup.mark("workspace_path_and_lock");
 
+    const bool autoConnectOnStartup = !parser.isSet("no-auto-connect");
     OperationMonitor operations(data);
-    MainWindow window(data, nullptr, &startup);
+    MainWindow window(data, nullptr, &startup, autoConnectOnStartup);
     startup.mark("window_ready_to_show");
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &window, [&] { startup.write(data); });
     window.show();
@@ -86,7 +88,7 @@ int main(int argc, char** argv) {
             app.exit(3);
         });
     }
-    if (!window.restoredSession()) {
+    if (autoConnectOnStartup && !window.restoredSession()) {
         QTimer::singleShot(100, &window, &MainWindow::runCurrent);
     }
 

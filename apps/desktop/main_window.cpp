@@ -99,9 +99,10 @@ QToolButton *button(const QString &text, const QString &objectName = {}) {
 } // namespace
 
 MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
-                       StartupTiming *startup)
+                       StartupTiming *startup, bool autoConnectOnStartup)
     : QMainWindow(parent), store_(navidog::localStorePath(dataDirectory)),
-      service_(this), dataDirectory_(dataDirectory), startupTiming_(startup) {
+      service_(this), dataDirectory_(dataDirectory), startupTiming_(startup),
+      autoConnectOnStartup_(autoConnectOnStartup) {
 
     // 记录启动的时候时间消耗
     const auto mark = [startup](const char *stage) {
@@ -397,7 +398,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     }
 
     mark("profiles_and_groups");
-    if (profilesLoaded) {
+    const bool prepareDemo = profilesLoaded && autoConnectOnStartup_;
+    if (prepareDemo) {
         try {
             const auto path = navidog::ensureDemoDatabase(dataDirectory);
             bool found = false;
@@ -421,7 +423,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         }
     }
 
-    mark(profilesLoaded ? "demo_database" : "demo_database_skipped");
+    mark(prepareDemo ? "demo_database" : "demo_database_skipped");
     try {
         auto bytes = navidog::localDocument(
             navidog::localStorePath(dataDirectory_), "table-views",
@@ -605,7 +607,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     startupConnections->setInterval(350);
     QStringList startupIds;
     for (const auto &p : profiles_)
-        if (p.advanced.autoConnect && p.driver != navidog::DatabaseKind::Ssh)
+        if (autoConnectOnStartup_ && p.advanced.autoConnect && p.driver != navidog::DatabaseKind::Ssh)
             startupIds << p.id;
     connect(startupConnections, &QTimer::timeout, this,
             [this, startupConnections, ids = startupIds]() mutable {

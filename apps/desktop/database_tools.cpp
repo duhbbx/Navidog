@@ -1627,7 +1627,8 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
                     navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Search, false));
     tabs_->setCurrentWidget(pane);
     connect(&service_, &navidog::QueryService::connectionStatesChanged, pane, &DatabaseSearchPane::retryNamespaceChoices);
-    QTimer::singleShot(0, pane, [pane] { pane->refreshNamespaceChoices(); });
+    if (autoConnectOnStartup_ || restoredState.isEmpty())
+        QTimer::singleShot(0, pane, [pane] { pane->refreshNamespaceChoices(); });
 }
 
 void MainWindow::showDatabaseDictionary(const QString& id, const navidog::CatalogNode& node) {
