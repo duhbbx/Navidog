@@ -4306,7 +4306,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       if (ddl.tiDbTtl)
         if (auto error = applyTiDbTtl(table, *ddl.tiDbTtl)) return error;
     }
-    if (program.sourceExtension == SqlExtension::SpannerPostgres && ddl.object == ObjectKind::Table) {
+    if ((program.sourceExtension == SqlExtension::SpannerPostgres || program.sourceExtension == SqlExtension::Spanner) &&
+        ddl.object == ObjectKind::Table) {
       table.spannerTtlColumn = std::string{};
       if (ddl.spannerTtl && ddl.spannerTtl->column) table.spannerTtlColumn = *ddl.spannerTtl->column;
     }
@@ -4669,7 +4670,7 @@ std::optional<Diagnostic> applyTableAlterations(
         table.tiDbTtlColumn && !table.tiDbTtlColumn->empty() && columnNameEquals(*table.tiDbTtlColumn, *name);
     if (altersTtlField && action.kind == AlterKind::DropColumn)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "remove TTL before dropping its column"};
-    if (auto error = checkSpannerTtlColumnChange(table, action)) return error;
+    if (auto error = checkSpannerTtlColumnChange(table, action, dialect)) return error;
     if (action.kind == AlterKind::PostgresForeignOptions) {
       if (action.name && column == table.columns.end() && table.complete)
         return Diagnostic{DiagnosticCode::UnknownColumn, action.origin, "foreign table column not found in this script context"};

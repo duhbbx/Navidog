@@ -946,8 +946,10 @@ class Inference {
     auto definition=*q.tables.front().definition;
     for(std::size_t i=0;i<definition.columns.size() && i<q.ddl->definitions.size();++i) {
       const auto &syntax=q.ddl->definitions[i];
-      auto column=declaredColumn(syntax,c.dialect);auto type=*column.sqlType;
-      for(const auto &key:q.ddl->constraints)if(key.kind==ConstraintKind::PrimaryKey &&
+      const bool spanner = c.options.extension == SqlExtension::Spanner;
+      auto column=declaredColumn(syntax, spanner ? c.model.sourceProfile() : DialectProfile{c.dialect});
+      auto type=*column.sqlType;
+      for(const auto &key:q.ddl->constraints)if(!spanner && key.kind==ConstraintKind::PrimaryKey &&
           std::find(key.columns.begin(),key.columns.end(),syntax.name)!=key.columns.end()) {
         const bool rowid=c.dialect==Dialect::SQLite && key.columns.size()==1 && syntax.type.name.size()==1 &&
           asciiUpper(syntax.type.name[0])=="INTEGER" && syntax.type.arguments.empty() &&

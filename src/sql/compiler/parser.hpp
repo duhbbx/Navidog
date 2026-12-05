@@ -83,7 +83,7 @@ void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *
 void validateSpannerGoogleTable(Compilation &, const ModelDdl &, const DdlSyntax &);
 std::optional<Diagnostic> checkSpannerTtl(const TableDefinition &, const BasicSpannerTtl<std::string> &);
 std::optional<Diagnostic> checkSpannerTtlColumnChange(
-    const TableDefinition &, const BasicAlterAction<std::string, std::vector<std::string>> &);
+    const TableDefinition &, const BasicAlterAction<std::string, std::vector<std::string>> &, Dialect);
 void validateGBase8sLayouts(Compilation &);
 void validateIoTDbTree(Compilation &, const Statement &, const ModelStatement &);
 void validateXuguPartitions(Compilation &);

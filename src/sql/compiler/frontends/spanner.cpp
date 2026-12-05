@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../sql_literal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -313,13 +314,80 @@ bool SpannerGoogleSqlParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     if (!eat(",")) break;
   }
   expect(")");
-  if (completionNameAhead()) nameCompletionProbe_->keywords = {"PRIMARY KEY", ", INTERLEAVE IN"};
+  if (completionNameAhead())
+    nameCompletionProbe_->keywords = {"PRIMARY KEY", ", INTERLEAVE IN", ", ROW DELETION POLICY"};
   if (at("PRIMARY")) ddl.constraints.push_back(constraintSpec());
   if (at(",") && at("INTERLEAVE", 1)) {
     take();
     ddl.spannerInterleave = spannerInterleaveClause();
   }
+  if (at(",") && at("ROW", 1) && at("DELETION", 2)) {
+    take();
+    rowDeletionPolicy(ddl, SpannerTtlAction::Create, current().range.begin);
+  }
   if (at("INTERLEAVE")) fail("Spanner GoogleSQL requires a comma before INTERLEAVE");
+  if (at("ROW") && at("DELETION", 1))
+    fail("Spanner GoogleSQL requires a comma before ROW DELETION POLICY");
+  if (at(",") && (at("INTERLEAVE", 1) || at("ROW", 1)))
+    fail("Spanner requires INTERLEAVE before ROW DELETION POLICY and allows each clause once");
+  return true;
+}
+
+void SpannerGoogleSqlParser::rowDeletionPolicy(DdlSyntax &ddl, SpannerTtlAction action, std::size_t begin) {
+  expect("ROW");
+  expect("DELETION");
+  expect("POLICY");
+  auto &policy = ddl.spannerTtl.emplace();
+  policy.action = action;
+  if (action != SpannerTtlAction::Drop) {
+    expect("(");
+    expect("OLDER_THAN");
+    expect("(");
+    noteTableColumn(ddl.name);
+    policy.column = namePart();
+    policy.columnOrigin = policy.column->range;
+    expect(",");
+    expect("INTERVAL");
+    policy.intervalOrigin.begin = current().range.begin;
+    const bool negative = eat("-");
+    if (current().kind != TokenKind::Number || !googleSqlIntegerToken(current().value) ||
+        (negative && previous().range.end != current().range.begin))
+      fail("Spanner ROW DELETION POLICY requires a whole integer day count");
+    auto amount = take();
+    policy.interval = negative ? "-" + amount.value : std::move(amount.value);
+    policy.intervalOrigin.end = amount.range.end;
+    expect("DAY");
+    expect(")");
+    expect(")");
+  }
+  policy.origin = {begin, previous().range.end};
+}
+
+bool SpannerGoogleSqlParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (ddl.object != ObjectKind::Table) return false;
+  const auto begin = current().range.begin;
+  if (at("ROW", 1) && at("DELETION", 2)) {
+    if (eat("ADD")) rowDeletionPolicy(ddl, SpannerTtlAction::Add, begin);
+    else if (eat("REPLACE")) rowDeletionPolicy(ddl, SpannerTtlAction::Alter, begin);
+    else if (eat("DROP")) rowDeletionPolicy(ddl, SpannerTtlAction::Drop, begin);
+    else return false;
+    if (at(",")) fail("a row deletion policy change must be the only ALTER TABLE action");
+    return true;
+  }
+  if (!at("ALTER") || !at("COLUMN", 1) || at("SET", 3) || at("DROP", 3)) return false;
+  expect("ALTER");
+  expect("COLUMN");
+  noteTableColumn(ddl.name);
+  auto &action = ddl.actions.emplace_back();
+  action.kind = AlterKind::AlterType;
+  action.name = namePart();
+  action.type = typeSpec();
+  if (eat("NOT")) {
+    expect("NULL");
+    action.nullable = false;
+  }
+  if (at(",")) fail("a Spanner column type change must be the only ALTER TABLE action");
+  action.origin = {begin, previous().range.end};
   return true;
 }
 
@@ -547,22 +615,25 @@ std::optional<Diagnostic> checkSpannerTtl(const TableDefinition &table, const Ba
     if (!column && table.complete && table.arityKnown)
       return Diagnostic{DiagnosticCode::UnknownColumn, policy.columnOrigin, "Spanner TTL column is not present: " + *policy.column};
     if (column && !possibleSpannerTtlColumn(column->sqlType.get()))
-      return Diagnostic{DiagnosticCode::InvalidQueryShape, policy.columnOrigin, "Spanner TTL requires a TIMESTAMPTZ column"};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, policy.columnOrigin,
+                        "Spanner TTL requires a scalar timestamp column with time-zone support"};
   }
   return {};
 }
 
 std::optional<Diagnostic> checkSpannerTtlColumnChange(
-    const TableDefinition &table, const BasicAlterAction<std::string, std::vector<std::string>> &action) {
+    const TableDefinition &table, const BasicAlterAction<std::string, std::vector<std::string>> &action,
+    Dialect dialect) {
   if (!action.name || !table.spannerTtlColumn || table.spannerTtlColumn->empty() ||
       *action.name != *table.spannerTtlColumn) return {};
   if (action.kind == AlterKind::DropColumn)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "drop the Spanner TTL policy before removing its column"};
   if (action.kind == AlterKind::AlterType && action.type) {
-    const auto type = resolveDeclaredType(*action.type, {Dialect::PostgreSQL, SqlExtension::SpannerPostgres},
-                                          TypeUse::Declaration).type;
+    const auto extension = dialect == Dialect::GoogleSql ? SqlExtension::Spanner : SqlExtension::SpannerPostgres;
+    const auto type = resolveDeclaredType(*action.type, {dialect, extension}, TypeUse::Declaration).type;
     if (!possibleSpannerTtlColumn(&type))
-      return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "the Spanner TTL column must remain TIMESTAMPTZ"};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                        "the Spanner TTL column must remain a scalar timestamp with time-zone support"};
   }
   return {};
 }
@@ -570,16 +641,23 @@ std::optional<Diagnostic> checkSpannerTtlColumnChange(
 void validateSpannerDdl(Compilation &c, ModelStatement &query, const TableDefinition *table,
                         const CatalogSnapshot *catalog) {
   auto &ddl = *query.ddl;
-  if (query.kind == StatementKind::Create && ddl.object == ObjectKind::Index)
+  if (c.dialect == Dialect::PostgreSQL && query.kind == StatementKind::Create && ddl.object == ObjectKind::Index)
     validateSpannerIndex(c, query, table, catalog);
   if (table && query.kind == StatementKind::Alter)
     for (const auto &action : ddl.actions)
-      if (const auto error = checkSpannerTtlColumnChange(*table, action))
+      if (const auto error = checkSpannerTtlColumnChange(*table, action, c.dialect))
         c.report(error->code, error->range, error->message);
   if (!ddl.spannerTtl) return;
   auto &policy = *ddl.spannerTtl;
-  if (policy.action != SpannerTtlAction::Drop)
-    policy.days = ttlDays(c, policy.interval, policy.intervalOrigin);
+  if (policy.action != SpannerTtlAction::Drop) {
+    if (c.dialect == Dialect::GoogleSql) {
+      policy.days = googleSqlInteger(policy.interval);
+      if (!policy.days)
+        c.report(DiagnosticCode::InvalidQueryShape, policy.intervalOrigin, "Spanner row deletion day count is outside the INT64 range");
+    } else {
+      policy.days = ttlDays(c, policy.interval, policy.intervalOrigin);
+    }
+  }
   if (policy.action == SpannerTtlAction::Create) {
     const auto &name = *policy.column;
     const auto column = std::find_if(ddl.definitions.begin(), ddl.definitions.end(),
@@ -589,7 +667,9 @@ void validateSpannerDdl(Compilation &c, ModelStatement &query, const TableDefini
     } else {
       const auto type = resolveDeclaredType(column->type, c.model.sourceProfile(), TypeUse::Declaration).type;
       if (!possibleSpannerTtlColumn(&type))
-        c.report(DiagnosticCode::InvalidQueryShape, policy.columnOrigin, "Spanner TTL requires a TIMESTAMPTZ column");
+        c.report(DiagnosticCode::InvalidQueryShape, policy.columnOrigin,
+                 c.dialect == Dialect::GoogleSql ? "Spanner row deletion requires a scalar TIMESTAMP column" :
+                   "Spanner TTL requires a TIMESTAMPTZ column");
     }
   } else if (table) {
     if (const auto error = checkSpannerTtl(*table, policy)) c.report(error->code, error->range, error->message);

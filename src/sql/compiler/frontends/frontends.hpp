@@ -669,7 +669,9 @@ public:
 
 private:
   bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
   bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) override;
+  void rowDeletionPolicy(DdlSyntax &, SpannerTtlAction, std::size_t begin);
 };
 class SnowflakeParser final : public Parser {
 public:

@@ -4755,7 +4755,7 @@ public:
         for (const auto &bound : point.bounds) bindDdl(bound.expression, false);
       if (ddl.sqlServerAlterIndex) bindDdl(ddl.sqlServerAlterIndex->partition, false);
       bindDdl(ddl.predicate, true);
-      if (c.options.extension == SqlExtension::SpannerPostgres)
+      if (c.options.extension == SqlExtension::SpannerPostgres || c.options.extension == SqlExtension::Spanner)
         validateSpannerDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
       if (c.options.extension == SqlExtension::Hologres)
         validateHologresDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
