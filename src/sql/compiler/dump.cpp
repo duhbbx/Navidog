@@ -445,6 +445,8 @@ const char *kind(ExprKind k) {
     return "postgresJsonPredicate";
   case ExprKind::TruthTest:
     return "truthTest";
+  case ExprKind::VitessOffset:
+    return "vitessOffset";
   case ExprKind::CouchbaseMissing:
     return "couchbaseMissing";
   case ExprKind::CouchbaseObject:
@@ -2066,6 +2068,25 @@ void couchbaseUpdateJson(std::ostream &out, const std::vector<CouchbaseUpdateTer
     out << '}';
   }
   out << ']';
+}
+
+void vitessTargetJson(std::ostream &out, const VitessRoutingTarget &target, const char *field = "vitessTarget") {
+  constexpr const char *kinds[]{"default", "shard", "keyspaceId", "keyRange"};
+  constexpr const char *tablets[]{"default", "unknown", "primary", "replica", "rdonly", "spare",
+                                   "experimental", "backup", "restore", "drained"};
+  out << ',' << json(field) << ":{\"written\":" << json(target.written)
+      << ",\"keyspace\":" << json(target.keyspace)
+      << ",\"destination\":" << json(kinds[static_cast<std::size_t>(target.destination)])
+      << ",\"tablet\":" << json(tablets[static_cast<std::size_t>(target.tablet)]);
+  if (target.destination == VitessDestination::Shard) out << ",\"shard\":" << json(target.shard);
+  if (target.destination == VitessDestination::KeyspaceId) out << ",\"keyspaceId\":" << json(target.keyspaceId);
+  if (target.destination == VitessDestination::KeyRange)
+    out << ",\"start\":" << json(target.low) << ",\"end\":" << json(target.high);
+  if (target.tabletCell)
+    out << ",\"tabletCell\":" << json(*target.tabletCell) << ",\"tabletUid\":" << target.tabletUid;
+  out << ",\"range\":";
+  range(out, target.origin);
+  out << '}';
 }
 
 void couchbaseInsertJson(std::ostream &out, const CouchbaseInsert &insert) {
@@ -4295,6 +4316,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   damengIdentityInsertJson(out, s.damengIdentityInsert, [&](const auto &q) { names(out, c, q); });
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   if (s.useSchema) out << ",\"useSchema\":" << json(c.ast.identifier(s.useSchema->identifier));
+  if (s.vitessTarget) vitessTargetJson(out, *s.vitessTarget);
+  if (s.vitessRows) out << ",\"vitessRows\":" << s.vitessRows;
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
   postgresEventTriggerJson(out, s.postgresEventTrigger,
@@ -4697,6 +4720,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     damengIdentityInsertJson(out, m.damengIdentityInsert, [&](const auto &q) { strings(out, q); });
     postgresSearchPathJson(out, m.postgresSearchPath.get());
     if (m.useSchema) out << ",\"useSchema\":" << json(*m.useSchema);
+    if (m.vitessTarget) vitessTargetJson(out, *m.vitessTarget);
+    if (m.context.vitessTarget) vitessTargetJson(out, *m.context.vitessTarget, "vitessSessionTarget");
+    if (m.vitessRows) out << ",\"vitessRows\":" << m.vitessRows;
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });
     postgresEventTriggerJson(out, m.postgresEventTrigger, [&](const auto &n) { out << json(n); },

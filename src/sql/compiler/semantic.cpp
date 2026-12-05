@@ -2457,6 +2457,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
 }
 void validateTypedDialectSemantics(Compilation &c) {
   if (c.dialect == Dialect::CouchbaseSql) validateCouchbaseSqlPagination(c);
+  if (c.options.extension == SqlExtension::Vitess) validateVitessBinds(c);
   if (c.options.extension == SqlExtension::AuroraDsql) validateAuroraDsqlStorage(c);
   if (c.dialect == Dialect::Flink) validateFlinkLayouts(c);
   if (c.dialect == Dialect::Ydb) validateYdbNumericLiterals(c);

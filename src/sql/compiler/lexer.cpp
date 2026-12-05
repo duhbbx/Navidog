@@ -476,6 +476,31 @@ public:
         emit(TokenKind::Parameter, start);
         continue;
       }
+      if (c.options.extension == SqlExtension::Vitess && s[i] == ':' &&
+          (i + 1 == s.size() || s[i + 1] != '=')) {
+        ++i;
+        if (i < s.size() && digit(s[i])) {
+          while (i < s.size() && digit(s[i])) {
+            if ((i & 4095u) == 0) checkStop(c);
+            ++i;
+          }
+        } else {
+          if (i < s.size() && s[i] == ':') ++i;
+          const auto bindLetter = [](char ch) {
+            return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '$';
+          };
+          if (i == s.size() || !bindLetter(s[i])) {
+            error(start, "expected a Vitess bind variable name");
+            continue;
+          }
+          do {
+            if ((i & 4095u) == 0) checkStop(c);
+            ++i;
+          } while (i < s.size() && (bindLetter(s[i]) || digit(s[i]) || s[i] == '.'));
+        }
+        emit(TokenKind::Parameter, start);
+        continue;
+      }
       if ((s[i] == ':' && (oracle || sqlite || sqlAnywhere || c.dialect == Dialect::Db2) && i + 1 < s.size() &&
            s[i + 1] != ':' && s[i + 1] != '=') ||
           (s[i] == '@' && sqlite) || (s[i] == '$' && sqlite)) {

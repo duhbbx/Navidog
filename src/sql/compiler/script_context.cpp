@@ -202,6 +202,8 @@ struct ScriptContext::Impl {
   std::optional<std::string> oracleSessionSchema;
   std::optional<std::string> trinoCatalog, trinoSchema;
   std::optional<std::string> selectedSchema, drillPlugin;
+  std::shared_ptr<const VitessRoutingTarget> vitessTarget;
+  bool vitessInTransaction = false;
   std::optional<bool> oracleGroupByPosition;
   struct OracleTablespace {
     OracleStorageKind kind;
@@ -881,6 +883,8 @@ void ScriptContext::invalidate() {
   d->trinoCatalog.reset();
   d->trinoSchema.reset();
   d->selectedSchema.reset();
+  d->vitessTarget.reset();
+  d->vitessInTransaction = false;
   d->drillPlugin.reset();
   d->names.pinotRequestOptions.reset();
   d->pinotTables.clear();
@@ -924,6 +928,10 @@ std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, st
 NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
   if (d->selectedSchema) result.schema = *d->selectedSchema;
+  if (d->vitessTarget) {
+    result.vitessTarget = d->vitessTarget;
+    result.database = result.schema = d->vitessTarget->keyspace;
+  }
   if (d->drillPlugin) result.database = *d->drillPlugin;
   if (d->dialect == Dialect::Pinot) result.pinotRequestOptions = d->names.pinotRequestOptions;
   if (d->dialect == Dialect::SqlAnywhere) {
@@ -3169,6 +3177,32 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       d->drillPlugin = command.workspace.front();
       d->selectedSchema = command.workspace.size() == 2 ? command.workspace.back() : std::string{};
     }
+    return {};
+  }
+  if (program.sourceExtension == SqlExtension::Vitess) {
+    if (q.transaction) {
+      const auto &control = *q.transaction;
+      if (control.action == TransactionAction::Begin) d->vitessInTransaction = true;
+      if (control.action == TransactionAction::Commit || control.action == TransactionAction::Rollback)
+        d->vitessInTransaction = control.chain == TransactionEndOption::Yes;
+      if (control.release == TransactionEndOption::Yes) invalidate();
+      return {};
+    }
+    if (q.transactionEffect == TransactionEffect::ImplicitCommit) d->vitessInTransaction = false;
+  }
+  if (q.context.vitessTarget &&
+      (q.kind == StatementKind::Insert || q.kind == StatementKind::Update || q.kind == StatementKind::Delete)) {
+    const auto tablet = q.context.vitessTarget->tablet;
+    if (tablet != VitessTablet::Default && tablet != VitessTablet::Unknown && tablet != VitessTablet::Primary)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Vitess writes require a primary tablet route"};
+  }
+  if (q.vitessTarget) {
+    const auto &route = *q.vitessTarget;
+    if (d->vitessInTransaction && (route.tabletCell ||
+        (route.tablet != VitessTablet::Default && route.tablet != VitessTablet::Primary)))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, route.origin,
+                        "Vitess cannot change to a specific tablet or non-primary route in an active transaction"};
+    d->vitessTarget = q.vitessTarget;
     return {};
   }
   if (q.useSchema) {

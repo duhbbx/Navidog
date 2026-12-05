@@ -1205,7 +1205,7 @@ Statement Parser::insert(InsertVerb verb) {
       nameCompletionProbe_->keywords = {"ROW", "("};
       nameCompletionProbe_->keywordPunctuation = true;
     }
-    writeValues(s, g.mysql, g.multiValues, explicitRow);
+    if (!dialectInsertValues(s)) writeValues(s, g.mysql, g.multiValues, explicitRow);
   } else if (g.mysql && eat("SET")) {
     if (explicitColumns) fail("INSERT SET cannot be combined with an explicit column list");
     s.insertSource = InsertSource::Assignments;

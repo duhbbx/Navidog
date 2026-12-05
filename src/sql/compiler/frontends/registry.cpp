@@ -99,6 +99,8 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"polardb-postgres", {Dialect::PostgreSQL, SqlExtension::PolarDbPostgres}, makeParser<PostgreSQLParser>},
     {"polardb-mysql", {Dialect::MySQL, SqlExtension::PolarDbMySql}, nullptr},
     {"greatsql", {Dialect::MySQL, SqlExtension::GreatSql}, nullptr},
+    {"vitess", {Dialect::MySQL, SqlExtension::Vitess}, makeParser<VitessParser>},
+    {"vtgate", {Dialect::MySQL, SqlExtension::Vitess}, makeParser<VitessParser>},
     {"dolt", {Dialect::MySQL, SqlExtension::Dolt}, makeParser<DoltParser>},
     {"timescaledb", {Dialect::PostgreSQL, SqlExtension::TimescaleDb}, makeParser<TimescaleDbParser>},
     {"turso", {Dialect::SQLite, SqlExtension::Turso}, nullptr},

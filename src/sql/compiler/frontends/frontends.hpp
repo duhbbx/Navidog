@@ -21,6 +21,19 @@ protected:
   int precedence(std::string_view op) const override;
   bool contextualIdentifier(std::string_view word) const override { return word=="QUICK"; }
 };
+class VitessParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  std::optional<Statement> dialectStatement() override;
+  ExprId specializedValue() override;
+  ExprId dialectPredicate(ExprId, int) override;
+  bool dialectInsertValues(Statement &) override;
+  bool listBindAhead(std::size_t offset = 0) const;
+  ExprId listBind();
+  Statement useTarget();
+};
 class GoldenDbParser final : public MySQLParser {
 public:
   using MySQLParser::MySQLParser;

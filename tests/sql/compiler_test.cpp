@@ -629,6 +629,57 @@ void couchbaseIndexCatalog() {
       "BUILD INDEX ON app.test_space.items (old_idx);");
   CHECK(has(*stale, DiagnosticCode::InvalidQueryShape));
 }
+void vitessRoutingAndBindParameters() {
+  const auto profile = parseDialectProfile("vitess");
+  CHECK(profile && profile->dialect == Dialect::MySQL && profile->extension == SqlExtension::Vitess);
+  CHECK(parseDialectProfile("vtgate") == profile && analysisOnlyProfile(*profile));
+  LanguageOptions options;
+  options.extension = profile->extension;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"commerce", "commerce", "records",
+                            {{"record_id", ValueType::Integer}, {"label", ValueType::String}}});
+  const auto source = R"sql(
+    USE `commerce:80-@replica|west-az.1-42`;
+    SELECT record_id, :label.value, :1 FROM records WHERE record_id IN ::ids;
+    USE `commerce[AB-cd]@primary`;
+    INSERT INTO records(record_id,label) VALUES ::rows;
+  )sql";
+  const auto compiled = compile(profile->dialect, source, options, &catalog);
+  success(*compiled);
+  const auto &route = compiled->model.at(compiled->model.roots.at(0) - 1);
+  CHECK(route.vitessTarget && route.vitessTarget->destination == VitessDestination::Shard);
+  CHECK(route.vitessTarget->shard == "80-" && route.vitessTarget->tablet == VitessTablet::Replica);
+  CHECK(route.vitessTarget->tabletCell == "west-az.1" && route.vitessTarget->tabletUid == 42);
+  const auto &select = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(select.context.vitessTarget == route.vitessTarget && select.context.database == "commerce");
+  const auto &column = select.expressions.at(select.projections.at(0).expression);
+  const auto &parameter = select.expressions.at(select.projections.at(1).expression);
+  const auto &offset = select.expressions.at(select.projections.at(2).expression);
+  CHECK(column.binding && parameter.kind == ExprKind::Parameter && parameter.value == ":label.value");
+  CHECK(offset.kind == ExprKind::VitessOffset && offset.value == "1");
+  const auto &predicate = select.expressions.at(select.where);
+  CHECK(predicate.kind == ExprKind::In && select.expressions.at(predicate.operands.back()).value == "::ids");
+  const auto &insert = compiled->model.at(compiled->model.roots.at(3) - 1);
+  CHECK(insert.vitessRows && insert.rows.empty() && insert.insertSource == InsertSource::Values);
+  CHECK(insert.expressions.at(insert.vitessRows).value == "::rows");
+  CHECK(insert.context.vitessTarget->destination == VitessDestination::KeyRange);
+  CHECK(insert.context.vitessTarget->low == "ab" && insert.context.vitessTarget->high == "cd");
+  CHECK(dumpAST(*compiled).find("\"vitessRows\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"vitessSessionTarget\":") != std::string::npos);
+
+  const auto transaction = compile(profile->dialect,
+      "USE commerce; BEGIN; USE `commerce:0@replica|zone1-100`; ROLLBACK; SELECT 1;", options);
+  CHECK(transaction->syntaxValid && has(*transaction, DiagnosticCode::InvalidQueryShape));
+  CHECK(transaction->model.at(transaction->model.roots.back() - 1).context.vitessTarget->written == "commerce");
+  const auto wrongRoute = compile(profile->dialect,
+      "USE `commerce@rdonly`; DELETE FROM records WHERE record_id=1;", options);
+  CHECK(wrongRoute->syntaxValid && has(*wrongRoute, DiagnosticCode::InvalidQueryShape));
+  const auto conflictingBind = compile(profile->dialect,
+      "SELECT :id, (SELECT 1 WHERE 1 IN ::id);", options);
+  CHECK(conflictingBind->syntaxValid && has(*conflictingBind, DiagnosticCode::InvalidQueryShape));
+  success(*compile(profile->dialect, "SELECT :id; SELECT 1 WHERE 1 IN ::id;", options));
+  CHECK(!compile(Dialect::MySQL, "SELECT 1 WHERE 1 IN ::ids;")->ok());
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11820,6 +11871,7 @@ int main() {
       {"Couchbase SQL++ binds update iteration variables per assignment", couchbaseDocumentUpdates},
       {"Couchbase SQL++ scopes and collections overlay the script catalog", couchbaseCollectionCatalog},
       {"Couchbase SQL++ binds index keys, hints and collection-local identity", couchbaseIndexCatalog},
+      {"Vitess preserves shard targets, query offsets and list binds", vitessRoutingAndBindParameters},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

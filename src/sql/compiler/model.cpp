@@ -538,6 +538,7 @@ public:
     m.db2Schema = s.db2Schema;
     m.postgresSearchPath = s.postgresSearchPath;
     if (s.useSchema) m.useSchema = identifier(c, *s.useSchema);
+    if (s.vitessTarget) m.vitessTarget = lowerVitessTarget(c, *s.vitessTarget);
     m.postgresRuntimeSetting = s.postgresRuntimeSetting;
     if (m.postgresRuntimeSetting && m.postgresRuntimeSetting->system)
       m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
@@ -806,7 +807,7 @@ public:
     if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 || c.dialect == Dialect::Trino ||
          c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Firebird || c.dialect == Dialect::Drill ||
          c.dialect == Dialect::Cassandra || c.dialect == Dialect::Pinot || c.dialect == Dialect::SqlAnywhere ||
-         names.separateMySqlSchema) &&
+         names.separateMySqlSchema || c.options.extension == SqlExtension::Vitess) &&
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
@@ -3599,6 +3600,7 @@ public:
       insert.value = ids.at(insert.value);
       insert.options = ids.at(insert.options);
     }
+    m.vitessRows = ids.at(s.vitessRows);
     for (const auto &row : s.rows) {
       std::vector<ExprId> values;
       for (auto e : row)
@@ -5688,6 +5690,7 @@ private:
   }
   std::vector<ExprId> expressionInputs(const SelectStatement &s) {
     std::vector<ExprId> work = s.distinctOn;
+    if (s.vitessRows) work.push_back(s.vitessRows);
     if (s.sqlServerCreateStatistics)
       work.push_back(s.sqlServerCreateStatistics->filter);
     if (s.postgresStatistics)

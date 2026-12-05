@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,903 条用例全部通过**，本批新增 42 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,943 条用例全部通过**，本批新增 40 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -73,6 +73,7 @@
 | 53 | Amazon Aurora DSQL | 独立 PostgreSQL 家族配置，支持 CREATE INDEX ASYNC、索引键类型和函数校验、异步任务 ID、提交阶段行锁冲突标记、列存储模式、NUMERIC 存储精度、序列、建表标识列、外键、异步约束校验和事务边界。 | 补标识列修改、视图与过程覆盖，待服务端验收。 |
 
 | 54 | Couchbase SQL++ Query Service | 独立 Lexer 和 Parser，支持 JSON 字符与结构、MISSING、字段访问、数组切片、集合谓词、RAW/VALUE/ELEMENT 与分页。集合命名空间、USE KEYS、动态字段绑定、表达式数据源及 UNNEST 已接入。LET、分组键别名、GROUP AS 与 LETTING 有独立绑定和 IR，INSERT 和 UPSERT 接入文档键、写入选项、源查询和 RETURNING。UPDATE、DELETE 接入文档路径、FOR 迭代、USE PRIMARY KEYS 及返回值。SCOPE／COLLECTION 接入建库级对象声明、存在性保护和脚本目录。GSI 接入主索引、表达式索引、延迟构建、删除和 USE INDEX。330 条用例通过 Couchbase Server 7.6.2 对照。 | 补集合推导、MERGE、向量索引与函数管理。 |
+| 55 | Vitess VTGate | 独立 MySQL 系前端，接入 USE 的键空间、分片、键空间 ID、键范围和 Tablet 路由，脚本中保留选中的路由与事务状态。IR 区分标量绑定、IN 列表绑定、批量 VALUES 与列偏移。40 条用例通过 24.0.6 原生解析器及路由解析对照。 | 补 VSchema、SHOW、VEXPLAIN 与序列。 |
 
 ## 待接入的 SQL 前端
 
@@ -121,6 +122,7 @@
 | 已接入本地编译 | SAP IQ（Sybase IQ） | 覆盖范围见第 52 项。服务端与桌面连接待接入。 |
 | 已接入本地编译 | Aurora DSQL | 覆盖范围见第 53 项。服务端与桌面连接待接入。 |
 | 已接入本地编译 | Couchbase SQL++ Query Service | 覆盖范围见第 54 项。桌面连接待接入。 |
+| 已接入本地编译 | Vitess VTGate | 覆盖范围见第 55 项。桌面连接待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -158,6 +160,7 @@
 | SAP IQ | 83 | 标识符、行限制、无符号整数、原生时间与大字段类型、精确数值、字节长度、dbspace、RLV、IQ UNIQUE、HG/CMP/WD 等索引及列绑定 |
 | Aurora DSQL | 194 | 标识符、字符串、CTE、查询绑定、异步索引、索引表达式和类型、提交阶段行锁、列存储模式和类型、序列与标识列 CACHE、外键绑定、约束维护和事务边界 |
 | Couchbase SQL++ | 330 | JSON 字符、标识符、参数、MISSING、对象、数组、字段与切片、集合谓词、单值投影、分页、集合路径、UNNEST、LET、GROUP AS、LETTING、文档 INSERT／UPSERT／UPDATE／DELETE 、更新迭代、SCOPE／COLLECTION DDL 和 GSI |
+| Vitess VTGate | 40 | USE 路由、Tablet 类型与别名、标量与列表绑定、列偏移、批量 VALUES、脚本路由状态 |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -582,3 +585,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Couchbase SQL++ 支持 CREATE／DROP SCOPE 与 COLLECTION，保留存在性保护位置和 WITH 参数。脚本目录按 bucket 和 scope 绑定，删除后重建作用域会隔离旧集合；需要查询上下文的短名使用连接提供的 bucket 和 scope。校验 maxTTL 静态表达式和区间。新增 42 条实库对照用例，共 10,861 条。正 maxTTL 与 -1 的实际设置需要企业版。 [CREATE SCOPE](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/createscope.html) · [CREATE COLLECTION](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/createcollection.html)
 
 - 2026-12-06 · Couchbase SQL++ 支持 GSI 主索引和二级索引、WHERE、INCLUDE MISSING、WITH 选项、BUILD／DROP 与 USE INDEX。表达式绑定集合文档，并校验索引键和谓词的稳定性。脚本内索引按集合区分，集合重建后可重新使用同名索引。新增 42 条社区版 7.6.2 实库对照用例，共 10,903 条。企业版 HASH 分区做了本地 IR 验证。 [CREATE INDEX](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/createindex.html) · [BUILD INDEX](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/build-index.html) · [USE INDEX](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/hints.html)
+
+- 2026-12-06 · Vitess 接入 vitess、vtgate 配置名和手写递归下降前端。USE 路由影响后续表绑定，事务内限制切换 Tablet，绑定形状在语句范围内检查。新增 40 条用例，共 10,943 条。路由与语法对照 Vitess 24.0.6 上游组件。 [语法](https://github.com/vitessio/vitess/blob/v0.24.6/go/vt/sqlparser/sql.y) · [MySQL 兼容性](https://vitess.io/docs/24.0/reference/compatibility/mysql-compatibility/)

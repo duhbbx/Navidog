@@ -142,7 +142,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -159,6 +159,7 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::PolarDbPostgres:
   case SqlExtension::AuroraDsql:
   case SqlExtension::GreatSql:
+  case SqlExtension::Vitess:
   case SqlExtension::PolarDbMySql:
   case SqlExtension::TimescaleDb:
   case SqlExtension::Turso:
@@ -227,6 +228,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::SynapseDedicated || profile.extension == SqlExtension::AlloyDb ||
          profile.extension == SqlExtension::SapAse || profile.extension == SqlExtension::Yellowbrick ||
          profile.extension == SqlExtension::Babelfish || profile.extension == SqlExtension::AuroraDsql ||
+         profile.extension == SqlExtension::Vitess ||
          profile.dialect == Dialect::CouchbaseSql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
@@ -472,7 +474,8 @@ enum class ExprKind {
   CouchbaseField, // The first operand is the receiver and name is the field.
   CouchbaseSlice, // Receiver and written bounds. The value records which bounds are present.
   CouchbasePresenceTest,
-  OracleIteratorCursor
+  OracleIteratorCursor,
+  VitessOffset
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -1281,6 +1284,17 @@ struct CommonTableExpression {
   CteMaterialization materialization = CteMaterialization::Default;
   std::optional<BasicCteSearch<NamePart>> search;
   std::optional<BasicCteCycle<NamePart>> cycle;
+};
+enum class VitessDestination : std::uint8_t { Default, Shard, KeyspaceId, KeyRange };
+enum class VitessTablet : std::uint8_t { Default, Unknown, Primary, Replica, RdOnly, Spare, Experimental, Backup, Restore, Drained };
+struct VitessRoutingTarget {
+  std::string written, keyspace;
+  VitessDestination destination = VitessDestination::Default;
+  std::string shard, keyspaceId, low, high;
+  VitessTablet tablet = VitessTablet::Default;
+  std::optional<std::string> tabletCell;
+  std::uint32_t tabletUid = 0;
+  SourceRange origin;
 };
 enum class StatementKind {
   Select,
@@ -4902,6 +4916,8 @@ struct Statement {
   std::optional<BasicDamengIdentityInsert<QualifiedName>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::optional<NamePart> useSchema;
+  std::shared_ptr<const VitessRoutingTarget> vitessTarget;
+  ExprId vitessRows = 0;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
   std::shared_ptr<const PgRoleSyntax> postgresRole = {};
@@ -5267,6 +5283,7 @@ struct NameResolutionContext {
   std::shared_ptr<const LocalTables> sqlServerTables = {};
   bool sqlServerTablesComplete = false;
   TiDbReadContext tiDbReadContext = TiDbReadContext::Current;
+  std::shared_ptr<const VitessRoutingTarget> vitessTarget = {};
   bool oracleGroupByPositionEnabled = false;
   bool db2SchemaUnknown = false;
   std::optional<Db2Isolation> db2SessionIsolation;
@@ -5746,6 +5763,8 @@ struct ModelStatement {
   std::optional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::optional<std::string> useSchema;
+  std::shared_ptr<const VitessRoutingTarget> vitessTarget;
+  ExprId vitessRows = 0;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};
   std::shared_ptr<const ModelPgRole> postgresRole = {};
