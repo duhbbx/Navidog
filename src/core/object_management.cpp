@@ -442,8 +442,18 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         }
         if (details.sql.isEmpty()) details.sql = definition.rawSql;
         if (details.sql.isEmpty()) {
-            add(fields, "SQL 来源", "根据目录中的表结构生成");
-            details.sql = createTableSql(profile, definition);
+            if (profile.driver == K::Firebird &&
+                definition.node.tableProperties.value("firebirdRelationType", -1).toInt() != 0) {
+                details.warning = "此表使用特殊存储，完整定义可使用 Firebird 原生工具读取。";
+                return;
+            }
+            try {
+                details.sql = createTableSql(profile, definition);
+                add(fields, "SQL 来源", "根据目录中的表结构生成");
+            } catch (const std::exception& error) {
+                if (profile.driver != K::Firebird || cancel->load()) throw;
+                details.warning = "此表包含需由 Firebird 原生工具导出的定义。" + QString::fromUtf8(error.what());
+            }
         }
         return;
     }
@@ -537,7 +547,8 @@ bool supportsObjectProperties(K driver, const QString& kind) {
     if(kind=="materializedView" && supportsMaterializedViewRefresh(driver))return true;
     return (driver==K::SQLite && kind=="builtin") || supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
            (isTrinoFamily(driver) && kind == "materializedView") ||
-           (tableMetadataSupported(driver) && (kind == "table" || tableChild(kind))) ||
+           ((tableMetadataSupported(driver) || driver == K::Firebird) && kind == "table") ||
+           (tableMetadataSupported(driver) && tableChild(kind)) ||
            (driver == K::MongoDb && (kind == "database" || kind == "mongoCollection" || kind == "index")) || (isCqlFamily(driver) && (kind == "index" || kind == "table" || kind == "view")) ||
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
@@ -888,7 +899,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             addRow(details,read(db,"SELECT EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,ACTION_ORDER,DEFINER,SQL_MODE,COLLATION_CONNECTION,CREATED FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA="+literal(database,profile.driver)+" AND TRIGGER_NAME="+literal(node.object,profile.driver),cancel,2));
             const auto definition=readSourceDefinition(db,profile,node,cancel);details.sql=definition.sql;return details;
         }
-        if (tableMetadataSupported(profile.driver) && (node.kind == "table" || tableChild(node.kind))) {
+        if ((tableMetadataSupported(profile.driver) && (node.kind == "table" || tableChild(node.kind))) ||
+            (profile.driver == K::Firebird && node.kind == "table")) {
             describeTable(db, profile, node, cancel, details);
             return details;
         }

@@ -13,6 +13,7 @@
 #include <QProcessEnvironment>
 #include <QStandardPaths>
 #include <QFileInfo>
+#include <QDir>
 #include <functional>
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,32 @@ namespace {
 using K=DatabaseKind;using A=TableAction;
 [[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}
 bool mysql(K k){return navidog::isMySqlFamily(k);}
+bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
+bool csvBinaryField(const QString& type, K kind) {
+    if (kind == K::DuckDb) return type.compare("BLOB", Qt::CaseInsensitive) == 0;
+    if (kind == K::Firebird && type.startsWith("BLOB SUB_TYPE ", Qt::CaseInsensitive)) {
+        const auto subtype = type.section(' ', -1).toInt();
+        if (subtype != 0 && subtype != 1) fail("此 Firebird BLOB 子类型需要使用原生数据工具导入。");
+        return subtype == 0;
+    }
+    static const QRegularExpression binary(
+        "\\b(tinyblob|mediumblob|longblob|blob|bytea|binary|varbinary|raw|image|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\\b",
+        QRegularExpression::CaseInsensitiveOption);
+    return binary.match(type).hasMatch();
+}
+void protectSourceFile(const ConnectionProfile& profile, const QString& path) {
+    if (profile.driver != K::SQLite && !nativeCsv(profile.driver)) return;
+    const auto source = QFileInfo(profile.database).canonicalFilePath();
+    if (source.isEmpty()) return;
+    const QFileInfo output(path);
+    const QDir parent(output.absolutePath());
+    const auto canonicalParent = parent.canonicalPath();
+    const auto destination = output.exists() ? output.canonicalFilePath()
+        : QDir(canonicalParent.isEmpty() ? parent.absolutePath() : canonicalParent).filePath(output.fileName());
+    const QStringList reserved{source, source + "-wal", source + "-shm", source + "-journal", source + ".wal"};
+    if (reserved.contains(destination)) fail("输出文件不能覆盖源数据库或其日志文件。");
+}
+
 QString literal(const QVariant& value,K k) {
     if(!value.isValid())return "NULL";
     if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::UInt || value.userType()==QMetaType::ULongLong || value.userType()==QMetaType::Bool)return value.userType()==QMetaType::Bool?(value.toBool()?"1":"0"):value.toString();
@@ -135,6 +162,8 @@ QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset) {
     auto sql="SELECT * FROM "+tableQualifiedName(p,n);
     if(p.driver==K::SQLServer)return sql+" ORDER BY (SELECT NULL) OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
     if(p.driver==K::Oracle)return sql+" OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
+    if (p.driver == K::Firebird) return sql;
+    if (p.driver == K::DuckDb) sql += " ORDER BY ALL";
     return sql+" LIMIT 250 OFFSET "+QString::number(offset);
 }
 }
@@ -210,11 +239,39 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         auto connection = p;
         // Generation opens an isolated session. Profile startup SQL must not
         // run outside its transaction or introduce writes while estimating.
-        if (a == A::GenerateData) connection.advanced.initialSql.clear();
+        const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
+        if (a == A::GenerateData || (csv && nativeCsv(p.driver))) connection.advanced.initialSql.clear();
         db = connectDatabase(connection);
         auto run=[&](const QString& statement){return checked(*db,statement,cancel);};
-        auto begin=[&]{if(p.driver==K::Oracle){transaction=true;return;}run(mysql(p.driver)?"START TRANSACTION":p.driver==K::SQLServer?"BEGIN TRANSACTION":"BEGIN");transaction=true;};
-        auto commit=[&]{if(transaction){committing=true;run("COMMIT");transaction=false;committing=false;}};
+        const auto changeTransaction = [&](TransactionAction action) {
+            const auto result = db->transaction(action, cancel);
+            if (result.cancelled || cancel->load()) fail("操作已停止");
+            if (!result.error.isEmpty()) fail(result.error);
+        };
+        auto begin=[&]{
+            if (p.driver == K::Firebird) changeTransaction(TransactionAction::Begin);
+            else if(p.driver!=K::Oracle)run(mysql(p.driver)?"START TRANSACTION":p.driver==K::SQLServer?"BEGIN TRANSACTION":"BEGIN");
+            transaction=true;
+        };
+        auto commit=[&]{
+            if (!transaction) return;
+            committing=true;
+            if (p.driver == K::Firebird) changeTransaction(TransactionAction::Commit);
+            else run("COMMIT");
+            transaction=false;
+            committing=false;
+        };
+        const auto readDefinition = [&] {
+            if (nativeCsv(p.driver) && isSystemCatalogNode(p.driver, task.node) && a == A::ImportCsv)
+                fail("不能通过导入工具修改系统表。");
+            const auto definition = readTableDefinition(*db,p,task.node,cancel,false);
+            if (p.driver == K::DuckDb && !task.node.database.isEmpty() && definition.node.database != task.node.database)
+                fail("当前 DuckDB 文件与目标表所在目录不一致。");
+            if (p.driver == K::Firebird && a == A::ImportCsv &&
+                definition.node.tableProperties.value("firebirdRelationType", -1).toInt() != 0)
+                fail("CSV 批量导入适用于 Firebird 的普通持久表。");
+            return definition;
+        };
         if(a==A::ReverseModel) {
             auto schema=readTableDefinition(*db,p,task.node,cancel,false);QJsonArray columns,refs,indexes;
             for(auto c:schema.columns)columns<<QJsonObject{{"name",c.name},{"type",c.type},{"pk",c.primaryKey},{"nullable",c.nullable}};
@@ -277,13 +334,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             commit();out.applied=true;out.report="已复制为 "+task.targetName+QString("，复制 %1 行。").arg(out.rows);
         }else if(a==A::ExportCsv || a==A::ExportSql || a==A::Dictionary) {
             if(task.path.isEmpty())fail("请选择输出文件");
-            if(p.driver==K::SQLite){auto source=QFileInfo(p.database).canonicalFilePath();QFileInfo outputInfo(task.path);auto destination=outputInfo.exists()?outputInfo.canonicalFilePath():QFileInfo(outputInfo.absolutePath()).canonicalFilePath()+"/"+outputInfo.fileName();if(destination==source || destination==source+"-wal" || destination==source+"-shm" || destination==source+"-journal")fail("输出文件不能覆盖源数据库或其日志文件。");}
+            protectSourceFile(p, task.path);
             if (backgroundProgress) backgroundProgress({0, 0, TaskUnit::Rows, "正在读取表定义"});
             QSaveFile output(task.path);if(!output.open(QIODevice::WriteOnly))fail(output.errorString());auto write=[&](const QByteArray& bytes){if(cancel->load())fail("操作已停止");if(output.write(bytes)!=bytes.size())fail(output.errorString());};
             if(navidog::usesNativePostgres(p.driver)){run("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");transaction=true;}
             else if(mysql(p.driver)){run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");run("START TRANSACTION WITH CONSISTENT SNAPSHOT");transaction=true;}
-            else if(p.driver==K::SQLite)begin();
-            auto schema=readTableDefinition(*db,p,task.node,cancel,false);
+            else if(p.driver==K::SQLite || nativeCsv(p.driver))begin();
+            auto schema=readDefinition();
             if(mysql(p.driver))for(auto c:schema.columns)if(QRegularExpression("\\b(tinyblob|mediumblob|longblob|blob|binary|varbinary|bit|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\\b",QRegularExpression::CaseInsensitiveOption).match(c.type).hasMatch() && a!=A::Dictionary)fail("此驱动的二进制字段导出尚未接通，未写出不完整文件");
             if(a==A::Dictionary) {
                 auto escape=[](QString s){s.replace("|","\\|");s.replace('\n'," ");return s;};
@@ -297,7 +354,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if(a==A::ExportSql){write("-- Navidog table export; triggers and grants are not included.\n");for(auto s:definition(*db,p,task.node,cancel))write((s+";\n").toUtf8());}
                 qint64 offset=0;bool header=false;
                 if(a==A::ExportCsv || task.withData)for(;;) {
-                    QueryLimits limits;limits.maxRows=250;limits.maxBytes=16*1024*1024;limits.maxCellBytes=1024*1024;
+                    QueryLimits limits;
+                    limits.maxRows = p.driver == K::Firebird ? 100000 : 250;
+                    limits.maxBytes = p.driver == K::Firebird ? 64 * 1024 * 1024 : 16 * 1024 * 1024;
+                    limits.maxCellBytes = 1024 * 1024;
                     auto page=checked(*db,pageSql(p,task.node,offset),cancel,limits);if(!header && a==A::ExportCsv){QByteArray line;for(auto col:page.columns){if(!line.isEmpty())line+=',';line+=csvValue(col);}write(line+"\r\n");header=true;}
                     QStringList names;for(auto col:page.columns)names<<quoteIdentifier(col,p.driver);
                     for(auto row:page.rows) {
@@ -306,7 +366,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         write(line);++out.rows;
                     }
                     if (backgroundProgress) backgroundProgress({out.rows, 0, TaskUnit::Rows, "正在导出数据"});
-                    offset+=page.rows.size();if(page.rows.size()<250)break;
+                    offset+=page.rows.size();
+                    if (p.driver == K::Firebird || page.rows.size() < 250) break;
                 }
             }
             commit();if(cancel->load())fail("导出已停止");if(!output.commit())fail(output.errorString());out.report=QString("已保存 %1 行到 %2").arg(out.rows).arg(task.path);out.applied=true;
@@ -315,22 +376,45 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const auto sourceBytes = file.size();
             if (backgroundProgress) backgroundProgress({0, sourceBytes, TaskUnit::Bytes, "正在读取 CSV"});
             if(file.peek(3)==QByteArray::fromHex("efbbbf"))file.read(3);QVector<CsvField> row;if(!csvRow(file,row,cancel))fail("CSV 文件为空");
-            auto schema=readTableDefinition(*db,p,task.node,cancel,false);QVector<TableColumn> columns;QSet<QString> seen;QStringList names;
-            for(auto f:row) {auto name=decode(f.value);if(seen.contains(name))fail("CSV 表头重复");seen.insert(name);auto found=std::find_if(schema.columns.begin(),schema.columns.end(),[&](auto c){return c.name==name;});if(found==schema.columns.end())fail("CSV 字段不在目标表中："+name);columns<<*found;names<<quoteIdentifier(name,p.driver);}
+            const bool bound = nativeCsv(p.driver);
+            if (bound) begin();
+            auto schema=readDefinition();QVector<TableColumn> columns;QSet<QString> seen;QStringList names;
+            for(const auto& f:row) {
+                auto name=decode(f.value);if(seen.contains(name))fail("CSV 表头重复");seen.insert(name);
+                auto found=std::find_if(schema.columns.begin(),schema.columns.end(),[&](const auto& c){return c.name==name;});
+                if(found==schema.columns.end())fail("CSV 字段不在目标表中："+name);
+                if (bound && (!found->generatedExpression.isEmpty() ||
+                    (found->autoIncrement && found->generation=="ALWAYS") || found->type=="ARRAY"))
+                    fail("CSV 包含不可直接导入的字段：" + name);
+                columns<<*found;names<<quoteIdentifier(name,p.driver);
+            }
             if(mysql(p.driver)) {auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));if(engine.rows.isEmpty() || engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive))fail("CSV 整批导入目前要求 InnoDB 事务表");}
-            if(task.maxRows<1 || task.maxRows>1000000)fail("导入行数上限无效");begin();
+            if(task.maxRows<1 || task.maxRows>1000000)fail("导入行数上限无效");if (!transaction) begin();
+            const auto header = "INSERT INTO "+tableQualifiedName(p,task.node)+" ("+names.join(", ")+")"+
+                (navidog::usesNativePostgres(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" VALUES (";
+            QStringList markers;
+            if (bound)
+                for (qsizetype i=0; i<names.size(); ++i) markers << "?";
+            const auto statement = header + markers.join(", ") + ")";
             while(csvRow(file,row,cancel)) {
                 if(out.rows>=task.maxRows)fail("文件超过指定导入行数上限，整批已停止");if(row.size()!=columns.size())fail(QString("第 %1 行字段数量不匹配").arg(out.rows+2));QStringList values;
+                QVector<QVariant> bindings;
                 for(int i=0;i<row.size();++i) {
                     QVariant value;
                     if(row[i].quoted || row[i].value!="\\N") {
-                        const bool blob=QRegularExpression("\\b(tinyblob|mediumblob|longblob|blob|bytea|binary|varbinary|raw|image|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection)\\b",QRegularExpression::CaseInsensitiveOption).match(columns[i].type).hasMatch();
+                        const bool blob = csvBinaryField(columns[i].type, p.driver);
                         if(blob){if(!row[i].value.startsWith("base64:"))fail("二进制字段需要 base64: 编码");auto encoded=row[i].value.mid(7);auto decoded=QByteArray::fromBase64(encoded);if(decoded.toBase64()!=encoded)fail("Base64 内容无效");value=decoded;}
                         else value=decode(row[i].value);
                     }
-                    values<<literal(value,p.driver);
+                    if (bound) bindings << value;
+                    else values << literal(value,p.driver);
                 }
-                run("INSERT INTO "+tableQualifiedName(p,task.node)+" ("+names.join(", ")+")"+(navidog::usesNativePostgres(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" VALUES ("+values.join(", ")+")");++out.rows;
+                if (bound) {
+                    const auto inserted = db->executeBound(statement, bindings, {}, cancel);
+                    if (inserted.cancelled || cancel->load()) fail("操作已停止");
+                    if (!inserted.error.isEmpty()) fail(inserted.error);
+                } else run(header + values.join(", ") + ")");
+                ++out.rows;
                 if (backgroundProgress && out.rows % 50 == 0)
                     backgroundProgress({file.pos(), sourceBytes, TaskUnit::Bytes, "正在导入数据"});
             }
@@ -348,7 +432,15 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
     }catch(const std::exception& e) {
         out.error=QString::fromUtf8(e.what());out.cancelled=cancel->load();out.commitUnknown=committing || (irreversibleStarted && (out.cancelled || QRegularExpression("connection|connect|closed|lost|transport|network|ORA-031|DPI-1080",QRegularExpression::CaseInsensitiveOption).match(out.error).hasMatch()));
-        if(transaction && db){try{checked(*db,"ROLLBACK",cancellation());out.rolledBack=!committing;}catch(...){db.reset();out.rolledBack=!committing;}}
+        if(transaction && db){
+            try {
+                if (p.driver == K::Firebird) {
+                    const auto rolledBack = db->transaction(TransactionAction::Rollback, cancellation());
+                    if (!rolledBack.error.isEmpty()) fail(rolledBack.error);
+                } else checked(*db,"ROLLBACK",cancellation());
+                out.rolledBack=!committing;
+            } catch(...) { db.reset();out.rolledBack=!committing; }
+        }
         if(created && !out.rolledBack && db){try{checked(*db,"DROP TABLE "+tableQualifiedName(p,destination),cancellation());created=false;}catch(...){}}
         out.partial=(created || (irreversibleStarted && a==A::DeleteRows)) && !out.rolledBack;
     }

@@ -301,6 +301,8 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     if(task.action==A::CopyData || task.action==A::CopyStructure)note=p.driver==navidog::DatabaseKind::SQLite?"保留原始建表定义及索引，外键仍指向原引用对象；不复制触发器。":"按数据库 LIKE 语义复制字段与索引；不复制外键、触发器或权限。PostgreSQL 的 serial 默认值可能仍引用原序列。";
     if(task.action==A::ImportCsv)note="UTF-8 CSV，首行为目标字段名，按名称匹配并追加导入；移除生成字段等不可写列。未加引号的 \\N 表示 NULL，二进制字段使用 base64: 编码。重复键或格式错误时回滚整批；MySQL 要求 InnoDB。";
     if(task.action==A::ExportCsv)note="导出整张表，UTF-8 CSV；NULL 为未加引号的 \\N，二进制为 base64: 编码。超过单元格或页内存上限时停止，保留原输出文件。";
+    if (task.action==A::ExportCsv && p.driver==navidog::DatabaseKind::Firebird)
+        note += " Firebird 单次导出上限为 100,000 行和 64 MiB，超限可在查询页缩小范围。";
     if(task.action==A::ExportSql)note=p.driver==navidog::DatabaseKind::PostgreSQL?"使用 PostgreSQL 官方 pg_dump；请使用与服务器主版本匹配的客户端。按工具规则导出所选表，不导出角色和权限；依赖的外部对象需另行准备。":"导出表结构及可选数据；不包含触发器、权限与依赖对象。请在正确的数据库 / Schema 中执行脚本。";
     if(task.action==A::Optimize && p.driver==navidog::DatabaseKind::SQLite)note="SQLite 的 VACUUM 会整理整个数据库文件；请确认有足够磁盘空间。";
     if(task.action==A::Repair)note="数据库引擎可能仅对特定存储引擎支持修复；执行前请备份。维修选项："+task.option;

@@ -276,6 +276,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             QVector<A> actions{A::Preview,A::Definition,A::NewQuery};
             if(kind=="table" && tableDesigner)
                 actions << A::AlterTable;
+            if (kind == "table" && (driver == DatabaseKind::DuckDb || driver == DatabaseKind::Firebird))
+                actions << A::ImportTable << A::ExportTable << A::Dictionary;
             if(supportsObjectCascade(driver,kind) && kind=="table") actions << A::DropTable << A::DropCascade;
             return details(actions << A::Separator << A::Refresh << A::CopyName);
         }

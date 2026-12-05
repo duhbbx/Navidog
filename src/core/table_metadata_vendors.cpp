@@ -68,6 +68,7 @@ TableDefinition readFirebirdTable(Database& db, const CatalogNode& node,
         "COALESCE(RDB$RELATION_TYPE,0) FROM RDB$RELATIONS WHERE RDB$RELATION_NAME=" + name, cancel);
     if (relation.rows.size() != 1) fail("未读取到 Firebird 表或视图");
     table.comment = relation.rows[0][0].toString();
+    table.node.tableProperties["firebirdRelationType"] = relation.rows[0][2].toInt();
     if (node.kind != "view" && (relation.rows[0][1].toInt() != 0 || relation.rows[0][2].toInt() == 1))
         fail("请通过 SQL 查看 Firebird 系统表或视图的定义");
     const auto defaultCharset = read(db, "SELECT TRIM(RDB$CHARACTER_SET_NAME) FROM RDB$DATABASE",cancel)

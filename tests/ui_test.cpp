@@ -11010,6 +11010,32 @@ a
         navidog::ProfileStore store(dir.filePath("navidog.sqlite"));store.save({profile});MainWindow window(dir.path());auto saved=store.load();auto it=std::find_if(saved.begin(),saved.end(),[](auto p){return p.id=="old-docker";});QVERIFY(it!=saved.end());QCOMPARE(it->credentialSource,navidog::CredentialSource::Prompt);QVERIFY(it->credentialContainer.isEmpty());
         for(auto* label:window.findChildren<QLabel*>())QVERIFY(!label->text().contains("密码仅在本次会话"));
     }
+    void nativeFileDataPaneOffersTablePropertiesAndCsvTools() {
+        using namespace navidog;
+        QueryService service;
+        const auto resolver = [] { return std::optional<ConnectionProfile>{}; };
+        for (const auto driver : {DatabaseKind::DuckDb, DatabaseKind::Firebird}) {
+            ConnectionProfile profile;
+            profile.driver = driver;
+            const CatalogNode table{"table","records",{},"fixture","records"};
+            DataPane editable(profile,table,service,resolver);
+            QVERIFY(editable.findChild<QToolButton*>("dataEditTableStructure"));
+            QVERIFY(editable.findChild<QToolButton*>("dataShowTableProperties"));
+            auto* tools = editable.findChild<QToolButton*>("dataTableTools");
+            QVERIFY(tools && tools->menu());
+            QStringList commands;
+            for (const auto* action : tools->menu()->actions()) commands << action->text();
+            QCOMPARE(commands,(QStringList{"导入向导","导出整表","数据字典"}));
+            profile.readOnly = true;
+            DataPane readOnly(profile,table,service,resolver);
+            auto* readOnlyTools = readOnly.findChild<QToolButton*>("dataTableTools");
+            QVERIFY(readOnlyTools && readOnlyTools->menu());
+            commands.clear();
+            for (const auto* action : readOnlyTools->menu()->actions()) commands << action->text();
+            QCOMPARE(commands,(QStringList{"导出整表","数据字典"}));
+        }
+    }
+
     void cqlDataPaneShowsWriteControlsOnlyForWritableTables() {
         using namespace navidog;
         QueryService service;

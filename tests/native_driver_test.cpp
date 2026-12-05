@@ -6458,6 +6458,161 @@ private slots:
                  QString("transported row"));
     }
 
+    void nativeFileTableCsvTools_data() {
+        QTest::addColumn<bool>("firebird");
+        QTest::newRow("duckdb") << false;
+        QTest::newRow("firebird") << true;
+    }
+
+    void nativeFileTableCsvTools() {
+        QFETCH(bool, firebird);
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        ConnectionProfile profile;
+        profile.driver = firebird ? DatabaseKind::Firebird : DatabaseKind::DuckDb;
+        if (firebird) {
+            const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
+            if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 || !port)
+                QSKIP("需要独立 Firebird 导入导出测试实例");
+            profile.host = "127.0.0.1";
+            profile.port = port;
+            profile.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER");
+            profile.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+            profile.database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
+        } else {
+#ifndef NAVIDOG_TEST_HAS_DUCKDB
+            QSKIP("此构建未包含 DuckDB");
+#else
+            profile.database = files.filePath("owned_import.duckdb");
+            duckdb_database fixture = nullptr;
+            QCOMPARE(duckdb_open(profile.database.toUtf8().constData(), &fixture), DuckDBSuccess);
+            duckdb_close(&fixture);
+#endif
+        }
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        const auto cancel = cancellation();
+        const auto run = [&](const QString& statement) {
+            const auto result = db->execute(statement, {}, cancel);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        CatalogNode node;
+        node.kind = "table";
+        node.object = node.name = "csv_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+        node.schema = firebird ? QString{} : QString("main");
+        node.database = firebird ? profile.database : run("SELECT current_database()").rows.value(0).value(0).toString();
+        auto copy = node;
+        copy.object = copy.name = node.object + "_copy";
+        const auto table = tableQualifiedName(profile, node);
+        const auto destination = tableQualifiedName(profile, copy);
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& name : {table, destination}) {
+                try { run("DROP TABLE " + name); } catch (const std::exception&) {}
+            }
+        });
+        const QString binary = firebird ? "BLOB SUB_TYPE 0" : "BLOB";
+        const QString contents = firebird ? "BLOB SUB_TYPE TEXT" : "VARCHAR";
+        for (const auto& name : {table, destination})
+            run("CREATE TABLE " + name + " (\"id\" INTEGER PRIMARY KEY, \"label\" VARCHAR(120), \"payload\" " +
+                binary + ", \"note\" " + contents + ")");
+        const auto menu = nodeActions(node, true, profile.driver);
+        for (const auto action : {NodeAction::AlterTable, NodeAction::ObjectProperties, NodeAction::ImportTable,
+                                  NodeAction::ExportTable, NodeAction::Dictionary})
+            QVERIFY(menu.contains(action));
+        const auto details = readCatalogObjectDetails(*db, profile, node, cancel);
+        QVERIFY2(details.error.isEmpty(), qPrintable(details.error));
+        QVERIFY(std::any_of(details.properties.cbegin(), details.properties.cend(),
+            [](const auto& property) { return property.first == "字段数" && property.second == "4"; }));
+
+        const auto writeFixture = [](const QString& path, const QByteArray& payload) {
+            QFile out(path);
+            return out.open(QIODevice::WriteOnly) && out.write(payload) == payload.size() && out.flush();
+        };
+        const auto input = files.filePath("source.csv");
+        QByteArray csv = "\"id\",\"label\",\"payload\",\"note\"\r\n"
+                         "1,\"hello,\"\"world\"\"\",\"base64:AP8=\",\"line 1\nline 2\"\r\n"
+                         "2,\"\\N\",\\N,\\N\r\n";
+        for (int i=3; i<=280; ++i)
+            csv += QByteArray::number(i) + ",\"row\",\\N,\\N\r\n";
+        QVERIFY(writeFixture(input,csv));
+
+        TableTask task;
+        task.node = node;
+        task.action = TableAction::ImportCsv;
+        task.path = input;
+        auto imported = runTableTask(profile,task,cancel);
+        QVERIFY2(imported.applied, qPrintable(imported.error));
+        QCOMPARE(imported.rows,280);
+        const auto first = run("SELECT \"label\",\"payload\",\"note\" FROM " + table + " WHERE \"id\"=1").rows.value(0);
+        QCOMPARE(first.value(0).toString(),QString("hello,\"world\""));
+        QCOMPARE(first.value(1).toByteArray(),QByteArray::fromHex("00ff"));
+        QCOMPARE(first.value(2).toString(),QString("line 1\nline 2"));
+        const auto second = run("SELECT \"label\",\"payload\",\"note\" FROM " + table + " WHERE \"id\"=2").rows.value(0);
+        QCOMPARE(second.value(0).toString(),QString("\\N"));
+        QVERIFY(second.value(1).isNull() && second.value(2).isNull());
+
+        const auto duplicates = files.filePath("duplicates.csv");
+        QVERIFY(writeFixture(duplicates,"\"id\"\n281\n1\n"));
+        task.path = duplicates;
+        const auto refused = runTableTask(profile,task,cancel);
+        QVERIFY2(!refused.applied && refused.rolledBack, qPrintable(refused.error));
+        QCOMPARE(run("SELECT count(*) FROM " + table).rows.value(0).value(0).toInt(),280);
+        auto readOnly = profile;
+        readOnly.readOnly = true;
+        QVERIFY(!runTableTask(readOnly,task,cancel).applied);
+        if (firebird) {
+            auto temporary = node;
+            temporary.object += "_tmp";
+            const auto temporaryName = tableQualifiedName(profile, temporary);
+            run("CREATE GLOBAL TEMPORARY TABLE " + temporaryName + " (\"id\" INTEGER) ON COMMIT PRESERVE ROWS");
+            const auto remove = qScopeGuard([&] {
+                try { run("DROP TABLE " + temporaryName); } catch (const std::exception&) {}
+            });
+            auto invalidScope = task;
+            invalidScope.node = temporary;
+            const auto blocked = runTableTask(profile,invalidScope,cancel);
+            QVERIFY2(!blocked.applied && blocked.error.contains("普通持久表"), qPrintable(blocked.error));
+        }
+
+        task.action = TableAction::ExportCsv;
+        if (!firebird) {
+            for (const auto& reserved : {profile.database, profile.database + ".wal"}) {
+                task.path = reserved;
+                const auto overwrite = runTableTask(profile,task,cancel);
+                QVERIFY2(!overwrite.applied && overwrite.error.contains("覆盖源数据库"), qPrintable(overwrite.error));
+            }
+        }
+        task.path = files.filePath("exported.csv");
+        const auto exported = runTableTask(profile,task,cancel);
+        QVERIFY2(exported.applied, qPrintable(exported.error));
+        QCOMPARE(exported.rows,280);
+        auto exportedFile = QFile(task.path);
+        QVERIFY(exportedFile.open(QIODevice::ReadOnly));
+        const auto output = exportedFile.readAll();
+        exportedFile.close();
+        QVERIFY(output.startsWith("\"id\",\"label\",\"payload\",\"note\"\r\n"));
+        QVERIFY(output.contains("\"base64:AP8=\""));
+        task.action = TableAction::ImportCsv;
+        task.node = copy;
+        const auto roundTrip = runTableTask(profile,task,cancel);
+        QVERIFY2(roundTrip.applied, qPrintable(roundTrip.error));
+        QCOMPARE(run("SELECT count(*) FROM " + destination).rows.value(0).value(0).toInt(),280);
+        QCOMPARE(run("SELECT \"payload\" FROM " + destination + " WHERE \"id\"=1").rows.value(0).value(0).toByteArray(),
+                 QByteArray::fromHex("00ff"));
+
+        task.node = node;
+        task.action = TableAction::Dictionary;
+        task.path = files.filePath("fields.md");
+        const auto dictionary = runTableTask(profile,task,cancel);
+        QVERIFY2(dictionary.applied, qPrintable(dictionary.error));
+        QFile fields(task.path);
+        QVERIFY(fields.open(QIODevice::ReadOnly));
+        const auto markdown = fields.readAll();
+        QVERIFY(markdown.contains("| id |"));
+        QVERIFY(markdown.contains("| payload |"));
+    }
+
     void ownedFirebirdDatabaseLifecycle() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
         const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
