@@ -824,6 +824,10 @@ public:
     CatalogResult nativeCatalog(const CatalogNode &node,const Cancellation &cancel) override {
         return database_->nativeCatalog(node,cancel);
     }
+    CqlPage readCqlPage(const QString& query, const QVector<QVariant>& args, const QByteArray& state,
+                        QueryLimits limits, const Cancellation& cancel) override {
+        return database_->readCqlPage(query, args, state, limits, cancel);
+    }
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
     }
@@ -875,6 +879,10 @@ public:
     QueryResult transaction(TransactionAction action,const Cancellation& cancel)override{return database_->transaction(action,cancel);}
     CatalogResult nativeCatalog(const CatalogNode &node,const Cancellation &cancel) override {
         return database_->nativeCatalog(node,cancel);
+    }
+    CqlPage readCqlPage(const QString& query, const QVector<QVariant>& args, const QByteArray& state,
+                        QueryLimits limits, const Cancellation& cancel) override {
+        return database_->readCqlPage(query, args, state, limits, cancel);
     }
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
