@@ -1840,6 +1840,98 @@ void validateSpannerPostgres(Compilation &c) {
                "Spanner ON CONFLICT DO UPDATE must assign every inserted column");
   }
 }
+void validateCnosDbTables(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table)
+      continue;
+    const auto &ddl = *query.ddl;
+    if (ddl.definitions.empty()) continue;
+    std::unordered_set<std::string> names{"time"};
+    const auto fieldStart = 1 + ddl.cnosDbTags.size();
+    for (std::size_t i = 1; i < ddl.definitions.size(); ++i) {
+      checkStop(c);
+      const auto &column = ddl.definitions[i];
+      if (!names.insert(column.name).second) {
+        c.report(DiagnosticCode::InvalidQueryShape, column.origin,
+                 "CnosDB field, tag and implicit time names must be distinct: " + column.name);
+        continue;
+      }
+      if (i < fieldStart) continue;
+      const auto &declaration = column.type;
+      const auto type = declaration.name.empty() ? std::string{} : asciiUpper(declaration.name.back());
+      if (declaration.name.size() != 1 || (!declaration.nameQuoted.empty() && declaration.nameQuoted.front()) ||
+          !declaration.arguments.empty() || declaration.arrayDimensions ||
+          (type != "BIGINT" && type != "DOUBLE" && type != "BOOLEAN" && type != "STRING")) {
+        c.report(DiagnosticCode::InvalidQueryShape, declaration.origin,
+                 "CnosDB fields use BIGINT, BIGINT UNSIGNED, DOUBLE, BOOLEAN or STRING");
+        continue;
+      }
+      if (type != "BIGINT" && !declaration.modifiers.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, declaration.origin,
+                 "CnosDB UNSIGNED applies to BIGINT fields");
+      if (!column.cnosDbCodec) continue;
+      const auto &codec = column.cnosDbCodec->name;
+      const bool compatible = codec == "DEFAULT" || codec == "NULL" ||
+          (type == "BIGINT" && (codec == "DELTA" || codec == "QUANTILE")) ||
+          (type == "DOUBLE" && (codec == "GORILLA" || codec == "QUANTILE")) ||
+          (type == "BOOLEAN" && codec == "BITPACK") ||
+          (type == "STRING" && (codec == "GZIP" || codec == "BZIP" || codec == "SNAPPY" ||
+                                codec == "ZSTD" || codec == "ZLIB"));
+      if (!compatible)
+        c.report(DiagnosticCode::InvalidQueryShape, column.cnosDbCodec->origin,
+                 "CnosDB encoding " + codec + " is unavailable for " + type);
+    }
+  }
+}
+
+void validateQuestDbQueries(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (!query.questDbLatest && !query.questDbSample) continue;
+    const TableDefinition *table = nullptr;
+    if (query.tables.size() == 1 && !query.tables.front().query)
+      table = query.tables.front().definition.get();
+    if (query.questDbSample && table && table->questDbTimestamp && table->questDbTimestamp->empty())
+      c.report(DiagnosticCode::InvalidQueryShape, query.questDbSample->origin,
+               "QuestDB SAMPLE BY requires a designated timestamp");
+    if (!query.questDbLatest) continue;
+    const auto &latest = *query.questDbLatest;
+    const auto &timestamp = query.expressions.at(latest.timestamp);
+    const auto &timestampType = c.model.types.get(timestamp.sqlType);
+    if ((timestampType.family != TypeFamily::Unknown && timestampType.family != TypeFamily::Timestamp) ||
+        timestampType.arrayDimensions) {
+      c.report(DiagnosticCode::InvalidQueryShape, timestamp.origin,
+               "QuestDB LATEST ON requires TIMESTAMP or TIMESTAMP_NS");
+    } else if (table && table->questDbTimestamp &&
+               (table->questDbTimestamp->empty() || asciiUpper(*table->questDbTimestamp) != asciiUpper(timestamp.name.back()))) {
+      c.report(DiagnosticCode::InvalidQueryShape, timestamp.origin,
+               "QuestDB LATEST ON must use the table's designated timestamp");
+    }
+    for (const auto key : latest.keys) {
+      const auto &expression = query.expressions.at(key);
+      const auto &type = c.model.types.get(expression.sqlType);
+      if (type.arrayDimensions || type.family == TypeFamily::Decimal || type.family == TypeFamily::Binary ||
+          type.family == TypeFamily::VarBinary || type.family == TypeFamily::Bytes)
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                 "QuestDB LATEST ON keys cannot use array, decimal or binary types");
+    }
+  }
+}
+
+void validateInfluxGapFill(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.where || query.tables.size() != 1 || query.tables.front().query) continue;
+    for (const auto &expression : query.expressions) {
+      if (expression.kind == ExprKind::Call && expression.name.size() == 1 &&
+          asciiUpper(expression.name.front()) == "DATE_BIN_GAPFILL")
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                 "InfluxDB date_bin_gapfill requires lower and upper time bounds");
+    }
+  }
+}
+
 void validatePhoenixUpsert(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
@@ -1921,6 +2013,8 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (c.options.extension == SqlExtension::SpannerPostgres) validateSpannerPostgres(c);
   if (c.dialect == Dialect::Databend) validateDatabendClustering(c);
   if (c.dialect == Dialect::Phoenix) validatePhoenixUpsert(c);
+  if (c.dialect == Dialect::CnosDb) validateCnosDbTables(c);
+  if (c.dialect == Dialect::InfluxDb3) validateInfluxGapFill(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   validateCockroachHistoricalReads(c);
@@ -1929,6 +2023,7 @@ void validateTypedDialectSemantics(Compilation &c) {
   if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlFullTextSearch))
     Semantics(c).validateMySqlFullTextSearches();
   if (c.dialect == Dialect::H2) validateH2TypedTables(c);
+  if (c.dialect == Dialect::QuestDb) validateQuestDbQueries(c);
   if (c.options.extension == SqlExtension::DuckDb) validateDuckDbLambdas(c);
   if (c.dialect == Dialect::SQLite) validateSqliteJsonWalks(c);
   if (c.dialect == Dialect::PostgreSQL) {

@@ -689,6 +689,44 @@ void limitByJson(std::ostream &out, const std::optional<GroupedRowLimit> &limit)
   }
   out << '}';
 }
+void questDbQueryJson(std::ostream &out, const std::optional<QuestDbLatest> &latest,
+                      const std::optional<QuestDbSample> &sample) {
+  if (latest) {
+    out << ",\"questDbLatest\":{\"timestamp\":" << latest->timestamp << ",\"keys\":[";
+    for (std::size_t i = 0; i < latest->keys.size(); ++i) {
+      if (i) out << ',';
+      out << latest->keys[i];
+    }
+    out << "],\"range\":";
+    range(out, latest->origin);
+    out << '}';
+  }
+  if (sample) {
+    out << ",\"questDbSample\":{\"amount\":" << sample->amount
+        << ",\"unit\":" << json(std::string_view(&sample->unit, 1)) << ",\"range\":";
+    range(out, sample->origin);
+    if (sample->alignment)
+      out << ",\"alignment\":" << json(*sample->alignment == QuestDbSampleAlignment::Calendar
+                                          ? "calendar" : "first-observation");
+    out << ",\"fill\":[";
+    for (std::size_t i = 0; i < sample->fill.size(); ++i) {
+      if (i) out << ',';
+      const auto &entry = sample->fill[i];
+      const char *kind = "";
+      switch (entry.kind) {
+      case QuestDbFillKind::None: kind = "none"; break;
+      case QuestDbFillKind::Null: kind = "null"; break;
+      case QuestDbFillKind::Previous: kind = "previous"; break;
+      case QuestDbFillKind::Linear: kind = "linear"; break;
+      case QuestDbFillKind::Value: kind = "value"; break;
+      }
+      out << "{\"kind\":" << json(kind) << ",\"value\":" << entry.value << ",\"range\":";
+      range(out, entry.origin);
+      out << '}';
+    }
+    out << "]}";
+  }
+}
 void db2ReadJson(std::ostream &out, const std::optional<Db2ReadOptions> &read) {
   if (!read) return;
   out << ",\"db2Read\":{\"range\":";
@@ -3859,6 +3897,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   if (s.groupQuantifier)
     out << ",\"groupQuantifier\":" << json(s.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct");
   limitByJson(out, s.limitBy);
+  questDbQueryJson(out, s.questDbLatest, s.questDbSample);
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
   db2ReadJson(out, s.db2Read);
   db2IsolationJson(out, "db2SetIsolation", s.db2SetIsolation);
@@ -4369,6 +4408,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << ",\"groupQuantifier\":" << json(m.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct")
           << ",\"groupingSetMultiplicityResolved\":" << (m.groupingSetMultiplicityResolved ? "true" : "false");
     limitByJson(out, m.limitBy);
+    questDbQueryJson(out, m.questDbLatest, m.questDbSample);
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
     db2ReadJson(out, m.db2Read);
     db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);

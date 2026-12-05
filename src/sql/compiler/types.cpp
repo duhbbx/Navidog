@@ -415,9 +415,37 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if ((dialect == Dialect::SparkSql || isLakehouseSql(dialect)) && name == "STRING") {
+  if ((dialect == Dialect::SparkSql || isLakehouseSql(dialect) || dialect == Dialect::QuestDb ||
+       dialect == Dialect::CnosDb) && name == "STRING") {
     count(0);
     type.family = TypeFamily::String;
+    return result;
+  }
+  if (dialect == Dialect::QuestDb && (name == "TIMESTAMP" || name == "TIMESTAMP_NS")) {
+    count(0);
+    type.family = TypeFamily::Timestamp;
+    type.timeZone = TimeZoneKind::Without;
+    type.precision = name == "TIMESTAMP_NS" ? 9 : 6;
+    return result;
+  }
+  if (dialect == Dialect::QuestDb && name == "SYMBOL") {
+    count(0);
+    type.family = TypeFamily::String;
+    type.flavor = "questdb-symbol";
+    return result;
+  }
+  if (dialect == Dialect::QuestDb && name == "LONG") {
+    count(0);
+    type.family = TypeFamily::Integer;
+    type.bits = 64;
+    type.unsignedInteger = false;
+    return result;
+  }
+  if (dialect == Dialect::CnosDb && name == "BIGINT") {
+    count(0);
+    type.family = TypeFamily::Integer;
+    type.bits = 64;
+    type.unsignedInteger = has("UNSIGNED");
     return result;
   }
   if (dialect == Dialect::Informix && (name == "SERIAL" || name == "SERIAL8" || name == "BIGSERIAL" || name == "INT8")) {

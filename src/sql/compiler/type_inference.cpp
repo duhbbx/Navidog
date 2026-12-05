@@ -2608,6 +2608,24 @@ class Inference {
     }
     case ExprKind::Subscript: {
       type=child(0);
+      if (isDataFusionSql(c.dialect)) {
+        const auto &key = q.expressions.at(e.operands.at(1));
+        if (type.structured && type.structured->kind == StructuredTypeKind::Row) {
+          const auto &row = *type.structured;
+          const auto field = std::find(row.names.begin(), row.names.end(), key.value);
+          if (field != row.names.end()) {
+            type = row.fields.at(std::size_t(field - row.names.begin()));
+            type.nullability = Nullability::Nullable;
+            break;
+          }
+          c.report(DiagnosticCode::InvalidQueryShape, key.origin,
+                   "struct field does not exist: " + key.value);
+        } else if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "string-key field access requires a struct");
+        }
+        type = {};
+        break;
+      }
       if (c.dialect == Dialect::Snowflake) {
         if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null)
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
@@ -2753,6 +2771,37 @@ class Inference {
       break;
     case ExprKind::Call: {
       if (e.oracleMacroOperand) break;
+      if (isDataFusionSql(c.dialect) && e.name.size() == 1 && operands.size() >= 2) {
+        const auto name = asciiUpper(e.name.front());
+        if (name == "DATE_BIN" || (name == "DATE_BIN_GAPFILL" && c.dialect == Dialect::InfluxDb3)) {
+          type = child(1);
+          if (type.family == TypeFamily::Unknown || type.family == TypeFamily::String) {
+            type = {};
+            type.family = TypeFamily::Timestamp;
+            type.precision = 9;
+          }
+          break;
+        }
+        if (c.dialect == Dialect::InfluxDb3 && operands.size() == 2 &&
+            (name == "SELECTOR_FIRST" || name == "SELECTOR_LAST" ||
+             name == "SELECTOR_MIN" || name == "SELECTOR_MAX")) {
+          auto time = child(1);
+          if (time.family == TypeFamily::Unknown) {
+            time.family = TypeFamily::Timestamp;
+            time.precision = 9;
+          } else if (time.family != TypeFamily::Timestamp && time.family != TypeFamily::Null) {
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                     "InfluxDB selector time argument must be a timestamp");
+          }
+          auto row = std::make_shared<StructuredSqlType>();
+          row->kind = StructuredTypeKind::Row;
+          row->names = {"time", "value"};
+          row->fields = {std::move(time), child(0)};
+          type.structured = std::move(row);
+          type.nullability = Nullability::Nullable;
+          break;
+        }
+      }
       if (c.dialect == Dialect::Trino && e.value == "KEYWORD" && e.name.size() == 1 &&
           (e.name.front() == "CURRENT_PATH" || e.name.front() == "CURRENT_SCHEMA" || e.name.front() == "CURRENT_CATALOG")) {
         type.family = TypeFamily::VarCharacter;

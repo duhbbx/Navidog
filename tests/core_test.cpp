@@ -4070,6 +4070,14 @@ private slots:
         QCOMPARE(scriptDialect(Kind::Vertica), sql::Dialect::Vertica);
         QCOMPARE(scriptDialect(Kind::Teradata), sql::Dialect::Teradata);
         QCOMPARE(scriptDialect(Kind::Exasol), sql::Dialect::Exasol);
+        for (const auto kind : {Kind::QuestDb, Kind::InfluxDb3, Kind::CnosDb}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile && analysisOnlyProfile(*profile));
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+        }
+        QCOMPARE(scriptDialect(Kind::QuestDb), sql::Dialect::QuestDb);
+        QCOMPARE(scriptDialect(Kind::InfluxDb3), sql::Dialect::InfluxDb3);
+        QCOMPARE(scriptDialect(Kind::CnosDb), sql::Dialect::CnosDb);
         for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb}) {
             const auto profile = compilerProfileFor(alias);
             QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);

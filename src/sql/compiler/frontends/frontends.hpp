@@ -356,6 +356,47 @@ private:
   void pagination(SelectStatement &) override;
   bool customTableElement(DdlSyntax &) override;
 };
+class QuestDbParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nameToken() const override;
+  bool customTableOption(DdlSyntax &) override;
+  void beforeSelectOrder(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  ExprId nameExpression();
+};
+class DataFusionSqlParser : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nullOrdering() const override { return true; }
+  bool nameToken() const override;
+  void pagination(SelectStatement &) override;
+  ExprId specializedValue() override;
+  ExprId postfix(ExprId) override;
+};
+class InfluxDb3Parser final : public DataFusionSqlParser {
+public:
+  using DataFusionSqlParser::DataFusionSqlParser;
+
+private:
+  void validateDialectStatement(const Statement &) override;
+};
+class CnosDbParser final : public DataFusionSqlParser {
+public:
+  using DataFusionSqlParser::DataFusionSqlParser;
+
+private:
+  bool customTableElement(DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+};
 class FirebirdParser final : public Parser {
 public:
   using Parser::Parser;

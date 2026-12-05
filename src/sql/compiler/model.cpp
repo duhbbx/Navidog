@@ -2332,6 +2332,15 @@ public:
     }
     m.prewhere = ids[s.prewhere];
     m.qualify = ids[s.qualify];
+    if (s.questDbLatest) {
+      m.questDbLatest = s.questDbLatest;
+      m.questDbLatest->timestamp = ids.at(m.questDbLatest->timestamp);
+      for (auto &key : m.questDbLatest->keys) key = ids.at(key);
+    }
+    if (s.questDbSample) {
+      m.questDbSample = s.questDbSample;
+      for (auto &fill : m.questDbSample->fill) fill.value = ids.at(fill.value);
+    }
     m.systemTime = ids[s.systemTime];
     m.groupByAll = s.groupByAll;
     m.groupQuantifier = s.groupQuantifier;
@@ -2619,7 +2628,7 @@ public:
       const bool createsTable = (s.kind == StatementKind::Create ||
           s.kind == StatementKind::DeclareTableVariable) && (ddl.object == ObjectKind::Table ||
           (c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type));
-      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.postgresPartition ||
+      if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable || ddl.postgresPartition ||
                             ddl.postgresPartitionLink)) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
         ModelTable local;
@@ -2635,7 +2644,8 @@ public:
           def.name = local.name.back();
           for (const auto &col : ddl.definitions) {
             if (isLakehouseSql(c.dialect) || isMppSql(c.dialect) || c.dialect == Dialect::Informix ||
-                c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix)
+                c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
+                c.dialect == Dialect::QuestDb || c.dialect == Dialect::CnosDb)
               def.columns.push_back(declaredColumn(col, c.dialect));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
@@ -3402,7 +3412,7 @@ public:
       }
       m.oracleMultiInsert = std::move(insert);
     }
-    if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout || m.ddl->mppLayout)) {
+    if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout || m.ddl->mppLayout || m.ddl->questDbTable)) {
       auto &table=m.tables.front();
       auto combined=*table.definition;
       auto source=output(c.model.queries[m.source-1]);
@@ -3546,6 +3556,14 @@ public:
          1, false, c.dialect == Dialect::H2 || isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) ||
              c.dialect == Dialect::Snowflake || c.dialect == Dialect::Teradata ||
              c.options.extension == SqlExtension::Redshift);
+    if (m.questDbLatest) {
+      bind(m, m.questDbLatest->timestamp, visible, false, ctes, outer, pendingQueries, visibleShape);
+      for (auto key : m.questDbLatest->keys)
+        bind(m, key, visible, false, ctes, outer, pendingQueries, visibleShape);
+    }
+    if (m.questDbSample)
+      for (const auto &fill : m.questDbSample->fill)
+        bind(m, fill.value, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
     bind(m, m.systemTime, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
     if (m.limitBy) {
       bind(m, m.limitBy->count, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
@@ -3557,7 +3575,8 @@ public:
     }
     const bool mysqlAliases = isMySqlDialect(c.dialect);
     const bool expressionAliases = mysqlAliases || c.dialect == Dialect::SQLite ||
-        isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) || c.dialect == Dialect::Snowflake;
+        isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) || c.dialect == Dialect::Snowflake ||
+        isDataFusionSql(c.dialect);
     const bool oracleGroupingAliases =
         featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
     const bool oracleGroupingPositions = m.context.oracleGroupByPositionEnabled &&
@@ -3628,7 +3647,8 @@ public:
     if (m.kind == StatementKind::Select) {
       for (auto id : m.groupBy) {
         if (!oracleGroupingPositions) {
-          ordinal(id, mysqlAliases || c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SQLite, "GROUP BY");
+          ordinal(id, mysqlAliases || c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SQLite ||
+                       isDataFusionSql(c.dialect), "GROUP BY");
           continue;
         }
         if (const auto position = oracleGroupingPosition(m, id)) {
@@ -4023,7 +4043,7 @@ public:
           });
         }
       }
-      const auto ddlShape = m.source && (!ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout)
+      const auto ddlShape = m.source && (!ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable)
           ? shapeForTables(m, visible) : visibleShape;
       Visible generationScope = visible;
       auto generationShape = ddlShape;
@@ -4064,6 +4084,27 @@ public:
              1, false, false, false, generation);
       };
       auto constraint = [&](const auto &k) { bindDdl(k.check, true); };
+      if (ddl.questDbTable) {
+        const auto &layout = *ddl.questDbTable;
+        if (layout.partition && !layout.timestamp)
+          c.report(DiagnosticCode::InvalidQueryShape, layout.partitionRange,
+                   "QuestDB partitioned tables require a designated timestamp");
+        if (layout.timestamp && !visible.empty() && m.tables[visible.front()].definition) {
+          const auto &definition = *m.tables[visible.front()].definition;
+          const auto &origin = s.ddl->questDbTable->timestamp->range;
+          const auto column = std::find_if(definition.columns.begin(), definition.columns.end(),
+              [&](const auto &entry) { return columnEquals(entry.name, *layout.timestamp); });
+          if (column == definition.columns.end()) {
+            if (definition.complete)
+              c.report(DiagnosticCode::UnknownColumn, origin,
+                       "QuestDB designated timestamp column does not exist: " + *layout.timestamp);
+          } else if (column->sqlType && column->sqlType->family != TypeFamily::Unknown &&
+                     (column->sqlType->family != TypeFamily::Timestamp || column->sqlType->arrayDimensions)) {
+            c.report(DiagnosticCode::InvalidQueryShape, origin,
+                     "QuestDB designated timestamp must be TIMESTAMP or TIMESTAMP_NS");
+          }
+        }
+      }
       if (ddl.mppLayout) {
         const auto &layout = *ddl.mppLayout;
         bindDdl(layout.segmentation, true);
@@ -5041,6 +5082,12 @@ private:
     }
     work.push_back(s.prewhere);
     work.push_back(s.qualify);
+    if (s.questDbLatest) {
+      work.push_back(s.questDbLatest->timestamp);
+      work.insert(work.end(), s.questDbLatest->keys.begin(), s.questDbLatest->keys.end());
+    }
+    if (s.questDbSample)
+      for (const auto &fill : s.questDbSample->fill) work.push_back(fill.value);
     work.push_back(s.systemTime);
     if (s.limitBy) {
       work.push_back(s.limitBy->count);

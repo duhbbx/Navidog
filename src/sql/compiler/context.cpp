@@ -122,7 +122,7 @@ std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
   if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird || d == Dialect::Snowflake ||
       d == Dialect::Kylin || d == Dialect::SapHana || d == Dialect::Phoenix || d == Dialect::Exasol)
     return asciiUpper(value);
-  if (d == Dialect::PostgreSQL || d == Dialect::Informix || isLakehouseSql(d))
+  if (d == Dialect::PostgreSQL || d == Dialect::Informix || isLakehouseSql(d) || isDataFusionSql(d))
     for (char &c : value)
       if (c >= 'A' && c <= 'Z')
         c += 'a' - 'A';

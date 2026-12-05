@@ -144,9 +144,10 @@ struct SqlBlock {
 };
 
 void loadCatalog(sql::Dialect dialect, const sql::LanguageOptions &options, const SqlBlock &block, sql::ScriptContext &context) {
-  // Kylin queries imported models. Declare fixture tables with H2's uppercase
-  // identifier rules before adding the metadata to the Kylin catalog.
-  const auto declarationDialect = dialect == sql::Dialect::Kylin ? sql::Dialect::H2 : dialect;
+  // Read-only query frontends need a separate declaration dialect to seed
+  // fixture catalogs. H2 and PostgreSQL supply the respective identifier rules.
+  const auto declarationDialect = dialect == sql::Dialect::Kylin ? sql::Dialect::H2 :
+      dialect == sql::Dialect::InfluxDb3 ? sql::Dialect::PostgreSQL : dialect;
   auto schema = sql::compile(declarationDialect, block.text, options);
   if (!schema->ok()) {
     std::ostringstream error;
@@ -212,6 +213,9 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
   case Dialect::Vertica:
   case Dialect::Teradata:
   case Dialect::Exasol:
+  case Dialect::QuestDb:
+  case Dialect::InfluxDb3:
+  case Dialect::CnosDb:
   case Dialect::GoogleSql: options.nativeProductVersion = parsed; break;
   case Dialect::Oracle:
     options.oracleMajor = parsed->major;

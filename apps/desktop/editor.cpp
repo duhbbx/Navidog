@@ -52,6 +52,9 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::Vertica: return View::Vertica;
   case sc::Dialect::Teradata: return View::Teradata;
   case sc::Dialect::Exasol: return View::Exasol;
+  case sc::Dialect::QuestDb: return View::QuestDb;
+  case sc::Dialect::InfluxDb3: return View::InfluxDb3;
+  case sc::Dialect::CnosDb: return View::CnosDb;
   case sc::Dialect::H2:
   case sc::Dialect::PostgreSQL: return View::PostgreSQL;
   }

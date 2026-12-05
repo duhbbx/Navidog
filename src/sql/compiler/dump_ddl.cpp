@@ -507,6 +507,10 @@ public:
     out << col.identityIncrement;
     key("stored");
     value(col.stored);
+    if (col.cnosDbCodec) {
+      key("codec");
+      value(col.cnosDbCodec->name);
+    }
     if (col.visibility) {
       key("visible");
       value(col.visibility->visible);
@@ -1516,6 +1520,41 @@ public:
       key("range");
       range(interleave.origin);
       out << '}';
+    }
+    if (d.questDbTable) {
+      const auto &layout = *d.questDbTable;
+      key("questDbTable");
+      out << '{';
+      if (layout.timestamp) {
+        out << "\"timestamp\":";
+        value(*layout.timestamp);
+      }
+      if (layout.partition) {
+        if (layout.timestamp) out << ',';
+        const char *unit = "";
+        switch (*layout.partition) {
+        case QuestDbPartition::None: unit = "NONE"; break;
+        case QuestDbPartition::Hour: unit = "HOUR"; break;
+        case QuestDbPartition::Day: unit = "DAY"; break;
+        case QuestDbPartition::Week: unit = "WEEK"; break;
+        case QuestDbPartition::Month: unit = "MONTH"; break;
+        case QuestDbPartition::Year: unit = "YEAR"; break;
+        }
+        out << "\"partition\":";
+        value(std::string(unit));
+        key("partitionRange");
+        range(layout.partitionRange);
+      }
+      out << '}';
+    }
+    if (!d.cnosDbTags.empty()) {
+      key("cnosDbTags");
+      out << '[';
+      for (std::size_t i = 0; i < d.cnosDbTags.size(); ++i) {
+        if (i) out << ',';
+        value(d.cnosDbTags[i]);
+      }
+      out << ']';
     }
     if (d.informixNoLog) {
       key("informixNoLog");

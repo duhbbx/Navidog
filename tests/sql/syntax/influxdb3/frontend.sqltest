@@ -1,0 +1,47 @@
+catalog reads <<SQL
+CREATE TABLE reads (time TIMESTAMP, host TEXT, cpu DOUBLE PRECISION);
+SQL
+case fold-ordinary-names valid catalog=reads <<SQL
+SELECT CPU FROM READS;
+SQL
+case quote-exact-case semantic-error UnknownColumn catalog=reads <<SQL
+SELECT "CPU" FROM reads;
+SQL
+case api-named-parameter valid catalog=reads <<SQL
+SELECT host FROM reads WHERE cpu > $min;
+SQL
+case datafusion-cast valid catalog=reads <<SQL
+SELECT cpu::BIGINT FROM reads;
+SQL
+case row-pagination valid catalog=reads <<SQL
+SELECT host, cpu FROM reads ORDER BY time LIMIT 5 OFFSET 0;
+SQL
+case date-bin-group-by-alias valid catalog=reads <<SQL
+SELECT date_bin(INTERVAL '30 minutes', time) AS bucket, avg(cpu) FROM reads GROUP BY bucket;
+SQL
+case date-bin-gapfill-bounds valid catalog=reads <<SQL
+SELECT date_bin_gapfill(INTERVAL '30 minutes', time) AS bucket, locf(avg(cpu)) FROM reads
+WHERE time >= TIMESTAMP '2026-12-05 01:00:00' AND time < TIMESTAMP '2026-12-05 04:00:00'
+GROUP BY bucket;
+SQL
+case gapfill-missing-bounds semantic-error InvalidQueryShape catalog=reads <<SQL
+SELECT date_bin_gapfill(INTERVAL '30 minutes', time) AS bucket, avg(cpu) FROM reads GROUP BY bucket;
+SQL
+case selector-struct-fields valid catalog=reads <<SQL
+SELECT selector_last(cpu,time)['value'] AS value_result, selector_first(cpu,time)['time'] AS time_result FROM reads;
+SQL
+case selector-structure-unknown-field semantic-error InvalidQueryShape catalog=reads <<SQL
+SELECT selector_last(cpu,time)['unknown'] FROM reads;
+SQL
+case selector-wrong-time-type semantic-error InvalidQueryShape catalog=reads <<SQL
+SELECT selector_last(cpu,cpu)['value'] FROM reads;
+SQL
+case selector-wrong-arity semantic-error RoutineArgumentCount catalog=reads <<SQL
+SELECT selector_last(cpu)['value'] FROM reads;
+SQL
+case core-create-table-unavailable unsupported <<SQL
+CREATE TABLE t (id INT);
+SQL
+case core-sql-insert-unavailable unsupported catalog=reads <<SQL
+INSERT INTO reads(cpu) VALUES (1);
+SQL

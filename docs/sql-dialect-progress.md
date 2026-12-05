@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **6,892 条用例全部通过**，本轮新增 46 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **6,938 条用例全部通过**，本轮新增 46 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -20,7 +20,8 @@
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
 | 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
-| 11 | 下一批新前端 | QuestDB、InfluxDB 3 Core SQL、CnosDB 列入待办，已开始实库语法验证。 | 实现时序采样、选择器、时间列及字段/标签绑定。 |
+| 11 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 已接入前端并对照执行。QuestDB 支持指定时间列与采样。InfluxDB 支持 SQL 查询、选择器与补点。CnosDB 支持隐式时间列、标签及字段编码。 | 补 QuestDB 的时间序列 JOIN、动态时间列和显式采样边界，InfluxDB 补点条件推导，以及 CnosDB 的数据库选项和 ALTER。 |
+| 12 | 下一批新前端 | TDengine 和 IoTDB 表模型列入待办，已开始实库对照。 | 补超级表、列角色、窗口分组、保留时间及模式路由。 |
 
 ## 待接入的 SQL 前端
 
@@ -36,7 +37,8 @@
 | 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
 | 待接入 | Access、Ignite 2／3、InterSystems IRIS／Caché | 按产品实现词法、基础查询和数据类型。 |
 | 待接入 | TDSQL、GoldenDB、GBase 8a／8s、HighGo、Vastbase、YashanDB、Cloudberry、KWDB、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
-| 待接入 | TDengine、IoTDB、CnosDB、QuestDB、InfluxDB 3 SQL、RisingWave、Materialize | 优先验证时序和流式查询的语义与 IR。 |
+| 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
+| 待接入 | TDengine、IoTDB、RisingWave、Materialize | 优先验证时序和流式查询的语义与 IR。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、Doltgres、OpenTenBase、GBase 8c、IvorySQL、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
 
 ## 当前覆盖
@@ -83,6 +85,9 @@
 | Vertica | 14 | 大小写不敏感的名称查找、类型转换、LIMIT OVER 的分组与排序、表排序和分段／复制 |
 | Teradata | 11 | 大小写不敏感的名称查找、QUALIFY、TOP WITH TIES、SET／MULTISET 与主索引名称及字段校验 |
 | Exasol | 9 | 模式与字段名称绑定、分页、分布键、分区键及分区类型验证 |
+| QuestDB | 18 | TIMESTAMP／TIMESTAMP_NS、PARTITION BY、LATEST ON、SAMPLE BY、FILL、时间列绑定和负数行数／边界式 LIMIT |
+| InfluxDB 3 Core SQL | 14 | API 具名参数、DataFusion 转换和分桶、补点缺少时间边界、选择器结构及字段绑定 |
+| CnosDB | 14 | 隐式 time、TAGS、字段类型和压缩编码、CTE 以外的普通目录绑定、INSERT 值及分桶查询 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -113,6 +118,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · 新增 QuestDB、InfluxDB 3 Core SQL 和 CnosDB。本地 IR 保存 QuestDB 的 LATEST ON 和 SAMPLE BY 子句、InfluxDB 选择器的时间及值字段，以及 CnosDB 的隐式时间列、标签和字段压缩编码。QuestDB 9.1.0、InfluxDB 3 Core 3.12.3 和 CnosDB 2.4.3（c760943）已用隔离实例对照成功与错误用例。新增 46 条回归。InfluxDB 的验收覆盖 SQL 查询接口，应用连接的执行能力仍按现有驱动支持范围。 [QuestDB SAMPLE BY](https://questdb.com/docs/query/sql/sample-by/) · [InfluxDB 选择器](https://docs.influxdata.com/influxdb3/core/reference/sql/functions/selector/) · [CnosDB DDL](https://docs.cnosdb.com/en/docs/2.4.x/reference/sql/ddl/)
 
 - 2026-12-05 · 新增 Informix、Vertica、Teradata、Exasol 本地前端。统一模型保留了 Informix 分页的计数和偏移、Vertica 分区限行的分组及排序、Teradata 主索引和主键的区别，以及 Exasol 的分布和分区键。新增 46 条本地回归。四种产品仍需服务端验收。 [Informix 分页](https://www.ibm.com/docs/en/informix-servers/14.10.0?topic=clause-restricting-return-values-skip-limit-first-options) · [Vertica LIMIT](https://docs.vertica.com/24.2.x/en/sql-reference/statements/select/limit-clause/) · [Teradata 主索引](https://docs.teradata.com/r/Lake-Working-with-SQL/SQL-Commands/SQL-Data-Definition-Language/Table-Statements/CREATE-TABLE-and-CREATE-TABLE-AS/CREATE-TABLE-Index-Definition-Clause/PRIMARY-KEY-and-UNIQUE-Constraints-or-Primary-Indexes?contentId=Z5ZehAA2s8PqvopByD1wMA) · [Exasol CREATE TABLE](https://docs.exasol.com/db/latest/sql/create_table.htm)
 

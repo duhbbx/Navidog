@@ -42,7 +42,10 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::Informix, "informix", makeParser<InformixParser>},
     {Dialect::Vertica, "vertica", makeParser<VerticaParser>},
     {Dialect::Teradata, "teradata", makeParser<TeradataParser>},
-    {Dialect::Exasol, "exasol", makeParser<ExasolParser>}
+    {Dialect::Exasol, "exasol", makeParser<ExasolParser>},
+    {Dialect::QuestDb, "questdb", makeParser<QuestDbParser>},
+    {Dialect::InfluxDb3, "influxdb3", makeParser<InfluxDb3Parser>},
+    {Dialect::CnosDb, "cnosdb", makeParser<CnosDbParser>}
 };
 
 struct NamedProfile {

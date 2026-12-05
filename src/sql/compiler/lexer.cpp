@@ -135,6 +135,13 @@ public:
           emit(TokenKind::Comment, start);
         continue;
       }
+      if (s[i] == '$' && (c.dialect == Dialect::InfluxDb3 || c.dialect == Dialect::QuestDb) &&
+          i + 1 < s.size() && (digit(s[i + 1]) || (c.dialect == Dialect::InfluxDb3 && alpha(s[i + 1])))) {
+        ++i;
+        while (i < s.size() && (alpha(s[i]) || digit(s[i]))) ++i;
+        emit(TokenKind::Parameter, start);
+        continue;
+      }
       if (s[i] == '$' && (pg || ((snowflake || databend) && s.compare(i, 2, "$$") == 0))) {
         if (i + 1 < s.size() && digit(s[i + 1])) {
           i += 2;
@@ -396,6 +403,12 @@ public:
           }
         }
         if (i < s.size() && alpha(s[i])) {
+          if (c.dialect == Dialect::QuestDb && std::string_view(s).substr(start, i - start)
+                                                  .find_first_not_of("0123456789") == std::string_view::npos) {
+            while (i < s.size() && word(s[i])) ++i;
+            emit(TokenKind::Duration, start);
+            continue;
+          }
           error(start, "unsupported numeric literal suffix");
           continue;
         }
@@ -465,7 +478,8 @@ public:
       }
       if (combined)
         continue;
-      if ((oracle && s[i] == '@') || ((pg || google || spark || snowflake || c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird) &&
+      if ((oracle && s[i] == '@') || ((pg || google || spark || snowflake || isDataFusionSql(c.dialect) ||
+          c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird) &&
           (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {

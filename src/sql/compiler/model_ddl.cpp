@@ -195,6 +195,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.type = type(col.type);
     out.nullable = col.nullable;
     out.visibility = col.visibility;
+    out.cnosDbCodec = col.cnosDbCodec;
     out.nullabilityOrigin=col.nullabilityOrigin;
     out.defaultValue = id(col.defaultValue);
     out.defaultParenthesized = col.defaultParenthesized;
@@ -250,8 +251,28 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.columns.push_back(name(n));
   for (const auto &n : in.includeColumns)
     out.includeColumns.push_back(name(n));
+  if (c.dialect == Dialect::CnosDb && in.object == ObjectKind::Table && !in.definitions.empty()) {
+    // The storage engine exposes the implicit time column before tags and fields.
+    auto &time = out.definitions.emplace_back();
+    time.name = "time";
+    time.type.name = {"TIMESTAMP"};
+    time.nullable = false;
+    for (const auto &tag : in.cnosDbTags) {
+      out.cnosDbTags.push_back(name(tag));
+      auto &column = out.definitions.emplace_back();
+      column.name = out.cnosDbTags.back();
+      column.type.name = {"STRING"};
+      column.origin = tag.range;
+    }
+  }
   for (const auto &col : in.definitions)
     out.definitions.push_back(column(col));
+  if (in.questDbTable) {
+    auto &layout = out.questDbTable.emplace();
+    if (in.questDbTable->timestamp) layout.timestamp = name(*in.questDbTable->timestamp);
+    layout.partition = in.questDbTable->partition;
+    layout.partitionRange = in.questDbTable->partitionRange;
+  }
   for (const auto &k : in.constraints)
     out.constraints.push_back(constraint(k));
   const auto lowerSpecialIndex = [&](const auto &index) -> std::optional<BasicMySqlSpecialIndex<std::string>> {

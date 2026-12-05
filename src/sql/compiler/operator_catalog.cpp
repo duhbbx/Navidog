@@ -22,7 +22,8 @@ constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
     mask(Dialect::Impala)|mask(Dialect::Dremio)|mask(Dialect::Databend),
  KY=mask(Dialect::Kylin), HA=mask(Dialect::SapHana), PH=mask(Dialect::Phoenix),
  IFX=mask(Dialect::Informix), VE=mask(Dialect::Vertica), TD=mask(Dialect::Teradata), EX=mask(Dialect::Exasol),
- MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH|IFX|VE|TD|EX;
+ QU=mask(Dialect::QuestDb), INF=mask(Dialect::InfluxDb3), CN=mask(Dialect::CnosDb),
+ MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH|IFX|VE|TD|EX|QU|INF|CN;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
   SqlType type;
@@ -114,7 +115,8 @@ const std::unordered_map<std::string, Entries> &registry() {
     };
     const auto agg=RoutineKind::Aggregate, scalar=RoutineKind::Scalar, win=RoutineKind::Window;
     add("GROUPING",scalar,PG|ORA|SS|MY|KY,1,64,ValueType::Integer,false,false,false);
-    add("COUNT",agg,ALL|DB2|FB|TR,1,1,ValueType::Integer);
+    add("COUNT",agg,(ALL & ~QU)|DB2|FB|TR,1,1,ValueType::Integer);
+    add("COUNT",agg,QU,0,1,ValueType::Integer);
     add("COUNT_BIG",agg,SS|DB2,1,1,ValueType::Integer);
     add("TIDB_VERSION",scalar,TI,0,0,ValueType::String,false,false,false);
     add("H2VERSION",scalar,H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
@@ -224,6 +226,12 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("TO_NVARCHAR",scalar,HA,1,2,ValueType::String);
     add("REGEXP_SUBSTR",scalar,PH,2,3,ValueType::String);
     add("HASH",scalar,VE,1,many,ValueType::Integer);
+    add("DATE_BIN",scalar,INF|CN,2,3);
+    add("DATE_BIN_GAPFILL",scalar,INF,2,3);
+    add("LOCF",scalar,INF,1,1,ValueType::Unknown,true);
+    add("INTERPOLATE",scalar,INF,1,1,ValueType::Unknown,true);
+    for (auto name : {"SELECTOR_FIRST", "SELECTOR_LAST", "SELECTOR_MIN", "SELECTOR_MAX"})
+      add(name,agg,INF,2,2);
     add("YEARWEEK",scalar,MY,1,2,ValueType::Integer);
     for (auto name : {"CEIL", "CEILING", "FLOOR", "TIME_TO_SEC"}) add(name,scalar,MY,1,1);
     add("MOD",scalar,MY|ORA,2,2);

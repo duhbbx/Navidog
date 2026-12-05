@@ -41,7 +41,10 @@ enum class Dialect {
   Informix,
   Vertica,
   Teradata,
-  Exasol
+  Exasol,
+  QuestDb,
+  InfluxDb3,
+  CnosDb
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
@@ -132,12 +135,16 @@ constexpr bool isMppSql(Dialect dialect) {
   return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::Exasol;
 }
 constexpr bool caseInsensitiveIdentifiers(Dialect dialect) {
-  return dialect == Dialect::Vertica || dialect == Dialect::Teradata;
+  return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::QuestDb;
+}
+constexpr bool isDataFusionSql(Dialect dialect) {
+  return dialect == Dialect::CnosDb || dialect == Dialect::InfluxDb3;
 }
 constexpr bool analysisOnlyProfile(DialectProfile profile) {
   return isWarehouseSql(profile.dialect) || isLakehouseSql(profile.dialect) || profile.dialect == Dialect::Snowflake ||
          profile.dialect == Dialect::Kylin || profile.dialect == Dialect::SapHana || profile.dialect == Dialect::Phoenix ||
          profile.dialect == Dialect::Informix || isMppSql(profile.dialect) ||
+         profile.dialect == Dialect::QuestDb || isDataFusionSql(profile.dialect) ||
          profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -268,7 +275,8 @@ enum class TokenKind {
   End,
   Variable,
   Window,
-  AggregateFilter // operands: [aggregate call, boolean predicate].
+  AggregateFilter, // operands: [aggregate call, boolean predicate].
+  Duration
 };
 struct Token {
   TokenKind kind;
@@ -889,6 +897,25 @@ struct GroupedRowLimit {
   SourceRange origin;
 };
 enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection };
+struct QuestDbLatest {
+  ExprId timestamp = 0;
+  std::vector<ExprId> keys;
+  SourceRange origin;
+};
+enum class QuestDbFillKind { None, Null, Previous, Linear, Value };
+enum class QuestDbSampleAlignment { Calendar, FirstObservation };
+struct QuestDbFill {
+  QuestDbFillKind kind;
+  ExprId value;
+  SourceRange origin;
+};
+struct QuestDbSample {
+  std::uint64_t amount = 1;
+  char unit = 0;
+  std::optional<QuestDbSampleAlignment> alignment;
+  std::vector<QuestDbFill> fill;
+  SourceRange origin;
+};
 struct RowNumberRange {
   ExprId first = 0, last = 0;
   SourceRange origin;
@@ -2484,6 +2511,7 @@ struct PgForeignOption {
   SourceRange origin;
 };
 struct ColumnVisibility { bool visible; SourceRange origin; };
+struct CodecOption { std::string name; SourceRange origin; };
 template <class Name, class Qualified> struct BasicColumnSpec {
   Name name;
   BasicTypeSpec<Qualified> type;
@@ -2500,6 +2528,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   SourceRange origin;
   SourceRange nullabilityOrigin;
   std::optional<ColumnVisibility> visibility = {};
+  std::optional<CodecOption> cnosDbCodec;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
@@ -3306,6 +3335,12 @@ struct PhoenixTableLayout {
   std::vector<ExprId> splitPoints;
   SourceRange origin;
 };
+enum class QuestDbPartition { None, Hour, Day, Week, Month, Year };
+template <class Name> struct BasicQuestDbTable {
+  std::optional<Name> timestamp;
+  std::optional<QuestDbPartition> partition;
+  SourceRange partitionRange;
+};
 enum class TeradataPrimaryIndex { None, NonUnique, Unique };
 template <class Name> struct BasicMppTableLayout {
   std::vector<Name> distributionColumns, partitionColumns, sortColumns;
@@ -3317,6 +3352,8 @@ template <class Name> struct BasicMppTableLayout {
 };
 template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicMppTableLayout<Name>> mppLayout;
+  std::optional<BasicQuestDbTable<Name>> questDbTable;
+  std::vector<Name> cnosDbTags;
   std::optional<bool> teradataMultiset;
   std::optional<SourceRange> informixNoLog;
   std::optional<HanaTableStorage> hanaStorage;
@@ -3621,6 +3658,8 @@ struct Statement {
   std::vector<TableSource> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   std::optional<GroupedRowLimit> limitBy;
+  std::optional<QuestDbLatest> questDbLatest;
+  std::optional<QuestDbSample> questDbSample;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   std::vector<ExprId> groupBy;
@@ -3744,6 +3783,8 @@ struct TableDefinition {
   bool kindKnown = true;
   // A disengaged value denotes unknown metadata. Kind None proves absence.
   std::optional<DamengGeneratedColumn> damengGeneratedColumn = {};
+  // Disengaged means unknown. An empty string means no designated timestamp.
+  std::optional<std::string> questDbTimestamp;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -4363,6 +4404,8 @@ struct ModelStatement {
   std::vector<ModelTable> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   std::optional<GroupedRowLimit> limitBy;
+  std::optional<QuestDbLatest> questDbLatest;
+  std::optional<QuestDbSample> questDbSample;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   bool groupingSetMultiplicityResolved = false;

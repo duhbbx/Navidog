@@ -1,0 +1,60 @@
+catalog trades <<SQL
+CREATE TABLE trades (code SYMBOL, value DOUBLE, ts TIMESTAMP, other TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY;
+SQL
+catalog plain <<SQL
+CREATE TABLE plain (code SYMBOL, ts TIMESTAMP);
+SQL
+case designated-timestamp-table valid <<SQL
+CREATE TABLE trades (code SYMBOL, value DOUBLE, ts TIMESTAMP) TIMESTAMP(ts) PARTITION BY DAY;
+SQL
+case designated-timestamp-nanosecond valid <<SQL
+CREATE TABLE trades_ns (code SYMBOL, ts TIMESTAMP_NS) TIMESTAMP(ts) PARTITION BY DAY;
+SQL
+case designated-timestamp-missing semantic-error UnknownColumn <<SQL
+CREATE TABLE trades (code SYMBOL, ts TIMESTAMP) TIMESTAMP(missing) PARTITION BY DAY;
+SQL
+case designated-timestamp-invalid-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE trades (code SYMBOL, ts LONG) TIMESTAMP(ts) PARTITION BY DAY;
+SQL
+case partition-requires-timestamp semantic-error InvalidQueryShape <<SQL
+CREATE TABLE trades (ts TIMESTAMP) PARTITION BY NONE;
+SQL
+case latest-by-key valid catalog=trades <<SQL
+SELECT CODE, value FROM trades LATEST ON TS PARTITION BY CODE;
+SQL
+case latest-key-missing semantic-error UnknownColumn catalog=trades <<SQL
+SELECT value FROM trades LATEST ON ts PARTITION BY missing;
+SQL
+case latest-valid-but-not-designated-timestamp semantic-error InvalidQueryShape catalog=trades <<SQL
+SELECT code FROM trades LATEST ON other PARTITION BY code;
+SQL
+case latest-non-time-field semantic-error InvalidQueryShape catalog=trades <<SQL
+SELECT code FROM trades LATEST ON code PARTITION BY code;
+SQL
+case latest-without-designated-timestamp semantic-error InvalidQueryShape catalog=plain <<SQL
+SELECT code FROM plain LATEST ON ts PARTITION BY code;
+SQL
+case sample-with-fill valid catalog=trades <<SQL
+SELECT ts, avg(value) FROM trades SAMPLE BY 1h FILL(PREV) ALIGN TO CALENDAR;
+SQL
+case sample-implicit-count valid catalog=trades <<SQL
+SELECT ts, count() AS c FROM trades SAMPLE BY h;
+SQL
+case sample-mixed-projection valid catalog=trades <<SQL
+SELECT ts, code, avg(value)+length(code) FROM trades SAMPLE BY 1h;
+SQL
+case sample-unit-must-touch-count syntax-error catalog=trades <<SQL
+SELECT ts, avg(value) FROM trades SAMPLE BY 1 h;
+SQL
+case sample-unit-is-case-sensitive syntax-error catalog=trades <<SQL
+SELECT ts, avg(value) FROM trades SAMPLE BY 1H;
+SQL
+case sample-without-aggregate semantic-error InvalidQueryShape catalog=trades <<SQL
+SELECT ts, code FROM trades SAMPLE BY 1h;
+SQL
+case newest-row-limit valid catalog=trades <<SQL
+SELECT code FROM trades LIMIT -1;
+SQL
+case half-open-row-range valid catalog=trades <<SQL
+SELECT code FROM trades LIMIT 5, 10;
+SQL

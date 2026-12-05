@@ -18,6 +18,9 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
     if (kind == DatabaseKind::Vertica) return sql::Dialect::Vertica;
     if (kind == DatabaseKind::Teradata) return sql::Dialect::Teradata;
     if (kind == DatabaseKind::Exasol) return sql::Dialect::Exasol;
+    if (kind == DatabaseKind::QuestDb) return sql::Dialect::QuestDb;
+    if (kind == DatabaseKind::InfluxDb3) return sql::Dialect::InfluxDb3;
+    if (kind == DatabaseKind::CnosDb) return sql::Dialect::CnosDb;
     if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)
         return sql::Dialect::MySQL;
     if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby)
@@ -37,7 +40,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
         kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j)
         return sql::Dialect::MySQL;
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres || isStreamingSql(kind) ||
-        kind == DatabaseKind::SpannerPostgres || isCqlFamily(kind) || kind == DatabaseKind::CnosDb ||
+        kind == DatabaseKind::SpannerPostgres || isCqlFamily(kind) ||
         kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 ||
         kind == DatabaseKind::H2Legacy || kind == DatabaseKind::Redshift || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;

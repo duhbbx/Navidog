@@ -586,6 +586,7 @@ protected:
   void tableOptions(DdlSyntax &);
   virtual void tableStorePrefix(DdlSyntax &) {}
   virtual bool customTableElement(DdlSyntax &) { return false; }
+  virtual bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customTableOption(DdlSyntax &) { return false; }
   virtual std::optional<NativeUpsertMode> nativeUpsertMode() const { return {}; }
   virtual void nativeUpsertTail(Statement &) {}

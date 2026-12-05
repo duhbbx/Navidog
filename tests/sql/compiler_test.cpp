@@ -301,6 +301,44 @@ void mppAndInformixFrontends() {
   CHECK(keys.distributionColumns == std::vector<std::string>{"SHARD"});
   CHECK(keys.partitionColumns == std::vector<std::string>{"DAY_ID"});
 }
+void timeSeriesSqlFrontends() {
+  const auto quest = compile(Dialect::QuestDb, "CREATE TABLE ticks (code SYMBOL, ts TIMESTAMP_NS, v DOUBLE) "
+      "TIMESTAMP(ts) PARTITION BY DAY; SELECT ts, AVG(v) FROM ticks SAMPLE BY 5m FILL(0) ALIGN TO CALENDAR;");
+  success(*quest);
+  const auto &storage = *quest->model.at(0).ddl->questDbTable;
+  CHECK(storage.partition == QuestDbPartition::Day && storage.timestamp == "ts");
+  const auto &query = quest->model.at(1);
+  const auto &sample = *query.questDbSample;
+  CHECK(sample.amount == 5 && sample.unit == 'm' && sample.alignment == QuestDbSampleAlignment::Calendar);
+  CHECK(sample.fill.size() == 1 && sample.fill.front().kind == QuestDbFillKind::Value);
+  CHECK(query.expressions.at(sample.fill.front().value).value == "0");
+  CHECK(quest->source.slice(sample.origin) == "SAMPLE BY 5m FILL(0) ALIGN TO CALENDAR");
+  CHECK(dumpAST(*quest).find("\"questDbSample\":") != std::string::npos);
+
+  const auto influx = compile(Dialect::InfluxDb3,
+      "SELECT selector_last(CAST(4 AS BIGINT), TIMESTAMP '2026-01-01 00:00:00')['value'], $measure;");
+  success(*influx);
+  const auto &selected = projection(*influx);
+  CHECK(selected.kind == ExprKind::Subscript);
+  const auto &valueType = influx->model.types.get(selected.sqlType);
+  CHECK(valueType.family == TypeFamily::Integer && valueType.bits == 64);
+  const auto &row = influx->model.at(0).expressions.at(selected.operands.front());
+  const auto &rowType = influx->model.types.get(row.sqlType);
+  CHECK((rowType.structured && rowType.structured->names == std::vector<std::string>{"time", "value"}));
+  CHECK(projection(*influx, 1).kind == ExprKind::Parameter && projection(*influx, 1).value == "$measure");
+
+  const auto cnos = compile(Dialect::CnosDb,
+      "CREATE TABLE sensors (count_id BIGINT UNSIGNED CODEC(DELTA), TAGS(station)); "
+      "SELECT time, station, count_id FROM sensors;");
+  success(*cnos);
+  const auto &ddl = *cnos->model.at(0).ddl;
+  CHECK(ddl.cnosDbTags == std::vector<std::string>{"station"});
+  CHECK(ddl.definitions.size() == 3 && ddl.definitions.front().name == "time");
+  CHECK(ddl.definitions.back().cnosDbCodec && ddl.definitions.back().cnosDbCodec->name == "DELTA");
+  const auto &read = cnos->model.at(1);
+  CHECK(cnos->model.types.get(read.expressions.at(read.projections.back().expression).sqlType).unsignedInteger == true);
+  CHECK(dumpModel(*cnos).find("\"cnosDbTags\":[\"station\"]") != std::string::npos);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9641,6 +9679,7 @@ int main() {
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},
       {"Kylin, SAP HANA and Phoenix preserve pagination, mutations and storage in IR", enterpriseSqlFrontends},
       {"Informix, Vertica, Teradata and Exasol preserve pagination and tables in IR", mppAndInformixFrontends},
+      {"QuestDB, InfluxDB 3 and CnosDB preserve time and schema semantics in IR", timeSeriesSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

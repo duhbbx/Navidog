@@ -3384,6 +3384,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         table.complete = table.arityKnown = false;
     } else if (q.source)
       table = d->output(program, q.source);
+    if (d->dialect == Dialect::QuestDb && ddl.object == ObjectKind::Table)
+      table.questDbTimestamp = ddl.questDbTable ? ddl.questDbTable->timestamp.value_or("") : std::string{};
     if (!ddl.definitions.empty()) {
       table.columns.clear();
       table.complete = table.arityKnown = true;

@@ -238,8 +238,8 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     fail("MySQL ENUM and SET do not accept numeric type modifiers");
   for (auto word : {"UNSIGNED", "ZEROFILL"})
     if (eat(word)) {
-      if (!ddlGrammar().mysql)
-        fail("MySQL numeric type modifier in another dialect");
+      if (!ddlGrammar().mysql && !(context_.dialect == Dialect::CnosDb && std::string_view(word) == "UNSIGNED"))
+        fail("numeric type modifier is unavailable in this dialect");
       type.modifiers.push_back(word);
     }
   if (context_.dialect == Dialect::Firebird && eat("[")) {
@@ -904,6 +904,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       if (current().kind != TokenKind::String)
         fail("column COMMENT requires a string literal");
       col.comment = take().value;
+    } else if (customColumnOption(col)) {
+      // The dialect stored the option on the column definition.
     } else if (constraintStart())
       col.constraints.push_back(constraintSpec(col.name));
     else

@@ -342,7 +342,7 @@ public:
     if (q.kind != StatementKind::Select || q.setOperation ||
         (c.dialect != Dialect::PostgreSQL && c.dialect != Dialect::Oracle &&
          c.dialect != Dialect::SQLServer && c.dialect != Dialect::SQLite &&
-         c.dialect != Dialect::Db2 &&
+         c.dialect != Dialect::Db2 && !q.questDbSample &&
          (c.dialect != Dialect::H2 || q.rowLocks.empty())))
       return;
     distinctOrder();
@@ -386,6 +386,18 @@ public:
         c.report(DiagnosticCode::InvalidQueryShape, expression(q.having).origin,
                  "SQLite HAVING requires an aggregate/grouped query");
       return;
+    }
+    if (q.questDbSample) {
+      const bool possibleAggregate = features->aggregate ||
+          std::any_of(q.expressions.begin(), q.expressions.end(), [&](const auto &value) {
+            return value.kind == ExprKind::Call && !knownScalar(value);
+          });
+      if (!possibleAggregate)
+        c.report(DiagnosticCode::InvalidQueryShape, q.questDbSample->origin,
+                 "QuestDB SAMPLE BY requires an aggregate in the SELECT list");
+      // SAMPLE BY supplies a time bucket and implicitly groups unaggregated
+      // projection expressions, including terms inside a mixed projection.
+      if (q.groupBy.empty() && q.groupingSets.empty()) return;
     }
     if (q.groupBy.empty() && q.groupingSets.empty() && (!q.groupByAll || q.oracleGroupingKeysResolved) &&
         !q.having && !features->aggregate)
