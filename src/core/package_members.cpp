@@ -450,14 +450,66 @@ SourceDefinition readIvorySqlMember(Database& db, const ConnectionProfile& profi
     return definition;
 }
 
+CatalogResult openGaussMembers(Database& db,const CatalogNode& node,const Cancellation& cancel) {
+    CatalogResult result;
+    const auto members=run(db,"SELECT p.oid::text,p.proname,p.prokind::text,pg_get_function_identity_arguments(p.oid),"
+        "pg_catalog.current_database(),k.oid::text FROM pg_catalog.gs_package k "
+        "JOIN pg_catalog.pg_namespace n ON n.oid=k.pkgnamespace "
+        "JOIN pg_catalog.pg_proc p ON p.propackageid=k.oid AND p.pronamespace=k.pkgnamespace "
+        "WHERE n.nspname=? AND k.pkgname=? AND NOT p.proisprivate AND p.prokind IN ('f','p') ORDER BY p.proname,p.oid",
+        cancel,1000,{node.schema,packageName(node)});
+    for (const auto& row:members.rows) {
+        auto member=node;
+        member.database=row.value(4).toString();
+        if ((!node.database.isEmpty() && member.database!=node.database) ||
+            !row.value(0).toUInt() || !row.value(5).toUInt()) fail("包成员身份发生变化，请刷新。");
+        member.kind=row.value(2).toString()=="p" ? "procedure" : "function";
+        member.name=member.object=row.value(1).toString();
+        member.key=row.value(0).toString();
+        member.detail=row.value(3).toString();
+        member.tableProperties["packageName"]=packageName(node);
+        member.tableProperties["openGaussPackageOid"]=row.value(5).toString();
+        member.expandable=true;
+        result.nodes << std::move(member);
+    }
+    return result;
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || usesSchemaOnlyJdbc(k);}
+
+SourceDefinition readOpenGaussMember(Database& db,const ConnectionProfile& profile,const CatalogNode& node,
+                                     const Cancellation& cancel) {
+    const auto members=openGaussMembers(db,node,cancel);
+    const auto selected=std::find_if(members.nodes.cbegin(),members.nodes.cend(),[&](const auto& item) {
+        return node.key==item.key && node.kind==item.kind && node.object==item.object &&
+            node.detail==item.detail && node.tableProperties.value("openGaussPackageOid")==item.tableProperties.value("openGaussPackageOid");
+    });
+    if (selected==members.nodes.cend()) fail("公开包成员已被修改，请刷新目录。");
+    const auto specification=publicPackageSpecification(db,profile,node,cancel);
+    SourceDefinition definition;
+    try {
+        definition=readPackageDefinition(db,profile,packageMemberBody(node),cancel);
+    } catch (const std::exception&) {
+        if (cancel->load()) throw;
+        definition.sql=specification.sql;
+        definition.creationContext["readOnlyDefinition"]=true;
+        definition.creationContext["readOnlyReason"]="包体源码不可见。此处显示公开规范。";
+    }
+    definition.node=*selected;
+    definition.exists=true;
+    definition.creationContext["memberSpecHash"]=QString::fromLatin1(
+        QCryptographicHash::hash(specification.sql.toUtf8(),QCryptographicHash::Sha256).toHex());
+    readPostgresRoutineCall(db,profile,definition,cancel);
+    return definition;
+}
+
+}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || k==K::OpenGauss || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
         if(!supportsPackageMembers(p.driver))return out;
         if(n.kind=="parameters"){auto member=n;member.kind=n.tableProperties.value("routineKind").toString();out.nodes=readPackageMember(db,p,member,c).parameters;return out;}
         if(isPackageMember(n)){auto folder=n;folder.kind="parameters";folder.name="参数";folder.tableProperties["routineKind"]=n.kind;out.nodes<<folder;return out;}
+        if (p.driver==K::OpenGauss) return openGaussMembers(db,n,c);
         if (p.driver==K::IvorySql) {
             for (const auto& member:ivorySqlMembers(db,n,c)) out.nodes << member.node;
             return out;
@@ -481,6 +533,7 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
 SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     if(!supportsPackageMembers(p.driver) || !isPackageMember(n))fail("此数据库未提供独立包成员目录");
     if (p.driver==K::IvorySql) return readIvorySqlMember(db,p,n,c);
+    if (p.driver==K::OpenGauss) return readOpenGaussMember(db,p,n,c);
     if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres) {
         const auto specification = publicPackageSpecification(db, p, n, c);
         const auto declarations = publicPackageMembers(specification,p.driver);
@@ -558,11 +611,11 @@ SourceDesignResult applyPackageMember(const ConnectionProfile& p,const SourceDef
         if(!supportsPackageMembers(p.driver) || !isPackageMember(n) || n.kind!=before.node.kind || n.object!=before.node.object || n.schema!=before.node.schema || n.database!=before.node.database || n.key!=before.node.key || packageName(n)!=packageName(before.node))fail("不能改变包成员身份，请重新读取");
         if(p.readOnly || p.http.enabled)fail("保存包成员需要可写直连或 SSH 会话");
         auto connection=scopeDatabase(p,n);
-        if (p.driver==K::PolarDbPostgres) connection.advanced.initialSql.clear();
+        if (p.driver==K::PolarDbPostgres || p.driver==K::OpenGauss) connection.advanced.initialSql.clear();
         auto db=connectDatabase(connection);const auto fresh=readPackageMember(*db,connection,n,c);
         if(fresh.creationContext["memberSpecHash"]!=before.creationContext["memberSpecHash"])fail("包规范已变化，请重新读取后保存包体");
         auto baseline=before;baseline.node=packageMemberBody(n);baseline.creationContext.remove("memberSpecHash");baseline.creationContext.remove("selectable");baseline.creationContext.remove("goldenDbMemberOverloaded");
-        for (const auto& field:{"pgCallOverloaded","pgCallUnavailable","polarMemberOid","polarMemberNamedCall","ivoryCallIdentifiers"})
+        for (const auto& field:{"pgCallOverloaded","pgCallUnavailable","polarMemberOid","polarMemberNamedCall","ivoryCallIdentifiers","openGaussCall","pgRoutineLanguage"})
             baseline.creationContext.remove(field);
         out=applyPackageChanges(*db,connection,baseline,baseline.node,text,false,c);
         if(out.applied && out.refreshError.isEmpty() && usesOracleSql(p.driver)){

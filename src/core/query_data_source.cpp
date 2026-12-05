@@ -204,7 +204,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return isMySqlFamily(driver) || usesTypedPgwireValues(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
@@ -228,14 +228,16 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         }
         return verified.join('/');
     }
-    if (usesPostgresCatalogDdl(driver)) {
+    if (driver==DatabaseKind::OpenGauss || usesPostgresCatalogDdl(driver)) {
         if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
             isSystemCatalogNode(driver,node)) return {};
         const auto result = database.executeBound(
             "SELECT d.oid::text,n.oid::text,c.oid::text,pg_catalog.pg_relation_filenode(c.oid)::text,c.reltype::text "
             "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
-            "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
-            "WHERE d.datname=$1 AND n.nspname=$2 AND c.relname=$3 AND c.relkind='r' "
+            "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() " +
+            QString(driver==DatabaseKind::OpenGauss
+                ? "WHERE d.datname=? AND n.nspname=? AND c.relname=? AND c.relkind='r' "
+                : "WHERE d.datname=$1 AND n.nspname=$2 AND c.relname=$3 AND c.relkind='r' ") +
             "AND c.relpersistence IN ('p','u') AND (NOT EXISTS "
             "(SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)" +
             QString(driver == DatabaseKind::TimescaleDb ? " OR EXISTS (SELECT 1 FROM timescaledb_information.hypertables h "
@@ -505,7 +507,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
     using K = DatabaseKind;
     const auto kind = profile.driver;
     const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 ||
-        (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind) && kind != K::SQLServer && !usesTypedPgwireValues(kind));
+        (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind) && kind != K::SQLServer && !usesPostgresResultValues(kind));
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && !isMySqlFamily(kind) &&
          kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
@@ -651,7 +653,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         if (source.database.isEmpty() || source.schema.isEmpty() || source.object.isEmpty() ||
             (kind==K::IvorySql && source.schema=="sys"))
             return {};
-        if ((kind==K::SQLServer || usesTypedPgwireValues(kind)) && snapshot) {
+        if ((kind==K::SQLServer || usesPostgresResultValues(kind)) && snapshot) {
             try {
                 source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
             } catch (const std::exception&) {

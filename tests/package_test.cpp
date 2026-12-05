@@ -940,7 +940,7 @@ class PackageTest : public QObject {
                         {{123,456,"owner",true,true,false,QVariant{},QVariant{},789,
                           "PROCEDURE run(p IN NUMBER); END"}});
         };
-        validateIvorySqlPackage(db,p,n,cancellation());
+        validateStoredPgPackage(db,p,n,cancellation());
         QCOMPARE(db.actions,QVector<TransactionAction>({TransactionAction::Begin,TransactionAction::Rollback}));
         QCOMPARE(db.definitions.size(),3);
         QVERIFY(db.definitions.last().startsWith("CREATE OR REPLACE EDITIONABLE PACKAGE"));
@@ -950,7 +950,7 @@ class PackageTest : public QObject {
             if (sql.startsWith("CREATE")) result.error="stored code failed validation";
             return result;
         };
-        QVERIFY_EXCEPTION_THROWN(validateIvorySqlPackage(db,p,n,cancellation()),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(validateStoredPgPackage(db,p,n,cancellation()),std::runtime_error);
         QCOMPARE(db.actions,QVector<TransactionAction>({TransactionAction::Begin,TransactionAction::Rollback}));
     }
     void ivorySqlReadsOnlyPublicPackageSignaturesAndBindsTheSelectedTypes() {
@@ -1128,7 +1128,11 @@ class PackageTest : public QObject {
             QVERIFY(!preparePackageSql(draft, p, renamed, false).isEmpty());
             QCOMPARE(supportsPackageBodyDrop(kind),
                      kind != DatabaseKind::GBase8c);
-            QVERIFY(!supportsPackageCompile(kind));
+            QCOMPARE(supportsPackageCompile(kind), kind == DatabaseKind::OpenGauss);
+            if (kind == DatabaseKind::OpenGauss) {
+                QVERIFY(packageCompileSql(p,n).endsWith(" COMPILE SPECIFICATION"));
+                QVERIFY(packageCompileSql(p,b).endsWith(" COMPILE BODY"));
+            }
         }
     }
     void firebirdHeaderSecuritySurvivesReconstruction() {

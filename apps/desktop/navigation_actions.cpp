@@ -704,7 +704,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::CompileObject: {
       const auto label=driver==navidog::DatabaseKind::SQLServer ? QString("下次运行时重新编译") :
         navidog::isPackageMember(node) ? QString("编译所属包体") :
-        driver==navidog::DatabaseKind::IvorySql ?
+        (driver==navidog::DatabaseKind::IvorySql || driver==navidog::DatabaseKind::OpenGauss) ?
             (navidog::isPackageObject(kind) ? "验证"+navidog::catalogObjectTypeName(kind) : QString("验证定义")) :
         navidog::isPackageObject(kind) ? "编译"+navidog::catalogObjectTypeName(kind) :
         driver==navidog::DatabaseKind::PolarDbPostgres ? QString("编译或验证定义") :

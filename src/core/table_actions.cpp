@@ -1,4 +1,5 @@
 #include "navidog/ivorysql_identifiers.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/table_actions.hpp"
 #include "navidog/sqlserver_dependency_drop.hpp"
@@ -45,7 +46,7 @@ bool verifiesCopyIdentity(K kind) {
         kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::Dolt || kind==K::TdSql ||
         kind==K::GoldenDb || kind==K::CustomMySql || kind==K::YugabyteDb;
 }
-bool usesTableTransaction(K kind) { return kind == K::Firebird || copiesCatalogTable(kind); }
+bool usesTableTransaction(K kind) { return kind == K::Firebird || kind == K::OpenGauss || copiesCatalogTable(kind); }
 bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
 bool typedMySqlTableFiles(K kind) {
@@ -227,7 +228,7 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
         if (ddl.isEmpty()) fail("未读取到表定义");
         return {destination.isEmpty() ? ddl : rewriteCreate(ddl,destination,p.driver)};
     }
-    if (navidog::usesNativePostgres(p.driver) && !destination.isEmpty()) {
+    if ((navidog::usesNativePostgres(p.driver) || p.driver==K::OpenGauss) && !destination.isEmpty()) {
         QStringList statements{"CREATE TABLE " + tableQualifiedName(p,target) + " (LIKE " +
                                tableQualifiedName(p,node) + " INCLUDING ALL)"};
         if (p.driver==K::TimescaleDb) {
@@ -364,11 +365,11 @@ bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
     if (isCqlFamily(k)) return a == A::ExportCsv || a == A::Dictionary;
     if(a==A::GenerateData)
-        return k==K::SQLite || usesNativePostgres(k) || mysql(k) || typedTableData(k) || k==K::SQLServer;
+        return k==K::SQLite || k==K::OpenGauss || usesNativePostgres(k) || mysql(k) || typedTableData(k) || k==K::SQLServer;
     if(a==A::GrantPrivileges || a==A::TablePrivileges)return k!=K::SQLite;
     if(a==A::CopyData || a==A::CopyStructure)return k==K::SQLite || k==K::SQLServer || navidog::usesNativePostgres(k) || mysql(k) ||
-        copiesCatalogTable(k);
-    if(a==A::ExportSql)return k==K::SQLite || k==K::SQLServer || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
+        copiesCatalogTable(k) || k==K::OpenGauss;
+    if(a==A::ExportSql)return k==K::SQLite || k==K::OpenGauss || k==K::SQLServer || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
     if (k == K::CockroachDb && a == A::Optimize) return false;
     if (k == K::Dolt && (a == A::Check || a == A::Repair || a == A::Optimize)) return false;
     if ((k == K::TdSql || k == K::GoldenDb) && a == A::Repair) return false;
@@ -377,7 +378,7 @@ bool supportsTableAction(K k,A a) {
     if ((k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbX) && a == A::Repair) return false;
     if(a==A::Repair)return mysql(k);
     if(a==A::Check)return k==K::SQLite || mysql(k) || k==K::SQLServer;
-    if(a==A::Optimize)return k==K::SQLite || navidog::usesNativePostgres(k) || mysql(k) || k==K::SQLServer;
+    if(a==A::Optimize)return k==K::SQLite || k==K::OpenGauss || navidog::usesNativePostgres(k) || mysql(k) || k==K::SQLServer;
     return true;
 }
 QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
@@ -402,11 +403,11 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::GrantPrivileges:{
         validName(task.grantee,k);static const QSet<QString> allowed={"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};if(task.privileges.isEmpty())fail("请选择权限");for(auto priv:task.privileges)if(!allowed.contains(priv) || (k==K::PolarDbX && priv=="REFERENCES"))fail("权限类型无效");
         auto principal=mysql(k)?quoteIdentifier(task.grantee,k)+"@"+quoteIdentifier(task.granteeHost,k):quoteIdentifier(task.grantee,k);
-        return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+(navidog::usesNativePostgres(k)?" ON TABLE ":" ON ")+table+(task.revoke?" FROM ":" TO ")+principal;
+        return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+(usesPostgresCompatibleSql(k)?" ON TABLE ":" ON ")+table+(task.revoke?" FROM ":" TO ")+principal;
     }
     case A::TablePrivileges:
         if(k==K::CockroachDb)return "SHOW GRANTS ON TABLE " + table;
-        if(navidog::usesNativePostgres(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.role_table_grants WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
+        if(usesPostgresCompatibleSql(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.role_table_grants WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
         if(mysql(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.table_privileges WHERE table_schema="+literal(task.node.database,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
         if(k==K::SQLServer)return "SELECT USER_NAME(grantee_principal_id) AS grantee,permission_name,state_desc FROM sys.database_permissions WHERE class=1 AND major_id=OBJECT_ID("+literal(table,k)+") ORDER BY grantee,permission_name";
         if (usesSchemaOnlyJdbc(k))
@@ -438,7 +439,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         }
         return QString(task.action==A::Check?"CHECK TABLE ":"REPAIR TABLE ")+table+(task.option.isEmpty()?QString{}:" "+task.option);
     }
-    case A::Optimize:return mysql(k)?"OPTIMIZE TABLE "+table:navidog::usesNativePostgres(k)?"VACUUM (ANALYZE) "+table:k==K::SQLServer?"ALTER INDEX ALL ON "+table+" REBUILD":"VACUUM";
+    case A::Optimize:if(k==K::OpenGauss)return "VACUUM ANALYZE "+table;return mysql(k)?"OPTIMIZE TABLE "+table:usesPostgresCompatibleSql(k)?"VACUUM (ANALYZE) "+table:k==K::SQLServer?"ALTER INDEX ALL ON "+table+" REBUILD":"VACUUM";
     case A::CopyData:case A::CopyStructure:validName(task.targetName,k);if(task.targetName==task.node.object)fail("目标表名必须不同于原表");return {}; // Must read the original structure first.
     default:return {};
     }
@@ -466,7 +467,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.report="已保存 CockroachDB 表 SQL 脚本。";
             return out;
         }
-        if (a==A::ExportSql && (p.driver==K::YugabyteDb || (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql))) {
+        if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::OpenGauss)) {
             const auto error=exportPgwireSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
             if (!error.isEmpty()) fail(error);
             out.applied=true;
@@ -478,6 +479,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         // Generation opens an isolated session. Profile startup SQL must not
         // run outside its transaction or introduce writes while estimating.
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
+        if (p.driver==K::OpenGauss) {
+            connection=scopeDatabase(p,task.node);
+            connection.advanced.initialSql.clear();
+        }
         const bool cql = isCqlFamily(p.driver);
         const bool tiDb = p.driver == K::TiDB;
         const bool exactMySqlFiles = typedMySqlTableFiles(p.driver);
@@ -633,13 +638,30 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }else if(a==A::CopyStructure || a==A::CopyData) {
             if (copiesCatalogTable(p.driver) && queryEditTableIdentity(*db, task.node, cancel, p.driver).isEmpty())
                 fail("仅可复制普通用户表。");
-            if(p.driver==K::SQLite || (navidog::usesNativePostgres(p.driver) && p.driver!=K::YugabyteDb))begin();
+            if(p.driver==K::SQLite || p.driver==K::OpenGauss ||
+               (navidog::usesNativePostgres(p.driver) && p.driver!=K::YugabyteDb))begin();
+            if (p.driver==K::OpenGauss) {
+                run("LOCK TABLE "+tableQualifiedName(p,task.node)+" IN ACCESS SHARE MODE");
+                if (queryEditTableIdentity(*db,task.node,cancel,p.driver).isEmpty())
+                    fail("仅复制独立的普通用户表。分区或继承结构请使用 gs_dump。");
+            }
             QStringList foreignKeys;
             if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql))
                 run("LOCK TABLE ONLY "+tableQualifiedName(p,task.node)+" IN ACCESS SHARE MODE");
             const auto scripts=(p.driver==K::YugabyteDb || (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql))
                 ? pgwireCopyDefinition(*db,p,task.node,destination,cancel,foreignKeys)
                 : definition(*db,p,task.node,cancel,task.targetName);
+            if (p.driver==K::OpenGauss) {
+                auto structure=readTableDefinition(*db,p,task.node,cancel);
+                structure.node=destination;
+                structure.objects.erase(std::remove_if(structure.objects.begin(),structure.objects.end(),[](const auto& object) {
+                    return object.kind!=TableObjectKind::ForeignKey;
+                }),structure.objects.end());
+                for (auto& object:structure.objects)
+                    if (object.referenceTable==task.node.object && (object.referenceSchema.isEmpty() ||
+                        object.referenceSchema==task.node.schema)) object.referenceTable=destination.object;
+                foreignKeys=tableObjectCreates(p,{},structure);
+            }
             for (const auto& ddl : scripts) {
                 if (!transaction) irreversibleStarted = true;
                 run(ddl);
@@ -668,6 +690,26 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 }else for(const auto& c:schema.columns)if(c.protectedReason.isEmpty() && c.generatedExpression.isEmpty())columns<<quoteIdentifier(c.name,p.driver);
                 if(columns.isEmpty())fail("未读取到可复制字段");
                 auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+(navidog::usesNativePostgres(p.driver) && p.driver!=K::CockroachDb?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
+                if (p.driver==K::OpenGauss && out.rows>0) {
+                    const auto sequences=run("SELECT a.attname,n.nspname,c.relname FROM pg_depend d "
+                        "JOIN pg_class c ON c.oid=d.objid JOIN pg_namespace n ON n.oid=c.relnamespace "
+                        "JOIN pg_attribute a ON a.attrelid=d.refobjid AND a.attnum=d.refobjsubid "
+                        "WHERE d.classid='pg_class'::regclass AND d.refclassid='pg_class'::regclass "
+                        "AND d.deptype IN ('a','i') AND c.relkind IN ('S','s','L','z','Z') "
+                        "AND d.refobjid="+literal(tableQualifiedName(p,destination),p.driver)+"::regclass");
+                    for (const auto& row:sequences.rows) {
+                        const auto column=quoteIdentifier(row.value(0).toString(),p.driver);
+                        const auto sequence=quoteIdentifier(row.value(1).toString(),p.driver)+'.'+
+                            quoteIdentifier(row.value(2).toString(),p.driver);
+                        const auto info=run("SELECT increment_by FROM "+sequence);
+                        if (info.rows.size()!=1 || !info.rows.front().value(0).toLongLong())
+                            fail("无法读取复制表的序列步长。");
+                        const auto aggregate=info.rows.front().value(0).toLongLong()>0 ? "MAX" : "MIN";
+                        run("SELECT setval("+literal(sequence,p.driver)+"::regclass, "+aggregate+
+                            "("+column+"), true) FROM "+tableQualifiedName(p,destination)+
+                            " HAVING COUNT("+column+")>0");
+                    }
+                }
                 if(navidog::usesNativePostgres(p.driver) && out.rows>0) {
                     auto identity=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(destination.schema,p.driver)+" AND table_name="+literal(destination.object,p.driver)+" AND is_identity='YES'");
                     for(auto row:identity.rows){auto column=row[0].toString();auto seq="pg_get_serial_sequence("+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(destination) : tableQualifiedName(p,destination),p.driver)+", "+literal(column,p.driver)+")";run("SELECT setval("+seq+", (SELECT CASE WHEN (SELECT seqincrement FROM pg_sequence WHERE seqrelid=("+seq+")::regclass)>0 THEN MAX("+quoteIdentifier(column,p.driver)+") ELSE MIN("+quoteIdentifier(column,p.driver)+") END FROM "+tableQualifiedName(p,destination)+"), true)");}
@@ -838,7 +880,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if(file.peek(3)==QByteArray::fromHex("efbbbf"))file.read(3);QVector<CsvField> row;if(!csvRow(file,row,cancel))fail("CSV 文件为空");
             const bool sqlServerImport = p.driver == K::SQLServer;
             const bool typedPgwireImport=(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql);
-            const bool typed = typedTableData(p.driver) || sqlServerImport || typedPgwireImport;
+            const bool typed = typedTableData(p.driver) || sqlServerImport || typedPgwireImport || p.driver==K::OpenGauss;
             const bool bound = nativeCsv(p.driver) || typed || exactMySqlFiles;
             if (p.driver == K::Oracle) {
                 run("ALTER SESSION SET NLS_CALENDAR='GREGORIAN'");

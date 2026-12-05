@@ -484,7 +484,7 @@ class SequenceTest final : public QObject {
         QVERIFY(d.creationContext["maxValueOnly"].toBool());
         QVERIFY(sequenceEditSql(d).contains("MAXVALUE"));
         QVERIFY(!sequenceEditSql(d).contains("INCREMENT"));
-        QVERIFY(!supportsSequenceRename(p.driver));
+        QVERIFY(supportsSequenceRename(p.driver));
         db.version = "openGauss 7.0.0";
         d = readSequenceDefinition(db, p, node(), cancellation());
         QVERIFY(!d.creationContext["maxValueOnly"].toBool());

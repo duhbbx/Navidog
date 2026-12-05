@@ -221,7 +221,7 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         return "DROP KEYSPACE " + quoteIdentifier(name, profile.driver) + ";";
     }
     identifier(name,profile.driver);
-    if (profile.driver==DatabaseKind::TimescaleDb && kind==NamespaceKind::Schema) {
+    if ((profile.driver==DatabaseKind::TimescaleDb || profile.driver==DatabaseKind::OpenGauss) && kind==NamespaceKind::Schema) {
         CatalogNode target;
         target.kind="schema";
         target.schema=name;

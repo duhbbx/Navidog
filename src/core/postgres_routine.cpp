@@ -59,6 +59,7 @@ struct Call {
 Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& arguments) {
     const auto& node = definition.node;
     const auto procedure = node.kind == "procedure";
+    const auto openGauss=definition.creationContext.value("openGaussCall").toBool();
     if (definition.creationContext.contains("pgCallUnavailable"))
         fail(definition.creationContext.value("pgCallUnavailable").toString());
     if (!definition.exists || (!procedure && node.kind != "function") ||
@@ -122,7 +123,7 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
             continue;
         }
         result.values << value;
-        bound << prefix + '$' + QString::number(result.values.size()) + cast;
+        bound << prefix + (openGauss ? QString("?") : "$" + QString::number(result.values.size())) + cast;
         preview << prefix + valueSql(value) + cast;
     }
     const auto command = (procedure ? QString("CALL ") : QString("SELECT * FROM ")) + target + '(';
@@ -134,15 +135,22 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
 
 void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, SourceDefinition& definition,
                              const Cancellation& cancel) {
-    if (!usesTypedPgwireValues(profile.driver)) return;
+    const auto openGauss=profile.driver==DatabaseKind::OpenGauss;
+    if (!usesTypedPgwireValues(profile.driver) && !openGauss) return;
     auto& node = definition.node;
     const auto id = oidText(node.key);
-    const auto identity = read(db, "SELECT pg_catalog.current_database(),n.nspname,p.proname,p.prokind,"
+    const auto readBound=[&](QString sql,int maxRows=2) {
+        if (openGauss) sql.replace("$1","?");
+        return read(db,sql,cancel,{id},maxRows);
+    };
+    const auto package=isPackageMember(node);
+    const auto identity = readBound("SELECT pg_catalog.current_database(),n.nspname,p.proname,p.prokind,"
         "l.lanname,p.pronargdefaults,EXISTS(SELECT 1 FROM pg_catalog.pg_proc q WHERE q.pronamespace=p.pronamespace "
-        "AND q.proname=p.proname AND q.oid<>p.oid),p.prosrc "
-        "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
-        "JOIN pg_catalog.pg_language l ON l.oid=p.prolang WHERE p.oid=$1::oid",
-        cancel, {id});
+        "AND q.proname=p.proname AND q.oid<>p.oid" +
+        QString(openGauss ? " AND q.propackageid=p.propackageid AND NOT q.proisprivate" : "") +
+        "),p.prosrc FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+        "JOIN pg_catalog.pg_language l ON l.oid=p.prolang WHERE p.oid=CAST($1 AS oid)" +
+        QString(openGauss ? (package ? " AND p.propackageid<>0 AND NOT p.proisprivate" : " AND p.propackageid=0") : ""));
     const auto row = identity.rows.value(0);
     const QString kind = node.kind == "procedure" ? "p" : "f";
     const auto database = targetsDatabase(profile,node);
@@ -153,19 +161,27 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
     const bool overloaded = QStringList{"t","true","1"}.contains(row.value(6).toString());
     definition.creationContext["pgCallOverloaded"] = overloaded;
     if (profile.driver == DatabaseKind::IvorySql) definition.creationContext["ivoryCallIdentifiers"] = true;
+    if (openGauss) definition.creationContext["openGaussCall"]=true;
     definition.creationContext["pgRoutineLanguage"] = row.value(4).toString();
     definition.debugSql = row.value(7).toString();
-    const auto parameters = read(db, "SELECT a.ordinality,COALESCE(p.proargnames[a.ordinality::integer],''),"
-        "COALESCE(p.proargmodes[a.ordinality::integer],'i'),pg_catalog.format_type(t.oid,NULL),"
+    const QString position=openGauss ? "p.i" : "a.ordinality::integer";
+    const QString argumentSource=openGauss
+        ? "FROM (SELECT p.*,pg_catalog.generate_series(1,COALESCE(pg_catalog.array_length(p.proallargtypes,1),p.pronargs)) i "
+          "FROM pg_catalog.pg_proc p WHERE p.oid=CAST($1 AS oid)) p "
+          "JOIN pg_catalog.pg_type t ON t.oid=CASE WHEN p.proallargtypes IS NULL THEN p.proargtypes[p.i-1] "
+          "ELSE p.proallargtypes[p.i] END "
+        : "FROM pg_catalog.pg_proc p CROSS JOIN LATERAL "
+          "pg_catalog.unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH ORDINALITY a(typ,ordinality) "
+          "JOIN pg_catalog.pg_type t ON t.oid=a.typ ";
+    const auto parameters = readBound("SELECT "+position+",COALESCE(p.proargnames["+position+"],''),"
+        "COALESCE(p.proargmodes["+position+"],'i'),pg_catalog.format_type(t.oid,NULL),"
         "CASE WHEN et.typarray=t.oid THEN en.nspname ELSE n.nspname END,"
         "CASE WHEN et.typarray=t.oid THEN et.typname ELSE t.typname END,"
-        "COALESCE(et.typarray=t.oid,false),t.typtype,p.pronargs "
-        "FROM pg_catalog.pg_proc p CROSS JOIN LATERAL "
-        "pg_catalog.unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH ORDINALITY a(typ,ordinality) "
-        "JOIN pg_catalog.pg_type t ON t.oid=a.typ JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace "
+        "COALESCE(et.typarray=t.oid,false),t.typtype,p.pronargs "+argumentSource+
+        "JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace "
         "LEFT JOIN pg_catalog.pg_type et ON et.oid=t.typelem "
-        "LEFT JOIN pg_catalog.pg_namespace en ON en.oid=et.typnamespace "
-        "WHERE p.oid=$1::oid ORDER BY a.ordinality", cancel,{id},256);
+        "LEFT JOIN pg_catalog.pg_namespace en ON en.oid=et.typnamespace "+
+        (openGauss ? QString{} : QString("WHERE p.oid=CAST($1 AS oid) "))+"ORDER BY "+position,256);
     int seenInputs = 0;
     definition.parameters.clear();
     const auto defaults = row.value(5).toInt();
@@ -194,7 +210,7 @@ QString postgresRoutineCallSql(const SourceDefinition& definition, const QHash<i
 
 QueryResult executePostgresRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
                                    const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel, bool trace) {
-    if (!usesTypedPgwireValues(profile.driver) || profile.readOnly || profile.http.enabled)
+    if ((!usesTypedPgwireValues(profile.driver) && profile.driver!=DatabaseKind::OpenGauss) || profile.readOnly || profile.http.enabled)
         fail("调用需要可写的 PostgreSQL 直连或 SSH 连接。");
     const auto call = plan(definition,args);
     auto target = scopeDatabase(profile,definition.node);
@@ -228,7 +244,7 @@ QueryResult executePostgresRoutine(const ConnectionProfile& profile, const Sourc
 }
 
 QString postgresRoutineValidationPreview(const ConnectionProfile& profile, const CatalogNode& node) {
-    if ((!usesPostgresCatalogDdl(profile.driver) && profile.driver!=DatabaseKind::YugabyteDb) || profile.readOnly || profile.http.enabled ||
+    if ((!usesPostgresCatalogDdl(profile.driver) && profile.driver!=DatabaseKind::YugabyteDb && profile.driver!=DatabaseKind::OpenGauss) || profile.readOnly || profile.http.enabled ||
         isSystemCatalogNode(engine,node) || node.schema.isEmpty() || node.object.isEmpty())
         fail("请选择可写的 PostgreSQL 用户例程。");
     if (node.kind == "trigger") return "-- 验证触发器绑定的 PostgreSQL 触发函数 " + quoted(node.schema,node.object);
@@ -239,23 +255,28 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
                              const Cancellation& cancel) {
     postgresRoutineValidationPreview(profile,node);
     const auto database = targetsDatabase(profile,node);
+    const bool openGauss=profile.driver==DatabaseKind::OpenGauss;
+    const auto lookup=[&](QString sql,const QVector<QVariant>& args) {
+        if (openGauss) sql.replace(QRegularExpression("\\$[1-4]"),"?");
+        return read(db,sql,cancel,args);
+    };
     QueryResult result;
     if (node.kind == "trigger") {
         if (node.key.isEmpty()) fail("请重新选择有宿主表的触发器。");
-        result = read(db,"SELECT pg_catalog.current_database(),p.oid::text,l.lanname,v.proname,vn.nspname "
+        result = lookup("SELECT pg_catalog.current_database(),p.oid::text,l.lanname,v.proname,vn.nspname "
             "FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid "
             "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid "
             "JOIN pg_catalog.pg_language l ON l.oid=p.prolang LEFT JOIN pg_catalog.pg_proc v ON v.oid=l.lanvalidator "
             "LEFT JOIN pg_catalog.pg_namespace vn ON vn.oid=v.pronamespace "
             "WHERE n.nspname=$1 AND c.relname=$2 AND t.tgname=$3 AND NOT t.tgisinternal",
-            cancel,{node.schema,node.key,node.object});
+            {node.schema,node.key,node.object});
     } else {
-        result = read(db,"SELECT pg_catalog.current_database(),p.oid::text,l.lanname,v.proname,vn.nspname "
+        result = lookup("SELECT pg_catalog.current_database(),p.oid::text,l.lanname,v.proname,vn.nspname "
             "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
             "JOIN pg_catalog.pg_language l ON l.oid=p.prolang LEFT JOIN pg_catalog.pg_proc v ON v.oid=l.lanvalidator "
             "LEFT JOIN pg_catalog.pg_namespace vn ON vn.oid=v.pronamespace "
             "WHERE p.oid=$1::oid AND n.nspname=$2 AND p.proname=$3 AND p.prokind::text=$4",
-            cancel,{oidText(node.key),node.schema,node.object,node.kind=="procedure"?"p":"f"});
+            {oidText(node.key),node.schema,node.object,node.kind=="procedure"?"p":"f"});
     }
     const auto row = result.rows.value(0);
     const auto language = row.value(2).toString();
@@ -281,9 +302,22 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
         read(db,"ALTER "+node.kind.toUpper()+' '+quoted(node.schema,node.object)+" COMPILE",cancel);
         return;
     }
+    if (openGauss && node.kind!="trigger" && language=="plpgsql") {
+        const auto options=read(db,"SHOW behavior_compat_options",cancel);
+        auto flags=options.rows.value(0).value(0).toString().split(',');
+        for (auto& flag:flags) flag=flag.trimmed();
+        if (flags.contains("plpgsql_dependency")) {
+            const auto signature=lookup("SELECT pg_catalog.pg_get_function_identity_arguments($1::oid)",
+                {oidText(row.value(1).toString())});
+            if (signature.rows.size()!=1) fail("无法核对 openGauss 例程参数。");
+            read(db,"ALTER "+node.kind.toUpper()+' '+quoted(node.schema,node.object)+
+                "("+signature.rows.front().value(0).toString()+") COMPILE",cancel);
+            return;
+        }
+    }
     if (!builtin)
         fail("未找到受支持的原生例程验证器。请确认所选对象、权限及语言。");
     read(db,"SET check_function_bodies = on",cancel);
-    read(db,"SELECT pg_catalog." + validator + "($1::oid)",cancel,{oidText(row.value(1).toString())});
+    lookup("SELECT pg_catalog." + validator + "($1::oid)",{oidText(row.value(1).toString())});
 }
 }

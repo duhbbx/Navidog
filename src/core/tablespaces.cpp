@@ -448,9 +448,11 @@ QVariantMap yugabyteDatabaseStorage(Database& db,const CatalogNode& node,const C
     return {{"databaseIdentity",row.value(0)},{"databaseDefault",row.value(1)}};
 }
 
-QVariantMap postgresDatabaseStorage(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+QVariantMap postgresDatabaseStorage(Database& db, const CatalogNode& node, const Cancellation& cancel,
+                                    bool jdbc = false) {
     const auto result = read(db, "SELECT d.oid::text,t.spcname FROM pg_catalog.pg_database d "
-        "JOIN pg_catalog.pg_tablespace t ON t.oid=d.dattablespace WHERE d.datname=$1 AND NOT d.datistemplate",
+        "JOIN pg_catalog.pg_tablespace t ON t.oid=d.dattablespace WHERE d.datname=" +
+        QString(jdbc ? "?" : "$1") + " AND NOT d.datistemplate",
         cancel, {node.database}, 2);
     if (result.truncated || result.cellTruncated || result.rows.size() != 1)
         fail("未能确认目标数据库的身份和表空间。");
@@ -478,12 +480,13 @@ QPair<QString, QString> oracleDefaultTablespace(Database& db, bool temporary, co
 QueryResult storageFiles(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                          const Cancellation& cancel) {
     const auto family = tablespaceFamily(profile.driver);
-    if (usesPostgresCatalogDdl(profile.driver)) {
+    if (usesPostgresCatalogDdl(profile.driver) || profile.driver==DatabaseKind::OpenGauss) {
         return read(db, "SELECT pg_catalog.pg_relation_filepath(c.oid),pg_catalog.pg_relation_size(c.oid),"
             "pg_catalog.format('%I.%I',n.nspname,c.relname),c.oid::text "
             "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
             "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
-            "WHERE COALESCE(NULLIF(c.reltablespace,0),d.dattablespace)=$1::oid "
+            "WHERE COALESCE(NULLIF(c.reltablespace,0),d.dattablespace)=" +
+            QString(profile.driver==DatabaseKind::OpenGauss ? "CAST(? AS oid) " : "$1::oid ") +
             "AND c.relkind IN ('r','i','m','S','t') AND c.relpersistence IN ('p','u') "
             "ORDER BY n.nspname,c.relname,c.oid", cancel, {node.key}, 250);
     }
@@ -598,7 +601,7 @@ CatalogObjectDetails readDatabaseTablespaceSettings(Database& db, const Connecti
             details.settings = {{"databaseDefault",name},{"databaseIdentity",ddl}};
         } else {
             details.settings = profile.driver==DatabaseKind::YugabyteDb ? yugabyteDatabaseStorage(db,node,cancel) :
-                postgresDatabaseStorage(db,node,cancel);
+                postgresDatabaseStorage(db,node,cancel,profile.driver==DatabaseKind::OpenGauss);
             details.settings["databaseTablespaces"] = postgresDatabaseStorageTargets(db,cancel);
         }
     } catch (const std::exception& error) {
@@ -665,7 +668,7 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
          supportsOceanBaseMySqlDefaultTablespace(profile.serverVersion)))
         return {Action::SetDatabaseDefault};
     if ((family == Family::Oracle || family == Family::OceanBaseOracle || family == Family::Dameng ||
-         family == Family::YashanDb || family==Family::Yugabyte || usesPostgresCatalogDdl(profile.driver)) &&
+         family == Family::YashanDb || family==Family::Yugabyte || family==Family::PostgreSql) &&
         node.kind == "index" && !node.schema.isEmpty() &&
         !node.object.isEmpty() && !node.name.isEmpty() && !protectedSchema(profile.driver, node.schema))
         return {Action::MoveIndex};
@@ -675,7 +678,8 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         return {Action::Rename,Action::SetReplicaPlacement,Action::SetReadReplicaPlacement,Action::SetOwner,Action::SetComment,Action::Drop};
     if (family == Family::PostgreSql) {
         QVector<Action> result{Action::Rename,Action::SetOwner,Action::SetComment};
-        if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql) result << Action::SetPlannerCost;
+        if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
+            profile.driver==DatabaseKind::OpenGauss) result << Action::SetPlannerCost;
         return result << Action::Drop;
     }
     if (family == Family::OceanBaseMySql)
@@ -786,7 +790,7 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             request.name == request.expectedIndexTablespace)
             fail("请选择索引段和不同的目标表空间。");
         if (protectedSchema(profile.driver, request.indexOwner)) fail("此菜单只操作用户索引。");
-        if (usesPostgresCatalogDdl(profile.driver) || family==Family::Yugabyte) {
+        if (family==Family::PostgreSql || family==Family::Yugabyte) {
             if (request.indexStorageKind != IndexStorageKind::Index || !request.indexSegment.isEmpty() ||
                 request.expectedIndexTablespace.isEmpty() || request.name == "pg_global" || node.schema != request.indexOwner)
                 fail("请选择普通用户索引和有效的目标表空间。");
@@ -1125,11 +1129,12 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         } else if (family == Family::PostgreSql) {
             add("所有者", fields["owner"]);
             add("服务器目录", fields["location"]);
-            if (usesPostgresCatalogDdl(profile.driver)) {
+            if (family==Family::PostgreSql) {
                 if (fields.value("location").toString().isEmpty())
                     add("服务器目录", node.name == "pg_global" ? "PGDATA/global" : "PGDATA/base");
                 try {
-                    const auto usage = read(db, "SELECT pg_catalog.pg_tablespace_size($1::oid)::text,"
+                    const auto usage = read(db, "SELECT pg_catalog.pg_tablespace_size(" +
+                        QString(profile.driver==DatabaseKind::OpenGauss ? "CAST(? AS oid)" : "$1::oid") + ")::text,"
                         "pg_catalog.current_database(),current_setting('block_size')", cancel, {node.key}, 1);
                     const auto row = usage.rows.value(0);
                     add("占用空间（字节）", row.value(0));
@@ -1239,11 +1244,11 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         QVariantList selectable;
         for (const auto& row : files.rows) {
             const auto suffix = QString::number(++fileNumber);
-            add((usesPostgresCatalogDdl(profile.driver) ? QString("主文件起始路径 ") : QString("数据文件 ")) + suffix,
+            add((family==Family::PostgreSql ? QString("主文件起始路径 ") : QString("数据文件 ")) + suffix,
                 row.value(0));
-            add((usesPostgresCatalogDdl(profile.driver) ? QString("主文件总大小（字节） ") : QString("文件大小（字节） ")) + suffix,
+            add((family==Family::PostgreSql ? QString("主文件总大小（字节） ") : QString("文件大小（字节） ")) + suffix,
                 row.value(1));
-            if (usesPostgresCatalogDdl(profile.driver))
+            if (family==Family::PostgreSql)
                 add("文件所属对象 " + suffix, row.value(2));
             else add("自动扩展 " + suffix, row.value(2));
             if (row.size() >= 6) {
@@ -1272,15 +1277,16 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
     CatalogObjectDetails result;
     try {
         if (!tablespaceActions(profile, node).contains(Action::MoveIndex)) fail("请选择支持该操作的用户索引。");
-        if (usesPostgresCatalogDdl(profile.driver) || profile.driver==DatabaseKind::YugabyteDb) {
+        if (tablespaceFamily(profile.driver)==Family::PostgreSql || profile.driver==DatabaseKind::YugabyteDb) {
             const auto indexes = read(db, "SELECT pg_catalog.current_database(),s.nspname,i.relname,"
                 "i.oid::text,sp.spcname,pg_catalog.pg_get_indexdef(i.oid),t.oid::text "
                 "FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class i ON i.oid=x.indexrelid "
                 "JOIN pg_catalog.pg_class t ON t.oid=x.indrelid JOIN pg_catalog.pg_namespace s ON s.oid=t.relnamespace "
                 "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
                 "JOIN pg_catalog.pg_tablespace sp ON sp.oid=COALESCE(NULLIF(i.reltablespace,0),d.dattablespace) "
-                "WHERE s.nspname=$1 AND t.relname=$2 AND i.relname=$3 AND i.relnamespace=t.relnamespace "
-                "AND i.relkind='i' AND i.relpersistence IN ('p','u') AND x.indisvalid AND x.indisready"+
+                "WHERE " + QString(profile.driver==DatabaseKind::OpenGauss
+                    ? "s.nspname=? AND t.relname=? AND i.relname=?" : "s.nspname=$1 AND t.relname=$2 AND i.relname=$3") +
+                " AND i.relnamespace=t.relnamespace AND i.relkind='i' AND i.relpersistence IN ('p','u') AND x.indisvalid AND x.indisready"+
                 QString(profile.driver==DatabaseKind::YugabyteDb ? " AND NOT x.indisprimary AND "
                     "NOT (SELECT is_colocated FROM pg_catalog.yb_table_properties(i.oid))" : ""),
                 cancel, {node.schema,node.object,node.name}, 2);
@@ -1404,7 +1410,7 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         tablespaceSql(profile, node, request);
         if (cancel->load()) { result.cancelled = true; return result; }
         const bool moveDatabase = request.action == Action::SetDatabaseDefault && node.kind == "database";
-        const bool postgresIndex = request.action == Action::MoveIndex && usesPostgresCatalogDdl(profile.driver);
+        const bool postgresIndex = request.action == Action::MoveIndex && tablespaceFamily(profile.driver)==Family::PostgreSql;
         auto target = moveDatabase ? databaseTablespaceAdmin(profile, node) : profile;
         // All tablespace DDL runs on an isolated connection in autocommit mode.
         target.advanced.initialSql.clear();
@@ -1425,7 +1431,8 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         if (postgresIndex) {
             movingIndex = true;
             read(*db,"BEGIN",cancel);
-            read(*db,"SET LOCAL lock_timeout = '5s'",cancel);
+            read(*db,profile.driver==DatabaseKind::OpenGauss ? "SET LOCAL lockwait_timeout = 5000" :
+            "SET LOCAL lock_timeout = '5s'",cancel);
             read(*db,"LOCK TABLE " + identifier(node.schema,profile) + '.' + identifier(node.object,profile) +
                 " IN SHARE ROW EXCLUSIVE MODE",cancel);
         }
@@ -1461,7 +1468,7 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
                 fail("数据库默认表空间已变化，请重新打开设置。");
         } else if (moveDatabase) {
             const auto current = target.driver==DatabaseKind::YugabyteDb ? yugabyteDatabaseStorage(*db,node,cancel) :
-                postgresDatabaseStorage(*db, node, cancel);
+                postgresDatabaseStorage(*db,node,cancel,target.driver==DatabaseKind::OpenGauss);
             if (current.value("databaseIdentity").toString() != request.expectedDatabase ||
                 current.value("databaseDefault").toString() != request.expectedDefault)
                 fail("数据库或默认表空间已变化，请重新读取后再迁移。");
@@ -1516,6 +1523,12 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
             if (verified.value("databaseIdentity").toString()!=request.expectedDatabase ||
                 verified.value("databaseDefault").toString()!=request.name)
                 fail("服务器未采用指定表空间。请确认部署支持自定义表空间。");
+        }
+        if (moveDatabase && target.driver==DatabaseKind::OpenGauss && result.applied) {
+            const auto verified=postgresDatabaseStorage(*db,node,cancel,true);
+            if (verified.value("databaseIdentity").toString()!=request.expectedDatabase ||
+                verified.value("databaseDefault").toString()!=request.name)
+                fail("服务器未采用指定的数据库默认表空间。");
         }
         if (postgresIndex && result.applied) {
             result.applied = false;

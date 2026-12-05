@@ -756,6 +756,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::OceanBaseOracle || driver == K::YashanDb) return kind == "table";
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
+    if (driver == K::OpenGauss) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
     if (usesTypedPgwireValues(driver) && kind == "database") return true;
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
@@ -763,7 +764,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
     if (driver==K::IvorySql && kind=="view") return true;
-    if ((driver == K::SQLServer || driver==K::YugabyteDb || usesPostgresCatalogDdl(driver)) && (routine(kind) || kind=="trigger")) return true;
+    if ((driver == K::SQLServer || driver==K::YugabyteDb || driver==K::OpenGauss || usesPostgresCatalogDdl(driver)) && (routine(kind) || kind=="trigger")) return true;
     if(driver==K::Oscar && kind=="trigger")return false;
     if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
     if((driver==K::SunDb || driver==K::Oscar || driver==K::XuguDb) && routine(kind))return true;
@@ -991,7 +992,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if (isPackageObject(node.kind)) return packageCompileSql(original,node);
         if (original.driver==K::IvorySql && node.kind=="view")
             return "ALTER VIEW "+viewQualifiedName(original,node)+" COMPILE";
-        if (usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb) return postgresRoutineValidationPreview(original,node);
+        if (usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb || original.driver==K::OpenGauss) return postgresRoutineValidationPreview(original,node);
         if (original.driver == K::SQLServer)
             return "EXEC sys.sp_recompile @objname=" + literal(
                 quoteIdentifier(node.schema,K::SQLServer) + "." + quoteIdentifier(node.object,K::SQLServer),K::SQLServer);
@@ -1249,7 +1250,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             return details;
         }
         if (supportsObjectCompile(profile.driver, node.kind) && !usesTypedPgwireValues(profile.driver) &&
-            profile.driver!=K::SQLServer) {
+            profile.driver!=K::SQLServer && profile.driver!=K::OpenGauss) {
             addRow(details, read(db, "SELECT status AS \"状态\", created AS \"创建时间\", "
                 "last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE" +
                 oraclePredicate(profile, node, "object_name", "object_type") + " AND subobject_name IS NULL", cancel, 2));
@@ -1610,7 +1611,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if ((profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) ||
             ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) ||
             (profile.driver == K::TimescaleDb && node.kind == "materializedView") ||
-            profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || isDistributedPostgres(profile.driver)) {
+            profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || profile.driver==K::OpenGauss || isDistributedPostgres(profile.driver)) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
@@ -1648,9 +1649,9 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if (profile.driver==K::IvorySql && change==Change::Compile &&
+        if ((profile.driver==K::IvorySql || profile.driver==K::OpenGauss) && change==Change::Compile &&
             (isPackageObject(node.kind) || isPackageMember(node))) {
-            validateIvorySqlPackage(*db,targetProfile,isPackageMember(node) ? packageMemberBody(node) : node,cancel);
+            validateStoredPgPackage(*db,targetProfile,isPackageMember(node) ? packageMemberBody(node) : node,cancel);
             result.applied=true;
             return result;
         }
@@ -1664,7 +1665,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) {
+        if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb || profile.driver==K::OpenGauss) && change == Change::Compile) {
             validatePostgresRoutine(*db,targetProfile,node,cancel);
             result.applied = true;
             return result;

@@ -15,8 +15,8 @@ namespace navidog {
 namespace {
 [[noreturn]] void fail(const QString& message){throw std::runtime_error(message.toStdString());}
 QString text(const QVariant& value){return value.userType()==QMetaType::QByteArray?QString::fromLatin1(value.toByteArray().toHex()):value.toString();}
-QString literal(const QVariant& value,DatabaseKind kind){if(!value.isValid() || value.isNull())return "NULL";if(value.userType()==QMetaType::QByteArray){auto bytes=value.toByteArray();auto hex=QString::fromLatin1(bytes.toHex());if(usesTypedPgwireValues(kind))return "decode('"+hex+"','hex')";if(kind==DatabaseKind::SQLServer || kind==DatabaseKind::Dameng)return "0x"+hex;if(usesOracleSql(kind) || kind==DatabaseKind::YashanDb){if(bytes.size()>2000)fail("Oracle SQL 导出二进制单元格超过 2000 字节，请使用 JSON / CSV 或数据库原生导出");return "HEXTORAW('"+hex+"')";}return "X'"+hex+"'";}
-    if(value.userType()==QMetaType::Bool)return usesTypedPgwireValues(kind)?(value.toBool()?"TRUE":"FALSE"):(value.toBool()?"1":"0");if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::UInt || value.userType()==QMetaType::ULongLong)return value.toString();if(value.userType()==QMetaType::Double){if(!std::isfinite(value.toDouble()))fail("SQL 导出不支持非有限浮点数");return QString::number(value.toDouble(),'g',17);}auto s=value.toString();if(s.contains(QChar(0)))fail("SQL 文本中含空字符，请使用二进制 / JSON 导出");if(navidog::isMySqlFamily(kind))return "CONVERT(X'"+QString::fromLatin1(s.toUtf8().toHex())+"' USING utf8mb4)";if((usesOracleSql(kind) || kind==DatabaseKind::YashanDb) && s.toUtf8().size()>4000)fail("Oracle SQL 导出文本单元格超过 4000 字节，请使用 JSON / CSV 或数据库原生导出");if(usesTypedPgwireValues(kind))s.replace("\\","\\\\");s.replace("'","''");return (usesTypedPgwireValues(kind)?"E'":kind==DatabaseKind::SQLServer?"N'":"'")+s+"'";}
+QString literal(const QVariant& value,DatabaseKind kind){if(!value.isValid() || value.isNull())return "NULL";if(value.userType()==QMetaType::QByteArray){auto bytes=value.toByteArray();auto hex=QString::fromLatin1(bytes.toHex());if(usesPostgresResultValues(kind))return "decode('"+hex+"','hex')";if(kind==DatabaseKind::SQLServer || kind==DatabaseKind::Dameng)return "0x"+hex;if(usesOracleSql(kind) || kind==DatabaseKind::YashanDb){if(bytes.size()>2000)fail("Oracle SQL 导出二进制单元格超过 2000 字节，请使用 JSON / CSV 或数据库原生导出");return "HEXTORAW('"+hex+"')";}return "X'"+hex+"'";}
+    if(value.userType()==QMetaType::Bool)return usesPostgresResultValues(kind)?(value.toBool()?"TRUE":"FALSE"):(value.toBool()?"1":"0");if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::UInt || value.userType()==QMetaType::ULongLong)return value.toString();if(value.userType()==QMetaType::Double){if(!std::isfinite(value.toDouble()))fail("SQL 导出不支持非有限浮点数");return QString::number(value.toDouble(),'g',17);}auto s=value.toString();if(s.contains(QChar(0)))fail("SQL 文本中含空字符，请使用二进制 / JSON 导出");if(navidog::isMySqlFamily(kind))return "CONVERT(X'"+QString::fromLatin1(s.toUtf8().toHex())+"' USING utf8mb4)";if((usesOracleSql(kind) || kind==DatabaseKind::YashanDb) && s.toUtf8().size()>4000)fail("Oracle SQL 导出文本单元格超过 4000 字节，请使用 JSON / CSV 或数据库原生导出");if(usesPostgresResultValues(kind))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresResultValues(kind)?"E'":kind==DatabaseKind::SQLServer?"N'":"'")+s+"'";}
 QString oracleString(QString value) {
     if (value.contains(QChar(0))) fail("Oracle SQL 文本含空字符，请使用 JSON 导出");
     value.replace("'", "''");
@@ -262,13 +262,13 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
-        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || usesTypedPgwireValues(kind)) && result.cellTruncated)
+        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || usesPostgresResultValues(kind)) && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
-            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || usesTypedPgwireValues(kind)) {
-                const auto folded = usesTypedPgwireValues(kind) ? name : name.toCaseFolded();
+            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || usesPostgresResultValues(kind)) {
+                const auto folded = usesPostgresResultValues(kind) ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -285,7 +285,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const auto table = (schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
         prefix = "INSERT INTO " + table + " (" + columns.join(", ") + ")" +
             (postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
-        if (header && usesTypedPgwireValues(kind) && !result.postgresOutputSettings.isEmpty()) {
+        if (header && usesPostgresResultValues(kind) && !result.postgresOutputSettings.isEmpty()) {
             postgresSettings = true;
             write("BEGIN;\n");
             for (const auto* key : {"DateStyle", "IntervalStyle", "TimeZone"}) {
@@ -326,7 +326,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << mysqlInsertValue(value, result.columnTypes.value(column), kind);
                 else if (kind == DatabaseKind::SQLServer)
                     fields << sqlServerInsertValue(value, result.columnTypes.value(column));
-                else if (usesTypedPgwireValues(kind))
+                else if (usesPostgresResultValues(kind))
                     fields << postgresInsertValue(value, result.columnTypes.value(column));
                 else
                     fields << literal(value, kind);
@@ -379,7 +379,7 @@ TableInsertProjection projectTableInsert(const QueryResult& original, const Tabl
         if (!c->autoIncrement && !c->protectedReason.isEmpty()) continue;
         projected << i;
         output.result.columns << name;
-        output.result.columnTypes << (usesTypedPgwireValues(kind) ? original.columnTypes.value(i) : c->type);
+        output.result.columnTypes << (usesPostgresResultValues(kind) ? original.columnTypes.value(i) : c->type);
         output.identityInsert |= c->autoIncrement &&
             (kind == DatabaseKind::SQLServer || c->generation == "ALWAYS");
     }

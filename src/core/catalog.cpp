@@ -1094,7 +1094,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     auto literal=sqlLiteral(n.schema,p);
     auto result=db.execute("SELECT p.proname,p.oid::text,pg_get_function_identity_arguments(p.oid) "
       "FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+
-      literal+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
+      literal+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+
+      (p.driver==DatabaseKind::OpenGauss ? " AND p.propackageid=0" : "")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
     out.error=result.error;out.cancelled=result.cancelled;out.truncated=result.truncated || result.cellTruncated;
     for(const auto& row:result.rows){auto routine=n;routine.kind=n.kind=="procedures"?"procedure":"function";
       routine.object=row[0].toString();routine.name=routine.object;

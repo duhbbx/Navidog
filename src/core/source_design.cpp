@@ -39,6 +39,159 @@ QString literal(QString text,K k){if(mysql(k))return text.isEmpty()?"''":"CONVER
 QueryResult checked(Database& db,QString sql,const Cancellation& cancel,QueryLimits limits={}){if(cancel->load())fail("操作已停止");auto result=db.executeDefinition(sql,limits,cancel);if(result.cancelled)fail("操作已停止");if(!result.error.isEmpty())fail(result.error);return result;}
 QString qualified(const ConnectionProfile& p,const CatalogNode& n){if(isPackageMember(n))return tableQualifiedName(p,packageMemberBody(n))+"."+quoteIdentifier(n.object,p.driver);return isSourceRelation(n.kind)?viewQualifiedName(p,n):tableQualifiedName(p,n);}
 
+SourceDefinition readOpenGaussMaterializedView(Database& db,const ConnectionProfile& profile,
+                                               const CatalogNode& input,const Cancellation& cancel) {
+    const auto details=db.executeBound(
+        "SELECT current_database(),c.oid::text,pg_get_viewdef(c.oid,true),pg_get_userbyid(c.relowner),"
+        "s.spcname,m.ivm,obj_description(c.oid,'pg_class'),c.relacl IS NOT NULL,"
+        "c.reloptions IS NOT NULL,EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass "
+        "AND d.objid=c.oid AND d.deptype IN ('e','x')) "
+        "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN gs_matview m ON m.matviewid=c.oid "
+        "JOIN pg_database d ON d.datname=current_database() "
+        "JOIN pg_tablespace s ON s.oid=COALESCE(NULLIF(c.reltablespace,0),d.dattablespace) "
+        "WHERE c.relkind='m' AND n.nspname=? AND c.relname=?",
+        {input.schema,input.object},{2,4194304,1048576},cancel);
+    if (details.cancelled || cancel->load()) fail("操作已停止");
+    if (!details.error.isEmpty()) fail(details.error);
+    const auto row=details.rows.value(0);
+    const auto database=input.database.isEmpty() ? profile.database : input.database;
+    const auto oid=row.value(1).toString();
+    if (details.truncated || details.cellTruncated || details.rows.size()!=1 || !oid.toUInt() ||
+        (!database.isEmpty() && row.value(0).toString()!=database) ||
+        (!input.key.isEmpty() && input.key!=oid) || row.value(2).toString().trimmed().isEmpty())
+        fail("无法确认 openGauss 物化视图的完整定义。");
+    SourceDefinition result;
+    result.node=input;
+    result.node.database=row.value(0).toString();
+    result.node.key=oid;
+    result.exists=true;
+    const bool incremental=QStringList{"t","true","1"}.contains(row.value(5).toString());
+    const auto owner=row.value(3).toString(),space=row.value(4).toString();
+    auto query=row.value(2).toString().trimmed();
+    if (query.endsWith(';')) query.chop(1);
+    auto& context=result.creationContext;
+    context={{"incremental",incremental},{"openGaussMatOid",oid},{"openGaussMatOwner",owner},
+             {"openGaussMatSpace",space},{"openGaussMatComment",row.value(6).toString()}};
+    const auto columns=db.executeBound(
+        "SELECT a.attname,col_description(a.attrelid,a.attnum),"
+        "a.attacl IS NOT NULL OR a.attoptions IS NOT NULL OR a.attstattarget>=0 "
+        "FROM pg_attribute a WHERE a.attrelid=CAST(? AS oid) AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",
+        {oid},{4096,4194304,16384},cancel);
+    if (columns.cancelled || cancel->load()) fail("操作已停止");
+    if (!columns.error.isEmpty()) fail(columns.error);
+    if (columns.truncated || columns.cellTruncated || columns.rows.isEmpty())
+        fail("物化视图字段目录读取不完整。");
+    bool complex=incremental || owner.isEmpty() || space.isEmpty();
+    for (const auto index:{7,8,9}) complex|=QStringList{"t","true","1"}.contains(row.value(index).toString());
+    QStringList names;
+    QJsonArray columnNotes;
+    for (const auto& column:columns.rows) {
+        names << quoteIdentifier(column.value(0).toString(),profile.driver);
+        if (!column.value(1).isNull())
+            columnNotes << QJsonObject{{"name",column.value(0).toString()},{"comment",column.value(1).toString()}};
+        complex|=QStringList{"t","true","1"}.contains(column.value(2).toString());
+    }
+    context["openGaussMatColumns"]=columnNotes;
+    const auto name=viewQualifiedName(profile,input);
+    result.sql=(incremental ? QString("CREATE INCREMENTAL MATERIALIZED VIEW ") : "CREATE MATERIALIZED VIEW ")+
+        name+" ("+names.join(", ")+")"+(space.isEmpty() ? QString{} : " TABLESPACE "+quoteIdentifier(space,profile.driver))+
+        " AS\n"+query+';';
+    const auto indexes=db.executeBound("SELECT i.relname,pg_get_indexdef(i.oid),obj_description(i.oid,'pg_class'),"
+        "x.indisvalid AND x.indisready,COALESCE(s.spcname,''),x.indisclustered "
+        "FROM pg_index x JOIN pg_class i ON i.oid=x.indexrelid LEFT JOIN pg_tablespace s ON s.oid=i.reltablespace "
+        "WHERE x.indrelid=CAST(? AS oid) ORDER BY i.relname", {oid}, {250,8388608,1048576},cancel);
+    if (indexes.cancelled || cancel->load()) fail("操作已停止");
+    if (!indexes.error.isEmpty()) fail(indexes.error);
+    if (indexes.truncated || indexes.cellTruncated) fail("物化视图索引目录读取不完整。");
+    QJsonArray definitions;
+    for (const auto& index:indexes.rows) {
+        if (!QStringList{"t","true","1"}.contains(index.value(3).toString()) || index.value(1).toString().isEmpty())
+            complex=true;
+        definitions << QJsonObject{{"name",index.value(0).toString()},{"definition",index.value(1).toString()},
+            {"comment",index.value(2).toString()},{"space",index.value(4).toString()},
+            {"clustered",QStringList{"t","true","1"}.contains(index.value(5).toString())}};
+    }
+    context["openGaussMatIndexes"]=definitions;
+    if (!complex) {
+        const auto scannable=db.execute("SELECT 1 FROM "+name+" LIMIT 0",{1,8192,1024},cancel);
+        if (scannable.cancelled || cancel->load()) fail("操作已停止");
+        complex=!scannable.error.isEmpty();
+    }
+    if (complex) {
+        context["readOnlyDefinition"]=true;
+        context["readOnlyReason"]="此物化视图使用增量刷新、专用存储、特殊授权或不可读取状态。请使用 openGauss 原生命令迁移。";
+    }
+    return result;
+}
+
+SourceDesignResult replaceOpenGaussMaterializedView(Database& db,const ConnectionProfile& profile,
+    const SourceDefinition& before,const CatalogNode& target,const QString& statement,const Cancellation& cancel) {
+    SourceDesignResult result;
+    result.definition=before;
+    bool transaction=false,committing=false;
+    const auto txn=[&](TransactionAction operation,const Cancellation& token) {
+        const auto status=db.transaction(operation,token);
+        if (status.cancelled || token->load()) fail("操作已停止");
+        if (!status.error.isEmpty()) fail(status.error);
+    };
+    try {
+        if (before.creationContext.value("readOnlyDefinition").toBool() ||
+            isSystemCatalogNode(profile.driver,target)) fail("请选择可编辑的普通物化视图。");
+        const auto name=viewQualifiedName(profile,target);
+        const auto owner=before.creationContext.value("openGaussMatOwner").toString();
+        const auto apply=[&](const QString& sql){checked(db,sql,cancel);};
+        txn(TransactionAction::Begin,cancel);
+        transaction=true;
+        apply("SET LOCAL lockwait_timeout = 5000");
+        apply("ALTER MATERIALIZED VIEW "+name+" OWNER TO "+quoteIdentifier(owner,profile.driver));
+        const auto fresh=readOpenGaussMaterializedView(db,profile,before.node,cancel);
+        if (fresh.sql!=before.sql || fresh.creationContext!=before.creationContext)
+            fail("物化视图已变化，请重新读取。");
+        apply("SET LOCAL ROLE "+quoteIdentifier(owner,profile.driver));
+        apply("DROP MATERIALIZED VIEW "+name+" RESTRICT");
+        apply(statement);
+        const auto old=before.creationContext;
+        const auto indexes=old.value("openGaussMatIndexes").toArray();
+        for (const auto& item:indexes) {
+            const auto index=item.toObject();
+            const auto indexName=quoteIdentifier(index.value("name").toString(),profile.driver);
+            const auto full=quoteIdentifier(target.schema,profile.driver)+'.'+indexName;
+            apply(index.value("definition").toString());
+            const auto space=index.value("space").toString();
+            if (!space.isEmpty()) apply("ALTER INDEX "+full+" SET TABLESPACE "+quoteIdentifier(space,profile.driver));
+            const auto comment=index.value("comment").toString();
+            if (!comment.isEmpty()) apply("COMMENT ON INDEX "+full+" IS "+literal(comment,profile.driver));
+            if (index.value("clustered").toBool()) apply("ALTER TABLE "+name+" CLUSTER ON "+indexName);
+        }
+        const auto comment=old.value("openGaussMatComment").toString();
+        if (!comment.isEmpty()) apply("COMMENT ON MATERIALIZED VIEW "+name+" IS "+literal(comment,profile.driver));
+        for (const auto& item:old.value("openGaussMatColumns").toArray()) {
+            const auto column=item.toObject();
+            apply("COMMENT ON COLUMN "+name+'.'+quoteIdentifier(column.value("name").toString(),profile.driver)+
+                " IS "+literal(column.value("comment").toString(),profile.driver));
+        }
+        auto created=target;
+        created.key.clear();
+        const auto verified=readOpenGaussMaterializedView(db,profile,created,cancel);
+        for (const auto* key:{"incremental","openGaussMatOwner","openGaussMatSpace","openGaussMatComment",
+                             "openGaussMatColumns","openGaussMatIndexes"})
+            if (verified.creationContext.value(key)!=old.value(key)) fail("物化视图元数据未能完整保留。");
+        committing=true;
+        txn(TransactionAction::Commit,cancel);
+        transaction=false;
+        result.applied=true;
+        result.definition=verified;
+    } catch (const std::exception& error) {
+        result.error=QString::fromUtf8(error.what());
+        result.cancelled=cancel->load();
+        if (transaction) {
+            try { txn(TransactionAction::Rollback,cancellation()); result.rolledBack=!committing; } catch (...) {}
+            result.partial=!result.rolledBack;
+        }
+    }
+    return result;
+}
+
 SourceDefinition readOracleMaterializedView(Database& db, const ConnectionProfile& profile,
                                             const CatalogNode& node, const Cancellation& cancel) {
     const bool golden = profile.driver == K::GoldenDb;
@@ -392,7 +545,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     if(isPackageObject(definition.node.kind))fail("请选择包中具体的函数或过程编写调用 SQL");
     if((original.driver==K::H2 || original.driver==K::H2Legacy) && definition.creationContext.value("overloads").toInt()>1)
         fail("此 H2 ALIAS 含多个 Java 重载，请按定义选择参数个数后手动编写调用");
-    if (usesTypedPgwireValues(original.driver) && definition.creationContext.contains("pgCallOverloaded"))
+    if ((usesTypedPgwireValues(original.driver) || original.driver==K::OpenGauss) && definition.creationContext.contains("pgCallOverloaded"))
         return postgresRoutineCallSql(definition);
     if (original.driver==K::SQLServer && definition.creationContext.contains("sqlServerModuleType"))
         return sqlServerRoutineCallSql(definition,{});
@@ -428,6 +581,8 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
+    if (original.driver==K::OpenGauss && node.kind=="materializedView")
+        return readOpenGaussMaterializedView(db,original,node,cancel);
     if (original.driver==K::CockroachDb && node.kind=="materializedView")
         return readCockroachMaterializedView(db,original,node,cancel);
     if ((usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb) && node.kind=="materializedView") {
@@ -611,7 +766,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             ? "CREATE INCREMENTAL MATERIALIZED VIEW " : "CREATE MATERIALIZED VIEW ") + qualified(p, node) + " AS\n" + out.sql;
     }
     if(node.kind=="view"){const auto identity=target(out.sql.toUtf8(),p.driver);if(identity.kind!="view")fail("此对象不是普通视图，请使用对应的专用操作");}
-    if (isRoutineObject(node.kind) && usesTypedPgwireValues(original.driver)) {
+    if (isRoutineObject(node.kind) && (usesTypedPgwireValues(original.driver) || original.driver==K::OpenGauss)) {
         readPostgresRoutineCall(db,original,out,cancel);
         if (original.driver==K::IvorySql)
             out.creationContext["ivoryCaseSwitch"]=ivorySqlInterchangesCase(db,cancel);
@@ -699,7 +854,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
         const bool cockroachView = node.kind == "materializedView" && p.driver==K::CockroachDb;
-        const bool postgresMaterializedView = node.kind == "materializedView" && (usesPostgresCatalogDdl(p.driver) || p.driver==K::YugabyteDb);
+        const bool postgresMaterializedView = node.kind == "materializedView" && (usesPostgresCatalogDdl(p.driver) ||
+            p.driver==K::YugabyteDb || p.driver==K::OpenGauss);
         const bool clickHouseMaterializedView = node.kind == "materializedView" && p.driver == K::ClickHouse;
         const bool heatWaveView = node.kind == "materializedView" && usesStandardMySqlDialect(p.driver);
         const bool oceanBaseView = node.kind == "materializedView" && p.driver == K::OceanBase;
@@ -741,7 +897,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (!node.database.isEmpty()) connection.database = node.database;
             connection.advanced.initialSql.clear();
         }
-        if (original.driver==K::IvorySql && !node.database.isEmpty())
+        if ((original.driver==K::IvorySql || original.driver==K::OpenGauss) && !node.database.isEmpty())
             connection.database=node.database;
         if ((postgresMaterializedView || isDistributedPostgres(p.driver)) && !node.database.isEmpty())
             connection.database = node.database;
@@ -753,7 +909,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if (cockroachView && before.exists && !remove)
             return replaceCockroachMaterializedView(*db,connection,before,statement,cancel);
         if (postgresMaterializedView && before.exists && !remove)
-            return replacePostgresMaterializedView(*db,original,before,node,statement,cancel);
+            return p.driver==K::OpenGauss ? replaceOpenGaussMaterializedView(*db,connection,before,node,statement,cancel) :
+                replacePostgresMaterializedView(*db,original,before,node,statement,cancel);
         if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
         if (original.driver == K::GoldenDb && isSystemCatalogNode(original.driver,node))
             fail("此菜单只操作 GoldenDB 用户对象。");

@@ -322,6 +322,11 @@ public:
         if (sql.startsWith("SELECT pg_catalog.current_database(),n.nspname,p.proname,p.prokind") &&
             args==QVector<QVariant>{"67"})
             return mockRows({{"sample","public","overloaded","p","plpgsql",1,"f","BEGIN END"}});
+        if (sql.startsWith("SELECT p.i,") && sql.contains("pg_catalog.generate_series") &&
+            sql.contains("p.proargtypes[p.i-1]") && sql.contains("p.oid=CAST(? AS oid)") &&
+            args==QVector<QVariant>{"67"})
+            return mockRows({{1,"input","i","integer","pg_catalog","int4","f","b",2},
+                             {2,"answer","b","text","pg_catalog","text","f","b",2}});
         if (sql.startsWith("SELECT a.ordinality") && args==QVector<QVariant>{"67"})
             return mockRows({{1,"input","i","integer","pg_catalog","int4","f","b",2},
                              {2,"answer","b","text","pg_catalog","text","f","b",2}});
@@ -695,6 +700,49 @@ private slots:
         requirePolarPackageVersion(fixture,cancel,"2.0.14.22.48.0","编译");
         fixture.release="2.0.14.20.47.0";
         QVERIFY_EXCEPTION_THROWN(requirePolarPackageVersion(fixture,cancel,"2.0.14.22.48.0","编译"),std::runtime_error);
+    }
+
+    void openGaussObjectActionsUseNativeSyntaxWithoutChangingJdbcBindings() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::OpenGauss;
+        profile.database="sample";
+        CatalogNode schema;
+        schema.kind="schema";
+        schema.schema="App";
+        schema.database="sample";
+        QVERIFY(supportsCachedSqlWhere(profile.driver));
+        QVERIFY(supportsCachedQueryEditing(profile.driver));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Schema,"App",true),QString("DROP SCHEMA \"App\" CASCADE;"));
+        QCOMPARE(pgwireDumpArguments(profile.driver,schema,false),
+                 QStringList({"--schema","\"App\"","--schema-only"}));
+        auto database=schema;
+        database.kind="database";
+        TablespaceRequest change;
+        change.action=TablespaceAction::SetDatabaseDefault;
+        change.name="fast";
+        change.expectedDefault="pg_default";
+        change.expectedDatabase="101";
+        QCOMPARE(tablespaceSql(profile,database,change),QString("ALTER DATABASE \"sample\" SET TABLESPACE \"fast\""));
+        auto sequence=schema;
+        sequence.kind="sequence";
+        sequence.name=sequence.object="serial";
+        QCOMPARE(sequenceRenameSql(profile,sequence,"next_serial"),QString("ALTER SEQUENCE \"App\".\"serial\" RENAME TO \"next_serial\""));
+        PostgresOperationsCatalog fixture;
+        SourceDefinition routine;
+        routine.exists=true;
+        routine.node.kind="procedure";
+        routine.node.schema="public";
+        routine.node.object="overloaded";
+        routine.node.key="67";
+        routine.node.tableProperties["packageName"]="operations";
+        readPostgresRoutineCall(fixture,profile,routine,cancellation());
+        QCOMPARE(routine.parameters.size(),2);
+        QVERIFY(fixture.statements.front().contains("p.propackageid<>0 AND NOT p.proisprivate"));
+        QVERIFY(fixture.statements.front().contains("CAST(? AS oid)"));
+        using Mode=JdbcRoutineArgumentMode;
+        const auto call=postgresRoutineCallSql(routine,{{0,{Mode::Value,"2"}},{1,{Mode::Value,"text"}}});
+        QCOMPARE(call,QString(R"sql(CALL "public"."operations"."overloaded"(E'2'::"pg_catalog"."int4", E'text'::"pg_catalog"."text");)sql"));
+
     }
 
     void polarPostgresUsesNativeStorageAndResults() {

@@ -622,7 +622,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                         ? "已标记，下次运行时重新编译" :
                         (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ?
                             "服务器已验证例程定义" :
-                        driver==navidog::DatabaseKind::IvorySql ? "服务器已验证定义" :
+                        (driver==navidog::DatabaseKind::IvorySql || driver==navidog::DatabaseKind::OpenGauss) ? "服务器已验证定义" :
                         driver==navidog::DatabaseKind::PolarDbPostgres && !navidog::isPackageObject(node.kind) &&
                             !navidog::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
                     if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
@@ -676,7 +676,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     ui::Dialog dialog(parent);
     const bool mysql = navidog::supportsNativeMySqlRoutineCall(connection.driver);
     const bool sqlServer = connection.driver==navidog::DatabaseKind::SQLServer;
-    const bool postgres = navidog::usesTypedPgwireValues(connection.driver);
+    const bool postgres = navidog::usesTypedPgwireValues(connection.driver) || connection.driver==navidog::DatabaseKind::OpenGauss;
     dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" :
         postgres ? "postgresRoutineCall" : "jdbcRoutineCall");
     dialog.setWindowTitle(QString(trace ? "跟踪调用 " : "调用 ") + (mysql ? definition.node.database : definition.node.schema) + "." + definition.node.object);
@@ -935,7 +935,7 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
         return;
     }
     if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SQLServer ||
-        navidog::usesTypedPgwireValues(pane->profile.driver) || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
+        navidog::usesTypedPgwireValues(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::OpenGauss || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
         if (auto target = databaseToolProfile(pane->profileId,node)) {
             if (target->readOnly || target->http.enabled) {
                 showError("无法调用例程","例程调用需要可写的数据库连接。");

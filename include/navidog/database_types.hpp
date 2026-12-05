@@ -83,6 +83,9 @@ constexpr bool usesPostgresCatalogDdl(DatabaseKind kind) {
 constexpr bool usesTypedPgwireValues(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || isDistributedPostgres(kind);
 }
+constexpr bool usesPostgresResultValues(DatabaseKind kind) {
+    return usesTypedPgwireValues(kind) || kind == DatabaseKind::OpenGauss;
+}
 constexpr bool usesNativePostgres(DatabaseKind kind) {
     return usesTypedPgwireValues(kind);
 }

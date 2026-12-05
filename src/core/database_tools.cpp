@@ -279,6 +279,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
+    if (kind==K::OpenGauss) return schema;
     if (withData)
         return kind == K::SQLServer || usesTypedPgwireValues(kind) || (schema ? kind == K::Oracle : kind == K::SQLite || isMySqlFamily(kind));
     return kind == K::SQLServer || usesTypedPgwireValues(kind) ||

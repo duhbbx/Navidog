@@ -51,10 +51,20 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     const bool yugabyte=p.driver==DatabaseKind::YugabyteDb;
     const bool polar=p.driver==DatabaseKind::PolarDbPostgres;
     const bool ivory=p.driver==DatabaseKind::IvorySql;
-    const auto tool=yugabyte ? QString("ysql_dump") : QString("pg_dump");
+    const bool openGauss=p.driver==DatabaseKind::OpenGauss;
+    const auto tool=yugabyte ? QString("ysql_dump") : openGauss ? QString("gs_dump") : QString("pg_dump");
     const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
     if (rawVersion<=0) fail("无法识别底层 PostgreSQL 版本。");
     auto executable=QStandardPaths::findExecutable(tool);
+    if (openGauss) {
+        const auto configured=qEnvironmentVariable("NAVIDOG_OPENGAUSS_GS_DUMP");
+        if (!configured.isEmpty()) {
+            if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
+                !QFileInfo(configured).isExecutable())
+                fail("NAVIDOG_OPENGAUSS_GS_DUMP 必须指向可执行的 gs_dump 绝对路径。");
+            executable=configured;
+        }
+    }
     if (ivory) {
         const auto configured=qEnvironmentVariable("NAVIDOG_IVORYSQL_PG_DUMP");
         if (configured.isEmpty() || !QFileInfo(configured).isAbsolute() ||
@@ -76,7 +86,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     }
 #ifdef Q_OS_MACOS
     const auto installed=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(rawVersion/10000);
-    if (!yugabyte && !polar && !ivory && QFileInfo(installed).isExecutable()) executable=installed;
+    if (!yugabyte && !polar && !ivory && !openGauss && QFileInfo(installed).isExecutable()) executable=installed;
 #endif
     if (executable.isEmpty()) fail("请在 PATH 中提供与服务器版本兼容的 "+tool+"。");
     auto environment=QProcessEnvironment::systemEnvironment();
@@ -284,10 +294,12 @@ void scopedDump(Database& db,const DumpProgram& program,const CatalogNode& scope
 QStringList pgwireDumpArguments(DatabaseKind driver,const CatalogNode& scope,bool withData) {
     if (isSystemCatalogNode(driver,scope)) fail("请选择用户对象。");
     QStringList options;
+    if ((scope.kind=="schema" || scope.kind=="table") && driver!=DatabaseKind::OpenGauss)
+        options << "--strict-names";
     if (scope.kind=="schema" && !scope.schema.isEmpty())
-        options << "--strict-names" << "--schema" << quoteIdentifier(scope.schema,DatabaseKind::PostgreSQL);
+        options << "--schema" << quoteIdentifier(scope.schema,DatabaseKind::PostgreSQL);
     else if (scope.kind=="table" && !scope.schema.isEmpty() && !scope.object.isEmpty())
-        options << "--strict-names" << "--table" << name(scope);
+        options << "--table" << name(scope);
     else if (scope.kind=="database")
         options << "--create";
     else fail("请选择数据库、Schema 或表。");
@@ -300,13 +312,22 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
     try {
         const bool ysql=profile.driver==DatabaseKind::YugabyteDb;
         const bool ivory=profile.driver==DatabaseKind::IvorySql;
-        if ((!ysql && !ivory && profile.driver!=DatabaseKind::PolarDbPostgres) ||
+        const bool openGauss=profile.driver==DatabaseKind::OpenGauss;
+        if ((!ysql && !ivory && !openGauss && profile.driver!=DatabaseKind::PolarDbPostgres) ||
             destination.isEmpty() || QFileInfo::exists(destination))
             fail("请选择用户对象及尚未存在的输出文件。");
         auto args=pgwireDumpArguments(profile.driver,scope,withData);
         if (!ysql) args << "--column-inserts";
         auto target=scopeDatabase(profile,scope);
         auto db=connectDatabase(target);
+        if (openGauss) {
+            const auto found=scope.kind=="schema" ?
+                read(*db,"SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname=?",task,{scope.schema},2) :
+                read(*db,"SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
+                    "ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relname=? AND c.relkind='r'",
+                    task,{scope.schema,scope.object},2);
+            if (found.rows.size()!=1) fail("转储对象已变化，请刷新 openGauss 目录。");
+        }
         const auto program=dumpProgram(*db,target,task);
         db.reset();
         QTemporaryFile file(QFileInfo(destination).absolutePath()+"/.navidog-pgwire-export-XXXXXX");
@@ -321,6 +342,9 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
         write(ysql
             ? "-- Navidog YSQL logical export. Create referenced tablespaces before restoring.\n"
               "-- Restore through the matching ysqlsh client with ON_ERROR_STOP enabled.\n\n"
+            : openGauss
+            ? "-- Navidog openGauss logical export. Restore with the matching gsql client.\n"
+              "-- Review cross-schema dependencies before restoring.\n\n"
             : ivory
             ? "-- Navidog IvorySQL logical export. Restore with the matching IvorySQL psql client.\n"
               "-- Review cross-schema dependencies and enable ON_ERROR_STOP before restoring.\n\n"

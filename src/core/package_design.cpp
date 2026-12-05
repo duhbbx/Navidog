@@ -1079,7 +1079,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
     return (oracle(k) && k != K::Db2) ||
-           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql;
+           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss;
 }
 bool supportsPackageBodyDrop(K k) {
     // OpenTenBase 5.21's DROP PACKAGE BODY corrupts package collation metadata.
@@ -1282,7 +1282,10 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
     if (p.driver == K::IvorySql)
-        return "-- IvorySQL 通过事务内验证并回滚 " + packageKeyword(n.kind) + " " + qualified(p,n);
+        return "-- 通过事务内验证并回滚 " + packageKeyword(n.kind) + " " + qualified(p,n);
+    if (p.driver==K::OpenGauss)
+        return "ALTER PACKAGE "+qualified(p,n)+" COMPILE"+
+            (n.kind=="packageBody" ? " BODY" : n.kind=="packageSpec" ? " SPECIFICATION" : "");
     if (p.driver == K::XuguDb)
         return "ALTER PACKAGE " + qualified(p, n) + " RECOMPILE";
     if (p.driver == K::Vastbase || p.driver == K::OpenTenBase)
@@ -1904,18 +1907,30 @@ QString packageScript(Database &db, const ConnectionProfile &p,
     return sql.join('\n') + '\n';
 }
 
-void validateIvorySqlPackage(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
+void validateStoredPgPackage(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                             const Cancellation& cancel) {
-    if (profile.driver!=K::IvorySql || profile.readOnly || profile.http.enabled)
-        fail("验证 IvorySQL 程序包需要可写的直连或 SSH 会话。");
+    if ((profile.driver!=K::IvorySql && profile.driver!=K::OpenGauss) || profile.readOnly || profile.http.enabled)
+        fail("验证程序包需要可写的直连或 SSH 会话。");
     identity(profile,node);
     verifyPackageWriteScope(db,profile,node,cancel);
     const auto database=read(db,"SELECT pg_catalog.current_database()",cancel,{1,8192,2048});
     if (database.rows.size()!=1 || (!node.database.isEmpty() && database.rows.front().value(0).toString()!=node.database))
         fail("程序包所在数据库已变化，请刷新目录。");
+    if (profile.driver==K::OpenGauss) {
+        const auto options=read(db,"SHOW behavior_compat_options",cancel,{1,8192,2048});
+        auto flags=options.rows.value(0).value(0).toString().split(',');
+        for (auto& flag:flags) flag=flag.trimmed();
+        if (flags.contains("plpgsql_dependency")) {
+            readPackageDefinition(db,profile,node,cancel);
+            execute(db,packageCompileSql(profile,node),cancel);
+            return;
+        }
+    }
     transactionAction(db,TransactionAction::Begin,cancel);
     try {
-        execute(db,"SET LOCAL lock_timeout = '5s'",cancel);
+        if (profile.driver==K::OpenGauss)
+            execute(db,"SET LOCAL lockwait_timeout = 5000",cancel);
+        else execute(db,"SET LOCAL lock_timeout = '5s'",cancel);
         execute(db,"SET LOCAL check_function_bodies = on",cancel);
         QVector<SourceDefinition> definitions;
         definitions << readPackageDefinition(db,profile,node,cancel);
@@ -2175,9 +2190,9 @@ SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
         if (!remove)
             preparePackageSql(sql, p, n, before.exists);
         auto connection = p;
-        if ((p.driver==K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql) && !n.database.isEmpty())
+        if ((p.driver==K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::OpenGauss) && !n.database.isEmpty())
             connection.database = n.database;
-        if (p.driver==K::PolarDbPostgres) connection.advanced.initialSql.clear();
+        if (p.driver==K::PolarDbPostgres || p.driver==K::OpenGauss) connection.advanced.initialSql.clear();
         if (p.driver == K::MariaDB &&
             (before.exists ||
              before.creationContext["packageRecovery"].toBool()) &&
@@ -2185,7 +2200,7 @@ SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
             connection.advanced.charset =
                 before.creationContext["charset"].toString();
         auto db = connectDatabase(connection);
-        return applyPackageChanges(*db,(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql) ? connection : p,before,n,sql,remove,cancel);
+        return applyPackageChanges(*db,(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::OpenGauss) ? connection : p,before,n,sql,remove,cancel);
     } catch (const std::exception &e) {
         SourceDesignResult r;
         r.definition = before;

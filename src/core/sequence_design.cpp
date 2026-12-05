@@ -613,8 +613,7 @@ bool supportsSequenceAlter(K k) {
            k != K::Derby && k != K::PolarDbXStandard;
 }
 bool supportsSequenceRename(K k) {
-    if (k == K::OpenGauss || k == K::GaussDb || k == K::GBase8c ||
-        k == K::Doltgres)
+    if (k == K::GaussDb || k == K::GBase8c || k == K::Doltgres)
         return false;
     const auto f = family(k);
     return f == Family::Postgres || f == Family::Maria || f == Family::TiDB || f == Family::PolarX ||
@@ -1142,6 +1141,8 @@ QString sequenceRenameSql(const ConnectionProfile &p, const CatalogNode &n,
     if (newName == n.object || newName.trimmed().isEmpty() ||
         newName.size() > 128)
         fail("请输入不同的有效序列名称");
+    if (p.driver==K::OpenGauss && newName.toUtf8().size()>63)
+        fail("openGauss 序列名称不能超过 63 字节。");
     if (p.driver == K::SQLServer)
         return "EXEC sys.sp_rename " +
                literal(sequenceQualifiedName(p, n), p.driver) + ", " +

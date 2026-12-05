@@ -20,7 +20,7 @@ QString packageScript(Database &, const ConnectionProfile &,
                       const CatalogNode &, const Cancellation &);
 QString packageDropSql(const ConnectionProfile &, const CatalogNode &);
 QString packageCompileSql(const ConnectionProfile &, const CatalogNode &);
-void validateIvorySqlPackage(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
+void validateStoredPgPackage(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 void requirePolarPackageVersion(Database&, const Cancellation&, const QString& minimum, const QString& operation);
 QString rewritePackageTarget(const QString &, const ConnectionProfile &,
                              const CatalogNode &);
