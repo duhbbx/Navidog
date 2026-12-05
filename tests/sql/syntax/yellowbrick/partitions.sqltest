@@ -1,0 +1,194 @@
+catalog sales <<SQL
+CREATE TABLE matchstats (
+  season_id SMALLINT NOT NULL, match_day DATE,
+  home_id SMALLINT, away_id SMALLINT, match_time TIMESTAMP, club VARCHAR(20)
+) DISTRIBUTE ON (season_id);
+SQL
+case yellowbrick-range-date-and-integer-layout valid <<SQL
+CREATE TABLE matchstats (season_id SMALLINT NOT NULL, match_day DATE, home_id SMALLINT)
+DISTRIBUTE ON (season_id)
+PARTITION BY (RANGE (match_day BETWEEN DATE '1992-08-01' AND DATE '2017-05-31' EACH INTERVAL '1 year', IS NULL),
+              RANGE (home_id BETWEEN 2 AND 51 EACH 1, OUTSIDE RANGE, IS NULL));
+SQL
+case yellowbrick-hash-date-input-valid valid <<SQL
+CREATE TABLE matchstats (id BIGINT, recorded DATE) PARTITION BY (HASH (recorded WITH 100 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-hash-typed-time-column-valid valid <<SQL
+CREATE TABLE event_clock (step TIME NOT NULL) PARTITION BY (HASH (step WITH 3 PARTITIONS));
+SQL
+case yellowbrick-hash-network-types-valid valid <<SQL
+CREATE TABLE addresses (host IPV4, mac MACADDR8) PARTITION BY
+  (HASH (host WITH 120 PARTITIONS, IS NULL), HASH (mac WITH 120 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-hash-max-specification-count valid <<SQL
+CREATE TABLE events (event_id INT NOT NULL) PARTITION BY (HASH (event_id WITH 32767 PARTITIONS));
+SQL
+case yellowbrick-hash-max-with-null-reserves-one-bucket valid <<SQL
+CREATE TABLE events (event_id INT) PARTITION BY (HASH (event_id WITH 32766 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-hash-too-many-buckets-with-null semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (event_id INT) PARTITION BY (HASH (event_id WITH 32767 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-hash-one-bucket-requires-null semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (event_id INT NOT NULL) PARTITION BY (HASH (event_id WITH 1 PARTITIONS));
+SQL
+case yellowbrick-hash-one-bucket-plus-null-valid valid <<SQL
+CREATE TABLE events (event_id INT) PARTITION BY (HASH (event_id WITH 1 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-hash-zero-buckets-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (event_id INT) PARTITION BY (HASH (event_id WITH 0 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-hash-negative-buckets-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE events (event_id INT NOT NULL) PARTITION BY (HASH (event_id WITH -1 PARTITIONS));
+SQL
+case yellowbrick-hash-outside-range-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE events (event_id INT) PARTITION BY (HASH (event_id WITH 3 PARTITIONS, OUTSIDE RANGE));
+SQL
+case yellowbrick-partition-column-nullability semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (event_id INT) PARTITION BY (HASH (event_id WITH 10 PARTITIONS));
+SQL
+case yellowbrick-partition-column-explicit-null semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (event_id INT NULL) PARTITION BY (RANGE (event_id BETWEEN 1 AND 9 EACH 1));
+SQL
+case yellowbrick-hash-primary-key-column valid <<SQL
+CREATE TABLE events (event_id INT PRIMARY KEY) PARTITION BY (HASH (event_id WITH 10 PARTITIONS));
+SQL
+case yellowbrick-hash-table-primary-key-column valid <<SQL
+CREATE TABLE events (event_id INT, PRIMARY KEY(event_id)) PARTITION BY (HASH (event_id WITH 10 PARTITIONS));
+SQL
+case yellowbrick-hash-four-keys-valid valid <<SQL
+CREATE TABLE events (a INT, b INT, c INT NOT NULL, d INT NOT NULL) PARTITION BY (
+  HASH (a WITH 3 PARTITIONS, IS NULL), HASH (b WITH 3 PARTITIONS, IS NULL),
+  HASH (c WITH 3 PARTITIONS), HASH (d WITH 3 PARTITIONS));
+SQL
+case yellowbrick-hash-five-keys-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE events (a INT, b INT, c INT, d INT, e INT) PARTITION BY (
+  HASH (a WITH 3 PARTITIONS, IS NULL), HASH (b WITH 3 PARTITIONS, IS NULL),
+  HASH (c WITH 3 PARTITIONS, IS NULL), HASH (d WITH 3 PARTITIONS, IS NULL), HASH (e WITH 3 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-hash-combined-budget-exactly-250000 valid <<SQL
+CREATE TABLE events (a INT NOT NULL, b INT NOT NULL)
+PARTITION BY (HASH (a WITH 500 PARTITIONS), HASH (b WITH 500 PARTITIONS));
+SQL
+case yellowbrick-hash-combined-budget-exceeded semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (a INT NOT NULL, b INT NOT NULL)
+PARTITION BY (HASH (a WITH 501 PARTITIONS), HASH (b WITH 500 PARTITIONS));
+SQL
+case yellowbrick-hash-replicated-table-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (event_id INT) DISTRIBUTE REPLICATE
+PARTITION BY (HASH (event_id WITH 10 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-partition-key-cannot-repeat semantic-error DuplicateAlias <<SQL
+CREATE TABLE events (event_id INT NOT NULL) PARTITION BY
+  (HASH (event_id WITH 10 PARTITIONS), RANGE (Event_Id BETWEEN 1 AND 10 EACH 1));
+SQL
+case yellowbrick-unknown-partition-key semantic-error UnknownColumn <<SQL
+CREATE TABLE events (event_id INT NOT NULL) PARTITION BY (HASH (absent_key WITH 10 PARTITIONS));
+SQL
+case yellowbrick-qualified-partition-key-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE events (event_id INT NOT NULL) PARTITION BY (HASH (events.event_id WITH 10 PARTITIONS));
+SQL
+case yellowbrick-range-varchar-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (label VARCHAR(20)) PARTITION BY (RANGE (label BETWEEN 'a' AND 'z' EACH 1, IS NULL));
+SQL
+case yellowbrick-hash-varchar-valid valid <<SQL
+CREATE TABLE events (label VARCHAR(20)) PARTITION BY (HASH (label WITH 10 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-hash-uuid-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id UUID NOT NULL) PARTITION BY (HASH (id WITH 10 PARTITIONS));
+SQL
+case yellowbrick-hash-decimal-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id DECIMAL(7,2) NOT NULL) PARTITION BY (HASH (id WITH 10 PARTITIONS));
+SQL
+case yellowbrick-hash-boolean-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (flag BOOLEAN) PARTITION BY (HASH (flag WITH 3 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-range-count-is-inclusive-valid valid <<SQL
+CREATE TABLE events (id INT NOT NULL) PARTITION BY (RANGE (id BETWEEN 1 AND 32767 EACH 1));
+SQL
+case yellowbrick-range-count-is-inclusive-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT NOT NULL) PARTITION BY (RANGE (id BETWEEN 1 AND 32768 EACH 1));
+SQL
+case yellowbrick-range-budget-includes-null-and-outside semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) PARTITION BY (RANGE (id BETWEEN 1 AND 32765 EACH 1, IS NULL, OUTSIDE RANGE));
+SQL
+case yellowbrick-range-valid-reverse-option-order valid <<SQL
+CREATE TABLE events (id INT) PARTITION BY (RANGE (id BETWEEN 1 AND 32764 EACH 1, IS NULL, OUTSIDE RANGE));
+SQL
+case yellowbrick-range-signed-64-bit-boundaries valid <<SQL
+CREATE TABLE events (id BIGINT NOT NULL) PARTITION BY
+  (RANGE (id BETWEEN -9223372036854775808 AND 9223372036854775807 EACH 9223372036854775807));
+SQL
+case yellowbrick-range-signed-64-bit-overflow semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT NOT NULL)
+PARTITION BY (RANGE (id BETWEEN -9223372036854775808 AND 9223372036854775807 EACH 1));
+SQL
+case yellowbrick-range-smallint-boundary-checked semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id SMALLINT NOT NULL) PARTITION BY (RANGE (id BETWEEN -32769 AND 100 EACH 100));
+SQL
+case yellowbrick-range-numeric-string-coercion-valid valid <<SQL
+CREATE TABLE events (id INT NOT NULL) PARTITION BY (RANGE (id BETWEEN ' -10 ' AND '20' EACH ' 1 '));
+SQL
+case yellowbrick-range-decimal-step-invalid semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT NOT NULL) PARTITION BY (RANGE (id BETWEEN 1 AND 10 EACH 0.25));
+SQL
+case yellowbrick-range-nonliteral-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT NOT NULL) PARTITION BY (RANGE (id BETWEEN 1 AND 10+5 EACH 1));
+SQL
+case yellowbrick-range-descending-start-is-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT NOT NULL) PARTITION BY (RANGE (id BETWEEN 10 AND 1 EACH 1));
+SQL
+case yellowbrick-range-zero-step-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT NOT NULL) PARTITION BY (RANGE (id BETWEEN 1 AND 10 EACH 0));
+SQL
+case yellowbrick-range-date-bounds-reversed semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (recorded DATE NOT NULL)
+PARTITION BY (RANGE (recorded BETWEEN DATE '2020-03-01' AND DATE '2020-02-29' EACH INTERVAL '1 day'));
+SQL
+case yellowbrick-range-date-interval-negative semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (recorded DATE NOT NULL)
+PARTITION BY (RANGE (recorded BETWEEN DATE '2020-02-28' AND DATE '2020-03-01' EACH INTERVAL '-1 day'));
+SQL
+case yellowbrick-range-date-counts-leap-days valid <<SQL
+CREATE TABLE events (a DATE NOT NULL, b DATE NOT NULL)
+PARTITION BY (RANGE (a BETWEEN DATE '2020-01-01' AND DATE '2020-12-31' EACH INTERVAL '1 day'),
+              RANGE (b BETWEEN DATE '2021-01-01' AND DATE '2021-12-31' EACH INTERVAL '1 week'));
+SQL
+case yellowbrick-range-day-interval-budget-exceeded semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (recorded DATE NOT NULL)
+PARTITION BY (RANGE (recorded BETWEEN DATE '1900-01-01' AND DATE '2020-01-01' EACH INTERVAL '1 day'));
+SQL
+case yellowbrick-range-timestamp-without-zone valid <<SQL
+CREATE TABLE events (recorded TIMESTAMP NOT NULL)
+PARTITION BY (RANGE (recorded BETWEEN TIMESTAMP '2020-02-28 00:00:00' AND TIMESTAMP '2020-03-01 00:00:00'
+              EACH INTERVAL '12 hours'));
+SQL
+case yellowbrick-range-timestamp-requires-interval-step semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (recorded TIMESTAMP NOT NULL)
+PARTITION BY (RANGE (recorded BETWEEN TIMESTAMP '2020-02-28 00:00:00' AND TIMESTAMP '2020-03-01 00:00:00' EACH 1));
+SQL
+case yellowbrick-range-temporal-bound-type-mismatch semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (recorded DATE NOT NULL)
+PARTITION BY (RANGE (recorded BETWEEN 1 AND 2 EACH INTERVAL '1 day'));
+SQL
+case yellowbrick-partition-duplicate-null-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE events (event_id INT) PARTITION BY (HASH (event_id WITH 10 PARTITIONS, IS NULL, IS NULL));
+SQL
+case yellowbrick-ctas-partition-uses-aliased-output valid catalog=sales <<SQL
+CREATE TABLE report (audit_day, season) AS SELECT match_day, season_id FROM matchstats
+WITH NO DATA DISTRIBUTE ON (season) CLUSTER ON (audit_day)
+PARTITION BY (HASH (audit_day WITH 100 PARTITIONS, IS NULL));
+SELECT audit_day, season FROM report;
+SQL
+case yellowbrick-ctas-partition-checks-old-output-name semantic-error UnknownColumn catalog=sales <<SQL
+CREATE TABLE report (audit_day) AS SELECT match_day FROM matchstats
+PARTITION BY (HASH (match_day WITH 100 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-ctas-missing-catalog-still-validates-partition-budget semantic-error InvalidQueryShape <<SQL
+CREATE TABLE report AS SELECT * FROM unverified_source
+PARTITION BY (HASH (unknown_column WITH 32768 PARTITIONS, IS NULL));
+SQL
+case yellowbrick-ctas-missing-catalog-does-not-diagnose-unknown-columns valid <<SQL
+CREATE TABLE report AS SELECT * FROM unverified_source
+PARTITION BY (HASH (unknown_column WITH 100 PARTITIONS, IS NULL));
+SQL

@@ -43,7 +43,9 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   }
   column.type=syntax.type.arrayDimensions?ValueType::Unknown:typeCategory(syntax.type.name,dialect);
   auto type=resolveDeclaredType(syntax.type, profile).type;
-  if (profile.extension == SqlExtension::Vastbase) column.type = valueCategory(type);
+  if (profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::SapAse ||
+      profile.extension == SqlExtension::Yellowbrick)
+    column.type = valueCategory(type);
   type.nullability=syntax.nullable?(*syntax.nullable?Nullability::Nullable:Nullability::NotNull):
       dialect==Dialect::SQLServer?Nullability::Unknown:Nullability::Nullable;
   column.nonNullKnown=syntax.nullable && !*syntax.nullable;

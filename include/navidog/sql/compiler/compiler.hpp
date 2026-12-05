@@ -3662,12 +3662,20 @@ template <class Name> struct BasicQuestDbTable {
 enum class TeradataPrimaryIndex { None, NonUnique, Unique };
 enum class MppPlacement { Hash, Random, Replicated, Modulo };
 template<class Name> struct BasicYellowbrickLayout {
+  struct Partition {
+    Name column;
+    std::optional<std::uint64_t> buckets;
+    ExprId start = 0, end = 0, step = 0;
+    bool outside = false, nulls = false;
+    SourceRange origin;
+  };
   std::optional<MppPlacement> placement;
   std::optional<Name> distributionColumn;
   std::vector<Name> orderColumns;
   bool clustered = false;
   std::optional<bool> withData;
-  SourceRange distributionOrigin, orderOrigin;
+  std::vector<Partition> partitions;
+  SourceRange distributionOrigin, orderOrigin, partitionOrigin;
 };
 enum class RisingWaveEmit { OnUpdate, OnWindowClose };
 template <class Name> struct BasicRisingWaveWatermark {

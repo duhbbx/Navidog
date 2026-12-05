@@ -1697,6 +1697,30 @@ public:
       key("withData"); value(layout.withData);
       key("distributionRange"); range(layout.distributionOrigin);
       key("orderRange"); range(layout.orderOrigin);
+      if (!layout.partitions.empty()) {
+        key("partitionRange"); range(layout.partitionOrigin);
+        key("partitions");
+        out << '[';
+        bool comma = false;
+        for (const auto &entry : layout.partitions) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"column\":";
+          value(entry.column);
+          if (entry.buckets) {
+            key("buckets"); out << *entry.buckets;
+          } else {
+            key("start"); out << entry.start;
+            key("end"); out << entry.end;
+            key("step"); out << entry.step;
+          }
+          key("outside"); value(entry.outside);
+          key("nulls"); value(entry.nulls);
+          key("range"); range(entry.origin);
+          out << '}';
+        }
+        out << ']';
+      }
       out << '}';
     }
     if (d.sapAseSelectInto) {

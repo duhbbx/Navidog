@@ -242,6 +242,41 @@ void athenaExternalTables() {
   CHECK(dumpAST(*compiled).find("\"athenaTable\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"athenaTable\":") != std::string::npos);
 }
+void yellowbrickPartitionLayout() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Yellowbrick;
+  const auto compiled = compile(Dialect::PostgreSQL, R"sql(
+    CREATE TABLE events (
+      sale_id BIGINT NOT NULL, event_date DATE NOT NULL, customer_id INT, sales_region VARCHAR(8)
+    ) DISTRIBUTE ON (sale_id) CLUSTER ON (event_date)
+    PARTITION BY (RANGE (event_date BETWEEN DATE '2020-01-01' AND DATE '2020-12-31' EACH INTERVAL '1 day'),
+                  HASH (customer_id WITH 120 PARTITIONS, IS NULL));
+    CREATE TABLE summarized (buyer, region) AS SELECT customer_id, sales_region FROM events WITH NO DATA
+      PARTITION BY (HASH (buyer WITH 100 PARTITIONS, IS NULL));
+    SELECT buyer, region FROM summarized;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 3);
+  const auto &create = compiled->model.at(roots.front() - 1);
+  const auto &layout = *create.ddl->yellowbrickLayout;
+  CHECK(layout.partitions.size() == 2);
+  const auto &range = layout.partitions.at(0);
+  CHECK(range.column == "event_date" && !range.buckets && !range.nulls && !range.outside);
+  CHECK(create.expressions.at(range.start).kind == ExprKind::TypedLiteral);
+  CHECK(create.expressions.at(range.start).value == "2020-01-01");
+  CHECK(create.expressions.at(range.step).kind == ExprKind::Interval);
+  CHECK(compiled->source.slice(create.expressions.at(range.step).origin) == "INTERVAL '1 day'");
+  const auto &hash = layout.partitions.at(1);
+  CHECK(hash.column == "customer_id" && hash.buckets == 120 && hash.nulls);
+  CHECK(compiled->source.slice(hash.origin) == "HASH (customer_id WITH 120 PARTITIONS, IS NULL)");
+  const auto &ctas = compiled->model.at(roots.at(1) - 1);
+  CHECK(ctas.ddl->yellowbrickLayout->partitions.front().column == "buyer");
+  const auto &read = compiled->model.at(roots.back() - 1);
+  CHECK(read.tables.at(0).definition->columns.at(0).sqlType->bits == 32);
+  CHECK(dumpAST(*compiled).find("\"partitions\":[{") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"partitions\":[{") != std::string::npos);
+}
 void yellowbrickTableLayout() {
   const auto profile = parseDialectProfile("yellowbrick");
   CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::Yellowbrick);
@@ -11259,6 +11294,7 @@ int main() {
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
       {"SAP ASE SELECT INTO binds native types in the script catalog", sapAseSelectIntoAndTypes},
       {"Yellowbrick CTAS binds distribution, storage types and advisory constraints", yellowbrickTableLayout},
+      {"Yellowbrick partition AST and IR retain temporal ranges and hash buckets", yellowbrickPartitionLayout},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

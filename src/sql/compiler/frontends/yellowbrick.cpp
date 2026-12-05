@@ -123,6 +123,7 @@ bool YellowbrickParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     }
   }
   tableLayout(*layout);
+  tablePartitions(*layout);
   ddl.yellowbrickLayout = std::move(layout);
   return true;
 }
@@ -190,6 +191,7 @@ void validateYellowbrickLayout(Compilation &c, ModelStatement &query, TableDefin
       c.report(DiagnosticCode::InvalidQueryShape, layout.orderOrigin,
                "Yellowbrick CLUSTER ON cannot use a floating-point column");
   }
+  if (!layout.partitions.empty()) validateYellowbrickPartitions(c, query, output);
   if (query.source) query.derivedTableDefinition = std::make_shared<const TableDefinition>(std::move(output));
 }
 

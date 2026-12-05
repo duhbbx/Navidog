@@ -152,6 +152,7 @@ private:
   bool ctasColumnListAhead() const;
   void onCommit(DdlSyntax &);
   void tableLayout(BasicYellowbrickLayout<NamePart> &);
+  void tablePartitions(BasicYellowbrickLayout<NamePart> &);
 };
 class DuckDbParser final : public PostgreSQLParser {
 public:

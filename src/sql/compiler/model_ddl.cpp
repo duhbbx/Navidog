@@ -118,6 +118,12 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     work.insert(work.end(), layout.clustering.begin(), layout.clustering.end());
     work.insert(work.end(), layout.partitionExpressions.begin(), layout.partitionExpressions.end());
   }
+  if (d.yellowbrickLayout)
+    for (const auto &partition : d.yellowbrickLayout->partitions) {
+      work.push_back(partition.start);
+      work.push_back(partition.end);
+      work.push_back(partition.step);
+    }
   if (d.athenaPartitionChange)
     for (const auto &partition : d.athenaPartitionChange->partitions)
       for (const auto &key : partition.keys) work.push_back(key.value);
@@ -1048,6 +1054,11 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     layout->withData = source.withData;
     layout->distributionOrigin = source.distributionOrigin;
     layout->orderOrigin = source.orderOrigin;
+    layout->partitionOrigin = source.partitionOrigin;
+    for (const auto &partition : source.partitions)
+      layout->partitions.push_back({name(partition.column), partition.buckets, id(partition.start),
+                                   id(partition.end), id(partition.step), partition.outside,
+                                   partition.nulls, partition.origin});
     out.yellowbrickLayout = std::move(layout);
   }
   out.sapAseTableLock = in.sapAseTableLock;
