@@ -6,7 +6,7 @@ add_library(navidog_sql_frontend STATIC
     spark_literals.cpp postgres_generated.cpp db2_path.cpp sql_trim.cpp mariadb_sequences.cpp
     frontends/registry.cpp frontends/mysql.cpp frontends/postgresql.cpp
     frontends/oracle.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp frontends/firebird.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp frontends/warehouse.cpp frontends/spark_generators.cpp frontends/cloud.cpp frontends/spanner.cpp frontends/lakehouse.cpp frontends/enterprise.cpp frontends/mpp.cpp frontends/timeseries.cpp frontends/telemetry.cpp frontends/streaming.cpp frontends/greenplum.cpp frontends/ignite.cpp frontends/office.cpp frontends/embedded_java.cpp frontends/domestic.cpp frontends/sharding.cpp frontends/singlestore.cpp
-    frontends/hologres.cpp frontends/athena.cpp frontends/athena_table.cpp frontends/athena_partitions.cpp
+    frontends/hologres.cpp frontends/athena.cpp frontends/athena_table.cpp frontends/athena_partitions.cpp frontends/yellowbrick.cpp
     frontends/cratedb.cpp
     frontends/drill.cpp frontends/druid.cpp frontends/druid_intervals.cpp frontends/pinot.cpp frontends/pinot_ddl.cpp frontends/cubrid.cpp frontends/sqlanywhere.cpp frontends/ksqldb.cpp frontends/alloydb.cpp frontends/netezza.cpp frontends/voltdb.cpp frontends/timesten.cpp
     frontends/synapse.cpp frontends/sap_ase.cpp

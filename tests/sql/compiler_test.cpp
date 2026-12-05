@@ -242,6 +242,43 @@ void athenaExternalTables() {
   CHECK(dumpAST(*compiled).find("\"athenaTable\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"athenaTable\":") != std::string::npos);
 }
+void yellowbrickTableLayout() {
+  const auto profile = parseDialectProfile("yellowbrick");
+  CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::Yellowbrick);
+  LanguageOptions options;
+  options.extension = profile->extension;
+  const auto compiled = compile(profile->dialect, R"sql(
+    CREATE TABLE sales (
+      id BIGINT PRIMARY KEY, account VARCHAR(ANY) UNIQUE, shipped DATE, amount DECIMAL
+    ) DISTRIBUTE ON (id) CLUSTER ON (account, shipped);
+    CREATE TEMP TABLE recent_sales (sales_id, buyer, recent_amount) ON COMMIT DELETE ROWS AS
+      SELECT id, account, amount FROM sales WITH NO DATA DISTRIBUTE ON (sales_id) SORT ON (buyer);
+    SELECT sales_id, buyer, recent_amount FROM recent_sales;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 3);
+  const auto &ddl = *compiled->model.at(roots.front() - 1).ddl;
+  CHECK(ddl.yellowbrickLayout && ddl.yellowbrickLayout->placement == MppPlacement::Hash);
+  CHECK(ddl.yellowbrickLayout->distributionColumn == "id" && ddl.yellowbrickLayout->clustered);
+  CHECK((ddl.yellowbrickLayout->orderColumns == std::vector<std::string>{"account", "shipped"}));
+  CHECK(ddl.definitions.at(0).constraints.front().notEnforced);
+  CHECK(ddl.definitions.at(1).constraints.front().notEnforced);
+  CHECK(compiled->source.slice(ddl.yellowbrickLayout->distributionOrigin) == "DISTRIBUTE ON (id)");
+
+  const auto &ctas = compiled->model.at(roots.at(1) - 1);
+  CHECK(ctas.source && ctas.ddl->temporary && ctas.ddl->onCommit == "DELETE ROWS");
+  CHECK(ctas.ddl->withNoData && ctas.ddl->yellowbrickLayout->withData == false);
+  CHECK(ctas.ddl->yellowbrickLayout->distributionColumn == "sales_id");
+  const auto &read = compiled->model.at(roots.back() - 1);
+  const auto &table = *read.tables.front().definition;
+  CHECK(table.columns.size() == 3 && table.columns.at(1).name == "buyer");
+  CHECK(table.columns.at(1).sqlType->length == 64'000);
+  CHECK(table.columns.at(1).sqlType->lengthUnit == LengthUnit::Bytes);
+  CHECK(table.columns.at(2).sqlType->precision == 18 && table.columns.at(2).sqlType->scale == 0);
+  CHECK(dumpAST(*compiled).find("\"yellowbrickLayout\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"yellowbrickLayout\":") != std::string::npos);
+}
 void sapAseSelectIntoAndTypes() {
   LanguageOptions options;
   options.extension = SqlExtension::SapAse;
@@ -11221,6 +11258,7 @@ int main() {
       {"Athena partition maintenance preserves operations and known keys", athenaPartitionMaintenance},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
       {"SAP ASE SELECT INTO binds native types in the script catalog", sapAseSelectIntoAndTypes},
+      {"Yellowbrick CTAS binds distribution, storage types and advisory constraints", yellowbrickTableLayout},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

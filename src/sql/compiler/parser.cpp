@@ -301,6 +301,11 @@ NamePart Parser::namePart(bool qualified) {
   }
   auto token = take();
   context_.identifierRanges.push_back(token.range);
+  if (context_.options.extension == SqlExtension::Yellowbrick && token.value.size() > 128) {
+    std::size_t boundary = 128;
+    while ((static_cast<unsigned char>(token.value[boundary]) & 0xc0) == 0x80) --boundary;
+    token.value.resize(boundary);
+  }
   return {context_.ast.intern(token.value), token.kind == TokenKind::Identifier,
           token.range};
 }

@@ -1683,6 +1683,22 @@ public:
       key("damengAutoIncrementStart");
       out << *d.damengAutoIncrementStart;
     }
+    if (d.yellowbrickLayout) {
+      const auto &layout = *d.yellowbrickLayout;
+      key("yellowbrickLayout");
+      out << "{\"distributionColumn\":";
+      value(layout.distributionColumn);
+      if (layout.placement) {
+        key("placement");
+        out << static_cast<unsigned>(*layout.placement);
+      }
+      key("orderColumns"); list(layout.orderColumns);
+      key("clustered"); value(layout.clustered);
+      key("withData"); value(layout.withData);
+      key("distributionRange"); range(layout.distributionOrigin);
+      key("orderRange"); range(layout.orderOrigin);
+      out << '}';
+    }
     if (d.sapAseSelectInto) {
       key("sapAseSelectInto");
       out << "{\"segment\":";

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,097 条用例全部通过**，本批新增 41 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,169 条用例全部通过**，本批新增 72 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -64,6 +64,8 @@
 
 | 49 | SAP Adaptive Server Enterprise（Sybase ASE） | 新增独立 T-SQL 方言配置。覆盖默认字符串双引号、会话引号开关、无符号 TOP、版本化 ROWS 分页、查询隔离级别和表锁布局。SELECT INTO 支持普通表、临时表、集合查询和脚本目录绑定，已接入原生无符号、微秒时间、Unicode 类型。 | 补 CIS 的 SELECT INTO EXISTING TABLE、查询级锁定读、会话 ROWCOUNT、表存储和过程语法，待 ASE 服务端验收。 |
 
+| 50 | Yellowbrick Data Warehouse | 独立 PostgreSQL 家族前端，接入标识符、字节长度与原生类型、CREATE TABLE/CTAS、表分布排序、咨询性键约束和脚本目录。 | 补 RANGE/HASH 分区、分区列类型与容量、ALTER TABLE 以及原生节点验收。 |
+
 ## 待接入的 SQL 前端
 
 连接入口和 JDBC 预设记录驱动类别。下表按是否已有本地 Lexer、Parser、语义及 IR 路由记录方言进度。
@@ -106,6 +108,7 @@
 | 已接入本地编译 | Oracle TimesTen Classic／Scaleout | 覆盖范围见第 47 项。桌面连接待接入。 |
 | 已接入本地编译 | Amazon Athena 引擎 SQL | 覆盖范围见第 48 项。AWS 服务端与桌面连接待接入。 |
 | 已接入本地编译 | SAP ASE（Sybase ASE） | 覆盖范围见第 49 项。ASE 服务端与桌面连接待接入。 |
+| 已接入本地编译 | Yellowbrick Data Warehouse | 覆盖范围见第 50 项。原生节点与桌面连接待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -138,6 +141,7 @@
 | Trino | 149 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句 |
 | Amazon Athena | 179 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查、脚本目录、`UNLOAD`、预处理参数、外部表和 Iceberg 的 Hive 建表语法、分区维护与目录绑定 |
 | SAP ASE | 92 | T-SQL 基线、默认双引号、GO、TOP、ROWS LIMIT/OFFSET、AT ISOLATION、表锁、SELECT INTO、集合查询输出、原生类型和脚本目录诊断 |
+| Yellowbrick | 72 | 标识符、查询绑定、字节长度和 DECIMAL、分布、排序、聚簇、临时表选项、CTAS 列清单及咨询性键约束 |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -526,3 +530,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · 新增 SAP ASE（`sap-ase` / `sybase-ase`）本地编译配置。保留 32 位无符号 TOP、ROWS 分页、查询隔离和表级锁方案，绑定命名列、缺失表和会话引号开关。分页按 16.0 SP02 PL05 判定，版本信息缺少补丁级别时保留语法候选。新增 51 条回归，共 10,056 条。 [命令参考](https://infocenter.sybase.com/help/topic/com.sybase.infocenter.dc36272.1600/doc/pdf/ase_ref_commands.pdf) · [分页语法](https://help.sap.com/docs/SAP_ASE/e0d4539d39c34f52ae9ef822c2060077/26d84b4ddae94fed89d4e7c88bc8d1e6.html) · [引号模式](https://help.sap.com/docs/SAP_ASE/b65d6a040c4a4709afd93068071b2a76/aa166a8ebc2b10148147ff2bc7ac9dce.html)
 
 - 2026-12-06 · SAP ASE 的 `SELECT INTO` 将建表目标和查询来源分别保留在 AST 与 IR。检查列名、重复目标、嵌套位置和目录中的列，支持锁粒度、段名及 DML 日志选项。补 UNSIGNED SMALLINT/INTEGER/BIGINT、BIGDATETIME/BIGTIME 与 Unicode 类型；锁方案变更保留已有主键，后续语句可绑定新表类型。新增 41 条用例，共 10,097 条。 [SELECT INTO](https://help.sap.com/docs/SAP_ASE/e0d4539d39c34f52ae9ef822c2060077/ab3ec670bc2b10149782c181dd2fc3e5.html) · [原生类型](https://help.sap.com/docs/SAP_ASE/b65d6a040c4a4709afd93068071b2a76/aa351f76bc2b1014ab5ac21dae4e7dcd.html)
+
+- 2026-12-06 · 新增 Yellowbrick 本地配置。按产品限制处理 ASCII 非引号标识符、128 字节截断、字节字符类型与 DECIMAL 精度。CTAS 随查询保留分布、排序和聚簇选项，并将绑定后的输出列写入脚本目录。主键、唯一键及外键在 IR 中标为咨询性约束。共享查询、字符串及 CTAS 列类型用 PostgreSQL 18 对照，专属 DDL 按 Yellowbrick 7.4.5 文档验证。新增 72 条用例，共 10,169 条。 [建表](https://docs.yellowbrick.com/7.4.5/ybd_sqlref/create_table.html) · [CTAS](https://docs.yellowbrick.com/7.4.5/ybd_sqlref/create_table_as.html) · [数据类型](https://docs.yellowbrick.com/7.4.5/ybd_sqlref/data_types_intro.html)

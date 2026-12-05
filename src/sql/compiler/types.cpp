@@ -884,6 +884,65 @@ std::optional<TypeResolution> resolveIvorySqlType(
 }
 namespace {
 
+TypeResolution yellowbrickType(const BasicTypeSpec<std::vector<std::string>> &syntax, TypeUse use) {
+  const auto baseline = [&] { return resolveDeclaredType(syntax, Dialect::PostgreSQL, use); };
+  if (syntax.name.size() != 1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) return baseline();
+  const auto name = upper(syntax.name.front());
+  if (use == TypeUse::Declaration &&
+      (syntax.arrayDimensions || name == "TEXT" || name == "NAME" || name == "INTERVAL" ||
+       name == "TIMETZ" || name == "SERIAL" || name == "SMALLSERIAL" || name == "BIGSERIAL"))
+    return {{}, "Yellowbrick table columns do not support this type"};
+  if (syntax.arrayDimensions) return baseline();
+
+  const bool varying = std::find(syntax.modifiers.begin(), syntax.modifiers.end(),
+                                 "VARYING") != syntax.modifiers.end();
+  const bool varchar = name == "VARCHAR" || ((name == "CHAR" || name == "CHARACTER") && varying);
+  const bool character = name == "CHAR" || name == "CHARACTER" || name == "BPCHAR" || varchar;
+  const bool binary = name == "BYTEA" || name == "VARBINARY" || name == "VARBYTE";
+  if (character || binary) {
+    TypeResolution result;
+    auto &type = result.type;
+    type.family = binary ? TypeFamily::VarBinary : varchar ? TypeFamily::VarCharacter : TypeFamily::Character;
+    type.lengthUnit = LengthUnit::Bytes;
+    if (binary) type.flavor = "BYTEA";
+    if (syntax.arguments.size() > 1 || (name == "BYTEA" && !syntax.arguments.empty())) {
+      result.error = "invalid Yellowbrick character or binary type parameters";
+    } else if (syntax.arguments.empty()) {
+      if (use != TypeUse::Catalog) type.length = binary ? 64'000 : varchar ? 256 : 1;
+    } else {
+      const auto &argument = syntax.arguments.front();
+      const auto spelling = upper(argument.value);
+      const auto length = integer(argument.value);
+      if (varchar && (spelling == "MAX" || spelling == "ANY") && argument.kind == TokenKind::Word)
+        type.length = 64'000;
+      else if (!length || *length < 1 || *length > 64'000 || argument.kind != TokenKind::Number)
+        result.error = "Yellowbrick character or binary length must be between 1 and 64000 bytes";
+      else
+        type.length = static_cast<std::uint64_t>(*length);
+    }
+    return result;
+  }
+  if (name == "NUMERIC" || name == "DECIMAL" || name == "DEC") {
+    auto normalized = syntax;
+    normalized.name.front() = "NUMERIC";
+    auto result = resolveDeclaredType(normalized, Dialect::PostgreSQL, use);
+    if (result.error.empty()) {
+      auto &type = result.type;
+      if (syntax.arguments.empty() && use != TypeUse::Catalog) type.precision = 18;
+      if (type.precision.has_value()) {
+        type.scale = type.scale.value_or(0);
+        if (*type.precision > 38 || *type.scale < 0 || *type.scale > *type.precision)
+          result.error = "Yellowbrick DECIMAL requires precision 1 to 38 and scale 0 to precision";
+      }
+    }
+    return result;
+  }
+  if (name == "TIME" && std::find(syntax.modifiers.begin(), syntax.modifiers.end(),
+                                  "WITH TIME ZONE") != syntax.modifiers.end())
+    return {{}, "Yellowbrick does not support TIME WITH TIME ZONE"};
+  return baseline();
+}
+
 std::optional<TypeResolution> sapAseType(const BasicTypeSpec<std::vector<std::string>> &syntax, TypeUse use) {
   if (syntax.name.size() != 1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) return {};
   const auto name = upper(syntax.name.front());
@@ -938,6 +997,7 @@ std::optional<TypeResolution> sapAseType(const BasicTypeSpec<std::vector<std::st
 
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::Yellowbrick) return yellowbrickType(syntax, use);
   if (profile.extension == SqlExtension::SapAse)
     if (auto type = sapAseType(syntax, use)) return *type;
   if (profile.extension == SqlExtension::Athena && use == TypeUse::Declaration)

@@ -3773,6 +3773,18 @@ public:
       validateAthenaCtas(c, m, output(c.model.queries.at(m.source - 1)));
     if (m.source && m.athenaUnload)
       validateAthenaUnload(c, m, output(c.model.queries.at(m.source - 1)));
+    if (m.ddl && m.ddl->yellowbrickLayout) {
+      TableDefinition shape;
+      if (m.source) {
+        shape = output(c.model.queries.at(m.source - 1));
+      } else {
+        for (const auto &column : m.ddl->definitions) {
+          checkStop(c);
+          shape.columns.push_back(declaredColumn(column, c.model.sourceProfile()));
+        }
+      }
+      validateYellowbrickLayout(c, m, std::move(shape));
+    }
     if (m.source && m.ddl && m.ddl->sapAseSelectInto) {
       const auto &into = *m.ddl->sapAseSelectInto;
       auto definition = output(c.model.queries.at(m.source - 1));
@@ -5902,7 +5914,8 @@ private:
     }
     if (value.castType) {
       const auto type = resolveDeclaredType(*value.castType,
-          (google || spark || c.options.extension == SqlExtension::SapAse) ?
+          (google || spark || c.options.extension == SqlExtension::SapAse ||
+           c.options.extension == SqlExtension::Yellowbrick) ?
               c.model.sourceProfile() : DialectProfile{Dialect::Trino}, TypeUse::Cast);
       if (type.error.empty()) return type.type;
       return {};
@@ -8925,7 +8938,7 @@ private:
                 omittedSlot(col.bindings.front().table, col.bindings.front().column)) continue;
             result.columns.push_back({col.name,col.type});
             if ((returning || c.options.extension == SqlExtension::Athena || c.options.extension == SqlExtension::SapAse ||
-                 (c.dialect == Dialect::SQLServer && m.tables.size() == 1)) && col.bindings.size() == 1) {
+                 c.options.extension == SqlExtension::Yellowbrick || (c.dialect == Dialect::SQLServer && m.tables.size() == 1)) && col.bindings.size() == 1) {
               const auto &binding=col.bindings.front();
               const auto &definition=m.tables.at(binding.table).definition;
               if (definition && binding.column<definition->columns.size())
@@ -9043,10 +9056,12 @@ private:
           sqlType = std::make_shared<const SqlType>(std::move(type));
         }
         if (!sqlType && (c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
-                         c.dialect == Dialect::SparkSql || c.options.extension == SqlExtension::SapAse)) {
+                         c.dialect == Dialect::SparkSql || c.options.extension == SqlExtension::SapAse ||
+                         c.options.extension == SqlExtension::Yellowbrick)) {
           auto type = earlyRowSourceType(m, p.expression);
           if (type.arrayDimensions || type.structured ||
-              ((c.options.extension == SqlExtension::Athena || c.options.extension == SqlExtension::SapAse) &&
+              ((c.options.extension == SqlExtension::Athena || c.options.extension == SqlExtension::SapAse ||
+                c.options.extension == SqlExtension::Yellowbrick) &&
                (type.family != TypeFamily::Unknown || !type.opaqueName.empty())))
             sqlType = std::make_shared<const SqlType>(std::move(type));
         }

@@ -1,0 +1,244 @@
+catalog warehouse <<SQL
+CREATE TABLE products (product_id BIGINT NOT NULL, label VARCHAR(40), weight FLOAT8, price DECIMAL(18, 2))
+DISTRIBUTE ON (product_id);
+CREATE TABLE sales (sale_id BIGINT NOT NULL, product_id BIGINT, sold_on DATE, quantity INTEGER)
+DISTRIBUTE ON (sale_id);
+SQL
+case yellowbrick-shared-select-join valid catalog=warehouse <<SQL
+WITH counts AS (SELECT product_id, SUM(quantity) AS units FROM sales GROUP BY product_id)
+SELECT p.label, c.units FROM products AS p JOIN counts c ON c.product_id=p.product_id
+ORDER BY c.units DESC LIMIT 10 OFFSET 2;
+SQL
+case yellowbrick-known-table-and-columns semantic-error UnknownColumn catalog=warehouse <<SQL
+SELECT p.missing_column FROM products AS p;
+SQL
+case yellowbrick-known-missing-table semantic-error UnknownTable catalog=warehouse <<SQL
+SELECT product_id FROM unknown_table;
+SQL
+case yellowbrick-mixed-case-unquoted-same-name valid <<SQL
+CREATE TABLE Item (RecordId INT);
+SELECT RECORDID FROM ITEM;
+SQL
+case yellowbrick-quoted-case-sensitive valid <<SQL
+CREATE TABLE "Mixed" ("RecordId" INTEGER);
+SELECT "RecordId" FROM "Mixed";
+SQL
+case yellowbrick-quoted-case-differs semantic-error UnknownColumn <<SQL
+CREATE TABLE "Mixed" ("RecordId" INTEGER);
+SELECT RECORDID FROM "Mixed";
+SQL
+case yellowbrick-quoted-symbols-are-allowed valid <<SQL
+CREATE TABLE "Order$Detail#" ("Code$" INTEGER);
+SELECT "Code$" FROM "Order$Detail#";
+SQL
+case yellowbrick-unquoted-dollar-rejected syntax-error LexicalError <<SQL
+SELECT item$code FROM orders;
+SQL
+case yellowbrick-quoted-escaped-double-quote-rejected syntax-error LexicalError <<SQL
+SELECT "Order""Detail" FROM orders;
+SQL
+case yellowbrick-as-keyword-allows-unreserved-alias valid <<SQL
+SELECT 123 AS advanced;
+SQL
+case yellowbrick-bare-keyword-alias-rejected syntax-error <<SQL
+SELECT 123 advanced;
+SQL
+case yellowbrick-quoted-utf8-identifiers valid <<SQL
+CREATE TABLE "订单" ("总价" NUMERIC(12,2));
+SELECT "总价" FROM "订单";
+SQL
+case yellowbrick-unquoted-utf8-identifiers-rejected syntax-error LexicalError <<SQL
+SELECT 订单;
+SQL
+case yellowbrick-prepared-position-keeps-dollar-parameter valid <<SQL
+SELECT $1::INTEGER AS bound_parameter;
+SQL
+case yellowbrick-postgresql-compatible-escape-strings valid <<SQL
+SELECT E'a\nb' AS multiline, 'quoted ''quote''' AS message;
+SQL
+case yellowbrick-hash-distribution-and-sort valid <<SQL
+CREATE TABLE fact (id BIGINT, category VARCHAR(30), value DECIMAL(19,4))
+DISTRIBUTE ON (id) SORT ON (category);
+SQL
+case yellowbrick-distribute-random valid <<SQL
+CREATE TABLE fact (id BIGINT, quantity INTEGER) DISTRIBUTE RANDOM;
+SQL
+case yellowbrick-distribute-replicate valid <<SQL
+CREATE TABLE dim (id BIGINT, label VARCHAR(50)) DISTRIBUTE REPLICATE;
+SQL
+case yellowbrick-distribute-on-random-available-on-5-2-30 valid version=5.2.30 <<SQL
+CREATE TABLE fact (id BIGINT) DISTRIBUTE ON RANDOM;
+SQL
+case yellowbrick-distribute-on-random-version-boundary syntax-error UnsupportedVersion version=5.2.29 <<SQL
+CREATE TABLE fact (id BIGINT) DISTRIBUTE ON RANDOM;
+SQL
+case yellowbrick-distribute-replicate-older-version valid version=5.2.29 <<SQL
+CREATE TABLE dim (id BIGINT) DISTRIBUTE REPLICATE;
+SQL
+case yellowbrick-distribute-on-replicate-modern valid version=7.4.5 <<SQL
+CREATE TABLE dim (id BIGINT) DISTRIBUTE ON REPLICATE;
+SQL
+case yellowbrick-hash-distribution-requires-on syntax-error ExpectedToken <<SQL
+CREATE TABLE fact (id BIGINT) DISTRIBUTE (id);
+SQL
+case yellowbrick-hash-distribution-one-column syntax-error ExpectedToken <<SQL
+CREATE TABLE fact (id BIGINT, region VARCHAR(20)) DISTRIBUTE ON (id, region);
+SQL
+case yellowbrick-unknown-hash-column semantic-error UnknownColumn <<SQL
+CREATE TABLE fact (id BIGINT, region VARCHAR(20)) DISTRIBUTE ON (other);
+SQL
+case yellowbrick-float-hash-column-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE fact (id DOUBLE PRECISION, region VARCHAR(20)) DISTRIBUTE ON (id);
+SQL
+case yellowbrick-floating-sort-column-allowed valid <<SQL
+CREATE TABLE fact (id BIGINT, value FLOAT8) DISTRIBUTE ON (id) SORT ON (value);
+SQL
+case yellowbrick-cluster-four-columns valid <<SQL
+CREATE TABLE fact (id BIGINT, region VARCHAR(20), amount DECIMAL(9,2), sold_on DATE)
+DISTRIBUTE ON (id) CLUSTER ON (id, region, amount, sold_on);
+SQL
+case yellowbrick-cluster-five-columns-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE fact (c1 BIGINT, c2 BIGINT, c3 BIGINT, c4 BIGINT, c5 BIGINT)
+CLUSTER ON (c1, c2, c3, c4, c5);
+SQL
+case yellowbrick-cluster-float-column-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE fact (id BIGINT, value REAL) CLUSTER ON (id, value);
+SQL
+case yellowbrick-duplicate-cluster-column semantic-error DuplicateAlias <<SQL
+CREATE TABLE fact (id BIGINT, value DECIMAL(10,2)) CLUSTER ON (id, ID);
+SQL
+case yellowbrick-unknown-sort-column semantic-error UnknownColumn <<SQL
+CREATE TABLE fact (id BIGINT, amount DECIMAL(10,2)) SORT ON (other);
+SQL
+case yellowbrick-sort-two-columns-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE fact (id BIGINT, amount DECIMAL(10,2)) SORT ON (id, amount);
+SQL
+case yellowbrick-cluster-and-sort-are-exclusive syntax-error ExpectedToken <<SQL
+CREATE TABLE fact (id BIGINT) SORT ON (id) CLUSTER ON (id);
+SQL
+case yellowbrick-hash-after-sort-invalid syntax-error ExpectedToken <<SQL
+CREATE TABLE fact (id BIGINT) SORT ON (id) DISTRIBUTE ON (id);
+SQL
+case yellowbrick-temporary-on-commit-preserve valid <<SQL
+CREATE TEMPORARY TABLE sample (id INTEGER) ON COMMIT PRESERVE ROWS DISTRIBUTE RANDOM;
+SQL
+case yellowbrick-temporary-on-commit-drop valid <<SQL
+CREATE TEMP TABLE sample (id INTEGER) ON COMMIT DROP;
+SQL
+case yellowbrick-permanent-on-commit-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE sample (id INTEGER) ON COMMIT DELETE ROWS;
+SQL
+case yellowbrick-qualified-temporary-table-rejected syntax-error ExpectedToken <<SQL
+CREATE TEMP TABLE tested.sample (id INTEGER);
+SQL
+case yellowbrick-ctas-sort-and-with-no-data valid catalog=warehouse <<SQL
+CREATE TABLE summary AS SELECT product_id, SUM(quantity) AS units FROM sales GROUP BY product_id
+WITH NO DATA DISTRIBUTE ON (product_id) SORT ON (units);
+SELECT product_id, units FROM summary;
+SQL
+case yellowbrick-ctas-rename-output-list valid catalog=warehouse <<SQL
+CREATE TABLE summary (item_id, units) AS SELECT product_id, SUM(quantity) FROM sales GROUP BY product_id
+DISTRIBUTE ON (item_id);
+SELECT item_id, units FROM summary;
+SQL
+case yellowbrick-ctas-column-list-wrong-width semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE TABLE summary (item_id) AS SELECT product_id, quantity FROM sales DISTRIBUTE ON (item_id);
+SQL
+case yellowbrick-ctas-duplicate-names semantic-error DuplicateAlias catalog=warehouse <<SQL
+CREATE TABLE summary (item_id, Item_ID) AS SELECT product_id, quantity FROM sales;
+SQL
+case yellowbrick-ctas-distribution-on-old-column-name semantic-error UnknownColumn catalog=warehouse <<SQL
+CREATE TABLE summary (item_id) AS SELECT product_id FROM sales DISTRIBUTE ON (product_id);
+SQL
+case yellowbrick-ctas-distribution-on-native-float-cast semantic-error InvalidQueryShape <<SQL
+CREATE TABLE summary AS SELECT 1::DOUBLE PRECISION AS weight DISTRIBUTE ON (weight);
+SQL
+case yellowbrick-ctas-distribution-on-native-float-column semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE TABLE summary AS SELECT weight AS lb FROM products DISTRIBUTE ON (lb);
+SQL
+case yellowbrick-ctas-cluster-and-join-wildcards valid catalog=warehouse <<SQL
+CREATE TABLE summary AS SELECT s.*, p.label FROM sales AS s JOIN products AS p USING (product_id)
+CLUSTER ON (product_id, sold_on);
+SELECT label, quantity FROM summary;
+SQL
+case yellowbrick-ctas-data-without-with valid <<SQL
+CREATE TABLE summary AS SELECT 1 AS id NO DATA DISTRIBUTE RANDOM;
+SQL
+case yellowbrick-ctas-with-layout-without-data-option valid <<SQL
+CREATE TABLE summary AS SELECT 1 AS id WITH DISTRIBUTE RANDOM;
+SQL
+case yellowbrick-ctas-temporary-name-list-and-on-commit valid catalog=warehouse <<SQL
+CREATE TEMP TABLE summary (item_id) ON COMMIT DELETE ROWS
+AS SELECT product_id FROM sales WITH DATA DISTRIBUTE ON (item_id);
+SQL
+case yellowbrick-ctas-typed-list-invalid syntax-error ExpectedToken catalog=warehouse <<SQL
+CREATE TABLE summary (item_id INT) AS SELECT product_id FROM sales;
+SQL
+case yellowbrick-ctas-sees-missing-column-in-later-query semantic-error UnknownColumn catalog=warehouse <<SQL
+CREATE TABLE summary (item_id) AS SELECT product_id FROM sales DISTRIBUTE ON (item_id);
+SELECT product_id FROM summary;
+SQL
+case yellowbrick-structural-primary-foreign-and-unique valid <<SQL
+CREATE TABLE parent (id BIGINT PRIMARY KEY, label VARCHAR(40) UNIQUE) DISTRIBUTE ON (id);
+CREATE TABLE item (id BIGINT NOT NULL, parent_id BIGINT REFERENCES parent (id),
+CONSTRAINT item_key PRIMARY KEY(id), UNIQUE(parent_id));
+SQL
+case yellowbrick-check-constraint-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE gains (id BIGINT CHECK (id>0));
+SQL
+case yellowbrick-deferrable-constraint-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE gains (id BIGINT, PRIMARY KEY (id) DEFERRABLE);
+SQL
+case yellowbrick-unlimited-varchar-aliases valid <<SQL
+CREATE TABLE text_storage (a VARCHAR(MAX), b VARCHAR(ANY), c CHARACTER VARYING(ANY), d BPCHAR(5));
+SQL
+case yellowbrick-mixed-native-binary-types valid <<SQL
+CREATE TABLE records (a BYTEA, b VARBINARY(128), c VARBYTE(32));
+SQL
+case yellowbrick-binary-length-invalid semantic-error InvalidQueryShape <<SQL
+CREATE TABLE records (a BYTEA(8));
+SQL
+case yellowbrick-character-limit-valid valid <<SQL
+CREATE TABLE char_storage (message VARCHAR(64000));
+SQL
+case yellowbrick-character-limit-invalid semantic-error InvalidQueryShape <<SQL
+CREATE TABLE char_storage (message VARCHAR(64001));
+SQL
+case yellowbrick-decimal-precision-38-valid valid <<SQL
+CREATE TABLE decimal_storage (amount DECIMAL(38, 38), flag DEC, ratio NUMERIC(10));
+SQL
+case yellowbrick-decimal-precision-too-large semantic-error InvalidQueryShape <<SQL
+CREATE TABLE decimal_storage (amount DECIMAL(39, 5));
+SQL
+case yellowbrick-decimal-negative-scale-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE decimal_storage (amount DECIMAL(16, -2));
+SQL
+case yellowbrick-decimal-scale-exceeds-precision-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE decimal_storage (amount DECIMAL(5, 6));
+SQL
+case yellowbrick-table-interval-type-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE interval_storage (step INTERVAL);
+SQL
+case yellowbrick-interval-expression-valid valid <<SQL
+SELECT INTERVAL '1 day' AS step;
+SQL
+case yellowbrick-table-text-type-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE text_storage (document TEXT);
+SQL
+case yellowbrick-table-array-type-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE array_storage (slices BIGINT[]);
+SQL
+case yellowbrick-table-serial-type-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE seq_storage (id SERIAL);
+SQL
+case yellowbrick-table-time-with-zone-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE clock_storage (event_at TIME WITH TIME ZONE);
+SQL
+case yellowbrick-identifiers-truncate-at-128-bytes valid <<SQL
+CREATE TABLE long_table_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_long_tail (id INTEGER);
+SELECT id FROM long_table_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx;
+SQL
+case yellowbrick-utf8-truncation-preserves-character-boundary valid <<SQL
+CREATE TABLE "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa中额外字符" (id INTEGER);
+SELECT id FROM "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+SQL

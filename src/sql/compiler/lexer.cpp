@@ -121,6 +121,7 @@ public:
     const bool ydb = c.dialect == Dialect::Ydb;
     const bool crate = c.options.extension == SqlExtension::CrateDb;
     const bool firebolt = isFireboltFamily(c.options.extension);
+    const bool yellowbrick = c.options.extension == SqlExtension::Yellowbrick;
     const bool drill = c.dialect == Dialect::Drill;
     const bool pinot = c.dialect == Dialect::Pinot;
     const bool cubrid = c.dialect == Dialect::Cubrid;
@@ -698,7 +699,7 @@ public:
         else emit(TokenKind::Word,start);
         continue;
       }
-      if ((ydb || crate || firebolt || ksql) && static_cast<unsigned char>(s[i]) >= 128) {
+      if ((ydb || crate || firebolt || ksql || yellowbrick) && static_cast<unsigned char>(s[i]) >= 128) {
         i += utf8CharacterBytes(std::string_view(s).substr(i), false);
         error(start, "names with non-ASCII characters must be quoted for this dialect");
         continue;
@@ -709,10 +710,12 @@ public:
         ++i;
         while (i < s.size() && (ksql ? ksqlWord(s[i]) :
                word(s[i]) || (cubrid && s[i] == '#') || (sqlAnywhere && sqlAnywhereNameSign(s[i]))) &&
-               (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt) || static_cast<unsigned char>(s[i]) < 128) &&
+               (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt || yellowbrick) || static_cast<unsigned char>(s[i]) < 128) &&
                (!(ydb || firebolt) || s[i] != '$'))
           ++i;
-        if (netezza && s[start] == '_') {
+        if (yellowbrick && std::string_view(s).substr(start, i - start).find('$') != std::string_view::npos) {
+          error(start, "Yellowbrick unquoted identifiers cannot contain a dollar sign");
+        } else if (netezza && s[start] == '_') {
           const auto name = asciiUpper(std::string_view(s).substr(start, i - start));
           if (name == "_SYS_START" || name == "_SYS_END") emit(TokenKind::Word, start);
           else error(start, "Netezza regular identifiers must start with a letter");
@@ -1161,7 +1164,8 @@ private:
   void quoted(std::size_t start, char close, TokenKind kind, bool escapes) {
     const auto opening = i++;
     const bool databendString = c.dialect == Dialect::Databend && kind == TokenKind::String;
-    const bool postgresString = pg && (usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension)) && close == '\'' &&
+    const bool postgresString = pg && (usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension) ||
+        c.options.extension == SqlExtension::Yellowbrick) && close == '\'' &&
         kind == TokenKind::String;
     const bool firebirdString = c.dialect == Dialect::Firebird && close == '\'' && kind == TokenKind::String;
     const bool monetDbString = c.dialect == Dialect::MonetDb && close == '\'' && kind == TokenKind::String;
@@ -1174,6 +1178,11 @@ private:
           if (ydb && !c.options.ydbAnsiLexer) {
             ++i;
             error(start, "YDB C++ strings and identifiers use backslash to escape a quote");
+            return;
+          }
+          if (kind == TokenKind::Identifier && c.options.extension == SqlExtension::Yellowbrick) {
+            ++i;
+            error(start, "Yellowbrick identifiers cannot contain a double quote");
             return;
           }
           value += close;

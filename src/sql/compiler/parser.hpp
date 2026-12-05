@@ -73,6 +73,7 @@ inline bool usesPartialCtasNames(SqlExtension extension) {
 void validateFireboltTable(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateSynapseLayout(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateGreenplumTable(Compilation &, const ModelStatement &);
+void validateYellowbrickLayout(Compilation &, ModelStatement &, TableDefinition);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateAthenaCtas(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateAthenaTable(Compilation &, const ModelDdl &);

@@ -4132,7 +4132,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         if (program.sourceExtension == SqlExtension::Vastbase || isFireboltFamily(program.sourceExtension) ||
             program.sourceExtension == SqlExtension::CrateDb || program.sourceExtension == SqlExtension::AlloyDb ||
             isTimesTenFamily(program.sourceExtension) || program.sourceExtension == SqlExtension::Athena ||
-            program.sourceExtension == SqlExtension::SapAse)
+            program.sourceExtension == SqlExtension::SapAse || program.sourceExtension == SqlExtension::Yellowbrick)
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {
@@ -4634,7 +4634,8 @@ std::optional<Diagnostic> applyTableAlterations(
     TableDefinition &table, const ModelDdl &ddl, DialectProfile profile,
     const std::function<bool(std::string_view, std::string_view)> &columnNameEquals) {
   const auto dialect = profile.dialect;
-  const auto declarationProfile = profile.extension == SqlExtension::SapAse ? profile : DialectProfile{dialect};
+  const auto declarationProfile = profile.extension == SqlExtension::SapAse ||
+      profile.extension == SqlExtension::Yellowbrick ? profile : DialectProfile{dialect};
   if (ddl.sapAseTableLock) {
     table.sapAseLockScheme = ddl.sapAseTableLock->scheme;
     if (ddl.actions.empty()) return {};

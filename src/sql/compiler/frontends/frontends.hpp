@@ -98,6 +98,7 @@ protected:
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
   bool typeNameToken() const override;
+  bool bareProjectionAliasToken() const override;
 
 private:
   Statement searchPathStatement();
@@ -130,7 +131,6 @@ private:
   bool paginationPrimary(std::size_t begin,ExprId) const;
   bool nameToken() const override;
   bool functionNameToken() const override;
-  bool bareProjectionAliasToken() const override;
   ExprId postfix(ExprId) override;
   DdlGrammar ddlGrammar() const override;
   void selectPrefix(SelectStatement &) override;
@@ -138,6 +138,20 @@ private:
   void queryTail(SelectStatement &) override;
   bool nullOrdering() const override { return true; }
   int precedence(std::string_view op) const override;
+};
+class YellowbrickParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool bareProjectionAliasToken() const override;
+  bool customAliasBoundary() const override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) override;
+  bool ctasColumnListAhead() const;
+  void onCommit(DdlSyntax &);
+  void tableLayout(BasicYellowbrickLayout<NamePart> &);
 };
 class DuckDbParser final : public PostgreSQLParser {
 public:

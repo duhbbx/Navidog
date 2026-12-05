@@ -1038,6 +1038,18 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
                                           source.ttl->batchSize, source.ttl->maxFrequency, source.ttl->origin};
     }
   }
+  if (in.yellowbrickLayout) {
+    const auto &source = *in.yellowbrickLayout;
+    auto layout = std::make_shared<BasicYellowbrickLayout<std::string>>();
+    layout->placement = source.placement;
+    if (source.distributionColumn) layout->distributionColumn = name(*source.distributionColumn);
+    for (const auto &column : source.orderColumns) layout->orderColumns.push_back(name(column));
+    layout->clustered = source.clustered;
+    layout->withData = source.withData;
+    layout->distributionOrigin = source.distributionOrigin;
+    layout->orderOrigin = source.orderOrigin;
+    out.yellowbrickLayout = std::move(layout);
+  }
   out.sapAseTableLock = in.sapAseTableLock;
   if (in.sapAseSelectInto) {
     const auto &source = *in.sapAseSelectInto;
