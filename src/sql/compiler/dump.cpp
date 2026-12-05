@@ -2856,6 +2856,8 @@ void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
   if (value.column) writeName(*value.column); else out << "null";
   if (value.escape) out << ",\"escape\":" << value.escape;
   if (value.jobCount) out << ",\"jobCount\":" << *value.jobCount;
+  if (value.pinotTableType)
+    out << ",\"pinotTableType\":" << json(*value.pinotTableType == PinotTableType::Offline ? "OFFLINE" : "REALTIME");
   doltRevisionJson(out, value.doltRevision);
   if (const auto &diagnostics = value.diagnosticOptions) {
     out << ",\"diagnosticOptions\":{\"countOnly\":" << (diagnostics->countOnly ? "true" : "false");

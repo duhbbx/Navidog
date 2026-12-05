@@ -158,6 +158,6 @@ SQL
 case pinot-existing-dml-update-rejected unsupported <<SQL
 UPDATE Events SET country='FR';
 SQL
-case pinot-generic-ddl-rejected unsupported <<SQL
+case pinot-generic-ddl-rejected syntax-error ExpectedToken <<SQL
 CREATE TABLE other_table(id BIGINT);
 SQL

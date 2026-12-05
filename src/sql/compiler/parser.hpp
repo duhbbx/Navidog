@@ -93,6 +93,8 @@ void validateCqlSemantics(Compilation &);
 void validateDruidIngestion(Compilation &, ModelStatement &, const ModelStatement &, const TableDefinition &);
 void validateDruidOverwrite(Compilation &, ModelStatement &);
 void validatePinotRequest(Compilation &, QueryId root);
+void validatePinotTable(Compilation &, const ModelStatement &);
+TypeResolution resolvePinotType(const BasicTypeSpec<std::vector<std::string>> &, TypeUse);
 void validateCqlIndex(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateOscarIndexNames(Compilation &);
 void validateManticore(Compilation &);

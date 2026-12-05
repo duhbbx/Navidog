@@ -165,6 +165,8 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
   if (dialect == Dialect::Cassandra) type.opaqueModifiers = syntax.modifiers;
   if(syntax.name.empty())return result;
+  if (dialect == Dialect::Pinot && (use == TypeUse::Declaration || use == TypeUse::Catalog))
+    return resolvePinotType(syntax, use);
   if (dialect == Dialect::Ydb && syntax.name.size() == 1) {
     const auto name = upper(syntax.name.front());
     const bool unsignedInteger = name.compare(0, 4, "UINT") == 0;

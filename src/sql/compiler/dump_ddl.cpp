@@ -718,6 +718,17 @@ public:
       out << '}';
     }
     if (col.mppEncoding) { key("mppEncoding"); mppEncoding(*col.mppEncoding); }
+    if (col.pinot) {
+      const auto &role = *col.pinot;
+      constexpr const char *names[]{"DIMENSION", "METRIC", "DATETIME"};
+      key("pinot"); out << "{\"role\":";
+      value(std::string(names[static_cast<std::size_t>(role.role)]));
+      key("explicitRole"); value(role.explicitRole);
+      key("multiValue"); value(role.multiValue);
+      if (role.format) { key("format"); value(*role.format); }
+      if (role.granularity) { key("granularity"); value(*role.granularity); }
+      out << '}';
+    }
     if (col.crateIndex) {
       const auto &index = *col.crateIndex;
       constexpr const char *kinds[]{"off", "plain", "fulltext"};
@@ -2465,6 +2476,25 @@ public:
       }
       key("range"); range(layout.origin);
       out << '}';
+    }
+    if (d.pinotTable) {
+      const auto &table = *d.pinotTable;
+      key("pinotTable"); out << "{\"externalOptions\":";
+      value(table.externalOptions);
+      if (table.type) {
+        key("type"); value(std::string(*table.type == PinotTableType::Offline ? "OFFLINE" : "REALTIME"));
+      }
+      key("properties"); out << '[';
+      bool comma = false;
+      for (const auto &property : table.properties) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"key\":"; value(property.key);
+        key("value"); value(property.value);
+        key("range"); range(property.origin);
+        out << '}';
+      }
+      out << "]}";
     }
     if (d.drillTable) {
       key("drillTable"); out << "{\"partitionColumns\":";

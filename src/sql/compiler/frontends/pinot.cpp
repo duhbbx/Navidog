@@ -6,10 +6,13 @@
 
 namespace navidog::sql::compiler {
 
-PinotQueryOption PinotParser::queryOption(bool legacy) {
+PinotQueryOption PinotParser::queryOption(bool legacy, bool tableOption) {
   PinotQueryOption option;
   option.origin.begin = current().range.begin;
-  option.name = context_.ast.identifier(namePart(true).identifier);
+  if (tableOption && (current().kind == TokenKind::String || current().kind == TokenKind::Word))
+    option.name = take().value;
+  else
+    option.name = context_.ast.identifier(namePart(true).identifier);
   expect("=");
   option.valueOrigin.begin = current().range.begin;
   if (legacy) {
@@ -57,15 +60,16 @@ std::optional<Statement> PinotParser::dialectStatement() {
     result.kind = StatementKind::Explain;
     result.source = storeQuery(select(false));
   } else {
-    return {};
+    return tableCommand();
   }
   return result;
 }
 
 void PinotParser::validateDialectStatement(const Statement &statement) {
   if (statement.kind != StatementKind::Select && statement.kind != StatementKind::Explain &&
-      statement.kind != StatementKind::PinotSetOption)
-    fail("this Apache Pinot frontend supports SELECT, SET and EXPLAIN PLAN FOR",
+      statement.kind != StatementKind::PinotSetOption && !statement.inspection &&
+      (!statement.ddl || !statement.ddl->pinotTable))
+    fail("this statement is unavailable in the Apache Pinot SQL frontend",
          DiagnosticCode::UnsupportedSyntax);
 }
 
@@ -135,6 +139,12 @@ void validatePinotRequest(Compilation &c, QueryId id) {
     const auto &option = root.pinotOptions->front();
     if (const auto error = optionError(option, asciiUpper(option.name)))
       c.report(error->code, error->range, error->message);
+    return;
+  }
+  if ((root.ddl && root.ddl->pinotTable) || root.inspection) {
+    if (root.context.pinotRequestOptions && !root.context.pinotRequestOptions->empty())
+      c.report(DiagnosticCode::InvalidQueryShape, root.origin, "Apache Pinot DDL does not accept query options");
+    if (root.ddl) validatePinotTable(c, root);
     return;
   }
   const auto queryId = root.kind == StatementKind::Explain ? root.source : id;

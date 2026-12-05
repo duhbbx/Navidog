@@ -12,6 +12,7 @@
 #include "sqlserver_session.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <map>
 #include <set>
@@ -62,6 +63,29 @@ struct ScriptContext::Impl {
   using UndoLog = std::vector<std::pair<typename Map::key_type,
                                        std::optional<typename Map::mapped_type>>>;
   Relations relations;
+  using PinotVariants = std::array<State, 2>;
+  std::map<Key, PinotVariants> pinotTables;
+  std::optional<Diagnostic> observePinotTable(const ModelStatement &, const ScriptContext &);
+  static std::optional<std::pair<std::string_view, PinotTableType>> pinotPhysicalName(std::string_view name) {
+    constexpr std::pair<std::string_view, PinotTableType> suffixes[]{
+        {"_OFFLINE", PinotTableType::Offline}, {"_REALTIME", PinotTableType::Realtime}};
+    for (const auto &[suffix, type] : suffixes)
+      if (name.size() > suffix.size() && name.substr(name.size() - suffix.size()) == suffix)
+        return std::pair{name.substr(0, name.size() - suffix.size()), type};
+    return {};
+  }
+  std::optional<State> pinotPhysicalState(Key &key) const {
+    const auto physical = pinotPhysicalName(key.name);
+    if (!physical) return {};
+    auto logical = key;
+    logical.name = physical->first;
+    const auto found = pinotTables.find(logical);
+    if (found == pinotTables.end()) return {};
+    const auto state = found->second[static_cast<std::size_t>(physical->second)];
+    if (state == State::Unknown) return {};
+    key = std::move(logical);
+    return state;
+  }
   // Present means freshly created in this script, Unknown means guarded create
   // with no evidence about the preexisting catalog, Absent is a DROP tombstone.
   std::map<std::string, State, std::less<>> cqlKeyspaces;
@@ -279,13 +303,14 @@ struct ScriptContext::Impl {
       out.database = name[0];
       out.schema = name[1];
     } else if (name.size() == 2) {
-      if (mysql(dialect) && !ctx.separateMySqlSchema)
+      if ((mysql(dialect) && !ctx.separateMySqlSchema) || dialect == Dialect::Pinot)
         out.database = name[0];
       else
         out.schema = name[0];
     }
     if (mysql(dialect) && !ctx.separateMySqlSchema)
       out.schema = out.database;
+    if (dialect == Dialect::Pinot) out.schema.clear();
     out.database = canonical(out.database);
     out.schema = canonical(out.schema);
     out.name = canonical(out.name);
@@ -781,6 +806,7 @@ void ScriptContext::invalidate() {
   d->selectedSchema.reset();
   d->drillPlugin.reset();
   d->names.pinotRequestOptions.reset();
+  d->pinotTables.clear();
   d->synapseMultiColumnDistribution.reset();
   d->names.trinoRoutinePath.reset();
   d->names.damengIdentityInsert.reset();
@@ -988,7 +1014,19 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
     table.columns = {{"DUMMY", ValueType::String}};
     return table;
   }
-  const auto key = d->key(ctx, name);
+  auto key = d->key(ctx, name);
+  if (d->dialect == Dialect::Pinot) {
+    if (const auto physical = d->pinotPhysicalState(key)) {
+      if (*physical == State::Absent) return {};
+      if (const auto found = d->relations.find(key);
+          found != d->relations.end() && found->second.state == State::Present) {
+        auto table = found->second.table;
+        table.name = name.back();
+        return table;
+      }
+      return {};
+    }
+  }
   if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state == State::Present
                ? std::optional<TableDefinition>{it->second.table}
@@ -1056,7 +1094,8 @@ bool ScriptContext::tableLookupComplete(
   if (ctx.db2SchemaUnknown && name.size() == 1) return false;
   if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRelation(ctx, name.front()).second;
-  const auto key = d->key(ctx, name);
+  auto key = d->key(ctx, name);
+  if (d->dialect == Dialect::Pinot && d->pinotPhysicalState(key)) return true;
   if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state != State::Unknown;
   if (d->cqlShadowsBase(key.schema)) return true;
@@ -2299,6 +2338,76 @@ std::optional<State> ScriptContext::Impl::cqlKeyspaceState(std::string_view name
   return {};
 }
 
+std::optional<Diagnostic> ScriptContext::Impl::observePinotTable(
+    const ModelStatement &query, const ScriptContext &catalog) {
+  const auto &ddl = *query.ddl;
+  auto name = ddl.name;
+  auto type = ddl.pinotTable->type;
+  if (name.empty() || (query.kind == StatementKind::Create && !type))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin, "incomplete Apache Pinot table declaration"};
+  if (query.kind == StatementKind::Drop && !type)
+    if (const auto physical = pinotPhysicalName(name.back())) {
+      type = physical->second;
+      name.back().resize(physical->first.size());
+    }
+  auto identity = key(query.context, name);
+  const auto existing = pinotTables.find(identity);
+  const auto prior = catalog.findTable(query.context, name);
+  const auto initial = catalog.tableLookupComplete(query.context, name) && !prior ? State::Absent : State::Unknown;
+  auto variants = existing == pinotTables.end() ? PinotVariants{initial, initial} : existing->second;
+  const auto change = [&](DeclaredRelation relation) -> std::optional<Diagnostic> {
+    if (auto error = put(identity, std::move(relation), query.origin)) return error;
+    pinotTables.insert_or_assign(identity, variants);
+    return {};
+  };
+  if (query.kind == StatementKind::Drop) {
+    const bool missing = type ? variants[static_cast<std::size_t>(*type)] == State::Absent :
+        variants[0] == State::Absent && variants[1] == State::Absent;
+    if (missing) {
+      if (ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::UnknownTable, query.origin, "Apache Pinot table to drop does not exist"};
+    }
+    if (!type) {
+      variants.fill(State::Absent);
+      return change({State::Absent, {}});
+    }
+    const auto variant = static_cast<std::size_t>(*type);
+    variants[variant] = State::Absent;
+    const auto remaining = variants[1 - variant];
+    if (remaining == State::Present && prior)
+      return change({State::Present, *prior});
+    return change({remaining == State::Absent ? State::Absent : State::Unknown, {}});
+  }
+
+  const auto variant = static_cast<std::size_t>(*type);
+  if (variants[variant] == State::Present) {
+    if (ddl.ifNotExists) return {};
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin,
+                      "this physical Apache Pinot table is already declared in the script"};
+  }
+  if (ddl.ifNotExists && variants[variant] == State::Unknown) {
+    if (prior) return {};
+    return change({State::Unknown, {}});
+  }
+  TableDefinition table;
+  table.database = identity.database;
+  table.name = identity.name;
+  for (const auto &column : ddl.definitions) table.columns.push_back(declaredColumn(column, Dialect::Pinot));
+  if (!ddl.constraints.empty()) table.primaryKey = ddl.constraints.front().columns;
+  if (variants[1 - variant] == State::Present && prior) {
+    const auto sameColumn = [](const auto &left, const auto &right) {
+      return left.name == right.name && left.nonNullKnown == right.nonNullKnown &&
+          left.sqlType && right.sqlType && *left.sqlType == *right.sqlType;
+    };
+    if (table.primaryKey != prior->primaryKey || table.columns.size() != prior->columns.size() ||
+        !std::equal(table.columns.begin(), table.columns.end(), prior->columns.begin(), sameColumn))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin,
+                        "physical Apache Pinot variants must share the logical table schema"};
+  }
+  variants[variant] = State::Present;
+  return change({State::Present, std::move(table)});
+}
+
 std::optional<Diagnostic> ScriptContext::Impl::observeCqlKeyspace(const ModelStatement &query) {
   const auto &ddl = *query.ddl;
   const auto &name = ddl.name.front();
@@ -2563,6 +2672,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return {};
     }
     endPinotRequest();
+    if (q.ddl && q.ddl->pinotTable) return d->observePinotTable(q, *this);
   }
   if (q.drillCommand) {
     const auto &command = *q.drillCommand;

@@ -389,11 +389,11 @@ int main(int argc, char **argv) {
   }
   const auto acceptsProductVersion = [](DialectProfile profile) {
     return profile.extension != SqlExtension::None || profile.dialect == Dialect::H2 ||
-        profile.dialect == Dialect::Trino || profile.dialect == Dialect::Firebird;
+        profile.dialect == Dialect::Trino || profile.dialect == Dialect::Firebird || profile.dialect == Dialect::Pinot;
   };
   if ((options.nativeProductVersion && !acceptsProductVersion({*dialect, extension})) ||
       (targetLanguage.nativeProductVersion && (!convertDialect || !acceptsProductVersion(*convertDialect)))) {
-    std::cerr << "Product version options require H2, Trino, Firebird, or a compatibility profile on the corresponding side of conversion\n";
+    std::cerr << "Product version options require a native product version profile\n";
     return 2;
   }
   if (extension == SqlExtension::PolarDbPostgres && options.nativeProductVersion && !options.postgresMajor)

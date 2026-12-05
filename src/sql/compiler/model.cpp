@@ -3167,6 +3167,7 @@ public:
       inspection.escape = ids.at(in.escape);
       inspection.jobCount = in.jobCount;
       inspection.diagnosticOptions = in.diagnosticOptions;
+      inspection.pinotTableType = in.pinotTableType;
       if (in.doltRevision) {
         inspection.doltRevision = in.doltRevision;
         auto &revision = *inspection.doltRevision;
@@ -3184,6 +3185,8 @@ public:
            in.object == InspectionObject::MaterializedView));
       if (relation && catalog && !inspection.doltRevision && !inspection.target.empty()) {
         auto targetName = inspection.target;
+        if (inspection.pinotTableType)
+          targetName.back() += *inspection.pinotTableType == PinotTableType::Offline ? "_OFFLINE" : "_REALTIME";
         if (inspection.database && targetName.size() == 1)
           targetName.insert(targetName.begin(), *inspection.database);
         if (!catalog->findTable(names, targetName) && catalog->tableLookupComplete(names, targetName))

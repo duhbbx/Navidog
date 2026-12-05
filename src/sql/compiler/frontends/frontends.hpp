@@ -181,7 +181,13 @@ private:
   void validateDialectStatement(const Statement &) override;
   bool customAliasBoundary() const override;
   void queryTail(SelectStatement &) override;
-  PinotQueryOption queryOption(bool legacy);
+  PinotQueryOption queryOption(bool legacy, bool tableOption = false);
+  std::optional<Statement> tableCommand();
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool typeNameToken() const override;
+  BasicColumnSpec<NamePart, QualifiedName> pinotColumn();
+  PinotTableType pinotTableType();
+  void requireTableDdlVersion() const;
 };
 class DruidParser final : public Parser {
 public:

@@ -253,6 +253,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.singleStoreSeriesTimestamp = col.singleStoreSeriesTimestamp;
     out.cqlStatic = col.cqlStatic;
     out.crateIndex = col.crateIndex;
+    out.pinot = col.pinot;
     out.mppEncoding = col.mppEncoding;
     out.fireboltCompression = col.fireboltCompression;
     if (!out.manticoreText && c.options.extension == SqlExtension::ManticoreSearch && out.type.name.size() == 1) {
@@ -984,6 +985,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     }
     layout.origin = source.origin;
   }
+  out.pinotTable = in.pinotTable;
   if (in.drillTable)
     out.drillTable = BasicDrillTable<std::string>{qualified(in.drillTable->partitions), in.drillTable->partitionOrigins};
   if (in.crateTable) {

@@ -1190,6 +1190,26 @@ void flinkFrontend() {
   CHECK(read.expressions.at(read.projections.at(1).expression).binding);
   CHECK(dumpModel(*compiled).find("\"notEnforced\":true") != std::string::npos);
 }
+void pinotTableModel() {
+  const auto result = compile(Dialect::Pinot,
+      "CREATE TABLE analytics.Events (id LONG NOT NULL, tags STRING DIMENSION ARRAY, "
+      "ts LONG DATETIME FORMAT 'EPOCH|MILLISECONDS' GRANULARITY 'MILLISECONDS') "
+      "PRIMARY KEY (id) TABLE_TYPE=OFFLINE PROPERTIES ('timeColumnName'='ts'); "
+      "SHOW CREATE TABLE analytics.Events TYPE OFFLINE; SELECT id,tags FROM analytics.Events_OFFLINE;");
+  success(*result);
+  const auto &table = *result->model.front().ddl;
+  CHECK(table.pinotTable->type == PinotTableType::Offline);
+  CHECK(table.pinotTable->properties.front().value == "ts");
+  CHECK(table.definitions.at(1).pinot->multiValue && table.definitions.at(1).type.arrayDimensions == 1);
+  CHECK(table.definitions.at(2).pinot->role == PinotColumnRole::DateTime);
+  CHECK(result->model.at(result->model.roots.at(1) - 1).inspection->pinotTableType == PinotTableType::Offline);
+  const auto &query = result->model.at(result->model.roots.back() - 1);
+  CHECK(query.tables.front().definition->database == "analytics");
+  CHECK(query.tables.front().definition->columns.at(0).sqlType->bits == 64);
+  CHECK(query.tables.front().definition->columns.at(1).sqlType->arrayDimensions == 1);
+  CHECK(dumpAST(*result).find("\"pinotTable\":") != std::string::npos);
+  CHECK(dumpModel(*result).find("\"pinotTableType\":\"OFFLINE\"") != std::string::npos);
+}
 void pinotRequestOptionsModel() {
   const auto result = compile(Dialect::Pinot,
       "SET useMultistageEngine=true; SET timeoutMs=1000; "
@@ -10668,6 +10688,7 @@ int main() {
       {"Cassandra and Scylla preserve CQL primary keys, TTL and read controls", cqlFrontends},
       {"CQL keyspace state shadows stale catalog relations and resolves USE", cqlKeyspaceCatalogModel},
       {"Pinot query settings apply to one request and reach the model", pinotRequestOptionsModel},
+      {"Pinot table types, column roles and physical table names are modeled", pinotTableModel},
       {"Druid ingestion retains overwrite intervals and script datasource columns", druidIngestionModel},
       {"CQL secondary index IR preserves selectors and Scylla local partition keys", cqlIndexModel},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},

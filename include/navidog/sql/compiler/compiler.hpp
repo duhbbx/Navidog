@@ -1865,6 +1865,7 @@ enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
 enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup, Sequence,
                               Schema, MaterializedView };
 enum class InspectionScope { Default, Session, Global };
+enum class PinotTableType { Offline, Realtime };
 struct DiagnosticInspectionOptions {
   bool countOnly = false;
   std::optional<std::uint64_t> count, offset;
@@ -1882,6 +1883,7 @@ template<class Name, class QName> struct BasicInspection {
   std::optional<std::uint64_t> jobCount;
   std::optional<DiagnosticInspectionOptions> diagnosticOptions = {};
   std::optional<DoltTableRevision> doltRevision;
+  std::optional<PinotTableType> pinotTableType;
   bool full = false, extended = false, ifNotExists = false;
   bool legacyReplicationTerminology = false;
   std::optional<std::string> replicationChannel = {};
@@ -2669,6 +2671,13 @@ struct FireboltColumnCompression {
   std::optional<std::uint64_t> level;
   SourceRange origin;
 };
+enum class PinotColumnRole { Dimension, Metric, DateTime };
+struct PinotColumnSyntax {
+  PinotColumnRole role = PinotColumnRole::Dimension;
+  bool explicitRole = false, multiValue = false;
+  std::optional<std::string> format, granularity;
+  SourceRange origin, formatOrigin, granularityOrigin;
+};
 template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
@@ -2693,6 +2702,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<VastbaseColumnCompression> vastbaseCompression;
   std::optional<FlinkMetadataColumn> flinkMetadata;
   std::optional<CrateColumnIndex> crateIndex;
+  std::optional<PinotColumnSyntax> pinot;
   std::optional<MppColumnEncoding> mppEncoding;
   std::optional<FireboltColumnCompression> fireboltCompression;
   bool cqlStatic = false;
@@ -3734,6 +3744,15 @@ struct SynapseCompatibility {
   std::uint16_t level = 0; // AUTO is stored as zero in the server catalog.
   SourceRange origin;
 };
+struct PinotTableProperty {
+  std::string key, value;
+  SourceRange origin, valueOrigin;
+};
+struct PinotTableSyntax {
+  std::optional<PinotTableType> type;
+  bool externalOptions = false;
+  std::vector<PinotTableProperty> properties;
+};
 template <class Name> struct BasicDrillTable {
   std::vector<Name> partitions;
   std::vector<SourceRange> partitionOrigins;
@@ -4093,6 +4112,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const std::vector<HologresProperty>> hologresProperties = {};
   std::optional<BasicYdbTable<Name, Qualified>> ydbTable;
   std::optional<BasicDrillTable<Name>> drillTable;
+  std::shared_ptr<const PinotTableSyntax> pinotTable;
   std::optional<BasicSynapseTable<Name>> synapseTable;
   std::optional<BasicFireboltTable<Name>> fireboltTable;
   std::optional<BasicCrateTable<Name>> crateTable;
