@@ -141,10 +141,9 @@ CatalogObjectDetails readCqlRelationDetails(Database& db, const ConnectionProfil
     add(props, "连接", profile.name);
     add(props, "键空间", node.schema);
     const auto entry = readCqlRelationMetadata(db, node, cancel);
-    if (view) {
-        details.settings = {{"comment", entry.value("comment").toString()},
-                            {"gcGraceSeconds", entry.value("gc_grace_seconds").toInt(-1)}};
-    }
+    details.settings = {{"comment", entry.value("comment").toString()},
+                        {"ttl", entry.value("default_time_to_live").toInt(-1)},
+                        {"gcGraceSeconds", entry.value("gc_grace_seconds").toInt(-1)}};
     const QVector<QPair<QString, QString>> labels{
         {"id", "对象 ID"}, {"base_table_name", "源表"}, {"where_clause", "筛选条件"},
         {"include_all_columns", "包含全部字段"}, {"comment", "注释"}, {"default_time_to_live", "默认 TTL（秒）"},

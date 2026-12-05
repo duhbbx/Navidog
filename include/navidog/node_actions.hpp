@@ -16,9 +16,10 @@
 #include "server_accounts.hpp"
 #include "sql_file_task.hpp"
 #include "sqlserver_indexed_views.hpp"
+#include "cql_table_design.hpp"
 #include "db2_materialized_query.hpp"
 namespace navidog {
-enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt };
+enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn };
 inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
@@ -134,11 +135,13 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if (isCqlFamily(driver) && kind == "schema")
         return {opened ? A::CloseDatabase : A::OpenDatabase, A::NamespaceProperties,
-            A::EditDatabase, A::NewSchema, A::DropNamespace, A::Separator, A::NewQuery, A::Refresh, A::CopyName};
+            A::EditDatabase, A::NewSchema, A::DropNamespace, A::Separator, A::NewQuery, A::NewCqlTable, A::Refresh, A::CopyName};
     if (isCqlFamily(driver)) {
+        if (kind == "tables") return {A::NewCqlTable, A::Separator, A::Refresh, A::CopyName};
         if (kind == "views") return {A::NewCqlView, A::Separator, A::Refresh, A::CopyName};
-        if (kind == "table") return {A::Preview, A::TableViews, A::Definition, A::ObjectProperties, A::NewQuery, A::NewCqlIndex,
-                                     A::NewCqlView, A::DropSource, A::Refresh, A::CopyName};
+        if (kind == "table") return {A::Preview, A::TableViews, A::Definition, A::ObjectProperties, A::NewQuery,
+                                     A::EditCqlTableOptions, A::AddCqlColumn, A::DropCqlColumn, A::RenameCqlKeyColumn,
+                                     A::NewCqlIndex, A::NewCqlView, A::DropSource, A::Refresh, A::CopyName};
         if (kind == "view") return {A::Preview, A::TableViews, A::Definition, A::ObjectProperties, A::NewQuery,
                                     A::EditCqlView, A::DropSource, A::Refresh, A::CopyName};
         if (kind == "indexes") return {A::NewCqlIndex, A::Refresh, A::CopyName};
@@ -479,6 +482,15 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     if (n.kind == "database" && (n.database == "template0" || n.database == "template1"))
         actions.removeAll(NodeAction::SetDatabaseTablespace);
     if (isCqlFamily(driver)) {
+        using CqlAction = CqlTableAction;
+        if (!supportsCqlTableAction(driver, n, CqlAction::Create))
+            actions.removeAll(NodeAction::NewCqlTable);
+        if (!supportsCqlTableAction(driver, n, CqlAction::EditOptions)) {
+            actions.removeAll(NodeAction::EditCqlTableOptions);
+            actions.removeAll(NodeAction::AddCqlColumn);
+            actions.removeAll(NodeAction::DropCqlColumn);
+            actions.removeAll(NodeAction::RenameCqlKeyColumn);
+        }
         const bool system = isSystemKeyspace(n.schema);
         if (system) {
             actions.removeAll(NodeAction::NewCqlIndex);

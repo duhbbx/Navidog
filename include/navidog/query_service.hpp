@@ -21,6 +21,7 @@
 namespace navidog {
 struct CqlIndexRequest;
 struct CqlViewRequest;
+struct CqlTableRequest;
 struct Db2MqtRequest;
 class QueryWorker;
 struct QueryLane;
@@ -55,6 +56,7 @@ public:
     bool namespaceOptions(const ConnectionProfile&, NamespaceKind, QString requestId, const QString& keyspace = {});
     bool createNamespace(const ConnectionProfile&,const NamespaceDraft&,QString requestId);
     bool changeCqlIndex(const ConnectionProfile&, const CatalogNode&, const CqlIndexRequest&, const QString& requestId);
+    bool changeCqlTable(const ConnectionProfile&, const CatalogNode&, const CqlTableRequest&, const QString& requestId);
     bool changeCqlView(const ConnectionProfile&, const CatalogNode&, const CqlViewRequest&, const QString& requestId);
     bool changeTablespace(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&, const QString& requestId);
     bool db2TableMoveState(const ConnectionProfile&, const CatalogNode&, const QString& requestId);

@@ -60,6 +60,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::ManageTablespace:
   case A::SetDatabaseTablespace:
   case A::MoveDb2Table:
+  case A::EditCqlTableOptions:
+  case A::RenameCqlKeyColumn:
   case A::EditCqlView:
   case A::EditMaterializedViewSettings:
   case A::EditSequence:
@@ -73,6 +75,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::DropTable:
   case A::DropSource:
   case A::DropCascade:
+  case A::DropCqlColumn:
   case A::DropCqlIndex:
   case A::DeleteTableGroup:
   case A::DeleteTableChild:
@@ -93,6 +96,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::DropDb2Mqt: return Icon::Remove;
   case A::NewDatabase: return Icon::Database;
   case A::NewSchema:
+  case A::NewCqlTable:
+  case A::AddCqlColumn:
   case A::NewCqlView:
   case A::NewCqlIndex:
   case A::NewTableChild:
@@ -223,6 +228,26 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         added->setEnabled(idle);
       }
       break;
+    case A::NewCqlTable:
+    case A::EditCqlTableOptions:
+    case A::AddCqlColumn:
+    case A::DropCqlColumn:
+    case A::RenameCqlKeyColumn: {
+      using Operation = navidog::CqlTableAction;
+      const auto operation = action == A::NewCqlTable ? Operation::Create
+          : action == A::EditCqlTableOptions ? Operation::EditOptions
+          : action == A::AddCqlColumn ? Operation::AddColumn
+          : action == A::DropCqlColumn ? Operation::DropColumn : Operation::RenameKeyColumn;
+      const QString title = operation == Operation::Create ? "新建表"
+          : operation == Operation::EditOptions ? "编辑表属性"
+          : operation == Operation::AddColumn ? "添加字段"
+          : operation == Operation::DropColumn ? "删除字段" : "重命名主键字段";
+      added = menu.addAction(title, this, [this, id, node, operation] {
+          cqlTableDialog(id, node, operation);
+      });
+      added->setEnabled(idle && sourceWritable);
+      break;
+    }
     case A::NewCqlView:
     case A::EditCqlView: {
       const bool edit = action == A::EditCqlView;

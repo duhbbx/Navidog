@@ -1,5 +1,6 @@
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
+#include "navidog/cql_table_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/operation_timing.hpp"
 #include "navidog/query_service.hpp"
@@ -1087,6 +1088,21 @@ bool QueryService::changeCqlIndex(const ConnectionProfile& profile, const Catalo
     const auto token = cancellation_ = cancellation();
     QMetaObject::invokeMethod(worker_, [this, profile, node, request, id, token] {
         const auto result = applyCqlIndex(profile, node, request, token);
+        QMetaObject::invokeMethod(this, [this, id, profile, result] {
+            busy_ = false;
+            if (result.applied || result.cancelled) invalidateMetadata(profile.id, {});
+            emit objectChangeCompleted(id, result);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+bool QueryService::changeCqlTable(const ConnectionProfile& profile, const CatalogNode& node,
+                                  const CqlTableRequest& request, const QString& id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, request, id, token] {
+        const auto result = applyCqlTable(profile, node, request, token);
         QMetaObject::invokeMethod(this, [this, id, profile, result] {
             busy_ = false;
             if (result.applied || result.cancelled) invalidateMetadata(profile.id, {});

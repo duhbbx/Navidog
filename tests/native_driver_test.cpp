@@ -1,5 +1,6 @@
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
+#include "navidog/cql_table_design.hpp"
 #include <QUuid>
 #include <QScopeGuard>
 #include "navidog/query_context.hpp"
@@ -2323,6 +2324,102 @@ private slots:
         next = request;
         next.cqlCursor = first.nextCqlCursor;
         QVERIFY(reader.read(profile, next, cancel).error.contains("分页已失效"));
+    }
+
+    void ownedCqlTableDesign() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+            port <= 0 || (kind != "cassandra" && kind != "scylla"))
+            QSKIP("需要独立 Cassandra 或 ScyllaDB 测试实例");
+        ConnectionProfile profile;
+        profile.driver = kind == "cassandra" ? DatabaseKind::Cassandra : DatabaseKind::ScyllaDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "cassandra";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.tls = false;
+        const auto db = connectDatabase(profile);
+        const auto cancel = cancellation();
+        using Role = CqlColumnRole;
+        using Action = CqlTableAction;
+        const auto schema = "ndg_design_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+        const CatalogNode folder{"tables", "表", {}, schema};
+        const auto run = [&](const QString& sql) {
+            const auto result = db->executeDefinition(sql, {}, cancel);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto cleanup = qScopeGuard([&] {
+            try { run("DROP KEYSPACE IF EXISTS " + schema); } catch (const std::exception&) {}
+        });
+        run("CREATE KEYSPACE " + schema + " WITH replication={'class':'SimpleStrategy','replication_factor':1}");
+        run("CREATE TYPE " + schema + " . \"ItemType\" (count int, value text)");
+        CqlTableRequest create;
+        create.name = "EventRows";
+        create.options = CqlTableOptions{"fixture's events", 0, 864000};
+        create.columns = {{"tenant", "int", Role::PartitionKey}, {"region", "text", Role::PartitionKey},
+            {"event_id", "int", Role::ClusteringDesc}, {"workspace_tag", "text", Role::Static},
+            {"metadata", "map<text,frozen<tuple<int,text>>>", Role::Regular},
+            {"payload", "frozen<\"ItemType\">", Role::Regular}};
+        auto unsafe = create;
+        unsafe.columns.first().type = "int); DROP KEYSPACE " + schema;
+        QVERIFY(!applyCqlTable(profile, folder, unsafe, cancel).applied);
+        QVERIFY(nodeActions(folder, true, profile.driver).contains(NodeAction::NewCqlTable));
+        auto result = applyCqlTable(profile, folder, create, cancel);
+        QVERIFY2(result.applied, qPrintable(result.error));
+
+        const auto tables = loadCatalog(*db, profile, folder, cancel);
+        QVERIFY2(tables.error.isEmpty(), qPrintable(tables.error));
+        QCOMPARE(tables.nodes.size(), 1);
+        const auto table = tables.nodes.first();
+        QVERIFY(nodeActions(table, true, profile.driver).contains(NodeAction::AddCqlColumn));
+        const auto sqlName = schema + ".\"EventRows\"";
+        run("INSERT INTO " + sqlName + " (tenant,region,event_id,workspace_tag) VALUES (4,'east',1,'kept')");
+        run("INSERT INTO " + sqlName + " (tenant,region,event_id) VALUES (4,'east',2)");
+        QCOMPARE(run("SELECT event_id,workspace_tag FROM " + sqlName + " WHERE tenant=4 AND region='east'")
+                     .rows.first().first().toInt(), 2);
+        const auto props = readCatalogObjectDetails(*db, profile, table, cancel);
+        QVERIFY2(props.error.isEmpty(), qPrintable(props.error));
+        QCOMPARE(props.settings.value("comment").toString(), create.options->comment);
+
+        CqlTableRequest options{.action = Action::EditOptions,
+                               .options = CqlTableOptions{"edited options", 120, 864000},
+                               .previousOptions = create.options};
+        result = applyCqlTable(profile, table, options, cancel);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QCOMPARE(readCatalogObjectDetails(*db, profile, table, cancel).settings.value("ttl").toInt(), 120);
+        QVERIFY(!applyCqlTable(profile, table, options, cancel).applied);
+        CqlTableRequest add{.action = Action::AddColumn, .columns = {{"extra", "list<text>"}}};
+        result = applyCqlTable(profile, table, add, cancel);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        auto columns = table;
+        columns.kind = "columns";
+        const auto find = [&](const QString& name) {
+            const auto catalog = loadCatalog(*db, profile, columns, cancel);
+            for (const auto& field : catalog.nodes)
+                if (field.name == name) return field;
+            return CatalogNode{};
+        };
+        CqlTableRequest rename{.action = Action::RenameKeyColumn, .name = "item", .selectedColumn = find("event_id")};
+        result = applyCqlTable(profile, table, rename, cancel);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QCOMPARE(run("SELECT item,workspace_tag FROM " + sqlName + " WHERE tenant=4 AND region='east'").rows.first(),
+                 (QVector<QVariant>{2, "kept"}));
+        CqlTableRequest drop{.action = Action::DropColumn, .selectedColumn = find("extra")};
+        QVERIFY(!applyCqlTable(profile, table, drop, cancel).applied);
+        QCOMPARE(find("extra").name, QString("extra"));
+        drop.confirmation = "extra";
+        result = applyCqlTable(profile, table, drop, cancel);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QVERIFY(find("extra").name.isEmpty());
+        drop.selectedColumn = find("item");
+        drop.confirmation = "item";
+        QVERIFY(!applyCqlTable(profile, table, drop, cancel).applied);
+        auto stale = table;
+        stale.key = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QVERIFY(!applyCqlTable(profile, stale, add, cancel).applied);
+        QCOMPARE(run("SELECT COUNT(*) FROM " + sqlName).rows.first().first().toInt(), 2);
     }
 
     void ownedCqlRelationDetails() {
