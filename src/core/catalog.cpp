@@ -1097,7 +1097,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (hasSpecializedRoutineDesign(p.driver) && (isRoutineObject(n.kind) || n.kind=="functions" || n.kind=="procedures" || n.kind=="parameters"))
     return loadRoutineCatalog(db,p,n,cancel);
   if ((isRoutineObject(n.kind) || n.kind=="functions" || n.kind=="procedures" || n.kind=="parameters" ||
-       (n.kind=="triggers" && supportsSourceDesign(p.driver,"trigger") && routineSqlKind(p.driver)==DatabaseKind::MySQL)) &&
+       (n.kind=="triggers" && supportsSourceDesign(p.driver,"trigger") &&
+        (routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Dolt))) &&
       routineSqlKind(p.driver)!=p.driver) {
     auto sqlProfile=p;sqlProfile.driver=routineSqlKind(p.driver);
     return loadBaseCatalog(db,sqlProfile,n,cancel,definition);

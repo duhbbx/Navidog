@@ -166,7 +166,8 @@ MysqlEventPane::MysqlEventPane(ConnectionProfile profile, MysqlEventDefinition o
     status_ = selection("mysqlEventStatus");
     status_->addItem("启用", int(MysqlEventStatus::Enabled));
     status_->addItem("停用", int(MysqlEventStatus::Disabled));
-    if ((profile_.driver != DatabaseKind::OceanBase && !usesGaussEvents(profile_.driver)) ||
+    if ((profile_.driver != DatabaseKind::OceanBase && profile_.driver != DatabaseKind::Dolt &&
+         !usesGaussEvents(profile_.driver)) ||
         initial.status == MysqlEventStatus::ReplicaDisabled)
         status_->addItem("在副本上停用", int(MysqlEventStatus::ReplicaDisabled));
     status_->setCurrentIndex(status_->findData(int(initial.status)));

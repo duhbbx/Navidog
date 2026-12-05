@@ -484,7 +484,7 @@ void ServerAccountsPane::updateActions() {
     }
     for (auto pair:{std::pair{rename_,A::Rename}, {password_,A::Password}, {enable_,A::Enable},
                    {disable_,A::Disable}, {drop_,A::Drop}}) {
-        const bool available=p && accountActionAvailable(engine_,pair.second,*p);
+        const bool available=p && accountActionAvailable(engine_,pair.second,*p,previewProfile_.driver);
         pair.first->setProperty("overflowExcluded",!available);
         pair.first->setVisible(available);
         pair.first->setEnabled(canWrite && available);

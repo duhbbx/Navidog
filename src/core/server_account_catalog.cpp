@@ -139,7 +139,7 @@ void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &
                 try {
                     return read(db, "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host LIMIT 5001", cancel);
                 } catch (const std::exception&) {
-                    if (!supportsRoleVersion || cancel->load()) throw;
+                    if ((!supportsRoleVersion && p.driver != DatabaseKind::Dolt) || cancel->load()) throw;
                     const auto self = read(db,"SELECT CURRENT_USER()",cancel).rows.value(0).value(0).toString();
                     const auto separator = self.lastIndexOf('@');
                     if (separator < 0) throw;

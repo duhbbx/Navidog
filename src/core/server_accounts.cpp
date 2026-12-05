@@ -20,7 +20,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::SQLServer: return realm==AccountRealm::Instance ? E::SqlServerInstance : E::SqlServer;
     case K::Oracle: case K::OceanBaseOracle: case K::Dameng: case K::YashanDb: return E::Oracle;
     case K::MySQL: case K::MariaDB: case K::OceanBase: case K::TiDB:
-    case K::PolarDbMySql: case K::PolarDbX: case K::PolarDbXStandard: case K::GreatSql: return E::MySql;
+    case K::PolarDbMySql: case K::PolarDbX: case K::PolarDbXStandard: case K::GreatSql: case K::Dolt: return E::MySql;
     case K::Doris: return E::Doris;
     case K::StarRocks: return E::StarRocks;
     case K::ClickHouse: return E::ClickHouse;
@@ -88,7 +88,10 @@ QString accountScopeLabel(E engine, S scope) {
     return {};
 }
 
-bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal) {
+bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal, DatabaseKind driver) {
+    if (driver == DatabaseKind::Dolt && (action == A::Rename || action == A::Password ||
+        action == A::Enable || action == A::Disable))
+        return false;
     if (engine == E::None || engine == E::File)
         return false;
     if (action == A::Grant || action == A::Revoke || action == A::Deny)

@@ -957,7 +957,9 @@ bool QueryService::submitMysqlEvent(const ConnectionProfile &profile, const QStr
         MysqlEventResult result;
         try {
             if (!token->load()) {
-                auto database = connectDatabase(profile);
+                auto connection = profile;
+                if (connection.driver == DatabaseKind::Dolt) connection.advanced.initialSql.clear();
+                auto database = connectDatabase(connection);
                 result.definition = operation(*database, token);
             }
         } catch (const std::exception &error) {

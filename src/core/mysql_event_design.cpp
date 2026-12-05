@@ -1,4 +1,5 @@
 #include "navidog/mysql_event_design.hpp"
+#include "dolt_catalog.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql.hpp"
 #include <QDate>
@@ -193,7 +194,7 @@ MysqlEventDefinition readGaussEvent(Database &db, const ConnectionProfile &profi
 bool supportsMysqlEvents(DatabaseKind kind) {
     return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
            kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GreatSql ||
-           kind == DatabaseKind::OceanBase || usesGaussEvents(kind);
+           kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt || usesGaussEvents(kind);
 }
 
 bool usesGaussEvents(DatabaseKind kind) {
@@ -240,7 +241,7 @@ QString mysqlEventSql(DatabaseKind kind, const MysqlEventDefinition &before, con
     if (creating || draft.preserve != old.preserve)
         changes << (draft.preserve ? "ON COMPLETION PRESERVE" : "ON COMPLETION NOT PRESERVE");
     if (!creating && draft.name != old.name) {
-        const auto newName = usesGaussEvents(kind) || kind == DatabaseKind::OceanBase
+        const auto newName = usesGaussEvents(kind) || kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt
             ? quoteIdentifier(draft.name, kind) : qualified(before.database, draft.name, kind);
         changes << "RENAME TO " + newName;
     }
@@ -249,7 +250,7 @@ QString mysqlEventSql(DatabaseKind kind, const MysqlEventDefinition &before, con
         case MysqlEventStatus::Enabled: changes << "ENABLE"; break;
         case MysqlEventStatus::Disabled: changes << "DISABLE"; break;
         case MysqlEventStatus::ReplicaDisabled:
-            if (usesGaussEvents(kind) || kind == DatabaseKind::OceanBase)
+            if (usesGaussEvents(kind) || kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt)
                 fail("当前数据库不支持单独在副本上停用事件。");
             changes << (before.replicaKeyword ? "DISABLE ON REPLICA" : "DISABLE ON SLAVE");
             break;
@@ -272,13 +273,15 @@ QString mysqlEventSql(DatabaseKind kind, const MysqlEventDefinition &before, con
         fail("PolarDB-X 标准版的服务策略限制 ALTER EVENT。");
 
     const auto header = creating ? QString("CREATE EVENT ") :
-        (kind == DatabaseKind::OceanBase || usesGaussEvents(kind)) ? QString("ALTER EVENT ") :
+        (kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt || usesGaussEvents(kind))
+            ? QString("ALTER EVENT ") :
         "ALTER DEFINER = " + definerSql(before.definer, kind) + " EVENT ";
     const auto scope = usesGaussEvents(kind) ? before.schema : before.database;
     if (scope.isEmpty())
         fail("请先选择事件所在的 Schema。");
     const auto &name = creating ? draft.name : old.name;
-    const auto target = kind == DatabaseKind::OceanBase ? quoteIdentifier(name, kind) : qualified(scope, name, kind);
+    const auto target = kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt
+        ? quoteIdentifier(name, kind) : qualified(scope, name, kind);
     auto statement = header + target + '\n' + changes.join('\n');
     if (!statement.endsWith(';'))
         statement += (creating || body != old.body.trimmed()) ? "\n;" : ";";
@@ -367,7 +370,8 @@ void saveMysqlEvent(Database &db, const ConnectionProfile &profile, const MysqlE
         const auto latest = readMysqlEvent(db, profile, before.draft.name, cancel, before.schema);
         if (definitionFields(latest) != definitionFields(before))
             fail("事件已在服务器上修改，请重新打开事件后再保存。");
-        if (profile.driver == DatabaseKind::OceanBase || usesGaussEvents(profile.driver)) {
+        if (profile.driver == DatabaseKind::OceanBase || profile.driver == DatabaseKind::Dolt ||
+            usesGaussEvents(profile.driver)) {
             const auto ownerSql = usesGaussEvents(profile.driver) ? "SELECT CURRENT_USER" : "SELECT CURRENT_USER()";
             const auto owner = checked(db, ownerSql, cancel).rows.value(0).value(0).toString();
             if (owner != latest.definer)
@@ -381,6 +385,12 @@ void saveMysqlEvent(Database &db, const ConnectionProfile &profile, const MysqlE
             checked(db, "SELECT pg_catalog.set_config('TimeZone', " + pgEventLiteral(before.timeZone) + ", false)", cancel);
         checked(db, statement, cancel);
         return;
+    }
+    if (profile.driver == DatabaseKind::Dolt) {
+        prepareDoltWrite(db,before.database,cancel);
+        if (draft.status == MysqlEventStatus::Enabled &&
+            doltWorkingBranch(db,before.database,cancel).section('/',1) != "main")
+            fail("当前 Dolt 调度器只在 main 分支执行事件。其他分支可保存停用事件。");
     }
     // A dedicated connection preserves the event's original interpretation
     // of dates and SQL, including when the active query uses a different zone.

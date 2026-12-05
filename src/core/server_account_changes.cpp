@@ -232,7 +232,7 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (change.realm==AccountRealm::Instance && p.driver!=DatabaseKind::SQLServer)
         fail("此数据库没有独立的实例级账号工作台。");
     const auto engine=accountEngine(p.driver,change.realm);
-    if (!accountActionAvailable(engine,change.action,change.principal))
+    if (!accountActionAvailable(engine,change.action,change.principal,p.driver))
         fail("此账号或数据库类型不可执行该操作。");
     if (engine == E::Cassandra && (change.principal.name == "cassandra" ||
         (!p.user.isEmpty() && change.principal.name == p.user)))

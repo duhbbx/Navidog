@@ -11,6 +11,8 @@
 #include "navidog/tablespaces.hpp"
 #include "navidog/result_filter.hpp"
 #include "navidog/data_edit.hpp"
+#include "navidog/debugger.hpp"
+#include "../src/core/dolt_catalog.hpp"
 #include "navidog/query_data_source.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/node_actions.hpp"
@@ -37,6 +39,8 @@ public:
     QString tenant = "dev";
     QString physicalSuffix = "4oB9";
     QString distributedTableDdl;
+    QString currentDatabase = "sample", branch = "main", head = "head", workingTable = "table";
+    bool dolt() const { return version.contains("Dolt"); }
     bool showMaterialized = false;
     bool tiDb() const { return version.contains("TiDB"); }
     bool oceanBase() const { return version.contains("OceanBase"); }
@@ -77,7 +81,36 @@ public:
             if (sql.contains("FROM information_schema.triggers")) return {};
         }
         if (sql.startsWith("SHOW GLOBAL STATUS")) return mockRows({{"rapid_plugin_bootstrapped",heatWave ? "YES" : "NO"}});
-        if (sql == "SELECT DATABASE()") return mockRows({{"sample"}});
+        if (sql == "SELECT DATABASE()") return mockRows({{currentDatabase}});
+        if (dolt()) {
+            if (sql == "SELECT DATABASE(), ACTIVE_BRANCH()")
+                return mockRows({{currentDatabase,branch}});
+            if (sql.startsWith("SET SESSION dolt_") || sql == "SET SESSION foreign_key_checks=1" ||
+                sql == "SET SESSION autocommit=1")
+                return {};
+            if (sql == "SHOW FULL TABLES")
+                return mockRows({{"items","BASE TABLE"},{"dolt_history_items","BASE TABLE"},
+                                 {"a_report","VIEW"},{"z_items","VIEW"}});
+            if (sql.startsWith("SELECT TABLE_NAME, VIEW_DEFINITION"))
+                return mockRows({{"a_report","SELECT id FROM z_items"},{"z_items","SELECT id FROM items"}});
+            if (sql.startsWith("SHOW CREATE VIEW ")) {
+                const bool report = sql.endsWith("`a_report`");
+                auto definition = mockRows({{report ? "a_report" : "z_items",report ?
+                    "CREATE VIEW `a_report` AS SELECT id FROM z_items" :
+                    "CREATE VIEW `z_items` AS SELECT id FROM items"}});
+                definition.columns = {"View","Create View"};
+                return definition;
+            }
+            if (sql == "SELECT `id` FROM `items` ORDER BY `id` LIMIT 128 OFFSET 0") {
+                auto page = mockRows({{7}});
+                page.columns = {"id"};
+                page.columnTypes = {"INT"};
+                return page;
+            }
+            if (sql.startsWith("SELECT ROUTINE_NAME FROM") || sql.startsWith("SELECT TRIGGER_NAME FROM") ||
+                sql.startsWith("SELECT EVENT_NAME FROM"))
+                return {};
+        }
         if (sql.startsWith("SHOW CREATE TABLE ")) {
             QString ddl = temporary ? "CREATE TEMPORARY TABLE items (id INT PRIMARY KEY)" :
                 "CREATE TABLE items (id INT PRIMARY KEY) ENGINE=InnoDB";
@@ -109,6 +142,9 @@ public:
     }
     QueryResult executeBound(const QString& sql, const QVector<QVariant>& args, QueryLimits,
                              const Cancellation&) override {
+        if (dolt() && sql == "SELECT DOLT_HASHOF('HEAD'), DOLT_HASHOF_TABLE(?)" &&
+            args == QVector<QVariant>{"items"})
+            return mockRows({{head,workingTable}});
         if (args != QVector<QVariant>{"sample","items"})
             throw std::runtime_error("MySQL fixture lookup escaped its scope");
         if (oceanBase() && sql.contains("DBA_OB_TABLE_LOCATIONS"))
@@ -489,6 +525,102 @@ private slots:
                  QString("GRANT SELECT, INDEX ON `sample_dev`.* TO `sample`@`localhost`"));
         account.privilegesOn.scope = MySqlPrivilegeScope::Global;
         QVERIFY_EXCEPTION_THROWN(previewMySqlAccountChange(profile.driver,account,false),std::runtime_error);
+    }
+    void doltCachedEditingPinsTheWritableRevision() {
+        using K = DatabaseKind;
+        ConnectionProfile profile;
+        profile.driver = K::Dolt;
+        profile.database = "sample/feature/settings";
+        MySqlCatalog db;
+        db.version = "8.0.11-Dolt";
+        db.currentDatabase = profile.database;
+        db.branch = "feature/settings";
+        const auto cancel = cancellation();
+        QueryResult snapshot;
+        snapshot.columns = {"id"};
+        snapshot.rows = {{1}};
+        const auto cached = queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(cached && cached->editableSnapshot);
+        const auto node = cached->editableSnapshot->table.node;
+        QCOMPARE(node.tableProperties.value("doltWorkingBranch").toString(),profile.database);
+        const auto fingerprint = node.tableProperties.value("queryEditIdentity").toString();
+        QVERIFY(!fingerprint.isEmpty());
+        QCOMPARE(queryEditTableIdentity(db,node,cancel,profile.driver),fingerprint);
+        prepareDoltWrite(db,profile.database,cancel);
+        db.workingTable = "changed_table";
+        QVERIFY(queryEditTableIdentity(db,node,cancel,profile.driver) != fingerprint);
+        db.workingTable = "table";
+        db.head = "changed_commit";
+        QVERIFY(queryEditTableIdentity(db,node,cancel,profile.driver) != fingerprint);
+        db.branch = "main";
+        QVERIFY(queryEditTableIdentity(db,node,cancel,profile.driver).isEmpty());
+        QVERIFY_EXCEPTION_THROWN(prepareDoltWrite(db,profile.database,cancel),std::runtime_error);
+        db.branch.clear();
+        const auto detached = queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(detached && !detached->editableSnapshot);
+        QVERIFY(!queryDataSource(db,profile,"SELECT * FROM items AS OF 'old_commit'",cancel,&snapshot));
+    }
+    void doltDatabaseDumpOrdersViewsAndSkipsSystemTables() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Dolt;
+        profile.database = "sample";
+        CatalogNode node;
+        node.kind = "database";
+        node.database = profile.database;
+        MySqlCatalog db;
+        db.version = "8.0.11-Dolt";
+        QBuffer output;
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        writeDoltDatabaseContents(db,profile,node,output,true,{cancellation(),{}});
+        const auto sql = output.data();
+        const auto table = sql.indexOf("CREATE TABLE");
+        const auto insert = sql.indexOf("INSERT INTO `items`");
+        const auto firstView = sql.indexOf("CREATE VIEW `z_items`");
+        const auto secondView = sql.indexOf("CREATE VIEW `a_report`");
+        QVERIFY(table >= 0 && insert > table && firstView > insert && secondView > firstView);
+        QVERIFY(!sql.contains("dolt_history_items"));
+        QVERIFY(sql.contains("SET SESSION foreign_key_checks = @navidog_dump_fk"));
+    }
+    void doltMenusAndStatementsMatchNativeCapabilities() {
+        using K = DatabaseKind;
+        ConnectionProfile profile;
+        profile.driver = K::Dolt;
+        profile.database = "sample";
+        QVERIFY(supportsDataEditing(profile.driver));
+        QVERIFY(supportsDatabaseSqlDump(profile.driver,false,true));
+        QVERIFY(!supportsDatabaseEdit(profile.driver));
+        QVERIFY(supportsSourceDesign(profile.driver,"trigger"));
+        QVERIFY(supportsSourceDesign(profile.driver,"procedure"));
+        QVERIFY(!supportsSourceDesign(profile.driver,"function"));
+        QVERIFY(!supportsSourceDesign(profile.driver,"materializedView"));
+        QVERIFY(supportsAssistedRoutineDebug(profile.driver));
+        QCOMPARE(tablespaceFamily(profile.driver),TablespaceFamily::Unsupported);
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"sample",false),QString("DROP DATABASE `sample`;"));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"sample/main",false),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"dolt_cluster",false),std::runtime_error);
+        auto view = CatalogNode{};
+        view.kind = "view";
+        view.database = profile.database;
+        view.object = "source_view";
+        QCOMPARE(catalogObjectChangeSql(profile,view,CatalogObjectChange::Rename,"renamed_view"),
+            QString("RENAME TABLE `sample`.`source_view` TO `sample`.`renamed_view`"));
+        QVERIFY(supportsTableAction(profile.driver,TableAction::Analyze));
+        QVERIFY(!supportsTableAction(profile.driver,TableAction::Repair));
+        QVERIFY(supportsMysqlEvents(profile.driver));
+        MysqlEventDefinition event;
+        event.database = profile.database;
+        event.draft.name = "daily_report";
+        event.draft.body = "INSERT INTO reports VALUES (1)";
+        auto changed = event.draft;
+        changed.name = "new_schedule";
+        changed.status = MysqlEventStatus::Enabled;
+        QCOMPARE(mysqlEventSql(profile.driver,event,changed),
+            QString("ALTER EVENT `daily_report`\nRENAME TO `new_schedule`\nENABLE;"));
+        const auto engine = accountEngine(profile.driver);
+        QCOMPARE(engine,AccountEngine::MySql);
+        ServerPrincipal account{"reader","%",PrincipalKind::User,{},false};
+        QVERIFY(accountActionAvailable(engine,AccountAction::Grant,account,profile.driver));
+        QVERIFY(!accountActionAvailable(engine,AccountAction::Rename,account,profile.driver));
     }
     void polarDbXStandardUsesInnodbIdentityAndManagedCapabilities() {
         using K = DatabaseKind;

@@ -4,6 +4,7 @@
 #include "jdbc_catalog.hpp"
 #include "navidog/sql.hpp"
 #include "table_design_internal.hpp"
+#include "dolt_catalog.hpp"
 #include "navidog/database_sql.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
@@ -553,6 +554,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                 node->database=catalog;
             }
         }
+        if (p.driver == K::Dolt && isSystemCatalogNode(p.driver,after.node))
+            fail("Dolt 系统表仅供查看。");
         auto statements=tableChangeSql(p,before,after);if(statements.isEmpty()){result.definition=after;return result;}
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
@@ -560,7 +563,12 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
+            if (p.driver == K::Dolt) {
+                if (!after.node.database.isEmpty()) connection.database = after.node.database;
+                connection.advanced.initialSql.clear();
+            }
             db = connectDatabase(connection);
+            if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
         }
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
             checked(*db,"SET SESSION foreign_key_checks=1",cancel);

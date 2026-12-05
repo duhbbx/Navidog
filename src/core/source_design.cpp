@@ -9,6 +9,7 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/view_design.hpp"
+#include "dolt_catalog.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/mysql_trigger_design.hpp"
 #include "navidog/table_design.hpp"
@@ -150,7 +151,8 @@ QStringList mysqlGrants(Database& db,const ConnectionProfile& p,const CatalogNod
     // different implicit collations (notably OceanBase). Compare bytes after
     // folding routine names, whose privilege keys are case insensitive.
     const auto bytes=[](QString value){return "CAST("+value+" AS BINARY)";};
-    const auto database=literal(n.database.isEmpty()?p.database:n.database,p.driver);
+    const auto scope = n.database.isEmpty() ? p.database : n.database;
+    const auto database = literal(p.driver == K::Dolt ? scope.section('/',0,0) : scope,p.driver);
     const auto name=literal(n.object,p.driver),type=literal(n.kind.toUpper(),p.driver);
     const auto result=checked(db,"SELECT Host,User,Proc_priv FROM mysql.procs_priv WHERE "+
         bytes("Db")+"="+bytes(database)+" AND "+bytes("LOWER(Routine_name)")+"="+bytes("LOWER("+name+")")+
@@ -177,7 +179,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isPackageObject(object))return supportsPackages(kind);
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
-    if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || supportsCrossDatabaseTriggers(kind);
+    if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
         kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || kind==K::MySQL || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql;
     if (object=="view") return supportsViewDesign(kind);
@@ -645,7 +647,13 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(original.driver==K::YugabyteDb && before.exists && !remove && isRoutineObject(node.kind) && pgParameterDeclarations(statement)!=pgParameterDeclarations(before.sql))
             fail("YugabyteDB 已有例程需保留参数名称、类型和模式；请新建重载后再迁移调用。定义未提交。此数据库默认不支持事务块内回滚 DDL。");
         if (polarView || polarXView || greatSqlView || (greatSqlRoutine && before.exists)) connection.advanced.initialSql.clear();
+        if (p.driver == K::Dolt) {
+            if (isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象");
+            if (!node.database.isEmpty()) connection.database = node.database;
+            connection.advanced.initialSql.clear();
+        }
         db=connectDatabase(connection);
+        if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
         const bool replaceGreatSql = greatSqlRoutine && before.exists && !remove &&
             QVersionNumber::fromString(db->serverVersion()) >= QVersionNumber(8,0,32);
         if (replaceGreatSql) statement = createMode(statement,p.driver,true);

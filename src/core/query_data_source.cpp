@@ -4,6 +4,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/sql.hpp"
+#include "dolt_catalog.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QSet>
@@ -200,6 +201,22 @@ bool supportsCachedQueryEditing(DatabaseKind driver) {
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver == DatabaseKind::Dolt) {
+        if (node.database.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node))
+            return {};
+        const auto branch = doltWorkingBranch(database,node.database,cancel);
+        if (branch.isEmpty()) return {};
+        const auto result = database.executeBound(
+            "SELECT DOLT_HASHOF('HEAD'), DOLT_HASHOF_TABLE(?)", {node.object}, {2,8192,1024}, cancel);
+        if (result.rows.size() != 1 || !result.error.isEmpty() || result.cancelled ||
+            result.truncated || result.cellTruncated)
+            return {};
+        const auto head = result.rows.front().value(0).toByteArray();
+        const auto table = result.rows.front().value(1).toByteArray();
+        if (head.isEmpty() || table.isEmpty()) return {};
+        return QString::fromLatin1(QCryptographicHash::hash(
+            branch.toUtf8() + '\0' + head + '\0' + table, QCryptographicHash::Sha256).toHex());
+    }
     if (isMySqlFamily(driver) && driver != DatabaseKind::OceanBase &&
         driver != DatabaseKind::TiDB && driver != DatabaseKind::PolarDbX) {
         if (isSystemCatalogNode(driver, node) || node.database.isEmpty() || node.object.isEmpty())
@@ -383,6 +400,11 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     node.database = source.database;
     node.schema = source.schema;
     node.name = node.object = source.object;
+    if (profile.driver == DatabaseKind::Dolt) {
+        const auto branch = doltWorkingBranch(db,node.database,cancel);
+        if (branch.isEmpty()) return {};
+        node.tableProperties["doltWorkingBranch"] = branch;
+    }
     const auto identity = queryEditTableIdentity(db, node, cancel, profile.driver);
     if (identity.isEmpty()) return {};
     node.tableProperties["queryEditIdentity"] = identity;
@@ -441,15 +463,14 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             return QueryDataSource{"main", "main", row.value(1).toString(), relation->filter};
         }
         if (isMySqlFamily(kind)) {
-            QString db;
-            if (owned) {
-                db = relation->names.first();
-            } else {
+            QString sessionDatabase;
+            if (!owned || kind == K::Dolt) {
                 const auto current = database.execute("SELECT DATABASE()", limits, cancel);
                 if (!current.error.isEmpty() || current.cancelled || current.rows.size() != 1)
                     return {};
-                db = current.rows.front().value(0).toString();
+                sessionDatabase = current.rows.front().value(0).toString();
             }
+            const auto db = owned ? relation->names.first() : sessionDatabase;
             if (db.isEmpty())
                 return {};
             // SHOW CREATE sees the same temporary-table shadowing as the SELECT.
@@ -463,6 +484,17 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 row.value(0).toString().isEmpty())
                 return {};
             QueryDataSource source{db, {}, row.value(0).toString(), relation->filter};
+            if (kind == K::Dolt) {
+                CatalogNode node;
+                node.kind = "table";
+                node.database = db;
+                node.object = source.object;
+                if (isSystemCatalogNode(kind,node)) return {};
+                const auto branch = doltWorkingBranch(database,db,cancel);
+                // An unqualified SELECT uses the selected database and branch.
+                // A qualified SELECT may address a different revision of that repository.
+                if (branch.isEmpty() || (owned && db != sessionDatabase)) snapshot = nullptr;
+            }
             if (supportsCachedQueryEditing(kind) && snapshot) {
                 // PROCESS may be withheld from otherwise editable tables. Keep the
                 // normal table data page available if the stronger check fails.

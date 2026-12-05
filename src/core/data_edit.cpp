@@ -3,6 +3,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/query_data_source.hpp"
+#include "dolt_catalog.hpp"
 #include "navidog/sql.hpp"
 #include <algorithm>
 #include <QCryptographicHash>
@@ -650,6 +651,20 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
 QString mysqlEditRestriction(Database& db, const ConnectionProfile& profile, const CatalogNode& table,
                              const Cancellation& cancel) {
     const auto schema = table.database.isEmpty() ? profile.database : table.database;
+    if (profile.driver == K::Dolt) {
+        if (isSystemCatalogNode(profile.driver,table))
+            return "Dolt 系统表仅供查看";
+        if (doltWorkingBranch(db,schema,cancel).isEmpty())
+            return "请切换到可写分支以编辑 Dolt 表";
+        const auto definition = db.execute("SHOW CREATE TABLE " + tableQualifiedName(profile,table),
+                                           {2,1024*1024,1024*1024},cancel);
+        if (definition.cancelled || cancel->load()) fail("已停止");
+        if (!definition.error.isEmpty() || definition.truncated || definition.cellTruncated ||
+            definition.rows.size() != 1 ||
+            !definition.rows.front().value(1).toString().startsWith("CREATE TABLE ",Qt::CaseInsensitive))
+            return "仅普通持久表支持事务编辑";
+        return {};
+    }
     if (profile.driver == K::PolarDbX) {
         const auto catalog = readPolarDbXRelations(db,schema,cancel);
         if (catalog.cancelled || cancel->load()) fail("已停止");
@@ -1003,6 +1018,11 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             QString restriction;
             if (isMySqlFamily(k) && node.kind == "table") {
                 restriction = mysqlEditRestriction(*db, p, definition.node, cancel);
+                if (k == K::Dolt && restriction.isEmpty()) {
+                    const auto branch = doltWorkingBranch(*db,definition.node.database,cancel);
+                    definition.node.tableProperties["doltWorkingBranch"] = branch;
+                    if (branch.isEmpty()) restriction = "请切换到可写分支以编辑 Dolt 表";
+                }
             } else if (k == K::SQLServer && node.kind == "table") {
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             } else if (usesDriverEditTransaction(k) && node.kind == "table") {
@@ -1201,13 +1221,20 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         auto connection = p;
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql) connection.advanced.initialSql.clear();
+        if (p.driver == K::Dolt) {
+            connection.database = schema.node.tableProperties.value("doltWorkingBranch").toString();
+            if (!connection.database.contains('/')) fail("请重新加载数据以确认 Dolt 分支。");
+            connection.advanced.initialSql.clear();
+        }
         db=connectDatabase(connection);
+        if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
             check(*db,"SET SESSION foreign_key_checks=1",{},cancel);
         if (p.driver == K::PolarDbX)
             check(*db,"SET SESSION TRANSACTION_POLICY='TSO'",{},cancel);
         const bool sqlServer = p.driver == K::SQLServer;
-        const auto table = tableQualifiedName(p, schema.node);
+        const auto table = p.driver == K::Dolt ? quoteIdentifier(schema.node.object,p.driver)
+                                                : tableQualifiedName(p, schema.node);
         if (sqlServer) {
             auto restriction = sqlServerEditRestriction(*db, table, cancel);
             if (!restriction.isEmpty())
@@ -1229,7 +1256,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (p.driver == K::OpenGauss)
                 check(*db, "LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE NOWAIT", {}, cancel);
         } else {
-            if (isMySqlFamily(p.driver) && p.driver != K::PolarDbX) {
+            if (isMySqlFamily(p.driver) && p.driver != K::PolarDbX && p.driver != K::Dolt) {
                 check(*db, p.driver == K::OceanBase ? "SET SESSION ob_trx_lock_timeout=5000000"
                                                     : "SET SESSION innodb_lock_wait_timeout=5", {}, cancel);
                 if (p.driver != K::TiDB)
@@ -1256,7 +1283,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (supportsCachedQueryEditing(p.driver) && !queryEditIdentity.isEmpty() &&
             queryEditTableIdentity(*db, schema.node, cancel, p.driver) != queryEditIdentity)
             fail("结果来源表已改变，请重新运行查询再编辑");
-        const auto currentSchema = readTableDefinition(*db, p, schema.node, cancel, false);
+        auto scopedNode = schema.node;
+        if (p.driver == K::Dolt) scopedNode.database = connection.database;
+        const auto currentSchema = readTableDefinition(*db, p, scopedNode, cancel, false);
         if (currentSchema.columns != schema.columns ||
             (p.driver == K::DuckDb && currentSchema.node.database != schema.node.database))
             fail("表结构已改变，请重新加载后编辑");
@@ -1275,7 +1304,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
                 const QString rowLock = (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::OpenGauss)
                     ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
-                    : (usesNativePostgres(p.driver) || isMySqlFamily(p.driver) || p.driver == K::H2) ? " FOR UPDATE" : "";
+                    : (usesNativePostgres(p.driver) || (isMySqlFamily(p.driver) && p.driver != K::Dolt) ||
+                        p.driver == K::H2) ? " FOR UPDATE" : "";
                 auto sql = "SELECT " + cols.join(", ") + " FROM " + table + lock + " WHERE " + where + rowLock;
                 QueryLimits limit;limit.maxRows=2;auto current=check(*db,sql,args,cancel,limit);
                 if(current.truncated || current.cellTruncated || current.rows.size()!=1)fail("记录已被删除或无法唯一定位；本批修改未提交");

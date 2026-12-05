@@ -618,7 +618,9 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             }
             if (nativeVersion && nativeVersion->couldMeet(7,2))
                 readMySqlFamilyChecks(q("SHOW CREATE TABLE " + table).rows.value(0).value(1).toString(), k, d);
-        } else if (k == K::OceanBase) {
+        } else if (k == K::OceanBase || k == K::Dolt) {
+            if (k == K::Dolt)
+                d.rawSql = q("SHOW CREATE TABLE " + table).rows.value(0).value(1).toString();
             readMySqlFamilyChecks(d.rawSql,k,d);
         } else if ((k == K::PolarDbMySql || k == K::PolarDbX || k == K::PolarDbXStandard || k == K::GreatSql) ? readsEnforcedMySqlChecks(db,cancel) :
                    version != DatabaseVersion::MySQL5_7 && version != DatabaseVersion::Unknown) {

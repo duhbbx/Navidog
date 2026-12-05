@@ -13,7 +13,7 @@ constexpr bool supportsMySqlTestCopy(DatabaseKind kind) {
 constexpr bool supportsAssistedRoutineDebug(DatabaseKind kind) {
     return supportsMySqlTestCopy(kind) || kind == DatabaseKind::OceanBase ||
         kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard ||
-        kind == DatabaseKind::GreatSql;
+        kind == DatabaseKind::GreatSql || kind == DatabaseKind::Dolt;
 }
 enum class DebugLevel { Interactive, Limited, Assisted };
 enum class DebugBackend {

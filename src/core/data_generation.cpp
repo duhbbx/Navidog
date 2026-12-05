@@ -640,7 +640,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const auto storage = task.generation.sizeMode == GenerationSizeMode::Capacity;
     if (!task.generation.preview && !storage && (format.isEmpty() ? task.maxRows : rowCount(format)) > maximumGenerationRows)
         fail(QString("每次最多写入 %1 行。更大规模可使用预览估算。").arg(rowText(maximumGenerationRows)));
-    if (!task.generation.preview && isMySqlFamily(driver) && table.engine.compare("InnoDB", Qt::CaseInsensitive) != 0)
+    if (!task.generation.preview && isMySqlFamily(driver) && driver != K::Dolt &&
+        table.engine.compare("InnoDB", Qt::CaseInsensitive) != 0)
         fail("写入整批数据需要 InnoDB 事务表");
     const auto charset = dbCharset(db, driver, table, cancel);
     const auto foreign = readForeignKeys(db, profile, table, cancel, literal);

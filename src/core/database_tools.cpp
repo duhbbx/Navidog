@@ -147,6 +147,8 @@ bool isSystemSchema(K driver, const QString& schema) {
 bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
     if (search_detail::isSystemDatabase(driver, node.database) || isSystemSchema(driver, node.schema))
         return true;
+    if (driver == K::Dolt && node.object.startsWith("dolt_", Qt::CaseInsensitive))
+        return true;
     if (driver == K::SQLite) {
         return node.object.startsWith("sqlite_", Qt::CaseInsensitive) ||
             (node.kind == "index" && node.name.startsWith("sqlite_", Qt::CaseInsensitive)) ||
@@ -161,7 +163,8 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
 
 namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
-    const auto name = database.toCaseFolded();
+    const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
+    if (driver == K::Dolt && name == "dolt_cluster") return true;
     if (driver == K::TiDB && (name == "metrics_schema" || name == "inspection_schema"))
         return true;
     if (driver == K::OceanBase && (name == "oceanbase" || name == "__recyclebin"))
@@ -262,7 +265,7 @@ QString literal(QString text, DatabaseKind kind) {
 }
 
 bool supportsDatabaseEdit(DatabaseKind kind) {
-    return isMySqlFamily(kind) || kind == K::PostgreSQL || kind == K::SQLServer || kind == K::SQLite;
+    return (isMySqlFamily(kind) && kind != K::Dolt) || kind == K::PostgreSQL || kind == K::SQLServer || kind == K::SQLite;
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
@@ -406,7 +409,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     // Only request a driver-enforced read-only session where one is supported.
     // Other adapters execute the fixed catalog/SELECT queries with the account's permissions.
     target.readOnly = profile.readOnly || isFileDatabase(profile.driver) ||
-        isMySqlFamily(profile.driver) || usesNativePostgres(profile.driver);
+        (isMySqlFamily(profile.driver) && profile.driver != K::Dolt) || usesNativePostgres(profile.driver);
     target.advanced.initialSql.clear();
     target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
     const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
@@ -728,7 +731,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
 DatabaseDictionary loadDatabaseDictionary(const ConnectionProfile& profile, const QString& schema,
                                           const Cancellation& cancel) {
     auto target = profile;
-    target.readOnly = true;
+    target.readOnly = profile.readOnly || profile.driver != K::Dolt;
     target.advanced.initialSql.clear();
     auto db = connectDatabase(target);
     auto tables = inventory(*db, target, schema, true, cancel);

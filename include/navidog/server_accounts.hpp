@@ -50,7 +50,8 @@ AccountEngine accountEngine(DatabaseKind, AccountRealm = AccountRealm::Database)
 QString accountEngineDescription(AccountEngine);
 QString accountScopeLabel(AccountEngine, AccountScope);
 QString principalLabel(const ServerPrincipal &);
-bool accountActionAvailable(AccountEngine, AccountAction, const ServerPrincipal &);
+bool accountActionAvailable(AccountEngine, AccountAction, const ServerPrincipal &,
+                            DatabaseKind = DatabaseKind::Unknown);
 QVector<AccountScope> accountScopes(AccountEngine, PrincipalKind);
 QStringList accountPrivileges(AccountEngine, AccountScope);
 bool accountDelegationAvailable(AccountEngine, AccountScope);

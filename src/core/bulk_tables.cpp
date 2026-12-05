@@ -1,4 +1,5 @@
 #include "navidog/bulk_tables.hpp"
+#include "dolt_catalog.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/document_commands.hpp"
 #include "table_design_internal.hpp"
@@ -375,6 +376,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     else if (sqlServer) out.transaction="BEGIN TRANSACTION";
     else if (nativePg || (k==K::DuckDb && internal.isEmpty())) out.transaction="BEGIN";
     else if (oracle(k) && action==A::DeleteRows) out.transaction="JDBC_TX";
+    else if (k==K::Dolt && action==A::DeleteRows) out.transaction="START TRANSACTION";
     else if (isMySqlFamily(k) && action==A::DeleteRows && k!=K::TiDB) {
         const bool innodb=std::all_of(in.tables.cbegin(),in.tables.cend(),[](const auto& node) {
             return node.tableProperties.value("ENGINE").toString().compare("InnoDB",Qt::CaseInsensitive)==0;
@@ -386,6 +388,8 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         else out.notes<<"范围包含非 InnoDB 表或引擎状态未知，逐表执行的改动可能无法回滚。";
     }
     if (p.http.enabled && (!out.transaction.isEmpty() || !out.beforeTransaction.isEmpty())) out.blockers<<"此操作需要独立的数据库会话，请使用直连或 SSH 隧道。";
+    if (k==K::Dolt && p.http.enabled)
+        out.blockers<<"Dolt 批量操作需要直连或 SSH 会话。";
     if (k==K::DuckDb && !internal.isEmpty())
         out.notes<<"按依赖顺序逐表提交，以便 DuckDB 在处理父表时识别子表已清空。";
     if (out.transaction.isEmpty() && count>1)
@@ -416,8 +420,8 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     } else if (sqlite && action==A::DeleteRows && cyclic) {
         add("PRAGMA defer_foreign_keys=ON");
         out.notes<<"将外键检查延迟到提交。";
-    } else if (k == K::PolarDbX && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
-        out.blockers << "PolarDB-X 保留分布式外键校验。请先处理循环外键，或使用按依赖排序的删除。";
+    } else if ((k == K::PolarDbX || k == K::Dolt) && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
+        out.blockers << "此操作保留外键校验。请先处理循环外键，或使用按依赖排序的删除。";
     } else if (isMySqlFamily(k) && k!=K::TiDB && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
         if (p.http.enabled) out.blockers<<"循环引用需要独立会话设置，请使用直连或 SSH。";
         out.beforeTransaction<<"SET SESSION FOREIGN_KEY_CHECKS=0";
@@ -510,6 +514,7 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
             !supportsBulkTables(p.driver,scope.kind)) design::fail("该批量操作没有可执行的确认计划");
         const auto target=targetProfile(p,scope);
         db=connectDatabase(target);
+        if (p.driver == K::Dolt) prepareDoltWrite(*db,target.database,task.cancel);
         auto verify=[&] {
             const auto fresh=planBulkTables(target,inspect(*db,target,scope,task.cancel),approved.action);
             if (fresh.statements!=approved.statements || fresh.tables!=approved.tables || fresh.notes!=approved.notes ||

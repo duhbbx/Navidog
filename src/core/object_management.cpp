@@ -22,6 +22,7 @@
 #include "navidog/tablespaces.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/view_design.hpp"
+#include "dolt_catalog.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
 #include <QHash>
@@ -344,7 +345,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
     if (kind == "view" || kind == "materializedView") {
         if (driver == K::ClickHouse || driver == K::OceanBase || (kind == "view" &&
             (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::PolarDbMySql ||
-             driver == K::PolarDbXStandard || driver == K::GreatSql)))
+             driver == K::PolarDbXStandard || driver == K::GreatSql || driver == K::Dolt)))
             return {driver, M::QualifiedTable};
         if ((kind == "view" && usesOracleSql(driver)) ||
             (kind == "materializedView" && driver == K::OceanBaseOracle))
@@ -354,10 +355,10 @@ ObjectRename objectRename(K driver, const QString& kind) {
             return {driver, M::AlterObject};
     }
     if (kind == "column") {
-        if (usesNativePostgres(driver) || driver == K::Oracle || driver == K::SQLite) return {driver, M::Column};
+        if (usesNativePostgres(driver) || driver == K::Oracle || driver == K::SQLite || driver == K::Dolt) return {driver, M::Column};
     }
     if (kind == "index") {
-        if (isMySqlFamily(driver)) return {driver, M::MySqlIndex};
+        if (isMySqlFamily(driver) && driver != K::Dolt) return {driver, M::MySqlIndex};
         if (usesNativePostgres(driver) || driver == K::Oracle) return {driver, M::Index};
     }
     if (kind == "trigger") {
@@ -847,7 +848,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     const auto db = node.database.isEmpty() ? profile.database.toLower() : node.database.toLower();
     auto scopeNode = node;
     scopeNode.database = db;
-    if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind == K::TiDB || kind == K::PolarDbX) &&
+    if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind == K::TiDB || kind == K::PolarDbX || kind == K::Dolt) &&
          isSystemCatalogNode(kind, scopeNode)) ||
         ((usesNativePostgres(kind) || kind == K::OpenGauss) &&
             (schema.startsWith("pg_") || schema == "information_schema")) ||
@@ -1443,8 +1444,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             (node.kind == "table" || node.kind == "view");
         const bool heatWaveRefresh = profile.driver == K::MySQL && change == Change::RefreshMaterializedView;
         const bool checkedViewRename = (profile.driver == K::TiDB || profile.driver == K::OceanBase ||
-            profile.driver == K::PolarDbMySql || profile.driver == K::PolarDbXStandard || profile.driver == K::GreatSql) &&
-            node.kind == "view" && change == Change::Rename;
+            profile.driver == K::PolarDbMySql || profile.driver == K::PolarDbXStandard || profile.driver == K::GreatSql ||
+            profile.driver == K::Dolt) && node.kind == "view" && change == Change::Rename;
         const bool polarView = profile.driver == K::PolarDbMySql && node.kind == "materializedView";
         const bool polarXView = profile.driver == K::PolarDbX && node.kind == "materializedView";
         const bool greatSqlView = profile.driver == K::GreatSql && node.kind == "materializedView";
@@ -1454,7 +1455,12 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             (profile.driver == K::GreatSql && node.kind == "trigger") ||
             (profile.driver == K::PolarDbXStandard && node.kind == "sequence") ||
             (profile.driver == K::TiDB && change == Change::Rename)) targetProfile.advanced.initialSql.clear();
+        if (profile.driver == K::Dolt) {
+            if (!node.database.isEmpty()) targetProfile.database = node.database;
+            targetProfile.advanced.initialSql.clear();
+        }
         auto db = connectDatabase(targetProfile);
+        if (profile.driver == K::Dolt) prepareDoltWrite(*db,targetProfile.database,cancel);
         if (damengCascade) prepareDamengCascade(*db, cancel);
         if (isCqlRelation(profile.driver, node)) {
             const bool view = node.kind == "view";
