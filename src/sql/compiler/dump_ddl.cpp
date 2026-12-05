@@ -546,6 +546,7 @@ public:
       key("cqlPartitionCount");
       out << *k.cqlPartitionCount;
     }
+    if (k.voltAssumeUnique) { key("voltAssumeUnique"); value(true); }
     if (k.notEnforced) {
       key("notEnforced");
       value(true);
@@ -2498,6 +2499,49 @@ public:
     }
     if (d.cubridSerial) { key("cubridSerial"); range(*d.cubridSerial); }
     if (d.cubridSerialOwner) { key("cubridSerialOwner"); value(*d.cubridSerialOwner); }
+    if (d.voltDbTable) {
+      const auto &table = *d.voltDbTable;
+      key("voltDbTable"); out << "{\"range\":"; range(table.origin);
+      key("stream"); value(table.stream);
+      if (table.partition) { key("partition"); value(*table.partition); }
+      if (table.dropTtl) { key("dropTtl"); value(true); }
+      if (table.ttl) {
+        const auto &ttl = *table.ttl;
+        key("ttl"); out << "{\"column\":"; value(ttl.column);
+        key("value"); out << ttl.value;
+        key("unit"); out << int(ttl.unit);
+        if (ttl.batchSize) { key("batchSize"); out << *ttl.batchSize; }
+        if (ttl.maxFrequency) { key("maxFrequency"); out << *ttl.maxFrequency; }
+        key("range"); range(ttl.origin); out << '}';
+      }
+      if (table.route) {
+        const auto &route = *table.route;
+        key("route"); out << "{\"target\":"; value(route.target);
+        key("topic"); value(route.topic);
+        key("migrate"); value(route.migrate);
+        const auto columns = [&](const char *label, const auto &values) {
+          key(label); out << '[';
+          for (std::size_t i = 0; i < values.size(); ++i) {
+            if (i) out << ',';
+            value(values[i]);
+          }
+          out << ']';
+        };
+        columns("keyColumns", route.key);
+        columns("valueColumns", route.value);
+        key("events"); out << '[';
+        bool comma = false;
+        constexpr const char *events[]{"insert", "delete", "update-old", "update-new"};
+        for (const auto event : route.events) {
+          if (comma) out << ',';
+          comma = true;
+          value(std::string(events[static_cast<std::size_t>(event)]));
+        }
+        out << ']';
+        key("range"); range(route.origin); out << '}';
+      }
+      out << '}';
+    }
     if (d.netezzaTable) {
       const auto &table = *d.netezzaTable;
       key("netezzaTable"); out << "{\"range\":"; range(table.origin);

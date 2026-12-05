@@ -176,6 +176,48 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
+  if (dialect == Dialect::VoltDb && syntax.name.size() == 1 &&
+      (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
+    const auto name = upper(syntax.name.front());
+    if (name == "TIMESTAMP") {
+      type.family = TypeFamily::Timestamp;
+      type.precision = 6;
+      type.timeZone = TimeZoneKind::Without;
+      if (!syntax.arguments.empty()) {
+        const auto precision = integer(syntax.arguments.front().value);
+        if (syntax.arguments.size() != 1 || !precision || *precision < 0 || *precision > 9)
+          result.error = "VoltDB TIMESTAMP accepts a precision between 0 and 9";
+      }
+      return result;
+    }
+    if (name == "DECIMAL") {
+      type.family = TypeFamily::Decimal;
+      type.precision = 38;
+      type.scale = 12;
+      if (!syntax.arguments.empty()) {
+        const auto precision = integer(syntax.arguments.front().value);
+        const auto scale = syntax.arguments.size() == 2 ? integer(syntax.arguments.back().value) : std::optional{0};
+        if (syntax.arguments.size() > 2 || !precision || *precision <= 0 || !scale || *scale < 0)
+          result.error = "invalid VoltDB DECIMAL facets";
+      }
+      return result;
+    }
+    if (name == "VARCHAR" || name == "VARBINARY") {
+      type.family = name == "VARCHAR" ? TypeFamily::VarCharacter : TypeFamily::VarBinary;
+      type.lengthUnit = name == "VARBINARY" || syntax.lengthSemantics == "BYTE"
+          ? LengthUnit::Bytes : LengthUnit::Characters;
+      if (!syntax.arguments.empty()) {
+        const auto length = integer(syntax.arguments.front().value);
+        if (!length || *length <= 0 || *length > 1'048'576) {
+          result.error = "VoltDB variable-length column size is outside its supported range";
+        } else {
+          type.length = *length;
+          if (*length > 262'144) type.lengthUnit = LengthUnit::Bytes;
+        }
+      }
+      return result;
+    }
+  }
   if (dialect == Dialect::Ydb && syntax.name.size() == 1) {
     const auto name = upper(syntax.name.front());
     const bool unsignedInteger = name.compare(0, 4, "UINT") == 0;
@@ -432,7 +474,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
      ((name=="DATETIME2" || name=="DATETIMEOFFSET") && dialect!=Dialect::SQLServer) ||
      (name=="TINYINT" && !mysql(dialect) && dialect!=Dialect::SQLServer && dialect!=Dialect::H2 &&
       dialect!=Dialect::Trino && dialect!=Dialect::Snowflake && !isLakehouseSql(dialect) &&
-      dialect!=Dialect::Kylin && dialect!=Dialect::SapHana && dialect!=Dialect::Phoenix) ||
+      dialect!=Dialect::Kylin && dialect!=Dialect::SapHana && dialect!=Dialect::Phoenix && dialect!=Dialect::VoltDb) ||
      (name=="MEDIUMINT" && !mysql(dialect))) {opaque();return result;}
   if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) {opaque();return result;}
   auto has=[&](const char *modifier){return std::find(syntax.modifiers.begin(),syntax.modifiers.end(),modifier)!=syntax.modifiers.end();};

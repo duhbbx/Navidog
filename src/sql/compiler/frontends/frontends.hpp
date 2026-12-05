@@ -784,6 +784,28 @@ private:
   bool customTableOption(DdlSyntax &) override;
   ExprId postfix(ExprId) override;
 };
+class VoltDbParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DdlGrammar ddlGrammar() const override { return {}; }
+  DmlGrammar dmlGrammar() const override { return {}; }
+  std::optional<Statement> dialectStatement() override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool nameToken() const override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  void pagination(SelectStatement &) override;
+  ExprId specializedValue() override;
+  Statement streamStatement(bool drop);
+  Statement partitionStatement();
+  void partitionColumn(BasicVoltTable<NamePart> &);
+  void tableDefinition(DdlSyntax &, bool stream);
+  BasicVoltRoute<NamePart> route(bool stream);
+  BasicVoltTtl<NamePart> ttl();
+};
 class NetezzaParser final : public Parser {
 public:
   using Parser::Parser;

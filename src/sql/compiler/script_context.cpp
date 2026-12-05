@@ -4237,6 +4237,23 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     table.kind = ddl.object;
     table.sessionTemporary = d->dialect == Dialect::SqlAnywhere ? key.localTemporary : ddl.temporary;
     table.sqlAnywhereTemporaryTable = ddl.sqlAnywhereTemporaryTable;
+    if (ddl.voltDbTable) {
+      auto descriptor = std::make_shared<VoltDbCatalog>();
+      descriptor->stream = ddl.voltDbTable->stream;
+      descriptor->partition = ddl.voltDbTable->partition;
+      descriptor->ttlPresent = ddl.voltDbTable->ttl.has_value();
+      const auto addKeys = [&](const auto &constraints, const std::string *column) {
+        for (const auto &constraint : constraints) {
+          if (constraint.kind != ConstraintKind::Unique && constraint.kind != ConstraintKind::PrimaryKey) continue;
+          auto &key = descriptor->keys.emplace_back();
+          key.assumed = constraint.voltAssumeUnique;
+          key.columns = column ? std::vector<std::string>{*column} : constraint.columns;
+        }
+      };
+      for (const auto &column : ddl.definitions) addKeys(column.constraints, &column.name);
+      addKeys(ddl.constraints, nullptr);
+      table.voltDb = std::move(descriptor);
+    }
     if (ddl.netezzaTable) {
       if (ddl.mppLayout) table.netezzaDistribution = ddl.mppLayout->distributionColumns;
       table.netezzaRetentionDays = ddl.temporary ? std::optional<std::uint64_t>{0} : ddl.netezzaTable->retentionDays;
@@ -4456,6 +4473,12 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     auto table = *found;
+    if (ddl.voltDbTable) {
+      auto descriptor = table.voltDb ? std::make_shared<VoltDbCatalog>(*table.voltDb) : std::make_shared<VoltDbCatalog>();
+      if (ddl.voltDbTable->partition) descriptor->partition = ddl.voltDbTable->partition;
+      if (ddl.voltDbTable->ttl || ddl.voltDbTable->dropTtl) descriptor->ttlPresent = !ddl.voltDbTable->dropTtl;
+      table.voltDb = std::move(descriptor);
+    }
     if (ddl.netezzaTable && ddl.netezzaTable->retentionDays) {
       if (table.sessionTemporary)
         return Diagnostic{DiagnosticCode::InvalidQueryShape, ddl.netezzaTable->origin,

@@ -66,7 +66,8 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::Cubrid, "cubrid", makeParser<CubridParser>},
     {Dialect::SqlAnywhere, "sqlanywhere", makeParser<SqlAnywhereParser>},
     {Dialect::KsqlDb, "ksqldb", makeParser<KsqlDbParser>},
-    {Dialect::Netezza, "netezza", makeParser<NetezzaParser>}
+    {Dialect::Netezza, "netezza", makeParser<NetezzaParser>},
+    {Dialect::VoltDb, "voltdb", makeParser<VoltDbParser>}
 };
 
 struct NamedProfile {

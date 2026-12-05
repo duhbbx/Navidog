@@ -66,6 +66,7 @@ enum class Dialect {
   SqlAnywhere,
   KsqlDb,
   Netezza,
+  VoltDb,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -188,7 +189,7 @@ constexpr bool isMppSql(Dialect dialect) {
 constexpr bool caseInsensitiveIdentifiers(Dialect dialect) {
   return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::QuestDb ||
          dialect == Dialect::Tdengine || dialect == Dialect::IoTDbTable ||
-         dialect == Dialect::Access || dialect == Dialect::Cubrid || dialect == Dialect::SqlAnywhere ||
+         dialect == Dialect::Access || dialect == Dialect::Cubrid || dialect == Dialect::SqlAnywhere || dialect == Dialect::VoltDb ||
          isInterSystemsSql(dialect);
 }
 constexpr bool isDataFusionSql(Dialect dialect) {
@@ -217,7 +218,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
          profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill || profile.dialect == Dialect::Druid ||
-         profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid || profile.dialect == Dialect::SqlAnywhere || profile.dialect == Dialect::KsqlDb ||
+         profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid || profile.dialect == Dialect::SqlAnywhere || profile.dialect == Dialect::KsqlDb || profile.dialect == Dialect::VoltDb ||
          profile.extension == SqlExtension::SynapseDedicated || profile.extension == SqlExtension::AlloyDb ||
          isFireboltFamily(profile.extension);
 }
@@ -2592,6 +2593,7 @@ template <class Name, class Qualified> struct BasicConstraint {
   std::optional<SqlServerHashBuckets> sqlServerHashBuckets = {};
   std::optional<bool> sqlServerIgnoreDuplicateKeys = {};
   std::optional<IgnitePrimaryKey> ignitePrimaryKey = {};
+  bool voltAssumeUnique = false;
 };
 enum class JsonTableColumnKind { Path, Exists, Ordinality, Nested };
 enum class JsonTableResponseKind { Unspecified, Null, Error, Default };
@@ -4115,6 +4117,40 @@ struct CqlWriteOptions {
   ExprId ttl = 0, timestamp = 0;
   bool ifNotExists = false;
 };
+enum class VoltExportEvent { Insert, Delete, UpdateOld, UpdateNew };
+template <class Name> struct BasicVoltRoute {
+  Name target;
+  bool migrate = false, topic = false;
+  std::vector<VoltExportEvent> events;
+  std::vector<Name> key, value;
+  SourceRange origin;
+};
+template <class Name> struct BasicVoltTtl {
+  Name column;
+  std::uint64_t value = 0;
+  IntervalUnit unit = IntervalUnit::Second;
+  std::optional<std::uint64_t> batchSize, maxFrequency;
+  SourceRange origin;
+};
+template <class Name> struct BasicVoltTable {
+  std::optional<Name> partition;
+  std::optional<SourceRange> partitionOrigin;
+  std::optional<BasicVoltRoute<Name>> route;
+  std::optional<BasicVoltTtl<Name>> ttl;
+  bool stream = false, dropTtl = false;
+  SourceRange origin;
+};
+struct VoltDbCatalog {
+  struct Key {
+    std::vector<std::string> columns;
+    bool assumed = false;
+  };
+  std::vector<Key> keys;
+  std::optional<std::string> partition;
+  std::optional<bool> ttlPresent;
+  bool stream = false;
+};
+
 enum class NetezzaBackup { On, Off, DataOff };
 enum class NetezzaStorage { Block, Object };
 struct NetezzaTableOptions {
@@ -4320,6 +4356,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<KsqlSource> ksqlSource;
   std::optional<AlloyDbScannIndex> alloyDbScann;
   std::optional<NetezzaTableOptions> netezzaTable;
+  std::optional<BasicVoltTable<Name>> voltDbTable;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
@@ -4752,6 +4789,7 @@ struct TableDefinition {
   bool sessionTemporary=false;
   std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
   std::optional<KsqlSourceCatalog> ksqlSource;
+  std::shared_ptr<const VoltDbCatalog> voltDb;
   std::vector<std::string> netezzaDistribution;
   std::optional<std::uint64_t> netezzaRetentionDays;
   // Procedural records may contain record-valued fields. A null entry means

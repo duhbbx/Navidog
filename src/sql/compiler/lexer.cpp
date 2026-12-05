@@ -126,6 +126,7 @@ public:
     const bool sqlAnywhere = c.dialect == Dialect::SqlAnywhere;
     const bool ksql = c.dialect == Dialect::KsqlDb;
     const bool netezza = c.dialect == Dialect::Netezza;
+    const bool voltDb = c.dialect == Dialect::VoltDb;
     const auto ksqlWord = [](char ch) {
       return (alpha(ch) && static_cast<unsigned char>(ch) < 128) || digit(ch) || ch == '@';
     };
@@ -493,7 +494,7 @@ public:
                            c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
                            isIgniteSql(c.dialect) || isInterSystemsSql(c.dialect) || c.dialect == Dialect::Access ||
                            isEmbeddedJavaSql(c.dialect) || cql || monetDb || crate || drill || c.dialect == Dialect::Druid || pinot || cubrid ||
-                           sqlAnywhere || (spark && c.options.extension != SqlExtension::Hive))) {
+                           sqlAnywhere || voltDb || (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
           while (i < s.size() && digit(s[i]))

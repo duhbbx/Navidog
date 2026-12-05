@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **9,009 条用例全部通过**，本批新增 54 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **9,066 条用例全部通过**，本批新增 57 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -57,6 +57,8 @@
 
 | 45 | IBM Netezza Performance Server | 独立前端，覆盖默认大写标识符、分布键、组织键、CTAS 输出别名、备份和保留时间选项、统计和 GROOM 命令。 | 补时间旅行查询、外部表、NZPLSQL 与服务端验收。 |
 
+| 46 | VoltDB / Volt Active Data | 独立前端，覆盖表和流、分区键、分区内唯一约束、TTL、导出和迁移、旧版类型边界。已对照 10.1.1 官方目录编译器。 | 补程序声明、主题对象、索引选项与集群执行。 |
+
 ## 待接入的 SQL 前端
 
 连接入口和 JDBC 预设记录驱动类别。下表按是否已有本地 Lexer、Parser、语义及 IR 路由记录方言进度。
@@ -95,6 +97,7 @@
 | 已接入本地编译 | ksqlDB | 覆盖范围见第 43 项。桌面连接待接入。 |
 | 已接入本地编译 | AlloyDB / AlloyDB Omni | 覆盖范围见第 44 项。桌面连接待接入。 |
 | 已接入本地编译 | IBM Netezza Performance Server | 覆盖范围见第 45 项。桌面连接待接入。 |
+| 已接入本地编译 | VoltDB / Volt Active Data | 覆盖范围见第 46 项。桌面连接待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -140,6 +143,7 @@
 | ksqlDB | 57 | 引号和标识符、流表列及消息头、Kafka 主题与序列化属性、复合主键、三种窗口、EMIT 及流表目录绑定 |
 | AlloyDB / AlloyDB Omni | 53 | PostgreSQL 名称与参数、VECTOR 类型和字面量、三种距离操作符、ScaNN 键和选项的类型与版本校验 |
 | IBM Netezza Performance Server | 54 | 默认名称规则、分布和组织键、CTAS 输出、保留时间和存储、咨询性约束、统计和 GROOM 的目录及事务检查 |
+| VoltDB / Volt Active Data | 57 | 无引号名称和参数、表和流、分区键、ASSUMEUNIQUE、TTL、导出和迁移、目录绑定与版本边界 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
 | MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
@@ -465,3 +469,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · AlloyDB 新增 53 条用例。沿用 PostgreSQL 词法，按产品配置识别三种向量距离运算符。对文本向量验证数值和维数，向参数绑定传递向量类型。ScaNN 在 IR 中保存距离类型、键维数、树参数与调优模式。17.x 和较新版本按各自用例校验。覆盖范围以官方文档与本地回归为准，服务端验收待做。 [Omni 17.7](https://docs.cloud.google.com/alloydb/omni/containers/17.7.0/docs/ai/store-index-query-vectors) [ScaNN 选项](https://docs.cloud.google.com/alloydb/docs/reference/ai/scann-index-reference)
 
 - 2026-12-05 · IBM Netezza 新增 54 条用例。分布键按真实表列和 CTAS 输出列绑定，重命名后继续保护分布键。主键、唯一键和外键保留咨询性约束语义。GENERATE STATISTICS 和 GROOM 在 IR 中区分对象和操作参数，并检查事务限制。本批依据 IBM 文档进行本地验收。 [分布键](https://www.ibm.com/docs/en/netezza?topic=databases-distribution-keys) [CTAS](https://www.ibm.com/docs/en/netezza?topic=nscr-create-table-as) [GROOM](https://www.ibm.com/docs/en/netezza?topic=npsscr-groom-table-1)
+
+- 2026-12-05 · VoltDB 新增 57 条用例。以官方 10.1.1 VoltCompiler 对照表、流、键和 TTL，在 Linux x86-64 环境生成目录。保留 VARBINARY 与 VARCHAR 字节长度、固定 DECIMAL 存储类型、分区内唯一性以及咨询性 CHECK。10.1 允许整数 TTL 列，较新版本按 TIMESTAMP 规则检查。主题子句按新版资料验收，本批尚未运行 VoltDB 集群。 [10.x 建表说明](https://docs.voltdb.com/v10docs/UsingVoltDB/ddlref_createtable.php) [官方编译器包](https://central.sonatype.com/artifact/org.voltdb/voltdb)

@@ -117,10 +117,10 @@ std::string asciiUpper(std::string_view s) {
   return result;
 }
 std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
-  if (quoted && d != Dialect::Impala && d != Dialect::IoTDbTable)
+  if (quoted && d != Dialect::Impala && d != Dialect::IoTDbTable && d != Dialect::VoltDb)
     return value;
   if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird || d == Dialect::Snowflake ||
-      d == Dialect::Kylin || d == Dialect::SapHana || d == Dialect::Phoenix || d == Dialect::Exasol || d == Dialect::KsqlDb || d == Dialect::Netezza ||
+      d == Dialect::Kylin || d == Dialect::SapHana || d == Dialect::Phoenix || d == Dialect::Exasol || d == Dialect::KsqlDb || d == Dialect::Netezza || d == Dialect::VoltDb ||
       isIgniteSql(d) || isEmbeddedJavaSql(d))
     return asciiUpper(value);
   if (d == Dialect::PostgreSQL || d == Dialect::Informix || d == Dialect::Cassandra || d == Dialect::MonetDb || isLakehouseSql(d) || isDataFusionSql(d) || d == Dialect::IoTDbTable)

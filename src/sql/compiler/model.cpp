@@ -9804,6 +9804,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       validateAlloyDbIndex(c, c.model.queries.at(root - 1));
     if (c.dialect == Dialect::Netezza && c.diagnostics.size() == errors)
       validateNetezza(c, c.model.at(root - 1), script);
+    if (c.dialect == Dialect::VoltDb && c.diagnostics.size() == errors)
+      validateVoltDb(c, root, script);
     if (c.dialect == Dialect::Pinot) {
       if (c.diagnostics.size() == errors) validatePinotRequest(c, root);
       if (c.diagnostics.size() != errors) script.endPinotRequest();

@@ -100,6 +100,7 @@ bool isAlloyDbVector(const SqlType &);
 std::optional<std::uint64_t> alloyDbVectorLiteralSize(Compilation &, const std::string &);
 void validateAlloyDbIndex(Compilation &, ModelStatement &);
 void validateNetezza(Compilation &, const ModelStatement &, const ScriptContext &);
+void validateVoltDb(Compilation &, QueryId root, const ScriptContext &);
 void validateKsqlDb(Compilation &, QueryId root, const ScriptContext &);
 void validateSqlAnywhere(Compilation &, QueryId root, const ScriptContext &);
 std::string decodeSqlAnywhereQuoted(std::string_view raw, bool identifier);

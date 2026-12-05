@@ -219,6 +219,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.deferrable = k.deferrable;
     out.initiallyDeferred = k.initiallyDeferred;
     out.notEnforced = k.notEnforced;
+    out.voltAssumeUnique = k.voltAssumeUnique;
     out.cqlPartitionCount = k.cqlPartitionCount;
     out.clustering = k.clustering;
     out.sqlServerKeyDescending = k.sqlServerKeyDescending;
@@ -993,6 +994,29 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.sqlAnywhereTemporaryTable = in.sqlAnywhereTemporaryTable;
   out.ksqlSource = in.ksqlSource;
   out.netezzaTable = in.netezzaTable;
+  if (in.voltDbTable) {
+    const auto &source = *in.voltDbTable;
+    auto &table = out.voltDbTable.emplace();
+    table.stream = source.stream;
+    table.dropTtl = source.dropTtl;
+    table.origin = source.origin;
+    if (source.partition) table.partition = name(*source.partition);
+    table.partitionOrigin = source.partitionOrigin;
+    if (source.route) {
+      auto &route = table.route.emplace();
+      route.migrate = source.route->migrate;
+      route.topic = source.route->topic;
+      route.target = c.ast.identifier(source.route->target.identifier);
+      route.events = source.route->events;
+      for (const auto &field : source.route->key) route.key.push_back(name(field));
+      for (const auto &field : source.route->value) route.value.push_back(name(field));
+      route.origin = source.route->origin;
+    }
+    if (source.ttl) {
+      table.ttl = BasicVoltTtl<std::string>{name(source.ttl->column), source.ttl->value, source.ttl->unit,
+                                          source.ttl->batchSize, source.ttl->maxFrequency, source.ttl->origin};
+    }
+  }
   if (in.drillTable)
     out.drillTable = BasicDrillTable<std::string>{qualified(in.drillTable->partitions), in.drillTable->partitionOrigins};
   if (in.crateTable) {
