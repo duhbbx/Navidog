@@ -493,6 +493,13 @@ private slots:
         QSignalSpy action(&pane,&ObjectsPane::actionRequested);properties->click();
         QCOMPARE(action.size(),1);QCOMPARE(action[0][1].value<CatalogNode>().key,n.key);
     }
+    void existingRoutineEditorPreservesQuotedNameAndIdentity() {
+        using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.id="owned-quoted-routine";
+        CatalogNode n;n.kind="function";n.object=n.name=" OWNED FUNCTION ";n.schema="OWNED";n.key="exact-overload";
+        SourceDefinition d;d.node=n;d.exists=true;d.sql="CREATE FUNCTION \"OWNED\".\" OWNED FUNCTION \" RETURN INTEGER AS BEGIN RETURN 1; END;";
+        SourcePane pane(p,n,true);pane.acceptDefinition(d);QCOMPARE(pane.desiredNode().object,n.object);QCOMPARE(pane.desiredNode().key,n.key);
+        SourcePane restored(p,n,true);restored.restoreState(pane.sessionState());QCOMPARE(restored.desiredNode().object,n.object);QCOMPARE(restored.desiredNode().key,n.key);
+    }
     void packageMemberEditorRestoresOwnerAndCompilesWholeBody() {
         using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.id="owned-package-editor";
         CatalogNode n;n.kind="function";n.name=n.object="OWNED_FUNCTION";n.schema="OWNED";n.key="2";n.tableProperties["packageName"]="OWNED_PACKAGE";

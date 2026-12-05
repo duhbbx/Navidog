@@ -29,6 +29,7 @@
 | SQL Server 2022 | 管理 | 管理 | 管理 | 保留 ANSI_NULLS、QUOTED_IDENTIFIER、禁用状态和 First/Last 顺序 |
 | Db2 11.5.9 / JCC 12.1.3 | SQL 例程管理 | SQL 例程管理 | 管理 | 保留 SPECIFIC NAME、SQL PATH、创建 Schema；外部语言源码只读 |
 | Firebird 3.0.13 / 5.0.4 | PSQL 管理 | PSQL 管理 | PSQL DML 管理 | 保留参数域、默认值、可空性、排序规则、安全模式和触发器状态；可选过程生成 SELECT 调用 |
+| OSCAR 7.0.8 | 管理、编译 | 管理、编译 | DML 管理及状态切换 | 原生 OID 与签名定位，保留默认值、AUTHID、OUT / IN OUT 与执行授权；同名重载无独立编译；内部 WHEN 表达式只能读取主体并禁止保存 |
 | H2 2.1.214 / 2.3.232 | ALIAS 管理 | 与 ALIAS 共用目录 | 当前及 Legacy 适配器管理 | 同一 Java ALIAS 的重载一起编辑；多个重载时由用户选择调用参数 |
 | DuckDB | SQL 宏管理 | 不提供 | 不提供 | 保留表宏、默认参数、类型、注释和全部重载 |
 | ClickHouse 25.8 | SQL UDF 管理 | 不提供 | 不提供 | 服务器全局函数目录；外部可执行 UDF 由服务器配置维护 |
@@ -41,12 +42,13 @@ Firebird 修改源码前会检查相关查询会话。只有所有会话均可�
 
 YugabyteDB 的事务块内 DDL 回滚是默认关闭的服务端功能，参见[官方事务型 DDL 说明](https://docs.yugabyte.com/stable/architecture/transactions/transactional-ddl/)。客户端不自动改变该配置；使用自动提交和提交前参数声明核对，避免保存意外创建新重载后误报回滚。触发器失败恢复单独验证。
 
+OSCAR 7.0.8 的 `ALL_SOURCE` 不保留重载 OID，`ALL_TRIGGERS.WHEN_CLAUSE` 可能返回内部节点树。适配器使用原生目录区分函数重载；无法还原为 SQL 的条件触发器显示只读主体与原因，仍可查看属性、启用、禁用和删除。不会把内部节点树作为 DDL 回写。过程按名称删除，同名过程重载存在时禁止单独删除。
+
 ## 已实现，尚无真实服务端验证
 
 | 数据库 | 实现范围 | 当前验证边界 |
 | --- | --- | --- |
 | SUNDB | 函数、过程及独立编译；完整定义来自 INFORMATION_SCHEMA.ROUTINES | SQL 与元数据契约测试，未连接真实服务 |
-| OSCAR | 函数、过程及 DML 触发器；兼容函数 SOURCE 类型差异，触发器使用完整头部和源码 | SQL 与元数据契约测试，未连接真实服务 |
 | Inceptor / ArgoDB | 函数、过程；完整源码来自 system.functions_v / procedures_v，重载按类型签名读取 | SQL 与元数据契约测试；按名称删除不支持单独删除当前重载，存在同名重载时隐藏删除入口 |
 | Snowflake | 函数、存储过程；精确签名 GET_DDL，替换时 COPY GRANTS | SQL 与元数据契约测试，未连接云端账号 |
 | SAP HANA | SQLScript 函数、存储过程及触发器；例程 ALTER 原位更新，过程独立编译；触发器保留状态 | SQL 与元数据契约测试，未连接真实服务 |

@@ -517,12 +517,37 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
     if(k==K::Oscar){
         const auto r=run(db,"SELECT DESCRIPTION,TRIGGER_BODY,TABLE_OWNER,TABLE_NAME,STATUS,TRIGGER_TYPE,TRIGGERING_EVENT,REFERENCING_NAMES,WHEN_CLAUSE FROM ALL_TRIGGERS WHERE OWNER="+lit(scope,k)+" AND TRIGGER_NAME="+lit(input.object,k),c,2);
         if(r.rows.size()!=1)fail("触发器不存在或身份不唯一");const auto& row=r.rows[0];
-        const auto description=row[0].toString().trimmed(),body=row[1].toString().trimmed();if(description.isEmpty() || body.isEmpty())fail("无权读取完整触发器头部和源码");
-        d.sql=body.startsWith("CREATE",Qt::CaseInsensitive)?body:"CREATE OR REPLACE TRIGGER "+description+"\n"+
-            (row[8].toString().trimmed().isEmpty() || description.contains(QRegularExpression("\\bWHEN\\b",QRegularExpression::CaseInsensitiveOption))?QString{}:"WHEN ("+row[8].toString()+")\n")+body;
-        if(row[5].toString().contains("EACH ROW",Qt::CaseInsensitive) && !description.contains(QRegularExpression("\\bFOR\\s+EACH\\s+ROW\\b",QRegularExpression::CaseInsensitiveOption)))fail("目录未提供完整的行级触发器头部，不能安全重建");
-        const auto found=header(d.sql,k);if(found.name.name!=input.object || (!found.name.scope.isEmpty() && found.name.scope!=scope))fail("触发器源码身份与目录不一致");
+        const auto body=row[1].toString().trimmed(),condition=row[8].toString().trimmed();
+        if(body.isEmpty())fail("无权读取完整触发器源码");
         d.node.key=row[3].toString();d.creationContext={{"tableSchema",row[2].toString()},{"table",row[3].toString()},{"enabled",row[4].toString()=="ENABLED"},{"timing",row[5].toString()},{"event",row[6].toString()}};
+        if(body.startsWith("CREATE",Qt::CaseInsensitive))d.sql=body;
+        else {
+            const auto timing=row[5].toString().trimmed().toUpper();auto event=row[6].toString().trimmed().toUpper();
+            if(!QStringList{"BEFORE EACH ROW","AFTER EACH ROW","BEFORE STATEMENT","AFTER STATEMENT"}.contains(timing) || !QRegularExpression("^(INSERT|UPDATE|DELETE)( OR (INSERT|UPDATE|DELETE))*$").match(event).hasMatch())fail("此神通触发器类型无法完整还原，请使用专用 SQL 管理");
+            if(event.contains("UPDATE")){
+                const auto native=run(db,"SELECT t.baseobjid,t.tgattr FROM sys_trigger t JOIN sys_namespace ns ON ns.oid=t.tgnamespace WHERE ns.nspname="+lit(scope,k)+" AND t.tgname="+lit(input.object,k),c,2);
+                if(native.rows.size()!=1)fail("无法完整读取神通触发器列范围");
+                const auto attrs=native.rows[0][1].toString().split(QRegularExpression("[,\\s{}\\[\\]]+"),Qt::SkipEmptyParts);
+                if(!attrs.isEmpty()){
+                    const auto columns=run(db,"SELECT attnum,attname FROM sys_attribute WHERE attrelid="+lit(native.rows[0][0].toString(),k)+" AND attnum>0 ORDER BY attnum",c);QMap<int,QString> names;
+                    for(const auto& col:columns.rows)names[col[0].toInt()]=col[1].toString();QStringList selected;
+                    for(const auto& attr:attrs){bool ok=false;const int index=attr.toInt(&ok);if(!ok || !names.contains(index) || names[index].isEmpty())fail("神通触发器的 UPDATE OF 列范围不完整");selected<<q(names[index],k);}
+                    event.replace("UPDATE","UPDATE OF "+selected.join(", "));
+                }
+            }
+            const bool opaque=condition.startsWith('{');
+            if(opaque){
+                // Older OSCAR returns a serialized node tree here, and SYS_GET_EXPR
+                // cannot resolve the two OLD/NEW relations. Never replay it as SQL.
+                const QString reason="当前神通服务器未返回可还原的 WHEN 条件 SQL。此页仅显示触发器主体，不能保存；启用、禁用、属性和删除仍可使用。请使用厂商工具维护完整定义。";
+                d.creationContext["readOnlyDefinition"]=true;d.creationContext["readOnlyReason"]=reason;d.creationContext["whenInternal"]=condition;
+                d.sql="-- "+reason+"\n"+body;
+            }else{
+                const auto rowClause=timing.contains("EACH ROW")?"\n"+row[7].toString().trimmed()+"\nFOR EACH ROW":QString{};
+                d.sql="CREATE OR REPLACE TRIGGER "+qualified(scope,input.object,k)+"\n"+(timing.startsWith("BEFORE")?"BEFORE ":"AFTER ")+event+" ON "+qualified(row[2].toString(),row[3].toString(),k)+rowClause+"\n"+(condition.isEmpty()?QString{}:"WHEN ("+condition+")\n")+body;
+            }
+        }
+        if(!d.creationContext.value("readOnlyDefinition").toBool()){const auto found=header(d.sql,k);if(found.name.name!=input.object || (!found.name.scope.isEmpty() && found.name.scope!=scope))fail("触发器源码身份与目录不一致");}
         d.exists=true;return d;
     }
     const auto rows =
@@ -735,6 +760,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             fail("触发器修改需要可写的直连或 SSH 连接");
         if (remove && !before.exists)
             fail("触发器尚未创建");
+        if(!remove && before.creationContext["readOnlyDefinition"].toBool())fail(before.creationContext["readOnlyReason"].toString());
         QStringList sql;
         if (!remove) {
             if (text.contains(QChar(0)) || text.toUtf8().size() > 4 * 1024 * 1024)
@@ -871,6 +897,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         if (!remove)
             try {
                 out.definition = readTriggerDefinition(*db, p, n, c);
+                if(out.definition.creationContext.value("readOnlyDefinition").toBool())out.warning=out.definition.creationContext["readOnlyReason"].toString();
             } catch (const std::exception &e) {
                 out.refreshError = QString::fromUtf8(e.what());
                 out.definition.sql = sql.back();

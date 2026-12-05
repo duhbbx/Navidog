@@ -155,6 +155,7 @@ QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& original
     return QString::fromUtf8(bytes);
 }
 QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& definition){
+    if(definition.node.kind=="trigger")fail("触发器由表的 INSERT / UPDATE / DELETE 自动触发，不能直接调用");
     if(isPackageObject(definition.node.kind))fail("请选择包中具体的函数或过程编写调用 SQL");
     if((original.driver==K::H2 || original.driver==K::H2Legacy) && definition.creationContext.value("overloads").toInt()>1)
         fail("此 H2 ALIAS 含多个 Java 重载，请按定义选择参数个数后手动编写调用");

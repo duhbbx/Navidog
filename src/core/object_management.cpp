@@ -509,6 +509,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             for(auto it=labels.cbegin();it!=labels.cend();++it)add(props,it.value(),d.creationContext[it.key()].toString());
             if(supportsTriggerState(profile.driver))add(props,"启用",d.creationContext["enabled"].toBool()?"是":"否");
             if(usesOracleTriggers(profile.driver))details.warning=compileMessages(db,profile,node,cancel);
+            if(d.creationContext["readOnlyDefinition"].toBool())details.warning=d.creationContext["readOnlyReason"].toString();
+            details.incompleteDefinition=d.creationContext.contains("whenInternal");
             return details;
         }
         if (supportsObjectCompile(profile.driver, node.kind)) {
@@ -759,6 +761,7 @@ void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<Catalo
                                      : previewSql(profile,node);
         } else {
             const auto details = readCatalogObjectDetails(*db,profile,node,task.cancel);
+            if(details.incompleteDefinition)fail(node.name+" · "+details.warning);
             if (details.sql.isEmpty()) fail(node.name + " · " +
                 (details.warning.isEmpty() ? QString("无法读取 SQL 定义") : details.warning));
             sql = details.sql.trimmed();
