@@ -1148,6 +1148,12 @@ struct SapAseTableLock {
   SapAseLockScheme scheme;
   SourceRange origin;
 };
+enum class SapAseDmlLogging { Full, Minimal };
+template<class Name> struct BasicSapAseSelectInto {
+  std::optional<Name> segment;
+  std::optional<SapAseDmlLogging> logging;
+  SourceRange origin;
+};
 
 struct Db2ReadOptions {
   SourceRange origin;
@@ -4428,6 +4434,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;
   std::shared_ptr<const BasicAthenaPartitionChange<Name>> athenaPartitionChange;
   std::optional<SapAseTableLock> sapAseTableLock;
+  std::optional<BasicSapAseSelectInto<Name>> sapAseSelectInto;
   std::optional<BasicOlapLayout<Name>> olap;
   std::shared_ptr<const BasicRedshiftLayout<Name>> redshiftLayout;
   std::optional<BasicSpannerInterleave<Qualified>> spannerInterleave, spannerIndexInterleave;
@@ -4965,6 +4972,7 @@ struct TableDefinition {
   // Absent for server metadata without key sort order.
   std::optional<std::vector<bool>> spannerKeyDescending;
   std::shared_ptr<const AthenaCatalogLayout> athenaLayout = {};
+  std::optional<SapAseLockScheme> sapAseLockScheme = {};
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -5500,6 +5508,7 @@ struct ModelGoogleSqlValueTable {
 struct ModelStatement {
   StatementKind kind = StatementKind::Select;
   std::optional<ModelDdl> ddl;
+  std::shared_ptr<const TableDefinition> derivedTableDefinition;
   std::optional<ModelInspection> inspection;
   std::shared_ptr<const BasicIoTDbTreeCommand<std::string>> iotDbCommand;
   std::shared_ptr<const std::vector<BasicManticoreQueryOption<std::string>>> manticoreOptions;

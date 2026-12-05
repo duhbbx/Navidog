@@ -50,7 +50,7 @@ std::optional<Diagnostic> validateVirtualTableArgument(std::string_view, std::fu
 std::optional<Diagnostic> copyOptionError(const ModelCopy &, SourceRange = {});
 void collectDdlExpressions(const DdlSyntax &, std::vector<ExprId> &);
 std::optional<Diagnostic> applyTableAlterations(
-    TableDefinition &, const ModelDdl &, Dialect,
+    TableDefinition &, const ModelDdl &, DialectProfile,
     const std::function<bool(std::string_view, std::string_view)> &columnNameEquals);
 ModelDdl lowerDdl(const Compilation &, StatementKind, const DdlSyntax &,
                   const std::unordered_map<ExprId, ExprId> &);
@@ -559,6 +559,7 @@ protected:
   };
   virtual DdlGrammar ddlGrammar() const = 0;
   virtual void validateDialectStatement(const Statement &) {}
+  virtual void finishDialectStatement(Statement &) {}
   virtual void beforeStatementParsed() {}
   virtual void afterStatementParsed(const Statement &) {}
   virtual Statement inspectionStatement();
@@ -653,6 +654,7 @@ protected:
   virtual Statement triggerStatement();
   virtual Statement packageStatement();
   BasicTypeSpec<QualifiedName> typeSpec(bool literalName=false);
+  virtual void typePrefix(BasicTypeSpec<QualifiedName> &) {}
   virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }
   bool warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &);
   bool wrappedArrayType(BasicTypeSpec<QualifiedName> &);
@@ -703,6 +705,7 @@ protected:
   virtual ExprId postfix(ExprId base);
   virtual void selectBeforeQuantifier(SelectStatement &) {}
   virtual void selectPrefix(SelectStatement &statement);
+  virtual void selectAfterProjections(SelectStatement &, bool) {}
   virtual bool historicalReadAhead() const { return false; }
   virtual void historicalReadClause(SelectStatement &) {}
   RelationId relation(Statement &, Relation);

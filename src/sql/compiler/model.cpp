@@ -3773,6 +3773,24 @@ public:
       validateAthenaCtas(c, m, output(c.model.queries.at(m.source - 1)));
     if (m.source && m.athenaUnload)
       validateAthenaUnload(c, m, output(c.model.queries.at(m.source - 1)));
+    if (m.source && m.ddl && m.ddl->sapAseSelectInto) {
+      const auto &into = *m.ddl->sapAseSelectInto;
+      auto definition = output(c.model.queries.at(m.source - 1));
+      if (catalog && catalog->findTable(names, m.ddl->name))
+        c.report(DiagnosticCode::DuplicateAlias, into.origin, "SAP ASE SELECT INTO destination already exists");
+      std::unordered_set<std::string> columns;
+      for (const auto &column : definition.columns) {
+        checkStop(c);
+        if (column.name.empty()) {
+          if (definition.arityKnown)
+            c.report(DiagnosticCode::InvalidQueryShape, into.origin, "SAP ASE SELECT INTO requires named output columns");
+        } else if (!columns.insert(c.options.sqlServerCaseSensitiveIdentifiers.value_or(false)
+                       ? column.name : asciiUpper(column.name)).second)
+          c.report(DiagnosticCode::DuplicateAlias, into.origin,
+                   "duplicate SAP ASE SELECT INTO output column: " + column.name);
+      }
+      m.derivedTableDefinition = std::make_shared<const TableDefinition>(std::move(definition));
+    }
     if (m.source && m.ddl && isEmbeddedJavaSql(c.dialect) &&
         m.kind == StatementKind::Create && m.ddl->object == ObjectKind::Table &&
         !m.ddl->columns.empty()) {
@@ -4488,7 +4506,7 @@ public:
           result.complete = result.arityKnown = false;
         }
         // PostgreSQL binds generation expressions after the column changes.
-        if (const auto error = applyTableAlterations(result, ddl, c.dialect,
+        if (const auto error = applyTableAlterations(result, ddl, c.model.sourceProfile(),
               [&](auto first, auto second) { checkStop(c); return columnEquals(first, second); }))
           c.report(error->code, error->range, error->message);
         else {
@@ -4739,7 +4757,7 @@ public:
             result.name = ddl.name.back();
             result.complete = result.arityKnown = false;
           }
-          if (const auto error = applyTableAlterations(result, ddl, c.dialect,
+          if (const auto error = applyTableAlterations(result, ddl, c.model.sourceProfile(),
                 [&](auto first, auto second) { checkStop(c); return columnEquals(first, second); }))
             c.report(error->code, error->range, error->message);
           else {
@@ -5884,7 +5902,8 @@ private:
     }
     if (value.castType) {
       const auto type = resolveDeclaredType(*value.castType,
-          google || spark ? c.model.sourceProfile() : DialectProfile{Dialect::Trino}, TypeUse::Cast);
+          (google || spark || c.options.extension == SqlExtension::SapAse) ?
+              c.model.sourceProfile() : DialectProfile{Dialect::Trino}, TypeUse::Cast);
       if (type.error.empty()) return type.type;
       return {};
     }
@@ -8905,7 +8924,7 @@ private:
             if (!col.bindings.empty() &&
                 omittedSlot(col.bindings.front().table, col.bindings.front().column)) continue;
             result.columns.push_back({col.name,col.type});
-            if ((returning || c.options.extension == SqlExtension::Athena ||
+            if ((returning || c.options.extension == SqlExtension::Athena || c.options.extension == SqlExtension::SapAse ||
                  (c.dialect == Dialect::SQLServer && m.tables.size() == 1)) && col.bindings.size() == 1) {
               const auto &binding=col.bindings.front();
               const auto &definition=m.tables.at(binding.table).definition;
@@ -9024,10 +9043,10 @@ private:
           sqlType = std::make_shared<const SqlType>(std::move(type));
         }
         if (!sqlType && (c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
-                         c.dialect == Dialect::SparkSql)) {
+                         c.dialect == Dialect::SparkSql || c.options.extension == SqlExtension::SapAse)) {
           auto type = earlyRowSourceType(m, p.expression);
           if (type.arrayDimensions || type.structured ||
-              (c.options.extension == SqlExtension::Athena &&
+              ((c.options.extension == SqlExtension::Athena || c.options.extension == SqlExtension::SapAse) &&
                (type.family != TypeFamily::Unknown || !type.opaqueName.empty())))
             sqlType = std::make_shared<const SqlType>(std::move(type));
         }

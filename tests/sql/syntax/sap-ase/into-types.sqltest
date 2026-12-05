@@ -1,0 +1,155 @@
+catalog orders <<SQL
+CREATE TABLE dbo.order_source (
+  order_id UNSIGNED BIGINT NOT NULL,
+  amount DECIMAL(12,2),
+  received BIGDATETIME,
+  name UNIVARCHAR(40),
+  row_version TIMESTAMP
+) LOCK DATAROWS;
+CREATE TABLE dbo.order_stats (stat_id INT, source_id UNSIGNED BIGINT);
+SQL
+case sap-ase-select-into-simple valid catalog=orders <<SQL
+SELECT order_id, received INTO dbo.order_copy FROM dbo.order_source;
+SELECT order_id, received FROM dbo.order_copy;
+SQL
+case sap-ase-select-into-literal-alias valid <<SQL
+SELECT id=1, amount=CAST(4.50 AS DECIMAL(8,2)) INTO #report;
+SELECT id, amount FROM #report;
+SQL
+case sap-ase-select-into-star-expands-known-base-table valid catalog=orders <<SQL
+SELECT src.* INTO dbo.order_copy FROM dbo.order_source AS src;
+SELECT name, row_version FROM dbo.order_copy;
+SQL
+case sap-ase-select-into-joined-wildcards valid catalog=orders <<SQL
+SELECT * INTO dbo.order_copy FROM dbo.order_source AS a
+JOIN dbo.order_stats AS b ON b.source_id=a.order_id;
+SELECT order_id, stat_id, source_id, received FROM dbo.order_copy;
+SQL
+case sap-ase-select-into-top-accepts-where valid catalog=orders <<SQL
+SELECT TOP 100 order_id INTO #small_sample FROM dbo.order_source WHERE order_id>0;
+SELECT order_id FROM #small_sample;
+SQL
+case sap-ase-select-into-table-options valid catalog=orders <<SQL
+SELECT order_id, amount INTO dbo.order_audit ON audit_data LOCK DATAPAGES WITH DML_LOGGING = FULL
+FROM dbo.order_source;
+SQL
+case sap-ase-select-into-minimal-logging valid catalog=orders <<SQL
+SELECT order_id INTO dbo.order_audit WITH DML_LOGGING = MINIMAL FROM dbo.order_source;
+SQL
+case sap-ase-select-into-invalid-logging syntax-error ExpectedToken catalog=orders <<SQL
+SELECT order_id INTO dbo.bad_audit WITH DML_LOGGING = DELAYED FROM dbo.order_source;
+SQL
+case sap-ase-select-into-accepts-union-on-source valid catalog=orders <<SQL
+SELECT order_id INTO dbo.all_orders FROM dbo.order_source
+UNION ALL SELECT source_id FROM dbo.order_stats
+UNION SELECT CAST(0 AS UNSIGNED BIGINT) AS order_id;
+SELECT order_id FROM dbo.all_orders;
+SQL
+case sap-ase-select-into-second-union-operand-rejected syntax-error ExpectedToken <<SQL
+SELECT 1 AS n UNION ALL SELECT 2 AS n INTO #report;
+SQL
+case sap-ase-select-into-nested-query-rejected syntax-error ExpectedToken catalog=orders <<SQL
+SELECT order_id FROM (SELECT order_id INTO #report FROM dbo.order_source) AS a;
+SQL
+case sap-ase-select-into-embedded-write-source-rejected syntax-error ExpectedToken catalog=orders <<SQL
+INSERT INTO dbo.order_stats(stat_id) SELECT order_id INTO #report FROM dbo.order_source;
+SQL
+case sap-ase-select-into-browse-mode-rejected syntax-error ExpectedToken catalog=orders <<SQL
+SELECT order_id INTO #report FROM dbo.order_source FOR BROWSE;
+SQL
+case sap-ase-select-into-isolation-override-rejected syntax-error ExpectedToken catalog=orders <<SQL
+SELECT order_id INTO #report FROM dbo.order_source AT ISOLATION 1;
+SQL
+case sap-ase-select-into-report-missing-source semantic-error UnknownTable catalog=orders <<SQL
+SELECT order_id INTO dbo.order_copy FROM dbo.absent_table;
+SQL
+case sap-ase-select-into-report-missing-source-column semantic-error UnknownColumn catalog=orders <<SQL
+SELECT absent_column INTO dbo.order_copy FROM dbo.order_source;
+SQL
+case sap-ase-select-into-requires-named-columns semantic-error InvalidQueryShape <<SQL
+SELECT 1 INTO #report;
+SQL
+case sap-ase-select-into-rejects-duplicate-columns semantic-error DuplicateAlias catalog=orders <<SQL
+SELECT order_id, amount AS ORDER_ID INTO dbo.order_copy FROM dbo.order_source;
+SQL
+case sap-ase-select-into-duplicates-from-join-star semantic-error DuplicateAlias catalog=orders <<SQL
+SELECT * INTO dbo.order_copy FROM dbo.order_source AS a
+JOIN dbo.order_source AS b ON b.order_id=a.order_id;
+SQL
+case sap-ase-select-into-rejects-known-destination semantic-error DuplicateAlias catalog=orders <<SQL
+SELECT order_id INTO dbo.order_stats FROM dbo.order_source;
+SQL
+case sap-ase-select-into-rejects-destination-created-in-script semantic-error DuplicateAlias <<SQL
+SELECT 1 AS id INTO #report;
+SELECT 2 AS id INTO #report;
+SQL
+case sap-ase-select-into-output-name-bound-in-script semantic-error UnknownColumn catalog=orders <<SQL
+SELECT order_id AS sample_id INTO dbo.order_copy FROM dbo.order_source;
+SELECT order_id FROM dbo.order_copy;
+SQL
+case sap-ase-select-into-unknown-star-keeps-provisional-arity valid <<SQL
+SELECT * INTO dbo.order_copy FROM dbo.source_unknown;
+SELECT maybe_present FROM dbo.order_copy;
+SQL
+case sap-ase-select-into-temp-crosses-isql-batch script-valid <<SQL
+SELECT 1 AS id INTO #report;
+GO
+SELECT id FROM #report;
+SQL
+case sap-ase-cast-unsigned-integers valid <<SQL
+SELECT CAST(1 AS UNSIGNED SMALLINT), CAST(2 AS UNSIGNED INTEGER), CAST(3 AS UNSIGNED BIGINT);
+SQL
+case sap-ase-unsigned-int-column-and-default valid <<SQL
+CREATE TABLE gifts (id UNSIGNED INT DEFAULT 0 NOT NULL, batch_id UNSIGNED BIGINT NOT NULL);
+SELECT batch_id FROM gifts;
+SQL
+case sap-ase-unsigned-numeric-type-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE gifts (id UNSIGNED NUMERIC(8,0));
+SQL
+case sap-ase-unsigned-tinyint-prefix-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE gifts (id UNSIGNED TINYINT);
+SQL
+case sap-ase-unsigned-type-parameters-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE gifts (id UNSIGNED BIGINT(8));
+SQL
+case sap-ase-mysql-unsigned-suffix-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE gifts (id BIGINT UNSIGNED);
+SQL
+case sap-ase-microsecond-native-time-types valid <<SQL
+CREATE TABLE dates (id INT, stamp BIGDATETIME, phase BIGTIME, precise_time TIME, occurred DATETIME);
+SELECT stamp, phase, precise_time, occurred FROM dates;
+SQL
+case sap-ase-cast-bigdatetime valid <<SQL
+SELECT CAST('2026-12-06 05:15:00.123456' AS BIGDATETIME) AS dt;
+SQL
+case sap-ase-bigtime-rejects-custom-precision semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dates (phase BIGTIME(2));
+SQL
+case sap-ase-datetime-rejects-custom-precision semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dates (stamp DATETIME(6));
+SQL
+case sap-ase-bigtime-rejects-time-zone-suffix syntax-error ExpectedToken <<SQL
+CREATE TABLE dates (phase BIGTIME WITH TIME ZONE);
+SQL
+case sap-ase-native-unicode-family valid <<SQL
+CREATE TABLE labels (short_name UNICHAR(5), full_name UNIVARCHAR(80), description UNITEXT);
+SELECT full_name, description FROM labels;
+SQL
+case sap-ase-unicode-zero-length-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE labels (name UNIVARCHAR(0));
+SQL
+case sap-ase-unicode-uses-explicit-length-not-max semantic-error InvalidQueryShape <<SQL
+CREATE TABLE labels (name UNIVARCHAR(MAX));
+SQL
+case sap-ase-unitext-rejects-length semantic-error InvalidQueryShape <<SQL
+CREATE TABLE labels (name UNITEXT(80));
+SQL
+case sap-ase-type-in-local-variable valid <<SQL
+DECLARE @sequence UNSIGNED BIGINT;
+SELECT @sequence AS next_sequence;
+SQL
+case sap-ase-alter-add-typed-column valid <<SQL
+CREATE TABLE measurements (id INT NOT NULL);
+ALTER TABLE measurements ADD recorded_at BIGDATETIME;
+SELECT id, recorded_at FROM measurements;
+SQL

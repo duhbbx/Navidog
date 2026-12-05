@@ -1683,6 +1683,18 @@ public:
       key("damengAutoIncrementStart");
       out << *d.damengAutoIncrementStart;
     }
+    if (d.sapAseSelectInto) {
+      key("sapAseSelectInto");
+      out << "{\"segment\":";
+      value(d.sapAseSelectInto->segment);
+      if (d.sapAseSelectInto->logging) {
+        out << ",\"logging\":";
+        value(std::string(*d.sapAseSelectInto->logging == SapAseDmlLogging::Full ? "FULL" : "MINIMAL"));
+      }
+      out << ",\"range\":";
+      range(d.sapAseSelectInto->origin);
+      out << '}';
+    }
     if (d.sapAseTableLock) {
       key("sapAseTableLock");
       out << "{\"scheme\":";

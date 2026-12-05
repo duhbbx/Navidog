@@ -1039,6 +1039,13 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     }
   }
   out.sapAseTableLock = in.sapAseTableLock;
+  if (in.sapAseSelectInto) {
+    const auto &source = *in.sapAseSelectInto;
+    auto &selectInto = out.sapAseSelectInto.emplace();
+    if (source.segment) selectInto.segment = name(*source.segment);
+    selectInto.logging = source.logging;
+    selectInto.origin = source.origin;
+  }
   if (in.athenaPartitionChange) {
     const auto &source = *in.athenaPartitionChange;
     auto change = std::make_shared<BasicAthenaPartitionChange<std::string>>();

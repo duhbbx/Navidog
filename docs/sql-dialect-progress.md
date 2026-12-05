@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,056 条用例全部通过**，本批新增 51 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,097 条用例全部通过**，本批新增 41 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -62,7 +62,7 @@
 
 | 48 | Amazon Athena 引擎 SQL | 新增独立本地配置，查询共享 Trino 前端。CTAS 区分 Hive、Iceberg 和显式 S3 Tables 目录，覆盖分区和分桶、S3 位置、压缩属性、版本及结果列绑定。`UNLOAD` 保留查询、目的路径和导出属性。外部表与 Iceberg 建表已覆盖 Hive 类型、分区、文件格式与 SerDe。分区维护支持批量添加、删除与 MSCK 修复，按目录区分 Hive 和 Iceberg。 | 补分区重命名、SHOW PARTITIONS、数据库 DDL 和 AWS 原生会话验收。专属属性按 AWS 文档回归，查询语法在 Trino 484 对照执行。 |
 
-| 49 | SAP Adaptive Server Enterprise（Sybase ASE） | 新增独立 T-SQL 方言配置。覆盖默认字符串双引号、会话引号开关、无符号 TOP、版本化 ROWS 分页、查询隔离级别和表锁布局。 | 补 SELECT INTO、原生类型、表级锁定读和过程语法，待 ASE 服务端验收。 |
+| 49 | SAP Adaptive Server Enterprise（Sybase ASE） | 新增独立 T-SQL 方言配置。覆盖默认字符串双引号、会话引号开关、无符号 TOP、版本化 ROWS 分页、查询隔离级别和表锁布局。SELECT INTO 支持普通表、临时表、集合查询和脚本目录绑定，已接入原生无符号、微秒时间、Unicode 类型。 | 补 CIS 的 SELECT INTO EXISTING TABLE、查询级锁定读、会话 ROWCOUNT、表存储和过程语法，待 ASE 服务端验收。 |
 
 ## 待接入的 SQL 前端
 
@@ -137,7 +137,7 @@
 | 达梦 DM8 | 116 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器 |
 | Trino | 149 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句 |
 | Amazon Athena | 179 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查、脚本目录、`UNLOAD`、预处理参数、外部表和 Iceberg 的 Hive 建表语法、分区维护与目录绑定 |
-| SAP ASE | 51 | T-SQL 基线、默认字符串双引号、SET QUOTED_IDENTIFIER、GO 脚本边界、有界 TOP、ROWS LIMIT/OFFSET、AT ISOLATION、LOCK 方案及目录诊断 |
+| SAP ASE | 92 | T-SQL 基线、默认双引号、GO、TOP、ROWS LIMIT/OFFSET、AT ISOLATION、表锁、SELECT INTO、集合查询输出、原生类型和脚本目录诊断 |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -524,3 +524,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Athena 增加 `ALTER TABLE ADD/DROP PARTITION` 和 `MSCK REPAIR TABLE`。AST 和 IR 保留批量分区、修饰符、键值、S3 位置和源码范围。在脚本目录里识别 Hive 与 Iceberg、绑定分区列名并检查可判定的整型值错误。以 Hive 4.0.1 对照键顺序、重复键、字符串转整数和部分键删除，以 AWS 文档约束删除语法。新增 42 条用例，共 10,005 条。 [添加分区](https://docs.aws.amazon.com/athena/latest/ug/alter-table-add-partition.html) · [删除分区](https://docs.aws.amazon.com/athena/latest/ug/alter-table-drop-partition.html) · [修复分区目录](https://docs.aws.amazon.com/athena/latest/ug/msck-repair-table.html)
 
 - 2026-12-06 · 新增 SAP ASE（`sap-ase` / `sybase-ase`）本地编译配置。保留 32 位无符号 TOP、ROWS 分页、查询隔离和表级锁方案，绑定命名列、缺失表和会话引号开关。分页按 16.0 SP02 PL05 判定，版本信息缺少补丁级别时保留语法候选。新增 51 条回归，共 10,056 条。 [命令参考](https://infocenter.sybase.com/help/topic/com.sybase.infocenter.dc36272.1600/doc/pdf/ase_ref_commands.pdf) · [分页语法](https://help.sap.com/docs/SAP_ASE/e0d4539d39c34f52ae9ef822c2060077/26d84b4ddae94fed89d4e7c88bc8d1e6.html) · [引号模式](https://help.sap.com/docs/SAP_ASE/b65d6a040c4a4709afd93068071b2a76/aa166a8ebc2b10148147ff2bc7ac9dce.html)
+
+- 2026-12-06 · SAP ASE 的 `SELECT INTO` 将建表目标和查询来源分别保留在 AST 与 IR。检查列名、重复目标、嵌套位置和目录中的列，支持锁粒度、段名及 DML 日志选项。补 UNSIGNED SMALLINT/INTEGER/BIGINT、BIGDATETIME/BIGTIME 与 Unicode 类型；锁方案变更保留已有主键，后续语句可绑定新表类型。新增 41 条用例，共 10,097 条。 [SELECT INTO](https://help.sap.com/docs/SAP_ASE/e0d4539d39c34f52ae9ef822c2060077/ab3ec670bc2b10149782c181dd2fc3e5.html) · [原生类型](https://help.sap.com/docs/SAP_ASE/b65d6a040c4a4709afd93068071b2a76/aa351f76bc2b1014ab5ac21dae4e7dcd.html)

@@ -242,6 +242,50 @@ void athenaExternalTables() {
   CHECK(dumpAST(*compiled).find("\"athenaTable\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"athenaTable\":") != std::string::npos);
 }
+void sapAseSelectIntoAndTypes() {
+  LanguageOptions options;
+  options.extension = SqlExtension::SapAse;
+  const auto compiled = compile(Dialect::SQLServer, R"sql(
+    CREATE TABLE dbo.invoice (id UNSIGNED BIGINT PRIMARY KEY, posted BIGDATETIME, code UNIVARCHAR(24))
+      LOCK DATAROWS;
+    SELECT TOP 3 id, posted, code, CAST('03:15:33.812345' AS BIGTIME) AS latest
+      INTO dbo.invoice_copy ON audit_segment LOCK DATAPAGES WITH DML_LOGGING=MINIMAL
+      FROM dbo.invoice ORDER BY id;
+    ALTER TABLE dbo.invoice_copy ADD created_at BIGDATETIME;
+    ALTER TABLE dbo.invoice LOCK ALLPAGES;
+    SELECT copy.id, copy.posted, copy.code, copy.latest, copy.created_at
+      FROM dbo.invoice_copy copy JOIN dbo.invoice origin ON copy.id=origin.id;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 5);
+  const auto &into = compiled->model.at(roots.at(1) - 1);
+  CHECK(into.kind == StatementKind::Create && into.ddl && into.ddl->sapAseSelectInto && into.source);
+  CHECK(into.ddl->sapAseSelectInto->segment == "audit_segment");
+  CHECK(into.ddl->sapAseSelectInto->logging == SapAseDmlLogging::Minimal);
+  CHECK(compiled->source.slice(into.ddl->sapAseSelectInto->origin).find("INTO dbo.invoice_copy") == 0);
+  const auto &query = compiled->model.at(into.source - 1);
+  CHECK(query.limitSyntax == LimitSyntax::Top && query.orderBy.size() == 1);
+  CHECK(into.derivedTableDefinition && into.derivedTableDefinition->columns.size() == 4);
+
+  const auto &select = compiled->model.at(roots.back() - 1);
+  const auto &copy = *select.tables.at(0).definition;
+  CHECK(copy.sapAseLockScheme == SapAseLockScheme::DataPages && copy.columns.size() == 5);
+  const auto &id = *copy.columns.at(0).sqlType;
+  CHECK(id.family == TypeFamily::Integer && id.bits == 64 && id.unsignedInteger == true);
+  const auto &posted = *copy.columns.at(1).sqlType;
+  CHECK(posted.family == TypeFamily::Timestamp && posted.precision == 6);
+  const auto &code = *copy.columns.at(2).sqlType;
+  CHECK(code.family == TypeFamily::VarCharacter && code.length == 24 && code.lengthUnit == LengthUnit::Utf16CodeUnits);
+  const auto &latest = *copy.columns.at(3).sqlType;
+  CHECK(latest.family == TypeFamily::Time && latest.precision == 6);
+  CHECK(copy.columns.at(4).sqlType->family == TypeFamily::Timestamp);
+  const auto &source = *select.tables.at(1).definition;
+  CHECK(source.sapAseLockScheme == SapAseLockScheme::AllPages && source.primaryKeyKnown);
+  CHECK(source.primaryKey.size() == 1 && source.primaryKey.front() == "id");
+  CHECK(dumpAST(*compiled).find("\"sapAseSelectInto\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"sapAseSelectInto\":") != std::string::npos);
+}
 void sapAseProfile() {
   const auto profile = parseDialectProfile("sap-ase");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::SapAse);
@@ -11176,6 +11220,7 @@ int main() {
       {"Athena external tables preserve Hive types, storage and lexer mode", athenaExternalTables},
       {"Athena partition maintenance preserves operations and known keys", athenaPartitionMaintenance},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
+      {"SAP ASE SELECT INTO binds native types in the script catalog", sapAseSelectIntoAndTypes},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

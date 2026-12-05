@@ -157,6 +157,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   syntaxNode();
   BasicTypeSpec<QualifiedName> type;
   type.origin.begin = current().range.begin;
+  typePrefix(type);
   if (ddlGrammar().sqlserver && at("NATIONAL"))
     fail("SQL Server NATIONAL character type prefixes require a dedicated model",DiagnosticCode::UnsupportedSyntax);
   if (ddlGrammar().postgres) {

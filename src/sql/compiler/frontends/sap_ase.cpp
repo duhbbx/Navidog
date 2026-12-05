@@ -30,6 +30,53 @@ void SapAseParser::selectPrefix(SelectStatement &query) {
     fail("SAP ASE TOP accepts only a row count");
 }
 
+void SapAseParser::selectAfterProjections(SelectStatement &query, bool embedded) {
+  if (!eat("INTO")) return;
+  if (embedded) fail("SAP ASE SELECT INTO belongs to the first SELECT of the outer statement");
+  const auto begin = previous().range.begin;
+  if (at("EXISTING") && at("TABLE", 1))
+    fail("SELECT INTO EXISTING TABLE requires a SAP ASE proxy table", DiagnosticCode::UnsupportedSyntax);
+  auto &ddl = query.ddl.emplace();
+  ddl.object = ObjectKind::Table;
+  ddl.name = referencedName(NameCompletionKind::Table);
+  if (ddl.name.size() > 3) fail("SAP ASE SELECT INTO allows database and owner qualifiers");
+  const auto &target = ddl.name.back();
+  const auto &name = context_.ast.identifier(target.identifier);
+  ddl.temporary = !target.quoted && !name.empty() && name.front() == '#';
+  auto &into = ddl.sapAseSelectInto.emplace();
+  if (eat("ON")) into.segment = namePart();
+  customTableOption(ddl);
+  if (eat("WITH")) {
+    expect("DML_LOGGING");
+    expect("=");
+    if (eat("MINIMAL")) into.logging = SapAseDmlLogging::Minimal;
+    else {
+      expect("FULL");
+      into.logging = SapAseDmlLogging::Full;
+    }
+  }
+  into.origin = {begin, previous().range.end};
+}
+
+void SapAseParser::finishDialectStatement(Statement &statement) {
+  if (statement.kind != StatementKind::Select || !statement.ddl || !statement.ddl->sapAseSelectInto) return;
+  auto ddl = std::move(*statement.ddl);
+  statement.ddl.reset();
+  Statement command;
+  command.kind = StatementKind::Create;
+  command.range = statement.range;
+  command.source = storeQuery(std::move(statement));
+  command.ddl = std::move(ddl);
+  statement = std::move(command);
+}
+
+void SapAseParser::typePrefix(BasicTypeSpec<QualifiedName> &type) {
+  if (!eat("UNSIGNED")) return;
+  if (!at("BIGINT") && !at("INT") && !at("INTEGER") && !at("SMALLINT"))
+    fail("SAP ASE UNSIGNED requires SMALLINT, INT, INTEGER or BIGINT");
+  type.modifiers.emplace_back("UNSIGNED");
+}
+
 void SapAseParser::dmlTop(Statement &statement) {
   if (!eat("TOP")) return;
   if (statement.kind != StatementKind::Update && statement.kind != StatementKind::Delete)
@@ -86,7 +133,8 @@ void SapAseParser::queryTail(SelectStatement &query) {
       isolation.level = 3;
     }
     isolation.origin.end = previous().range.end;
-    if (at("UNION") || at("INTERSECT") || at("EXCEPT")) fail("SAP ASE AT ISOLATION must follow the final SELECT in a set query");
+    if (at("UNION") || at("INTERSECT") || at("EXCEPT"))
+      fail("SAP ASE AT ISOLATION must follow the final SELECT in a set query");
   }
   if (eat("FOR")) {
     const auto begin = previous().range.begin;
@@ -116,6 +164,8 @@ bool SapAseParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 void SapAseParser::validateDialectStatement(const Statement &statement) {
   if (!statement.returning.empty() || statement.outputInto)
     fail("SAP ASE write statements do not take an OUTPUT clause");
+  if (statement.ddl && statement.ddl->sapAseSelectInto && (statement.sapAseIsolation || statement.sqlServerOutput))
+    fail("SAP ASE SELECT INTO does not take AT ISOLATION or FOR BROWSE");
 }
 
 } // namespace navidog::sql::compiler

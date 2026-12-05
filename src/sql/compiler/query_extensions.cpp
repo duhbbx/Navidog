@@ -1059,6 +1059,10 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
     parent.range = {left.range.begin, right.range.end};
     parent.mysqlSelectInto = std::move(right.mysqlSelectInto);
     parent.mysqlFileOutput = std::move(right.mysqlFileOutput);
+    if (left.ddl && left.ddl->sapAseSelectInto) {
+      parent.ddl = std::move(left.ddl);
+      left.ddl.reset();
+    }
     SetOperation set;
     set.kind = kind;
     set.all = all;

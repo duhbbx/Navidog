@@ -356,6 +356,7 @@ Statement Parser::statement(bool nested) {
   s.range = {begin, previous().range.end};
   validateDialectStatement(s);
   endStatement(nested);
+  finishDialectStatement(s);
   return s;
 }
 Statement Parser::dialectPrepared() {

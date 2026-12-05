@@ -882,8 +882,64 @@ std::optional<TypeResolution> resolveIvorySqlType(
   canonical.nameQuoted.clear();
   return resolveDeclaredType(canonical, name == "NUMBER" ? Dialect::PostgreSQL : Dialect::Oracle, use);
 }
+namespace {
+
+std::optional<TypeResolution> sapAseType(const BasicTypeSpec<std::vector<std::string>> &syntax, TypeUse use) {
+  if (syntax.name.size() != 1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) return {};
+  const auto name = upper(syntax.name.front());
+  const bool unsignedInteger = std::find(syntax.modifiers.begin(), syntax.modifiers.end(),
+                                        "UNSIGNED") != syntax.modifiers.end();
+  TypeResolution result;
+  auto &type = result.type;
+  if (unsignedInteger) {
+    type.family = TypeFamily::Integer;
+    if (name == "SMALLINT") type.bits = 16;
+    else if (name == "INT" || name == "INTEGER") type.bits = 32;
+    else if (name == "BIGINT") type.bits = 64;
+    else return TypeResolution{{}, "SAP ASE UNSIGNED requires SMALLINT, INT, INTEGER or BIGINT"};
+    type.unsignedInteger = true;
+    if (syntax.modifiers.size() != 1 || !syntax.arguments.empty() || syntax.arrayDimensions)
+      result.error = "SAP ASE unsigned types do not take size parameters";
+    return result;
+  }
+  if (name == "BIGTIME" || name == "BIGDATETIME" || name == "TIME" || name == "DATETIME" ||
+      name == "SMALLDATETIME") {
+    type.family = name == "BIGTIME" || name == "TIME" ? TypeFamily::Time : TypeFamily::Timestamp;
+    type.timeZone = TimeZoneKind::Without;
+    type.precision = name == "BIGTIME" || name == "BIGDATETIME" ? 6 : (name == "SMALLDATETIME" ? 0 : 3);
+    type.flavor = name;
+    if (!syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions)
+      result.error = "SAP ASE temporal types have fixed precision and do not take time zones";
+    return result;
+  }
+  if (name == "UNICHAR" || name == "UNIVARCHAR" || name == "UNITEXT") {
+    const bool largeObject = name == "UNITEXT";
+    type.family = name == "UNICHAR" ? TypeFamily::Character : TypeFamily::VarCharacter;
+    type.nationalCharacter = true;
+    type.lengthUnit = LengthUnit::Utf16CodeUnits;
+    if (largeObject) type.flavor = "UNITEXT";
+    if ((!syntax.arguments.empty() && largeObject) || syntax.modifiers.size() ||
+        syntax.arguments.size() > 1 || syntax.arrayDimensions)
+      result.error = "invalid SAP ASE Unicode type modifiers";
+    else if (!largeObject && syntax.arguments.empty()) {
+      if (use != TypeUse::Catalog) type.length = use == TypeUse::Cast ? 30 : 1;
+    } else if (!largeObject) {
+      const auto length = integer(syntax.arguments.front().value);
+      if (!length || *length <= 0 || syntax.arguments.front().kind != TokenKind::Number)
+        result.error = "SAP ASE Unicode type length must be a positive integer";
+      else type.length = static_cast<std::uint64_t>(*length);
+    }
+    return result;
+  }
+  return {};
+}
+
+} // namespace
+
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::SapAse)
+    if (auto type = sapAseType(syntax, use)) return *type;
   if (profile.extension == SqlExtension::Athena && use == TypeUse::Declaration)
     return resolveDeclaredType(syntax, Dialect::SparkSql, use);
   if (profile.extension == SqlExtension::Spanner && syntax.name.size() == 1 &&

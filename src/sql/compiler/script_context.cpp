@@ -4111,8 +4111,12 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                           "SQL Anywhere LIKE source table does not exist"};
       else
         table.complete = table.arityKnown = false;
-    } else if (q.source)
+    } else if (q.derivedTableDefinition) {
+      table = *q.derivedTableDefinition;
+    } else if (q.source) {
       table = d->output(program, q.source);
+    }
+    if (ddl.sapAseTableLock) table.sapAseLockScheme = ddl.sapAseTableLock->scheme;
     if (d->dialect == Dialect::Tdengine && ddl.tdengineSuperTable) {
       table.tdengineTagNames.emplace();
       for (const auto &tag : ddl.tdengineTags) table.tdengineTagNames->push_back(tag.name);
@@ -4127,7 +4131,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       for (const auto &col : ddl.definitions) {
         if (program.sourceExtension == SqlExtension::Vastbase || isFireboltFamily(program.sourceExtension) ||
             program.sourceExtension == SqlExtension::CrateDb || program.sourceExtension == SqlExtension::AlloyDb ||
-            isTimesTenFamily(program.sourceExtension) || program.sourceExtension == SqlExtension::Athena)
+            isTimesTenFamily(program.sourceExtension) || program.sourceExtension == SqlExtension::Athena ||
+            program.sourceExtension == SqlExtension::SapAse)
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {
@@ -4569,7 +4574,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       }
       return putTable(key, std::move(table), true, std::move(related));
     }
-    if (auto error = applyTableAlterations(table, ddl, d->dialect,
+    if (auto error = applyTableAlterations(table, ddl, program.sourceProfile(),
           [this](auto left, auto right) { return columnNameEquals(left, right); }))
       return error;
     if (isFireboltFamily(program.sourceExtension) && !ddl.actions.empty())
@@ -4626,8 +4631,14 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
   return {};
 }
 std::optional<Diagnostic> applyTableAlterations(
-    TableDefinition &table, const ModelDdl &ddl, Dialect dialect,
+    TableDefinition &table, const ModelDdl &ddl, DialectProfile profile,
     const std::function<bool(std::string_view, std::string_view)> &columnNameEquals) {
+  const auto dialect = profile.dialect;
+  const auto declarationProfile = profile.extension == SqlExtension::SapAse ? profile : DialectProfile{dialect};
+  if (ddl.sapAseTableLock) {
+    table.sapAseLockScheme = ddl.sapAseTableLock->scheme;
+    if (ddl.actions.empty()) return {};
+  }
   if (ddl.tiDbTtl) return applyTiDbTtl(table, *ddl.tiDbTtl);
   if (ddl.spannerTtl) {
     if (auto error = checkSpannerTtl(table, *ddl.spannerTtl)) return error;
@@ -4694,7 +4705,7 @@ std::optional<Diagnostic> applyTableAlterations(
             DiagnosticCode::InvalidQueryShape, action.origin,
             "column is already declared in this script context"};
       if (!exists)
-        table.columns.push_back(declaredColumn(*action.column,dialect));
+        table.columns.push_back(declaredColumn(*action.column, declarationProfile));
     } else if (action.kind == AlterKind::DropColumn) {
       if (column == table.columns.end() && table.complete && !action.ifExists)
         return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
@@ -4744,7 +4755,7 @@ std::optional<Diagnostic> applyTableAlterations(
           const auto &definition = *action.column;
           const bool wasHidden = column->hidden;
           if (!definition.type.name.empty()) {
-            auto replacement = declaredColumn(definition, dialect);
+            auto replacement = declaredColumn(definition, declarationProfile);
             if (!definition.nullable) replacement.nonNullKnown = column->nonNullKnown;
             *column = std::move(replacement);
           } else if (definition.nullable) {
@@ -4757,7 +4768,7 @@ std::optional<Diagnostic> applyTableAlterations(
           if (wasHidden && !column->hidden)
             std::rotate(column, std::next(column), table.columns.end());
         } else {
-          *column = declaredColumn(*action.column, dialect);
+          *column = declaredColumn(*action.column, declarationProfile);
         }
         if (altersTtlField) {
           if (!possibleTiDbTtlColumn(column->type, column->sqlType.get()))
@@ -4769,7 +4780,7 @@ std::optional<Diagnostic> applyTableAlterations(
         if (table.complete)
           return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
                             "ALTER column not found in this script context"};
-        table.columns.push_back(declaredColumn(*action.column, dialect));
+        table.columns.push_back(declaredColumn(*action.column, declarationProfile));
       } else {
         table.complete = false;
       }

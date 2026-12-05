@@ -2470,6 +2470,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
          at("INTERSECT") || at("EXCEPT") || at(";") || (nested && at(")")) ||
          current().kind==TokenKind::End);
       if (!emptyPostgresTarget) projections(s.projections,true);
+      selectAfterProjections(s, nested || embedded || setOperand);
       if (oracleBulkSelectAhead()) {
         if (nested || embedded || setOperand)
           fail("SELECT BULK COLLECT INTO requires the outer PL/SQL query", DiagnosticCode::InvalidQueryShape);

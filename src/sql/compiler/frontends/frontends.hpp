@@ -1302,6 +1302,9 @@ private:
   bool customTableOption(DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   void validateDialectStatement(const Statement &) override;
+  void finishDialectStatement(Statement &) override;
+  void selectAfterProjections(SelectStatement &, bool) override;
+  void typePrefix(BasicTypeSpec<QualifiedName> &) override;
   ExprId unsignedCount(std::string_view clause);
   ExprId pageCount();
 };
