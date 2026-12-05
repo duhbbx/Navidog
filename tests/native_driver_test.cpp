@@ -5,6 +5,7 @@
 #include "navidog/database.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/data_edit.hpp"
+#include "navidog/tablespaces.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/query_parameters.hpp"
 #include "navidog/query_service.hpp"
@@ -1849,6 +1850,180 @@ private slots:
         } catch (const std::exception &error) {
             QFAIL(error.what());
         }
+    }
+
+    void tableSpaceSqlUsesServerDialectAndCapabilities() {
+        using Action = TablespaceAction;
+        ConnectionProfile profile;
+        CatalogNode folder;
+        folder.kind = "tablespaces";
+        CatalogNode space;
+        space.kind = "tablespace";
+        space.object = space.name = "qa_space";
+        TablespaceRequest request;
+        request.name = "will_create";
+        request.location = "/test/dir with 'quotes'";
+        request.owner = "test owner";
+        profile.driver = DatabaseKind::PostgreSQL;
+        QCOMPARE(tablespaceSql(profile, folder, request),
+                 QString("CREATE TABLESPACE \"will_create\" OWNER \"test owner\" LOCATION E'/test/dir with ''quotes'''"));
+        request.action = Action::SetComment;
+        request.comment = "x'; DROP DATABASE bad; --";
+        QCOMPARE(tablespaceSql(profile, space, request),
+                 QString("COMMENT ON TABLESPACE \"qa_space\" IS E'x''; DROP DATABASE bad; --'"));
+        auto protectedNode = space;
+        protectedNode.object = "pg_default";
+        QVERIFY(!tablespaceActions(profile, protectedNode).contains(Action::Drop));
+        profile.readOnly = true;
+        QVERIFY(tablespaceActions(profile, folder).isEmpty());
+        profile.readOnly = false;
+
+        profile.driver = DatabaseKind::Oracle;
+        request.action = Action::Create;
+        request.temporary = true;
+        request.location.clear();
+        request.sizeMiB = 32;
+        QCOMPARE(tablespaceSql(profile, folder, request),
+                 QString("CREATE SMALLFILE TEMPORARY TABLESPACE \"will_create\" TEMPFILE SIZE 32M"));
+        space.detail = "TEMPORARY";
+        space.tableProperties["bigfile"] = "NO";
+        request.action = Action::AddFile;
+        request.location = "/server/temporary.dbf";
+        QCOMPARE(tablespaceSql(profile, space, request),
+                 QString("ALTER TABLESPACE \"qa_space\" ADD TEMPFILE '/server/temporary.dbf' SIZE 32M"));
+        QVERIFY(!tablespaceActions(profile, space).contains(Action::ReadOnly));
+
+        profile.driver = DatabaseKind::MySQL;
+        request.action = Action::Create;
+        request.location = "will_create.ibd";
+        QCOMPARE(tablespaceSql(profile, folder, request),
+                 QString("CREATE TABLESPACE `will_create` ADD DATAFILE 'will_create.ibd' ENGINE=InnoDB"));
+        QVERIFY(!tablespaceActions(profile, space).contains(Action::Rename));
+        space.tableProperties["canRename"] = true;
+        space.tableProperties["canEncrypt"] = true;
+        request.action = Action::Encrypt;
+        QCOMPARE(tablespaceSql(profile, space, request), QString("ALTER TABLESPACE `qa_space` ENCRYPTION='Y'"));
+        profile.http.enabled = true;
+        QVERIFY(tablespaceActions(profile, space).isEmpty());
+    }
+
+    void ownedServerTablespaces() {
+        using Action = TablespaceAction;
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TABLESPACE_OWNED") != 1 || kind.isEmpty() || port <= 0)
+            QSKIP("需要单独创建、有表空间管理权限的测试服务");
+        ConnectionProfile profile;
+        profile.driver = kind == "oracle" ? DatabaseKind::Oracle
+            : kind == "mysql" ? DatabaseKind::MySQL : DatabaseKind::PostgreSQL;
+        profile.id = "owned-tablespace-test";
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_USER");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PASSWORD");
+        profile.database = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_DATABASE");
+        profile.tls = kind == "mysql";
+        profile.ssl.verification = SslVerification::Encryption;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10);
+        QString name = "ndg_" + suffix, newName = "ndg_r_" + suffix;
+        auto object = "owned_table_" + suffix;
+        CatalogNode folder;
+        folder.kind = "tablespaces";
+        auto root = loadCatalog(*db, profile, {}, token);
+        QVERIFY2(root.error.isEmpty(), qPrintable(root.error));
+        QVERIFY(std::any_of(root.nodes.cbegin(), root.nodes.cend(), [](const auto& node) {
+            return node.kind == "tablespaces";
+        }));
+        auto find = [&](const QString& target) {
+            const auto result = loadCatalog(*db, profile, folder, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            for (const auto& node : result.nodes)
+                if (node.name == target) return node;
+            return CatalogNode{};
+        };
+        const auto cleanup = qScopeGuard([&] {
+            try {
+                auto quotedTable = quoteIdentifier(object, profile.driver);
+                db->execute((kind == "oracle" ? "DROP TABLE " : "DROP TABLE IF EXISTS ") + quotedTable +
+                    (kind == "oracle" ? " PURGE" : ""), {}, token);
+                for (const auto& target : {name, newName}) {
+                    auto node = find(target);
+                    if (node.kind == "tablespace") {
+                        TablespaceRequest remove;
+                        remove.action = Action::Drop;
+                        applyTablespace(profile, node, remove, token);
+                    }
+                }
+            } catch (...) {}
+        });
+        TablespaceRequest create;
+        create.name = name;
+        create.location = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PATH");
+        create.sizeMiB = 16;
+        if (kind == "mysql") create.location = name + ".ibd";
+        if (kind == "oracle") create.location += "/" + name + ".dbf";
+        auto result = applyTablespace(profile, folder, create, token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        const auto initial = find(name);
+        QCOMPARE(initial.kind, QString("tablespace"));
+        const auto details = readCatalogObjectDetails(*db, profile, initial, token);
+        QVERIFY2(details.error.isEmpty(), qPrintable(details.error));
+        QVERIFY2(details.warning.isEmpty(), qPrintable(details.warning));
+        const auto expected = kind == "postgres" ? create.location : create.location.section('/', -1);
+        QVERIFY(std::any_of(details.properties.cbegin(), details.properties.cend(), [&](const auto& property) {
+            return property.second.contains(expected);
+        }));
+
+        TablespaceRequest rename;
+        rename.action = Action::Rename;
+        rename.name = newName;
+        result = applyTablespace(profile, initial, rename, token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QCOMPARE(find(name).kind, QString("connection"));
+        const auto node = find(newName);
+        QCOMPARE(node.kind, QString("tablespace"));
+        result = applyTablespace(profile, initial, rename, token);
+        QVERIFY(!result.applied);
+        QVERIFY(result.error.contains("已变化"));
+
+        if (kind == "postgres") {
+            TablespaceRequest comment;
+            comment.action = Action::SetComment;
+            comment.comment = "项目的 'tablespace' \\ owner";
+            result = applyTablespace(profile, node, comment, token);
+            QVERIFY2(result.applied, qPrintable(result.error));
+            QCOMPARE(find(newName).comment, comment.comment);
+        } else if (kind == "oracle") {
+            TablespaceRequest file;
+            file.action = Action::AddFile;
+            file.location = qEnvironmentVariable("NAVIDOG_TEST_TABLESPACE_PATH") + "/" + name + "_second.dbf";
+            file.sizeMiB = 12;
+            result = applyTablespace(profile, node, file, token);
+            QVERIFY2(result.applied, qPrintable(result.error));
+            const auto files = readCatalogObjectDetails(*db, profile, node, token);
+            QVERIFY(std::any_of(files.properties.cbegin(), files.properties.cend(), [&](const auto& property) {
+                return property.second == file.location;
+            }));
+        }
+        const auto table = quoteIdentifier(object, profile.driver);
+        const auto space = quoteIdentifier(newName, profile.driver);
+        const auto dependent = db->execute("CREATE TABLE " + table + " (id INTEGER) TABLESPACE " + space +
+            (kind == "mysql" ? " ENGINE=InnoDB" : ""), {}, token);
+        QVERIFY2(dependent.error.isEmpty(), qPrintable(dependent.error));
+        const auto used = db->execute("INSERT INTO " + table + " VALUES (1)", {}, token);
+        QVERIFY2(used.error.isEmpty(), qPrintable(used.error));
+        TablespaceRequest drop;
+        drop.action = Action::Drop;
+        result = applyTablespace(profile, node, drop, token);
+        QVERIFY(!result.applied);
+        QVERIFY(!result.error.isEmpty());
+        const auto removed = db->execute("DROP TABLE " + table + (kind == "oracle" ? " PURGE" : ""), {}, token);
+        QVERIFY2(removed.error.isEmpty(), qPrintable(removed.error));
+        result = applyTablespace(profile, node, drop, token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        QCOMPARE(find(newName).kind, QString("connection"));
     }
 
     void sqlServerOwnedOdbcSelections_data() {

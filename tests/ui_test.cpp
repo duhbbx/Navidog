@@ -643,6 +643,99 @@ private slots:
         dialog.acceptDefinition(d);QCOMPARE(dialog.previewSql(),d.sql);QVERIFY(!dialog.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
     }
 
+    void tablespaceNavigationFormsPreviewAndConfirm() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        ConnectionProfile p;
+        p.id = "owned-tablespace-ui";
+        p.name = "表空间测试连接";
+        p.driver = DatabaseKind::PostgreSQL;
+        p.host = "127.0.0.1";
+        p.port = 1;
+        p.database = "owned";
+        p.user = "owned";
+        p.tls = false;
+        p.credentialSource = CredentialSource::Passwordless;
+        ProfileStore(localStorePath(directory.path())).save({p});
+        MainWindow window(directory.path());
+        window.show();
+        auto* nav = window.findChild<NavigationPane*>("navigationPane");
+        QVERIFY(nav);
+        const auto setNode = [&](QTreeWidgetItem& item, const CatalogNode& node) {
+            item.setData(0, Qt::UserRole, p.id);
+            item.setData(0, Qt::UserRole+2, QVariant::fromValue(node));
+        };
+        CatalogNode folder;
+        folder.kind = "tablespaces";
+        folder.name = "表空间";
+        QTreeWidgetItem item;
+        setNode(item, folder);
+        QMenu createMenu;
+        nav->populateContextMenu(&createMenu, &item);
+        auto* create = createMenu.actions().value(0);
+        QVERIFY(create);
+        QCOMPARE(create->text(), QString("新建表空间"));
+
+        bool createdPreview = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = window.findChild<QDialog*>("tablespaceDialog");
+            if (!dialog) return;
+            const auto close = qScopeGuard([&] { dialog->reject(); });
+            auto* run = dialog->findChild<QPushButton*>("executeNamespaceCreate");
+            auto* name = dialog->findChild<QLineEdit*>("tablespaceName");
+            auto* path = dialog->findChild<QLineEdit*>("tablespaceLocation");
+            auto* sql = dialog->findChild<QPlainTextEdit*>("tablespaceSqlPreview");
+            QVERIFY(run && name && path && sql);
+            QVERIFY(!run->isEnabled());
+            name->setText("owned_space");
+            QVERIFY(!run->isEnabled());
+            path->setText("/server/owned_space");
+            QVERIFY(run->isEnabled());
+            QVERIFY(sql->toPlainText().contains("LOCATION E'/server/owned_space'"));
+            createdPreview = true;
+        });
+        create->trigger();
+        QVERIFY(createdPreview);
+
+        CatalogNode space;
+        space.kind = "tablespace";
+        space.object = space.name = "owned_space";
+        space.expandable = false;
+        setNode(item, space);
+        QMenu manageMenu;
+        nav->populateContextMenu(&manageMenu, &item);
+        QMenu* submenu = nullptr;
+        for (auto* menuAction : manageMenu.actions())
+            if (menuAction->text() == "管理表空间") submenu = menuAction->menu();
+        QVERIFY(submenu);
+        auto* drop = submenu->actions().last();
+        QCOMPARE(drop->text(), QString("删除表空间"));
+        bool dropVerified = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = window.findChild<QDialog*>("tablespaceDialog");
+            if (!dialog) return;
+            const auto close = qScopeGuard([&] { dialog->reject(); });
+            auto* run = dialog->findChild<QPushButton*>("executeNamespaceDrop");
+            auto* name = dialog->findChild<QLineEdit*>("confirmNamespaceDrop");
+            QVERIFY(run && name);
+            QVERIFY(!run->isEnabled());
+            name->setText("OWNED_SPACE");
+            QVERIFY(!run->isEnabled());
+            name->setText("owned_space");
+            QVERIFY(run->isEnabled());
+            dropVerified = true;
+        });
+        drop->trigger();
+        QVERIFY(dropVerified);
+
+        space.object = "pg_default";
+        setNode(item, space);
+        QMenu protectedMenu;
+        nav->populateContextMenu(&protectedMenu, &item);
+        for (auto* action : protectedMenu.actions())
+            QVERIFY(action->text() != "管理表空间");
+    }
+
     void ownedSequenceParameterMenuLifecycle() {
         using namespace navidog;
         const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");

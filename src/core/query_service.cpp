@@ -1065,6 +1065,21 @@ bool QueryService::createNamespace(const ConnectionProfile& p,const NamespaceDra
         QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit namespaceCompleted(id,result);},Qt::QueuedConnection);
     },Qt::QueuedConnection);return true;
 }
+bool QueryService::changeTablespace(const ConnectionProfile& profile, const CatalogNode& node,
+                                    const TablespaceRequest& request, const QString& id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, request, id, token] {
+        const auto result = applyTablespace(profile, node, request, token);
+        QMetaObject::invokeMethod(this, [this, id, profile, result] {
+            busy_ = false;
+            if (result.applied || result.cancelled) invalidateMetadata(profile.id, {});
+            emit objectChangeCompleted(id, result);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
 bool QueryService::dropNamespace(const ConnectionProfile& p,NamespaceKind kind,const QString& name,QString id,bool cascade) {
     if(busy())return false;
     invalidateMetadata(p.id,kind==NamespaceKind::Database?name:p.database);

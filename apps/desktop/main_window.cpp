@@ -979,6 +979,10 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
             if((p.driver==navidog::DatabaseKind::SQLite && node.kind=="builtin") || (navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(p.driver,node.kind) && navidog::supportsObjectProperties(p.driver,node.kind))) {
                 showObjectProperties(id,node);return;
             }
+            if (node.kind == "tablespace") {
+                showObjectProperties(id, node);
+                return;
+            }
             if(node.kind=="sequence") {
                 if(definition)showObjectProperties(id,node);
                 else sequenceDialog(id,node,true);

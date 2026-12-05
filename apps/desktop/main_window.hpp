@@ -256,6 +256,7 @@ class MainWindow final : public QMainWindow {
     void editConnection();
     void handleConnectionSaved(const QString &id, bool edited, bool endpointChanged);
     void namespaceDialog(QTreeWidgetItem *, navidog::NamespaceKind);
+    void tablespaceDialog(const QString &id, const navidog::CatalogNode &, navidog::TablespaceAction);
     bool bulkTableBusy_ = false;
     void bulkTableDialog(const QString &, const navidog::CatalogNode &, bool drop);
     void tableTaskDialog(QTreeWidgetItem *, navidog::TableAction,

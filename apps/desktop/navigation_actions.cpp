@@ -57,6 +57,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::EditConnection:
   case A::EditDatabase:
   case A::EditTableChild:
+  case A::ManageTablespace:
   case A::EditSequence:
   case A::EditSource:
   case A::EditPackageSplit:
@@ -84,6 +85,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::NewTableChild:
   case A::MongoCreateCollection:
   case A::MongoCreateIndex:
+  case A::NewTablespace:
   case A::NewSequence:
   case A::NewSource:
   case A::NewPackageBody:
@@ -169,6 +171,32 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
   for (auto action : navidog::nodeActions(actionNode, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
+    case A::NewTablespace:
+      if (profile != profiles_.cend() &&
+          navidog::tablespaceActions(*profile, node).contains(navidog::TablespaceAction::Create)) {
+        added = menu.addAction("新建表空间", this, [this, id, node] {
+          tablespaceDialog(id, node, navidog::TablespaceAction::Create);
+        });
+        added->setEnabled(idle);
+      }
+      break;
+    case A::ManageTablespace:
+      if (profile != profiles_.cend()) {
+        const auto available = navidog::tablespaceActions(*profile, node);
+        if (available.isEmpty()) break;
+        auto* controls = menu.addMenu(navidog::ui::quickActionIcon(Icon::Settings, false), "管理表空间");
+        controls->setEnabled(idle);
+        for (const auto task : available) {
+          using Task = navidog::TablespaceAction;
+          const auto icon = task == Task::Drop ? Icon::Remove
+            : task == Task::AddFile ? Icon::Add
+            : task == Task::Encrypt || task == Task::Decrypt ? Icon::Protection : Icon::Edit;
+          addIconAction(*controls, icon, navidog::tablespaceActionName(task), this, [this, id, node, task] {
+            tablespaceDialog(id, node, task);
+          });
+        }
+      }
+      break;
     case A::OpenQueryLibrary:
       added = menu.addAction("打开查询库", this, [this, id, node] {
           openQueryLibrary(id, node.database, node.schema, node.key);

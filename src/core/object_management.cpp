@@ -10,6 +10,7 @@
 #include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/object_management.hpp"
+#include "navidog/tablespaces.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
@@ -297,6 +298,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
 }
 
 QString catalogObjectTypeName(const QString& kind) {
+    if (kind == "tablespace" || kind == "tablespaces") return "表空间";
     static const QHash<QString, QString> names{
         {"table", "表"}, {"view", "视图"}, {"materializedView", "物化视图"}, {"function", "函数"},
         {"procedure", "存储过程"}, {"column", "字段"}, {"trigger", "触发器"}, {"index", "索引"},
@@ -307,6 +309,8 @@ QString catalogObjectTypeName(const QString& kind) {
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
+    if (kind == "tablespace")
+        return tablespaceFamily(driver) != TablespaceFamily::Unsupported;
     if(kind=="materializedView" && supportsMaterializedViewRefresh(driver))return true;
     return (driver==K::SQLite && kind=="builtin") || supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
            (isTrinoFamily(driver) && kind == "materializedView") ||
@@ -408,6 +412,8 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
 
 CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProfile& original,
                                               const CatalogNode& node, const Cancellation& cancel) {
+    if (node.kind == "tablespace")
+        return readTablespaceDetails(db, original, node, cancel);
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
     CatalogObjectDetails details;
     auto& props = details.properties;

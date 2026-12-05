@@ -1,0 +1,212 @@
+#include "main_window.hpp"
+#include "database_action_form.hpp"
+#include "navigation_pane.hpp"
+#include "navidog/tablespaces.hpp"
+
+#include <QDialogButtonBox>
+#include <QSpinBox>
+#include <QUuid>
+
+namespace {
+using Action = navidog::TablespaceAction;
+using Family = navidog::TablespaceFamily;
+namespace ui = navidog::ui;
+namespace appearance = ui::databaseActionForm;
+
+class TablespaceDialog final : public ui::Dialog {
+public:
+    using ui::Dialog::Dialog;
+    void setRunning(bool running) { running_ = running; }
+    void reject() override {
+        if (!running_) ui::Dialog::reject();
+    }
+private:
+    bool running_ = false;
+};
+
+QString operationHint(Family family, Action action, bool temporary) {
+    if (action == Action::Drop) {
+        if (family == Family::MySql)
+            return "只能删除空表空间。MySQL 会移除关联的数据文件。";
+        if (family == Family::Oracle)
+            return "只能删除空表空间。由 Oracle 管理的关联文件可能同时被删除。";
+        return "只能删除空表空间。PostgreSQL 会移除目录中的表空间数据结构。";
+    }
+    if (action == Action::Create && family == Family::PostgreSql)
+        return "请填写 PostgreSQL 服务器上已存在的空目录，该目录应由数据库服务账户拥有。";
+    if (action == Action::Create && family == Family::Oracle)
+        return temporary
+            ? "文件路径留空时，由 Oracle 创建临时文件。这需要服务器已配置 Oracle Managed Files。"
+            : "文件路径留空时，由 Oracle 创建数据文件。这需要服务器已配置 Oracle Managed Files。";
+    if (action == Action::Create && family == Family::MySql)
+        return "请填写 MySQL 服务器上的新 .ibd 文件名，或已配置的外部目录中的路径。";
+    if (action == Action::Offline)
+        return "脱机后，位于此表空间中的对象暂时不可用。";
+    if (action == Action::ReadOnly)
+        return "此表空间中的现有对象仍可读取，写入会被数据库拒绝。";
+    if (action == Action::Encrypt || action == Action::Decrypt)
+        return "数据库会重写表空间中的数据。处理时间取决于数据量，并受服务器加密配置限制。";
+    return {};
+}
+}
+
+void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode& node, Action action) {
+    if (service_.busy())
+        return;
+    const auto target = databaseToolProfile(id, node);
+    if (!target || !navidog::tablespaceActions(*target, node).contains(action))
+        return;
+    const auto family = navidog::tablespaceFamily(target->driver);
+    const auto title = navidog::tablespaceActionName(action);
+    const auto context = node.object.isEmpty() ? target->name : target->name + " / " + node.object;
+    const bool create = action == Action::Create, drop = action == Action::Drop;
+    TablespaceDialog dialog(this);
+    dialog.setObjectName("tablespaceDialog");
+    dialog.setProperty("databaseAction", true);
+    dialog.setWindowTitle(title);
+    dialog.resize(660, create ? 480 : 395);
+    auto* layout = appearance::layout(dialog, title, context, "database");
+    auto* fields = ui::connectionForm::section(layout, "设置", "sliders-horizontal");
+    fields->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    auto* form = fields->parentWidget();
+    const auto input = [&](const QString& label, const char* id, const QString& text = {}) {
+        auto* box = new ui::TextInput(form);
+        box->setObjectName(id);
+        box->setProperty("databaseActionInput", true);
+        box->setText(text);
+        fields->addRow(label, box);
+        return box;
+    };
+    auto* name = create || action == Action::Rename
+        ? input(create ? "表空间名称" : "新名称", "tablespaceName", node.object) : nullptr;
+    auto* owner = (create && family == Family::PostgreSql) || action == Action::SetOwner
+        ? input("所有者", "tablespaceOwner", node.tableProperties.value("owner").toString()) : nullptr;
+    if (owner && create) owner->setPlaceholderText("当前角色");
+
+    auto* type = create && family == Family::Oracle ? new ui::Select(form) : nullptr;
+    if (type) {
+        type->setObjectName("tablespaceType");
+        type->addItems({"永久", "临时"});
+        fields->addRow("类型", type);
+    }
+    auto* bigfile = type ? new ui::CheckBox("使用单个大文件", form) : nullptr;
+    if (bigfile) {
+        bigfile->setObjectName("tablespaceBigfile");
+        fields->addRow("大文件模式", bigfile);
+    }
+    auto* location = create || action == Action::AddFile
+        ? input(family == Family::PostgreSql ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
+    if (location && type) location->setPlaceholderText("可由 Oracle 管理");
+    auto* size = (create && family == Family::Oracle) || action == Action::AddFile
+        ? new QSpinBox(form) : nullptr;
+    if (size) {
+        size->setObjectName("tablespaceSize");
+        size->setRange(1, 1048576);
+        size->setValue(64);
+        size->setSuffix(" MiB");
+        fields->addRow("初始大小", size);
+    }
+    auto* comment = action == Action::SetComment ? new ui::MultiLineInput(form) : nullptr;
+    if (comment) {
+        comment->setObjectName("tablespaceComment");
+        comment->setPlainText(node.comment);
+        comment->setMaximumHeight(105);
+        fields->addRow("注释", comment);
+    }
+    auto* confirmation = drop ? input("确认名称", "confirmNamespaceDrop") : nullptr;
+    if (confirmation)
+        confirmation->setPlaceholderText("输入完整表空间名称");
+    if (fields->rowCount() == 0)
+        form->hide();
+    auto* hint = appearance::message({});
+    layout->addWidget(hint);
+
+    auto* preview = appearance::sqlPreview(layout, target->driver, "tablespaceSqlPreview");
+    auto* feedback = appearance::message({});
+    feedback->setObjectName("tablespaceOperationStatus");
+    feedback->setStyleSheet("QLabel { color: #a22b2b; }");
+    feedback->hide();
+    layout->addWidget(feedback);
+    auto* buttons = new QDialogButtonBox(&dialog);
+    auto* cancel = buttons->addButton("取消", QDialogButtonBox::RejectRole);
+    auto* apply = buttons->addButton(title, QDialogButtonBox::AcceptRole);
+    apply->setObjectName(drop ? "executeNamespaceDrop" : "executeNamespaceCreate");
+    apply->setAutoDefault(false);
+    layout->addWidget(buttons);
+
+    navidog::TablespaceRequest request;
+    request.action = action;
+    const auto rebuild = [&] {
+        feedback->hide();
+        request.name = name ? name->text().trimmed() : QString{};
+        request.location = location ? location->text().trimmed() : QString{};
+        request.owner = owner ? owner->text().trimmed() : QString{};
+        request.comment = comment ? comment->toPlainText() : QString{};
+        request.sizeMiB = size ? size->value() : 64;
+        request.temporary = type && type->currentIndex() == 1;
+        request.bigfile = bigfile && bigfile->isChecked();
+        hint->setText(operationHint(family, action, request.temporary));
+        hint->setVisible(!hint->text().isEmpty());
+        try {
+            preview->setPlainText(navidog::tablespaceSql(*target, node, request) + ";");
+            const bool changed = (action != Action::Rename || request.name != node.object) &&
+                (action != Action::SetOwner || request.owner != node.tableProperties["owner"].toString()) &&
+                (action != Action::SetComment || request.comment != node.comment);
+            apply->setEnabled(changed && (!confirmation || confirmation->text() == node.object));
+        } catch (const std::exception& error) {
+            preview->clear();
+            preview->setPlaceholderText(QString::fromUtf8(error.what()));
+            apply->setEnabled(false);
+        }
+    };
+    for (auto* control : {name, owner, location, confirmation}) {
+        if (control) connect(control, &QLineEdit::textChanged, &dialog, rebuild);
+    }
+    if (comment) connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
+    if (size) connect(size, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
+    if (type) connect(type, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
+    if (bigfile) connect(bigfile, &QCheckBox::toggled, &dialog, rebuild);
+    connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    const auto requestId = QUuid::createUuid().toString(QUuid::Id128);
+    connect(apply, &QPushButton::clicked, &dialog, [&] {
+        if (!service_.changeTablespace(*target, node, request, requestId)) {
+            feedback->setText("请等待当前数据库操作完成。");
+            feedback->show();
+            return;
+        }
+        dialog.setRunning(true);
+        apply->setEnabled(false);
+        cancel->setEnabled(false);
+        form->setEnabled(false);
+        feedback->hide();
+        status_->setText("正在执行表空间操作…");
+        refreshWorkspaceActivity();
+    });
+    bool refresh = false;
+    connect(&service_, &navidog::QueryService::objectChangeCompleted, &dialog,
+            [&](const QString& done, const navidog::CatalogObjectChangeResult& result) {
+        if (done != requestId) return;
+        dialog.setRunning(false);
+        refreshWorkspaceActivity();
+        refresh = result.applied || result.cancelled;
+        if (result.applied) {
+            status_->setText(title + "完成");
+            dialog.accept();
+            return;
+        }
+        form->setEnabled(true);
+        cancel->setEnabled(true);
+        rebuild();
+        feedback->setText(result.cancelled ? QString("操作已停止，请刷新目录确认表空间状态。") : result.error);
+        feedback->show();
+        status_->setText(result.cancelled ? "表空间操作已停止" : "表空间操作失败");
+    });
+    rebuild();
+    if (name) name->selectAll();
+    dialog.exec();
+    if (refresh) {
+        QTimer::singleShot(0, this, [this, id, node] {
+            navigation_->refreshFolder(id, node, "tablespaces");
+        });
+    }
+}

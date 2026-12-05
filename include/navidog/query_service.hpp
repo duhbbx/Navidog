@@ -4,6 +4,7 @@
 #include "table_design.hpp"
 #include "data_edit.hpp"
 #include "namespace_design.hpp"
+#include "tablespaces.hpp"
 #include "table_actions.hpp"
 #include "source_design.hpp"
 #include "object_management.hpp"
@@ -49,6 +50,7 @@ public:
     bool tableTask(const ConnectionProfile&,const TableTask&,QString requestId);
     bool namespaceOptions(const ConnectionProfile&,NamespaceKind,QString requestId);
     bool createNamespace(const ConnectionProfile&,const NamespaceDraft&,QString requestId);
+    bool changeTablespace(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&, const QString& requestId);
     bool dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,QString requestId,bool cascade=false);
     bool isConnected(const QString& id) const { return connectedProfiles_.contains(id); }
     void disconnectProfile(const QString& id);

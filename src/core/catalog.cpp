@@ -5,6 +5,7 @@
 #include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/catalog.hpp"
+#include "navidog/tablespaces.hpp"
 #include "navidog/native_wire_profiles.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
@@ -1504,6 +1505,8 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   }
   if (n.kind == "sequences") return loadSequenceCatalog(db,p,n,cancel);
   if (n.kind == "sequence") return {};
+  if (n.kind == "tablespaces") return loadTablespaces(db,p,cancel);
+  if (n.kind == "tablespace") return {};
   CatalogResult result;
   if((p.driver==DatabaseKind::Inceptor || p.driver==DatabaseKind::ArgoDb) && n.kind=="connection") {
     const auto databases=db.execute("SELECT database_name FROM system.databases_v ORDER BY database_name",{1000,1024*1024,8192},cancel);
@@ -1533,6 +1536,12 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   };
   const bool routineScope=(n.kind=="schema" || (n.kind=="database" &&
       (isMySqlFamily(p.driver) || routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Firebird)));
+  if (n.kind == "connection" && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported) {
+    auto folder = child(n, "tablespaces", "表空间");
+    folder.database.clear();
+    folder.schema.clear();
+    result.nodes << folder;
+  }
   if(p.driver==DatabaseKind::Databend && n.kind=="connection"){appendFolder("functions","函数（租户）");appendFolder("procedures","存储过程（租户）");}
   if(p.driver==DatabaseKind::ClickHouse && n.kind=="connection")appendFolder("functions","SQL 函数（服务器）");
   if(routineScope) {

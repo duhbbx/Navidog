@@ -1,0 +1,365 @@
+#include "navidog/tablespaces.hpp"
+
+#include <QRegularExpression>
+#include <QVersionNumber>
+
+namespace navidog {
+namespace {
+using Family = TablespaceFamily;
+using Action = TablespaceAction;
+[[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
+
+QString identifier(const QString& value, const ConnectionProfile& profile) {
+    const auto family = tablespaceFamily(profile.driver);
+    const int limit = family == Family::Oracle ? 128 : family == Family::MySql ? 64 : 63;
+    const auto utf8 = value.toUtf8();
+    const auto length = family == Family::MySql ? value.size() : utf8.size();
+    if (value.trimmed().isEmpty() || value.contains(QChar(0)) || length > limit)
+        fail(QString("名称不能为空，且长度不能超过 %1 %2").arg(limit)
+                 .arg(family == Family::MySql ? "字符" : "字节"));
+    return quoteIdentifier(value, profile.driver);
+}
+
+QString literal(QString value, Family family) {
+    if (value.contains(QChar(0)))
+        fail("值不能包含空字符");
+    if (family == Family::MySql && (value.contains('\\') || value.contains('\'')))
+        fail("MySQL 数据文件路径请使用正斜线，且不能包含单引号");
+    if (family == Family::PostgreSql)
+        value.replace("\\", "\\\\");
+    value.replace("'", "''");
+    return (family == Family::PostgreSql ? "E'" : "'") + value + "'";
+}
+
+QVersionNumber mysqlVersion(const QString& version) {
+    return QVersionNumber::fromString(version);
+}
+
+bool oracleSystemSpace(const QString& name) {
+    const auto upper = name.toUpper();
+    return upper == "SYSTEM" || upper == "SYSAUX";
+}
+
+bool reserved(const CatalogNode& node, Family family) {
+    if (node.tableProperties["system"].toBool())
+        return true;
+    const auto name = node.object.toLower();
+    if (family == Family::PostgreSql)
+        return name.startsWith("pg_");
+    if (family == Family::Oracle)
+        return oracleSystemSpace(name) || node.detail == "UNDO";
+    if (family == Family::MySql)
+        return name == "mysql" || name.startsWith("innodb_");
+    return true;
+}
+
+CatalogNode item(const QString& name, const QString& key, const QString& type, QVariantMap metadata) {
+    CatalogNode node;
+    node.kind = "tablespace";
+    node.name = node.object = name;
+    node.key = key;
+    node.detail = type;
+    node.expandable = false;
+    node.tableProperties = std::move(metadata);
+    return node;
+}
+
+QueryResult read(Database& db, const QString& sql, const Cancellation& cancel,
+                 const QVector<QVariant>& bindings = {}, int maxRows = 1000) {
+    QueryLimits limits{maxRows, 4 * 1024 * 1024, 16384};
+    auto result = bindings.isEmpty() ? db.execute(sql, limits, cancel)
+                                     : db.executeBound(sql, bindings, limits, cancel);
+    if (result.cancelled || cancel->load())
+        fail("操作已停止");
+    if (!result.error.isEmpty())
+        fail(result.error);
+    return result;
+}
+
+struct SpaceRows {
+    QVector<CatalogNode> nodes;
+    bool truncated = false;
+};
+
+SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel,
+                 const QString& name = {}) {
+    const auto family = tablespaceFamily(profile.driver);
+    const bool one = !name.isEmpty();
+    const int limit = one ? 2 : 1000;
+    const QVector<QVariant> args = one ? QVector<QVariant>{name} : QVector<QVariant>{};
+    QueryResult result;
+    SpaceRows spaces;
+    if (family == Family::PostgreSql) {
+        result = read(db, QString("SELECT spcname,oid::text,pg_get_userbyid(spcowner),"
+            "pg_tablespace_location(oid),spcoptions::text,shobj_description(oid,'pg_tablespace') "
+            "FROM pg_catalog.pg_tablespace") + (one ? " WHERE spcname=$1" : "") + " ORDER BY spcname",
+            cancel, args, limit);
+        for (const auto& row : result.rows) {
+            const auto name = row[0].toString();
+            auto node = item(name, row[1].toString(), {}, {
+                {"owner", row[2]}, {"location", row[3]}, {"options", row[4]},
+                {"system", name.startsWith("pg_")}
+            });
+            node.comment = row[5].toString();
+            spaces.nodes << node;
+        }
+    } else if (family == Family::Oracle) {
+        const auto select = [&](const QString& view) {
+            return read(db, "SELECT tablespace_name,contents,status,logging,bigfile,block_size,"
+                            "extent_management,segment_space_management FROM " + view +
+                (one ? " WHERE tablespace_name=:1" : "") + " ORDER BY tablespace_name", cancel, args, limit);
+        };
+        try {
+            result = select("dba_tablespaces");
+        } catch (const std::exception& exception) {
+            const auto message = QString::fromUtf8(exception.what());
+            if (!message.contains("ORA-00942") && !message.contains("ORA-01031"))
+                throw;
+            result = select("user_tablespaces");
+        }
+        for (const auto& row : result.rows) {
+            const auto name = row[0].toString(), type = row[1].toString();
+            spaces.nodes << item(name, {}, type, {
+                {"status", row[2]}, {"logging", row[3]}, {"bigfile", row[4]},
+                {"blockSize", row[5]}, {"extents", row[6]}, {"segments", row[7]},
+                {"system", oracleSystemSpace(name) || type == "UNDO"}
+            });
+        }
+    } else if (family == Family::MySql) {
+        const auto version = mysqlVersion(db.serverVersion());
+        const bool modern = version >= QVersionNumber(8, 0);
+        const bool encryption = version >= QVersionNumber(8, 0, 13);
+        const QString table = modern ? "INNODB_TABLESPACES" : "INNODB_SYS_TABLESPACES";
+        result = read(db, "SELECT NAME,SPACE,SPACE_TYPE,FILE_SIZE,ALLOCATED_SIZE" +
+            (encryption ? QString(",ENCRYPTION") : QString{}) + " FROM information_schema." + table +
+            " WHERE SPACE_TYPE='General'" + (one ? " AND NAME=?1" : "") + " ORDER BY NAME",
+            cancel, args, limit);
+        for (const auto& row : result.rows) {
+            spaces.nodes << item(row[0].toString(), row[1].toString(), row[2].toString(), {
+                {"bytes", row[3]}, {"allocated", row[4]}, {"encryption", row.value(5)},
+                {"canRename", modern}, {"canEncrypt", encryption}
+            });
+        }
+    } else {
+        fail("该数据库尚未接入独立表空间管理");
+    }
+    spaces.truncated = result.truncated || result.cellTruncated;
+    return spaces;
+}
+
+CatalogNode currentSpace(Database& db, const ConnectionProfile& profile, const CatalogNode& baseline,
+                         const Cancellation& cancel) {
+    const auto result = spaces(db, profile, cancel, baseline.object);
+    if (result.truncated || result.nodes.size() != 1 || result.nodes[0].object != baseline.object ||
+        (!baseline.key.isEmpty() && baseline.key != result.nodes[0].key))
+        fail("表空间已变化，请刷新目录并核对所选对象");
+    return result.nodes[0];
+}
+}
+
+TablespaceFamily tablespaceFamily(DatabaseKind kind) {
+    switch (kind) {
+    case DatabaseKind::PostgreSQL:
+    case DatabaseKind::TimescaleDb:
+        return Family::PostgreSql;
+    case DatabaseKind::Oracle:
+        return Family::Oracle;
+    case DatabaseKind::MySQL:
+        return Family::MySql;
+    default:
+        return Family::Unsupported;
+    }
+}
+
+QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, const CatalogNode& node) {
+    const auto family = tablespaceFamily(profile.driver);
+    if (family == Family::Unsupported || profile.readOnly || profile.http.enabled)
+        return {};
+    if (node.kind == "tablespaces")
+        return {Action::Create};
+    if (node.kind != "tablespace" || reserved(node, family))
+        return {};
+    if (family == Family::PostgreSql)
+        return {Action::Rename, Action::SetOwner, Action::SetComment, Action::Drop};
+    if (family == Family::Oracle) {
+        QVector<Action> result{Action::Rename};
+        if (node.detail == "PERMANENT")
+            result << Action::Online << Action::Offline << Action::ReadOnly << Action::ReadWrite;
+        if ((node.detail == "PERMANENT" || node.detail == "TEMPORARY") &&
+            node.tableProperties["bigfile"].toString() == "NO")
+            result << Action::AddFile;
+        return result << Action::Drop;
+    }
+    QVector<Action> result;
+    if (node.tableProperties["canRename"].toBool())
+        result << Action::Rename;
+    if (node.tableProperties["canEncrypt"].toBool())
+        result << Action::Encrypt << Action::Decrypt;
+    return result << Action::Drop;
+}
+
+QString tablespaceActionName(TablespaceAction action) {
+    switch (action) {
+    case Action::Create: return "新建表空间";
+    case Action::Rename: return "重命名表空间";
+    case Action::SetOwner: return "修改所有者";
+    case Action::SetComment: return "修改注释";
+    case Action::Drop: return "删除表空间";
+    case Action::Online: return "联机";
+    case Action::Offline: return "脱机";
+    case Action::ReadOnly: return "设为只读";
+    case Action::ReadWrite: return "设为读写";
+    case Action::AddFile: return "添加数据文件";
+    case Action::Encrypt: return "启用加密";
+    case Action::Decrypt: return "关闭加密";
+    }
+    return {};
+}
+
+QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node, const TablespaceRequest& request) {
+    const auto family = tablespaceFamily(profile.driver);
+    if (!tablespaceActions(profile, node).contains(request.action))
+        fail("当前表空间或连接不支持此操作");
+    const auto name = identifier(request.action == Action::Create ? request.name : node.object, profile);
+    const auto alter = "ALTER TABLESPACE " + name;
+    const auto fileSize = [&] {
+        if (request.sizeMiB < 1 || request.sizeMiB > 1048576)
+            fail("文件大小必须在 1 到 1048576 MiB 之间");
+        return " SIZE " + QString::number(request.sizeMiB) + "M";
+    };
+    const auto location = [&] {
+        const auto value = request.location.trimmed();
+        if (value.isEmpty() || value.size() > 2048)
+            fail("请填写数据库服务器上的目录或文件路径");
+        return literal(value, family);
+    };
+    switch (request.action) {
+    case Action::Create:
+        if (family == Family::PostgreSql)
+            return "CREATE TABLESPACE " + name + (request.owner.isEmpty() ? QString{} : " OWNER " +
+                identifier(request.owner, profile)) + " LOCATION " + location();
+        if (family == Family::MySql)
+            return "CREATE TABLESPACE " + name + " ADD DATAFILE " + location() + " ENGINE=InnoDB";
+        return QString(request.bigfile ? "CREATE BIGFILE " : "CREATE SMALLFILE ") +
+            (request.temporary ? "TEMPORARY TABLESPACE " : "TABLESPACE ") + name +
+            (request.temporary ? " TEMPFILE" : " DATAFILE") +
+            (request.location.isEmpty() ? QString{} : " " + location()) + fileSize();
+    case Action::Rename: return alter + " RENAME TO " + identifier(request.name, profile);
+    case Action::SetOwner: return alter + " OWNER TO " + identifier(request.owner, profile);
+    case Action::SetComment:
+        if (request.comment.size() > 4096) fail("注释不能超过 4096 字符");
+        return "COMMENT ON TABLESPACE " + name + " IS " +
+            (request.comment.isEmpty() ? QString("NULL") : literal(request.comment, family));
+    case Action::Drop: return "DROP TABLESPACE " + name;
+    case Action::Online: return alter + " ONLINE";
+    case Action::Offline: return alter + " OFFLINE NORMAL";
+    case Action::ReadOnly: return alter + " READ ONLY";
+    case Action::ReadWrite: return alter + " READ WRITE";
+    case Action::AddFile:
+        return alter + (node.detail == "TEMPORARY" ? " ADD TEMPFILE " : " ADD DATAFILE ") + location() + fileSize();
+    case Action::Encrypt: return alter + " ENCRYPTION='Y'";
+    case Action::Decrypt: return alter + " ENCRYPTION='N'";
+    }
+    fail("无效的表空间操作");
+}
+
+CatalogResult loadTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
+    CatalogResult result;
+    try {
+        const auto entries = spaces(db, profile, cancel);
+        result.nodes = entries.nodes;
+        result.truncated = entries.truncated;
+    } catch (const std::exception& error) {
+        result.cancelled = cancel->load();
+        if (!result.cancelled) result.error = QString::fromUtf8(error.what());
+    }
+    return result;
+}
+
+CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile& profile, const CatalogNode& baseline,
+                                           const Cancellation& cancel) {
+    CatalogObjectDetails result;
+    try {
+        const auto family = tablespaceFamily(profile.driver);
+        const auto node = currentSpace(db, profile, baseline, cancel);
+        const auto& fields = node.tableProperties;
+        auto& properties = result.properties;
+        const auto add = [&](const QString& label, const QVariant& value) {
+            if (!value.toString().isEmpty()) properties << qMakePair(label, value.toString());
+        };
+        add("名称", node.object);
+        add("对象类型", "表空间");
+        add("连接", profile.name);
+        add("用途", node.detail);
+        if (reserved(node, family)) add("系统表空间", "是");
+        if (family == Family::PostgreSql) {
+            add("所有者", fields["owner"]);
+            add("服务器目录", fields["location"]);
+            add("存储参数", fields["options"]);
+            add("注释", node.comment);
+        } else if (family == Family::Oracle) {
+            add("状态", fields["status"]);
+            add("日志模式", fields["logging"]);
+            add("大文件表空间", fields["bigfile"]);
+            add("块大小（字节）", fields["blockSize"]);
+            add("区管理", fields["extents"]);
+            add("段空间管理", fields["segments"]);
+        } else {
+            add("文件大小（字节）", fields["bytes"]);
+            add("已分配（字节）", fields["allocated"]);
+            add("加密", fields["encryption"]);
+        }
+        QueryResult files;
+        try {
+            if (family == Family::Oracle) {
+                const QString view = node.detail == "TEMPORARY" ? "dba_temp_files" : "dba_data_files";
+                files = read(db, "SELECT file_name,bytes,autoextensible FROM " + view +
+                    " WHERE tablespace_name=:1 ORDER BY file_id", cancel, {node.object}, 250);
+            } else if (family == Family::MySql) {
+                const QString view = mysqlVersion(db.serverVersion()) >= QVersionNumber(8,0) ?
+                    "INNODB_DATAFILES" : "INNODB_SYS_DATAFILES";
+                files = read(db, "SELECT PATH FROM information_schema." + view +
+                    " WHERE SPACE=?1 ORDER BY PATH", cancel, {node.key}, 250);
+            }
+        } catch (const std::exception& error) {
+            if (cancel->load()) throw;
+            result.warning = "无法读取数据文件信息。\n" + QString::fromUtf8(error.what());
+        }
+        int fileNumber = 0;
+        for (const auto& row : files.rows) {
+            const auto suffix = QString::number(++fileNumber);
+            add("数据文件 " + suffix, row.value(0));
+            add("文件大小（字节） " + suffix, row.value(1));
+            add("自动扩展 " + suffix, row.value(2));
+        }
+        if (files.truncated || files.cellTruncated) result.warning = "数据文件信息过多，已截断部分结果。";
+    } catch (const std::exception& error) {
+        result.cancelled = cancel->load();
+        if (!result.cancelled) result.error = QString::fromUtf8(error.what());
+    }
+    return result;
+}
+
+CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, const CatalogNode& node,
+                                          const TablespaceRequest& request, const Cancellation& cancel) {
+    CatalogObjectChangeResult result;
+    try {
+        tablespaceSql(profile, node, request);
+        if (cancel->load()) { result.cancelled = true; return result; }
+        auto target = profile;
+        // All tablespace DDL runs on an isolated connection in autocommit mode.
+        target.advanced.initialSql.clear();
+        const auto db = connectDatabase(target);
+        const auto actionTarget = request.action == Action::Create ? node : currentSpace(*db, target, node, cancel);
+        const auto sql = tablespaceSql(target, actionTarget, request);
+        const auto outcome = db->executeDefinition(sql, {}, cancel);
+        result.cancelled = outcome.cancelled || cancel->load();
+        result.error = outcome.error;
+        result.applied = !outcome.cancelled && outcome.error.isEmpty();
+    } catch (const std::exception& error) {
+        result.cancelled = cancel->load();
+        if (!result.cancelled) result.error = QString::fromUtf8(error.what());
+    }
+    return result;
+}
+}

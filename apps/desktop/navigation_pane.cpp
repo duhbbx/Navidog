@@ -114,7 +114,7 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
             const QIcon icon(":/navigation-icons/" + asset + ".png");
             for (const auto* value : kinds) result.insert(QString::fromLatin1(value), icon);
         };
-        add("database", {"database", "redisDatabase"});
+        add("database", {"database", "redisDatabase", "tablespaces", "tablespace"});
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
         add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory"});
@@ -825,7 +825,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
                          "primaryKey"}
                  .contains(node.kind))
         emit tableChildRequested(item);
-    else if (node.kind == "sequence")
+    else if (node.kind == "sequence" || node.kind == "tablespace")
         emit previewRequested(item);
     else if (node.kind == "function" || node.kind == "procedure" || node.kind=="packageSpec" || node.kind=="packageBody")
         emit sourceRequested(item);
@@ -1765,7 +1765,7 @@ void NavigationPane::queueRefresh(const QString &profileId) {
         profile->driver == navidog::DatabaseKind::MongoDb;
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
-        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection",
+        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection", "tablespaces",
         "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "hivePartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "neoLabels", "neoTypes", "nebulaSpace", "nebulaTags", "nebulaEdges"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
