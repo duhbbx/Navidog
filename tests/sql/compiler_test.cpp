@@ -521,6 +521,32 @@ void couchbaseDocumentInserts() {
   CHECK(dumpAST(*compiled).find("\"couchbaseInsert\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"couchbaseReturning\":\"raw\"") != std::string::npos);
 }
+void couchbaseDocumentUpdates() {
+  const auto compiled = compile(Dialect::CouchbaseSql, R"sql(
+    UPDATE default:`bucket`.`scope`.documents d USE PRIMARY KEYS ["d-1"]
+    SET part.note=position FOR position:item IN d.items FOR part WITHIN item.children WHEN part.valid END
+    UNSET d.old_field
+    WHERE part IS MISSING RETURNING RAW part;
+  )sql");
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(query.kind == StatementKind::Update && query.target && query.target->couchbaseSource);
+  CHECK(query.target->couchbaseSource->keys && query.target->couchbaseSource->primaryKeysKeyword);
+  CHECK(query.couchbaseUpdates.size() == 2);
+  const auto &set = query.couchbaseUpdates.front();
+  CHECK(set.kind == CouchbaseUpdateKind::Set && set.iterators.size() == 2 && set.when);
+  CHECK(set.iterators[0].position && set.iterators[1].within && set.iterators[1].startsGroup);
+  const auto &secondInput = query.expressions.at(set.iterators[1].input);
+  CHECK(secondInput.couchbaseName && secondInput.couchbaseName->index == set.iterators[0].item);
+  const auto &position = query.expressions.at(set.value);
+  CHECK(position.couchbaseName && position.couchbaseName->kind == CouchbaseNameBinding::Kind::Variable &&
+        position.couchbaseName->index == *set.iterators[0].position);
+  CHECK(query.couchbaseUpdates.back().kind == CouchbaseUpdateKind::Unset);
+  const auto &returned = query.expressions.at(query.returning.front().expression);
+  CHECK(returned.couchbaseName && returned.couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
+  CHECK(dumpAST(*compiled).find("\"iterationPosition\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"iterators\":[") != std::string::npos);
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11709,6 +11735,7 @@ int main() {
       {"Couchbase SQL++ binds case-sensitive document paths and lateral inputs", couchbaseSqlDocumentScope},
       {"Couchbase SQL++ stages row and group variable scopes", couchbaseSqlGroupingScope},
       {"Couchbase SQL++ binds document insert expressions to their source row", couchbaseDocumentInserts},
+      {"Couchbase SQL++ binds update iteration variables per assignment", couchbaseDocumentUpdates},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

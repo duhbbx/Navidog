@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,771 条用例全部通过**，本批新增 40 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,819 条用例全部通过**，本批新增 48 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -72,7 +72,7 @@
 
 | 53 | Amazon Aurora DSQL | 独立 PostgreSQL 家族配置，支持 CREATE INDEX ASYNC、索引键类型和函数校验、异步任务 ID、提交阶段行锁冲突标记、列存储模式、NUMERIC 存储精度、序列、建表标识列、外键、异步约束校验和事务边界。 | 补标识列修改、视图与过程覆盖，待服务端验收。 |
 
-| 54 | Couchbase SQL++ Query Service | 独立 Lexer 和 Parser，支持 JSON 字符与结构、MISSING、字段访问、数组切片、集合谓词、RAW/VALUE/ELEMENT 与分页。集合命名空间、USE KEYS、动态字段绑定、表达式数据源及 UNNEST 已接入。LET、分组键别名、GROUP AS 与 LETTING 有独立绑定和 IR，INSERT 和 UPSERT 接入文档键、写入选项、源查询和 RETURNING。198 条用例通过 Couchbase Server 7.6.2 对照。 | 补集合推导、UPDATE、DELETE 及 DDL。 |
+| 54 | Couchbase SQL++ Query Service | 独立 Lexer 和 Parser，支持 JSON 字符与结构、MISSING、字段访问、数组切片、集合谓词、RAW/VALUE/ELEMENT 与分页。集合命名空间、USE KEYS、动态字段绑定、表达式数据源及 UNNEST 已接入。LET、分组键别名、GROUP AS 与 LETTING 有独立绑定和 IR，INSERT 和 UPSERT 接入文档键、写入选项、源查询和 RETURNING。UPDATE、DELETE 接入文档路径、FOR 迭代、USE PRIMARY KEYS 及返回值。246 条用例通过 Couchbase Server 7.6.2 对照。 | 补集合推导、DDL 和 MERGE。 |
 
 ## 待接入的 SQL 前端
 
@@ -157,7 +157,7 @@
 | Babelfish | 74 | T-SQL 词法与目录绑定、GO、TOP 百分比、版本化 OFFSET/FETCH、FOR 输出限制、执行计划、ROWVERSION 配置和写入语义 |
 | SAP IQ | 83 | 标识符、行限制、无符号整数、原生时间与大字段类型、精确数值、字节长度、dbspace、RLV、IQ UNIQUE、HG/CMP/WD 等索引及列绑定 |
 | Aurora DSQL | 194 | 标识符、字符串、CTE、查询绑定、异步索引、索引表达式和类型、提交阶段行锁、列存储模式和类型、序列与标识列 CACHE、外键绑定、约束维护和事务边界 |
-| Couchbase SQL++ | 198 | JSON 字符、标识符、参数、MISSING、对象、数组、字段与切片、集合谓词、单值投影、分页、集合路径、UNNEST、LET、GROUP AS、LETTING、INSERT 和 UPSERT |
+| Couchbase SQL++ | 246 | JSON 字符、标识符、参数、MISSING、对象、数组、字段与切片、集合谓词、单值投影、分页、集合路径、UNNEST、LET、GROUP AS、LETTING、文档 INSERT／UPSERT／UPDATE／DELETE 及更新迭代 |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -576,3 +576,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Couchbase SQL++ 接入 LET、分组键别名、GROUP AS 和 LETTING。变量按查询阶段进入作用域，IR 保留定义、引用和源码区间。校验重复声明、分组前后变量可见性、分组后的文档路径以及聚合位置。子查询保留多字段 JSON 结果数组。新增 42 条实库对照用例，共 10,731 条。 [LET](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/let.html) · [GROUP BY](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/groupby.html)
 
 - 2026-12-06 · Couchbase SQL++ 支持 INSERT 和 UPSERT 的 VALUES 与 SELECT 两种写入。校验确定的非字符串键、空键、重复键和无效选项。IR 保留 KEY、VALUE、OPTIONS 的源查询绑定，以及 RETURNING 的对象或单值投影。新增 40 条实库对照用例，共 10,771 条。桌面核心 CTest 也已通过此前的查询作用域版本。 [INSERT](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/insert.html) · [UPSERT](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/upsert.html)
+
+- 2026-12-06 · Couchbase SQL++ 支持 UPDATE、DELETE、USE PRIMARY KEYS、文档路径 SET 与 UNSET、元数据 expiration、嵌套 IN／WITHIN 迭代、位置变量和 WHEN。IR 保留每条操作的目标、值、迭代范围和绑定，LIMIT/OFFSET 只读外层变量。新增 48 条实库对照用例，共 10,819 条。 [UPDATE](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/update.html) · [DELETE](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/delete.html)

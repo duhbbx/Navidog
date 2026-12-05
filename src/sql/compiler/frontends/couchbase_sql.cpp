@@ -100,15 +100,20 @@ TableSource CouchbaseSqlParser::dialectRowSource() {
     requireScalar(expressionSource.expression);
     source.alias = alias(true);
   }
-  auto &detail = *source.couchbaseSource;
-  if (eat("USE")) {
-    if (detail.kind != CouchbaseSourceKind::Keyspace) fail("USE KEYS requires a named keyspace");
-    expect("KEYS");
-    detail.keys = expression();
-    requireScalar(detail.keys);
-  }
-  source.range = detail.origin = {begin, previous().range.end};
+  useKeys(source);
+  source.range = source.couchbaseSource->origin = {begin, previous().range.end};
   return source;
+}
+
+void CouchbaseSqlParser::useKeys(TableSource &source) {
+  if (!eat("USE")) return;
+  auto &detail = *source.couchbaseSource;
+  if (detail.kind != CouchbaseSourceKind::Keyspace) fail("USE KEYS requires a named keyspace");
+  detail.primaryKeysKeyword = eat("PRIMARY");
+  expect("KEYS");
+  detail.keys = expression();
+  requireScalar(detail.keys);
+  source.range.end = detail.origin.end = previous().range.end;
 }
 
 std::optional<TableSource> CouchbaseSqlParser::dialectLateralJoin() {
@@ -313,6 +318,8 @@ void CouchbaseSqlParser::pagination(SelectStatement &query) {
 
 std::optional<Statement> CouchbaseSqlParser::dialectStatement() {
   if (at("INSERT") || at("UPSERT")) return insertDocuments();
+  if (at("UPDATE")) return modifyDocuments(true);
+  if (at("DELETE")) return modifyDocuments(false);
   return {};
 }
 
@@ -396,8 +403,127 @@ Statement CouchbaseSqlParser::insertDocuments() {
   return statement;
 }
 
+ExprId CouchbaseSqlParser::updatePath() {
+  const auto name = namePart();
+  const auto path = postfix(node({ExprKind::Name, name.range, {}, {name}, {}}));
+  auto cursor = path;
+  while (true) {
+    checkStop(context_);
+    const auto &component = context_.ast.expression(cursor);
+    if (component.kind == ExprKind::Name) break;
+    if (component.kind == ExprKind::CouchbaseSlice) {
+      context_.report(DiagnosticCode::ExpectedToken, component.range,
+                      "Couchbase SQL++ update paths take a single index in brackets");
+      throw ParseFailure{};
+    }
+    cursor = component.operands.front();
+  }
+  return path;
+}
+
+ExprId CouchbaseSqlParser::expirationPath() {
+  const auto base = primary();
+  const auto &meta = context_.ast.expression(base);
+  if (meta.kind != ExprKind::Call || meta.operands.size() > 1)
+    fail("Couchbase SQL++ META takes at most one expression");
+  expect(".");
+  const auto field = namePart();
+  if (context_.ast.identifier(field.identifier) != "expiration") {
+    context_.report(DiagnosticCode::ExpectedToken, field.range,
+                    "only META().expiration can be assigned in Couchbase SQL++ UPDATE");
+    throw ParseFailure{};
+  }
+  const auto begin = meta.range.begin;
+  return node({ExprKind::CouchbaseField, {begin, field.range.end}, {}, {field}, {base}});
+}
+
+void CouchbaseSqlParser::documentUpdateFor(Statement &statement, CouchbaseUpdateTerm &term) {
+  do {
+    bool startsGroup = true;
+    do {
+      const auto first = namePart();
+      const bool namedPosition = eat(":");
+      const auto item = namedPosition ? namePart() : first;
+      const bool within = eat("WITHIN");
+      if (!within) expect("IN");
+      const auto input = expression();
+      requireScalar(input);
+      CouchbaseUpdateIterator iterator{statement.couchbaseBindings.size(), {}, input, within, startsGroup,
+                                       {first.range.begin, previous().range.end}};
+      syntaxNode();
+      statement.couchbaseBindings.push_back({CouchbaseBindingKind::IterationItem, item, input, item.range});
+      if (namedPosition) {
+        syntaxNode();
+        iterator.position = statement.couchbaseBindings.size();
+        statement.couchbaseBindings.push_back({CouchbaseBindingKind::IterationPosition, first, 0, first.range});
+      }
+      term.iterators.push_back(std::move(iterator));
+      startsGroup = false;
+    } while (eat(","));
+  } while (eat("FOR"));
+  if (eat("WHEN")) {
+    term.when = expression();
+    requireScalar(term.when);
+  }
+  expect("END");
+}
+
+void CouchbaseSqlParser::documentUpdateTerms(Statement &statement, bool set) {
+  do {
+    const auto begin = current().range.begin;
+    const bool meta = (nameToken() && asciiUpper(current().value) == "META") && at("(", 1);
+    if (!set && meta) fail("Couchbase SQL++ UNSET takes a document path");
+    const auto target = meta ? expirationPath() : updatePath();
+    ExprId value = 0;
+    if (set) {
+      expect("=");
+      value = expression();
+      requireScalar(value);
+    }
+    const auto kind = meta ? CouchbaseUpdateKind::SetExpiration : set ? CouchbaseUpdateKind::Set : CouchbaseUpdateKind::Unset;
+    CouchbaseUpdateTerm term{kind, target, value, {}, {}};
+    if (eat("FOR")) {
+      if (meta) fail("Couchbase SQL++ metadata assignment cannot have FOR");
+      documentUpdateFor(statement, term);
+    }
+    term.origin = {begin, previous().range.end};
+    syntaxNode();
+    statement.couchbaseUpdates.push_back(std::move(term));
+  } while (eat(","));
+}
+
+Statement CouchbaseSqlParser::modifyDocuments(bool update) {
+  Statement statement;
+  statement.kind = update ? StatementKind::Update : StatementKind::Delete;
+  if (update) {
+    expect("UPDATE");
+  } else {
+    expect("DELETE");
+    expect("FROM");
+  }
+  statement.target = keyspace(NameCompletionKind::Relation);
+  useKeys(*statement.target);
+  if (update) {
+    if (eat("SET")) documentUpdateTerms(statement, true);
+    if (eat("UNSET")) documentUpdateTerms(statement, false);
+    if (statement.couchbaseUpdates.empty()) fail("Couchbase SQL++ UPDATE requires SET or UNSET");
+    if (at("SET") || at("UNSET")) fail("Couchbase SQL++ UPDATE accepts SET followed by UNSET");
+  }
+  if (eat("WHERE")) {
+    statement.where = expression();
+    requireScalar(statement.where);
+  }
+  pagination(statement);
+  if (update && statement.limit.offset) fail("Couchbase SQL++ UPDATE does not accept OFFSET");
+  if (at("ORDER")) fail("Couchbase SQL++ document writes do not accept ORDER BY");
+  returningDocuments(statement);
+  return statement;
+}
+
 void CouchbaseSqlParser::validateDialectStatement(const Statement &statement) {
-  if (statement.couchbaseInsert) return;
+  if (statement.target && statement.target->couchbaseSource &&
+      (statement.couchbaseInsert || !statement.couchbaseUpdates.empty() || statement.kind == StatementKind::Delete))
+    return;
   if (statement.kind == StatementKind::Select && !statement.valuesQuery && statement.tableQuery == TableQuerySyntax::None) {
     for (const auto &relation : statement.relations)
       if (relation.join == JoinKind::Cross && !relation.comma) {

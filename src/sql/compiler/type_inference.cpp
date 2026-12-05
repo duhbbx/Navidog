@@ -2102,7 +2102,8 @@ class Inference {
         type.flavor = "json-array";
         type.arrayDimensions = 1;
         type.nullability = Nullability::NotNull;
-      } else {
+      } else if (declaration.kind != CouchbaseBindingKind::IterationItem &&
+                 declaration.kind != CouchbaseBindingKind::IterationPosition) {
         type = expression(binding.scope, declaration.value, depth + 1);
       }
     }

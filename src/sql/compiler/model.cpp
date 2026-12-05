@@ -1916,6 +1916,7 @@ public:
         source.expression = ids.at(written.expression);
         source.keys = ids.at(written.keys);
         source.flatten = written.flatten;
+        source.primaryKeysKeyword = written.primaryKeysKeyword;
         source.origin = written.origin;
       }
       out.inheritance = t.inheritance;
@@ -3569,6 +3570,13 @@ public:
       lowerAssignments(in.assignments, out.assignments);
       m.mergeClauses.push_back(std::move(out));
     }
+    m.couchbaseUpdates = s.couchbaseUpdates;
+    for (auto &term : m.couchbaseUpdates) {
+      term.target = ids.at(term.target);
+      term.value = ids.at(term.value);
+      term.when = ids.at(term.when);
+      for (auto &iterator : term.iterators) iterator.input = ids.at(iterator.input);
+    }
     if (s.couchbaseInsert) {
       m.couchbaseInsert = *s.couchbaseInsert;
       auto &insert = *m.couchbaseInsert;
@@ -4409,6 +4417,8 @@ public:
       for (auto e : row)
         bind(m, e, {}, false, ctes, outer, pendingQueries,
              std::make_shared<const Shape>());
+    if (!m.couchbaseUpdates.empty())
+      bindCouchbaseUpdates(m, targetVisible, ctes, outer, pendingQueries, targetShape);
     if (m.couchbaseInsert && m.couchbaseInsert->key)
       bindCouchbaseInsertSource(m, ctes, outer, pendingQueries);
     std::optional<std::size_t> excludedTable;
@@ -4517,6 +4527,9 @@ public:
     for (auto e : m.oracleBulkSelectInto)
       bind(m, e, {}, false, ctes, outer, pendingQueries,
            std::make_shared<const Shape>(), 1, false, false, false, false, false, true);
+    // SQL++ LIMIT and OFFSET can read enclosing bindings, but not
+    // declarations of the query whose rows they are bounding.
+    if (!m.couchbaseBindings.empty()) couchbaseLocalNames.erase(m.id);
     const Frames noPaginationOuter;
     const auto &paginationOuter = c.dialect == Dialect::SQLite || c.dialect == Dialect::Oracle
         ? noPaginationOuter : outer;
@@ -5137,7 +5150,6 @@ public:
         }))
       (void)output(m, true);
     validateMariaDbSequenceOptions(c, m);
-    if (!m.couchbaseBindings.empty()) couchbaseLocalNames.erase(m.id);
     c.model.queries[id - 1] = std::move(m);
     bindingOrder.push_back(id);
     return id;
@@ -5700,6 +5712,11 @@ private:
     }
     if (s.target && s.target->couchbaseSource)
       work.push_back(s.target->couchbaseSource->keys);
+    for (const auto &term : s.couchbaseUpdates) {
+      work.push_back(term.target);
+      work.push_back(term.value);
+      work.push_back(term.when);
+    }
     for (const auto &p : s.projections) {
       work.push_back(p.expression);
       for (const auto &replacement : p.replacements) work.push_back(replacement.expression);
@@ -9272,6 +9289,32 @@ private:
         return couchbaseSourceAlias(frame.query->tables[index]) == name;
       });
     });
+  }
+  void bindCouchbaseUpdates(ModelSelect &m, const Visible &visible, const Ctes &ctes,
+                            const Frames &outer, PendingExpressions &pending,
+                            const std::shared_ptr<const Shape> &shape) {
+    const auto publish = [&](std::size_t index) {
+      const auto &binding = m.couchbaseBindings[index];
+      auto &locals = couchbaseLocalNames[m.id];
+      const bool shadowsTarget = m.targetTable && couchbaseSourceAlias(m.tables[*m.targetTable]) == binding.name;
+      if (shadowsTarget || couchbaseOuterName(outer, binding.name) || !locals.emplace(binding.name, index).second)
+        c.report(DiagnosticCode::DuplicateAlias, binding.origin,
+                 "Couchbase SQL++ iterator name is already in scope: " + binding.name);
+    };
+    const auto bindInDocument = [&](ExprId expression) {
+      bind(m, expression, visible, false, ctes, outer, pending, shape);
+    };
+    for (const auto &term : m.couchbaseUpdates) {
+      for (const auto &iterator : term.iterators) {
+        bindInDocument(iterator.input);
+        publish(iterator.item);
+        if (iterator.position) publish(*iterator.position);
+      }
+      bindInDocument(term.target);
+      bindInDocument(term.value);
+      bindInDocument(term.when);
+      if (!term.iterators.empty()) couchbaseLocalNames.erase(m.id);
+    }
   }
   void bindCouchbaseDeclarations(ModelSelect &m, const Visible &visible, const Ctes &ctes,
                                  const Frames &outer, PendingExpressions &pending,

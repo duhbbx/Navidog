@@ -150,6 +150,7 @@ private:
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
   TableSource keyspace(NameCompletionKind);
+  void useKeys(TableSource &);
   std::optional<TableSource> dialectLateralJoin() override;
   bool fullJoin() const override { return false; }
   bool nullOrdering() const override { return true; }
@@ -166,6 +167,11 @@ private:
   void bindings(SelectStatement &, CouchbaseBindingKind);
   std::optional<Statement> dialectStatement() override;
   Statement insertDocuments();
+  Statement modifyDocuments(bool update);
+  void documentUpdateTerms(Statement &, bool set);
+  void documentUpdateFor(Statement &, CouchbaseUpdateTerm &);
+  ExprId updatePath();
+  ExprId expirationPath();
   void returningDocuments(Statement &);
   std::optional<CouchbaseProjectionMode> projectionMode();
   void pagination(SelectStatement &) override;

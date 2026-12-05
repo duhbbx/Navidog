@@ -1989,6 +1989,7 @@ void couchbaseSourceJson(std::ostream &out, const std::optional<BasicCouchbaseSo
   }
   if (source->expression) out << ",\"expression\":" << source->expression;
   if (source->keys) out << ",\"useKeys\":" << source->keys;
+  if (source->primaryKeysKeyword) out << ",\"primaryKeysKeyword\":true";
   if (source->flatten) out << ",\"flatten\":true";
   out << ",\"range\":";
   range(out, source->origin);
@@ -1999,7 +2000,7 @@ template<class Name, class WriteName>
 void couchbaseBindingsJson(std::ostream &out, const std::vector<BasicCouchbaseBinding<Name>> &bindings,
                            WriteName writeName) {
   if (bindings.empty()) return;
-  constexpr const char *kinds[]{"let", "groupKey", "groupRows", "letting"};
+  constexpr const char *kinds[]{"let", "groupKey", "groupRows", "letting", "iterationItem", "iterationPosition"};
   out << ",\"couchbaseBindings\":[";
   bool first = true;
   for (const auto &binding : bindings) {
@@ -2010,6 +2011,40 @@ void couchbaseBindingsJson(std::ostream &out, const std::vector<BasicCouchbaseBi
     if (binding.value) out << ",\"value\":" << binding.value;
     out << ",\"range\":";
     range(out, binding.origin);
+    out << '}';
+  }
+  out << ']';
+}
+
+void couchbaseUpdateJson(std::ostream &out, const std::vector<CouchbaseUpdateTerm> &terms) {
+  if (terms.empty()) return;
+  constexpr const char *kinds[]{"set", "unset", "setExpiration"};
+  out << ",\"couchbaseUpdates\":[";
+  bool first = true;
+  for (const auto &term : terms) {
+    if (!first) out << ',';
+    first = false;
+    out << "{\"kind\":" << json(kinds[static_cast<std::size_t>(term.kind)]) << ",\"target\":" << term.target;
+    if (term.value) out << ",\"value\":" << term.value;
+    if (term.when) out << ",\"when\":" << term.when;
+    if (!term.iterators.empty()) {
+      out << ",\"iterators\":[";
+      bool firstIterator = true;
+      for (const auto &iterator : term.iterators) {
+        if (!firstIterator) out << ',';
+        firstIterator = false;
+        out << "{\"item\":" << iterator.item << ",\"input\":" << iterator.input;
+        if (iterator.position) out << ",\"position\":" << *iterator.position;
+        if (iterator.within) out << ",\"within\":true";
+        if (iterator.startsGroup) out << ",\"startsGroup\":true";
+        out << ",\"range\":";
+        range(out, iterator.origin);
+        out << '}';
+      }
+      out << ']';
+    }
+    out << ",\"range\":";
+    range(out, term.origin);
     out << '}';
   }
   out << ']';
@@ -3505,6 +3540,7 @@ void sqlAnywhereJson(std::ostream &out, const Compilation &c, const StatementTyp
 }
 void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   if (s.couchbaseInsert) couchbaseInsertJson(out, *s.couchbaseInsert);
+  couchbaseUpdateJson(out, s.couchbaseUpdates);
   couchbaseProjectionJson(out, s.couchbaseReturning, "couchbaseReturning");
   if (s.firebirdUpsert) {
     out << ",\"firebirdUpsert\":{\"matching\":";
@@ -3645,6 +3681,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
 }
 void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) {
   if (m.couchbaseInsert) couchbaseInsertJson(out, *m.couchbaseInsert);
+  couchbaseUpdateJson(out, m.couchbaseUpdates);
   couchbaseProjectionJson(out, m.couchbaseReturning, "couchbaseReturning");
   if (m.firebirdUpsert) {
     out << ",\"firebirdUpsert\":{\"matching\":";

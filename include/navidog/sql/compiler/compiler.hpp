@@ -979,7 +979,7 @@ template<class Name> struct BasicCouchbaseSource {
   CouchbaseSourceKind kind = CouchbaseSourceKind::Keyspace;
   std::optional<Name> nameSpace;
   ExprId expression = 0, keys = 0;
-  bool flatten = false;
+  bool flatten = false, primaryKeysKeyword = false;
   SourceRange origin;
 };
 
@@ -1069,7 +1069,22 @@ struct CouchbaseInsert {
   bool upsert = false, primaryKeyword = false, valuesRolesWritten = false, valuesOptionsWritten = false;
   SourceRange origin;
 };
-enum class CouchbaseBindingKind : std::uint8_t { Let, GroupKey, GroupRows, Letting };
+enum class CouchbaseUpdateKind : std::uint8_t { Set, Unset, SetExpiration };
+struct CouchbaseUpdateIterator {
+  std::size_t item;
+  std::optional<std::size_t> position;
+  ExprId input;
+  bool within, startsGroup;
+  SourceRange origin;
+};
+struct CouchbaseUpdateTerm {
+  CouchbaseUpdateKind kind;
+  ExprId target, value = 0;
+  SourceRange origin;
+  std::vector<CouchbaseUpdateIterator> iterators;
+  ExprId when = 0;
+};
+enum class CouchbaseBindingKind : std::uint8_t { Let, GroupKey, GroupRows, Letting, IterationItem, IterationPosition };
 template<class Name>
 struct BasicCouchbaseBinding {
   CouchbaseBindingKind kind;
@@ -4922,6 +4937,7 @@ struct Statement {
   SourceRange range;
   std::optional<CouchbaseProjectionMode> couchbaseProjection;
   std::vector<BasicCouchbaseBinding<NamePart>> couchbaseBindings;
+  std::vector<CouchbaseUpdateTerm> couchbaseUpdates;
   std::optional<CouchbaseInsert> couchbaseInsert;
   std::optional<CouchbaseProjectionMode> couchbaseReturning;
   bool distinct = false;
@@ -5770,6 +5786,7 @@ struct ModelStatement {
   NameResolutionContext context;
   std::optional<CouchbaseProjectionMode> couchbaseProjection;
   std::vector<BasicCouchbaseBinding<std::string>> couchbaseBindings;
+  std::vector<CouchbaseUpdateTerm> couchbaseUpdates;
   std::optional<CouchbaseInsert> couchbaseInsert;
   std::optional<CouchbaseProjectionMode> couchbaseReturning;
   bool distinct = false;
