@@ -114,8 +114,9 @@ case cubrid-serial-counted-function valid <<SQL
 CREATE SERIAL seq_start START WITH 101 INCREMENT BY 2;
 SELECT SERIAL_CURRENT_VALUE(seq_start), SERIAL_NEXT_VALUE(seq_start, 5);
 SQL
-case cubrid-serial-counted-function-expects-count syntax-error ExpectedToken <<SQL
-SELECT SERIAL_NEXT_VALUE(seq_start);
+case cubrid-serial-counted-function-defaults-to-one valid <<SQL
+CREATE SERIAL seq_default_count;
+SELECT SERIAL_NEXT_VALUE(seq_default_count);
 SQL
 case cubrid-serial-current-function-disallows-count syntax-error ExpectedToken <<SQL
 SELECT SERIAL_CURRENT_VALUE(seq_start, 5);
@@ -124,7 +125,7 @@ case cubrid-serial-signed-large-bounds valid <<SQL
 CREATE SERIAL seq_small MINVALUE -1000000000000000000000000000000000000
   MAXVALUE 10000000000000000000000000000000000000 START WITH -10 INCREMENT BY -2;
 SQL
-case cubrid-serial-rejects-oversized-bound semantic-error InvalidQueryShape <<SQL
+case cubrid-serial-accepts-38-digit-bound valid <<SQL
 CREATE SERIAL seq_wide MAXVALUE 10000000000000000000000000000000000001;
 SQL
 case cubrid-serial-rejects-zero-increment semantic-error InvalidQueryShape <<SQL
@@ -190,6 +191,6 @@ SQL
 case cubrid-limit-fromless-query-semantic-error semantic-error InvalidQueryShape <<SQL
 SELECT 1 LIMIT 1;
 SQL
-case cubrid-quoted-identifier-dot-invalid syntax-error LexicalError <<SQL
+case cubrid-quoted-attribute-with-dot-missing semantic-error UnknownColumn catalog=cubrid_inventory <<SQL
 SELECT "name.with.dot" FROM stock;
 SQL

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <iterator>
 
 namespace navidog::sql::compiler {
@@ -59,6 +60,43 @@ bool less(DecimalInteger a, DecimalInteger b) {
   return a.digits.size() == b.digits.size() ? a.digits < b.digits : a.digits.size() < b.digits.size();
 }
 
+std::string boundDifference(DecimalInteger minimum, DecimalInteger maximum) {
+  const auto width = std::max(minimum.digits.size(), maximum.digits.size());
+  const auto digit = [](DecimalInteger n, std::size_t position) {
+    if (position >= n.digits.size()) return 0;
+    const auto d = n.digits[n.digits.size() - position - 1] - '0';
+    return n.negative ? -d : d;
+  };
+  std::string digits(width + 1, '0');
+  int carry = 0;
+  for (std::size_t i = 0; i < digits.size(); ++i) {
+    auto value = digit(maximum, i) - digit(minimum, i) + carry;
+    carry = value < 0 ? -1 : value / 10;
+    if (value < 0) value += 10;
+    digits[width - i] = static_cast<char>('0' + value % 10);
+  }
+  return digits;
+}
+
+std::string cachedRange(DecimalInteger count, DecimalInteger increment) {
+  std::uint64_t factor = 0;
+  std::from_chars(count.digits.data(), count.digits.data() + count.digits.size(), factor);
+  std::string digits;
+  digits.reserve(increment.digits.size() + count.digits.size());
+  std::uint64_t carry = 0;
+  for (auto it = increment.digits.rbegin(); it != increment.digits.rend(); ++it) {
+    const auto value = (*it - '0') * factor + carry;
+    digits.push_back(static_cast<char>('0' + value % 10));
+    carry = value / 10;
+  }
+  while (carry) {
+    digits.push_back(static_cast<char>('0' + carry % 10));
+    carry /= 10;
+  }
+  std::reverse(digits.begin(), digits.end());
+  return digits;
+}
+
 void validateSerialDeclaration(Compilation &c, const ModelStatement &statement, const ScriptContext &catalog) {
   const auto &ddl = *statement.ddl;
   const auto known = catalog.cubridSerialPresence(statement.context, ddl.name);
@@ -74,44 +112,56 @@ void validateSerialDeclaration(Compilation &c, const ModelStatement &statement, 
     const auto index = static_cast<std::size_t>(option);
     if (index < values.size()) values[index] = expression;
   }
-  constexpr DecimalInteger smallest{"1000000000000000000000000000000000000", true};
-  constexpr DecimalInteger largest{"10000000000000000000000000000000000000", false};
   constexpr DecimalInteger cacheLimit{"2147483647", false};
+  bool invalidLiteral = false;
   for (std::size_t index = 0; index < values.size(); ++index) {
     if (!values[index]) continue;
     const auto value = valueOf(statement, values[index]);
     if (!value) continue;
     const auto option = static_cast<Option>(index);
-    bool valid = false;
-    if (option == Option::Increment) {
-      valid = value->digits != "0" && less({value->digits, false}, largest);
-    } else if (option == Option::Cache) {
-      valid = !value->negative && !less(cacheLimit, *value);
-    } else if (option == Option::Maximum) {
-      valid = less(smallest, *value) && !less(largest, *value);
-    } else {
-      valid = !less(*value, smallest) && less(*value, largest);
-    }
-    if (!valid)
+    const bool valid = option == Option::Cache ? !less(cacheLimit, *value) :
+        value->digits.size() <= 38 && (option != Option::Increment || value->digits != "0");
+    if (!valid) {
       report(statement.expressions.at(values[index]).origin, "CUBRID SERIAL option is outside its numeric range");
+      invalidLiteral = true;
+    }
   }
-  const auto start = valueOf(statement, values[static_cast<std::size_t>(Option::Start)]);
-  const auto minimum = valueOf(statement, values[static_cast<std::size_t>(Option::Minimum)]);
-  const auto maximum = valueOf(statement, values[static_cast<std::size_t>(Option::Maximum)]);
-  if (minimum && maximum && !less(*minimum, *maximum))
-    report(*ddl.cubridSerial, "CUBRID SERIAL MINVALUE must be smaller than MAXVALUE");
+  if (invalidLiteral) return;
+  auto start = valueOf(statement, values[static_cast<std::size_t>(Option::Start)]);
+  auto increment = valueOf(statement, values[static_cast<std::size_t>(Option::Increment)]);
+  auto minimum = valueOf(statement, values[static_cast<std::size_t>(Option::Minimum)]);
+  auto maximum = valueOf(statement, values[static_cast<std::size_t>(Option::Maximum)]);
+  const auto cache = valueOf(statement, values[static_cast<std::size_t>(Option::Cache)]);
+  constexpr std::string_view extreme = "99999999999999999999999999999999999999";
+  if (statement.kind == StatementKind::Create) {
+    if (!increment) increment = DecimalInteger{"1"};
+    if (!minimum)
+      minimum = increment->negative ? DecimalInteger{extreme, true} : start.value_or(DecimalInteger{"1"});
+    if (!maximum)
+      maximum = increment->negative ? start.value_or(DecimalInteger{"1", true}) : DecimalInteger{extreme};
+  }
+  if (minimum && maximum) {
+    if (!less(*minimum, *maximum)) {
+      report(*ddl.cubridSerial, "CUBRID SERIAL MINVALUE must be smaller than MAXVALUE");
+    } else if (increment) {
+      const auto width = boundDifference(*minimum, *maximum);
+      if (less(normalizedInteger(width), {increment->digits, false}))
+        report(*ddl.cubridSerial,
+               "CUBRID SERIAL increment exceeds the distance between its bounds");
+      if (cache) {
+        const auto cached = cachedRange(*cache, *increment);
+        if (normalizedInteger(cached).digits.size() > 38 || less(normalizedInteger(width), normalizedInteger(cached)))
+          report(statement.expressions.at(values[static_cast<std::size_t>(Option::Cache)]).origin,
+                 "CUBRID SERIAL cache spans more than the serial bounds permit");
+      }
+    }
+  }
   if (start && ((minimum && less(*start, *minimum)) || (maximum && less(*maximum, *start))))
     report(statement.expressions.at(values[0]).origin, "CUBRID SERIAL initial value is outside its bounds");
 }
 
-bool rowCounter(const ModelExpression &node) {
-  if (node.kind != ExprKind::Call || node.name.size() != 1) return false;
-  const auto name = asciiUpper(node.name.front());
-  return name == "ROWNUM" || name == "INST_NUM";
-}
-
-bool filterUsesRowCounter(Compilation &c, const ModelStatement &query) {
-  std::vector<ExprId> pending{query.where};
+template<class Predicate>
+bool containsExpression(Compilation &c, const ModelStatement &query, std::vector<ExprId> pending, Predicate predicate) {
   std::vector<bool> seen(query.expressions.size());
   while (!pending.empty()) {
     checkStop(c);
@@ -120,16 +170,36 @@ bool filterUsesRowCounter(Compilation &c, const ModelStatement &query) {
     if (!id || seen.at(id)) continue;
     seen[id] = true;
     const auto &expression = query.expressions.at(id);
-    if (rowCounter(expression)) return true;
+    if (predicate(expression)) return true;
     pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());
   }
   return false;
 }
+
+bool usesRowCounter(Compilation &c, const ModelStatement &query, ExprId root,
+                    std::string_view name, std::string_view alternative = {}) {
+  return root && containsExpression(c, query, {root}, [&](const ModelExpression &expression) {
+    if (expression.kind != ExprKind::Call || expression.name.size() != 1) return false;
+    const auto function = asciiUpper(expression.name.front());
+    return function == name || function == alternative;
+  });
+}
 } // namespace
 
 void CubridParser::validateDialectStatement(const Statement &statement) {
-  if (statement.ddl && statement.ddl->object == ObjectKind::Sequence && !statement.ddl->cubridSerial)
+  if (!statement.ddl) return;
+  const auto &ddl = *statement.ddl;
+  if (ddl.object == ObjectKind::Sequence && !ddl.cubridSerial)
     fail("CUBRID uses SERIAL for sequence objects", DiagnosticCode::UnsupportedSyntax);
+  if (statement.kind != StatementKind::Create) return;
+  const auto validate = [&](const NamePart &part, std::string_view disallowed) {
+    if (context_.ast.identifier(part.identifier).find_first_of(disallowed) == std::string_view::npos) return;
+    context_.report(DiagnosticCode::InvalidQueryShape, part.range,
+                    "CUBRID identifier contains punctuation unavailable in this declaration");
+    throw ParseFailure{};
+  };
+  for (const auto &part : ddl.name) validate(part, ".[]");
+  for (const auto &column : ddl.definitions) validate(column.name, "[]");
 }
 
 std::optional<Statement> CubridParser::dialectStatement() {
@@ -147,14 +217,18 @@ std::optional<Statement> CubridParser::dialectStatement() {
   }
   ddl.name = referencedName(NameCompletionKind::Sequence);
   if (ddl.name.size() > 2) fail("CUBRID SERIAL accepts at most one schema qualifier");
-  if (result.kind != StatementKind::Drop) serialOptions(ddl);
+  if (result.kind != StatementKind::Drop) serialOptions(ddl, result.kind == StatementKind::Alter);
   ddl.cubridSerial = SourceRange{start, previous().range.end};
   return result;
 }
 
-void CubridParser::serialOptions(DdlSyntax &ddl) {
+void CubridParser::serialOptions(DdlSyntax &ddl, bool alter) {
+  if (alter && eat("OWNER")) {
+    expect("TO");
+    ddl.cubridSerialOwner = namePart();
+  }
   std::array<bool, 6> seen{};
-  while (true) {
+  while (!ddl.cubridSerialOwner) {
     if (completionNameAhead()) {
       auto &choices = nameCompletionProbe_->keywords;
       for (const auto &option : serialOptionSpecs)
@@ -162,6 +236,7 @@ void CubridParser::serialOptions(DdlSyntax &ddl) {
           choices.emplace_back(option.option == Option::Start ? "START WITH" :
               option.option == Option::Increment ? "INCREMENT BY" : std::string(option.keyword));
       choices.emplace_back("COMMENT");
+      if (alter && ddl.sequenceOptions.empty()) choices.emplace_back("OWNER TO");
     }
     const auto option = std::find_if(std::begin(serialOptionSpecs),
         std::end(serialOptionSpecs), [&](const auto &entry) { return at(entry.keyword); });
@@ -172,7 +247,8 @@ void CubridParser::serialOptions(DdlSyntax &ddl) {
     used = true;
     if (option->option == Option::Start) expect("WITH");
     if (option->option == Option::Increment) expect("BY");
-    ddl.sequenceOptions.push_back({option->option, option->value ? sequenceIntegerLiteral(true) : 0});
+    ddl.sequenceOptions.push_back({option->option,
+        option->value ? sequenceIntegerLiteral(option->option != Option::Cache) : 0});
   }
   if (eat("COMMENT")) {
     if (current().kind != TokenKind::String) fail("CUBRID SERIAL COMMENT requires a string");
@@ -186,24 +262,121 @@ void CubridParser::selectBeforeQuantifier(SelectStatement &query) {
 
 bool CubridParser::customAliasBoundary() const { return at("USING") && at("INDEX", 1); }
 
-void CubridParser::beforeSelectOrder(SelectStatement &query) {
+void CubridParser::selectAfterBody(SelectStatement &query) { indexHints(query); }
+
+void CubridParser::indexHints(Statement &query) {
   if (!eat("USING")) return;
   auto &hints = query.cubridIndexHints.emplace();
   hints.origin.begin = previous().range.begin;
   expect("INDEX");
   if (eat("NONE")) {
-    hints.mode = BasicCubridIndexHints<QualifiedName>::Mode::None;
-  } else {
-    do {
-      if (hints.indexes.size() >= context_.options.limits.columnsPerQuery)
-        fail("CUBRID index hint count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
-      hints.indexes.push_back(qualifiedName());
-    } while (eat(","));
+    hints.mode = CubridIndexMode::None;
+    hints.origin.end = previous().range.end;
+    return;
   }
+  if (eat("ALL")) {
+    expect("EXCEPT");
+    hints.mode = CubridIndexMode::AllExcept;
+  }
+  do {
+    if (hints.indexes.size() >= context_.options.limits.columnsPerQuery)
+      fail("CUBRID index hint count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
+    BasicCubridIndexHint<QualifiedName> hint;
+    hint.origin.begin = current().range.begin;
+    if (at(".", 1) && at("NONE", 2)) {
+      hint.name.push_back(namePart());
+      expect(".");
+      expect("NONE");
+      hint.disposition = CubridIndexDisposition::NoTableIndex;
+    } else {
+      hint.name = qualifiedName();
+      if (hint.name.size() > 2) fail("CUBRID index hint accepts at most one table qualifier");
+      if (eat("(")) {
+        if (eat("+")) hint.disposition = CubridIndexDisposition::Force;
+        else {
+          expect("-");
+          hint.disposition = CubridIndexDisposition::Ignore;
+        }
+        expect(")");
+      }
+    }
+    if (eat("KEYLIMIT")) {
+      if (hints.mode == CubridIndexMode::AllExcept) fail("CUBRID ALL EXCEPT does not accept KEYLIMIT");
+      hint.keyLimit.count = limitExpression();
+      hint.keyLimit.syntax = LimitSyntax::LimitOffset;
+      // The comma can also start the next index hint.
+      if (at(",") && (tokens_[cursor_ + 1].kind == TokenKind::Number ||
+                      tokens_[cursor_ + 1].kind == TokenKind::Parameter || at("(", 1))) {
+        take();
+        hint.keyLimit.offset = hint.keyLimit.count;
+        hint.keyLimit.count = limitExpression();
+        hint.keyLimit.syntax = LimitSyntax::CommaLimit;
+      }
+    }
+    hint.origin.end = previous().range.end;
+    hints.indexes.push_back(std::move(hint));
+  } while (eat(","));
   hints.origin.end = previous().range.end;
 }
 
-void CubridParser::pagination(SelectStatement &query) { limitOffset(query, true, false); }
+ExprId CubridParser::limitExpression(int precedence, std::size_t nesting) {
+  if (depth_ + nesting >= context_.options.limits.nesting)
+    fail("CUBRID limit expression nesting exceeds the analysis limit", DiagnosticCode::ResourceLimit);
+  const auto begin = current().range.begin;
+  ExprId left;
+  if (eat("(")) {
+    left = limitExpression(0, nesting + 1);
+    expect(")");
+  } else {
+    if (nameToken()) fail("CUBRID SQL limits cannot reference column names", DiagnosticCode::InvalidQueryShape);
+    left = limitValue();
+  }
+  while (true) {
+    const auto next = at("+") || at("-") ? 1 : at("*") || at("/") ? 2 : 0;
+    if (!next || next < precedence) break;
+    const auto operation = take();
+    const auto right = limitExpression(next + 1, nesting + 1);
+    left = node({ExprKind::Binary, {begin, previous().range.end}, operation.value, {}, {left, right}});
+  }
+  return left;
+}
+
+void CubridParser::limitClause(RowLimit &limit, bool allowOffset) {
+  if (!eat("LIMIT")) return;
+  limit.count = limitExpression();
+  limit.syntax = LimitSyntax::LimitOffset;
+  if (!allowOffset) return;
+  if (eat(",")) {
+    limit.offset = limit.count;
+    limit.count = limitExpression();
+    limit.syntax = LimitSyntax::CommaLimit;
+  } else if (eat("OFFSET")) {
+    limit.offset = limitExpression();
+  }
+}
+
+void CubridParser::orderFilter(Statement &statement) {
+  if (statement.orderBy.empty() || !at("FOR") || at("UPDATE", 1)) return;
+  expect("FOR");
+  statement.cubridOrderFilter = expression();
+  requireScalar(statement.cubridOrderFilter);
+}
+
+void CubridParser::queryTail(SelectStatement &query) {
+  orderFilter(query);
+  limitClause(query.limit, true);
+  lockingRead(query);
+}
+
+void CubridParser::writeStatementTail(Statement &statement) {
+  if (statement.kind != StatementKind::Update && statement.kind != StatementKind::Delete) return;
+  indexHints(statement);
+  if (statement.kind == StatementKind::Update) {
+    orderBy(statement);
+    orderFilter(statement);
+  }
+  limitClause(statement.limit, false);
+}
 
 void CubridParser::lockingRead(SelectStatement &query) {
   if (!eat("FOR")) return;
@@ -228,8 +401,12 @@ ExprId CubridParser::specializedValue() {
     return node({ExprKind::Call, token.range, "KEYWORD", {{context_.ast.intern("ROWNUM"), false, token.range}}, {}});
   }
   const auto member = [&](std::size_t position) -> std::string_view {
-    if (at("NEXT_VALUE", position) || at("NEXTVAL", position)) return "NEXT";
-    if (at("CURRENT_VALUE", position) || at("CURRVAL", position)) return "CURRENT";
+    if (cursor_ + position >= tokens_.size()) return {};
+    const auto &token = tokens_[cursor_ + position];
+    if (token.kind != TokenKind::Word && token.kind != TokenKind::Identifier) return {};
+    const auto keyword = asciiUpper(token.value);
+    if (keyword == "NEXT_VALUE" || keyword == "NEXTVAL") return "NEXT";
+    if (keyword == "CURRENT_VALUE" || keyword == "CURRVAL") return "CURRENT";
     return {};
   };
   const auto function = at("(", 1) && (at("SERIAL_NEXT_VALUE") || at("SERIAL_CURRENT_VALUE"));
@@ -241,8 +418,7 @@ ExprId CubridParser::specializedValue() {
     take();
     expect("(");
     name = referencedName(NameCompletionKind::Sequence);
-    if (operation == "NEXT") {
-      expect(",");
+    if (operation == "NEXT" && eat(",")) {
       args.push_back(expression());
       requireScalar(args.back());
     }
@@ -273,12 +449,54 @@ void validateCubrid(Compilation &c, QueryId root, const ScriptContext &catalog) 
   for (std::size_t i = root - 1; i < c.model.queries.size(); ++i) {
     checkStop(c);
     const auto &query = c.model.at(i);
+    std::vector<ExprId> limitExpressions;
+    if (query.limit) limitExpressions.push_back(query.limit);
+    if (query.offset) limitExpressions.push_back(query.offset);
+    if (query.cubridIndexHints) {
+      const auto &hints = *query.cubridIndexHints;
+      for (const auto &hint : hints.indexes) {
+        checkStop(c);
+        if (hints.mode == CubridIndexMode::AllExcept &&
+            (hint.disposition == CubridIndexDisposition::Force || hint.disposition == CubridIndexDisposition::Ignore))
+          c.report(DiagnosticCode::InvalidQueryShape, hint.origin,
+                   "CUBRID ALL EXCEPT cannot force or ignore an individual index");
+        if (hint.keyLimit.count && (hint.disposition == CubridIndexDisposition::NoTableIndex ||
+            (hint.disposition == CubridIndexDisposition::Ignore && !hint.keyLimit.offset)))
+          c.report(DiagnosticCode::InvalidQueryShape, hint.origin, "CUBRID KEYLIMIT is unavailable for this index hint");
+        if (hint.keyLimit.count) limitExpressions.push_back(hint.keyLimit.count);
+        if (hint.keyLimit.offset) limitExpressions.push_back(hint.keyLimit.offset);
+      }
+    }
+    if (!limitExpressions.empty())
+      containsExpression(c, query, std::move(limitExpressions), [&](const ModelExpression &expression) {
+        if (expression.kind == ExprKind::Binary && expression.value == "/" &&
+            expression.operands.size() == 2) {
+          const auto divisor = expression.operands[1];
+          if (const auto number = valueOf(query, divisor); number && number->digits == "0")
+            c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(divisor).origin,
+                     "CUBRID LIMIT or KEYLIMIT divides by zero");
+        }
+        return false;
+      });
     if (query.limit && query.kind == StatementKind::Select && !query.setOperation && query.tables.empty())
       c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(query.limit).origin,
                "CUBRID LIMIT requires a table source");
-    if (query.limit && query.where && filterUsesRowCounter(c, query))
+    if (query.limit && usesRowCounter(c, query, query.where, "ROWNUM", "INST_NUM"))
       c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(query.where).origin,
                "CUBRID LIMIT conflicts with ROWNUM or INST_NUM in WHERE");
+    if (query.limit && usesRowCounter(c, query, query.having, "GROUPBY_NUM"))
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(query.having).origin,
+               "CUBRID LIMIT conflicts with GROUPBY_NUM in HAVING");
+    if (query.cubridOrderFilter) {
+      const auto &filter = query.expressions.at(query.cubridOrderFilter);
+      if (containsExpression(c, query, {query.cubridOrderFilter}, [](const auto &node) { return node.query != 0; }))
+        c.report(DiagnosticCode::InvalidQueryShape, filter.origin,
+                 "CUBRID ORDER BY FOR cannot contain a subquery");
+      if (query.limit && (query.kind != StatementKind::Update || !query.where) &&
+          usesRowCounter(c, query, query.cubridOrderFilter, "ORDERBY_NUM"))
+        c.report(DiagnosticCode::InvalidQueryShape, filter.origin,
+                 "CUBRID LIMIT conflicts with ORDERBY_NUM in ORDER BY FOR");
+    }
     if (!query.rowLocks.empty()) {
       const auto features = inspectQueryFeatures(query, c.dialect, c.options.limits.nodes, c.options.shouldStop);
       if (i != root - 1 || query.distinct || !query.groupBy.empty() || !query.groupingSets.empty() ||
@@ -288,6 +506,12 @@ void validateCubrid(Compilation &c, QueryId root, const ScriptContext &catalog) 
     }
     for (const auto &expression : query.expressions) {
       if (expression.kind != ExprKind::SequenceValue) continue;
+      if (!expression.operands.empty()) {
+        const auto count = expression.operands.front();
+        if (const auto number = valueOf(query, count); number && (number->negative || number->digits == "0"))
+          c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(count).origin,
+                   "CUBRID SERIAL_NEXT_VALUE requires a positive count");
+      }
       if (catalog.cubridSerialPresence(query.context, expression.name) == false)
         c.report(DiagnosticCode::InvalidQueryShape, expression.origin, "CUBRID SERIAL was dropped earlier in this script");
     }

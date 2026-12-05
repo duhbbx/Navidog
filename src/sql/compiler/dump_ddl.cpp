@@ -2478,6 +2478,7 @@ public:
       out << '}';
     }
     if (d.cubridSerial) { key("cubridSerial"); range(*d.cubridSerial); }
+    if (d.cubridSerialOwner) { key("cubridSerialOwner"); value(*d.cubridSerialOwner); }
     if (d.pinotTable) {
       const auto &table = *d.pinotTable;
       key("pinotTable"); out << "{\"externalOptions\":";

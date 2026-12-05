@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,672 条用例全部通过**，本批新增 57 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,731 条用例全部通过**，本批新增 59 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -50,7 +50,7 @@
 | 38 | Greenplum、Apache Cloudberry | 增加 Greenplum 独立入口，共享分布、追加优化存储、列压缩和 CTAS 规则。绑定分布键并核对唯一约束覆盖，IR 标记不强制执行的外键。 | 补传统分区、更多表级选项和两个集群的直接验收。 |
 | 39 | Apache Druid | 独立词法和本地前端。保留摄取语句、时间分区、聚簇项、覆盖条件和对齐的半开时间区间，支持 VALUES 来源并按摄取列名更新脚本目录。已对照 Druid 39.0.0 官方解析器。 | 补 SET 查询上下文、EXTERN 和服务端任务验收。 |
 | 40 | Apache Pinot | 独立 MYSQL_ANSI 词法和查询前端。支持 SET、OPTION、EXPLAIN、名称绑定及明确单阶段模式下的查询限制。1.6 列表式建表、表属性、列角色、元数据查询及物理表类型已接入，并对照官方 SQL 编译器。 | 补物化视图、分组集版本门槛、文件摄取、多阶段原生执行和桌面连接。 |
-| 41 | CUBRID | 独立词法与查询前端。接入三种标识符引号、大小写规则、两种带偏移分页、行计数、WITH ROLLUP、查询锁定和 SERIAL。词法和查询规则已对照 11.4 官方源码。 | 补表达式分页、索引提示细项、集合类型、PL/CSQL 和服务端验收。 |
+| 41 | CUBRID | 独立词法与查询前端，覆盖三种标识符引号、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX、写语句行数限制、SERIAL 数值界限与归属变更。已对照 11.4.7 官方服务端。 | 补集合类型、GROUP BY 方向、层次查询和 PL/CSQL。 |
 
 ## 待接入的 SQL 前端
 
@@ -126,7 +126,7 @@
 | Apache Drill | 49 | 文件路径、反引号、工作区、查询构造、分区 CTAS、输出别名、零基下标、元数据行过滤及诊断 |
 | Apache Druid | 72 | ANSI 引号与大小写、参数、SELECT 和 VALUES 摄取、时间分区、聚簇列、覆盖谓词、UTC 半开区间及查询目录 |
 | Apache Pinot | 102 | ANSI 引号与大小写、分页、CTE、EXPLAIN、SET 和 OPTION 作用域、查询引擎语义、列角色、表属性、两种物理表、SHOW 和 DROP |
-| CUBRID | 57 | 标识符和参数、分页、WITH ROLLUP、FOR UPDATE、USING INDEX、SERIAL 定义和取值及目录 |
+| CUBRID | 116 | 标识符和参数、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX 和 KEYLIMIT、SERIAL 定义、取值和归属变更 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
 | MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
@@ -439,4 +439,6 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-05 · Apache Pinot 再增 57 条。1.6 的表管理语法支持离线和实时表、DIMENSION ARRAY、METRIC、DATETIME、主键声明以及表属性。脚本目录区分逻辑表和物理版本，带 TYPE 的删除只影响指定版本。对照 1.6.0 官方 DDL 编译器校验角色、默认值、时间格式和属性，物理表生命周期仍待运行集群直接验收。 [Pinot 1.6.0 发布说明](https://pinot.apache.org/download/)
 
-- 2026-12-05 · 新增 CUBRID 前端和 57 条用例。复用共享查询结构，保留 CUBRID 的 DISTINCTROW 与 UNIQUE 语义、LIMIT 两种偏移形式、WITH ROLLUP、FOR UPDATE、索引选择以及 SERIAL 的 38 位数值类型。已对照 11.4.7 官方查询和 SERIAL 语法，服务端执行待验收。 [CUBRID 11.4.7 语法源码](https://github.com/CUBRID/cubrid/blob/v11.4.7/src/parser/csql_grammar.y) [SERIAL 手册](https://github.com/CUBRID/cubrid-manual/blob/develop/en/sql/schema/serial_stmt.rst)
+- 2026-12-05 · 新增 CUBRID 前端和 57 条用例。复用共享查询结构，保留 CUBRID 的 DISTINCTROW 与 UNIQUE 语义、LIMIT 两种偏移形式、WITH ROLLUP、FOR UPDATE、索引选择以及 SERIAL 的 38 位数值类型。首次实现对照了 11.4.7 正式源码。下一轮服务端实测随后修正了部分标识符和 SERIAL 边界。 [CUBRID 11.4.7 语法源码](https://github.com/CUBRID/cubrid/blob/v11.4.7/src/parser/csql_grammar.y) [SERIAL 手册](https://github.com/CUBRID/cubrid-manual/blob/develop/en/sql/schema/serial_stmt.rst)
+
+- 2026-12-05 · CUBRID 表达式分页、UPDATE 和 DELETE 行数限制、ORDER BY FOR 和索引提示新增 59 条用例。11.4.7 原生服务端对照覆盖语句级分页与 KEYLIMIT，区分可忽略的未知索引与非法提示组合。SERIAL 按 38 位十进制值做范围和缓存校验，支持默认计数、引号成员及跨所有者移动。CSQL 单机批处理无法为占位符传参，相关场景只通过本地测试。 [查询语法](https://github.com/CUBRID/cubrid-manual/blob/develop/en/sql/query/select.rst) [SERIAL 运行时实现](https://github.com/CUBRID/cubrid/blob/v11.4.7/src/query/execute_statement.c)

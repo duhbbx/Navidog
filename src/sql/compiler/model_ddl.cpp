@@ -987,6 +987,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   }
   out.pinotTable = in.pinotTable;
   out.cubridSerial = in.cubridSerial;
+  if (in.cubridSerialOwner) out.cubridSerialOwner = name(*in.cubridSerialOwner);
   if (in.drillTable)
     out.drillTable = BasicDrillTable<std::string>{qualified(in.drillTable->partitions), in.drillTable->partitionOrigins};
   if (in.crateTable) {

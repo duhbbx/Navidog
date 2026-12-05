@@ -3750,15 +3750,24 @@ void pinotOptionsJson(std::ostream &out, std::string_view name,
 template<class Spec, class WriteName>
 void cubridIndexHintsJson(std::ostream &out, const std::optional<Spec> &hints, WriteName writeName) {
   if (!hints) return;
-  out << ",\"cubridIndexHints\":{\"mode\":" << json(hints->mode == Spec::Mode::None ? "none" : "named")
+  constexpr const char *modes[]{"named", "none", "all-except"};
+  constexpr const char *dispositions[]{"use", "force", "ignore", "no-table-index"};
+  out << ",\"cubridIndexHints\":{\"mode\":" << json(modes[static_cast<std::size_t>(hints->mode)])
       << ",\"range\":";
   range(out, hints->origin);
   out << ",\"indexes\":[";
   bool comma = false;
-  for (const auto &name : hints->indexes) {
+  for (const auto &index : hints->indexes) {
     if (comma) out << ',';
     comma = true;
-    writeName(name);
+    out << "{\"name\":";
+    writeName(index.name);
+    out << ",\"disposition\":" << json(dispositions[static_cast<std::size_t>(index.disposition)]);
+    if (index.keyLimit.count) out << ",\"keyLimit\":" << index.keyLimit.count;
+    if (index.keyLimit.offset) out << ",\"keyOffset\":" << index.keyLimit.offset;
+    out << ",\"range\":";
+    range(out, index.origin);
+    out << '}';
   }
   out << "]}";
 }
@@ -3900,6 +3909,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
   pinotOptionsJson(out, "pinotOptions", s.pinotOptions);
   cubridIndexHintsJson(out, s.cubridIndexHints, [&](const auto &name) { names(out, c, name); });
+  if (s.cubridOrderFilter) out << ",\"cubridOrderFilter\":" << s.cubridOrderFilter;
   druidIngestionJson(out, s.druidIngestion);
   multiInsertJson(out, s.oracleMultiInsert, s.source,
       [&](const auto &n) { names(out, c, n); }, [&](const auto &columns) { names(out, c, columns); });
@@ -4278,6 +4288,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     pinotOptionsJson(out, "pinotEffectiveOptions", m.pinotEffectiveOptions);
     if (m.pinotMultiStage) out << ",\"pinotMultiStage\":" << (*m.pinotMultiStage ? "true" : "false");
     cubridIndexHintsJson(out, m.cubridIndexHints, [&](const auto &name) { strings(out, name); });
+    if (m.cubridOrderFilter) out << ",\"cubridOrderFilter\":" << m.cubridOrderFilter;
     druidIngestionJson(out, m.druidIngestion);
     multiInsertJson(out, m.oracleMultiInsert, m.source,
         [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });

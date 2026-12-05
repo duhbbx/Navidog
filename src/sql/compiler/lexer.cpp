@@ -1038,9 +1038,6 @@ private:
           else emit(kind, start, std::move(canonical));
         } else if (kind == TokenKind::Identifier && value.empty() && !(mssql && close == '"'))
           error(start, "empty quoted identifier");
-        else if (kind == TokenKind::Identifier && c.dialect == Dialect::Cubrid &&
-                 value.find_first_of(".[]") != std::string::npos)
-          error(start, "CUBRID quoted identifiers cannot contain dots or square brackets");
         else
           emit(kind, start, std::move(value));
         return;

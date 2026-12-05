@@ -2498,6 +2498,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     if (context_.dialect == Dialect::GoogleSql) qualifyClause();
     windowClause(s);
     if (context_.dialect != Dialect::GoogleSql) qualifyClause();
+    selectAfterBody(s);
   }
   s.range.begin = begin;
   s.range.end = previous().range.end;

@@ -1206,7 +1206,7 @@ void cubridSerialAndQueryModel() {
   const auto &value = query.expressions.at(query.projections.front().expression);
   CHECK(value.kind == ExprKind::SequenceValue && value.value == "NEXT");
   CHECK(result->model.types.get(value.sqlType).precision == 38);
-  CHECK(query.cubridIndexHints->mode == decltype(query.cubridIndexHints->mode)::None);
+  CHECK(query.cubridIndexHints->mode == CubridIndexMode::None);
   CHECK(query.limitSyntax == LimitSyntax::CommaLimit && query.rowLocks.size() == 1);
   CHECK(dumpAST(*result).find("\"cubridSerial\":") != std::string::npos);
   CHECK(dumpModel(*result).find("\"cubridIndexHints\":") != std::string::npos);
@@ -1217,6 +1217,21 @@ void cubridSerialAndQueryModel() {
   success(*text);
   const auto &queryWithText = text->model.front();
   CHECK(queryWithText.expressions.at(queryWithText.projections.front().expression).kind == ExprKind::String);
+
+  const auto page = compile(Dialect::Cubrid,
+      "CREATE TABLE route (id INT, qty INT); "
+      "UPDATE route SET qty=qty+1 USING INDEX idx(+) KEYLIMIT 2, (4*3), spare "
+      "ORDER BY id FOR qty > 0 LIMIT (1 + 2*3);");
+  success(*page);
+  const auto &update = page->model.at(page->model.roots.back() - 1);
+  CHECK(update.orderBy.size() == 1 && update.cubridOrderFilter);
+  const auto &force = update.cubridIndexHints->indexes.front();
+  CHECK(update.cubridIndexHints->indexes.size() == 2);
+  CHECK(force.disposition == CubridIndexDisposition::Force);
+  CHECK(update.expressions.at(force.keyLimit.offset).value == "2");
+  CHECK(update.expressions.at(force.keyLimit.count).value == "*");
+  CHECK(update.expressions.at(update.limit).value == "+");
+  CHECK(dumpModel(*page).find("\"cubridOrderFilter\":") != std::string::npos);
 }
 void pinotTableModel() {
   const auto result = compile(Dialect::Pinot,

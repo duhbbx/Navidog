@@ -752,14 +752,6 @@ public:
     m.tableQuery = s.tableQuery;
     m.valuesQuery = s.valuesQuery;
     m.db2Read = s.db2Read;
-    if (s.cubridIndexHints) {
-      auto &hints = m.cubridIndexHints.emplace();
-      hints.origin = s.cubridIndexHints->origin;
-      if (s.cubridIndexHints->mode == BasicCubridIndexHints<QualifiedName>::Mode::None)
-        hints.mode = decltype(hints.mode)::None;
-      for (const auto &index : s.cubridIndexHints->indexes)
-        hints.indexes.push_back(qualified(c, index));
-    }
     m.db2WriteIsolation = s.db2WriteIsolation;
     for (const auto &lock : s.rowLocks) {
       ModelRowLock out{lock.strength, lock.wait, {}, lock.legacyShare, lock.origin,
@@ -1459,6 +1451,18 @@ public:
       }
       m.expressions.push_back(std::move(out));
     }
+    m.cubridOrderFilter = ids.at(s.cubridOrderFilter);
+    if (s.cubridIndexHints) {
+      auto &hints = m.cubridIndexHints.emplace();
+      hints.origin = s.cubridIndexHints->origin;
+      hints.mode = s.cubridIndexHints->mode;
+      for (const auto &index : s.cubridIndexHints->indexes) {
+        auto limit = index.keyLimit;
+        limit.count = ids.at(limit.count);
+        limit.offset = ids.at(limit.offset);
+        hints.indexes.push_back({qualified(c, index.name), index.disposition, limit, index.origin});
+      }
+    }
     const auto lowerOrder = [&](OrderItem order) {
       order.expression = ids.at(order.expression);
       if (order.clickHouseFill) {
@@ -1724,6 +1728,7 @@ public:
           bind(m, order.expression, {0}, true, ctes, {}, pendingQueries, shape);
       }
       bindFill({0}, {}, shape);
+      bind(m, m.cubridOrderFilter, {0}, true, ctes, {}, pendingQueries, shape);
       m.limit = ids.at(s.limit.count);
       m.offset = ids.at(s.limit.offset);
       m.limitSyntax = s.limit.syntax;
@@ -3911,6 +3916,7 @@ public:
         bind(m, o.expression, visible, true, ctes, outer, pendingQueries,
              visibleShape, 1, false, expressionAliases);
     }
+    bind(m, m.cubridOrderFilter, visible, false, ctes, outer, pendingQueries, visibleShape);
     bindFill(visible, outer, visibleShape);
     if (m.sparkPartitioning) {
       for (const auto key : m.sparkPartitioning->keys)
@@ -5457,6 +5463,10 @@ private:
     work.push_back(s.having);
     work.push_back(s.limit.count);
     work.push_back(s.limit.offset);
+    work.push_back(s.cubridOrderFilter);
+    if (s.cubridIndexHints)
+      for (const auto &index : s.cubridIndexHints->indexes)
+        work.insert(work.end(), {index.keyLimit.count, index.keyLimit.offset});
     if (s.limit.rowNumberRange)
       work.insert(work.end(), {s.limit.rowNumberRange->first, s.limit.rowNumberRange->last});
     for (auto id : s.groupBy)

@@ -4238,6 +4238,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const SqlServerAlterIndex> sqlServerAlterIndex;
   std::vector<std::pair<SequenceOptionKind, ExprId>> sequenceOptions;
   std::optional<SourceRange> cubridSerial;
+  std::optional<Name> cubridSerialOwner;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
@@ -4344,10 +4345,17 @@ struct PinotQueryOption {
   SourceRange origin, valueOrigin;
 };
 using PinotQueryOptions = std::vector<PinotQueryOption>;
+enum class CubridIndexDisposition { Use, Force, Ignore, NoTableIndex };
+enum class CubridIndexMode { Named, None, AllExcept };
+template<class Qualified> struct BasicCubridIndexHint {
+  Qualified name;
+  CubridIndexDisposition disposition = CubridIndexDisposition::Use;
+  RowLimit keyLimit;
+  SourceRange origin;
+};
 template<class Qualified> struct BasicCubridIndexHints {
-  enum class Mode { Named, None };
-  Mode mode = Mode::Named;
-  std::vector<Qualified> indexes;
+  CubridIndexMode mode = CubridIndexMode::Named;
+  std::vector<BasicCubridIndexHint<Qualified>> indexes;
   SourceRange origin;
 };
 enum class DruidOverwriteMode { Append, All, Filter };
@@ -4506,6 +4514,7 @@ struct Statement {
   std::shared_ptr<const SparkPartitioning> sparkPartitioning;
   RowLimit limit;
   std::vector<RowLockSyntax> rowLocks;
+  ExprId cubridOrderFilter = 0;
   std::optional<BasicCubridIndexHints<QualifiedName>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
@@ -5296,6 +5305,7 @@ struct ModelStatement {
   RowLimitUnit limitUnit = RowLimitUnit::Rows;
   std::optional<RowNumberRange> rowNumberRange;
   std::vector<ModelRowLock> rowLocks;
+  ExprId cubridOrderFilter = 0;
   std::optional<BasicCubridIndexHints<std::vector<std::string>>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
   std::optional<Db2IsolationSetting> db2WriteIsolation;

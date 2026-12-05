@@ -668,6 +668,7 @@ protected:
   virtual void historicalReadClause(SelectStatement &) {}
   void distinctOnClause(SelectStatement &);
   virtual void hierarchyClause(SelectStatement &) {}
+  virtual void selectAfterBody(SelectStatement &) {}
   virtual void beforeSelectOrder(SelectStatement &) {}
   virtual void pagination(SelectStatement &statement);
   virtual void lockingRead(SelectStatement &) {}

@@ -3706,6 +3706,22 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return {};
     };
     if(q.kind==StatementKind::Create)return put(ddl.name,true);
+    if (q.kind == StatementKind::Alter && ddl.cubridSerialOwner) {
+      const auto &owner = *ddl.cubridSerialOwner;
+      if (d->key(q.context, ddl.name).schema == d->canonical(owner)) return {};
+      const std::vector<std::string> destination{owner, ddl.name.back()};
+      if (cubridSerialPresence(q.context, destination) == true)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "CUBRID target schema already has a SERIAL with this name"};
+      const auto checkpoint = d->checkpoint();
+      const bool standalone = !d->transactionStart;
+      if (standalone) d->begin();
+      auto error = put(ddl.name, false);
+      if (!error) error = put(destination, true);
+      if (error) d->rewind(checkpoint);
+      if (standalone) d->finish();
+      return error;
+    }
     if (mariaSequence && q.kind == StatementKind::Alter && ddl.mariaDbSequenceType)
       return put(ddl.name, true);
     if(q.kind==StatementKind::Drop) {

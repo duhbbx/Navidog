@@ -179,12 +179,17 @@ private:
   DdlGrammar ddlGrammar() const override { return {}; }
   std::optional<Statement> dialectStatement() override;
   void selectBeforeQuantifier(SelectStatement &) override;
-  void beforeSelectOrder(SelectStatement &) override;
-  void pagination(SelectStatement &) override;
+  void selectAfterBody(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
+  void writeStatementTail(Statement &) override;
   void lockingRead(SelectStatement &) override;
   bool customAliasBoundary() const override;
   ExprId specializedValue() override;
-  void serialOptions(DdlSyntax &);
+  void indexHints(Statement &);
+  ExprId limitExpression(int precedence = 0, std::size_t nesting = 0);
+  void limitClause(RowLimit &, bool allowOffset);
+  void orderFilter(Statement &);
+  void serialOptions(DdlSyntax &, bool alter);
   void validateDialectStatement(const Statement &) override;
 };
 class PinotParser final : public Parser {
