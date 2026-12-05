@@ -49,7 +49,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     out.driver = p.driver;
     out.profileId = p.id;
     out.identity = metadataIdentity(p);
-    if (p.driver != K::MogDb) out.database = p.database;
+    if (!hasGaussDatabaseNode(p.driver)) out.database = p.database;
     out.schema = schema;
     out.key = metadataKey(p, p.database, schema);
     out.serverVersion = db.serverVersion();
@@ -60,7 +60,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         out.definitionsComplete = true;
         out.routinesComplete = p.driver != K::DuckDb;
     }
-    if (p.driver == K::MogDb) out.definitionsComplete = out.routinesComplete;
+    if (hasGaussDatabaseNode(p.driver)) out.definitionsComplete = out.routinesComplete;
     if (isDistributedPostgres(p.driver)) {
         const QString userRoutines = includeSystemObjects ? QString{} :
             " WHERE routine_schema NOT IN('pg_catalog','information_schema')";
@@ -76,7 +76,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             object.key=object.kind+":"+object.schema+":"+row.value(4).toString();out.objects<<std::move(object);
         }
     }
-    const auto databaseForObjects=p.driver==K::MogDb ? out.database : p.database;
+    const auto databaseForObjects=hasGaussDatabaseNode(p.driver) ? out.database : p.database;
     const auto extraObjects = [&](const QString& sql) {
         if(cancel->load())return;
         try {
@@ -110,7 +110,15 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     } else if(usesPostgresCompatibleSql(p.driver)&&(usesJdbcCatalog(p.driver)||isDistributedPostgres(p.driver))) {
         extraObjects("SELECT schemaname,indexname,'index',indexdef,'',tablename FROM pg_indexes WHERE schemaname NOT IN('pg_catalog','information_schema')");
         extraObjects("SELECT sequence_schema,sequence_name,'sequence','','','' FROM information_schema.sequences");
-        extraObjects("SELECT trigger_schema,trigger_name,'trigger',action_statement,'',event_object_table FROM information_schema.triggers");
+        if (hasGaussDatabaseNode(p.driver)) {
+            extraObjects("SELECT n.nspname,t.tgname,'trigger',pg_get_triggerdef(t.oid),"
+                "obj_description(t.oid,'pg_trigger'),c.relname FROM pg_catalog.pg_trigger t "
+                "JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid JOIN pg_catalog.pg_namespace n "
+                "ON n.oid=c.relnamespace WHERE NOT t.tgisinternal" +
+                (schema.isEmpty() ? QString{} : " AND n.nspname="+lit(schema,p.driver)));
+        } else {
+            extraObjects("SELECT trigger_schema,trigger_name,'trigger',action_statement,'',event_object_table FROM information_schema.triggers");
+        }
     } else if(p.driver==K::H2) {
         extraObjects("SELECT INDEX_SCHEMA,INDEX_NAME,'index','','',TABLE_NAME FROM INFORMATION_SCHEMA.INDEXES");
         extraObjects("SELECT SEQUENCE_SCHEMA,SEQUENCE_NAME,'sequence','','','' FROM INFORMATION_SCHEMA.SEQUENCES");
@@ -256,7 +264,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         relationComments("SELECT n.nspname,c.relname,a.attname,col_description(c.oid,a.attnum) FROM pg_class c "
             "JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid "
             "WHERE a.attnum>0 AND NOT a.attisdropped"+filter);
-        if (p.driver==K::MogDb) {
+        if (hasGaussDatabaseNode(p.driver)) {
             try {
                 const auto routines=db.execute(
                     "SELECT n.nspname,p.prokind::text,p.oid::text,p.prosrc,obj_description(p.oid,'pg_proc') "
@@ -293,12 +301,13 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         enrich("SELECT n.nspname,c.relname,'',obj_description(c.oid,'pg_class') FROM pg_class c "
             "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('i','I','S')"+filter,false,false,{"index","sequence"});
         enrich("SELECT schemaname,indexname,'index',indexdef FROM pg_indexes WHERE schemaname NOT IN('pg_catalog','information_schema')",true);
-        enrich("SELECT n.nspname,t.tgname,'trigger',pg_get_triggerdef(t.oid) FROM pg_trigger t "
+        if (!hasGaussDatabaseNode(p.driver))
+            enrich("SELECT n.nspname,t.tgname,'trigger',pg_get_triggerdef(t.oid) FROM pg_trigger t "
             "JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal"+filter,true);
         if (usesJdbcCatalog(p.driver) || isDistributedPostgres(p.driver)) {
             enrich("SELECT n.nspname,c.relname,'view',pg_get_viewdef(c.oid,false) FROM pg_class c "
                 "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('v','m')"+filter, true);
-            if (p.driver!=K::MogDb)
+            if (!hasGaussDatabaseNode(p.driver))
                 enrich("SELECT n.nspname,p.proname,'',pg_get_functiondef(p.oid) FROM pg_proc p "
                 "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter, true, false, {"function","procedure"});
         }

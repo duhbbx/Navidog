@@ -95,7 +95,9 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
         ? (pane->palette().window().color().lightness() < 128 ? "color:#ff9b91" : "color:#9c3028")
         : QString{});
   }
-  if (p.http.enabled || navidog::isInterSystems(p.driver) || navidog::isSpanner(p.driver) || p.driver==navidog::DatabaseKind::BigQuery || (!navidog::usesNativePostgres(p.driver) &&
+  const bool schemaOnDatabase = navidog::usesNativePostgres(p.driver) ||
+                                p.driver==navidog::DatabaseKind::GaussDb;
+  if (p.http.enabled || navidog::isInterSystems(p.driver) || navidog::isSpanner(p.driver) || p.driver==navidog::DatabaseKind::BigQuery || (!schemaOnDatabase &&
                          !navidog::usesSchemaAtConnection(p.driver) && !navidog::isTrinoFamily(p.driver) && p.driver!=navidog::DatabaseKind::DuckDb))
     pane->schema.clear();
   const auto database = schemaOnly ? QString{} : pane->database.isEmpty() ? p.database : pane->database;
@@ -119,7 +121,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                             p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
                             !navidog::usesSchemaAtConnection(p.driver);
   const bool schemaSelectable = query && !p.http.enabled && !navidog::isInterSystems(p.driver) && !navidog::isSpanner(p.driver) && p.driver!=navidog::DatabaseKind::BigQuery &&
-                                (navidog::usesNativePostgres(p.driver) ||
+                                (schemaOnDatabase ||
                                  navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
   pane->setContextEditable(dbSelectable, schemaSelectable);
   pane->databaseContext->setVisible(!schemaOnly);
@@ -130,7 +132,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                                    p.database);
   } else
     fill(pane->databaseContext, database, databases, "默认数据库");
-  if (navidog::usesNativePostgres(p.driver) ||
+  if (schemaOnDatabase ||
       navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb)
     fill(pane->schemaContext, pane->schema, schemas, "默认 Schema");
   else {

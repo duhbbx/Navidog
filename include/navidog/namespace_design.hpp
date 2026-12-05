@@ -51,7 +51,7 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile&,NamespaceKind,con
                                       const QString& keyspace = {});
 // Independent connection: never commits a query tab's transaction.
 NamespaceResult createNamespace(const ConnectionProfile&,const NamespaceDraft&,const Cancellation&);
-NamespaceResult dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,const Cancellation&,bool cascade=false);
+NamespaceResult dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,const Cancellation&,bool cascade=false,const QString& expectedIdentity={});
 }
 Q_DECLARE_METATYPE(navidog::NamespaceOptions)
 Q_DECLARE_METATYPE(navidog::NamespaceResult)

@@ -264,7 +264,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     const bool cql = navidog::isCqlFamily(target->driver);
     if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
         target->driver == DatabaseKind::CockroachDb || target->driver==DatabaseKind::YugabyteDb ||
-        target->driver==DatabaseKind::PolarDbPostgres || target->driver==DatabaseKind::IvorySql || usesOpenGaussJdbc(target->driver) ||
+        target->driver==DatabaseKind::PolarDbPostgres || target->driver==DatabaseKind::IvorySql || usesGaussJdbc(target->driver) ||
         target->driver == DatabaseKind::Oracle ||
         target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird ||
         target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::Dameng ||
@@ -285,7 +285,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::TimescaleDb ? (withData ? "TimescaleDB 结构和数据" : "TimescaleDB 结构")
             : target->driver == DatabaseKind::CockroachDb ? (withData ? "CockroachDB 结构和数据" : "CockroachDB 结构")
             : target->driver == DatabaseKind::YugabyteDb ? (withData ? "YSQL 结构和数据" : "YSQL 结构")
-            : usesOpenGaussJdbc(target->driver) ? databaseKindName(target->driver)+(withData ? " 结构和数据" : " 结构")
+            : usesGaussJdbc(target->driver) ? databaseKindName(target->driver)+(withData ? " 结构和数据" : " 结构")
             : target->driver == DatabaseKind::IvorySql ? (withData ? "IvorySQL 结构和数据" : "IvorySQL 结构")
             : target->driver == DatabaseKind::PolarDbPostgres ? (withData ? "PolarDB 结构和数据" : "PolarDB 结构")
             : (withData ? "SQL Server 结构和数据" : "SQL Server 结构");
@@ -296,7 +296,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         if (!destination.isEmpty())
             startBackupOperation([profile = *target, node, destination, withData](const navidog::TaskContext& task) {
                 if (profile.driver==DatabaseKind::YugabyteDb || profile.driver==DatabaseKind::PolarDbPostgres ||
-                    profile.driver==DatabaseKind::IvorySql || usesOpenGaussJdbc(profile.driver))
+                    profile.driver==DatabaseKind::IvorySql || usesGaussJdbc(profile.driver))
                     return navidog::exportPgwireSql(profile,node,destination,task,withData);
                 if (profile.driver == DatabaseKind::CockroachDb)
                     return navidog::exportCockroachSchemaSql(profile,node,destination,task,withData);

@@ -505,14 +505,14 @@ SourceDefinition readOpenGaussMember(Database& db,const ConnectionProfile& profi
 }
 
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || usesOpenGaussJdbc(k) || usesSchemaOnlyJdbc(k);}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || usesGaussJdbc(k) || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
         if(!supportsPackageMembers(p.driver))return out;
         if(n.kind=="parameters"){auto member=n;member.kind=n.tableProperties.value("routineKind").toString();out.nodes=readPackageMember(db,p,member,c).parameters;return out;}
         if(isPackageMember(n)){auto folder=n;folder.kind="parameters";folder.name="参数";folder.tableProperties["routineKind"]=n.kind;out.nodes<<folder;return out;}
-        if (usesOpenGaussJdbc(p.driver)) return openGaussMembers(db,p,n,c);
+        if (usesGaussJdbc(p.driver)) return openGaussMembers(db,p,n,c);
         if (p.driver==K::IvorySql) {
             for (const auto& member:ivorySqlMembers(db,n,c)) out.nodes << member.node;
             return out;
@@ -536,7 +536,7 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
 SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     if(!supportsPackageMembers(p.driver) || !isPackageMember(n))fail("此数据库未提供独立包成员目录");
     if (p.driver==K::IvorySql) return readIvorySqlMember(db,p,n,c);
-    if (usesOpenGaussJdbc(p.driver)) return readOpenGaussMember(db,p,n,c);
+    if (usesGaussJdbc(p.driver)) return readOpenGaussMember(db,p,n,c);
     if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres) {
         const auto specification = publicPackageSpecification(db, p, n, c);
         const auto declarations = publicPackageMembers(specification,p.driver);
@@ -614,7 +614,7 @@ SourceDesignResult applyPackageMember(const ConnectionProfile& p,const SourceDef
         if(!supportsPackageMembers(p.driver) || !isPackageMember(n) || n.kind!=before.node.kind || n.object!=before.node.object || n.schema!=before.node.schema || n.database!=before.node.database || n.key!=before.node.key || packageName(n)!=packageName(before.node))fail("不能改变包成员身份，请重新读取");
         if(p.readOnly || p.http.enabled)fail("保存包成员需要可写直连或 SSH 会话");
         auto connection=scopeDatabase(p,n);
-        if (p.driver==K::PolarDbPostgres || usesOpenGaussJdbc(p.driver)) connection.advanced.initialSql.clear();
+        if (p.driver==K::PolarDbPostgres || usesGaussJdbc(p.driver)) connection.advanced.initialSql.clear();
         auto db=connectDatabase(connection);const auto fresh=readPackageMember(*db,connection,n,c);
         if(fresh.creationContext["memberSpecHash"]!=before.creationContext["memberSpecHash"])fail("包规范已变化，请重新读取后保存包体");
         auto baseline=before;baseline.node=packageMemberBody(n);baseline.creationContext.remove("memberSpecHash");baseline.creationContext.remove("selectable");baseline.creationContext.remove("goldenDbMemberOverloaded");

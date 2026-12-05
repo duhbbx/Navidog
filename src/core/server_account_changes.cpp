@@ -181,21 +181,24 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
             return "ALTER USER " + name + (enable ? " ACTIVE" : " INACTIVE") + plugin;
         return "ALTER USER "+name+(enable ? " ACCOUNT UNLOCK" : " ACCOUNT LOCK");
     }
-    if (action==A::Create && role)
+    if (action==A::Create && role) {
+        if (p.driver == DatabaseKind::GaussDb)
+            return "CREATE ROLE " + name + " NOLOGIN PASSWORD DISABLE";
         return QString("CREATE ")+kind+name+(engine==E::Postgres || engine==E::Cockroach ? " NOLOGIN" : "");
+    }
     if (action==A::Create && engine==E::SqlServer && change.password.isEmpty()) {
         if (change.extra.isEmpty()) return "CREATE USER "+name+" WITHOUT LOGIN";
         return "CREATE USER "+name+" FOR LOGIN "+identifier(change.extra,p.driver);
     }
     const auto password=passwordSql(p.driver,change.password,preview);
     if (engine==E::Postgres || engine==E::Cockroach) {
-        auto statement=(action==A::Create ? "CREATE ROLE "+name+" LOGIN" : "ALTER ROLE "+name)+" PASSWORD "+password;
-        if (p.driver==DatabaseKind::MogDb && action==A::Create && change.tablespaceQuotaMiB) {
+        auto statement=action==A::Create ? "CREATE ROLE "+name+" LOGIN" : "ALTER ROLE "+name;
+        if (hasGaussDatabaseNode(p.driver) && action==A::Create && change.tablespaceQuotaMiB) {
             const auto quota=*change.tablespaceQuotaMiB;
-            if (quota<1 || quota>1048576) fail("MogDB 用户持久空间配额范围为 1 到 1048576 MiB。");
+            if (quota<1 || quota>1048576) fail("用户持久空间配额范围为 1 到 1048576 MiB。");
             statement+=" PERM SPACE '"+QString::number(quota)+"M'";
         }
-        return statement;
+        return statement + " PASSWORD " + password;
     }
     if (engine==E::SqlServer || engine==E::SqlServerInstance)
         return QString(action==A::Create ? "CREATE " : "ALTER ")+kind+name+" WITH PASSWORD = "+password;
@@ -275,9 +278,9 @@ bool credentialChange(E engine, const ServerAccountChange &change) {
 }
 
 QStringList pgwireRoleTablespaces(const ConnectionProfile& profile,const ServerAccountChange& change) {
-    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql && profile.driver!=DatabaseKind::MogDb) || change.action!=A::Create || change.principal.kind!=P::User)
+    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql && !hasGaussDatabaseNode(profile.driver)) || change.action!=A::Create || change.principal.kind!=P::User)
         return {};
-    if ((profile.driver!=DatabaseKind::MogDb && change.tablespaceQuotaMiB) || !change.defaultIndexTablespace.isEmpty())
+    if ((!hasGaussDatabaseNode(profile.driver) && change.tablespaceQuotaMiB) || !change.defaultIndexTablespace.isEmpty())
         fail("此连接的角色支持默认和临时表空间设置。");
     const auto role=principalSql(profile.driver,change.principal);
     QStringList spaces{change.defaultTablespace,change.temporaryTablespace};
@@ -307,7 +310,7 @@ QString previewServerAccountChange(const ConnectionProfile &p, const ServerAccou
 
 AccountTablespaces accountTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
     if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
-        profile.driver==DatabaseKind::MogDb) {
+        hasGaussDatabaseNode(profile.driver)) {
         const auto choices=read(db,"SELECT spcname FROM pg_catalog.pg_tablespace WHERE spcname<>'pg_global' "
             "AND pg_catalog.has_tablespace_privilege(oid,'CREATE WITH GRANT OPTION') ORDER BY spcname",cancel);
         const auto names=firstColumn(choices);
@@ -374,7 +377,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
             fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
     }
     if ((usesSchemaOnlyJdbc(p.driver) || p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::IvorySql ||
-         p.driver==DatabaseKind::MogDb) &&
+         hasGaussDatabaseNode(p.driver)) &&
         change.action == A::Create && change.principal.kind == P::User &&
         (!change.defaultTablespace.isEmpty() || !change.defaultIndexTablespace.isEmpty() || !change.temporaryTablespace.isEmpty())) {
         const auto spaces = accountTablespaces(db, p, cancel);

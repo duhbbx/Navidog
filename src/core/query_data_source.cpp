@@ -228,18 +228,18 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         }
         return verified.join('/');
     }
-    if (usesOpenGaussJdbc(driver) || usesPostgresCatalogDdl(driver)) {
+    if (usesGaussJdbc(driver) || usesPostgresCatalogDdl(driver)) {
         if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
             isSystemCatalogNode(driver,node)) return {};
         const auto result = database.executeBound(
             "SELECT d.oid::text,n.oid::text,c.oid::text,pg_catalog.pg_relation_filenode(c.oid)::text,c.reltype::text "
             "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
             "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() " +
-            QString(usesOpenGaussJdbc(driver)
+            QString(usesGaussJdbc(driver)
                 ? "WHERE d.datname=? AND n.nspname=? AND c.relname=? AND c.relkind='r' "
                 : "WHERE d.datname=$1 AND n.nspname=$2 AND c.relname=$3 AND c.relkind='r' ") +
             "AND c.relpersistence IN ('p','u') " +
-            QString(driver == DatabaseKind::MogDb
+            QString(hasGaussDatabaseNode(driver)
                 ? "AND c.parttype='n' AND NOT c.relisshared "
                   "AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(c.reloptions) AS setting(value) "
                   "WHERE setting.value LIKE 'orientation=%' AND setting.value<>'orientation=row') "
@@ -516,7 +516,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind) && kind != K::SQLServer && !usesPostgresResultValues(kind));
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && !isMySqlFamily(kind) &&
-         !usesOpenGaussJdbc(kind) && !directCatalog && !usesNativePostgres(kind)))
+         !usesGaussJdbc(kind) && !directCatalog && !usesNativePostgres(kind)))
         return {};
     try {
         const auto relation = simpleSelect(text, kind);
@@ -604,7 +604,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE c.relkind IN ('r','p') AND c.relpersistence IN ('p','u') "
                 "AND n.nspname NOT IN ('pg_catalog','information_schema')";
-            if (usesOpenGaussJdbc(kind)) {
+            if (usesGaussJdbc(kind)) {
                 const auto identifier = [&](int index) {
                     const auto name = relation->names[index];
                     return relation->identifiers[index].startsWith('"') ? name

@@ -50,7 +50,7 @@ struct Db2TableMoveResult {
 };
 
 constexpr bool supportsDatabaseTablespaceMove(DatabaseKind kind) {
-    return usesPostgresCatalogDdl(kind) || kind == DatabaseKind::YugabyteDb || usesOpenGaussJdbc(kind) ||
+    return usesPostgresCatalogDdl(kind) || kind == DatabaseKind::YugabyteDb || usesGaussJdbc(kind) ||
            kind == DatabaseKind::OceanBase;
 }
 bool supportsOceanBaseMySqlDefaultTablespace(const QString& serverVersion);

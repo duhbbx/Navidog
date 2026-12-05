@@ -90,7 +90,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(kind=="connection") {
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
-        if(usesOracleSql(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss || supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver))a<<A::NewSchema;
+        if(usesOracleSql(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
+           supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver))a<<A::NewSchema;
         a<<A::NewQuery;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
@@ -140,7 +141,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
-        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || usesNativePostgres(driver)) actions << A::EditSource;
+        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || usesNativePostgres(driver) ||
+            hasGaussDatabaseNode(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
         if (!materializedViewSettings(driver).isEmpty()) actions << A::EditMaterializedViewSettings;
@@ -323,8 +325,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }
-    if(usesJdbcCatalog(driver) && driver != DatabaseKind::MogDb) {
-        if(isRoutineObject(kind) && driver==DatabaseKind::GaussDb)return {A::Definition,A::DebugSource,A::NewQuery,A::CopyName};
+    if (usesJdbcCatalog(driver) && !hasGaussDatabaseNode(driver)) {
         if (kind == "schema") {
             QVector<A> actions{opened ? A::CloseDatabase : A::OpenDatabase};
             if (supportsRestrictedSchemaDdl(driver)) {
@@ -549,8 +550,10 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             actions.removeAll(action);
         if (driver == DatabaseKind::MogDb) actions.removeAll(NodeAction::CompileObject);
     }
+    if (driver == DatabaseKind::GaussDb && n.kind=="database" && n.database=="postgres")
+        actions.removeAll(NodeAction::DropNamespace);
     if (!supportsObjectRename(driver, n)) actions.removeAll(NodeAction::RenameObject);
-    if ((usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || usesNativePostgres(driver) || usesOpenGaussJdbc(driver)) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
+    if ((usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || usesNativePostgres(driver) || usesGaussJdbc(driver)) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
         ConnectionProfile profile;
         profile.driver = driver;
         if (tablespaceActions(profile, n).contains(TablespaceAction::MoveIndex)) {

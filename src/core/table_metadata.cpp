@@ -75,7 +75,7 @@ void parseIndex(TableObject& o,const QString& ddl,K k){o.sql=ddl;auto ts=tokens(
                 if (storage.size() >= 2 && unquote(storage[1].text) == o.tablespace)
                     tail = slice(tail, storage[1].end, tail.toUtf8().size()).trimmed();
             }
-            if (usesOpenGaussJdbc(k) || k==K::GaussDb) {
+            if (usesGaussJdbc(k)) {
                 static const QRegularExpression defaultStorage("^(?:TABLESPACE\\s+(?:pg_default|\"pg_default\"))(?:\\s+|$)",
                                                                QRegularExpression::CaseInsensitiveOption);
                 tail.remove(defaultStorage);
@@ -648,10 +648,10 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             }
             d.objects<<o;}
         }
-    }else if(navidog::usesNativePostgres(k) || usesOpenGaussJdbc(k) || usesPostgresTableDesignJdbc(k)){
+    }else if(navidog::usesNativePostgres(k) || usesGaussJdbc(k) || usesPostgresTableDesignJdbc(k)){
         if (k==K::CockroachDb)
             d.rawSql=q("SHOW CREATE TABLE "+table).rows.value(0).value(1).toString();
-        if (usesOpenGaussJdbc(k)) {
+        if (usesGaussJdbc(k)) {
             try {
                 d.rawSql=q("SELECT pg_get_tabledef("+l(table)+")").rows.value(0).value(0).toString();
             } catch (const std::runtime_error&) {
@@ -667,7 +667,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         const auto descriptions = catalog("description");
         const auto constraints = catalog("constraint");
         const auto attributes = catalog("attribute");
-        const bool useDatabaseDefault = k == K::MogDb;
+        const bool useDatabaseDefault = hasGaussDatabaseNode(k);
         const auto defaultTablespace = useDatabaseDefault ? QString(",default_space.spcname") : QString{};
         const auto defaultJoin = useDatabaseDefault ? QString(
             " LEFT JOIN pg_catalog.pg_database database_entry ON database_entry.datname=pg_catalog.current_database() "
@@ -727,7 +727,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             static const QRegularExpression advanced(
                 R"(\b(?:NULLS\s+NOT\s+DISTINCT|INCLUDE\s*\(|MATCH\s+(?:FULL|PARTIAL)|NO\s+INHERIT|WITHOUT\s+OVERLAPS|PERIOD\s+))",
                 QRegularExpression::CaseInsensitiveOption);
-            if (advanced.match(definition).hasMatch() || ((usesOpenGaussJdbc(k) || usesPostgresTableDesignJdbc(k)) && !object.enabled) ||
+            if (advanced.match(definition).hasMatch() || ((usesGaussJdbc(k) || usesPostgresTableDesignJdbc(k)) && !object.enabled) ||
                 (object.kind==TableObjectKind::ForeignKey && object.referenceColumns.size()!=object.columns.size())) {
                 object.sql = definition;
                 object.protectedReason = "此约束包含高级属性，请使用 SQL 修改。";
@@ -769,7 +769,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             }
             d.objects << object;
         }
-        if (!usesPostgresTableDesignJdbc(k) && !isDistributedPostgres(k)) {
+        if ((!usesPostgresTableDesignJdbc(k) || k==K::GaussDb) && !isDistributedPostgres(k)) {
             r=q("SELECT tgname,pg_get_triggerdef(oid,true),tgenabled FROM pg_trigger WHERE tgrelid="+
                 oid+" AND NOT tgisinternal ORDER BY tgname");
             for (const auto& row : r.rows) {

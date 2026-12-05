@@ -1079,7 +1079,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
     return (oracle(k) && k != K::Db2) ||
-           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss;
+           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb;
 }
 bool supportsPackageBodyDrop(K k) {
     // OpenTenBase 5.21's DROP PACKAGE BODY corrupts package collation metadata.
@@ -1283,7 +1283,7 @@ QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
     if (p.driver == K::IvorySql)
         return "-- 通过事务内验证并回滚 " + packageKeyword(n.kind) + " " + qualified(p,n);
-    if (p.driver==K::OpenGauss)
+    if (p.driver==K::OpenGauss || p.driver==K::GaussDb)
         return "ALTER PACKAGE "+qualified(p,n)+" COMPILE"+
             (n.kind=="packageBody" ? " BODY" : n.kind=="packageSpec" ? " SPECIFICATION" : "");
     if (p.driver == K::XuguDb)
@@ -1909,14 +1909,15 @@ QString packageScript(Database &db, const ConnectionProfile &p,
 
 void validateStoredPgPackage(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                             const Cancellation& cancel) {
-    if ((profile.driver!=K::IvorySql && profile.driver!=K::OpenGauss) || profile.readOnly || profile.http.enabled)
+    if ((profile.driver!=K::IvorySql && profile.driver!=K::OpenGauss && profile.driver!=K::GaussDb) ||
+        profile.readOnly || profile.http.enabled)
         fail("验证程序包需要可写的直连或 SSH 会话。");
     identity(profile,node);
     verifyPackageWriteScope(db,profile,node,cancel);
     const auto database=read(db,"SELECT pg_catalog.current_database()",cancel,{1,8192,2048});
     if (database.rows.size()!=1 || (!node.database.isEmpty() && database.rows.front().value(0).toString()!=node.database))
         fail("程序包所在数据库已变化，请刷新目录。");
-    if (profile.driver==K::OpenGauss) {
+    if (profile.driver==K::OpenGauss || profile.driver==K::GaussDb) {
         const auto options=read(db,"SHOW behavior_compat_options",cancel,{1,8192,2048});
         auto flags=options.rows.value(0).value(0).toString().split(',');
         for (auto& flag:flags) flag=flag.trimmed();
@@ -1925,6 +1926,8 @@ void validateStoredPgPackage(Database& db, const ConnectionProfile& profile, con
             execute(db,packageCompileSql(profile,node),cancel);
             return;
         }
+        if (profile.driver==K::GaussDb)
+            fail("GaussDB 独立编译程序包需要当前会话启用 plpgsql_dependency。也可保存包定义以重新编译。");
     }
     transactionAction(db,TransactionAction::Begin,cancel);
     try {

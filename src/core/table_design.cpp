@@ -193,14 +193,14 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     if(usesJdbcCatalog(p.driver)){
         auto target = node;
         if ((usesPostgresTableDesignJdbc(p.driver) || p.driver == K::Db2 || p.driver == K::H2 ||
-             p.driver == K::MogDb) && target.schema.isEmpty()) {
+             hasGaussDatabaseNode(p.driver)) && target.schema.isEmpty()) {
             const auto sql = p.driver == K::Db2 ? "VALUES CURRENT SCHEMA"
                 : p.driver == K::H2 ? "SELECT CURRENT_SCHEMA" : "SELECT current_schema()";
             target.schema = checked(db, sql, cancel).rows.value(0).value(0).toString();
             if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         }
-        if (p.driver==K::MogDb)
-            target.database=requireMogDbDatabase(db,target.database,cancel);
+        if (hasGaussDatabaseNode(p.driver))
+            target.database=requireGaussDatabase(db,target.database,cancel);
         auto table = readJdbcTable(db,target,cancel);
         if (hasJdbcTableObjects(p.driver) && node.kind!="view") table.detailsLoaded=false;
         if (details && hasJdbcTableObjects(p.driver) && node.kind!="view")
@@ -616,10 +616,10 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
     auto before=original, after=requested;
     TableDesignResult result;result.definition=before;bool transaction=false,commitAttempted=false;std::unique_ptr<Database> db;
     const bool driverTransaction = p.driver==K::Firebird || p.driver==K::Db2 ||
-                                   usesPostgresTableDesignJdbc(p.driver) || p.driver==K::MogDb;
+                                   usesPostgresTableDesignJdbc(p.driver) || hasGaussDatabaseNode(p.driver);
     auto transact = [&](TransactionAction action, const Cancellation& token) {
-        if (p.driver==K::MogDb) {
-            mogDbTransaction(*db,action,token);
+        if (hasGaussDatabaseNode(p.driver)) {
+            gaussTransaction(*db,action,token);
         } else if (driverTransaction) {
             const auto response=db->transaction(action,token);
             if (response.cancelled) fail("操作已停止");
@@ -646,7 +646,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             }
         }
         if ((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-             p.driver == K::MogDb) && isSystemCatalogNode(p.driver,after.node))
+             hasGaussDatabaseNode(p.driver)) && isSystemCatalogNode(p.driver,after.node))
             fail("系统表仅供查看。");
         if (p.driver == K::TimescaleDb) {
             if (isSystemCatalogNode(p.driver,after.node)) fail("系统分块和目录仅供查看。");
@@ -665,16 +665,16 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
             if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::MogDb)) {
+                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || hasGaussDatabaseNode(p.driver))) {
                 if (!after.node.database.isEmpty()) connection.database = after.node.database;
                 connection.advanced.initialSql.clear();
             }
             db = connectDatabase(connection);
             if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
-            if (p.driver == K::MogDb) {
-                after.node.database=requireMogDbDatabase(*db,after.node.database,cancel);
+            if (hasGaussDatabaseNode(p.driver)) {
+                after.node.database=requireGaussDatabase(*db,after.node.database,cancel);
                 if (before.exists && before.node.database!=after.node.database)
-                    fail("MogDB 表设计需要原始数据库身份，请重新读取。");
+                    fail("当前 JDBC 表设计需要原始数据库身份，请重新读取。");
             }
         }
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
@@ -741,8 +741,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                 checked(*db,"SET LOCAL ivorysql.identifier_case_switch = normal",cancel);
         }
         if(before.exists && ((usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver)) ||
-                             usesOpenGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver))) {
-            const bool gauss = usesOpenGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver);
+                             usesGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver))) {
+            const bool gauss = usesGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver);
             if (!gauss) checked(*db,"SET LOCAL lock_timeout=5000",cancel);
             checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN ACCESS EXCLUSIVE MODE"+
                         (gauss ? " NOWAIT" : ""),cancel);
@@ -760,7 +760,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
         }
-        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::MogDb) &&
+        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || hasGaussDatabaseNode(p.driver)) &&
             after.tablespace!=before.tablespace && !after.tablespace.isEmpty()) {
             const auto placement=checked(*db,"SELECT s.spcname FROM pg_catalog.pg_class c "
                 "JOIN pg_catalog.pg_database d ON d.datname=current_database() "

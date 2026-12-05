@@ -468,13 +468,13 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (profile == profiles_.cend()) return;
                 const bool duckDbChild = profile->driver == navidog::DatabaseKind::DuckDb &&
                     (node.kind == "column" || node.kind == "index");
-                const bool designerChild = (navidog::usesOpenGaussJdbc(profile->driver) ||
+                const bool designerChild = (navidog::usesGaussJdbc(profile->driver) ||
                     profile->driver == navidog::DatabaseKind::Firebird || navidog::isDistributedPostgres(profile->driver)) &&
                     QStringList{"column","index","primaryKey","foreignKey","check"}.contains(node.kind);
                 if (duckDbChild || designerChild) {
                     editTableChild(item);
                 } else if (navidog::usesExtendedCatalog(profile->driver) ||
-                           navidog::usesOpenGaussJdbc(profile->driver) ||
+                           navidog::usesGaussJdbc(profile->driver) ||
                            navidog::isMongoFamily(profile->driver)) {
                     if (node.kind != "column") openObject(item, true);
                 } else {
@@ -1706,7 +1706,7 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
         profile.driver != navidog::DatabaseKind::DuckDb && !node.database.isEmpty())
         profile.database = node.database;
     namespaceDeletion_ =
-        NamespaceDeletion{profile, kind, name, QUuid::createUuid().toString(), false, cascade};
+        NamespaceDeletion{profile, kind, name, QUuid::createUuid().toString(), false, cascade, node.key};
     if (database)
         querySessions_->disconnectDatabase(id, name);
     startPendingNamespaceDrop();
@@ -1716,7 +1716,7 @@ void MainWindow::startPendingNamespaceDrop() {
         return;
     auto &deletion = *namespaceDeletion_;
     if (service_.dropNamespace(deletion.profile, deletion.kind, deletion.name,
-                               deletion.request, deletion.cascade)) {
+                               deletion.request, deletion.cascade, deletion.expectedIdentity)) {
         deletion.started = true;
         refreshWorkspaceActivity();
         status_->setText(QString("正在删除 %1…").arg(deletion.name));

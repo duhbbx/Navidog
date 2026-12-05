@@ -68,7 +68,7 @@ public:
     bool inspectIndexedView(const ConnectionProfile&, const CatalogNode&, const QString& select, const QString& requestId);
     bool createIndexedView(const ConnectionProfile&, const CatalogNode&, const SqlServerIndexedViewDraft&, const QString& requestId);
     bool changeDb2Mqt(const ConnectionProfile&, const CatalogNode&, const Db2MqtRequest&, const QString& requestId);
-    bool dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,QString requestId,bool cascade=false);
+    bool dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,QString requestId,bool cascade=false,const QString& expectedIdentity={});
     bool isConnected(const QString& id) const { return connectedProfiles_.contains(id); }
     void disconnectProfile(const QString& id);
     void disconnectDatabase(const QString& id,const QString& database);

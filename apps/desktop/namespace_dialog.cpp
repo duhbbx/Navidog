@@ -96,7 +96,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   collation_ = select("namespaceCollation", "默认 · 输入以筛选排序规则");
   const bool owner =
       (schema && !oracle && !cql && p.driver != navidog::DatabaseKind::DuckDb) ||
-      (!schema && navidog::usesNativePostgres(p.driver));
+      (!schema && (navidog::usesNativePostgres(p.driver) || p.driver==navidog::DatabaseKind::GaussDb));
   const bool mysql = navidog::isMySqlFamily(p.driver);
   if (owner)
     fields->addRow("所有者", owner_);

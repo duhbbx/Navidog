@@ -2407,11 +2407,11 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
     const auto driver = profile.driver;
     const bool schemaAtRoot = (navidog::usesSchemaAtConnection(driver) ||
                               navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb ||
-                              driver == DatabaseKind::IvorySql) && driver != DatabaseKind::MogDb;
+                              driver == DatabaseKind::IvorySql) && !navidog::hasGaussDatabaseNode(driver);
     const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
     const bool hasSchema = schemaAtRoot || navidog::usesNativePostgres(driver) ||
                            navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer ||
-                           driver == DatabaseKind::MogDb;
+                           navidog::hasGaussDatabaseNode(driver);
     navidog::CatalogNode scope;
     if (driver == DatabaseKind::SQLite) {
         scope.database = scope.schema = "main";

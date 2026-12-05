@@ -238,7 +238,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
     return usesNativePostgres(k) || usesOracleSql(k) ||
-        k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
+        k==K::Trino || k==K::OpenGauss || k==K::GaussDb || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
@@ -360,7 +360,7 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
         return "DECLARE targets DBMS_UTILITY.UNCL_ARRAY; BEGIN targets(1) := '" + value +
             "'; DBMS_MVIEW.REFRESH(tab => targets); END;";
     }
-    const bool incremental = p.driver == K::OpenGauss && n.tableProperties["incremental"].toBool();
+    const bool incremental = usesGaussJdbc(p.driver) && n.tableProperties["incremental"].toBool();
     return QString(incremental ? "REFRESH INCREMENTAL MATERIALIZED VIEW " : "REFRESH MATERIALIZED VIEW ") + name;
 }
 }

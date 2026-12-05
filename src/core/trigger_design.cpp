@@ -310,7 +310,7 @@ QString triggerDesignHint(K k) {
     if(k==K::Iris)return "IRIS 触发器属于表的类。新建使用 SQL 和 ObjectScript；已有触发器编辑原代码，保留触发时机、事件、顺序和类属性，保存时编译所属类。";
     if(k==K::CockroachDb)return "CockroachDB 触发器关联独立触发函数。此版本的触发器 DDL 使用自动提交；编辑会删除重建，失败时尝试恢复原定义。新建失败会清理本次创建的辅助函数；删除触发器保留函数。";
     if(k==K::Firebird)return "Firebird DML 触发器使用 PSQL 和 NEW / OLD。保存使用 CREATE OR ALTER 原位更新，保留权限、执行顺序及激活状态；启用和禁用使用 ACTIVE / INACTIVE。";
-    if (k==K::MogDb)
+    if (hasGaussDatabaseNode(k))
         return "触发器通过 EXECUTE PROCEDURE 引用现有触发函数。先在函数编辑器保存触发函数，再创建触发器。修改在事务内重建并保留激活模式。";
     if (usesPostgresTriggers(k))
         return "触发器关联独立的触发函数。新建模板会在同一事务内创建函数和触发器；删除触发器保留函"
@@ -344,7 +344,7 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
     const auto name = usesPostgresTriggers(k) ? q(n.object, k) : qualified(scope, n.object, k);
     if (usesPostgresTriggers(k)) {
         const auto fn = qualified(scope, functionName(n.object, n.key), k);
-        if (k==K::MogDb)
+        if (hasGaussDatabaseNode(k))
             return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+table+
                 "\nFOR EACH ROW EXECUTE PROCEDURE "+fn+"();";
         return "CREATE FUNCTION " + fn +
@@ -821,7 +821,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 fail("已有触发器不能更换所属表，请新建触发器");
             n.key = h.table.name;
             if (sql.size() == 2) {
-                if (k==K::MogDb) fail("请先单独保存 MogDB 触发函数，再保存引用它的触发器。");
+                if (hasGaussDatabaseNode(k)) fail("请先单独保存触发函数，再保存引用它的触发器。");
                 auto f = header(sql.front(), k, "FUNCTION");
                 if (f.replace || (!f.name.scope.isEmpty() && f.name.scope != n.schema))
                     fail("附带函数必须是同 Schema 的新函数，不能替换共享函数");
@@ -858,14 +858,14 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             if(k==K::SapHana && sql.back().trimmed().endsWith(';')){sql.back()=sql.back().trimmed();sql.back().chop(1);}
         }
         auto connection = p;
-        if (k==K::IvorySql || k==K::MogDb) {
+        if (k==K::IvorySql || hasGaussDatabaseNode(k)) {
             if (!n.database.isEmpty()) connection.database=n.database;
             connection.advanced.initialSql.clear();
         }
         db = connectDatabase(connection);
-        if (k==K::MogDb) {
+        if (hasGaussDatabaseNode(k)) {
             if (isSystemCatalogNode(k,n)) fail("系统触发器仅供查看。");
-            n.database=requireMogDbDatabase(*db,n.database,c);
+            n.database=requireGaussDatabase(*db,n.database,c);
         }
         // CockroachDB trigger DDL requires autocommit; YugabyteDB DDL is
         // independently committed unless its optional server feature is enabled.
@@ -874,7 +874,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             k == K::SQLite || (usesPostgresTriggers(k) && k!=K::CockroachDb && k!=K::YugabyteDb) || k == K::SQLServer || k == K::Db2 || k==K::Firebird;
         if (transactional) {
             if(k==K::Firebird)db->setAutoCommit(false);
-            if (k==K::MogDb) mogDbTransaction(*db,TransactionAction::Begin,c);
+            if (hasGaussDatabaseNode(k)) gaussTransaction(*db,TransactionAction::Begin,c);
             else transaction(*db, TransactionAction::Begin, c);
             tx = true;
             if (k==K::IvorySql) {
@@ -933,7 +933,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         }
         if (tx) {
             commitAttempted = true;
-            if (k==K::MogDb) mogDbTransaction(*db,TransactionAction::Commit,c);
+            if (hasGaussDatabaseNode(k)) gaussTransaction(*db,TransactionAction::Commit,c);
             else transaction(*db, TransactionAction::Commit, c);
             tx = false;
         }
@@ -962,7 +962,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         }
         if (tx && db) {
             try {
-                if (k==K::MogDb) mogDbTransaction(*db,TransactionAction::Rollback,cancellation());
+                if (hasGaussDatabaseNode(k)) gaussTransaction(*db,TransactionAction::Rollback,cancellation());
                 else transaction(*db, TransactionAction::Rollback, cancellation());
                 out.rolledBack = !commitAttempted;
                 out.partial = commitAttempted;

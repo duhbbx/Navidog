@@ -96,6 +96,7 @@ class MainWindow final : public QMainWindow {
         QString name, request;
         bool started = false;
         bool cascade = false;
+        QString expectedIdentity;
     };
     std::optional<NamespaceDeletion> namespaceDeletion_;
     void dropNamespaceDialog(QTreeWidgetItem *, bool cascade = false);

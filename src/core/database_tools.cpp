@@ -125,8 +125,9 @@ bool isSystemSchema(K driver, const QString& schema) {
             schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||
             (driver == K::CockroachDb && schema == "crdb_internal") ||
             (driver == K::IvorySql && schema == "sys") ||
-            (driver == K::MogDb && (schema == "db4ai" || schema == "snapshot" ||
-                schema.startsWith("dbe_") || schema.startsWith("pg_"))) ||
+            (hasGaussDatabaseNode(driver) && (schema == "db4ai" || schema == "snapshot" || schema == "sys" ||
+                schema == "sqladvisor" || schema == "blockchain" || schema.startsWith("dbe_") ||
+                schema.startsWith("pg_") || schema.startsWith("gs_"))) ||
             (driver == K::PolarDbPostgres && QStringList{"sys","polar_catalog","polar_ivm",
                 "polar_matview","polar_matview_monitor","polar_autonest_dimv","polar_feature_utils","wmsys"}.contains(schema.toLower())) ||
             (driver == K::TimescaleDb && (schema.startsWith("_timescaledb_") ||
@@ -186,7 +187,7 @@ bool isSystemDatabase(K driver, const QString& database) {
         return name == "mysql" || name == "sys" || name == "information_schema" || name == "performance_schema";
     if (driver == K::SQLServer)
         return name == "master" || name == "model" || name == "msdb" || name == "tempdb";
-    if (usesNativePostgres(driver))
+    if (usesNativePostgres(driver) || usesGaussJdbc(driver))
         return database == "template0" || database == "template1" || (driver == K::CockroachDb && database == "system");
     if (driver == K::ClickHouse) return name == "system" || name == "information_schema";
     if (isTrinoFamily(driver)) return name == "system";
@@ -281,7 +282,8 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (usesOpenGaussJdbc(kind)) return schema;
+    if (kind == K::GaussDb) return true;
+    if (usesGaussJdbc(kind)) return schema;
     if (withData)
         return kind == K::SQLServer || usesTypedPgwireValues(kind) || (schema ? kind == K::Oracle : kind == K::SQLite || isMySqlFamily(kind));
     return kind == K::SQLServer || usesTypedPgwireValues(kind) ||
