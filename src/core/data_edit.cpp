@@ -1228,7 +1228,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
         const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
-        const bool postgresCached = usesUpstreamPostgres(p.driver) && !queryEditIdentity.isEmpty();
+        const bool postgresCached = usesPostgresCatalogDdl(p.driver) && !queryEditIdentity.isEmpty();
         if (p.driver == K::SQLServer || isDistributedPostgres(p.driver) || postgresCached) {
             if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
             connection.advanced.initialSql.clear();

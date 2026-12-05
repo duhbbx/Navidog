@@ -1033,7 +1033,8 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 return;
             }
             if (definition && (node.kind == "materializedView" ||
-                (p.driver==navidog::DatabaseKind::YugabyteDb && node.kind=="table"))) {
+                ((p.driver==navidog::DatabaseKind::YugabyteDb || p.driver==navidog::DatabaseKind::PolarDbPostgres) &&
+                 node.kind=="table"))) {
                 showObjectProperties(id, node);
                 return;
             }

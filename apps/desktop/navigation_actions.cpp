@@ -701,14 +701,20 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added=menu.addAction("刷新物化视图数据",this,[this,id,node]{changeObject(id,node,navidog::CatalogObjectChange::RefreshMaterializedView);});
       added->setObjectName("contextRefreshMaterializedView");
       added->setEnabled(idle && sourceWritable);added=nullptr;break;
-    case A::CompileObject:
-      added = menu.addAction(driver==navidog::DatabaseKind::SQLServer ? QString("下次运行时重新编译") :
-        (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ? QString("验证例程定义") : navidog::isPackageMember(node)?QString("编译所属包体"):"编译" + navidog::catalogObjectTypeName(kind), this,
+    case A::CompileObject: {
+      const auto label=driver==navidog::DatabaseKind::SQLServer ? QString("下次运行时重新编译") :
+        navidog::isPackageMember(node) ? QString("编译所属包体") :
+        navidog::isPackageObject(kind) ? "编译"+navidog::catalogObjectTypeName(kind) :
+        driver==navidog::DatabaseKind::PolarDbPostgres ? QString("编译或验证定义") :
+        (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ?
+            QString("验证例程定义") : "编译"+navidog::catalogObjectTypeName(kind);
+      added = menu.addAction(label, this,
         [this, id, node] { changeObject(id, node, navidog::CatalogObjectChange::Compile); });
       added->setObjectName("contextCompileObject");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
+    }
     case A::RenameObject:
       added = menu.addAction("重命名", this,
         [this, id, node] { changeObject(id,node,navidog::CatalogObjectChange::Rename); });

@@ -603,6 +603,13 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             }
         }
         add(fields, "表空间", storage);
+        if (storage.isEmpty() && profile.driver==K::PolarDbPostgres) {
+            const auto actual=read(db,"SELECT s.spcname FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
+                "JOIN pg_catalog.pg_tablespace s ON s.oid=COALESCE(NULLIF(c.reltablespace,0),d.dattablespace) "
+                "WHERE c.oid="+literal(tableQualifiedName(profile,table),profile.driver)+"::regclass",cancel,1);
+            add(fields,"表空间",actual.rows.value(0).value(0).toString());
+        }
         QStringList timescalePartition;
         if (profile.driver == K::TimescaleDb) {
             const auto hyper=readTimescaleHypertable(db,table,cancel);
@@ -756,7 +763,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
-    if ((driver == K::SQLServer || driver==K::YugabyteDb || usesUpstreamPostgres(driver)) && (routine(kind) || kind=="trigger")) return true;
+    if ((driver == K::SQLServer || driver==K::YugabyteDb || usesPostgresCatalogDdl(driver)) && (routine(kind) || kind=="trigger")) return true;
     if(driver==K::Oscar && kind=="trigger")return false;
     if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
     if((driver==K::SunDb || driver==K::Oscar || driver==K::XuguDb) && routine(kind))return true;
@@ -981,7 +988,8 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (change == Change::Compile) {
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
-        if (usesUpstreamPostgres(original.driver) || original.driver==K::YugabyteDb) return postgresRoutineValidationPreview(original,node);
+        if (isPackageObject(node.kind)) return packageCompileSql(original,node);
+        if (usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb) return postgresRoutineValidationPreview(original,node);
         if (original.driver == K::SQLServer)
             return "EXEC sys.sp_recompile @objname=" + literal(
                 quoteIdentifier(node.schema,K::SQLServer) + "." + quoteIdentifier(node.object,K::SQLServer),K::SQLServer);
@@ -1494,10 +1502,12 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         const auto definition = readSourceDefinition(db, original, node, cancel);
         details.sql = isPackageObject(node.kind)?packageScript(db,original,node,cancel):definition.sql;
-        if ((usesUpstreamPostgres(original.driver) || original.driver==K::YugabyteDb) && node.kind=="materializedView" &&
+        if ((usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb) && node.kind=="materializedView" &&
             definition.creationContext.contains("pgMatOid")) {
             details.sql=postgresMaterializedViewScript(definition);
             details.warning=definition.creationContext.value("readOnlyReason").toString();
+            if (definition.creationContext.value("polarRefreshMode").toString()=="incremental")
+                add(props,"增量刷新基线",definition.creationContext.value("polarIncrementalValid").toBool()?"有效":"待完整刷新");
         }
         if (original.driver==K::SQLServer && node.kind=="view") {
             const auto scripts=definition.creationContext.value("sqlServerViewIndexes").toArray();
@@ -1595,8 +1605,9 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             targetProfile.advanced.initialSql.clear();
         }
         if ((profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) ||
-            ((usesUpstreamPostgres(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) ||
-            (profile.driver == K::TimescaleDb && node.kind == "materializedView") || isDistributedPostgres(profile.driver)) {
+            ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) ||
+            (profile.driver == K::TimescaleDb && node.kind == "materializedView") ||
+            profile.driver==K::PolarDbPostgres || isDistributedPostgres(profile.driver)) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
@@ -1622,7 +1633,17 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if ((usesUpstreamPostgres(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) {
+        if (profile.driver==K::PolarDbPostgres && change==Change::Compile &&
+            (isPackageObject(node.kind) || isPackageMember(node))) {
+            requirePolarPackageVersion(*db,cancel,"2.0.14.22.48.0","独立编译包");
+            const auto target=isPackageMember(node) ? packageMemberBody(node) : node;
+            verifyPackageWriteScope(*db,targetProfile,target,cancel);
+            readPackageDefinition(*db,targetProfile,target,cancel);
+            read(*db,sql,cancel);
+            result.applied=true;
+            return result;
+        }
+        if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) {
             validatePostgresRoutine(*db,targetProfile,node,cancel);
             result.applied = true;
             return result;
@@ -1684,6 +1705,13 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if (isPackageObject(node.kind) && (profile.driver==K::IvorySql || profile.driver==K::MogDb))
             verifyPackageWriteScope(*db,profile,node,cancel);
+        if (profile.driver==K::PolarDbPostgres && isPackageObject(node.kind) &&
+            (change==Change::Drop || change==Change::DropCascade)) {
+            verifyPackageWriteScope(*db,targetProfile,node,cancel);
+            if (node.kind=="packageBody")
+                requirePolarPackageVersion(*db,cancel,"2.0.14.17.34.0","单独删除包体");
+            readPackageDefinition(*db,targetProfile,node,cancel);
+        }
         if(isPackageObject(node.kind) && profile.driver==K::GBase8s){
             verifyPackageWriteScope(*db,profile,node,cancel);
             read(*db,"SET ENVIRONMENT SQLMODE 'ORACLE'",cancel);
@@ -1877,7 +1905,7 @@ QStringList catalogBatchDropSql(const ConnectionProfile& profile, const QVector<
     const auto kind = nodes.front().kind;
     if (!supportsObjectBatchDrop(profile.driver,kind)) fail("此对象暂不支持批量删除");
     const auto change = cascade ? Change::DropCascade : Change::Drop;
-    if (usesNativePostgres(profile.driver) && kind!="trigger") {
+    if (usesNativePostgres(profile.driver) && kind!="trigger" && !isPackageObject(kind)) {
         const auto prefix = "DROP " + keyword(kind) + " ";
         const auto suffix = cascade ? QString(" CASCADE") : QString{};
         QStringList names;
@@ -1908,6 +1936,10 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         const bool sqlServerCascade=driver==K::SQLServer && cascade;
         if (damengCascade || greatSqlViews || sqlServerCascade) target.advanced.initialSql.clear();
         if (sqlServerCascade && !nodes.front().database.isEmpty()) target.database=nodes.front().database;
+        if (driver==K::PolarDbPostgres) {
+            target.advanced.initialSql.clear();
+            if (!nodes.front().database.isEmpty()) target.database=nodes.front().database;
+        }
         db = connectDatabase(target);
         if (damengCascade) prepareDamengCascade(*db, context.cancel);
         if (greatSqlViews) read(*db,"SET SESSION sql_mode='ORACLE'",context.cancel,1);
@@ -1916,7 +1948,8 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
             read(*db,"SET LOCK_TIMEOUT 5000",context.cancel);
             read(*db,"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",context.cancel);
         }
-        if (driver==K::SQLite || driver==K::SQLServer) {
+        const bool combine=usesNativePostgres(driver) && nodes.front().kind!="trigger" && !isPackageObject(nodes.front().kind);
+        if (driver==K::SQLite || driver==K::SQLServer || (usesPostgresCatalogDdl(driver) && !combine)) {
             read(*db, driver==K::SQLite ? "BEGIN IMMEDIATE" : "BEGIN TRANSACTION", context.cancel);
             transaction = true;
         }
@@ -1924,11 +1957,17 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         for (const auto& node : nodes) {
             if (isPackageObject(node.kind) && (driver==K::IvorySql || driver==K::MogDb))
                 verifyPackageWriteScope(*db,profile,node,context.cancel);
+            if (driver==K::PolarDbPostgres && isPackageObject(node.kind)) {
+                verifyPackageWriteScope(*db,target,node,context.cancel);
+                if (node.kind=="packageBody")
+                    requirePolarPackageVersion(*db,context.cancel,"2.0.14.17.34.0","单独删除包体");
+                readPackageDefinition(*db,target,node,context.cancel);
+            }
             verifyRoutineIdentity(*db,profile,node,context.cancel);
             if (greatSqlViews) readSourceDefinition(*db,profile,node,context.cancel);
             verifyMaterializedViewIdentity(*db, profile, node, context.cancel);
         }
-        if (usesNativePostgres(driver)) {
+        if (combine) {
             read(*db, commands.front(), context.cancel);
             result.removed = nodes;
         } else {

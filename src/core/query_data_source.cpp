@@ -224,7 +224,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         }
         return verified.join('/');
     }
-    if (usesUpstreamPostgres(driver)) {
+    if (usesPostgresCatalogDdl(driver)) {
         if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
             isSystemCatalogNode(driver,node)) return {};
         const auto result = database.executeBound(

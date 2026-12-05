@@ -206,9 +206,11 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       out.searchPath << "pg_catalog" << schema;
       out.searchPath.removeDuplicates();
     }
-    const QString filter =
-        "n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%' AND "
-        "has_schema_privilege(n.oid,'USAGE')";
+    const QString filter=QString("n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%' AND "
+        "has_schema_privilege(n.oid,'USAGE')")+
+        (p.driver==DatabaseKind::PolarDbPostgres ? " AND COALESCE(pg_catalog.to_jsonb(n)->>'nsppkgns','0')='0'" : "");
+    const QString generated=p.driver==DatabaseKind::PolarDbPostgres
+        ? "COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','')" : "a.attgenerated";
     tables = "SELECT n.nspname,c.relname,CASE WHEN c.relkind='m' THEN 'materializedView' WHEN c.relkind='v' THEN "
              "'view' ELSE 'table' END,c.oid::text,"
              "CASE WHEN c.relkind='r' AND NOT c.relhassubclass THEN 1 ELSE 0 END,"
@@ -229,8 +231,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     columns =
         QStringLiteral("SELECT n.nspname,c.relname,a.attnum,a.attname,") +
         metadata_detail::postgresAttributeTypeSql +
-        ",CASE WHEN a.attnotnull AND a.attgenerated='' THEN 1 ELSE 0 END,"
-        "CASE a.attgenerated WHEN 's' THEN 'stored' WHEN 'v' THEN 'virtual' WHEN '' THEN 'ordinary' END "
+        ",CASE WHEN a.attnotnull AND "+generated+"='' THEN 1 ELSE 0 END,"
+        "CASE "+generated+" WHEN 's' THEN 'stored' WHEN 'v' THEN 'virtual' WHEN '' THEN 'ordinary' END "
         "FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
         "JOIN pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
         "WHERE a.attnum>0 AND NOT "
@@ -700,8 +702,10 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       extraObjects += " UNION ALL SELECT table_schema,table_name,'sequence','',table_name "
                       "FROM information_schema.tables WHERE table_type='SEQUENCE' AND table_schema=" + database;
   } else if(usesNativePostgres(p.driver)) {
-    extraObjects="SELECT ''::text,datname::text,'database'::text,''::text,oid::text FROM pg_database WHERE datallowconn AND has_database_privilege(oid,'CONNECT') UNION ALL "
-      "SELECT ''::text,nspname::text,'schema','',oid::text FROM pg_namespace WHERE nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp_%' AND has_schema_privilege(oid,'USAGE') UNION ALL "
+    extraObjects="SELECT ''::text,datname::text,'database'::text,''::text,oid::text FROM pg_database WHERE datallowconn AND has_database_privilege(oid,'CONNECT') UNION ALL "+
+      QString("SELECT ''::text,nspname::text,'schema','',oid::text FROM pg_namespace n WHERE nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp_%' AND has_schema_privilege(oid,'USAGE')")+
+      (p.driver==DatabaseKind::PolarDbPostgres ? " AND COALESCE(pg_catalog.to_jsonb(n)->>'nsppkgns','0')='0'" : "")+
+      " UNION ALL "
       "SELECT n.nspname,c.relname,CASE WHEN c.relkind='S' THEN 'sequence' ELSE 'index' END,COALESCE(t.relname::text,''),c.oid::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_index i ON i.indexrelid=c.oid LEFT JOIN pg_class t ON t.oid=i.indrelid WHERE c.relkind IN('S','i','I') AND n.nspname NOT IN('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%' AND has_schema_privilege(n.oid,'USAGE') UNION ALL "
       "SELECT n.nspname,t.tgname,'trigger',c.relname,t.oid::text FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal AND has_schema_privilege(n.oid,'USAGE') AND has_table_privilege(c.oid,'TRIGGER') UNION ALL "
       "SELECT n.nspname,t.typname,'type','',t.oid::text FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE t.typtype IN('c','d','e','r','m') AND n.nspname NOT IN('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%' AND has_type_privilege(t.oid,'USAGE')";
@@ -1016,7 +1020,10 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "GROUP BY n.nspname,c.relname,i.indexrelid,i.indnkeyatts "
         "HAVING pg_catalog.count(*)=i.indnkeyatts ORDER BY n.nspname,c.relname,i.indexrelid";
     try {
-      const auto proofs=query(QString::fromLatin1(uniqueIndexes),20000);
+      auto proofSql=QString::fromLatin1(uniqueIndexes);
+      if (p.driver==DatabaseKind::PolarDbPostgres)
+        proofSql.replace("a.attgenerated","COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','')");
+      const auto proofs=query(proofSql,20000);
       for (const auto &row:proofs.rows) {
         if (row.size()!=3) continue;
         const auto owner=relations.constFind({row[0].toString(),row[1].toString()});

@@ -1,4 +1,4 @@
-#include "navidog/timescale_export.hpp"
+#include "navidog/pgwire_export.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/result_export.hpp"
 #include "navidog/timescale_design.hpp"
@@ -49,13 +49,26 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         !p.ssl.tlsVersions.isEmpty() || !p.ssl.ciphers.isEmpty() || !p.advanced.initialSql.isEmpty())
         fail("原生 SQL 转储需要直接连接，以及客户端能够应用的连接设置。");
     const bool yugabyte=p.driver==DatabaseKind::YugabyteDb;
+    const bool polar=p.driver==DatabaseKind::PolarDbPostgres;
     const auto tool=yugabyte ? QString("ysql_dump") : QString("pg_dump");
     const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
     if (rawVersion<=0) fail("无法识别底层 PostgreSQL 版本。");
     auto executable=QStandardPaths::findExecutable(tool);
+    if (polar) {
+        const auto configured=qEnvironmentVariable("NAVIDOG_POLARDB_PG_DUMP");
+        if (!configured.isEmpty()) {
+            if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() || !QFileInfo(configured).isExecutable())
+                fail("NAVIDOG_POLARDB_PG_DUMP 必须指向可执行的 PolarTools pg_dump 绝对路径。");
+            executable=configured;
+        } else {
+            const auto packages=read(db,"SELECT CASE WHEN to_regclass('all_source') IS NULL THEN 0 ELSE 1 END",task,{},1);
+            if (packages.rows.value(0).value(0).toInt()!=0)
+                fail("Oracle 兼容模式需要 PolarTools pg_dump。请将其绝对路径配置为 NAVIDOG_POLARDB_PG_DUMP。");
+        }
+    }
 #ifdef Q_OS_MACOS
     const auto installed=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(rawVersion/10000);
-    if (!yugabyte && QFileInfo(installed).isExecutable()) executable=installed;
+    if (!yugabyte && !polar && QFileInfo(installed).isExecutable()) executable=installed;
 #endif
     if (executable.isEmpty()) fail("请在 PATH 中提供与服务器版本兼容的 "+tool+"。");
     auto environment=QProcessEnvironment::systemEnvironment();
@@ -260,13 +273,12 @@ void scopedDump(Database& db,const DumpProgram& program,const CatalogNode& scope
 }
 }
 
-QStringList ysqlDumpArguments(const CatalogNode& scope,bool withData) {
-    const auto driver=DatabaseKind::YugabyteDb;
-    if (isSystemCatalogNode(driver,scope)) fail("请选择 YugabyteDB 用户对象。");
+QStringList pgwireDumpArguments(DatabaseKind driver,const CatalogNode& scope,bool withData) {
+    if (isSystemCatalogNode(driver,scope)) fail("请选择用户对象。");
     QStringList options;
     if (scope.kind=="schema" && !scope.schema.isEmpty())
         options << "--strict-names" << "--schema" << quoteIdentifier(scope.schema,driver);
-    else if (scope.kind=="table")
+    else if (scope.kind=="table" && !scope.schema.isEmpty() && !scope.object.isEmpty())
         options << "--strict-names" << "--table" << name(scope);
     else if (scope.kind=="database")
         options << "--create";
@@ -275,29 +287,32 @@ QStringList ysqlDumpArguments(const CatalogNode& scope,bool withData) {
     return options;
 }
 
-QString exportYugabyteSql(const ConnectionProfile& profile,const CatalogNode& scope,const QString& destination,
-                          const TaskContext& task,bool withData) {
+QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scope,const QString& destination,
+                        const TaskContext& task,bool withData) {
     try {
-        if (profile.driver!=DatabaseKind::YugabyteDb || destination.isEmpty() || QFileInfo::exists(destination))
-            fail("请选择 YugabyteDB 用户对象及尚未存在的输出文件。");
-        const auto args=ysqlDumpArguments(scope,withData);
-        if (profile.ssh.enabled || profile.http.enabled || !profile.advanced.initialSql.isEmpty())
-            fail("ysql_dump 使用原生直连配置。");
+        const bool ysql=profile.driver==DatabaseKind::YugabyteDb;
+        if ((!ysql && profile.driver!=DatabaseKind::PolarDbPostgres) || destination.isEmpty() || QFileInfo::exists(destination))
+            fail("请选择用户对象及尚未存在的输出文件。");
+        auto args=pgwireDumpArguments(profile.driver,scope,withData);
+        if (!ysql) args << "--column-inserts";
         auto target=scopeDatabase(profile,scope);
         auto db=connectDatabase(target);
         const auto program=dumpProgram(*db,target,task);
         db.reset();
-        QTemporaryFile file(QFileInfo(destination).absolutePath()+"/.navidog-ysql-XXXXXX");
+        QTemporaryFile file(QFileInfo(destination).absolutePath()+"/.navidog-pgwire-export-XXXXXX");
         if (!file.open()) fail(file.errorString());
         file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
         const Write write=[&](const QByteArray& data) {
             if (task.cancel->load()) fail("转储已停止。");
             if (file.pos()+data.size()>maxOutput) fail("导出超过 256 MiB，请按 Schema 分批处理。");
             if (file.write(data)!=data.size()) fail(file.errorString());
-            if (task.report) task.report({file.pos(),0,TaskUnit::Bytes,"正在读取 YSQL 转储"});
+            if (task.report) task.report({file.pos(),0,TaskUnit::Bytes,"正在读取原生 SQL 转储"});
         };
-        write("-- Navidog YSQL logical export. Create referenced tablespaces before restoring.\n"
-              "-- Restore through the matching ysqlsh client with ON_ERROR_STOP enabled.\n\n");
+        write(ysql
+            ? "-- Navidog YSQL logical export. Create referenced tablespaces before restoring.\n"
+              "-- Restore through the matching ysqlsh client with ON_ERROR_STOP enabled.\n\n"
+            : "-- Navidog PolarDB logical export. Review cross-schema dependencies before restoring.\n"
+              "-- Restore using a compatible psql client with ON_ERROR_STOP enabled.\n\n");
         run(program,args,task,write);
         if (!file.flush()) fail(file.errorString());
         file.close();

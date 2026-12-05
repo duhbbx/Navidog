@@ -235,7 +235,7 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(!isSystemCatalogNode(profile.driver,node),"不能删除系统数据库。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
     }
-    if ((usesUpstreamPostgres(profile.driver) || profile.driver==DatabaseKind::YugabyteDb) && kind == NamespaceKind::Database) {
+    if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==DatabaseKind::YugabyteDb) && kind == NamespaceKind::Database) {
         require(name != "template0" && name != "template1", "内置模板数据库不能通过此入口删除。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
     }

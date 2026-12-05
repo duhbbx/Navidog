@@ -244,7 +244,9 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         r=checked(db,"SELECT a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull::int,"
             "pg_get_expr(d.adbin,d.adrelid),"
             "COALESCE(array_position(i.indkey::smallint[],a.attnum)-array_lower(i.indkey::smallint[],1)+1,0),"
-            "a.attidentity::text,a.attgenerated::text "
+            "a.attidentity::text,"+
+            QString(k==K::PolarDbPostgres || k==K::YugabyteDb ?
+                "COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','') " : "a.attgenerated::text ")+
             "FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace s ON s.oid=t.relnamespace "
             "LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum "
             "LEFT JOIN pg_index i ON i.indrelid=t.oid AND i.indisprimary WHERE s.nspname="+lit(node.schema)+
@@ -655,7 +657,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
-            if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql) {
+            if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
+                p.driver==K::PolarDbPostgres) {
                 if (!after.node.database.isEmpty()) connection.database = after.node.database;
                 connection.advanced.initialSql.clear();
             }
@@ -742,6 +745,14 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if(mysql(p.driver)){auto mode=mysqlMode;bool originalTrigger=false;for(const auto& object:after.objects)if(object.kind==TableObjectKind::Trigger && object.sql==sql && !object.sqlMode.isEmpty()){mode=object.sqlMode;originalTrigger=true;break;}if(!originalTrigger && !mode.split(',').contains("NO_BACKSLASH_ESCAPES"))mode+=(mode.isEmpty()?QString{}:",")+"NO_BACKSLASH_ESCAPES";checked(*db,"SET SESSION sql_mode="+literal(mode,p.driver),cancel);}
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
+        }
+        if (p.driver==K::PolarDbPostgres && after.tablespace!=before.tablespace && !after.tablespace.isEmpty()) {
+            const auto placement=checked(*db,"SELECT s.spcname FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_database d ON d.datname=current_database() "
+                "JOIN pg_catalog.pg_tablespace s ON s.oid=COALESCE(NULLIF(c.reltablespace,0),d.dattablespace) "
+                "WHERE c.oid="+literal(tableQualifiedName(p,after.node),p.driver)+"::regclass",cancel);
+            if (placement.rows.value(0).value(0).toString()!=after.tablespace)
+                fail("服务器未采用指定表空间。已取消本次保存，请确认部署支持自定义表空间。");
         }
         if(mysql(p.driver))checked(*db,"SET SESSION sql_mode="+literal(mysqlMode,p.driver),cancel);
         if(rebuild && !checked(*db,"PRAGMA foreign_key_check",cancel).rows.isEmpty())fail("修改后存在外键不一致，已取消保存");

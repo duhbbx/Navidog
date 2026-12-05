@@ -16,6 +16,11 @@ QString lit(const QString& value, K kind) {
 MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema,
                          const Cancellation& cancel, bool includeSystemObjects) {
     MetadataSnapshot out;
+    bool polarPackages=false;
+    if (p.driver==K::PolarDbPostgres) {
+        const auto capability=db.execute("SELECT to_regclass('all_source') IS NOT NULL",{1,8192,1024},cancel);
+        polarPackages=capability.error.isEmpty() && !capability.cancelled && capability.rows.value(0).value(0).toBool();
+    }
     if(p.driver==K::GoldenDb && (schema.contains('\\') || p.database.contains('\\')))
         throw std::runtime_error("GoldenDB 程序包搜索暂不接受包含反斜杠的 Schema");
     if ((p.driver == K::DuckDb || isDistributedPostgres(p.driver)) && schema.isEmpty()) {
@@ -127,7 +132,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     }
     if(p.driver==K::Inceptor || p.driver==K::ArgoDb)
         extraObjects("SELECT database_name,package_name,'package',CONCAT(COALESCE(full_text,''),'\\n',COALESCE(package_body,'')),'','' FROM system.packages_v"+(schema.isEmpty()?QString{}:" WHERE LOWER(database_name)=LOWER("+lit(schema,p.driver)+")"));
-    if(p.driver==K::PolarDbPostgres || p.driver==K::GoldenDb) {
+    if(polarPackages || p.driver==K::GoldenDb) {
         const auto field=p.driver==K::PolarDbPostgres ? QString("schema_name") : QString("owner");
         const auto selected=schema.isEmpty() && p.driver==K::GoldenDb ? p.database : schema;
         extraObjects("SELECT DISTINCT " + field + ",name,'package','','','' FROM all_source WHERE type='PACKAGE'"+(selected.isEmpty()?QString{}:" AND " + field + "="+lit(selected,p.driver)));
@@ -222,7 +227,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             else out.commentsComplete = false;
         }
     };
-    if(p.driver==K::PolarDbPostgres || p.driver==K::GoldenDb) {
+    if(polarPackages || p.driver==K::GoldenDb) {
         const auto field=p.driver==K::PolarDbPostgres ? QString("schema_name") : QString("owner");
         const auto selected=schema.isEmpty() && p.driver==K::GoldenDb ? p.database : schema;
         enrich("SELECT " + field + ",name,'package',text FROM all_source WHERE type IN('PACKAGE','PACKAGE BODY')"+(selected.isEmpty()?QString{}:" AND " + field + "="+lit(selected,p.driver))+" ORDER BY " + field + ",name,type,line",true,true,{"package"});

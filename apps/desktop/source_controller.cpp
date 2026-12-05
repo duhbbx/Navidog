@@ -268,7 +268,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
         !((profile->driver==navidog::DatabaseKind::OpenGauss || profile->driver==navidog::DatabaseKind::GaussDb) && existing && navidog::isRoutineObject(node.kind)))) return;
     if (existing && node.kind == "materializedView" &&
         profile->driver != navidog::DatabaseKind::ClickHouse && !navidog::isDistributedPostgres(profile->driver) &&
-        !navidog::usesUpstreamPostgres(profile->driver) && !navidog::usesStandardMySqlDialect(profile->driver)) {
+        !navidog::usesPostgresCatalogDdl(profile->driver) && !navidog::usesStandardMySqlDialect(profile->driver)) {
         showObjectProperties(id, node);
         return;
     }
@@ -620,7 +620,10 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                 } else if (change == Change::Compile) {
                     status_->setText(driver==navidog::DatabaseKind::SQLServer
                         ? "已标记，下次运行时重新编译" :
-                        (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ? "服务器已验证例程定义" : "服务器已编译对象");
+                        (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ?
+                            "服务器已验证例程定义" :
+                        driver==navidog::DatabaseKind::PolarDbPostgres && !navidog::isPackageObject(node.kind) &&
+                            !navidog::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
                     if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
                 } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
                 } else if(result.applied && change==Change::RefreshMaterializedView){

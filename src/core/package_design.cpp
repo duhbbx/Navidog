@@ -3,6 +3,7 @@
 #include "navidog/sql.hpp"
 #include <QHash>
 #include <QRegularExpression>
+#include <QVersionNumber>
 #include <algorithm>
 #include <stdexcept>
 
@@ -1077,7 +1078,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
-    return (oracle(k) && k != K::Db2 && k != K::PolarDbPostgres) ||
+    return (oracle(k) && k != K::Db2) ||
            k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase;
 }
 bool supportsPackageBodyDrop(K k) {
@@ -1288,7 +1289,7 @@ QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
                 : n.kind == "packageSpec" ? "SPECIFICATION"
                                           : "PACKAGE") +
                (p.driver == K::OpenTenBase ? " REUSE SETTINGS" : "");
-    if (p.driver == K::GoldenDb)
+    if (p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres)
         return "ALTER PACKAGE " + qualified(p,n) + " COMPILE" +
                (n.kind == "packageBody" ? " BODY" : n.kind == "packageSpec" ? " SPECIFICATION" : "");
     if (!supportsPackageCompile(p.driver))
@@ -1302,6 +1303,14 @@ QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
                     p.driver == K::Oscar
                 ? QString{}
                 : QString(" REUSE SETTINGS"));
+}
+
+void requirePolarPackageVersion(Database& db,const Cancellation& cancel,const QString& minimum,const QString& operation) {
+    const auto version=read(db,"SHOW polardb_version",cancel,{1,8192,2048}).rows.value(0).value(0).toString();
+    static const QRegularExpression release(R"((?<![0-9.])[0-9]+(?:\.[0-9]+){5}(?![0-9.]))");
+    const auto active=QVersionNumber::fromString(release.match(version).captured());
+    if (active.isNull() || active<QVersionNumber::fromString(minimum))
+        fail(operation+"需要 PolarDB Oracle 兼容版 "+minimum+" 或更高版本。");
 }
 QString rewritePackageTarget(const QString &sql, const ConnectionProfile &p,
                              const CatalogNode &n) {
@@ -1913,6 +1922,8 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
         }
         if (remove && !before.exists)
             fail("包尚未创建");
+        if (p.driver==K::PolarDbPostgres && remove && n.kind=="packageBody")
+            requirePolarPackageVersion(db,cancel,"2.0.14.17.34.0","单独删除包体");
         if (before.exists &&
             (before.node.object != n.object || before.node.schema != n.schema ||
              before.node.database != n.database ||
@@ -2003,8 +2014,23 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
         }
         if (p.driver == K::GBase8s)
             execute(db, "SET ENVIRONMENT SQLMODE 'ORACLE'", cancel);
+        const bool polarBodyDrop=p.driver==K::PolarDbPostgres && remove && n.kind=="packageBody";
+        const auto specification=polarBodyDrop ? readPackageDefinition(db,p,part(n,false),cancel) : SourceDefinition{};
         attempted = true;
         execute(db, statement, cancel);
+        if (polarBodyDrop) {
+            const auto current=readPackageDefinition(db,p,specification.node,cancel);
+            if (!current.exists || current.sql!=specification.sql ||
+                current.creationContext!=specification.creationContext)
+                fail("服务器修改了包规范，已取消删除包体。");
+            auto root=n;
+            root.kind="package";
+            const auto children=loadPackageCatalog(db,p,root,cancel);
+            if (children.cancelled || children.truncated || !children.error.isEmpty() ||
+                std::any_of(children.nodes.cbegin(),children.nodes.cend(),[](const auto& child) {
+                    return child.kind=="packageBody";
+                })) fail("未能确认包体已删除，已取消本次变更。");
+        }
         if (!out.dependentDrafts.isEmpty()) {
             auto root = n;
             root.kind = "package";
@@ -2113,8 +2139,9 @@ SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
         if (!remove)
             preparePackageSql(sql, p, n, before.exists);
         auto connection = p;
-        if (p.driver == K::GoldenDb && !n.database.isEmpty())
+        if ((p.driver==K::GoldenDb || p.driver==K::PolarDbPostgres) && !n.database.isEmpty())
             connection.database = n.database;
+        if (p.driver==K::PolarDbPostgres) connection.advanced.initialSql.clear();
         if (p.driver == K::MariaDB &&
             (before.exists ||
              before.creationContext["packageRecovery"].toBool()) &&
@@ -2122,7 +2149,7 @@ SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
             connection.advanced.charset =
                 before.creationContext["charset"].toString();
         auto db = connectDatabase(connection);
-        return applyPackageChanges(*db, p, before, n, sql, remove, cancel);
+        return applyPackageChanges(*db,p.driver==K::PolarDbPostgres ? connection : p,before,n,sql,remove,cancel);
     } catch (const std::exception &e) {
         SourceDesignResult r;
         r.definition = before;

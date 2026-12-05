@@ -267,13 +267,42 @@ bool credentialChange(E engine, const ServerAccountChange &change) {
            (engine!=E::SqlServer || !change.password.isEmpty()));
 }
 
+QStringList polarRoleTablespaces(const ConnectionProfile& profile,const ServerAccountChange& change) {
+    if (profile.driver!=DatabaseKind::PolarDbPostgres || change.action!=A::Create || change.principal.kind!=P::User)
+        return {};
+    if (change.tablespaceQuotaMiB || !change.defaultIndexTablespace.isEmpty())
+        fail("PolarDB PostgreSQL 角色支持默认和临时表空间设置。");
+    const auto role=principalSql(profile.driver,change.principal);
+    QStringList spaces{change.defaultTablespace,change.temporaryTablespace};
+    spaces.removeAll(QString{});
+    spaces.removeDuplicates();
+    QStringList statements;
+    for (const auto& space:spaces) {
+        if (space=="pg_global") fail("角色不能使用 pg_global 作为默认表空间。");
+        statements << "GRANT CREATE ON TABLESPACE "+identifier(space,profile.driver)+" TO "+role;
+    }
+    if (!change.defaultTablespace.isEmpty())
+        statements << "ALTER ROLE "+role+" SET default_tablespace TO "+pgLiteral(change.defaultTablespace);
+    if (!change.temporaryTablespace.isEmpty())
+        statements << "ALTER ROLE "+role+" SET temp_tablespaces TO "+identifier(change.temporaryTablespace,profile.driver);
+    return statements;
+}
+
 } // namespace
 
 QString previewServerAccountChange(const ConnectionProfile &p, const ServerAccountChange &change) {
-    return build(p,change,true);
+    const auto command=build(p,change,true);
+    const auto storage=polarRoleTablespaces(p,change);
+    return storage.isEmpty() ? command : (QStringList{"BEGIN",command}+storage+QStringList{"COMMIT"}).join(";\n");
 }
 
 AccountTablespaces accountTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
+    if (profile.driver==DatabaseKind::PolarDbPostgres) {
+        const auto choices=read(db,"SELECT spcname FROM pg_catalog.pg_tablespace WHERE spcname<>'pg_global' "
+            "AND pg_catalog.has_tablespace_privilege(oid,'CREATE WITH GRANT OPTION') ORDER BY spcname",cancel);
+        const auto names=firstColumn(choices);
+        return {names,{},names};
+    }
     if (!usesSchemaOnlyJdbc(profile.driver)) return {};
     const bool yashan = profile.driver == DatabaseKind::YashanDb;
     const auto result = loadTablespaces(db, profile, cancel);
@@ -334,7 +363,8 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if ((change.action==A::Create)==exists)
             fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
     }
-    if (usesSchemaOnlyJdbc(p.driver) && change.action == A::Create && change.principal.kind == P::User &&
+    if ((usesSchemaOnlyJdbc(p.driver) || p.driver==DatabaseKind::PolarDbPostgres) &&
+        change.action == A::Create && change.principal.kind == P::User &&
         (!change.defaultTablespace.isEmpty() || !change.defaultIndexTablespace.isEmpty() || !change.temporaryTablespace.isEmpty())) {
         const auto spaces = accountTablespaces(db, p, cancel);
         const auto available = [](const QString& name, const QStringList& choices) { return name.isEmpty() || choices.contains(name); };
@@ -343,9 +373,24 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
             fail("所选表空间已不可用，请刷新后重新选择。");
     }
     const auto command=build(scoped,change,false,mysqlLiteral);
+    const auto storage=polarRoleTablespaces(scoped,change);
+    bool transaction=false, committing=false;
     try {
+        if (!storage.isEmpty()) {
+            read(db,"BEGIN",cancel);
+            transaction=true;
+        }
         read(db,command,cancel);
+        if (transaction) {
+            for (const auto& sql:storage) read(db,sql,cancel);
+            committing=true;
+            read(db,"COMMIT",cancel);
+        }
     } catch (...) {
+        if (transaction) {
+            try { read(db,"ROLLBACK",cancellation()); } catch (...) {}
+            if (committing) fail("无法确认账号及其表空间设置的提交结果，请刷新目录。");
+        }
         if (!secret)
             throw;
         if (cancel->load())

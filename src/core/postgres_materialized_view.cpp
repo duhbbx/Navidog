@@ -251,7 +251,7 @@ SourceDesignResult replaceYsqlMaterializedView(Database& db,const ConnectionProf
 SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProfile& profile,
                                               const CatalogNode& node, const Cancellation& cancel) {
     const bool yugabyte=profile.driver==DatabaseKind::YugabyteDb;
-    if ((!usesUpstreamPostgres(profile.driver) && !yugabyte) || node.kind != "materializedView")
+    if ((!usesPostgresCatalogDdl(profile.driver) && !yugabyte) || node.kind != "materializedView")
         fail("请选择 PostgreSQL 兼容的物化视图。");
     const auto identity = read(db, "SELECT pg_catalog.current_database(),n.nspname,c.relname,c.oid::text,"
         "pg_catalog.pg_get_viewdef(c.oid,false),pg_catalog.pg_get_userbyid(c.relowner),c.relispopulated,"
@@ -321,6 +321,30 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
         "ORDER BY 1",cancel,{id},128);
     for (const auto& opt : storage.rows)
         options << optionName(opt.value(0).toString()) + " = " + literal(opt.value(1).toString());
+    QString refreshClause, advancedReason;
+    if (profile.driver==DatabaseKind::PolarDbPostgres) {
+        const auto ivm=read(db,"SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_extension WHERE extname='polar_ivm'),"
+            "pg_catalog.to_regclass('polar_matview_monitor.dimv_stat_refresh') IS NOT NULL",cancel).rows.value(0);
+        if (truth(ivm.value(0))) {
+            if (truth(ivm.value(1))) {
+                try {
+                    const auto stats=read(db,"SELECT valid FROM polar_matview_monitor.dimv_stat_refresh "
+                        "WHERE dimv_oid=$1::oid",cancel,{id});
+                    if (!stats.rows.isEmpty()) {
+                        context["polarRefreshMode"]="incremental";
+                        context["polarIncrementalValid"]=truth(stats.rows.front().value(0));
+                        refreshClause=" REFRESH FAST ON DEMAND";
+                    }
+                } catch (const std::exception&) {
+                    if (cancel->load()) throw;
+                }
+            }
+            // The monitoring view lists initialized DIMVs. An absent row does not
+            // establish that this relation is safe to replace with ordinary PG DDL.
+            protectedView=true;
+            advancedReason="此库启用了 polar_ivm。定义可查看，替换请通过 PolarDB 原生工具保留刷新方式、日志和调度。";
+        }
+    }
     auto spaceClause=" TABLESPACE "+ident(tablespace);
     if (yugabyte) {
         const auto layout=read(db,"SELECT is_colocated,pg_catalog.yb_is_database_colocated(false) "
@@ -338,7 +362,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     result.sql = "CREATE MATERIALIZED VIEW " + objectName(node) + " (" + names.join(", ") + ")" +
         (method.isEmpty() || yugabyte ? QString{} : " USING " + ident(method)) +
         (options.isEmpty() ? QString{} : " WITH (" + options.join(", ") + ")") +
-        spaceClause+" AS\n"+query+(populated ? "\nWITH DATA;" : "\nWITH NO DATA;");
+        spaceClause+refreshClause+" AS\n"+query+(populated ? "\nWITH DATA;" : "\nWITH NO DATA;");
 
     const auto indexRows = read(db,"SELECT i.relname,pg_catalog.pg_get_indexdef(i.oid),x.indisvalid,"
         "x.indisready,x.indisclustered,pg_catalog.obj_description(i.oid,'pg_class'),"
@@ -376,7 +400,8 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     context["pgMatAcl"] = permissions;
     if (protectedView) {
         context["readOnlyDefinition"] = true;
-        context["readOnlyReason"] = "此物化视图含有扩展依赖、特殊列设置、索引状态或委派授权，只开放定义查看。";
+        context["readOnlyReason"] = advancedReason.isEmpty() ?
+            QString("此物化视图含有扩展依赖、特殊列设置、索引状态或委派授权，只开放定义查看。") : advancedReason;
     }
     return result;
 }
@@ -407,7 +432,7 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
     result.definition = before;
     bool transaction = false, committing = false;
     try {
-        if (!usesUpstreamPostgres(profile.driver) || profile.readOnly || profile.http.enabled || !before.exists ||
+        if (!usesPostgresCatalogDdl(profile.driver) || profile.readOnly || profile.http.enabled || !before.exists ||
             node.kind != "materializedView" || node.schema != before.node.schema ||
             node.object != before.node.object || node.database != before.node.database)
             fail("物化视图编辑的目标已变化。");

@@ -4,7 +4,7 @@
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/postgres_routine.hpp"
 #include "navidog/timescale_design.hpp"
-#include "navidog/timescale_export.hpp"
+#include "navidog/pgwire_export.hpp"
 #include "navidog/cockroach_schema_export.hpp"
 #include "navidog/cockroach_materialized_view.hpp"
 #include "navidog/dameng_schema_export.hpp"
@@ -24,6 +24,7 @@
 #include "navidog/tdsql_table.hpp"
 #include "navidog/goldendb.hpp"
 #include "navidog/package_design.hpp"
+#include "navidog/package_members.hpp"
 #include "navidog/trigger_design.hpp"
 #include "../src/core/dolt_catalog.hpp"
 #include "navidog/query_data_source.hpp"
@@ -341,6 +342,37 @@ public:
     }
 };
 
+class PolarPackageCatalog final : public Database {
+public:
+    QString release="PolarDB 2.0.14.22.48.0";
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "14.17"; }
+    QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& cancel) override {
+        return executeBound(sql,{},limits,cancel);
+    }
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+        if (sql=="SHOW polardb_version") return mockRows({{release}});
+        if (sql.startsWith("SELECT line,text,owner FROM all_source") && sql.contains("PACKAGE BODY"))
+            return mockRows({{1,"PACKAGE BODY account_tools AS FUNCTION lookup_id(input_id integer) RETURN integer "
+                "IS BEGIN RETURN input_id; END; FUNCTION lookup_id(other_id integer) RETURN integer "
+                "IS BEGIN RETURN other_id; END; END account_tools;","owner"}});
+        if (sql.startsWith("SELECT line,text,owner FROM all_source"))
+            return mockRows({{1,"PACKAGE account_tools AS FUNCTION lookup_id(input_id integer) RETURN integer; "
+                "FUNCTION lookup_id(other_id integer) RETURN integer; END account_tools;","owner"}});
+        if (sql.contains("FROM pg_catalog.pg_pkg k") && args==QVector<QVariant>{"public","account_tools","lookup_id","f"})
+            return mockRows({{"123","package_internal","[\"23\"]","[]","[\"input_id\"]"},
+                {"124","package_internal","[\"23\"]","[]","[\"other_id\"]"},
+                {"125","package_internal","[\"23\"]","[]","[\"private_argument\"]"}});
+        if (sql.startsWith("SELECT pg_catalog.to_regtype") && args==QVector<QVariant>{"integer"}) return mockRows({{"23"}});
+        if (sql.startsWith("SELECT pg_catalog.current_database(),n.nspname,p.proname,p.prokind") &&
+            args==QVector<QVariant>{"123"})
+            return mockRows({{"sample","package_internal","lookup_id","f","plpgsql",0,"t","BEGIN RETURN input_id; END"}});
+        if (sql.startsWith("SELECT a.ordinality") && args==QVector<QVariant>{"123"})
+            return mockRows({{1,"input_id","i","integer","pg_catalog","int4","f","b",1}});
+        throw std::runtime_error(("Unexpected disconnected PolarDB statement: "+sql).toStdString());
+    }
+};
+
 class SqlServerCatalog final : public Database {
 public:
     bool rowPolicy = false, blockedDependency = false, snapshot = false, transferFailed = false;
@@ -631,6 +663,76 @@ private slots:
         QCOMPARE(sql,QString("ALTER TABLE \"series\".\"samples\" DISABLE TRIGGER \"on_write\""));
     }
 
+    void polarPublicPackageCallsSelectCatalogSignature() {
+        PolarPackageCatalog fixture;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::PolarDbPostgres;
+        profile.database="sample";
+        CatalogNode package;
+        package.database=profile.database;
+        package.schema="public";
+        package.kind="package";
+        package.object=package.name="account_tools";
+        const auto cancel=cancellation();
+        const auto members=loadPackageMembers(fixture,profile,package,cancel);
+        QVERIFY2(members.error.isEmpty(),qPrintable(members.error));
+        QCOMPARE(members.nodes.size(),2);
+        QVERIFY(members.nodes.front().key!=members.nodes.back().key);
+        const auto definition=readPackageMember(fixture,profile,members.nodes.front(),cancel);
+        QCOMPARE(definition.creationContext.value("polarMemberOid").toString(),QString("123"));
+        QVERIFY(definition.creationContext.value("polarMemberNamedCall").toBool());
+        const auto call=postgresRoutineCallSql(definition,{{0,{JdbcRoutineArgumentMode::Value,"101"}}});
+        QCOMPARE(call,QString("SELECT * FROM \"public\".\"account_tools\".\"lookup_id\"(\"input_id\" => E'101'::\"pg_catalog\".\"int4\");"));
+        QCOMPARE(packageCompileSql(profile,package),QString("ALTER PACKAGE \"public\".\"account_tools\" COMPILE"));
+        package.kind="packageSpec";
+        QCOMPARE(packageCompileSql(profile,package),QString("ALTER PACKAGE \"public\".\"account_tools\" COMPILE SPECIFICATION"));
+        package.kind="packageBody";
+        QCOMPARE(packageCompileSql(profile,package),QString("ALTER PACKAGE \"public\".\"account_tools\" COMPILE BODY"));
+        QCOMPARE(packageDropSql(profile,package),QString("DROP PACKAGE BODY \"public\".\"account_tools\""));
+        requirePolarPackageVersion(fixture,cancel,"2.0.14.22.48.0","编译");
+        fixture.release="2.0.14.20.47.0";
+        QVERIFY_EXCEPTION_THROWN(requirePolarPackageVersion(fixture,cancel,"2.0.14.22.48.0","编译"),std::runtime_error);
+    }
+
+    void polarPostgresUsesNativeStorageAndResults() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::PolarDbPostgres;
+        profile.database="sample";
+        CatalogNode space;
+        space.kind="tablespace";
+        space.name=space.object="fast";
+        space.key="981";
+        QVERIFY(baseNodeActions("database",true,profile.driver).contains(NodeAction::DumpDatabaseSql));
+        QVERIFY(baseNodeActions("materializedView",true,profile.driver).contains(NodeAction::EditSource));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"sample",true),QString("DROP DATABASE \"sample\";"));
+        QVERIFY(supportsCachedQueryEditing(profile.driver));
+        TablespaceRequest change;
+        change.action=TablespaceAction::SetPlannerCost;
+        change.plannerOption="random_page_cost";
+        change.plannerValue="1.25";
+        QCOMPARE(tablespaceSql(profile,space,change),QString("ALTER TABLESPACE \"fast\" SET (random_page_cost = 1.25)"));
+        change.plannerValue.clear();
+        QCOMPARE(tablespaceSql(profile,space,change),QString("ALTER TABLESPACE \"fast\" RESET (random_page_cost)"));
+        change.plannerValue="0); DROP TABLESPACE fast";
+        QVERIFY_EXCEPTION_THROWN(tablespaceSql(profile,space,change),std::runtime_error);
+        PostgresOperationsCatalog fixture;
+        const auto properties=readTablespaceDetails(fixture,profile,space,cancellation());
+        QVERIFY2(properties.error.isEmpty(),qPrintable(properties.error));
+        QVERIFY(fixture.statements.join('\n').contains("pg_relation_filepath"));
+        ServerAccountChange account;
+        account.principal.name="reporter";
+        account.principal.kind=PrincipalKind::User;
+        account.password="unpublished-password";
+        account.defaultTablespace="hot workspace";
+        account.temporaryTablespace="hot workspace";
+        const auto preview=previewServerAccountChange(profile,account);
+        QCOMPARE(preview.count("GRANT CREATE ON TABLESPACE"),1);
+        QVERIFY(preview.contains("SET default_tablespace TO E'hot workspace'"));
+        QVERIFY(preview.contains("SET temp_tablespaces TO \"hot workspace\""));
+        QVERIFY(!preview.contains(account.password));
+        QVERIFY(preview.endsWith("COMMIT"));
+    }
+
     void yugabyteDumpFiltersAndMaterializedActions() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::YugabyteDb;
@@ -639,14 +741,14 @@ private slots:
         node.database="metrics";
         node.schema="series_*";
         node.object="values\"2026";
-        QCOMPARE(ysqlDumpArguments(node,false), (QStringList{"--strict-names","--table",
+        QCOMPARE(pgwireDumpArguments(profile.driver,node,false), (QStringList{"--strict-names","--table",
             "\"series_*\".\"values\"\"2026\"","--schema-only"}));
         TableTask truncate;
         truncate.action=TableAction::Truncate;
         truncate.node=node;
         QCOMPARE(tableTaskSql(profile,truncate),QString("TRUNCATE TABLE \"series_*\".\"values\"\"2026\" RESTRICT"));
         node.kind="database";
-        QCOMPARE(ysqlDumpArguments(node,true), QStringList{"--create"});
+        QCOMPARE(pgwireDumpArguments(profile.driver,node,true), QStringList{"--create"});
         node.kind="materializedView";
         node.schema="series";
         node.object=node.name="rollup";

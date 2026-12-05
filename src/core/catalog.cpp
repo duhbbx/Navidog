@@ -1303,7 +1303,11 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         if(supportsSourceDesign(p.driver,"procedure"))folder("procedures", "存储过程");
         if (supportsSourceDesign(p.driver,"trigger")) folder("triggers", "触发器");
       }
-    } else if (usesNativePostgres(p.driver))
+    } else if (p.driver==DatabaseKind::PolarDbPostgres)
+      query("SELECT s.schema_name FROM information_schema.schemata s JOIN pg_catalog.pg_namespace n "
+            "ON n.nspname=s.schema_name WHERE COALESCE(pg_catalog.to_jsonb(n)->>'nsppkgns','0')='0' "
+            "ORDER BY s.schema_name","schema");
+    else if (usesNativePostgres(p.driver))
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
             "schema");

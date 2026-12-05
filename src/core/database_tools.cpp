@@ -38,10 +38,10 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& cancel, i
 QStringList databaseSchemas(Database& db, const ConnectionProfile& profile, QString schema,
                             const Cancellation& cancel) {
     if (!schema.isEmpty()) return {schema};
-    if (!usesUpstreamPostgres(profile.driver) && profile.driver != K::SQLServer)
+    if (!usesNativePostgres(profile.driver) && profile.driver != K::SQLServer)
         return {QString{}};
 
-    const auto query = usesUpstreamPostgres(profile.driver)
+    const auto query = usesNativePostgres(profile.driver)
         ? "SELECT schema_name FROM information_schema.schemata WHERE schema_name <> 'information_schema' "
           "AND left(schema_name, 3) <> 'pg_' ORDER BY schema_name"
         : "SELECT name FROM sys.schemas WHERE name NOT IN ('sys','INFORMATION_SCHEMA') "
@@ -124,6 +124,8 @@ bool isSystemSchema(K driver, const QString& schema) {
         return schema == "information_schema" || schema == "pg_catalog" || schema == "pg_toast" ||
             schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||
             (driver == K::CockroachDb && schema == "crdb_internal") ||
+            (driver == K::PolarDbPostgres && QStringList{"sys","polar_catalog","polar_ivm",
+                "polar_matview","polar_matview_monitor","polar_autonest_dimv","polar_feature_utils","wmsys"}.contains(schema.toLower())) ||
             (driver == K::TimescaleDb && (schema.startsWith("_timescaledb_") ||
               schema == "timescaledb_information" || schema == "timescaledb_experimental"));
     }
@@ -271,7 +273,8 @@ QString literal(QString text, DatabaseKind kind) {
 }
 
 bool supportsDatabaseEdit(DatabaseKind kind) {
-    return (isMySqlFamily(kind) && kind != K::Dolt) || kind == K::PostgreSQL || kind == K::SQLServer || kind == K::SQLite;
+    return (isMySqlFamily(kind) && kind != K::Dolt) || kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
+        kind==K::SQLServer || kind==K::SQLite;
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
@@ -307,7 +310,7 @@ DatabaseProperties loadDatabaseProperties(const ConnectionProfile& profile, cons
     if (isMySqlFamily(target.driver)) {
         properties.charset = row.value(1).toString();
         properties.collation = row.value(2).toString();
-    } else if (usesUpstreamPostgres(target.driver)) {
+    } else if (usesPostgresCatalogDdl(target.driver)) {
         properties.owner = row.value(1).toString();
         properties.charset = row.value(2).toString();
         properties.collation = row.value(3).toString();

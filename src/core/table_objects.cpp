@@ -52,7 +52,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
     if (k==K::DuckDb && o.kind==TableObjectKind::ForeignKey &&
         (action(o.onDelete)!="NO ACTION" || action(o.onUpdate)!="NO ACTION"))
         fail("DuckDB 外键操作请选择 NO ACTION");
-    if(o.deferrable){if(k!=K::PostgreSQL && k!=K::YugabyteDb && !usesOracleSql(k) && k!=K::YashanDb && !usesPostgresTableDesignJdbc(k) && k!=K::SQLite)fail("该引擎不支持可延迟约束");out+=" DEFERRABLE";if(o.initiallyDeferred)out+=" INITIALLY DEFERRED";}
+    if(o.deferrable){if(!usesPostgresCatalogDdl(k) && k!=K::YugabyteDb && !usesOracleSql(k) && k!=K::YashanDb && !usesPostgresTableDesignJdbc(k) && k!=K::SQLite)fail("该引擎不支持可延迟约束");out+=" DEFERRABLE";if(o.initiallyDeferred)out+=" INITIALLY DEFERRED";}
     if(mysql(k) && o.kind==TableObjectKind::Check && !o.enabled){if(k==K::MariaDB)fail("MariaDB 不支持逐个禁用 CHECK 约束，请保留启用状态。");out+=" NOT ENFORCED";}if((usesOracleSql(k) || usesSchemaOnlyJdbc(k)) && !o.enabled)out+=" DISABLE";
     return out;
 }
@@ -161,7 +161,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         if (!supportsIndexTablespace(k)) fail("该数据库的索引设计器不支持指定独立表空间");
         out += " TABLESPACE " + storageIdentifier(o.tablespace, k);
     }
-    if(!o.predicate.trimmed().isEmpty()){if(k!=K::SQLite && k!=K::PostgreSQL && k!=K::OpenGauss && k!=K::Firebird && !usesPostgresTableDesignJdbc(k) && !isDistributedPostgres(k) && k!=K::SQLServer && k!=K::TiDB)fail("该引擎不支持筛选索引");out+=" WHERE "+o.predicate;}
+    if(!o.predicate.trimmed().isEmpty()){if(k!=K::SQLite && !usesNativePostgres(k) && k!=K::OpenGauss && k!=K::Firebird && !usesPostgresTableDesignJdbc(k) && k!=K::SQLServer && k!=K::TiDB)fail("该引擎不支持筛选索引");out+=" WHERE "+o.predicate;}
     if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard || k == K::GreatSql) && !o.enabled) out += " INVISIBLE";
     if (mysql(k) && !o.comment.isEmpty()) out += " COMMENT " + ddlLiteral(o.comment, k);
     if (k == K::TiDB) validateTiDbIndexSql(p, d, out);
@@ -406,7 +406,7 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
         else if((before.exists || (!o.enabled && k!=K::Dameng)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+quoteIdentifier(o.name,k);}
     }return out;}
 bool supportsIndexTablespace(DatabaseKind kind) {
-    return kind == K::PostgreSQL || kind == K::TimescaleDb || kind == K::YugabyteDb ||
+    return usesPostgresCatalogDdl(kind) || kind == K::YugabyteDb ||
         kind == K::OpenGauss || usesOracleSql(kind) || kind == K::YashanDb;
 }
 bool supportsTableTablespace(DatabaseKind kind, bool existing) {

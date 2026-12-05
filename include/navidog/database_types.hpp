@@ -77,11 +77,14 @@ constexpr bool isStreamingSql(DatabaseKind kind) {
 constexpr bool usesUpstreamPostgres(DatabaseKind kind) {
     return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb;
 }
+constexpr bool usesPostgresCatalogDdl(DatabaseKind kind) {
+    return usesUpstreamPostgres(kind) || kind == DatabaseKind::PolarDbPostgres;
+}
 constexpr bool usesTypedPgwireValues(DatabaseKind kind) {
-    return usesUpstreamPostgres(kind) || isDistributedPostgres(kind);
+    return usesPostgresCatalogDdl(kind) || isDistributedPostgres(kind);
 }
 constexpr bool usesNativePostgres(DatabaseKind kind) {
-    return usesUpstreamPostgres(kind) || kind == DatabaseKind::PolarDbPostgres || isDistributedPostgres(kind);
+    return usesTypedPgwireValues(kind);
 }
 constexpr bool usesPostgresCompatibleSql(DatabaseKind kind) {
     return usesNativePostgres(kind) || kind == DatabaseKind::Kingbase ||

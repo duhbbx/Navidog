@@ -430,7 +430,7 @@ if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && suppor
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
     if (original.driver==K::CockroachDb && node.kind=="materializedView")
         return readCockroachMaterializedView(db,original,node,cancel);
-    if ((usesUpstreamPostgres(original.driver) || original.driver==K::YugabyteDb) && node.kind=="materializedView") {
+    if ((usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb) && node.kind=="materializedView") {
         if (original.driver==K::TimescaleDb) {
             if (auto aggregate=readTimescaleContinuousAggregate(db,node,cancel)) return *aggregate;
             if (node.tableProperties.value("timescaleContinuous").toBool())
@@ -677,7 +677,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
         const bool cockroachView = node.kind == "materializedView" && p.driver==K::CockroachDb;
-        const bool postgresMaterializedView = node.kind == "materializedView" && (usesUpstreamPostgres(p.driver) || p.driver==K::YugabyteDb);
+        const bool postgresMaterializedView = node.kind == "materializedView" && (usesPostgresCatalogDdl(p.driver) || p.driver==K::YugabyteDb);
         const bool clickHouseMaterializedView = node.kind == "materializedView" && p.driver == K::ClickHouse;
         const bool heatWaveView = node.kind == "materializedView" && usesStandardMySqlDialect(p.driver);
         const bool oceanBaseView = node.kind == "materializedView" && p.driver == K::OceanBase;

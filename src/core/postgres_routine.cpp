@@ -1,4 +1,5 @@
 #include "navidog/postgres_routine.hpp"
+#include "navidog/package_design.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/source_design.hpp"
 #include <QRegularExpression>
@@ -56,11 +57,16 @@ struct Call {
 Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& arguments) {
     const auto& node = definition.node;
     const auto procedure = node.kind == "procedure";
+    if (definition.creationContext.contains("pgCallUnavailable"))
+        fail(definition.creationContext.value("pgCallUnavailable").toString());
     if (!definition.exists || (!procedure && node.kind != "function") ||
         isSystemCatalogNode(engine,node) || !definition.creationContext.contains("pgCallOverloaded"))
         fail("请选择已读取完整 PostgreSQL 参数签名的用户例程。");
-    const auto target = quoted(node.schema,node.object);
+    const auto target=isPackageMember(node)
+        ? quoted(node.schema,node.tableProperties.value("packageName").toString())+'.'+quoteIdentifier(node.object,engine)
+        : quoted(node.schema,node.object);
     const bool overloaded = definition.creationContext.value("pgCallOverloaded").toBool();
+    const bool named=definition.creationContext.value("polarMemberNamedCall").toBool();
     QStringList bound, preview;
     Call result;
     bool omitted = false, variadic = false;
@@ -85,11 +91,13 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
         const auto name = parameter.tableProperties.value("pgArgTypeName").toString();
         const auto cast = "::" + quoted(schema,name) +
             (parameter.tableProperties.value("pgArgArray").toBool() ? "[]" : "");
-        const auto prefix = mode == "v" ? QString("VARIADIC ") : QString{};
+        if (named && (parameter.name.startsWith('$') || mode=="v"))
+            fail("此重载需要具名参数，请用原生 SQL 指定完整签名。");
+        const auto prefix=named ? quoteIdentifier(parameter.name,engine)+" => " : mode=="v" ? "VARIADIC " : QString{};
         variadic = mode == "v";
         if (mode == "o") {
-            bound << "NULL" + cast;
-            preview << "NULL" + cast;
+            bound << prefix+"NULL"+cast;
+            preview << prefix+"NULL"+cast;
             continue;
         }
         QVariant value;
@@ -216,7 +224,7 @@ QueryResult executePostgresRoutine(const ConnectionProfile& profile, const Sourc
 }
 
 QString postgresRoutineValidationPreview(const ConnectionProfile& profile, const CatalogNode& node) {
-    if ((!usesUpstreamPostgres(profile.driver) && profile.driver!=DatabaseKind::YugabyteDb) || profile.readOnly || profile.http.enabled ||
+    if ((!usesPostgresCatalogDdl(profile.driver) && profile.driver!=DatabaseKind::YugabyteDb) || profile.readOnly || profile.http.enabled ||
         isSystemCatalogNode(engine,node) || node.schema.isEmpty() || node.object.isEmpty())
         fail("请选择可写的 PostgreSQL 用户例程。");
     if (node.kind == "trigger") return "-- 验证触发器绑定的 PostgreSQL 触发函数 " + quoted(node.schema,node.object);
@@ -233,25 +241,42 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
         result = read(db,"SELECT pg_catalog.current_database(),p.oid::text,l.lanname,v.proname,vn.nspname "
             "FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid "
             "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid "
-            "JOIN pg_catalog.pg_language l ON l.oid=p.prolang JOIN pg_catalog.pg_proc v ON v.oid=l.lanvalidator "
-            "JOIN pg_catalog.pg_namespace vn ON vn.oid=v.pronamespace "
+            "JOIN pg_catalog.pg_language l ON l.oid=p.prolang LEFT JOIN pg_catalog.pg_proc v ON v.oid=l.lanvalidator "
+            "LEFT JOIN pg_catalog.pg_namespace vn ON vn.oid=v.pronamespace "
             "WHERE n.nspname=$1 AND c.relname=$2 AND t.tgname=$3 AND NOT t.tgisinternal",
             cancel,{node.schema,node.key,node.object});
     } else {
         result = read(db,"SELECT pg_catalog.current_database(),p.oid::text,l.lanname,v.proname,vn.nspname "
             "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
-            "JOIN pg_catalog.pg_language l ON l.oid=p.prolang JOIN pg_catalog.pg_proc v ON v.oid=l.lanvalidator "
-            "JOIN pg_catalog.pg_namespace vn ON vn.oid=v.pronamespace "
+            "JOIN pg_catalog.pg_language l ON l.oid=p.prolang LEFT JOIN pg_catalog.pg_proc v ON v.oid=l.lanvalidator "
+            "LEFT JOIN pg_catalog.pg_namespace vn ON vn.oid=v.pronamespace "
             "WHERE p.oid=$1::oid AND n.nspname=$2 AND p.proname=$3 AND p.prokind=$4::\"char\"",
             cancel,{oidText(node.key),node.schema,node.object,node.kind=="procedure"?"p":"f"});
     }
     const auto row = result.rows.value(0);
     const auto language = row.value(2).toString();
     const auto validator = row.value(3).toString();
-    if (result.rows.size() != 1 || (!database.isEmpty() && row.value(0).toString() != database) ||
-        row.value(4).toString() != "pg_catalog" ||
-        !((language=="plpgsql" && validator=="plpgsql_validator") ||
-          (language=="sql" && validator=="fmgr_sql_validator")))
+    if (result.rows.size()!=1 || (!database.isEmpty() && row.value(0).toString()!=database))
+        fail("无法确认需要编译或验证的例程。请刷新目录。");
+    const bool builtin=row.value(4).toString()=="pg_catalog" &&
+        ((language=="plpgsql" && validator=="plpgsql_validator") ||
+         (language=="sql" && validator=="fmgr_sql_validator"));
+    if (!builtin && profile.driver==DatabaseKind::PolarDbPostgres &&
+        QStringList{"plsql","spl","edbspl"}.contains(language)) {
+        requirePolarPackageVersion(db,cancel,"2.0.14.22.48.0","独立编译 Oracle 兼容例程");
+        const auto count=node.kind=="trigger"
+            ? read(db,"SELECT count(*) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid "
+                "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 "
+                "AND t.tgname=$2 AND NOT t.tgisinternal",cancel,{node.schema,node.object})
+            : read(db,"SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+                "WHERE n.nspname=$1 AND p.proname=$2 AND p.prokind=$3::\"char\"",
+                cancel,{node.schema,node.object,node.kind=="procedure"?"p":"f"});
+        if (count.rows.value(0).value(0).toInt()!=1)
+            fail("独立编译需要名称在此 Schema 内唯一。请通过保存所选定义重新编译。");
+        read(db,"ALTER "+node.kind.toUpper()+' '+quoted(node.schema,node.object)+" COMPILE",cancel);
+        return;
+    }
+    if (!builtin)
         fail("可验证 PostgreSQL 内置 SQL 和 PL/pgSQL 例程。请确认所选对象、权限及语言。");
     read(db,"SET check_function_bodies = on",cancel);
     read(db,"SELECT pg_catalog." + validator + "($1::oid)",cancel,{oidText(row.value(1).toString())});

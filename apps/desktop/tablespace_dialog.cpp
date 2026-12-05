@@ -278,6 +278,27 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         comment->setMaximumHeight(105);
         fields->addRow("注释", comment);
     }
+    auto* planner=action==Action::SetPlannerCost ? new ui::Select(form) : nullptr;
+    auto* plannerValue=planner ? input("参数值","tablespacePlannerCost") : nullptr;
+    if (planner) {
+        planner->setObjectName("tablespacePlannerOption");
+        planner->addItems(navidog::tablespacePlannerOptions());
+        fields->insertRow(fields->rowCount()-1,"规划参数",planner);
+        plannerValue->setPlaceholderText("留空恢复服务器默认值");
+        const auto populate=[planner,plannerValue,options=node.tableProperties.value("options").toString()] {
+            auto assignments=options;
+            assignments.remove('{').remove('}');
+            const auto key=planner->currentText()+'=';
+            for (const auto& option:assignments.split(','))
+                if (option.startsWith(key)) {
+                    plannerValue->setText(option.mid(key.size()));
+                    return;
+                }
+            plannerValue->clear();
+        };
+        connect(planner,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,populate);
+        populate();
+    }
     const auto placementField=[&](bool readReplica) -> ui::MultiLineInput* {
         const auto edit=readReplica ? Action::SetReadReplicaPlacement : Action::SetReplicaPlacement;
         if (family!=Family::Yugabyte || (!create && action!=edit)) return nullptr;
@@ -323,6 +344,8 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         request.fileLimit = fileLimit ? fileLimit->value() : 0;
         request.owner = owner ? owner->text().trimmed() : QString{};
         request.comment = comment ? comment->toPlainText() : QString{};
+        request.plannerOption = planner ? planner->currentText() : QString{};
+        request.plannerValue = plannerValue ? plannerValue->text() : QString{};
         request.replicaPlacement = placement ? placement->toPlainText() : QString{};
         request.readReplicaPlacement = readPlacement ? readPlacement->toPlainText() : QString{};
         request.encryption = encryption ? encryption->currentData().toString() : QString{};
@@ -387,10 +410,11 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             apply->setEnabled(false);
         }
     };
-    for (auto* control : {name, owner, location, newFilePath, confirmation}) {
+    for (auto* control : {name, owner, location, newFilePath, confirmation, plannerValue}) {
         if (control) connect(control, &QLineEdit::textChanged, &dialog, rebuild);
     }
     if (destination) connect(destination, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
+    if (planner) connect(planner,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,rebuild);
     if (encryption) connect(encryption, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (comment) connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
     if (placement) connect(placement,&QPlainTextEdit::textChanged,&dialog,rebuild);
