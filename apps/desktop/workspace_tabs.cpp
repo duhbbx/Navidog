@@ -179,9 +179,10 @@ WorkspaceTabs::WorkspaceTabs(QWidget* parent) : QTabWidget(parent) {
     newQuery_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     newQuery_->setAccessibleName("新建查询");
     newQuery_->setToolTip("新建查询");
-    overflow_ = new Button("查找标签页", "workspaceTabPicker", QuickActionIcon::Down);
+    overflow_ = new Button("已收起的标签页", "workspaceTabPicker", QuickActionIcon::Down);
     overflow_->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    overflow_->setAccessibleName("查找标签页");
+    overflow_->setAccessibleName("已收起的标签页");
+    overflow_->hide();
     static_cast<QHBoxLayout*>(rightTools_->layout())->addWidget(overflow_);
     connect(newQuery_, &QToolButton::clicked, this, &WorkspaceTabs::newQueryRequested);
     connect(overflow_, &QToolButton::clicked, this, [this] { showTabPicker(false); });
@@ -349,7 +350,7 @@ void WorkspaceTabs::scheduleLayout() {
     QTimer::singleShot(0, this, [this] {
         layoutPending_ = false;
         fitTabs();
-        if (picker_)
+        if (picker_ && picker_->isVisible())
             rebuildPicker();
     });
 }
@@ -367,18 +368,31 @@ void WorkspaceTabs::fitTabs() {
         ++nextPinned;
     }
 
-    int remaining = contentsRect().width() - rightTools_->sizeHint().width() - 8;
-    if (settings_.newButtonOnLeft)
-        remaining -= leftTools_->sizeHint().width();
+    const auto* rightLayout = rightTools_->layout();
+    const auto margins = rightLayout->contentsMargins();
+    const int controlsWidth = settings_.newButtonOnLeft
+        ? leftTools_->sizeHint().width() : newQuery_->sizeHint().width();
+    int remaining = contentsRect().width() - controlsWidth - margins.left() - margins.right() - 8;
     QList<int> candidates;
+    QList<int> widths;
+    int candidateWidth = 0;
     QSet<int> visible;
     for (int i = 0; i < count(); ++i) {
+        const int width = bar->preferredWidth(i);
+        widths.append(width);
         if (!settings_.foldInactive || i == currentIndex() || isPinned(i)) {
             visible.insert(i);
-            remaining -= bar->preferredWidth(i);
+            remaining -= width;
         } else {
             candidates.append(i);
+            candidateWidth += width;
         }
+    }
+    // Decide whether the tabs overflow before reserving space for the arrow itself.
+    if (!candidates.isEmpty() && candidateWidth > remaining) {
+        remaining -= overflow_->sizeHint().width();
+        if (!settings_.newButtonOnLeft)
+            remaining -= rightLayout->spacing();
     }
     const auto edited = [this](int index) {
         return settings_.keepEditedVisible && tabText(index).endsWith(" *");
@@ -389,7 +403,7 @@ void WorkspaceTabs::fitTabs() {
         return lastUsed(a) > lastUsed(b);
     });
     for (int index : candidates) {
-        const int width = bar->preferredWidth(index);
+        const int width = widths[index];
         if (width <= remaining) {
             visible.insert(index);
             remaining -= width;
@@ -404,13 +418,15 @@ void WorkspaceTabs::fitTabs() {
             setTabVisible(i, false);
     bar->updateCloseButtons(bar->tabAt(bar->mapFromGlobal(QCursor::pos())));
     const auto hidden = count() - visible.size();
-    const auto shortcut = QKeySequence("Ctrl+P").toString(QKeySequence::NativeText);
-    const auto label = hidden ? QString("查找标签页 · %1 个已收起").arg(hidden) : QString("查找标签页");
-    overflow_->setToolTip(QString("%1（%2）").arg(label, shortcut));
+    overflow_->setVisible(hidden > 0);
+    if (hidden > 0)
+        overflow_->setToolTip(QString("%1 个已收起的标签页").arg(hidden));
+    else if (picker_ && !pickerAllTabs_)
+        picker_->close();
 }
 
 void WorkspaceTabs::showTabPicker(bool allTabs) {
-    if (count() == 0)
+    if (count() == 0 || (!allTabs && overflow_->isHidden()))
         return;
     if (picker_) {
         picker_->close();
@@ -429,8 +445,9 @@ void WorkspaceTabs::showTabPicker(bool allTabs) {
     layout->setSpacing(4);
     search_ = new TextInput(picker_);
     search_->setObjectName("workspaceTabSearch");
-    search_->setPlaceholderText("搜索标签页");
-    search_->setAccessibleName("搜索标签页");
+    const auto searchLabel = allTabs ? "搜索标签页" : "搜索已收起的标签页";
+    search_->setPlaceholderText(searchLabel);
+    search_->setAccessibleName(searchLabel);
     search_->addAction(quickActionIcon(QuickActionIcon::Search, false), QLineEdit::LeadingPosition);
     layout->addWidget(search_);
     choices_ = new QTreeWidget(picker_);
@@ -462,7 +479,8 @@ void WorkspaceTabs::showTabPicker(bool allTabs) {
     connect(closeRow, &QShortcut::activated, picker_, [this] { choosePickerRow(true); });
 
     rebuildPicker();
-    const QPoint anchor = overflow_->mapToGlobal(overflow_->rect().bottomRight());
+    const QWidget* anchorWidget = overflow_->isVisible() ? static_cast<QWidget*>(overflow_) : tabBar();
+    const QPoint anchor = anchorWidget->mapToGlobal(anchorWidget->rect().bottomRight());
     const auto* screen = QGuiApplication::screenAt(anchor);
     const QRect area = screen ? screen->availableGeometry() : QRect(anchor - QPoint(420, 450), QSize(860, 900));
     const int width = qMin(356, area.width());
@@ -470,7 +488,7 @@ void WorkspaceTabs::showTabPicker(bool allTabs) {
     picker_->resize(width, qMin(height, area.height()));
     const int x = qBound(area.left(), anchor.x() - width + 1, area.right() - width + 1);
     const int below = anchor.y() + 2;
-    const int above = overflow_->mapToGlobal(QPoint(0, 0)).y() - picker_->height() - 2;
+    const int above = anchorWidget->mapToGlobal(QPoint(0, 0)).y() - picker_->height() - 2;
     const int y = qBound(area.top(), below + picker_->height() <= area.bottom() + 1 ? below : above,
                          area.bottom() - picker_->height() + 1);
     picker_->move(x, y);
@@ -485,11 +503,8 @@ void WorkspaceTabs::rebuildPicker() {
     choices_->clear();
     pickerPanes_.clear();
     const auto needle = search_->text().trimmed();
-    int hidden = 0;
-    for (int i = 0; i < count(); ++i)
-        hidden += !isTabVisible(i);
     for (int i = 0; i < count(); ++i) {
-        if (!pickerAllTabs_ && hidden && needle.isEmpty() && isTabVisible(i))
+        if (!pickerAllTabs_ && isTabVisible(i))
             continue;
         const auto title = tabText(i);
         if (!matchesTab(title, tabToolTip(i), needle))

@@ -4196,6 +4196,85 @@ private slots:
         QVERIFY(tabs.cornerWidget(Qt::TopLeftCorner)->findChild<QToolButton*>("workspaceNewTab"));
     }
 
+    void workspaceOverflowListsOnlyFoldedTabsAndHidesWhenAllFit() {
+        navidog::ui::WorkspaceTabs tabs;
+        navidog::ui::applyTheme(&tabs);
+        tabs.resize(480, 300);
+        tabs.show();
+        auto* overflow = tabs.findChild<QToolButton*>("workspaceTabPicker");
+        QVERIFY(overflow);
+        QVERIFY(overflow->isHidden());
+        tabs.insertWorkspace(new QWidget, {}, "Single draft");
+        QTRY_VERIFY(overflow->isHidden());
+
+        const QStringList titles{"alpine-archive", "birch-report", "cedar-export", "delta-summary",
+                                 "elm-batch", "forest-query"};
+        for (const auto& title : titles)
+            tabs.insertWorkspace(new QWidget, {}, title);
+        tabs.setCurrentIndex(tabs.count() - 1);
+        QTRY_VERIFY(overflow->isVisible());
+
+        QStringList folded;
+        for (int i = 0; i < tabs.count(); ++i)
+            if (!tabs.isTabVisible(i))
+                folded << tabs.tabText(i);
+        QVERIFY(!folded.isEmpty());
+        QVERIFY(tabs.isTabVisible(tabs.currentIndex()));
+
+        overflow->click();
+        auto* search = tabs.findChild<QLineEdit*>("workspaceTabSearch");
+        auto* choices = tabs.findChild<QTreeWidget*>("workspaceTabChoices");
+        QVERIFY(search && choices);
+        QStringList listed;
+        for (int i = 0; i < choices->topLevelItemCount(); ++i)
+            listed << choices->topLevelItem(i)->text(0);
+        QCOMPARE(listed, folded);
+        search->setText(tabs.tabText(tabs.currentIndex()));
+        QCOMPARE(choices->topLevelItemCount(), 1);
+        QVERIFY(!choices->topLevelItem(0)->data(0, Qt::UserRole).isValid());
+        search->setText(folded.front());
+        QCOMPARE(choices->topLevelItemCount(), 1);
+        QCOMPARE(choices->topLevelItem(0)->text(0), folded.front());
+        QTest::keyClick(search, Qt::Key_Return);
+        QTRY_COMPARE(tabs.tabText(tabs.currentIndex()), folded.front());
+        QVERIFY(tabs.isTabVisible(tabs.currentIndex()));
+        QTRY_VERIFY(!tabs.findChild<QFrame*>("workspaceTabsPopup"));
+
+        overflow->click();
+        QTRY_VERIFY(tabs.findChild<QFrame*>("workspaceTabsPopup"));
+        tabs.resize(2200, 300);
+        QTRY_VERIFY(overflow->isHidden());
+        QTRY_VERIFY(!tabs.findChild<QFrame*>("workspaceTabsPopup"));
+        for (int i = 0; i < tabs.count(); ++i)
+            QVERIFY(tabs.isTabVisible(i));
+
+        tabs.showTabPicker();
+        choices = tabs.findChild<QTreeWidget*>("workspaceTabChoices");
+        QVERIFY(choices && choices->isVisible());
+        QCOMPARE(choices->topLevelItemCount(), tabs.count());
+        tabs.findChild<QFrame*>("workspaceTabsPopup")->close();
+        QTRY_VERIFY(!tabs.findChild<QFrame*>("workspaceTabsPopup"));
+
+        int fittingWidth = tabs.width() - tabs.contentsRect().width() + 8;
+        fittingWidth += tabs.cornerWidget(Qt::TopRightCorner)->sizeHint().width();
+        for (int i = 0; i < tabs.count(); ++i)
+            fittingWidth += tabs.tabBar()->tabRect(i).width();
+        tabs.resize(fittingWidth - 1, 300);
+        QTRY_VERIFY(overflow->isVisible());
+        tabs.resize(fittingWidth, 300);
+        QTRY_VERIFY(overflow->isHidden());
+
+        tabs.resize(480, 300);
+        QTRY_VERIFY(overflow->isVisible());
+        WorkspaceTabSettings settings;
+        settings.foldInactive = false;
+        settings.newButtonOnLeft = true;
+        tabs.applyPreferences(settings);
+        QTRY_VERIFY(overflow->isHidden());
+        for (int i = 0; i < tabs.count(); ++i)
+            QVERIFY(tabs.isTabVisible(i));
+    }
+
     void workspaceTabsPersistSettingsAndPinnedTitles() {
         using navidog::ui::WorkspaceTabs;
         struct DraftPage final : WorkspacePane {
