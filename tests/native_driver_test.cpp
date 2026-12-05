@@ -6487,6 +6487,66 @@ private slots:
         QCOMPARE(run(*restored, "SELECT ID FROM NDG_EXPORT_VIEW").rows.front().front().toInt(), 7);
     }
 
+    void ownedMariaDbTablespaceDirectory() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MARIA_DIRECTORY_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_MARIA_DIRECTORY_OWNED") != 1 || !port)
+            QSKIP("需要独立 MariaDB 表空间测试实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MariaDB;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "root";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_MARIA_DIRECTORY_PASSWORD");
+        profile.database = "ndg_storage";
+        profile.tls = false;
+        const auto cancel = cancellation();
+        auto db = connectDatabase(profile);
+        CatalogNode connection;
+        connection.kind = "connection";
+        const auto base = loadCatalog(*db, profile, connection, cancel);
+        QVERIFY2(base.error.isEmpty(),qPrintable(base.error));
+        const auto folder = std::find_if(base.nodes.cbegin(),base.nodes.cend(),
+            [](const CatalogNode& node) { return node.kind=="tablespaces"; });
+        QVERIFY(folder != base.nodes.cend());
+        QVERIFY(!nodeActions(*folder,true,profile.driver).contains(NodeAction::NewTablespace));
+        const auto spaces = loadCatalog(*db, profile, *folder, cancel);
+        QVERIFY2(spaces.error.isEmpty(),qPrintable(spaces.error));
+        const auto weird = std::find_if(spaces.nodes.cbegin(),spaces.nodes.cend(),
+            [](const CatalogNode& node) { return node.name == "ndg_storage.weird name"; });
+        QVERIFY(weird != spaces.nodes.cend());
+        QCOMPARE(weird->database,QString("ndg_storage"));
+        QVERIFY(weird->key.toUInt() > 0);
+        QVERIFY(nodeActions(*weird,true,profile.driver).contains(NodeAction::ObjectProperties));
+        QVERIFY(!nodeActions(*weird,true,profile.driver).contains(NodeAction::ManageTablespace));
+        QVERIFY(tablespaceActions(profile,*weird).isEmpty());
+        const auto details = readTablespaceDetails(*db,profile,*weird,cancel);
+        QVERIFY2(details.error.isEmpty(),qPrintable(details.error));
+        const auto value = [](const CatalogObjectDetails& details, const QString& label) {
+            for (const auto& row : details.properties) if (row.first==label) return row.second;
+            return QString{};
+        };
+        QCOMPARE(value(details,"名称"),QString("ndg_storage.weird name"));
+        QVERIFY(value(details,"数据文件").endsWith("weird@0020name.ibd"));
+        QVERIFY(value(details,"页大小（字节）").toUInt() > 0);
+        auto stale = *weird;
+        stale.key += "0";
+        QVERIFY(!readTablespaceDetails(*db,profile,stale,cancel).error.isEmpty());
+
+        CatalogNode relation;
+        relation.kind = "table";
+        relation.database = "ndg_storage";
+        relation.object = relation.name = "weird name";
+        QCOMPARE(readMariaDbTableTablespace(*db,relation,cancel),QString("ndg_storage.weird name"));
+        const auto tableDetails = readCatalogObjectDetails(*db,profile,relation,cancel);
+        QVERIFY2(tableDetails.error.isEmpty(),qPrintable(tableDetails.error));
+        QCOMPARE(value(tableDetails,"表空间"),QString("ndg_storage.weird name"));
+
+        const auto removed = db->execute("ALTER TABLE `ndg_storage`.`weird name` DISCARD TABLESPACE", {}, cancel);
+        QVERIFY2(removed.error.isEmpty(),qPrintable(removed.error));
+        QVERIFY(readMariaDbTableTablespace(*db,relation,cancel).isEmpty());
+        QVERIFY(!readTablespaceDetails(*db,profile,*weird,cancel).error.isEmpty());
+    }
+
     void ownedInnoDbTablespaceTransport() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TRANSPORT_PORT");
         const auto kind = qEnvironmentVariable("NAVIDOG_TEST_TRANSPORT_KIND");

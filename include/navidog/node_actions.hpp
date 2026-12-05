@@ -28,6 +28,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (supportsObjectProperties(driver, kind)) actions << A::ObjectProperties;
         return actions;
     };
+    if (driver == DatabaseKind::MariaDB) {
+        if (kind == "tablespaces") return {A::Refresh, A::CopyName};
+        if (kind == "tablespace") return {A::ObjectProperties, A::CopyName};
+    }
     if (tablespaceFamily(driver) != TablespaceFamily::Unsupported) {
         if (kind == "tablespaces") return {A::NewTablespace, A::Separator, A::Refresh, A::CopyName};
         if (kind == "tablespace") return {A::ObjectProperties, A::ManageTablespace, A::Separator, A::CopyName};

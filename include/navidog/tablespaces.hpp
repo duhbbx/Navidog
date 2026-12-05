@@ -3,7 +3,7 @@
 #include "navidog/object_management.hpp"
 
 namespace navidog {
-enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2 };
+enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2, MariaDb };
 enum class Db2TablespaceType { Regular, Large, UserTemporary };
 enum class TablespaceAction {
     Create, Rename, SetOwner, SetComment, Drop, Online, Offline, ReadOnly, ReadWrite,
@@ -51,6 +51,7 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile&, const Cata
 QString tablespaceActionName(TablespaceAction);
 QString tablespaceSql(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&);
 CatalogResult loadTablespaces(Database&, const ConnectionProfile&, const Cancellation&);
+QString readMariaDbTableTablespace(Database&, const CatalogNode&, const Cancellation&);
 CatalogObjectDetails readTablespaceDetails(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 CatalogObjectChangeResult applyTablespace(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&,
                                           const Cancellation&);

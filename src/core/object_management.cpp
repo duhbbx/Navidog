@@ -430,6 +430,16 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         add(fields, "主键", definition.primaryKeyName);
         add(fields, "字符集", definition.charset);
         add(fields, "表空间", definition.tablespace);
+        if (profile.driver == K::MariaDB && definition.tablespace.isEmpty()) {
+            try {
+                add(fields, "表空间", readMariaDbTableTablespace(db, node, cancel));
+            } catch (const std::exception& error) {
+                if (cancel->load()) throw;
+                const auto message = QString::fromUtf8(error.what());
+                if (!message.contains("PROCESS", Qt::CaseInsensitive))
+                    details.warning = "无法读取 InnoDB 表空间。" + message;
+            }
+        }
         for (const auto& field : catalogTableFields()) {
             auto value = catalogTableValue(field, node.tableProperties.value(field.key), true);
             if (qstrcmp(field.key, "TABLE_COMMENT") == 0 && !definition.comment.isEmpty())

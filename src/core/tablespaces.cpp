@@ -55,6 +55,7 @@ bool reserved(const CatalogNode& node, Family family) {
         return name == "mysql" || name.startsWith("innodb_");
     if (family == Family::Dameng)
         return QStringList{"system", "rlog", "roll", "temp", "main", "hmain"}.contains(name);
+    if (family == Family::MariaDb) return false;
     if (family == Family::Db2)
         return name.startsWith("sys") || name == "tempspace1" || name == "userspace1";
     return true;
@@ -147,6 +148,36 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
                 {"bytes", row[3]}, {"allocated", row[4]}, {"encryption", row.value(5)},
                 {"canRename", modern}, {"canEncrypt", encryption}
             });
+        }
+    } else if (family == Family::MariaDb) {
+        const auto filename = read(db, "SELECT 1 FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA='information_schema' AND TABLE_NAME='INNODB_SYS_TABLESPACES' "
+            "AND COLUMN_NAME='FILENAME'", cancel, {}, 1);
+        const QString path = !filename.rows.isEmpty() ? "s.FILENAME" :
+            "(SELECT MIN(f.PATH) FROM information_schema.INNODB_SYS_DATAFILES f WHERE f.SPACE=s.SPACE)";
+        const QString decode =
+            "CONVERT(CAST(CAST(SUBSTRING_INDEX(s.NAME,'/',%1) AS BINARY) AS CHAR CHARACTER SET filename) USING utf8mb4)";
+        result = read(db, "SELECT s.NAME,s.SPACE,s.PAGE_SIZE,s.ROW_FORMAT,s.FILE_SIZE,s.ALLOCATED_SIZE," +
+            path + ',' + decode.arg(1) + ',' + decode.arg(-1) +
+            " FROM information_schema.INNODB_SYS_TABLESPACES s WHERE s.SPACE>0 AND LOCATE('/',s.NAME)>0" +
+            (one ? " AND BINARY s.NAME=?" : "") + " ORDER BY s.NAME",
+            cancel, args, limit);
+        for (const auto& row : result.rows) {
+            const auto rawName = row.value(0).toString();
+            const auto database = row.value(7).toString();
+            CatalogNode scope;
+            scope.kind = "database";
+            scope.database = database;
+            if (database.isEmpty() || isSystemCatalogNode(profile.driver, scope)) continue;
+            auto node = item(rawName, row.value(1).toString(), "InnoDB 独立表空间", {
+                {"pageSize", row.value(2)}, {"rowFormat", row.value(3)}, {"bytes", row.value(4)},
+                {"allocated", row.value(5)}, {"dataFile", row.value(6)}
+            });
+            const auto table = row.value(8).toString();
+            if (!table.isEmpty() && !rawName.contains("#P#", Qt::CaseInsensitive))
+                node.name = database + '.' + table;
+            node.database = database;
+            spaces.nodes << node;
         }
     } else if (family == Family::Dameng) {
         result = read(db, QString("SELECT DISTINCT NAME, ID, TYPE$, STATUS$, TOTAL_SIZE, FILE_NUM "
@@ -281,6 +312,8 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
         return Family::Oracle;
     case DatabaseKind::MySQL:
         return Family::MySql;
+    case DatabaseKind::MariaDB:
+        return Family::MariaDb;
     case DatabaseKind::Dameng:
         return Family::Dameng;
     case DatabaseKind::Db2:
@@ -292,7 +325,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
 
 QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, const CatalogNode& node) {
     const auto family = tablespaceFamily(profile.driver);
-    if (family == Family::Unsupported || profile.readOnly || profile.http.enabled)
+    if (family == Family::Unsupported || family == Family::MariaDb || profile.readOnly || profile.http.enabled)
         return {};
     if (node.kind == "tablespaces")
         return {Action::Create};
@@ -471,6 +504,20 @@ CatalogResult loadTablespaces(Database& db, const ConnectionProfile& profile, co
     return result;
 }
 
+QString readMariaDbTableTablespace(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+    if (node.kind != "table" || node.database.isEmpty() || node.object.isEmpty()) return {};
+    const auto result = read(db, "SELECT t.SPACE,s.NAME FROM information_schema.INNODB_SYS_TABLES t "
+        "LEFT JOIN information_schema.INNODB_SYS_TABLESPACES s ON s.SPACE=t.SPACE "
+        "WHERE BINARY t.NAME=CONCAT(CAST(CONVERT(? USING filename) AS BINARY),"
+        "'/',CAST(CONVERT(? USING filename) AS BINARY))", cancel, {node.database, node.object}, 2);
+    if (result.truncated || result.cellTruncated || result.rows.size() > 1)
+        fail("未能完整确认 MariaDB 表所属表空间。");
+    if (result.rows.isEmpty()) return {};
+    const auto& row = result.rows.front();
+    if (row.value(0).toULongLong() == 0) return "InnoDB 系统表空间";
+    return row.value(1).isNull() ? QString{} : node.database + '.' + node.object;
+}
+
 CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile& profile, const CatalogNode& baseline,
                                            const Cancellation& cancel) {
     CatalogObjectDetails result;
@@ -482,7 +529,7 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         const auto add = [&](const QString& label, const QVariant& value) {
             if (!value.toString().isEmpty()) properties << qMakePair(label, value.toString());
         };
-        add("名称", node.object);
+        add("名称", node.name);
         add("对象类型", "表空间");
         add("连接", profile.name);
         add("用途", node.detail);
@@ -509,6 +556,14 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
                     result.warning = "无法读取数据库默认表空间。\n" + QString::fromUtf8(error.what());
                 }
             }
+        } else if (family == Family::MariaDb) {
+            add("数据库", node.database);
+            add("表空间 ID", node.key);
+            add("页大小（字节）", fields["pageSize"]);
+            add("行格式", fields["rowFormat"]);
+            add("文件大小（字节）", fields["bytes"]);
+            add("已分配（字节）", fields["allocated"]);
+            add("数据文件", fields["dataFile"]);
         } else if (family == Family::Db2) {
             add("所有者", fields["owner"]);
             add("存储管理", fields["storage"]);
