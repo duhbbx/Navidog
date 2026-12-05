@@ -5,6 +5,7 @@
 #include "table_design_internal.hpp"
 #include "navidog/document_commands.hpp"
 #include "postgres_type_metadata.hpp"
+#include <QUuid>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QJsonDocument>
@@ -371,10 +372,14 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         const auto selected = " FROM system.tables WHERE database=" + database +
             " AND engine <> 'MaterializedView' AND positionCaseInsensitive(engine, 'view')" +
             QString(views ? ">0" : "=0") + " ORDER BY name";
-        for (const auto& row : rows("SELECT name, CAST(engine AS String), comment" + selected,
-                                    "SELECT name, CAST(engine AS String)" + selected))
+        for (const auto& row : rows("SELECT name, CAST(engine AS String), comment, toString(uuid)" + selected,
+                                    "SELECT name, CAST(engine AS String)" + selected)) {
+            if (row.value(0).toString().isEmpty()) continue;
             add(views ? "view" : "table", row.value(0).toString(), row.value(1).toString(),
                 true, row.value(2).toString());
+            const auto uuid = row.value(3).toString();
+            if (views && !QUuid(uuid).isNull()) result.nodes.last().key = uuid;
+        }
     } else if (node == "tables" || node == "views") {
         const auto scope = scopeName(profile, parent);
         for (const auto& row : rows(tableListSql(kind, scope, true), tableListSql(kind, scope))) {

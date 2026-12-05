@@ -3043,6 +3043,101 @@ private slots:
         }));
     }
 
+    void ownedClickHouseViewRenameAndTableProperties() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_OWNED") != 1 || port <= 0 ||
+            qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_KIND") != "clickhouse")
+            QSKIP("需要专用 ClickHouse 测试实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::ClickHouse;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = "navidog_owned";
+        profile.user = "navidog";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_PASSWORD");
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(8);
+        const auto scope = profile.database + ".";
+        const auto table = "ndg_rename_table_" + suffix;
+        const auto original = "ndg_original_" + suffix;
+        const auto consumer = "ndg_consumer_" + suffix;
+        const auto renamed = "renamed display " + suffix;
+        const auto renameTarget = scope + quoteIdentifier(renamed, profile.driver);
+        const auto run = [&](const QString& sql) {
+            const auto result = db->execute(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& name : {scope + consumer, scope + original, renameTarget}) {
+                try { run("DROP VIEW IF EXISTS " + name + " SYNC"); }
+                catch (const std::exception&) {}
+            }
+            try { run("DROP TABLE IF EXISTS " + scope + table + " SYNC"); }
+            catch (const std::exception&) {}
+        });
+        run("CREATE TABLE " + scope + table + " (id UInt64, note String) ENGINE=MergeTree "
+            "PARTITION BY id%2 ORDER BY id COMMENT 'table property fixture'");
+        run("INSERT INTO " + scope + table + " VALUES (1,'owned row')");
+        run("CREATE VIEW " + scope + original + " AS SELECT id,note FROM " + scope + table);
+        run("CREATE VIEW " + scope + consumer + " AS SELECT id FROM " + scope + original);
+        CatalogNode folder;
+        folder.kind = "views";
+        folder.database = profile.database;
+        const auto findView = [&](const QString& name) {
+            const auto nodes = loadCatalog(*db, profile, folder, token);
+            for (const auto& entry : nodes.nodes)
+                if (entry.object == name) return entry;
+            return CatalogNode{};
+        };
+        const auto old = findView(original);
+        QVERIFY(!QUuid(old.key).isNull());
+        QVERIFY(nodeActions(old,true,profile.driver).contains(NodeAction::RenameObject));
+        auto unresolved = old;
+        unresolved.key.clear();
+        QVERIFY(!nodeActions(unresolved,true,profile.driver).contains(NodeAction::RenameObject));
+        auto unsupported = old;
+        unsupported.detail = "WindowView";
+        QVERIFY(!nodeActions(unsupported,true,profile.driver).contains(NodeAction::RenameObject));
+        using Change = CatalogObjectChange;
+        const auto blocked = changeCatalogObject(profile,old,Change::Rename,token,renamed);
+        QVERIFY(!blocked.applied);
+        QVERIFY2(blocked.error.contains(consumer), qPrintable(blocked.error));
+        QCOMPARE(run("SELECT id FROM " + scope + consumer).rows.value(0).value(0).toInt(),1);
+        run("DROP VIEW " + scope + consumer + " SYNC");
+        const auto applied = changeCatalogObject(profile,old,Change::Rename,token,renamed);
+        QVERIFY2(applied.applied,qPrintable(applied.error));
+        const auto current = findView(renamed);
+        QCOMPARE(current.key,old.key);
+        QCOMPARE(run("SELECT note FROM " + renameTarget).rows.value(0).value(0).toString(),QString("owned row"));
+        run("CREATE VIEW " + scope + original + " AS SELECT id FROM " + scope + table);
+        const auto stale = changeCatalogObject(profile,old,Change::Rename,token,"unexpected_" + suffix);
+        QVERIFY(!stale.applied && stale.error.contains("已变化"));
+        QVERIFY(findView(original).key != old.key);
+
+        folder.kind = "tables";
+        const auto catalog = loadCatalog(*db,profile,folder,token);
+        const auto found = std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),
+            [&](const CatalogNode& node) { return node.object == table; });
+        QVERIFY(found != catalog.nodes.cend());
+        QVERIFY(nodeActions(*found,true,profile.driver).contains(NodeAction::ObjectProperties));
+        const auto details = readCatalogObjectDetails(*db,profile,*found,token);
+        QVERIFY2(details.error.isEmpty(),qPrintable(details.error));
+        QVERIFY2(details.sql.contains("CREATE TABLE"),qPrintable(details.warning));
+        const auto property = [&](const QString& name) {
+            for (const auto& item : details.properties)
+                if (item.first == name) return item.second;
+            return QString{};
+        };
+        QCOMPARE(property("引擎"),QString("MergeTree"));
+        QCOMPARE(property("注释"),QString("table property fixture"));
+        QCOMPARE(property("主键"),QString("id"));
+        QVERIFY(property("目录行数").toULongLong() >= 1);
+        QVERIFY(!property("分区键").isEmpty());
+    }
+
     void ownedClickHouseDatabaseStructureExport() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_PORT");
         if (qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_OWNED") != 1 || port <= 0 ||

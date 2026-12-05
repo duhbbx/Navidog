@@ -89,20 +89,23 @@ bool supportsMaterializedViewRefresh(DatabaseKind k) {
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
     return n.kind == "materializedView" && !QUuid(n.key).isNull();
 }
-QString readClickHouseMaterializedViewIdentity(Database& db, const ConnectionProfile& p,
+QString readClickHouseViewIdentity(Database& db, const ConnectionProfile& p,
                                               const CatalogNode& node, const Cancellation& cancel) {
     const auto database = node.database.isEmpty() ? p.database : node.database;
-    if (database.isEmpty() || node.object.isEmpty()) fail("请选择带完整名称的 ClickHouse 物化视图");
+    if (database.isEmpty() || node.object.isEmpty() || (node.kind != "view" && node.kind != "materializedView"))
+        fail("请选择带完整名称的 ClickHouse 视图。");
+    const QString engine = node.kind == "view" ? "View" : "MaterializedView";
     const auto result = db.executeBound(
-        "SELECT toString(uuid) FROM system.tables WHERE database={ndg_b1:String} AND name={ndg_b2:String} AND engine='MaterializedView'",
-        {database, node.object}, {2, 4096, 1024}, cancel);
+        "SELECT toString(uuid) FROM system.tables WHERE database={ndg_b1:String} "
+        "AND name={ndg_b2:String} AND engine={ndg_b3:String}",
+        {database, node.object, engine}, {2, 4096, 1024}, cancel);
     if (result.cancelled || cancel->load()) fail("操作已停止");
     if (!result.error.isEmpty()) fail(result.error);
     if (result.truncated || result.cellTruncated || result.rows.size() != 1)
-        fail("未能确认对应的 ClickHouse 物化视图");
+        fail("未能确认对应的 ClickHouse 视图。");
     const auto identity = result.rows.front().value(0).toString();
-    if (hasClickHouseMaterializedViewIdentity(node) && identity != node.key)
-        fail("物化视图已变化，请刷新目录后重新选择");
+    if (!QUuid(node.key).isNull() && QUuid(identity) != QUuid(node.key))
+        fail("视图已变化，请刷新目录后重新选择。");
     return QUuid(identity).isNull() ? QString{} : identity;
 }
 

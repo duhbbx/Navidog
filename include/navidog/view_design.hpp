@@ -11,7 +11,7 @@ QString viewQualifiedName(const ConnectionProfile&, const CatalogNode&);
 QString viewAlterStatement(const ConnectionProfile&, const QString& definition, const QString& baseline);
 bool supportsMaterializedViewRefresh(DatabaseKind);
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode&);
-QString readClickHouseMaterializedViewIdentity(Database&, const ConnectionProfile&,
+QString readClickHouseViewIdentity(Database&, const ConnectionProfile&,
                                               const CatalogNode&, const Cancellation&);
 QString clickHouseMaterializedViewAlterSql(const ConnectionProfile&, const CatalogNode&,
                                           const QString& definition, const QString& baseline);

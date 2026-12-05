@@ -212,7 +212,7 @@ void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profi
     if (node.kind != "materializedView") return;
     if (profile.driver == K::ClickHouse) {
         if (!hasClickHouseMaterializedViewIdentity(node)) fail("请刷新目录并选择具有 UUID 的物化视图");
-        readClickHouseMaterializedViewIdentity(db, profile, node, cancel);
+        readClickHouseViewIdentity(db, profile, node, cancel);
         return;
     }
     if (node.key.isEmpty() || (!usesNativePostgres(profile.driver) && profile.driver != K::OpenGauss))
@@ -386,7 +386,7 @@ QString renameSql(const ConnectionProfile& profile, const CatalogNode& node, con
         fail("SQL Server 视图重命名需要在事务中同步更新服务端定义。");
     if (driver==K::Oracle)
         return "RENAME " + quote(oldName) + " TO " + replacement; // Verified against the session and current schema.
-    if (isMySqlFamily(driver) || (driver == K::ClickHouse && node.kind == "materializedView")) {
+    if (isMySqlFamily(driver) || (driver == K::ClickHouse && (node.kind == "view" || node.kind == "materializedView"))) {
         auto target = node;
         target.object = newName;
         return "RENAME TABLE " + table + " TO " + tableQualifiedName(profile, target);
@@ -547,7 +547,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
     if(kind=="materializedView" && supportsMaterializedViewRefresh(driver))return true;
     return (driver==K::SQLite && kind=="builtin") || supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
            (isTrinoFamily(driver) && kind == "materializedView") ||
-           ((tableMetadataSupported(driver) || driver == K::Firebird) && kind == "table") ||
+           ((tableMetadataSupported(driver) || driver == K::Firebird || driver == K::ClickHouse) && kind == "table") ||
            (tableMetadataSupported(driver) && tableChild(kind)) ||
            (driver == K::MongoDb && (kind == "database" || kind == "mongoCollection" || kind == "index")) || (isCqlFamily(driver) && (kind == "index" || kind == "table" || kind == "view")) ||
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
@@ -577,7 +577,7 @@ bool supportsObjectRename(K driver, const QString& kind) {
     if(routine(kind))driver=routineSqlKind(driver);
     if(kind=="view")driver=viewSqlKind(driver);
     if(kind=="sequence")return supportsSequenceRename(driver);
-    if(kind=="view" && (driver==K::H2 || driver==K::DuckDb || usesPostgresCompatibleSql(driver)))return true;
+    if(kind=="view" && (driver==K::H2 || driver==K::DuckDb || driver==K::ClickHouse || usesPostgresCompatibleSql(driver)))return true;
     if (kind == "materializedView" && (driver == K::OpenGauss || driver == K::ClickHouse)) return true;
     if (usesNativePostgres(driver))
         return kind=="view" || kind=="materializedView" || routine(kind) || tableChild(kind);
@@ -654,6 +654,10 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if (node.tableProperties.value("indexStorageView").toBool()) fail("索引内部视图请通过索引管理。");
         if (QUuid(node.key).isNull()) fail("请刷新目录并选择具有对象标识的表或物化视图。");
         return (node.kind == "view" ? "DROP MATERIALIZED VIEW " : "DROP TABLE ") + cqlRelationQualifiedName(original, node);
+    }
+    if (kind == K::ClickHouse && node.kind == "view" && change == Change::Rename) {
+        if (node.database.isEmpty() || isSystemCatalogNode(kind, node) || QUuid(node.key).isNull())
+            fail("请选择带有 UUID 的 ClickHouse 用户视图。");
     }
     if (kind == K::ClickHouse && node.kind == "materializedView") {
         if (isSystemCatalogNode(kind, node)) fail("此菜单只操作用户对象");
@@ -778,6 +782,32 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             return readDb2Mqt(db, profile, node, cancel);
         if (profile.driver == K::MongoDb && (node.kind == "mongoCollection" || node.kind == "index"))
             return readMongoCollectionDetails(db, profile, node, cancel);
+        if (profile.driver == K::ClickHouse && node.kind == "table") {
+            const auto properties = db.executeBound(
+                "SELECT engine,comment,total_rows,total_bytes,partition_key,sorting_key,primary_key,sampling_key,"
+                "toString(metadata_modification_time) FROM system.tables "
+                "WHERE database={ndg_b1:String} AND name={ndg_b2:String} AND NOT is_temporary",
+                {database, node.object}, {2, 32768, 8192}, cancel);
+            if (properties.cancelled || cancel->load()) fail("操作已停止。");
+            if (!properties.error.isEmpty()) fail(properties.error);
+            if (properties.rows.size() != 1 || properties.truncated || properties.cellTruncated)
+                fail("未能完整读取该 ClickHouse 表的属性。");
+            const QStringList names{"引擎", "注释", "目录行数", "存储大小（字节）", "分区键", "排序键",
+                                    "主键", "采样键", "元数据更新时间"};
+            const auto& values = properties.rows.front();
+            for (int i = 0; i < names.size(); ++i) add(props, names[i], values.value(i).toString());
+            try {
+                const auto sql = read(db, definitionSql(profile, node) +
+                    " SETTINGS format_display_secrets_in_show_and_select=0", cancel, 2);
+                if (sql.rows.size() == 1 && !sql.truncated && !sql.cellTruncated)
+                    details.sql = sql.rows.front().value(0).toString();
+                if (details.sql.isEmpty()) details.warning = "未能读取完整建表语句。";
+            } catch (const std::exception& error) {
+                if (cancel->load()) throw;
+                details.warning = "未能读取建表语句。" + QString::fromUtf8(error.what());
+            }
+            return details;
+        }
         if(profile.driver==K::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View") {
             add(props,"引擎",node.detail);
             const auto result=read(db,definitionSql(profile,node),cancel,2);
@@ -1096,6 +1126,11 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if (node.kind=="sequence") verifySequenceSessionScope(*db,profile,node,cancel);
         verifyRoutineIdentity(*db, profile, node, cancel);
         verifyMaterializedViewIdentity(*db, profile, node, cancel);
+        if (change == Change::Rename && profile.driver == K::ClickHouse && node.kind == "view") {
+            // Enforce both dependency checks in the DDL session, including ordinary dependent views.
+            read(*db, "SET check_table_dependencies=1, check_referential_table_dependencies=1", cancel);
+            readClickHouseViewIdentity(*db, profile, node, cancel);
+        }
         if(change==Change::Compile && usesGaussRoutines(profile.driver) && routine(node.kind)) {
             const auto found=read(*db,"SELECT count(*) FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+literal(node.schema,profile.driver)+" AND p.proname="+literal(node.object,profile.driver),cancel,1);
             if(found.rows.size()!=1 || found.rows[0][0].toInt()!=1)fail("独立编译按名称定位；此对象有重载，请通过保存完整定义重新编译当前签名");

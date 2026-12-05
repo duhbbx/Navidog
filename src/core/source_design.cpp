@@ -243,7 +243,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if(!supportsSourceDesign(p.driver,node.kind) && !(node.kind=="materializedView" && supportsMaterializedViewRefresh(p.driver)))fail("此对象不支持定义编辑");SourceDefinition out;out.node=node;QueryLimits limits;limits.maxRows=2;limits.maxCellBytes=1048576;limits.maxBytes=4*1024*1024;auto query=definitionSql(original,node);
     if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind)){if(!QRegularExpression("^[0-9]+$").match(node.key).hasMatch())fail("请从对象树重新选择对应的例程签名");}
     if (p.driver == K::ClickHouse && node.kind == "materializedView") {
-        out.node.key = readClickHouseMaterializedViewIdentity(db, p, node, cancel);
+        out.node.key = readClickHouseViewIdentity(db, p, node, cancel);
         if (out.node.key.isEmpty()) {
             out.creationContext["readOnlyDefinition"] = true;
             out.creationContext["readOnlyReason"] = "视图没有稳定的 UUID，请使用 SQL 管理。";
