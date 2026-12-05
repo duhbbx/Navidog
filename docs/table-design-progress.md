@@ -25,6 +25,8 @@ CockroachDB 的部分高级属性和 YugabyteDB 的范围分片索引保留原�
 | CockroachDB 25.2.3 | 建表、主键录入、普通索引与约束修改和删除、失败后保留原索引、部分提交后重读、保留含存储列的高级索引。另验证隐式主键转换为显式主键时保留原数据 |
 | YugabyteDB YSQL 2026.1.3.0 | 建表、普通索引与约束修改和删除、失败后保留原索引、部分提交后重读、保护已有的范围分片索引 |
 
+本地构建成功。并行 CTest 中 24 项通过，UI 套件触及 120 秒上限。UI 单独复跑用时 90.39 秒并通过。另验证 CockroachDB 会阻止删除已被外键引用的唯一约束。
+
 [CockroachDB 在线结构修改](https://www.cockroachlabs.com/docs/stable/online-schema-changes) · [YugabyteDB 事务化 DDL](https://docs.yugabyte.com/stable/explore/transactions/transactional-ddl/)
 
 ## 待接入
