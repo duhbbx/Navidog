@@ -1015,6 +1015,7 @@ void doltRevisionJson(std::ostream &out, const std::optional<DoltTableRevision> 
   out << ",\"doltRevision\":{\"expression\":" << revision->expression
       << ",\"range\":[" << revision->origin.begin << ',' << revision->origin.end << ']';
   if (revision->ignoredOnCte) out << ",\"ignoredOnCte\":true";
+  if (revision->explicitSystemTime) out << ",\"explicitSystemTime\":true";
   out << '}';
 }
 void tiDbSnapshotJson(std::ostream &out, const std::optional<TiDbSnapshot> &snapshot) {
@@ -2181,6 +2182,12 @@ void postgresRuntimeSettingJson(std::ostream &out, const PgRuntimeSetting *setti
     option("force", system->force);
     out << '}';
   }
+  if (setting->ivoryCompatibility) {
+    out << ",\"ivorySqlMode\":";
+    if (const auto mode = setting->ivoryCompatibility->value)
+      out << json(*mode == IvorySqlMode::Oracle ? "oracle" : "pg");
+    else out << "null";
+  }
   if (setting->polarPartitionValidation) {
     out << ",\"polarSkipPartitionValidation\":";
     if (const auto skip = setting->polarPartitionValidation->skip) out << (*skip ? "true" : "false");
@@ -2847,6 +2854,7 @@ void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
   if (value.column) writeName(*value.column); else out << "null";
   if (value.escape) out << ",\"escape\":" << value.escape;
   if (value.jobCount) out << ",\"jobCount\":" << *value.jobCount;
+  doltRevisionJson(out, value.doltRevision);
   if (const auto &diagnostics = value.diagnosticOptions) {
     out << ",\"diagnosticOptions\":{\"countOnly\":" << (diagnostics->countOnly ? "true" : "false");
     if (diagnostics->count) out << ",\"count\":" << *diagnostics->count;
@@ -4503,6 +4511,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     if (m.groupByAll) out << ",\"groupByAll\":true";
     if (m.oracleGroupingKeysResolved) out << ",\"oracleGroupingKeysResolved\":true";
     if (m.context.oracleGroupByPositionEnabled) out << ",\"oracleGroupByPositionEnabled\":true";
+    if (c.options.extension == SqlExtension::IvorySql)
+      out << ",\"effectiveIvorySqlMode\":" <<
+          json(m.context.ivorySqlMode == IvorySqlMode::Oracle ? "oracle" : "pg");
     if (m.context.polarSkipPartitionValidation)
       out << ",\"effectivePolarSkipPartitionValidation\":" << (*m.context.polarSkipPartitionValidation ? "true" : "false");
     if (m.groupQuantifier)

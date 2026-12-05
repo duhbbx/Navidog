@@ -724,6 +724,45 @@ void transwarpSqlFrontends() {
   CHECK(argo->model.at(1).ddl->transwarpLayout->properties[0].value == "3600");
   CHECK(dumpModel(*argo).find("\"transwarpLayout\":") != std::string::npos);
 }
+void doltgresAndIvorySqlFrontends() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions options;
+  options.extension = SqlExtension::Doltgres;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "tracks", {{"id", ValueType::Integer}}, true, true});
+  auto historical = compile(pg, "SELECT old_column FROM tracks AS OF SYSTEM TIME 'HEAD~'; "
+                                "DESCRIBE tracks AS OF 'HEAD~';", options, &catalog, {"app", "public", pg});
+  success(*historical);
+  const auto &query = historical->model.at(0);
+  const auto &revision = *query.tables[0].doltRevision;
+  CHECK(revision.explicitSystemTime && !revision.ignoredOnCte);
+  CHECK(!query.tables[0].definition);
+  CHECK(query.expressions.at(revision.expression).value == "HEAD~");
+  const auto &describe = historical->model.at(1);
+  CHECK(!describe.inspection->doltRevision->explicitSystemTime);
+  CHECK(describe.expressions.at(describe.inspection->doltRevision->expression).value == "HEAD~");
+  CHECK(dumpModel(*historical).find("\"explicitSystemTime\":true") != std::string::npos);
+
+  options.extension = SqlExtension::IvorySql;
+  auto ivory = compile(pg, "SET ivorysql.compatible_mode=oracle; "
+      "CREATE TABLE prices(total NUMBER(9,2), label VARCHAR2(12)); "
+      "SELECT total, label FROM prices; SELECT SYSDATE, SYSTIMESTAMP, 1::NUMBER(70,2) FROM dual; "
+      "BEGIN; SET LOCAL ivorysql.compatible_mode=pg; SELECT 4::sys.NUMBER(8,1); ROLLBACK; "
+      "SELECT dummy FROM dual; RESET ivorysql.compatible_mode; SELECT 1;", options);
+  success(*ivory);
+  const auto &model = ivory->model;
+  const auto type = [&](std::size_t queryIndex, std::size_t projectionIndex) -> const SqlType & {
+    const auto &select = model.at(queryIndex);
+    return model.types.get(select.expressions.at(select.projections.at(projectionIndex).expression).sqlType);
+  };
+  CHECK(type(2, 0).family == TypeFamily::Decimal && type(2, 0).precision == 9 && type(2, 0).scale == 2);
+  CHECK(type(2, 1).family == TypeFamily::VarCharacter && type(2, 1).length == 12);
+  CHECK(type(3, 0).family == TypeFamily::Date && type(3, 1).family == TypeFamily::Timestamp);
+  CHECK(type(3, 2).precision == 70);
+  CHECK(model.at(6).context.ivorySqlMode == IvorySqlMode::PostgreSQL && type(6, 0).precision == 8);
+  CHECK(model.at(8).context.ivorySqlMode == IvorySqlMode::Oracle);
+  CHECK(model.at(10).context.ivorySqlMode == IvorySqlMode::PostgreSQL);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -10077,6 +10116,7 @@ int main() {
       {"XuguDB and GBase 8c preserve partition and distribution clauses", xuguAndGBase8cFrontends},
       {"GoldenDB and Manticore retain global indexes and full-text options", goldenDbAndManticoreFrontends},
       {"Transwarp table storage, secondary indexes and partition types survive lowering", transwarpSqlFrontends},
+      {"Doltgres history and IvorySQL session modes survive lowering", doltgresAndIvorySqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

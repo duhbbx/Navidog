@@ -336,6 +336,13 @@ const std::unordered_map<std::string, Entries> &registry() {
     constexpr DialectProfile timescale{Dialect::PostgreSQL, SqlExtension::TimescaleDb};
     constexpr DialectProfile turso{Dialect::SQLite, SqlExtension::Turso};
     constexpr DialectProfile manticore{Dialect::MySQL, SqlExtension::ManticoreSearch};
+    constexpr DialectProfile doltgres{Dialect::PostgreSQL, SqlExtension::Doltgres};
+    addProfile(doltgres, "HASHOF", scalar, 1, 1, FunctionVolatility::Stable,
+               nativeType(TypeFamily::String), true);
+    addProfile(doltgres, "DOLT_COMMIT", scalar, 1, 64, volatileCall,
+               nativeType(TypeFamily::String), false);
+    addProfile(doltgres, "DOLT_BRANCH", scalar, 1, 64, volatileCall, integer, false);
+    addProfile(doltgres, "DOLT_CHECKOUT", scalar, 1, 64, volatileCall, {}, false);
     addProfile(manticore, "MATCH", scalar, 1, 1, FunctionVolatility::Stable,
                nativeType(TypeFamily::Boolean), false);
     addProfile(manticore, "WEIGHT", scalar, 0, 0, FunctionVolatility::Stable, integer, false);

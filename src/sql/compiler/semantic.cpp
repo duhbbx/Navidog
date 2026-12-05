@@ -2321,7 +2321,8 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   validateGroupingSemantics(c);
   validateMySqlReadNesting(c, bindingOrder);
   if (c.options.extension == SqlExtension::TimescaleDb) validateTimescaleContinuousAggregates(c);
-  if (c.options.extension == SqlExtension::Dolt) validateDoltHistoricalWrites(c);
+  if (c.options.extension == SqlExtension::Dolt || c.options.extension == SqlExtension::Doltgres)
+    validateDoltHistoricalWrites(c);
   if (isWarehouseSql(c.dialect) || c.dialect == Dialect::Snowflake ||
       c.dialect == Dialect::Dremio || c.dialect == Dialect::Teradata) validateWarehouseQualify(c);
   if (c.options.extension == SqlExtension::Redshift) validateRedshift(c);

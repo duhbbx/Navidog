@@ -2215,6 +2215,15 @@ public:
         } else if (catalog) {
           definition = catalog->findTable(names, out.name);
         }
+        const bool ivoryDual = c.options.extension == SqlExtension::IvorySql &&
+            !out.name.empty() && out.name.back() == "dual" &&
+            ((out.name.size() == 1 && names.ivorySqlMode == IvorySqlMode::Oracle) ||
+             (out.name.size() == 2 && out.name.front() == "sys"));
+        if (!definition && ivoryDual) {
+          definition.emplace();
+          definition->name = "dual";
+          definition->columns.push_back({"dummy", ValueType::String});
+        }
         if (!definition && c.options.extension == SqlExtension::Dameng &&
             out.name.size() == 1 && out.name.front() == "DUAL") {
           // DM8 exposes DUAL as an unqualified system synonym. A visible
@@ -3101,6 +3110,13 @@ public:
       inspection.escape = ids.at(in.escape);
       inspection.jobCount = in.jobCount;
       inspection.diagnosticOptions = in.diagnosticOptions;
+      if (in.doltRevision) {
+        inspection.doltRevision = in.doltRevision;
+        auto &revision = *inspection.doltRevision;
+        revision.expression = ids.at(revision.expression);
+        bind(m, revision.expression, {}, false, ctes, outer, pendingQueries, std::make_shared<const Shape>());
+        m.catalogChecked = false;
+      }
       inspection.legacyReplicationTerminology = in.legacyReplicationTerminology;
       inspection.replicationChannel = in.replicationChannel;
       const bool relation = in.kind == InspectionKind::Columns || in.kind == InspectionKind::Describe ||
@@ -3109,7 +3125,7 @@ public:
           in.kind == InspectionKind::Indexes || (in.kind == InspectionKind::CreateDefinition &&
           (in.object == InspectionObject::Table || in.object == InspectionObject::View ||
            in.object == InspectionObject::MaterializedView));
-      if (relation && catalog && !inspection.target.empty()) {
+      if (relation && catalog && !inspection.doltRevision && !inspection.target.empty()) {
         auto targetName = inspection.target;
         if (inspection.database && targetName.size() == 1)
           targetName.insert(targetName.begin(), *inspection.database);
@@ -5238,6 +5254,7 @@ private:
     if (s.inspection) {
       work.push_back(s.inspection->pattern);
       work.push_back(s.inspection->escape);
+      if (s.inspection->doltRevision) work.push_back(s.inspection->doltRevision->expression);
     }
     if (s.trinoSession) work.push_back(s.trinoSession->value);
     if (s.pragma) work.push_back(s.pragma->argument);
@@ -8385,6 +8402,28 @@ private:
   void bindName(ModelSelect &m, ModelExpression &e, const Visible &visible,
                 const Frames &outer, std::shared_ptr<const Shape> shape, bool returningColumn = false) {
     if (mySqlTransitionRow(m.context, e)) return;
+    if (c.options.extension == SqlExtension::IvorySql && m.context.ivorySqlMode == IvorySqlMode::Oracle &&
+        e.kind == ExprKind::Name && e.name.size() == 1 &&
+        (e.nameQuoted.empty() || !e.nameQuoted.front()) &&
+        (e.name.front() == "sysdate" || e.name.front() == "systimestamp")) {
+      static const auto date = [] {
+        SqlType type;
+        type.family = TypeFamily::Date;
+        return std::make_shared<const SqlType>(std::move(type));
+      }();
+      static const auto timestamp = [] {
+        SqlType type;
+        type.family = TypeFamily::Timestamp;
+        type.timeZone = TimeZoneKind::With;
+        return std::make_shared<const SqlType>(std::move(type));
+      }();
+      e.routineType = e.name.front() == "sysdate" ? date : timestamp;
+      e.kind = ExprKind::Call;
+      e.routineKind = RoutineKind::Scalar;
+      e.routineResolved = true;
+      e.routineVolatility = FunctionVolatility::Stable;
+      return;
+    }
     if (c.dialect == Dialect::IoTDbTree) {
       // IoTDB aligns device paths independently; incomplete schema or an
       // absent measurement produces no matches, rather than an unknown-column error.

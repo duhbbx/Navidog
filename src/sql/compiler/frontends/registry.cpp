@@ -112,7 +112,9 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"goldendb", {Dialect::MySQL, SqlExtension::GoldenDb}, makeParser<GoldenDbParser>},
     {"manticoresearch", {Dialect::MySQL, SqlExtension::ManticoreSearch}, makeParser<ManticoreParser>},
     {"inceptor", {Dialect::SparkSql, SqlExtension::Inceptor}, makeParser<TranswarpParser>},
-    {"argodb", {Dialect::SparkSql, SqlExtension::ArgoDb}, makeParser<TranswarpParser>}
+    {"argodb", {Dialect::SparkSql, SqlExtension::ArgoDb}, makeParser<TranswarpParser>},
+    {"doltgres", {Dialect::PostgreSQL, SqlExtension::Doltgres}, makeParser<DoltgresParser>},
+    {"ivorysql", {Dialect::PostgreSQL, SqlExtension::IvorySql}, makeParser<IvorySqlParser>}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

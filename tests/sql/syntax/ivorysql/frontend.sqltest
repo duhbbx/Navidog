@@ -1,0 +1,60 @@
+catalog inventory <<SQL
+CREATE TABLE stock (id INT PRIMARY KEY, sysdate DATE);
+SQL
+case set-mode valid <<SQL
+SET ivorysql.compatible_mode=oracle; SHOW ivorysql.compatible_mode;
+SQL
+case set-local-and-reset-mode valid <<SQL
+BEGIN; SET LOCAL ivorysql.compatible_mode TO oracle; RESET ivorysql.compatible_mode; ROLLBACK;
+SQL
+case quoted-mode valid <<SQL
+SET ivorysql.compatible_mode='oracle'; SELECT sysdate, systimestamp FROM dual;
+SQL
+case quoted-parameter valid <<SQL
+SET "ivorysql.compatible_mode"='pg'; SHOW ivorysql.compatible_mode;
+SQL
+case invalid-mode semantic-error InvalidQueryShape <<SQL
+SET ivorysql.compatible_mode='invalid';
+SQL
+case invalid-mode-count semantic-error InvalidQueryShape <<SQL
+SET ivorysql.compatible_mode TO oracle, pg;
+SQL
+case qualified-dual valid catalog=inventory <<SQL
+SELECT dummy FROM sys.dual;
+SQL
+case oracle-mode-provides-dual valid catalog=inventory <<SQL
+SET ivorysql.compatible_mode TO oracle; SELECT dummy FROM dual;
+SQL
+case pg-mode-keeps-dual-unbound semantic-error UnknownTable catalog=inventory <<SQL
+SET ivorysql.compatible_mode TO pg; SELECT dummy FROM dual;
+SQL
+case after-reset-dual-not-in-scope semantic-error UnknownTable catalog=inventory <<SQL
+SET ivorysql.compatible_mode TO oracle; RESET ivorysql.compatible_mode; SELECT dummy FROM dual;
+SQL
+case after-rollback-dual-not-in-scope semantic-error UnknownTable catalog=inventory <<SQL
+BEGIN; SET LOCAL ivorysql.compatible_mode TO oracle; ROLLBACK; SELECT dummy FROM dual;
+SQL
+case pg-mode-ordinary-sysdate-column valid catalog=inventory <<SQL
+SET ivorysql.compatible_mode TO pg; SELECT sysdate FROM stock;
+SQL
+case bare-sysdate valid catalog=inventory <<SQL
+SET ivorysql.compatible_mode TO oracle; SELECT SYSDATE, SYSTIMESTAMP;
+SQL
+case oracle-number-cast valid <<SQL
+SET ivorysql.compatible_mode TO oracle; SELECT 1::NUMBER(7,2), 'text'::VARCHAR2(20);
+SQL
+case explicit-sys-type-in-pg-mode valid <<SQL
+SET ivorysql.compatible_mode TO pg; SELECT 1::sys.NUMBER(7,2);
+SQL
+case oracle-type-in-script-table valid <<SQL
+SET ivorysql.compatible_mode=oracle; CREATE TABLE invoices(quantity NUMBER(9,2), label VARCHAR2(20)); SELECT quantity,label FROM invoices;
+SQL
+case number-keeps-postgres-precision valid <<SQL
+SET ivorysql.compatible_mode=oracle; SELECT 1::NUMBER(70,2);
+SQL
+case number-cast-precision-semantic semantic-error InvalidQueryShape <<SQL
+SET ivorysql.compatible_mode=oracle; SELECT 1::NUMBER(1200,2);
+SQL
+case ordinary-postgres-select valid catalog=inventory <<SQL
+SELECT id, sysdate FROM stock ORDER BY id FETCH FIRST 2 ROWS ONLY;
+SQL

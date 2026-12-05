@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,460 条用例全部通过**，本批新增 40 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,503 条用例全部通过**，本批新增 43 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -33,6 +33,7 @@
 | 21 | XuguDB、GBase 8c | XuguDB 覆盖两级列表、范围、哈希分区和自动时间分区、分区读、相邻值元组写入。GBase 8c 覆盖 Hash、Modulo、复制策略、节点归属及存储参数。 | 两者的分布式实库验收待做。继续补 XuguDB 分区维护和 GBase 8c 的 LIST/RANGE 分布。 |
 | 22 | GoldenDB、Manticore Search | GoldenDB Hash/Range 分片、分片组和全局索引。Manticore 全文 MATCH、排序权重、查询参数、字段属性及 SHOW META。Manticore 已对照 32.1.3。 | GoldenDB 集群验证、复杂分片维护待做。Manticore 后续补向量、分布式表和更多查询控制项。 |
 | 23 | Inceptor、ArgoDB | 增加 Holodesk、事务 ORC、分桶、Rowkey、二级索引及 ArgoDB TTL，保留外表位置和分区列类型。 | 补范围分区、Serde、增量提示和集群实库验收。 |
+| 24 | Doltgres、IvorySQL | Doltgres 历史表来源、历史 DESCRIBE 和版本控制函数。IvorySQL 会话兼容模式、类型和 DUAL，跟踪事务及脚本作用域。已对照 Doltgres 1.4.0、IvorySQL 5.6。 | 补 Doltgres 后续版本的 SHOW 历史形式与更多版本函数，补 IvorySQL 连接初始模式识别、Oracle 模式的 PL/iSQL 和后续版本语法。 |
 
 ## 待接入的 SQL 前端
 
@@ -55,12 +56,13 @@
 | 已接入基础 | XuguDB、GBase 8c | 待覆盖项见第 21 项和各产品用例统计。 |
 | 已接入基础 | GoldenDB、Manticore Search | 待覆盖项见第 22 项和各产品用例统计。 |
 | 已接入基础 | Inceptor、ArgoDB | 待覆盖项见第 23 项和各产品的用例统计。 |
+| 已接入基础 | Doltgres、IvorySQL | 待覆盖项见第 24 项和各产品的用例统计。 |
 | 待接入 | HighGo、Vastbase、OSCAR、SUNDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
 | 已接入基础 | IoTDB 树模型 | 待覆盖项见第 20 项，同时保留表模型连接配置。 |
 | 已接入基础 | Cloudberry、RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
-| 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、Doltgres、IvorySQL、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
+| 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
 
 ## 当前覆盖
 
@@ -135,6 +137,8 @@
 | Manticore Search | 26 | 全文表达式、参数权重、存储字段、隐式文档 ID、元数据查询 |
 | Inceptor | 22 | Holodesk 行存、Rowkey、分桶、分区列、事务 ORC 和二级索引 |
 | ArgoDB | 18 | Holodesk、外表、TTL、分桶、分区列、字段绑定和二级索引 |
+| Doltgres | 24 | 历史读、CTE 优先、DESCRIBE、SHOW 当前对象、内置版本控制函数 |
+| IvorySQL | 19 | 会话兼容模式、事务回滚、DUAL、时间伪列和 Oracle 兼容类型 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -331,3 +335,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · GoldenDB 与 Manticore 增加 43 条回归。GoldenDB 的 Hash/Range 分片及全局索引用法对照 V6 厂商报告中的 SQL 示例，新增分片组和全局索引作用域的 IR 字段。Manticore 32.1.3 对照执行字段属性、MATCH、评分选项及 SHOW META，脚本上下文保留隐式文档 ID。 [GoldenDB V6 白皮书](https://www.zte.com.cn/content/dam/zte-site/res-www-zte-com-cn/goldendb/251212-%E5%86%85%E5%AE%B9%E6%9B%B4%E6%96%B0%E7%B4%A0%E6%9D%90/%E4%B8%AD%E5%85%B4%E9%80%9A%E8%AE%AFGoldenDB%E6%95%B0%E6%8D%AE%E5%BA%93V6%E6%8A%80%E6%9C%AF%E7%99%BD%E7%9A%AE%E4%B9%A6.pdf#page=111) [Manticore 查询手册](https://manual.manticoresearch.com/querying)
 
 - 2026-12-05 · Inceptor 与 ArgoDB 新增 40 条回归，两种产品以独立配置注册并复用同族解析器。保留表格式、分桶与排序键、二级索引、外表路径及属性，并在脚本上下文中解析分区列的类型。实库执行待验证。 [Inceptor 行存表](https://www.transwarp.cn/doc/inceptor/9.5/developer-guide--advanced-features--row-store-table) [ArgoDB Rowkey](https://www.transwarp.cn/doc/argodb/6.0/developer-guide--advanced-features--rowkey-table) [ArgoDB 表格式](https://www.transwarp.cn/doc/argodb/6.1/appendix--table-stored-format)
+
+- 2026-12-05 · Doltgres 1.4.0 实库对照了提交前后的值、跨版本连接、历史 DESCRIBE，以及当前版本 SHOW TABLES 和 SHOW CREATE TABLE。厂商文档另列有历史 SHOW 形式，1.4.0 基线实测拒绝，单独记录为版本覆盖缺口。IvorySQL 5.6 实库对照会话模式切换及回滚、DUAL、SYSDATE/SYSTIMESTAMP 和跨模式的限定类型名。NUMBER 在该版本采用 PostgreSQL 的精度上限。 [Doltgres 历史查询](https://www.doltgres.com/docs/reference/version-control/querying-history/) [IvorySQL 5.6 发行说明](https://docs.ivorysql.org/en/ivorysql-doc/v5.6/1)

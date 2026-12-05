@@ -92,6 +92,9 @@ struct ScriptContext::Impl {
   LocalNamePolicy pgSessionRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
   LocalNamePolicy pgEffectiveRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
   std::optional<bool> polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation;
+  IvorySqlMode ivoryDefaultMode = IvorySqlMode::PostgreSQL;
+  IvorySqlMode ivorySessionMode = IvorySqlMode::PostgreSQL;
+  IvorySqlMode ivoryEffectiveMode = IvorySqlMode::PostgreSQL;
   bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
     std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits, duckDbMacroEdits;
@@ -99,6 +102,7 @@ struct ScriptContext::Impl {
     PgPathState pgSessionPath, pgEffectivePath;
     LocalNamePolicy pgSessionRoutinePolicy, pgEffectiveRoutinePolicy;
     std::optional<bool> polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation;
+    IvorySqlMode ivorySessionMode, ivoryEffectiveMode;
     bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited;
   };
   struct Savepoint {
@@ -161,6 +165,7 @@ struct ScriptContext::Impl {
             routines.size(), bytes, cursorGeneration,
             pgSessionPath, pgEffectivePath, pgSessionRoutinePolicy, pgEffectiveRoutinePolicy,
             polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation,
+            ivorySessionMode, ivoryEffectiveMode,
             pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
   }
   void begin(bool fromSavepoint = false) {
@@ -189,6 +194,8 @@ struct ScriptContext::Impl {
     pgEffectiveRoutinePolicy = state.pgEffectiveRoutinePolicy;
     polarSessionSkipPartitionValidation = state.polarSessionSkipPartitionValidation;
     polarEffectiveSkipPartitionValidation = state.polarEffectiveSkipPartitionValidation;
+    ivorySessionMode = state.ivorySessionMode;
+    ivoryEffectiveMode = state.ivoryEffectiveMode;
     pgSessionPrincipalUnknown = state.pgSessionPrincipalUnknown;
     pgEffectivePrincipalUnknown = state.pgEffectivePrincipalUnknown;
     inherited = state.inherited;
@@ -210,6 +217,7 @@ struct ScriptContext::Impl {
     pgEffectiveRoutinePolicy = pgSessionRoutinePolicy;
     polarEffectiveSkipPartitionValidation = polarSessionSkipPartitionValidation;
     pgEffectivePrincipalUnknown = pgSessionPrincipalUnknown;
+    ivoryEffectiveMode = ivorySessionMode;
     transactionStart.reset();
     savepoints.clear();
     relationUndo.clear();
@@ -707,15 +715,19 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
       d->names = parent->namesAtStatement(std::move(d->names));
   if (dialect == Dialect::PostgreSQL) {
     d->pgDefaultRoutinePolicy = d->names.postgresRoutineNamePolicy;
+    d->ivoryDefaultMode = d->names.ivorySqlMode;
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base)) {
       d->names.cockroachTransactionTimestamp = parent->namesAtStatement({}).cockroachTransactionTimestamp;
       d->pgDefaultRoutinePolicy = parent->d->pgDefaultRoutinePolicy;
       d->names.postgresRoutineNamePolicy = parent->d->pgEffectiveRoutinePolicy;
       d->names.polarSkipPartitionValidation = parent->d->polarEffectiveSkipPartitionValidation;
+      d->ivoryDefaultMode = parent->d->ivoryDefaultMode;
+      d->names.ivorySqlMode = parent->d->ivoryEffectiveMode;
     }
     d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy = d->names.postgresRoutineNamePolicy;
     d->polarSessionSkipPartitionValidation = d->polarEffectiveSkipPartitionValidation = d->names.polarSkipPartitionValidation;
     d->pgSessionPath = d->pgEffectivePath = {d->names.postgresSearchPath, d->names.postgresSearchPathUnknown};
+    d->ivorySessionMode = d->ivoryEffectiveMode = d->names.ivorySqlMode;
   }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive =
@@ -788,6 +800,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
     result.cockroachTransactionTimestamp = d->names.cockroachTransactionTimestamp;
     result.postgresRoutineNamePolicy = d->pgEffectiveRoutinePolicy;
     result.polarSkipPartitionValidation = d->polarEffectiveSkipPartitionValidation;
+    result.ivorySqlMode = d->ivoryEffectiveMode;
     result.postgresSearchPath = d->pgEffectivePath.entries;
     result.postgresSearchPathUnknown = d->pgEffectivePath.unknown ||
         (d->pgEffectivePrincipalUnknown && !result.postgresSearchPath);
@@ -2356,12 +2369,17 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     if (setting->action == PgSettingAction::Reset && setting->form == PgSettingForm::All) {
       d->pgSessionPath = d->pgEffectivePath = Impl::PgPathState{{}, true};
       d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy = d->pgDefaultRoutinePolicy;
+      d->ivorySessionMode = d->ivoryEffectiveMode = d->ivoryDefaultMode;
       d->polarSessionSkipPartitionValidation.reset();
       d->polarEffectiveSkipPartitionValidation.reset();
     }
     if (const auto &policy = setting->routineNamePolicy) {
       d->pgEffectiveRoutinePolicy = policy->value.value_or(d->pgDefaultRoutinePolicy);
       if (!local) d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy;
+    }
+    if (setting->ivoryCompatibility && setting->ivoryCompatibility->valid) {
+      d->ivoryEffectiveMode = setting->ivoryCompatibility->value.value_or(d->ivoryDefaultMode);
+      if (!local) d->ivorySessionMode = d->ivoryEffectiveMode;
     }
     if (const auto &policy = setting->polarPartitionValidation) {
       d->polarEffectiveSkipPartitionValidation = policy->skip;
@@ -3499,6 +3517,16 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         table.damengGeneratedColumn.emplace();
       for (const auto &col : ddl.definitions) {
         table.columns.push_back(declaredColumn(col,d->dialect));
+        if (program.sourceExtension == SqlExtension::IvorySql) {
+          if (auto native = resolveIvorySqlType(col.type, q.context.ivorySqlMode, TypeUse::Declaration)) {
+            if (!native->error.empty())
+              return Diagnostic{DiagnosticCode::InvalidQueryShape, col.type.origin, native->error};
+            auto &column = table.columns.back();
+            native->type.nullability = column.nonNullKnown ? Nullability::NotNull : Nullability::Unknown;
+            column.type = valueCategory(native->type);
+            column.sqlType = std::make_shared<const SqlType>(std::move(native->type));
+          }
+        }
         if (table.damengGeneratedColumn && col.identity != IdentityKind::None) {
           *table.damengGeneratedColumn = {col.name, col.identity};
           table.columns.back().nonNullKnown = true;

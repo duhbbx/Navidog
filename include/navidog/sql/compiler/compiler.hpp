@@ -129,7 +129,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -148,7 +148,9 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::PolarDbX:
   case SqlExtension::GBase8a:
   case SqlExtension::GBase8c:
-  case SqlExtension::GoldenDb: return true;
+  case SqlExtension::GoldenDb:
+  case SqlExtension::Doltgres:
+  case SqlExtension::IvorySql: return true;
   default: return false;
   }
 }
@@ -179,7 +181,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::OpenTenBase || profile.extension == SqlExtension::PolarDbX ||
          profile.extension == SqlExtension::GBase8a || profile.extension == SqlExtension::GBase8c ||
          profile.extension == SqlExtension::XuguDb || profile.extension == SqlExtension::GoldenDb ||
-         profile.extension == SqlExtension::ManticoreSearch;
+         profile.extension == SqlExtension::ManticoreSearch ||
+         profile.extension == SqlExtension::Doltgres || profile.extension == SqlExtension::IvorySql;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -858,6 +861,7 @@ struct DoltTableRevision {
   ExprId expression = 0;
   SourceRange origin;
   bool ignoredOnCte = false;
+  bool explicitSystemTime = false;
 };
 template <class Name> struct BasicIoTDbPath {
   std::vector<Name> parts;
@@ -1353,6 +1357,7 @@ struct PgSearchPath {
   bool useDefault = false;
   std::vector<PgSearchPathEntry> schemas;
 };
+enum class IvorySqlMode { PostgreSQL, Oracle };
 enum class PgSettingAction { Set, SetLocal, Reset, Show };
 enum class PgSettingForm { Parameter, All, TimeZone };
 enum class LocalNamePolicy { PreferLocals, PreferColumns, ErrorOnConflict };
@@ -1373,6 +1378,10 @@ struct PgRuntimeSetting {
   struct RoutineNamePolicy {
     std::optional<LocalNamePolicy> value; // DEFAULT or RESET restores the starting policy.
   };
+  struct IvoryCompatibility {
+    std::optional<IvorySqlMode> value;
+    bool valid = true;
+  };
   struct PolarPartitionValidation {
     std::optional<bool> skip; // DEFAULT, RESET and SHOW carry no Boolean assignment.
   };
@@ -1383,6 +1392,7 @@ struct PgRuntimeSetting {
   std::vector<PgSettingValue> values;
   std::optional<RoutineNamePolicy> routineNamePolicy;
   std::optional<PolarPartitionValidation> polarPartitionValidation;
+  std::optional<IvoryCompatibility> ivoryCompatibility;
   std::optional<SystemOptions> system;
 };
 template <class Name> struct BasicPgNotification {
@@ -1827,6 +1837,7 @@ template<class Name, class QName> struct BasicInspection {
   ExprId pattern = 0, escape = 0;
   std::optional<std::uint64_t> jobCount;
   std::optional<DiagnosticInspectionOptions> diagnosticOptions = {};
+  std::optional<DoltTableRevision> doltRevision;
   bool full = false, extended = false, ifNotExists = false;
   bool legacyReplicationTerminology = false;
   std::optional<std::string> replicationChannel = {};
@@ -3770,6 +3781,8 @@ using ModelDdl = BasicDdl<std::string, std::vector<std::string>>;
 enum class TypeUse { Declaration, Cast, Catalog, Signature, Literal };
 const std::vector<std::string> &mysqlCastTypeNames();
 struct TypeResolution { SqlType type; std::string error; };
+std::optional<TypeResolution> resolveIvorySqlType(const BasicTypeSpec<std::vector<std::string>> &,
+                                                 IvorySqlMode, TypeUse);
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &, Dialect,
                                    TypeUse = TypeUse::Declaration);
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &, DialectProfile,
@@ -4256,6 +4269,7 @@ struct NameResolutionContext {
   std::shared_ptr<const BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert = {};
   LocalNamePolicy postgresRoutineNamePolicy = LocalNamePolicy::ErrorOnConflict;
   std::optional<bool> polarSkipPartitionValidation;
+  IvorySqlMode ivorySqlMode = IvorySqlMode::PostgreSQL;
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
 };

@@ -724,8 +724,23 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   }
   return result;
 }
+std::optional<TypeResolution> resolveIvorySqlType(
+    const BasicTypeSpec<std::vector<std::string>> &syntax, IvorySqlMode mode, TypeUse use) {
+  if (syntax.name.empty() || syntax.name.size() > 2 ||
+      (syntax.name.size() == 1 && mode != IvorySqlMode::Oracle) ||
+      (syntax.name.size() == 2 && syntax.name.front() != "sys") ||
+      (!syntax.nameQuoted.empty() && syntax.nameQuoted.back())) return {};
+  const auto name = upper(syntax.name.back());
+  if (name != "NUMBER" && name != "VARCHAR2" && name != "NVARCHAR2") return {};
+  auto canonical = syntax;
+  canonical.name = {name == "NUMBER" ? "NUMERIC" : name};
+  canonical.nameQuoted.clear();
+  return resolveDeclaredType(canonical, name == "NUMBER" ? Dialect::PostgreSQL : Dialect::Oracle, use);
+}
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::IvorySql)
+    if (auto ivory = resolveIvorySqlType(syntax, IvorySqlMode::PostgreSQL, use)) return *ivory;
   if (profile.dialect == Dialect::PostgreSQL && profile.extension == SqlExtension::DuckDb)
     if (auto native = resolveDuckDbNumericType(syntax)) return *native;
   if (profile.extension == SqlExtension::Dameng && syntax.name.size() == 1 &&

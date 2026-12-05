@@ -2186,7 +2186,11 @@ class Inference {
     case ExprKind::Cast:case ExprKind::Convert:
       if(e.castType) {
         validate(*e.castType, TypeUse::Cast);
-        const auto resolved = resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Cast);
+        const auto ivory = c.options.extension == SqlExtension::IvorySql
+            ? resolveIvorySqlType(*e.castType, q.context.ivorySqlMode, TypeUse::Cast) : std::nullopt;
+        const auto resolved = ivory ? *ivory : resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Cast);
+        if (ivory && !ivory->error.empty() && e.castType->name.size() == 1)
+          c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, ivory->error);
         type=resolved.error.empty()?resolved.type:SqlType{};
         if (c.dialect == Dialect::SQLServer && sqlServerMethodOwner(type.opaqueName) == SqlServerMethodOwner::HierarchyId &&
             child(0).family == TypeFamily::Integer)

@@ -74,10 +74,10 @@ protected:
   std::pair<std::string, int> binaryOperator() const override;
   DmlGrammar dmlGrammar() const override;
   void lockingRead(SelectStatement &) override;
-
-private:
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;
+
+private:
   Statement searchPathStatement();
   Statement notificationStatement();
   PgSettingValue runtimeSettingValue(bool timeZone);
@@ -149,6 +149,23 @@ public:
 
 private:
   bool customTableOption(DdlSyntax &) override;
+};
+class DoltgresParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool sessionStatementAhead() const override;
+  void tableRevision(TableSource &, bool readable) override;
+  Statement inspectionStatement() override;
+  DoltTableRevision revision();
+};
+class IvorySqlParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  Statement sessionStatement() override;
 };
 class CloudberryParser final : public PostgreSQLParser {
 public:
