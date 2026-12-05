@@ -1,4 +1,5 @@
 #include "navidog/tablespaces.hpp"
+#include "navidog/namespace_design.hpp"
 #include <algorithm>
 
 #include <QRegularExpression>
@@ -598,6 +599,200 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
     } catch (const std::exception& error) {
         result.cancelled = cancel->load();
         if (!result.cancelled) result.error = QString::fromUtf8(error.what());
+    }
+    return result;
+}
+
+bool supportsDb2TableMove(DatabaseKind kind, const CatalogNode& node) {
+    return kind == DatabaseKind::Db2 && node.kind == "table" && !node.schema.isEmpty() &&
+        !node.object.isEmpty() && !protectedSchema(kind, node.schema);
+}
+
+namespace {
+constexpr auto db2MoveCall = "CALL SYSPROC.ADMIN_MOVE_TABLE(?, ?, ?, ?, ?, '', '', '', '', ?, 'MOVE')";
+
+struct Db2TableStorage {
+    Db2TablePlacement placement;
+    QString unavailable;
+};
+
+Db2TableStorage db2TableStorage(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+    const auto table = read(db,
+        "SELECT TABLEID,TBSPACEID,CHAR(CREATE_TIME),CHAR(ALTER_TIME),TBSPACE,INDEX_TBSPACE,LONG_TBSPACE,"
+        "TYPE,TABLEORG,STATUS,OWNERTYPE,DATACAPTURE FROM SYSCAT.TABLES WHERE TABSCHEMA=? AND TABNAME=?",
+        cancel, {node.schema, node.object}, 2);
+    if (table.truncated || table.cellTruncated || table.rows.size() != 1)
+        fail("未能确认表的目录记录，请刷新后重试。");
+    const auto& row = table.rows.front();
+    Db2TableStorage result;
+    if (row.value(7).toString() != "T" || row.value(8).toString() != "R" ||
+        row.value(9).toString() != "N" || row.value(10).toString() == "S" ||
+        row.value(11).toString() == "Y" || row.value(4).toString().isEmpty() ||
+        row.value(0).isNull() || row.value(1).isNull() || row.value(2).isNull()) {
+        result.unavailable = "目前可迁移正常状态下未启用数据捕获的非分区行组织用户表。";
+        return result;
+    }
+    auto& placement = result.placement;
+    placement.identity = row[0].toString() + '/' + row[1].toString() + '/' +
+        row[2].toString() + '/' + row[3].toString();
+    placement.data = row[4].toString();
+    placement.indexes = row[5].isNull() ? placement.data : row[5].toString();
+    placement.longData = row[6].isNull() ? placement.data : row[6].toString();
+    return result;
+}
+
+QVariantMap db2MoveProtocol(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+    const auto exists = read(db,
+        "SELECT 1 FROM SYSCAT.TABLES WHERE TABSCHEMA='SYSTOOLS' AND TABNAME='ADMIN_MOVE_TABLE'", cancel);
+    if (exists.rows.isEmpty()) return {};
+    const auto rows = read(db, "SELECT KEY,VALUE FROM SYSTOOLS.ADMIN_MOVE_TABLE WHERE TABSCHEMA=? AND TABNAME=? "
+        "AND KEY IN ('STATUS','ORIGINAL')", cancel, {node.schema, node.object}, 3);
+    if (rows.truncated || rows.cellTruncated) fail("无法完整读取 Db2 迁移状态。");
+    QVariantMap protocol;
+    for (const auto& row : rows.rows)
+        protocol.insert(row.value(0).toString().trimmed(), row.value(1).toString().trimmed());
+    return protocol;
+}
+
+bool db2MoveInProgress(const QString& status) {
+    return !status.isEmpty() && status != "COMPLETE" && status != "COMPLETED" && status != "CANCELLED";
+}
+
+QString db2MovePriorBackup(Database& db, const CatalogNode& node, const QVariantMap& protocol, const Cancellation& cancel) {
+    const auto original = protocol.value("ORIGINAL").toString();
+    if (original.isEmpty() || db2MoveInProgress(protocol.value("STATUS").toString())) return {};
+    const auto exists = read(db, "SELECT 1 FROM SYSCAT.TABLES WHERE TABSCHEMA=? AND TABNAME=?",
+        cancel, {node.schema, original}, 2);
+    if (exists.rows.isEmpty()) return {};
+    return "Db2 会重复使用迁移副本及索引名称。再次迁移前，请先归档保留的原表及其索引 " +
+        quoteIdentifier(node.schema, DatabaseKind::Db2) + "." + quoteIdentifier(original, DatabaseKind::Db2) + "。";
+}
+
+ConnectionProfile db2MoveProfile(const ConnectionProfile& profile, const CatalogNode& node) {
+    if (!supportsDb2TableMove(profile.driver, node) || profile.http.enabled)
+        fail("此对象无法使用 Db2 表空间迁移。");
+    auto target = profile;
+    if (!node.database.isEmpty()) {
+        if (!profile.database.isEmpty() && profile.database != node.database)
+            fail("连接数据库与此表不一致。");
+        target.database = node.database;
+    }
+    target.advanced.initialSql.clear();
+    return target;
+}
+
+QVector<CatalogNode> db2MoveDestinations(Database& db, const Cancellation& cancel) {
+    const auto rows = read(db, "SELECT TBSPACE,TBSPACEID,CHAR(CREATE_TIME),DATATYPE "
+        "FROM SYSCAT.TABLESPACES WHERE DATATYPE IN ('A','L') ORDER BY TBSPACE", cancel);
+    if (rows.truncated || rows.cellTruncated) fail("无法完整读取可用的表空间。");
+    QVector<CatalogNode> destinations;
+    for (const auto& row : rows.rows) {
+        const auto name = row.value(0).toString();
+        if (name.startsWith("SYS", Qt::CaseInsensitive)) continue;
+        const auto identity = row.value(1).toString() + '/' + row.value(2).toString();
+        const QString type = row.value(3).toString() == "L" ? "大型" : "常规";
+        destinations << item(name, identity, type, {});
+    }
+    return destinations;
+}
+
+QStringList db2MoveParameters(const ConnectionProfile& profile, const CatalogNode& node, const Db2TableMoveRequest& request) {
+    db2MoveProfile(profile, node);
+    if (profile.readOnly) fail("此连接为只读连接。");
+    if (request.expected.identity.isEmpty() || request.data.object.isEmpty() || request.indexes.object.isEmpty() ||
+        request.longData.object.isEmpty() || request.data.key.isEmpty() || request.indexes.key.isEmpty() ||
+        request.longData.key.isEmpty())
+        fail("请读取当前表并选择全部目标表空间。");
+    if (request.data.object == request.expected.data && request.indexes.object == request.expected.indexes &&
+        request.longData.object == request.expected.longData)
+        fail("请至少选择一个不同的表空间。");
+    return {node.schema, node.object, request.data.object, request.indexes.object, request.longData.object,
+            request.keepOriginal ? QString("KEEP") : QString{}};
+}
+}
+
+Db2TableMoveState readDb2TableMove(const ConnectionProfile& profile, const CatalogNode& node, const Cancellation& cancel) {
+    Db2TableMoveState state;
+    try {
+        auto db = connectDatabase(db2MoveProfile(profile, node));
+        const auto table = db2TableStorage(*db, node, cancel);
+        state.placement = table.placement;
+        state.unavailable = table.unavailable;
+        const auto protocol = db2MoveProtocol(*db, node, cancel);
+        state.status = protocol.value("STATUS").toString();
+        state.original = protocol.value("ORIGINAL").toString();
+        if (state.unavailable.isEmpty()) state.unavailable = db2MovePriorBackup(*db, node, protocol, cancel);
+        if (state.unavailable.isEmpty() && !db2MoveInProgress(state.status))
+            state.destinations = db2MoveDestinations(*db, cancel);
+    } catch (const std::exception& error) {
+        state.error = QString::fromUtf8(error.what());
+    }
+    return state;
+}
+
+QString db2TableMoveSql(const ConnectionProfile& profile, const CatalogNode& node, const Db2TableMoveRequest& request) {
+    auto args = db2MoveParameters(profile, node, request);
+    for (auto& arg : args) arg = literal(arg, Family::Db2);
+    return "CALL SYSPROC.ADMIN_MOVE_TABLE(\n    " + args.mid(0, 2).join(", ") + ",\n    " +
+        args.mid(2, 3).join(", ") + ",\n    '', '', '', '', " + args.last() + ", 'MOVE'\n);";
+}
+
+Db2TableMoveResult moveDb2Table(const ConnectionProfile& profile, const CatalogNode& node,
+                                 const Db2TableMoveRequest& request, const Cancellation& cancel) {
+    Db2TableMoveResult result;
+    try {
+        const auto args = db2MoveParameters(profile, node, request);
+        const auto target = db2MoveProfile(profile, node);
+        auto db = connectDatabase(target);
+        const auto table = db2TableStorage(*db, node, cancel);
+        if (!table.unavailable.isEmpty()) fail(table.unavailable);
+        if (!(table.placement == request.expected))
+            fail("表或其存储位置已变化，请重新读取后再迁移。");
+        const auto protocol = db2MoveProtocol(*db, node, cancel);
+        if (db2MoveInProgress(protocol.value("STATUS").toString()))
+            fail("Db2 已记录进行中或待清理的迁移，请先检查迁移状态。");
+        const auto backup = db2MovePriorBackup(*db, node, protocol, cancel);
+        if (!backup.isEmpty()) fail(backup);
+        const auto destinations = db2MoveDestinations(*db, cancel);
+        for (const auto& selected : {request.data, request.indexes, request.longData}) {
+            if (std::none_of(destinations.cbegin(), destinations.cend(), [&](const CatalogNode& current) {
+                return current.object == selected.object && current.key == selected.key;
+            })) fail("目标表空间已变化，请重新读取后选择。");
+        }
+
+        QVector<QVariant> bindings;
+        for (const auto& value : args) bindings << value;
+        if (cancel->load()) fail("操作已停止");
+        result.submitted = true;
+        read(*db, db2MoveCall, cancel, bindings);
+        const auto after = db2TableStorage(*db, node, cancel).placement;
+        const auto completed = db2MoveProtocol(*db, node, cancel);
+        if (after.identity.isEmpty() || after.identity == table.placement.identity || after.data != request.data.object ||
+            after.indexes != request.indexes.object || after.longData != request.longData.object ||
+            db2MoveInProgress(completed.value("STATUS").toString()))
+            fail("Db2 返回后尚未确认所有目标位置，请查看迁移状态和目录。");
+        if (request.keepOriginal) {
+            result.original = completed.value("ORIGINAL").toString();
+            if (result.original.isEmpty() || result.original == node.object)
+                fail("已确认新表空间，但未能确认保留的原表名称。");
+            const auto original = read(*db,
+                "SELECT TABLEID,TBSPACEID,CHAR(CREATE_TIME) FROM SYSCAT.TABLES WHERE TABSCHEMA=? AND TABNAME=?",
+                cancel, {node.schema, result.original}, 2);
+            if (original.rows.size() != 1)
+                fail("已确认新表空间，但未能在目录中找到保留的原表。");
+            const auto& row = original.rows.front();
+            const auto originalPrefix = row.value(0).toString() + '/' + row.value(1).toString() + '/' + row.value(2).toString() + '/';
+            if (!table.placement.identity.startsWith(originalPrefix))
+                fail("已确认新表空间，但原表副本的目录标识需进一步核对。");
+        }
+        result.applied = true;
+    } catch (const std::exception& error) {
+        result.error = QString::fromUtf8(error.what());
+        if (result.submitted) {
+            if (result.error.contains("42710"))
+                result.error += "\nDb2 报告对象名称冲突，请核对以前保留的原表及其索引。";
+            result.error += "\n请重新读取迁移状态并核对表空间，再决定如何处理。";
+        }
     }
     return result;
 }

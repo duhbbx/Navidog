@@ -20,6 +20,27 @@ struct TablespaceRequest {
     int growthStepKiB = 1024, growthLimitMiB = 128;
 };
 
+struct Db2TablePlacement {
+    QString identity, data, indexes, longData;
+    bool operator==(const Db2TablePlacement& other) const {
+        return identity == other.identity && data == other.data && indexes == other.indexes && longData == other.longData;
+    }
+};
+struct Db2TableMoveState {
+    Db2TablePlacement placement;
+    QVector<CatalogNode> destinations;
+    QString status, original, unavailable, error;
+};
+struct Db2TableMoveRequest {
+    Db2TablePlacement expected;
+    CatalogNode data, indexes, longData;
+    bool keepOriginal = true;
+};
+struct Db2TableMoveResult {
+    QString error, original;
+    bool applied = false, submitted = false;
+};
+
 constexpr bool supportsDatabaseTablespaceMove(DatabaseKind kind) {
     return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb;
 }
@@ -33,4 +54,10 @@ CatalogResult loadTablespaces(Database&, const ConnectionProfile&, const Cancell
 CatalogObjectDetails readTablespaceDetails(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 CatalogObjectChangeResult applyTablespace(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&,
                                           const Cancellation&);
+bool supportsDb2TableMove(DatabaseKind, const CatalogNode&);
+Db2TableMoveState readDb2TableMove(const ConnectionProfile&, const CatalogNode&, const Cancellation&);
+QString db2TableMoveSql(const ConnectionProfile&, const CatalogNode&, const Db2TableMoveRequest&);
+Db2TableMoveResult moveDb2Table(const ConnectionProfile&, const CatalogNode&, const Db2TableMoveRequest&, const Cancellation&);
 }
+Q_DECLARE_METATYPE(navidog::Db2TableMoveState)
+Q_DECLARE_METATYPE(navidog::Db2TableMoveResult)

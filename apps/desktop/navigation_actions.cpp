@@ -59,6 +59,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::EditTableChild:
   case A::ManageTablespace:
   case A::SetDatabaseTablespace:
+  case A::MoveDb2Table:
   case A::EditCqlView:
   case A::EditMaterializedViewSettings:
   case A::EditSequence:
@@ -177,6 +178,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
   for (auto action : navidog::nodeActions(actionNode, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
+    case A::MoveDb2Table:
+      added = menu.addAction("迁移表空间", this, [this, id, node] { db2TableMoveDialog(id, node); });
+      added->setObjectName("contextMoveDb2Table");
+      added->setEnabled(idle && profile != profiles_.cend() && !profile->http.enabled);
+      break;
     case A::SetDatabaseTablespace:
       if (profile != profiles_.cend() &&
           navidog::tablespaceActions(*profile, node).contains(navidog::TablespaceAction::SetDatabaseDefault)) {

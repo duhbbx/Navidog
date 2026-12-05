@@ -3011,6 +3011,128 @@ private slots:
         QVERIFY2(changed.applied, qPrintable(changed.error));
     }
 
+    void ownedDb2TableMove() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2")
+            QSKIP("需要专用 Db2 LUW 测试实例及官方 JDBC 驱动");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Db2;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.jdbcDriverJar = jar;
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto run = [&](const QString& sql) {
+            const auto result = db->execute(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(8).toUpper();
+        const QString dataSpace = "NDG_MOVE_D" + suffix, indexSpace = "NDG_MOVE_I" + suffix, lobSpace = "NDG_MOVE_L" + suffix;
+        CatalogNode node;
+        node.kind = "table";
+        node.database = profile.database;
+        node.schema = run("VALUES CURRENT SCHEMA").rows.front().front().toString().trimmed();
+        node.object = node.name = "NDG_MOVE_T" + suffix;
+        const auto qualify = [&](const QString& name) {
+            return quoteIdentifier(node.schema, profile.driver) + '.' + quoteIdentifier(name, profile.driver);
+        };
+        const auto table = qualify(node.object);
+        QString original;
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& name : {node.object, original}) {
+                if (name.isEmpty()) continue;
+                try { run("DROP TABLE " + qualify(name)); } catch (const std::exception&) {}
+            }
+            for (const auto& space : {dataSpace, indexSpace, lobSpace}) {
+                try { run("DROP TABLESPACE " + space); } catch (const std::exception&) {}
+            }
+        });
+        for (const auto& space : {dataSpace, indexSpace, lobSpace})
+            run("CREATE LARGE TABLESPACE " + space + " MANAGED BY AUTOMATIC STORAGE");
+        run("CREATE TABLE " + table + "(ID INTEGER NOT NULL PRIMARY KEY, SUMMARY VARCHAR(50), PAYLOAD CLOB(4K)) IN USERSPACE1");
+        run("CREATE INDEX NDG_MOVE_X" + suffix + " ON " + table + "(SUMMARY)");
+        run("INSERT INTO " + table + " VALUES (1,'retained',CLOB('retained lob'))");
+        run("GRANT SELECT ON TABLE " + table + " TO PUBLIC");
+
+        const auto before = readDb2TableMove(profile, node, token);
+        QVERIFY2(before.error.isEmpty(), qPrintable(before.error));
+        QVERIFY2(before.unavailable.isEmpty(), qPrintable(before.unavailable));
+        QCOMPARE(before.placement.data, QString("USERSPACE1"));
+        const auto find = [&](const QString& name) {
+            for (const auto& entry : before.destinations)
+                if (entry.object == name) return entry;
+            return CatalogNode{};
+        };
+        const navidog::Db2TableMoveRequest request{before.placement, find(dataSpace), find(indexSpace), find(lobSpace), true};
+        QVERIFY2(db2TableMoveSql(profile, node, request).contains("'KEEP', 'MOVE'"), "Expected a native move preview");
+        auto stale = request;
+        stale.data.key += "-stale";
+        const auto refusedDestination = moveDb2Table(profile, node, stale, token);
+        QVERIFY(!refusedDestination.applied);
+        QVERIFY2(refusedDestination.error.contains("目标表空间已变化"), qPrintable(refusedDestination.error));
+        stale = request;
+        stale.expected.identity += "-stale";
+        QVERIFY(!moveDb2Table(profile, node, stale, token).applied);
+        auto readOnly = profile;
+        readOnly.readOnly = true;
+        QVERIFY(!moveDb2Table(readOnly, node, request, token).applied);
+
+        const auto result = moveDb2Table(profile, node, request, token);
+        QVERIFY2(result.applied, qPrintable(result.error));
+        const auto after = readDb2TableMove(profile, node, token);
+        QVERIFY2(after.error.isEmpty(), qPrintable(after.error));
+        QVERIFY2(!after.original.isEmpty(), qPrintable(after.status));
+        original = after.original;
+        QCOMPARE(result.original, original);
+        QVERIFY(original != node.object);
+        QCOMPARE(after.placement.data, dataSpace);
+        QCOMPARE(after.placement.indexes, indexSpace);
+        QCOMPARE(after.placement.longData, lobSpace);
+        QVERIFY(after.placement.identity != before.placement.identity);
+        for (const auto& name : {node.object, original}) {
+            const auto rows = run("SELECT ID,SUMMARY,CAST(PAYLOAD AS VARCHAR(64)) FROM " + qualify(name)).rows;
+            QCOMPARE(rows.size(), 1);
+            QCOMPARE(rows.front().value(0).toInt(), 1);
+            QCOMPARE(rows.front().value(1).toString(), QString("retained"));
+            QCOMPARE(rows.front().value(2).toString(), QString("retained lob"));
+        }
+        const auto indexes = db->executeBound("SELECT INDNAME FROM SYSCAT.INDEXES WHERE TABSCHEMA=? AND TABNAME=?",
+            {node.schema, node.object}, {}, token);
+        QVERIFY2(indexes.error.isEmpty(), qPrintable(indexes.error));
+        QVERIFY(std::any_of(indexes.rows.cbegin(), indexes.rows.cend(), [&](const auto& row) {
+            return row.value(0).toString() == "NDG_MOVE_X" + suffix;
+        }));
+        const auto grants = db->executeBound("SELECT SELECTAUTH FROM SYSCAT.TABAUTH WHERE TABSCHEMA=? AND TABNAME=? AND GRANTEE='PUBLIC'",
+            {node.schema, node.object}, {}, token);
+        QVERIFY2(grants.error.isEmpty(), qPrintable(grants.error));
+        QVERIFY(!grants.rows.isEmpty());
+        QCOMPARE(grants.rows.front().value(0).toString(), QString("Y"));
+
+        const auto userSpace = find("USERSPACE1");
+        const Db2TableMoveRequest moveBack{after.placement, userSpace, userSpace, userSpace, false};
+        const auto keepConflict = moveDb2Table(profile, node, moveBack, token);
+        QVERIFY(!keepConflict.applied && !keepConflict.submitted);
+        QVERIFY2(keepConflict.error.contains("归档保留的原表及其索引"), qPrintable(keepConflict.error));
+        // Only remove the copy in this disposable database after verifying its rows.
+        run("DROP TABLE " + qualify(original));
+        original.clear();
+        const auto movedBack = moveDb2Table(profile, node, moveBack, token);
+        QVERIFY2(movedBack.applied, qPrintable(movedBack.error));
+        QVERIFY(movedBack.original.isEmpty());
+        const auto finalState = readDb2TableMove(profile, node, token);
+        QCOMPARE(finalState.placement.data, QString("USERSPACE1"));
+        QCOMPARE(finalState.placement.indexes, QString("USERSPACE1"));
+        QCOMPARE(finalState.placement.longData, QString("USERSPACE1"));
+        QCOMPARE(run("SELECT COUNT(*) FROM " + table).rows.front().front().toInt(), 1);
+    }
+
     void ownedDb2Tablespaces() {
         using Action = TablespaceAction;
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");

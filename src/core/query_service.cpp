@@ -571,6 +571,8 @@ QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new Query
     qRegisterMetaType<QVector<CatalogChildCount>>();
     qRegisterMetaType<MysqlEventResult>();
     qRegisterMetaType<ScheduledJobResult>();
+    qRegisterMetaType<Db2TableMoveState>();
+    qRegisterMetaType<Db2TableMoveResult>();
     qRegisterMetaType<CatalogObjectDetails>();qRegisterMetaType<CatalogObjectChangeResult>();qRegisterMetaType<CatalogBatchDropResult>();
     qRegisterMetaType<SourceDesignResult>();qRegisterMetaType<TableTaskResult>();qRegisterMetaType<NamespaceOptions>();qRegisterMetaType<NamespaceResult>();qRegisterMetaType<QueryOutcome>(); qRegisterMetaType<CatalogResult>(); qRegisterMetaType<TableDesignResult>();qRegisterMetaType<DataPageResult>();qRegisterMetaType<DataCommitResult>(); worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
@@ -1121,6 +1123,36 @@ bool QueryService::changeTablespace(const ConnectionProfile& profile, const Cata
     }, Qt::QueuedConnection);
     return true;
 }
+bool QueryService::db2TableMoveState(const ConnectionProfile& profile, const CatalogNode& node, const QString& id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, id, token] {
+        auto state = readDb2TableMove(profile, node, token);
+        QMetaObject::invokeMethod(this, [this, id, state = std::move(state)] {
+            busy_ = false;
+            emit db2TableMoveStateCompleted(id, state);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
+bool QueryService::changeDb2TablePlacement(const ConnectionProfile& profile, const CatalogNode& node,
+                                           const Db2TableMoveRequest& request, const QString& id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, request, id, token] {
+        const auto result = moveDb2Table(profile, node, request, token);
+        QMetaObject::invokeMethod(this, [this, id, profile, result] {
+            busy_ = false;
+            if (result.submitted) invalidateMetadata(profile.id, profile.database);
+            emit db2TableMoveCompleted(id, result);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
 bool QueryService::dropNamespace(const ConnectionProfile& p,NamespaceKind kind,const QString& name,QString id,bool cascade) {
     if(busy())return false;
     invalidateMetadata(p.id,isCqlFamily(p.driver) ? QString{} : kind==NamespaceKind::Database?name:p.database);

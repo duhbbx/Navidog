@@ -55,6 +55,8 @@ public:
     bool changeCqlIndex(const ConnectionProfile&, const CatalogNode&, const CqlIndexRequest&, const QString& requestId);
     bool changeCqlView(const ConnectionProfile&, const CatalogNode&, const CqlViewRequest&, const QString& requestId);
     bool changeTablespace(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&, const QString& requestId);
+    bool db2TableMoveState(const ConnectionProfile&, const CatalogNode&, const QString& requestId);
+    bool changeDb2TablePlacement(const ConnectionProfile&, const CatalogNode&, const Db2TableMoveRequest&, const QString& requestId);
     bool dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,QString requestId,bool cascade=false);
     bool isConnected(const QString& id) const { return connectedProfiles_.contains(id); }
     void disconnectProfile(const QString& id);
@@ -86,6 +88,8 @@ signals:
     void tableDesignCompleted(QString requestId,navidog::TableDesignResult result);
     void objectDetailsCompleted(QString requestId, navidog::CatalogObjectDetails);
     void objectChangeCompleted(QString requestId, navidog::CatalogObjectChangeResult);
+    void db2TableMoveStateCompleted(QString requestId, navidog::Db2TableMoveState);
+    void db2TableMoveCompleted(QString requestId, navidog::Db2TableMoveResult);
     void objectBatchDropCompleted(QString requestId, navidog::CatalogBatchDropResult);
     void sourceDesignCompleted(QString requestId,navidog::SourceDesignResult result);
     void mysqlEventCompleted(QString requestId, navidog::MysqlEventResult result);

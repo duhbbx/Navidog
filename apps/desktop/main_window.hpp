@@ -260,6 +260,7 @@ class MainWindow final : public QMainWindow {
     void cqlViewDialog(const QString&, const navidog::CatalogNode&, bool edit);
     void cqlIndexDialog(const QString&, const navidog::CatalogNode&, bool drop);
     void tablespaceDialog(const QString &id, const navidog::CatalogNode &, navidog::TablespaceAction);
+    void db2TableMoveDialog(const QString &id, const navidog::CatalogNode &);
     bool bulkTableBusy_ = false;
     void bulkTableDialog(const QString &, const navidog::CatalogNode &, bool drop);
     void tableTaskDialog(QTreeWidgetItem *, navidog::TableAction,

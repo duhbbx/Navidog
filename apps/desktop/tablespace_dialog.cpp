@@ -2,9 +2,12 @@
 #include "database_action_form.hpp"
 #include "data_pane.hpp"
 #include "navigation_pane.hpp"
+#include "query_session_controller.hpp"
+#include "table_pane.hpp"
 #include "navidog/tablespaces.hpp"
 
 #include <algorithm>
+#include <array>
 
 #include <QDialogButtonBox>
 #include <QSignalBlocker>
@@ -380,4 +383,180 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
                 navigation_->refreshFolder(id, node, "tablespaces");
         });
     }
+}
+
+void MainWindow::db2TableMoveDialog(const QString& id, const navidog::CatalogNode& node) {
+    if (service_.busy()) return;
+    const auto target = databaseToolProfile(id, node);
+    if (!target || target->http.enabled || !navidog::supportsDb2TableMove(target->driver, node)) return;
+
+    const auto activeDraft = [&] {
+        if (querySessions_->hasActiveTransaction(id, &target->database)) return true;
+        for (int i = 0; i < tabs_->count(); ++i) {
+            auto* pane = tabs_->widget(i);
+            if (const auto* data = qobject_cast<DataPane*>(pane); data && data->matchesTable(id, node) && data->dirty())
+                return true;
+            if (const auto* table = qobject_cast<TablePane*>(pane); table && table->matchesTable(id, node) && table->dirty())
+                return true;
+        }
+        return false;
+    };
+    const auto qualified = navidog::quoteIdentifier(node.schema, target->driver) + '.' +
+        navidog::quoteIdentifier(node.object, target->driver);
+    TablespaceDialog dialog(this);
+    dialog.setObjectName("db2TableMoveDialog");
+    dialog.setProperty("databaseAction", true);
+    dialog.setWindowTitle("迁移表空间");
+    dialog.resize(690, 640);
+    auto* layout = appearance::layout(dialog, "迁移表空间", target->name + " / " + qualified);
+    auto* fields = ui::connectionForm::section(layout, "目标表空间", "sliders-horizontal");
+    fields->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    auto* form = fields->parentWidget();
+    const std::array<QString, 3> labels{"表数据", "索引", "长数据和 LOB"};
+    const std::array<const char*, 3> names{"db2MoveDataSpace", "db2MoveIndexSpace", "db2MoveLongSpace"};
+    std::array<ui::Select*, 3> selections;
+    for (size_t i = 0; i < selections.size(); ++i) {
+        auto* select = selections[i] = new ui::Select(form);
+        select->setObjectName(names[i]);
+        select->setMinimumContentsLength(12);
+        select->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        fields->addRow(labels[i], select);
+    }
+    auto* keep = new ui::CheckBox("保留原表副本", form);
+    keep->setChecked(true);
+    fields->addRow({}, keep);
+    auto* confirm = new ui::TextInput(form);
+    confirm->setObjectName("db2TableMoveConfirmation");
+    confirm->setProperty("databaseActionInput", true);
+    confirm->setPlaceholderText("输入表名 " + node.object);
+    fields->addRow("确认表名", confirm);
+
+    auto* hint = appearance::message({}, "databaseActionWarningText");
+    layout->addWidget(hint);
+    auto* preview = appearance::sqlPreview(layout, target->driver, "db2TableMovePreview");
+    auto* feedback = appearance::message({});
+    feedback->setObjectName("db2TableMoveFeedback");
+    layout->addWidget(feedback);
+    auto* buttons = new QDialogButtonBox(&dialog);
+    auto* refresh = buttons->addButton("重新读取状态", QDialogButtonBox::ActionRole);
+    auto* close = buttons->addButton("关闭", QDialogButtonBox::RejectRole);
+    auto* apply = buttons->addButton("迁移表空间", QDialogButtonBox::AcceptRole);
+    apply->setObjectName("executeNamespaceCreate");
+    apply->setAutoDefault(false);
+    layout->addWidget(buttons);
+
+    navidog::Db2TableMoveState state;
+    navidog::Db2TableMoveRequest request;
+    const auto readId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto moveId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    bool working = false;
+    const auto report = [&](const QString& message, bool error = false) {
+        feedback->setStyleSheet(error ? "QLabel { color: #a22b2b; }" : QString{});
+        feedback->setText(message);
+        feedback->setVisible(!message.isEmpty());
+    };
+    const auto rebuild = [&] {
+        const auto selected = [&](size_t i) {
+            return state.destinations.value(selections[i]->currentData().toInt());
+        };
+        const bool available = !working && !target->readOnly && !state.destinations.isEmpty() && state.error.isEmpty();
+        for (auto* select : selections) select->setEnabled(available);
+        keep->setEnabled(available);
+        confirm->setEnabled(available);
+        refresh->setEnabled(!working);
+        request = {state.placement, selected(0), selected(1), selected(2), keep->isChecked()};
+        QString sql;
+        if (available) {
+            try { sql = navidog::db2TableMoveSql(*target, node, request); }
+            catch (const std::exception&) {}
+        }
+        preview->setPlainText(sql);
+        const auto guidance = keep->isChecked() ? QString("Db2 会将原表改名后保留。") : QString("迁移成功后，Db2 会删除原表副本。");
+        hint->setText("切换时表可能短暂锁定，迁移需要额外磁盘空间。" + guidance);
+        apply->setEnabled(!sql.isEmpty() && confirm->text() == node.object);
+    };
+    const auto load = [&] {
+        if (!service_.db2TableMoveState(*target, node, readId)) {
+            report("存在正在执行的操作，请稍后重新读取。", true);
+            return;
+        }
+        working = true;
+        rebuild();
+        report("正在读取表空间和 Db2 迁移状态…");
+    };
+    for (auto* select : selections)
+        connect(select, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
+    connect(confirm, &QLineEdit::textChanged, &dialog, rebuild);
+    connect(keep, &QCheckBox::toggled, &dialog, rebuild);
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
+    connect(refresh, &QPushButton::clicked, &dialog, load);
+    connect(&service_, &navidog::QueryService::db2TableMoveStateCompleted, &dialog,
+        [&](const QString& requestId, navidog::Db2TableMoveState current) {
+            if (requestId != readId) return;
+            state = std::move(current);
+            working = false;
+            const std::array<QString, 3> currentNames{state.placement.data, state.placement.indexes, state.placement.longData};
+            for (size_t i = 0; i < selections.size(); ++i) {
+                const QSignalBlocker hold(selections[i]);
+                selections[i]->clear();
+                selections[i]->addItem(currentNames[i].isEmpty() ? QString("选择表空间") : "当前位置  " + currentNames[i], -1);
+                for (int j = 0; j < state.destinations.size(); ++j) {
+                    const auto& space = state.destinations[j];
+                    const bool currentLocation = space.object == currentNames[i];
+                    selections[i]->addItem(currentLocation ? space.object + "（当前）" : space.object, j);
+                    if (currentLocation) selections[i]->setCurrentIndex(selections[i]->count() - 1);
+                }
+            }
+            confirm->clear();
+            rebuild();
+            QStringList messages;
+            if (!state.error.isEmpty()) messages << state.error;
+            if (!state.unavailable.isEmpty()) messages << state.unavailable;
+            if (!state.status.isEmpty()) messages << "Db2 迁移状态  " + state.status;
+            if (!state.original.isEmpty()) messages << "原表副本  " + state.original;
+            if (target->readOnly) messages << "此连接为只读连接，可查看迁移状态。";
+            if (state.destinations.isEmpty() && messages.isEmpty()) messages << "未找到可用的目标表空间。";
+            report(messages.join('\n'), !state.error.isEmpty() || !state.unavailable.isEmpty());
+        });
+    connect(apply, &QPushButton::clicked, &dialog, [&] {
+        if (!apply->isEnabled()) return;
+        if (activeDraft()) {
+            report("请先结束此数据库的活动事务，并处理此表的待保存修改。", true);
+            return;
+        }
+        if (!service_.changeDb2TablePlacement(*target, node, request, moveId)) {
+            report("存在正在执行的操作，请稍后重试。", true);
+            return;
+        }
+        dialog.setRunning(true);
+        close->setEnabled(false);
+        working = true;
+        rebuild();
+        report("Db2 正在迁移数据。迁移耗时取决于数据量和当前负载。");
+    });
+    connect(&service_, &navidog::QueryService::db2TableMoveCompleted, &dialog,
+        [&](const QString& requestId, const navidog::Db2TableMoveResult& result) {
+            if (requestId != moveId) return;
+            dialog.setRunning(false);
+            close->setEnabled(true);
+            working = false;
+            state.destinations.clear();
+            rebuild();
+            const auto outcome = result.original.isEmpty() ? QString("迁移完成。")
+                : "迁移完成，保留的原表为 " + result.original + "。";
+            report(result.applied ? outcome : result.error, !result.applied);
+            if (!result.submitted) return;
+            QTimer::singleShot(0, this, [this, id, node] {
+                navigation_->refreshFolder(id, node, "tables");
+                for (int i = 0; i < tabs_->count(); ++i) {
+                    auto* pane = tabs_->widget(i);
+                    if (auto* data = qobject_cast<DataPane*>(pane); data && data->matchesTable(id, node) && !data->dirty())
+                        data->invalidateTable();
+                    if (auto* table = qobject_cast<TablePane*>(pane); table && table->matchesTable(id, node) && !table->dirty())
+                        table->invalidateTable();
+                }
+            });
+        });
+    load();
+    dialog.exec();
 }
