@@ -24,7 +24,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
     if (kind == DatabaseKind::Tdengine) return sql::Dialect::Tdengine;
     if (kind == DatabaseKind::Access) return sql::Dialect::Access;
     if (isInterSystems(kind)) return sql::Dialect::InterSystems;
-    if (kind == DatabaseKind::IoTDb && iotdbTable) return sql::Dialect::IoTDbTable;
+    if (kind == DatabaseKind::IoTDb) return iotdbTable ? sql::Dialect::IoTDbTable : sql::Dialect::IoTDbTree;
     if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)
         return sql::Dialect::MySQL;
     if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby)
@@ -41,7 +41,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
         return sql::Dialect::Trino;
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::Dolt ||
         kind == DatabaseKind::SelectDb || kind == DatabaseKind::CustomMySql ||
-        kind == DatabaseKind::ClickHouse || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j)
+        kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Neo4j)
         return sql::Dialect::MySQL;
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres || isStreamingSql(kind) ||
         kind == DatabaseKind::SpannerPostgres || isCqlFamily(kind) ||
@@ -55,8 +55,9 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
     return sql::Dialect::SQLite;
 }
 inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind, bool iotdbTable = false) {
-    if (kind == DatabaseKind::IoTDb && iotdbTable)
-        return sql::compiler::DialectProfile{sql::compiler::Dialect::IoTDbTable};
+    if (kind == DatabaseKind::IoTDb)
+        return sql::compiler::DialectProfile{iotdbTable ? sql::compiler::Dialect::IoTDbTable
+                                                       : sql::compiler::Dialect::IoTDbTree};
     if (kind == DatabaseKind::PolarDbXStandard)
         return sql::compiler::parseDialectProfile("mysql");
     if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::GBase8c || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)

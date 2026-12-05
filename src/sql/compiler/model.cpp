@@ -407,6 +407,16 @@ public:
                                     // retain arena references.
     m.kind = s.kind;
     m.mySqlQueryGroup = s.mySqlQueryGroup;
+    m.iotDbRead = s.iotDbRead;
+    m.iotDbAlignedWrite = s.iotDbAlignedWrite;
+    if (s.iotDbCommand) {
+      auto native = std::make_shared<BasicIoTDbTreeCommand<std::string>>();
+      native->kind = s.iotDbCommand->kind;
+      native->withDatabase = s.iotDbCommand->withDatabase;
+      for (const auto &path : s.iotDbCommand->paths)
+        native->paths.push_back({qualified(c, path.parts), path.wildcards});
+      m.iotDbCommand = std::move(native);
+    }
     m.h2Explain = s.h2Explain;
     m.db2Explain = s.db2Explain;
     m.mysqlExplain = s.mysqlExplain;
@@ -1787,6 +1797,7 @@ public:
     for (const auto &t : tables) {
       ModelTable out;
       out.name = qualified(c, t.name);
+      out.iotDbWildcards = t.iotDbWildcards;
       out.oracleDatabaseLink = t.oracleDatabaseLink;
       out.sqlServerTableVariable = t.sqlServerTableVariable;
       if (!t.name.empty())
@@ -2173,6 +2184,17 @@ public:
         else if (cte->recursiveOwner && cte->recursiveMember != m.id)
           c.report(DiagnosticCode::UnsupportedSyntax, t.range,
                    "recursive working table must be a direct input of the recursive SELECT");
+      } else if (c.dialect == Dialect::IoTDbTree) {
+        // A prefix may resolve to several devices. An unmatched path legally produces no rows.
+        if (catalog && t.iotDbWildcards.empty()) {
+          if (auto definition = catalog->findTable(names, out.name)) {
+            definition->complete = false;
+            definition->arityKnown = false;
+            chargeColumns(definition->columns.size());
+            out.definition = std::make_shared<const TableDefinition>(std::move(*definition));
+          }
+        }
+        m.catalogChecked = false;
       } else if (out.oracleDatabaseLink) {
         // The local catalog, including its negative lookups, has no authority
         // over a remote relation's columns or existence.
@@ -2614,6 +2636,8 @@ public:
       }
       if (s.kind == StatementKind::DeclareTableVariable)
         m.transactionEffect = TransactionEffect::PreservesTransaction;
+      else if (c.dialect == Dialect::IoTDbTree)
+        m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
       else if (c.dialect == Dialect::Oracle)
         m.transactionEffect = TransactionEffect::ImplicitCommit;
       else if (isMySqlDialect(c.dialect))
@@ -8313,6 +8337,23 @@ private:
   void bindName(ModelSelect &m, ModelExpression &e, const Visible &visible,
                 const Frames &outer, std::shared_ptr<const Shape> shape, bool returningColumn = false) {
     if (mySqlTransitionRow(m.context, e)) return;
+    if (c.dialect == Dialect::IoTDbTree) {
+      // IoTDB aligns device paths independently; incomplete schema or an
+      // absent measurement produces no matches, rather than an unknown-column error.
+      if (e.kind != ExprKind::Name || e.name.size() != 1 || visible.size() != 1) return;
+      const auto index = visible.front();
+      const auto &table = m.tables[index];
+      if (!table.definition) return;
+      const auto &columns = table.definition->columns;
+      for (std::size_t i = 0; i < columns.size(); ++i) {
+        checkStop(c);
+        if (columns[i].name != e.name.front()) continue;
+        e.binding = ColumnBinding{index, i, m.id};
+        e.type = columns[i].type;
+        return;
+      }
+      return;
+    }
     if (e.value=="MYSQL_ROUTINE_INTEGER") {
       // stable_integer's ident denotes a stored-program local, even when a
       // query column has the same spelling. It is not a general column expr.
@@ -9443,6 +9484,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       c.selectArity = lower.selectArity(root);
     if (c.dialect == Dialect::TiDB && c.diagnostics.size() == errors)
       validateTiDbTtlAmount(c, c.model.at(root - 1));
+    if (c.dialect == Dialect::IoTDbTree && c.diagnostics.size() == errors)
+      validateIoTDbTree(c, statement, c.model.at(root - 1));
     if (describeEmbedded && c.diagnostics.size() == errors) {
       auto &query = c.model.queries.at(root - 1);
       if (query.sqlServerExecute)

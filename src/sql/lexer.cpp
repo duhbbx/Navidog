@@ -55,7 +55,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
                 emit(TokenKind::String, start);
             } else { ++i; emit(TokenKind::Symbol, start); }
         } else if (s[i] == '\'' || s[i] == '"' ||
-                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || databend) && s[i] == '`') ||
+                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || databend || dialect == Dialect::IoTDbTree) && s[i] == '`') ||
                    ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer || dialect == Dialect::Access) && s[i] == '[') ||
                    (dialect == Dialect::Access && s[i] == '#')) {
             const char opening = s[i++], closing = opening == '[' ? ']' : opening;

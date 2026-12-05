@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,280 条用例全部通过**，本批新增 36 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,330 条用例全部通过**，本批新增 50 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -21,7 +21,7 @@
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
 | 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
 | 11 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 已接入前端并对照执行。QuestDB 支持指定时间列与采样。InfluxDB 支持 SQL 查询、选择器与补点。CnosDB 支持隐式时间列、标签及字段编码。 | 补 QuestDB 的时间序列 JOIN、动态时间列和显式采样边界，InfluxDB 补点条件推导，以及 CnosDB 的数据库选项和 ALTER。 |
-| 12 | TDengine、IoTDB 表模型 | 已接入前端并对照执行。覆盖 TDengine 超级表和间隔窗口、IoTDB 列角色、隐式时间和 TTL。 | 补 TDengine 会话和状态窗口、IoTDB 设备管理及树模型。 |
+| 12 | TDengine、IoTDB 表模型 | 已接入前端并对照执行。覆盖 TDengine 超级表和间隔窗口、IoTDB 列角色、隐式时间和 TTL。 | 补 TDengine 会话和状态窗口、IoTDB 表模型设备管理。树模型见第 20 项。 |
 | 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区和唯一键限制、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
 | 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；已对照 2.17.0 和 3.1.0。 | 补 Ignite 3 分布区 DDL、两代产品的索引选项和复杂写入语句。 |
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
@@ -29,6 +29,7 @@
 | 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
 | 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入独立的分布式建表前端。覆盖 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X DRDS 的分库分表规则。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X AUTO 模式和全局索引。三者服务端验收待做。 |
 | 19 | GBase 8a、GBase 8s | 独立前端保留 8a 分布键与复制表，以及 8s 日志、表类型、锁和分片谓词。8s 已对照 8.8 实库。 | 对照 8a 实库，补 8s ALTER FRAGMENT、区间分片和 SPL 过程。 |
+| 20 | IoTDB 树模型 | 树路径、通配符、测点建模、对齐写入和读取、时间字面量、删除与目录检查。精确设备路径上的测点及别名可在脚本内绑定类型。已对照 2.0.11。 | 补分组窗口、持续查询、设备模板、通配路径目录展开和时间表达式。 |
 
 ## 待接入的 SQL 前端
 
@@ -51,7 +52,7 @@
 | 待接入 | GoldenDB、HighGo、Vastbase、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
-| 待接入 | IoTDB 树模型 | 补树路径、通配符和 SELECT。 |
+| 已接入基础 | IoTDB 树模型 | 待覆盖项见第 20 项，同时保留表模型连接配置。 |
 | 已接入基础 | Cloudberry、RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、Doltgres、GBase 8c、IvorySQL、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
 
@@ -104,6 +105,7 @@
 | CnosDB | 14 | 隐式 time、TAGS、字段类型和压缩编码、CTE 以外的普通目录绑定、INSERT 值及分桶查询 |
 | TDengine | 19 | 超级表、子表与标签校验、时间窗口及偏移、步长、补点与窗口列类型 |
 | IoTDB 表模型 | 20 | 显式和隐式时间列、列角色、注释、TTL、目录绑定和版本约束 |
+| IoTDB 树模型 | 50 | 测点和别名、对齐读写、路径通配、时序数据类型、时间条件、删除及脚本内绑定 |
 | Cloudberry | 15 | Hash、随机与复制分布，显式操作符类，CTAS、ALTER 及分布字段绑定 |
 | RisingWave | 14 | APPEND ONLY、水位线、TTL、时间类型与物化视图 EMIT 策略 |
 | Materialize | 12 | 物化视图 IN CLUSTER、ASSERT NOT NULL、PARTITION BY 与查询输出校验 |
@@ -309,3 +311,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-04 · Firebird 5 增加过程作用域、动态 SQL、数组及分页转换。达梦区分两类自增列。Trino、PrestoSQL 和 OceanBase MySQL 模式通过本轮服务端计划验收。详见 [0.56.92 数据库预览版更新说明](release-0.56.92-database-preview.md)。
 
 - 2026-12-05 · 新增 GBase 8a 和 8s 前端与 36 条回归。8a 分布字段及时间类型限制对照厂商文档。8s 已用 8.8 3633x21 对照表达式分片、轮转分片、带日志建库和非法键约束。 [GBase 8a 性能指南](https://www.gbase.cn/en/news/3570) [GBase 8s 建库选项](https://www.gbase.cn/en/news/3791)
+
+- 2026-12-05 · IoTDB 树模型使用独立解析入口。IR 区分路径通配符和同形引用标识符，并保留测点编码、压缩、标签、读写对齐和时间字面量。精确路径可使用脚本内创建的测点和别名，未知测点保持为服务端查询未匹配。新增 50 条回归，与 IoTDB 2.0.11 对照。 [IoTDB 树模型 SQL 手册](https://iotdb.apache.org/UserGuide/latest/SQL-Manual/SQL-Manual_apache)

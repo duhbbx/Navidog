@@ -14,6 +14,38 @@ bool alpha(unsigned char c) {
          c >= 128;
 }
 bool digit(unsigned char c) { return c >= '0' && c <= '9'; }
+
+// IoTDB accepts bare ISO dates and timestamps in comparison and insert expressions.
+std::size_t ioTDbDateTimeLength(std::string_view value) {
+  const auto digits = [&](std::size_t offset, std::size_t length) {
+    if (offset + length > value.size()) return false;
+    for (const auto ch : value.substr(offset, length))
+      if (!digit(ch)) return false;
+    return true;
+  };
+  if (!digits(0, 4) || !digits(5, 2) || !digits(8, 2) || value[4] != '-' || value[7] != '-')
+    return 0;
+  std::size_t end = 10;
+  if (value.size() > end && (value[end] == 'T' || value[end] == 't' || value[end] == ' ')) {
+    const bool explicitSeparator = value[end] != ' ';
+    auto time = end + 1;
+    while (!explicitSeparator && time < value.size() && value[time] == ' ') ++time;
+    if (digits(time, 2) && digits(time + 3, 2) && digits(time + 6, 2) &&
+        value[time + 2] == ':' && value[time + 5] == ':') {
+      end = time + 8;
+      if (end + 1 < value.size() && value[end] == '.' && digit(value[end + 1])) {
+        ++end;
+        while (end < value.size() && digit(value[end])) ++end;
+      }
+      if (end < value.size() && (value[end] == 'Z' || value[end] == 'z')) ++end;
+      else if (end < value.size() && (value[end] == '+' || value[end] == '-') &&
+               digits(end + 1, 2) && digits(end + 4, 2) && value[end + 3] == ':')
+        end += 6;
+    } else if (explicitSeparator) return 0;
+  }
+  if (end < value.size() && (alpha(value[end]) || digit(value[end]))) return 0;
+  return end;
+}
 bool word(unsigned char c) { return alpha(c) || digit(c) || c == '$'; }
 bool space(unsigned char c) {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f';
@@ -220,13 +252,14 @@ public:
       }
       if (s[i] == '"') {
         const bool identifier = mssql ? c.options.sqlServerQuotedIdentifier :
-            c.dialect != Dialect::Access && (!mysql || c.options.mysqlAnsiQuotes);
+            c.dialect != Dialect::Access && c.dialect != Dialect::IoTDbTree &&
+                (!mysql || c.options.mysqlAnsiQuotes);
         quoted(start, '"',
                identifier ? TokenKind::Identifier : TokenKind::String,
                mysql && !identifier && !c.options.mysqlNoBackslashEscapes);
         continue;
       }
-      if (s[i] == '`' && (mysql || sqlite)) {
+      if (s[i] == '`' && (mysql || sqlite || c.dialect == Dialect::IoTDbTree)) {
         quoted(start, '`', TokenKind::Identifier, false);
         continue;
       }
@@ -380,6 +413,13 @@ public:
         }
         emit(TokenKind::Number, start);
         continue;
+      }
+      if (c.dialect == Dialect::IoTDbTree && digit(s[i])) {
+        if (const auto length = ioTDbDateTimeLength(std::string_view(s).substr(i))) {
+          i += length;
+          emit(TokenKind::IoTDbTreeDateTime, start);
+          continue;
+        }
       }
       if (digit(s[i]) || (s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]) && !mysqlBinaryName(i + 1))) {
         while (i < s.size() && digit(s[i]))

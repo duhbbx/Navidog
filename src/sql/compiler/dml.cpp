@@ -89,7 +89,10 @@ Statement Parser::statement(bool nested) {
       fail("this dialect does not accept a leading WITH on DML",
            DiagnosticCode::UnsupportedSyntax);
     }
-    if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
+    if (auto native = dialectStatement()) {
+      if (!ctes.empty() || nested) fail("this dialect command requires a standalone statement");
+      s = std::move(*native);
+    } else if (context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
         (at("CREATE") || at("ALTER") || at("DROP")) && at("EXTENSION", 1)) {
       if (!ctes.empty() || nested) fail("PostgreSQL extension changes require a standalone statement");
       s = postgresExtensionStatement();

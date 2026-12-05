@@ -54,7 +54,8 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::Iris, "iris", makeParser<InterSystemsParser>},
     {Dialect::Cache, "intersystems-cache", makeParser<InterSystemsParser>},
     {Dialect::HsqlDb, "hsqldb", makeParser<HsqlDbParser>},
-    {Dialect::Derby, "derby", makeParser<DerbyParser>}
+    {Dialect::Derby, "derby", makeParser<DerbyParser>},
+    {Dialect::IoTDbTree, "iotdb-tree", makeParser<IoTDbTreeParser>}
 };
 
 struct NamedProfile {
@@ -90,6 +91,7 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"custom-mysql", {Dialect::MySQL, SqlExtension::None}, nullptr},
     {"custom-postgres", {Dialect::PostgreSQL, SqlExtension::None}, nullptr},
     {"hive", {Dialect::SparkSql, SqlExtension::Hive}, nullptr},
+    {"iotdb", {Dialect::IoTDbTree, SqlExtension::None}, nullptr},
     {"databricks-sql", {Dialect::SparkSql, SqlExtension::DatabricksSql}, nullptr},
     {"bigquery", {Dialect::GoogleSql, SqlExtension::BigQuery}, nullptr},
     {"spanner", {Dialect::GoogleSql, SqlExtension::Spanner}, nullptr},

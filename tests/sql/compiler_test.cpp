@@ -584,6 +584,40 @@ void gBaseSqlFrontends() {
   CHECK(tableQuery.expressions.at(predicate.operands.front()).binding.has_value());
   CHECK(dumpModel(*transactional).find("\"fragmentation\":") != std::string::npos);
 }
+void ioTDbTreeFrontend() {
+  constexpr auto dialect = Dialect::IoTDbTree;
+  const auto compiled = compile(dialect,
+      "CREATE DATABASE root.Forge; "
+      "CREATE ALIGNED TIMESERIES root.Forge.floor.device(Temperature(celsius) INT64 ENCODING=RLE, Active BOOLEAN); "
+      "INSERT INTO root.Forge.floor.device(time, Temperature, Active) ALIGNED VALUES(1, 21, true); "
+      "SELECT Temperature, celsius FROM root.Forge.floor.device WHERE time < 2026-12-05T12:00:00.123+08:00; "
+      "SELECT * FROM root.Forge.** LIMIT 4 SLIMIT 3 SOFFSET 0 ALIGN BY DEVICE; "
+      "SHOW DEVICES root.Forge.** WITH DATABASE; "
+      "DELETE TIMESERIES root.Forge.floor.device.Temperature; "
+      "SELECT Temperature, Active FROM root.Forge.floor.device;");
+  success(*compiled);
+  const auto &tree = *compiled->model.at(1).ddl->iotDbTree;
+  CHECK(tree.aligned && tree.measurements[0].name == "Temperature");
+  CHECK(tree.measurements[0].alias == "celsius" && tree.measurements[0].encoding == "RLE");
+  CHECK(compiled->model.at(2).iotDbAlignedWrite);
+  const auto &before = compiled->model.at(3);
+  CHECK(before.tables[0].name == (std::vector<std::string>{"root", "Forge", "floor", "device"}));
+  CHECK(before.expressions.at(before.projections[0].expression).binding);
+  CHECK(before.expressions.at(before.projections[1].expression).binding);
+  CHECK(compiled->model.types.get(before.expressions.at(before.projections[0].expression).sqlType).bits == 64);
+  const auto &date = before.expressions.at(before.expressions.at(before.where).operands[1]);
+  CHECK(date.kind == ExprKind::TypedLiteral && date.value == "2026-12-05T12:00:00.123+08:00");
+  const auto &wild = compiled->model.at(4);
+  CHECK(wild.tables[0].iotDbWildcards == std::vector<std::size_t>{2});
+  CHECK(wild.iotDbRead->alignment == IoTDbTreeAlignment::Device);
+  CHECK(wild.iotDbRead->seriesLimit == 3 && wild.iotDbRead->seriesOffset == 0);
+  CHECK(compiled->model.at(5).iotDbCommand->kind == IoTDbTreeCommandKind::ShowDevices);
+  CHECK(compiled->model.at(5).iotDbCommand->withDatabase);
+  const auto &after = compiled->model.at(7);
+  CHECK(!after.expressions.at(after.projections[0].expression).binding);
+  CHECK(after.expressions.at(after.projections[1].expression).binding);
+  CHECK(dumpModel(*compiled).find("\"iotDbWildcards\":[2]") != std::string::npos);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9933,6 +9967,7 @@ int main() {
       {"YashanDB storage and KWDB time-series layout survive AST lowering", domesticSqlFrontends},
       {"Distributed table placement and partition rules survive lowering", shardSqlFrontends},
       {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
+      {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

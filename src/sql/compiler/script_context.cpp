@@ -62,6 +62,12 @@ struct ScriptContext::Impl {
   using UndoLog = std::vector<std::pair<typename Map::key_type,
                                        std::optional<typename Map::mapped_type>>>;
   Relations relations;
+  struct IoTDbMeasurement {
+    ColumnDefinition column;
+    std::optional<std::string> alias;
+  };
+  std::map<std::vector<std::string>, std::vector<IoTDbMeasurement>> iotDbDevices;
+  bool iotDbCatalogInherited = true;
   std::vector<RoutineDefinition> routines;
   std::map<Key, std::vector<RoutineDefinition>> packages;
   std::set<std::pair<Key, OracleRoutineObject>> staleOracleSignatures;
@@ -901,6 +907,25 @@ bool ScriptContext::columnNameEquals(std::string_view a,
 std::optional<TableDefinition>
 ScriptContext::findTable(const NameResolutionContext &ctx,
                          const std::vector<std::string> &name) const {
+  if (d->dialect == Dialect::IoTDbTree) {
+    if (name.empty()) return {};
+    if (const auto found = d->iotDbDevices.find(name); found != d->iotDbDevices.end()) {
+      TableDefinition device;
+      device.name = name.back();
+      device.complete = device.arityKnown = false;
+      for (const auto &item : found->second) {
+        device.columns.push_back(item.column);
+        if (item.alias) {
+          auto alias = item.column;
+          alias.name = *item.alias;
+          alias.hidden = true;
+          device.columns.push_back(std::move(alias));
+        }
+      }
+      return device;
+    }
+    return d->iotDbCatalogInherited && d->baseCurrent() ? d->base->findTable(ctx, name) : std::nullopt;
+  }
   if (name.empty() || name.size() > 3)
     return {};
   if (ctx.db2SchemaUnknown && name.size() == 1) return {};
@@ -2198,6 +2223,72 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (d->dialect == Dialect::IoTDbTree) {
+    if (q.ddl && q.ddl->iotDbTree) {
+      const auto &definition = *q.ddl->iotDbTree;
+      auto path = q.ddl->name;
+      if (!definition.aligned) path.pop_back();
+      if (path.size() < 2) return {};
+      const auto found = d->iotDbDevices.find(path);
+      std::vector<Impl::IoTDbMeasurement> measurements;
+      if (found != d->iotDbDevices.end()) measurements = found->second;
+      else if (d->iotDbDevices.size() >= 1024)
+        return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "IoTDB device context exceeds the script budget"};
+      std::size_t bytes = 0;
+      if (found == d->iotDbDevices.end()) {
+        bytes = sizeof(path);
+        for (const auto &component : path) bytes += sizeof(component) + component.size();
+      }
+      std::set<std::string_view> names;
+      for (const auto &item : measurements) {
+        names.insert(item.column.name);
+        if (item.alias) names.insert(*item.alias);
+      }
+      for (const auto &item : definition.measurements) {
+        if (!names.insert(item.name).second || (item.alias && !names.insert(*item.alias).second))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, item.origin, "IoTDB measurement or alias already exists on the device"};
+        bytes += sizeof(Impl::IoTDbMeasurement) + sizeof(SqlType) + item.name.size() +
+                 (item.alias ? item.alias->size() : 0);
+      }
+      if (measurements.size() + definition.measurements.size() > 2048 || bytes > 8 * 1024 * 1024 - d->bytes)
+        return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "IoTDB measurement context exceeds the script budget"};
+      for (const auto &item : definition.measurements) {
+        BasicColumnSpec<std::string, std::vector<std::string>> column;
+        column.name = item.name;
+        column.type.name.push_back(item.type);
+        measurements.push_back({declaredColumn(column, d->dialect), item.alias});
+      }
+      d->iotDbDevices.insert_or_assign(std::move(path), std::move(measurements));
+      d->bytes += bytes;
+    } else if (q.iotDbCommand && q.kind == StatementKind::Drop) {
+      const auto &command = *q.iotDbCommand;
+      d->iotDbCatalogInherited = false;
+      for (const auto &path : command.paths) {
+        if (!path.wildcards.empty()) {
+          // Pattern deletion invalidates exact device hints collected earlier.
+          d->iotDbDevices.clear();
+          break;
+        }
+        if (command.kind == IoTDbTreeCommandKind::DeleteDatabases) {
+          auto found = d->iotDbDevices.lower_bound(path.parts);
+          while (found != d->iotDbDevices.end() && found->first.size() >= path.parts.size() &&
+                 std::equal(path.parts.begin(), path.parts.end(), found->first.begin()))
+            found = d->iotDbDevices.erase(found);
+        } else {
+          auto device = path.parts;
+          const auto &measurement = path.parts.back();
+          device.pop_back();
+          if (auto found = d->iotDbDevices.find(device); found != d->iotDbDevices.end()) {
+            auto &entries = found->second;
+            entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const auto &item) {
+              return item.column.name == measurement || item.alias == measurement;
+            }), entries.end());
+          }
+        }
+      }
+    }
+    return {};
+  }
   if (q.sqlServerSet) {
     if (const auto value = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::QuotedIdentifier))
       d->sqlServerQuotedIdentifier = value;

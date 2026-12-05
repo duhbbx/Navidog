@@ -1631,6 +1631,50 @@ public:
       key("teradataMultiset");
       out << (*d.teradataMultiset ? "true" : "false");
     }
+    if (d.iotDbTree) {
+      const auto &tree = *d.iotDbTree;
+      key("iotDbTree");
+      out << "{\"aligned\":";
+      value(tree.aligned);
+      key("measurements");
+      out << '[';
+      bool first = true;
+      for (const auto &measurement : tree.measurements) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(measurement.name);
+        key("alias");
+        value(measurement.alias);
+        key("type");
+        value(measurement.type);
+        key("encoding");
+        value(measurement.encoding);
+        key("compressor");
+        value(measurement.compressor);
+        const auto properties = [&](const char *label, const auto &entries) {
+          key(label);
+          out << '[';
+          bool firstProperty = true;
+          for (const auto &[name, property] : entries) {
+            if (!firstProperty) out << ',';
+            firstProperty = false;
+            out << "{\"key\":";
+            value(name);
+            key("value");
+            value(property);
+            out << '}';
+          }
+          out << ']';
+        };
+        properties("tags", measurement.tags);
+        properties("attributes", measurement.attributes);
+        key("range");
+        range(measurement.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
     if (d.gbase8sLayout) {
       const auto &layout = *d.gbase8sLayout;
       key("gbase8sLayout");

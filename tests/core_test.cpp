@@ -4082,7 +4082,8 @@ private slots:
         QVERIFY(tdengine && tdengine->dialect == Dialect::Tdengine && analysisOnlyProfile(*tdengine));
         const auto iotdbTable = compilerProfileFor(Kind::IoTDb, true);
         QVERIFY(iotdbTable && iotdbTable->dialect == Dialect::IoTDbTable && analysisOnlyProfile(*iotdbTable));
-        QVERIFY(!compilerProfileFor(Kind::IoTDb));
+        const auto iotdbTree = compilerProfileFor(Kind::IoTDb, false);
+        QVERIFY(iotdbTree && iotdbTree->dialect == Dialect::IoTDbTree && analysisOnlyProfile(*iotdbTree));
         for (const auto kind : {Kind::Ignite2, Kind::Ignite3, Kind::Cloudberry, Kind::RisingWave,
                                 Kind::Materialize, Kind::Access, Kind::Iris, Kind::Cache, Kind::HsqlDb, Kind::Derby,
                                 Kind::YashanDb, Kind::KwDb, Kind::TdSql, Kind::OpenTenBase, Kind::PolarDbX,
@@ -4099,7 +4100,9 @@ private slots:
         QCOMPARE(script.size(), std::size_t{2});
         QCOMPARE(scriptDialect(Kind::Tdengine), sql::Dialect::Tdengine);
         QCOMPARE(scriptDialect(Kind::IoTDb, true), sql::Dialect::IoTDbTable);
-        QCOMPARE(scriptDialect(Kind::IoTDb), sql::Dialect::MySQL);
+        QCOMPARE(scriptDialect(Kind::IoTDb), sql::Dialect::IoTDbTree);
+        const auto treeScript = sql::splitStatements("SELECT * FROM root.site.`a;b`; SHOW DEVICES;", sql::Dialect::IoTDbTree);
+        QCOMPARE(treeScript.size(), std::size_t{2});
         for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb}) {
             const auto profile = compilerProfileFor(alias);
             QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);

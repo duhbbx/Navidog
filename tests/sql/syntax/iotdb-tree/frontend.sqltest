@@ -1,0 +1,154 @@
+case tree-database valid <<SQL
+CREATE DATABASE root.factory;
+SQL
+case database-requires-root syntax-error <<SQL
+CREATE DATABASE factory;
+SQL
+case database-requires-prefix syntax-error <<SQL
+CREATE DATABASE root;
+SQL
+case bare-series-type valid <<SQL
+CREATE TIMESERIES root.factory.device.temp FLOAT;
+SQL
+case long-hierarchical-path valid <<SQL
+CREATE TIMESERIES ROOT.factory.building.floor.device.temp INT64;
+SQL
+case series-storage valid <<SQL
+CREATE TIMESERIES root.factory.device.temp WITH DATATYPE=FLOAT, ENCODING=GORILLA, COMPRESSOR=LZ4;
+SQL
+case series-tag-attribute valid <<SQL
+CREATE TIMESERIES root.factory.device.temp INT32 TAGS(sensor="heat") ATTRIBUTES(model='native');
+SQL
+case series-alias valid <<SQL
+CREATE TIMESERIES root.factory.device.temp(celsius) FLOAT;
+SQL
+case compression-alternate-keyword valid <<SQL
+CREATE TIMESERIES root.factory.device.temp DOUBLE ENCODING=GORILLA COMPRESSION=GZIP;
+SQL
+case aligned-series valid <<SQL
+CREATE ALIGNED TIMESERIES root.factory.device(temp FLOAT ENCODING=GORILLA COMPRESSOR=SNAPPY, active BOOLEAN);
+SQL
+case aligned-series-aliases valid <<SQL
+CREATE ALIGNED TIMESERIES root.factory.device(temp(celsius) INT32, active(is_active) BOOLEAN ENCODING=RLE);
+SQL
+case quoted-path-wildcard-is-literal valid <<SQL
+CREATE TIMESERIES root.factory.device.`*` INT32;
+SQL
+case quoted-path-with-dot valid <<SQL
+CREATE TIMESERIES root.factory.`building.west`.temperature INT32;
+SQL
+case wildcard-ddl-rejected syntax-error <<SQL
+CREATE TIMESERIES root.factory.*.tt INT32;
+SQL
+case unknown-series-type semantic-error InvalidQueryShape <<SQL
+CREATE TIMESERIES root.factory.device.temp VARCHAR;
+SQL
+case invalid-boolean-encoding semantic-error InvalidQueryShape <<SQL
+CREATE TIMESERIES root.factory.device.active WITH DATATYPE=BOOLEAN, ENCODING=TS_2DIFF;
+SQL
+case nonexistent-compressor semantic-error InvalidQueryShape <<SQL
+CREATE TIMESERIES root.factory.device.temp INT32 COMPRESSOR=UNKNOWN;
+SQL
+case duplicate-aligned-measurements semantic-error InvalidQueryShape <<SQL
+CREATE ALIGNED TIMESERIES root.factory.device(x INT32, x INT64);
+SQL
+case duplicate-measurement-alias semantic-error InvalidQueryShape <<SQL
+CREATE ALIGNED TIMESERIES root.factory.device(a(shared) INT32, b(shared) INT64);
+SQL
+case not-relational-ddl syntax-error <<SQL
+CREATE TABLE events (id INT);
+SQL
+case aligned-insert-with-time valid <<SQL
+INSERT INTO root.factory.device(time,temp,active) ALIGNED VALUES (1,21.5,true), (2,22.9,false);
+SQL
+case insert-current-time valid <<SQL
+INSERT INTO root.factory.device(temp,active) VALUES (22.1,true);
+SQL
+case duplicate-insert-measurements semantic-error InvalidQueryShape <<SQL
+INSERT INTO root.factory.device(time,temp,temp) VALUES (1,21.5,22.2);
+SQL
+case duplicate-timestamp-aliases semantic-error InvalidQueryShape <<SQL
+INSERT INTO root.factory.device(time,timestamp,temp) VALUES (1,2,20);
+SQL
+case multi-row-without-time-rejected semantic-error InvalidQueryShape <<SQL
+INSERT INTO root.factory.device(temp) VALUES (21.1), (22.2);
+SQL
+case mismatched-row-width semantic-error InvalidQueryShape <<SQL
+INSERT INTO root.factory.device(time,temp,active) VALUES (1,23.7);
+SQL
+case select-align-by-device valid <<SQL
+SELECT temp, active FROM root.factory.device WHERE time >= 1 ALIGN BY DEVICE;
+SQL
+case select-align-by-time valid <<SQL
+SELECT temp FROM root.factory.device ALIGN BY TIME;
+SQL
+case select-last valid <<SQL
+SELECT LAST temp FROM root.factory.device;
+SQL
+case select-pattern-and-limits valid <<SQL
+SELECT * FROM root.factory.** LIMIT 12 OFFSET 2 SLIMIT 4 SOFFSET 0 ALIGN BY DEVICE;
+SQL
+case select-single-level-pattern valid <<SQL
+SELECT temp FROM root.factory.dev*;
+SQL
+case select-multiple-devices valid <<SQL
+SELECT temp FROM root.factory.device, ROOT.factory.other;
+SQL
+case select-timestamp-literal valid <<SQL
+SELECT temp FROM root.factory.device WHERE time <= 2026-12-05T12:00:00+08:00;
+SQL
+case insert-timestamp-literal valid <<SQL
+INSERT INTO root.factory.device(time,temp) VALUES (2026-12-05T12:00:00.123Z,20);
+SQL
+case zero-limit-rejected semantic-error InvalidQueryShape <<SQL
+SELECT temp FROM root.factory.device LIMIT 0;
+SQL
+case absolute-projection-path-rejected semantic-error InvalidQueryShape <<SQL
+SELECT root.factory.device.temp FROM root.factory.device;
+SQL
+case missing-series-is-empty valid <<SQL
+SELECT missing FROM root.factory.device;
+SQL
+case relational-alias-rejected unsupported <<SQL
+SELECT temp FROM root.factory.device AS d;
+SQL
+case relational-join-rejected unsupported <<SQL
+SELECT temp FROM root.factory.device JOIN root.factory.x ON true;
+SQL
+case show-series valid <<SQL
+SHOW TIMESERIES root.factory.**;
+SQL
+case show-devices-with-database valid <<SQL
+SHOW DEVICES root.factory.** WITH DATABASE;
+SQL
+case show-database-filter valid <<SQL
+SHOW DATABASES root.factory;
+SQL
+case drop-database-path valid <<SQL
+DELETE DATABASE root.factory;
+SQL
+case drop-series-path-pattern valid <<SQL
+DELETE TIMESERIES root.factory.device.t*, root.factory.other.**;
+SQL
+case delete-data-by-time valid <<SQL
+DELETE FROM root.factory.device.temp WHERE time >= 10 AND time < 20;
+SQL
+case delete-data-with-timestamp valid <<SQL
+DELETE FROM root.factory.device.temp WHERE time <= 2026-12-05T12:00:00.123Z;
+SQL
+case value-filter-delete-rejected semantic-error InvalidQueryShape <<SQL
+DELETE FROM root.factory.device.temp WHERE temp < 5;
+SQL
+case disjoint-filter-delete-rejected semantic-error InvalidQueryShape <<SQL
+DELETE FROM root.factory.device.temp WHERE time < 5 OR time > 7;
+SQL
+case device-context-script valid <<SQL
+CREATE ALIGNED TIMESERIES root.factory.level.device(temp(celsius) INT64, active BOOLEAN);
+SELECT temp, celsius, active FROM root.factory.level.device;
+DELETE TIMESERIES root.factory.level.device.temp;
+SELECT temp, active FROM root.factory.level.device;
+SQL
+case duplicate-series-script semantic-error InvalidQueryShape <<SQL
+CREATE TIMESERIES root.factory.device.activity BOOLEAN;
+CREATE TIMESERIES root.factory.device.activity INT64;
+SQL

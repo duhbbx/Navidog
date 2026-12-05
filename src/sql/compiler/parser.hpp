@@ -65,6 +65,7 @@ std::vector<std::size_t> relationLeaves(const ModelStatement &, RelationId,
 void validateModelSemantics(Compilation &, const std::vector<QueryId> &bindingOrder);
 void validateShardLayouts(Compilation &);
 void validateGBase8sLayouts(Compilation &);
+void validateIoTDbTree(Compilation &, const Statement &, const ModelStatement &);
 void validateTypedDialectSemantics(Compilation &);
 void validateSqliteJsonWalks(Compilation &);
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkKind(std::string_view);
@@ -605,6 +606,7 @@ protected:
   std::optional<BasicRoutineIdentity<NamePart, QualifiedName>> routineIdentity(const QualifiedName &, ObjectKind);
   virtual void validateColumnType(const BasicTypeSpec<QualifiedName> &) {}
   Statement statement(bool nested = false);
+  virtual std::optional<Statement> dialectStatement() { return std::nullopt; }
   void ifNotExists(DdlSyntax &);
   std::uint64_t ddlUnsignedInteger();
   ExprId sequenceIntegerLiteral(bool allowSign);

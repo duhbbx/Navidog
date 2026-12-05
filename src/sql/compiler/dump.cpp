@@ -689,6 +689,36 @@ void limitByJson(std::ostream &out, const std::optional<GroupedRowLimit> &limit)
   }
   out << '}';
 }
+template <class Name, class WritePath>
+void iotDbTreeJson(std::ostream &out, const std::optional<IoTDbTreeRead> &read, bool alignedWrite,
+                   const std::shared_ptr<const BasicIoTDbTreeCommand<Name>> &command, WritePath writePath) {
+  if (read) {
+    constexpr const char *alignment[]{"DEFAULT", "TIME", "DEVICE"};
+    out << ",\"iotDbRead\":{\"last\":" << (read->last ? "true" : "false")
+        << ",\"alignment\":" << json(alignment[static_cast<std::size_t>(read->alignment)]);
+    if (read->seriesLimit) out << ",\"seriesLimit\":" << *read->seriesLimit;
+    if (read->seriesOffset) out << ",\"seriesOffset\":" << *read->seriesOffset;
+    out << '}';
+  }
+  if (alignedWrite) out << ",\"iotDbAlignedWrite\":true";
+  if (command) {
+    constexpr const char *kinds[]{"SHOW DATABASES", "SHOW DEVICES", "SHOW TIMESERIES",
+                                  "DELETE DATABASES", "DELETE TIMESERIES", "DELETE DATA"};
+    out << ",\"iotDbCommand\":{\"kind\":" << json(kinds[static_cast<std::size_t>(command->kind)])
+        << ",\"withDatabase\":" << (command->withDatabase ? "true" : "false") << ",\"paths\":[";
+    bool first = true;
+    for (const auto &path : command->paths) {
+      if (!first) out << ',';
+      first = false;
+      out << "{\"parts\":";
+      writePath(path.parts);
+      out << ",\"wildcards\":";
+      numbers(out, path.wildcards);
+      out << '}';
+    }
+    out << "]}";
+  }
+}
 void tdengineWindowJson(std::ostream &out, const std::optional<TdengineWindow> &window) {
   if (!window) return;
   out << ",\"tdengineWindow\":{\"range\":";
@@ -3874,6 +3904,10 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     comma = true;
     out << "{\"name\":";
     names(out, c, t.name);
+    if (!t.iotDbWildcards.empty()) {
+      out << ",\"iotDbWildcards\":";
+      numbers(out, t.iotDbWildcards);
+    }
     oracleDatabaseLinkReferenceJson(out, t.oracleDatabaseLink);
     out << ",\"alias\":";
     alias(out, c, t.alias);
@@ -3929,6 +3963,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   if (s.irisNoLock) { out << ",\"irisNoLock\":"; range(out, *s.irisNoLock); }
   questDbQueryJson(out, s.questDbLatest, s.questDbSample);
   tdengineWindowJson(out, s.tdengineWindow);
+  iotDbTreeJson(out, s.iotDbRead, s.iotDbAlignedWrite, s.iotDbCommand,
+                [&](const auto &path) { names(out, c, path); });
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
   db2ReadJson(out, s.db2Read);
   db2IsolationJson(out, "db2SetIsolation", s.db2SetIsolation);
@@ -4363,6 +4399,10 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       pc = true;
       out << "{\"name\":";
       strings(out, t.name);
+      if (!t.iotDbWildcards.empty()) {
+        out << ",\"iotDbWildcards\":";
+        numbers(out, t.iotDbWildcards);
+      }
       out << ",\"columnAliases\":";
       strings(out, t.columnAliases);
       out << ",\"alias\":" << json(t.alias) << ",\"join\":" << int(t.join)
@@ -4444,6 +4484,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     if (m.irisNoLock) { out << ",\"irisNoLock\":"; range(out, *m.irisNoLock); }
     questDbQueryJson(out, m.questDbLatest, m.questDbSample);
     tdengineWindowJson(out, m.tdengineWindow);
+    iotDbTreeJson(out, m.iotDbRead, m.iotDbAlignedWrite, m.iotDbCommand,
+                  [&](const auto &path) { strings(out, path); });
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
     db2ReadJson(out, m.db2Read);
     db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);

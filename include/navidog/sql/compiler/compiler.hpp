@@ -54,6 +54,7 @@ enum class Dialect {
   Cache,
   HsqlDb,
   Derby,
+  IoTDbTree,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -166,7 +167,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::Kylin || profile.dialect == Dialect::SapHana || profile.dialect == Dialect::Phoenix ||
          profile.dialect == Dialect::Informix || isMppSql(profile.dialect) ||
          profile.dialect == Dialect::QuestDb || isDataFusionSql(profile.dialect) ||
-         profile.dialect == Dialect::Tdengine || profile.dialect == Dialect::IoTDbTable || isIgniteSql(profile.dialect) ||
+         profile.dialect == Dialect::Tdengine || profile.dialect == Dialect::IoTDbTable ||
+         profile.dialect == Dialect::IoTDbTree || isIgniteSql(profile.dialect) ||
          profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres ||
          profile.dialect == Dialect::Access || isInterSystemsSql(profile.dialect) || isEmbeddedJavaSql(profile.dialect) ||
          profile.extension == SqlExtension::Cloudberry || profile.extension == SqlExtension::RisingWave ||
@@ -306,7 +308,8 @@ enum class TokenKind {
   Window,
   AggregateFilter, // operands: [aggregate call, boolean predicate].
   Duration,
-  AccessDateTime
+  AccessDateTime,
+  IoTDbTreeDateTime
 };
 struct Token {
   TokenKind kind;
@@ -852,8 +855,25 @@ struct DoltTableRevision {
   SourceRange origin;
   bool ignoredOnCte = false;
 };
+template <class Name> struct BasicIoTDbPath {
+  std::vector<Name> parts;
+  std::vector<std::size_t> wildcards; // Part indices, excluding quoted wildcard-shaped names.
+};
+enum class IoTDbTreeCommandKind { ShowDatabases, ShowDevices, ShowTimeseries, DeleteDatabases, DeleteTimeseries, DeleteData };
+template <class Name> struct BasicIoTDbTreeCommand {
+  IoTDbTreeCommandKind kind = IoTDbTreeCommandKind::ShowTimeseries;
+  std::vector<BasicIoTDbPath<Name>> paths;
+  bool withDatabase = false;
+};
+enum class IoTDbTreeAlignment { Default, Time, Device };
+struct IoTDbTreeRead {
+  bool last = false;
+  IoTDbTreeAlignment alignment = IoTDbTreeAlignment::Default;
+  std::optional<std::uint64_t> seriesLimit, seriesOffset;
+};
 struct TableSource {
   QualifiedName name;
+  std::vector<std::size_t> iotDbWildcards;
   bool sqlServerTableVariable = false;
   std::optional<NamePart> alias;
   JoinKind join = JoinKind::First;
@@ -2050,7 +2070,7 @@ struct Relation {
 };
 enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
-  LoadableFunction, Column, Function, Procedure, Routine, Macro, Type
+  LoadableFunction, Column, Function, Procedure, Routine, Macro, Type, Timeseries
 };
 enum class OracleRoutineObject { Function, Procedure, Package };
 enum class OraclePackageCompilePart { Default, Package, Specification, Body };
@@ -3518,7 +3538,20 @@ template <class Name> struct BasicGBase8sLayout {
   std::optional<GBase8sLockMode> lockMode;
   std::optional<BasicGBase8sFragmentation<Name>> fragmentation;
 };
+template <class Name> struct BasicIoTDbMeasurement {
+  Name name;
+  std::optional<Name> alias;
+  std::string type;
+  std::optional<std::string> encoding, compressor;
+  std::vector<std::pair<std::string, std::string>> tags, attributes;
+  SourceRange origin;
+};
+template <class Name> struct BasicIoTDbTreeDdl {
+  bool aligned = false;
+  std::vector<BasicIoTDbMeasurement<Name>> measurements;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicIoTDbTreeDdl<Name>> iotDbTree;
   std::optional<BasicGBase8sLayout<Name>> gbase8sLayout;
   std::optional<BasicShardLayout<Name>> sharding;
   std::optional<BasicDrdsLayout<Name>> drdsLayout;
@@ -3733,6 +3766,9 @@ struct Statement {
   StatementKind kind = StatementKind::Select;
   std::optional<DdlSyntax> ddl;
   std::optional<InspectionSyntax> inspection;
+  std::shared_ptr<const BasicIoTDbTreeCommand<NamePart>> iotDbCommand;
+  std::optional<IoTDbTreeRead> iotDbRead;
+  bool iotDbAlignedWrite = false;
   std::optional<TiDbRecoverySyntax> tiDbRecovery = {};
   std::optional<PragmaSyntax> pragma;
   std::optional<SqliteMaintenanceSyntax> sqliteMaintenance;
@@ -4391,6 +4427,7 @@ struct ModelTrinoUnnest {
 };
 struct ModelTable {
   std::vector<std::string> name;
+  std::vector<std::size_t> iotDbWildcards;
   std::string alias;
   JoinKind join = JoinKind::First;
   ExprId condition = 0;
@@ -4477,6 +4514,9 @@ struct ModelStatement {
   StatementKind kind = StatementKind::Select;
   std::optional<ModelDdl> ddl;
   std::optional<ModelInspection> inspection;
+  std::shared_ptr<const BasicIoTDbTreeCommand<std::string>> iotDbCommand;
+  std::optional<IoTDbTreeRead> iotDbRead;
+  bool iotDbAlignedWrite = false;
   std::optional<ModelTiDbRecovery> tiDbRecovery = {};
   std::optional<ModelPragma> pragma;
   std::optional<ModelSqliteMaintenance> sqliteMaintenance;

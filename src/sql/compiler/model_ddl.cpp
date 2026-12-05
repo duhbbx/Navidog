@@ -811,6 +811,21 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     table.hashSize = source.hashSize;
     table.origin = source.origin;
   }
+  if (in.iotDbTree) {
+    auto &tree = out.iotDbTree.emplace();
+    tree.aligned = in.iotDbTree->aligned;
+    for (const auto &source : in.iotDbTree->measurements) {
+      auto &measurement = tree.measurements.emplace_back();
+      measurement.name = name(source.name);
+      if (source.alias) measurement.alias = name(*source.alias);
+      measurement.type = source.type;
+      measurement.encoding = source.encoding;
+      measurement.compressor = source.compressor;
+      measurement.tags = source.tags;
+      measurement.attributes = source.attributes;
+      measurement.origin = source.origin;
+    }
+  }
   if (in.gbase8sLayout) {
     const auto &source = *in.gbase8sLayout;
     auto &layout = out.gbase8sLayout.emplace();

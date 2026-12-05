@@ -492,6 +492,28 @@ private:
   void pagination(SelectStatement &) override;
   TdengineDuration duration(bool positive);
 };
+class IoTDbTreeParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool dialectRowSourceAhead() const override { return at("ROOT"); }
+  TableSource dialectRowSource() override;
+  ExprId specializedValue() override;
+  void selectBeforeQuantifier(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
+  void validateDialectStatement(const Statement &) override;
+  std::optional<Statement> dialectStatement() override;
+  BasicIoTDbPath<NamePart> path(bool allowWildcard, std::size_t minimumParts);
+  std::uint64_t unsignedInteger();
+  std::vector<std::pair<std::string, std::string>> properties();
+  BasicIoTDbMeasurement<NamePart> measurement(NamePart, bool aligned, std::size_t begin);
+  Statement createTreeObject();
+  Statement insertTreeData();
+  Statement treePathCommand();
+};
 class IoTDbTableParser final : public Parser {
 public:
   using Parser::Parser;

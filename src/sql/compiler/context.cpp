@@ -178,6 +178,8 @@ const char *objectKindName(ObjectKind k) {
     return "MACRO";
   case ObjectKind::Type:
     return "TYPE";
+  case ObjectKind::Timeseries:
+    return "TIMESERIES";
   }
   return "UNKNOWN";
 }
