@@ -589,6 +589,8 @@ protected:
   virtual bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customTableOption(DdlSyntax &) { return false; }
+  virtual void createTableQueryTail(DdlSyntax &);
+  virtual void materializedViewQueryTail(DdlSyntax &);
   virtual std::optional<NativeUpsertMode> nativeUpsertMode() const { return {}; }
   virtual void nativeUpsertTail(Statement &) {}
   void assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target = nullptr,
@@ -616,6 +618,7 @@ protected:
   RowLockStrength postgresRowLockStrength();
   virtual void queryTail(SelectStatement &s) { pagination(s); lockingRead(s); }
   virtual bool tableAliasWithAS() const { return true; }
+  virtual bool customAliasBoundary() const { return false; }
   virtual void tableRevision(TableSource &, bool) {}
   virtual bool dialectRowSourceAhead() const { return false; }
   virtual TableSource dialectRowSource();

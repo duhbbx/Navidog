@@ -1556,6 +1556,20 @@ void Parser::mysqlViewHeader(DdlSyntax &d, bool altering) {
   if (!at("VIEW")) fail("MySQL view options must be followed by VIEW");
 }
 
+void Parser::materializedViewQueryTail(DdlSyntax &ddl) {
+  if (!eat("WITH")) return;
+  if (!ddlGrammar().postgres) fail("materialized WITH DATA is PostgreSQL-specific");
+  ddl.withNoData = eat("NO");
+  expect("DATA");
+}
+
+void Parser::createTableQueryTail(DdlSyntax &ddl) {
+  if (!ddlGrammar().postgres || !eat("WITH")) return;
+  expect("NO");
+  expect("DATA");
+  ddl.withNoData = true;
+}
+
 void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
   const auto g = ddlGrammar();
   if (at("("))
@@ -1602,8 +1616,8 @@ void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
   if (g.sqlserver && !source.orderBy.empty() && source.limit.syntax==LimitSyntax::None)
     fail("ORDER BY in a SQL Server view requires TOP or OFFSET");
   s.source = storeQuery(std::move(source));
-  if(d.object==ObjectKind::MaterializedView) {
-    if(eat("WITH")){if(!g.postgres)fail("materialized WITH DATA is PostgreSQL-specific");d.withNoData=eat("NO");expect("DATA");}
+  if (d.object == ObjectKind::MaterializedView) {
+    materializedViewQueryTail(d);
     return;
   }
   if (!g.sqlite && (!g.oceanbase || s.kind != StatementKind::Alter)) words({"WITH"});
@@ -1837,11 +1851,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
         fail("CREATE TABLE AS SELECT is unavailable in this SQL Server grammar",
              DiagnosticCode::UnsupportedSyntax);
       s.source = storeQuery(select(false, true));
-      if (g.postgres && eat("WITH")) {
-        expect("NO");
-        expect("DATA");
-        d.withNoData = true;
-      }
+      createTableQueryTail(d);
     } else if (d.definitions.empty() && d.constraints.empty() &&
                !((g.postgres || context_.dialect == Dialect::IoTDbTable) && definitionList))
       fail("CREATE TABLE requires a definition or SELECT");

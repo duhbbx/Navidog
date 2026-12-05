@@ -87,7 +87,10 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"bigquery", {Dialect::GoogleSql, SqlExtension::BigQuery}, nullptr},
     {"spanner", {Dialect::GoogleSql, SqlExtension::Spanner}, nullptr},
     {"spanner-postgresql", {Dialect::PostgreSQL, SqlExtension::SpannerPostgres}, makeParser<SpannerPostgresParser>},
-    {"redshift", {Dialect::PostgreSQL, SqlExtension::Redshift}, makeParser<RedshiftParser>}
+    {"redshift", {Dialect::PostgreSQL, SqlExtension::Redshift}, makeParser<RedshiftParser>},
+    {"cloudberry", {Dialect::PostgreSQL, SqlExtension::Cloudberry}, makeParser<CloudberryParser>},
+    {"risingwave", {Dialect::PostgreSQL, SqlExtension::RisingWave}, makeParser<RisingWaveParser>},
+    {"materialize", {Dialect::PostgreSQL, SqlExtension::Materialize}, makeParser<MaterializeParser>}
 };
 
 const FrontendRegistration *findFrontend(Dialect dialect) {

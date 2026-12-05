@@ -75,6 +75,7 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     work.insert(work.end(), d.tdengineSubtable->values.begin(), d.tdengineSubtable->values.end());
   for (const auto &tag : d.tdengineTags) column(tag);
   if (d.mppLayout) work.push_back(d.mppLayout->segmentation);
+  if (d.risingWaveWatermark) work.push_back(d.risingWaveWatermark->expression);
   if (d.phoenixLayout)
     work.insert(work.end(), d.phoenixLayout->splitPoints.begin(), d.phoenixLayout->splitPoints.end());
   if (d.lakehouseLayout) {
@@ -755,8 +756,28 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     layout.segmentation = id(source.segmentation);
     layout.replicated = source.replicated;
     layout.primaryIndex = source.primaryIndex;
+    layout.cloudberryDistribution = source.cloudberryDistribution;
+    for (const auto &operatorClass : source.distributionOperatorClasses)
+      layout.distributionOperatorClasses.push_back(qualified(operatorClass));
     if (source.primaryIndexName) layout.primaryIndexName = name(*source.primaryIndexName);
     layout.origin = source.origin;
+  }
+  if (in.risingWaveWatermark) {
+    const auto &source = *in.risingWaveWatermark;
+    out.risingWaveWatermark = BasicRisingWaveWatermark<std::string>{
+        name(source.column), id(source.expression), source.withTtl, source.columnOrigin, source.origin};
+  }
+  out.risingWaveEmit = in.risingWaveEmit;
+  out.risingWaveAppendOnly = in.risingWaveAppendOnly;
+  if (in.materializeView) {
+    const auto &source = *in.materializeView;
+    auto &view = out.materializeView.emplace();
+    if (source.cluster) view.cluster = name(*source.cluster);
+    const auto lowerColumns = [&](const auto &columns, auto &target) {
+      for (const auto &column : columns) target.push_back({name(column.name), column.origin});
+    };
+    lowerColumns(source.assertNotNull, view.assertNotNull);
+    lowerColumns(source.partitionBy, view.partitionBy);
   }
   out.hanaStorage = in.hanaStorage;
   if (in.phoenixLayout) {

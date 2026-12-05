@@ -1616,6 +1616,45 @@ public:
       key("teradataMultiset");
       out << (*d.teradataMultiset ? "true" : "false");
     }
+    if (d.risingWaveWatermark) {
+      const auto &watermark = *d.risingWaveWatermark;
+      key("risingWaveWatermark");
+      out << "{\"column\":";
+      value(watermark.column);
+      key("expression");
+      out << watermark.expression;
+      key("withTtl");
+      value(watermark.withTtl);
+      key("range");
+      range(watermark.origin);
+      out << '}';
+    }
+    if (d.risingWaveAppendOnly) {
+      key("risingWaveAppendOnly");
+      value(true);
+    }
+    if (d.risingWaveEmit) {
+      key("risingWaveEmit");
+      value(std::string(*d.risingWaveEmit == RisingWaveEmit::OnWindowClose ? "ON WINDOW CLOSE" : "ON UPDATE"));
+    }
+    if (d.materializeView) {
+      const auto &view = *d.materializeView;
+      key("materializeView");
+      out << "{\"cluster\":";
+      value(view.cluster);
+      const auto list = [&](const char *label, const auto &columns) {
+        key(label);
+        out << '[';
+        for (std::size_t i = 0; i < columns.size(); ++i) {
+          if (i) out << ',';
+          value(columns[i].name);
+        }
+        out << ']';
+      };
+      list("assertNotNull", view.assertNotNull);
+      list("partitionBy", view.partitionBy);
+      out << '}';
+    }
     if (d.mppLayout) {
       const auto &layout = *d.mppLayout;
       key("mppLayout");
@@ -1634,6 +1673,27 @@ public:
         out << ']';
       };
       list("distributionColumns", layout.distributionColumns);
+      if (layout.cloudberryDistribution) {
+        key("cloudberryDistribution");
+        const auto strategy = *layout.cloudberryDistribution;
+        value(std::string(strategy == CloudberryDistribution::Hash ? "HASH" :
+                          strategy == CloudberryDistribution::Random ? "RANDOMLY" : "REPLICATED"));
+      }
+      if (!layout.distributionOperatorClasses.empty()) {
+        key("distributionOperatorClasses");
+        out << '[';
+        for (std::size_t i = 0; i < layout.distributionOperatorClasses.size(); ++i) {
+          if (i) out << ',';
+          out << '[';
+          const auto &parts = layout.distributionOperatorClasses[i];
+          for (std::size_t j = 0; j < parts.size(); ++j) {
+            if (j) out << ',';
+            value(parts[j]);
+          }
+          out << ']';
+        }
+        out << ']';
+      }
       list("partitionColumns", layout.partitionColumns);
       list("sortColumns", layout.sortColumns);
       if (layout.segmentation) {

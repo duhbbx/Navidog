@@ -2070,7 +2070,7 @@ std::optional<NamePart> Parser::alias(bool isTable) {
   const auto extension = context_.options.extension;
   if ((extension == SqlExtension::ClickHouse && (at("PREWHERE") || (isTable && (at("FINAL") || at("SAMPLE"))))) ||
       (at("QUALIFY") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify)) ||
-      (isTable && historicalReadAhead())) return {};
+      (isTable && historicalReadAhead()) || customAliasBoundary()) return {};
   if (isTable && (pivotAhead() || unpivotAhead())) return {};
   auto aliasName=[&]() {
     if(!isTable && (dmlGrammar().mysql || context_.dialect==Dialect::SQLServer ||

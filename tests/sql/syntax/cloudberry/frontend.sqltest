@@ -1,0 +1,48 @@
+catalog warehouse <<SQL
+CREATE TABLE app.sales (region TEXT, id BIGINT, amount NUMERIC(12,2));
+SQL
+case distributed-key valid <<SQL
+CREATE TABLE app.sales (region TEXT, id BIGINT, amount NUMERIC(12,2)) DISTRIBUTED BY (region, id);
+SQL
+case qualified-operator-class valid <<SQL
+CREATE TABLE app.sales (id BIGINT) DISTRIBUTED BY (id pg_catalog.int8_ops);
+SQL
+case distributed-randomly valid <<SQL
+CREATE TABLE app.sales (id BIGINT) DISTRIBUTED RANDOMLY;
+SQL
+case distributed-replicated valid <<SQL
+CREATE TABLE app.sales (id BIGINT) DISTRIBUTED REPLICATED;
+SQL
+case distribution-column-does-not-exist semantic-error UnknownColumn <<SQL
+CREATE TABLE app.sales (id BIGINT) DISTRIBUTED BY (missing);
+SQL
+case quoted-distribution-columns-are-case-sensitive valid <<SQL
+CREATE TABLE app.sales ("Segment" BIGINT, segment BIGINT) DISTRIBUTED BY ("Segment", segment);
+SQL
+case duplicate-distribution-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.sales (id BIGINT) DISTRIBUTED BY (id, ID);
+SQL
+case duplicate-policy syntax-error InvalidQueryShape <<SQL
+CREATE TABLE app.sales (id BIGINT) DISTRIBUTED REPLICATED DISTRIBUTED RANDOMLY;
+SQL
+case empty-hash-key syntax-error <<SQL
+CREATE TABLE app.sales (id BIGINT) DISTRIBUTED BY ();
+SQL
+case distribution-after-ctas valid catalog=warehouse <<SQL
+CREATE TABLE app.daily AS SELECT s.region, SUM(s.amount) AS total FROM app.sales s GROUP BY s.region WITH NO DATA DISTRIBUTED BY (region);
+SQL
+case distribution-after-ctas-with-data valid catalog=warehouse <<SQL
+CREATE TABLE app.daily AS SELECT id FROM app.sales WITH DATA DISTRIBUTED REPLICATED;
+SQL
+case distribution-validates-ctas-projection semantic-error UnknownColumn catalog=warehouse <<SQL
+CREATE TABLE app.daily AS SELECT id AS order_id FROM app.sales DISTRIBUTED BY (id);
+SQL
+case alter-distribution valid catalog=warehouse <<SQL
+ALTER TABLE app.sales SET DISTRIBUTED BY (id);
+SQL
+case alter-distribution-unknown-column semantic-error UnknownColumn catalog=warehouse <<SQL
+ALTER TABLE app.sales SET DISTRIBUTED BY (absent);
+SQL
+case use-postgresql-name-binding valid catalog=warehouse <<SQL
+WITH regional AS (SELECT id, region, amount FROM app.sales) SELECT r.region, SUM(amount) FROM regional r GROUP BY r.region;
+SQL

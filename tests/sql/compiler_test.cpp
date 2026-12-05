@@ -372,6 +372,42 @@ void telemetrySqlFrontends() {
   CHECK(table.definitions[3].iotDbRole == IoTDbColumnRole::Field);
   CHECK(dumpModel(*iotdb).find("\"milliseconds\":3600") != std::string::npos);
 }
+void streamingSqlFrontends() {
+  const auto cloud = *parseDialectProfile("cloudberry");
+  LanguageOptions options;
+  options.extension = cloud.extension;
+  const auto distribution = compile(cloud.dialect,
+      "CREATE TABLE sales (id BIGINT) DISTRIBUTED BY (id pg_catalog.int8_ops); "
+      "CREATE TABLE copied AS SELECT id FROM sales WITH NO DATA DISTRIBUTED RANDOMLY;", options);
+  success(*distribution);
+  const auto &hash = *distribution->model.at(0).ddl->mppLayout;
+  CHECK(hash.cloudberryDistribution == CloudberryDistribution::Hash);
+  CHECK(hash.distributionColumns == std::vector<std::string>{"id"});
+  CHECK(hash.distributionOperatorClasses.front() == (std::vector<std::string>{"pg_catalog", "int8_ops"}));
+  const auto &copy = *distribution->model.at(1).ddl;
+  CHECK(copy.withNoData && copy.mppLayout->cloudberryDistribution == CloudberryDistribution::Random);
+
+  options.extension = SqlExtension::RisingWave;
+  const auto risingwave = compile(Dialect::PostgreSQL,
+      "CREATE TABLE events (ts TIMESTAMP, v INTEGER, WATERMARK FOR ts AS ts - INTERVAL '5 seconds') APPEND ONLY; "
+      "CREATE MATERIALIZED VIEW m AS SELECT SUM(v) AS total FROM events EMIT ON UPDATE;",
+      options);
+  success(*risingwave);
+  const auto &table = risingwave->model.at(0);
+  CHECK(table.ddl->risingWaveAppendOnly && table.ddl->risingWaveWatermark->column == "ts");
+  const auto &watermark = table.expressions.at(table.ddl->risingWaveWatermark->expression);
+  CHECK(table.expressions.at(watermark.operands.front()).binding);
+  CHECK(risingwave->model.at(1).ddl->risingWaveEmit == RisingWaveEmit::OnUpdate);
+  CHECK(dumpModel(*risingwave).find("\"risingWaveEmit\":\"ON UPDATE\"") != std::string::npos);
+
+  options.extension = SqlExtension::Materialize;
+  const auto materialize = compile(Dialect::PostgreSQL,
+      "CREATE MATERIALIZED VIEW m (id) IN CLUSTER \"Compute\" WITH (ASSERT NOT NULL id) AS SELECT 7;",
+      options);
+  success(*materialize);
+  const auto &view = *materialize->model.at(0).ddl->materializeView;
+  CHECK(view.cluster == "Compute" && view.assertNotNull.front().name == "id");
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9714,6 +9750,7 @@ int main() {
       {"Informix, Vertica, Teradata and Exasol preserve pagination and tables in IR", mppAndInformixFrontends},
       {"QuestDB, InfluxDB 3 and CnosDB preserve time and schema semantics in IR", timeSeriesSqlFrontends},
       {"TDengine and IoTDB preserve windows, table roles and TTL in IR", telemetrySqlFrontends},
+      {"Cloudberry, RisingWave and Materialize retain DDL semantics in IR", streamingSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

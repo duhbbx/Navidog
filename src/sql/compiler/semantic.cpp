@@ -1526,6 +1526,8 @@ public:
         for (const auto &item : q.limitBy->order) walk(q, item.expression, false, false);
       }
       if (q.ddl && q.ddl->mppLayout) walk(q, q.ddl->mppLayout->segmentation, false, false);
+      if (q.ddl && q.ddl->risingWaveWatermark)
+        walk(q, q.ddl->risingWaveWatermark->expression, false, false, "RisingWave watermark");
       if (q.trigger && q.trigger->when) {
         walk(q, q.trigger->when, false, false);
         if (q.trigger->postgres) {
@@ -2132,6 +2134,17 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (c.dialect == Dialect::Tdengine) validateTdengine(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
+  if (c.options.extension == SqlExtension::RisingWave)
+    for (const auto &query : c.model.queries) {
+      checkStop(c);
+      if (!query.ddl || !query.ddl->risingWaveWatermark) continue;
+      const auto &value = query.expressions.at(query.ddl->risingWaveWatermark->expression);
+      const auto &type = c.model.types.get(value.sqlType);
+      if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null &&
+          (type.family != TypeFamily::Timestamp || type.arrayDimensions))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 "RisingWave watermark expression must return a timestamp");
+    }
   validateCockroachHistoricalReads(c);
   if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlSpecialIndex))
     Semantics(c).validateMySqlSpecialIndexes();

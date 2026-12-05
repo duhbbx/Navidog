@@ -1,0 +1,51 @@
+catalog streams <<SQL
+CREATE TABLE events (user_id INTEGER, measured_at TIMESTAMPTZ, amount NUMERIC(12,2));
+SQL
+case watermark-and-append-only valid <<SQL
+CREATE TABLE events (user_id INTEGER, measured_at TIMESTAMPTZ,
+  WATERMARK FOR measured_at AS measured_at - INTERVAL '5 seconds') APPEND ONLY;
+SQL
+case watermark-with-ttl valid <<SQL
+CREATE TABLE events (user_id INTEGER, measured_at TIMESTAMPTZ,
+  WATERMARK FOR measured_at AS measured_at - INTERVAL '1 hour' WITH TTL) APPEND ONLY;
+SQL
+case watermark-interval-with-unit valid <<SQL
+CREATE TABLE events (measured_at TIMESTAMP,
+  WATERMARK FOR measured_at AS measured_at - INTERVAL '5' SECOND) APPEND ONLY;
+SQL
+case unknown-watermark-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (measured_at TIMESTAMPTZ, WATERMARK FOR absent AS measured_at);
+SQL
+case unknown-watermark-input semantic-error UnknownColumn <<SQL
+CREATE TABLE events (measured_at TIMESTAMPTZ, WATERMARK FOR measured_at AS absent);
+SQL
+case numeric-watermark-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INTEGER, WATERMARK FOR id AS id);
+SQL
+case numeric-watermark-expression semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (measured_at TIMESTAMP, WATERMARK FOR measured_at AS 0);
+SQL
+case duplicate-watermark syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (measured_at TIMESTAMP, WATERMARK FOR measured_at AS measured_at,
+  WATERMARK FOR measured_at AS measured_at);
+SQL
+case duplicate-append-only syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INTEGER) APPEND ONLY APPEND ONLY;
+SQL
+case explicit-update-emission valid catalog=streams <<SQL
+CREATE MATERIALIZED VIEW daily AS SELECT COUNT(*) AS total FROM events EMIT ON UPDATE;
+SQL
+case window-close-emission valid catalog=streams <<SQL
+CREATE MATERIALIZED VIEW daily AS SELECT user_id, measured_at,
+  LEAD(amount, 1) OVER (PARTITION BY user_id ORDER BY measured_at) AS next_amount
+  FROM events EMIT ON WINDOW CLOSE;
+SQL
+case update-emission-after-where valid catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances AS SELECT * FROM events WHERE amount > 0 EMIT ON UPDATE;
+SQL
+case invalid-emit-mode syntax-error catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances AS SELECT * FROM events EMIT ON COMMIT;
+SQL
+case emit-only-in-materialized-view unsupported catalog=streams <<SQL
+SELECT * FROM events EMIT ON UPDATE;
+SQL

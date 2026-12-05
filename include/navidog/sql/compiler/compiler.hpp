@@ -118,7 +118,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -129,7 +129,8 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::TimescaleDb:
   case SqlExtension::Turso:
   case SqlExtension::CloudflareD1:
-  case SqlExtension::Rqlite: return true;
+  case SqlExtension::Rqlite:
+  case SqlExtension::Cloudberry: return true;
   default: return false;
   }
 }
@@ -150,7 +151,9 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::Informix || isMppSql(profile.dialect) ||
          profile.dialect == Dialect::QuestDb || isDataFusionSql(profile.dialect) ||
          profile.dialect == Dialect::Tdengine || profile.dialect == Dialect::IoTDbTable ||
-         profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres;
+         profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres ||
+         profile.extension == SqlExtension::Cloudberry || profile.extension == SqlExtension::RisingWave ||
+         profile.extension == SqlExtension::Materialize;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -3361,11 +3364,29 @@ template <class Name> struct BasicQuestDbTable {
   SourceRange partitionRange;
 };
 enum class TeradataPrimaryIndex { None, NonUnique, Unique };
+enum class CloudberryDistribution { Hash, Random, Replicated };
+enum class RisingWaveEmit { OnUpdate, OnWindowClose };
+template <class Name> struct BasicRisingWaveWatermark {
+  Name column;
+  ExprId expression = 0;
+  bool withTtl = false;
+  SourceRange columnOrigin, origin;
+};
+template <class Name> struct BasicMaterializeView {
+  std::optional<Name> cluster;
+  struct Column {
+    Name name;
+    SourceRange origin;
+  };
+  std::vector<Column> assertNotNull, partitionBy;
+};
 template <class Name> struct BasicMppTableLayout {
   std::vector<Name> distributionColumns, partitionColumns, sortColumns;
   ExprId segmentation = 0;
   bool replicated = false;
   std::optional<TeradataPrimaryIndex> primaryIndex;
+  std::optional<CloudberryDistribution> cloudberryDistribution;
+  std::vector<std::vector<Name>> distributionOperatorClasses;
   std::optional<Name> primaryIndexName;
   SourceRange origin;
 };
@@ -3386,6 +3407,10 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicTdengineSubtable<Name>> tdengineSubtable;
   std::optional<IoTDbTtl> iotDbTtl;
   std::optional<BasicMppTableLayout<Name>> mppLayout;
+  std::optional<BasicRisingWaveWatermark<Name>> risingWaveWatermark;
+  std::optional<RisingWaveEmit> risingWaveEmit;
+  bool risingWaveAppendOnly = false;
+  std::optional<BasicMaterializeView<Name>> materializeView;
   std::optional<BasicQuestDbTable<Name>> questDbTable;
   std::vector<Name> cnosDbTags;
   std::optional<bool> teradataMultiset;

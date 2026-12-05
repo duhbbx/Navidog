@@ -106,6 +106,34 @@ private:
   void queryTail(SelectStatement &) override;
   bool customTableOption(DdlSyntax &) override;
 };
+class CloudberryParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool customAliasBoundary() const override;
+  void createTableQueryTail(DdlSyntax &) override;
+};
+class RisingWaveParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  bool customTableElement(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool customAliasBoundary() const override;
+  void materializedViewQueryTail(DdlSyntax &) override;
+};
+class MaterializeParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  void materializedViewOptions(DdlSyntax &) override;
+  void materializedViewQueryTail(DdlSyntax &) override;
+};
 class SpannerPostgresParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;

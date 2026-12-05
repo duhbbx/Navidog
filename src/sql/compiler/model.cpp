@@ -2651,7 +2651,8 @@ public:
             if (isLakehouseSql(c.dialect) || isMppSql(c.dialect) || c.dialect == Dialect::Informix ||
                 c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
                 c.dialect == Dialect::QuestDb || c.dialect == Dialect::CnosDb ||
-                c.dialect == Dialect::IoTDbTable || c.dialect == Dialect::Tdengine)
+                c.dialect == Dialect::IoTDbTable || c.dialect == Dialect::Tdengine ||
+                c.options.extension == SqlExtension::RisingWave)
               def.columns.push_back(declaredColumn(col, c.dialect));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
@@ -3425,7 +3426,8 @@ public:
       chargeColumns(source.columns.size());
       std::set<std::string> known;
       const auto shapeKey = [&](const auto &column) {
-        return isLakehouseSql(c.dialect) || c.dialect == Dialect::Exasol ? column.name : asciiUpper(column.name);
+        return isLakehouseSql(c.dialect) || c.dialect == Dialect::Exasol ||
+            c.options.extension == SqlExtension::Cloudberry ? column.name : asciiUpper(column.name);
       };
       for (const auto &column:combined.columns) known.insert(shapeKey(column));
       for (auto &column:source.columns)
@@ -3433,6 +3435,28 @@ public:
       combined.complete=source.complete;
       combined.arityKnown=source.arityKnown;
       table.definition=std::make_shared<const TableDefinition>(std::move(combined));
+    }
+    if (m.source && m.ddl && m.ddl->materializeView) {
+      const auto &view = *m.ddl->materializeView;
+      const auto shape = output(c.model.queries[m.source - 1]);
+      const auto &declared = m.ddl->columns;
+      const auto checkColumns = [&](const auto &columns) {
+        std::set<std::string_view> seen;
+        for (const auto &column : columns) {
+          checkStop(c);
+          if (!seen.insert(column.name).second)
+            c.report(DiagnosticCode::InvalidQueryShape, column.origin, "duplicate Materialize view option column: " + column.name);
+          const bool listed = declared.empty()
+              ? std::any_of(shape.columns.begin(), shape.columns.end(), [&](const auto &c) { return c.name == column.name; })
+              : std::find(declared.begin(), declared.end(), column.name) != declared.end();
+          if (!listed && (!declared.empty() || shape.complete))
+            c.report(DiagnosticCode::UnknownColumn, column.origin, "unknown Materialize view output column: " + column.name);
+        }
+      };
+      if (!declared.empty() && shape.arityKnown && declared.size() != shape.columns.size())
+        c.report(DiagnosticCode::InvalidQueryShape, m.origin, "Materialize view column list does not match the query width");
+      checkColumns(view.assertNotNull);
+      checkColumns(view.partitionBy);
     }
     std::optional<std::size_t> insertSourceWidth;
     if (m.mysqlLoadData && m.target && m.target->definition && m.target->definition->complete) {
@@ -4110,6 +4134,24 @@ public:
               c.report(DiagnosticCode::InvalidQueryShape, child.origin, "duplicate TDengine tag: " + name);
             if (std::none_of(tags.begin(), tags.end(), [&](const auto &tag) { return columnEquals(tag, name); }))
               c.report(DiagnosticCode::UnknownColumn, child.origin, "unknown TDengine supertable tag: " + name);
+          }
+        }
+      }
+      if (ddl.risingWaveWatermark) {
+        const auto &watermark = *ddl.risingWaveWatermark;
+        bindDdl(watermark.expression, true);
+        if (!visible.empty() && m.tables[visible.front()].definition) {
+          const auto &definition = *m.tables[visible.front()].definition;
+          const auto column = std::find_if(definition.columns.begin(), definition.columns.end(),
+              [&](const auto &entry) { return columnEquals(entry.name, watermark.column); });
+          if (column == definition.columns.end()) {
+            if (definition.complete)
+              c.report(DiagnosticCode::UnknownColumn, watermark.columnOrigin,
+                       "unknown RisingWave watermark column: " + watermark.column);
+          } else if (column->sqlType && column->sqlType->family != TypeFamily::Unknown &&
+                     (column->sqlType->family != TypeFamily::Timestamp || column->sqlType->arrayDimensions)) {
+            c.report(DiagnosticCode::InvalidQueryShape, watermark.columnOrigin,
+                     "RisingWave watermarks require a timestamp column");
           }
         }
       }
