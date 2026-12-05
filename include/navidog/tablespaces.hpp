@@ -9,7 +9,8 @@ enum class IndexStorageKind { Index, Partition, Subpartition };
 enum class TablespaceAction {
     Create, Rename, SetOwner, SetComment, Drop, Online, Offline, ReadOnly, ReadWrite,
     AddFile, Encrypt, Decrypt, DropWithContents, ConfigureFileGrowth, SetDatabaseDefault,
-    SetLogging, SetForceLogging, ResizeFile, DropFile, SetDatabaseTemporaryDefault, MoveIndex, RenameFile, SetFileLimit, Shrink
+    SetLogging, SetForceLogging, ResizeFile, DropFile, SetDatabaseTemporaryDefault, MoveIndex, RenameFile, SetFileLimit, Shrink,
+    SetAutoExtendSize
 };
 struct TablespaceRequest {
     TablespaceAction action = TablespaceAction::Create;
@@ -57,6 +58,7 @@ QString tablespaceActionName(TablespaceAction);
 QString tablespaceSql(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&);
 CatalogResult loadTablespaces(Database&, const ConnectionProfile&, const Cancellation&);
 QString readMariaDbTableTablespace(Database&, const CatalogNode&, const Cancellation&);
+QString readMySqlTableTablespace(Database&, const CatalogNode&, const Cancellation&);
 CatalogObjectDetails readTablespaceDetails(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 CatalogObjectDetails readIndexTablespaceSettings(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 CatalogObjectChangeResult applyTablespace(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&,

@@ -1,6 +1,7 @@
 #include "navidog/view_design.hpp"
 #include "navidog/database_sql.hpp"
 #include <QUuid>
+#include <QVersionNumber>
 #include <stdexcept>
 
 namespace navidog {
@@ -82,9 +83,55 @@ QString viewAlterStatement(const ConnectionProfile& p,const QString& definition,
     bytes.replace(ts[0].begin,end-ts[0].begin,"ALTER");
     return QString::fromUtf8(bytes);
 }
+bool mysqlHeatWaveAvailable(Database& db, const Cancellation& cancel) {
+    if (QVersionNumber::fromString(db.serverVersion()) < QVersionNumber(9,5) || cancel->load()) return false;
+    try {
+        const auto result = db.execute("SHOW GLOBAL STATUS LIKE 'rapid_plugin_bootstrapped'", {1,8192,1024}, cancel);
+        return result.error.isEmpty() && !result.cancelled && !result.truncated && !result.cellTruncated &&
+            result.rows.size() == 1 &&
+            result.rows.front().value(0).toString().compare("rapid_plugin_bootstrapped",Qt::CaseInsensitive) == 0 &&
+            result.rows.front().value(1).toString().compare("YES",Qt::CaseInsensitive) == 0;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+bool isMySqlMaterializedViewDefinition(const QString& definition) {
+    const auto bytes = definition.toUtf8();
+    const auto parsed = sql::lex(bytes.toStdString(),sql::Dialect::MySQL);
+    if (!parsed.diagnostics.empty()) return false;
+    QByteArray previous;
+    bool materialized = false;
+    for (const auto& token : parsed.tokens) {
+        if (token.kind == sql::TokenKind::Comment) continue;
+        const auto word = bytes.mid(token.begin,token.end-token.begin).toUpper();
+        if (previous.isEmpty() && word != "CREATE" && word != "ALTER") return false;
+        if (token.kind == sql::TokenKind::Word && word == "VIEW") return materialized;
+        if (token.kind == sql::TokenKind::Word && word == "MATERIALIZED" && previous != "=" && previous != "@")
+            materialized = true;
+        previous = word;
+    }
+    return false;
+}
+
+std::optional<bool> mysqlViewMaterialization(Database& db, const ConnectionProfile& profile,
+                                               const CatalogNode& node, const Cancellation& cancel) {
+    try {
+        const auto result = db.execute("SHOW CREATE VIEW " + viewQualifiedName(profile,node),
+                                      {1,2 * 1024 * 1024,1024 * 1024},cancel);
+        const auto ddl = result.rows.value(0).value(1).toString();
+        if (result.cancelled || !result.error.isEmpty() || result.cellTruncated || result.truncated || ddl.isEmpty())
+            return std::nullopt;
+        return isMySqlMaterializedViewDefinition(ddl);
+    } catch (const std::exception&) {
+        // Some users can browse and query views without access to their DDL.
+        return std::nullopt;
+    }
+}
+
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
     return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || usesOracleSql(k) ||
-        k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse;
+        k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || k==K::MySQL;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
     return n.kind == "materializedView" && !QUuid(n.key).isNull();
@@ -155,12 +202,14 @@ QString clickHouseMaterializedViewAlterSql(const ConnectionProfile& p, const Cat
 QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
     const bool clickhouse = p.driver == K::ClickHouse;
-    if(n.object.isEmpty() || (clickhouse ? n.database.isEmpty() && p.database.isEmpty() : n.schema.isEmpty()) ||
+    const bool mysql = p.driver == K::MySQL;
+    if(n.object.isEmpty() || ((clickhouse || mysql) ? n.database.isEmpty() && p.database.isEmpty() : n.schema.isEmpty()) ||
        n.object.contains(QChar(0)) || n.schema.contains(QChar(0)) || n.database.contains(QChar(0)))
         fail("请重新选择带完整名称的物化视图");
     if(p.readOnly || p.http.enabled)fail("刷新数据需要可写的直连或 SSH 连接");
     if (isSystemCatalogNode(p.driver, n)) fail("此菜单只操作用户对象");
     const auto name=viewQualifiedName(p,n);
+    if (mysql) return "SELECT COUNT(*) FROM " + name;
     if (clickhouse) {
         if (!hasClickHouseMaterializedViewIdentity(n) || !n.tableProperties["scheduledRefresh"].toBool())
             fail("只有具有定时刷新策略的物化视图可手动刷新");

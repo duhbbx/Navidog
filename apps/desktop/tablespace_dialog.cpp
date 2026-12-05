@@ -87,6 +87,8 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         return "Oracle 只允许移除可删除的空文件，成功后同时删除服务器上的文件。";
     if (action == Action::ResizeFile)
         return "缩小文件时，Oracle 会检查新大小是否覆盖已分配的区。";
+    if (action == Action::SetAutoExtendSize)
+        return "步长按 4 MiB 调整。填 0 使用服务器默认步长。";
     if (action == Action::MoveIndex && family == Family::Dameng)
         return "达梦会在所选表空间替换索引。重建期间，相关表的写入可能需要等待。";
     if (action == Action::MoveIndex && family == Family::YashanDb)
@@ -126,6 +128,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     const bool resizeFile = action == Action::ResizeFile;
     const bool dropFile = action == Action::DropFile;
     const bool renameFile = action == Action::RenameFile;
+    const bool autoExtendSize = action == Action::SetAutoExtendSize;
     const bool selectFile = configureGrowth || resizeFile || dropFile || renameFile;
     const bool setLogging = action == Action::SetLogging || action == Action::SetForceLogging;
     const bool drop = action == Action::Drop || action == Action::DropWithContents || dropFile;
@@ -183,14 +186,18 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         fields->addRow({}, relative);
     }
     auto* size = (create && (family == Family::Oracle || family == Family::Dameng || family == Family::YashanDb)) ||
-        action == Action::AddFile || resizeFile || action == Action::Shrink
+        action == Action::AddFile || resizeFile || action == Action::Shrink || autoExtendSize
         ? new QSpinBox(form) : nullptr;
     if (size) {
         size->setObjectName("tablespaceSize");
-        size->setRange(1, resizeFile ? 67108864 : 1048576);
-        size->setValue(64);
+        const auto originalStep = int(node.tableProperties.value("autoExtendBytes").toLongLong() / 1048576);
+        size->setRange(autoExtendSize ? 0 : 1, autoExtendSize ?
+            node.tableProperties.value("maxAutoExtendMiB").toInt() : resizeFile ? 67108864 : 1048576);
+        size->setSingleStep(autoExtendSize ? 4 : 1);
+        size->setValue(autoExtendSize ? originalStep : 64);
         size->setSuffix(" MiB");
-        fields->addRow(action == Action::Shrink ? "保留大小" : resizeFile ? "新文件大小" : "初始大小", size);
+        fields->addRow(autoExtendSize ? "扩展步长" : action == Action::Shrink ? "保留大小" :
+            resizeFile ? "新文件大小" : "初始大小", size);
     }
     auto* fileLimit = action == Action::SetFileLimit ? new QSpinBox(form) : nullptr;
     if (fileLimit) {
@@ -340,6 +347,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
                 (action != Action::SetOwner || request.owner != node.tableProperties["owner"].toString()) &&
                 (action != Action::SetComment || request.comment != node.comment) &&
                 (!fileLimit || request.fileLimit != node.tableProperties.value("fileLimit").toInt()) &&
+                (!autoExtendSize || qint64(request.sizeMiB) * 1048576 != node.tableProperties.value("autoExtendBytes").toLongLong()) &&
                 (!setLogging || request.enableSetting != oldLogging);
             apply->setEnabled(changed && growthChanged && (!confirmation ||
                 request.confirmation == (dropFile ? request.location : node.object)));

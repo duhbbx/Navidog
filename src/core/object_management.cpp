@@ -211,6 +211,10 @@ QString compileMessages(Database& db, const ConnectionProfile& profile, const Ca
 void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profile,
                                     const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind != "materializedView") return;
+    if (profile.driver == K::MySQL) {
+        readSourceDefinition(db,profile,node,cancel);
+        return;
+    }
     if (usesOracleSql(profile.driver) && !node.key.isEmpty()) {
         const auto sql = profile.driver == K::OceanBaseOracle
             ? "SELECT object_id FROM sys.all_objects WHERE owner=? AND object_name=? "
@@ -544,10 +548,14 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         add(fields, "字段数", QString::number(definition.columns.size()));
         add(fields, "主键", definition.primaryKeyName);
         add(fields, "字符集", definition.charset);
-        add(fields, "表空间", definition.tablespace);
-        if (profile.driver == K::MariaDB && definition.tablespace.isEmpty()) {
+        auto storage = definition.tablespace;
+        if ((profile.driver == K::MySQL || (profile.driver == K::MariaDB && storage.isEmpty())) &&
+            definition.engine.compare("InnoDB", Qt::CaseInsensitive) == 0) {
             try {
-                add(fields, "表空间", readMariaDbTableTablespace(db, node, cancel));
+                const auto actual = profile.driver == K::MySQL
+                    ? readMySqlTableTablespace(db, node, cancel)
+                    : readMariaDbTableTablespace(db, node, cancel);
+                if (!actual.isEmpty()) storage = actual;
             } catch (const std::exception& error) {
                 if (cancel->load()) throw;
                 const auto message = QString::fromUtf8(error.what());
@@ -555,6 +563,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
                     details.warning = "无法读取 InnoDB 表空间。" + message;
             }
         }
+        add(fields, "表空间", storage);
         for (const auto& field : catalogTableFields()) {
             auto value = catalogTableValue(field, node.tableProperties.value(field.key), true);
             if (qstrcmp(field.key, "TABLE_COMMENT") == 0 && !definition.comment.isEmpty())
@@ -1303,7 +1312,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         auto targetProfile = profile;
         const bool damengCascade = profile.driver == K::Dameng && change == Change::DropCascade &&
             (node.kind == "table" || node.kind == "view");
-        if (damengCascade) targetProfile.advanced.initialSql.clear();
+        const bool heatWaveRefresh = profile.driver == K::MySQL && change == Change::RefreshMaterializedView;
+        if (damengCascade || heatWaveRefresh) targetProfile.advanced.initialSql.clear();
         auto db = connectDatabase(targetProfile);
         if (damengCascade) prepareDamengCascade(*db, cancel);
         if (isCqlRelation(profile.driver, node)) {
@@ -1403,6 +1413,11 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         } else if (change == Change::RefreshMaterializedView && profile.driver == K::ClickHouse) {
             read(*db, sql, cancel);
             read(*db, "SYSTEM WAIT VIEW " + viewQualifiedName(profile, node), cancel);
+        } else if (heatWaveRefresh) {
+            if (!mysqlHeatWaveAvailable(*db,cancel)) fail("刷新需要启用 HeatWave 的 MySQL 9.5 或更高版本。");
+            read(*db, "SET SESSION use_secondary_engine=FORCED", cancel);
+            read(*db, "SET SESSION autocommit=1", cancel);
+            read(*db, sql, cancel, 1);
         } else read(*db, sql, cancel);
         result.applied = true;
         if(change==Change::Compile && profile.driver==K::XuguDb && routine(node.kind)){const auto d=readVendorRoutine(*db,profile,node,cancel);if(d.creationContext["status"].toString().compare("T",Qt::CaseInsensitive)!=0)result.error="服务器重新编译后例程仍处于无效状态";return result;}

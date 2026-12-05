@@ -79,7 +79,8 @@ struct Point {
 struct Plan {
     QString definition;
     QVector<Point> points;
-    int parameters;
+    int parameters = 0;
+    bool function = false;
 };
 
 class Instrumentation {
@@ -89,7 +90,7 @@ class Instrumentation {
         : source_(start.definition.sql.toUtf8()),
           procedure_(std::move(procedure)), hook_(std::move(hook)) {
         if (source_.isEmpty() || source_.size() > maxSourceBytes)
-            fail("请读取完整的存储过程定义（上限 256 KB）。");
+            fail("请读取完整的例程定义（上限 256 KB）。");
         const auto modes = start.definition.sqlMode.split(',');
         compiler::LanguageOptions options;
         options.mysqlAnsiQuotes = modes.contains("ANSI_QUOTES");
@@ -124,35 +125,58 @@ class Instrumentation {
                 const auto &diagnostic = compiled.diagnostics.front();
                 reject(diagnostic.range.begin, text(diagnostic.message));
             }
-            fail("无法分析 MySQL 存储过程定义。");
+            fail("无法分析 MySQL 例程定义。");
         }
         ast_ = std::move(compiled.ast);
-        if (ast_.function || ast_.mysqlEvent ||
-            ast_.parameters.size() > maxVariables)
-            fail("测试副本仅支持最多 48 个参数的 MySQL 存储过程。");
+        if (ast_.mySqlTrigger || ast_.mysqlEvent || ast_.parameters.size() > maxVariables ||
+            ast_.function != (start.definition.node.kind == "function"))
+            fail("测试副本支持最多 48 个参数的 MySQL 存储函数和存储过程。");
+        if (ast_.function) {
+            // Names must not shadow any local variable or source label.
+            const auto folded = QString::fromUtf8(source_).toCaseFolded();
+            for (int i = 0; i <= maxPoints; ++i) {
+                returnValue_ = "nd_dbg_ret" + QString::number(i);
+                returnBlock_ = "nd_dbg_end" + QString::number(i);
+                if (!folded.contains(returnValue_) && !folded.contains(returnBlock_)) break;
+                if (i == maxPoints) fail("无法分配例程测试副本的内部名称。");
+            }
+        }
     }
 
     Plan build() {
         const auto &root = ast_.nodes.at(ast_.body);
         visit(ast_.body, false);
         if (points_.isEmpty())
-            fail("过程没有可设置断点的语句。");
+            fail("例程没有可设置断点的语句。");
 
         QStringList parameters;
         for (auto id : ast_.parameters)
             parameters << slice(ast_.symbols.at(id).origin).trimmed();
+        if (ast_.function) {
+            const auto type = slice(ast_.result.origin).trimmed();
+            if (type.isEmpty() || type.contains(';')) fail("未能读取完整的函数返回类型。");
+            parameters << "OUT " + quote(returnValue_) + " " + type;
+        }
         auto body =
             source_.mid(static_cast<int>(root.origin.begin),
                         static_cast<int>(root.origin.end - root.origin.begin));
-        for (auto it = insertions_.crbegin(); it != insertions_.crend(); ++it)
-            body.insert(static_cast<int>(it->first - root.origin.begin),
-                        it->second);
+        std::stable_sort(edits_.begin(), edits_.end(), [](const auto& a, const auto& b) {
+            return a.begin < b.begin;
+        });
+        for (auto it = edits_.crbegin(); it != edits_.crend(); ++it)
+            body.replace(static_cast<int>(it->begin - root.origin.begin),
+                         static_cast<int>(it->end - it->begin), it->text);
         const auto rootText = slice(root.origin);
         // Single-statement procedures have a synthetic block in the AST.
         const bool compound =
             rootText.startsWith("BEGIN", Qt::CaseInsensitive) ||
             !ast_.scopes.at(root.scope).label.empty();
-        if (!compound)
+        if (ast_.function)
+            body = quote(returnBlock_).toUtf8() + ": BEGIN\n" + body +
+                   (body.trimmed().endsWith(';') ? "\n" : ";\n") +
+                   "SIGNAL SQLSTATE '2F005' SET MESSAGE_TEXT='Stored function ended without RETURN';\nEND " +
+                   quote(returnBlock_).toUtf8();
+        else if (!compound)
             body = "BEGIN\n" + body +
                    (body.trimmed().endsWith(';') ? "\nEND" : ";\nEND");
         auto definition = "CREATE PROCEDURE " + procedure_ + "(" +
@@ -161,15 +185,16 @@ class Instrumentation {
         if (definition.toUtf8().size() > maxCompiledBytes)
             fail("测试副本 SQL 超过 1 MB。");
         return {std::move(definition), std::move(points_),
-                static_cast<int>(ast_.parameters.size())};
+                static_cast<int>(ast_.parameters.size()), ast_.function};
     }
 
   private:
     QByteArray source_;
-    QString procedure_, hook_;
+    QString procedure_, hook_, returnValue_, returnBlock_;
     compiler::RoutineAst ast_;
     QVector<Point> points_;
-    std::vector<std::pair<std::size_t, QByteArray>> insertions_;
+    struct Edit { std::size_t begin, end; QByteArray text; };
+    std::vector<Edit> edits_;
 
     static const QSet<QString> &unsupportedFunctions() {
         static const QSet<QString> functions = {
@@ -241,7 +266,7 @@ class Instrumentation {
         const auto call = "CALL " + hook_ + "(" +
                           QString::number(points_.size()) + ", JSON_ARRAY(" +
                           values.join(",") + ")); ";
-        insertions_.emplace_back(node.origin.begin, call.toUtf8());
+        edits_.push_back({node.origin.begin, node.origin.begin, call.toUtf8()});
     }
 
     void visit(std::uint32_t id, bool branch) {
@@ -274,6 +299,14 @@ class Instrumentation {
                 reject(node.origin.begin, "调试器暂不支持写入会话变量");
             point(node);
             return;
+        case Kind::Return:
+            if (!ast_.function || node.expression.end <= node.expression.begin)
+                reject(node.origin.begin, "无法确定函数返回表达式");
+            point(node);
+            edits_.push_back({node.origin.begin, node.expression.end,
+                ("SET " + quote(returnValue_) + " = " + slice(node.expression) +
+                    "; LEAVE " + quote(returnBlock_)).toUtf8()});
+            return;
         case Kind::Sql: {
             static const QRegularExpression allowed(
                 "^\\s*(SELECT|INSERT|UPDATE|DELETE|WITH|REPLACE)\\b",
@@ -293,7 +326,7 @@ class Instrumentation {
         }
         default:
             reject(node.origin.begin,
-                   "该过程语句暂不支持（含游标、异常处理和诊断区操作）");
+                   "该例程语句暂不支持（含游标、异常处理和诊断区操作）");
         }
         for (auto child : node.children) {
             // SIGNAL owns expressions with separate nodes, not statements.
@@ -356,7 +389,8 @@ struct MySqlRoutineDebugger::Impl {
     unsigned long long targetId = 0;
     Cancellation targetCancel;
     std::thread target;
-    std::future<QString> result;
+    struct Execution { QString error, output; };
+    std::future<Execution> result;
 
     void stale() {
         for (auto &variable : snapshot.variables)
@@ -478,12 +512,16 @@ struct MySqlRoutineDebugger::Impl {
         while (!cancel->load() && elapsed.elapsed() < maxRunMilliseconds) {
             if (result.wait_for(std::chrono::seconds(0)) ==
                 std::future_status::ready) {
-                const auto error = result.get();
+                const auto finished = result.get();
                 snapshot.state =
-                    error.isEmpty() ? DebugState::Finished : DebugState::Error;
-                snapshot.error = error;
+                    finished.error.isEmpty() ? DebugState::Finished : DebugState::Error;
+                snapshot.error = finished.error;
                 stale();
                 cleanup(false);
+                if (!finished.output.isEmpty()) {
+                    if (!snapshot.output.isEmpty()) snapshot.output += '\n';
+                    snapshot.output += finished.output;
+                }
                 return snapshot;
             }
             const auto row = firstRow(
@@ -544,12 +582,12 @@ DebugCapabilities MySqlRoutineDebugger::inspect(const CatalogNode &node,
                                            "performance_schema"};
     const bool eligible =
         !systemDatabases.contains(d.profile.database.toLower()) &&
-        node.kind == "procedure" && d.profile.driver == DatabaseKind::MySQL &&
+        isRoutineObject(node.kind) && d.profile.driver == DatabaseKind::MySQL &&
         !d.profile.database.trimmed().isEmpty() && !d.profile.readOnly &&
         !d.profile.http.enabled;
     capabilities.checks.push_back(
         {"测试库连接",
-         eligible ? "存储过程将复制到所选测试库。"
+         eligible ? "例程将复制到所选测试库。"
                   : "请选择可写的 MySQL 8.0+ 测试库直连或 SSH 连接。",
          {},
          eligible});
@@ -602,9 +640,8 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
     d.targetCancel = targetCancel;
     d.event = 0;
     try {
-        if (start.inContext || !start.definition.exists ||
-            start.definition.node.kind != "procedure")
-            fail("请选择已保存的 MySQL 存储过程进行直接副本调试。");
+        if (start.inContext || !start.definition.exists || !isRoutineObject(start.definition.node.kind))
+            fail("请选择已保存的 MySQL 例程进行测试副本调试。");
         const auto prefix = quote(d.profile.database) + ".";
         const auto unique =
             "nd_dbg_" + QUuid::createUuid().toString(QUuid::Id128);
@@ -652,15 +689,18 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
             args << name;
             setup << "SET " + name + "=" + valueSql(start.mysqlArguments.at(i));
         }
+        const bool function = d.plan.function;
+        if (function)
+            args << "@nd_dbg_return";
         const auto invocation = "CALL " + d.copy + "(" + args.join(",") + ")";
         std::promise<unsigned long long> connected;
         auto id = connected.get_future();
-        std::promise<QString> finished;
+        std::promise<Impl::Execution> finished;
         d.result = finished.get_future();
         auto targetProfile = d.profile;
         targetProfile.advanced.readTimeout = 0;
         d.target = std::thread([factory = d.factory, profile = targetProfile,
-                                serverUuid = d.serverUuid, setup, invocation,
+                                serverUuid = d.serverUuid, setup, invocation, function,
                                 targetCancel, connected = std::move(connected),
                                 finished = std::move(finished)]() mutable {
             bool announced = false;
@@ -680,12 +720,21 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                     run(*db, sql, targetCancel);
                 run(*db, "START TRANSACTION", targetCancel);
                 run(*db, invocation, targetCancel, {60, 256 * 1024, 4096});
+                QString output;
+                if (function) {
+                    const auto result = run(*db,"SELECT @nd_dbg_return",targetCancel,{1,8192,4096});
+                    const auto value = result.rows.value(0).value(0);
+                    output = "函数返回值 " + (value.isNull() ? QString("NULL") :
+                        value.userType() == QMetaType::QByteArray ?
+                            "0x" + QString::fromLatin1(value.toByteArray().toHex()) : value.toString());
+                    if (result.cellTruncated) output += "（已截断）";
+                }
                 run(*db, "ROLLBACK", targetCancel);
-                finished.set_value({});
+                finished.set_value({{},std::move(output)});
             } catch (const std::exception &e) {
                 if (!announced)
                     connected.set_exception(std::current_exception());
-                finished.set_value(QString::fromUtf8(e.what()));
+                finished.set_value({QString::fromUtf8(e.what()),{}});
             }
         });
         d.targetId = id.get();

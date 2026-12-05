@@ -230,15 +230,18 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
         const auto version = mysqlVersion(db.serverVersion());
         const bool modern = version >= QVersionNumber(8, 0);
         const bool encryption = version >= QVersionNumber(8, 0, 13);
+        const bool growth = version >= QVersionNumber(8, 0, 23);
         const QString table = modern ? "INNODB_TABLESPACES" : "INNODB_SYS_TABLESPACES";
         result = read(db, "SELECT NAME,SPACE,SPACE_TYPE,FILE_SIZE,ALLOCATED_SIZE" +
-            (encryption ? QString(",ENCRYPTION") : QString{}) + " FROM information_schema." + table +
-            " WHERE SPACE_TYPE='General'" + (one ? " AND NAME=?1" : "") + " ORDER BY NAME",
+            (encryption ? QString(",ENCRYPTION") : QString(",NULL")) +
+            (growth ? QString(",AUTOEXTEND_SIZE") : QString(",NULL")) + " FROM information_schema." + table +
+            " WHERE SPACE_TYPE='General'" + (one ? " AND BINARY NAME=?1" : "") + " ORDER BY NAME",
             cancel, args, limit);
         for (const auto& row : result.rows) {
             spaces.nodes << item(row[0].toString(), row[1].toString(), row[2].toString(), {
                 {"bytes", row[3]}, {"allocated", row[4]}, {"encryption", row.value(5)},
-                {"canRename", modern}, {"canEncrypt", encryption}
+                {"canRename", modern}, {"canEncrypt", encryption}, {"autoExtendBytes", row.value(6)},
+                {"maxAutoExtendMiB", growth ? (version == QVersionNumber(8, 0, 23) ? 64 : 4096) : 0}
             });
         }
     } else if (family == Family::MariaDb) {
@@ -503,11 +506,14 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         result << Action::Rename;
     if (node.tableProperties["canEncrypt"].toBool())
         result << Action::Encrypt << Action::Decrypt;
+    if (node.tableProperties["maxAutoExtendMiB"].toInt() > 0)
+        result << Action::SetAutoExtendSize;
     return result << Action::Drop;
 }
 
 QString tablespaceActionName(TablespaceAction action) {
     switch (action) {
+    case Action::SetAutoExtendSize: return "调整自动扩展步长";
     case Action::Create: return "新建表空间";
     case Action::Rename: return "重命名表空间";
     case Action::SetOwner: return "修改所有者";
@@ -644,6 +650,12 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             (request.comment.isEmpty() ? QString("NULL") : literal(request.comment, family));
     case Action::Drop:
     case Action::DropWithContents: return "DROP TABLESPACE " + name;
+    case Action::SetAutoExtendSize: {
+        const auto step = request.sizeMiB;
+        if (step < 0 || step > node.tableProperties.value("maxAutoExtendMiB").toInt() || step % 4)
+            fail("扩展步长须为 4 MiB 的倍数。填 0 使用服务器默认步长。");
+        return alter + " AUTOEXTEND_SIZE = " + (step == 0 ? QString("0") : QString::number(step) + 'M');
+    }
     case Action::Shrink: return alter + " SHRINK SPACE" + fileSize(" KEEP ");
     case Action::Online: return alter + " ONLINE";
     case Action::Offline: return alter + (family == Family::Dameng ? " OFFLINE" : " OFFLINE NORMAL");
@@ -736,6 +748,29 @@ QString readMariaDbTableTablespace(Database& db, const CatalogNode& node, const 
     return row.value(1).isNull() ? QString{} : node.database + '.' + node.object;
 }
 
+QString readMySqlTableTablespace(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+    const bool modern = mysqlVersion(db.serverVersion()) >= QVersionNumber(8, 0);
+    const QString tables = modern ? "INNODB_TABLES" : "INNODB_SYS_TABLES";
+    const QString storage = modern ? "INNODB_TABLESPACES" : "INNODB_SYS_TABLESPACES";
+    const auto result = read(db, "SELECT DISTINCT t.SPACE,s.NAME,s.SPACE_TYPE "
+        "FROM information_schema." + tables + " t LEFT JOIN information_schema." + storage + " s ON s.SPACE=t.SPACE "
+        "CROSS JOIN (SELECT CONCAT(CAST(CONVERT(? USING filename) AS BINARY),"
+        "'/',CAST(CONVERT(? USING filename) AS BINARY)) AS target) n "
+        "WHERE BINARY t.NAME=n.target OR (LEFT(BINARY t.NAME,LENGTH(n.target))=n.target "
+        "AND LOWER(SUBSTRING(t.NAME,LENGTH(n.target)+1,3))='#p#') "
+        "ORDER BY t.SPACE",
+        cancel, {node.database,node.object}, 250);
+    if (result.truncated || result.cellTruncated) fail("未能完整确认 MySQL 表所属表空间");
+    QStringList spaces;
+    for (const auto& row : result.rows) {
+        if (row[0].toULongLong() == 0) spaces << "innodb_system（系统表空间）";
+        else if (row[2].toString() == "Single") spaces << "独立表空间 · " + row[1].toString();
+        else if (!row[1].isNull()) spaces << row[1].toString();
+    }
+    spaces.removeDuplicates();
+    return spaces.join("，");
+}
+
 CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile& profile, const CatalogNode& baseline,
                                            const Cancellation& cancel) {
     CatalogObjectDetails result;
@@ -815,6 +850,9 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
             add("文件大小（字节）", fields["bytes"]);
             add("已分配（字节）", fields["allocated"]);
             add("加密", fields["encryption"]);
+            if (fields.value("maxAutoExtendMiB").toInt() > 0)
+                add("自动扩展步长", fields.value("autoExtendBytes").toLongLong() == 0
+                    ? QVariant("服务器默认") : QVariant(fields.value("autoExtendBytes").toString() + " 字节"));
         }
         QueryResult files;
         try {
@@ -1004,6 +1042,9 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         if (request.action == Action::SetFileLimit &&
             actionTarget.tableProperties.value("fileLimit") != node.tableProperties.value("fileLimit"))
             fail("表空间文件数量上限已变化，请刷新目录后重试。");
+        if (request.action == Action::SetAutoExtendSize &&
+            actionTarget.tableProperties.value("autoExtendBytes") != node.tableProperties.value("autoExtendBytes"))
+            fail("自动扩展步长已变化，请刷新目录后重试。");
         if (request.action == Action::ConfigureFileGrowth || request.action == Action::ResizeFile ||
             request.action == Action::RenameFile || request.action == Action::DropFile) {
             const auto files = storageFiles(*db, target, actionTarget, cancel);

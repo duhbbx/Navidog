@@ -1,5 +1,6 @@
 #pragma once
 #include "catalog.hpp"
+#include <optional>
 
 namespace navidog {
 // SQL compatibility is local to view operations; the connection keeps its
@@ -10,6 +11,9 @@ QString viewQualifiedName(const ConnectionProfile&, const CatalogNode&);
 // Doris / StarRocks use ALTER and preserve CREATE-only header options.
 QString viewAlterStatement(const ConnectionProfile&, const QString& definition, const QString& baseline);
 bool supportsMaterializedViewRefresh(DatabaseKind);
+bool mysqlHeatWaveAvailable(Database&, const Cancellation&);
+bool isMySqlMaterializedViewDefinition(const QString&);
+std::optional<bool> mysqlViewMaterialization(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode&);
 QString readClickHouseViewIdentity(Database&, const ConnectionProfile&,
                                               const CatalogNode&, const Cancellation&);

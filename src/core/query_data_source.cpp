@@ -5,6 +5,7 @@
 #include "navidog/sql.hpp"
 #include <QRegularExpression>
 #include <QSet>
+#include <QVersionNumber>
 
 namespace navidog {
 namespace {
@@ -193,10 +194,31 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return driver == DatabaseKind::MySQL || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver == DatabaseKind::MySQL) {
+        if (isSystemCatalogNode(driver, node) || node.database.isEmpty() || node.object.isEmpty())
+            return {};
+        const auto version = QVersionNumber::fromString(database.serverVersion());
+        if (version < QVersionNumber(5, 7)) return {};
+        const QString dictionary = version >= QVersionNumber(8, 0) ? "INNODB_TABLES" : "INNODB_SYS_TABLES";
+        const auto result = database.executeBound(
+            "SELECT @@server_uuid, i.TABLE_ID FROM information_schema." + dictionary + " i "
+            "JOIN information_schema.TABLES t ON BINARY t.TABLE_SCHEMA=? AND BINARY t.TABLE_NAME=? "
+            "WHERE t.TABLE_TYPE='BASE TABLE' AND t.ENGINE='InnoDB' "
+            "AND BINARY i.NAME=CONCAT(CAST(CONVERT(t.TABLE_SCHEMA USING filename) AS BINARY),"
+            "'/',CAST(CONVERT(t.TABLE_NAME USING filename) AS BINARY))",
+            {node.database, node.object}, {2,8192,1024}, cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated ||
+            result.cellTruncated || result.rows.size() != 1) return {};
+        const auto& row = result.rows.front();
+        bool valid = false;
+        const auto id = row.value(1).toULongLong(&valid);
+        const auto instance = row.value(0).toString();
+        return valid && id && !instance.isEmpty() ? instance + '/' + QString::number(id) : QString{};
+    }
     if (driver == DatabaseKind::Dameng) {
         if (isSystemCatalogNode(driver, node)) return {};
         const auto result = database.executeBound(
@@ -287,7 +309,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                                                const QueryResult* snapshot) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
-    const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 || supportsCachedQueryEditing(kind);
+    const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 ||
+        (supportsCachedQueryEditing(kind) && kind != K::MySQL);
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && kind != K::MySQL && kind != K::MariaDB && kind != K::TiDB &&
          kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
@@ -336,14 +359,25 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 return {};
             // SHOW CREATE sees the same temporary-table shadowing as the SELECT.
             const auto definition = database.execute("SHOW CREATE TABLE " + target, limits, cancel);
-            if (!definition.error.isEmpty() || definition.cancelled || definition.rows.size() != 1 ||
+            if (!definition.error.isEmpty() || definition.cancelled || definition.truncated ||
+                definition.cellTruncated || definition.rows.size() != 1 ||
                 definition.columns.value(1) != "Create Table")
                 return {};
             const auto& row = definition.rows.front();
             if (!row.value(1).toString().startsWith("CREATE TABLE ", Qt::CaseInsensitive) ||
                 row.value(0).toString().isEmpty())
                 return {};
-            return QueryDataSource{db, {}, row.value(0).toString(), relation->filter};
+            QueryDataSource source{db, {}, row.value(0).toString(), relation->filter};
+            if (supportsCachedQueryEditing(kind) && snapshot) {
+                // PROCESS may be withheld from otherwise editable tables. Keep the
+                // normal table data page available if the stronger check fails.
+                try {
+                    source.editableSnapshot = editSnapshot(database, profile, source, *snapshot, cancel);
+                } catch (const std::exception&) {
+                    if (cancel->load()) return {};
+                }
+            }
+            return source;
         }
         QueryResult match;
         if (kind == K::SQLServer) {

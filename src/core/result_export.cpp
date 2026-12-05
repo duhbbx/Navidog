@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
+#include <QtEndian>
 #include <cmath>
 #include <stdexcept>
 namespace navidog {
@@ -19,6 +20,37 @@ QString oracleString(QString value) {
     if (value.contains(QChar(0))) fail("Oracle SQL 文本含空字符，请使用 JSON 导出");
     value.replace("'", "''");
     return "'" + value + "'";
+}
+
+QString mysqlInsertValue(const QVariant& value, const QString& spelling, DatabaseKind kind) {
+    if (!value.isValid() || value.isNull()) return "NULL";
+    auto type = spelling.trimmed().toUpper().section('(', 0, 0).trimmed();
+    if (type.endsWith(" UNSIGNED")) type.chop(9);
+    static const QSet<QString> numeric{"TINYINT","SMALLINT","MEDIUMINT","INT","INTEGER","BIGINT",
+        "DECIMAL","NUMERIC","FLOAT","DOUBLE","REAL","YEAR"};
+    if (numeric.contains(type)) {
+        if (value.userType() == QMetaType::Double) return literal(value, kind);
+        const auto digits = value.toString();
+        static const QRegularExpression number(R"(^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$)");
+        if (!number.match(digits).hasMatch()) fail("数字缓存格式无法生成精确 SQL");
+        return digits;
+    }
+    if (type == "BIT" && value.userType() == QMetaType::QByteArray) {
+        const auto bytes = value.toByteArray();
+        if (bytes.isEmpty() || bytes.size() > 8) fail("BIT 缓存格式无效");
+        return "0x" + QString::fromLatin1(bytes.toHex());
+    }
+    if (type == "GEOMETRY") {
+        if (value.userType() != QMetaType::QByteArray) fail("空间数据需要完整的二进制缓存");
+        const auto bytes = value.toByteArray();
+        if (bytes.size() < 9 || bytes[4] != 1) fail("空间数据的 WKB 格式无效");
+        const auto srid = qFromLittleEndian<quint32>(bytes.constData());
+        const auto wkb = QString::fromLatin1(bytes.mid(4).toHex());
+        const auto order = srid != 0 && kind == DatabaseKind::MySQL
+            ? QString(" /*!80012 , 'axis-order=long-lat' */") : QString{};
+        return QString("ST_GeomFromWKB(X'%1', %2%3)").arg(wkb, QString::number(srid), order);
+    }
+    return literal(value, kind);
 }
 
 QString oracleLobText(const QString& text, bool national) {
@@ -139,8 +171,19 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
+        if (isMySqlFamily(kind) && result.cellTruncated)
+            fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
-        for (const auto& name : result.columns) columns << quoteIdentifier(name, kind);
+        QSet<QString> columnNames;
+        for (const auto& name : result.columns) {
+            if (isMySqlFamily(kind)) {
+                const auto folded = name.toCaseFolded();
+                if (name.isEmpty() || columnNames.contains(folded))
+                    fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
+                columnNames.insert(folded);
+            }
+            columns << quoteIdentifier(name, kind);
+        }
         if (header) {
             write("-- Navidog: cached result only; binary values preserved.\n");
             if (kind == DatabaseKind::Oracle)
@@ -174,9 +217,15 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             write(typedInsertRow(prefix, row, result.columnTypes, kind).toUtf8());
         } else {
             QStringList fields;
-            for (const auto& value : row)
-                fields << (format == ResultExportFormat::Sql ? literal(value, kind) :
-                           !value.isValid() || value.isNull() ? QString{} : csv(text(value)));
+            for (int column = 0; column < row.size(); ++column) {
+                const auto& value = row[column];
+                if (format == ResultExportFormat::Csv)
+                    fields << (!value.isValid() || value.isNull() ? QString{} : csv(text(value)));
+                else if (isMySqlFamily(kind))
+                    fields << mysqlInsertValue(value, result.columnTypes.value(column), kind);
+                else
+                    fields << literal(value, kind);
+            }
             if (format == ResultExportFormat::Csv) write((fields.join(',') + "\r\n").toUtf8());
             else write((prefix + fields.join(", ") + ");\n").toUtf8());
         }

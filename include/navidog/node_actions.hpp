@@ -110,7 +110,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (isRoutineObject(routineKind) && supportsSourceDesign(driver,routineKind)) {
         if (!isRoutineObject(kind)) return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
         QVector<A> actions{A::EditSource,A::CallSource};
-        if(debugCapabilities(driver).backend!=DebugBackend::None || (driver==DatabaseKind::MySQL && kind=="procedure"))actions<<A::DebugSource;
+        if(debugCapabilities(driver).backend!=DebugBackend::None || driver==DatabaseKind::MySQL)actions<<A::DebugSource;
         if(supportsObjectCompile(driver,kind))actions<<A::CompileObject;
         actions<<A::NewSource<<A::DropSource;
         if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;
@@ -128,7 +128,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
-        if (driver == DatabaseKind::ClickHouse) actions << A::EditSource;
+        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
         if (!materializedViewSettings(driver).isEmpty()) actions << A::EditMaterializedViewSettings;

@@ -7,6 +7,7 @@
 Navidog is a native database workbench built with C++ and Qt Widgets. Manage connections, edit and run SQL, inspect execution plans, and design relational schemas in one desktop app.
 
 [0.57.40 YashanDB object operations and JDBC debugging](docs/release-0.57.40.md)
+[0.57.41 MySQL object operations and HeatWave materialized views](docs/release-0.57.41.md)
 
 [0.57.38 OceanBase Oracle object operations and data editing](docs/release-0.57.38.md)
 

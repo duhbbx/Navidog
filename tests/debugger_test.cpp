@@ -1,5 +1,6 @@
 #include "navidog/debugger.hpp"
 #include "navidog/jdbc_routine_call.hpp"
+#include "navidog/sql/compiler/conversion.hpp"
 #include <QJsonDocument>
 #include <QFile>
 #include <QProcessEnvironment>
@@ -18,6 +19,24 @@ QueryResult rows(std::initializer_list<QVector<QVariant>> data) {
         r.rows << row;
     return r;
 }
+class MySqlDebugDatabase final : public Database {
+    QStringList& calls_;
+    std::mutex& mutex_;
+public:
+    MySqlDebugDatabase(QStringList& calls,std::mutex& mutex) : calls_(calls), mutex_(mutex) {}
+    QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+        std::lock_guard lock(mutex_);
+        calls_ << sql;
+        if (sql == "SELECT DATABASE(), @@server_uuid") return rows({{"debug_test","fixture-uuid"}});
+        if (sql == "SELECT CONNECTION_ID(), @@server_uuid") return rows({{101,"fixture-uuid"}});
+        if (sql.startsWith("SELECT event_id, point, payload")) return rows({{0,0,QByteArray{}}});
+        if (sql == "SELECT @nd_dbg_return") return rows({{"42.25"}});
+        return {};
+    }
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "8.4.7"; }
+};
+
 class YashanDebugDatabase final : public Database {
     QVector<JdbcDebugRequest>& calls_;
 public:
@@ -279,6 +298,58 @@ DebugStart attached() {
 class DebuggerTest : public QObject {
     Q_OBJECT
   private slots:
+    void mysqlFunctionTestCopyPreservesReturnAndCleansTemporaryObjects() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        profile.database = "debug_test";
+        QStringList calls;
+        std::mutex mutex;
+        DebugSession session(profile,[&](const auto&) { return std::make_unique<MySqlDebugDatabase>(calls,mutex); });
+        CatalogNode node;
+        node.kind = "function";
+        node.object = "computed";
+        node.database = "sample";
+        const auto cancel = cancellation();
+        QVERIFY(session.inspect(node,cancel,true).ready);
+        DebugStart start;
+        start.definition.exists = true;
+        start.definition.node = node;
+        start.definition.sql =
+            "CREATE FUNCTION computed(p INT) RETURNS DECIMAL(9,2) DETERMINISTIC\n"
+            "BEGIN\n"
+            "  IF p < 0 THEN\n"
+            "    RETURN 0;\n"
+            "  END IF;\n"
+            "  RETURN p + 0.25;\n"
+            "END";
+        start.mysqlArguments << 42;
+        const auto result = session.start(start,{}, {},cancel,cancellation());
+        QVERIFY2(result.state == DebugState::Finished,qPrintable(result.error));
+        QVERIFY(result.output.contains("42.25"));
+        const auto copies = calls.filter(QRegularExpression("^CREATE PROCEDURE .+_copy"));
+        QCOMPARE(copies.size(),1);
+        const auto& copy = copies.front();
+        QVERIFY(copy.contains("OUT `nd_dbg_ret0` DECIMAL(9,2)"));
+        QVERIFY(copy.contains("SET `nd_dbg_ret0` = 0; LEAVE `nd_dbg_end0`;"));
+        QVERIFY(copy.contains("SET `nd_dbg_ret0` = p + 0.25; LEAVE `nd_dbg_end0`;"));
+        QVERIFY(copy.contains("SIGNAL SQLSTATE '2F005'"));
+        auto controlFlow = copy;
+        // The local parser does not implement CONVERT(... USING ...) in the
+        // native variable capture. Check the body with capture calls removed.
+        controlFlow.remove(QRegularExpression("CALL `debug_test`\\.`nd_dbg_[a-f0-9]+_hook`\\([^;]+; "));
+        QVERIFY(controlFlow != copy);
+        const auto parsed = sql::compiler::compileRoutine(sql::compiler::Dialect::MySQL, controlFlow.toStdString());
+        const auto diagnostic = [&] {
+            if (parsed.diagnostics.empty()) return QString{};
+            const auto& issue = parsed.diagnostics.front();
+            return QString::fromStdString(issue.message) + " near " +
+                QString::fromUtf8(controlFlow.toUtf8().mid(issue.range.begin,100));
+        };
+        QVERIFY2(parsed.ok(),qPrintable(diagnostic()));
+        QCOMPARE(calls.filter(QRegularExpression("^DROP PROCEDURE IF EXISTS ")).size(),2);
+        QCOMPARE(calls.filter(QRegularExpression("^DROP TABLE IF EXISTS ")).size(),1);
+        QVERIFY(calls.contains("ROLLBACK"));
+    }
     void capabilityTiers() {
         QCOMPARE(debugCapabilities(DatabaseKind::MySQL).level,
                  DebugLevel::Assisted);

@@ -697,13 +697,17 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
         {NodeAction::GenerateTableData, TableAction::GenerateData, Icon::Automation}
     };
     QMenu* dataMenu = nullptr;
+    QToolButton* resultTools = nullptr;
     for (const auto& [available, task, icon] : dataTools) {
         const auto writes = navidog::tableActionWrites(task);
         if (!actions.contains(available) || !navidog::supportsTableAction(p.driver, task) ||
             (writes && (p.readOnly || p.http.enabled)))
             continue;
         if (!dataMenu) {
-            auto* toolsButton = button("数据工具", "dataTableTools", Icon::Settings);
+            auto* toolsButton = navidog::isMySqlFamily(driver_)
+                ? new navidog::ui::Button("数据工具", "dataTableTools", Icon::Settings, this)
+                : button("数据工具", "dataTableTools", Icon::Settings);
+            if (navidog::isMySqlFamily(driver_)) resultTools = toolsButton;
             dataMenu = navidog::ui::attachToolbarMenu(toolsButton);
             objectButtons_ << toolsButton;
         }
@@ -758,6 +762,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     columnJump_ = new navidog::ui::Button("跳转列", "dataResultColumnJump", Icon::Locate);
     nav->insertWidget(nav->count() - 1, columns_);
     nav->insertWidget(nav->count() - 1, columnJump_);
+    if (resultTools) nav->insertWidget(nav->count() - 1, resultTools);
     connect(columns_, &QToolButton::clicked, this, [this] { navidog::ui::editResultColumns(*grid); });
     connect(columnJump_, &QToolButton::clicked, this, [this] { navidog::ui::jumpToResultColumn(*grid); });
     transaction=new QLabel("修改暂存在当前页，点击提交后统一写入事务；失败时整批回滚。");transaction->setObjectName("dataTransactionStatus");transaction->setMargin(8);transaction->setWordWrap(true);layout->addWidget(transaction);
@@ -1237,7 +1242,9 @@ void DataPane::updateSortIndicator() {
 }
 
 void DataPane::exportData() {
-    const auto result = cachedRows();
+    auto result = navidog::isMySqlFamily(driver_) ? page.result : cachedRows();
+    if (navidog::isMySqlFamily(driver_))
+        result.truncated |= page.hasMore || page.request.offset > 0 || !history_.isEmpty();
     if (result.columns.isEmpty()) {
         emit statusChanged("请先加载数据再导出");
         return;

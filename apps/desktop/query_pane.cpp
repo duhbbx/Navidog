@@ -608,7 +608,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
         const bool sql = mode && mode->currentIndex() == 1;
         basic->setVisible(!sql);
         if (where) where->setVisible(sql);
-        note->setText(sql ? "仅匹配当前缓存。可用比较、NULL 和逻辑条件。" :
+        note->setText(sql ? "仅匹配当前缓存。可用比较、NULL 和逻辑条件，文本按区分大小写的二进制规则比较。" :
                             "仅筛选当前已缓存的行。文本比较忽略大小写。");
         if (sql) {
             apply->setEnabled(!where->toPlainText().trimmed().isEmpty());

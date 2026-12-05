@@ -986,7 +986,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
            ";";
   if (mysql(p))
     return "SHOW CREATE " +
-           QString(n.kind == "view"        ? "VIEW "
+           QString(isSourceRelation(n.kind)? "VIEW "
                    : n.kind == "function"  ? "FUNCTION "
                    : n.kind == "procedure" ? "PROCEDURE "
                    : n.kind == "trigger"   ? "TRIGGER "
@@ -1251,6 +1251,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       if(p.driver==DatabaseKind::SQLite || supportsRoutineDesign(p.driver,"function"))folder("functions", "函数");
       if(p.driver==DatabaseKind::SQLite)folder("triggers","触发器");
       if (mysql(p)) {
+        if (p.driver == DatabaseKind::MySQL && !isSystemCatalogNode(p.driver,n) &&
+            mysqlHeatWaveAvailable(db,cancel))
+          folder("materializedViews", "物化视图");
         if(supportsSourceDesign(p.driver,"procedure"))folder("procedures", "存储过程");
         if (supportsSourceDesign(p.driver,"trigger")) folder("triggers", "触发器");
       }
@@ -1313,8 +1316,11 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         out.nodes << child(n, tableObjectKindKey(type), o.name, false, detail);
       }
   } else if (n.kind == "function" || n.kind == "procedure") {
-    if (p.driver != DatabaseKind::Dameng)
+    if (p.driver != DatabaseKind::Dameng) {
       folder("parameters", "参数");
+      if (p.driver == DatabaseKind::MySQL)
+        out.nodes.back().tableProperties["routineType"] = n.kind.toUpper();
+    }
     auto note = child(n, "note", "局部变量需查看例程定义", false);
     note.detail = "数据库目录通常不记录例程内部局部变量。右键查看定义。";
     out.nodes << note;
@@ -1371,6 +1377,26 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         }
         out.nodes.push_back(std::move(table));
       }
+    } else if (p.driver == DatabaseKind::MySQL && (n.kind == "views" || n.kind == "materializedViews") &&
+               !isSystemCatalogNode(p.driver,n) && mysqlHeatWaveAvailable(db,cancel)) {
+      // MySQL stores HeatWave views as ordinary VIEW rows in INFORMATION_SCHEMA.
+      const auto views = db.execute("SELECT table_name FROM information_schema.views" + filter + " ORDER BY table_name",
+                                    {1000,1024 * 1024,1024},cancel);
+      if (!views.error.isEmpty()) throw std::runtime_error(views.error.toStdString());
+      out.truncated = views.truncated || views.cellTruncated;
+      const bool materialized = n.kind == "materializedViews";
+      for (const auto& row : views.rows) {
+        if (cancel->load()) break;
+        auto view = child(n,"view",row.value(0).toString(),true,"VIEW");
+        const auto storage = mysqlViewMaterialization(db,p,view,cancel);
+        if (!storage.has_value()) out.truncated |= materialized;
+        if (storage.value_or(false)) {
+          view.kind = "materializedView";
+          view.detail = "HeatWave";
+        }
+        if (materialized == (view.kind == "materializedView")) out.nodes.push_back(std::move(view));
+      }
+      out.cancelled = cancel->load() || views.cancelled;
     } else if (n.kind == "views")
       query("SELECT table_name, table_type FROM information_schema.tables" +
                 filter + " AND table_type = 'VIEW' ORDER BY table_name", "view");
@@ -1393,13 +1419,17 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                     : literal(n.kind == "functions" ? "FUNCTION" : "PROCEDURE")) +
                 " ORDER BY routine_name",
             n.kind == "functions" ? "function" : "procedure");
-    else if (n.kind == "parameters")
+    else if (n.kind == "parameters") {
+      const auto type = n.tableProperties.value("routineType").toString();
+      const auto routineType = p.driver == DatabaseKind::MySQL && (type == "FUNCTION" || type == "PROCEDURE")
+        ? " AND routine_type = " + literal(type) : QString{};
       query("SELECT COALESCE(parameter_name,'RETURN'), "
             "CONCAT(COALESCE(parameter_mode,'RETURN'), ' ', dtd_identifier) "
             "FROM information_schema.parameters WHERE specific_schema = " +
-                database + " AND specific_name = " + obj +
+                database + " AND specific_name = " + obj + routineType +
                 " ORDER BY ordinal_position",
             "parameter", false);
+    }
   } else if (usesNativePostgres(p.driver)) {
     if (n.kind == "materializedViews")
       query("SELECT matviewname, CASE WHEN ispopulated THEN '已填充' ELSE '未填充' END, c.oid::text, "

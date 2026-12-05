@@ -10,6 +10,7 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/query_data_source.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/view_design.hpp"
 #include <QBuffer>
 #include <QTest>
 
@@ -21,6 +22,51 @@ QueryResult mockRows(const QVector<QVector<QVariant>>& rows) {
     result.rows = rows;
     return result;
 }
+
+class MySqlCatalog final : public Database {
+public:
+    bool canReadIdentity = true, temporary = false, heatWave = true;
+    quint64 id = 42;
+    QString version = "9.5.0";
+
+    QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+        if (sql.startsWith("SHOW GLOBAL STATUS")) return mockRows({{"rapid_plugin_bootstrapped",heatWave ? "YES" : "NO"}});
+        if (sql == "SELECT DATABASE()") return mockRows({{"sample"}});
+        if (sql.startsWith("SHOW CREATE TABLE ")) {
+            auto result = mockRows({{"items",temporary ? "CREATE TEMPORARY TABLE items (id INT PRIMARY KEY)" :
+                "CREATE TABLE items (id INT PRIMARY KEY) ENGINE=InnoDB"}});
+            result.columns = {"Table","Create Table"};
+            return result;
+        }
+        if (sql.startsWith("SELECT column_name,column_type"))
+            return mockRows({{"id","int","NO",QVariant{},"PRI","","","",QVariant{}}});
+        if (sql.contains("FROM information_schema.views")) return mockRows({{"normal_view"},{"snapshot_view"}});
+        if (sql.startsWith("SHOW CREATE VIEW ")) {
+            const bool materialized = sql.contains("snapshot_view");
+            auto result = mockRows({{materialized ? "snapshot_view" : "normal_view", materialized
+                ? "CREATE ALGORITHM=UNDEFINED MATERIALIZED /*(BY ENGINE=RAPID)*/ DEFINER=`name`@`%` SQL SECURITY DEFINER VIEW `snapshot_view` AS SELECT id FROM items"
+                : "CREATE ALGORITHM=UNDEFINED DEFINER=`materialized`@`%` VIEW `normal_view` AS SELECT id FROM items"}});
+            result.columns = {"View","Create View"};
+            return result;
+        }
+        throw std::runtime_error("Unexpected SQL in offline MySQL catalog fixture");
+    }
+    QueryResult executeBound(const QString& sql, const QVector<QVariant>& args, QueryLimits,
+                             const Cancellation&) override {
+        if (args != QVector<QVariant>{"sample","items"})
+            throw std::runtime_error("MySQL fixture lookup escaped its scope");
+        if (sql.startsWith("SELECT @@server_uuid, i.TABLE_ID")) {
+            if (!canReadIdentity) throw std::runtime_error("PROCESS denied");
+            if (sql.contains("INNODB_SYS_TABLES") != version.startsWith("5.7"))
+                throw std::runtime_error("Incorrect dictionary for the server version");
+            return mockRows({{"fixture-server",id}});
+        }
+        if (sql.startsWith("SELECT DISTINCT t.SPACE")) return mockRows({{0,"innodb_system","System"},{7,"data","General"}});
+        throw std::runtime_error("Unexpected MySQL bound SQL in offline fixture");
+    }
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return version; }
+};
 
 class OracleSchemaCatalog : public Database {
 public:
@@ -160,6 +206,111 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void mysqlCachedRowsRetainNativeValuesAndUseOfflineWhere() {
+        QueryResult result;
+        result.columns = {"Amount","Note Text","raw","flags","coordinate"};
+        result.columnTypes = {"BIGINT UNSIGNED","VARCHAR","LONGBLOB","BIT(8)","GEOMETRY"};
+        result.rows = {
+            {QString("18446744073709551614"),QString(""),QByteArray::fromHex("ff00"),QByteArray(1,'\0'),QVariant{}},
+            {QString("18446744073709551615"),QString("second"),QVariant{},QByteArray(1,'\x80'),
+             QByteArray::fromHex("000000000101000000000000000000f03f0000000000000040")},
+            {QString("1"),QVariant{},QVariant{},QVariant{},QVariant{}}
+        };
+        const auto cancel = cancellation();
+        QCOMPARE(filterCachedResult(result,DatabaseKind::MySQL,
+            "WHERE amount = 18446744073709551615 OR `note text` = ''",cancel),(QVector<int>{0,1}));
+        QCOMPARE(filterCachedResult(result,DatabaseKind::MySQL,
+            "`Note Text` IS NULL",cancel),(QVector<int>{2}));
+        const auto sql = exportResult(result, ResultExportFormat::Sql, DatabaseKind::MySQL, "snapshot");
+        QVERIFY(sql.contains("18446744073709551614, CONVERT(X'' USING utf8mb4), X'ff00', 0x00"));
+        QVERIFY(sql.contains("18446744073709551615, CONVERT(X'7365636f6e64' USING utf8mb4), NULL, 0x80"));
+        QVERIFY(sql.contains("ST_GeomFromWKB(X'0101000000000000000000f03f0000000000000040', 0)"));
+        result.cellTruncated = true;
+        QVERIFY_EXCEPTION_THROWN(exportResult(result, ResultExportFormat::Sql,
+            DatabaseKind::MySQL, "snapshot"), std::runtime_error);
+    }
+    void mysqlEditableResultChecksTheOriginalSourceAndDictionary() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        profile.database = "sample";
+        MySqlCatalog db;
+        QueryResult snapshot;
+        snapshot.columns = {"id"};
+        snapshot.rows = {{1}};
+        const auto cancel = cancellation();
+        const auto source = queryDataSource(db,profile,"SELECT * FROM `items` WHERE id=1",cancel,&snapshot);
+        QVERIFY(source && source->editableSnapshot);
+        const auto node = source->editableSnapshot->table.node;
+        QCOMPARE(node.tableProperties.value("queryEditIdentity").toString(), QString("fixture-server/42"));
+        db.version = "5.7.44";
+        db.id = 45;
+        QCOMPARE(queryEditTableIdentity(db,node,cancel,profile.driver), QString("fixture-server/45"));
+        QCOMPARE(readMySqlTableTablespace(db,node,cancel), QString("innodb_system（系统表空间），data"));
+        db.canReadIdentity = false;
+        const auto fallback = queryDataSource(db,profile,"SELECT * FROM `items`",cancel,&snapshot);
+        QVERIFY(fallback && !fallback->editableSnapshot);
+        db.temporary = true;
+        QVERIFY(!queryDataSource(db,profile,"SELECT * FROM `items`",cancel,&snapshot));
+    }
+    void mysqlHeatWaveMaterializedViewsKeepTheirOwnCatalogAndNativeSyntax() {
+        MySqlCatalog db;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        profile.database = "sample";
+        const auto cancel = cancellation();
+        CatalogNode scope;
+        scope.database = "sample";
+        scope.kind = "materializedViews";
+        const auto catalog = loadCatalog(db,profile,scope,cancel);
+        QCOMPARE(catalog.nodes.size(),1);
+        const auto materialized = catalog.nodes.front();
+        QCOMPARE(materialized.object,QString("snapshot_view"));
+        QCOMPARE(materialized.kind,QString("materializedView"));
+        QVERIFY(readSourceDefinition(db,profile,materialized,cancel).exists);
+        QCOMPARE(sourceDropSql(profile,materialized),QString("DROP VIEW `sample`.`snapshot_view`"));
+        QCOMPARE(materializedViewRefreshSql(profile,materialized),
+                 QString("SELECT COUNT(*) FROM `sample`.`snapshot_view`"));
+        scope.kind = "views";
+        QCOMPARE(loadCatalog(db,profile,scope,cancel).nodes.front().object,QString("normal_view"));
+        db.heatWave = false;
+        QVERIFY(!mysqlHeatWaveAvailable(db,cancel));
+    }
+    void mysqlTablespaceGrowthAndRoutineCallPlans() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        CatalogNode space;
+        space.kind = "tablespace";
+        space.object = "tenant storage";
+        space.tableProperties["maxAutoExtendMiB"] = 64;
+        TablespaceRequest request;
+        request.action = TablespaceAction::SetAutoExtendSize;
+        request.sizeMiB = 12;
+        QCOMPARE(tablespaceSql(profile,space,request),
+                 QString("ALTER TABLESPACE `tenant storage` AUTOEXTEND_SIZE = 12M"));
+        request.sizeMiB = 0;
+        QVERIFY(tablespaceSql(profile,space,request).endsWith("= 0"));
+        request.sizeMiB = 68;
+        QVERIFY_EXCEPTION_THROWN(tablespaceSql(profile,space,request),std::runtime_error);
+        SourceDefinition definition;
+        definition.exists = true;
+        definition.node.kind = "procedure";
+        definition.node.database = "sample";
+        definition.node.object = "monthly";
+        for (const auto& [name, detail] : QList<QPair<QString,QString>>{
+                {"period","IN VARCHAR(20)"}, {"amount","INOUT DECIMAL(38,2)"}, {"code","OUT BIGINT"}}) {
+            CatalogNode param;
+            param.name = name;
+            param.detail = detail;
+            definition.parameters << param;
+        }
+        using Mode = JdbcRoutineArgumentMode;
+        const auto sql = mysqlRoutineCallSql(definition,
+            {{0,{Mode::Value,"example 'text'"}},{1,{Mode::Value,"9007199254740993.01"}}});
+        QVERIFY(sql.contains("CALL `sample`.`monthly`(@navidog_arg_1, @navidog_arg_2, @navidog_arg_3)"));
+        QVERIFY(sql.contains("SELECT @navidog_arg_2 AS `amount`, @navidog_arg_3 AS `code`"));
+        QVERIFY(!sql.contains("9007199254740993.01"));
+        QVERIFY_EXCEPTION_THROWN(mysqlRoutineCallSql(definition,{{1,{Mode::Value,"1 OR 1=1"}}}),std::runtime_error);
+    }
     void oracleQueryEditUsesTheOriginalSnapshotAndStableIdentity() {
         OracleQuerySourceCatalog catalog;
         ConnectionProfile profile;

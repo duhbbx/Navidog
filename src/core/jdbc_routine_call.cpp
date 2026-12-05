@@ -2,6 +2,7 @@
 #include "navidog/package_members.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/sql.hpp"
+#include "navidog/database_tools.hpp"
 
 #include <QRegularExpression>
 #include <algorithm>
@@ -71,11 +72,69 @@ QVariant valueFor(const QString& text, int type) {
 }
 
 QString identifier(const QString& name, DatabaseKind kind = driver) {
-    const int length = kind == DatabaseKind::YashanDb ? 64 : 128;
-    if (name.trimmed().isEmpty() || name.toUtf8().size() > length || name.contains(QChar::Null) ||
+    const int length = kind == DatabaseKind::YashanDb || kind == DatabaseKind::MySQL ? 64 : 128;
+    const auto size = kind == DatabaseKind::MySQL ? name.size() : name.toUtf8().size();
+    if (name.trimmed().isEmpty() || size > length || name.contains(QChar::Null) ||
         name.contains('\n') || name.contains('\r'))
         fail("例程或参数名称无效。");
     return quoteIdentifier(name, kind);
+}
+
+struct MySqlCall {
+    QVector<QVariant> values;
+    QStringList setup;
+    QString invoke, readOutputs;
+};
+
+MySqlCall mysqlCall(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& arguments) {
+    constexpr auto kind = DatabaseKind::MySQL;
+    const auto& node = definition.node;
+    const bool function = node.kind == "function";
+    if (!definition.exists || (!function && node.kind != "procedure") ||
+        isSystemCatalogNode(kind,node) || definition.parameters.size() > 256)
+        fail("请选择已读取完整签名的用户函数或存储过程。");
+    const auto target = identifier(node.database,kind) + "." + identifier(node.object,kind);
+    MySqlCall call;
+    QStringList variables, outputs;
+    bool hasReturn = false;
+    qint64 bytes = 0;
+    for (int i = 0; i < definition.parameters.size(); ++i) {
+        const auto& parameter = definition.parameters[i];
+        const auto mode = argumentType(parameter);
+        if (mode.returned) {
+            if (!function || hasReturn) fail("函数返回参数有歧义。");
+            hasReturn = true;
+            continue;
+        }
+        if (function && mode.output) fail("MySQL 函数只支持输入参数。");
+        const auto input = arguments.value(i);
+        if (input.mode == JdbcRoutineArgumentMode::Default)
+            fail("MySQL 例程调用需要为每个输入参数指定值或 NULL。");
+        const auto variable = "@navidog_arg_" + QString::number(i + 1);
+        variables << variable;
+        call.setup << "SET " + variable + " = ?";
+        QVariant value;
+        if (mode.input && input.mode == JdbcRoutineArgumentMode::Value) {
+            const auto type = mode.type.toUpper().section('(',0,0).section(' ',0,0);
+            if (type == "GEOMETRY" || type == "POINT" || type == "LINESTRING" || type == "POLYGON" ||
+                type.startsWith("MULTI") || type == "GEOMETRYCOLLECTION")
+                fail("空间参数请在 SQL 编辑器中使用空间构造函数。");
+            const bool binary = type == "BINARY" || type == "VARBINARY" || type.endsWith("BLOB");
+            const bool numeric = type == "DECIMAL" || type == "NUMERIC" || type == "DEC" ||
+                type == "FLOAT" || type == "DOUBLE" || type == "REAL" || type.endsWith("INT") ||
+                type == "INTEGER" || type == "BIT" || type == "YEAR";
+            value = valueFor(input.text, binary ? -3 : numeric ? 3 : 12);
+            bytes += input.text.toUtf8().size();
+            if (bytes > 4 * 1024 * 1024) fail("调用参数总计不能超过 4 MiB。");
+        }
+        call.values << value;
+        if (mode.output) outputs << variable + " AS " + identifier(parameter.name,kind);
+    }
+    if (function != hasReturn) fail("函数缺少返回类型，请重新读取签名。");
+    call.invoke = (function ? QString("SELECT ") : QString("CALL ")) + target + "(" + variables.join(", ") + ")" +
+        (function ? QString(" AS `result`") : QString{});
+    if (!outputs.isEmpty()) call.readOutputs = "SELECT " + outputs.join(", ");
+    return call;
 }
 }
 
@@ -202,5 +261,49 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
             fail("例程参数已变化，请重新读取后调用。");
     }
     return db->executeJdbcCall(call.sql, call.parameters, {5000,16 * 1024 * 1024,1024 * 1024}, cancel);
+}
+
+bool supportsNativeMySqlRoutineCall(DatabaseKind kind) {
+    return kind == DatabaseKind::MySQL;
+}
+
+QString mysqlRoutineCallSql(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& args) {
+    const auto call = mysqlCall(definition,args);
+    auto statements = call.setup;
+    statements << call.invoke;
+    if (!call.readOutputs.isEmpty()) statements << call.readOutputs;
+    return statements.join(";\n") + ";";
+}
+
+QueryResult executeMySqlRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
+                               const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
+    if (!supportsNativeMySqlRoutineCall(profile.driver) || profile.readOnly || profile.http.enabled)
+        fail("调用例程需要可写的 MySQL 直连或 SSH 连接。");
+    const auto call = mysqlCall(definition,args);
+    auto target = scopeDatabase(profile,definition.node);
+    target.advanced.initialSql.clear();
+    const auto db = connectDatabase(target);
+    const auto current = readSourceDefinition(*db,target,definition.node,cancel);
+    if (!current.exists || current.sql != definition.sql || current.sqlMode != definition.sqlMode ||
+        current.parameters.size() != definition.parameters.size())
+        fail("例程定义已变化，请重新读取后调用。");
+    for (int i = 0; i < current.parameters.size(); ++i) {
+        if (current.parameters[i].name != definition.parameters[i].name ||
+            current.parameters[i].detail != definition.parameters[i].detail)
+            fail("例程参数已变化，请重新读取后调用。");
+    }
+    for (int i = 0; i < call.setup.size(); ++i) {
+        const auto result = db->executeBound(call.setup[i], {call.values[i]}, {1,8192,1024}, cancel);
+        if (result.cancelled || cancel->load() || !result.error.isEmpty()) return result;
+    }
+    constexpr QueryLimits limits{5000, 15 * 1024 * 1024, 1024 * 1024};
+    auto result = db->execute(call.invoke, limits, cancel);
+    if (!result.cancelled && !cancel->load() && result.error.isEmpty() && !call.readOutputs.isEmpty()) {
+        auto outputs = db->execute(call.readOutputs, {1,1024 * 1024,1024 * 1024}, cancel);
+        if (!outputs.error.isEmpty()) result.error = "例程已执行，读取输出参数失败：" + outputs.error;
+        else if (outputs.cancelled) result.cancelled = true;
+        else result.moreResults << std::move(outputs);
+    }
+    return result;
 }
 }

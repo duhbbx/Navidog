@@ -20,19 +20,21 @@ constexpr auto cacheSchema = "result";
 
 enum class CachedType { RowId, Number, Text, LobText, Boolean, Opaque };
 
-CachedType oracleType(const QString& spelling) {
+CachedType cachedType(const QString& spelling, bool mysql) {
     const auto type = spelling.trimmed().toUpper();
-    const auto base = type.section('(', 0, 0).trimmed();
+    auto base = type.section('(', 0, 0).trimmed();
+    if (mysql && base.endsWith(" UNSIGNED")) base.chop(9);
     static const QSet<QString> numericTypes{"NUMBER", "NUMERIC", "DECIMAL", "DEC", "TINYINT",
-        "SMALLINT", "INT", "INTEGER", "BIGINT", "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT",
+        "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT",
         "BINARY_FLOAT", "BINARY_DOUBLE"};
-    if (numericTypes.contains(base))
+    if (numericTypes.contains(base) || (mysql && base == "YEAR"))
         return CachedType::Number;
-    if (type == "BOOLEAN" || type == "BIT") return CachedType::Boolean;
+    if (type == "BOOLEAN" || (!mysql && type == "BIT")) return CachedType::Boolean;
     if (type == "CLOB" || type == "NCLOB" || type == "TEXT") return CachedType::LobText;
     if (type == "BLOB" || type == "IMAGE" || base == "BINARY" || base == "VARBINARY" ||
         type.startsWith("RAW") || type == "LONG RAW" || type == "BFILE" ||
-        type.startsWith("ORACLE TYPE") || type == "VECTOR" || type == "REF CURSOR")
+        type.startsWith("ORACLE TYPE") || type == "VECTOR" || type == "REF CURSOR" ||
+        (mysql && (base == "BIT" || base.endsWith("BLOB") || base == "GEOMETRY" || base.startsWith("TYPE "))))
         return CachedType::Opaque;
     return CachedType::Text;
 }
@@ -41,10 +43,12 @@ class CachedCursor final : public Local::RelationCursor {
     const QueryResult& result_;
     const QVector<CachedType>& types_;
     const std::vector<std::size_t>& columns_;
+    bool emptyStringIsNull_;
     int row_ = 0;
 public:
-    CachedCursor(const QueryResult& result, const QVector<CachedType>& types, const std::vector<std::size_t>& columns)
-        : result_(result), types_(types), columns_(columns) {}
+    CachedCursor(const QueryResult& result, const QVector<CachedType>& types,
+                 const std::vector<std::size_t>& columns, bool emptyStringIsNull)
+        : result_(result), types_(types), columns_(columns), emptyStringIsNull_(emptyStringIsNull) {}
 
     std::optional<Local::LocalRow> next() override {
         if (row_ == result_.rows.size()) return std::nullopt;
@@ -75,7 +79,7 @@ public:
                 if (normalized != "TRUE" && normalized != "FALSE" && normalized != "1" && normalized != "0")
                     throw Local::RelationScanError{Compiler::DiagnosticCode::InvalidQueryShape, "缓存中出现未知的 BOOLEAN 表示"};
                 row.emplace_back(normalized == "TRUE" || normalized == "1");
-            } else if (type == CachedType::Text && text.isEmpty()) {
+            } else if (type == CachedType::Text && emptyStringIsNull_ && text.isEmpty()) {
                 // Oracle treats a zero-length character string as NULL.
                 row.emplace_back(std::monostate{});
             } else {
@@ -90,43 +94,61 @@ public:
 class CachedRelation final : public Local::RelationProvider {
     const QueryResult& result_;
     const QVector<CachedType>& types_;
+    bool emptyStringIsNull_;
 public:
-    CachedRelation(const QueryResult& result, const QVector<CachedType>& types) : result_(result), types_(types) {}
+    CachedRelation(const QueryResult& result, const QVector<CachedType>& types, bool emptyStringIsNull)
+        : result_(result), types_(types), emptyStringIsNull_(emptyStringIsNull) {}
 
     std::unique_ptr<Local::RelationCursor> open(const Local::RelationScanRequest& request) override {
         if (request.table.database != cacheDatabase || request.table.schema != cacheSchema || request.table.name != relation)
             return {};
-        return std::make_unique<CachedCursor>(result_, types_, request.columns);
+        return std::make_unique<CachedCursor>(result_, types_, request.columns, emptyStringIsNull_);
     }
 };
 
-QString localOraclePredicate(const QString& expression, const QHash<QString,QString>& names) {
+QString localPredicate(const QString& expression, const QHash<QString,QString>& names, bool mysql) {
     static const QSet<QString> operators{"AND", "OR", "NOT", "IS", "NULL", "IN", "BETWEEN", "LIKE", "ESCAPE", "TRUE", "FALSE",
         "CASE", "WHEN", "THEN", "ELSE", "END", "CAST", "AS", "DISTINCT", "FROM"};
     auto bytes = expression.toUtf8();
-    const auto lexed = sql::lex(bytes.toStdString(), sql::Dialect::Oracle);
+    const auto lexed = sql::lex(bytes.toStdString(), mysql ? sql::Dialect::MySQL : sql::Dialect::Oracle);
     for (auto token = lexed.tokens.crbegin(); token != lexed.tokens.crend(); ++token) {
         const auto part = bytes.mid(token->begin, token->end - token->begin);
-        if (token->kind == sql::TokenKind::String && part == "''") {
+        if (mysql && token->kind == sql::TokenKind::Symbol &&
+            (part == "||" || part == "&&" || part == "|"))
+            fail("离线 WHERE 请使用 AND 或 OR");
+        if (!mysql && token->kind == sql::TokenKind::String && part == "''") {
             bytes.replace(token->begin, token->end - token->begin, "NULL");
+        } else if (mysql && part.startsWith('"')) {
+            fail("离线 WHERE 中请用反引号引用列名，用单引号引用字符串");
+        } else if (mysql && token->kind == sql::TokenKind::Identifier && part.startsWith('`')) {
+            auto name = QString::fromUtf8(part.mid(1, part.size() - 2));
+            name.replace("``", "`");
+            const auto spelling = names.constFind(name.toUpper());
+            if (spelling != names.cend() && !spelling->isEmpty()) name = *spelling;
+            bytes.replace(token->begin, token->end - token->begin, quoteIdentifier(name, DatabaseKind::PostgreSQL).toUtf8());
         } else if (token->kind == sql::TokenKind::Word) {
             const auto word = QString::fromUtf8(part).toUpper();
             const auto spelling = names.constFind(word);
-            if (spelling != names.cend() && !operators.contains(word))
+            if (spelling != names.cend() && !operators.contains(word)) {
+                if (spelling->isEmpty()) fail("列名有歧义，请使用结果中的完整列名");
                 bytes.replace(token->begin, token->end - token->begin, quoteIdentifier(*spelling, DatabaseKind::PostgreSQL).toUtf8());
+            }
         }
     }
     return QString::fromUtf8(bytes);
 }
 }
 
-bool supportsCachedSqlWhere(DatabaseKind driver) { return usesOracleSql(driver) || usesSchemaOnlyJdbc(driver); }
+bool supportsCachedSqlWhere(DatabaseKind driver) {
+    return isMySqlFamily(driver) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+}
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
                                const Cancellation& cancel) {
     if (!supportsCachedSqlWhere(driver) || result.columns.isEmpty()) fail("此结果无法使用离线 WHERE 筛选");
     if (result.cellTruncated) fail("结果中有截断的单元格，请重新读取完整字段后筛选");
     if (result.rows.size() > 50000) fail("离线 WHERE 最多筛选 50,000 个缓存行");
+    const bool mysql = isMySqlFamily(driver);
     const auto expression = dataWhereExpression(driver, where);
     const auto dialectType = [](Compiler::Dialect dialect, const char* type) {
         const auto parsed = Compiler::catalogTypeFromText(dialect, type);
@@ -148,14 +170,16 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     QSet<QString> aliases;
     QHash<QString,QString> identifiers;
     for (int i = 0; i < result.columns.size(); ++i) {
-        const auto type = oracleType(result.columnTypes.value(i));
+        const auto type = cachedType(result.columnTypes.value(i), mysql);
         auto name = result.columns.at(i);
         if (aliases.contains(name) || name.isEmpty()) {
             name = "COLUMN_" + QString::number(i + 1);
             while (aliases.contains(name) || result.columns.contains(name)) name += '_';
         }
         aliases.insert(name);
-        if (name == name.toUpper()) identifiers.insert(name, name);
+        const auto folded = name.toUpper();
+        if (mysql && identifiers.contains(folded)) identifiers[folded].clear();
+        else if (mysql || name == folded) identifiers.insert(folded, name);
         types << type;
         const auto valueType = type == CachedType::Number ? Compiler::ValueType::Decimal :
             type == CachedType::Boolean ? Compiler::ValueType::Boolean : Compiler::ValueType::String;
@@ -166,7 +190,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     catalog.tables.push_back(std::move(table));
     const auto quote = [](const QString& name) { return quoteIdentifier(name, DatabaseKind::PostgreSQL); };
     const auto statement = "SELECT " + quote(rowId) + " FROM " + quote(relation) + " WHERE (" +
-        localOraclePredicate(expression, identifiers) + ')';
+        localPredicate(expression, identifiers, mysql) + ')';
     const auto query = Compiler::compile(localDialect, statement.toStdString(), {}, &catalog,
         {cacheDatabase, cacheSchema, localDialect});
     if (!query->ok())
@@ -176,7 +200,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     limits.maxTimeMs = 1500;
     limits.shouldStop = [&] { return cancel->load(); };
     limits.binaryTextComparison = true;
-    CachedRelation provider(result, types);
+    CachedRelation provider(result, types, !mysql);
     const auto filtered = Local::interpretWithRelations(query->model, provider, limits);
     if (!filtered.ok()) fail(QString::fromStdString(filtered.diagnostics.front().message));
     QVector<int> rows;

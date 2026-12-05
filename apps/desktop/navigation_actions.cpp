@@ -596,6 +596,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       objects->setEnabled(idle && sourceWritable);
       for (const auto& object : {QString("view"), QString("materializedView"), QString("function"), QString("procedure"), QString("trigger"), QString("sequence")}) {
         if (!navidog::supportsSourceDesign(driver, object)) continue;
+        if (driver == navidog::DatabaseKind::MySQL && object == "materializedView") continue;
         if(object=="sequence" && profile!=profiles_.cend() && !navidog::supportsSequences(*profile))continue;
         auto target = node;
         target.kind = object;
@@ -695,8 +696,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextObjectProperties");
       break;
     case A::DebugSource:
-    case A::CallSource:
-      added = menu.addAction(action==A::DebugSource?"调试例程":"生成调用 SQL", this, [this, item, action] {
+    case A::CallSource: {
+      const bool directCall = driver == navidog::DatabaseKind::MySQL || navidog::usesSchemaOnlyJdbc(driver);
+      added = menu.addAction(action==A::DebugSource ? "调试例程" :
+          directCall ? "调用例程" : "生成调用 SQL",
+          this, [this, item, action] {
         openSource(item, true);
         auto *p = dynamic_cast<SourcePane *>(tabs_->currentWidget());
         if (!p)
@@ -720,7 +724,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
               });
         }
       });
+      added->setEnabled(idle && (action == A::DebugSource || !directCall || sourceWritable));
       break;
+    }
     case A::Definition:
       added = menu.addAction("查看定义 / 结构", this,
                              [this, item] { openObject(item, true); });

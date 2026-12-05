@@ -7,6 +7,7 @@
 #include "extended_catalog.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "navidog/query_context.hpp"
+#include "navidog/view_design.hpp"
 #include "metadata_relation_proofs.hpp"
 #include "postgres_type_metadata.hpp"
 #include "sqlserver_type_metadata.hpp"
@@ -485,12 +486,21 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   QHash<QString, int> routineIds;
   auto tableRows = query(tables, 20000);
   out.tablesComplete = !tableRows.truncated && !tableRows.cellTruncated;
+  const bool heatWave = p.driver == DatabaseKind::MySQL && mysqlHeatWaveAvailable(db,cancel);
   for (const auto &row : tableRows.rows) {
     MetadataObject o;
     o.schema = row[0].toString();
     o.name = row[1].toString();
     o.kind = row[2].toString();
     o.database = p.database;
+    if (heatWave && o.kind == "view" && !cancel->load() && elapsed.elapsed() < 5000) {
+      CatalogNode view;
+      view.kind = "view";
+      view.database = o.database;
+      view.object = o.name;
+      if (mysqlViewMaterialization(db,p,view,cancel).value_or(false))
+        o.kind = "materializedView";
+    }
     o.key = metadataObjectFingerprint(o.kind, o.schema, o.name);
     if (usesNativePostgres(p.driver) && o.kind == "table" && row.size() >= 6) {
       o.noDescendantsKnown = row[4].toInt() == 1;

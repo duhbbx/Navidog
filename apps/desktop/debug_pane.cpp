@@ -536,7 +536,7 @@ void DebugPane::activate(const navidog::ConnectionProfile &profile,
 }
 bool DebugPane::supportsMySqlTestCopy() const {
     return profile_.driver == navidog::DatabaseKind::MySQL &&
-           definition_.node.kind == "procedure" && definition_.exists;
+           navidog::isRoutineObject(definition_.node.kind) && definition_.exists;
 }
 void DebugPane::activateMySqlTestCopy(navidog::ConnectionProfile profile) {
     if (active() || !supportsMySqlTestCopy() ||
@@ -857,7 +857,7 @@ void DebugPane::startMySqlTestCopy() {
     target->setTextFormat(Qt::PlainText);
     layout->addWidget(target);
     auto *help = new QLabel(
-        "在测试库创建临时调试对象。输入参数按过程类型转换，勾选 NULL "
+        "在测试库创建临时调试对象。输入参数按例程类型转换，勾选 NULL "
         "可传入空值。结束时回滚未提交事务并删除调试对象。");
     help->setWordWrap(true);
     layout->addWidget(help);
@@ -865,6 +865,7 @@ void DebugPane::startMySqlTestCopy() {
     params->setHorizontalHeaderLabels(
         {"参数", "类型 / 模式", "输入值", "NULL"});
     for (const auto &parameter : definition_.parameters) {
+        if (parameter.detail.startsWith("RETURN ")) continue;
         auto *value = new QStandardItem;
         auto *null = cell({});
         null->setCheckable(true);

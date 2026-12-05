@@ -2,6 +2,7 @@
 #include "navidog/database_tools.hpp"
 #include "navidog/table_design.hpp"
 #include "mysql_server_error.hpp"
+#include <QVersionNumber>
 
 namespace navidog {
 namespace {
@@ -28,6 +29,10 @@ QueryResult read(Database& db, const QString& sql, const QVector<QVariant>& valu
 InnoDbTransportState state(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                             const Cancellation& cancel) {
     const bool maria = profile.driver == DatabaseKind::MariaDB;
+    const auto version = QVersionNumber::fromString(db.serverVersion());
+    const bool legacy = !maria && version < QVersionNumber(8, 0);
+    if (legacy && version < QVersionNumber(5, 7))
+        fail("独立表空间管理需要 MySQL 5.7 或更高版本。");
     const auto table = tableQualifiedName(profile,node);
     const QVector<QVariant> target{node.database,node.object};
     InnoDbTransportState result;
@@ -56,10 +61,17 @@ InnoDbTransportState state(Database& db, const ConnectionProfile& profile, const
           "LEFT JOIN INFORMATION_SCHEMA.INNODB_SYS_TABLESPACES s ON s.SPACE=t.SPACE "
           "WHERE t.SPACE>0 AND BINARY t.NAME=CONCAT(CAST(CONVERT(? USING filename) AS BINARY),"
           "'/',CAST(CONVERT(? USING filename) AS BINARY))"
+        : legacy
+        ? "SELECT t.TABLE_ID,t.SPACE,t.NAME,s.NAME,f.PATH FROM INFORMATION_SCHEMA.INNODB_SYS_TABLES t "
+          "LEFT JOIN INFORMATION_SCHEMA.INNODB_SYS_TABLESPACES s ON s.SPACE=t.SPACE "
+          "LEFT JOIN INFORMATION_SCHEMA.INNODB_SYS_DATAFILES f ON f.SPACE=t.SPACE "
+          "WHERE t.SPACE>0 AND t.SPACE_TYPE='Single' AND BINARY t.NAME=CONCAT("
+          "CAST(CONVERT(? USING filename) AS BINARY),'/',CAST(CONVERT(? USING filename) AS BINARY))"
         : "SELECT t.TABLE_ID,t.SPACE,t.NAME,s.STATE,f.PATH FROM INFORMATION_SCHEMA.INNODB_TABLES t "
           "JOIN INFORMATION_SCHEMA.INNODB_TABLESPACES s ON s.SPACE=t.SPACE "
           "LEFT JOIN INFORMATION_SCHEMA.INNODB_DATAFILES f ON f.SPACE=t.SPACE "
-          "WHERE t.SPACE_TYPE='Single' AND BINARY s.NAME=CONCAT(?,'/',?)",
+          "WHERE t.SPACE_TYPE='Single' AND BINARY t.NAME=CONCAT("
+          "CAST(CONVERT(? USING filename) AS BINARY),'/',CAST(CONVERT(? USING filename) AS BINARY))",
         target,cancel).rows;
     if (innodb.size() != 1 || innodb.front().value(0).isNull() || innodb.front().value(1).isNull()) {
         result.unavailable = "未能确认该表使用独立的 InnoDB 表空间。";
@@ -67,8 +79,8 @@ InnoDbTransportState state(Database& db, const ConnectionProfile& profile, const
     }
     const auto& row = innodb.front();
     const auto storageName = row.value(2);
-    const QString foreign = maria ? "INFORMATION_SCHEMA.INNODB_SYS_FOREIGN" : "INFORMATION_SCHEMA.INNODB_FOREIGN";
-    const auto referenceName = maria ? storageName : QVariant(node.database + '/' + node.object);
+    const QString foreign = maria || legacy ? "INFORMATION_SCHEMA.INNODB_SYS_FOREIGN" : "INFORMATION_SCHEMA.INNODB_FOREIGN";
+    const auto referenceName = storageName;
     const auto references = read(db,"SELECT COUNT(*) FROM " + foreign + " WHERE BINARY FOR_NAME=? OR BINARY REF_NAME=?",
                                  {referenceName,referenceName},cancel).rows.value(0).value(0);
     if (references.toInt() != 0) {
@@ -82,17 +94,17 @@ InnoDbTransportState state(Database& db, const ConnectionProfile& profile, const
         result.unavailable = "此入口适用于没有全文索引的表。";
         return result;
     }
-    if (maria) {
+    if (maria || legacy) {
         if (row[3].isNull()) {
             try {
-                // A prepared read exposes ER_TABLESPACE_DISCARDED on MariaDB.
+                // Older dictionaries omit the discarded file and have no STATE column.
                 read(db,"SELECT 1 FROM " + table + " WHERE ? LIMIT 1",{1},cancel);
             } catch (const MySqlServerError& error) {
                 if (error.code != 1814) throw; // ER_TABLESPACE_DISCARDED
                 result.discarded = true;
             }
             if (!result.discarded) {
-                result.unavailable = "服务器未确认 MariaDB 表空间已丢弃。";
+                result.unavailable = "服务器未确认表空间已丢弃。";
                 return result;
             }
         } else if (row[3] != storageName) {

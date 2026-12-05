@@ -355,6 +355,23 @@ QString mysqlResultType(const MYSQL_FIELD& field) {
     // VARCHAR lengths as if they were declared character limits.
     return type;
 }
+bool mysqlBinaryResult(const MYSQL_FIELD& field) {
+    if (field.charsetnr != 63) return false;
+    switch (field.type) {
+    case MYSQL_TYPE_STRING:
+    case MYSQL_TYPE_VAR_STRING:
+    case MYSQL_TYPE_VARCHAR:
+    case MYSQL_TYPE_BIT:
+    case MYSQL_TYPE_TINY_BLOB:
+    case MYSQL_TYPE_BLOB:
+    case MYSQL_TYPE_MEDIUM_BLOB:
+    case MYSQL_TYPE_LONG_BLOB:
+    case MYSQL_TYPE_GEOMETRY:
+        return true;
+    default:
+        return false;
+    }
+}
 class MySqlDatabase final : public Database {
     MYSQL* db_ = nullptr;
     ClientCodec codec_;
@@ -445,7 +462,7 @@ public:
                     row=mysql_fetch_row(raw);
 #endif
                     if(!row)break;if(cancel->load()){interrupted();c.result.cancelled=true;break;}if(!c.wantsRow() || set>=32 || remaining<128){c.result.truncated=true;continue;}auto* lengths=mysql_fetch_lengths(raw);QVector<QVariant> values;
-                    for(unsigned i=0;i<count;++i){if(!row[i])values<<QVariant{};else if(fields[i].charsetnr==63 && (fields[i].type==MYSQL_TYPE_BLOB || fields[i].type==MYSQL_TYPE_STRING || fields[i].type==MYSQL_TYPE_VAR_STRING || fields[i].type==MYSQL_TYPE_BIT || fields[i].type==MYSQL_TYPE_GEOMETRY)){auto take=std::min<unsigned long>(lengths[i],limits.maxCellBytes);values<<QByteArray(row[i],take);c.result.cellTruncated|=take<lengths[i];}else values<<c.text(row[i],lengths[i]);}c.add(std::move(values));
+                    for(unsigned i=0;i<count;++i){if(!row[i])values<<QVariant{};else if(mysqlBinaryResult(fields[i])){auto take=std::min<unsigned long>(lengths[i],limits.maxCellBytes);values<<QByteArray(row[i],take);c.result.cellTruncated|=take<lengths[i];}else values<<c.text(row[i],lengths[i]);}c.add(std::move(values));
                 }if(!c.result.cancelled && mysql_errno(db_))fail(codec_.decode(mysql_error(db_)));
             }
             remaining-=c.result.cachedBytes;if(set==0)first=std::move(c.result);else if(set<32)first.moreResults<<std::move(c.result);else first.truncated=true;++set;
@@ -466,7 +483,7 @@ public:
         if(!bindings.empty())check(mysql_stmt_bind_param(statement,bindings.data()));if(cancel->load()){c.result.cancelled=true;return c.result;}check(mysql_stmt_execute(statement));auto* raw=mysql_stmt_result_metadata(statement);if(!raw){if(mysql_stmt_field_count(statement))check(1);c.result.affectedRows=mysql_stmt_affected_rows(statement);return c.result;}std::unique_ptr<MYSQL_RES,decltype(&mysql_free_result)> metadata(raw,mysql_free_result);auto count=mysql_num_fields(raw);auto* fields=mysql_fetch_fields(raw);if(count>4096)fail("结果列数超出上限");std::vector<QByteArray> buffers(count);std::vector<MYSQL_BIND> outputs(count);std::vector<unsigned long> sizes(count);auto nulls=std::make_unique<bool[]>(count);auto errors=std::make_unique<bool[]>(count);
         for(unsigned i=0;i<count;++i){c.result.columns<<codec_.decode(fields[i].name);c.result.columnTypes<<mysqlResultType(fields[i]);buffers[i].resize(qMin(256,limits.maxCellBytes));auto& output=outputs[i];output.buffer_type=MYSQL_TYPE_STRING;output.buffer=buffers[i].data();output.buffer_length=buffers[i].size();output.length=&sizes[i];output.is_null=&nulls[i];output.error=&errors[i];}check(mysql_stmt_bind_result(statement,outputs.data()));
         for(;;){if(cancel->load()){interrupted();c.result.cancelled=true;c.result.rows.clear();break;}auto status=mysql_stmt_fetch(statement);if(status==MYSQL_NO_DATA)break;if(status!=0 && status!=MYSQL_DATA_TRUNCATED)check(status);if(!c.wantsRow())continue;QVector<QVariant> values;
-            for(unsigned i=0;i<count;++i){if(nulls[i]){values<<QVariant{};continue;}auto take=std::min<unsigned long>(sizes[i],limits.maxCellBytes);QByteArray value;if(take<=static_cast<unsigned long>(buffers[i].size()))value=QByteArray(buffers[i].constData(),take);else{value.resize(take);auto column=outputs[i];column.buffer=value.data();column.buffer_length=take;check(mysql_stmt_fetch_column(statement,&column,i,0));}c.result.cellTruncated|=take<sizes[i];bool binary=fields[i].charsetnr==63 && (fields[i].type==MYSQL_TYPE_BLOB || fields[i].type==MYSQL_TYPE_VAR_STRING || fields[i].type==MYSQL_TYPE_STRING || fields[i].type==MYSQL_TYPE_BIT || fields[i].type==MYSQL_TYPE_GEOMETRY);if(binary)values<<value;else values<<codec_.decode(value.constData(),value.size());}c.add(std::move(values));
+            for(unsigned i=0;i<count;++i){if(nulls[i]){values<<QVariant{};continue;}auto take=std::min<unsigned long>(sizes[i],limits.maxCellBytes);QByteArray value;if(take<=static_cast<unsigned long>(buffers[i].size()))value=QByteArray(buffers[i].constData(),take);else{value.resize(take);auto column=outputs[i];column.buffer=value.data();column.buffer_length=take;check(mysql_stmt_fetch_column(statement,&column,i,0));}c.result.cellTruncated|=take<sizes[i];if(mysqlBinaryResult(fields[i]))values<<value;else values<<codec_.decode(value.constData(),value.size());}c.add(std::move(values));
         }mysql_stmt_free_result(statement);return c.result;
     }
     QStringList tables() override {

@@ -203,7 +203,7 @@ void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
     database->setMaxLength(64);
     database->setPlaceholderText("已有的测试数据库名称");
     form->addRow("测试数据库", database);
-    auto *help = new QLabel("请选择测试环境。副本会执行原过程中的 SQL，并使用测试库中的对象。"
+    auto *help = new QLabel("请选择测试环境。副本会执行例程中的 SQL，并使用测试库中的对象。"
                             "非事务表写入和触发器外部副作用无法通过回滚撤销。");
     help->setWordWrap(true);
     form->addRow(help);
@@ -265,7 +265,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     if (profile == profiles_.cend() || (!navidog::supportsSourceDesign(profile->driver, node.kind) &&
         !((profile->driver==navidog::DatabaseKind::OpenGauss || profile->driver==navidog::DatabaseKind::GaussDb) && existing && navidog::isRoutineObject(node.kind)))) return;
     if (existing && node.kind == "materializedView" &&
-        profile->driver != navidog::DatabaseKind::ClickHouse) {
+        profile->driver != navidog::DatabaseKind::ClickHouse && profile->driver != navidog::DatabaseKind::MySQL) {
         showObjectProperties(id, node);
         return;
     }
@@ -639,13 +639,14 @@ void MainWindow::dropSource(QTreeWidgetItem* item) {
         item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>(), navidog::CatalogObjectChange::Drop);
 }
 namespace {
-void showJdbcRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connection,
-                          const navidog::SourceDefinition& definition) {
+void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connection,
+                     const navidog::SourceDefinition& definition) {
     namespace ui = navidog::ui;
     using Mode = navidog::JdbcRoutineArgumentMode;
     ui::Dialog dialog(parent);
-    dialog.setObjectName("jdbcRoutineCall");
-    dialog.setWindowTitle("调用 " + definition.node.schema + "." + definition.node.object);
+    const bool mysql = navidog::supportsNativeMySqlRoutineCall(connection.driver);
+    dialog.setObjectName(mysql ? "mysqlRoutineCall" : "jdbcRoutineCall");
+    dialog.setWindowTitle("调用 " + (mysql ? definition.node.database : definition.node.schema) + "." + definition.node.object);
     dialog.resize(800, 620);
     auto* layout = new QVBoxLayout(&dialog);
     auto* note = new QLabel("调用使用独立会话并自动提交。文本无需加引号，二进制值使用十六进制。");
@@ -669,7 +670,7 @@ void showJdbcRoutineCall(QWidget* parent, const navidog::ConnectionProfile& conn
         auto* mode = new ui::Select;
         mode->addItem("值",int(Mode::Value));
         mode->addItem("NULL",int(Mode::Null));
-        if (parameter.tableProperties.value("defaulted").toBool()) {
+        if (!mysql && parameter.tableProperties.value("defaulted").toBool()) {
             mode->addItem("默认值",int(Mode::Default));
             mode->setCurrentIndex(2);
         } else mode->setCurrentIndex(1);
@@ -691,11 +692,11 @@ void showJdbcRoutineCall(QWidget* parent, const navidog::ConnectionProfile& conn
     auto* preview = new SqlEditor;
     preview->setReadOnly(true);
     preview->setSqlToolsEnabled(false,false);
-    preview->setHighlightDialect(navidog::sql::compiler::Dialect::Oracle);
+    preview->setHighlightDialect(mysql ? navidog::sql::compiler::Dialect::MySQL : navidog::sql::compiler::Dialect::Oracle);
     preview->setMaximumHeight(100);
     layout->addWidget(preview);
     auto* results = new QTabWidget;
-    results->setObjectName("damengRoutineResults");
+    results->setObjectName(mysql ? "mysqlRoutineResults" : "damengRoutineResults");
     results->hide();
     layout->addWidget(results,1);
     auto* status = new QLabel;
@@ -722,7 +723,8 @@ void showJdbcRoutineCall(QWidget* parent, const navidog::ConnectionProfile& conn
             current.insert(it.key(),{mode,it->value->text()});
         }
         try {
-            preview->setPlainText(navidog::jdbcRoutineCall(connection.driver,definition,current).sql);
+            preview->setPlainText(mysql ? navidog::mysqlRoutineCallSql(definition,current) :
+                navidog::jdbcRoutineCall(connection.driver,definition,current).sql);
             if (!token) status->clear();
             run->setEnabled(!token);
         } catch (const std::exception& e) {
@@ -753,8 +755,9 @@ void showJdbcRoutineCall(QWidget* parent, const navidog::ConnectionProfile& conn
             page->deleteLater();
         }
         results->hide();
-        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token] {
-            return navidog::executeJdbcRoutine(connection,definition,parameters,cancel);
+        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql] {
+            return mysql ? navidog::executeMySqlRoutine(connection,definition,parameters,cancel)
+                         : navidog::executeJdbcRoutine(connection,definition,parameters,cancel);
         },[&](std::optional<navidog::QueryResult> result,const QString& error) {
             const bool cancelled=token && token->load();
             token.reset();
@@ -885,13 +888,14 @@ void MainWindow::callSource(SourcePane* pane) {
         openObject(&item, false);
         return;
     }
-    if (navidog::usesSchemaOnlyJdbc(pane->profile.driver)) {
+    if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) ||
+        navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
         if (auto target = databaseToolProfile(pane->profileId,node)) {
             if (target->readOnly || target->http.enabled) {
-                showError("无法调用例程","例程调用需要可写的 JDBC 连接。");
+                showError("无法调用例程","例程调用需要可写的数据库连接。");
                 return;
             }
-            showJdbcRoutineCall(this,*target,pane->baseline);
+            showRoutineCall(this,*target,pane->baseline);
         }
         return;
     }
