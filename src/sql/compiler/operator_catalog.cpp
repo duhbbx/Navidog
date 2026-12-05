@@ -168,6 +168,11 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("ARRAY_LENGTH", scalar, CB, 1, 1, ValueType::Integer, false, false, false);
     add("META", scalar, CB, 0, 1, ValueType::Unknown, false, false, false, FunctionVolatility::Stable);
     add("UUID", scalar, CB, 0, 0, ValueType::String, false, false, false, FunctionVolatility::Volatile);
+    add("RANDOM", scalar, CB, 0, 1, ValueType::Decimal, false, false, false, FunctionVolatility::Volatile);
+    for (const auto *name : {"NOW_MILLIS", "NOW_STR", "NOW_UTC"})
+      add(name, scalar, CB, 0, 1, ValueType::Unknown, false, false, false, FunctionVolatility::Stable);
+    for (const auto *name : {"CLOCK_MILLIS", "CLOCK_STR", "CLOCK_UTC"})
+      add(name, scalar, CB, 0, 1, ValueType::Unknown, false, false, false, FunctionVolatility::Volatile);
     for (auto name : {"JSON_OBJECT_AGG", "JSONB_OBJECT_AGG"})
       add(name, agg, PG, 2, 2);
     add("MODE",agg,PG,1,1,ValueType::Unknown,true);

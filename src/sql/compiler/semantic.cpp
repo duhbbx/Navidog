@@ -1527,6 +1527,8 @@ public:
         for (auto id : q.limitBy->keys) walk(q, id, false, false);
         for (const auto &item : q.limitBy->order) walk(q, item.expression, false, false);
       }
+      if (q.ddl && q.ddl->couchbaseNamespace)
+        walk(q, q.ddl->couchbaseNamespace->options, false, false);
       if (q.ddl && q.ddl->mppLayout) walk(q, q.ddl->mppLayout->segmentation, false, false);
       if (q.ddl && q.ddl->risingWaveWatermark)
         walk(q, q.ddl->risingWaveWatermark->expression, false, false, "RisingWave watermark");

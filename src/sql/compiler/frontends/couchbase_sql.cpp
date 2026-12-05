@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "navidog/sql/compiler/operator_catalog.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -57,24 +58,31 @@ bool CouchbaseSqlParser::dialectRowSourceAhead() const {
   return !(at("(") && queryAhead(1));
 }
 
+std::optional<NamePart> CouchbaseSqlParser::namespaceName(bool systemAllowed) {
+  if (!at(":", 1)) return {};
+  NamePart name;
+  if (at("DEFAULT") || at("SYSTEM")) {
+    const bool system = at("SYSTEM");
+    if (system && !systemAllowed) fail("Couchbase scope and collection DDL uses the default namespace");
+    const auto token = take();
+    name = {context_.ast.intern(system ? "system" : "default"), false, token.range};
+    context_.identifierRanges.push_back(token.range);
+  } else {
+    name = namePart();
+    const auto &spelling = context_.ast.identifier(name.identifier);
+    if (spelling != "default" && (!systemAllowed || spelling != "system"))
+      fail(systemAllowed ? "Couchbase SQL++ namespace must be default or system"
+                         : "Couchbase scope and collection DDL uses the default namespace");
+  }
+  expect(":");
+  return name;
+}
+
 TableSource CouchbaseSqlParser::keyspace(NameCompletionKind completion) {
   TableSource source;
   const auto begin = current().range.begin;
   auto &detail = source.couchbaseSource.emplace();
-  if (at(":", 1)) {
-    if (at("DEFAULT") || at("SYSTEM")) {
-      const bool system = at("SYSTEM");
-      const auto token = take();
-      detail.nameSpace = NamePart{context_.ast.intern(system ? "system" : "default"), false, token.range};
-      context_.identifierRanges.push_back(token.range);
-    } else {
-      detail.nameSpace = namePart();
-      const auto &name = context_.ast.identifier(detail.nameSpace->identifier);
-      if (name != "default" && name != "system")
-        fail("Couchbase SQL++ namespace must be default or system");
-    }
-    expect(":");
-  }
+  detail.nameSpace = namespaceName(true);
   source.name = referencedName(completion);
   if (source.name.size() != 1 && source.name.size() != 3)
     fail("Couchbase SQL++ keyspaces use a collection or bucket.scope.collection");
@@ -320,6 +328,10 @@ std::optional<Statement> CouchbaseSqlParser::dialectStatement() {
   if (at("INSERT") || at("UPSERT")) return insertDocuments();
   if (at("UPDATE")) return modifyDocuments(true);
   if (at("DELETE")) return modifyDocuments(false);
+  if ((at("CREATE") || at("DROP")) && (at("SCOPE", 1) || at("COLLECTION", 1)))
+    return namespaceDdl();
+  if (at("ALTER") && at("COLLECTION", 1))
+    fail("Couchbase Server 7.6 SQL++ does not accept ALTER COLLECTION");
   return {};
 }
 
@@ -520,7 +532,76 @@ Statement CouchbaseSqlParser::modifyDocuments(bool update) {
   return statement;
 }
 
+void CouchbaseSqlParser::requireStaticOption(ExprId root) {
+  std::vector<ExprId> work{root};
+  while (!work.empty()) {
+    checkStop(context_);
+    const auto id = work.back();
+    work.pop_back();
+    const auto &value = context_.ast.expression(id);
+    const auto operation = value.kind == ExprKind::Call && value.name.size() == 1
+        ? builtinOperator(Dialect::CouchbaseSql, {context_.ast.identifier(value.name.front().identifier)},
+                          {value.name.front().quoted}, value.operands.size()) : std::nullopt;
+    const bool dynamicCall = operation && (operation->volatility != FunctionVolatility::Immutable ||
+                                           operation->kind != RoutineKind::Scalar);
+    if (value.query || value.kind == ExprKind::Name || value.kind == ExprKind::Parameter ||
+        value.kind == ExprKind::Window || dynamicCall) {
+      context_.report(DiagnosticCode::ExpectedToken, value.range,
+                      "Couchbase SQL++ DDL WITH values require static expressions");
+      throw ParseFailure{};
+    }
+    work.insert(work.end(), value.operands.begin(), value.operands.end());
+  }
+}
+
+Statement CouchbaseSqlParser::namespaceDdl() {
+  const auto begin = current().range.begin;
+  const bool create = eat("CREATE");
+  if (!create) expect("DROP");
+  const bool scope = eat("SCOPE");
+  if (!scope) expect("COLLECTION");
+  Statement statement;
+  statement.kind = create ? StatementKind::Create : StatementKind::Drop;
+  auto &ddl = statement.ddl.emplace();
+  ddl.object = scope ? ObjectKind::Schema : ObjectKind::Table;
+  auto &command = ddl.couchbaseNamespace.emplace();
+  command.object = scope ? CouchbaseNamespaceObject::Scope : CouchbaseNamespaceObject::Collection;
+  const auto guard = [&] {
+    if (create) ifNotExists(ddl);
+    else ifExists(ddl);
+  };
+  if (at("IF")) {
+    guard();
+    command.guard = CouchbaseExistencePlacement::Prefix;
+  }
+  const auto nameBegin = current().range.begin;
+  command.nameSpace = namespaceName(false);
+  ddl.name = referencedName(NameCompletionKind::Relation);
+  if (scope ? ddl.name.size() != 2 :
+              ddl.name.size() != 3 && (ddl.name.size() != 1 || command.nameSpace))
+    fail(scope ? "Couchbase SQL++ scope paths use bucket.scope" :
+                 "Couchbase SQL++ collection paths use bucket.scope.collection or a query-context name");
+  command.nameOrigin = {nameBegin, previous().range.end};
+  if (at("IF")) {
+    if (command.guard != CouchbaseExistencePlacement::None)
+      fail("a Couchbase SQL++ existence guard may only be specified once");
+    guard();
+    command.guard = CouchbaseExistencePlacement::Suffix;
+  }
+  if (create && !scope && eat("WITH")) {
+    const auto &version = context_.options.nativeProductVersion;
+    if (version && !version->couldMeet(7, 6))
+      fail("Couchbase SQL++ collection options require Server 7.6 or later", DiagnosticCode::UnsupportedVersion);
+    command.options = expression();
+    requireScalar(command.options);
+    requireStaticOption(command.options);
+  }
+  command.origin = {begin, previous().range.end};
+  return statement;
+}
+
 void CouchbaseSqlParser::validateDialectStatement(const Statement &statement) {
+  if (statement.ddl && statement.ddl->couchbaseNamespace) return;
   if (statement.target && statement.target->couchbaseSource &&
       (statement.couchbaseInsert || !statement.couchbaseUpdates.empty() || statement.kind == StatementKind::Delete))
     return;
@@ -536,6 +617,69 @@ void CouchbaseSqlParser::validateDialectStatement(const Statement &statement) {
   context_.report(DiagnosticCode::UnsupportedSyntax, statement.range,
                   "this Couchbase SQL++ statement is outside the local frontend's current coverage");
   throw ParseFailure{};
+}
+
+void validateCouchbaseNamespace(Compilation &c, const ModelStatement &query) {
+  const auto &ddl = *query.ddl;
+  const auto &command = *ddl.couchbaseNamespace;
+  const auto &name = ddl.name.back();
+  constexpr std::string_view valid =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-%";
+  if (query.kind == StatementKind::Create && (name.empty() || name.size() > 251 ||
+      name.find_first_not_of(valid) != std::string::npos || name.front() == '_' || name.front() == '%'))
+    c.report(DiagnosticCode::InvalidQueryShape, command.nameOrigin,
+             "invalid Couchbase scope or collection name");
+  if (command.object == CouchbaseNamespaceObject::Collection && ddl.name.size() == 1 &&
+      (query.context.database.empty() || query.context.schema.empty()))
+    c.report(DiagnosticCode::InvalidQueryShape, command.nameOrigin,
+             "an unqualified Couchbase collection requires the bucket and scope query context");
+  if (!command.options) return;
+  const auto &options = query.expressions.at(command.options);
+  if (options.kind != ExprKind::CouchbaseObject) {
+    if (options.type != ValueType::Unknown || options.kind == ExprKind::CouchbaseMissing ||
+        options.kind == ExprKind::ArrayConstructor || options.kind == ExprKind::CouchbaseSlice)
+      c.report(DiagnosticCode::InvalidQueryShape, options.origin,
+               "Couchbase collection WITH requires an object containing maxTTL");
+    return;
+  }
+  const ModelExpression *ttl = nullptr;
+  bool dynamicField = false;
+  for (std::size_t i = 0; i < options.operands.size(); i += 2) {
+    checkStop(c);
+    const auto &key = query.expressions.at(options.operands[i]);
+    if (key.kind != ExprKind::String) {
+      if (key.kind == ExprKind::Number || key.kind == ExprKind::Boolean || key.kind == ExprKind::Null ||
+          key.kind == ExprKind::CouchbaseMissing || key.kind == ExprKind::ArrayConstructor ||
+          key.kind == ExprKind::CouchbaseObject || key.kind == ExprKind::CouchbaseSlice)
+        c.report(DiagnosticCode::InvalidQueryShape, key.origin, "Couchbase collection option names must be strings");
+      dynamicField = true;
+      continue;
+    }
+    if (key.value != "maxTTL")
+      c.report(DiagnosticCode::InvalidQueryShape, key.origin, "unknown Couchbase collection option: " + key.value);
+    else
+      ttl = &query.expressions.at(options.operands[i + 1]);
+  }
+  if (!ttl) {
+    if (!dynamicField)
+      c.report(DiagnosticCode::InvalidQueryShape, options.origin, "Couchbase collection WITH requires maxTTL");
+    return;
+  }
+  if (dynamicField) return; // A computed object key can override the literal.
+  const auto *literal = ttl;
+  const bool negative = ttl->kind == ExprKind::Unary && ttl->value == "-";
+  if (negative) literal = &query.expressions.at(ttl->operands.front());
+  const auto type = ttl->type;
+  bool invalid = (type != ValueType::Unknown && type != ValueType::Integer && type != ValueType::Decimal) ||
+      ttl->kind == ExprKind::CouchbaseMissing || ttl->kind == ExprKind::CouchbaseObject ||
+      ttl->kind == ExprKind::ArrayConstructor;
+  if (literal->kind == ExprKind::Number) {
+    const auto value = (negative ? -1 : 1) * std::strtod(literal->value.c_str(), nullptr);
+    invalid |= !std::isfinite(value) || value < -1 || value > 2147483647 || std::trunc(value) != value;
+  }
+  if (invalid)
+    c.report(DiagnosticCode::InvalidQueryShape, ttl->origin,
+             "Couchbase collection maxTTL must be an integer between -1 and 2147483647");
 }
 
 void validateCouchbaseInserts(Compilation &c) {

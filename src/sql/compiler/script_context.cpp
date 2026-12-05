@@ -99,6 +99,13 @@ struct ScriptContext::Impl {
     return found != cqlKeyspaces.end() && found->second != State::Unknown;
   }
   std::optional<Diagnostic> observeCqlKeyspace(const ModelStatement &);
+  std::map<Key, State> couchbaseScopes;
+  std::optional<State> couchbaseScopeState(const Key &) const;
+  bool couchbaseShadowsBase(const Key &key) const {
+    return dialect == Dialect::CouchbaseSql &&
+           couchbaseScopeState({key.database, key.schema, {}}).value_or(State::Unknown) != State::Unknown;
+  }
+  std::optional<Diagnostic> observeCouchbaseNamespace(const ModelStatement &, const ScriptContext &);
   std::map<std::string, SqlType, std::less<>> ydbParameters;
   bool ydbDeclarationsOpen = true;
   using SqlAnywhereVariableKey = std::pair<bool, Key>;
@@ -296,6 +303,7 @@ struct ScriptContext::Impl {
     inherited = false;
     relations.clear();
     cqlKeyspaces.clear();
+    couchbaseScopes.clear();
     routines.clear();
     packages.clear();
     staleOracleSignatures.clear();
@@ -1029,7 +1037,7 @@ std::vector<ScriptContext::MySqlHandlerBinding> ScriptContext::mysqlHandlers(std
 }
 bool ScriptContext::current() const {
   return d->baseCurrent() || !d->relations.empty() || !d->routines.empty() || !d->objects.empty() ||
-      !d->cqlKeyspaces.empty();
+      !d->cqlKeyspaces.empty() || !d->couchbaseScopes.empty();
 }
 bool ScriptContext::relationNameEquals(std::string_view a,
                                        std::string_view b) const {
@@ -1126,7 +1134,7 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
     return it->second.state == State::Present
                ? std::optional<TableDefinition>{it->second.table}
                : std::optional<TableDefinition>{};
-  if (d->cqlShadowsBase(key.schema) || !d->baseCurrent()) return {};
+  if (d->cqlShadowsBase(key.schema) || d->couchbaseShadowsBase(key) || !d->baseCurrent()) return {};
   if (d->pgSchemaOrigins.empty()) return d->base->findTable(ctx, name);
   const auto physical = d->postgresPhysicalName(key, name);
   auto table = physical ? d->base->findTable(ctx, *physical) : std::nullopt;
@@ -1203,7 +1211,7 @@ bool ScriptContext::tableLookupComplete(
   if (d->dialect == Dialect::Pinot && d->pinotPhysicalState(key)) return true;
   if (auto it = d->relations.find(key); it != d->relations.end())
     return it->second.state != State::Unknown;
-  if (d->cqlShadowsBase(key.schema)) return true;
+  if (d->cqlShadowsBase(key.schema) || d->couchbaseShadowsBase(key)) return true;
   if (d->pgForeignImports.count({key.database, {}, key.schema})) return false;
   if (!d->pgSchemaOrigins.empty()) {
     const auto physical = d->postgresPhysicalName(key, name);
@@ -2177,7 +2185,7 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
         : d->postgresVisibleSchema(moves, database, schema);
     if (!exposed || d->cqlShadowsBase(*exposed) || (accept && !accept(database,*exposed,name,kind))) return false;
     const auto key = d->key({database,*exposed,d->dialect},{name});
-    if (d->relations.count(key)) return false;
+    if (d->relations.count(key) || d->couchbaseShadowsBase(key)) return false;
     if (d->dialect == Dialect::SqlAnywhere) {
       auto local = key;
       local.localTemporary = true;
@@ -2545,6 +2553,82 @@ const SqlType *ScriptContext::ydbParameterType(std::string_view name) const {
   if (found != d->ydbParameters.end()) return &found->second;
   const auto *parent = dynamic_cast<const ScriptContext *>(d->base);
   return parent ? parent->ydbParameterType(name) : nullptr;
+}
+
+std::optional<State> ScriptContext::Impl::couchbaseScopeState(const Key &scopeKey) const {
+  for (const auto *catalog = this; catalog;) {
+    if (const auto scope = catalog->couchbaseScopes.find(scopeKey); scope != catalog->couchbaseScopes.end())
+      return scope->second;
+    const auto *parent = catalog->inherited ? dynamic_cast<const ScriptContext *>(catalog->base) : nullptr;
+    catalog = parent && parent->d->dialect == Dialect::CouchbaseSql ? parent->d.get() : nullptr;
+  }
+  return {};
+}
+
+std::optional<Diagnostic> ScriptContext::Impl::observeCouchbaseNamespace(
+    const ModelStatement &query, const ScriptContext &catalog) {
+  const auto &ddl = *query.ddl;
+  const auto &command = *ddl.couchbaseNamespace;
+  const bool create = query.kind == StatementKind::Create;
+  const auto issue = [&](DiagnosticCode code, std::string message) -> std::optional<Diagnostic> {
+    return Diagnostic{code, command.nameOrigin, std::move(message)};
+  };
+  if (command.object == CouchbaseNamespaceObject::Collection) {
+    auto identity = key(query.context, ddl.name);
+    if (identity.database.empty() || identity.schema.empty()) return {};
+    const auto scope = couchbaseScopeState({identity.database, identity.schema, {}});
+    if (scope == State::Absent)
+      return issue(DiagnosticCode::UnknownTable, "Couchbase collection belongs to a scope dropped earlier in the script");
+    const auto existing = catalog.findTable(query.context, ddl.name);
+    if (create && existing) {
+      if (ddl.ifNotExists) return {};
+      return issue(DiagnosticCode::InvalidQueryShape, "Couchbase collection already exists: " + identity.name);
+    }
+    if (!create && !existing && catalog.tableLookupComplete(query.context, ddl.name) && !ddl.ifExists)
+      return issue(DiagnosticCode::UnknownTable, "Couchbase collection does not exist: " + identity.name);
+    if (!create) return put(std::move(identity), {State::Absent, {}}, command.origin);
+    TableDefinition table{identity.database, identity.schema, identity.name, {}};
+    table.complete = table.arityKnown = false;
+    return put(std::move(identity), {State::Present, std::move(table)}, command.origin);
+  }
+
+  const Key identity{ddl.name.front(), ddl.name.back(), {}};
+  const auto state = couchbaseScopeState(identity);
+  bool exists = state && *state != State::Absent;
+  if (!state && baseCurrent()) {
+    auto context = query.context;
+    context.database = identity.database;
+    context.schema.clear();
+    const auto scopes = base->listObjects(context, CatalogObjectKind::Schema, 4096);
+    exists = std::any_of(scopes.begin(), scopes.end(), [&](const auto &scope) {
+      return scope.database == identity.database && scope.name == identity.schema;
+    });
+  }
+  if (create && exists)
+    return ddl.ifNotExists ? std::nullopt :
+        issue(DiagnosticCode::InvalidQueryShape, "Couchbase scope already exists: " + identity.schema);
+  if (!create && state == State::Absent)
+    return ddl.ifExists ? std::nullopt :
+        issue(DiagnosticCode::UnknownTable, "Couchbase scope was dropped earlier in the script: " + identity.schema);
+  if (!couchbaseScopes.count(identity)) {
+    const auto charge = sizeof(decltype(couchbaseScopes)::value_type) + identity.database.size() + identity.schema.size();
+    if (couchbaseScopes.size() >= 4096 || charge > 8 * 1024 * 1024 - bytes)
+      return issue(DiagnosticCode::ResourceLimit, "Couchbase script scope declaration limit exceeded");
+    bytes += charge;
+  }
+  if (create) {
+    // Guarded creation can leave an existing scope and its collections intact.
+    couchbaseScopes.insert_or_assign(identity, !state && ddl.ifNotExists ? State::Unknown : State::Present);
+    return {};
+  }
+  couchbaseScopes.insert_or_assign(identity, State::Absent);
+  auto relation = relations.lower_bound(identity);
+  while (relation != relations.end() && relation->first.database == identity.database &&
+         relation->first.schema == identity.schema) {
+    bytes -= relationCharge(relation->first, relation->second);
+    relation = relations.erase(relation);
+  }
+  return {};
 }
 
 std::optional<State> ScriptContext::Impl::cqlKeyspaceState(std::string_view name) const {
@@ -2991,6 +3075,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     d->selectedSchema = *q.useSchema;
     return {};
   }
+  if (q.ddl && q.ddl->couchbaseNamespace) return d->observeCouchbaseNamespace(q, *this);
   if (q.ddl && q.ddl->cqlKeyspace) return d->observeCqlKeyspace(q);
   if (q.trinoSession) {
     const auto &setting = *q.trinoSession;

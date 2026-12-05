@@ -2687,6 +2687,8 @@ public:
     }
     if (s.ddl) {
       m.ddl = lowerDdl(c, s.kind, *s.ddl, ids);
+      if (m.ddl->couchbaseNamespace)
+        bind(m, m.ddl->couchbaseNamespace->options, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       if (const auto &native = s.ddl->trino) {
         const auto option = [&](ExprId value) {
           if (const auto range = trinoColumnOrQuery(c, value))
@@ -2904,7 +2906,9 @@ public:
                        "NULL is not allowed in a YugabyteDB range split point");
         }
       }
-      if (s.kind == StatementKind::DeclareTableVariable)
+      if (ddl.couchbaseNamespace)
+        m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
+      else if (s.kind == StatementKind::DeclareTableVariable)
         m.transactionEffect = TransactionEffect::PreservesTransaction;
       else if (c.dialect == Dialect::IoTDbTree)
         m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
@@ -5150,6 +5154,7 @@ public:
         }))
       (void)output(m, true);
     validateMariaDbSequenceOptions(c, m);
+    if (m.ddl && m.ddl->couchbaseNamespace) validateCouchbaseNamespace(c, m);
     c.model.queries[id - 1] = std::move(m);
     bindingOrder.push_back(id);
     return id;

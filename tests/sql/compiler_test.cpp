@@ -547,6 +547,49 @@ void couchbaseDocumentUpdates() {
   CHECK(dumpAST(*compiled).find("\"iterationPosition\"") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"iterators\":[") != std::string::npos);
 }
+void couchbaseCollectionCatalog() {
+  const auto dialect = Dialect::CouchbaseSql;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "testing", "old_doc", {{"sku", ValueType::Integer}}});
+  catalog.tables.push_back({"other_app", "testing", "old_doc", {{"sku", ValueType::Integer}}});
+  const NameResolutionContext context{"app", "testing", dialect};
+  const auto compiled = compile(dialect, R"sql(
+    DROP SCOPE app.testing IF EXISTS;
+    CREATE SCOPE IF NOT EXISTS app.testing;
+    CREATE COLLECTION new_docs WITH {"maxTTL":0};
+    SELECT RAW d.new_field FROM app.testing.new_docs AS d;
+    SELECT RAW d.sku FROM other_app.testing.old_doc AS d;
+  )sql", {}, &catalog, context);
+  success(*compiled);
+  const auto &scope = *compiled->model.at(compiled->model.roots.at(1) - 1).ddl;
+  CHECK(scope.couchbaseNamespace->object == CouchbaseNamespaceObject::Scope);
+  CHECK(scope.couchbaseNamespace->guard == CouchbaseExistencePlacement::Prefix);
+  CHECK(compiled->source.slice(scope.couchbaseNamespace->nameOrigin) == "app.testing");
+  const auto &collection = *compiled->model.at(compiled->model.roots.at(2) - 1).ddl;
+  CHECK(collection.couchbaseNamespace->options);
+  CHECK(compiled->model.at(compiled->model.roots.at(2) - 1).transactionEffect == TransactionEffect::ForbiddenInTransaction);
+  const auto &read = compiled->model.at(compiled->model.roots.at(3) - 1);
+  CHECK(read.tables.at(0).definition && !read.tables.at(0).definition->arityKnown);
+  CHECK(dumpAST(*compiled).find("\"couchbaseNamespace\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"existenceGuard\":\"prefix\"") != std::string::npos);
+
+  const auto stale = compile(dialect, R"sql(
+    DROP SCOPE app.testing IF EXISTS;
+    CREATE SCOPE app.testing;
+    SELECT RAW sku FROM app.testing.old_doc;
+  )sql", {}, &catalog, context);
+  CHECK(has(*stale, DiagnosticCode::UnknownTable));
+  const auto duplicate = compile(dialect,
+      "CREATE COLLECTION app.testing.new_docs; CREATE COLLECTION app.testing.new_docs;");
+  CHECK(has(*duplicate, DiagnosticCode::InvalidQueryShape));
+  const auto dropped = compile(dialect,
+      "DROP COLLECTION app.testing.old_doc IF EXISTS; SELECT RAW d.sku FROM app.testing.old_doc d;");
+  CHECK(has(*dropped, DiagnosticCode::UnknownTable));
+  LanguageOptions older;
+  older.nativeProductVersion = parseEngineVersion("7.2");
+  CHECK(has(*compile(dialect,
+      "CREATE COLLECTION app.testing.new_docs WITH {\"maxTTL\":0};", older), DiagnosticCode::UnsupportedVersion));
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11736,6 +11779,7 @@ int main() {
       {"Couchbase SQL++ stages row and group variable scopes", couchbaseSqlGroupingScope},
       {"Couchbase SQL++ binds document insert expressions to their source row", couchbaseDocumentInserts},
       {"Couchbase SQL++ binds update iteration variables per assignment", couchbaseDocumentUpdates},
+      {"Couchbase SQL++ scopes and collections overlay the script catalog", couchbaseCollectionCatalog},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

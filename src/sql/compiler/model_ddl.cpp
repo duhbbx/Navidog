@@ -53,6 +53,7 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
   return out;
 }
 void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
+  if (d.couchbaseNamespace) work.push_back(d.couchbaseNamespace->options);
   auto constraint = [&](const auto &k) { work.push_back(k.check); };
   const auto partitionValues = [&](const auto &definitions) {
     for (const auto &definition : definitions)
@@ -1250,6 +1251,16 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
         name(source.column), source.add, source.origin};
   }
   out.cqlKeyspace = in.cqlKeyspace;
+  if (in.couchbaseNamespace) {
+    const auto &native = *in.couchbaseNamespace;
+    auto &command = out.couchbaseNamespace.emplace();
+    command.object = native.object;
+    command.guard = native.guard;
+    if (native.nameSpace) command.nameSpace = name(*native.nameSpace);
+    command.options = id(native.options);
+    command.nameOrigin = native.nameOrigin;
+    command.origin = native.origin;
+  }
   if (in.cqlIndex) {
     const auto &source = *in.cqlIndex;
     auto &index = out.cqlIndex.emplace();

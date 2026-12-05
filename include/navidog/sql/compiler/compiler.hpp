@@ -4445,7 +4445,18 @@ struct SapIqIndex {
   SourceRange origin;
 };
 
+enum class CouchbaseNamespaceObject : std::uint8_t { Scope, Collection };
+enum class CouchbaseExistencePlacement : std::uint8_t { None, Prefix, Suffix };
+template<class Name>
+struct BasicCouchbaseNamespace {
+  CouchbaseNamespaceObject object;
+  CouchbaseExistencePlacement guard = CouchbaseExistencePlacement::None;
+  std::optional<Name> nameSpace;
+  ExprId options = 0;
+  SourceRange nameOrigin, origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicCouchbaseNamespace<Name>> couchbaseNamespace;
   std::optional<BasicCqlLayout<Name>> cqlLayout;
   std::optional<CqlKeyspaceSpec> cqlKeyspace;
   std::optional<BasicCqlIndex<Name>> cqlIndex;

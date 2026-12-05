@@ -2206,6 +2206,21 @@ public:
       if (index.optionsSpecified) { key("options"); cqlOptions(index.options); }
       out << '}';
     }
+    if (d.couchbaseNamespace) {
+      const auto &spec = *d.couchbaseNamespace;
+      key("couchbaseNamespace");
+      out << "{\"object\":";
+      value(std::string(spec.object == CouchbaseNamespaceObject::Scope ? "scope" : "collection"));
+      if (spec.nameSpace) { key("namespace"); value(*spec.nameSpace); }
+      if (spec.guard != CouchbaseExistencePlacement::None) {
+        key("existenceGuard");
+        value(std::string(spec.guard == CouchbaseExistencePlacement::Prefix ? "prefix" : "suffix"));
+      }
+      if (spec.options) { key("options"); value(spec.options); }
+      key("nameRange"); range(spec.nameOrigin);
+      key("range"); range(spec.origin);
+      out << '}';
+    }
     if (d.cqlKeyspace) {
       const auto &spec = *d.cqlKeyspace;
       key("cqlKeyspace");

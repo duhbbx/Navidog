@@ -150,6 +150,9 @@ private:
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
   TableSource keyspace(NameCompletionKind);
+  std::optional<NamePart> namespaceName(bool systemAllowed);
+  Statement namespaceDdl();
+  void requireStaticOption(ExprId);
   void useKeys(TableSource &);
   std::optional<TableSource> dialectLateralJoin() override;
   bool fullJoin() const override { return false; }
