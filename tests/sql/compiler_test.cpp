@@ -237,6 +237,37 @@ void sparkTypedLiterals() {
   CHECK(number.family == TypeFamily::Decimal);
   CHECK(types.get(projection(*dialect, 2).sqlType).bits == 64);
 }
+void sparkTableFunctions() {
+  const auto compiled = compile(Dialect::SparkSql,
+      "SELECT t.id, e.pos, e.col FROM range(2) t "
+      "LEFT JOIN LATERAL posexplode(array(t.id,5L)) e ON e.pos > 0;");
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  const auto &range = *query.tables.at(0).sparkGenerator;
+  CHECK(range.syntax.kind == SparkGeneratorKind::Range);
+  CHECK(range.syntax.site == SparkGeneratorSite::TableReference);
+  const auto &explode = *query.tables.at(1).sparkGenerator;
+  CHECK((explode.argumentTables == std::vector<std::size_t>{0}));
+  CHECK(explode.syntax.site == SparkGeneratorSite::TableReference && explode.syntax.kind == SparkGeneratorKind::PosExplode);
+  CHECK(query.tables.at(1).sourceLateralKeyword);
+  const auto &join = query.relations.back();
+  CHECK(join.join == JoinKind::Left && join.lateral && join.sourceLateralKeyword && join.condition);
+  CHECK(compiled->source.slice(query.expressions.at(join.condition).origin) == "e.pos > 0");
+  CHECK(compiled->source.slice(explode.syntax.origin) == "LATERAL posexplode(array(t.id,5L))");
+  const auto &types = compiled->model.types;
+  const auto &id = types.get(projection(*compiled, 0).sqlType);
+  CHECK(id.family == TypeFamily::Integer && id.bits == 64 && id.nullability == Nullability::NotNull);
+  const auto &position = types.get(projection(*compiled, 1).sqlType);
+  CHECK(position.family == TypeFamily::Integer && position.bits == 32 && position.nullability == Nullability::Nullable);
+  CHECK(dumpModel(*compiled).find("\"site\":\"table-reference\"") != std::string::npos);
+
+  const auto named = compile(Dialect::SparkSql, "SELECT col FROM explode(collection => array(1));");
+  success(*named);
+  const auto &root = named->model.at(named->model.roots.front() - 1);
+  const auto &arg = root.expressions.at(root.tables.front().sparkGenerator->syntax.arguments.front());
+  CHECK(arg.kind == ExprKind::NamedArgument && (arg.name == std::vector<std::string>{"collection"}));
+  CHECK(named->model.types.get(projection(*named).sqlType).family == TypeFamily::Integer);
+}
 void sparkTupleGenerators() {
   const auto compiled = compile(Dialect::SparkSql,
       "SELECT st.col0, st.col1, j.c0, j.c1 FROM (SELECT '{\"a\":1}' AS doc, 'a' AS k) t "
@@ -244,9 +275,9 @@ void sparkTupleGenerators() {
       "LATERAL VIEW json_tuple(t.doc, t.k, 'missing') j;");
   success(*compiled);
   const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
-  const auto &stack = *query.tables.at(1).sparkLateralView;
+  const auto &stack = *query.tables.at(1).sparkGenerator;
   CHECK(stack.syntax.kind == SparkGeneratorKind::Stack && stack.syntax.arguments.size() == 5);
-  CHECK(query.tables.at(2).sparkLateralView->syntax.kind == SparkGeneratorKind::JsonTuple);
+  CHECK(query.tables.at(2).sparkGenerator->syntax.kind == SparkGeneratorKind::JsonTuple);
   const auto &types = compiled->model.types;
   CHECK(types.get(projection(*compiled, 0).sqlType).family == TypeFamily::String);
   const auto &number = types.get(projection(*compiled, 1).sqlType);
@@ -259,7 +290,7 @@ void sparkTupleGenerators() {
   CHECK(input.complete && input.arityKnown && input.columns.size() == 2);
   CHECK(input.columns.at(0).name == "c0" && input.columns.at(1).name == "c1");
 }
-void sparkLateralViews() {
+void sparkGenerators() {
   const auto compiled = compile(Dialect::SparkSql,
       "SELECT p.pos, p.key, p.value, q.pos FROM (SELECT map('a',1) AS entries) t "
       "LATERAL VIEW posexplode(t.entries) p "
@@ -268,7 +299,7 @@ void sparkLateralViews() {
   const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
   CHECK(query.tables.size() == 3 && query.relations.size() == 5);
   CHECK(query.relations.back().implicitLateral && query.relations.back().join == JoinKind::Left);
-  const auto &source = *query.tables.at(2).sparkLateralView;
+  const auto &source = *query.tables.at(2).sparkGenerator;
   CHECK(source.syntax.kind == SparkGeneratorKind::PosExplode && source.syntax.outer);
   CHECK((source.argumentTables == std::vector<std::size_t>{0, 1}));
   CHECK(compiled->source.slice(source.syntax.origin) == "LATERAL VIEW OUTER posexplode(array(p.value)) q");
@@ -281,8 +312,8 @@ void sparkLateralViews() {
   CHECK(types.get(projection(*compiled, 1).sqlType).family == TypeFamily::String);
   CHECK(types.get(projection(*compiled, 2).sqlType).family == TypeFamily::Integer);
   CHECK(types.get(projection(*compiled, 3).sqlType).nullability == Nullability::Nullable);
-  CHECK(dumpAST(*compiled).find("\"sparkLateralView\":") != std::string::npos);
-  CHECK(dumpModel(*compiled).find("\"sparkLateralView\":") != std::string::npos);
+  CHECK(dumpAST(*compiled).find("\"sparkGenerator\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"sparkGenerator\":") != std::string::npos);
 
   const auto records = compile(Dialect::SparkSql,
       "SELECT item.code, item.label FROM (SELECT 1 AS id) t "
@@ -10978,9 +11009,10 @@ int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
       {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
-      {"Spark lateral views bind generated columns with scoped types", sparkLateralViews},
+      {"Spark lateral views bind generated columns with scoped types", sparkGenerators},
       {"Spark typed literals preserve widths, precision and source ranges", sparkTypedLiterals},
       {"Spark tuple generators retain typed and nullable columns", sparkTupleGenerators},
+      {"Spark FROM functions bind explicit LATERAL inputs and ON conditions", sparkTableFunctions},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

@@ -922,10 +922,12 @@ template<class Name> struct BasicGoogleSqlUnnest {
   std::optional<Name> offsetAlias;
   SourceRange origin;
 };
-enum class SparkGeneratorKind { Custom, Explode, PosExplode, Inline, JsonTuple, Stack, ParseUrlTuple };
-template<class Qualified> struct BasicSparkLateralView {
+enum class SparkGeneratorKind { Custom, Explode, PosExplode, Inline, JsonTuple, Stack, ParseUrlTuple, Range };
+enum class SparkGeneratorSite { LateralView, TableReference };
+template<class Qualified> struct BasicSparkGenerator {
   Qualified function;
   SparkGeneratorKind kind = SparkGeneratorKind::Custom;
+  SparkGeneratorSite site = SparkGeneratorSite::LateralView;
   std::vector<ExprId> arguments;
   bool outer = false, outerFunction = false;
   SourceRange origin;
@@ -999,7 +1001,7 @@ struct TableSource {
   std::optional<OracleRowSource> oracleRowSource = {};
   std::optional<TrinoUnnest> trinoUnnest = {};
   std::shared_ptr<const BasicGoogleSqlUnnest<NamePart>> googleSqlUnnest = {};
-  std::shared_ptr<const BasicSparkLateralView<QualifiedName>> sparkLateralView = {};
+  std::shared_ptr<const BasicSparkGenerator<QualifiedName>> sparkGenerator = {};
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ClickHouseOrderFill {
@@ -5319,8 +5321,8 @@ struct ModelGoogleSqlUnnest {
   std::optional<std::size_t> offsetColumn;
   bool structElement = false;
 };
-struct ModelSparkLateralView {
-  BasicSparkLateralView<std::vector<std::string>> syntax;
+struct ModelSparkGenerator {
+  BasicSparkGenerator<std::vector<std::string>> syntax;
   std::vector<std::size_t> argumentTables;
 };
 struct ModelTable {
@@ -5374,7 +5376,7 @@ struct ModelTable {
   std::shared_ptr<const ModelOracleRowSource> oracleRowSource = {};
   std::shared_ptr<const ModelTrinoUnnest> trinoUnnest = {};
   std::shared_ptr<const ModelGoogleSqlUnnest> googleSqlUnnest = {};
-  std::shared_ptr<const ModelSparkLateralView> sparkLateralView = {};
+  std::shared_ptr<const ModelSparkGenerator> sparkGenerator = {};
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ScopeSymbol {

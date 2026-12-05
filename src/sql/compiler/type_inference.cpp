@@ -571,7 +571,7 @@ class Inference {
   std::map<std::pair<QueryId, std::size_t>, SqlType> valuesTypes;
   std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> trinoUnnestTypes;
   std::map<QueryId, SqlType> googleSqlValueTypes;
-  std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> sparkLateralViewTypes;
+  std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> sparkSourceTypes;
   std::map<std::tuple<QueryId,std::size_t,std::size_t>,SqlType> unpivotTypes;
   std::map<std::pair<QueryId,ExprId>, SqlType> arrayCastTypes;
   std::map<std::pair<QueryId,ExprId>,std::vector<std::size_t>> arrayShapes;
@@ -1380,12 +1380,12 @@ class Inference {
     return input;
   }
 
-  const std::optional<std::vector<ColumnDefinition>> &sparkLateralViewColumns(
+  const std::optional<std::vector<ColumnDefinition>> &sparkSourceColumns(
       const ModelStatement &query, std::size_t table, std::size_t depth) {
     const auto key = std::make_pair(query.id, table);
-    auto [cached, fresh] = sparkLateralViewTypes.try_emplace(key);
+    auto [cached, fresh] = sparkSourceTypes.try_emplace(key);
     if (!fresh) return cached->second;
-    const auto &view = query.tables.at(table).sparkLateralView->syntax;
+    const auto &view = query.tables.at(table).sparkGenerator->syntax;
     if (view.kind == SparkGeneratorKind::Custom) return cached->second;
     std::vector<SqlType> arguments;
     arguments.reserve(view.arguments.size());
@@ -1399,8 +1399,8 @@ class Inference {
     const auto &q=c.model.queries[binding.scope-1];
     if(binding.table>=q.tables.size())return {};
     const auto &table=q.tables[binding.table];SqlType type;
-    if (table.sparkLateralView && table.sparkLateralView->syntax.kind != SparkGeneratorKind::Custom) {
-      const auto &columns = sparkLateralViewColumns(q, binding.table, depth);
+    if (table.sparkGenerator && table.sparkGenerator->syntax.kind != SparkGeneratorKind::Custom) {
+      const auto &columns = sparkSourceColumns(q, binding.table, depth);
       if (columns && binding.column < columns->size()) {
         type = *columns->at(binding.column).sqlType;
         if (nullableTables[q.id - 1][binding.table]) type.nullability = Nullability::Nullable;
@@ -4535,7 +4535,7 @@ public:
       valuesTypes.clear();
       trinoUnnestTypes.clear();
       googleSqlValueTypes.clear();
-      sparkLateralViewTypes.clear();
+      sparkSourceTypes.clear();
       arrayShapes.clear();
       for (auto &queryStates : states) std::fill(queryStates.begin(), queryStates.end(), 0);
       inferExpressions();
@@ -4589,13 +4589,13 @@ public:
       for (auto &q : c.model.queries)
         for (std::size_t index = 0; index < q.tables.size(); ++index) {
           auto &table = q.tables[index];
-          if (!table.sparkLateralView || table.sparkLateralView->syntax.kind == SparkGeneratorKind::Custom) continue;
-          const auto &columns = sparkLateralViewColumns(q, index, 0);
+          if (!table.sparkGenerator || table.sparkGenerator->syntax.kind == SparkGeneratorKind::Custom) continue;
+          const auto &columns = sparkSourceColumns(q, index, 0);
           if (!columns) continue;
-          if (columns->size() > c.options.limits.columnsPerQuery) limit("LATERAL VIEW output column limit exceeded");
+          if (columns->size() > c.options.limits.columnsPerQuery) limit("row generator output column limit exceeded");
           if (!table.columnAliases.empty() && table.columnAliases.size() != columns->size()) {
-            c.report(DiagnosticCode::InvalidQueryShape, table.sparkLateralView->syntax.origin,
-                     "LATERAL VIEW output alias count does not match its generator");
+            c.report(DiagnosticCode::InvalidQueryShape, table.sparkGenerator->syntax.origin,
+                     "output alias count does not match its row generator");
             continue;
           }
           auto definition = *table.definition;

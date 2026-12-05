@@ -46,30 +46,104 @@ SqlType commonSparkMember(const std::vector<SqlType> &arguments, std::size_t fir
 }
 } // namespace
 
+bool SparkSqlParser::dialectRowSourceAhead() const {
+  const auto extension = context_.options.extension;
+  if (extension != SqlExtension::None && extension != SqlExtension::DatabricksSql) return false;
+  std::size_t ahead = at("LATERAL") ? 1 : 0;
+  for (unsigned part = 0; part < 4; ++part) {
+    const auto index = cursor_ + ahead;
+    if (index >= tokens_.size()) return false;
+    const auto kind = tokens_[index].kind;
+    if (kind != TokenKind::Identifier && kind != TokenKind::Word) return false;
+    if (at("(", ahead + 1)) return true;
+    if (!at(".", ahead + 1)) return false;
+    ahead += 2;
+  }
+  return false;
+}
+
+std::shared_ptr<BasicSparkGenerator<QualifiedName>> SparkSqlParser::readGenerator(
+    SparkGeneratorSite site, std::size_t begin) {
+  const auto extension = context_.options.extension;
+  const bool databricks = extension == SqlExtension::DatabricksSql;
+  const auto &version = context_.options.nativeProductVersion;
+  const auto atLeast = [&](int major, int minor) { return !version || version->couldMeet(major, minor); };
+  auto source = std::make_shared<BasicSparkGenerator<QualifiedName>>();
+  source->site = site;
+  source->outer = site == SparkGeneratorSite::LateralView && eat("OUTER");
+  source->function = referencedName(NameCompletionKind::RowFunction);
+  if (source->function.size() == 1) {
+    const auto name = context_.ast.identifier(source->function.front().identifier);
+    const auto [kind, outer] = sparkGenerator(name, extension);
+    source->kind = kind;
+    source->outerFunction = outer;
+    if (site == SparkGeneratorSite::TableReference && asciiUpper(name) == "RANGE") source->kind = Generator::Range;
+  }
+  if (site == SparkGeneratorSite::TableReference) {
+    if (source->function.size() > 1 && !databricks)
+      fail("Spark table-valued function names must be unqualified");
+    if (source->kind != Generator::Custom && source->kind != Generator::Range &&
+        !atLeast(databricks ? 12 : 3, databricks ? 2 : 4))
+      fail("this version requires these generators to be used with LATERAL VIEW or in the SELECT list",
+           DiagnosticCode::UnsupportedVersion);
+  }
+  expect("(");
+  std::unordered_set<std::string> named;
+  if (!at(")")) do {
+    if (source->arguments.size() >= context_.options.limits.columnsPerQuery)
+      fail("row generator argument limit exceeded", DiagnosticCode::ResourceLimit);
+    std::optional<NamePart> parameter;
+    if (site == SparkGeneratorSite::TableReference && nameToken() && at("=>", 1)) {
+      parameter = namePart();
+      const auto name = asciiUpper(context_.ast.identifier(parameter->identifier));
+      if (!(databricks ? atLeast(13, 3) : atLeast(3, 5)))
+        fail("named table-valued function arguments require a newer server version", DiagnosticCode::UnsupportedVersion);
+      if ((source->kind == Generator::PosExplode || source->kind == Generator::Inline) &&
+          databricks && !atLeast(16, 1))
+        fail("this named row generator argument requires Databricks Runtime 16.1", DiagnosticCode::UnsupportedVersion);
+      if (!named.insert(name).second)
+        fail("duplicate named table-valued function argument", DiagnosticCode::RoutineArgumentName);
+      expect("=>");
+    } else if (!named.empty()) {
+      fail("a positional argument cannot follow a named table-valued function argument");
+    }
+    auto argument = expression();
+    requireScalar(argument);
+    if (parameter)
+      argument = node({ExprKind::NamedArgument, {parameter->range.begin, previous().range.end}, "=>", {*parameter}, {argument}});
+    source->arguments.push_back(argument);
+  } while (eat(","));
+  expect(")");
+  source->origin = {begin, previous().range.end};
+  return source;
+}
+
+TableSource SparkSqlParser::dialectRowSource() {
+  TableSource source;
+  const auto begin = current().range.begin;
+  source.sourceLateralKeyword = eat("LATERAL");
+  source.sparkGenerator = readGenerator(SparkGeneratorSite::TableReference, begin);
+  source.alias = alias(true);
+  if (source.alias && eat("(")) {
+    do {
+      if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
+        fail("table-valued function column alias limit exceeded", DiagnosticCode::ResourceLimit);
+      syntaxNode();
+      source.columnAliases.push_back(namePart());
+    } while (eat(","));
+    expect(")");
+  }
+  source.range = {begin, previous().range.end};
+  return source;
+}
+
 void SparkSqlParser::afterSelectFrom(SelectStatement &query) {
   const bool hive = context_.options.extension == SqlExtension::Hive;
   while (at("LATERAL") && at("VIEW", 1)) {
     const auto begin = take().range.begin;
     expect("VIEW");
     if (hive && !query.from) fail("Hive LATERAL VIEW requires a FROM relation");
-    auto view = std::make_shared<BasicSparkLateralView<QualifiedName>>();
-    view->outer = eat("OUTER");
-    view->function = referencedName(NameCompletionKind::RowFunction);
-    if (view->function.size() == 1) {
-      const auto [kind, outer] = sparkGenerator(context_.ast.identifier(view->function.front().identifier),
-                                                 context_.options.extension);
-      view->kind = kind;
-      view->outerFunction = outer;
-    }
-    expect("(");
-    if (!at(")")) do {
-      if (view->arguments.size() >= context_.options.limits.columnsPerQuery)
-        fail("LATERAL VIEW argument limit exceeded", DiagnosticCode::ResourceLimit);
-      const auto argument = expression();
-      requireScalar(argument);
-      view->arguments.push_back(argument);
-    } while (eat(","));
-    expect(")");
+    auto view = readGenerator(SparkGeneratorSite::LateralView, begin);
     TableSource source;
     if (!at("AS") && nameToken()) source.alias = namePart();
     if (!source.alias && (hive || !at("AS")))
@@ -84,7 +158,7 @@ void SparkSqlParser::afterSelectFrom(SelectStatement &query) {
     source.lateralLeft = query.from;
     source.join = source.lateralLeft ? (view->outer || view->outerFunction ? JoinKind::Left : JoinKind::Cross) : JoinKind::First;
     source.range = view->origin = {begin, previous().range.end};
-    source.sparkLateralView = std::move(view);
+    source.sparkGenerator = std::move(view);
     Relation leaf;
     leaf.table = query.tables.size();
     leaf.range = source.range;
@@ -151,7 +225,7 @@ bool sparkInt32(std::int64_t value) {
   return value >= std::numeric_limits<std::int32_t>::min() && value <= std::numeric_limits<std::int32_t>::max();
 }
 
-IntegerConstant stackCount(const ModelStatement &query, ExprId id, std::size_t depth = 0) {
+IntegerConstant sparkIntegerConstant(const ModelStatement &query, ExprId id, std::size_t depth = 0) {
   if (depth >= 32) return {};
   const auto &entry = query.expressions.at(id);
   if (entry.kind == ExprKind::Null) return {ConstantStatus::Null};
@@ -168,7 +242,7 @@ IntegerConstant stackCount(const ModelStatement &query, ExprId id, std::size_t d
     return {};
   }
   if (entry.kind == ExprKind::Cast && entry.operands.size() == 1) {
-    auto result = stackCount(query, entry.operands.front(), depth + 1);
+    auto result = sparkIntegerConstant(query, entry.operands.front(), depth + 1);
     if (result.status != ConstantStatus::Value) return result;
     if (!entry.castType || entry.castType->name.size() != 1 || entry.castType->arrayDimensions) return {};
     const auto target = asciiUpper(entry.castType->name.front());
@@ -178,7 +252,7 @@ IntegerConstant stackCount(const ModelStatement &query, ExprId id, std::size_t d
   }
   if (entry.kind == ExprKind::Unary && entry.operands.size() == 1 &&
       (entry.value == "-" || entry.value == "+")) {
-    auto operand = stackCount(query, entry.operands.front(), depth + 1);
+    auto operand = sparkIntegerConstant(query, entry.operands.front(), depth + 1);
     if (operand.status == ConstantStatus::Value && entry.value == "-") {
       if (operand.value == std::numeric_limits<std::int64_t>::min()) return {};
       operand.value = -operand.value;
@@ -187,8 +261,8 @@ IntegerConstant stackCount(const ModelStatement &query, ExprId id, std::size_t d
   }
   if (entry.kind != ExprKind::Binary || entry.operands.size() != 2 ||
       (entry.value != "+" && entry.value != "-" && entry.value != "*" && entry.value != "%")) return {};
-  const auto left = stackCount(query, entry.operands.front(), depth + 1);
-  const auto right = stackCount(query, entry.operands.back(), depth + 1);
+  const auto left = sparkIntegerConstant(query, entry.operands.front(), depth + 1);
+  const auto right = sparkIntegerConstant(query, entry.operands.back(), depth + 1);
   if (left.status == ConstantStatus::NonConstant || right.status == ConstantStatus::NonConstant) return {ConstantStatus::NonConstant};
   if (left.status == ConstantStatus::Null || right.status == ConstantStatus::Null) return {ConstantStatus::Null};
   if (left.status != ConstantStatus::Value || right.status != ConstantStatus::Value ||
@@ -204,7 +278,7 @@ IntegerConstant stackCount(const ModelStatement &query, ExprId id, std::size_t d
 } // namespace
 
 std::optional<std::vector<ColumnDefinition>> sparkGeneratorColumns(
-    const ModelStatement &query, const BasicSparkLateralView<std::vector<std::string>> &view,
+    const ModelStatement &query, const BasicSparkGenerator<std::vector<std::string>> &view,
     const std::vector<SqlType> &arguments, SqlExtension extension, Compilation *diagnostics) {
   if (view.kind == Generator::Custom) return {};
   const bool hive = extension == SqlExtension::Hive;
@@ -217,9 +291,28 @@ std::optional<std::vector<ColumnDefinition>> sparkGeneratorColumns(
   const auto argumentError = [&](std::size_t index, std::string message) {
     report(DiagnosticCode::InvalidQueryShape, query.expressions.at(view.arguments[index]).origin, std::move(message));
   };
+  if (diagnostics && view.site == SparkGeneratorSite::TableReference) {
+    const bool databricks = extension == SqlExtension::DatabricksSql;
+    std::string_view formal;
+    if (view.kind == Generator::Explode || (databricks && view.kind == Generator::PosExplode))
+      formal = "COLLECTION";
+    else if (databricks && view.kind == Generator::Inline)
+      formal = "INPUT";
+    for (const auto id : view.arguments) {
+      const auto &argument = query.expressions.at(id);
+      if (argument.kind == ExprKind::NamedArgument &&
+          (argument.name.empty() || asciiUpper(argument.name.front()) != formal))
+        report(DiagnosticCode::RoutineArgumentName, argument.origin, "unrecognized named table-valued function argument");
+    }
+  }
   if (tuple || view.kind == Generator::Stack) {
     if (arity < 2) {
       report(DiagnosticCode::RoutineArgumentCount, view.origin, "this row generator requires at least two arguments");
+      return {};
+    }
+  } else if (view.kind == Generator::Range) {
+    if (!arity || arity > 4) {
+      report(DiagnosticCode::RoutineArgumentCount, view.origin, "RANGE expects one to four arguments");
       return {};
     }
   } else if (arity != 1) {
@@ -232,6 +325,29 @@ std::optional<std::vector<ColumnDefinition>> sparkGeneratorColumns(
     result.push_back({std::move(name), valueCategory(type), std::make_shared<const SqlType>(std::move(type)),
                       nonNull && !padded});
   };
+  if (view.kind == Generator::Range) {
+    for (std::size_t i = 0; i < arity; ++i) {
+      const auto &argument = arguments[i];
+      const auto constant = sparkIntegerConstant(query, view.arguments[i]);
+      const bool coercible = !argument.arrayDimensions && !argument.structured &&
+          (valueCategory(argument) == ValueType::Integer || valueCategory(argument) == ValueType::Decimal ||
+           sparkString(argument, false));
+      if (constant.status == ConstantStatus::NonConstant)
+        argumentError(i, "RANGE requires constant arguments");
+      else if (constant.status == ConstantStatus::Null || (!coercible && !unknownSparkType(argument)))
+        argumentError(i, "RANGE arguments must be non-null integral values or coercible to an integer");
+      else if (constant.status == ConstantStatus::Value && i == 2 && !constant.value)
+        argumentError(i, "RANGE step cannot be zero");
+      else if (constant.status == ConstantStatus::Value && i == 3 &&
+               (constant.value < 1 || !sparkInt32(constant.value)))
+        argumentError(i, "RANGE partition count requires a positive INT");
+    }
+    auto id = categoryType(ValueType::Integer);
+    id.bits = 64;
+    id.unsignedInteger = false;
+    append("id", std::move(id), true);
+    return result;
+  }
   if (tuple) {
     const auto name = view.kind == Generator::JsonTuple ? "JSON_TUPLE" : "PARSE_URL_TUPLE";
     for (std::size_t i = 0; i < arity; ++i) {
@@ -244,7 +360,7 @@ std::optional<std::vector<ColumnDefinition>> sparkGeneratorColumns(
   }
   const auto &input = arguments.front();
   if (view.kind == Generator::Stack) {
-    const auto rows = stackCount(query, view.arguments.front());
+    const auto rows = sparkIntegerConstant(query, view.arguments.front());
     const bool intCount = !input.arrayDimensions && !input.structured && input.family == TypeFamily::Integer &&
         (!input.bits || input.bits == 32);
     if (rows.status == ConstantStatus::Null ||

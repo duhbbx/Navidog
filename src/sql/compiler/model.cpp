@@ -1957,7 +1957,7 @@ public:
         out.ordinalityColumn=identifier(c,*t.ordinalityColumn);
       const bool explicitLateral = t.lateralLeft && !t.jsonTable && !t.postgresTableFunction &&
                                    !t.postgresJsonTable && !t.oracleRowSource && !t.trinoUnnest &&
-                                   !t.googleSqlUnnest && !t.sparkLateralView && !t.firebirdProcedure;
+                                   !t.googleSqlUnnest && !t.sparkGenerator && !t.firebirdProcedure;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
       const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink
@@ -1997,8 +1997,8 @@ public:
           chargeColumns(shape->columns.size());
           out.definition = std::make_shared<const TableDefinition>(std::move(*shape));
         }
-      } else if (t.sparkLateralView) {
-        bindSparkLateralView(m, s, t, out, ids, tableOffset, ctes, outer, pendingQueries);
+      } else if (t.sparkGenerator) {
+        bindSparkGenerator(m, s, t, out, ids, tableOffset, ctes, outer, pendingQueries);
       } else if (t.googleSqlUnnest) {
         bindGoogleSqlUnnest(m, s, t, out, ids[t.googleSqlUnnest->expression], tableOffset, ctes, outer, pendingQueries);
       } else if (t.trinoUnnest) {
@@ -2993,7 +2993,8 @@ public:
       out.implicitLateral = r.implicitLateral;
       out.fixedOrder = r.fixedOrder;
       out.comma = r.comma;
-      if(c.dialect==Dialect::PostgreSQL) out.sourceLateralKeyword=r.explicitLateral;
+      if (c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SparkSql)
+        out.sourceLateralKeyword = r.explicitLateral;
       if(c.dialect==Dialect::PostgreSQL) out.sourceJoinKind=r.join;
       for (const auto &col : r.usingColumns)
         out.usingColumns.push_back(identifier(c, col));
@@ -5526,7 +5527,7 @@ private:
     }
     for (const auto &t : s.tables) {
       if (!t.lateralLeft || t.jsonTable || t.postgresTableFunction || t.postgresJsonTable || t.oracleRowSource ||
-          t.trinoUnnest || t.googleSqlUnnest || t.sparkLateralView || t.firebirdProcedure)
+          t.trinoUnnest || t.googleSqlUnnest || t.sparkGenerator || t.firebirdProcedure)
         work.push_back(t.condition);
       if (t.jsonTable) work.push_back(t.jsonTable->document);
       if (t.postgresJsonTable) {
@@ -5547,8 +5548,8 @@ private:
       if (t.trinoUnnest)
         work.insert(work.end(), t.trinoUnnest->arguments.begin(), t.trinoUnnest->arguments.end());
       if (t.googleSqlUnnest) work.push_back(t.googleSqlUnnest->expression);
-      if (t.sparkLateralView)
-        work.insert(work.end(), t.sparkLateralView->arguments.begin(), t.sparkLateralView->arguments.end());
+      if (t.sparkGenerator)
+        work.insert(work.end(), t.sparkGenerator->arguments.begin(), t.sparkGenerator->arguments.end());
       if (t.firebirdProcedure)
         work.insert(work.end(), t.firebirdProcedure->arguments.begin(), t.firebirdProcedure->arguments.end());
       if (t.tiDbSnapshot) work.push_back(t.tiDbSnapshot->timestamp);
@@ -5750,7 +5751,8 @@ private:
     trigger.postgres = std::move(native);
   }
   bool lowerLateralAsApply(const Statement &s, const Relation &r) const {
-    if (!r.lateral || r.implicitLateral || c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql)
+    if (!r.lateral || r.implicitLateral || c.dialect == Dialect::Trino ||
+        c.dialect == Dialect::GoogleSql || c.dialect == Dialect::SparkSql)
       return false;
     const auto &right = s.relations.at(r.right - 1);
     return right.left || (!s.tables.at(right.table).postgresTableFunction && !s.tables.at(right.table).postgresJsonTable);
@@ -5835,6 +5837,7 @@ private:
     checkStop(c);
     const auto &value = query.expressions.at(id);
     if (value.sqlType) return c.model.types.get(value.sqlType);
+    if (value.kind == ExprKind::NamedArgument) return earlyRowSourceType(query, value.operands.front(), depth + 1);
     const bool google = c.dialect == Dialect::GoogleSql;
     const bool spark = c.dialect == Dialect::SparkSql;
     if (google && value.query && c.model.queries.at(value.query - 1).googleSqlValueTable &&
@@ -6011,12 +6014,13 @@ private:
     return type;
   }
 
-  void bindSparkLateralView(ModelStatement &query, const Statement &statement, const TableSource &table,
+  void bindSparkGenerator(ModelStatement &query, const Statement &statement, const TableSource &table,
                             ModelTable &output, const std::unordered_map<ExprId, ExprId> &ids, std::size_t tableOffset,
                             const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries) {
-    const auto &source = *table.sparkLateralView;
-    auto view = std::make_shared<ModelSparkLateralView>();
-    view->syntax = {qualified(c, source.function), source.kind, source.arguments, source.outer,
+    const auto &source = *table.sparkGenerator;
+    const auto site = source.site == SparkGeneratorSite::LateralView ? "LATERAL VIEW" : "table-valued function";
+    auto view = std::make_shared<ModelSparkGenerator>();
+    view->syntax = {qualified(c, source.function), source.kind, source.site, source.arguments, source.outer,
                     source.outerFunction, source.origin};
     view->argumentTables = lateralTableInputs(statement, table, query.tables.size() - tableOffset);
     for (auto &index : view->argumentTables) index += tableOffset;
@@ -6024,7 +6028,7 @@ private:
     for (auto &argument : view->syntax.arguments) {
       argument = ids.at(argument);
       bind(query, argument, view->argumentTables, false, ctes, outer, pendingQueries, shape);
-      validateRowSourceArgument(query, argument, {}, "LATERAL VIEW");
+      validateRowSourceArgument(query, argument, {}, site);
     }
     TableDefinition definition;
     definition.name = output.alias;
@@ -6034,18 +6038,19 @@ private:
       arguments.reserve(view->syntax.arguments.size());
       for (const auto argument : view->syntax.arguments) arguments.push_back(earlyRowSourceType(query, argument));
       if (auto columns = sparkGeneratorColumns(query, view->syntax, arguments, c.options.extension)) {
-        if (columns->size() > c.options.limits.columnsPerQuery) limit("LATERAL VIEW output column limit exceeded");
+        if (columns->size() > c.options.limits.columnsPerQuery) limit("row generator output column limit exceeded");
         definition.columns = std::move(*columns);
         definition.complete = definition.arityKnown = true;
       }
     } else {
       const auto &name = view->syntax.function;
       const auto &arguments = view->syntax.arguments;
+      const auto named = namedActuals(query, arguments);
       const auto builtin = builtinOperator(c.dialect, name, {}, arguments.size());
       const auto candidates = catalog ? catalog->findRoutines(names, name, false) : std::vector<RoutineDefinition>{};
       const RoutineDefinition *selected = nullptr;
       std::size_t matches = 0;
-      bool knownTableFunction = false, uncertain = false;
+      bool knownTableFunction = false, matchingArity = false, uncertain = false;
       for (const auto &routine : candidates) {
         checkStop(c);
         uncertain |= routine.kind == RoutineKind::Unknown;
@@ -6053,6 +6058,8 @@ private:
         knownTableFunction = true;
         if (arguments.size() < routine.minArguments || (!routine.variadic && arguments.size() > routine.maxArguments))
           continue;
+        matchingArity = true;
+        if (!namedActualsMatch(routine, named)) continue;
         ++matches;
         selected = &routine;
       }
@@ -6061,18 +6068,19 @@ private:
         definition.name = output.alias;
       } else if (!matches && !uncertain) {
         if (knownTableFunction)
-          c.report(DiagnosticCode::RoutineArgumentCount, source.origin, "LATERAL VIEW arguments do not match the table function");
+          c.report(matchingArity ? DiagnosticCode::RoutineArgumentName : DiagnosticCode::RoutineArgumentCount,
+                   source.origin, "row generator arguments do not match the table function");
         else if ((builtin && builtin->kind != RoutineKind::TableFunction) || !candidates.empty())
-          c.report(DiagnosticCode::InvalidQueryShape, source.origin, "LATERAL VIEW requires a row-generating function");
+          c.report(DiagnosticCode::InvalidQueryShape, source.origin, "row source requires a table-valued function");
         else if (catalog && catalog->routineLookupComplete(names, name, false))
-          c.report(DiagnosticCode::UnknownRoutine, source.origin, "LATERAL VIEW function is absent from the catalog");
+          c.report(DiagnosticCode::UnknownRoutine, source.origin, "row generator is absent from the catalog");
       }
     }
     output.columnAliases = qualified(c, table.columnAliases);
     if (!output.columnAliases.empty()) {
       if (definition.arityKnown && definition.columns.size() != output.columnAliases.size()) {
         if (view->syntax.kind == SparkGeneratorKind::Custom)
-          c.report(DiagnosticCode::InvalidQueryShape, source.origin, "LATERAL VIEW output alias count does not match its function");
+          c.report(DiagnosticCode::InvalidQueryShape, source.origin, "row generator output alias count does not match its function");
         definition.columns.clear();
         definition.complete = definition.arityKnown = false;
       }
@@ -6085,7 +6093,7 @@ private:
     }
     chargeColumns(definition.columns.size());
     output.definition = std::make_shared<const TableDefinition>(std::move(definition));
-    output.sparkLateralView = std::move(view);
+    output.sparkGenerator = std::move(view);
   }
 
   void bindGoogleSqlUnnest(ModelStatement &query, const Statement &statement, const TableSource &table,

@@ -641,8 +641,11 @@ public:
 
 private:
   bool nameToken() const override;
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
   void afterSelectFrom(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
+  std::shared_ptr<BasicSparkGenerator<QualifiedName>> readGenerator(SparkGeneratorSite, std::size_t begin);
   std::pair<std::string, int> binaryOperator() const override;
 };
 class TranswarpParser final : public SparkSqlParser {

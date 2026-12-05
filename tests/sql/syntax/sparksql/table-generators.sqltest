@@ -1,0 +1,148 @@
+catalog metrics <<SQL
+CREATE TABLE metrics (id INT, measures ARRAY<INT>, dimensions MAP<STRING,INT>);
+SQL
+case spark-table-explode-default valid version=3.4.0 <<SQL
+SELECT col FROM explode(array(1,2));
+SQL
+case spark-table-explode-too-old syntax-error UnsupportedVersion version=3.3.3 <<SQL
+SELECT col FROM explode(array(1,2));
+SQL
+case spark-old-lateral-view-is-still-supported valid version=3.3.3 <<SQL
+SELECT col FROM (SELECT 1) t LATERAL VIEW explode(array(1,2)) g;
+SQL
+case spark-table-explode-has-no-implicit-alias semantic-error UnknownColumn <<SQL
+SELECT explode.col FROM explode(array(1));
+SQL
+case spark-table-explicit-aliases valid <<SQL
+SELECT g.n FROM explode(array(1,2)) AS g(n);
+SQL
+case spark-table-quoted-function-name valid <<SQL
+SELECT g.col FROM `explode`(array(1,2)) g;
+SQL
+case spark-table-qualified-function-name-invalid syntax-error ExpectedToken <<SQL
+SELECT * FROM default.explode(array(1,2)) g;
+SQL
+case spark-table-function-output-alias-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT g.a FROM explode(array(1,2)) AS g(a,b);
+SQL
+case spark-table-function-empty-alias-list syntax-error ExpectedToken <<SQL
+SELECT * FROM explode(array(1,2)) g();
+SQL
+case spark-table-named-explode-argument valid version=3.5.5 <<SQL
+SELECT g.col FROM explode(collection => array(1,2)) g;
+SQL
+case spark-table-named-explode-before-3-5 syntax-error UnsupportedVersion version=3.4.4 <<SQL
+SELECT g.col FROM explode(collection => array(1,2)) g;
+SQL
+case spark-table-named-explode-unknown-formal semantic-error RoutineArgumentName <<SQL
+SELECT * FROM explode(source => array(1,2));
+SQL
+case spark-table-disallows-unimplemented-named-posexplode semantic-error RoutineArgumentName version=3.5.5 <<SQL
+SELECT * FROM posexplode(collection => array(1,2));
+SQL
+case spark-table-duplicate-named-argument syntax-error RoutineArgumentName <<SQL
+SELECT * FROM explode(collection => array(1), collection => array(2));
+SQL
+case spark-table-positional-after-named syntax-error ExpectedToken <<SQL
+SELECT * FROM explode(collection => array(1), array(2));
+SQL
+case spark-table-explode-outer valid <<SQL
+SELECT g.n FROM explode_outer(array()) AS g(n);
+SQL
+case spark-table-posexplode-map-columns valid <<SQL
+SELECT g.pos, g.key, g.value FROM posexplode(map('a',1)) g;
+SQL
+case spark-table-records-inline valid <<SQL
+SELECT g.a,g.b FROM inline(array(named_struct('a',1,'b','x'))) g;
+SQL
+case spark-table-stack-projection valid <<SQL
+SELECT g.col0,g.col1 FROM stack(2,'a',1,'b',2) g;
+SQL
+case spark-table-json-tuple valid <<SQL
+SELECT j.c0,j.c1 FROM json_tuple('{"a":1,"b":2}','a','b') j;
+SQL
+case spark-table-two-independent-generators valid <<SQL
+SELECT a.pos,b.col FROM posexplode(array('a','b')) a, explode(array(5,6)) b;
+SQL
+case spark-lateral-first-table-without-left-input valid <<SQL
+SELECT g.col FROM LATERAL explode(array(1,2)) g;
+SQL
+case spark-table-comma-lateral-correlation valid catalog=metrics <<SQL
+SELECT m.id,g.n FROM metrics m, LATERAL explode(m.measures) g(n);
+SQL
+case spark-table-comma-lateral-can-use-two-left-sources valid catalog=metrics <<SQL
+SELECT m.id,g.col FROM metrics m, explode(array(4,5)) a, LATERAL explode(array(m.id,a.col)) g;
+SQL
+case spark-table-comma-without-lateral-cannot-reference-left semantic-error UnknownColumn catalog=metrics <<SQL
+SELECT g.col FROM metrics m, explode(m.measures) g;
+SQL
+case spark-table-join-without-lateral-cannot-reference-left semantic-error UnknownColumn catalog=metrics <<SQL
+SELECT m.id,g.n FROM metrics m JOIN explode(m.measures) g(n) ON g.n = m.id;
+SQL
+case spark-lateral-can-be-chained-through-joins valid catalog=metrics <<SQL
+SELECT m.id,b.n FROM metrics m CROSS JOIN LATERAL explode(m.measures) a
+JOIN LATERAL explode(array(a.col)) b(n) ON b.n > 0;
+SQL
+case spark-lateral-inner-keeps-join-predicate valid catalog=metrics <<SQL
+SELECT m.id,g.col FROM metrics m JOIN LATERAL explode(m.measures) g ON g.col = m.id;
+SQL
+case spark-lateral-left-keeps-join-predicate valid catalog=metrics <<SQL
+SELECT m.id,g.pos FROM metrics m LEFT JOIN LATERAL posexplode(m.measures) g ON g.pos = -1;
+SQL
+case spark-lateral-right-join-forbidden syntax-error ExpectedToken catalog=metrics <<SQL
+SELECT m.id,g.col FROM metrics m RIGHT JOIN LATERAL explode(m.measures) g ON g.col = m.id;
+SQL
+case spark-lateral-full-join-forbidden syntax-error ExpectedToken catalog=metrics <<SQL
+SELECT m.id,g.col FROM metrics m FULL JOIN LATERAL explode(m.measures) g ON g.col = m.id;
+SQL
+case spark-lateral-natural-join-forbidden syntax-error ExpectedToken <<SQL
+SELECT * FROM (SELECT 1 AS id) t NATURAL JOIN LATERAL explode(array(1,2)) g(id);
+SQL
+case spark-lateral-using-forbidden syntax-error ExpectedToken <<SQL
+SELECT t.id FROM (SELECT 1 AS id) t JOIN LATERAL explode(array(1,2)) g(id) USING(id);
+SQL
+case spark-table-range-before-generator-feature valid version=3.3.3 <<SQL
+SELECT id FROM range(3);
+SQL
+case spark-table-range-descending valid <<SQL
+SELECT r.n FROM RANGE(5L,0,-2,1) AS r(n);
+SQL
+case spark-table-range-admits-coercible-numeric-arguments valid <<SQL
+SELECT id FROM range(2.5);
+SQL
+case spark-table-range-admits-string-coercions valid <<SQL
+SELECT id FROM range('2');
+SQL
+case spark-table-range-no-arguments semantic-error RoutineArgumentCount <<SQL
+SELECT * FROM range();
+SQL
+case spark-table-range-too-many-arguments semantic-error RoutineArgumentCount <<SQL
+SELECT * FROM range(1,2,3,4,5);
+SQL
+case spark-table-range-cannot-qualify-with-function-name semantic-error UnknownColumn <<SQL
+SELECT range.id FROM range(3);
+SQL
+case spark-table-range-zero-step semantic-error InvalidQueryShape <<SQL
+SELECT id FROM range(0,4,0);
+SQL
+case spark-table-range-no-partitions semantic-error InvalidQueryShape <<SQL
+SELECT id FROM range(0,4,1,0);
+SQL
+case spark-table-range-count-requires-int-size semantic-error InvalidQueryShape <<SQL
+SELECT id FROM range(0,4,1,4294967296L);
+SQL
+case spark-table-range-disallows-null-bound semantic-error InvalidQueryShape <<SQL
+SELECT id FROM range(CAST(NULL AS BIGINT));
+SQL
+case spark-table-range-disallows-boolean-bound semantic-error InvalidQueryShape <<SQL
+SELECT id FROM range(true);
+SQL
+case spark-table-range-disallows-array-bound semantic-error InvalidQueryShape <<SQL
+SELECT id FROM range(array(1));
+SQL
+case spark-table-range-disallows-row-dependent-bound semantic-error InvalidQueryShape catalog=metrics <<SQL
+SELECT g.id FROM metrics m, LATERAL range(m.id) g;
+SQL
+case spark-user-defined-function-without-catalog-provisional valid <<SQL
+SELECT custom.result FROM expand_data(1) custom(result);
+SQL

@@ -719,7 +719,8 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
-      if ((pg || oracle || ksql) && s.compare(i, 2, "=>") == 0) {
+      if ((pg || oracle || ksql || (spark && c.options.extension != SqlExtension::Hive)) &&
+          s.compare(i, 2, "=>") == 0) {
         i += 2;
         emit(TokenKind::Symbol, start);
         continue;

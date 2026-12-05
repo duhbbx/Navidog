@@ -11,7 +11,7 @@ Parser::DmlGrammar WarehouseSqlParser::dmlGrammar() const {
 
 bool SparkSqlParser::nameToken() const {
   if ((at("CLUSTER") || at("DISTRIBUTE") || at("SORT")) && at("BY", 1)) return false;
-  if (at("KEY") || at("VALUE")) return true;
+  if (at("KEY") || at("VALUE") || at("RANGE")) return true;
   return Parser::nameToken();
 }
 
