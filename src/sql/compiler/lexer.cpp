@@ -301,7 +301,7 @@ public:
                            c.dialect == Dialect::Trino || c.dialect == Dialect::Db2 ||
                            c.options.extension == SqlExtension::Dameng || google || snowflake || c.dialect == Dialect::Dremio ||
                            c.dialect == Dialect::Kylin || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
-                           c.dialect == Dialect::Informix || isMppSql(c.dialect) ||
+                           c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
                            (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
@@ -403,7 +403,7 @@ public:
           }
         }
         if (i < s.size() && alpha(s[i])) {
-          if (c.dialect == Dialect::QuestDb && std::string_view(s).substr(start, i - start)
+          if ((c.dialect == Dialect::QuestDb || c.dialect == Dialect::Tdengine) && s.substr(start, i - start)
                                                   .find_first_not_of("0123456789") == std::string_view::npos) {
             while (i < s.size() && word(s[i])) ++i;
             emit(TokenKind::Duration, start);

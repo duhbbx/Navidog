@@ -2771,6 +2771,19 @@ class Inference {
       break;
     case ExprKind::Call: {
       if (e.oracleMacroOperand) break;
+      if (c.dialect == Dialect::Tdengine && e.value == "KEYWORD" && e.name.size() == 1) {
+        const auto &name = e.name.front();
+        if (name == "_WSTART" || name == "_WEND") {
+          type.family = TypeFamily::Timestamp;
+          type.timeZone = TimeZoneKind::Without;
+          break;
+        }
+        if (name == "_WDURATION") {
+          type.family = TypeFamily::Integer;
+          type.bits = 64;
+          break;
+        }
+      }
       if (isDataFusionSql(c.dialect) && e.name.size() == 1 && operands.size() >= 2) {
         const auto name = asciiUpper(e.name.front());
         if (name == "DATE_BIN" || (name == "DATE_BIN_GAPFILL" && c.dialect == Dialect::InfluxDb3)) {

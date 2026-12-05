@@ -1840,6 +1840,119 @@ void validateSpannerPostgres(Compilation &c) {
                "Spanner ON CONFLICT DO UPDATE must assign every inserted column");
   }
 }
+void validateIoTDbTables(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table) continue;
+    std::unordered_set<std::string> seen;
+    bool hasTime = false;
+    for (const auto &column : query.ddl->definitions) {
+      checkStop(c);
+      if (!seen.insert(column.name).second)
+        c.report(DiagnosticCode::InvalidQueryShape, column.origin,
+                 "IoTDB column names must be distinct: " + column.name);
+      const auto type = column.type.name.empty() ? std::string{} : asciiUpper(column.type.name.back());
+      if (column.iotDbRole == IoTDbColumnRole::Time) {
+        if (hasTime)
+          c.report(DiagnosticCode::InvalidQueryShape, column.origin, "IoTDB tables have a single time column");
+        if (type != "TIMESTAMP")
+          c.report(DiagnosticCode::InvalidQueryShape, column.origin, "IoTDB TIME columns require TIMESTAMP");
+        if (column.name != "time" && c.options.nativeProductVersion && !c.options.nativeProductVersion->couldMeet(2, 0, 8))
+          c.report(DiagnosticCode::UnsupportedVersion, column.origin, "IoTDB custom time column names require 2.0.8 or later");
+        hasTime = true;
+      } else if ((column.iotDbRole == IoTDbColumnRole::Tag || column.iotDbRole == IoTDbColumnRole::Attribute) &&
+                 type != "STRING") {
+        c.report(DiagnosticCode::InvalidQueryShape, column.origin, "IoTDB TAG and ATTRIBUTE columns require STRING");
+      }
+    }
+  }
+}
+
+std::optional<long double> tdengineNanosecondFactor(char unit) {
+  switch (unit) {
+  case 'b': return 1;
+  case 'u': return 1000;
+  case 'a': return 1000000;
+  case 's': return 1000000000;
+  case 'm': return 60000000000.0L;
+  case 'h': return 3600000000000.0L;
+  case 'd': return 86400000000000.0L;
+  case 'w': return 604800000000000.0L;
+  default: return {};
+  }
+}
+
+void validateTdengine(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.ddl && query.ddl->tdengineSuperTable) {
+      const auto &ddl = *query.ddl;
+      if (ddl.definitions.size() < 2 || ddl.tdengineTags.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, query.origin,
+                 "TDengine supertables require a timestamp, a data column and a tag");
+      if (!ddl.definitions.empty()) {
+        const auto &timestamp = ddl.definitions.front();
+        if (timestamp.type.name.size() != 1 || asciiUpper(timestamp.type.name.front()) != "TIMESTAMP")
+          c.report(DiagnosticCode::InvalidQueryShape, timestamp.origin,
+                   "the first TDengine supertable column must be TIMESTAMP");
+      }
+      std::unordered_set<std::string> names;
+      for (const auto &column : ddl.definitions) names.insert(asciiUpper(column.name));
+      for (const auto &tag : ddl.tdengineTags) {
+        checkStop(c);
+        if (!names.insert(asciiUpper(tag.name)).second)
+          c.report(DiagnosticCode::InvalidQueryShape, tag.origin,
+                   "TDengine tags and data columns must have distinct names");
+      }
+    }
+
+    const bool window = query.tdengineWindow && query.tdengineWindow->interval.has_value();
+    bool aggregate = false;
+    for (const auto &expression : query.expressions) {
+      checkStop(c);
+      if (expression.kind != ExprKind::Call || expression.name.empty()) continue;
+      if (expression.value == "KEYWORD" &&
+          (expression.name.front() == "_WSTART" || expression.name.front() == "_WEND" ||
+           expression.name.front() == "_WDURATION")) {
+        if (!window)
+          c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                   "TDengine window columns require an interval window");
+      } else if (const auto builtin = builtinOperator(c.dialect, expression.name, expression.nameQuoted,
+                                                     expression.argumentCount())) {
+        aggregate |= builtin->kind == RoutineKind::Aggregate;
+      } else {
+        aggregate = true; // An unresolved UDF may be an aggregate.
+      }
+    }
+    if (!window) continue;
+    const auto &options = *query.tdengineWindow;
+    const auto interval = *options.interval;
+    if (!aggregate)
+      c.report(DiagnosticCode::InvalidQueryShape, options.origin,
+               "TDengine INTERVAL requires an aggregate expression");
+    const auto intervalFactor = tdengineNanosecondFactor(interval.unit);
+    if (options.sliding) {
+      const auto sliding = *options.sliding;
+      const auto factor = tdengineNanosecondFactor(sliding.unit);
+      if (!factor || (intervalFactor && sliding.amount * *factor > interval.amount * *intervalFactor))
+        c.report(DiagnosticCode::InvalidQueryShape, sliding.origin,
+                 "TDengine SLIDING requires a fixed duration no larger than the interval");
+    }
+    if (options.offset) {
+      const auto offset = *options.offset;
+      const auto factor = tdengineNanosecondFactor(offset.unit);
+      if ((offset.unit == interval.unit && offset.amount >= interval.amount) ||
+          (intervalFactor && factor && offset.amount * *factor >= interval.amount * *intervalFactor))
+        c.report(DiagnosticCode::InvalidQueryShape, offset.origin,
+                 "TDengine interval offset must be smaller than the interval");
+    }
+    if (!options.fillMode.empty() && options.fillMode != "NONE" && !query.where &&
+        query.tables.size() == 1 && !query.tables.front().query)
+      c.report(DiagnosticCode::InvalidQueryShape, options.origin,
+               "TDengine FILL requires a bounded timestamp range");
+  }
+}
+
 void validateCnosDbTables(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
@@ -2015,6 +2128,8 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (c.dialect == Dialect::Phoenix) validatePhoenixUpsert(c);
   if (c.dialect == Dialect::CnosDb) validateCnosDbTables(c);
   if (c.dialect == Dialect::InfluxDb3) validateInfluxGapFill(c);
+  if (c.dialect == Dialect::IoTDbTable) validateIoTDbTables(c);
+  if (c.dialect == Dialect::Tdengine) validateTdengine(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   validateCockroachHistoricalReads(c);

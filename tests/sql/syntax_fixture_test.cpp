@@ -216,6 +216,8 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
   case Dialect::QuestDb:
   case Dialect::InfluxDb3:
   case Dialect::CnosDb:
+  case Dialect::Tdengine:
+  case Dialect::IoTDbTable:
   case Dialect::GoogleSql: options.nativeProductVersion = parsed; break;
   case Dialect::Oracle:
     options.oracleMajor = parsed->major;

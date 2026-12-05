@@ -397,6 +397,37 @@ private:
   bool customTableElement(DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
 };
+class TdengineParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nameToken() const override;
+  void tableStorePrefix(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  void beforeSelectOrder(SelectStatement &) override;
+  ExprId specializedValue() override;
+  void pagination(SelectStatement &) override;
+  TdengineDuration duration(bool positive);
+};
+class IoTDbTableParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nameToken() const override;
+  bool nullOrdering() const override { return true; }
+  std::optional<IoTDbColumnRole> columnRole();
+  bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
+  void pagination(SelectStatement &) override;
+};
 class FirebirdParser final : public Parser {
 public:
   using Parser::Parser;

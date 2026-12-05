@@ -71,6 +71,9 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   };
   for (const auto &col : d.definitions)
     column(col);
+  if (d.tdengineSubtable)
+    work.insert(work.end(), d.tdengineSubtable->values.begin(), d.tdengineSubtable->values.end());
+  for (const auto &tag : d.tdengineTags) column(tag);
   if (d.mppLayout) work.push_back(d.mppLayout->segmentation);
   if (d.phoenixLayout)
     work.insert(work.end(), d.phoenixLayout->splitPoints.begin(), d.phoenixLayout->splitPoints.end());
@@ -141,7 +144,7 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     work.push_back(d.tiDbTtl->jobInterval);
   }
 }
-ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
+ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
                   const std::unordered_map<ExprId, ExprId> &ids) {
   auto id = [&](ExprId e) { return ids.at(e); };
   auto name = [&](const NamePart &p) {
@@ -196,6 +199,7 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
     out.nullable = col.nullable;
     out.visibility = col.visibility;
     out.cnosDbCodec = col.cnosDbCodec;
+    out.iotDbRole = col.iotDbRole;
     out.nullabilityOrigin=col.nullabilityOrigin;
     out.defaultValue = id(col.defaultValue);
     out.defaultParenthesized = col.defaultParenthesized;
@@ -265,8 +269,30 @@ ModelDdl lowerDdl(const Compilation &c, const DdlSyntax &in,
       column.origin = tag.range;
     }
   }
-  for (const auto &col : in.definitions)
-    out.definitions.push_back(column(col));
+  if (c.dialect == Dialect::IoTDbTable && kind == StatementKind::Create && in.object == ObjectKind::Table &&
+      std::none_of(in.definitions.begin(), in.definitions.end(),
+                   [](const auto &entry) { return entry.iotDbRole == IoTDbColumnRole::Time; })) {
+    auto &time = out.definitions.emplace_back();
+    time.name = "time";
+    time.type.name = {"timestamp"};
+    time.nullable = false;
+    time.iotDbRole = IoTDbColumnRole::Time;
+  }
+  for (const auto &col : in.definitions) {
+    auto &entry = out.definitions.emplace_back(column(col));
+    if (c.dialect == Dialect::IoTDbTable && !entry.iotDbRole)
+      entry.iotDbRole = IoTDbColumnRole::Field;
+  }
+  out.tdengineSuperTable = in.tdengineSuperTable;
+  out.iotDbTtl = in.iotDbTtl;
+  for (const auto &tag : in.tdengineTags) out.tdengineTags.push_back(column(tag));
+  if (in.tdengineSubtable) {
+    const auto &source = *in.tdengineSubtable;
+    auto &target = out.tdengineSubtable.emplace();
+    for (const auto &col : source.columns) target.columns.push_back(name(col));
+    for (const auto value : source.values) target.values.push_back(id(value));
+    target.origin = source.origin;
+  }
   if (in.questDbTable) {
     auto &layout = out.questDbTable.emplace();
     if (in.questDbTable->timestamp) layout.timestamp = name(*in.questDbTable->timestamp);

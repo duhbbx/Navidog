@@ -416,7 +416,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     }
   }
   if ((dialect == Dialect::SparkSql || isLakehouseSql(dialect) || dialect == Dialect::QuestDb ||
-       dialect == Dialect::CnosDb) && name == "STRING") {
+       dialect == Dialect::CnosDb || dialect == Dialect::IoTDbTable) && name == "STRING") {
     count(0);
     type.family = TypeFamily::String;
     return result;
@@ -438,6 +438,13 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     count(0);
     type.family = TypeFamily::Integer;
     type.bits = 64;
+    type.unsignedInteger = false;
+    return result;
+  }
+  if (dialect == Dialect::IoTDbTable && (name == "INT32" || name == "INT64")) {
+    count(0);
+    type.family = TypeFamily::Integer;
+    type.bits = name == "INT32" ? 32 : 64;
     type.unsignedInteger = false;
     return result;
   }

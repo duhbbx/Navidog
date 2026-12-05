@@ -4078,6 +4078,14 @@ private slots:
         QCOMPARE(scriptDialect(Kind::QuestDb), sql::Dialect::QuestDb);
         QCOMPARE(scriptDialect(Kind::InfluxDb3), sql::Dialect::InfluxDb3);
         QCOMPARE(scriptDialect(Kind::CnosDb), sql::Dialect::CnosDb);
+        const auto tdengine = compilerProfileFor(Kind::Tdengine);
+        QVERIFY(tdengine && tdengine->dialect == Dialect::Tdengine && analysisOnlyProfile(*tdengine));
+        const auto iotdbTable = compilerProfileFor(Kind::IoTDb, true);
+        QVERIFY(iotdbTable && iotdbTable->dialect == Dialect::IoTDbTable && analysisOnlyProfile(*iotdbTable));
+        QVERIFY(!compilerProfileFor(Kind::IoTDb));
+        QCOMPARE(scriptDialect(Kind::Tdengine), sql::Dialect::Tdengine);
+        QCOMPARE(scriptDialect(Kind::IoTDb, true), sql::Dialect::IoTDbTable);
+        QCOMPARE(scriptDialect(Kind::IoTDb), sql::Dialect::MySQL);
         for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb}) {
             const auto profile = compilerProfileFor(alias);
             QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);

@@ -44,7 +44,10 @@ enum class Dialect {
   Exasol,
   QuestDb,
   InfluxDb3,
-  CnosDb
+  CnosDb,
+  Tdengine,
+  IoTDbTable,
+  Count
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
@@ -135,7 +138,8 @@ constexpr bool isMppSql(Dialect dialect) {
   return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::Exasol;
 }
 constexpr bool caseInsensitiveIdentifiers(Dialect dialect) {
-  return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::QuestDb;
+  return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::QuestDb ||
+         dialect == Dialect::Tdengine || dialect == Dialect::IoTDbTable;
 }
 constexpr bool isDataFusionSql(Dialect dialect) {
   return dialect == Dialect::CnosDb || dialect == Dialect::InfluxDb3;
@@ -145,6 +149,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::Kylin || profile.dialect == Dialect::SapHana || profile.dialect == Dialect::Phoenix ||
          profile.dialect == Dialect::Informix || isMppSql(profile.dialect) ||
          profile.dialect == Dialect::QuestDb || isDataFusionSql(profile.dialect) ||
+         profile.dialect == Dialect::Tdengine || profile.dialect == Dialect::IoTDbTable ||
          profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -195,6 +200,7 @@ struct Db2AggregateOptions {
 };
 struct ServerVersionOptions {
   bool mysqlLegacyLockPriority = false; // MySQL removed LOW_PRIORITY WRITE table locks in 8.4.
+  bool iotdbTable = false;
   std::optional<int> postgresMajor, oracleMajor, oracleReleaseUpdate, sqlServerMajor;
   std::optional<int> sqlServerCompatibilityLevel;
   std::optional<bool> sqlServerCaseSensitiveIdentifiers;
@@ -216,7 +222,7 @@ struct ServerVersionOptions {
         tiDbVersion == other.tiDbVersion && oceanBaseVersion == other.oceanBaseVersion &&
         openGaussVersion == other.openGaussVersion && openGaussMode == other.openGaussMode &&
         nativeProductVersion == other.nativeProductVersion &&
-        mysqlLegacyLockPriority == other.mysqlLegacyLockPriority;
+        mysqlLegacyLockPriority == other.mysqlLegacyLockPriority && iotdbTable == other.iotdbTable;
   }
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }
 };
@@ -897,6 +903,17 @@ struct GroupedRowLimit {
   SourceRange origin;
 };
 enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection };
+struct TdengineDuration {
+  std::uint64_t amount;
+  char unit;
+  SourceRange origin;
+};
+struct TdengineWindow {
+  std::optional<TdengineDuration> interval, offset, sliding;
+  std::vector<ExprId> keys, fillValues;
+  std::string fillMode;
+  SourceRange origin;
+};
 struct QuestDbLatest {
   ExprId timestamp = 0;
   std::vector<ExprId> keys;
@@ -2512,6 +2529,7 @@ struct PgForeignOption {
 };
 struct ColumnVisibility { bool visible; SourceRange origin; };
 struct CodecOption { std::string name; SourceRange origin; };
+enum class IoTDbColumnRole { Time, Tag, Attribute, Field };
 template <class Name, class Qualified> struct BasicColumnSpec {
   Name name;
   BasicTypeSpec<Qualified> type;
@@ -2529,6 +2547,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   SourceRange nullabilityOrigin;
   std::optional<ColumnVisibility> visibility = {};
   std::optional<CodecOption> cnosDbCodec;
+  std::optional<IoTDbColumnRole> iotDbRole;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
@@ -3350,7 +3369,22 @@ template <class Name> struct BasicMppTableLayout {
   std::optional<Name> primaryIndexName;
   SourceRange origin;
 };
+template <class Name> struct BasicTdengineSubtable {
+  std::vector<Name> columns;
+  std::vector<ExprId> values;
+  SourceRange origin;
+};
+enum class IoTDbTtlKind { Default, Milliseconds };
+struct IoTDbTtl {
+  IoTDbTtlKind kind = IoTDbTtlKind::Default;
+  std::uint64_t milliseconds = 0;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  bool tdengineSuperTable = false;
+  std::vector<BasicColumnSpec<Name, Qualified>> tdengineTags;
+  std::optional<BasicTdengineSubtable<Name>> tdengineSubtable;
+  std::optional<IoTDbTtl> iotDbTtl;
   std::optional<BasicMppTableLayout<Name>> mppLayout;
   std::optional<BasicQuestDbTable<Name>> questDbTable;
   std::vector<Name> cnosDbTags;
@@ -3660,6 +3694,7 @@ struct Statement {
   std::optional<GroupedRowLimit> limitBy;
   std::optional<QuestDbLatest> questDbLatest;
   std::optional<QuestDbSample> questDbSample;
+  std::optional<TdengineWindow> tdengineWindow;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   std::vector<ExprId> groupBy;
@@ -3785,6 +3820,7 @@ struct TableDefinition {
   std::optional<DamengGeneratedColumn> damengGeneratedColumn = {};
   // Disengaged means unknown. An empty string means no designated timestamp.
   std::optional<std::string> questDbTimestamp;
+  std::optional<std::vector<std::string>> tdengineTagNames;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -4406,6 +4442,7 @@ struct ModelStatement {
   std::optional<GroupedRowLimit> limitBy;
   std::optional<QuestDbLatest> questDbLatest;
   std::optional<QuestDbSample> questDbSample;
+  std::optional<TdengineWindow> tdengineWindow;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   bool groupingSetMultiplicityResolved = false;

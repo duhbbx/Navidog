@@ -37,7 +37,7 @@ ObjectKind Parser::objectKind() {
     }
     return ObjectKind::TableGroup;
   }
-  if (eat("TABLE"))
+  if (eat("TABLE") || (context_.dialect == Dialect::Tdengine && eat("STABLE")))
     return ObjectKind::Table;
   if (eat("VIEW"))
     return ObjectKind::View;
@@ -743,7 +743,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       nameCompletionProbe_->columnVisibility = true;
   };
   if (allowMissingType && ddlGrammar().oracle) noteVisibility();
-  if ((!ddlGrammar().sqlite && !allowMissingType) || (nameToken() && !(allowMissingType && visibilityAhead())))
+  if (!customColumnType(col) &&
+      ((!ddlGrammar().sqlite && !allowMissingType) || (nameToken() && !(allowMissingType && visibilityAhead()))))
     col.type = typeSpec();
   validateColumnType(col.type);
   if (postgresForeign) col.postgresForeignOptions = postgresForeignOptions(false);
@@ -1789,7 +1790,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     }
     if (!partitionChild && eat("(")) {
       definitionList=true;
-      if (at(")") && !g.postgres)
+      if (at(")") && !g.postgres && context_.dialect != Dialect::IoTDbTable)
         fail("CREATE TABLE requires a column or constraint");
       if (!at(")")) do {
         if (g.mysql && (at("INDEX") || at("KEY") || at("FULLTEXT") || at("SPATIAL") ||
@@ -1841,7 +1842,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
         expect("DATA");
         d.withNoData = true;
       }
-    } else if (d.definitions.empty() && d.constraints.empty() && !(g.postgres && definitionList))
+    } else if (d.definitions.empty() && d.constraints.empty() &&
+               !((g.postgres || context_.dialect == Dialect::IoTDbTable) && definitionList))
       fail("CREATE TABLE requires a definition or SELECT");
     return;
   }

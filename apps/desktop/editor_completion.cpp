@@ -159,7 +159,7 @@ void CompletionTask::run() {
     return;
   }
   try {
-    const auto profile = navidog::compilerProfileFor(kind).value_or(sc::DialectProfile{sc::Dialect::SQLite});
+    const auto profile = navidog::compilerProfileFor(kind, versions.iotdbTable).value_or(sc::DialectProfile{sc::Dialect::SQLite});
     const auto dialect = profile.dialect;
     sc::CompletionOptions options;
     options.language.calciteExtensions=calciteExtensions;
@@ -282,7 +282,8 @@ void SqlCompletionController::setContext(navidog::DatabaseKind kind,
                                          const QString &database,
                                          const QString &schema,
                                          bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
-  const bool sameScope=kind_==kind && database_==database && schema_==schema;
+  const bool sameScope=kind_==kind && database_==database && schema_==schema &&
+                       serverVersions_.iotdbTable == versions.iotdbTable;
   if (sameScope && calciteExtensions_ == calciteExtensions && serverVersions_ == versions)
     return;
   kind_ = kind;

@@ -55,6 +55,8 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::QuestDb: return View::QuestDb;
   case sc::Dialect::InfluxDb3: return View::InfluxDb3;
   case sc::Dialect::CnosDb: return View::CnosDb;
+  case sc::Dialect::Tdengine: return View::Tdengine;
+  case sc::Dialect::IoTDbTable: return View::IoTDbTable;
   case sc::Dialect::H2:
   case sc::Dialect::PostgreSQL: return View::PostgreSQL;
   }
@@ -918,19 +920,22 @@ void SqlEditor::setHighlightDialect(navidog::sql::compiler::Dialect dialect) {
 }
 void SqlEditor::setDatabaseContext(const navidog::ConnectionProfile &profile,
                                    const QString &database, const QString &schema) {
-  setDiagnosticContext(profile.driver, navidog::metadataDatabase(profile, database), schema, false,
-      navidog::compilerServerVersions(profile.driver, profile.version, profile.detectedVersion,
-                                      profile.serverVersion));
+  auto versions = navidog::compilerServerVersions(profile.driver, profile.version, profile.detectedVersion,
+                                                  profile.serverVersion);
+  versions.iotdbTable = profile.iotdbTable;
+  setDiagnosticContext(profile.driver, navidog::metadataDatabase(profile, database), schema, false, versions);
 }
 
 void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,
                                      const QString &database,
                                      const QString &schema,
                                      bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
-  const auto contextChanged = diagnosticKind_ != kind || diagnosticDatabase_ != database;
+  const auto contextChanged = diagnosticKind_ != kind || diagnosticDatabase_ != database ||
+                              serverVersions_.iotdbTable != versions.iotdbTable;
   diagnosticKind_ = kind;
   extension_ = navidog::compilerExtensionFor(kind);
-  setHighlightDialect(displayDialect(kind));
+  const auto profile = navidog::compilerProfileFor(kind, versions.iotdbTable);
+  setHighlightDialect(profile ? profile->dialect : displayDialect(kind));
   highlighter_->setCommandMode(navidog::isCommandDatabase(kind) ? kind : navidog::DatabaseKind::Unknown);
   if (contextChanged) compilerMetadata_.reset();
   diagnosticDatabase_ = database;

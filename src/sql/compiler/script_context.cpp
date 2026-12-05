@@ -3384,6 +3384,10 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         table.complete = table.arityKnown = false;
     } else if (q.source)
       table = d->output(program, q.source);
+    if (d->dialect == Dialect::Tdengine && ddl.tdengineSuperTable) {
+      table.tdengineTagNames.emplace();
+      for (const auto &tag : ddl.tdengineTags) table.tdengineTagNames->push_back(tag.name);
+    }
     if (d->dialect == Dialect::QuestDb && ddl.object == ObjectKind::Table)
       table.questDbTimestamp = ddl.questDbTable ? ddl.questDbTable->timestamp.value_or("") : std::string{};
     if (!ddl.definitions.empty()) {
@@ -3398,6 +3402,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
           table.columns.back().nonNullKnown = true;
         }
       }
+      if (ddl.tdengineSuperTable)
+        for (const auto &tag : ddl.tdengineTags) table.columns.push_back(declaredColumn(tag, d->dialect));
     } else if (!ddl.columns.empty()) {
       std::vector<ColumnDefinition> columns;
       for (std::size_t i = 0; i < ddl.columns.size(); ++i)

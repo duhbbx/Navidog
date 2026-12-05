@@ -2332,6 +2332,11 @@ public:
     }
     m.prewhere = ids[s.prewhere];
     m.qualify = ids[s.qualify];
+    if (s.tdengineWindow) {
+      m.tdengineWindow = s.tdengineWindow;
+      for (auto &key : m.tdengineWindow->keys) key = ids.at(key);
+      for (auto &value : m.tdengineWindow->fillValues) value = ids.at(value);
+    }
     if (s.questDbLatest) {
       m.questDbLatest = s.questDbLatest;
       m.questDbLatest->timestamp = ids.at(m.questDbLatest->timestamp);
@@ -2424,7 +2429,7 @@ public:
       m.sparkPartitioning = std::move(partition);
     }
     if (s.ddl) {
-      m.ddl = lowerDdl(c, *s.ddl, ids);
+      m.ddl = lowerDdl(c, s.kind, *s.ddl, ids);
       if (const auto &native = s.ddl->trino) {
         const auto option = [&](ExprId value) {
           if (const auto range = trinoColumnOrQuery(c, value))
@@ -2645,7 +2650,8 @@ public:
           for (const auto &col : ddl.definitions) {
             if (isLakehouseSql(c.dialect) || isMppSql(c.dialect) || c.dialect == Dialect::Informix ||
                 c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
-                c.dialect == Dialect::QuestDb || c.dialect == Dialect::CnosDb)
+                c.dialect == Dialect::QuestDb || c.dialect == Dialect::CnosDb ||
+                c.dialect == Dialect::IoTDbTable || c.dialect == Dialect::Tdengine)
               def.columns.push_back(declaredColumn(col, c.dialect));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
@@ -3556,6 +3562,12 @@ public:
          1, false, c.dialect == Dialect::H2 || isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) ||
              c.dialect == Dialect::Snowflake || c.dialect == Dialect::Teradata ||
              c.options.extension == SqlExtension::Redshift);
+    if (m.tdengineWindow) {
+      for (const auto key : m.tdengineWindow->keys)
+        bind(m, key, visible, false, ctes, outer, pendingQueries, visibleShape);
+      for (const auto value : m.tdengineWindow->fillValues)
+        bind(m, value, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
+    }
     if (m.questDbLatest) {
       bind(m, m.questDbLatest->timestamp, visible, false, ctes, outer, pendingQueries, visibleShape);
       for (auto key : m.questDbLatest->keys)
@@ -4084,6 +4096,23 @@ public:
              1, false, false, false, generation);
       };
       auto constraint = [&](const auto &k) { bindDdl(k.check, true); };
+      if (ddl.tdengineSubtable) {
+        const auto &child = *ddl.tdengineSubtable;
+        for (const auto value : child.values) bindDdl(value, false);
+        const auto parent = catalog ? catalog->findTable(names, ddl.likeTable) : std::nullopt;
+        if (parent && parent->tdengineTagNames) {
+          const auto &tags = *parent->tdengineTagNames;
+          if (child.columns.empty() && child.values.size() != tags.size())
+            c.report(DiagnosticCode::InvalidQueryShape, child.origin, "TDengine subtable tag count differs from the supertable");
+          std::set<std::string> distinct;
+          for (const auto &name : child.columns) {
+            if (!distinct.insert(asciiUpper(name)).second)
+              c.report(DiagnosticCode::InvalidQueryShape, child.origin, "duplicate TDengine tag: " + name);
+            if (std::none_of(tags.begin(), tags.end(), [&](const auto &tag) { return columnEquals(tag, name); }))
+              c.report(DiagnosticCode::UnknownColumn, child.origin, "unknown TDengine supertable tag: " + name);
+          }
+        }
+      }
       if (ddl.questDbTable) {
         const auto &layout = *ddl.questDbTable;
         if (layout.partition && !layout.timestamp)
@@ -5082,6 +5111,10 @@ private:
     }
     work.push_back(s.prewhere);
     work.push_back(s.qualify);
+    if (s.tdengineWindow) {
+      work.insert(work.end(), s.tdengineWindow->keys.begin(), s.tdengineWindow->keys.end());
+      work.insert(work.end(), s.tdengineWindow->fillValues.begin(), s.tdengineWindow->fillValues.end());
+    }
     if (s.questDbLatest) {
       work.push_back(s.questDbLatest->timestamp);
       work.insert(work.end(), s.questDbLatest->keys.begin(), s.questDbLatest->keys.end());

@@ -10,11 +10,13 @@
 
 namespace navidog::sql::compiler {
 namespace {
-constexpr unsigned mask(Dialect d) {
+using DialectMask = std::uint64_t;
+static_assert(static_cast<unsigned>(Dialect::Count) <= std::numeric_limits<DialectMask>::digits);
+constexpr DialectMask mask(Dialect d) {
   const auto index = static_cast<unsigned>(d);
-  return index < std::numeric_limits<unsigned>::digits ? 1u << index : 0u;
+  return index < std::numeric_limits<DialectMask>::digits ? DialectMask{1} << index : 0;
 }
-constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
+constexpr DialectMask PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  SS=mask(Dialect::SQLServer), SQ=mask(Dialect::SQLite),
  TI=mask(Dialect::TiDB), OB=mask(Dialect::OceanBase),
  H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), FB=mask(Dialect::Firebird), TR=mask(Dialect::Trino),
@@ -23,7 +25,8 @@ constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  KY=mask(Dialect::Kylin), HA=mask(Dialect::SapHana), PH=mask(Dialect::Phoenix),
  IFX=mask(Dialect::Informix), VE=mask(Dialect::Vertica), TD=mask(Dialect::Teradata), EX=mask(Dialect::Exasol),
  QU=mask(Dialect::QuestDb), INF=mask(Dialect::InfluxDb3), CN=mask(Dialect::CnosDb),
- MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH|IFX|VE|TD|EX|QU|INF|CN;
+ TSDB=mask(Dialect::Tdengine), IOT=mask(Dialect::IoTDbTable),
+ MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH|IFX|VE|TD|EX|QU|INF|CN|TSDB|IOT;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
   SqlType type;
@@ -86,19 +89,19 @@ const TableDefinition *yugabyteTablePropertiesResult(const LanguageOptions &) {
   }();
   return &shape;
 }
-struct Entry { OperatorInfo info; unsigned dialects; bool nativeQualified; };
+struct Entry { OperatorInfo info; DialectMask dialects; bool nativeQualified; };
 using Entries = std::vector<Entry>;
 const std::unordered_map<std::string, Entries> &registry() {
   static const auto entries = [] {
     std::unordered_map<std::string, Entries> out;
-    const auto insert = [&](OperatorInfo info, unsigned dialects, bool qualified) {
+    const auto insert = [&](OperatorInfo info, DialectMask dialects, bool qualified) {
       auto &variants = out[info.name];
       for (const auto &variant : variants)
         if ((variant.dialects & dialects) && variant.info.nativeProfile == info.nativeProfile)
           throw std::logic_error("overlapping SQL builtin profiles for " + info.name);
       variants.push_back({std::move(info), dialects, qualified});
     };
-    const auto add = [&](const char *name, RoutineKind kind, unsigned dialects,
+    const auto add = [&](const char *name, RoutineKind kind, DialectMask dialects,
                          std::size_t lo, std::size_t hi, ValueType type = ValueType::Unknown,
                          bool first = false, bool common = false, bool qualified = true,
                          FunctionVolatility volatility = FunctionVolatility::Immutable) {

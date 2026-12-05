@@ -7,7 +7,7 @@
 namespace navidog {
 void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 
-inline sql::Dialect scriptDialect(DatabaseKind kind) {
+inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
     if (kind == DatabaseKind::Impala) return sql::Dialect::Impala;
     if (kind == DatabaseKind::Dremio) return sql::Dialect::Dremio;
     if (kind == DatabaseKind::Databend) return sql::Dialect::Databend;
@@ -21,6 +21,8 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
     if (kind == DatabaseKind::QuestDb) return sql::Dialect::QuestDb;
     if (kind == DatabaseKind::InfluxDb3) return sql::Dialect::InfluxDb3;
     if (kind == DatabaseKind::CnosDb) return sql::Dialect::CnosDb;
+    if (kind == DatabaseKind::Tdengine) return sql::Dialect::Tdengine;
+    if (kind == DatabaseKind::IoTDb && iotdbTable) return sql::Dialect::IoTDbTable;
     if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)
         return sql::Dialect::MySQL;
     if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby)
@@ -37,7 +39,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
         return sql::Dialect::Trino;
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::Dolt ||
         kind == DatabaseKind::SelectDb || kind == DatabaseKind::CustomMySql ||
-        kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j)
+        kind == DatabaseKind::ClickHouse || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j)
         return sql::Dialect::MySQL;
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres || isStreamingSql(kind) ||
         kind == DatabaseKind::SpannerPostgres || isCqlFamily(kind) ||
@@ -50,7 +52,9 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
         return sql::Dialect::SQLServer;
     return sql::Dialect::SQLite;
 }
-inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind) {
+inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind, bool iotdbTable = false) {
+    if (kind == DatabaseKind::IoTDb && iotdbTable)
+        return sql::compiler::DialectProfile{sql::compiler::Dialect::IoTDbTable};
     if (kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard)
         return sql::compiler::parseDialectProfile("mysql");
     if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
@@ -217,7 +221,7 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
     DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected, const QString &raw) {
     sql::compiler::ServerVersionOptions result;
     result.postgresMajor = compilerPostgresMajor(kind, selected, detected);
-    if (kind == DatabaseKind::TimescaleDb || kind == DatabaseKind::Phoenix)
+    if (kind == DatabaseKind::TimescaleDb || kind == DatabaseKind::Phoenix || kind == DatabaseKind::IoTDb)
         result.nativeProductVersion = sql::compiler::parseEngineVersion(raw.trimmed().toStdString());
     result.mysqlLegacyLockPriority = compilerMysqlLegacyLockPriority(kind, selected, detected);
     result.oracleMajor = compilerOracleMajor(kind, selected, detected);

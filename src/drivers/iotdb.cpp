@@ -89,7 +89,7 @@ public:
     QueryResult execute(const QString &query,QueryLimits limits,const Cancellation &token) override {
         native::Collector out(limits);
         if (token && token->load()) { out.result.cancelled = true; return out.result; }
-        const auto dialect = scriptDialect(DatabaseKind::IoTDb);
+        const auto dialect = scriptDialect(DatabaseKind::IoTDb, table_);
         native::validate(query,dialect);
         const auto bytes = query.toUtf8();
         if (bytes.size() > 1024*1024) fail("IoTDB SQL 超过大小限制");

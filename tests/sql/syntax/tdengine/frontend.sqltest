@@ -1,0 +1,62 @@
+catalog probes <<SQL
+CREATE STABLE compiler_probe.s (ts TIMESTAMP, v FLOAT) TAGS(site VARCHAR(16), region INT);
+SQL
+case supertable-with-tags valid <<SQL
+CREATE STABLE IF NOT EXISTS compiler_probe.s (ts TIMESTAMP, v FLOAT) TAGS (site VARCHAR(16), region INT);
+SQL
+case first-column-timestamp semantic-error InvalidQueryShape <<SQL
+CREATE STABLE compiler_probe.s (id BIGINT, v FLOAT) TAGS (site VARCHAR(16));
+SQL
+case at-least-one-measurement semantic-error InvalidQueryShape <<SQL
+CREATE STABLE compiler_probe.s (ts TIMESTAMP) TAGS (site VARCHAR(16));
+SQL
+case missing-tags semantic-error InvalidQueryShape <<SQL
+CREATE STABLE compiler_probe.s (ts TIMESTAMP, v FLOAT);
+SQL
+case tag-conflicts-with-data-column semantic-error InvalidQueryShape <<SQL
+CREATE STABLE compiler_probe.s (ts TIMESTAMP, v FLOAT) TAGS (V INT);
+SQL
+case subtable-positional-tags valid catalog=probes <<SQL
+CREATE TABLE compiler_probe.p1 USING compiler_probe.s TAGS ('east', 2);
+SQL
+case subtable-named-tag-subset valid catalog=probes <<SQL
+CREATE TABLE compiler_probe.p1 USING compiler_probe.s (site) TAGS ('east');
+SQL
+case subtable-positional-tag-count semantic-error InvalidQueryShape catalog=probes <<SQL
+CREATE TABLE compiler_probe.p1 USING compiler_probe.s TAGS ('east');
+SQL
+case subtable-unknown-tag semantic-error UnknownColumn catalog=probes <<SQL
+CREATE TABLE compiler_probe.p1 USING compiler_probe.s (missing) TAGS ('east');
+SQL
+case select-tag valid catalog=probes <<SQL
+SELECT SITE, v FROM compiler_probe.s WHERE region = 2;
+SQL
+case time-window-with-offset valid catalog=probes <<SQL
+SELECT _wstart, AVG(v) FROM compiler_probe.s INTERVAL(1h,20m);
+SQL
+case partitioned-time-window valid catalog=probes <<SQL
+SELECT _wstart, AVG(v) FROM compiler_probe.s PARTITION BY site INTERVAL(1h);
+SQL
+case bounded-sliding-interval-fill valid catalog=probes <<SQL
+SELECT _wstart, AVG(v) FROM compiler_probe.s
+WHERE ts >= '2026-12-05 00:00:00' AND ts < '2026-12-05 04:00:00'
+INTERVAL(1h) SLIDING(30m) FILL(PREV);
+SQL
+case window-key-missing semantic-error UnknownColumn catalog=probes <<SQL
+SELECT _wstart, AVG(v) FROM compiler_probe.s PARTITION BY missing INTERVAL(1h);
+SQL
+case window-pseudo-column-requires-window semantic-error InvalidQueryShape catalog=probes <<SQL
+SELECT _wstart FROM compiler_probe.s;
+SQL
+case window-requires-aggregation semantic-error InvalidQueryShape catalog=probes <<SQL
+SELECT _wstart FROM compiler_probe.s INTERVAL(1h);
+SQL
+case sliding-cannot-exceed-interval semantic-error InvalidQueryShape catalog=probes <<SQL
+SELECT AVG(v) FROM compiler_probe.s INTERVAL(1h) SLIDING(2h);
+SQL
+case zero-interval syntax-error InvalidQueryShape catalog=probes <<SQL
+SELECT AVG(v) FROM compiler_probe.s INTERVAL(0h);
+SQL
+case fill-requires-time-bounds semantic-error InvalidQueryShape catalog=probes <<SQL
+SELECT AVG(v) FROM compiler_probe.s INTERVAL(1h) FILL(PREV);
+SQL

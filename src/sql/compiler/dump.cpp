@@ -689,6 +689,33 @@ void limitByJson(std::ostream &out, const std::optional<GroupedRowLimit> &limit)
   }
   out << '}';
 }
+void tdengineWindowJson(std::ostream &out, const std::optional<TdengineWindow> &window) {
+  if (!window) return;
+  out << ",\"tdengineWindow\":{\"range\":";
+  range(out, window->origin);
+  const auto duration = [&](std::string_view label, const std::optional<TdengineDuration> &value) {
+    if (!value) return;
+    out << ',' << json(label) << ":{\"amount\":" << value->amount
+        << ",\"unit\":" << json(std::string_view(&value->unit, 1)) << ",\"range\":";
+    range(out, value->origin);
+    out << '}';
+  };
+  duration("interval", window->interval);
+  duration("offset", window->offset);
+  duration("sliding", window->sliding);
+  out << ",\"fillMode\":" << json(window->fillMode);
+  const auto expressions = [&](std::string_view label, const std::vector<ExprId> &values) {
+    out << ',' << json(label) << ":[";
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      if (i) out << ',';
+      out << values[i];
+    }
+    out << ']';
+  };
+  expressions("keys", window->keys);
+  expressions("fillValues", window->fillValues);
+  out << '}';
+}
 void questDbQueryJson(std::ostream &out, const std::optional<QuestDbLatest> &latest,
                       const std::optional<QuestDbSample> &sample) {
   if (latest) {
@@ -3898,6 +3925,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     out << ",\"groupQuantifier\":" << json(s.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct");
   limitByJson(out, s.limitBy);
   questDbQueryJson(out, s.questDbLatest, s.questDbSample);
+  tdengineWindowJson(out, s.tdengineWindow);
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
   db2ReadJson(out, s.db2Read);
   db2IsolationJson(out, "db2SetIsolation", s.db2SetIsolation);
@@ -4409,6 +4437,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
           << ",\"groupingSetMultiplicityResolved\":" << (m.groupingSetMultiplicityResolved ? "true" : "false");
     limitByJson(out, m.limitBy);
     questDbQueryJson(out, m.questDbLatest, m.questDbSample);
+    tdengineWindowJson(out, m.tdengineWindow);
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
     db2ReadJson(out, m.db2Read);
     db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);

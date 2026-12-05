@@ -197,7 +197,7 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     return out;
   }
   try {
-    const auto profile = navidog::compilerProfileFor(kind);
+    const auto profile = navidog::compilerProfileFor(kind, versions.iotdbTable);
     if (!profile) throw std::invalid_argument("unsupported database kind");
     const auto dialect = profile->dialect;
     LanguageOptions options;
@@ -242,6 +242,8 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
         : dialect == Dialect::QuestDb ? navidog::sql::Dialect::QuestDb
         : dialect == Dialect::InfluxDb3 ? navidog::sql::Dialect::InfluxDb3
         : dialect == Dialect::CnosDb ? navidog::sql::Dialect::CnosDb
+        : dialect == Dialect::Tdengine ? navidog::sql::Dialect::Tdengine
+        : dialect == Dialect::IoTDbTable ? navidog::sql::Dialect::IoTDbTable
                                      : navidog::sql::Dialect::MySQL;
     const auto source = std::string(bytes.constData(), bytes.size());
     const auto originalTokens = navidog::sql::lex(source, lexicalKind);
@@ -678,7 +680,8 @@ void SqlDiagnosticController::setContext(navidog::DatabaseKind kind,
                                          const QString &database,
                                          const QString &schema,
                                          bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
-  const bool sameScope=kind_==kind && database_==database && schema_==schema;
+  const bool sameScope=kind_==kind && database_==database && schema_==schema &&
+                       serverVersions_.iotdbTable == versions.iotdbTable;
   if (sameScope && calciteExtensions_ == calciteExtensions && serverVersions_ == versions)
     return;
   if (!sameScope) {

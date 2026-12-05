@@ -339,6 +339,39 @@ void timeSeriesSqlFrontends() {
   CHECK(cnos->model.types.get(read.expressions.at(read.projections.back().expression).sqlType).unsignedInteger == true);
   CHECK(dumpModel(*cnos).find("\"cnosDbTags\":[\"station\"]") != std::string::npos);
 }
+void telemetrySqlFrontends() {
+  const auto tdengine = compile(Dialect::Tdengine,
+      "CREATE STABLE s (ts TIMESTAMP, v FLOAT) TAGS (site VARCHAR(16)); "
+      "CREATE TABLE s1 USING s (site) TAGS ('east'); "
+      "SELECT _wstart, AVG(v) FROM s1 PARTITION BY site INTERVAL(1h,10m) SLIDING(30m);");
+  success(*tdengine);
+  const auto &stable = *tdengine->model.at(0).ddl;
+  CHECK(stable.tdengineSuperTable && stable.tdengineTags.size() == 1);
+  CHECK(stable.tdengineTags.front().name == "site");
+  const auto &child = tdengine->model.at(1);
+  CHECK(child.ddl->tdengineSubtable->columns == std::vector<std::string>{"site"});
+  CHECK(child.expressions.at(child.ddl->tdengineSubtable->values.front()).value == "east");
+  const auto &query = tdengine->model.at(2);
+  const auto &window = *query.tdengineWindow;
+  CHECK(window.interval->amount == 1 && window.interval->unit == 'h');
+  CHECK(window.offset->amount == 10 && window.sliding->amount == 30);
+  CHECK(query.expressions.at(window.keys.front()).binding);
+  CHECK(tdengine->model.types.get(query.expressions.at(query.projections.front().expression).sqlType).family ==
+        TypeFamily::Timestamp);
+  CHECK(dumpModel(*tdengine).find("\"tdengineWindow\":") != std::string::npos);
+
+  const auto iotdb = compile(Dialect::IoTDbTable,
+      "CREATE TABLE sensors (site TAG, location ATTRIBUTE, reading INT32) WITH (TTL=3600); "
+      "SELECT time, reading FROM sensors;");
+  success(*iotdb);
+  const auto &table = *iotdb->model.at(0).ddl;
+  CHECK(table.iotDbTtl->milliseconds == 3600 && table.definitions.size() == 4);
+  CHECK(table.definitions[0].iotDbRole == IoTDbColumnRole::Time && table.definitions[0].name == "time");
+  CHECK(table.definitions[1].iotDbRole == IoTDbColumnRole::Tag && table.definitions[1].type.name.front() == "string");
+  CHECK(table.definitions[2].iotDbRole == IoTDbColumnRole::Attribute);
+  CHECK(table.definitions[3].iotDbRole == IoTDbColumnRole::Field);
+  CHECK(dumpModel(*iotdb).find("\"milliseconds\":3600") != std::string::npos);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9680,6 +9713,7 @@ int main() {
       {"Kylin, SAP HANA and Phoenix preserve pagination, mutations and storage in IR", enterpriseSqlFrontends},
       {"Informix, Vertica, Teradata and Exasol preserve pagination and tables in IR", mppAndInformixFrontends},
       {"QuestDB, InfluxDB 3 and CnosDB preserve time and schema semantics in IR", timeSeriesSqlFrontends},
+      {"TDengine and IoTDB preserve windows, table roles and TTL in IR", telemetrySqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

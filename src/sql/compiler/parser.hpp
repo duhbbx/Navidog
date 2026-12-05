@@ -51,7 +51,7 @@ void collectDdlExpressions(const DdlSyntax &, std::vector<ExprId> &);
 std::optional<Diagnostic> applyTableAlterations(
     TableDefinition &, const ModelDdl &, Dialect,
     const std::function<bool(std::string_view, std::string_view)> &columnNameEquals);
-ModelDdl lowerDdl(const Compilation &, const DdlSyntax &,
+ModelDdl lowerDdl(const Compilation &, StatementKind, const DdlSyntax &,
                   const std::unordered_map<ExprId, ExprId> &);
 void validateTablePartition(Compilation &, const ModelStatement &,
                             const BasicTablePartition<NamePart> &, const TableDefinition * = nullptr);
@@ -587,6 +587,7 @@ protected:
   virtual void tableStorePrefix(DdlSyntax &) {}
   virtual bool customTableElement(DdlSyntax &) { return false; }
   virtual bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
+  virtual bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customTableOption(DdlSyntax &) { return false; }
   virtual std::optional<NativeUpsertMode> nativeUpsertMode() const { return {}; }
   virtual void nativeUpsertTail(Statement &) {}

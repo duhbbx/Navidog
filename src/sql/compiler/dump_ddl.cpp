@@ -507,6 +507,17 @@ public:
     out << col.identityIncrement;
     key("stored");
     value(col.stored);
+    if (col.iotDbRole) {
+      key("iotDbRole");
+      const char *role = "";
+      switch (*col.iotDbRole) {
+      case IoTDbColumnRole::Time: role = "TIME"; break;
+      case IoTDbColumnRole::Tag: role = "TAG"; break;
+      case IoTDbColumnRole::Attribute: role = "ATTRIBUTE"; break;
+      case IoTDbColumnRole::Field: role = "FIELD"; break;
+      }
+      value(std::string(role));
+    }
     if (col.cnosDbCodec) {
       key("codec");
       value(col.cnosDbCodec->name);
@@ -1519,6 +1530,47 @@ public:
       }
       key("range");
       range(interleave.origin);
+      out << '}';
+    }
+    if (d.tdengineSuperTable) {
+      key("tdengineSuperTable");
+      out << "true";
+      key("tdengineTags");
+      out << '[';
+      for (std::size_t i = 0; i < d.tdengineTags.size(); ++i) {
+        if (i) out << ',';
+        column(d.tdengineTags[i]);
+      }
+      out << ']';
+    }
+    if (d.tdengineSubtable) {
+      const auto &child = *d.tdengineSubtable;
+      key("tdengineSubtable");
+      out << "{\"range\":";
+      range(child.origin);
+      key("tagColumns");
+      out << '[';
+      for (std::size_t i = 0; i < child.columns.size(); ++i) {
+        if (i) out << ',';
+        value(child.columns[i]);
+      }
+      out << ']';
+      key("tagValues");
+      out << '[';
+      for (std::size_t i = 0; i < child.values.size(); ++i) {
+        if (i) out << ',';
+        out << child.values[i];
+      }
+      out << "]}";
+    }
+    if (d.iotDbTtl) {
+      key("iotDbTtl");
+      out << "{\"range\":";
+      range(d.iotDbTtl->origin);
+      if (d.iotDbTtl->kind == IoTDbTtlKind::Default)
+        out << ",\"default\":true";
+      else
+        out << ",\"milliseconds\":" << d.iotDbTtl->milliseconds;
       out << '}';
     }
     if (d.questDbTable) {
