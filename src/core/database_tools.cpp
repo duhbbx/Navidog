@@ -259,7 +259,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema) {
     return kind == K::SQLServer || kind == K::PostgreSQL ||
-           (schema ? kind == K::Oracle || kind == K::DuckDb || kind == K::Db2
+           (schema ? kind == K::Oracle || kind == K::DuckDb || kind == K::Db2 || isCqlFamily(kind)
                    : kind == K::SQLite || kind == K::Firebird || isMySqlFamily(kind));
 }
 

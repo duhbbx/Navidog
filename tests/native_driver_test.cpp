@@ -2,6 +2,7 @@
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/cql_table_design.hpp"
+#include "navidog/cql_schema_export.hpp"
 #include <QUuid>
 #include <QScopeGuard>
 #include "navidog/query_context.hpp"
@@ -2592,6 +2593,95 @@ private slots:
         QVERIFY(run("SELECT * FROM " + bulk + " WHERE tenant=4 AND region='east'").rows.isEmpty());
         QCOMPARE(run("SELECT label FROM " + bulk + " WHERE tenant=4 AND region='west'").rows.value(0).value(0).toString(),
                  QString("other partition"));
+    }
+
+    void ownedCqlSchemaExport() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+            port <= 0 || (kind != "cassandra" && kind != "scylla"))
+            QSKIP("需要独立的 Cassandra 或 ScyllaDB 测试实例");
+        ConnectionProfile profile;
+        profile.driver = kind == "cassandra" ? DatabaseKind::Cassandra : DatabaseKind::ScyllaDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "cassandra";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.tls = false;
+        const auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(8);
+        const auto name = "NdgExport" + suffix;
+        const auto keyspace = quoteIdentifier(name, profile.driver);
+        const auto other = "ndg_other" + suffix;
+        const auto readerRole = "ndg_export_role" + suffix;
+        const auto readerSecret = "NavidogExport" + QUuid::createUuid().toString(QUuid::Id128);
+        const auto relation = keyspace + ".records";
+        const auto view = keyspace + ".by_label";
+        const auto run = [&](const QString& sql) {
+            const auto result = db->executeDefinition(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& target : {keyspace,other})
+                try { run("DROP KEYSPACE IF EXISTS " + target); } catch (const std::exception&) {}
+            try { run("DROP ROLE IF EXISTS " + readerRole); } catch (const std::exception&) {}
+        });
+        const QString settings = " WITH replication={'class':'SimpleStrategy','replication_factor':1}";
+        run("CREATE KEYSPACE " + keyspace + settings);
+        run("CREATE KEYSPACE " + other + settings);
+        run("CREATE ROLE " + readerRole + " WITH LOGIN=true AND PASSWORD='" + readerSecret + "'");
+        run("GRANT SELECT ON KEYSPACE " + keyspace + " TO " + readerRole);
+        run("CREATE TABLE " + other + ".must_stay_out (id int PRIMARY KEY)");
+        run("CREATE TYPE " + keyspace + ".address (city text, road text)");
+        run("CREATE TABLE " + relation + " (id int PRIMARY KEY, label text, address frozen<" + keyspace +
+            ".address>, role_code int) WITH comment='a comment; quoted'");
+        run("CREATE INDEX route_code ON " + relation + "(role_code)");
+        run("CREATE MATERIALIZED VIEW " + view + " AS SELECT id,label FROM " + relation +
+            " WHERE id IS NOT NULL AND label IS NOT NULL PRIMARY KEY(label,id)");
+        run("INSERT INTO " + relation + " (id,label) VALUES(5,'source row')");
+
+        const CatalogNode scope{"schema",name,{},name};
+        QVERIFY(nodeActions(scope,true,profile.driver).contains(NodeAction::DumpDatabaseSql));
+        QVERIFY(!nodeActions(CatalogNode{"schema","system",{},"system"},true,profile.driver)
+                     .contains(NodeAction::DumpDatabaseSql));
+        auto reader = profile;
+        reader.user = readerRole;
+        reader.password = readerSecret;
+        reader.readOnly = true;
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        const auto path = files.filePath("cql-structure.cql");
+        const auto error = exportCqlSchema(reader,scope,path,{token,{}});
+        QVERIFY2(error.isEmpty(),qPrintable(error));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto script = file.readAll();
+        QVERIFY(script.contains("CREATE TYPE"));
+        QVERIFY(script.contains("CREATE MATERIALIZED VIEW"));
+        QVERIFY(script.contains("CREATE INDEX"));
+        QVERIFY(!script.contains("must_stay_out"));
+        QVERIFY(!script.contains("source row"));
+        QVERIFY(!script.contains(readerSecret.toUtf8()));
+        QVERIFY(!script.contains("CREATE ROLE"));
+        QVERIFY(!script.contains("PASSWORD"));
+        QVERIFY(!exportCqlSchema(profile,scope,path,{token,{}}).isEmpty());
+        const auto cancelled = cancellation();
+        cancelled->store(true);
+        const auto uncreated = files.filePath("cancelled.cql");
+        QVERIFY(!exportCqlSchema(profile,scope,uncreated,{cancelled,{}}).isEmpty());
+        QVERIFY(!QFileInfo::exists(uncreated));
+
+        run("DROP KEYSPACE " + keyspace);
+        const auto bytes = std::string_view(script.constData(), size_t(script.size()));
+        for (const auto& span : sql::splitStatements(bytes,scriptDialect(profile.driver))) {
+            const auto statement = bytes.substr(span.begin,span.end-span.begin);
+            run(QString::fromUtf8(statement.data(),qsizetype(statement.size())));
+        }
+        QCOMPARE(run("SELECT count(*) FROM " + relation).rows.value(0).value(0).toInt(),0);
+        QCOMPARE(run("SELECT count(*) FROM " + view).rows.value(0).value(0).toInt(),0);
+        QCOMPARE(run("SELECT count(*) FROM " + other + ".must_stay_out").rows.value(0).value(0).toInt(),0);
     }
 
     void ownedCqlTableDesign() {

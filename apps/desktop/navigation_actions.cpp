@@ -473,13 +473,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::DumpDatabaseSql: {
-      auto *dump = menu.addMenu("转储 SQL 文件");
+      const bool cql = navidog::isCqlFamily(driver);
+      auto *dump = menu.addMenu(cql ? "转储 CQL 文件" : "转储 SQL 文件");
       dump->setObjectName("contextDumpDatabaseSql");
       const bool db2 = driver == navidog::DatabaseKind::Db2;
       dump->setEnabled(quickBackup_.isEmpty() && (!db2 || !readOnly));
       for (bool withData : {true, false}) {
         if (withData && (driver == navidog::DatabaseKind::SQLServer || driver == navidog::DatabaseKind::Oracle ||
-                         driver == navidog::DatabaseKind::DuckDb || driver == navidog::DatabaseKind::Firebird || db2)) continue;
+                         driver == navidog::DatabaseKind::DuckDb || driver == navidog::DatabaseKind::Firebird || db2 || cql)) continue;
         addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] {
           QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); });
         })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");

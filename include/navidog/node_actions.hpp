@@ -135,7 +135,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if (isCqlFamily(driver) && kind == "schema")
         return {opened ? A::CloseDatabase : A::OpenDatabase, A::NamespaceProperties,
-            A::EditDatabase, A::NewSchema, A::DropNamespace, A::Separator, A::NewQuery, A::NewCqlTable, A::Refresh, A::CopyName};
+            A::EditDatabase, A::NewSchema, A::DropNamespace, A::Separator, A::NewQuery, A::NewCqlTable, A::DumpDatabaseSql, A::Refresh, A::CopyName};
     if (isCqlFamily(driver)) {
         if (kind == "tables") return {A::NewCqlTable, A::Separator, A::Refresh, A::CopyName};
         if (kind == "views") return {A::NewCqlView, A::Separator, A::Refresh, A::CopyName};
@@ -506,6 +506,7 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         }
         const bool system = isSystemKeyspace(n.schema);
         if (system) {
+            actions.removeAll(NodeAction::DumpDatabaseSql);
             actions.removeAll(NodeAction::NewCqlIndex);
             actions.removeAll(NodeAction::DropCqlIndex);
             actions.removeAll(NodeAction::NewCqlView);
