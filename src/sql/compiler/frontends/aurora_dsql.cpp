@@ -38,6 +38,17 @@ void AuroraDsqlParser::validateDialectStatement(const Statement &statement) {
     context_.report(DiagnosticCode::UnsupportedSyntax, statement.range, std::move(message));
     throw ParseFailure{};
   };
+  if (statement.transaction) {
+    const auto &control = *statement.transaction;
+    using Action = TransactionAction;
+    if (control.action == Action::Savepoint || control.action == Action::RollbackTo ||
+        control.action == Action::Release || control.action == Action::SetSnapshot)
+      reject("Aurora DSQL does not support savepoints or imported transaction snapshots");
+    if (control.chain == TransactionEndOption::Yes || control.deferrable)
+      reject("Aurora DSQL does not support AND CHAIN or transaction deferrability");
+    if (control.isolation != TransactionIsolation::Default && control.isolation != TransactionIsolation::RepeatableRead)
+      reject("Aurora DSQL uses REPEATABLE READ transaction isolation");
+  }
   if (statement.kind == StatementKind::Truncate || statement.kind == StatementKind::LockTable || statement.trigger)
     reject("Aurora DSQL does not support this PostgreSQL table operation");
   if (!statement.ddl) return;
@@ -85,6 +96,34 @@ void AuroraDsqlParser::validateDialectStatement(const Statement &statement) {
           validateConstraint(constraint, false);
     }
   }
+}
+
+std::optional<Statement> AuroraDsqlParser::dialectStatement() {
+  if (!at("SET") || !at("CONSTRAINTS", 1)) return PostgreSQLParser::dialectStatement();
+  take();
+  take();
+  Statement statement;
+  statement.kind = StatementKind::Transaction;
+  auto &control = statement.transaction.emplace();
+  control.action = TransactionAction::SetConstraintTiming;
+  if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("ALL");
+  if (!eat("ALL")) {
+    do {
+      syntaxNode();
+      auto name = qualifiedName();
+      if (name.size() > 2) fail("constraint names allow at most one schema qualifier");
+      control.constraintNames.push_back(std::move(name));
+    } while (eat(","));
+  }
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"DEFERRED", "IMMEDIATE"};
+  control.constraintsDeferred = eat("DEFERRED");
+  if (!*control.constraintsDeferred) expect("IMMEDIATE");
+  return statement;
+}
+
+void AuroraDsqlParser::finishDialectStatement(Statement &statement) {
+  if (statement.transaction && statement.transaction->action == TransactionAction::Begin)
+    statement.transaction->snapshotAtBegin = true;
 }
 
 void AuroraDsqlParser::alterDialectPrefix(DdlSyntax &ddl) {

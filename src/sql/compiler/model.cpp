@@ -734,6 +734,9 @@ public:
       control.release = syntax.release;
       control.deferrable = syntax.deferrable;
       control.consistentSnapshot = syntax.consistentSnapshot;
+      control.snapshotAtBegin = syntax.snapshotAtBegin;
+      control.constraintsDeferred = syntax.constraintsDeferred;
+      for (const auto &name : syntax.constraintNames) control.constraintNames.push_back(qualified(c, name));
       control.tiDbSnapshot = syntax.tiDbSnapshot;
       control.tiDbExplicitSession = syntax.tiDbExplicitSession;
       control.cockroachPriority = syntax.cockroachPriority;

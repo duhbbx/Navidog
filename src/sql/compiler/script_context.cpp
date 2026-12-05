@@ -161,6 +161,13 @@ struct ScriptContext::Impl {
     Checkpoint checkpoint;
   };
   std::optional<Checkpoint> transactionStart;
+  struct AuroraDsqlWork {
+    bool schemaChange = false;
+    bool write = false;
+    bool readOnly = false;
+    bool rejected = false;
+  } auroraDsqlWork;
+
   std::vector<Savepoint> savepoints;
   enum class OracleTransaction { Current, Active, ReadOnly };
   OracleTransaction oracleTransaction = OracleTransaction::Current;
@@ -274,6 +281,7 @@ struct ScriptContext::Impl {
     pgEffectivePrincipalUnknown = pgSessionPrincipalUnknown;
     ivoryEffectiveMode = ivorySessionMode;
     transactionStart.reset();
+    auroraDsqlWork = {};
     savepoints.clear();
     relationUndo.clear();
     objectUndo.clear();
@@ -2662,8 +2670,55 @@ std::optional<Diagnostic> ScriptContext::Impl::observeCqlKeyspace(const ModelSta
   return {};
 }
 
-std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
-                                                 QueryId id) {
+std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program, QueryId id) {
+  if (program.sourceExtension != SqlExtension::AuroraDsql || !id || id > program.queries.size())
+    return observeStatement(program, id);
+  const auto &statement = program.queries[id - 1];
+  if (!d->transactionStart) {
+    auto error = observeStatement(program, id);
+    if (!error && statement.transaction && statement.transaction->action == TransactionAction::Begin)
+      d->auroraDsqlWork.readOnly = statement.transaction->access == TransactionAccess::ReadOnly;
+    return error;
+  }
+  auto &work = d->auroraDsqlWork;
+  if (work.rejected && statement.transaction && statement.transaction->action == TransactionAction::Commit) {
+    d->rewind(*d->transactionStart);
+    d->finish();
+    return {};
+  }
+  bool schemaChange = false, write = false;
+  std::vector<QueryId> pending{id};
+  std::set<QueryId> visited;
+  while (!pending.empty()) {
+    const auto next = pending.back();
+    pending.pop_back();
+    if (!next || next > program.queries.size() || !visited.insert(next).second) continue;
+    const auto &query = program.queries[next - 1];
+    schemaChange |= query.transactionEffect == TransactionEffect::TransactionalDdl;
+    write |= query.kind == StatementKind::Insert || query.kind == StatementKind::Update ||
+             query.kind == StatementKind::Delete || query.kind == StatementKind::Merge;
+    for (const auto &cte : query.ctes) pending.push_back(cte.query);
+    if (query.postgresExplain && query.postgresExplain->analyze()) pending.push_back(query.source);
+  }
+  const auto reject = [&](std::string message) -> std::optional<Diagnostic> {
+    work.rejected = true;
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, statement.origin, std::move(message)};
+  };
+  if (work.readOnly && (schemaChange || write))
+    return reject("Aurora DSQL READ ONLY transactions cannot change data or schema");
+  if (schemaChange && work.schemaChange)
+    return reject("an Aurora DSQL transaction can contain only one DDL statement");
+  if ((schemaChange && work.write) || (write && work.schemaChange))
+    return reject("Aurora DSQL cannot mix DDL and data modifications in one transaction");
+  auto error = observeStatement(program, id);
+  if (!error && d->transactionStart) {
+    work.schemaChange |= schemaChange;
+    work.write |= write;
+  }
+  return error;
+}
+
+std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &program, QueryId id) {
   if (!id || id > program.queries.size())
     return Diagnostic{DiagnosticCode::InvalidQueryShape,
                       {},
@@ -3330,6 +3385,27 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       }
       break;
     }
+    case TransactionAction::SetConstraintTiming:
+      if (!d->transactionStart || !control.constraintsDeferred) break;
+      for (const auto &name : control.constraintNames) {
+        std::string_view schema;
+        if (name.size() == 2) schema = name.front();
+        else if (q.context.postgresSearchPath && q.context.postgresSearchPath->size() == 1)
+          schema = q.context.postgresSearchPath->front().name;
+        if (schema.empty() || schema == "$user") continue;
+        for (const auto &[key, relation] : d->relations) {
+          if (key.schema != schema || (!q.context.database.empty() && key.database != q.context.database) ||
+              relation.state != State::Present || !relation.table.auroraDsqlConstraints) continue;
+          for (const auto &constraint : *relation.table.auroraDsqlConstraints)
+            if (constraint.name == name.back() &&
+                (constraint.kind != ConstraintKind::ForeignKey || !constraint.deferrable)) {
+              d->auroraDsqlWork.rejected = true;
+              return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                                "SET CONSTRAINTS requires a deferrable foreign key: " + name.back()};
+            }
+        }
+      }
+      break;
     case TransactionAction::SetCharacteristics:
       break;
     case TransactionAction::SetSnapshot:

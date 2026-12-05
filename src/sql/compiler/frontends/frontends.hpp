@@ -157,6 +157,8 @@ private:
   bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) override;
   void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) override;
   AuroraDsqlColumnStorage columnStorageMode();
+  std::optional<Statement> dialectStatement() override;
+  void finishDialectStatement(Statement &) override;
 };
 class YellowbrickParser final : public PostgreSQLParser {
 public:

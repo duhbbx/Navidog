@@ -88,6 +88,7 @@ public:
                                                   const RoutineNameFilter &) const override;
 
 private:
+  std::optional<Diagnostic> observeStatement(const ModelProgram &, QueryId);
   std::pair<std::optional<TableDefinition>, bool>
   postgresPathRelation(const NameResolutionContext &, const std::string &) const;
   std::vector<std::string> listRelationObjects(const NameResolutionContext &, const std::vector<std::string> &,

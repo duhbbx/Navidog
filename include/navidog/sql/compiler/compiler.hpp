@@ -1770,7 +1770,8 @@ struct PostgresExplain {
   bool analyze() const { return enabled(PgExplainOptionKind::Analyze); }
 };
 enum class TransactionAction {
-  Begin, Commit, Rollback, Savepoint, RollbackTo, Release, NamedRollback, SetSnapshot, OracleSet, SetCharacteristics
+  Begin, Commit, Rollback, Savepoint, RollbackTo, Release, NamedRollback, SetSnapshot, OracleSet, SetCharacteristics,
+  SetConstraintTiming
 };
 enum class TransactionStartMode { Default, Deferred, Immediate, Exclusive };
 enum class TransactionIsolation { Default, ReadUncommitted, ReadCommitted, RepeatableRead, Serializable };
@@ -1786,6 +1787,9 @@ template<class Name> struct BasicTransaction {
   std::optional<bool> deferrable;
   std::optional<Name> name;
   bool consistentSnapshot = false;
+  bool snapshotAtBegin = false;
+  std::optional<bool> constraintsDeferred;
+  std::vector<std::vector<Name>> constraintNames;
   std::optional<TiDbSnapshot> tiDbSnapshot;
   bool tiDbExplicitSession = false;
   TransactionPriority cockroachPriority = TransactionPriority::Default;

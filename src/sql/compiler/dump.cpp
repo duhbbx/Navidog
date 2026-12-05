@@ -1967,9 +1967,9 @@ void sqlServerPermissionJson(std::ostream &out, const std::shared_ptr<const Spec
   if (command->revokeTo) out << ",\"revokeTo\":true";
   out << '}';
 }
-template<class Spec, class WriteName>
+template<class Spec, class WriteName, class WriteQualified>
 void transactionJson(std::ostream &out, const std::optional<Spec> &transaction,
-                     WriteName writeName) {
+                     WriteName writeName, WriteQualified writeQualified) {
   out << ",\"transaction\":";
   if (!transaction) {
     out << "null";
@@ -1989,6 +1989,16 @@ void transactionJson(std::ostream &out, const std::optional<Spec> &transaction,
   out << ",\"name\":";
   if (control.name) writeName(*control.name);
   else out << "null";
+  if (control.snapshotAtBegin) out << ",\"snapshotAtBegin\":true";
+  if (control.constraintsDeferred) {
+    out << ",\"constraintMode\":" << json(*control.constraintsDeferred ? "deferred" : "immediate")
+        << ",\"constraints\":[";
+    for (std::size_t i = 0; i < control.constraintNames.size(); ++i) {
+      if (i) out << ',';
+      writeQualified(control.constraintNames[i]);
+    }
+    out << ']';
+  }
   if (control.action == TransactionAction::OracleSet) {
     out << ",\"oracleRollbackSegment\":";
     if (control.oracleRollbackSegment) writeName(*control.oracleRollbackSegment);
@@ -4144,7 +4154,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   sqlServerScalarsJson(out, c, s, [](const auto &item) -> const auto & { return item.variable; });
   inspectionJson(out, s.inspection, [&](const auto &n) { names(out, c, {n}); },
                   [&](const auto &target) { names(out, c, target); });
-  transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
+  transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); },
+      [&](const auto &name) { names(out, c, name); });
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
   trinoSessionJson(out, s.trinoSession, [&](const auto &q) { names(out, c, q); });
@@ -4542,7 +4553,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     sqlServerScalarsJson(out, c, m, [](const auto &item) -> const auto & { return item.binding.variable; });
     inspectionJson(out, m.inspection, [&](const auto &n) { out << json(n); },
                     [&](const auto &target) { strings(out, target); });
-    transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
+    transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); },
+        [&](const auto &name) { strings(out, name); });
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
     trinoSessionJson(out, m.trinoSession, [&](const auto &q) { strings(out, q); });

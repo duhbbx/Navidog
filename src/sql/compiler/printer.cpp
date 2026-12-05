@@ -2249,6 +2249,8 @@ class Printer {
     if (control.cockroachTimestamp && control.access == TransactionAccess::ReadWrite)
       fail("AS OF SYSTEM TIME cannot be combined with READ WRITE", DiagnosticCode::InvalidQueryShape);
     switch (control.action) {
+    case TransactionAction::SetConstraintTiming:
+      fail("Aurora DSQL SET CONSTRAINTS is available for local analysis");
     case TransactionAction::OracleSet: {
       const bool access = control.access != TransactionAccess::Default;
       const bool isolation = control.isolation != TransactionIsolation::Default;

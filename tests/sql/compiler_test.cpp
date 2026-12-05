@@ -359,6 +359,39 @@ void auroraDsqlConstraintValidationJobs() {
   CHECK(dumpAST(*pending).find("\"notValid\":") != std::string::npos);
   CHECK(dumpModel(*async).find("\"auroraDsqlAsync\":") != std::string::npos);
 }
+void auroraDsqlTransactionState() {
+  LanguageOptions options;
+  options.extension = SqlExtension::AuroraDsql;
+  const auto read = compile(Dialect::PostgreSQL,
+      "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET CONSTRAINTS app.known, other_key IMMEDIATE; COMMIT;",
+      options);
+  success(*read);
+  const auto &roots = read->model.roots;
+  const auto &begin = *read->model.at(roots.front() - 1).transaction;
+  CHECK(begin.snapshotAtBegin && begin.isolation == TransactionIsolation::RepeatableRead);
+  const auto &setting = *read->model.at(roots.at(1) - 1).transaction;
+  CHECK(setting.action == TransactionAction::SetConstraintTiming && setting.constraintsDeferred == false);
+  CHECK((setting.constraintNames == std::vector<std::vector<std::string>>{{"app", "known"}, {"other_key"}}));
+  CHECK(dumpAST(*read).find("\"snapshotAtBegin\":true") != std::string::npos);
+  CHECK(dumpModel(*read).find("\"constraintMode\":\"immediate\"") != std::string::npos);
+
+  ScriptContext session(Dialect::PostgreSQL, nullptr, {});
+  const auto submit = [&](std::string sql) {
+    const auto parsed = compile(Dialect::PostgreSQL, std::move(sql), options);
+    success(*parsed);
+    return session.observe(parsed->model, parsed->model.roots.front());
+  };
+  CHECK(!submit("BEGIN;"));
+  CHECK(!submit("CREATE TABLE app.rollback_test(id INT);"));
+  const auto rejected = submit("INSERT INTO app.rollback_test VALUES (1);");
+  CHECK(rejected && rejected->code == DiagnosticCode::InvalidQueryShape);
+  CHECK(!submit("COMMIT;"));
+  CHECK(!session.findTable({}, {"app", "rollback_test"}));
+  CHECK(!submit("BEGIN;"));
+  CHECK(!submit("CREATE TABLE app.committed(id INT);"));
+  CHECK(!submit("COMMIT;"));
+  CHECK(session.findTable({}, {"app", "committed"}));
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11542,6 +11575,7 @@ int main() {
       {"Aurora DSQL columns retain storage mode and physical numeric facets", auroraDsqlColumnStorageAndFacets},
       {"Aurora DSQL sequences and identity retain cache and ownership", auroraDsqlSequenceOptionsAndIdentity},
       {"Aurora DSQL constraint jobs retain pending validation in the catalog", auroraDsqlConstraintValidationJobs},
+      {"Aurora DSQL scripts model snapshot timing and rejected transaction boundaries", auroraDsqlTransactionState},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
