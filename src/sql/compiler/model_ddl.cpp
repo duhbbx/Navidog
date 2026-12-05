@@ -78,6 +78,9 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     work.push_back(col.generated);
     work.push_back(col.identityStart);
     work.push_back(col.identityIncrement);
+    if (col.auroraDsqlIdentity)
+      for (const auto &[kind, option] : col.auroraDsqlIdentity->identityOptions)
+        work.push_back(option);
     for (const auto &k : col.constraints)
       constraint(k);
   };
@@ -250,6 +253,16 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.origin = k.origin;
     return out;
   };
+  const auto auroraSequence = [&](const auto &source) {
+    auto result = std::make_shared<BasicAuroraDsqlSequence<std::vector<std::string>>>();
+    result->explicitBigint = source.explicitBigint;
+    if (source.ownedBy) result->ownedBy = qualified(*source.ownedBy);
+    result->identitySequenceName = qualified(source.identitySequenceName);
+    for (const auto &[kind, option] : source.identityOptions)
+      result->identityOptions.emplace_back(kind, id(option));
+    result->origin = source.origin;
+    return result;
+  };
   auto column = [&](const BasicColumnSpec<NamePart, QualifiedName> &col) {
     BasicColumnSpec<std::string, std::vector<std::string>> out;
     out.name = name(col.name);
@@ -283,6 +296,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.sqlAnywhereNumbering = col.sqlAnywhereNumbering;
     out.sapIqCardinality = col.sapIqCardinality;
     out.auroraDsqlStorage = col.auroraDsqlStorage;
+    if (col.auroraDsqlIdentity) out.auroraDsqlIdentity = auroraSequence(*col.auroraDsqlIdentity);
     out.ksqlColumn = col.ksqlColumn;
     out.autoRandom = col.autoRandom;
     out.stored = col.stored;
@@ -688,6 +702,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     for (const auto &column : source.included) index.included.push_back({name(column.name), {}, column.origin});
   }
   out.sqlServerMemoryOptimization = in.sqlServerMemoryOptimization;
+  if (in.auroraDsqlSequence) out.auroraDsqlSequence = auroraSequence(*in.auroraDsqlSequence);
   for (const auto &opt : in.sequenceOptions)
     out.sequenceOptions.push_back({opt.first, id(opt.second)});
   if (in.mariaDbSequenceType)

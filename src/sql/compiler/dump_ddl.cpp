@@ -646,6 +646,25 @@ public:
     if (encoding.blockSize) { key("blockSize"); out << *encoding.blockSize; }
     out << '}';
   }
+  void sequenceOptions(const SequenceOptions &options) {
+    key("sequenceOptions");
+    out << '[';
+    bool comma = false;
+    for (const auto &[kind, value] : options) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"kind\":" << int(kind) << ",\"value\":" << value << '}';
+    }
+    out << ']';
+  }
+  template <class Q> void auroraDsqlSequence(const BasicAuroraDsqlSequence<Q> &seq, const char *field) {
+    key(field); out << "{\"range\":"; range(seq.origin);
+    if (seq.explicitBigint) { key("explicitBigint"); range(*seq.explicitBigint); }
+    if (seq.ownedBy) { key("ownedBy"); list(*seq.ownedBy); }
+    if (!seq.identitySequenceName.empty()) { key("sequenceName"); list(seq.identitySequenceName); }
+    if (!seq.identityOptions.empty()) sequenceOptions(seq.identityOptions);
+    out << '}';
+  }
   template <class N, class Q> void column(const BasicColumnSpec<N, Q> &col) {
     out << "{\"name\":";
     value(col.name);
@@ -681,6 +700,7 @@ public:
       key("range"); range(spec.origin);
       out << '}';
     }
+    if (col.auroraDsqlIdentity) auroraDsqlSequence(*col.auroraDsqlIdentity, "auroraDsqlIdentity");
     if (col.auroraDsqlStorage) {
       const auto &storage = *col.auroraDsqlStorage;
       constexpr const char *modes[]{"PLAIN", "EXTERNAL", "EXTENDED", "MAIN", "DEFAULT"};
@@ -3516,17 +3536,9 @@ public:
       key("mariaDbSequenceType");
       type(*d.mariaDbSequenceType);
     }
-    key("sequenceOptions");
-    out << '[';
-    comma = false;
-    for (const auto &option : d.sequenceOptions) {
-      if (comma)
-        out << ',';
-      comma = true;
-      out << "{\"kind\":" << int(option.first) << ",\"value\":" << option.second
-          << '}';
-    }
-    out << "]}";
+    if (d.auroraDsqlSequence) auroraDsqlSequence(*d.auroraDsqlSequence, "auroraDsqlSequence");
+    sequenceOptions(d.sequenceOptions);
+    out << '}';
   }
 };
 } // namespace

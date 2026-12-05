@@ -148,6 +148,9 @@ private:
   void lockingRead(SelectStatement &) override;
   void validateDialectStatement(const Statement &) override;
   void columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  void sequenceOptions(DdlSyntax &, bool alter) override;
+  bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  void parseSequenceOptions(BasicAuroraDsqlSequence<QualifiedName> &, SequenceOptions &, bool alter, bool identity);
 };
 class YellowbrickParser final : public PostgreSQLParser {
 public:

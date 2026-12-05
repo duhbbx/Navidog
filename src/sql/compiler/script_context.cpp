@@ -3865,6 +3865,23 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
       return {};
     }
   }
+  if (ddl.auroraDsqlSequence && ddl.auroraDsqlSequence->ownedBy && !ddl.auroraDsqlSequence->ownedBy->empty()) {
+    const auto &owner = *ddl.auroraDsqlSequence->ownedBy;
+    const auto origin = ddl.auroraDsqlSequence->origin;
+    const std::vector<std::string> tableName(owner.begin(), owner.end() - 1);
+    if (const auto table = findTable(q.context, tableName)) {
+      if (table->kindKnown && table->kind != ObjectKind::Table)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, origin, "sequence owner must be a table column"};
+      if (table->complete && std::none_of(table->columns.begin(), table->columns.end(),
+              [&](const auto &column) { return column.name == owner.back(); }))
+        return Diagnostic{DiagnosticCode::UnknownColumn, origin, "sequence owner column does not exist: " + owner.back()};
+      const auto sequenceSchema = d->key(q.context, ddl.name).schema;
+      if (!table->schema.empty() && !sequenceSchema.empty() && table->schema != sequenceSchema)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, origin, "sequence and owner table must be in the same schema"};
+    } else if (tableLookupComplete(q.context, tableName)) {
+      return Diagnostic{DiagnosticCode::UnknownTable, origin, "sequence owner table does not exist"};
+    }
+  }
   if(ddl.object==ObjectKind::Index || ddl.object==ObjectKind::Sequence) {
     if (ddl.cqlIndex && ddl.name.empty()) return {}; // The server selects the name.
     const auto kind = ddl.object==ObjectKind::Index ?

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,451 条用例全部通过**，本批新增 20 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,492 条用例全部通过**，本批新增 41 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -70,7 +70,7 @@
 
 | 52 | SAP IQ（Sybase IQ） | 独立 SQL Anywhere 家族配置。处理标识符、行限制、精确数值和字节类型、临时表、dbspace、RLV、IQ UNIQUE 和原生索引。 | 补分区布局、LOAD TABLE 及服务端验收。 |
 
-| 53 | Amazon Aurora DSQL | 独立 PostgreSQL 家族配置，支持 CREATE INDEX ASYNC、索引键类型和函数校验、异步任务 ID、提交阶段行锁冲突标记、列存储模式和 NUMERIC 存储精度。 | 补约束维护、序列及事务边界，待服务端验收。 |
+| 53 | Amazon Aurora DSQL | 独立 PostgreSQL 家族配置，支持 CREATE INDEX ASYNC、索引键类型和函数校验、异步任务 ID、提交阶段行锁冲突标记、列存储模式、NUMERIC 存储精度、序列和建表标识列。 | 补约束维护、标识列修改及事务边界，待服务端验收。 |
 
 ## 待接入的 SQL 前端
 
@@ -153,7 +153,7 @@
 | Yellowbrick | 125 | 标识符、查询绑定、字节长度和 DECIMAL、分布、排序、聚簇、临时表选项、CTAS 列清单、咨询性键约束及 RANGE/HASH 分区 |
 | Babelfish | 74 | T-SQL 词法与目录绑定、GO、TOP 百分比、版本化 OFFSET/FETCH、FOR 输出限制、执行计划、ROWVERSION 配置和写入语义 |
 | SAP IQ | 83 | 标识符、行限制、无符号整数、原生时间与大字段类型、精确数值、字节长度、dbspace、RLV、IQ UNIQUE、HG/CMP/WD 等索引及列绑定 |
-| Aurora DSQL | 72 | 标识符、字符串、CTE、查询绑定、异步索引、索引表达式和类型、提交阶段行锁、列存储模式和类型 |
+| Aurora DSQL | 113 | 标识符、字符串、CTE、查询绑定、异步索引、索引表达式和类型、提交阶段行锁、列存储模式和类型、序列与标识列 CACHE |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -558,3 +558,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Aurora DSQL 接入独立配置，沿用 PostgreSQL 家族的标识符、字符串和表达式。异步索引 IR 保留源码位置及字符串 job_id 输出，检查索引键类型和表达式。FOR UPDATE、FOR KEY SHARE 记录提交时冲突。共享查询行为用 PostgreSQL 18 对照，专属语法依据 AWS SQL 参考。新增 52 条用例，共 10,431 条。 [CREATE INDEX ASYNC](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/create-index-syntax-support.html) · [并发控制](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-concurrency-control.html)
 
 - 2026-12-06 · Aurora DSQL 建表和加列 IR 保存 STORAGE 模式及位置。在列声明中校验运行时专用数组和 inet，区分定长与可压缩类型，对未指定精度的存储列应用 NUMERIC(18,6)。表达式转换和函数结果保留查询运行时类型。新增 20 条用例，共 10,451 条。 [类型参考](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-postgresql-compatibility-supported-data-types.html) · [列存储模式](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/create-table-syntax-support.html)
+
+- 2026-12-06 · Aurora DSQL 增加 CREATE/ALTER SEQUENCE 选项和建表标识列，IR 保留启始值、步长、边界、缓存、所属列和命名序列。语义检查 BIGINT 范围、CACHE、显式边界和已知目录中的所属列。新增 41 条用例，共 10,492 条。 [CREATE SEQUENCE](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/create-sequence-syntax-support.html) · [ALTER SEQUENCE](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/alter-sequence-syntax-support.html) · [标识列](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/sequences-identity-columns-overview.html)

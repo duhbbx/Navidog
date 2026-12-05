@@ -2431,6 +2431,17 @@ enum class SequenceOptionKind {
   Order,
   NoOrder
 };
+using SequenceOptions = std::vector<std::pair<SequenceOptionKind, ExprId>>;
+
+template <class Qualified> struct BasicAuroraDsqlSequence {
+  std::optional<SourceRange> explicitBigint;
+  // An empty name denotes OWNED BY NONE. Disengaged means no owner option.
+  std::optional<Qualified> ownedBy;
+  Qualified identitySequenceName;
+  SequenceOptions identityOptions;
+  SourceRange origin;
+};
+
 struct TypeArgument {
   TokenKind kind = TokenKind::Number;
   std::string value;
@@ -2803,6 +2814,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SqlAnywhereNumbering> sqlAnywhereNumbering;
   std::optional<SapIqCardinality> sapIqCardinality;
   std::optional<AuroraDsqlColumnStorage> auroraDsqlStorage;
+  std::shared_ptr<const BasicAuroraDsqlSequence<Qualified>> auroraDsqlIdentity;
   std::optional<KsqlColumn> ksqlColumn;
   std::optional<MppColumnEncoding> mppEncoding;
   std::optional<FireboltColumnCompression> fireboltCompression;
@@ -4525,7 +4537,8 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicPartitionOperation<Name, Qualified>> partitionOperation;
   std::shared_ptr<const BasicVirtualTable<Name>> virtualTable;
   std::shared_ptr<const SqlServerAlterIndex> sqlServerAlterIndex;
-  std::vector<std::pair<SequenceOptionKind, ExprId>> sequenceOptions;
+  SequenceOptions sequenceOptions;
+  std::shared_ptr<const BasicAuroraDsqlSequence<Qualified>> auroraDsqlSequence;
   std::optional<SourceRange> cubridSerial;
   std::optional<Name> cubridSerialOwner;
   std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;

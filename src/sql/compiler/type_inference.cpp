@@ -56,6 +56,10 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   type.nullability=syntax.nullable?(*syntax.nullable?Nullability::Nullable:Nullability::NotNull):
       dialect==Dialect::SQLServer?Nullability::Unknown:Nullability::Nullable;
   column.nonNullKnown=syntax.nullable && !*syntax.nullable;
+  if (syntax.auroraDsqlIdentity) {
+    column.nonNullKnown = true;
+    type.nullability = Nullability::NotNull;
+  }
   for(const auto &key:syntax.constraints)if(key.kind==ConstraintKind::PrimaryKey &&
       dialect != Dialect::Netezza && profile.extension != SqlExtension::Spanner) {
     const bool sqliteInteger=dialect==Dialect::SQLite && syntax.type.name.size()==1 && asciiUpper(syntax.type.name[0])=="INTEGER" && syntax.type.arguments.empty() &&
