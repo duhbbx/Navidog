@@ -240,6 +240,22 @@ void googleSqlValueSources() {
   const auto indexed = compile(Dialect::GoogleSql, "SELECT offset FROM UNNEST([0xA,0xE]) e WITH OFFSET;", options);
   success(*indexed);
   CHECK(indexed->model.types.get(projection(*indexed).sqlType).nullability == Nullability::NotNull);
+
+  const auto implicit = compile(Dialect::GoogleSql,
+      "SELECT n, i, 'abc' NOT IN UNNEST([]) "
+      "FROM (SELECT [1,2] AS nums) src, src.nums n WITH OFFSET i;", options);
+  success(*implicit);
+  const auto &implicitQuery = implicit->model.at(implicit->model.roots.front() - 1);
+  const auto &native = *implicitQuery.tables.back().googleSqlUnnest;
+  CHECK(native.syntax.implicit && native.syntax.offsetAlias == "i");
+  const auto &path = implicitQuery.expressions.at(native.syntax.expression);
+  CHECK(path.binding && path.binding->table == 0);
+  CHECK(implicit->source.slice(path.origin) == "src.nums");
+  CHECK(implicit->model.types.get(projection(*implicit).sqlType).family == TypeFamily::Integer);
+  const auto &membership = projection(*implicit, 2);
+  CHECK(membership.kind == ExprKind::In && membership.value == "NOT IN UNNEST");
+  const auto &boolean = implicit->model.types.get(membership.sqlType);
+  CHECK(boolean.family == TypeFamily::Boolean && boolean.nullability == Nullability::NotNull);
 }
 void cloudSqlFrontends() {
   const auto redshift = parseDialectProfile("redshift");

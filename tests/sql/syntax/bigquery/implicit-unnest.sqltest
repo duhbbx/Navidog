@@ -1,0 +1,62 @@
+# Implicit array scans use only the names already visible in this FROM clause.
+catalog namespaces <<SQL
+CREATE TABLE dataset.real_table (id INT64);
+CREATE TABLE dataset.nums (id INT64);
+SQL
+case implicit-array-cross-join valid <<SQL
+SELECT elem FROM (SELECT [1,2] AS nums) src CROSS JOIN src.nums elem;
+SQL
+case implicit-array-comma valid <<SQL
+SELECT elem, i FROM (SELECT [1,2] AS nums) src, src.nums AS elem WITH OFFSET AS i;
+SQL
+case implicit-array-default-alias valid <<SQL
+SELECT nums FROM (SELECT [1,2] AS nums) src, src.nums;
+SQL
+case implicit-array-offset-default valid <<SQL
+SELECT nums, offset FROM (SELECT [1,2] AS nums) src, src.nums WITH OFFSET;
+SQL
+case implicit-array-quoted-field-path valid <<SQL
+SELECT e FROM (SELECT [1,2] AS nums) src CROSS JOIN `src`.`nums` e;
+SQL
+case implicit-array-case-insensitive-range-variable valid <<SQL
+SELECT E FROM (SELECT [1,2] AS nums) src CROSS JOIN SRC.NUMS e;
+SQL
+case implicit-array-struct-fields valid <<SQL
+SELECT e.a, e.b, idx
+FROM (SELECT [STRUCT(1 AS a, 'x' AS b)] AS structs) src
+CROSS JOIN src.structs AS e WITH OFFSET AS idx;
+SQL
+case implicit-array-left-join valid <<SQL
+SELECT l.id, e, i FROM (SELECT 7 AS id, ARRAY<INT64>[] AS nums) l
+LEFT JOIN l.nums AS e WITH OFFSET AS i ON e > 5;
+SQL
+case implicit-array-chained-range-variables valid <<SQL
+SELECT y FROM (SELECT [STRUCT([1,2] AS nums)] AS recs) a, a.recs b, b.nums y;
+SQL
+case implicit-array-missing-field semantic-error UnknownColumn <<SQL
+SELECT elem FROM (SELECT [1,2] AS nums) src, src.missing elem;
+SQL
+case implicit-array-path-requires-an-array semantic-error InvalidQueryShape <<SQL
+SELECT elem FROM (SELECT 1 AS nums) src, src.nums elem;
+SQL
+case implicit-array-offset-requires-a-qualified-path syntax-error InvalidQueryShape <<SQL
+SELECT elem FROM (SELECT [1,2] AS nums) src, nums elem WITH OFFSET pos;
+SQL
+case implicit-array-correlated-full-join-rejected semantic-error InvalidQueryShape <<SQL
+SELECT n FROM (SELECT [1,2] AS nums) src FULL JOIN src.nums n ON TRUE;
+SQL
+case implicit-array-correlated-right-join-rejected semantic-error InvalidQueryShape <<SQL
+SELECT n FROM (SELECT [1,2] AS nums) src RIGHT JOIN src.nums n ON TRUE;
+SQL
+case ordinary-qualified-table-is-still-catalog-bound valid catalog=namespaces <<SQL
+SELECT real_table.id FROM dataset.real_table;
+SQL
+case quoted-table-path-does-not-use-range-variable valid catalog=namespaces <<SQL
+SELECT tbl.id FROM (SELECT [1,2] AS nums) dataset CROSS JOIN `dataset.nums` tbl;
+SQL
+case unquoted-path-prefers-range-variable valid catalog=namespaces <<SQL
+SELECT n FROM (SELECT [1,2] AS nums) dataset CROSS JOIN dataset.nums n;
+SQL
+case join-group-cannot-use-outer-sibling-alias semantic-error UnknownTable catalog=namespaces <<SQL
+SELECT n FROM (SELECT [1,2] AS nums) src CROSS JOIN (src.nums n CROSS JOIN UNNEST([1]) e);
+SQL

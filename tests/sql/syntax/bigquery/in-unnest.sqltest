@@ -1,0 +1,70 @@
+# IN UNNEST coerces the left operand to the array element type.
+case membership-valid-and-negated valid <<SQL
+SELECT 1 IN UNNEST([1,2]), 1 NOT IN UNNEST([1,2]);
+SQL
+case membership-with-null-element valid <<SQL
+SELECT NULL IN UNNEST(ARRAY<INT64>[NULL]);
+SQL
+case membership-untyped-empty-receives-context valid <<SQL
+SELECT 'text' IN UNNEST([]), NULL NOT IN UNNEST([]);
+SQL
+case membership-typed-empty-checks-type semantic-error InvalidQueryShape <<SQL
+SELECT 'text' IN UNNEST(ARRAY<INT64>[]);
+SQL
+case membership-null-array-valid valid <<SQL
+SELECT 1 IN UNNEST(CAST(NULL AS ARRAY<INT64>));
+SQL
+case membership-widens-int-to-float-element valid <<SQL
+SELECT 1 IN UNNEST([1.25, 2.5]);
+SQL
+case membership-does-not-coerce-float-to-int semantic-error InvalidQueryShape <<SQL
+SELECT 1.25 IN UNNEST([1,2]);
+SQL
+case membership-does-not-coerce-numeric-text-to-integer semantic-error InvalidQueryShape <<SQL
+SELECT '1' IN UNNEST([1,2]);
+SQL
+case membership-all-null-array-defaults-to-int64 semantic-error InvalidQueryShape <<SQL
+SELECT 'text' IN UNNEST([NULL,NULL]);
+SQL
+case membership-date-shaped-literal-can-coerce valid <<SQL
+SELECT '2026-12-05' IN UNNEST(ARRAY<DATE>['2026-12-05']);
+SQL
+case membership-date-shaped-array-stays-text semantic-error InvalidQueryShape <<SQL
+SELECT DATE '2026-12-05' IN UNNEST(['2026-12-05']);
+SQL
+case membership-invalid-date-literal semantic-error InvalidQueryShape <<SQL
+SELECT '2026-02-29' IN UNNEST(ARRAY<DATE>['2026-12-05']);
+SQL
+case membership-struct-fields-match-by-position valid <<SQL
+SELECT STRUCT(1 AS a, 'x' AS b) IN UNNEST([STRUCT(1 AS c, 'x' AS d)]);
+SQL
+case membership-struct-field-type-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT STRUCT(1 AS a, 'x' AS b) IN UNNEST([STRUCT(1 AS c, 2 AS d)]);
+SQL
+case membership-struct-with-array-fields-not-comparable semantic-error InvalidQueryShape <<SQL
+SELECT STRUCT([1] AS a) IN UNNEST([STRUCT([1] AS b)]);
+SQL
+case membership-array-value-not-comparable semantic-error InvalidQueryShape <<SQL
+SELECT [1] IN UNNEST([]);
+SQL
+case membership-right-scalar-invalid semantic-error InvalidQueryShape <<SQL
+SELECT 1 IN UNNEST(42);
+SQL
+case membership-right-untyped-null-invalid semantic-error InvalidQueryShape <<SQL
+SELECT 1 IN UNNEST(NULL);
+SQL
+case membership-one-array-argument-required syntax-error ExpectedToken <<SQL
+SELECT 1 IN UNNEST([1,2], [3,4]);
+SQL
+case membership-empty-call-rejected syntax-error ExpectedToken <<SQL
+SELECT 1 IN UNNEST();
+SQL
+case membership-unknown-parameter-type-provisional valid <<SQL
+SELECT 1 IN UNNEST(@numbers);
+SQL
+case membership-array-subquery valid <<SQL
+SELECT 3 IN UNNEST(ARRAY(SELECT 3));
+SQL
+case membership-after-comparison-precedence valid <<SQL
+SELECT 1+2 IN UNNEST([3,4]) AND 'b' NOT IN UNNEST(['a']);
+SQL

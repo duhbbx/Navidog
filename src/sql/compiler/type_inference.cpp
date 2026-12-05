@@ -794,6 +794,38 @@ class Inference {
     return false;
   }
 
+  bool googleSqlComparable(const SqlType &type, std::size_t depth = 0) {
+    tick(depth);
+    if (type.arrayDimensions) return false;
+    if (type.structured)
+      return std::all_of(type.structured->fields.begin(), type.structured->fields.end(),
+                         [&](const auto &field) { return googleSqlComparable(field, depth + 1); });
+    if (type.opaqueName.size() != 1) return true;
+    const auto name = asciiUpper(type.opaqueName.front());
+    return name != "JSON" && name != "GEOGRAPHY";
+  }
+
+  SqlType googleSqlInUnnest(const ModelStatement &q, const ModelExpression &predicate,
+                           const SqlType &subject, SqlType input) {
+    const auto &array = q.expressions.at(predicate.operands[1]);
+    if (!input.arrayDimensions) {
+      if (input.family != TypeFamily::Unknown || !input.opaqueName.empty() || input.structured)
+        c.report(DiagnosticCode::InvalidQueryShape, array.origin, "GoogleSQL IN UNNEST requires an array argument");
+      return categoryType(ValueType::Boolean, Nullability::Nullable);
+    }
+    --input.arrayDimensions;
+    const bool emptyConstructor = array.kind == ExprKind::ArrayConstructor && !array.query && array.operands.empty();
+    const bool emptyUntyped = emptyConstructor && !array.castType;
+    const auto &value = q.expressions.at(predicate.operands.front());
+    if (!googleSqlComparable(subject) || (!emptyUntyped && !googleSqlComparable(input)))
+      c.report(DiagnosticCode::InvalidQueryShape, value.origin, "GoogleSQL IN UNNEST requires equality-comparable values");
+    else if (!emptyUntyped && !googleSqlCoercible(q, predicate.operands.front(), subject, input, 0))
+      c.report(DiagnosticCode::InvalidQueryShape, value.origin, "GoogleSQL IN UNNEST value does not coerce to the array element type");
+    const bool castNull = array.kind == ExprKind::Cast && !array.operands.empty() &&
+        q.expressions.at(array.operands.front()).kind == ExprKind::Null;
+    return categoryType(ValueType::Boolean, emptyConstructor || castNull ? Nullability::NotNull : Nullability::Nullable);
+  }
+
   SqlType googleSqlArrayType(const ModelStatement &query, const ModelExpression &e,
                              const std::vector<SqlType> &elements) {
     if (std::any_of(elements.begin(), elements.end(), [](const auto &element) { return element.arrayDimensions > 0; })) {
@@ -2794,6 +2826,10 @@ class Inference {
       break;
     }
     case ExprKind::In:
+      if (c.dialect == Dialect::GoogleSql && (e.value == "IN UNNEST" || e.value == "NOT IN UNNEST")) {
+        type = googleSqlInUnnest(q, e, child(0), child(1));
+        break;
+      }
       type.nullability = e.query ? Nullability::Nullable :
           c.dialect == Dialect::SQLite && operands.size() == 1 ?
               Nullability::NotNull : combined(operands);

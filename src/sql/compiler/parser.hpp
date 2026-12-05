@@ -481,6 +481,7 @@ protected:
   ExprId typedLiteral();
   Token googleSqlLiteralChunks(bool typed = false);
   ExprId googleSqlArrayConstructor();
+  ExprId googleSqlUnnestArgument();
   ExprId googleSqlStructConstructor();
   bool intervalAhead() const;
   ExprId intervalExpression();
@@ -707,6 +708,7 @@ protected:
   virtual void tableRevisionAfterAlias(TableSource &, bool) {}
   virtual bool dialectRowSourceAhead() const { return false; }
   virtual TableSource dialectRowSource();
+  virtual void implicitRowSource(TableSource &, const std::unordered_set<std::string> &) {}
   virtual Statement update();
   void columnList(std::vector<NamePart> &);
   void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
@@ -897,9 +899,9 @@ private:
   void duckDbWildcardModifiers(Projection &, bool nested = false);
   ExprId duckDbColumnSelector();
   void fromClause(Statement &);
-  RelationId joinedTable(Statement &, RelationId preceding = 0);
+  RelationId joinedTable(Statement &, RelationId preceding = 0, std::unordered_set<std::string> *aliases = nullptr);
   bool sqliteJoinOperator(JoinKind &, bool &natural, bool &comma);
-  RelationId tableFactor(Statement &, RelationId preceding = 0);
+  RelationId tableFactor(Statement &, RelationId preceding = 0, std::unordered_set<std::string> *aliases = nullptr);
   RelationId relation(Statement &, Relation);
   void endStatement(bool nested = false);
 

@@ -834,6 +834,15 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
                      {},
                      {left, low, high}});
       } else if (eat("IN")) {
+        if (context_.dialect == Dialect::GoogleSql) {
+          if (completionNameAhead()) nameCompletionProbe_->keywords = {"UNNEST", "("};
+          if (at("UNNEST")) {
+            const auto array = googleSqlUnnestArgument();
+            left = node({ExprKind::In, {begin, previous().range.end},
+                         negated ? "NOT IN UNNEST" : "IN UNNEST", {}, {left, array}});
+            continue;
+          }
+        }
         expect("(");
         if (queryAhead()) {
           const auto query = nestedQuery();

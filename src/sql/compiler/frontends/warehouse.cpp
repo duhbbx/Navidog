@@ -62,27 +62,64 @@ bool GoogleSqlParser::dialectRowSourceAhead() const {
   return at("UNNEST") && at("(", 1);
 }
 
-TableSource GoogleSqlParser::dialectRowSource() {
-  const auto begin = take().range.begin;
+ExprId Parser::googleSqlUnnestArgument() {
+  expect("UNNEST");
   expect("(");
   if (at(")")) fail("GoogleSQL UNNEST requires one array expression");
-  auto unnest = std::make_shared<BasicGoogleSqlUnnest<NamePart>>();
-  unnest->expression = expression();
-  requireScalar(unnest->expression);
+  const auto argument = expression();
+  requireScalar(argument);
   if (at(",")) fail("GoogleSQL UNNEST takes exactly one array expression");
   expect(")");
-  TableSource source;
-  source.alias = alias(true);
+  return argument;
+}
+
+void GoogleSqlParser::unnestOffset(BasicGoogleSqlUnnest<NamePart> &unnest) {
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"WITH OFFSET"};
   if (at("WITH") && at("OFFSET", 1)) {
     take();
     take();
-    unnest->withOffset = true;
-    unnest->offsetAlias = alias(true);
+    unnest.withOffset = true;
+    unnest.offsetAlias = alias(true);
   }
+}
+
+TableSource GoogleSqlParser::dialectRowSource() {
+  const auto begin = current().range.begin;
+  auto unnest = std::make_shared<BasicGoogleSqlUnnest<NamePart>>();
+  unnest->expression = googleSqlUnnestArgument();
+  TableSource source;
+  source.alias = alias(true);
+  unnestOffset(*unnest);
   source.range = unnest->origin = {begin, previous().range.end};
   source.googleSqlUnnest = std::move(unnest);
   return source;
+}
+
+void GoogleSqlParser::implicitRowSource(TableSource &source, const std::unordered_set<std::string> &aliases) {
+  if (source.googleSqlUnnest) return;
+  const bool offset = at("WITH") && at("OFFSET", 1);
+  if (source.name.size() >= 2) {
+    const auto &first = source.name.front();
+    const auto spelling = context_.source.slice(first.range);
+    // Splitting a quoted BigQuery table path does not make its first component a range variable.
+    const bool quotedTablePath = first.quoted && !spelling.empty() && spelling.front() != '`';
+    if (!quotedTablePath && aliases.count(asciiUpper(context_.ast.identifier(first.identifier)))) {
+      auto unnest = std::make_shared<BasicGoogleSqlUnnest<NamePart>>();
+      unnest->implicit = true;
+      const SourceRange path{first.range.begin, source.name.back().range.end};
+      if (!source.alias) source.alias = source.name.back();
+      unnest->expression = node({ExprKind::Name, path, {}, std::move(source.name), {}});
+      source.name.clear();
+      unnestOffset(*unnest);
+      source.range.end = previous().range.end;
+      unnest->origin = source.range;
+      source.googleSqlUnnest = std::move(unnest);
+      return;
+    }
+  }
+  if (offset)
+    fail("WITH OFFSET requires UNNEST or an array path beginning with a visible range variable",
+         DiagnosticCode::InvalidQueryShape);
 }
 
 void GoogleSqlParser::pagination(SelectStatement &query) {

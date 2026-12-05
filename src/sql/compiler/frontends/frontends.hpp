@@ -664,6 +664,8 @@ private:
   void tableRevision(TableSource &, bool) override;
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
+  void implicitRowSource(TableSource &, const std::unordered_set<std::string> &) override;
+  void unnestOffset(BasicGoogleSqlUnnest<NamePart> &);
 };
 class SpannerGoogleSqlParser final : public GoogleSqlParser {
 public:

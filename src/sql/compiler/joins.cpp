@@ -221,7 +221,7 @@ TableSource Parser::finishPostgresTableFunction(TableSource source,
   source.postgresTableFunction = std::move(function);
   return source;
 }
-RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
+RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordered_set<std::string> *aliases) {
   if (at("(") && !derivedTableAhead()) {
     if (depth_ >= context_.options.limits.nesting)
       fail("join nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -231,7 +231,9 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
       ~Guard() { --d; }
     } guard(depth_);
     take();
-    const auto root = joinedTable(s, preceding);
+    std::unordered_set<std::string> groupAliases;
+    const auto root = joinedTable(s, aliases ? 0 : preceding, aliases ? &groupAliases : nullptr);
+    if (aliases) aliases->merge(groupAliases);
     expect(")");
     if (!historicalReadAhead() && (at("AS") || nameToken()))
       fail("aliases on joined table groups require a separate namespace",
@@ -259,6 +261,13 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
       : sqliteJsonWalkAhead() ? sqliteJsonWalkSource()
       : dialectRowSourceAhead() ? dialectRowSource()
       : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
+  if (aliases) {
+    implicitRowSource(source, *aliases);
+    if (source.alias || !source.name.empty()) {
+      const auto &name = source.alias ? *source.alias : source.name.back();
+      aliases->insert(asciiUpper(context_.ast.identifier(name.identifier)));
+    }
+  }
   source.sourceLateralKeyword = lateralKeyword;
   if (lateralDerived) source.range.begin = lateralBegin;
   if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource || source.trinoUnnest ||
@@ -270,8 +279,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
   s.tables.push_back(std::move(source));
   return relation(s, std::move(r));
 }
-RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
-  auto left = tableFactor(s, preceding);
+RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordered_set<std::string> *aliases) {
+  auto left = tableFactor(s, preceding, aliases);
   const bool sqlite = context_.dialect == Dialect::SQLite;
   while (true) {
     const auto begin = s.relations[left - 1].range.begin;
@@ -349,7 +358,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
            DiagnosticCode::UnsupportedSyntax);
     Relation r;
     r.left = left;
-    r.right = tableFactor(s, preceding);
+    r.right = tableFactor(s, preceding, aliases);
     const auto &rightRelation = s.relations[r.right - 1];
     const auto *rightTable = rightRelation.left ? nullptr : &s.tables[rightRelation.table];
     const bool genericPostgresFunction = rightTable &&
@@ -418,12 +427,14 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
   return left;
 }
 void Parser::fromClause(Statement &s) {
-  auto left = joinedTable(s);
+  std::unordered_set<std::string> googleAliases;
+  auto *aliases = context_.dialect == Dialect::GoogleSql ? &googleAliases : nullptr;
+  auto left = joinedTable(s, 0, aliases);
   while (eat(",")) {
     Relation r;
     r.left = left;
     const auto firstRightTable = s.tables.size();
-    r.right = joinedTable(s, left);
+    r.right = joinedTable(s, left, aliases);
     r.join = JoinKind::Cross;
     r.comma = true;
     r.range = {s.relations[left - 1].range.begin, previous().range.end};
