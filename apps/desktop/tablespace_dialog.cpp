@@ -43,6 +43,7 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
             return "只能删除没有对象的逻辑表空间。物理存储由 OceanBase 管理。";
         if (family == Family::Dameng)
             return "只能删除空表空间。达梦会同时移除该表空间的数据文件。";
+        if (family == Family::YashanDb) return "只能删除空表空间。崖山默认保留关联文件。";
         return "只能删除空表空间。PostgreSQL 会移除目录中的表空间数据结构。";
     }
     if (action == Action::Create && family == Family::PostgreSql) {
@@ -78,12 +79,18 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         return "达梦会校验文件能否移除。成功后服务器数据文件将删除。";
     if (action == Action::ResizeFile && family == Family::Dameng)
         return "达梦会检查新大小能否容纳已分配的数据页。";
+    if (action == Action::DropFile && family == Family::YashanDb)
+        return "崖山会校验文件是否为空并可移除。";
+    if (action == Action::ResizeFile && family == Family::YashanDb)
+        return "崖山会校验新大小以及文件中已分配的数据。";
     if (action == Action::DropFile)
         return "Oracle 只允许移除可删除的空文件，成功后同时删除服务器上的文件。";
     if (action == Action::ResizeFile)
         return "缩小文件时，Oracle 会检查新大小是否覆盖已分配的区。";
     if (action == Action::MoveIndex && family == Family::Dameng)
         return "达梦会在所选表空间替换索引。重建期间，相关表的写入可能需要等待。";
+    if (action == Action::MoveIndex && family == Family::YashanDb)
+        return "崖山会在所选表空间重建索引段。重建期间，相关表的写入可能需要等待。";
     if (action == Action::MoveIndex)
         return family == Family::OceanBaseOracle
             ? "将索引关联到所选逻辑表空间。"
@@ -145,7 +152,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         ? input("所有者", "tablespaceOwner", node.tableProperties.value("owner").toString()) : nullptr;
     if (owner && create) owner->setPlaceholderText("当前角色");
 
-    auto* type = create && (family == Family::Oracle || family == Family::Db2) ? new ui::Select(form) : nullptr;
+    auto* type = create && (family == Family::Oracle || family == Family::Db2 || family == Family::YashanDb) ? new ui::Select(form) : nullptr;
     if (type) {
         type->setObjectName("tablespaceType");
         type->addItems(family == Family::Db2 ? QStringList{"常规", "大型", "用户临时"} : QStringList{"永久", "临时"});
@@ -159,7 +166,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     auto* location = (create && family != Family::Db2 && family != Family::OceanBaseOracle) || action == Action::AddFile
         ? input(family == Family::PostgreSql ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
     auto* newFilePath = renameFile ? input("新服务器路径", "tablespaceNewFilePath") : nullptr;
-    if (location && type) location->setPlaceholderText("可由 Oracle 管理");
+    if (location && family == Family::Oracle) location->setPlaceholderText("可由 Oracle 管理");
     auto* encryption = family == Family::OceanBaseOracle && (create || action == Action::Encrypt)
         ? new ui::Select(form) : nullptr;
     if (encryption) {
@@ -175,14 +182,15 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         relative->setObjectName("tablespaceRelativeLocation");
         fields->addRow({}, relative);
     }
-    auto* size = (create && (family == Family::Oracle || family == Family::Dameng)) || action == Action::AddFile || resizeFile
+    auto* size = (create && (family == Family::Oracle || family == Family::Dameng || family == Family::YashanDb)) ||
+        action == Action::AddFile || resizeFile || action == Action::Shrink
         ? new QSpinBox(form) : nullptr;
     if (size) {
         size->setObjectName("tablespaceSize");
         size->setRange(1, resizeFile ? 67108864 : 1048576);
         size->setValue(64);
         size->setSuffix(" MiB");
-        fields->addRow(resizeFile ? "新文件大小" : "初始大小", size);
+        fields->addRow(action == Action::Shrink ? "保留大小" : resizeFile ? "新文件大小" : "初始大小", size);
     }
     auto* fileLimit = action == Action::SetFileLimit ? new QSpinBox(form) : nullptr;
     if (fileLimit) {
@@ -295,7 +303,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             request.indexDefinition = selected.value("definition").toString();
         }
         request.sizeMiB = size ? size->value() : 64;
-        request.temporary = type && family == Family::Oracle && type->currentIndex() == 1;
+        request.temporary = type && (family == Family::Oracle || family == Family::YashanDb) && type->currentIndex() == 1;
         if (type && family == Family::Db2) {
             using Type = navidog::Db2TablespaceType;
             request.db2Type = type->currentIndex() == 1 ? Type::Large

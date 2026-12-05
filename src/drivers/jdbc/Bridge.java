@@ -18,7 +18,7 @@ public final class Bridge {
     private static final int MAX_COLUMNS = 4096;
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
-    private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, DAMENG_CALL = 13;
+    private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, ROUTINE_CALL = 13, YASHAN_DEBUG = 14;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -30,7 +30,9 @@ public final class Bridge {
 
     private record DriverKey(Path jar, String name) {}
     private record LoadedDriver(Driver driver, URLClassLoader loader) {}
-    private record Session(Connection connection, ClassLoader loader) {}
+    private record Session(Connection connection, ClassLoader loader, YashanDebug debug) {
+        Session(Connection connection, ClassLoader loader) { this(connection, loader, new YashanDebug()); }
+    }
     private static final class ConnectionIdentityException extends SQLException {
         ConnectionIdentityException(String message) { super(message); }
     }
@@ -158,7 +160,11 @@ public final class Bridge {
                             case CLOSE -> {
                                 sessions.remove(request.session);
                                 try (connection) {
-                                    if (!connection.getAutoCommit()) connection.rollback();
+                                    try {
+                                        session.debug().close();
+                                    } finally {
+                                        if (!connection.getAutoCommit()) connection.rollback();
+                                    }
                                 }
                             }
                             case QUERY, DAMENG_PLAN_TEXT ->
@@ -171,7 +177,8 @@ public final class Bridge {
                             case IRIS_SOURCE -> irisSource(request, connection, data, response);
                             case DB2_SCHEMA_DDL -> db2SchemaDdl(request, connection, data, response);
                             case DB2_DROP_SCHEMA -> db2DropSchema(request, connection, data, response);
-                            case DAMENG_CALL -> damengCall(request, connection, data, response);
+                            case ROUTINE_CALL -> routineCall(request, connection, data, response);
+                            case YASHAN_DEBUG -> yashanDebug(request, session, data, response);
                             default -> throw new IOException("未知 JDBC 操作");
                         }
                     } finally {
@@ -209,6 +216,58 @@ public final class Bridge {
     private static String sqlCode(Throwable error) {
         if (error instanceof SQLException sql) return "，代码 " + sql.getErrorCode();
         return "";
+    }
+
+    private static void yashanDebug(Request request, Session session, DataInputStream in, Bytes response) throws Exception {
+        int action = in.readUnsignedByte();
+        String invocation = readText(in);
+        long objectId = in.readLong();
+        int subprogram = in.readInt(), version = in.readInt(), count = in.readInt();
+        if (action > 7 || count < 0 || count > 512 || invocation.length() > 256 * 1024)
+            throw new IOException("JDBC 调试请求无效");
+        var lines = new TreeSet<Integer>();
+        for (int i = 0; i < count; ++i) {
+            int line = in.readInt();
+            if (line < 1 || line > 1000000) throw new IOException("断点行号无效");
+            lines.add(line);
+        }
+        var debug = session.debug();
+        try {
+            if (action == 0) debug.inspect(session.connection(), session.loader());
+            else if (action == 1) {
+                debug.prepare(session.connection(), session.loader(), invocation, objectId, subprogram, version);
+                request.statement = debug.statement();
+                request.checkCancelled();
+                debug.start(lines);
+            } else {
+                request.statement = debug.statement();
+                request.checkCancelled();
+                if (action == 7) debug.close();
+                else debug.advance(action, lines);
+            }
+            request.checkCancelled();
+            var state = debug.state();
+            response.data.writeBoolean(state.active());
+            response.data.writeLong(state.objectId());
+            response.data.writeInt(state.subprogram());
+            response.data.writeInt(state.line());
+            response.data.writeInt(state.frames().size());
+            for (var frame : state.frames()) {
+                writeText(response.data, frame.scope());
+                writeText(response.data, frame.method());
+                response.data.writeInt(frame.line());
+                response.data.writeInt(frame.block());
+            }
+            response.data.writeInt(state.variables().size());
+            for (var variable : state.variables()) {
+                writeText(response.data, variable.name());
+                writeText(response.data, variable.type());
+                writeText(response.data, variable.value());
+                response.data.writeBoolean(variable.isNull());
+            }
+        } finally {
+            request.statement = null;
+        }
     }
 
     private static void open(DataInputStream in, Bytes response) throws Exception {
@@ -639,14 +698,14 @@ public final class Bridge {
 
     private record CallOutput(int index, String name, String typeName, int type) {}
 
-    private static void damengCall(Request request, Connection connection, DataInputStream in, Bytes response)
+    private static void routineCall(Request request, Connection connection, DataInputStream in, Bytes response)
         throws SQLException, IOException {
         String sql = readText(in);
         int maxRows = in.readInt(), maxBytes = in.readInt(), maxCell = in.readInt();
         int timeout = in.readInt(), count = in.readInt();
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576 || count < 0 || count > 256)
-            throw new IOException("达梦例程结果限制或参数数量无效");
+            throw new IOException("例程结果限制或参数数量无效");
         try (CallableStatement statement = connection.prepareCall(sql)) {
             request.statement = statement;
             if (timeout > 0) statement.setQueryTimeout(timeout);
@@ -684,10 +743,10 @@ public final class Bridge {
             for (CallOutput arg : outputs) {
                 request.checkCancelled();
                 if (arg.type() == Types.REF_CURSOR) {
-                    if (parts.size() >= 63) throw new SQLException("达梦游标数量超过结果集上限");
+                    if (parts.size() >= 63) throw new SQLException("游标数量超过结果集上限");
                     Object value = statement.getObject(arg.index());
                     if (value == null) continue;
-                    if (!(value instanceof ResultSet rows)) throw new SQLException("达梦返回了无效的游标");
+                    if (!(value instanceof ResultSet rows)) throw new SQLException("驱动返回了无效的游标");
                     try (rows) {
                         Part result = collect(request, rows, maxRows, remaining, maxCell);
                         remaining -= result.cachedBytes();
@@ -696,7 +755,7 @@ public final class Bridge {
                 } else scalars.add(arg);
             }
             if (!scalars.isEmpty()) {
-                Part scalar = damengScalarOutputs(statement, scalars, maxCell, remaining);
+                Part scalar = scalarOutputs(statement, scalars, maxCell, remaining);
                 remaining -= scalar.cachedBytes();
                 parts.add(0, scalar);
             }
@@ -727,7 +786,7 @@ public final class Bridge {
         }
     }
 
-    private static Part damengScalarOutputs(CallableStatement statement, List<CallOutput> outputs,
+    private static Part scalarOutputs(CallableStatement statement, List<CallOutput> outputs,
                                             int maxCell, int budget) throws SQLException, IOException {
         Bytes result = new Bytes();
         result.data.writeInt(outputs.size());

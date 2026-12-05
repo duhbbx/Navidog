@@ -21,7 +21,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, DamengCall };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -314,6 +314,8 @@ public:
           supportsTransactions_(spec.supportsTransactions && !accessReadOnly_),
           cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"),
           dameng_(spec.driverClass=="dm.jdbc.driver.DmDriver"),
+          yashan_(spec.driverClass=="com.yashandb.jdbc.Driver"),
+          isolated_(spec.isolatedProcess),
           db2_(spec.driverClass=="com.ibm.db2.jcc.DB2Driver"), hsql_(spec.url.startsWith("jdbc:hsqldb:",Qt::CaseInsensitive)), cancelGraceMs_(spec.cancelGraceMs) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
@@ -378,11 +380,11 @@ public:
     }
     QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args,
                                 QueryLimits limits, const Cancellation& token) override {
-        if (!dameng_ || !autoCommit_) fail("达梦例程调用需要独立的 JDBC 会话。");
+        if ((!dameng_ && !yashan_) || !autoCommit_) fail("例程调用需要独立的 JDBC 会话。");
         if (sql.isEmpty() || sql.size() > 65536 || sql.contains(QChar::Null) || args.size() > 256 ||
             limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
             limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576)
-            fail("达梦例程参数或结果缓存超出限制。");
+            fail("例程参数或结果缓存超出限制。");
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -397,12 +399,49 @@ public:
                 if (binary) out << arg.value.toByteArray();
                 else out << arg.value.toString();
             }
-            if (data.size() > maxFrame - 9) fail("达梦例程参数超过大小上限。");
+            if (data.size() > maxFrame - 9) fail("例程参数超过大小上限。");
         }
         QueryResult result;
-        result.cancelled = !exchange(Operation::DamengCall, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
+        result.cancelled = !exchange(Operation::RoutineCall, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
             token, [&](QDataStream& in) { readResult(in, result, limits.maxRows); });
         return result;
+    }
+    JdbcDebugState jdbcDebug(const JdbcDebugRequest& request, const Cancellation& token) override {
+        if (!yashan_ || !isolated_) fail("崖山调试需要独立的 JDBC 会话。");
+        if (request.invocation.toUtf8().size() > 256 * 1024 || request.lines.size() > 512)
+            fail("例程调用或断点超过调试上限。");
+        QByteArray data;
+        QDataStream out(&data, QIODevice::WriteOnly);
+        configure(out);
+        out << quint8(request.action) << request.invocation << request.objectId
+            << qint32(request.subprogramId) << qint32(request.version) << qint32(request.lines.size());
+        for (int line : request.lines) out << qint32(line);
+        JdbcDebugState state;
+        const auto command = request.action == JdbcDebugAction::Start ||
+            (request.action >= JdbcDebugAction::Continue && request.action <= JdbcDebugAction::StepOut);
+        const bool completed = exchange(Operation::YashanDebug, data, command ? 0 : 10000, token, [&](QDataStream& in) {
+            qint32 subprogram = 0, line = 0, count = 0;
+            in >> state.active >> state.objectId >> subprogram >> line >> count;
+            state.subprogramId = subprogram;
+            state.line = line;
+            if (count < 0 || count > 128) fail("JDBC 调试器返回无效的调用栈。");
+            for (int i = 0; i < count; ++i) {
+                QString owner, method;
+                qint32 frameLine = 0, block = 0;
+                in >> owner >> method >> frameLine >> block;
+                state.frames << QVector<QVariant>{owner, method, frameLine, block};
+            }
+            in >> count;
+            if (count < 0 || count > 512) fail("JDBC 调试器返回无效的变量列表。");
+            for (int i = 0; i < count; ++i) {
+                QString name, type, value;
+                bool isNull = false;
+                in >> name >> type >> value >> isNull;
+                state.variables << QVector<QVariant>{name, type, value, isNull};
+            }
+        });
+        if (!completed) fail("调试已停止。");
+        return state;
     }
     QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &token) override {
         if (!dameng_) return Database::readPreparedPlan(sql, limits, token);
@@ -687,7 +726,7 @@ private:
     int readTimeout_;
     qint32 session_ = 0;
     QString version_;
-    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_, db2_, hsql_;
+    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_, yashan_, isolated_, db2_, hsql_;
     const int cancelGraceMs_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };

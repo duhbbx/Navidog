@@ -50,7 +50,7 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
     if(!c.generatedExpression.isEmpty()) {
         design::expression(c.generatedExpression,k);
         if(k==K::SQLServer)out=quoteIdentifier(c.name,k)+" AS ("+c.generatedExpression+")"+(c.generation=="STORED"?" PERSISTED":"");
-        else if(usesOracleSql(k) || k==K::DuckDb)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
+        else if(usesOracleSql(k) || k==K::YashanDb || k==K::DuckDb)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
         else if(k==K::H2 || k==K::Firebird || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
         else out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") "+(c.generation=="VIRTUAL" && k!=K::PostgreSQL?"VIRTUAL":"STORED");
     }else {
@@ -153,15 +153,32 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     }
     if (p.driver == K::Firebird) return design::readFirebirdTable(db, node, cancel, details);
     if (p.driver == K::DuckDb) return design::readDuckDbTable(db, node, cancel, details);
-    if (p.driver == K::Dameng) {
+    if (usesSchemaOnlyJdbc(p.driver)) {
         auto target = node;
         target.database.clear();
         if (target.schema.isEmpty()) {
-            const auto result = checked(db, "SELECT SF_GET_SCHEMA_NAME_BY_ID(CURRENT_SCHID()) FROM SYS.SYSDUAL", cancel);
+            const auto sql = p.driver == K::Dameng ? "SELECT SF_GET_SCHEMA_NAME_BY_ID(CURRENT_SCHID()) FROM SYS.SYSDUAL"
+                : "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual";
+            const auto result = checked(db, sql, cancel);
             target.schema = result.rows.value(0).value(0).toString();
-            if (target.schema.isEmpty()) fail("无法读取当前达梦 Schema");
+            if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         }
         auto table = readJdbcTable(db, target, cancel);
+        if (p.driver == K::YashanDb && node.kind == "table") {
+            const auto identities = db.executeBound("SELECT column_name,generation_type FROM SYS.ALL_TAB_IDENTITY_COLS "
+                "WHERE owner=? AND table_name=? ORDER BY column_name", {target.schema,target.object},
+                {512,1024*1024,8192}, cancel);
+            if (identities.cancelled || cancel->load()) fail("操作已停止");
+            if (!identities.error.isEmpty()) fail(identities.error);
+            if (identities.truncated || identities.cellTruncated) fail("崖山标识列目录不完整");
+            for (const auto& identity : identities.rows)
+                for (auto& column : table.columns)
+                    if (column.name == identity.value(0).toString()) {
+                        column.autoIncrement = true;
+                        column.generation = identity.value(1).toString();
+                        column.protectedReason = "已有标识字段请通过 SQL 编辑";
+                    }
+        }
         table.detailsLoaded = false;
         if (details && node.kind != "view") readTableDetails(db, p, table, cancel);
         return table;
@@ -278,7 +295,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(after.node.object.trimmed().isEmpty() || after.node.object.contains(QChar::Null))fail("请填写表名");
     if(after.columns.isEmpty())fail("至少需要一个字段");
     if(after.columns.size()>512)fail("表设计最多支持 512 个字段");
-    const bool exactNames = usesPostgresTableDesignJdbc(k) || isDistributedPostgres(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle;
+    const bool exactNames = usesPostgresTableDesignJdbc(k) || isDistributedPostgres(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle || k==K::YashanDb;
     for(const auto& c:after.columns) {
         auto name=exactNames ? c.name : c.name.toCaseFolded();if(names.contains(name))fail("字段名重复："+c.name);names.insert(name);
         if(!c.originalName.isEmpty()){if(origins.contains(c.originalName))fail("字段来源重复");origins.insert(c.originalName);}
@@ -385,10 +402,10 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                     (now->defaultExpression.isEmpty() ? " DROP DEFAULT" : " SET DEFAULT "+now->defaultExpression);
             if(old.nullable!=now->nullable)
                 statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->nullable ? " DROP NOT NULL" : " SET NOT NULL");
-        } else if(usesOracleSql(k) || k==K::Dameng) {
-            if(k==K::OceanBaseOracle && (old.autoIncrement!=now->autoIncrement || old.generation!=now->generation ||
+        } else if(usesOracleSql(k) || usesSchemaOnlyJdbc(k)) {
+            if((k==K::OceanBaseOracle || k==K::YashanDb) && (old.autoIncrement!=now->autoIncrement || old.generation!=now->generation ||
                                         old.generatedExpression!=now->generatedExpression || old.collation!=now->collation))
-                fail("请通过 SQL 修改已有 OceanBase 字段的标识、生成表达式或排序规则");
+                fail("请通过 SQL 修改已有字段的标识、生成表达式或排序规则");
             if(k==K::Dameng && old.autoIncrement!=now->autoIncrement)
                 fail("请通过 SQL 修改达梦已有字段的自增方式");
             QStringList changes;
@@ -491,7 +508,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (p.driver == K::OceanBaseOracle && before.exists && primary(before) != primary(after, true) &&
             QVersionNumber::fromString(db->serverVersion()).majorVersion() < 4)
             fail("在已有表上新增、替换或删除主键需要 OceanBase 4.0 或更高版本。");
-        if (p.driver == K::Dameng || p.driver == K::DuckDb)
+        if (usesSchemaOnlyJdbc(p.driver) || p.driver == K::DuckDb)
             applyQuerySchema(*db, p, after.node.schema, cancel);
         const bool rebuild=p.driver==K::SQLite && before.exists && requiresSqliteRebuild(before,after);
         if(rebuild){checked(*db,"PRAGMA foreign_keys=OFF",cancel);checked(*db,"PRAGMA legacy_alter_table=ON",cancel);}

@@ -16,7 +16,7 @@ QString identifier(const QString& value, const ConnectionProfile& profile) {
     const auto family = tablespaceFamily(profile.driver);
     const int limit = family == Family::OceanBaseOracle ? 30
         : family == Family::Oracle || family == Family::Dameng || family == Family::Db2 ? 128
-        : family == Family::MySql ? 64 : 63;
+        : family == Family::MySql || family == Family::YashanDb ? 64 : 63;
     const auto utf8 = value.toUtf8();
     const auto length = family == Family::MySql ? value.size() : utf8.size();
     if (value.trimmed().isEmpty() || value.contains(QChar(0)) || length > limit)
@@ -105,6 +105,9 @@ bool reserved(const CatalogNode& node, Family family) {
         return name == "mysql" || name.startsWith("innodb_");
     if (family == Family::Dameng)
         return QStringList{"system", "rlog", "roll", "temp", "main", "hmain"}.contains(name);
+    if (family == Family::YashanDb)
+        return QStringList{"system", "sysaux", "users", "users_aim", "temp", "undo", "swap", "cache"}.contains(name) ||
+            node.detail == "UNDO" || node.detail == "SWAP";
     if (family == Family::MariaDb) return false;
     if (family == Family::Db2)
         return name.startsWith("sys") || name == "tempspace1" || name == "userspace1";
@@ -185,6 +188,25 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
                 {"system", oracleSystemSpace(name) || type == "UNDO"}
             });
         }
+    } else if (family == Family::YashanDb) {
+        const auto select = [&](const QString& view) {
+            return read(db, "SELECT tablespace_name,id,contents,status,block_size,total_bytes,user_bytes,"
+                "max_size,allocation_type,logging,encrypted,compressed FROM SYS." + view +
+                (one ? " WHERE tablespace_name=?" : "") + " ORDER BY tablespace_name", cancel, args, limit);
+        };
+        try {
+            result = select("DBA_TABLESPACES");
+        } catch (const std::exception& error) {
+            const auto message = QString::fromUtf8(error.what());
+            if (cancel->load() || (!message.contains("YAS-02012") && !message.contains("YAS-01031"))) throw;
+            result = select("USER_TABLESPACES");
+        }
+        for (const auto& row : result.rows)
+            spaces.nodes << item(row[0].toString(), row[1].toString(), row[2].toString(), {
+                {"status",row[3]}, {"blockSize",row[4]}, {"bytes",row[5]}, {"freeBytes",row[6]},
+                {"maxBytes",row[7]}, {"extents",row[8]}, {"logging",row[9]},
+                {"encryption",row[10]}, {"compression",row[11]}
+            });
     } else if (family == Family::OceanBaseOracle) {
         const auto select = [&](const QString& view) {
             return read(db, "SELECT tablespace_name,encrypted,def_tab_compression FROM SYS." + view +
@@ -325,6 +347,16 @@ QueryResult storageFiles(Database& db, const ConnectionProfile& profile, const C
             QString::number(blockSize) + "/1024,maxbytes FROM " + view +
             " WHERE tablespace_name=:1 ORDER BY file_id", cancel, {node.object}, 250);
     }
+    if (family == Family::YashanDb) {
+        const bool temporary = node.detail == "TEMPORARY";
+        const auto block = node.tableProperties.value("blockSize").toInt();
+        if (block <= 0) fail("未能读取表空间的块大小");
+        const auto columns = temporary ? "CASE autoextensible WHEN 'ON' THEN 'YES' ELSE 'NO' END,file_id,increment_by*" +
+            QString::number(block) + "/1024,maxbytes,status FROM SYS.DBA_TEMP_FILES" :
+            QString("autoextensible,file_id,next_size/1024,maxbytes,status FROM SYS.DBA_DATA_FILES");
+        return read(db, "SELECT file_name,bytes," + columns + " WHERE tablespace_name=? ORDER BY file_id,file_name",
+            cancel, {node.object}, 250);
+    }
     if (family == Family::Dameng) {
         return read(db, "SELECT DISTINCT PATH, TOTAL_SIZE * PAGE_SIZE, "
             "CASE AUTO_EXTEND WHEN 1 THEN 'YES' ELSE 'NO' END, ID, NEXT_SIZE*1024, "
@@ -395,6 +427,8 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
         return Family::Dameng;
     case DatabaseKind::Db2:
         return Family::Db2;
+    case DatabaseKind::YashanDb:
+        return Family::YashanDb;
     default:
         return Family::Unsupported;
     }
@@ -408,7 +442,7 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         return {Action::Create};
     if (node.kind == "database" && supportsDatabaseTablespaceMove(profile.driver) && !node.database.isEmpty() &&
         node.database != "template0" && node.database != "template1") return {Action::SetDatabaseDefault};
-    if ((family == Family::Oracle || family == Family::OceanBaseOracle || family == Family::Dameng) &&
+    if ((family == Family::Oracle || family == Family::OceanBaseOracle || family == Family::Dameng || family == Family::YashanDb) &&
         node.kind == "index" && !node.schema.isEmpty() &&
         !node.object.isEmpty() && !node.name.isEmpty() && !protectedSchema(profile.driver, node.schema))
         return {Action::MoveIndex};
@@ -436,6 +470,15 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
             }
         }
         return result << Action::Drop;
+    }
+    if (family == Family::YashanDb) {
+        const auto status = node.tableProperties.value("status").toString();
+        if (node.detail != "PERMANENT" && node.detail != "TEMPORARY") return {};
+        if (status == "OFFLINE") return {Action::Online};
+        if (status != "ONLINE") return {};
+        QVector<Action> actions{Action::Rename, Action::AddFile, Action::ConfigureFileGrowth, Action::ResizeFile, Action::DropFile};
+        if (node.detail == "PERMANENT") actions << Action::Shrink << Action::Offline;
+        return actions << Action::Drop;
     }
     if (family == Family::Db2)
         return {Action::Rename, Action::DropWithContents};
@@ -482,6 +525,7 @@ QString tablespaceActionName(TablespaceAction action) {
     case Action::SetLogging: return "设置默认日志模式";
     case Action::SetForceLogging: return "设置强制日志";
     case Action::ResizeFile: return "调整文件大小";
+    case Action::Shrink: return "收缩表空间";
     case Action::RenameFile: return "重命名数据文件";
     case Action::SetFileLimit: return "修改数据文件数量上限";
     case Action::DropFile: return "删除空文件";
@@ -531,10 +575,10 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     }
     const auto name = identifier(request.action == Action::Create ? request.name : node.object, profile);
     const auto alter = "ALTER TABLESPACE " + name;
-    const auto fileSize = [&] {
+    const auto fileSize = [&](const QString& prefix = " SIZE ") {
         if (request.sizeMiB < 1 || request.sizeMiB > 1048576)
             fail("文件大小必须在 1 到 1048576 MiB 之间");
-        return " SIZE " + QString::number(request.sizeMiB) + (family == Family::Dameng ? "" : "M");
+        return prefix + QString::number(request.sizeMiB) + (family == Family::Dameng ? "" : "M");
     };
     const auto location = [&] {
         const auto value = request.location.trimmed();
@@ -579,6 +623,9 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             }
             return "CREATE " + type + "TABLESPACE " + name + " MANAGED BY AUTOMATIC STORAGE";
         }
+        if (family == Family::YashanDb)
+            return QString(request.temporary ? "CREATE TEMPORARY TABLESPACE " : "CREATE TABLESPACE ") + name +
+                (request.temporary ? " TEMPFILE " : " DATAFILE ") + location() + fileSize();
         return QString(request.bigfile ? "CREATE BIGFILE " : "CREATE SMALLFILE ") +
             (request.temporary ? "TEMPORARY TABLESPACE " : "TABLESPACE ") + name +
             (request.temporary ? " TEMPFILE" : " DATAFILE") +
@@ -597,6 +644,7 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             (request.comment.isEmpty() ? QString("NULL") : literal(request.comment, family));
     case Action::Drop:
     case Action::DropWithContents: return "DROP TABLESPACE " + name;
+    case Action::Shrink: return alter + " SHRINK SPACE" + fileSize(" KEEP ");
     case Action::Online: return alter + " ONLINE";
     case Action::Offline: return alter + (family == Family::Dameng ? " OFFLINE" : " OFFLINE NORMAL");
     case Action::ReadOnly: return alter + " READ ONLY";
@@ -729,6 +777,17 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
                     result.warning = "无法读取数据库默认表空间。\n" + QString::fromUtf8(error.what());
                 }
             }
+        } else if (family == Family::YashanDb) {
+            add("表空间 ID", node.key);
+            add("状态", fields["status"]);
+            add("块大小（字节）", fields["blockSize"]);
+            add("容量（字节）", fields["bytes"]);
+            add("空闲空间（字节）", fields["freeBytes"]);
+            add("容量上限（字节）", fields["maxBytes"]);
+            add("区分配方式", fields["extents"]);
+            add("日志模式", fields["logging"]);
+            add("加密", fields["encryption"]);
+            add("压缩", fields["compression"]);
         } else if (family == Family::OceanBaseOracle) {
             add("加密", fields["encryption"]);
             add("默认压缩", fields["compression"]);
@@ -830,11 +889,13 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
             return result;
         }
         const bool oceanBase = profile.driver == DatabaseKind::OceanBaseOracle;
+        const bool yashan = profile.driver == DatabaseKind::YashanDb;
         const auto indexes = read(db, QString("SELECT i.owner,i.tablespace_name,i.partitioned,i.index_type,i.temporary,o.object_id "
             "FROM all_indexes i JOIN all_objects o ON o.owner=i.owner AND o.object_name=i.index_name "
             "AND o.object_type='INDEX' AND o.subobject_name IS NULL ") +
-            (oceanBase ? "WHERE i.table_owner=? AND i.table_name=? AND i.index_name=?"
-                       : "WHERE i.table_owner=:1 AND i.table_name=:2 AND i.index_name=:3"),
+            (oceanBase || yashan ? "WHERE i.table_owner=? AND i.table_name=? AND i.index_name=?"
+                                : "WHERE i.table_owner=:1 AND i.table_name=:2 AND i.index_name=:3") +
+            (yashan ? " AND o.sharded='N' AND o.database_maintained='N'" : ""),
             cancel, {node.schema, node.object, node.name}, 2);
         if (indexes.truncated || indexes.cellTruncated || indexes.rows.size() != 1)
             fail("无法唯一识别索引，请刷新目录后重试。");
@@ -850,15 +911,17 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
             if (id.isEmpty() || (!oceanBase && space.isEmpty())) fail("索引段的目录信息不完整。");
             segments << QVariantMap{{"kind", int(kind)}, {"name", name}, {"space", space}, {"identity", id}, {"parent", parent}};
         };
-        if (!oceanBase && index.value(2).toString() == "YES") {
+        if (!oceanBase && QStringList{"YES","Y"}.contains(index.value(2).toString())) {
             const auto partitions = read(db, "SELECT p.partition_name,p.tablespace_name,o.object_id FROM all_ind_partitions p "
                 "JOIN all_objects o ON o.owner=p.index_owner AND o.object_name=p.index_name AND o.subobject_name=p.partition_name "
-                "AND o.object_type='INDEX PARTITION' WHERE p.index_owner=:1 AND p.index_name=:2 AND p.composite='NO' "
-                "ORDER BY p.partition_position", cancel, {owner, node.name}, 4096);
+                "AND o.object_type='INDEX PARTITION' WHERE " +
+                QString(yashan ? "p.index_owner=? AND p.index_name=? AND p.composite IN ('N','NO')" :
+                    "p.index_owner=:1 AND p.index_name=:2 AND p.composite='NO'") + " ORDER BY p.partition_position", cancel, {owner, node.name}, 4096);
             const auto subpartitions = read(db, "SELECT p.subpartition_name,p.tablespace_name,o.object_id,p.partition_name "
                 "FROM all_ind_subpartitions p JOIN all_objects o ON o.owner=p.index_owner AND o.object_name=p.index_name "
                 "AND o.subobject_name=p.subpartition_name AND o.object_type='INDEX SUBPARTITION' "
-                "WHERE p.index_owner=:1 AND p.index_name=:2 ORDER BY p.partition_name,p.subpartition_position",
+                "WHERE " + QString(yashan ? "p.index_owner=? AND p.index_name=?" : "p.index_owner=:1 AND p.index_name=:2") +
+                " ORDER BY p.partition_name,p.subpartition_position",
                 cancel, {owner, node.name}, 4096);
             if (partitions.truncated || partitions.cellTruncated || subpartitions.truncated || subpartitions.cellTruncated)
                 fail("索引分区超过完整读取上限。");
@@ -875,7 +938,7 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
         QStringList targets;
         const auto family = tablespaceFamily(profile.driver);
         for (const auto& candidate : storage.nodes)
-            if (!reserved(candidate, family) && (oceanBase ||
+            if ((!reserved(candidate, family) || (yashan && candidate.object == "USERS")) && (oceanBase ||
                 (candidate.detail == "PERMANENT" && candidate.tableProperties.value("status").toString() == "ONLINE")))
                 targets << candidate.object;
         result.settings = {{"owner", owner}, {"indexSegments", segments}, {"databaseTablespaces", targets}};

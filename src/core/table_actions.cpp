@@ -30,9 +30,9 @@ namespace {
 using K=DatabaseKind;using A=TableAction;
 [[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}
 bool mysql(K k){return navidog::isMySqlFamily(k);}
-bool copiesCatalogTable(K kind) { return kind == K::OceanBaseOracle || kind == K::Dameng; }
+bool copiesCatalogTable(K kind) { return kind == K::OceanBaseOracle || usesSchemaOnlyJdbc(kind); }
 bool usesTableTransaction(K kind) { return kind == K::Firebird || copiesCatalogTable(kind); }
-bool typedTableData(K kind) { return usesOracleSql(kind) || kind == K::Dameng; }
+bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
 bool csvBinaryField(const QString& type, K kind) {
     if (kind == K::DuckDb) return type.compare("BLOB", Qt::CaseInsensitive) == 0;
@@ -82,7 +82,7 @@ void validName(const QString& name,K k) {
     if(name.trimmed().isEmpty() || name.contains(QChar::Null))fail("请填写有效表名");
     const bool postgres = usesNativePostgres(k);
     const auto length = postgres || typedTableData(k) ? name.toUtf8().size() : name.size();
-    const int limit = postgres ? 63 : (k == K::SQLServer || typedTableData(k)) ? 128 : 64;
+    const int limit = k == K::YashanDb ? 64 : postgres ? 63 : (k == K::SQLServer || typedTableData(k)) ? 128 : 64;
     if (length > limit) fail("对象名称超过该数据库长度限制");
     if(mysql(k) && (name.contains('.') || name.contains('/') || name.contains('\\') || name.endsWith(' ')))fail("表名包含不支持的字符");
 }
@@ -128,7 +128,8 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
     if(navidog::usesNativePostgres(p.driver) && !destination.isEmpty())return {"CREATE TABLE "+tableQualifiedName(p,target)+" (LIKE "+tableQualifiedName(p,node)+" INCLUDING ALL)"};
     if(copiesCatalogTable(p.driver) && !destination.isEmpty()){
         auto base = readTableDefinition(db, p, node, cancel);
-        if (base.columns.isEmpty() || base.node.tableProperties.value("partitionedTable").toBool() ||
+        if (base.columns.isEmpty() || (p.driver == K::YashanDb && base.engine != "HEAP") ||
+            base.node.tableProperties.value("partitionedTable").toBool() ||
             std::any_of(base.columns.cbegin(), base.columns.cend(), [&](const auto& column) {
                 return !column.protectedReason.isEmpty() || (p.driver == K::Dameng && column.autoIncrement);
             }) || std::any_of(base.objects.cbegin(), base.objects.cend(), [](const auto& object) {
@@ -152,8 +153,9 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
         scripts << tableObjectCreates(p, {}, base) << tablePropertySql(p, {}, base);
         return scripts;
     }
-    if (p.driver == K::Dameng && destination.isEmpty()) {
+    if (usesSchemaOnlyJdbc(p.driver) && destination.isEmpty()) {
         const auto base = readTableDefinition(db, p, node, cancel);
+        if (base.rawSql.trimmed().isEmpty()) fail("服务器未提供此表的原生建表定义。");
         QStringList statements{base.rawSql};
         // Native table DDL already includes constrained keys.
         const auto owner = literal(base.node.schema, p.driver);
@@ -161,12 +163,13 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
         const auto indexes = checked(db,
             "SELECT SYS.DBMS_METADATA.GET_DDL('INDEX',i.index_name,i.owner) FROM SYS.ALL_INDEXES i "
             "WHERE i.table_owner=" + owner + " AND i.table_name=" + name +
-            " AND i.generated='N' AND NOT EXISTS (SELECT 1 FROM SYS.ALL_CONSTRAINTS c "
+            QString(p.driver == K::Dameng ? " AND i.generated='N'" : "") +
+            " AND NOT EXISTS (SELECT 1 FROM SYS.ALL_CONSTRAINTS c "
             "WHERE c.index_owner=i.owner AND c.index_name=i.index_name) ORDER BY i.index_name",
             cancel, {5000,16 * 1024 * 1024,1024 * 1024});
         for (const auto& row : indexes.rows) {
             const auto ddl = row.value(0).toString().trimmed();
-            if (ddl.isEmpty()) fail("达梦索引定义不可见。");
+            if (ddl.isEmpty()) fail("索引定义不可见。");
             statements << ddl;
         }
         if (!base.comment.isEmpty()) statements << "COMMENT ON TABLE " + tableQualifiedName(p, base.node) +
@@ -279,7 +282,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         if(navidog::usesNativePostgres(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.role_table_grants WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
         if(mysql(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.table_privileges WHERE table_schema="+literal(task.node.database,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
         if(k==K::SQLServer)return "SELECT USER_NAME(grantee_principal_id) AS grantee,permission_name,state_desc FROM sys.database_permissions WHERE class=1 AND major_id=OBJECT_ID("+literal(table,k)+") ORDER BY grantee,permission_name";
-        if (k == K::Dameng)
+        if (usesSchemaOnlyJdbc(k))
             return "SELECT grantee, privilege, grantable FROM SYS.ALL_TAB_PRIVS WHERE owner=" +
                 literal(task.node.schema,k) + " AND table_name=" + literal(task.node.object,k) + " ORDER BY grantee,privilege";
         return "SELECT grantee, privilege, grantable FROM all_tab_privs WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege";
@@ -293,7 +296,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::Truncate:return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(navidog::usesNativePostgres(k)?" RESTART IDENTITY":"");
     case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table;
     case A::Analyze:
-        if (k == K::Dameng)
+        if (usesSchemaOnlyJdbc(k))
             return "CALL SYS.DBMS_STATS.GATHER_TABLE_STATS(" + literal(task.node.schema,k) + ", " +
                 literal(task.node.object,k) + ")";
         return mysql(k)?"ANALYZE TABLE "+table:k==K::SQLServer?"UPDATE STATISTICS "+table:usesOracleSql(k)?"CALL DBMS_STATS.GATHER_TABLE_STATS("+literal(task.node.schema,k)+", "+literal(task.node.object,k)+")":"ANALYZE "+table;
@@ -332,7 +335,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             connection.database = task.node.schema;
         }
         db = connectDatabase(connection);
-        if (p.driver == K::Dameng && !task.node.schema.isEmpty())
+        if (usesSchemaOnlyJdbc(p.driver) && !task.node.schema.isEmpty())
             applyQuerySchema(*db, p, task.node.schema, cancel);
         if (damengCascade) prepareDamengCascade(*db, cancel);
         auto run=[&](const QString& statement){return checked(*db,statement,cancel);};
@@ -446,7 +449,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             else if(mysql(p.driver)){run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");run("START TRANSACTION WITH CONSISTENT SNAPSHOT");transaction=true;}
             else if(p.driver==K::SQLite || nativeCsv(p.driver))begin();
             else if (copiesCatalogTable(p.driver) && (a == A::ExportCsv || (a == A::ExportSql && task.withData))) {
-                if (p.driver == K::Dameng) begin();
+                if (usesSchemaOnlyJdbc(p.driver)) begin();
                 run("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
                 if (p.driver == K::OceanBaseOracle) begin();
             }

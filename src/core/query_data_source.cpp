@@ -92,11 +92,17 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind) {
     return relation;
 }
 
+const QString yashanEditableTable =
+    " FROM SYS.ALL_TABLES t JOIN SYS.ALL_OBJECTS o ON o.owner=t.owner AND o.object_name=t.table_name "
+    "WHERE o.object_type='TABLE' AND o.subobject_name IS NULL AND t.table_type='HEAP' "
+    "AND t.temporary='N' AND t.database_maintained='N' AND t.nested='N' "
+    "AND NOT EXISTS (SELECT 1 FROM SYS.ALL_MVIEWS m WHERE m.owner=t.owner AND m.mview_name=t.table_name) ";
+
 std::optional<QueryDataSource> catalogTable(Database& database, const ConnectionProfile& profile,
                                             const Relation& relation, const Cancellation& cancel) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
-    if (profile.database.isEmpty() && kind != K::OceanBaseOracle && kind != K::Dameng) return {};
+    if (profile.database.isEmpty() && kind != K::OceanBaseOracle && !usesSchemaOnlyJdbc(kind)) return {};
     const bool qualified = relation.names.size() == 2;
     constexpr QueryLimits limits{3, 16384, 4096};
     bool foldUpper = true, foldLower = false;
@@ -153,6 +159,10 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
             "AND SUBSTR(t.table_name,1,6)<>'MTAB$_' AND t.owner=") +
             (qualified ? "?" : "SF_GET_SCHEMA_NAME_BY_ID(CURRENT_SCHID())"),
             bindings, limits, cancel);
+    } else if (kind == K::YashanDb) {
+        result = database.executeBound("SELECT t.owner,t.table_name" + yashanEditableTable +
+            "AND t.table_name=? AND t.owner=" + (qualified ? "?" : "SYS_CONTEXT('USERENV','CURRENT_SCHEMA')"),
+            bindings, limits, cancel);
     } else if (kind == K::OceanBaseOracle) {
         result = database.executeBound(QString("SELECT o.owner,o.object_name FROM SYS.ALL_OBJECTS o "
             "JOIN SYS.ALL_TABLES t ON o.owner=t.owner AND o.object_name=t.table_name "
@@ -183,7 +193,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return usesOracleSql(driver) || driver == DatabaseKind::Dameng;
+    return usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
@@ -200,6 +210,15 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         bool valid = false;
         const auto id = result.rows.front().value(0).toULongLong(&valid);
         return valid && id ? QString("dameng/") + QString::number(id) : QString{};
+    }
+    if (driver == DatabaseKind::YashanDb) {
+        const auto result = database.executeBound("SELECT o.object_id" + yashanEditableTable +
+            "AND t.owner=? AND t.table_name=?", {node.schema, node.object}, {2, 8192, 1024}, cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated ||
+            result.cellTruncated || result.rows.size() != 1) return {};
+        bool valid = false;
+        const auto id = result.rows.front().value(0).toULongLong(&valid);
+        return valid && id ? QString("yashandb/") + QString::number(id) : QString{};
     }
     if (driver == DatabaseKind::OceanBaseOracle) {
         const auto result = database.executeBound(

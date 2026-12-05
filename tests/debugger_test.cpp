@@ -1,4 +1,5 @@
 #include "navidog/debugger.hpp"
+#include "navidog/jdbc_routine_call.hpp"
 #include <QJsonDocument>
 #include <QFile>
 #include <QProcessEnvironment>
@@ -17,6 +18,30 @@ QueryResult rows(std::initializer_list<QVector<QVariant>> data) {
         r.rows << row;
     return r;
 }
+class YashanDebugDatabase final : public Database {
+    QVector<JdbcDebugRequest>& calls_;
+public:
+    explicit YashanDebugDatabase(QVector<JdbcDebugRequest>& calls) : calls_(calls) {}
+    QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+        if (sql == "ALTER SESSION SET CURRENT_SCHEMA = \"APP\"") return {};
+        throw std::runtime_error("Unexpected statement in offline Yashan debugger test");
+    }
+    QueryResult executeBound(const QString& sql, const QVector<QVariant>& bindings, QueryLimits,
+                             const Cancellation&) override {
+        if (!sql.contains("ALL_SOURCE") || bindings != QVector<QVariant>{"APP","F"})
+            throw std::runtime_error("Unexpected metadata scope");
+        return rows({{41, 2, "APP", "F", "FUNCTION F RETURN NUMBER AS\nBEGIN\n  RETURN 2;\nEND;", 0}});
+    }
+    QueryResult transaction(TransactionAction, const Cancellation&) override { return {}; }
+    JdbcDebugState jdbcDebug(const JdbcDebugRequest& request, const Cancellation&) override {
+        calls_ << request;
+        if (request.action == JdbcDebugAction::Inspect || request.action == JdbcDebugAction::Stop ||
+            request.action == JdbcDebugAction::Continue) return {};
+        return {true,41,0,3,{{"APP","F",3,1}},{{"local","INTEGER","2",false}}};
+    }
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "Yashan 23.5 offline fixture"; }
+};
 struct Probe {
     QStringList calls;
     int continues = 0;
@@ -270,6 +295,40 @@ class DebuggerTest : public QObject {
         QCOMPARE(debugCapabilities(DatabaseKind::OpenGauss).backend,
                  DebugBackend::OpenGauss);
         QVERIFY(!debugCapabilities(DatabaseKind::OceanBaseOracle).ready);
+    }
+    void yashanUsesNativeJdbcStartAndStepWithScopedBreakpoints() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::YashanDb;
+        QVector<JdbcDebugRequest> calls;
+        DebugSession session(profile,[&](const auto&) { return std::make_unique<YashanDebugDatabase>(calls); });
+        CatalogNode routine;
+        routine.kind = "function";
+        routine.schema = "APP";
+        routine.object = "F";
+        routine.key = "41";
+        const auto token = cancellation();
+        const auto info = session.inspect(routine,token);
+        QVERIFY2(info.ready, qPrintable(info.checks.value(0).guidance));
+        DebugStart start;
+        start.definition.node = routine;
+        CatalogNode parameter;
+        parameter.name = "RETURN";
+        parameter.detail = "RETURN NUMBER";
+        start.definition.parameters << parameter;
+        start.invocation = jdbcDebugCallSql(profile.driver,start.definition,{});
+        const auto first = session.start(start,{{"F","APP","41","",3},{"other","APP","42","",5}},
+                                         {"local","other"},token,cancellation());
+        QVERIFY2(first.state == DebugState::Paused,qPrintable(first.error));
+        QCOMPARE(calls[1].objectId,qint64(41));
+        QCOMPARE(calls[1].version,2);
+        QCOMPARE(calls[1].lines,(QVector<int>{3}));
+        QCOMPARE(first.watches[0].value,QString("2"));
+        QVERIFY(!first.watches[1].error.isEmpty());
+        const auto step = session.advance(DebugCommand::StepOver,token);
+        QCOMPARE(step.state,DebugState::Paused);
+        QCOMPARE(calls[2].action,JdbcDebugAction::StepOver);
+        QCOMPARE(session.advance(DebugCommand::Continue,token).state,DebugState::Finished);
+        QCOMPARE(calls.back().action,JdbcDebugAction::Stop);
     }
     void assistedDoesNotConnect() {
         ConnectionProfile p;

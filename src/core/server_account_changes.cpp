@@ -1,4 +1,5 @@
 #include "server_accounts_internal.hpp"
+#include "navidog/namespace_design.hpp"
 #include "navidog/tablespaces.hpp"
 
 namespace navidog {
@@ -13,7 +14,7 @@ namespace {
 QString passwordSql(DatabaseKind kind, QString password, bool preview) {
     if (preview)
         password = "[密码已隐藏]";
-    checkName(password, 1024);
+    checkName(password, kind == DatabaseKind::YashanDb ? 64 : 1024);
     switch (accountEngine(kind)) {
     case E::Postgres: case E::Cockroach: return pgLiteral(password);
     case E::Oracle:
@@ -199,6 +200,20 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
             }
         }
     }
+    if (p.driver == DatabaseKind::YashanDb && action == A::Create) {
+        if (!change.defaultTablespace.isEmpty())
+            statement += " DEFAULT TABLESPACE " + identifier(change.defaultTablespace, p.driver);
+        if (!change.temporaryTablespace.isEmpty())
+            statement += " TEMPORARY TABLESPACE " + identifier(change.temporaryTablespace, p.driver);
+        if (change.tablespaceQuotaMiB) {
+            const int quota = *change.tablespaceQuotaMiB;
+            if (quota < -1 || quota > 1048576) fail("表空间配额超出范围。");
+            if (change.defaultTablespace.isEmpty()) fail("设置配额前请选择默认数据表空间。");
+            statement += " QUOTA " + (quota == -1 ? QString("UNLIMITED") :
+                quota == 0 ? QString("0") : QString::number(quota) + "M") +
+                " ON " + identifier(change.defaultTablespace, p.driver);
+        }
+    }
     return statement;
 }
 
@@ -211,6 +226,9 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (engine == E::Cassandra && (change.principal.name == "cassandra" ||
         (!p.user.isEmpty() && change.principal.name == p.user)))
         fail("内置角色和当前连接角色不能通过此工作台修改。");
+    if (p.driver == DatabaseKind::YashanDb && (protectedSchema(p.driver, change.principal.name) ||
+        (change.action != A::Create && change.principal.kind == P::User && change.principal.name == p.user)))
+        fail("内置账号和当前连接用户不能通过此工作台修改。");
     if (!permissionAction(change.action))
         return;
     if (!accountScopes(engine,change.principal.kind).contains(change.scope))
@@ -240,20 +258,25 @@ QString previewServerAccountChange(const ConnectionProfile &p, const ServerAccou
     return build(p,change,true);
 }
 
-QStringList damengAccountTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
-    if (profile.driver != DatabaseKind::Dameng) return {};
+AccountTablespaces accountTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
+    if (!usesSchemaOnlyJdbc(profile.driver)) return {};
+    const bool yashan = profile.driver == DatabaseKind::YashanDb;
     const auto result = loadTablespaces(db, profile, cancel);
     if (result.cancelled || cancel->load()) fail("读取已停止。");
     if (!result.error.isEmpty()) fail(result.error);
-    if (result.truncated) fail("未能完整读取达梦表空间。");
-    QStringList names;
+    if (result.truncated) fail("未能完整读取表空间。");
+    AccountTablespaces choices;
+    const QStringList excluded = yashan ? QStringList{"SYSTEM","SYSAUX","CACHE"}
+                                       : QStringList{"SYSTEM","RLOG","ROLL","TEMP","HMAIN"};
     for (const auto& space : result.nodes) {
-        if (space.detail == "PERMANENT" && space.tableProperties.value("status").toString() == "ONLINE" &&
-            !QStringList{"SYSTEM", "RLOG", "ROLL", "TEMP", "HMAIN"}.contains(space.object))
-            names << space.object;
+        if (space.tableProperties.value("status").toString() != "ONLINE") continue;
+        if (space.detail == "PERMANENT" && !excluded.contains(space.object)) choices.data << space.object;
+        if (yashan && space.detail == "TEMPORARY") choices.temporary << space.object;
     }
-    names.removeDuplicates();
-    return names;
+    choices.data.removeDuplicates();
+    choices.temporary.removeDuplicates();
+    if (!yashan) choices.index = choices.data;
+    return choices;
 }
 
 void applyServerAccountChange(Database &db, const ConnectionProfile &p, const ServerAccountChange &change,
@@ -294,11 +317,13 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if ((change.action==A::Create)==exists)
             fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
     }
-    if (p.driver == DatabaseKind::Dameng && change.action == A::Create && change.principal.kind == P::User &&
-        (!change.defaultTablespace.isEmpty() || !change.defaultIndexTablespace.isEmpty())) {
-        const auto spaces = damengAccountTablespaces(db, p, cancel);
-        for (const auto& name : {change.defaultTablespace, change.defaultIndexTablespace})
-            if (!name.isEmpty() && !spaces.contains(name)) fail("所选表空间已不可用，请刷新后重新选择。");
+    if (usesSchemaOnlyJdbc(p.driver) && change.action == A::Create && change.principal.kind == P::User &&
+        (!change.defaultTablespace.isEmpty() || !change.defaultIndexTablespace.isEmpty() || !change.temporaryTablespace.isEmpty())) {
+        const auto spaces = accountTablespaces(db, p, cancel);
+        const auto available = [](const QString& name, const QStringList& choices) { return name.isEmpty() || choices.contains(name); };
+        if (!available(change.defaultTablespace, spaces.data) || !available(change.defaultIndexTablespace, spaces.index) ||
+            !available(change.temporaryTablespace, spaces.temporary))
+            fail("所选表空间已不可用，请刷新后重新选择。");
     }
     const auto command=build(scoped,change,false,mysqlLiteral);
     try {

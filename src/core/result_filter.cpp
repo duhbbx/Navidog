@@ -120,7 +120,7 @@ QString localOraclePredicate(const QString& expression, const QHash<QString,QStr
 }
 }
 
-bool supportsCachedSqlWhere(DatabaseKind driver) { return usesOracleSql(driver) || driver == DatabaseKind::Dameng; }
+bool supportsCachedSqlWhere(DatabaseKind driver) { return usesOracleSql(driver) || usesSchemaOnlyJdbc(driver); }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
                                const Cancellation& cancel) {

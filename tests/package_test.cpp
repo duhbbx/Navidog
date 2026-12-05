@@ -2,6 +2,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/package_design.hpp"
+#include "navidog/package_members.hpp"
 #include "navidog/sql.hpp"
 #include <QTemporaryDir>
 #include <QTest>
@@ -1501,6 +1502,36 @@ class PackageTest : public QObject {
         QVERIFY_EXCEPTION_THROWN(
             readPackageDefinition(db, p, n, cancellation()),
             std::runtime_error);
+    }
+    void yashanListsOnlyPublicDeclarationsAndKeepsParameterOrder() {
+        const QString specification = "PACKAGE API AS\n"
+            "  TYPE entry IS RECORD(id INT, label VARCHAR(32));\n"
+            "  PROCEDURE find(p_key IN VARCHAR DEFAULT 'a,b', p_out OUT NUMBER);\n"
+            "  FUNCTION \"display Price\"(val NUMBER) RETURN NUMBER DETERMINISTIC;\n"
+            "  PROCEDURE find(p_key IN NUMBER);\n"
+            "END;";
+        Fixture db;
+        db.reader = [&](const QString& query) {
+            if (query.contains("all_source")) {
+                if (query.contains("PACKAGE BODY"))
+                    return rows({"TEXT"}, {{body().mid(7)}});
+                return rows({"TEXT"}, {{specification}});
+            }
+            return rows({"OBJECT_NAME","STATUS"}, {{"API","VALID"}});
+        };
+        const auto p = profile(DatabaseKind::YashanDb);
+        const auto catalog = loadPackageMembers(db,p,node(),cancellation());
+        QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+        QCOMPARE(catalog.nodes.size(),3);
+        QCOMPARE(catalog.nodes[0].name,QString("FIND"));
+        QCOMPARE(catalog.nodes[1].name,QString("display Price"));
+        QVERIFY(catalog.nodes[0].key != catalog.nodes[2].key);
+        const auto procedure = readPackageMember(db,p,catalog.nodes[0],cancellation());
+        QCOMPARE(procedure.parameters.size(),2);
+        QVERIFY(procedure.parameters[0].tableProperties.value("defaulted").toBool());
+        QCOMPARE(procedure.parameters[1].detail,QString("OUT NUMBER"));
+        const auto function = readPackageMember(db,p,catalog.nodes[1],cancellation());
+        QCOMPARE(function.parameters[0].detail,QString("RETURN NUMBER"));
     }
     void transwarpCatalogKeepsCompleteSourcesAndNativeDropSyntax() {
         for (const auto kind : {DatabaseKind::Inceptor, DatabaseKind::ArgoDb}) {

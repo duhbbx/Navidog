@@ -47,7 +47,7 @@ bool tableChild(const QString& kind) {
 }
 bool tableMetadataSupported(K kind) {
     return kind == K::SQLite || kind == K::SQLServer || usesOracleSql(kind) ||
-           isMySqlFamily(kind) || usesNativePostgres(kind) || kind == K::OpenGauss || kind == K::Dameng || kind == K::DuckDb || usesJdbcCatalog(kind);
+           isMySqlFamily(kind) || usesNativePostgres(kind) || kind == K::OpenGauss || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
 QString literal(QString value, K driver) {
@@ -682,7 +682,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if(kind=="view")driver=viewSqlKind(driver);
     if(kind=="sequence")return supportsSequenceCascade(driver);
     if (driver == K::Oracle) return kind == "table" || kind == "view" || kind == "schema";
-    if (driver == K::OceanBaseOracle) return kind == "table";
+    if (driver == K::OceanBaseOracle || driver == K::YashanDb) return kind == "table";
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
@@ -709,7 +709,7 @@ bool supportsObjectRename(K driver, const CatalogNode& node) {
 }
 
 QVector<CatalogObjectChange> materializedViewSettings(K driver) {
-    if (driver == K::Dameng)
+    if (usesSchemaOnlyJdbc(driver))
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
                 Change::SetMaterializedViewRewrite};
     if (driver == K::OceanBaseOracle)
@@ -791,11 +791,11 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if (isSystemCatalogNode(kind, node)) fail("此菜单只操作用户对象");
         if (!hasClickHouseMaterializedViewIdentity(node)) fail("请刷新目录并选择具有 UUID 的物化视图");
     }
-    if ((usesOracleSql(kind) || kind == K::Dameng || usesNativePostgres(kind) || kind == K::OpenGauss || kind == K::SQLServer) && node.schema.isEmpty())
+    if ((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || usesNativePostgres(kind) || kind == K::OpenGauss || kind == K::SQLServer) && node.schema.isEmpty())
         fail("请刷新导航树并重新选择带有 Schema 的对象");
     const auto schema = node.schema.toLower();
     const auto db = node.database.isEmpty() ? profile.database.toLower() : node.database.toLower();
-    if (((usesOracleSql(kind) || kind == K::Dameng) && isSystemCatalogNode(kind, node)) ||
+    if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind)) && isSystemCatalogNode(kind, node)) ||
         ((usesNativePostgres(kind) || kind == K::OpenGauss) &&
             (schema.startsWith("pg_") || schema == "information_schema")) ||
         (isMySqlFamily(kind) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(db)) ||
@@ -821,8 +821,9 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
                 quoteIdentifier(value, kind);
         }
         if (change == Change::SetMaterializedViewRefreshMethod) {
-            if (QStringList{"FAST", "COMPLETE", "FORCE"}.contains(value)) return prefix + " REFRESH " + value;
-            if (kind == K::Dameng && value == "NEVER") return prefix + " NEVER REFRESH";
+            if (value == "COMPLETE" || value == "FORCE" || (value == "FAST" && kind != K::YashanDb))
+                return prefix + " REFRESH " + value;
+            if (usesSchemaOnlyJdbc(kind) && value == "NEVER") return prefix + " NEVER REFRESH";
         }
         if (change == Change::SetMaterializedViewRefreshMode && QStringList{"COMMIT", "DEMAND"}.contains(value))
             return prefix + " REFRESH ON " + value;
@@ -867,7 +868,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (node.kind == "table") sql = "DROP TABLE " + tableQualifiedName(profile, node);
     else if (supportsSourceDesign(kind, node.kind)) sql = sourceDropSql(original, node);
     else fail("此对象不支持删除");
-    if (cascade) sql += usesOracleSql(kind) ? " CASCADE CONSTRAINTS" : " CASCADE";
+    if (cascade) sql += (usesOracleSql(kind) || kind == K::YashanDb) ? " CASCADE CONSTRAINTS" : " CASCADE";
     return sql;
 }
 
@@ -1170,6 +1171,21 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                     add(props, "下次刷新", row.value(2).toString());
                     if (!row.value(3).toString().isEmpty()) details.warning = row.value(3).toString();
                 }
+            }
+        } else if (node.kind == "materializedView" && profile.driver == K::YashanDb) {
+            const auto metadata = db.executeBound("SELECT refresh_method,refresh_mode,rewrite_enabled,"
+                "refresh_start_date,refresh_next_date,build_mode FROM SYS.ALL_MVIEWS WHERE owner=? AND mview_name=?",
+                {node.schema,node.object}, {2,32768,8192}, cancel);
+            if (metadata.cancelled || cancel->load()) fail("已停止");
+            if (metadata.rows.size() == 1 && metadata.error.isEmpty() && !metadata.truncated && !metadata.cellTruncated) {
+                const auto& row = metadata.rows.front();
+                details.settings = {{"refreshMethod", row.value(0)}, {"refreshMode", row.value(1)}, {"rewrite", row.value(2)}};
+                add(props, "刷新方式", row.value(0).toString());
+                add(props, "刷新时机", row.value(1).toString());
+                add(props, "查询重写", row.value(2).toString());
+                add(props, "首次刷新", row.value(3).toString());
+                add(props, "刷新间隔", row.value(4).toString());
+                add(props, "构建方式", row.value(5).toString());
             }
         } else if (node.kind == "materializedView" && profile.driver == K::Dameng) {
             const auto metadata = db.executeBound("SELECT m.refresh_method,m.refresh_mode,m.staleness,"

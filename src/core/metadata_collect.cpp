@@ -124,7 +124,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
   if (isTrinoFamily(p.driver))
     return collectTrinoMetadata(db, p, schema, cancel, searchOnly);
-  if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && supportsPackages(p.driver)))
+  if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver != DatabaseKind::YashanDb && supportsPackages(p.driver)))
     return collectJdbcMetadata(db, p, schema, cancel, searchOnly);
   MetadataSnapshot out;
   out.profileId = p.id;
@@ -300,6 +300,33 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                "narg<0 THEN 0 ELSE narg END,CASE WHEN narg<0 THEN 2147483647 "
                "ELSE narg END,CASE WHEN narg<0 THEN 1 ELSE 0 END,type,flags FROM "
                "pragma_function_list ORDER BY name,narg";
+  } else if (p.driver == DatabaseKind::YashanDb) {
+    const auto current = query("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual", 1);
+    const auto active = schema.isEmpty() ? current.rows.value(0).value(0).toString() : schema;
+    out.searchPath = QStringList{active};
+    out.caseSensitive = true;
+    const auto scope = schema.isEmpty() && searchOnly ? QString{} : " AND o.owner=" + literal(active,p);
+    tables = "SELECT o.owner,o.object_name,CASE WHEN o.object_type='MATERIALIZED VIEW' THEN 'materializedView' "
+             "ELSE LOWER(o.object_type) END,TO_CHAR(o.object_id) FROM SYS.ALL_OBJECTS o "
+             "WHERE o.object_type IN('TABLE','VIEW','MATERIALIZED VIEW') AND o.subobject_name IS NULL" + scope +
+             " AND (o.object_type<>'TABLE' OR NOT EXISTS (SELECT 1 FROM SYS.ALL_MVIEWS m "
+             "WHERE m.owner=o.owner AND m.mview_name=o.object_name)) ORDER BY o.owner,o.object_name";
+    columns = "SELECT o.owner,o.table_name,o.column_id,o.column_name,o.data_type FROM SYS.ALL_TAB_COLUMNS o "
+              "WHERE 1=1" + scope + " ORDER BY o.owner,o.table_name,o.column_id";
+    const QString routineKind = "CASE WHEN o.object_type='PROCEDURE' THEN 'procedure' ELSE 'function' END";
+    const auto routineFilter = " WHERE o.object_type IN('UDF','FUNCTION','PROCEDURE') AND o.subobject_name IS NULL" + scope;
+    routines = "SELECT o.owner,o.object_name," + routineKind +
+        ",MAX(CASE WHEN a.position=0 THEN a.data_type END),TO_CHAR(o.object_id),"
+        "SUM(CASE WHEN a.position>0 AND NVL(a.defaulted,'N')<>'Y' THEN 1 ELSE 0 END),"
+        "COUNT(CASE WHEN a.position>0 THEN 1 END),0 FROM SYS.ALL_OBJECTS o "
+        "LEFT JOIN SYS.ALL_ARGUMENTS a ON a.object_id=o.object_id AND a.data_level=0" + routineFilter +
+        " GROUP BY o.owner,o.object_name,o.object_type,o.object_id ORDER BY o.owner,o.object_name";
+    parameters = "SELECT o.owner,o.object_name," + routineKind +
+        ",TO_CHAR(o.object_id),a.position,NVL(a.argument_name,'RETURN'),a.data_type,a.in_out,"
+        "CASE WHEN a.in_out IN('IN','IN/OUT','IN OUT','INOUT') AND a.position>0 THEN 1 ELSE 0 END,"
+        "CASE WHEN a.defaulted='Y' THEN 1 ELSE 0 END,0 FROM SYS.ALL_OBJECTS o "
+        "JOIN SYS.ALL_ARGUMENTS a ON a.object_id=o.object_id AND a.data_level=0" + routineFilter +
+        " ORDER BY o.owner,o.object_name,a.sequence";
   } else if (p.driver == DatabaseKind::Dameng) {
     const auto current = query("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual", 1);
     out.searchPath = QStringList{schema.isEmpty() ? current.rows.value(0).value(0).toString() : schema};
@@ -670,6 +697,17 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       "SELECT n.nspname,t.typname,'type','',t.oid::text FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE t.typtype IN('c','d','e','r','m') AND n.nspname NOT IN('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%' AND has_type_privilege(t.oid,'USAGE')";
   } else if(p.driver==DatabaseKind::SQLite) {
     extraObjects="SELECT 'main',name,type,tbl_name,name FROM main.sqlite_schema WHERE type IN('index','trigger') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' UNION ALL SELECT '', 'main','schema','','main'";
+  } else if (p.driver == DatabaseKind::YashanDb) {
+    const auto scope = schema.isEmpty() && searchOnly ? QString{} : " AND owner=" +
+        literal(out.searchPath.value(0),p);
+    extraObjects = "SELECT owner,index_name,'index',table_name,owner||':'||index_name FROM SYS.ALL_INDEXES WHERE 1=1" + scope +
+        " UNION ALL SELECT sequence_owner,sequence_name,'sequence','',sequence_name FROM SYS.ALL_SEQUENCES" +
+        (scope.isEmpty() ? QString{} : " WHERE sequence_owner=" + literal(out.searchPath.value(0),p)) +
+        " UNION ALL SELECT owner,trigger_name,'trigger',table_name,trigger_name FROM SYS.ALL_TRIGGERS WHERE 1=1" + scope +
+        " UNION ALL SELECT owner,object_name,LOWER(object_type),'',TO_CHAR(object_id) FROM SYS.ALL_OBJECTS "
+        "WHERE object_type IN('TYPE','SYNONYM','PACKAGE') AND subobject_name IS NULL" + scope +
+        " UNION ALL SELECT '',username,'schema','',username FROM SYS.ALL_USERS" +
+        (scope.isEmpty() ? QString{} : " WHERE username=" + literal(out.searchPath.value(0),p));
   } else if(usesSchemaAtConnection(p.driver)) {
     extraObjects="SELECT owner,object_name,LOWER(object_type),'',TO_CHAR(object_id) FROM all_objects WHERE owner="+sch+
       (p.driver == DatabaseKind::Oracle

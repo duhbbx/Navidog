@@ -661,7 +661,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
-    if (kind == K::DuckDb) return {false, true};
+    if (kind == K::DuckDb || kind == K::YashanDb) return {false, true};
     if (isFileDatabase(kind)) return {};
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || isRedisFamily(kind) || isMongoFamily(kind))
         return {true, false};

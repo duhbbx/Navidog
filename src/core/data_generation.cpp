@@ -379,7 +379,7 @@ QVector<ForeignPool> foreignPools(Database& db, const ConnectionProfile& p, cons
         const auto prefix = driver == K::SQLServer ? "SELECT TOP (" + limit + ") " : QString("SELECT ");
         auto sql = prefix + columns.join(", ") + " FROM " + tableQualifiedName(p, reference) +
                    " parent_key WHERE " + predicates.join(" AND ") + " ORDER BY " + columns.join(", ");
-        if (usesOracleSql(driver) || driver == K::Dameng)
+        if (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver))
             sql = "SELECT * FROM (" + sql + ") WHERE ROWNUM <= " + limit;
         else if (driver != K::SQLServer) sql += " LIMIT " + limit;
         if (bytesLeft < 1024) fail("外键采样超过总内存上限");
@@ -617,7 +617,7 @@ QVector<QVariant> makeRow(QVector<Field>& fields, const QVector<ForeignPool>& po
 
 QString parameter(int ordinal, K driver, const FieldType& type, bool notNull) {
     if (usesNativePostgres(driver)) return "$" + QString::number(ordinal);
-    if (!usesOracleSql(driver) && driver != K::Dameng) return "?" + QString::number(ordinal);
+    if (!usesOracleSql(driver) && !usesSchemaOnlyJdbc(driver)) return "?" + QString::number(ordinal);
     const auto bind = driver != K::Oracle ? QString("?") : ":" + QString::number(ordinal);
     if (!notNull) return bind;
     if (type.family == Family::Date)
@@ -796,10 +796,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         std::shuffle(pool.rows.begin(), pool.rows.end(), random);
     }
     const QString prefix = "INSERT INTO " + tableName;
-    if (insertColumns.isEmpty() && (usesOracleSql(driver) || driver == K::Dameng))
+    if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver)))
         fail("此引擎至少需要一列显式值才能使用本工具写入");
     const auto header = prefix + " (" + insertColumns.join(", ") + ") VALUES ";
-    const int batchSize = usesOracleSql(driver) || driver == K::Dameng || insertIndices.isEmpty() ? 1 :
+    const int batchSize = usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || insertIndices.isEmpty() ? 1 :
         std::max(1, std::min(250, 900 / int(insertIndices.size())));
     QVector<QVariant> arguments;
     QStringList tuples;
@@ -838,7 +838,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             if (driver == K::SQLServer) {
                 markers << literal(value, driver);
             } else if ((driver == K::OceanBaseOracle && fields[index].type.family == Family::Decimal) ||
-                       (driver == K::Dameng && fields[index].type.family != Family::Date &&
+                       (usesSchemaOnlyJdbc(driver) && fields[index].type.family != Family::Date &&
                         fields[index].type.family != Family::DateTime)) {
                 markers << bindDataColumn(arguments, value, driver, *fields[index].definition);
             } else {

@@ -3,13 +3,13 @@
 #include "navidog/object_management.hpp"
 
 namespace navidog {
-enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle };
+enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle, YashanDb };
 enum class Db2TablespaceType { Regular, Large, UserTemporary };
 enum class IndexStorageKind { Index, Partition, Subpartition };
 enum class TablespaceAction {
     Create, Rename, SetOwner, SetComment, Drop, Online, Offline, ReadOnly, ReadWrite,
     AddFile, Encrypt, Decrypt, DropWithContents, ConfigureFileGrowth, SetDatabaseDefault,
-    SetLogging, SetForceLogging, ResizeFile, DropFile, SetDatabaseTemporaryDefault, MoveIndex, RenameFile, SetFileLimit
+    SetLogging, SetForceLogging, ResizeFile, DropFile, SetDatabaseTemporaryDefault, MoveIndex, RenameFile, SetFileLimit, Shrink
 };
 struct TablespaceRequest {
     TablespaceAction action = TablespaceAction::Create;

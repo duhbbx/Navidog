@@ -31,7 +31,7 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         sql="USE "+quoteIdentifier(schema,profile.driver);
     }else if(usesPostgresCompatibleSql(profile.driver))sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);
     else if(usesJdbcCatalog(profile.driver) || profile.driver==DatabaseKind::Dameng)sql="SET SCHEMA "+quoteIdentifier(schema,profile.driver);
-    else if(usesOracleSql(profile.driver))sql="ALTER SESSION SET CURRENT_SCHEMA = "+quoteIdentifier(schema,profile.driver);
+    else if(usesOracleSql(profile.driver) || profile.driver==DatabaseKind::YashanDb)sql="ALTER SESSION SET CURRENT_SCHEMA = "+quoteIdentifier(schema,profile.driver);
     else throw std::runtime_error("此数据库不支持独立的会话 Schema 切换");
     auto result=db.execute(sql,{},token);
     if(!result.error.isEmpty())throw std::runtime_error(result.error.toStdString());

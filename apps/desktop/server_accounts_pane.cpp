@@ -604,17 +604,18 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         }
         QComboBox *dataSpace=nullptr, *indexSpace=nullptr, *quotaMode=nullptr;
         QSpinBox *quotaValue=nullptr;
-        if (action==A::Create && user && previewProfile_.driver==DatabaseKind::Dameng) {
+        const bool yashan = previewProfile_.driver == DatabaseKind::YashanDb;
+        if (action==A::Create && user && usesSchemaOnlyJdbc(previewProfile_.driver)) {
             dataSpace=new Select(&dialog);
             indexSpace=new Select(&dialog);
             dataSpace->setObjectName("damengAccountDefaultTablespace");
-            indexSpace->setObjectName("damengAccountDefaultIndexTablespace");
+            indexSpace->setObjectName(yashan ? "accountTemporaryTablespace" : "damengAccountDefaultIndexTablespace");
             for (auto* combo : {dataSpace,indexSpace}) {
                 combo->addItem("服务器默认");
                 combo->setEnabled(false);
             }
             form->addRow("默认数据表空间",dataSpace);
-            form->addRow("默认索引表空间",indexSpace);
+            form->addRow(yashan ? "默认临时表空间" : "默认索引表空间",indexSpace);
             quotaMode=new Select(&dialog);
             quotaMode->setObjectName("damengAccountQuotaMode");
             quotaMode->addItems(QStringList{"服务器默认","禁止分配","不限","固定配额"});
@@ -631,16 +632,18 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             message->setText("正在读取表空间…");
             dispatch([](Database& db,const Profile& profile,const Cancellation& token) {
                 Result result;
-                try { result.choices=damengAccountTablespaces(db,profile,token); }
+                try { result.tablespaces=accountTablespaces(db,profile,token); }
                 catch (const std::exception& error) { result.notice=QString::fromUtf8(error.what()); }
                 return result;
-            }, [target=QPointer<QDialog>(&dialog),dataSpace,indexSpace,message](const Result& result) {
+            }, [target=QPointer<QDialog>(&dialog),dataSpace,indexSpace,message,yashan](const Result& result) {
                 if (!target) return;
                 message->setText(result.notice);
-                for (auto* combo : {dataSpace,indexSpace}) {
-                    for (const auto& space : result.choices) combo->addItem(space,space);
-                    combo->setEnabled(!result.choices.isEmpty());
-                }
+                const auto fill = [](QComboBox* combo, const QStringList& items) {
+                    for (const auto& space : items) combo->addItem(space,space);
+                    combo->setEnabled(!items.isEmpty());
+                };
+                fill(dataSpace, result.tablespaces.data);
+                fill(indexSpace, yashan ? result.tablespaces.temporary : result.tablespaces.index);
             });
         }
         form->addRow(message);
@@ -664,7 +667,12 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             }
             if (dataSpace) {
                 change.defaultTablespace=dataSpace->currentData().toString();
-                change.defaultIndexTablespace=indexSpace->currentData().toString();
+                if (yashan) change.temporaryTablespace=indexSpace->currentData().toString();
+                else change.defaultIndexTablespace=indexSpace->currentData().toString();
+                if (yashan && quotaMode->currentIndex() != 0 && change.defaultTablespace.isEmpty()) {
+                    message->setText("设置配额前请选择默认数据表空间。");
+                    return;
+                }
                 switch (quotaMode->currentIndex()) {
                 case 1: change.tablespaceQuotaMiB=0; break;
                 case 2: change.tablespaceQuotaMiB=-1; break;

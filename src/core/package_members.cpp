@@ -1,7 +1,9 @@
 #include "navidog/package_members.hpp"
+#include "navidog/sql.hpp"
 #include <QCryptographicHash>
 #include <QMap>
 #include <QSet>
+#include <algorithm>
 #include <stdexcept>
 namespace navidog {
 namespace {
@@ -103,8 +105,147 @@ CatalogResult damengMembers(Database& db, const CatalogNode& package, const Canc
     }
     return result;
 }
+
+struct YashanMember {
+    CatalogNode node;
+    QVector<CatalogNode> parameters;
+};
+
+QVector<YashanMember> yashanMembers(const SourceDefinition& specification) {
+    const auto source = specification.sql.toUtf8();
+    auto lexed = sql::lex(source.toStdString(), sql::Dialect::Oracle);
+    if (!lexed.diagnostics.empty()) fail("崖山包规范无法完整解析。");
+    auto& tokens = lexed.tokens;
+    tokens.erase(std::remove_if(tokens.begin(), tokens.end(), [](const auto& token) {
+        return token.kind == sql::TokenKind::Comment;
+    }), tokens.end());
+    const int count = int(tokens.size());
+    const auto word = [&](int index) {
+        const auto& token = tokens.at(index);
+        return QString::fromUtf8(source.mid(token.begin, token.end-token.begin));
+    };
+    const auto kw = [&](int index) {
+        return index < count && tokens[index].kind == sql::TokenKind::Word ? word(index).toUpper() : QString{};
+    };
+    const auto name = [&](int index) {
+        if (index >= count) fail("公开包成员名称缺失。");
+        if (tokens[index].kind == sql::TokenKind::Word) return word(index).toUpper();
+        if (tokens[index].kind != sql::TokenKind::Identifier) fail("公开包成员名称无效。");
+        return word(index).mid(1, word(index).size()-2).replace("\"\"", "\"");
+    };
+    const auto text = [&](int begin, int end) {
+        if (begin >= end) fail("公开包成员的参数类型缺失。");
+        QStringList parts;
+        for (int i = begin; i < end; ++i) parts << word(i);
+        return parts.join(' ');
+    };
+    // Package signatures are parsed from the public specification. The Yashan
+    // argument catalog reserves the subprogram identity fields used by Oracle.
+    int declaration = 0;
+    while (declaration < count && kw(declaration) != "IS" && kw(declaration) != "AS") ++declaration;
+    if (declaration == count) fail("未找到崖山包规范的声明区。");
+    QVector<YashanMember> members;
+    const auto parameter = [&](const CatalogNode& member, int begin, int end) {
+        auto result = member;
+        result.kind = "parameter";
+        result.name = name(begin++);
+        result.expandable = false;
+        QString mode = "IN";
+        if (kw(begin) == "IN") {
+            if (kw(++begin) == "OUT") { mode = "IN OUT"; ++begin; }
+        } else if (kw(begin) == "OUT") {
+            mode = "OUT";
+            ++begin;
+        }
+        if (kw(begin) == "NOCOPY") ++begin;
+        int limit = begin;
+        while (limit < end && kw(limit) != "DEFAULT" && word(limit) != ":=" && word(limit) != ":")
+            ++limit;
+        result.detail = mode + " " + text(begin, limit);
+        result.tableProperties["defaulted"] = limit < end && mode == "IN";
+        return result;
+    };
+    ++declaration;
+    while (declaration < count) {
+        if (kw(declaration) == "END") break;
+        int end = declaration, depth = 0;
+        while (end < count) {
+            const auto symbol = word(end);
+            if (tokens[end].kind == sql::TokenKind::Symbol) {
+                if (symbol == "(") ++depth;
+                else if (symbol == ")" && --depth < 0) fail("公开包成员的参数括号不成对。");
+                if (symbol == ";" && depth == 0) break;
+            }
+            ++end;
+        }
+        const auto type = kw(declaration);
+        if (end == count) fail("包规范声明缺少结束符。");
+        if (type == "PROCEDURE" || type == "FUNCTION") {
+            if (members.size() >= 1000) fail("公开包成员数量超过读取上限。");
+            auto member = specification.node;
+            member.kind = type.toLower();
+            member.tableProperties["packageName"] = specification.node.object;
+            member.tableProperties["routineKind"] = member.kind;
+            member.object = member.name = name(declaration+1);
+            member.expandable = true;
+            QVector<CatalogNode> args;
+            auto cursor = declaration + 2;
+            if (cursor < end && word(cursor) == "(") {
+                int start = ++cursor;
+                int nested = 0;
+                for (; cursor < end; ++cursor) {
+                    if (tokens[cursor].kind != sql::TokenKind::Symbol) continue;
+                    const auto symbol = word(cursor);
+                    if (symbol == ")" && nested == 0) break;
+                    if (symbol == "(") ++nested;
+                    if (symbol == ")") --nested;
+                    if (symbol == "," && nested == 0) {
+                        args << parameter(member, start, cursor);
+                        start = cursor + 1;
+                    }
+                }
+                if (cursor == end) fail("公开包成员签名缺少结束括号。");
+                if (start != cursor) args << parameter(member, start, cursor);
+                ++cursor;
+            }
+            if (type == "FUNCTION") {
+                if (kw(cursor) != "RETURN") fail("公开包函数缺少返回类型。");
+                const auto begin = ++cursor;
+                while (cursor < end && !QStringList{"DETERMINISTIC","PIPELINED","RESULT_CACHE","PARALLEL_ENABLE",
+                    "AUTHID","ACCESSIBLE","AGGREGATE"}.contains(kw(cursor))) ++cursor;
+                auto result = member;
+                result.kind = "parameter";
+                result.name = "RETURN";
+                result.detail = "RETURN " + text(begin, cursor);
+                result.expandable = false;
+                args.prepend(result);
+            }
+            QStringList signature{member.kind, member.name};
+            QStringList inputs;
+            for (const auto& arg : args) {
+                signature << arg.name << arg.detail << (arg.tableProperties.value("defaulted").toBool() ? "default" : "");
+                if (arg.detail.startsWith("IN ")) inputs << arg.detail;
+            }
+            member.key = QString::fromLatin1(QCryptographicHash::hash(signature.join(QChar(0)).toUtf8(),
+                                                                        QCryptographicHash::Sha256).toHex());
+            member.detail = inputs.join(", ");
+            for (auto& arg : args) arg.key = member.key;
+            members << YashanMember{member, args};
+        }
+        declaration = end + 1;
+    }
+    return members;
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::Dameng;}
+SourceDefinition yashanPackageSpecification(Database& db, const ConnectionProfile& profile,
+                                           const CatalogNode& node, const Cancellation& cancel) {
+    auto scope = node;
+    scope.kind = "packageSpec";
+    scope.object = scope.name = packageName(node);
+    scope.key.clear();
+    return readPackageDefinition(db, profile, scope, cancel);
+}
+}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
@@ -112,6 +253,11 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
         if(n.kind=="parameters"){auto member=n;member.kind=n.tableProperties.value("routineKind").toString();out.nodes=readPackageMember(db,p,member,c).parameters;return out;}
         if(isPackageMember(n)){auto folder=n;folder.kind="parameters";folder.name="参数";folder.tableProperties["routineKind"]=n.kind;out.nodes<<folder;return out;}
         if (p.driver == K::Dameng) return damengMembers(db, n, c);
+        if (p.driver == K::YashanDb) {
+            const auto members = yashanMembers(yashanPackageSpecification(db,p,n,c));
+            for (const auto& member : members) out.nodes << member.node;
+            return out;
+        }
         const auto r=run(db,usesOracleSql(p.driver)?
             "SELECT p.procedure_name,CASE WHEN EXISTS(SELECT 1 FROM all_arguments a WHERE a.owner=p.owner AND a.package_name=p.object_name AND a.subprogram_id=p.subprogram_id AND a.position=0 AND a.data_level=0) THEN 'function' ELSE 'procedure' END,p.subprogram_id FROM all_procedures p WHERE p.owner="+lit(n.schema)+" AND p.object_name="+lit(n.object)+" AND p.procedure_name IS NOT NULL ORDER BY p.procedure_name,p.subprogram_id":
             "SELECT TRIM(TRAILING FROM RDB$FUNCTION_NAME),'function',TRIM(TRAILING FROM RDB$FUNCTION_NAME) FROM RDB$FUNCTIONS WHERE RDB$PACKAGE_NAME="+lit(n.object)+" AND COALESCE(RDB$PRIVATE_FLAG,0)=0 UNION ALL SELECT TRIM(TRAILING FROM RDB$PROCEDURE_NAME),'procedure',TRIM(TRAILING FROM RDB$PROCEDURE_NAME) FROM RDB$PROCEDURES WHERE RDB$PACKAGE_NAME="+lit(n.object)+" AND COALESCE(RDB$PRIVATE_FLAG,0)=0 ORDER BY 1,2",c);
@@ -124,6 +270,30 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
 }
 SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     if(!supportsPackageMembers(p.driver) || !isPackageMember(n))fail("此数据库未提供独立包成员目录");
+    if (p.driver == K::YashanDb) {
+        const auto specification = yashanPackageSpecification(db, p, n, c);
+        const auto declarations = yashanMembers(specification);
+        QVector<YashanMember> matches;
+        for (const auto& member : declarations)
+            if (member.node.key == n.key && member.node.name == n.object && member.node.kind == n.kind)
+                matches << member;
+        if (matches.size() != 1) fail("公开包成员签名已变化或不唯一，请重新读取。");
+        SourceDefinition definition;
+        try {
+            definition = readPackageDefinition(db,p,packageMemberBody(n),c);
+        } catch (const std::exception&) {
+            if (c->load()) throw;
+            definition.sql = specification.sql;
+            definition.creationContext["readOnlyDefinition"] = true;
+            definition.creationContext["readOnlyReason"] = "包体源码不可见。此处显示公开规范，仍可调用成员。";
+        }
+        definition.node = n;
+        definition.exists = true;
+        definition.parameters = matches.front().parameters;
+        definition.creationContext["memberSpecHash"] = QString::fromLatin1(
+            QCryptographicHash::hash(specification.sql.toUtf8(), QCryptographicHash::Sha256).toHex());
+        return definition;
+    }
     if (p.driver == K::Dameng) {
         auto args = damengParameters(db,n,c);
         try {
@@ -156,6 +326,8 @@ SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const
 SourceDesignResult applyPackageMember(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& n,const QString& text,bool remove,const Cancellation& c){
     SourceDesignResult out;out.definition=before;
     try{
+        if (before.creationContext.value("readOnlyDefinition").toBool())
+            fail("当前只能查看公开规范，不能修改包体。");
         if(remove || !before.exists)fail("包成员的增删请通过完整包规范和包体完成");
         if(!supportsPackageMembers(p.driver) || !isPackageMember(n) || n.kind!=before.node.kind || n.object!=before.node.object || n.schema!=before.node.schema || n.database!=before.node.database || n.key!=before.node.key || packageName(n)!=packageName(before.node))fail("不能改变包成员身份，请重新读取");
         if(p.readOnly || p.http.enabled)fail("保存包成员需要可写直连或 SSH 会话");

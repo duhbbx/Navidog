@@ -89,7 +89,7 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
     const auto type = driver == K::SQLServer ? "NVARCHAR(MAX)" :
                       isMySqlFamily(driver) ? "CHAR CHARACTER SET utf8mb4" :
                       isAnalyticalMySql(driver) ? "STRING" : driver == K::ClickHouse ? "String" :
-                      usesOracleSql(driver) || driver == K::Dameng ? "VARCHAR2(4000)" :
+                      usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ? "VARCHAR2(4000)" :
                       driver == K::Db2 ? "VARCHAR(32672)" : driver == K::H2 ? "VARCHAR" : "TEXT";
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
@@ -133,6 +133,7 @@ bool isSystemSchema(K driver, const QString& schema) {
     }
     const auto name = schema.toCaseFolded();
     if (driver == K::SQLServer) return name == "sys" || name == "information_schema";
+    if (driver == K::YashanDb) return name == "sys" || name == "sysauditor" || name == "syssso";
     if (driver == K::Dameng) return name == "sys" || name == "sysdba" || name == "sysauditor" || name == "syssso";
     if (driver == K::Db2) {
         return name == "syscat" || name == "sysstat" || name == "sysibm" ||
@@ -268,7 +269,7 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {
     if (profile.driver != K::SQLite && profile.driver != K::DuckDb &&
-        profile.driver != K::Dameng && !usesOracleSql(profile.driver) && !node.database.isEmpty())
+        !usesSchemaOnlyJdbc(profile.driver) && !usesOracleSql(profile.driver) && !node.database.isEmpty())
         profile.database = node.database;
     return profile;
 }
@@ -402,7 +403,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         isMySqlFamily(profile.driver) || usesNativePostgres(profile.driver);
     target.advanced.initialSql.clear();
     target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
-    const bool oracle = usesOracleSql(profile.driver);
+    const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
     const bool sqlite = isFileDatabase(profile.driver);
     const bool service = usesSchemaAtConnection(profile.driver);
     const auto schemaFilter = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
@@ -416,31 +417,31 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     using Scope = QPair<QString, QString>;
     QMap<Scope, QStringList> candidates;
     const auto addScope = [&](const QString& db, const QString& schema) {
-        auto& variants = candidates[{db, oracle ? schema : QString{}}];
+        auto& variants = candidates[{db, ownerCatalog ? schema : QString{}}];
         if (!variants.contains(schema)) variants << schema;
     };
     if (cache) try {
         for (const auto& scope : cache->searchScopes(profile)) {
             if ((service || sqlite) && scope.first != profile.database) continue;
             if (!service && !sqlite && !database.isEmpty() && scope.first != database) continue;
-            if (oracle && !schemaFilter.isEmpty() && scope.second != schemaFilter) continue;
+            if (ownerCatalog && !schemaFilter.isEmpty() && scope.second != schemaFilter) continue;
             // The default Oracle snapshot represents one implicit owner, not the whole service.
-            addScope(scope.first, oracle && scope.second.isEmpty() ? profile.user.toUpper() : scope.second);
-            if (oracle && scope.second.isEmpty()) candidates[{scope.first, profile.user.toUpper()}] << QString{};
+            addScope(scope.first, ownerCatalog && scope.second.isEmpty() ? profile.user.toUpper() : scope.second);
+            if (ownerCatalog && scope.second.isEmpty()) candidates[{scope.first, profile.user.toUpper()}] << QString{};
         }
     } catch (const std::exception&) { warn("无法读取本地对象索引"); }
-    const bool wholeConnection = oracle ? schemaFilter.isEmpty() : !service && !sqlite && database.isEmpty();
+    const bool wholeConnection = ownerCatalog ? schemaFilter.isEmpty() : !service && !sqlite && database.isEmpty();
     std::unique_ptr<Database> discovery;
     if (!wholeConnection) {
         const auto db = service || sqlite ? profile.database : database;
-        auto& variants = candidates[{db, oracle ? schemaFilter : QString{}}];
-        if (variants.isEmpty()) variants << (oracle ? schemaFilter : QString{});
+        auto& variants = candidates[{db, ownerCatalog ? schemaFilter : QString{}}];
+        if (variants.isEmpty()) variants << (ownerCatalog ? schemaFilter : QString{});
     } else if (canRefresh && !cancel->load()) {
         try {
             discovery = connectDatabase(target);
-            if (oracle) {
+            if (ownerCatalog) {
                 for (const auto& row : read(*discovery, "SELECT DISTINCT owner FROM all_objects WHERE object_type "
-                    "IN('TABLE','VIEW','MATERIALIZED VIEW','FUNCTION','PROCEDURE','INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE') "
+                    "IN('TABLE','VIEW','MATERIALIZED VIEW','FUNCTION','PROCEDURE','UDF','INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE') "
                     "ORDER BY owner", cancel, 4096).rows) {
                     const auto owner = row.value(0).toString();
                     if (!candidates.contains({profile.database, owner})) addScope(profile.database, owner);
@@ -457,10 +458,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             }
         } catch (const std::exception& e) { warn("无法读取连接目录：" + QString::fromUtf8(e.what())); }
     }
-    if (candidates.isEmpty() && canRefresh && !cancel->load()) addScope(profile.database, oracle ? profile.user.toUpper() : QString{});
+    if (candidates.isEmpty() && canRefresh && !cancel->load()) addScope(profile.database, ownerCatalog ? profile.user.toUpper() : QString{});
     discovery.reset();
     auto scopes = candidates.keys();
-    const Scope preferred{profile.database, oracle ? profile.user.toUpper() : QString{}};
+    const Scope preferred{profile.database, ownerCatalog ? profile.user.toUpper() : QString{}};
     if (scopes.removeAll(preferred)) scopes.prepend(preferred);
     qint64 resultBytes = 0;
     if (dataSearch && !canRefresh) warn("数据搜索需要打开连接，当前仅搜索已缓存的对象");
@@ -494,7 +495,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         if (request.excludeSystemObjects &&
             (search_detail::isSystemDatabase(profile.driver, scope.first) || isSystemSchema(profile.driver, scope.second)))
             continue;
-        const auto name = oracle ? scope.second : sqlite ? profile.name : scope.first;
+        const auto name = ownerCatalog ? scope.second : sqlite ? profile.name : scope.first;
         MetadataSnapshotPtr snapshot;
         MetadataSnapshotPtr namesOnlySnapshot;
         target.database = scope.first;
@@ -559,7 +560,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (object.kind == "database" && object.name != scope.first) continue;
             const auto owner = object.kind == "schema" ? object.name : object.schema;
             if (!schemaFilter.isEmpty() && owner != schemaFilter) continue;
-            if (oracle && owner != scope.second) continue;
+            if (ownerCatalog && owner != scope.second) continue;
             if (profile.driver == K::SQLite && routine) continue; // Built-in SQLite functions have no database object identity.
             if (request.excludeSystemObjects && (isSystemSchema(profile.driver, owner) ||
                 (profile.driver == K::SQLite && object.name.startsWith("sqlite_", Qt::CaseInsensitive)))) continue;
@@ -680,7 +681,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                             if (records > 0) {
                                 matches += records; matched << "数据";
                                 preview = (target.driver == K::SQLServer ? "SELECT TOP (100) *" : "SELECT *")+from;
-                                if (usesOracleSql(target.driver) || target.driver == K::Dameng)
+                                if (usesOracleSql(target.driver) || usesSchemaOnlyJdbc(target.driver))
                                     preview = "SELECT * FROM ("+preview+") WHERE ROWNUM <= 100";
                                 else if (target.driver == K::Db2) preview += " FETCH FIRST 100 ROWS ONLY";
                                 else if (target.driver != K::SQLServer) preview += " LIMIT 100";

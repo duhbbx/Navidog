@@ -1,6 +1,6 @@
 #include "navidog/package_design.hpp"
 #include "navidog/routine_design.hpp"
-#include "navidog/dameng_routine_call.hpp"
+#include "navidog/jdbc_routine_call.hpp"
 #include "result_grid.hpp"
 #include "result_model.hpp"
 #include "database_job.hpp"
@@ -441,10 +441,10 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
         const auto prior = current.value(navidog::materializedViewSettingKey(property)).toString();
         choice->clear();
         if (property == Change::SetMaterializedViewRefreshMethod) {
-            choice->addItem("快速（FAST）", "FAST");
+            if (profile->driver != navidog::DatabaseKind::YashanDb) choice->addItem("快速（FAST）", "FAST");
             choice->addItem("完全（COMPLETE）", "COMPLETE");
             choice->addItem("强制（FORCE）", "FORCE");
-            if (profile->driver == navidog::DatabaseKind::Dameng) choice->addItem("从不刷新", "NEVER");
+            if (navidog::usesSchemaOnlyJdbc(profile->driver)) choice->addItem("从不刷新", "NEVER");
         } else if (property == Change::SetMaterializedViewRefreshMode) {
             choice->addItem("按需（ON DEMAND）", "DEMAND");
             choice->addItem("提交时（ON COMMIT）", "COMMIT");
@@ -639,12 +639,12 @@ void MainWindow::dropSource(QTreeWidgetItem* item) {
         item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>(), navidog::CatalogObjectChange::Drop);
 }
 namespace {
-void showDamengRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connection,
+void showJdbcRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connection,
                           const navidog::SourceDefinition& definition) {
     namespace ui = navidog::ui;
-    using Mode = navidog::DamengArgumentMode;
+    using Mode = navidog::JdbcRoutineArgumentMode;
     ui::Dialog dialog(parent);
-    dialog.setObjectName("damengRoutineCall");
+    dialog.setObjectName("jdbcRoutineCall");
     dialog.setWindowTitle("调用 " + definition.node.schema + "." + definition.node.object);
     dialog.resize(800, 620);
     auto* layout = new QVBoxLayout(&dialog);
@@ -659,7 +659,7 @@ void showDamengRoutineCall(QWidget* parent, const navidog::ConnectionProfile& co
         const auto& parameter = definition.parameters[row];
         auto* label = new QLabel(parameter.name + " · " + parameter.detail);
         label->setTextFormat(Qt::PlainText);
-        if (!navidog::damengRoutineInput(parameter)) {
+        if (!navidog::jdbcRoutineInput(parameter)) {
             fields->addRow(label,new QLabel("输出参数"));
             continue;
         }
@@ -713,7 +713,7 @@ void showDamengRoutineCall(QWidget* parent, const navidog::ConnectionProfile& co
     layout->addWidget(buttons);
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
 
-    QHash<int,navidog::DamengArgument> current;
+    QHash<int,navidog::JdbcRoutineArgument> current;
     navidog::Cancellation token;
     const auto update = [&] {
         for (auto it = inputs.cbegin(); it != inputs.cend(); ++it) {
@@ -722,7 +722,7 @@ void showDamengRoutineCall(QWidget* parent, const navidog::ConnectionProfile& co
             current.insert(it.key(),{mode,it->value->text()});
         }
         try {
-            preview->setPlainText(navidog::damengRoutineCall(definition,current).sql);
+            preview->setPlainText(navidog::jdbcRoutineCall(connection.driver,definition,current).sql);
             if (!token) status->clear();
             run->setEnabled(!token);
         } catch (const std::exception& e) {
@@ -746,7 +746,7 @@ void showDamengRoutineCall(QWidget* parent, const navidog::ConnectionProfile& co
         run->setEnabled(false);
         stop->setEnabled(true);
         form->setEnabled(false);
-        status->setText("正在执行达梦例程…");
+        status->setText("正在执行例程…");
         while (results->count()) {
             auto* page=results->widget(0);
             results->removeTab(0);
@@ -754,7 +754,7 @@ void showDamengRoutineCall(QWidget* parent, const navidog::ConnectionProfile& co
         }
         results->hide();
         runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token] {
-            return navidog::executeDamengRoutine(connection,definition,parameters,cancel);
+            return navidog::executeJdbcRoutine(connection,definition,parameters,cancel);
         },[&](std::optional<navidog::QueryResult> result,const QString& error) {
             const bool cancelled=token && token->load();
             token.reset();
@@ -885,13 +885,13 @@ void MainWindow::callSource(SourcePane* pane) {
         openObject(&item, false);
         return;
     }
-    if (pane->profile.driver == navidog::DatabaseKind::Dameng) {
+    if (navidog::usesSchemaOnlyJdbc(pane->profile.driver)) {
         if (auto target = databaseToolProfile(pane->profileId,node)) {
             if (target->readOnly || target->http.enabled) {
-                showError("无法调用达梦例程","例程调用需要可写的 JDBC 连接。");
+                showError("无法调用例程","例程调用需要可写的 JDBC 连接。");
                 return;
             }
-            showDamengRoutineCall(this,*target,pane->baseline);
+            showJdbcRoutineCall(this,*target,pane->baseline);
         }
         return;
     }
@@ -1073,7 +1073,7 @@ void MainWindow::sequenceDialog(const QString &id, navidog::CatalogNode node, bo
             else if (target->driver==K::SQLServer) node.schema="dbo";
             else if (target->driver==K::H2 || target->driver==K::H2Legacy || target->driver==K::HsqlDb) node.schema="PUBLIC";
             else if (target->driver==K::Derby) node.schema=target->user.isEmpty()?QString("APP"):target->user.toUpper();
-            else if (navidog::usesOracleSql(target->driver) || target->driver==K::Dameng || target->driver==K::Db2) node.schema=target->user.toUpper();
+            else if (navidog::usesOracleSql(target->driver) || navidog::usesSchemaOnlyJdbc(target->driver) || target->driver==K::Db2) node.schema=target->user.toUpper();
         }
     }
     SequenceDialog dialog(*target,node,existing,this);

@@ -18,7 +18,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
         return E::Postgres;
     case K::CockroachDb: return E::Cockroach;
     case K::SQLServer: return realm==AccountRealm::Instance ? E::SqlServerInstance : E::SqlServer;
-    case K::Oracle: case K::OceanBaseOracle: case K::Dameng: return E::Oracle;
+    case K::Oracle: case K::OceanBaseOracle: case K::Dameng: case K::YashanDb: return E::Oracle;
     case K::MySQL: case K::MariaDB: case K::OceanBase: case K::TiDB:
     case K::PolarDbMySql: return E::MySql;
     case K::Doris: return E::Doris;
@@ -236,6 +236,8 @@ QString identifier(const QString &value, DatabaseKind kind) {
     if ((accountEngine(kind) == E::Postgres || accountEngine(kind) == E::Cockroach) &&
         value.toUtf8().size() > 63)
         fail("此名称超过 63 个 UTF-8 字节。");
+    if (kind == DatabaseKind::YashanDb && value.toUtf8().size() > 64)
+        fail("崖山名称不能超过 64 个 UTF-8 字节。");
     if (kind == DatabaseKind::ClickHouse) {
         auto escaped = value;
         escaped.replace("\\", "\\\\");

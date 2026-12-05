@@ -910,7 +910,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())throw std::runtime_error("请刷新目录并选择带精确 OID 的例程");
     return "SELECT definition FROM pg_get_functiondef("+n.key+") WHERE EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE p.oid="+n.key+" AND s.nspname="+sqlLiteral(n.schema,p)+" AND p.proname="+sqlLiteral(n.object,p)+" AND p.prokind="+QString(n.kind=="procedure"?"'p'":"'f'")+")";
   }
-  if ((isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==DatabaseKind::MySQL)) && routineSqlKind(p.driver)!=p.driver && p.driver!=DatabaseKind::Dameng) {
+  if ((isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==DatabaseKind::MySQL)) && routineSqlKind(p.driver)!=p.driver && !usesSchemaOnlyJdbc(p.driver)) {
     auto sqlProfile=p;sqlProfile.driver=routineSqlKind(p.driver);
     return definitionSql(sqlProfile,n);
   }
@@ -1018,6 +1018,9 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
            "LEFT JOIN SYS.ALL_TAB_COMMENTS a ON a.owner=t.owner AND a.table_name=t.table_name WHERE t.owner=" +
            owner + " AND t.table_name=" + name + " ORDER BY t.column_id";
   }
+  if (p.driver == DatabaseKind::YashanDb && (isSourceRelation(n.kind) || isRoutineObject(n.kind) || n.kind == "table" || n.kind == "index"))
+    return "SELECT SYS.DBMS_METADATA.GET_DDL(" + literal(n.kind == "materializedView" ? "MATERIALIZED VIEW" : n.kind.toUpper()) +
+        ", " + literal(n.kind == "index" ? n.name : n.object) + ", " + literal(n.schema) + ") AS definition FROM dual";
   if (navidog::usesOracleSql(p.driver))
     return "SELECT DBMS_METADATA.GET_DDL(" + literal(n.kind == "materializedView" ? "MATERIALIZED_VIEW" : n.kind.toUpper()) + ", " +
            literal(n.object) + ", " + literal(n.schema) +
@@ -1166,7 +1169,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver) ||
       (p.driver == DatabaseKind::OpenGauss && n.kind == "constraints"))
     return loadExtendedCatalog(db,p,n,cancel);
-  if (usesJdbcCatalog(p.driver) || isManualJdbc(p.driver) || p.driver==DatabaseKind::Access)
+  if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)
     return loadJdbcCatalog(db, p, n, cancel);
   CatalogResult out;
   auto literal = [&p](QString s) { return sqlLiteral(s, p); };
@@ -1235,6 +1238,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "database");
     else if (p.driver == DatabaseKind::Dameng) {
       query("SELECT NAME FROM SYS.VSYSOBJECTS WHERE TYPE$='SCH' ORDER BY NAME", "schema");
+      for (auto& schema : out.nodes) schema.database.clear();
+    } else if (p.driver == DatabaseKind::YashanDb) {
+      query("SELECT username FROM SYS.ALL_USERS ORDER BY username", "schema");
       for (auto& schema : out.nodes) schema.database.clear();
     } else if (navidog::usesSchemaAtConnection(p.driver))
       query("SELECT username FROM all_users ORDER BY username", "schema");
@@ -1383,7 +1389,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT routine_name, data_type, NULL, routine_comment AS navidog_comment FROM information_schema.routines "
             "WHERE routine_schema = " +
                 database + " AND routine_type = " +
-                literal(n.kind == "functions" ? "FUNCTION" : "PROCEDURE") +
+                (n.kind == "functions" && p.driver == DatabaseKind::YashanDb ? QString("'UDF'")
+                    : literal(n.kind == "functions" ? "FUNCTION" : "PROCEDURE")) +
                 " ORDER BY routine_name",
             n.kind == "functions" ? "function" : "procedure");
     else if (n.kind == "parameters")
@@ -1498,7 +1505,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     else if (n.kind == "materializedViews" && p.driver == DatabaseKind::Dameng)
       query("SELECT object_name,status,object_id FROM sys.all_objects WHERE owner=" + sch +
             " AND object_type='MATERIALIZED VIEW' ORDER BY object_name", "materializedView");
-    else if (n.kind == "materializedViews" && p.driver == DatabaseKind::OceanBaseOracle)
+    else if (n.kind == "materializedViews" && (p.driver == DatabaseKind::OceanBaseOracle || p.driver == DatabaseKind::YashanDb))
       query("SELECT object_name,status,object_id FROM sys.all_objects WHERE owner=" + sch +
             " AND object_type='MATERIALIZED VIEW' AND subobject_name IS NULL ORDER BY object_name",
             "materializedView");
@@ -1519,9 +1526,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "LEFT JOIN all_tab_comments cm ON cm.owner=o.owner AND cm.table_name=o.object_name "
             "WHERE o.owner=" + sch + " AND o.object_type=" +
                 literal(n.kind == "tables" ? "TABLE" : "VIEW") +
+                (p.driver == DatabaseKind::YashanDb ? " AND o.subobject_name IS NULL" : "") +
                 (n.kind != "tables" ? "" : p.driver == DatabaseKind::Dameng ?
                     " AND SUBSTR(o.object_name,1,6) NOT IN ('MTAB$_','MLOG$_')" :
-                    p.driver == DatabaseKind::OceanBaseOracle ?
+                    p.driver == DatabaseKind::OceanBaseOracle || p.driver == DatabaseKind::YashanDb ?
                     " AND NOT EXISTS (SELECT 1 FROM sys.all_objects m WHERE m.owner=o.owner AND m.object_name=o.object_name AND m.object_type='MATERIALIZED VIEW')" :
                     supportsSourceDesign(p.driver,"materializedView") ?
                     " AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner=o.owner AND m.mview_name=o.object_name)" : "") +
@@ -1543,10 +1551,16 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
           "SELECT index_name, uniqueness FROM all_indexes WHERE table_owner=" +
               sch + " AND table_name=" + obj + " ORDER BY index_name",
           "index", false);
+    else if ((n.kind == "functions" || n.kind == "procedures") && p.driver == DatabaseKind::YashanDb)
+      query("SELECT object_name,status,object_id FROM SYS.ALL_OBJECTS WHERE owner=" + sch +
+            " AND subobject_name IS NULL AND object_type IN " +
+            (n.kind == "functions" ? "('FUNCTION','UDF')" : "('PROCEDURE')") + " ORDER BY object_name",
+            n.kind == "functions" ? "function" : "procedure");
     else if (n.kind == "functions" || n.kind == "procedures")
       query("SELECT object_name, object_type FROM all_objects WHERE owner=" +
                 sch + " AND object_type=" +
-                literal(n.kind == "functions" ? "FUNCTION" : "PROCEDURE") +
+                (n.kind == "functions" && p.driver == DatabaseKind::YashanDb ? QString("'UDF'")
+                    : literal(n.kind == "functions" ? "FUNCTION" : "PROCEDURE")) +
                 " ORDER BY object_name",
             n.kind == "functions" ? "function" : "procedure");
     else if (n.kind == "parameters") {
@@ -1555,12 +1569,12 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "REPLACE(type_owner,'\"','\"\"') || '\".\"' || "
             "REPLACE(type_name,'\"','\"\"') || '\"' || CASE WHEN type_subname "
             "IS NULL THEN '' ELSE '.\"' || REPLACE(type_subname,'\"','\"\"') "
-            "|| '\"' END END" + QString(usesOracleSql(p.driver) || p.driver == DatabaseKind::Dameng ? ", defaulted" : "") +
+            "|| '\"' END END" + QString(usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) ? ", defaulted" : "") +
                 " FROM all_arguments WHERE owner=" +
                 sch + " AND object_name=" + obj +
                 " AND package_name IS NULL AND data_level=0 ORDER BY sequence",
             "parameter", false);
-      if (usesOracleSql(p.driver) || p.driver == DatabaseKind::Dameng)
+      if (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver))
         for (auto& parameter : out.nodes) {
           parameter.tableProperties["defaulted"] = parameter.key == "Y";
           parameter.key.clear();

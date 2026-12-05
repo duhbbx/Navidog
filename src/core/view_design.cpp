@@ -49,7 +49,7 @@ DatabaseKind viewSqlKind(DatabaseKind k) {
 bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
     return k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
-        k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || k==K::Dameng || k==K::Firebird ||
+        k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || usesSchemaOnlyJdbc(k) || k==K::Firebird ||
         k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
@@ -84,7 +84,7 @@ QString viewAlterStatement(const ConnectionProfile& p,const QString& definition,
 }
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
     return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || usesOracleSql(k) ||
-        k==K::Trino || k==K::OpenGauss || k==K::Dameng || k==K::ClickHouse;
+        k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
     return n.kind == "materializedView" && !QUuid(n.key).isNull();
@@ -165,6 +165,11 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
         if (!hasClickHouseMaterializedViewIdentity(n) || !n.tableProperties["scheduledRefresh"].toBool())
             fail("只有具有定时刷新策略的物化视图可手动刷新");
         return "SYSTEM REFRESH VIEW " + name;
+    }
+    if (p.driver == K::YashanDb) {
+        auto value = name;
+        value.replace("'", "''");
+        return "BEGIN SYS.DBMS_MVIEW.REFRESH('" + value + "'); END;";
     }
     if (usesOracleSql(p.driver)) {
         auto value = name;

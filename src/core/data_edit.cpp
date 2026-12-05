@@ -19,11 +19,11 @@ bool mysqlEditing(K kind) {
     return kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB;
 }
 bool usesDriverEditTransaction(K kind) {
-    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind == K::Dameng ||
+    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) ||
         kind == K::OpenGauss || kind == K::OceanBaseOracle;
 }
 bool explicitNullsLast(K kind) {
-    return kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || kind == K::Dameng || kind == K::OpenGauss;
+    return kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || kind == K::OpenGauss;
 }
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
 bool isNull(const QVariant& v){return !v.isValid() || v.isNull();}
@@ -49,7 +49,7 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
             fail("此列类型不支持按值比较，请使用自定义 WHERE");
         return "CAST(" + marker + " AS " + column.type + ")";
     }
-    if ((!usesOracleSql(k) && k != K::Dameng) || isNull(value)) return marker;
+    if ((!usesOracleSql(k) && !usesSchemaOnlyJdbc(k)) || isNull(value)) return marker;
     const auto type = column.type.trimmed().toUpper();
     if (k == K::Dameng) {
         const auto base = type.section('(', 0, 0).trimmed();
@@ -63,7 +63,8 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
     }
     if(type=="DATE")return "TO_DATE("+marker+(value.toString().size()==10 ? ", 'YYYY-MM-DD')" : ", 'YYYY-MM-DD HH24:MI:SS')");
     if(type.startsWith("TIMESTAMP")){if(type.contains("WITH TIME ZONE"))return "TO_TIMESTAMP_TZ("+marker+", 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')";return "TO_TIMESTAMP("+marker+", 'YYYY-MM-DD HH24:MI:SS.FF9')";}
-    if (type == "NUMBER" || type.startsWith("NUMBER("))
+    const auto base = type.section('(', 0, 0).trimmed();
+    if (base == "NUMBER" || (k == K::YashanDb && QStringList{"NUMERIC", "DECIMAL"}.contains(base)))
         args.last() = QVariant::fromValue(OracleInput{OracleInputKind::Number, value.toByteArray()});
     else if (type == "BLOB" || type == "CLOB" || type == "NCLOB")
         args.last() = QVariant::fromValue(OracleInput{type == "BLOB" ? OracleInputKind::Blob :
@@ -714,6 +715,9 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
         return queryEditTableIdentity(db, table, cancel, kind).isEmpty()
             ? QString("仅 OceanBase 的普通持久表支持事务编辑") : QString{};
     }
+    if (kind == K::YashanDb)
+        return queryEditTableIdentity(db, table, cancel, kind).isEmpty()
+            ? QString("仅崖山普通持久堆表支持事务编辑") : QString{};
     if (kind == K::OpenGauss) {
         const auto storage = check(db,
             "SELECT COALESCE(array_to_string(c.reloptions, ','), '') "
@@ -1131,6 +1135,10 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             sql += QString(" LIMIT %1").arg(request.pageSize + 1);
             if (k == K::ClickHouse && request.offset)
                 sql += QString(" OFFSET %1").arg(request.offset);
+        } else if (k == K::YashanDb) {
+            if (!out.keyset && request.offset)
+                sql += QString(" OFFSET %1 ROWS").arg(request.offset);
+            sql += QString(" FETCH NEXT %1 ROWS ONLY").arg(request.pageSize + 1);
         } else if(usesOracleSql(k) || k==K::Dameng){
             const auto offset=out.keyset?0:request.offset;auto upper=bind(args,offset+request.pageSize+1,k);
             if (offset) {
@@ -1251,7 +1259,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 QVector<QVariant> args;
                 auto where = keyWhere(schema,change.original,args,p.driver);
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
-                const QString rowLock = (usesOracleSql(p.driver) || p.driver == K::Dameng || p.driver == K::OpenGauss)
+                const QString rowLock = (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::OpenGauss)
                     ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
                     : (usesNativePostgres(p.driver) || mysqlEditing(p.driver) || p.driver == K::H2) ? " FOR UPDATE" : "";
                 auto sql = "SELECT " + cols.join(", ") + " FROM " + table + lock + " WHERE " + where + rowLock;
@@ -1267,7 +1275,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 ? QString(" OUTPUT %1 INTO #navidog_edit_rows").arg(writes + 1) : QString{};
             if(change.state==DataRowState::Inserted) {
                 QStringList fields,values;for(int index:touched){fields<<cols[index];values<<bindColumn(args,change.values[index],p.driver,schema.columns[index]);}
-                if (fields.isEmpty() && (usesOracleSql(p.driver) || p.driver == K::Dameng || p.driver == K::Db2)) {
+                if (fields.isEmpty() && (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2)) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];
                         if (column.protectedReason.isEmpty() && column.generatedExpression.isEmpty()) {

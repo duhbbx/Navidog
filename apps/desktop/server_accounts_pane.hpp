@@ -34,6 +34,7 @@ private:
         std::optional<Catalog> catalog;
         std::optional<Details> details;
         QStringList choices;
+        navidog::AccountTablespaces tablespaces;
     };
     using Read = std::function<Result(navidog::Database &, const Profile &, const navidog::Cancellation &)>;
     using Done = std::function<void(const Result &)>;

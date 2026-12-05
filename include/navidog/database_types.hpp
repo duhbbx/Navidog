@@ -143,8 +143,11 @@ constexpr bool isManualJdbc(DatabaseKind kind) {
 constexpr bool usesJdbcDriver(DatabaseKind kind) {
     return isManualJdbc(kind) || usesJdbcCatalog(kind) || kind == DatabaseKind::Dameng || isTrinoFamily(kind) || isHiveThrift(kind) || kind == DatabaseKind::Access || kind == DatabaseKind::Neo4j;
 }
+constexpr bool usesSchemaOnlyJdbc(DatabaseKind kind) {
+    return kind == DatabaseKind::Dameng || kind == DatabaseKind::YashanDb;
+}
 constexpr bool usesSchemaAtConnection(DatabaseKind kind) {
-    return usesOracleSql(kind) || kind == DatabaseKind::Dameng || usesJdbcCatalog(kind) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind) || isCqlFamily(kind) || kind == DatabaseKind::BigQuery;
+    return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || usesJdbcCatalog(kind) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind) || isCqlFamily(kind) || kind == DatabaseKind::BigQuery;
 }
 // Version families are stable identifiers. Exact patch/build stays in serverVersion.
 enum class DatabaseVersion {

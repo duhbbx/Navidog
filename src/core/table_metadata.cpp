@@ -657,27 +657,37 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         r=q("SELECT f.name,c.name,rs.name,rt.name,rc.name,f.delete_referential_action_desc,f.update_referential_action_desc,f.is_disabled FROM sys.foreign_keys f JOIN sys.foreign_key_columns fc ON fc.constraint_object_id=f.object_id JOIN sys.columns c ON c.object_id=fc.parent_object_id AND c.column_id=fc.parent_column_id JOIN sys.tables rt ON rt.object_id=fc.referenced_object_id JOIN sys.schemas rs ON rs.schema_id=rt.schema_id JOIN sys.columns rc ON rc.object_id=fc.referenced_object_id AND rc.column_id=fc.referenced_column_id WHERE f.parent_object_id="+oid+" ORDER BY f.name,fc.constraint_column_id");QMap<QString,int> fks;for(auto row:r.rows){auto name=row[0].toString();if(!fks.contains(name)){TableObject o;o.kind=TableObjectKind::ForeignKey;o.name=o.originalName=name;o.referenceSchema=row[2].toString();o.referenceTable=row[3].toString();o.onDelete=row[5].toString().replace('_',' ');o.onUpdate=row[6].toString().replace('_',' ');o.enabled=!row[7].toBool();fks[name]=d.objects.size();d.objects<<o;}auto& o=d.objects[fks[name]];o.columns<<row[1].toString();o.referenceColumns<<row[4].toString();}
         r=q("SELECT name,definition,is_disabled FROM sys.check_constraints WHERE parent_object_id="+oid+" ORDER BY name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Check;o.name=o.originalName=row[0].toString();o.expression=row[1].toString();o.enabled=!row[2].toBool();d.objects<<o;}
         r=q("SELECT name,OBJECT_DEFINITION(object_id),is_disabled FROM sys.triggers WHERE parent_id="+oid+" ORDER BY name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.name=o.originalName=row[0].toString();o.sql=row[1].toString();o.enabled=!row[2].toBool();if(o.sql.isEmpty())fail("触发器定义不可见，请确认 VIEW DEFINITION 权限");d.objects<<o;}
-    }else if(usesOracleSql(k)){
-        auto where=" WHERE owner="+l(d.node.schema)+" AND table_name="+l(d.node.object);auto r=q("SELECT comments FROM all_tab_comments"+where);if(!r.rows.isEmpty())d.comment=r.rows[0][0].toString();r=q("SELECT column_name,comments FROM all_col_comments"+where);for(auto row:r.rows)for(auto& c:d.columns)if(c.name==row[0].toString())c.comment=row[1].toString();r = q((k == K::OceanBaseOracle ? "SELECT tablespace_name,partitioned FROM all_tables" :
+    }else if(usesOracleSql(k) || k==K::YashanDb){
+        const bool yashan = k == K::YashanDb;
+        auto where=" WHERE owner="+l(d.node.schema)+" AND table_name="+l(d.node.object);auto r=q("SELECT comments FROM all_tab_comments"+where);if(!r.rows.isEmpty())d.comment=r.rows[0][0].toString();r=q("SELECT column_name,comments FROM all_col_comments"+where);for(auto row:r.rows)for(auto& c:d.columns)if(c.name==row[0].toString())c.comment=row[1].toString();r = q((yashan ? "SELECT tablespace_name,partitioned,table_type FROM all_tables" :
+            k == K::OceanBaseOracle ? "SELECT tablespace_name,partitioned FROM all_tables" :
             "SELECT tablespace_name FROM all_tables") + where);
         if (!r.rows.isEmpty()) {
             d.tablespace = r.rows[0][0].toString();
-            if (k == K::OceanBaseOracle) d.node.tableProperties["partitionedTable"] = r.rows[0].value(1) == "YES";
+            if (k == K::OceanBaseOracle || yashan)
+                d.node.tableProperties["partitionedTable"] = QStringList{"YES","Y"}.contains(r.rows[0].value(1).toString());
+            if (yashan) {
+                d.engine = r.rows[0].value(2).toString();
+                if (d.engine == "HEAP" || d.engine == "LSC")
+                    d.rawSql = q("SELECT SYS.DBMS_METADATA.GET_DDL('TABLE'," + l(d.node.object) + "," +
+                        l(d.node.schema) + ") FROM dual").rows.value(0).value(0).toString().trimmed();
+            }
         }
-        r=q("SELECT c.constraint_name,c.constraint_type,c.search_condition,c.status,c.deferrable,c.deferred,c.validated FROM all_constraints c WHERE c.owner="+l(d.node.schema)+" AND c.table_name="+l(d.node.object)+" ORDER BY c.constraint_name");for(auto row:r.rows){auto type=row[1].toString();if(type=="P"){d.primaryKeyName=row[0].toString();continue;}if(type!="U" && type!="R" && type!="C")continue;TableObject o;o.name=o.originalName=row[0].toString();o.enabled=row[3].toString()=="ENABLED";o.deferrable=row[4].toString()=="DEFERRABLE";o.initiallyDeferred=row[5].toString()=="DEFERRED";
-            if(type=="C"){o.kind=TableObjectKind::Check;o.expression=row[2].toString();if(o.name.startsWith("SYS_C") && o.expression.contains(QRegularExpression("^\"[^\"]+\" IS NOT NULL$",QRegularExpression::CaseInsensitiveOption)))continue;if(o.expression.isEmpty())o.protectedReason="检查约束定义不可见，请使用 SQL 修改";}
-            else {auto fields=q("SELECT column_name FROM all_cons_columns WHERE owner="+l(d.node.schema)+" AND constraint_name="+l(o.name)+" ORDER BY position");for(auto f:fields.rows)o.columns<<f[0].toString();if(type=="U"){o.kind=TableObjectKind::Index;o.unique=o.constraint=true;o.expression=formatIdentifierList(o.columns,k);}else{o.kind=TableObjectKind::ForeignKey;auto refs=q("SELECT r.owner,r.table_name,rc.column_name,c.delete_rule FROM all_constraints c JOIN all_constraints r ON r.owner=c.r_owner AND r.constraint_name=c.r_constraint_name JOIN all_cons_columns rc ON rc.owner=r.owner AND rc.constraint_name=r.constraint_name WHERE c.owner="+l(d.node.schema)+" AND c.constraint_name="+l(o.name)+" ORDER BY rc.position");for(auto f:refs.rows){o.referenceSchema=f[0].toString();o.referenceTable=f[1].toString();o.referenceColumns<<f[2].toString();o.onDelete=f[3].toString();
+        r=q("SELECT c.constraint_name,c.constraint_type,c.search_condition,c.status,c.deferrable,c.deferred,c.validated"+QString(yashan?",c.generated":"")+" FROM all_constraints c WHERE c.owner="+l(d.node.schema)+" AND c.table_name="+l(d.node.object)+" ORDER BY c.constraint_name");for(auto row:r.rows){auto type=row[1].toString();if(type=="P"){d.primaryKeyName=row[0].toString();continue;}if(type!="U" && type!="R" && type!="C")continue;TableObject o;o.name=o.originalName=row[0].toString();o.enabled=row[3].toString()=="ENABLED";o.deferrable=row[4].toString()=="DEFERRABLE";o.initiallyDeferred=row[5].toString()=="DEFERRED";
+            if(type=="C"){o.kind=TableObjectKind::Check;o.expression=row[2].toString();if((o.name.startsWith("SYS_C") || (yashan && row[7].toString()=="GENERATED NAME")) && o.expression.contains(QRegularExpression("^\"[^\"]+\" IS NOT NULL$",QRegularExpression::CaseInsensitiveOption)))continue;if(o.expression.isEmpty())o.protectedReason="检查约束定义不可见，请使用 SQL 修改";}
+            else {auto fields=q("SELECT column_name FROM all_cons_columns WHERE owner="+l(d.node.schema)+" AND constraint_name="+l(o.name)+" ORDER BY position");for(auto f:fields.rows)o.columns<<f[0].toString();if(type=="U"){o.kind=TableObjectKind::Index;o.unique=o.constraint=true;o.expression=formatIdentifierList(o.columns,k);}else{o.kind=TableObjectKind::ForeignKey;auto refs=q("SELECT r.owner,r.table_name,rc.column_name,c.delete_rule"+QString(yashan?",c.update_rule":"")+" FROM all_constraints c JOIN all_constraints r ON r.owner=c.r_owner AND r.constraint_name=c.r_constraint_name JOIN all_cons_columns rc ON rc.owner=r.owner AND rc.constraint_name=r.constraint_name WHERE c.owner="+l(d.node.schema)+" AND c.constraint_name="+l(o.name)+" ORDER BY rc.position");for(auto f:refs.rows){o.referenceSchema=f[0].toString();o.referenceTable=f[1].toString();o.referenceColumns<<f[2].toString();o.onDelete=f[3].toString();
                     if(o.onDelete=="")o.onDelete="NO ACTION";
+                    if(yashan && !f[4].toString().isEmpty()) o.onUpdate=f[4].toString();
                 }
                 if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())
                     o.protectedReason="外键目标不可见，请使用 SQL 修改";
             }
             if(o.columns.isEmpty())o.protectedReason="约束字段不可见，请使用 SQL 修改";
         }
-        if (k==K::OceanBaseOracle && o.enabled && row[6].toString()=="NOT VALIDATED")
-            o.protectedReason="请通过 SQL 修改尚未验证的 OceanBase 约束";
+        if ((k==K::OceanBaseOracle || yashan) && o.enabled && row[6].toString()=="NOT VALIDATED")
+            o.protectedReason="请通过 SQL 修改尚未验证的约束";
         d.objects<<o;}
-        if (k==K::OceanBaseOracle) {
+        if (k==K::OceanBaseOracle || yashan) {
             r=q("SELECT i.owner,i.index_name,i.uniqueness,i.index_type,c.column_name,c.descend,"
                 "i.partitioned,i.visibility,i.status,i.tablespace_name "
                 "FROM all_indexes i LEFT JOIN all_ind_columns c ON c.index_owner=i.owner AND "
@@ -697,8 +707,8 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                     object.method=row[3].toString();
                     object.tablespace=row.value(9).toString();
                     if (owner!=d.node.schema || (object.method!="NORMAL" && !object.method.isEmpty()) ||
-                        row[6].toString()=="YES" || row[7].toString()=="INVISIBLE" || row[8].toString()=="UNUSABLE")
-                        object.protectedReason="请通过 SQL 修改特殊、不可用或跨 Schema 的 OceanBase 索引";
+                        QStringList{"YES","Y"}.contains(row[6].toString()) || row[7].toString()=="INVISIBLE" || row[8].toString()=="UNUSABLE")
+                        object.protectedReason="请通过 SQL 修改特殊、不可用或跨 Schema 的索引";
                     indexes[key]=d.objects.size();
                     d.objects << object;
                 }

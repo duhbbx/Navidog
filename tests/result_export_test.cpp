@@ -1,7 +1,7 @@
 #include "navidog/result_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/dameng_schema_export.hpp"
-#include "navidog/dameng_routine_call.hpp"
+#include "navidog/jdbc_routine_call.hpp"
 #include "navidog/server_accounts.hpp"
 #include "navidog/table_actions.hpp"
 #include "navidog/database_tools.hpp"
@@ -364,8 +364,8 @@ private slots:
         optional.name="P_LABEL"; optional.detail="IN VARCHAR(50)";
         optional.tableProperties["defaulted"]=true;
         source.parameters={input,output,optional,returned};
-        const auto call = damengRoutineCall(source,{{0,{DamengArgumentMode::Value,"9007199254740993"}},
-            {2,{DamengArgumentMode::Default,{}}}});
+        const auto call = jdbcRoutineCall(DatabaseKind::Dameng,source,{{0,{JdbcRoutineArgumentMode::Value,"9007199254740993"}},
+            {2,{JdbcRoutineArgumentMode::Default,{}}}});
         QCOMPARE(call.sql,QString("{? = call \"APP\".\"API\".\"LOOKUP\"(?, ?)}"));
         QCOMPARE(call.parameters.size(),3);
         QVERIFY(call.parameters[0].output);
@@ -373,6 +373,76 @@ private slots:
         QCOMPARE(call.parameters[2].type,2012);
         QVERIFY(call.parameters[2].output);
         QVERIFY(!call.parameters[2].input);
+    }
+    void yashanBindsAndExportsExactValuesAndPlansNativeCalls() {
+        const auto kind = DatabaseKind::YashanDb;
+        const QString number = "90071992547409930.012345";
+        TableColumn field;
+        field.type = "NUMBER(38,6)";
+        QVector<QVariant> bindings;
+        QCOMPARE(bindDataColumn(bindings, number, kind, field), QString("?"));
+        QCOMPARE(bindings.front().value<OracleInput>().bytes, number.toUtf8());
+        QueryResult values;
+        values.columns = {"amount","payload"};
+        values.columnTypes = {"NUMBER","BLOB"};
+        values.rows = {{number, QByteArray::fromHex("1234")}};
+        QVERIFY(exportResult(values,ResultExportFormat::Sql,kind,"APP.DATA").contains("TO_BLOB(HEXTORAW('1234'))"));
+        QCOMPARE(filterCachedResult(values,kind,"amount > 5",cancellation()),(QVector<int>{0}));
+
+        SourceDefinition source;
+        source.exists = true;
+        source.node.kind = "function";
+        source.node.schema = "App";
+        source.node.object = "Price";
+        CatalogNode result, input, output;
+        result.name = "RETURN";
+        result.detail = "RETURN NUMBER";
+        input.name = "VAL";
+        input.detail = "IN NUMBER";
+        input.tableProperties["defaulted"] = true;
+        output.name = "LABEL";
+        output.detail = "OUT VARCHAR(24)";
+        source.parameters = {result,input,output};
+        const auto call = jdbcRoutineCall(kind,source,{{1,{JdbcRoutineArgumentMode::Default,{}}}});
+        QCOMPARE(call.sql,QString("BEGIN ? := \"App\".\"Price\"(\"LABEL\" => ?); END;"));
+        QCOMPARE(call.parameters.size(),2);
+        QVERIFY(call.parameters[0].output);
+        QVERIFY(call.parameters[1].output);
+        const auto invocation = jdbcDebugCallSql(kind,source,{{1,"DEFAULT"}});
+        QVERIFY(invocation.contains("navidog_debug_return := \"App\".\"Price\"(\"LABEL\" => navidog_debug_arg_3);"));
+    }
+    void yashanStorageAndAccountPlansUseNativeClauses() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::YashanDb;
+        CatalogNode folder;
+        folder.kind = "tablespaces";
+        TablespaceRequest request;
+        request.name = "TempApp";
+        request.temporary = true;
+        request.location = "/db/temp/app.tmp";
+        QCOMPARE(tablespaceSql(profile,folder,request),
+                 QString("CREATE TEMPORARY TABLESPACE \"TempApp\" TEMPFILE '/db/temp/app.tmp' SIZE 64M"));
+        CatalogNode space;
+        space.kind = "tablespace";
+        space.object = "AppData";
+        space.detail = "PERMANENT";
+        space.tableProperties["status"] = "ONLINE";
+        request.action = TablespaceAction::Shrink;
+        request.sizeMiB = 128;
+        QCOMPARE(tablespaceSql(profile,space,request),
+                 QString("ALTER TABLESPACE \"AppData\" SHRINK SPACE KEEP 128M"));
+        QVERIFY(!tablespaceActions(profile,space).contains(TablespaceAction::SetDatabaseDefault));
+        QVERIFY(!tablespaceActions(profile,space).contains(TablespaceAction::ReadOnly));
+
+        ServerAccountChange user;
+        user.principal.name = "AppUser";
+        user.password = "secret_password";
+        user.defaultTablespace = "AppData";
+        user.temporaryTablespace = "TempApp";
+        user.tablespaceQuotaMiB = -1;
+        const auto preview = previewServerAccountChange(profile,user);
+        QVERIFY(preview.endsWith("DEFAULT TABLESPACE \"AppData\" TEMPORARY TABLESPACE \"TempApp\" QUOTA UNLIMITED ON \"AppData\""));
+        QVERIFY(!preview.contains(user.password));
     }
     void oracleCachedRowsPreserveTypesAndLargeObjects() {
         QueryResult result;

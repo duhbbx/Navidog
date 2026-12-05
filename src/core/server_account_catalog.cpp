@@ -72,9 +72,16 @@ void catalogPg(Database &db, const ConnectionProfile &p, const Cancellation &can
     }
 }
 
-void catalogOracle(Database &db, const Cancellation &cancel, ServerAccountCatalog &out) {
+void catalogOracle(Database &db, const ConnectionProfile& profile, const Cancellation &cancel, ServerAccountCatalog &out) {
+    const bool yashan = profile.driver == DatabaseKind::YashanDb;
     readSection(out.notice, cancel, "用户目录", [&] {
         try {
+            if (yashan) {
+                appendPrincipals(out, read(db, "SELECT username,account_status,CASE WHEN database_maintained='Y' OR "
+                    "username=SYS_CONTEXT('USERENV','SESSION_USER') THEN 1 ELSE 0 END FROM SYS.DBA_USERS "
+                    "ORDER BY username FETCH FIRST 5001 ROWS ONLY", cancel), P::User);
+                return;
+            }
             appendPrincipals(out, read(db, "SELECT username,account_status,CASE WHEN username IN "
                 "('SYS','SYSTEM') OR username=USER THEN 1 ELSE 0 END "
                 "FROM (SELECT username,account_status FROM dba_users ORDER BY username) WHERE ROWNUM<=5001", cancel), P::User);
@@ -87,11 +94,17 @@ void catalogOracle(Database &db, const Cancellation &cancel, ServerAccountCatalo
     });
     readSection(out.notice, cancel, "角色目录", [&] {
         try {
+            if (yashan) {
+                appendPrincipals(out, read(db, "SELECT role,type,CASE WHEN sys_maintained='YES' THEN 1 ELSE 0 END "
+                    "FROM SYS.DBA_ROLES ORDER BY role FETCH FIRST 5001 ROWS ONLY", cancel), P::Role);
+                return;
+            }
             appendPrincipals(out, read(db, "SELECT role,authentication_type,0 FROM "
                 "(SELECT role,authentication_type FROM dba_roles ORDER BY role) WHERE ROWNUM<=5001", cancel), P::Role);
         } catch (const std::exception &) {
             if (cancel->load()) throw;
-            appendPrincipals(out, read(db, "SELECT granted_role,admin_option,0 FROM user_role_privs "
+            appendPrincipals(out, read(db, QString(yashan ? "SELECT granted_role,admin_option,1 FROM user_role_privs " :
+                "SELECT granted_role,admin_option,0 FROM user_role_privs ") +
                 "WHERE ROWNUM<=5001 ORDER BY granted_role", cancel), P::Role);
             if (!out.notice.isEmpty()) out.notice += "\n";
             out.notice += "角色列表仅显示当前用户获得的角色。";
@@ -262,30 +275,33 @@ void detailsSqlServerInstance(Database &db, const QString &key, P kind, const Ca
     });
 }
 
-void detailsOracle(Database &db, const QString &name, P kind, const Cancellation &cancel, ServerAccountDetails &details) {
+void detailsOracle(Database &db, const QString &name, P kind, const Cancellation &cancel,
+                   ServerAccountDetails &details, bool yashan) {
+    const QString option = yashan ? "'Y'" : "'YES'";
+    const QString owner = yashan ? "owner" : "table_schema";
     if (kind==P::Role)
         readSection(details.notice,cancel,"角色成员列表",[&] {
-            appendRows(details,read(db,"SELECT grantee,CASE WHEN admin_option='YES' THEN 'ADMIN OPTION' END "
+            appendRows(details,read(db,"SELECT grantee,CASE WHEN admin_option=" + option + " THEN 'ADMIN OPTION' END "
                 "FROM dba_role_privs WHERE granted_role="+name+" AND ROWNUM<=5001 ORDER BY grantee",cancel),"成员");
         });
     readSection(details.notice, cancel, "角色成员", [&] {
         try {
-            appendRows(details, read(db, "SELECT granted_role,CASE WHEN admin_option='YES' THEN 'ADMIN OPTION' END "
+            appendRows(details, read(db, "SELECT granted_role,CASE WHEN admin_option=" + option + " THEN 'ADMIN OPTION' END "
                 "FROM dba_role_privs WHERE grantee=" + name + " AND ROWNUM<=5001 ORDER BY granted_role", cancel), "角色");
         } catch (const std::exception &) {
             if (cancel->load()) throw;
-            appendRows(details, read(db, "SELECT granted_role,CASE WHEN admin_option='YES' THEN 'ADMIN OPTION' END "
+            appendRows(details, read(db, "SELECT granted_role,CASE WHEN admin_option=" + option + " THEN 'ADMIN OPTION' END "
                 "FROM user_role_privs WHERE username=" + name + " AND ROWNUM<=5001 ORDER BY granted_role", cancel), "角色");
             details.notice += "角色成员使用 USER_ROLE_PRIVS 的可见范围。";
         }
     });
     readSection(details.notice, cancel, "系统权限", [&] {
         try {
-            appendRows(details, read(db, "SELECT privilege,CASE WHEN admin_option='YES' THEN 'ADMIN OPTION' END "
+            appendRows(details, read(db, "SELECT privilege,CASE WHEN admin_option=" + option + " THEN 'ADMIN OPTION' END "
                 "FROM dba_sys_privs WHERE grantee=" + name + " AND ROWNUM<=5001 ORDER BY privilege", cancel), "系统");
         } catch (const std::exception &) {
             if (cancel->load()) throw;
-            appendRows(details, read(db, "SELECT privilege,CASE WHEN admin_option='YES' THEN 'ADMIN OPTION' END "
+            appendRows(details, read(db, "SELECT privilege,CASE WHEN admin_option=" + option + " THEN 'ADMIN OPTION' END "
                 "FROM user_sys_privs WHERE username=" + name + " AND ROWNUM<=5001 ORDER BY privilege", cancel), "系统");
             if (!details.notice.isEmpty()) details.notice += "\n";
             details.notice += "系统权限使用 USER_SYS_PRIVS 的可见范围。";
@@ -293,12 +309,12 @@ void detailsOracle(Database &db, const QString &name, P kind, const Cancellation
     });
     readSection(details.notice, cancel, "对象权限", [&] {
         try {
-            appendRows(details, read(db, "SELECT owner,table_name,privilege,CASE WHEN grantable='YES' THEN 'GRANT OPTION' END,grantor "
+            appendRows(details, read(db, "SELECT owner,table_name,privilege,CASE WHEN grantable=" + option + " THEN 'GRANT OPTION' END,grantor "
                 "FROM dba_tab_privs WHERE grantee=" + name + " AND ROWNUM<=5001 ORDER BY owner,table_name,privilege", cancel), "对象");
         } catch (const std::exception &) {
             if (cancel->load()) throw;
-            appendRows(details, read(db, "SELECT table_schema,table_name,privilege,CASE WHEN grantable='YES' THEN 'GRANT OPTION' END,grantor "
-                "FROM all_tab_privs WHERE grantee=" + name + " AND ROWNUM<=5001 ORDER BY table_schema,table_name,privilege", cancel), "对象");
+            appendRows(details, read(db, "SELECT " + owner + ",table_name,privilege,CASE WHEN grantable=" + option + " THEN 'GRANT OPTION' END,grantor "
+                "FROM all_tab_privs WHERE grantee=" + name + " AND ROWNUM<=5001 ORDER BY " + owner + ",table_name,privilege", cancel), "对象");
             if (!details.notice.isEmpty()) details.notice += "\n";
             details.notice += "对象权限使用 ALL_TAB_PRIVS 的可见范围。";
         }
@@ -360,7 +376,7 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
-    case E::Oracle: catalogOracle(db,cancel,out); break;
+    case E::Oracle: catalogOracle(db,p,cancel,out); break;
     case E::MySql: case E::Doris: case E::StarRocks: catalogMySql(db,p,cancel,out); break;
     case E::SqlServer:
         for (const auto &row : read(db, "SELECT TOP 5001 name,type,authentication_type_desc,CASE WHEN "
@@ -457,7 +473,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
     case E::SqlServer: detailsSqlServer(db,key,principal.kind,cancel,details); break;
     case E::SqlServerInstance: detailsSqlServerInstance(db,key,principal.kind,cancel,details); break;
-    case E::Oracle: detailsOracle(db,key,principal.kind,cancel,details); break;
+    case E::Oracle: detailsOracle(db,key,principal.kind,cancel,details,p.driver==DatabaseKind::YashanDb); break;
     case E::Db2: detailsDb2(db,key,principal.kind,cancel,details); break;
     case E::Cassandra:
         readSection(details.notice, cancel, "角色", [&] {
@@ -580,7 +596,8 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
     const auto key=engine==E::Postgres || engine==E::Cockroach ? pgLiteral(schema) : literal(schema);
     if (engine==E::Oracle) {
         const QString types=scope==S::Relation ? "'TABLE','VIEW','MATERIALIZED VIEW'" :
-                            scope==S::Sequence ? "'SEQUENCE'" : "'PROCEDURE','FUNCTION','PACKAGE'";
+                            scope==S::Sequence ? "'SEQUENCE'" : p.driver == DatabaseKind::YashanDb ? "'PROCEDURE','UDF','PACKAGE'"
+                            : "'PROCEDURE','FUNCTION','PACKAGE'";
         return firstColumn(read(db,"SELECT DISTINCT object_name FROM all_objects WHERE owner="+key+
             " AND object_type IN ("+types+") AND ROWNUM<=5001 ORDER BY object_name",cancel));
     }

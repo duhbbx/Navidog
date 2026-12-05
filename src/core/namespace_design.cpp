@@ -156,6 +156,8 @@ bool protectedSchema(DatabaseKind kind, const QString& name) {
     if (kind == DatabaseKind::H2) return upper == "INFORMATION_SCHEMA" || upper == "PUBLIC";
     if (kind == DatabaseKind::DuckDb)
         return upper == "MAIN" || upper == "INFORMATION_SCHEMA" || upper == "PG_CATALOG";
+    if (kind == DatabaseKind::YashanDb)
+        return QStringList{"SYS", "SYSSSO", "SYSAUDITOR", "PUBLIC"}.contains(upper);
     if (kind == DatabaseKind::Dameng)
         return QStringList{"SYS", "SYSDBA", "SYSSSO", "SYSAUDITOR", "SYSDBO", "CTISYS", "SYSGEO", "SYSJOB", "SYSBM", "SYSMAIL"}.contains(upper);
     return false;

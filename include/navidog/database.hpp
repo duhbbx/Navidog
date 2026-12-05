@@ -28,6 +28,21 @@ struct JdbcCallParameter {
     QVariant value;
 };
 
+enum class JdbcDebugAction : quint8 { Inspect, Start, Refresh, Continue, StepInto, StepOver, StepOut, Stop };
+struct JdbcDebugRequest {
+    JdbcDebugAction action = JdbcDebugAction::Inspect;
+    QString invocation;
+    qint64 objectId = 0;
+    int subprogramId = 0, version = 0;
+    QVector<int> lines;
+};
+struct JdbcDebugState {
+    bool active = false;
+    qint64 objectId = 0;
+    int subprogramId = 0, line = 0;
+    QVector<QVector<QVariant>> frames, variables;
+};
+
 struct CqlPage {
     QueryResult result;
     QByteArray nextState;
@@ -47,6 +62,9 @@ public:
     virtual QueryResult executeJdbcCall(const QString&, const QVector<JdbcCallParameter>&, QueryLimits,
                                         const Cancellation&) {
         throw std::runtime_error("此驱动没有 JDBC 例程调用接口");
+    }
+    virtual JdbcDebugState jdbcDebug(const JdbcDebugRequest&, const Cancellation&) {
+        throw std::runtime_error("此驱动没有 JDBC 调试接口");
     }
     virtual QueryResult readPreparedPlan(const QString&, QueryLimits, const Cancellation&) {
         throw std::runtime_error("此驱动未提供预编译执行计划");

@@ -1,0 +1,20 @@
+#pragma once
+
+#include "source_design.hpp"
+
+namespace navidog {
+enum class JdbcRoutineArgumentMode { Value, Null, Default };
+struct JdbcRoutineArgument {
+    JdbcRoutineArgumentMode mode = JdbcRoutineArgumentMode::Null;
+    QString text;
+};
+struct JdbcRoutineCall {
+    QString sql;
+    QVector<JdbcCallParameter> parameters;
+};
+bool jdbcRoutineInput(const CatalogNode&);
+QString jdbcDebugCallSql(DatabaseKind, const SourceDefinition&, const QHash<int,QString>&);
+JdbcRoutineCall jdbcRoutineCall(DatabaseKind, const SourceDefinition&, const QHash<int,JdbcRoutineArgument>&);
+QueryResult executeJdbcRoutine(const ConnectionProfile&, const SourceDefinition&,
+                                 const QHash<int,JdbcRoutineArgument>&, const Cancellation&);
+}
