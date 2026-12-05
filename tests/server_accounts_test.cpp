@@ -16,9 +16,9 @@ class ServerAccountsTest final : public QObject {
 private slots:
     void everyDriverHasExplicitPolicy() {
         for (const auto &driver : driverRegistry())
-            if (driver.id != K::Firebird && driver.id != K::RabbitMq && !isEtcd(driver.id) && !isTrinoFamily(driver.id) && !isHiveThrift(driver.id) && !isInterSystems(driver.id) && !isSpanner(driver.id) && driver.id != K::BigQuery && !isCqlFamily(driver.id) && driver.id!=DatabaseKind::IoTDb && !isGraphDatabase(driver.id) && !isHttpMetadataService(driver.id) && driver.id!=K::Mqtt && driver.id!=K::Nats && driver.id!=K::DocumentDb && driver.id!=K::Ssh && !isManualJdbc(driver.id) && !nativeWireProfile(driver.id) && driver.id != K::Databend && driver.id != K::Kafka && driver.id != K::RocketMq && driver.id != K::ZooKeeper && driver.id != K::CnosDb && driver.id != K::Access && driver.id != K::Tdengine && driver.id != K::Ignite2 && driver.id != K::Ignite3)
+            if (driver.id != K::RabbitMq && !isEtcd(driver.id) && !isTrinoFamily(driver.id) && !isHiveThrift(driver.id) && !isInterSystems(driver.id) && !isSpanner(driver.id) && driver.id != K::BigQuery && !isCqlFamily(driver.id) && driver.id!=DatabaseKind::IoTDb && !isGraphDatabase(driver.id) && !isHttpMetadataService(driver.id) && driver.id!=K::Mqtt && driver.id!=K::Nats && driver.id!=K::DocumentDb && driver.id!=K::Ssh && !isManualJdbc(driver.id) && !nativeWireProfile(driver.id) && driver.id != K::Databend && driver.id != K::Kafka && driver.id != K::RocketMq && driver.id != K::ZooKeeper && driver.id != K::CnosDb && driver.id != K::Access && driver.id != K::Tdengine && driver.id != K::Ignite2 && driver.id != K::Ignite3)
                 QVERIFY2(accountEngine(driver.id)!=E::None,qPrintable(driver.name));
-        QCOMPARE(accountEngine(K::Firebird), E::None);
+        QCOMPARE(accountEngine(K::Firebird), E::Firebird);
         QCOMPARE(accountEngine(K::RabbitMq), E::None);
         QCOMPARE(accountEngine(K::Nats), E::None);
         QCOMPARE(accountEngine(K::Ssh), E::None);
