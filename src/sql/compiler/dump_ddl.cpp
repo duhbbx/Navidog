@@ -71,6 +71,10 @@ public:
         key("mysqlExpressionKey");
         value(true);
       }
+      if (part.mysqlNdbIgnoredPrefix) {
+        key("mysqlNdbIgnoredPrefix");
+        out << part.mysqlNdbIgnoredPrefix;
+      }
       out << '}';
     }
     out << "]}";
@@ -705,6 +709,15 @@ public:
     out << col.generated;
     key("identity");
     out << int(col.identity);
+    if (col.mysqlNdbBlob) {
+      const auto &blob = *col.mysqlNdbBlob;
+      key("mysqlNdbBlob");
+      out << "{\"range\":";
+      range(blob.origin);
+      if (blob.inlineBytes) { key("inlineBytes"); out << *blob.inlineBytes; }
+      if (blob.maximumPartSize) { key("maximumPartSize"); value(*blob.maximumPartSize); }
+      out << '}';
+    }
     if (col.ksqlColumn && col.ksqlColumn->role != KsqlColumnRole::Value) {
       const auto &column = *col.ksqlColumn;
       constexpr const char *roles[]{"value", "key", "primary-key", "header", "headers"};
@@ -1277,6 +1290,10 @@ public:
         key("mysqlExpressionKey");
         value(true);
       }
+      if (k.mysqlNdbIgnoredPrefix) {
+        key("mysqlNdbIgnoredPrefix");
+        out << k.mysqlNdbIgnoredPrefix;
+      }
       if (k.yugabyteOrder != YugabyteIndexOrder::Implicit) {
         key("yugabyteOrder");
         value(std::string(k.yugabyteOrder == YugabyteIndexOrder::Hash ? "HASH" :
@@ -1805,6 +1822,23 @@ public:
     }
     key("tableComment");
     value(d.tableComment);
+    if (d.mysqlNdbTable) {
+      const auto &ndb = *d.mysqlNdbTable;
+      key("mysqlNdbTable");
+      out << "{\"range\":";
+      range(ndb.origin);
+      if (ndb.deprecatedPartitioning) { key("deprecatedPartitioning"); value(true); }
+      if (ndb.noLogging) { key("noLogging"); value(*ndb.noLogging); }
+      if (ndb.readBackup) { key("readBackup"); value(*ndb.readBackup); }
+      if (ndb.fullyReplicated) { key("fullyReplicated"); value(*ndb.fullyReplicated); }
+      if (ndb.partitionBalance) {
+        constexpr const char *schemes[]{"FOR_RP_BY_NODE", "FOR_RA_BY_NODE", "FOR_RP_BY_LDM", "FOR_RA_BY_LDM",
+                                        "FOR_RA_BY_LDM_X_2", "FOR_RA_BY_LDM_X_3", "FOR_RA_BY_LDM_X_4"};
+        key("partitionBalance");
+        value(std::string(schemes[static_cast<std::size_t>(*ndb.partitionBalance)]));
+      }
+      out << '}';
+    }
     if (d.damengAutoIncrementStart) {
       key("damengAutoIncrementStart");
       out << *d.damengAutoIncrementStart;

@@ -320,6 +320,8 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.collation = qualified(col.collation);
     out.characterSet = qualified(col.characterSet);
     out.comment = col.comment;
+    out.commentOrigin = col.commentOrigin;
+    out.mysqlNdbBlob = col.mysqlNdbBlob;
     out.postgresForeignOptions = col.postgresForeignOptions;
     for (const auto &k : col.constraints)
       out.constraints.push_back(constraint(k));
@@ -870,6 +872,8 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.duckDbMacro = std::move(macro);
   }
   out.tableComment = in.tableComment;
+  out.tableCommentOrigin = in.tableCommentOrigin;
+  out.mysqlNdbTable = in.mysqlNdbTable;
   if (in.trino) {
     using TrinoDdl = BasicTrinoDdl<std::string, std::vector<std::string>>;
     auto native = std::make_shared<TrinoDdl>();

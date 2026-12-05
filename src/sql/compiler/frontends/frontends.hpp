@@ -40,6 +40,13 @@ private:
   QualifiedName vSchemaObject();
   void vindexOptions(VitessVSchemaSyntax &);
 };
+class MySqlNdbParser final : public MySQLParser {
+public:
+  using MySQLParser::MySQLParser;
+
+private:
+  void finishDialectStatement(Statement &) override;
+};
 class GoldenDbParser final : public MySQLParser {
 public:
   using MySQLParser::MySQLParser;

@@ -12,6 +12,7 @@
 #include "mariadb_sequences.hpp"
 #include "parser.hpp"
 #include "mysql_online_ddl.hpp"
+#include "mysql_ndb.hpp"
 #include "mysql_signal.hpp"
 #include "mysql_privileges.hpp"
 #include "oracle_grouping.hpp"
@@ -10843,6 +10844,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       validateKsqlDb(c, root, script);
     if (c.options.extension == SqlExtension::AlloyDb && c.diagnostics.size() == errors)
       validateAlloyDbIndex(c, c.model.queries.at(root - 1));
+    if (c.options.extension == SqlExtension::MySqlNdb && c.diagnostics.size() == errors)
+      validateMySqlNdbDdl(c, c.model.queries.at(root - 1), script);
     if (c.dialect == Dialect::Netezza && c.diagnostics.size() == errors)
       validateNetezza(c, c.model.at(root - 1), script);
     if (isTimesTenFamily(c.options.extension) && c.diagnostics.size() == errors)

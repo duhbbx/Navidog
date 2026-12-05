@@ -935,6 +935,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
                 context_.dialect == Dialect::Databend) && eat("COMMENT")) {
       if (current().kind != TokenKind::String)
         fail("column COMMENT requires a string literal");
+      col.commentOrigin = current().range;
       col.comment = take().value;
     } else if (customColumnOption(col)) {
       // The dialect stored the option on the column definition.
@@ -1290,6 +1291,7 @@ void Parser::tableOptions(DdlSyntax &d) {
       eat("=");
       if (current().kind != TokenKind::String)
         fail("table COMMENT requires a string literal");
+      d.tableCommentOrigin = current().range;
       d.tableComment = take().value;
     } else if ((g.oracle || g.postgres) && eat("TABLESPACE")) {
       auto n = namePart();

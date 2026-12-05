@@ -142,7 +142,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, EdbAdvancedServer, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, EdbAdvancedServer, MySqlNdb, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -163,6 +163,7 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::AuroraDsql:
   case SqlExtension::EdbAdvancedServer:
   case SqlExtension::GreatSql:
+  case SqlExtension::MySqlNdb:
   case SqlExtension::Vitess:
   case SqlExtension::PolarDbMySql:
   case SqlExtension::TimescaleDb:
@@ -235,7 +236,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Vitess || isDb2ForI(profile.extension) ||
          profile.extension == SqlExtension::Db2ForZos ||
          profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::FabricWarehouse ||
-         profile.extension == SqlExtension::EdbAdvancedServer ||
+         profile.extension == SqlExtension::EdbAdvancedServer || profile.extension == SqlExtension::MySqlNdb ||
          profile.dialect == Dialect::CouchbaseSql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
@@ -3071,6 +3072,21 @@ struct AuroraDsqlColumnStorage {
   SourceRange origin;
 };
 
+enum class MySqlNdbPartitionBalance {
+  PrimaryByNode, AnyByNode, PrimaryByLdm, AnyByLdm, AnyByLdm2, AnyByLdm3, AnyByLdm4
+};
+struct MySqlNdbTableOptions {
+  std::optional<bool> noLogging, readBackup, fullyReplicated;
+  std::optional<MySqlNdbPartitionBalance> partitionBalance;
+  SourceRange origin;
+  bool deprecatedPartitioning = false;
+};
+struct MySqlNdbBlobOptions {
+  std::optional<std::uint32_t> inlineBytes; // Zero selects the column type's native default.
+  std::optional<bool> maximumPartSize;
+  SourceRange origin;
+};
+
 struct Db2iPhysicalName {
   std::string name;
   SourceRange origin;
@@ -3115,12 +3131,15 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<MppColumnEncoding> mppEncoding;
   std::optional<FireboltColumnCompression> fireboltCompression;
   bool cqlStatic = false;
+  SourceRange commentOrigin;
+  std::shared_ptr<const MySqlNdbBlobOptions> mysqlNdbBlob;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
   bool descending = false;
   std::string nulls;
   bool mysqlExpressionKey = false;
+  ExprId mysqlNdbIgnoredPrefix = 0;
 };
 enum class TableIndexMethod { Default, Btree, Hash };
 enum class MySqlIndexKind { FullText, Spatial };
@@ -4841,6 +4860,8 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;
   std::shared_ptr<const BasicDuckDbMacro<Name, Qualified>> duckDbMacro;
   std::optional<std::string> tableComment;
+  SourceRange tableCommentOrigin;
+  std::shared_ptr<const MySqlNdbTableOptions> mysqlNdbTable;
   std::optional<std::uint64_t> damengAutoIncrementStart = {};
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;

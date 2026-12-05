@@ -111,6 +111,8 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"db2-for-i-system", {Dialect::Db2, SqlExtension::Db2ForISystem}, makeParser<Db2iParser>},
     {"vitess", {Dialect::MySQL, SqlExtension::Vitess}, makeParser<VitessParser>},
     {"vtgate", {Dialect::MySQL, SqlExtension::Vitess}, makeParser<VitessParser>},
+    {"mysql-ndb", {Dialect::MySQL, SqlExtension::MySqlNdb}, makeParser<MySqlNdbParser>},
+    {"ndbcluster", {Dialect::MySQL, SqlExtension::MySqlNdb}, makeParser<MySqlNdbParser>},
     {"dolt", {Dialect::MySQL, SqlExtension::Dolt}, makeParser<DoltParser>},
     {"timescaledb", {Dialect::PostgreSQL, SqlExtension::TimescaleDb}, makeParser<TimescaleDbParser>},
     {"turso", {Dialect::SQLite, SqlExtension::Turso}, nullptr},

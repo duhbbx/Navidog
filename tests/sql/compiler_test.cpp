@@ -2434,6 +2434,44 @@ void edbHierarchicalQueryModel() {
   CHECK(ordinaryLevel.kind == ExprKind::Name && ordinaryLevel.binding && ordinaryLevel.binding->column == 2);
   CHECK(!compile(dialect, sql, {}, &catalog)->ok());
 }
+void mysqlNdbStorageModel() {
+  constexpr auto dialect = Dialect::MySQL;
+  constexpr DialectProfile profile{dialect, SqlExtension::MySqlNdb};
+  CHECK(parseDialectProfile("mysql-ndb") == profile && parseDialectProfile("ndbcluster") == profile);
+  CHECK(analysisOnlyProfile(profile));
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const std::string write = "CREATE TABLE customer_docs (id INT PRIMARY KEY, owner VARCHAR(20), "
+      "payload BLOB COMMENT 'NDB_COLUMN=BLOB_INLINE_SIZE=240,MAX_BLOB_PART_SIZE', INDEX owner_key(owner(5))) "
+      "ENGINE=NDB COMMENT='owner docs NDB_TABLE=READ_BACKUP=1,PARTITION_BALANCE=FOR_RP_BY_NODE' "
+      "PARTITION BY KEY(id);";
+  const auto parsed = compile(dialect, write, options);
+  success(*parsed);
+  const auto &syntax = *parsed->statements.front().ddl;
+  const auto &query = parsed->model.front();
+  const auto &ddl = *query.ddl;
+  CHECK(syntax.mysqlNdbTable->readBackup == true && ddl.mysqlNdbTable->readBackup == true);
+  CHECK(ddl.mysqlNdbTable->partitionBalance == MySqlNdbPartitionBalance::PrimaryByNode);
+  CHECK(parsed->source.slice(ddl.mysqlNdbTable->origin) ==
+        "'owner docs NDB_TABLE=READ_BACKUP=1,PARTITION_BALANCE=FOR_RP_BY_NODE'");
+  const auto &blob = *ddl.definitions.at(2).mysqlNdbBlob;
+  CHECK(blob.inlineBytes == 240 && blob.maximumPartSize == true);
+  CHECK(parsed->source.slice(blob.origin) == "'NDB_COLUMN=BLOB_INLINE_SIZE=240,MAX_BLOB_PART_SIZE'");
+  CHECK(syntax.tableIndexes.front().keys.front().prefixLength != 0);
+  const auto &key = ddl.tableIndexes.front().keys.front();
+  CHECK(!key.prefixLength && key.mysqlNdbIgnoredPrefix);
+  CHECK(parsed->source.slice(query.expressions.at(key.mysqlNdbIgnoredPrefix).origin) == "5");
+  CHECK(dumpModel(*parsed).find("\"mysqlNdbIgnoredPrefix\":") != std::string::npos);
+  CHECK(dumpAST(*parsed).find("\"partitionBalance\":\"FOR_RP_BY_NODE\"") != std::string::npos);
+
+  const auto hash = compile(dialect, "CREATE TABLE t(id INT PRIMARY KEY) ENGINE=NDB PARTITION BY HASH(id);", options);
+  success(*hash);
+  CHECK(hash->model.front().ddl->mysqlNdbTable->deprecatedPartitioning);
+  const auto other = compile(dialect, "CREATE TABLE t(id INT PRIMARY KEY) ENGINE=InnoDB COMMENT='NDB_TABLE=UNKNOWN=1';", options);
+  success(*other);
+  CHECK(!other->model.front().ddl->mysqlNdbTable);
+  CHECK(!compile(dialect, write)->model.front().ddl->mysqlNdbTable);
+}
 void synapseDedicatedTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::SynapseDedicated;
@@ -12574,6 +12612,7 @@ int main() {
       {"EDB exponent range, identifier and routine parameters remain bound", edbLexicalRoutineModel},
       {"EDB binds transactional synonyms and redacts database link credentials", edbSynonymAndDatabaseLinkModel},
       {"EDB binds hierarchy parent, root and level expressions within each query", edbHierarchicalQueryModel},
+      {"MySQL NDB binds engine options and distinguishes physical index prefixes", mysqlNdbStorageModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},
