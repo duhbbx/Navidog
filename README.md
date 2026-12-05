@@ -6,7 +6,7 @@
 
 Navidog is a native database workbench built with C++ and Qt Widgets. Manage connections, edit and run SQL, inspect execution plans, and design relational schemas in one desktop app.
 
-[0.57.17 Trigger and package member workflows](docs/release-0.57.17.md) · [0.57.16 Side-by-side package editor](docs/release-0.57.16.md) · [0.57.15 IvorySQL and MogDB package support](docs/release-0.57.15.md)
+[0.57.18 Trigger and package member workflows](docs/release-0.57.18.md) · [0.57.16 Side-by-side package editor](docs/release-0.57.16.md) · [0.57.15 IvorySQL and MogDB package support](docs/release-0.57.15.md)
 
 [0.57.14 Packages, specifications and bodies](docs/release-0.57.14.md) · [Package guide](docs/package-objects.md)
 

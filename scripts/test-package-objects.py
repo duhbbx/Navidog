@@ -303,7 +303,9 @@ exec postgres --datanode -D /home/ndg/data'''
                 routine_env=dict(env,NAVIDOG_ROUTINE_FIXTURE="disposable")
                 for field in ("KIND","PORT","USER","PASSWORD","DATABASE","JAR","CLASS","URL"):
                     routine_env["NAVIDOG_ROUTINE_"+field]=env.get("NAVIDOG_PACKAGE_TEST_"+field,"")
-                routine=subprocess.run([str(args.routine_binary.resolve()),"disposableServerRoutineLifecycle","disposableServerTriggerLifecycle"],env=routine_env,capture_output=True,text=True,timeout=240)
+                routine_tests=["disposableServerRoutineLifecycle","disposableServerTriggerLifecycle"]
+                if engine=="oscar":routine_tests.append("disposableOscarDefaultsAndOutputParameters")
+                routine=subprocess.run([str(args.routine_binary.resolve()),*routine_tests],env=routine_env,capture_output=True,text=True,timeout=240)
                 print((routine.stdout+routine.stderr).replace(password,"[redacted]"),flush=True)
                 if routine.returncode:failures.append(engine+" routines")
             if not result.returncode and args.ui and engine in ("mariadb", "opengauss", "db2"):

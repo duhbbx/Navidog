@@ -145,6 +145,7 @@ void MainWindow::restoreSourceTab(const navidog::ConnectionProfile &profile, con
         node.schema = value["schema"].toString();
         node.key = value["key"].toString();
         node.detail = value["detail"].toString();
+        node.tableProperties=value["tableProperties"].toObject().toVariantMap();
         auto *pane = createSourcePane(profile, node, part["exists"].toBool(), asTab);
         pane->restoreState(part);
         return pane;

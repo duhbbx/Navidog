@@ -119,6 +119,16 @@ private slots:
             QVERIFY(nodeActions("functions",true,k).contains(NodeAction::NewSource));
         }
     }
+    void oscarBodySourceUsesNativeParametersDefaultsAndAuthority() {
+        auto p=profile(DatabaseKind::Oscar);auto n=node();n.schema="SYSDBA";n.object=n.name="OWNED_FUNCTION";
+        MetadataDatabase db;db.replies<<rows({{n.object,1," BEGIN RETURN P_VALUE; END;"}})
+            <<rows({{42,1,true,"v",false,false,0,1,1,QVariant{}}})
+            <<rows({{"retval",5,0,"integer",QVariant{},true,QVariant{},QVariant{},QVariant{}},{"P_VALUE",1,1,"integer","7",true,QVariant{},QVariant{},QVariant{}}});
+        const auto d=readSourceDefinition(db,p,n,cancellation());QVERIFY(d.sql.contains("\"P_VALUE\" IN integer DEFAULT CAST('7' AS integer)"));QVERIFY(d.sql.contains("AUTHID DEFINER"));
+        QCOMPARE(d.creationContext["oscarOid"].toString(),QString("42"));QCOMPARE(d.parameters.size(),2);
+        QVERIFY(db.queries[1].contains("sys_proc"));QVERIFY(db.queries[2].contains("sys_proc_params"));
+        QVERIFY(supportsObjectCompile(p.driver,"function"));QVERIFY(!supportsObjectCompile(p.driver,"trigger"));
+    }
     void oscarTriggersRebuildFullSourceWithoutMetadataGetDdl() {
         auto p=profile(DatabaseKind::Oscar);auto n=node("trigger");n.schema="OWNED";n.object=n.name="OWNED_TRIGGER";
         MetadataDatabase db;db.replies<<rows({{"\"OWNED\".\"OWNED_TRIGGER\" BEFORE INSERT ON \"DATA\".\"OWNED_TABLE\" FOR EACH ROW","BEGIN :NEW.N := :NEW.N+1; END;","DATA","OWNED_TABLE","DISABLED","BEFORE EACH ROW","INSERT","REFERENCING NEW AS NEW OLD AS OLD","NEW.N IS NOT NULL"}});
@@ -562,6 +572,31 @@ private slots:
             const auto fresh=readSourceDefinition(*db,p,body,c);db.reset();result=applySourceChanges(p,fresh,body,{},true,c);QVERIFY2(result.deleted,qPrintable(result.error));
             db=connectDatabase(p);spec=readSourceDefinition(*db,p,n,c);db.reset();result=applySourceChanges(p,spec,n,{},true,c);QVERIFY2(result.deleted,qPrintable(result.error));
             auto folder=n;folder.kind="packages";folder.object.clear();db=connectDatabase(p);const auto final=loadCatalog(*db,p,folder,c);QVERIFY2(final.error.isEmpty(),qPrintable(final.error));QVERIFY(final.nodes.isEmpty());
+        }catch(const std::exception& e){QFAIL(e.what());}
+    }
+    void disposableOscarDefaultsAndOutputParameters() {
+        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        const auto p=disposableProfile();if(p.driver!=DatabaseKind::Oscar)QSKIP("OSCAR fixture only");
+        try{
+            const auto c=cancellation();auto db=connectDatabase(p);auto n=node();n.database=p.database;n.schema=p.user.toUpper();n.object=n.name="OWNED_NATIVE_DEFAULTS";
+            const auto name=target(p,n.schema,n.object);
+            auto result=applySourceChanges(p,{},n,"CREATE FUNCTION "+name+"(p_value IN INTEGER DEFAULT 7,p_text IN VARCHAR(20) DEFAULT 'owned') RETURN INTEGER AUTHID CURRENT_USER AS BEGIN RETURN p_value+LENGTH(p_text); END;",false,c);
+            QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+            const auto before=result.definition;QVERIFY(before.sql.contains("AUTHID CURRENT_USER"));QVERIFY(before.sql.contains("CAST('owned' AS character varying(20))"));
+            auto r=db->execute("SELECT "+name+"() FROM dual",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.rows[0][0].toInt(),12);
+            auto changed=before.sql;changed.replace("RETURN p_value+LENGTH(p_text);","RETURN p_value+LENGTH(p_text)+1;");QVERIFY(changed!=before.sql);
+            result=applySourceChanges(p,before,n,changed,false,c);QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+            r=db->execute("SELECT "+name+"() FROM dual",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.rows[0][0].toInt(),13);
+            auto removed=applySourceChanges(p,result.definition,n,{},true,c);QVERIFY2(removed.deleted,qPrintable(removed.error));
+            n.kind="procedure";n.object=n.name="OWNED_NATIVE_OUTPUTS";const auto proc=target(p,n.schema,n.object);
+            result=applySourceChanges(p,{},n,"CREATE PROCEDURE "+proc+"(p_input IN INTEGER,p_output OUT INTEGER,p_both IN OUT INTEGER) AUTHID DEFINER AS BEGIN p_output:=p_input; p_both:=p_both+1; END;",false,c);
+            QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));QCOMPARE(result.definition.parameters.size(),3);
+            QVERIFY(result.definition.sql.contains(" OUT integer"));QVERIFY(result.definition.sql.contains(" IN OUT integer"));
+            auto call=sourceCallSql(p,result.definition).trimmed();if(call.endsWith("\n/"))call.chop(2);
+            r=db->executeDefinition(call,{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error+"\n"+call));
+            auto edit=result.definition.sql;edit.replace("p_both+1;","p_both+2;");QVERIFY(edit!=result.definition.sql);
+            const auto edited=applySourceChanges(p,result.definition,n,edit,false,c);QVERIFY2(edited.applied,qPrintable(edited.error));QVERIFY2(edited.refreshError.isEmpty(),qPrintable(edited.refreshError));
+            removed=applySourceChanges(p,edited.definition,n,{},true,c);QVERIFY2(removed.deleted,qPrintable(removed.error));
         }catch(const std::exception& e){QFAIL(e.what());}
     }
     void disposableServerRoutineLifecycle() {

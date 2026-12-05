@@ -314,7 +314,8 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
-    if(driver==K::SunDb && routine(kind))return true;
+    if(driver==K::Oscar && kind=="trigger")return false;
+    if((driver==K::SunDb || driver==K::Oscar) && routine(kind))return true;
     if(isPackageObject(kind))return supportsPackageCompile(driver);
     if(driver==K::Iris && (routine(kind) || kind=="trigger"))return true;
     if(driver==K::SapHana && kind=="procedure")return true;
@@ -372,7 +373,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
         if(original.driver==K::Iris)fail("IRIS 类编译通过官方源码接口执行，没有对应的 ALTER COMPILE SQL");
-        if(original.driver==K::SapHana || original.driver==K::SunDb)return vendorRoutineCompileSql(original,node);
+        if(routine(node.kind) && (original.driver==K::SapHana || original.driver==K::SunDb || original.driver==K::Oscar))return vendorRoutineCompileSql(original,node);
         if(routine(node.kind) && usesGaussRoutines(original.driver))
             return "ALTER "+node.kind.toUpper()+" "+tableQualifiedName(profile,node)+" COMPILE";
         if (!supportsObjectCompile(kind, node.kind) || node.schema.isEmpty()) fail("此对象不支持独立编译");

@@ -162,7 +162,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           : navigation_->namespaceOpen(item);
   using A = navidog::NodeAction;
   auto decoratedCount = menu.actions().size();
-  for (auto action : navidog::nodeActions(node, opened, driver)) {
+  auto actionNode=node;actionNode.kind=kind;
+  for (auto action : navidog::nodeActions(actionNode, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
     case A::OpenQueryLibrary:

@@ -235,14 +235,34 @@ void addParameter(SourceDefinition& d,const QString& name,const QString& mode,co
 }
 QString domesticScope(const ConnectionProfile& p,const CatalogNode& n){return transwarp(p.driver)?(n.schema.isEmpty()?database(p,n):n.schema):n.schema;}
 QString domesticSource(QString text){text=text.trimmed();if(text.endsWith("\n/"))text.chop(2);if(!text.startsWith("CREATE",Qt::CaseInsensitive))text="CREATE OR REPLACE "+text;return text.trimmed();}
-QVector<QString> domesticSources(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c,bool folder){
+QString oscarSource(Database& db,const ConnectionProfile& p,const QString& scope,const QString& name,QString body,const Cancellation& c,QJsonObject* context=nullptr){
+    if(body.trimmed().startsWith("CREATE",Qt::CaseInsensitive) || body.trimmed().startsWith("FUNCTION",Qt::CaseInsensitive) || body.trimmed().startsWith("PROCEDURE",Qt::CaseInsensitive))return domesticSource(body);
+    const auto metadata=run(db,"SELECT p.oid,p.proisfunc,p.prosecdef,p.provolatile,p.proisstrict,p.proretset,p.properties,p.pronargs,p.proowner FROM sys_proc p JOIN sys_namespace n ON n.oid=p.pronamespace WHERE n.nspname="+lit(scope)+" AND p.proname="+lit(name)+" AND p.proisagg=false",c,2);
+    if(metadata.rows.size()!=1)fail("神通例程的源码或原生目录不唯一，请选择无歧义的对象");
+    const auto& row=metadata.rows[0];const bool function=row[1].toInt()==1;
+    if(context)*context={{"oscarOid",row[0].toString()},{"oscarOwner",row.value(8).toString()}};
+    if((row[1].toInt()!=0 && row[1].toInt()!=1) || row[4].toBool() || row[5].toBool() || row[6].toInt()!=0)fail("此神通例程包含当前编辑器无法完整还原的扩展属性，请使用专用 SQL 管理");
+    const auto args=run(db,"SELECT a.paramname,a.paraminout,a.position,format_type(a.paramtyp,a.typmod),a.paramdefault,a.nullable,a.typowner,a.typname,a.typsubname FROM sys_proc_params a WHERE a.procoid="+lit(row[0].toString())+" AND a.level=0 ORDER BY a.sequence",c);
+    QStringList declarations;QString result;int count=0;
+    for(const auto& arg:args.rows){auto type=arg[3].toString();if(!arg[7].toString().isEmpty())type=(arg[6].toString().isEmpty()?QString{}:q(arg[6].toString(),p.driver)+".")+q(arg[7].toString(),p.driver)+(arg[8].toString().isEmpty()?QString{}:"."+q(arg[8].toString(),p.driver));
+        if(type.isEmpty())fail("神通例程参数类型不完整");if(arg[2].toInt()==0 || arg[1].toInt()==5){result=type;continue;}
+        const auto mode=arg[1].toInt();if(mode<1 || mode>3 || arg[0].toString().isEmpty())fail("神通例程参数模式或名称不完整");
+        auto declaration=q(arg[0].toString(),p.driver)+QString(mode==1?" IN ":mode==2?" OUT ":" IN OUT ")+type;
+        if(!arg[5].toBool())declaration+=" NOT NULL";
+        if(!arg[4].isNull())declaration+=" DEFAULT CAST("+lit(arg[4].toString())+" AS "+type+")";declarations<<declaration;++count;
+    }
+    if(count!=row[7].toInt() || (function && result.isEmpty()))fail("神通例程参数或返回类型未完整读取");
+    return "CREATE OR REPLACE "+QString(function?"FUNCTION ":"PROCEDURE ")+q(scope,p.driver)+"."+q(name,p.driver)+"("+declarations.join(", ")+")"+(function?" RETURN "+result:QString{})+
+        (row[2].toBool()?" AUTHID DEFINER":" AUTHID CURRENT_USER")+(row[3].toString()=="i"?" DETERMINISTIC":"")+"\nAS\n"+body.trimmed();
+}
+QVector<QString> domesticSources(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c,bool folder,QJsonObject* context=nullptr){
     const auto scope=domesticScope(p,n);if(scope.isEmpty())fail("请选择对象所属的 Schema 或数据库");
     QVector<QString> definitions;
     if(p.driver==K::Oscar){
-        const auto rows=run(db,"SELECT name,line,text FROM all_source WHERE owner="+lit(scope)+" AND type='PROCEDURE'"+(folder?QString{}:" AND name="+lit(n.object))+" ORDER BY name,line",c,50000);
+        const auto rows=run(db,"SELECT s.name,s.line,s.text FROM all_source s WHERE s.owner="+lit(scope)+" AND s.type='PROCEDURE' AND EXISTS(SELECT 1 FROM sys_proc p JOIN sys_namespace ns ON ns.oid=p.pronamespace WHERE ns.nspname=s.owner AND p.proname=s.name AND p.proisfunc="+QString(n.kind=="function" || n.kind=="functions"?"1":"0")+")"+(folder?QString{}:" AND s.name="+lit(n.object))+" ORDER BY s.name,s.line",c,50000);
         QString previous,text;int line=1;
-        for(const auto& row:rows.rows){if(previous!=row[0].toString()){if(!text.isEmpty())definitions<<domesticSource(text);previous=row[0].toString();text.clear();line=1;}if(row.value(1).toInt()!=line++ || row.value(2).isNull())fail("神通例程源码行不完整，请刷新后重试");text+=row[2].toString();}
-        if(!text.isEmpty())definitions<<domesticSource(text);
+        for(const auto& row:rows.rows){if(previous!=row[0].toString()){if(!text.isEmpty())definitions<<oscarSource(db,p,scope,previous,text,c,context);previous=row[0].toString();text.clear();line=1;}if(row.value(1).toInt()!=line++ || row.value(2).isNull())fail("神通例程源码行不完整，请刷新后重试");text+=row[2].toString();}
+        if(!text.isEmpty())definitions<<oscarSource(db,p,scope,previous,text,c,context);
     }else{
         const bool procedure=n.kind=="procedure" || n.kind=="procedures";
         const auto table=transwarp(p.driver)?QString(procedure?"system.procedures_v":"system.functions_v"):QString("INFORMATION_SCHEMA.ROUTINES");
@@ -338,7 +358,7 @@ QString vendorRoutineDropSql(const ConnectionProfile& p,const CatalogNode& n) {
     return "DROP "+QString(transwarp(p.driver)?"PLSQL ":"")+objectKeyword(n)+" "+qualified(p,n)+((p.driver==K::Snowflake || p.driver==K::Trino)?checkedSignature(n.key,p.driver):QString{});
 }
 QString vendorRoutineCompileSql(const ConnectionProfile& p,const CatalogNode& n) {
-    if(p.driver==K::SunDb)return "ALTER "+n.kind.toUpper()+" "+qualified(p,n)+" COMPILE";
+    if(p.driver==K::SunDb || p.driver==K::Oscar)return "ALTER "+n.kind.toUpper()+" "+qualified(p,n)+" COMPILE";
     if(p.driver!=K::SapHana || n.kind!="procedure")fail("此例程没有独立编译操作");
     return "ALTER PROCEDURE "+qualified(p,n)+" RECOMPILE";
 }
@@ -369,11 +389,11 @@ QString vendorRoutineCallSql(const ConnectionProfile& p,const SourceDefinition& 
 SourceDefinition readVendorRoutine(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c) {
     SourceDefinition d;d.node=n;d.exists=true;const bool procedure=n.kind=="procedure";QueryResult metadata;
     if(domestic(p.driver)){
-        const auto definitions=domesticSources(db,p,n,c,false);
+        QJsonObject context;const auto definitions=domesticSources(db,p,n,c,false,&context);
         for(const auto& source:definitions){const Tokens t(source,p.driver);const auto h=header(t,p.driver);
             if(h.kind!=n.kind || h.parts.last().compare(n.object,transwarp(p.driver)?Qt::CaseInsensitive:Qt::CaseSensitive)!=0 || (transwarp(p.driver) && !n.key.isEmpty() && normalizedType(signatureKey(h.types))!=normalizedType(n.key)))continue;
             if(!d.sql.isEmpty())fail("此名称存在多个重载，请刷新目录并选择完整参数签名");d.sql=source;d.node.detail=h.types.join(", ");if(transwarp(p.driver))d.node.key=signatureKey(h.types);domesticParameters(d,p,h,t);}
-        d.creationContext={{"language","PSM / PL/SQL"}};
+        d.creationContext=context;d.creationContext["language"]="PSM / PL/SQL";
     }else if(p.driver==K::Spanner) {
         // The database DDL includes complete SQL and remote function options;
         // ROUTINE_DEFINITION alone only supplies the body.
