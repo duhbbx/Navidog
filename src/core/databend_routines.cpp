@@ -228,8 +228,22 @@ SourceDesignResult applyDatabendRoutine(const ConnectionProfile& p,const SourceD
         }
         db=connectDatabase(p);
         if(before.exists) { const auto fresh=readDatabendRoutine(*db,p,before.node,c); if(fresh.sql!=before.sql || fresh.creationContext!=before.creationContext) fail("例程已被其他会话修改，请重新读取后核对"); if(requested.kind=="procedure" && !remove) { original=grants(*db,fresh,c); originalTags=tags(*db,fresh,c); } }
+        const auto identityQuery="SELECT procedure_id FROM system.procedures WHERE name="+lit(routineName(requested.object))+" ORDER BY procedure_id";
+        QSet<QString> previousIds;
+        if(requested.kind=="procedure" && !remove) for(const auto& row:run(*db,identityQuery,c).rows) previousIds.insert(row[0].toString());
         attempted=true; run(*db,remove?databendRoutineDropSql(before.node):statement,c); changed=true;
-        if(!remove) { wanted.object=wanted.name=routineName(wanted.object); wanted.key.clear(); out.definition=readDatabendRoutine(*db,p,wanted,c); if(before.exists && requested.kind=="procedure") { restoreTags(*db,out.definition,originalTags,c); restoreGrants(*db,out.definition,original,c); } }
+        if(!remove) {
+            wanted.object=wanted.name=routineName(wanted.object); wanted.key.clear();
+            if(requested.kind=="procedure") {
+                for(const auto& row:run(*db,identityQuery,c).rows) if(!previousIds.contains(row[0].toString())) { if(!wanted.key.isEmpty()) fail("过程目录并发变化，无法唯一确认新对象 ID，请重新读取"); wanted.key=row[0].toString(); }
+                if(wanted.key.isEmpty()) fail("无法确认新过程 ID，请刷新目录");
+                // The server canonicalizes aliases such as VARCHAR(20) to String.
+                // Locate the newly created ID instead of guessing that conversion.
+                wanted.tableProperties.remove("databendSignature");
+            }
+            out.definition=readDatabendRoutine(*db,p,wanted,c);
+            if(before.exists && requested.kind=="procedure") { restoreTags(*db,out.definition,originalTags,c); restoreGrants(*db,out.definition,original,c); }
+        }
         out.applied=true; out.deleted=remove; out.definition.exists=!remove;
     } catch(const std::exception& e) {
         out.error=QString::fromUtf8(e.what()); out.cancelled=c->load(); out.partial=changed || (attempted && (!db || !db->healthy() || out.cancelled));

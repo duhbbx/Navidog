@@ -799,6 +799,8 @@ private slots:
             const auto current=readSourceDefinition(*db,p,saved.definition.node,c);QCOMPARE(current.sql,saved.definition.sql);
             const auto stale=changeCatalogObject(p,first.node,CatalogObjectChange::Drop,c);QVERIFY(!stale.applied);
             for(const auto& d:{current,second.definition}){const auto removed=changeCatalogObject(p,d.node,CatalogObjectChange::Drop,c);QVERIFY2(removed.applied,qPrintable(removed.error));}
+            n.object=n.name="owned_alias_proc";const auto alias=applySourceChanges(p,{},n,"CREATE PROCEDURE owned_alias_proc(p_text VARCHAR(20)) RETURNS STRING LANGUAGE SQL AS $$ BEGIN RETURN p_text; END; $$",false,c);QVERIFY2(alias.applied,qPrintable(alias.error));QCOMPARE(alias.definition.node.tableProperties["databendSignature"].toString(),QString("(String)"));
+            const auto aliasRemoved=changeCatalogObject(p,alias.definition.node,CatalogObjectChange::Drop,c);QVERIFY2(aliasRemoved.applied,qPrintable(aliasRemoved.error));
             n.kind="function";n.object=n.name="`owned;quoted_fn`";const auto quoted=applySourceChanges(p,{},n,sourceTemplate(p,n),false,c);QVERIFY2(quoted.applied,qPrintable(quoted.error));QCOMPARE(quoted.definition.node.object,n.object);
             auto call=sourceCallSql(p,quoted.definition);call.replace("NULL","5");r=db->execute(call,{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.rows[0][0].toInt(),5);
             const auto removed=changeCatalogObject(p,quoted.definition.node,CatalogObjectChange::Drop,c);QVERIFY2(removed.applied,qPrintable(removed.error));
