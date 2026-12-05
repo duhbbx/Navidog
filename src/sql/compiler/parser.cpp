@@ -2154,6 +2154,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         (context_.dialect==Dialect::PostgreSQL && context_.options.calciteExtensions);
     if (!source.alias && context_.dialect != Dialect::SQLite && context_.dialect != Dialect::Oracle &&
         context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::H2 && context_.dialect != Dialect::Trino &&
+        !isWarehouseSql(context_.dialect) &&
         !(aliasAfterTransform && (pivotAhead() || unpivotAhead())))
       fail("derived tables require an alias in this supported subset");
     if (at("(")) {
@@ -2479,11 +2480,14 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       else if (at(",")) fail("GROUP BY ALL cannot be mixed with explicit grouping keys");
     }
     havingClause();
-    windowClause(s);
-    if (hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify) && eat("QUALIFY")) {
+    const auto qualifyClause = [&] {
+      if (!hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify) || !eat("QUALIFY")) return;
       s.qualify = extension == SqlExtension::StarRocks ? starRocksQualify(s) : expression();
       requireScalar(s.qualify);
-    }
+    };
+    if (context_.dialect == Dialect::GoogleSql) qualifyClause();
+    windowClause(s);
+    if (context_.dialect != Dialect::GoogleSql) qualifyClause();
   }
   s.range.begin = begin;
   s.range.end = previous().range.end;

@@ -633,6 +633,8 @@ protected:
   void limitOffset(SelectStatement &statement, bool comma, bool all);
   void offsetFetch(SelectStatement &statement, bool requireOrder);
   void orderBy(Statement &);
+  OrderItem orderItem();
+  ExprId arrayConstructor(bool named);
   virtual ExprId limitValue();
 
 private:
@@ -676,7 +678,6 @@ private:
   std::vector<BasicJsonTableColumn<NamePart, QualifiedName>> jsonTableColumns(std::size_t &count);
   std::vector<CommonTableExpression> withClause(bool &recursive, std::size_t mySqlCteBase = std::string::npos);
   void postgresCteTraversal(CommonTableExpression &);
-  ExprId arrayConstructor(bool named);
   bool duckDbLambdaAhead() const;
   ExprId duckDbLambda();
   std::uint32_t duckDbLambdaReference(const QualifiedName &) const;
@@ -799,7 +800,6 @@ private:
   void conflictArm(ConflictClause &);
   void dmlTop(Statement &);
   void dmlTail(Statement &, bool allowLimit);
-  OrderItem orderItem();
   void clickHouseOrderFill(OrderItem &);
   void clickHouseInterpolate(Statement &);
   void projections(std::vector<Projection> &, bool selectList = false);

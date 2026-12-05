@@ -1723,6 +1723,36 @@ void validateDoltHistoricalWrites(Compilation &c) {
                "Dolt history is read-only");
   }
 }
+void validateWarehouseQualify(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    if (!query.qualify) continue;
+    if (c.options.extension == SqlExtension::BigQuery && query.tables.empty()) {
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions[query.qualify].origin,
+               "BigQuery QUALIFY requires a FROM clause");
+      continue;
+    }
+    std::vector<ExprId> pending{query.qualify};
+    for (const auto &projection : query.projections) pending.push_back(projection.expression);
+    std::vector<bool> seen(query.expressions.size());
+    bool window = false;
+    while (!pending.empty()) {
+      checkStop(c);
+      const auto id = pending.back();
+      pending.pop_back();
+      if (!id || seen.at(id)) continue;
+      seen[id] = true;
+      const auto &expression = query.expressions[id];
+      if (expression.window) {
+        window = true;
+        break;
+      }
+      pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());
+    }
+    if (!window)
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions[query.qualify].origin,
+               "QUALIFY requires a window function in the SELECT list or predicate");
+  }
+}
 } // namespace
 void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingOrder) {
   Semantics(c).run();
@@ -1730,6 +1760,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   validateMySqlReadNesting(c, bindingOrder);
   if (c.options.extension == SqlExtension::TimescaleDb) validateTimescaleContinuousAggregates(c);
   if (c.options.extension == SqlExtension::Dolt) validateDoltHistoricalWrites(c);
+  if (isWarehouseSql(c.dialect)) validateWarehouseQualify(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   validateCockroachHistoricalReads(c);

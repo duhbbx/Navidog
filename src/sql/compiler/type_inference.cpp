@@ -661,8 +661,33 @@ class Inference {
       list.nullability = Nullability::NotNull;
       return list;
     }
-    if (c.dialect == Dialect::Trino) {
+    if (c.dialect == Dialect::Trino || isWarehouseSql(c.dialect)) {
+      if (c.dialect == Dialect::GoogleSql && std::any_of(elements.begin(), elements.end(),
+              [](const auto &element) { return element.arrayDimensions > 0; })) {
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY elements cannot be arrays");
+        return {};
+      }
       auto type = trinoCommonTypes(elements, 0);
+      if (c.dialect == Dialect::GoogleSql && type.family == TypeFamily::Unknown && !elements.empty()) {
+        const auto numeric = [](TypeFamily family) {
+          return family == TypeFamily::Integer || family == TypeFamily::Decimal || family == TypeFamily::Floating;
+        };
+        bool hasFloat = false, hasNumber = false, hasTextOrBool = false, numericOnly = true;
+        for (const auto &element : elements) {
+          hasFloat |= element.family == TypeFamily::Floating;
+          hasNumber |= numeric(element.family);
+          hasTextOrBool |= element.family == TypeFamily::String || element.family == TypeFamily::Boolean;
+          numericOnly &= numeric(element.family) || element.family == TypeFamily::Null;
+        }
+        if (hasNumber && hasTextOrBool) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY elements have incompatible types");
+          return {};
+        }
+        if (hasFloat && numericOnly) {
+          type.family = TypeFamily::Floating;
+          type.bits = 64;
+        }
+      }
       if (elements.empty()) type.family = TypeFamily::Null;
       ++type.arrayDimensions;
       type.nullability = Nullability::NotNull;
@@ -2032,6 +2057,12 @@ class Inference {
       } else if (c.dialect == Dialect::Trino &&
                  e.value.find_first_not_of("0123456789") == std::string::npos) {
         type = trinoIntegerLiteralType(e.value);
+      } else if (c.dialect == Dialect::GoogleSql) {
+        type.family = e.value.find_first_of(".eE") == std::string::npos ? TypeFamily::Integer : TypeFamily::Floating;
+        type.bits = 64;
+        if (type.family == TypeFamily::Integer) type.unsignedInteger = false;
+        type.nullability = Nullability::NotNull;
+        e.type = valueCategory(type);
       } else if (c.dialect == Dialect::MySQL) {
         type = mysqlNumericLiteral(e.value);
         e.type = valueCategory(type);

@@ -179,6 +179,36 @@ public:
 private:
   void validateDialectStatement(const Statement &) override;
 };
+class WarehouseSqlParser : public Parser {
+public:
+  using Parser::Parser;
+
+protected:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  void validateDialectStatement(const Statement &) override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  ExprId specializedValue() override;
+  bool nullOrdering() const override { return true; }
+};
+class SparkSqlParser final : public WarehouseSqlParser {
+public:
+  using WarehouseSqlParser::WarehouseSqlParser;
+
+private:
+  bool nameToken() const override;
+  void queryTail(SelectStatement &) override;
+  std::pair<std::string, int> binaryOperator() const override;
+};
+class GoogleSqlParser final : public WarehouseSqlParser {
+public:
+  using WarehouseSqlParser::WarehouseSqlParser;
+
+private:
+  bool nameToken() const override;
+  void pagination(SelectStatement &) override;
+  void tableRevision(TableSource &, bool) override;
+};
 class FirebirdParser final : public Parser {
 public:
   using Parser::Parser;

@@ -2746,6 +2746,20 @@ void order(std::ostream &out, const std::vector<OrderItem> &items) {
   }
   out << ']';
 }
+void sparkPartitioning(std::ostream &out, const std::shared_ptr<const SparkPartitioning> &partition) {
+  if (!partition) return;
+  out << ",\"sparkPartitioning\":{\"cluster\":" << (partition->cluster ? "true" : "false")
+      << ",\"keys\":[";
+  for (std::size_t i = 0; i < partition->keys.size(); ++i) {
+    if (i) out << ',';
+    out << partition->keys[i];
+  }
+  out << "],\"localOrder\":";
+  order(out, partition->localOrder);
+  out << ",\"range\":";
+  range(out, partition->origin);
+  out << '}';
+}
 void interpolationJson(std::ostream &out, const std::shared_ptr<const ClickHouseInterpolation> &value) {
   if (!value) return;
   out << ",\"clickHouseInterpolation\":{\"explicitList\":" << (value->explicitList ? "true" : "false")
@@ -3827,6 +3841,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   out<<",\"groupingSets\":[";for(std::size_t i=0;i<s.groupingSets.size();++i){if(i)out<<',';numbers(out,s.groupingSets[i]);}out<<']';
   out << ",\"having\":" << s.having << ",\"orderBy\":";
   order(out, s.orderBy);
+  sparkPartitioning(out, s.sparkPartitioning);
   interpolationJson(out, s.clickHouseInterpolation);
   out << ",\"limit\":{\"syntax\":" << int(s.limit.syntax)
       << ",\"count\":" << s.limit.count << ",\"offset\":" << s.limit.offset
@@ -4366,6 +4381,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     out<<",\"groupingSets\":[";for(std::size_t i=0;i<m.groupingSets.size();++i){if(i)out<<',';numbers(out,m.groupingSets[i]);}out<<']';
     out << ",\"having\":" << m.having << ",\"orderBy\":";
     order(out, m.orderBy);
+    sparkPartitioning(out, m.sparkPartitioning);
     interpolationJson(out, m.clickHouseInterpolation);
     out << ",\"namedWindows\":[";
     bool namedComma = false;

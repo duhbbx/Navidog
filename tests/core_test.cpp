@@ -3831,6 +3831,18 @@ private slots:
         QVERIFY(!timescale.postgresMajor);
         QCOMPARE(scriptDialect(Kind::Dolt), sql::Dialect::MySQL);
         QCOMPARE(scriptDialect(Kind::Turso), sql::Dialect::SQLite);
+        for (const auto kind : {Kind::SparkSql, Kind::Hive, Kind::DatabricksSql, Kind::BigQuery, Kind::Spanner}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile);
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+            const bool google = kind == Kind::BigQuery || kind == Kind::Spanner;
+            QCOMPARE(profile->dialect, google ? Dialect::GoogleSql : Dialect::SparkSql);
+            QCOMPARE(scriptDialect(kind), google ? sql::Dialect::GoogleSql : sql::Dialect::SparkSql);
+        }
+        QCOMPARE(sql::splitStatements("SELECT '''a;b\nc''' AS v; SELECT 2;", scriptDialect(Kind::BigQuery)).size(),
+                 std::size_t{2});
+        QCOMPARE(sql::splitStatements("SELECT `a;b` FROM t; SELECT 2;", scriptDialect(Kind::SparkSql)).size(),
+                 std::size_t{2});
         for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb}) {
             const auto profile = compilerProfileFor(alias);
             QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);

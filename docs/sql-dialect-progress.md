@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 已验证 `tests/sql/syntax` 下的 **6,644 条用例全部通过**，包含合法语句、预期诊断、版本边界和带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体生产式、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 已验证 `tests/sql/syntax` 下的 **6,690 条用例全部通过**，本轮新增 46 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -15,7 +15,22 @@
 | 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，关联数组可从集合、静态和动态 SQL、显式游标与 REF CURSOR 构造。PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，MariaDB 复合触发器、多事件触发和更新列过滤，SQL Server `EXEC … WITH RESULT SETS`、`sp_executesql`、表类型目录、表值参数、内联索引、内存优化表类型和动态分支、循环与异常处理的结果描述已接入。 | 后续补 MySQL 外层排序与嵌套 WITH 的版本化绑定、Oracle 复杂锚定类型，以及 T-SQL 运行时调用和影响结果描述的会话状态。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的方言前端 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
-| 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks 已有连接入口。 | 按产品确认标识符、字符串和参数词法，再实现基础查询、写入、类型推导及 IR。GoogleSQL 优先验证数组和结构体，Spark SQL 家族优先验证列类型、函数参数和查询修饰。 |
+| 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。 | GoogleSQL 补 `UNNEST WITH OFFSET`、字节字面量、扩展转义、带类型的数组字面量和 Spanner 表级主键 DDL。Spark 家族补命名窗口、`LATERAL VIEW`、分区写入、数据源 DDL 及目录验收。 |
+| 7 | 下一批新前端 | Spanner PostgreSQL、Redshift、Snowflake 列入下一批。 | 先核对两种 PostgreSQL 衍生方言的差异，再为 Snowflake 核对引号、半结构化类型和查询子句。每个入口先回归基础查询、类型、绑定和 IR。 |
+
+## 待接入的 SQL 前端
+
+连接入口和 JDBC 预设记录驱动类别。下表按是否已有本地 Lexer、Parser、语义及 IR 路由记录方言进度。
+
+| 状态 | 产品或模式 | 下一步 |
+| --- | --- | --- |
+| 已接入基础 | BigQuery、Spanner GoogleSQL、Spark SQL、Databricks SQL、Hive | 待覆盖项见上表第 6 项，验收范围见各产品的用例统计和本轮记录。 |
+| 待接入 | Spanner PostgreSQL、Snowflake、Redshift、Impala、Dremio、Databend、Kylin | 先核对 SQL 家族及版本，验证共有查询与各产品特有子句。 |
+| 待识别后端模式 | Kyuubi | 从会话配置识别 SQL 引擎，再选择对应编译前端。 |
+| 待接入 | SAP HANA、Informix、Teradata、Vertica、Exasol、Access、Ignite 2／3、Phoenix、InterSystems IRIS／Caché | 按产品实现词法、基础查询和数据类型。 |
+| 待接入 | TDSQL、GoldenDB、OpenTenBase、GBase 8a／8s／8c、HighGo、Vastbase、YashanDB、Cloudberry、KWDB、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
+| 待接入 | TDengine、IoTDB、CnosDB、QuestDB、InfluxDB 3 SQL、RisingWave、Materialize | 优先验证时序和流式查询的语义与 IR。 |
+| 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2 | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
 
 ## 当前覆盖
 
@@ -43,6 +58,11 @@
 | Firebird | 269 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型、跨版本时间字面量、二进制和分段字符串、字符集引导符、`AT`、`EXTRACT`、时区与 `DECFLOAT` 会话上下文 |
 | 达梦 DM8 | 116 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器 |
 | Trino | 149 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句 |
+| Spark SQL | 13 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT` |
+| Hive | 6 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断 |
+| Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
+| BigQuery | 17 | 带引号的表路径和目录绑定、字符串与原始字符串、参数模式、数组与结构体、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
+| Spanner GoogleSQL | 5 | 命名参数、数组、`INT64`／`TIMESTAMP`、派生表列绑定及 `QUALIFY` 方言边界 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -73,6 +93,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · 新增 Spark SQL、Hive、Databricks SQL、BigQuery 与 Spanner GoogleSQL 的本地编译入口。Spark 家族用独立 IR 保存分区表达式、分区内排序、`CLUSTER BY` 和源码位置。GoogleSQL 保留参数引用、数组元素类型和 BigQuery 限定表路径。Databricks 与 BigQuery 的 `QUALIFY` 按产品启用并校验窗口依赖。Spark 3.5.5 对照执行了分区排序、数值类型和空值安全比较。Hive 4.0.1 对照执行了基础查询，并通过原生 `EXPLAIN` 验证分区键和降序排序。BigQuery 模拟器对照了标量参数、字符串、数组类型和命名窗口。Databricks、Spanner 与 BigQuery 云服务的实库验收待做。 [Spark SQL 查询](https://spark.apache.org/docs/3.5.6/sql-ref-syntax-qry-select.html) · [Databricks SQL 查询](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-query) · [BigQuery 词法](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/lexical) · [Spanner GoogleSQL 查询](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/query-syntax)
 
 - 2026-12-05 · 新增 Dolt、GreatSQL、TimescaleDB、SelectDB、Turso、Cloudflare D1、rqlite 的本地编译入口，并补充 PolarDB MySQL 版本与两个自定义连接预设的路由。Dolt 2.7.9 已实测同一查询读取两个提交、历史列改名、CTE 忽略快照条件和历史目标拒绝写入。TimescaleDB 2.32.2 已实测连续聚合开关、布尔值写法和 `time_bucket` 的时间及整数返回类型。GreatSQL 8.4.4-5 已验证 UPSERT 和窗口排序。rqlite 10.8.1 和 libSQL 已验证各自的参数查询，libSQL 还验证了返回列与向量函数。新增 49 条语法及语义用例。 [Dolt 历史查询](https://www.dolthub.com/docs/sql-reference/version-control/querying-history/) · [TimescaleDB 连续聚合](https://www.tigerdata.com/docs/reference/timescaledb/continuous-aggregates/create_materialized_view) · [D1 参数](https://developers.cloudflare.com/d1/worker-api/prepared-statements/) · [D1 事务](https://developers.cloudflare.com/d1/sql-api/sql-statements/)
 

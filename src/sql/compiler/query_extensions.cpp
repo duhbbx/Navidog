@@ -304,6 +304,7 @@ QueryId Parser::nestedQuery() {
 bool Parser::namedWindowsAllowed() const {
   return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
          context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Firebird ||
+         context_.options.extension == SqlExtension::BigQuery ||
          (context_.dialect == Dialect::Trino && context_.options.extension != SqlExtension::PrestoSql) ||
          dmlGrammar().mysql ||
          featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
@@ -322,7 +323,8 @@ std::string Parser::windowName(const NamePart &part) const {
       context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
   const bool sqlServerIgnoreCase = context_.dialect == Dialect::SQLServer &&
       !context_.options.sqlServerCaseSensitiveIdentifiers.value_or(false);
-  if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite || sqlServerIgnoreCase)
+  if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite || sqlServerIgnoreCase ||
+      context_.options.extension == SqlExtension::BigQuery)
     for (auto &c : value)
       if (c >= 'A' && c <= 'Z')
         c += 32;

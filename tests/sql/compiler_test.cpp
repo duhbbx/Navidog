@@ -105,6 +105,42 @@ void compatibleProductFrontends() {
   CHECK(has(*named, DiagnosticCode::UnsupportedSyntax));
   CHECK(named->source.slice(named->diagnostics.front().range) == ":named");
 }
+void warehouseSqlFrontends() {
+  const auto spark = compile(Dialect::SparkSql,
+      "SELECT t.id FROM (SELECT 3 AS id) t DISTRIBUTE BY t.id SORT BY t.id DESC NULLS LAST;");
+  success(*spark);
+  const auto &query = spark->model.at(spark->model.roots.front() - 1);
+  CHECK(query.sparkPartitioning && query.orderBy.empty());
+  const auto &partitioning = *query.sparkPartitioning;
+  CHECK(!partitioning.cluster && partitioning.keys.size() == 1 && partitioning.localOrder.size() == 1);
+  CHECK(query.expressions.at(partitioning.keys.front()).binding);
+  CHECK(partitioning.localOrder.front().descending && partitioning.localOrder.front().nulls == "LAST");
+  CHECK(spark->source.slice(partitioning.origin) == "DISTRIBUTE BY t.id SORT BY t.id DESC NULLS LAST");
+  CHECK(dumpModel(*spark).find("\"sparkPartitioning\"") != std::string::npos);
+  const auto formatted = formatSql(Dialect::SparkSql, "select :threshold as minimum, :group as category;");
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find(":threshold") != std::string::npos);
+  CHECK(formatted.sql.find(":group") != std::string::npos);
+  const auto rebound = compile(Dialect::SparkSql, formatted.sql);
+  success(*rebound);
+  CHECK(projection(*rebound, 1).value == ":group");
+
+  LanguageOptions options;
+  options.extension = SqlExtension::BigQuery;
+  const auto google = compile(Dialect::GoogleSql,
+      "SELECT ['a', r'\\d+'], CAST(42 AS INT64), @minimum, [1,2.5] FROM `demo.analytics.events`;", options);
+  success(*google);
+  const auto &read = google->model.at(google->model.roots.front() - 1);
+  CHECK((read.tables.front().name == std::vector<std::string>{"demo", "analytics", "events"}));
+  const auto &array = projection(*google);
+  CHECK(array.kind == ExprKind::ArrayConstructor && array.operands.size() == 2);
+  CHECK(read.expressions.at(array.operands.back()).value == "\\d+");
+  const auto &integer = google->model.types.get(projection(*google, 1).sqlType);
+  CHECK(integer.family == TypeFamily::Integer && integer.bits == 64);
+  CHECK(projection(*google, 2).kind == ExprKind::Parameter && projection(*google, 2).value == "@minimum");
+  const auto &widened = google->model.types.get(projection(*google, 3).sqlType);
+  CHECK(widened.family == TypeFamily::Floating && widened.bits == 64 && widened.arrayDimensions == 1);
+  CHECK(google->source.slice(read.expressions.at(array.operands.back()).origin) == "r'\\d+'");
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9413,6 +9449,7 @@ void invisibleColumnOrdinals() {
 int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
+      {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

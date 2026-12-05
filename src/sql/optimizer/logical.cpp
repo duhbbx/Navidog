@@ -524,6 +524,8 @@ public:
       if (table.firebirdProcedure)
         context.fail(table.firebirdProcedure->origin, "Firebird selectable procedures require native execution");
     }
+    if (isWarehouseSql(plan.program.sourceDialect))
+      context.fail(q.origin, "warehouse SQL requires the database's native planner");
     for (const auto &expression : q.expressions)
       if (expression.oracleMacroExpansion)
         context.fail(expression.origin, "Oracle SQL macro expansion requires native parsing and privilege resolution");

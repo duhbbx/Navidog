@@ -28,11 +28,16 @@ enum class Dialect {
   H2,
   Db2,
   Firebird,
-  Trino
+  Trino,
+  SparkSql,
+  GoogleSql
 };
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
          dialect == Dialect::OceanBase || dialect == Dialect::TiDB;
+}
+constexpr bool isWarehouseSql(Dialect dialect) {
+  return dialect == Dialect::SparkSql || dialect == Dialect::GoogleSql;
 }
 const char *dialectName(Dialect dialect);
 std::optional<Dialect> parseDialect(std::string_view name);
@@ -92,7 +97,8 @@ struct Limits {
 enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
-  TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Count
+  TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
+  BigQuery, Spanner, Count
 };
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
@@ -115,7 +121,8 @@ std::optional<OpenGaussMode> parseOpenGaussMode(std::string_view name);
 std::string_view openGaussModeName(OpenGaussMode mode);
 constexpr bool supportsQualify(SqlExtension extension) {
   return extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse ||
-         extension == SqlExtension::StarRocks;
+         extension == SqlExtension::StarRocks || extension == SqlExtension::DatabricksSql ||
+         extension == SqlExtension::BigQuery;
 }
 constexpr bool supportsQualify(Dialect dialect, SqlExtension extension) {
   return dialect == Dialect::H2 || supportsQualify(extension);
@@ -840,6 +847,12 @@ struct OrderItem {
   std::string nulls;
   bool explicitAscending = false;
   std::shared_ptr<const ClickHouseOrderFill> clickHouseFill = {};
+};
+struct SparkPartitioning {
+  std::vector<ExprId> keys;
+  std::vector<OrderItem> localOrder;
+  bool cluster = false;
+  SourceRange origin;
 };
 struct GroupedRowLimit {
   ExprId count = 0, offset = 0;
@@ -3517,6 +3530,7 @@ struct Statement {
   std::vector<std::vector<ExprId>> groupingSets;
   std::vector<OrderItem> orderBy;
   std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation;
+  std::shared_ptr<const SparkPartitioning> sparkPartitioning;
   RowLimit limit;
   std::vector<RowLockSyntax> rowLocks;
   std::optional<Db2ReadOptions> db2Read;
@@ -4259,6 +4273,7 @@ struct ModelStatement {
   std::vector<std::vector<ExprId>> groupingSets;
   std::vector<OrderItem> orderBy;
   std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation;
+  std::shared_ptr<const SparkPartitioning> sparkPartitioning;
   ExprId limit = 0, offset = 0;
   LimitSyntax limitSyntax = LimitSyntax::None;
   bool limitWithTies = false;

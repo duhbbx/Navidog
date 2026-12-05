@@ -1,0 +1,185 @@
+#include "frontends.hpp"
+#include <algorithm>
+
+namespace navidog::sql::compiler {
+Parser::DmlGrammar WarehouseSqlParser::dmlGrammar() const {
+  DmlGrammar grammar;
+  grammar.updateFrom = context_.options.extension == SqlExtension::BigQuery;
+  grammar.defaultValues = false;
+  return grammar;
+}
+
+bool SparkSqlParser::nameToken() const {
+  if ((at("CLUSTER") || at("DISTRIBUTE") || at("SORT")) && at("BY", 1)) return false;
+  if (context_.options.extension != SqlExtension::Hive && at("KEY")) return true;
+  return Parser::nameToken();
+}
+
+std::pair<std::string, int> SparkSqlParser::binaryOperator() const {
+  if (at("<=>")) return {"<=>", precedence("=")};
+  if (at("%") || at("DIV")) return {asciiUpper(current().value), 90};
+  return Parser::binaryOperator();
+}
+
+void SparkSqlParser::queryTail(SelectStatement &query) {
+  if (at("DISTRIBUTE") || at("SORT") || at("CLUSTER")) {
+    if (!query.orderBy.empty() || query.sparkPartitioning)
+      fail("ORDER BY and partition ordering cannot share one query tail", DiagnosticCode::InvalidQueryShape);
+    const auto begin = current().range.begin;
+    auto partition = std::make_shared<SparkPartitioning>();
+    partition->cluster = eat("CLUSTER");
+    if (partition->cluster || eat("DISTRIBUTE")) {
+      expect("BY");
+      do {
+        if (partition->keys.size() >= context_.options.limits.columnsPerQuery)
+          fail("partition key limit exceeded", DiagnosticCode::ResourceLimit);
+        const auto key = expression();
+        requireScalar(key);
+        partition->keys.push_back(key);
+      } while (eat(","));
+    }
+    if (!partition->cluster && eat("SORT")) {
+      expect("BY");
+      do {
+        if (partition->localOrder.size() >= context_.options.limits.columnsPerQuery)
+          fail("local sort key limit exceeded", DiagnosticCode::ResourceLimit);
+        partition->localOrder.push_back(orderItem());
+      } while (eat(","));
+    }
+    if (at("CLUSTER") || at("DISTRIBUTE") || at("SORT") || at("ORDER"))
+      fail("conflicting query distribution or sorting clauses", DiagnosticCode::InvalidQueryShape);
+    partition->origin = {begin, previous().range.end};
+    query.sparkPartitioning = std::move(partition);
+  }
+  limitOffset(query, false, false);
+}
+
+bool GoogleSqlParser::nameToken() const {
+  return at("VALUE") || Parser::nameToken();
+}
+
+void GoogleSqlParser::pagination(SelectStatement &query) {
+  limitOffset(query, false, false);
+}
+
+void GoogleSqlParser::tableRevision(TableSource &source, bool) {
+  if (context_.options.extension != SqlExtension::BigQuery || source.name.size() != 1 ||
+      !source.name.front().quoted) return;
+  const auto original = source.name.front();
+  const std::string spelling(context_.ast.identifier(original.identifier));
+  const auto raw = context_.source.slice(original.range);
+  if (raw.size() != spelling.size() + 2 || spelling.find_first_not_of(
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") != std::string_view::npos ||
+      spelling.find('.') == std::string_view::npos) return;
+  QualifiedName path;
+  std::size_t start = 0;
+  do {
+    auto end = spelling.find('.', start);
+    if (end == std::string_view::npos) end = spelling.size();
+    if (start == end || path.size() == 3)
+      fail("a quoted BigQuery table path must contain up to three nonempty components");
+    path.push_back({context_.ast.intern(spelling.substr(start, end - start)), true,
+                    {original.range.begin + start + 1, original.range.begin + end + 1}});
+    start = end + 1;
+  } while (start <= spelling.size());
+  source.name = std::move(path);
+}
+
+bool WarehouseSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (!at("<") || type.name.size() != 1 || type.name.front().quoted) return false;
+  const bool google = context_.dialect == Dialect::GoogleSql;
+  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  if (name != "ARRAY" && name != "STRUCT" && (name != "MAP" || google)) return false;
+  if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
+    fail("structured type nesting limit exceeded", DiagnosticCode::ResourceLimit);
+  struct Nesting {
+    std::size_t &depth;
+    ~Nesting() { --depth; }
+  } nesting{depth_};
+  ++depth_;
+  expect("<");
+  if (name == "ARRAY") {
+    auto element = typeSpec();
+    expect(">");
+    if (google && element.arrayDimensions)
+      fail("GoogleSQL ARRAY elements cannot be arrays", DiagnosticCode::InvalidQueryShape);
+    ++element.arrayDimensions;
+    element.origin.begin = type.origin.begin;
+    type = std::move(element);
+    return true;
+  }
+  auto fields = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+  fields->kind = name == "MAP" ? StructuredTypeKind::Map : StructuredTypeKind::Row;
+  if (name == "MAP") {
+    fields->fields.push_back(typeSpec());
+    expect(",");
+    fields->fields.push_back(typeSpec());
+  } else {
+    do {
+      if (fields->fields.size() >= context_.options.limits.columnsPerQuery)
+        fail("STRUCT field limit exceeded", DiagnosticCode::ResourceLimit);
+      auto &field = fields->names.emplace_back();
+      const auto next = tokens_.at(std::min(cursor_ + 1, tokens_.size() - 1)).kind;
+      if (!google || (nameToken() && (next == TokenKind::Word || next == TokenKind::Identifier)))
+        field.push_back(namePart());
+      if (!google) expect(":");
+      fields->fields.push_back(typeSpec());
+    } while (eat(","));
+  }
+  expect(">");
+  type.structured = std::move(fields);
+  return true;
+}
+
+ExprId WarehouseSqlParser::specializedValue() {
+  if (context_.dialect == Dialect::GoogleSql) {
+    if (at("[")) return arrayConstructor(false);
+    if (current().kind != TokenKind::String) return 0;
+    auto literal = take();
+    while (current().kind == TokenKind::String) {
+      if (literal.range.end == current().range.begin)
+        fail("GoogleSQL literal chunks require whitespace or a comment separator");
+      auto chunk = take();
+      literal.value += chunk.value;
+      literal.range.end = chunk.range.end;
+    }
+    return node({ExprKind::String, literal.range, std::move(literal.value), {}, {}});
+  }
+  if (context_.dialect != Dialect::SparkSql) return 0;
+  if (at(":") && context_.options.extension != SqlExtension::Hive) {
+    const auto marker = take();
+    if (marker.range.end != current().range.begin || current().kind != TokenKind::Word)
+      fail("expected a parameter name after ':'");
+    const auto parameter = take();
+    context_.identifierRanges.push_back(parameter.range);
+    return node({ExprKind::Parameter, {marker.range.begin, parameter.range.end}, ":" + parameter.value, {}, {}});
+  }
+  if (!at("ARRAY") || !at("(", 1)) return 0;
+  const auto begin = take().range.begin;
+  expect("(");
+  std::vector<ExprId> elements;
+  if (!at(")")) do {
+    const auto id = expression();
+    requireScalar(id);
+    elements.push_back(id);
+  } while (eat(","));
+  expect(")");
+  return node({ExprKind::ArrayConstructor, {begin, previous().range.end}, "ARRAY", {}, std::move(elements)});
+}
+
+void WarehouseSqlParser::validateDialectStatement(const Statement &statement) {
+  if (context_.options.extension != SqlExtension::BigQuery) return;
+  bool named = false, positional = false;
+  const auto begin = std::lower_bound(tokens_.begin(), tokens_.end(), statement.range.begin,
+      [](const Token &token, std::size_t offset) { return token.range.begin < offset; });
+  for (auto token = begin; token != tokens_.end() && token->range.begin < statement.range.end; ++token) {
+    if (token->kind != TokenKind::Parameter) continue;
+    named |= token->value.front() == '@';
+    positional |= token->value == "?";
+    if (!named || !positional) continue;
+    context_.report(DiagnosticCode::InvalidQueryShape, token->range,
+                    "BigQuery cannot mix named and positional parameters");
+    throw ParseFailure{};
+  }
+}
+} // namespace navidog::sql::compiler

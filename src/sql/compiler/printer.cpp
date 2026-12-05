@@ -10594,6 +10594,12 @@ GeneratedSql generateSql(const ModelProgram &model, Dialect target,
 }
 GeneratedSql generateSql(const ModelProgram &model, DialectProfile target,
                          GenerationOptions options) {
+  if (isWarehouseSql(model.sourceDialect) || isWarehouseSql(target.dialect)) {
+    GeneratedSql result;
+    result.diagnostics.push_back({DiagnosticCode::UnsupportedSyntax, {},
+                                  "this warehouse SQL frontend supports syntax and IR analysis"});
+    return result;
+  }
   const bool openGaussSource = model.sourceExtension == SqlExtension::OpenGauss;
   const bool openGaussTarget = target.extension == SqlExtension::OpenGauss;
   if (openGaussSource != openGaussTarget) {

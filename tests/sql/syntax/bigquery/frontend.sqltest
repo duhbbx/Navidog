@@ -1,0 +1,58 @@
+catalog events <<SQL
+CREATE TABLE demo.analytics.events(id INT64, label STRING);
+SQL
+case quoted-table-path valid catalog=events <<SQL
+SELECT e.label FROM `demo.analytics.events` AS e WHERE e.id > @lower;
+SQL
+case unknown-qualified-column semantic-error UnknownColumn catalog=events <<SQL
+SELECT e.absent FROM `demo.analytics.events` e;
+SQL
+case unknown-qualified-table semantic-error UnknownTable catalog=events <<SQL
+SELECT * FROM `demo.analytics.absent`;
+SQL
+case literal-spelling valid <<SQL
+SELECT "hello" AS double_quoted, r'\d+' AS pattern, '''a;b
+c''' AS paragraph;
+SQL
+case literal-chunks valid <<SQL
+SELECT 'a' /* whitespace */ r"\b" AS combined;
+SQL
+case adjacent-literal-chunks syntax-error <<SQL
+SELECT 'a'"b";
+SQL
+case single-quoted-raw-cannot-cross-a-line syntax-error <<SQL
+SELECT r'a\
+b';
+SQL
+case arrays-and-int64 valid <<SQL
+SELECT [1,2,3] AS ids, CAST(42 AS INT64) AS n;
+SQL
+case array-of-arrays semantic-error <<SQL
+SELECT [[1],[2]];
+SQL
+case array-with-incompatible-types semantic-error InvalidQueryShape <<SQL
+SELECT [1,'not a number'];
+SQL
+case struct-types valid <<SQL
+CREATE TABLE events(id INT64, note STRING, entries ARRAY<STRUCT<amount INT64,note STRING>>);
+SQL
+case array-of-array-type syntax-error InvalidQueryShape <<SQL
+CREATE TABLE invalid_arrays(a ARRAY<ARRAY<INT64>>);
+SQL
+case mixed-query-parameters syntax-error InvalidQueryShape <<SQL
+SELECT @name, (SELECT ?);
+SQL
+case qualify-with-named-window valid catalog=events <<SQL
+SELECT id, ROW_NUMBER() OVER win AS rn FROM `demo.analytics.events`
+QUALIFY rn = 1 WINDOW win AS (ORDER BY id);
+SQL
+case qualify-without-window semantic-error InvalidQueryShape <<SQL
+SELECT id FROM (SELECT 1 AS id) QUALIFY id = 1;
+SQL
+case qualify-without-from semantic-error InvalidQueryShape <<SQL
+SELECT 1 AS id, ROW_NUMBER() OVER (ORDER BY 1) AS rn QUALIFY rn = 1;
+SQL
+case update-from valid catalog=events <<SQL
+UPDATE `demo`.`analytics`.`events` AS e SET label = v.label
+FROM (SELECT 1 AS id, 'new' AS label) AS v WHERE e.id = v.id;
+SQL

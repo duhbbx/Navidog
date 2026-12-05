@@ -689,6 +689,7 @@ class Layout {
     if (dialect==Dialect::PostgreSQL && (a.symbol(":") || b.symbol(":")))
       return false;
     if (dialect == Dialect::Firebird && a.symbol(":")) return false;
+    if (dialect == Dialect::SparkSql && a.symbol(":") && b.kind == TokenKind::Word) return gap;
     if (a.symbol(","))
       return style.spaceAfterComma;
     if (b.wildcardModifier || a.clickHouseInterpolation) return true;

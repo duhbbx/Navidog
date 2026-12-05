@@ -90,7 +90,7 @@ constexpr auto featureTable = [] {
   using E = SqlExtension;
   using FeatureSet = std::array<VersionRequirement, index(F::Count)>;
   using CompatibilityModes = std::array<FeatureSet, index(E::Count)>;
-  std::array<CompatibilityModes, index(D::Trino) + 1> table{};
+  std::array<CompatibilityModes, index(D::GoogleSql) + 1> table{};
   const auto registerFeatures = [&](DialectProfile profile, std::initializer_list<FeatureRequirement> features) {
     auto &profileFeatures = table[index(profile.dialect)][index(profile.extension)];
     for (const auto &feature : features) {
@@ -280,6 +280,8 @@ constexpr auto featureTable = [] {
   });
   registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});
   registerFeatures({D::MySQL, E::StarRocks}, {{F::Qualify}});
+  registerFeatures({D::SparkSql, E::DatabricksSql}, {{F::Qualify}});
+  registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}});
   return table;
 }();
 

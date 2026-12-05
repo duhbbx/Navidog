@@ -2399,6 +2399,12 @@ public:
       m.distinctOn.push_back(ids.at(key));
     for (const auto &order : s.orderBy)
       m.orderBy.push_back(lowerOrder(order));
+    if (s.sparkPartitioning) {
+      auto partition = std::make_shared<SparkPartitioning>(*s.sparkPartitioning);
+      for (auto &key : partition->keys) key = ids.at(key);
+      for (auto &key : partition->localOrder) key = lowerOrder(key);
+      m.sparkPartitioning = std::move(partition);
+    }
     if (s.ddl) {
       m.ddl = lowerDdl(c, *s.ddl, ids);
       if (const auto &native = s.ddl->trino) {
@@ -3473,7 +3479,7 @@ public:
       bind(m, m.hierarchy->connectBy, visible, false, ctes, outer, pendingQueries, visibleShape);
     }
     bind(m, m.qualify, visible, true, ctes, outer, pendingQueries, visibleShape,
-         1, false, c.dialect == Dialect::H2);
+         1, false, c.dialect == Dialect::H2 || isWarehouseSql(c.dialect));
     bind(m, m.systemTime, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
     if (m.limitBy) {
       bind(m, m.limitBy->count, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
@@ -3482,7 +3488,8 @@ public:
         bind(m, key, visible, true, ctes, outer, pendingQueries, visibleShape);
     }
     const bool mysqlAliases = isMySqlDialect(c.dialect);
-    const bool expressionAliases = mysqlAliases || c.dialect == Dialect::SQLite;
+    const bool expressionAliases = mysqlAliases || c.dialect == Dialect::SQLite ||
+        c.dialect == Dialect::SparkSql || c.dialect == Dialect::GoogleSql;
     const bool oracleGroupingAliases =
         featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
     const bool oracleGroupingPositions = m.context.oracleGroupByPositionEnabled &&
@@ -3602,6 +3609,12 @@ public:
              visibleShape, 1, false, expressionAliases);
     }
     bindFill(visible, outer, visibleShape);
+    if (m.sparkPartitioning) {
+      for (const auto key : m.sparkPartitioning->keys)
+        bind(m, key, visible, true, ctes, outer, pendingQueries, visibleShape, 1, false, true);
+      for (const auto &key : m.sparkPartitioning->localOrder)
+        bind(m, key.expression, visible, true, ctes, outer, pendingQueries, visibleShape, 1, false, true);
+    }
     for (const auto key : m.distinctOn)
       bind(m, key, visible, true, ctes, outer, pendingQueries, visibleShape);
     for (std::size_t i = 0; i < m.relations.size(); ++i)
@@ -4886,6 +4899,10 @@ private:
       work.push_back(o.expression);
       if (const auto &fill = o.clickHouseFill)
         work.insert(work.end(), {fill->from, fill->to, fill->step, fill->staleness});
+    }
+    if (s.sparkPartitioning) {
+      work.insert(work.end(), s.sparkPartitioning->keys.begin(), s.sparkPartitioning->keys.end());
+      for (const auto &key : s.sparkPartitioning->localOrder) work.push_back(key.expression);
     }
     if (s.clickHouseInterpolation)
       for (const auto &item : s.clickHouseInterpolation->items)
@@ -6812,7 +6829,8 @@ private:
                "INSERT supplies more values than the target has columns");
   }
   bool relationEquals(std::string_view a, std::string_view b) const {
-    if (c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino || c.options.extension == SqlExtension::DuckDb)
+    if (c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino ||
+        c.dialect == Dialect::SparkSql || c.options.extension == SqlExtension::DuckDb)
       return asciiUpper(a) == asciiUpper(b);
     return catalog ? catalog->relationNameEquals(a, b) : a == b;
   }

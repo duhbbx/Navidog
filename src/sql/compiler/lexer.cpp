@@ -2,6 +2,7 @@
 #include "firebird_numeric.hpp"
 #include "mysql_variables.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "navidog/sql/warehouse_quoted_token.hpp"
 #include "sql_literal.hpp"
 #include "sqlserver_local_scalar.hpp"
 #include <cctype>
@@ -66,6 +67,8 @@ public:
         sqlite(c.dialect == Dialect::SQLite), opaqueComments(opaqueComments),
         recoverSymbols(recoverSymbols) {}
   void run() {
+    const bool google = c.dialect == Dialect::GoogleSql;
+    const bool spark = c.dialect == Dialect::SparkSql;
     while (i < s.size() && c.diagnostics.empty()) {
       checkStop(c);
       if (space(s[i]) || (pg && s[i] == '\v')) {
@@ -77,9 +80,15 @@ public:
         break;
       }
       const auto start = i;
+      if (google || spark) {
+        if (const auto literal = ::navidog::sql::detail::warehouseQuotedToken(s, i, google)) {
+          warehouseQuoted(start, *literal, google);
+          continue;
+        }
+      }
       if ((s.compare(i, 2, "--") == 0 &&
            (!mysql || i + 2 == s.size() || space(s[i + 2]))) ||
-          (mysql && s[i] == '#')) {
+          ((mysql || google) && s[i] == '#')) {
         while (i < s.size() && s[i] != '\r' && s[i] != '\n')
           ++i;
         emit(TokenKind::Comment, start);
@@ -108,7 +117,7 @@ public:
         i += 2;
         std::size_t depth = 1;
         while (i < s.size() && depth) {
-          if (s.compare(i, 2, "/*") == 0 && (pg || mssql)) {
+          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || spark)) {
             ++depth;
             i += 2;
           } else if (s.compare(i, 2, "*/") == 0) {
@@ -249,6 +258,16 @@ public:
         emit(sqlServerSystemRegister(name) ? TokenKind::Variable : TokenKind::Parameter, start);
         continue;
       }
+      if (google && s[i] == '@') {
+        ++i;
+        if (i == s.size() || !alpha(s[i])) {
+          error(start, "expected an unquoted GoogleSQL parameter name");
+          continue;
+        }
+        do { ++i; } while (i < s.size() && word(s[i]) && s[i] != '$');
+        emit(TokenKind::Parameter, start);
+        continue;
+      }
       if ((s[i] == ':' && (oracle || sqlite || c.dialect == Dialect::Db2) && i + 1 < s.size() &&
            s[i + 1] != ':' && s[i + 1] != '=') ||
           (s[i] == '@' && sqlite) || (s[i] == '$' && sqlite)) {
@@ -266,7 +285,8 @@ public:
       }
       if (s[i] == '?' && (mysql || sqlite || c.dialect == Dialect::Firebird ||
                            c.dialect == Dialect::Trino || c.dialect == Dialect::Db2 ||
-                           c.options.extension == SqlExtension::Dameng)) {
+                           c.options.extension == SqlExtension::Dameng || google ||
+                           (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
           while (i < s.size() && digit(s[i]))
@@ -436,7 +456,7 @@ public:
       }
       if (combined)
         continue;
-      if ((oracle && s[i] == '@') || ((pg || c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird) &&
+      if ((oracle && s[i] == '@') || ((pg || google || spark || c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird) &&
           (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
@@ -454,6 +474,52 @@ public:
   }
 
 private:
+  void warehouseQuoted(std::size_t start, const ::navidog::sql::detail::WarehouseQuotedToken &literal,
+                       bool google) {
+    i = literal.end;
+    if (!literal.closed) {
+      error(start, "unterminated quoted SQL token");
+      return;
+    }
+    if (literal.bytes) {
+      c.report(DiagnosticCode::UnsupportedSyntax, {start, i}, "GoogleSQL bytes literals need a dedicated literal representation");
+      return;
+    }
+    const auto body = std::string_view(s).substr(literal.payloadBegin, literal.payloadEnd - literal.payloadBegin);
+    std::string value;
+    for (std::size_t pos = 0; pos < body.size();) {
+      const auto ch = body[pos++];
+      if (!google && literal.identifier && ch == '`') {
+        value += ch;
+        ++pos;
+      } else if (ch == '\\' && !literal.raw && (google || !literal.identifier)) {
+        const auto escape = body[pos++];
+        switch (escape) {
+        case 'b': value += '\b'; break;
+        case 'f': value += '\f'; break;
+        case 'n': value += '\n'; break;
+        case 'r': value += '\r'; break;
+        case 't': value += '\t'; break;
+        case 'a': if (google) value += '\a'; else value += 'a'; break;
+        case 'v': if (google) value += '\v'; else value += 'v'; break;
+        case '\\': case '\'': case '"': case '`': case '?': value += escape; break;
+        default:
+          if (google || escape == 'u' || escape == 'U' || digit(escape)) {
+            c.report(DiagnosticCode::UnsupportedSyntax, {literal.payloadBegin + pos - 2, literal.payloadBegin + pos},
+                     "this SQL escape is not modeled by the local lexer");
+            return;
+          }
+          if (escape == '%' || escape == '_') value += '\\';
+          value += escape;
+          break;
+        }
+      } else {
+        value += ch;
+      }
+    }
+    if (literal.identifier && value.empty()) error(start, "empty quoted identifier");
+    else emit(literal.identifier ? TokenKind::Identifier : TokenKind::String, start, std::move(value));
+  }
   Compilation &c;
   const std::string &s;
   bool mysql, pg, oracle, mssql, sqlite, opaqueComments, recoverSymbols;

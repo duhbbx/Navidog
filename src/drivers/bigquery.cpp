@@ -247,7 +247,7 @@ public:
     QueryResult executeBound(const QString &sql,const QVector<QVariant> &bindings,QueryLimits limits,const Cancellation &cancel) override {
         Collector out(limits);
         try {
-            native::validate(sql,sql::Dialect::MySQL);
+            native::validate(sql,sql::Dialect::GoogleSql);
             run(sql,bindings,out,cancel);
         } catch (const Cancelled &) {
             out.result.cancelled = true;

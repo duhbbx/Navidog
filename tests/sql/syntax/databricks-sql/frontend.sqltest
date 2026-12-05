@@ -1,0 +1,18 @@
+catalog events <<SQL
+CREATE TABLE events(id BIGINT, label STRING);
+SQL
+case qualify-with-positional-marker valid catalog=events <<SQL
+SELECT ROW_NUMBER() OVER (ORDER BY id) AS rn FROM events QUALIFY rn <= ?;
+SQL
+case qualify-with-alias-and-parameter valid catalog=events <<SQL
+SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM events QUALIFY rn <= :bound;
+SQL
+case qualify-needs-window semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT id FROM events QUALIFY id > 1;
+SQL
+case qualify-unknown-column semantic-error UnknownColumn catalog=events <<SQL
+SELECT ROW_NUMBER() OVER (ORDER BY id) AS rn FROM events QUALIFY absent <= 2;
+SQL
+case distributed-sort valid catalog=events <<SQL
+SELECT id FROM events DISTRIBUTE BY id SORT BY label;
+SQL

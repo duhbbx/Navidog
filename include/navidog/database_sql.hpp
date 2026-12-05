@@ -8,13 +8,17 @@ namespace navidog {
 void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
+    if (isHiveThrift(kind) || kind == DatabaseKind::DatabricksSql)
+        return sql::Dialect::SparkSql;
+    if (kind == DatabaseKind::BigQuery || kind == DatabaseKind::Spanner)
+        return sql::Dialect::GoogleSql;
     if (kind == DatabaseKind::Firebird)
         return sql::Dialect::Firebird;
     if (isTrinoFamily(kind))
         return sql::Dialect::Trino;
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::Dolt ||
         kind == DatabaseKind::GreatSql || kind == DatabaseKind::SelectDb || kind == DatabaseKind::CustomMySql ||
-        kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j || kind == DatabaseKind::Spanner || kind == DatabaseKind::BigQuery || isHiveThrift(kind))
+        kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j)
         return sql::Dialect::MySQL;
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres || isStreamingSql(kind) || kind == DatabaseKind::SpannerPostgres || isCqlFamily(kind) || kind == DatabaseKind::CnosDb || kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;

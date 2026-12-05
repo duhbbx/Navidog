@@ -179,9 +179,10 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if (syntax.structured) {
     const auto &input = *syntax.structured;
     const bool map = input.kind == StructuredTypeKind::Map;
-    if (dialect != Dialect::Trino || (map && (input.fields.size() != 2 || !input.names.empty())) ||
+    const bool supported = dialect == Dialect::Trino || dialect == Dialect::SparkSql || dialect == Dialect::GoogleSql;
+    if (!supported || (map && (input.fields.size() != 2 || !input.names.empty())) ||
         (!map && (input.fields.empty() || input.fields.size() != input.names.size()))) {
-      result.error = "invalid Trino MAP or ROW type";
+      result.error = "invalid structured SQL type";
       return result;
     }
     auto fields = std::make_shared<StructuredSqlType>();
@@ -353,6 +354,37 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   auto arg=[&](std::size_t index)->std::optional<int>{return index<syntax.arguments.size() && syntax.arguments[index].kind==TokenKind::Number?integer(syntax.arguments[index].value):std::nullopt;};
   auto error=[&](std::string text){if(result.error.empty())result.error=std::move(text);};
   auto count=[&](std::size_t max){if(syntax.arguments.size()>max)error("too many arguments for type "+name);};
+  if (dialect == Dialect::GoogleSql) {
+    if (name == "INT64" || name == "FLOAT64") {
+      count(0);
+      type.family = name == "INT64" ? TypeFamily::Integer : TypeFamily::Floating;
+      type.bits = 64;
+      if (name == "INT64") type.unsignedInteger = false;
+      return result;
+    }
+    if (name == "STRING" || name == "BYTES") {
+      count(1);
+      type.family = name == "STRING" ? TypeFamily::String : TypeFamily::Bytes;
+      if (!syntax.arguments.empty() && syntax.arguments.front().value != "MAX") {
+        const auto length = arg(0);
+        if (!length || *length < 1) error("GoogleSQL type length must be positive");
+        else type.length = *length;
+      }
+      type.lengthUnit = name == "STRING" ? LengthUnit::Characters : LengthUnit::Bytes;
+      return result;
+    }
+    if (name == "TIMESTAMP" || name == "DATETIME") {
+      count(0);
+      type.family = TypeFamily::Timestamp;
+      type.timeZone = name == "TIMESTAMP" ? TimeZoneKind::With : TimeZoneKind::Without;
+      return result;
+    }
+  }
+  if (dialect == Dialect::SparkSql && name == "STRING") {
+    count(0);
+    type.family = TypeFamily::String;
+    return result;
+  }
   if (dialect == Dialect::Firebird && name == "INT128") {
     count(0);
     type.family = TypeFamily::Integer;
