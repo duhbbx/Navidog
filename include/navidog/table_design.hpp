@@ -39,6 +39,7 @@ QStringList tableObjectCreates(const ConnectionProfile&,const TableDefinition&,c
 QStringList tableConstraints(const ConnectionProfile&,const TableDefinition&);
 QStringList tablePropertySql(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);
 QString tableOptionsSql(const ConnectionProfile&,const TableDefinition&);
+bool supportsTableTablespace(DatabaseKind, bool existing = false);
 QString createTableSql(const ConnectionProfile&,const TableDefinition&);
 QStringList sqliteRebuildSql(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);
 bool requiresSqliteRebuild(const TableDefinition&,const TableDefinition&);

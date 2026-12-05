@@ -232,9 +232,10 @@ void readDb2TableDetails(Database& db, TableDefinition& table, const Cancellatio
     const auto schema = lit(table.node.schema, K::Db2);
     const auto name = lit(table.node.object, K::Db2);
     const auto where = " WHERE TABSCHEMA=" + schema + " AND TABNAME=" + name;
-    const auto remarks = read(db, "SELECT REMARKS FROM SYSCAT.TABLES" + where, cancel);
-    if (remarks.rows.size() != 1) fail("未读取到 Db2 表属性");
-    table.comment = remarks.rows[0][0].toString();
+    const auto properties = read(db, "SELECT REMARKS, TBSPACE FROM SYSCAT.TABLES" + where, cancel);
+    if (properties.rows.size() != 1) fail("未读取到 Db2 表属性");
+    table.comment = properties.rows[0][0].toString();
+    table.tablespace = properties.rows[0][1].toString();
     QHash<QString, int> positions;
     auto rows = read(db, "SELECT c.CONSTNAME,c.TYPE,c.ENFORCED,k.COLNAME "
         "FROM SYSCAT.TABCONST c JOIN SYSCAT.KEYCOLUSE k ON k.TABSCHEMA=c.TABSCHEMA AND "

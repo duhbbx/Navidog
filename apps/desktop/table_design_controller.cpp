@@ -36,7 +36,13 @@ TableDesignController::TableDesignController(TablePane &pane, navidog::QueryServ
             for (const auto& node : result.nodes) {
                 if (node.kind == "database" || node.kind == "schema" || node.kind == "table" || node.kind == "column")
                     choices << node.name;
+                if (node.kind == "tablespace" && node.detail != "TEMPORARY" && node.detail != "UNDO" &&
+                    node.detail != "用户临时" && node.detail != "系统临时" &&
+                    node.tableProperties.value("status").toString() != "OFFLINE" && node.name != "pg_global")
+                    choices << node.name;
             }
+            if (request.kind == "tablespaces" && target.driver == navidog::DatabaseKind::MySQL)
+                choices << "innodb_file_per_table" << "innodb_system";
             return qMakePair(choices, result.error);
         }, [finish = std::move(finish)](std::optional<QPair<QStringList, QString>> result, const QString& error) {
             if (result) finish(result->first, result->second);

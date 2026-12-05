@@ -93,6 +93,8 @@ void damengDetails(Database& db, TableDefinition& d, const Cancellation& cancel)
         return result.front().front().toString().trimmed();
     };
     d.rawSql = ddl("TABLE", d.node.object);
+    const auto storage = query("SELECT TABLESPACE_NAME FROM SYS.ALL_TABLES" + filter);
+    if (storage.size() == 1) d.tablespace = storage.front().value(0).toString();
     for (const auto& row : query("SELECT COMMENTS FROM SYS.ALL_TAB_COMMENTS" + filter))
         d.comment = row[0].toString();
     QMap<QString, QString> comments;
@@ -462,6 +464,33 @@ TableDefinition design::readDuckDbTable(Database& db, const CatalogNode& node,
     return definition;
 }
 
+static void readMySqlTableStorage(Database& db, const ConnectionProfile& profile, TableDefinition& d,
+                                  const Cancellation& cancel) {
+    const auto definition = read(db, "SHOW CREATE TABLE " + tableQualifiedName(profile, d.node), cancel);
+    const auto ddl = definition.rows.value(0).value(1).toString();
+    if (ddl.isEmpty()) fail("未能读取 InnoDB 表的存储定义");
+    static const QRegularExpression directive(
+        R"(^/\*![0-9]+\s+TABLESPACE\s+(`(?:[^`]|``)+`|[\w$]+)\s*\*/$)",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression partition(
+        R"(^/\*![0-9]+\s+PARTITION\b)", QRegularExpression::CaseInsensitiveOption);
+    int depth = 0;
+    for (const auto& item : design::tokens(ddl, K::MySQL)) {
+        if (item.kind == sql::TokenKind::Symbol) {
+            if (item.text == "(") ++depth;
+            else if (item.text == ")") --depth;
+        }
+        if (depth != 0) continue;
+        if (item.kind == sql::TokenKind::Comment) {
+            const auto match = directive.match(item.text);
+            if (match.hasMatch()) d.tablespace = design::unquote(match.captured(1));
+            if (partition.match(item.text).hasMatch()) d.node.tableProperties["partitionedTable"] = true;
+        } else if (item.kind == sql::TokenKind::Word && item.text.compare("PARTITION", Qt::CaseInsensitive) == 0) {
+            d.node.tableProperties["partitionedTable"] = true;
+        }
+    }
+}
+
 void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d,const Cancellation& cancel){auto k=p.driver;auto q=[&](const QString& s){return read(db,s,cancel);};auto l=[&](QString s){return lit(s,k);};auto table=tableQualifiedName(p,d.node);auto filter=" WHERE table_schema="+l(mysql(k)?d.node.database:d.node.schema)+" AND table_name="+l(d.node.object);
     if(k==K::SQLite){sqliteDetails(db,p,d,cancel);d.detailsLoaded=true;return;}
     if(k==K::Dameng){
@@ -475,6 +504,8 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
     }else if(mysql(k)){
         auto mode=q("SELECT @@SESSION.sql_mode");if(!mode.rows.isEmpty())d.sqlMode=mode.rows[0][0].toString();
         auto r=q("SELECT engine,table_collation,row_format,table_comment FROM information_schema.tables"+filter);if(!r.rows.isEmpty()){d.engine=r.rows[0][0].toString();d.collation=r.rows[0][1].toString();d.charset=d.collation.section('_',0,0);d.rowFormat=r.rows[0][2].toString();d.comment=r.rows[0][3].toString();}
+        if (k == K::MySQL && d.engine.compare("InnoDB", Qt::CaseInsensitive) == 0)
+            readMySqlTableStorage(db, p, d, cancel);
         r=q("SELECT index_name,non_unique,seq_in_index,column_name,sub_part,collation,index_type,index_comment FROM information_schema.statistics"+filter+" ORDER BY index_name,seq_in_index");QMap<QString,int> indexes;for(auto row:r.rows){auto name=row[0].toString();if(name=="PRIMARY"){d.primaryKeyName=name;for(auto& column:d.columns)if(column.name==row[3].toString())column.primaryKey=row[2].toInt();continue;}if(!indexes.contains(name)){TableObject o;o.originalName=o.name=name;o.unique=!row[1].toBool();o.method=row[6].toString();o.comment=row[7].toString();indexes[name]=d.objects.size();d.objects<<o;}auto& o=d.objects[indexes[name]];if(row[3].isNull()){o.protectedReason="表达式索引请使用完整定义编辑";continue;}QString field=quoteIdentifier(row[3].toString(),k);if(!row[4].isNull())field+="("+row[4].toString()+")";if(row[5].toString()=="D")field+=" DESC";if(!o.expression.isEmpty())o.expression+=", ";o.expression+=field;}
         if (k == K::TiDB) readTiDbIndexOptions(db, d, indexes, cancel);
         r=q("SELECT k.constraint_name,k.column_name,k.referenced_table_schema,k.referenced_table_name,k.referenced_column_name,r.delete_rule,r.update_rule FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r ON r.constraint_schema=k.constraint_schema AND r.constraint_name=k.constraint_name AND r.table_name=k.table_name WHERE k.table_schema="+l(d.node.database)+" AND k.table_name="+l(d.node.object)+" ORDER BY k.constraint_name,k.ordinal_position");QMap<QString,int> fks;for(auto row:r.rows){auto name=row[0].toString();if(!fks.contains(name)){TableObject o;o.kind=TableObjectKind::ForeignKey;o.originalName=o.name=name;o.referenceSchema=row[2].toString();o.referenceTable=row[3].toString();o.onDelete=row[5].toString();o.onUpdate=row[6].toString();fks[name]=d.objects.size();d.objects<<o;}auto& o=d.objects[fks[name]];o.columns<<row[1].toString();o.referenceColumns<<row[4].toString();}

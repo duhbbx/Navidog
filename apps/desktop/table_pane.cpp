@@ -1,3 +1,4 @@
+#include "navidog/tablespaces.hpp"
 #include "table_pane.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/metadata_cache.hpp"
@@ -517,6 +518,41 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         options[key] = input;
         form->addRow(label, input);
     };
+    const auto tablespaceOption = [this](QFormLayout* form) {
+        auto* picker = tablespacePicker_ = new navidog::ui::ContextSelect;
+        picker->setObjectName("tableTablespacePicker");
+        picker->setEditable(true);
+        picker->setInsertPolicy(QComboBox::NoInsert);
+        picker->setSearchPlaceholder("搜索表空间");
+        auto* input = picker->lineEdit();
+        input->setObjectName("tableOption_tablespace");
+        input->setPlaceholderText("使用数据库默认表空间");
+        options["tablespace"] = input;
+        form->addRow("表空间", picker);
+        picker->opening = [this, picker] {
+            if (!referenceLoader_ || navidog::tablespaceFamily(profile.driver) == navidog::TablespaceFamily::Unsupported ||
+                picker->property("loadingTablespaceChoices").toBool())
+                return;
+            auto scope = baseline.node;
+            scope.kind = "tablespaces";
+            scope.name.clear();
+            scope.object.clear();
+            scope.key.clear();
+            picker->setProperty("loadingTablespaceChoices", true);
+            referenceLoader_(picker, scope, [picker](const QStringList& choices, const QString& error) {
+                picker->setProperty("loadingTablespaceChoices", false);
+                picker->setToolTip(error.isEmpty() ? QString{} : "未能读取表空间列表。可以输入已有表空间名称。");
+                if (!error.isEmpty()) return;
+                const auto current = picker->currentText();
+                const QSignalBlocker comboSignal(picker);
+                const QSignalBlocker inputSignal(picker->lineEdit());
+                picker->clear();
+                picker->addItems(choices);
+                picker->setEditText(current);
+                picker->refreshDisplay();
+            });
+        };
+    };
     withoutRowid = new navidog::ui::CheckBox("WITHOUT ROWID", this);
     withoutRowid->setObjectName("tableWithoutRowid");
     strict = new navidog::ui::CheckBox("STRICT 类型检查", this);
@@ -525,11 +561,12 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         auto* storage = formStyle::section(settingsColumn, "存储", "server");
         option(storage, "engine", "引擎");
         option(storage, "rowFormat", "行格式");
+        if (navidog::supportsTableTablespace(p.driver)) tablespaceOption(storage);
         auto* encoding = formStyle::section(settingsColumn, "字符集与排序", "globe");
         option(encoding, "charset", "默认字符集");
         option(encoding, "collation", "默认排序规则");
-    } else if ((navidog::usesNativePostgres(p.driver) && p.driver != K::CockroachDb) || p.driver == K::Oracle) {
-        option(formStyle::section(settingsColumn, "存储", "server"), "tablespace", "表空间");
+    } else if (navidog::supportsTableTablespace(p.driver)) {
+        tablespaceOption(formStyle::section(settingsColumn, "存储", "server"));
     } else if (p.driver == K::SQLite) {
         auto* form = formStyle::section(settingsColumn, "存储与校验", "database");
         form->addRow(withoutRowid);
@@ -738,6 +775,14 @@ void TablePane::setBusy(bool busy) {
     sections->setEnabled(interactive && loaded);
     name->setEnabled(interactive);
     if (createSchema_) createSchema_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
+    if (tablespacePicker_) {
+        const auto supported = navidog::supportsTableTablespace(profile.driver, baseline.exists);
+        const auto partitioned = baseline.node.tableProperties.value("partitionedTable").toBool();
+        tablespacePicker_->setEnabled(interactive && loaded && !profile.readOnly && supported && !partitioned);
+        tablespacePicker_->lineEdit()->setPlaceholderText(baseline.exists ? "选择目标表空间" : "使用数据库默认表空间");
+        if (!supported) tablespacePicker_->setToolTip("已有 Db2 表的表空间通过专用迁移 SQL 调整");
+        else if (partitioned) tablespacePicker_->setToolTip("分区表需要针对各分区管理表空间");
+    }
     stop->setEnabled(designInProgress_);
     save->setEnabled(false);
     if (interactive)

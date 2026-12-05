@@ -87,7 +87,7 @@ private:
     void setFeedback(const QString&, Feedback = Feedback::Info);
     navidog::ConnectionProfile profile;
     navidog::TableDefinition baseline;
-    navidog::ui::ContextSelect *createSchema_ = nullptr;
+    navidog::ui::ContextSelect *createSchema_ = nullptr, *tablespacePicker_ = nullptr;
     ReferenceLoader referenceLoader_;
     bool designInProgress_ = false, workspaceBusy_ = false, exclusiveOperation_ = false;
     bool loaded = false, needsReload = false;

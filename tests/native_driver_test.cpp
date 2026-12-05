@@ -2666,10 +2666,30 @@ private slots:
         QCOMPARE(find(renamed).comment, request.comment);
         const auto properties = readTablespaceDetails(*db, p, node, token);
         QVERIFY2(properties.error.isEmpty(), qPrintable(properties.error));
-        auto ddl = execute("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY) TABLESPACE " + renamed);
+        TableDefinition desired;
+        desired.node.kind = "table";
+        desired.node.database = p.database;
+        desired.node.schema = "public";
+        desired.node.name = desired.node.object = table.section('.', -1);
+        desired.columns = {{.name="id", .type="INTEGER", .nullable=false, .primaryKey=1}};
+        desired.tablespace = renamed;
+        auto design = applyTableChanges(p, {}, desired, token);
+        QVERIFY2(design.error.isEmpty(), qPrintable(design.error));
+        QVERIFY2(design.refreshError.isEmpty(), qPrintable(design.refreshError));
+        QCOMPARE(design.definition.tablespace, renamed);
+        auto ddl = execute("INSERT INTO " + table + " VALUES (42)");
         QVERIFY2(ddl.error.isEmpty(), qPrintable(ddl.error));
         request.action = Action::Drop;
         QVERIFY(!applyTablespace(p, node, request, token).applied);
+        auto previous = readTableDefinition(*db, p, desired.node, token);
+        auto moved = previous;
+        moved.tablespace = "pg_default";
+        design = applyTableChanges(p, previous, moved, token);
+        QVERIFY2(design.error.isEmpty(), qPrintable(design.error));
+        QVERIFY2(design.refreshError.isEmpty(), qPrintable(design.refreshError));
+        ddl = execute("SELECT id FROM " + table);
+        QVERIFY2(ddl.error.isEmpty(), qPrintable(ddl.error));
+        QCOMPARE(ddl.rows.front().front().toInt(), 42);
         ddl = execute("DROP TABLE " + table);
         QVERIFY2(ddl.error.isEmpty(), qPrintable(ddl.error));
         changed = applyTablespace(p, node, request, token);
@@ -2740,9 +2760,25 @@ private slots:
         const auto props = readTablespaceDetails(*db, p, target, token);
         QVERIFY2(props.error.isEmpty(), qPrintable(props.error));
 
-        auto result = run("CREATE TABLE " + table + "(ID INT NOT NULL PRIMARY KEY) IN " + renamed);
-        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
-        result = run("INSERT INTO " + table + " VALUES (1)");
+        TableDefinition desired;
+        desired.node.kind = "table";
+        desired.node.database = p.database;
+        desired.node.schema = run("VALUES CURRENT SCHEMA").rows.front().front().toString().trimmed();
+        desired.node.name = desired.node.object = table;
+        desired.columns = {{.name="ID", .type="INTEGER", .nullable=false, .primaryKey=1}};
+        desired.tablespace = renamed;
+        const auto design = applyTableChanges(p, {}, desired, token);
+        QVERIFY2(design.error.isEmpty(), qPrintable(design.error));
+        QVERIFY2(design.refreshError.isEmpty(), qPrintable(design.refreshError));
+        QCOMPARE(design.definition.tablespace, renamed);
+        const auto properties = readCatalogObjectDetails(*db, p, desired.node, token);
+        QVERIFY(std::any_of(properties.properties.cbegin(), properties.properties.cend(), [&](const auto& property) {
+            return property.first == "表空间" && property.second == renamed;
+        }));
+        auto impossible = design.definition;
+        impossible.tablespace = "USERSPACE1";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, tableChangeSql(p, design.definition, impossible));
+        auto result = run("INSERT INTO " + table + " VALUES (1)");
         QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
         request.action = Action::Drop;
         QVERIFY(!applyTablespace(p, target, request, token).applied);
@@ -2839,9 +2875,30 @@ private slots:
         QVERIFY(!tablespaceActions(profile, node).contains(Action::AddFile));
         changed = apply(node, Action::Online);
         QVERIFY2(changed.applied, qPrintable(changed.error));
-        const auto created = execute("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY) STORAGE(ON " + renamed + ")");
-        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        TableDefinition desired;
+        desired.node.kind = "table";
+        desired.node.database = profile.database;
+        desired.node.schema = profile.user;
+        desired.node.name = desired.node.object = table;
+        desired.columns = {{.name="ID", .type="INTEGER", .nullable=false, .primaryKey=1}};
+        desired.tablespace = renamed;
+        auto designed = applyTableChanges(profile, {}, desired, token);
+        QVERIFY2(designed.error.isEmpty(), qPrintable(designed.error));
+        QVERIFY2(designed.refreshError.isEmpty(), qPrintable(designed.refreshError));
+        QCOMPARE(designed.definition.tablespace, renamed);
         QVERIFY(!apply(find(renamed), Action::Drop).applied);
+        const auto written = execute("INSERT INTO " + table + " VALUES (42)");
+        QVERIFY2(written.error.isEmpty(), qPrintable(written.error));
+        const auto previous = readTableDefinition(*db, profile, desired.node, token);
+        auto moved = previous;
+        moved.tablespace = "MAIN";
+        designed = applyTableChanges(profile, previous, moved, token);
+        QVERIFY2(designed.error.isEmpty(), qPrintable(designed.error));
+        QVERIFY2(designed.refreshError.isEmpty(), qPrintable(designed.refreshError));
+        QCOMPARE(designed.definition.tablespace, QString("MAIN"));
+        const auto data = execute("SELECT ID FROM " + table);
+        QVERIFY2(data.error.isEmpty(), qPrintable(data.error));
+        QCOMPARE(data.rows.front().front().toInt(), 42);
         const auto dropped = execute("DROP TABLE " + table);
         QVERIFY2(dropped.error.isEmpty(), qPrintable(dropped.error));
         changed = apply(find(renamed), Action::Drop);
@@ -2951,9 +3008,26 @@ private slots:
         }
         const auto table = quoteIdentifier(object, profile.driver);
         const auto space = quoteIdentifier(newName, profile.driver);
-        const auto dependent = db->execute("CREATE TABLE " + table + " (id INTEGER) TABLESPACE " + space +
-            (kind == "mysql" ? " ENGINE=InnoDB" : ""), {}, token);
-        QVERIFY2(dependent.error.isEmpty(), qPrintable(dependent.error));
+        TableDefinition desired;
+        if (kind == "mysql") {
+            desired.node.kind = "table";
+            desired.node.database = profile.database;
+            desired.node.name = desired.node.object = object;
+            desired.columns = {{.name="id", .type="INTEGER", .nullable=false, .primaryKey=1}};
+            desired.tablespace = newName;
+            const auto createdTable = applyTableChanges(profile, {}, desired, token);
+            QVERIFY2(createdTable.error.isEmpty(), qPrintable(createdTable.error));
+            QVERIFY2(createdTable.refreshError.isEmpty(), qPrintable(createdTable.refreshError));
+            QCOMPARE(createdTable.definition.engine, QString("InnoDB"));
+            QCOMPARE(createdTable.definition.tablespace, newName);
+            const auto properties = readCatalogObjectDetails(*db, profile, desired.node, token);
+            QVERIFY(std::any_of(properties.properties.cbegin(), properties.properties.cend(), [&](const auto& prop) {
+                return prop.first == "表空间" && prop.second == newName;
+            }));
+        } else {
+            const auto dependent = db->execute("CREATE TABLE " + table + " (id INTEGER) TABLESPACE " + space, {}, token);
+            QVERIFY2(dependent.error.isEmpty(), qPrintable(dependent.error));
+        }
         const auto used = db->execute("INSERT INTO " + table + " VALUES (1)", {}, token);
         QVERIFY2(used.error.isEmpty(), qPrintable(used.error));
         TablespaceRequest drop;
@@ -2961,6 +3035,18 @@ private slots:
         result = applyTablespace(profile, node, drop, token);
         QVERIFY(!result.applied);
         QVERIFY(!result.error.isEmpty());
+        if (kind == "mysql") {
+            const auto previous = readTableDefinition(*db, profile, desired.node, token);
+            auto moved = previous;
+            moved.tablespace = "innodb_file_per_table";
+            const auto relocated = applyTableChanges(profile, previous, moved, token);
+            QVERIFY2(relocated.error.isEmpty(), qPrintable(relocated.error));
+            QVERIFY2(relocated.refreshError.isEmpty(), qPrintable(relocated.refreshError));
+            QCOMPARE(relocated.definition.tablespace, moved.tablespace);
+            const auto data = db->execute("SELECT id FROM " + table, {}, token);
+            QVERIFY2(data.error.isEmpty(), qPrintable(data.error));
+            QCOMPARE(data.rows.front().front().toInt(), 1);
+        }
         const auto removed = db->execute("DROP TABLE " + table + (kind == "oracle" ? " PURGE" : ""), {}, token);
         QVERIFY2(removed.error.isEmpty(), qPrintable(removed.error));
         result = applyTablespace(profile, node, drop, token);

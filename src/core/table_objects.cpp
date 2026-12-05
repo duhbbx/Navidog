@@ -10,7 +10,9 @@ QString tableObjectKindKey(TableObjectKind kind){switch(kind){case TableObjectKi
 QString tableObjectKindName(TableObjectKind kind){switch(kind){case TableObjectKind::Index:return "索引";case TableObjectKind::ForeignKey:return "外键";case TableObjectKind::Check:return "检查";case TableObjectKind::Trigger:return "触发器";}return {};}
 QString formatIdentifierList(const QStringList& values,DatabaseKind k){QStringList out;for(auto s:values)out<<quoteIdentifier(s,k);return out.join(", ");}
 QStringList parseIdentifierList(const QString& source){auto ts=tokens(source,K::SQLServer);QStringList out;bool expect=true;for(const auto& t:ts){if(t.kind==sql::TokenKind::Comment)fail("字段列表不能包含注释");if(expect){if(t.kind!=sql::TokenKind::Word && t.kind!=sql::TokenKind::Identifier)fail("字段列表请使用名称，多个字段用逗号分隔");out<<unquote(t.text);expect=false;}else{if(t.text!=",")fail("字段列表请用逗号分隔；特殊名称使用双引号");expect=true;}}if(expect && !out.isEmpty())fail("字段列表末尾不能是逗号");return out;}
-bool sameTableStructure(const TableDefinition& a,const TableDefinition& b){auto left=a.objects,right=b.objects;auto order=[](const auto& x,const auto& y){return std::tie(x.kind,x.name)<std::tie(y.kind,y.name);};std::sort(left.begin(),left.end(),order);std::sort(right.begin(),right.end(),order);return a.columns==b.columns && left==right && std::tie(a.comment,a.primaryKeyName,a.engine,a.charset,a.collation,a.rowFormat,a.tablespace,a.rawSql,a.sqlMode,a.withoutRowid,a.strict)==std::tie(b.comment,b.primaryKeyName,b.engine,b.charset,b.collation,b.rowFormat,b.tablespace,b.rawSql,b.sqlMode,b.withoutRowid,b.strict);}
+bool sameTableStructure(const TableDefinition& a,const TableDefinition& b){auto left=a.objects,right=b.objects;auto order=[](const auto& x,const auto& y){return std::tie(x.kind,x.name)<std::tie(y.kind,y.name);};std::sort(left.begin(),left.end(),order);std::sort(right.begin(),right.end(),order);return a.columns==b.columns && left==right &&
+    a.node.tableProperties.value("partitionedTable").toBool()==b.node.tableProperties.value("partitionedTable").toBool() &&
+    std::tie(a.comment,a.primaryKeyName,a.engine,a.charset,a.collation,a.rowFormat,a.tablespace,a.rawSql,a.sqlMode,a.withoutRowid,a.strict)==std::tie(b.comment,b.primaryKeyName,b.engine,b.charset,b.collation,b.rowFormat,b.tablespace,b.rawSql,b.sqlMode,b.withoutRowid,b.strict);}
 namespace {
 QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail("外键操作不支持："+s);return value;}
 QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+quoteIdentifier(o.name,k)+" ";
@@ -310,15 +312,69 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
         else if(o.kind==TableObjectKind::Trigger){if(k==K::DuckDb)fail("DuckDB 无表触发器");if(o.sql.trimmed().isEmpty())fail("请填写完整 CREATE TRIGGER 定义");validateObjectSql(p,after,o);auto ts=tokens(o.sql,k);int i=0;while(i<ts.size() && ts[i].kind==sql::TokenKind::Comment)++i;QString prefix;for(int j=i;j<qMin(int(ts.size()),i+40);++j)prefix+=ts[j].text.toUpper()+" ";if(!prefix.startsWith("CREATE ") || !prefix.contains("TRIGGER "))fail("触发器需要完整的 CREATE TRIGGER 定义");out<<o.sql;if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);if(!o.enabled && (navidog::usesNativePostgres(k) || k==K::SQLServer || usesOracleSql(k) || k==K::Dameng))out<<(navidog::usesNativePostgres(k)?"ALTER TABLE "+table+" DISABLE TRIGGER "+quoteIdentifier(o.name,k):k==K::SQLServer?"DISABLE TRIGGER "+qualifiedObject(p,after.node,o.name)+" ON "+table:"ALTER TRIGGER "+qualifiedObject(p,after.node,o.name)+" DISABLE");}
         else if((before.exists || (!o.enabled && k!=K::Dameng)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+quoteIdentifier(o.name,k);}
     }return out;}
+bool supportsTableTablespace(DatabaseKind kind, bool existing) {
+    if (kind == K::Db2) return !existing;
+    return (usesNativePostgres(kind) && kind != K::CockroachDb) || kind == K::OpenGauss ||
+        kind == K::Oracle || kind == K::Dameng || kind == K::MySQL;
+}
+
+namespace {
+QString storageIdentifier(const QString& name, K kind) {
+    const auto max = kind == K::MySQL ? 64 : usesPostgresCompatibleSql(kind) ? 63 : 128;
+    const auto length = kind == K::MySQL ? name.size() : name.toUtf8().size();
+    if (name.trimmed().isEmpty() || length > max ||
+        std::any_of(name.cbegin(), name.cend(), [](QChar c) { return c.unicode() < 32 || c.unicode() == 127; }) ||
+        (kind == K::MySQL && (name.contains('/') || name.contains(QChar(92)))))
+        fail("请填写有效的表空间名称");
+    return quoteIdentifier(name, kind);
+}
+bool isInnoDb(const QString& engine) {
+    return engine.compare("InnoDB", Qt::CaseInsensitive) == 0;
+}
+} // namespace
+
 QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QString out;auto ident=[&](const QString& value){if(!QRegularExpression("^[A-Za-z][A-Za-z0-9_]*$").match(value).hasMatch())fail("表选项格式无效："+value);return value;};
     if(mysql(p.driver)){if(!d.engine.isEmpty())out+=" ENGINE="+ident(d.engine);if(!d.charset.isEmpty())out+=" DEFAULT CHARACTER SET="+ident(d.charset);if(!d.collation.isEmpty())out+=" COLLATE="+ident(d.collation);if(!d.rowFormat.isEmpty())out+=" ROW_FORMAT="+ident(d.rowFormat);if(!d.comment.isEmpty())out+=" COMMENT="+ddlLiteral(d.comment,p.driver);}
     if(p.driver==K::SQLite){if(d.withoutRowid)out+=" WITHOUT ROWID";if(d.strict)out+=d.withoutRowid?", STRICT":" STRICT";}
-    if(!d.tablespace.isEmpty() && ((navidog::usesNativePostgres(p.driver) && p.driver!=K::CockroachDb) || p.driver==K::Oracle))out+=" TABLESPACE "+quoteIdentifier(d.tablespace,p.driver);return out;
+    if (!d.tablespace.isEmpty() && supportsTableTablespace(p.driver)) {
+        const auto space = storageIdentifier(d.tablespace, p.driver);
+        if (p.driver == K::MySQL) {
+            if (!d.engine.isEmpty() && !isInnoDb(d.engine)) fail("此表空间设置需要 InnoDB 引擎");
+            if (d.engine.isEmpty()) out += " ENGINE=InnoDB";
+            out += " TABLESPACE=" + space;
+        } else if (p.driver == K::Db2) {
+            out += " IN " + space;
+        } else if (p.driver == K::Dameng) {
+            out += " STORAGE(ON " + space + ")";
+        } else {
+            out += " TABLESPACE " + space;
+        }
+    }
+    return out;
 }
 QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableQualifiedName(p,after.node);
-    if(mysql(k) && before.exists && std::tie(before.engine,before.charset,before.collation,before.rowFormat,before.comment)!=std::tie(after.engine,after.charset,after.collation,after.rowFormat,after.comment)){auto options=tableOptionsSql(p,after);if(after.comment.isEmpty() && before.comment!=after.comment)options+=" COMMENT=''";if(!options.isEmpty())out<<"ALTER TABLE "+table+options;}
+    if(mysql(k) && before.exists && std::tie(before.engine,before.charset,before.collation,before.rowFormat,before.comment)!=std::tie(after.engine,after.charset,after.collation,after.rowFormat,after.comment)){
+        auto optionsDefinition = after;
+        optionsDefinition.tablespace.clear();
+        auto options = tableOptionsSql(p, optionsDefinition);
+        if (after.comment.isEmpty() && before.comment != after.comment) options += " COMMENT=''";
+        if (!options.isEmpty()) out << "ALTER TABLE " + table + options;
+    }
     if((navidog::usesNativePostgres(k) || usesOracleSql(k) || k==K::Dameng || k==K::DuckDb || k==K::Firebird || hasJdbcTableObjects(k)) && before.comment!=after.comment)out<<"COMMENT ON TABLE "+table+" IS "+lit(after.comment,k);
-    if((navidog::usesNativePostgres(k) || k==K::Oracle) && before.tablespace!=after.tablespace && !after.tablespace.isEmpty())out<<"ALTER TABLE "+table+(k==K::Oracle?" MOVE TABLESPACE ":" SET TABLESPACE ")+quoteIdentifier(after.tablespace,k);
+    if (before.exists && before.tablespace != after.tablespace) {
+        if (!supportsTableTablespace(k, true)) fail("此数据库的表设计器不支持迁移已有表的表空间");
+        const auto space = storageIdentifier(after.tablespace, k);
+        if (k == K::MySQL) {
+            if (before.node.tableProperties.value("partitionedTable").toBool())
+                fail("分区表需要按分区管理表空间，请使用 SQL");
+            if (!isInnoDb(before.engine) || !isInnoDb(after.engine))
+                fail("只有 InnoDB 表可以使用此表空间迁移操作");
+            out << "ALTER TABLE " + table + " TABLESPACE=" + space;
+        } else {
+            out << "ALTER TABLE " + table +
+                (k == K::Oracle || k == K::Dameng ? " MOVE TABLESPACE " : " SET TABLESPACE ") + space;
+        }
+    }
     for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});auto comment=old==before.columns.end()?QString{}:old->comment;if(comment==c.comment)continue;if(navidog::usesNativePostgres(k) || usesOracleSql(k) || k==K::Dameng || k==K::DuckDb || k==K::Firebird || hasJdbcTableObjects(k))out<<"COMMENT ON COLUMN "+table+"."+quoteIdentifier(c.name,k)+" IS "+lit(c.comment,k);}
     if(k==K::SQLServer){auto property=[&](QString old,QString value,QString column){if(old==value)return;auto prefix="EXEC sys."+QString(old.isEmpty()?"sp_addextendedproperty":"sp_updateextendedproperty")+" @name=N'MS_Description', @value="+lit(value,k)+", @level0type=N'SCHEMA', @level0name="+lit(after.node.schema,k)+", @level1type=N'TABLE', @level1name="+lit(after.node.object,k);if(!column.isEmpty())prefix+=", @level2type=N'COLUMN', @level2name="+lit(column,k);out<<prefix;};property(before.comment,after.comment,{});for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});property(old==before.columns.end()?QString{}:old->comment,c.comment,c.name);}}
     return out;
