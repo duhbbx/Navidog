@@ -131,7 +131,8 @@ public:
     const bool netezza = c.dialect == Dialect::Netezza;
     const bool voltDb = c.dialect == Dialect::VoltDb;
     const bool couchbase = c.dialect == Dialect::CouchbaseSql;
-    const bool db2NationalNames = isDb2ForI(c.options.extension) || c.options.extension == SqlExtension::Db2ForZos;
+    const bool db2z = c.options.extension == SqlExtension::Db2ForZos;
+    const bool db2NationalNames = isDb2ForI(c.options.extension) || db2z;
     const auto ksqlWord = [](char ch) {
       return (alpha(ch) && static_cast<unsigned char>(ch) < 128) || digit(ch) || ch == '@';
     };
@@ -692,6 +693,17 @@ public:
           }
         }
         if (i < s.size() && alpha(s[i])) {
+          if (db2z && (s[i] == 'G' || s[i] == 'g') &&
+              (i + 1 == s.size() || (!word(s[i + 1]) && s[i + 1] != '@' && s[i + 1] != '#' && s[i + 1] != '$')) &&
+              std::string_view(s).substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) {
+            const auto clause = std::find_if(c.tokens.rbegin(), c.tokens.rend(),
+                                             [](const Token &token) { return token.kind != TokenKind::Comment; });
+            if (clause != c.tokens.rend() && clause->kind == TokenKind::Word && asciiUpper(clause->value) == "DSSIZE") {
+              ++i;
+              emit(TokenKind::Db2zGigabytes, start);
+              continue;
+            }
+          }
           if (ydb) {
             while (i < s.size() && (alpha(s[i]) || digit(s[i]))) {
               if ((i & 4095u) == 0) checkStop(c);

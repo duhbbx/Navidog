@@ -1277,6 +1277,13 @@ private:
   Db2zEncodingClause encodingScheme();
   Db2zDatabaseOptions databaseOptions(bool create);
   Db2zStorageGroupOptions stogroupOptions(bool create);
+  void tableSpaceCommand(Db2zStorageCommand &, StatementKind);
+  bool tableSpaceOption(Db2zTableSpaceOptions &, bool create);
+  bool spaceTuningOption(Db2zSpaceTuning &, bool alter);
+  Db2zSpacePartition spacePartition(bool alter);
+  Db2zSpaceValue<std::uint64_t> spaceNumber();
+  Db2zSpaceValue<std::int64_t> spaceSignedNumber();
+  Db2zSpaceValue<bool> spaceYesNo();
   std::vector<Db2zIdentifier> storageVolumes();
 };
 class OracleParser : public Parser {

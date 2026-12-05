@@ -389,7 +389,8 @@ enum class TokenKind {
   AccessDateTime,
   IoTDbTreeDateTime,
   CqlUuid,
-  YdbNumber
+  YdbNumber,
+  Db2zGigabytes
 };
 struct Token {
   TokenKind kind;
@@ -1667,9 +1668,51 @@ struct Db2zStorageGroupOptions {
   // An empty identifier name represents explicit NO KEY LABEL.
   std::optional<Db2zIdentifier> keyLabel;
 };
+template<class T> struct Db2zSpaceValue {
+  T value;
+  SourceRange origin;
+};
+enum class Db2zStorageOwner : std::uint8_t { Db2, User };
+enum class Db2zSpaceLayout : std::uint8_t { Growth, Range };
+enum class Db2zPageNumbering : std::uint8_t { Absolute, Relative };
+enum class Db2zCompression : std::uint8_t { None, Default, FixedLength, Huffman };
+enum class Db2zGroupCache : std::uint8_t { Changed, All, System, None };
+enum class Db2zLockSize : std::uint8_t { Any, Space, Page, Row, Table };
+enum class Db2zWorkUse : std::uint8_t { Sort, DeclaredTemporaryTable };
+struct Db2zSpaceAllocation {
+  Db2zStorageOwner owner;
+  Db2zIdentifier target;
+};
+struct Db2zSpaceTuning {
+  std::optional<Db2zSpaceAllocation> allocation;
+  std::optional<Db2zSpaceValue<std::int64_t>> primaryKilobytes, secondaryKilobytes, updateFreePercent;
+  std::optional<Db2zSpaceValue<std::uint64_t>> dataSetGigabytes, freePage, freePercent;
+  std::optional<Db2zSpaceValue<bool>> erase, trackMod;
+  std::optional<Db2zSpaceValue<Db2zCompression>> compression;
+  std::optional<Db2zSpaceValue<Db2zGroupCache>> groupCache;
+};
+struct Db2zSpacePartition {
+  Db2zSpaceValue<std::uint64_t> number;
+  Db2zSpaceTuning tuning;
+};
+struct Db2zTableSpaceOptions {
+  std::optional<Db2zIdentifier> database, bufferPool;
+  std::optional<Db2zSpaceLayout> layout;
+  std::optional<Db2zSpaceValue<Db2zPageNumbering>> pageNumbering;
+  std::optional<Db2zSpaceValue<std::uint64_t>> initialPartitions, maxPartitions, segmentPages, maxRows, insertAlgorithm;
+  std::optional<Db2zSpaceValue<std::optional<std::uint64_t>>> lockMax; // Empty value denotes SYSTEM.
+  std::optional<Db2zSpaceValue<Db2zLockSize>> lockSize;
+  std::optional<Db2zEncodingClause> encoding;
+  std::optional<Db2zCodePage> ccsid;
+  std::optional<Db2zSpaceValue<bool>> close, define, logged, lockPart;
+  std::optional<Db2zSpaceValue<Db2zWorkUse>> workUse;
+  std::optional<SourceRange> memberCluster, dropPendingChanges;
+  Db2zSpaceTuning tuning;
+  std::vector<Db2zSpacePartition> partitions;
+};
 struct Db2zStorageCommand {
   Db2zIdentifier name;
-  std::variant<Db2zDatabaseOptions, Db2zStorageGroupOptions> options;
+  std::variant<Db2zDatabaseOptions, Db2zStorageGroupOptions, Db2zTableSpaceOptions> options;
   SourceRange origin;
 };
 enum class Db2iLabelStyle : std::uint8_t { ObjectText, ColumnText, ColumnHeading };

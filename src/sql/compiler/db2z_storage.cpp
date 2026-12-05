@@ -11,11 +11,6 @@ Diagnostic invalid(SourceRange range, std::string message) {
   return {DiagnosticCode::InvalidQueryShape, range, std::move(message)};
 }
 
-bool implicitDatabase(std::string_view name) {
-  return name.size() == 8 && name.substr(0, 3) == "DSN" &&
-      std::all_of(name.begin() + 3, name.end(), [](char c) { return c >= '0' && c <= '9'; });
-}
-
 struct CcsidPair {
   unsigned basic, euro;
   Db2zEncoding encoding;
@@ -51,6 +46,11 @@ std::optional<Diagnostic> checkVolumes(const std::vector<Db2zIdentifier> &volume
 
 } // namespace
 
+bool db2zImplicitDatabase(std::string_view name) {
+  return name.size() == 8 && name.substr(0, 3) == "DSN" &&
+      std::all_of(name.begin() + 3, name.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
 unsigned db2zBufferPoolPageSize(std::string_view name) {
   const auto inRange = [&](std::string_view prefix, unsigned first, unsigned last) {
     if (name.substr(0, prefix.size()) != prefix || name.size() == prefix.size()) return false;
@@ -71,7 +71,9 @@ std::optional<Diagnostic> Db2zScriptStorage::observe(const ModelStatement &state
   const auto &command = *statement.db2zStorage;
   if (const auto *options = std::get_if<Db2zDatabaseOptions>(&command.options))
     return observeDatabase(statement.kind, command.name, *options);
-  return observeStorageGroup(statement.kind, command.name, std::get<Db2zStorageGroupOptions>(command.options));
+  if (const auto *options = std::get_if<Db2zStorageGroupOptions>(&command.options))
+    return observeStorageGroup(statement.kind, command.name, *options);
+  return observeTableSpace(statement.kind, command.name, std::get<Db2zTableSpaceOptions>(command.options));
 }
 
 std::optional<Diagnostic> Db2zScriptStorage::observeDatabase(
@@ -80,7 +82,7 @@ std::optional<Diagnostic> Db2zScriptStorage::observeDatabase(
     return invalid(name.origin, "Db2 for z/OS database names require 1 to 8 bytes");
   const bool create = kind == StatementKind::Create;
   const bool drop = kind == StatementKind::Drop;
-  if (!drop && implicitDatabase(name.name))
+  if (!drop && db2zImplicitDatabase(name.name))
     return invalid(name.origin, "reserved implicit Db2 for z/OS database name: " + name.name);
   if (create && name.name.compare(0, 5, "DSNDB") == 0 && (name.name != "DSNDB07" || !options.workFile))
     return invalid(name.origin, "reserved Db2 for z/OS database name: " + name.name);
@@ -96,11 +98,15 @@ std::optional<Diagnostic> Db2zScriptStorage::observeDatabase(
     if (name.name == "DSNDB01" || name.name == "DSNDB04" || name.name == "DSNDB06")
       return invalid(name.origin, "cannot drop a system Db2 for z/OS database: " + name.name);
     databases_.insert_or_assign(name.name, std::nullopt);
+    for (auto space = spaces_.lower_bound({name.name, {}});
+         space != spaces_.end() && space->first.first == name.name; ++space)
+      space->second.reset();
     return {};
   }
 
   auto next = found != databases_.end() && found->second ? *found->second : Database{};
-  next.workFile = next.workFile || options.workFile.has_value() || name.name == "DSNDB07";
+  if (create || name.name == "DSNDB07")
+    next.workFile = options.workFile.has_value() || name.name == "DSNDB07";
   if (options.member) {
     if (options.member->name.empty() || options.member->name.size() > 8)
       return invalid(options.member->origin, "Db2 for z/OS member names require 1 to 8 bytes");
@@ -114,20 +120,17 @@ std::optional<Diagnostic> Db2zScriptStorage::observeDatabase(
     const auto pageSize = db2zBufferPoolPageSize((*pool)->name);
     if (!pageSize)
       return invalid((*pool)->origin, "unknown Db2 for z/OS buffer pool: " + (*pool)->name);
-    if (pool == &options.bufferPool && next.workFile && (pageSize == 8 || pageSize == 16))
+    if (pool == &options.bufferPool && next.workFile.value_or(false) && (pageSize == 8 || pageSize == 16))
       return invalid((*pool)->origin, "a Db2 for z/OS work file database requires a 4K or 32K data buffer pool");
   }
   if (options.storageGroup) {
-    const auto &group = *options.storageGroup;
-    if (group.name.empty() || group.name.size() > 128)
-      return invalid(group.origin, "Db2 for z/OS storage group names require 1 to 128 bytes");
-    const auto state = groups_.find(group.name);
-    if (state != groups_.end() && !state->second)
-      return invalid(group.origin, "Db2 for z/OS storage group was dropped earlier in this script: " + group.name);
-    next.storageGroup = group;
+    if (auto error = checkGroup(*options.storageGroup)) return error;
+    next.storageGroup = options.storageGroup;
+  } else if (create) {
+    next.storageGroup = Db2zIdentifier{"SYSDEFLT", name.origin};
   }
   if (options.bufferPool) next.bufferPool = options.bufferPool;
-  if (next.workFile && (options.encoding || options.ccsid))
+  if (next.workFile.value_or(false) && (options.encoding || options.ccsid))
     return invalid(options.encoding ? options.encoding->origin : options.ccsid->origin,
                    "CCSID is unavailable for a Db2 for z/OS work file database");
   if (options.encoding) next.encoding = options.encoding->scheme;
@@ -148,6 +151,15 @@ std::optional<Diagnostic> Db2zScriptStorage::observeDatabase(
   return {};
 }
 
+std::optional<Diagnostic> Db2zScriptStorage::checkGroup(const Db2zIdentifier &group) const {
+  if (group.name.empty() || group.name.size() > 128)
+    return invalid(group.origin, "Db2 for z/OS storage group names require 1 to 128 bytes");
+  const auto state = groups_.find(group.name);
+  if (state != groups_.end() && !state->second)
+    return invalid(group.origin, "Db2 for z/OS storage group was dropped earlier in this script: " + group.name);
+  return {};
+}
+
 std::optional<Diagnostic> Db2zScriptStorage::observeStorageGroup(
     StatementKind kind, const Db2zIdentifier &name, const Db2zStorageGroupOptions &options) {
   if (name.name.empty() || name.name.size() > 128)
@@ -161,6 +173,13 @@ std::optional<Diagnostic> Db2zScriptStorage::observeStorageGroup(
       return invalid(name.origin, "Db2 for z/OS storage group was dropped earlier in this script: " + name.name);
   }
   if (kind == StatementKind::Drop) {
+    for (const auto &[space, state] : spaces_) {
+      if (!state) continue;
+      const auto &partitions = state->partitionGroups;
+      if (state->group == name.name ||
+          std::any_of(partitions.begin(), partitions.end(), [&](const auto &part) { return part.second == name.name; }))
+        return invalid(name.origin, "Db2 for z/OS storage group is used by table space " + space.first + "." + space.second);
+    }
     groups_.insert_or_assign(name.name, std::nullopt);
     return {};
   }

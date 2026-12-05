@@ -1,0 +1,452 @@
+case db2z-tablespace-minimal valid <<SQL
+CREATE TABLESPACE APP01;
+SQL
+case db2z-tablespace-explicit-pbg valid <<SQL
+CREATE TABLESPACE T1 IN APPS BUFFERPOOL BP0 MAXPARTITIONS 24 DSSIZE 2G SEGSIZE 4;
+SQL
+case db2z-tablespace-pbg-initial valid <<SQL
+CREATE TABLESPACE T1 MAXPARTITIONS 10 NUMPARTS 2 DSSIZE 4 g;
+SQL
+case db2z-tablespace-long-relative-size valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 4096 PAGENUM RELATIVE DSSIZE 1024G;
+SQL
+case db2z-tablespace-retains-default-numbering valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 32 DSSIZE 3G;
+SQL
+case db2z-tablespace-pbr-absolute valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2048 PAGENUM ABSOLUTE BUFFERPOOL BP0 DSSIZE 8G;
+SQL
+case db2z-tablespace-absolute-without-capacity-settings valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 4096 PAGENUM ABSOLUTE;
+SQL
+case db2z-tablespace-pbr-range-group valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 4 (PARTITION 1 COMPRESS YES, PART 3 COMPRESS YES FIXEDLENGTH) SEGSIZE 64 DEFINE NO;
+SQL
+case db2z-tablespace-pbr-relative-size-by-partition valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 (PARTITION 1 DSSIZE 33G, PARTITION 2 DSSIZE 600 G) PAGENUM RELATIVE;
+SQL
+case db2z-tablespace-pbr-relative-capacity-separate valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 4096 PAGENUM RELATIVE BUFFERPOOL BP0 DSSIZE 32G;
+SQL
+case db2z-tablespace-pbr-multiple-duplicate-partition-entries valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 (PART 1 COMPRESS YES, PART 1 COMPRESS NO);
+SQL
+case db2z-tablespace-pbr-user-managed valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 4 USING VCAT CATALOG PAGENUM ABSOLUTE;
+SQL
+case db2z-tablespace-pbr-user-managed-per-partition valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 (PARTITION 2 USING VCAT CATALOG) USING STOGROUP STORE;
+SQL
+case db2z-tablespace-positive-storage-options valid <<SQL
+CREATE TABLESPACE T1 USING STOGROUP STORE PRIQTY 128 SECQTY -1 ERASE NO CCSID UNICODE NOT LOGGED DEFINE YES;
+SQL
+case db2z-tablespace-tuning-options valid <<SQL
+CREATE TABLESPACE T1 PCTFREE 10 FOR UPDATE 5 FREEPAGE 20 GBPCACHE CHANGED TRACKMOD NO CLOSE YES COMPRESS YES HUFFMAN;
+SQL
+case db2z-tablespace-update-only-pctfree valid <<SQL
+CREATE TABLESPACE T1 PCTFREE FOR UPDATE -1;
+SQL
+case db2z-tablespace-lock-options valid <<SQL
+CREATE TABLESPACE T1 LOCKSIZE ROW LOCKMAX SYSTEM LOCKPART YES LOG YES;
+SQL
+case db2z-tablespace-locksize-compatibility-alias valid <<SQL
+CREATE TABLESPACE T1 LOCKSIZE TABLE LOCKMAX 0 LOG NO;
+SQL
+case db2z-tablespace-insert-allocation valid <<SQL
+CREATE TABLESPACE T1 MEMBER CLUSTER INSERT ALGORITHM 2 MAXROWS 255;
+SQL
+case db2z-tablespace-create-workfile-purpose-sort valid <<SQL
+CREATE TABLESPACE T1 IN DSNDB07 MAXPARTITIONS 7 BUFFERPOOL BP32K FOR SORT;
+SQL
+case db2z-tablespace-create-workfile-purpose-dgtt valid <<SQL
+CREATE DATABASE WRK AS WORKFILE;
+CREATE TABLESPACE T1 IN WRK MAXPARTITIONS 2 BUFFERPOOL BP0 FOR DGTT;
+SQL
+case db2z-tablespace-create-workfile-inherit-32k-pool valid <<SQL
+CREATE DATABASE WRK BUFFERPOOL BP32K AS WORKFILE;
+CREATE TABLESPACE T1 IN WRK;
+SQL
+case db2z-tablespace-create-workfile-potential-unknown-database valid <<SQL
+CREATE TABLESPACE T1 IN WORKDB FOR SORT;
+SQL
+case db2z-tablespace-alter-workfile-purpose valid <<SQL
+ALTER TABLESPACE DSNDB07.T1 FOR DGTT;
+SQL
+case db2z-tablespace-alter-group-options valid <<SQL
+ALTER TABLESPACE APPS.T1 BUFFERPOOL BP8K0 PCTFREE 7 LOCKSIZE PAGE PRIQTY 250 SECQTY -1;
+SQL
+case db2z-tablespace-alter-maxpartitions valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 MAXPARTITIONS 10;
+ALTER TABLESPACE T1 MAXPARTITIONS 24;
+SQL
+case db2z-tablespace-alter-capacity-expands valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 MAXPARTITIONS 10 DSSIZE 1G;
+ALTER TABLESPACE T1 DSSIZE 256G;
+SQL
+case db2z-tablespace-alter-one-reorg-option valid <<SQL
+ALTER TABLESPACE T1 DROP PENDING CHANGES;
+SQL
+case db2z-tablespace-alter-pagenum-single valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 10 PAGENUM ABSOLUTE;
+ALTER TABLESPACE T1 PAGENUM RELATIVE;
+SQL
+case db2z-tablespace-alter-partition-new-size valid <<SQL
+CREATE TABLESPACE T1 NUMPARTS 3 (PART 2 DSSIZE 6G) PAGENUM RELATIVE;
+ALTER TABLESPACE T1 ALTER PARTITION 2 DSSIZE 7G;
+SQL
+case db2z-tablespace-alter-partition-optional-alter valid <<SQL
+ALTER TABLESPACE T1 PART 1 USING STOGROUP STORE ERASE NO COMPRESS NO FREEPAGE 19;
+SQL
+case db2z-tablespace-alter-partition-lack-known-space valid <<SQL
+ALTER TABLESPACE APPS.T1 ALTER PARTITION 2 DSSIZE 7G;
+SQL
+case db2z-tablespace-qualified-alter-drop valid <<SQL
+CREATE TABLESPACE T1 IN APPS;
+ALTER TABLESPACE APPS.T1 LOCKSIZE ROW;
+DROP TABLESPACE APPS.T1;
+SQL
+case db2z-tablespace-implicit-db-canonical-name valid <<SQL
+CREATE TABLESPACE T1;
+ALTER TABLESPACE DSNDB04.T1 BUFFERPOOL BP0;
+DROP TABLESPACE DSNDB04.T1;
+SQL
+case db2z-tablespace-two-spaces-with-same-name valid <<SQL
+CREATE TABLESPACE T1 IN DB1;
+CREATE TABLESPACE T1 IN DB2;
+SQL
+case db2z-tablespace-drop-and-recreate-space valid <<SQL
+CREATE TABLESPACE T1 IN DB1;
+DROP TABLESPACE DB1.T1;
+CREATE TABLESPACE T1 IN DB1;
+SQL
+case db2z-tablespace-drop-database-releases-space valid <<SQL
+CREATE STOGROUP STOG;
+CREATE DATABASE DB1 STOGROUP STOG;
+CREATE TABLESPACE T1 IN DB1;
+DROP DATABASE DB1;
+DROP STOGROUP STOG;
+SQL
+case db2z-tablespace-drop-space-releases-storage valid <<SQL
+CREATE STOGROUP STOG;
+CREATE TABLESPACE T1 USING STOGROUP STOG;
+DROP TABLESPACE T1;
+DROP STOGROUP STOG;
+SQL
+case db2z-tablespace-vcated-range-uses-no-group valid <<SQL
+CREATE STOGROUP STOG;
+CREATE DATABASE DB1 STOGROUP STOG;
+CREATE TABLESPACE T1 IN DB1 NUMPARTS 2 USING VCAT CAT;
+DROP STOGROUP STOG;
+SQL
+case db2z-tablespace-alter-space-group-reference valid <<SQL
+CREATE STOGROUP G1;
+CREATE STOGROUP G2;
+CREATE TABLESPACE T1 USING STOGROUP G1;
+ALTER TABLESPACE T1 USING STOGROUP G2;
+DROP STOGROUP G1;
+SQL
+case db2z-tablespace-alter-default-storage-only-affects-new-table-space valid <<SQL
+CREATE STOGROUP G1;
+CREATE STOGROUP G2;
+CREATE DATABASE DB1 STOGROUP G1;
+CREATE TABLESPACE T1 IN DB1;
+ALTER DATABASE DB1 STOGROUP G2;
+DROP STOGROUP G2;
+SQL
+case db2z-tablespace-rollback-space-context valid <<SQL
+CREATE TABLESPACE T1;
+ROLLBACK;
+CREATE TABLESPACE T1;
+SQL
+case db2z-tablespace-invalid-create-qualification syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE APPS.T1;
+SQL
+case db2z-tablespace-invalid-alter-in-clause syntax-error ExpectedToken <<SQL
+ALTER TABLESPACE T1 IN APPS MAXROWS 50;
+SQL
+case db2z-tablespace-db2-luw-grammar-is-not-used syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 PAGESIZE 32 K MANAGED BY AUTOMATIC STORAGE;
+SQL
+case db2z-tablespace-num-parts-unsigned syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 NUMPARTS -1;
+SQL
+case db2z-tablespace-duplicate-bufferpool syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 BUFFERPOOL BP0 BUFFERPOOL BP3;
+SQL
+case db2z-tablespace-duplicate-using syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 USING STOGROUP G USING STOGROUP G2;
+SQL
+case db2z-tablespace-missing-g-unit syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 DSSIZE 5;
+SQL
+case db2z-tablespace-wrong-size-unit syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 DSSIZE 5 M;
+SQL
+case db2z-tablespace-quoted-g-unit syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 DSSIZE 5 "G";
+SQL
+case db2z-tablespace-no-parse-size-as-scalar syntax-error LexicalError <<SQL
+VALUES 5G;
+SQL
+case db2z-tablespace-non-integer-attached-size syntax-error LexicalError <<SQL
+CREATE TABLESPACE T1 DSSIZE 5.5G;
+SQL
+case db2z-tablespace-trailing-size-letters syntax-error LexicalError <<SQL
+CREATE TABLESPACE T1 DSSIZE 5GB;
+SQL
+case db2z-tablespace-invalid-pagenum-enum syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 NUMPARTS 9 PAGENUM LOCAL;
+SQL
+case db2z-tablespace-alter-pagenum-absolute syntax-error ExpectedToken <<SQL
+ALTER TABLESPACE T1 PAGENUM ABSOLUTE;
+SQL
+case db2z-tablespace-alter-create-only-count syntax-error ExpectedToken <<SQL
+ALTER TABLESPACE T1 NUMPARTS 15;
+SQL
+case db2z-tablespace-alter-pending-combinations syntax-error ExpectedToken <<SQL
+ALTER TABLESPACE T1 DROP PENDING CHANGES MAXROWS 55;
+SQL
+case db2z-tablespace-alter-dssize-combinations syntax-error ExpectedToken <<SQL
+ALTER TABLESPACE T1 DSSIZE 4G LOCKSIZE PAGE;
+SQL
+case db2z-tablespace-alter-segsize-combinations syntax-error ExpectedToken <<SQL
+ALTER TABLESPACE T1 MAXROWS 8 SEGSIZE 8;
+SQL
+case db2z-tablespace-alter-pagenum-combinations syntax-error ExpectedToken <<SQL
+ALTER TABLESPACE T1 PAGENUM RELATIVE BUFFERPOOL BP0;
+SQL
+case db2z-tablespace-alter-partition-without-tuning syntax-error ExpectedToken <<SQL
+ALTER TABLESPACE T1 ALTER PARTITION 1;
+SQL
+case db2z-tablespace-alter-partition-dssize-isolated syntax-error ExpectedToken <<SQL
+ALTER TABLESPACE T1 ALTER PARTITION 1 DSSIZE 9G TRACKMOD YES;
+SQL
+case db2z-tablespace-partition-does-not-take-table-options syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 (PART 1 LOCKSIZE ROW);
+SQL
+case db2z-tablespace-group-requires-partition syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 (FREEPAGE 1);
+SQL
+case db2z-tablespace-no-empty-partition-group syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 ();
+SQL
+case db2z-tablespace-no-trailing-partition-separator syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 (PART 2 COMPRESS YES,);
+SQL
+case db2z-tablespace-no-standalone-primary-size-on-create syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 PRIQTY 100;
+SQL
+case db2z-tablespace-no-primary-size-on-vcat syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 USING VCAT CAT PRIQTY 100;
+SQL
+case db2z-tablespace-invalid-compression-type syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 COMPRESS YES ZSTD;
+SQL
+case db2z-tablespace-invalid-compression-algorithm-for-no syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 COMPRESS NO HUFFMAN;
+SQL
+case db2z-tablespace-no-extra-drop-options syntax-error ExpectedToken <<SQL
+DROP TABLESPACE T1 RESTRICT;
+SQL
+case db2z-tablespace-unsupported-work-purpose syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE T1 FOR ANALYZE;
+SQL
+case db2z-tablespace-prefix-too-long semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 IN DATA_NAME;
+SQL
+case db2z-tablespace-name-too-long semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE SPACE_NAME;
+SQL
+case db2z-tablespace-zero-initial-partitions semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 0;
+SQL
+case db2z-tablespace-oversize-maxpartitions semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 MAXPARTITIONS 4097;
+SQL
+case db2z-tablespace-too-many-initial-partitions semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 9 MAXPARTITIONS 7;
+SQL
+case db2z-tablespace-pbg-pagenum-unsupported semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 MAXPARTITIONS 4 PAGENUM RELATIVE;
+SQL
+case db2z-tablespace-pbg-rejects-explicit-partitions semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 (PART 2 COMPRESS YES) MAXPARTITIONS 8;
+SQL
+case db2z-tablespace-pbg-rejects-vcat semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 MAXPARTITIONS 8 USING VCAT CAT;
+SQL
+case db2z-tablespace-alter-pbg-rejects-vcat semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1;
+ALTER TABLESPACE T1 USING VCAT CAT;
+SQL
+case db2z-tablespace-alter-pbg-rejects-partition semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 MAXPARTITIONS 8;
+ALTER TABLESPACE T1 ALTER PARTITION 1 FREEPAGE 2;
+SQL
+case db2z-tablespace-alter-pbr-rejects-maxpartitions semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 8;
+ALTER TABLESPACE T1 MAXPARTITIONS 8;
+SQL
+case db2z-tablespace-bad-segment-page-count semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 SEGSIZE 7;
+SQL
+case db2z-tablespace-bad-maxrows semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 MAXROWS 256;
+SQL
+case db2z-tablespace-bad-insert-algorithm semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 INSERT ALGORITHM 3;
+SQL
+case db2z-tablespace-bad-lockmax semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 LOCKMAX 2147483648;
+SQL
+case db2z-tablespace-lock-table-space-zero-limit semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 LOCKSIZE TABLESPACE LOCKMAX SYSTEM;
+SQL
+case db2z-tablespace-lock-table-space-conflicting-part-lock semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 LOCKSIZE TABLESPACE LOCKPART YES;
+SQL
+case db2z-tablespace-locksize-table-alias-with-num-part semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 3 LOCKSIZE TABLE;
+SQL
+case db2z-tablespace-unavailable-workfile-pbr semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 IN DSNDB07 NUMPARTS 5;
+SQL
+case db2z-tablespace-unavailable-workfile-pool semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 IN DSNDB07 BUFFERPOOL BP16K9;
+SQL
+case db2z-tablespace-unavailable-workfile-pctfree semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 IN DSNDB07 PCTFREE 15;
+SQL
+case db2z-tablespace-unavailable-workfile-compress semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 IN DSNDB07 COMPRESS YES;
+SQL
+case db2z-tablespace-unavailable-workfile-ccsid semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 IN DSNDB07 CCSID EBCDIC;
+SQL
+case db2z-tablespace-purpose-requires-workfile semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE APPS;
+CREATE TABLESPACE T1 IN APPS FOR SORT;
+SQL
+case db2z-tablespace-default-database-is-not-workfile semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 FOR DGTT;
+SQL
+case db2z-tablespace-pbg-power-of-two-dssize semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 DSSIZE 9G;
+SQL
+case db2z-tablespace-absolute-power-of-two-dssize semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 12 PAGENUM ABSOLUTE DSSIZE 9G;
+SQL
+case db2z-tablespace-dssize-zero semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 DSSIZE 0G;
+SQL
+case db2z-tablespace-relative-upper-bound semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 99 PAGENUM RELATIVE DSSIZE 1025G;
+SQL
+case db2z-tablespace-pb-capacity-limit semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 BUFFERPOOL BP0 MAXPARTITIONS 2049 DSSIZE 8G;
+SQL
+case db2z-tablespace-pb-absolute-capacity-limit semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 BUFFERPOOL BP16K4 NUMPARTS 4096 PAGENUM ABSOLUTE DSSIZE 32G;
+SQL
+case db2z-tablespace-pb-resolved-database-default-bufferpool semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE DB1 BUFFERPOOL BP0;
+CREATE TABLESPACE T1 IN DB1 MAXPARTITIONS 2049 DSSIZE 8G;
+SQL
+case db2z-tablespace-not-enough-even-32k-page-capacity semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 MAXPARTITIONS 4096 DSSIZE 256G;
+SQL
+case db2z-tablespace-absolute-partition-dssize semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 (PART 1 DSSIZE 9G) PAGENUM ABSOLUTE;
+SQL
+case db2z-tablespace-partition-index-zero semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 (PARTITION 0 COMPRESS YES);
+SQL
+case db2z-tablespace-partition-index-over-count semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 (PARTITION 3 COMPRESS YES);
+SQL
+case db2z-tablespace-alter-partition-index-over-count semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2;
+ALTER TABLESPACE T1 ALTER PART 3 TRACKMOD NO;
+SQL
+case db2z-tablespace-alter-partition-dssize-decrease semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 NUMPARTS 2 PAGENUM RELATIVE DSSIZE 16G;
+ALTER TABLESPACE T1 ALTER PARTITION 2 DSSIZE 8G;
+SQL
+case db2z-tablespace-bad-percent semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 PCTFREE 100;
+SQL
+case db2z-tablespace-bad-summed-percentage semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 PCTFREE 20 FOR UPDATE 80;
+SQL
+case db2z-tablespace-bad-update-pctfree semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 PCTFREE FOR UPDATE -2;
+SQL
+case db2z-tablespace-bad-freepage semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 FREEPAGE 256;
+SQL
+case db2z-tablespace-bad-primary-size-zero semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 USING STOGROUP GSTG PRIQTY 0;
+SQL
+case db2z-tablespace-bad-secondary-size-low semantic-error InvalidQueryShape <<SQL
+ALTER TABLESPACE T1 SECQTY -2;
+SQL
+case db2z-tablespace-vcat-cannot-erase semantic-error InvalidQueryShape <<SQL
+ALTER TABLESPACE T1 USING VCAT CAT ERASE YES;
+SQL
+case db2z-tablespace-duplicate-space semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1;
+CREATE TABLESPACE T1 IN DSNDB04;
+SQL
+case db2z-tablespace-known-dropped-space semantic-error InvalidQueryShape <<SQL
+DROP TABLESPACE T1;
+ALTER TABLESPACE T1 MAXROWS 12;
+SQL
+case db2z-tablespace-known-dropped-database semantic-error InvalidQueryShape <<SQL
+DROP DATABASE DB1;
+CREATE TABLESPACE T1 IN DB1;
+SQL
+case db2z-tablespace-drop-database-tombstones-spaces semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE DB1;
+CREATE TABLESPACE T1 IN DB1;
+DROP DATABASE DB1;
+CREATE DATABASE DB1;
+ALTER TABLESPACE DB1.T1 MAXROWS 12;
+SQL
+case db2z-tablespace-group-dropped-reference semantic-error InvalidQueryShape <<SQL
+DROP STOGROUP STOG;
+CREATE TABLESPACE T1 USING STOGROUP STOG;
+SQL
+case db2z-tablespace-database-inherited-group-dropped semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP STOG;
+CREATE DATABASE DB1 STOGROUP STOG;
+DROP STOGROUP STOG;
+CREATE TABLESPACE T1 IN DB1;
+SQL
+case db2z-tablespace-blocked-drop-tablespace-shared-group semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP STOG;
+CREATE TABLESPACE T1 USING STOGROUP STOG;
+DROP STOGROUP STOG;
+SQL
+case db2z-tablespace-blocked-drop-inherited-group semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP STOG;
+CREATE DATABASE DB1 STOGROUP STOG;
+CREATE TABLESPACE T1 IN DB1;
+DROP STOGROUP STOG;
+SQL
+case db2z-tablespace-blocked-drop-partition-group semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP STOG;
+CREATE TABLESPACE T1 NUMPARTS 2 (PARTITION 2 USING STOGROUP STOG);
+DROP STOGROUP STOG;
+SQL
+case db2z-tablespace-drop-system-space semantic-error InvalidQueryShape <<SQL
+DROP TABLESPACE DSNDB06.SYSTS1;
+SQL
+case db2z-tablespace-cannot-create-in-catalog semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 IN DSNDB06;
+SQL
+case db2z-tablespace-cannot-create-in-implicit-database semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE T1 IN DSN12345;
+SQL
+case db2z-tablespace-gigabyte-unit-after-comment valid <<SQL
+CREATE TABLESPACE T1 DSSIZE /* allocation */ 16G;
+SQL

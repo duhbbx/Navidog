@@ -4,21 +4,25 @@ namespace navidog::sql::compiler {
 
 std::optional<Statement> Db2zParser::dialectStatement() {
   if (!(at("CREATE") || at("ALTER") || at("DROP")) ||
-      !(at("DATABASE", 1) || at("STOGROUP", 1))) return {};
-  const bool create = at("CREATE");
-  const bool drop = at("DROP");
+      !(at("DATABASE", 1) || at("STOGROUP", 1) || at("TABLESPACE", 1))) return {};
+  Statement statement;
+  statement.kind = at("CREATE") ? StatementKind::Create : at("DROP") ? StatementKind::Drop : StatementKind::Alter;
+  const bool create = statement.kind == StatementKind::Create;
+  const bool drop = statement.kind == StatementKind::Drop;
   const auto begin = take().range.begin;
-  const bool database = eat("DATABASE");
-  if (!database) expect("STOGROUP");
   auto command = std::make_shared<Db2zStorageCommand>();
-  command->name = storageName();
-  if (database) command->options = drop ? Db2zDatabaseOptions{} : databaseOptions(create);
-  else command->options = drop ? Db2zStorageGroupOptions{} : stogroupOptions(create);
+  if (eat("TABLESPACE")) {
+    tableSpaceCommand(*command, statement.kind);
+  } else {
+    const bool database = eat("DATABASE");
+    if (!database) expect("STOGROUP");
+    command->name = storageName();
+    if (database) command->options = drop ? Db2zDatabaseOptions{} : databaseOptions(create);
+    else command->options = drop ? Db2zStorageGroupOptions{} : stogroupOptions(create);
+  }
   if (current().kind != TokenKind::End && !at(";")) fail("unexpected clause in Db2 for z/OS storage DDL");
   command->origin = {begin, previous().range.end};
 
-  Statement statement;
-  statement.kind = create ? StatementKind::Create : drop ? StatementKind::Drop : StatementKind::Alter;
   statement.db2zStorage = std::move(command);
   return statement;
 }

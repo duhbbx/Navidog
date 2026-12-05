@@ -3116,6 +3116,56 @@ void db2zStorageJson(std::ostream &out, const std::shared_ptr<const Db2zStorageC
     }
     out << ']';
   };
+  const auto marker = [&](std::string_view key, const std::optional<SourceRange> &origin) {
+    if (!origin) return;
+    out << ',' << json(key) << ':';
+    range(out, *origin);
+  };
+  const auto encoding = [&](const std::optional<Db2zEncodingClause> &scheme, const std::optional<Db2zCodePage> &ccsid) {
+    if (scheme) {
+      out << ",\"encoding\":{\"scheme\":" << json(encodings[static_cast<unsigned>(scheme->scheme)]) << ",\"range\":";
+      range(out, scheme->origin);
+      out << '}';
+    }
+    if (ccsid) {
+      out << ",\"ccsid\":{\"number\":" << ccsid->number << ",\"range\":";
+      range(out, ccsid->origin);
+      out << '}';
+    }
+  };
+  const auto write = [&](std::string_view key, const auto &entry, auto value) {
+    if (!entry) return;
+    out << ',' << json(key) << ":{\"value\":";
+    value(entry->value);
+    out << ",\"range\":";
+    range(out, entry->origin);
+    out << '}';
+  };
+  const auto number = [&](auto value) { out << value; };
+  const auto flag = [&](bool value) { out << (value ? "true" : "false"); };
+  const auto enumeration = [&](auto value) { out << static_cast<unsigned>(value); };
+  const auto tuning = [&](const Db2zSpaceTuning &options) {
+    out << ",\"tuning\":{\"allocation\":";
+    if (options.allocation) {
+      out << "{\"owner\":" << json(options.allocation->owner == Db2zStorageOwner::Db2 ? "stogroup" : "vcat")
+          << ",\"target\":";
+      identifier(options.allocation->target);
+      out << '}';
+    } else {
+      out << "null";
+    }
+    write("primaryKilobytes", options.primaryKilobytes, number);
+    write("secondaryKilobytes", options.secondaryKilobytes, number);
+    write("dataSetGigabytes", options.dataSetGigabytes, number);
+    write("freePage", options.freePage, number);
+    write("freePercent", options.freePercent, number);
+    write("updateFreePercent", options.updateFreePercent, number);
+    write("erase", options.erase, flag);
+    write("trackMod", options.trackMod, flag);
+    write("compression", options.compression, enumeration);
+    write("groupCache", options.groupCache, enumeration);
+    out << '}';
+  };
   out << ",\"db2zStorage\":{\"name\":";
   identifier(command->name);
   out << ",\"range\":";
@@ -3126,32 +3176,57 @@ void db2zStorageJson(std::ostream &out, const std::shared_ptr<const Db2zStorageC
     optional("bufferPool", options->bufferPool);
     optional("indexBufferPool", options->indexBufferPool);
     optional("member", options->member);
-    if (options->workFile) {
-      out << ",\"workFile\":";
-      range(out, *options->workFile);
-    }
-    if (options->encoding) {
-      out << ",\"encoding\":{\"scheme\":" << json(encodings[static_cast<unsigned>(options->encoding->scheme)])
-          << ",\"range\":";
-      range(out, options->encoding->origin);
-      out << '}';
-    }
-    if (options->ccsid) {
-      out << ",\"ccsid\":{\"number\":" << options->ccsid->number << ",\"range\":";
-      range(out, options->ccsid->origin);
-      out << '}';
-    }
-  } else {
-    const auto &group = std::get<Db2zStorageGroupOptions>(command->options);
+    marker("workFile", options->workFile);
+    encoding(options->encoding, options->ccsid);
+  } else if (const auto *group = std::get_if<Db2zStorageGroupOptions>(&command->options)) {
     out << ",\"object\":\"stogroup\"";
-    optional("catalog", group.catalog);
-    optional("dataClass", group.dataClass);
-    optional("managementClass", group.managementClass);
-    optional("storageClass", group.storageClass);
-    optional("keyLabel", group.keyLabel);
-    volumes("volumes", group.volumes);
-    volumes("addVolumes", group.addVolumes);
-    volumes("removeVolumes", group.removeVolumes);
+    optional("catalog", group->catalog);
+    optional("dataClass", group->dataClass);
+    optional("managementClass", group->managementClass);
+    optional("storageClass", group->storageClass);
+    optional("keyLabel", group->keyLabel);
+    volumes("volumes", group->volumes);
+    volumes("addVolumes", group->addVolumes);
+    volumes("removeVolumes", group->removeVolumes);
+  } else {
+    const auto &space = std::get<Db2zTableSpaceOptions>(command->options);
+    out << ",\"object\":\"tablespace\"";
+    optional("database", space.database);
+    optional("bufferPool", space.bufferPool);
+    encoding(space.encoding, space.ccsid);
+    if (space.layout)
+      out << ",\"layout\":" << json(*space.layout == Db2zSpaceLayout::Growth ? "growth" : "range");
+    write("pageNumbering", space.pageNumbering, enumeration);
+    write("initialPartitions", space.initialPartitions, number);
+    write("maxPartitions", space.maxPartitions, number);
+    write("segmentPages", space.segmentPages, number);
+    write("maxRows", space.maxRows, number);
+    write("insertAlgorithm", space.insertAlgorithm, number);
+    write("lockMax", space.lockMax, [&](const auto &maximum) {
+      if (maximum) out << *maximum;
+      else out << "\"system\"";
+    });
+    write("lockSize", space.lockSize, enumeration);
+    write("close", space.close, flag);
+    write("define", space.define, flag);
+    write("logged", space.logged, flag);
+    write("lockPart", space.lockPart, flag);
+    write("workUse", space.workUse, enumeration);
+    marker("memberCluster", space.memberCluster);
+    marker("dropPendingChanges", space.dropPendingChanges);
+    tuning(space.tuning);
+    if (!space.partitions.empty()) {
+      out << ",\"partitions\":[";
+      for (std::size_t i = 0; i < space.partitions.size(); ++i) {
+        if (i) out << ',';
+        const auto &partition = space.partitions[i];
+        out << "{\"number\":" << partition.number.value << ",\"range\":";
+        range(out, partition.number.origin);
+        tuning(partition.tuning);
+        out << '}';
+      }
+      out << ']';
+    }
   }
   out << '}';
 }

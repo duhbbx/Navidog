@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **11,338 条用例全部通过**，本批新增 88 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **11,469 条用例全部通过**，本批新增 131 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -75,7 +75,7 @@
 | 54 | Couchbase SQL++ Query Service | 独立 Lexer 和 Parser，支持 JSON 字符与结构、MISSING、字段访问、数组切片、集合谓词、RAW/VALUE/ELEMENT 与分页。集合命名空间、USE KEYS、动态字段绑定、表达式数据源及 UNNEST 已接入。LET、分组键别名、GROUP AS 与 LETTING 有独立绑定和 IR，INSERT 和 UPSERT 接入文档键、写入选项、源查询和 RETURNING。UPDATE、DELETE 接入文档路径、FOR 迭代、USE PRIMARY KEYS 及返回值。SCOPE／COLLECTION 接入建库级对象声明、存在性保护和脚本目录。GSI 接入主索引、表达式索引、延迟构建、删除和 USE INDEX。330 条用例通过 Couchbase Server 7.6.2 对照。 | 补集合推导、MERGE、向量索引与函数管理。 |
 | 55 | Vitess VTGate | 独立 MySQL 系前端，接入 USE 的键空间、分片、键空间 ID、键范围和 Tablet 路由，脚本中保留选中的路由与事务状态。IR 区分标量绑定、IN 列表绑定、批量 VALUES 与列偏移。VSchema 支持 Vindex 定义与挂载、表与序列注册及自增映射，分离物理元数据与拓扑。SHOW 接入拓扑、迁移及过滤字段，VEXPLAIN 接入五种模式和执行指令。SELECT NEXT 保留序列、分配数量和参数类型，并校验作用域及脚本中已知的序列状态。196 条用例覆盖 24.0.6 原生组件对照。 | 补表限定路由与在线迁移管理。 |
 | 56 | Db2 for i | 独立 db2i 与 db2i-system 配置，支持 SQL 和系统库名限定、FOR SYSTEM NAME、FOR COLUMN、RCDFMT 与 VOLATILE。脚本目录将 SQL 名和物理名绑定到同一对象，跟踪删除与替换。RRN 绑定行源并保留 DECIMAL(15,0)。SET SCHEMA DEFAULT 恢复 SQL 默认模式或系统库列表。LABEL 绑定对象、字段文本和批量列标题。151 条用例依据 IBM i 文档通过本地回归。 | 补成员别名、其他对象标签与 IBM i 实机验收。 |
-| 57 | Db2 for z/OS | 独立 db2-zos 前端，识别 z/OS 标识符与 CREATE／ALTER／DROP DATABASE、STOGROUP。AST 和 IR 保留缓冲池、存储类、磁盘卷、加密密钥标签及 CCSID，按脚本中已知的存储对象诊断。88 条文档对照用例。 | 接入表空间和物理表位置，补实机验收。 |
+| 57 | Db2 for z/OS | 独立 db2-zos 前端，识别 z/OS 标识符与 CREATE／ALTER／DROP DATABASE、STOGROUP。AST 和 IR 保留缓冲池、存储类、磁盘卷、加密密钥标签及 CCSID，按脚本中已知的存储对象诊断。表空间支持现代 UTS 的增长和范围分区、页号、分区存储、物理依赖和工作文件用途。219 条文档对照用例。 | 接入物理表位置及更多表选项，补实机验收。 |
 
 ## 待接入的 SQL 前端
 
@@ -245,7 +245,7 @@
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
-| Db2 for z/OS | 88 | 数据库、工作文件、缓冲池、CCSID、存储组、卷集合、加密标签、脚本对象的生命周期 |
+| Db2 for z/OS | 219 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 增长和范围分区、页号、工作文件用途、物理依赖 |
 | DuckDB | 98 | 列选择器、Lambda、宏、`FROM` 优先与通配符修饰 |
 | ClickHouse | 43 | 查询修饰、采样、通配符排除、`WITH FILL` |
 | CockroachDB | 22 | 历史读、索引列、时区与 `EXPLAIN` 指纹 |
@@ -607,3 +607,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Db2 for i 增加表和视图文本、字段文本、字段标题及批量 LABEL。AST 和 IR 区分三种文本类型，保留字段和字符串区间，目录已知时将物理字段名绑定到 SQL 列。对可确定的超长标签、重复标签、丢失字段及已删除表给出诊断。新增 42 条用例，共 11,250 条。 [LABEL](https://www.ibm.com/docs/en/i/7.4.0?topic=statements-label) · [批量列标题](https://www.ibm.com/docs/en/i/7.4.0?topic=table-using-label-statement)
 
 - 2026-12-06 · Db2 for z/OS 新增独立语法配置。按对象分开记录数据库和存储组命名，校验工作文件库、缓冲池、CCSID 转换对及卷集合，区分脚本已知与外部未知状态。新增 88 条用例，共 11,338 条。 [CREATE DATABASE](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-create-database) · [ALTER DATABASE](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-alter-database) · [CREATE STOGROUP](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-create-stogroup) · [ALTER STOGROUP](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-alter-stogroup)
+
+- 2026-12-06 · Db2 for z/OS 增加 CREATE／ALTER／DROP TABLESPACE。词法区分紧贴数字的 G 单位。AST 和 IR 保留增长和范围布局、页号、分区覆盖项、Db2／用户管理分配、空间配额与工作文件用途。脚本目录按物理数据库绑定表空间，检查页大小与分区容量、缺失存储组和仍在使用的存储组。覆盖现代 UTS，早期 APPLCOMPAT 的非 UTS 和实机验收待补。新增 131 条用例，共 11,469 条。 [CREATE TABLESPACE](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-create-tablespace) · [ALTER TABLESPACE](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-alter-tablespace)

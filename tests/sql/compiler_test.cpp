@@ -967,6 +967,39 @@ void db2zStorageProfile() {
   CHECK(!compile(Dialect::Db2, "CREATE DATABASE WRK AS WORKFILE FOR DB2A;")->ok());
   CHECK(!compile(profile->dialect, "CREATE STOGROUP SG ON '/var/app';", options)->ok());
 }
+void db2zTableSpaceProfile() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Db2ForZos;
+  const auto sql = R"sql(
+    CREATE TABLESPACE ORDERS IN COMMERCE USING STOGROUP HISTSTORE PRIQTY 8000 NUMPARTS 2
+        (PARTITION 2 DSSIZE 6G TRACKMOD NO COMPRESS YES HUFFMAN)
+        SEGSIZE 8 PAGENUM RELATIVE LOCKMAX SYSTEM;
+    ALTER TABLESPACE COMMERCE.ORDERS ALTER PARTITION 2 DSSIZE 12 G;
+  )sql";
+  const auto compiled = compile(Dialect::Db2, sql, options);
+  success(*compiled);
+  const auto &first = *compiled->model.at(compiled->model.roots.at(0) - 1).db2zStorage;
+  const auto &space = std::get<Db2zTableSpaceOptions>(first.options);
+  CHECK(first.name.name == "ORDERS" && space.database->name == "COMMERCE");
+  CHECK(space.layout == Db2zSpaceLayout::Range && space.pageNumbering->value == Db2zPageNumbering::Relative);
+  CHECK(space.lockMax && !space.lockMax->value);
+  CHECK(space.tuning.allocation->target.name == "HISTSTORE");
+  CHECK(space.tuning.primaryKilobytes->value == 8000);
+  CHECK(space.partitions.size() == 1 && space.partitions.front().number.value == 2);
+  const auto &tuning = space.partitions.front().tuning;
+  CHECK(compiled->source.slice(tuning.dataSetGigabytes->origin) == "6G");
+  CHECK(tuning.compression->value == Db2zCompression::Huffman && !tuning.trackMod->value);
+  const auto &second = *compiled->model.at(compiled->model.roots.at(1) - 1).db2zStorage;
+  const auto &altered = std::get<Db2zTableSpaceOptions>(second.options).partitions.front().tuning;
+  CHECK(compiled->source.slice(altered.dataSetGigabytes->origin) == "12 G");
+  CHECK(dumpModel(*compiled).find("\"layout\":\"range\"") != std::string::npos);
+  CHECK(dumpAST(*compiled).find("\"dataSetGigabytes\":{\"value\":6") != std::string::npos);
+
+  options.nativeProductVersion = EngineVersion{12};
+  const auto unsupported = compile(Dialect::Db2, "CREATE TABLESPACE TMP IN DSNDB07 FOR DGTT;", options);
+  CHECK(has(*unsupported, DiagnosticCode::UnsupportedVersion));
+  CHECK(!compile(Dialect::Db2, "CREATE TABLESPACE TMP IN DSNDB07 FOR DGTT;")->ok());
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -12166,6 +12199,7 @@ int main() {
       {"Db2 for i binds relative record numbers and ordered library lookup", db2iRecordNumbersAndLibraryList},
       {"Db2 for i LABEL preserves heading and text bindings", db2iLabelMetadata},
       {"Db2 for z/OS physical storage structure and canonical names", db2zStorageProfile},
+      {"Db2 for z/OS table space allocation and range partitions", db2zTableSpaceProfile},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
