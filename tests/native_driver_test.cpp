@@ -2329,6 +2329,89 @@ private slots:
         QVERIFY(reader.read(profile, next, cancel).error.contains("分页已失效"));
     }
 
+    void ownedCqlGridInsert() {
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+            port <= 0 || (kind != "cassandra" && kind != "scylla"))
+            QSKIP("需要独立的 Cassandra 或 ScyllaDB 测试实例");
+        ConnectionProfile profile;
+        profile.driver = kind == "cassandra" ? DatabaseKind::Cassandra : DatabaseKind::ScyllaDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "cassandra";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.tls = false;
+        const auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto schema = "ndg_insert_" + QUuid::createUuid().toString(QUuid::Id128).left(10);
+        const auto tableName = schema + ".rows";
+        const auto run = [&](const QString& sql) {
+            const auto result = db->executeDefinition(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto cleanup = qScopeGuard([&] {
+            try { run("DROP KEYSPACE IF EXISTS " + schema); } catch (const std::exception&) {}
+        });
+        run("CREATE KEYSPACE " + schema + " WITH replication={'class':'SimpleStrategy','replication_factor':1}");
+        run("CREATE TABLE " + tableName + "(tenant int, region text, item int, label text, enabled boolean, "
+            "part_label text static, collection list<text>, PRIMARY KEY ((tenant,region),item))");
+        run("INSERT INTO " + tableName + " (tenant,region,item,part_label) VALUES(4,'east',1,'keep partition')");
+        const CatalogNode node{"table", "rows", {}, schema, "rows"};
+        DataPageRequest request{.node = node, .pageSize = 25};
+        const auto page = readDataPage(profile, request, token);
+        QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
+        QVERIFY(page.canInsertCqlRow);
+        QVERIFY(!page.editable);
+
+        DataRowChange insert;
+        insert.state = DataRowState::Inserted;
+        insert.values.resize(page.schema.columns.size());
+        const auto set = [&](DataRowChange& row, const QString& name, const QVariant& value) {
+            for (int i = 0; i < page.schema.columns.size(); ++i)
+                if (page.schema.columns[i].name == name) {
+                    row.values[i] = value;
+                    row.touched.insert(i);
+                    return;
+                }
+            throw std::runtime_error("Fixture field not found");
+        };
+        set(insert, "tenant", "4");
+        set(insert, "item", "2");
+        auto result = commitDataChanges(profile, page.schema, {insert}, token);
+        QVERIFY(!result.error.isEmpty());
+        QVERIFY(!result.commitUnknown);
+        set(insert, "region", "east");
+        set(insert, "label", "inserted row");
+        set(insert, "enabled", "true");
+        auto protectedWrite = insert;
+        set(protectedWrite, "part_label", "changed partition");
+        QVERIFY(!commitDataChanges(profile, page.schema, {protectedWrite}, token).error.isEmpty());
+
+        result = commitDataChanges(profile, page.schema, {insert}, token);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.inserted, 1);
+        set(insert, "label", "duplicate should not overwrite");
+        const auto duplicate = commitDataChanges(profile, page.schema, {insert}, token);
+        QVERIFY(duplicate.error.contains("主键已存在"));
+        QVERIFY(!duplicate.commitUnknown);
+        const auto row = run("SELECT label,enabled,part_label FROM " + tableName +
+                             " WHERE tenant=4 AND region='east' AND item=2").rows.value(0);
+        QCOMPARE(row, (QVector<QVariant>{"inserted row", true, "keep partition"}));
+        QVERIFY(!commitDataChanges(profile, page.schema, {insert, insert}, token).error.isEmpty());
+
+        auto readonly = profile;
+        readonly.readOnly = true;
+        QVERIFY(!readDataPage(readonly, request, token).canInsertCqlRow);
+        QVERIFY(!commitDataChanges(readonly, page.schema, {insert}, token).error.isEmpty());
+        run("ALTER TABLE " + tableName + " ADD extra int");
+        set(insert, "item", "3");
+        QVERIFY(commitDataChanges(profile, page.schema, {insert}, token).error.contains("结构已变化"));
+        QCOMPARE(run("SELECT COUNT(*) FROM " + tableName + " WHERE tenant=4 AND region='east'")
+                     .rows.front().front().toInt(), 2);
+    }
+
     void ownedCqlTableDesign() {
         const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");

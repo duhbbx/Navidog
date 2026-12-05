@@ -46,6 +46,7 @@ struct DataPageResult {
     QString readOnlyReason,error;
     bool cancelled=false;
     QByteArray nextCqlCursor;
+    bool canInsertCqlRow = false;
 };
 struct DataCommitResult {
     QString error;
