@@ -308,7 +308,7 @@ void SqlReadOnlyView::formatSql() {
     const auto output = QString::fromStdString(result.sql);
     if (output != toPlainText())
       setPlainText(output);
-    emit formatStatusChanged("SQL 已格式化");
+    emit formatStatusChanged({});
   }, Qt::QueuedConnection);
   pool().start(task);
 }
@@ -378,7 +378,7 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
         }
         const auto output = QString::fromStdString(result.sql);
         if (output == selected) {
-          finished("SQL 已符合当前格式。");
+          finished({});
           return;
         }
         int newPosition = begin;
@@ -406,12 +406,7 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
         edit.setPosition(
             qBound(begin, newPosition, begin + int(output.size())));
         editor->setTextCursor(edit);
-        finished(
-            QString("已格式化%1，可一次撤销恢复。%2")
-                .arg(begin == 0 && end == textLength ? "全文" : "选区",
-                     result.syntaxSupported
-                         ? ""
-                         : "复杂对象使用保留原文的排版模式。"));
+        finished({});
       },
       Qt::QueuedConnection);
   finished("正在本地格式化…");

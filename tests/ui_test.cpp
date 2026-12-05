@@ -5550,6 +5550,8 @@ private slots:
         auto *format = panel->findChild<QToolButton *>("formatSqlPreview");
         auto *copy = panel->findChild<QToolButton *>("copySqlPreview");
         QVERIFY(format && copy);
+        auto *status = panel->findChild<QLabel *>("sqlPreviewStatus");
+        QVERIFY(status);
         QVERIFY(!format->icon().isNull() && !copy->icon().isNull());
         QVERIFY(preview->isReadOnly());
         QCOMPARE(preview->fontMetrics().horizontalAdvance('i'),
@@ -5565,10 +5567,16 @@ private slots:
         QVERIFY(formatted.startsWith("select a, b"));
         QVERIFY(formatted.contains("\nfrom owned_items"));
         QVERIFY(formatted.contains("a = 1"));
+        QVERIFY(status->text().isEmpty());
         preview->setSourceSql(original);
         QCOMPARE(preview->toPlainText(), formatted);
         copy->click();
         QCOMPARE(QApplication::clipboard()->text(), formatted);
+
+        format->click();
+        QTRY_VERIFY_WITH_TIMEOUT(format->isEnabled(), 3000);
+        QCOMPARE(preview->toPlainText(), formatted);
+        QVERIFY(status->text().isEmpty());
 
         format->click();
         const QString replacement = "SELECT 421";
@@ -5602,11 +5610,17 @@ private slots:
         editor.setPlainText(original);auto cursor=editor.textCursor();const auto start=original.indexOf("select");const auto finish=original.indexOf(";",start)+1;cursor.setPosition(start);cursor.setPosition(finish,QTextCursor::KeepAnchor);editor.setTextCursor(cursor);
         QString message;formatEditorAsync(&editor,navidog::sql::compiler::Dialect::SQLite,dir.filePath("style"),{},[]{return true;},[&](const QString& s){message=s;});
         QTRY_VERIFY_WITH_TIMEOUT(!editor.property("sqlFormatting").toBool(),5000);
+        QVERIFY(message.isEmpty());
         QVERIFY(editor.toPlainText().startsWith("-- preserve prefix\nSELECT"));QVERIFY(editor.toPlainText().endsWith("\n-- preserve suffix"));QVERIFY(editor.toPlainText().contains("\nFROM t"));editor.undo();QCOMPARE(editor.toPlainText(),original);
         cursor=editor.textCursor();cursor.clearSelection();editor.setTextCursor(cursor);
         formatEditorAsync(&editor,navidog::sql::compiler::Dialect::SQLite,dir.filePath("style"),{},[]{return true;},[&](const QString& s){message=s;});
         editor.insertPlainText("changed");const auto changed=editor.toPlainText();
         QTRY_VERIFY_WITH_TIMEOUT(!editor.property("sqlFormatting").toBool(),5000);QCOMPARE(editor.toPlainText(),changed);QVERIFY(message.contains("忽略"));
+        editor.setPlainText("SELECT 1;");
+        formatEditorAsync(&editor,navidog::sql::compiler::Dialect::SQLite,dir.filePath("style"),{},[]{return true;},[&](const QString& s){message=s;});
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.property("sqlFormatting").toBool(),5000);
+        QCOMPARE(editor.toPlainText(), QString("SELECT 1;"));
+        QVERIFY(message.isEmpty());
     }
     void unifiedSettingsCategoriesTabsAndAtomicSave() {
         QTemporaryDir dir;const auto path=dir.filePath("settings.json");QFile legacy(dir.filePath("sql-format.yaml"));QVERIFY(legacy.open(QIODevice::WriteOnly));legacy.write("IndentWidth: 3\n");legacy.close();QCOMPARE(loadApplicationSettings(path).formatting.indentWidth,3u);
