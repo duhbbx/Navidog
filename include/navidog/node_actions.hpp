@@ -479,16 +479,13 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             const auto next = actions.indexOf(A::NewTable);
             actions.insert(next < 0 ? actions.size() : next + 1, A::NewDb2Mqt);
         }
-        const bool canRenameTable = n.kind == "table" && n.tableProperties.contains("db2TableRenameIdentity");
-        const bool canRenameIndex = n.kind == "index" && n.tableProperties.contains("db2IndexRenameIdentity");
-        if ((canRenameTable || canRenameIndex) && !isSystemCatalogNode(driver, n)) {
+        if ((n.kind == "table" || n.kind == "index") && supportsObjectRename(driver, n)) {
             const auto index = actions.indexOf(A::Refresh);
             actions.insert(index < 0 ? actions.size() : index, A::RenameObject);
         }
     }
     if (driver == DatabaseKind::SQLServer && n.kind == "view" && n.tableProperties.value("sqlServerIndexed").toBool()) {
         actions.removeAll(NodeAction::EditSource);
-        actions.removeAll(NodeAction::RenameObject);
     } else if (supportsSqlServerIndexedViewTarget(driver, n)) {
         using A = NodeAction;
         if (n.kind != "view") {
@@ -498,8 +495,6 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             actions.insert(actions.indexOf(A::EditSource) + 1, A::BuildSqlServerIndexedView);
         }
     }
-    if (driver == DatabaseKind::SQLServer && n.kind == "view" && n.key.isEmpty())
-        actions.removeAll(NodeAction::RenameObject);
     if (supportsInnoDbTablespaceTransport(driver, n)) {
         const auto edit = actions.indexOf(NodeAction::AlterTable);
         actions.insert(edit < 0 ? actions.size() : edit + 1, NodeAction::InnoDbTablespaceTransport);
@@ -547,19 +542,16 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     if(driver==DatabaseKind::Oscar && n.tableProperties.value("routineOverloads").toInt()>1)actions.removeAll(NodeAction::CompileObject);
     if (driver == DatabaseKind::ClickHouse && isSystemCatalogNode(driver, n))
         actions.removeAll(NodeAction::DumpDatabaseSql);
-    if(driver==DatabaseKind::ClickHouse && n.kind=="view" && !n.detail.isEmpty() && n.detail!="View")for(auto a:{NodeAction::EditSource,NodeAction::NewSource,NodeAction::DropSource,NodeAction::RenameObject})actions.removeAll(a);
-    if (driver == DatabaseKind::ClickHouse && n.kind == "view" &&
-        (n.database.isEmpty() || isSystemCatalogNode(driver, n) || QUuid(n.key).isNull()))
-        actions.removeAll(NodeAction::RenameObject);
+    if(driver==DatabaseKind::ClickHouse && n.kind=="view" && !n.detail.isEmpty() && n.detail!="View")for(auto a:{NodeAction::EditSource,NodeAction::NewSource,NodeAction::DropSource})actions.removeAll(a);
     if (driver == DatabaseKind::ClickHouse && n.kind == "materializedView") {
         if (!hasClickHouseMaterializedViewIdentity(n)) {
-            for (auto a : {NodeAction::EditSource, NodeAction::DropSource, NodeAction::RenameObject,
-                           NodeAction::RefreshMaterializedView}) actions.removeAll(a);
+            for (auto a : {NodeAction::EditSource, NodeAction::DropSource, NodeAction::RefreshMaterializedView}) actions.removeAll(a);
         } else if (!n.tableProperties["scheduledRefresh"].toBool()) {
             actions.removeAll(NodeAction::RefreshMaterializedView);
         }
     }
-    if(isPackageMember(n))for(auto a:{NodeAction::NewSource,NodeAction::DropSource,NodeAction::DropCascade,NodeAction::RenameObject,NodeAction::DebugSource})actions.removeAll(a);
+    if(isPackageMember(n))for(auto a:{NodeAction::NewSource,NodeAction::DropSource,NodeAction::DropCascade,NodeAction::DebugSource})actions.removeAll(a);
+    if (!supportsObjectRename(driver, n)) actions.removeAll(NodeAction::RenameObject);
     return actions;
 }
 }

@@ -64,6 +64,34 @@ private slots:
         for(auto kind:{DatabaseKind::SQLite,DatabaseKind::MySQL,DatabaseKind::PostgreSQL,DatabaseKind::Oracle,DatabaseKind::SQLServer})
             QVERIFY(nodeActions("view",true,kind).contains(NodeAction::GenerateSql));
     }
+    void objectRenameUsesTheSameDialectForAvailabilityAndPreview() {
+        auto node = viewNode("owned.schema", "old.view");
+        node.database = "owned.db";
+        ConnectionProfile profile;
+        using Change = CatalogObjectChange;
+        const auto sql = [&](const QString& name) { return catalogObjectChangeSql(profile, node, Change::Rename, name); };
+        profile.driver = DatabaseKind::GreatSql;
+        QVERIFY(nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+        QCOMPARE(sql("new`view"), QString("RENAME TABLE `owned.db`.`old.view` TO `owned.db`.`new``view`"));
+        profile.driver = DatabaseKind::Oracle;
+        QVERIFY(nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+        QCOMPARE(sql("new\"view"), QString("RENAME \"old.view\" TO \"new\"\"view\""));
+        profile.driver = DatabaseKind::PostgreSQL;
+        QCOMPARE(sql("new.view"), QString("ALTER VIEW \"owned.schema\".\"old.view\" RENAME TO \"new.view\""));
+        profile.driver = DatabaseKind::ClickHouse;
+        QVERIFY(!nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+        QVERIFY_EXCEPTION_THROWN(sql("new.view"), std::runtime_error);
+        node.key = "07189160-216c-4444-a37b-d061a23c18f7";
+        node.detail = "View";
+        QVERIFY(nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+        QVERIFY(sql("new.view").startsWith("RENAME TABLE"));
+        node.detail = "WindowView";
+        QVERIFY(!nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+        QVERIFY_EXCEPTION_THROWN(sql("new.view"), std::runtime_error);
+        profile.driver = DatabaseKind::SQLServer;
+        node.tableProperties["sqlServerIndexed"] = true;
+        QVERIFY(!nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+    }
     void aliasCatalogAndDefinitionsUseTheViewDialect() {
         for(auto k:{DatabaseKind::GreatSql,DatabaseKind::Dolt,DatabaseKind::TdSql,
                     DatabaseKind::GoldenDb,DatabaseKind::PolarDbX,DatabaseKind::PolarDbXStandard,

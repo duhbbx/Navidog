@@ -29,6 +29,7 @@ bool supportsObjectProperties(DatabaseKind, const QString& kind);
 bool supportsObjectCascade(DatabaseKind, const QString& kind);
 bool supportsObjectCompile(DatabaseKind, const QString& kind);
 bool supportsObjectRename(DatabaseKind, const QString& kind);
+bool supportsObjectRename(DatabaseKind, const CatalogNode&);
 bool supportsObjectBatchDrop(DatabaseKind, const QString& kind);
 QVector<CatalogObjectChange> materializedViewSettings(DatabaseKind);
 QString materializedViewSettingName(CatalogObjectChange);

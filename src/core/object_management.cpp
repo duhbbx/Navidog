@@ -258,6 +258,79 @@ void verifyRoutineIdentity(Database& db, const ConnectionProfile& original, cons
 
 bool constraint(const QString& kind) { return kind=="primaryKey" || kind=="foreignKey" || kind=="check"; }
 
+enum class RenameMethod {
+    Unsupported, Sequence, Db2, SqlServerView, SqlServerColumn, SqlServerIndex, Column,
+    MySqlIndex, Index, Constraint, OracleTrigger, TableTrigger, OracleView,
+    QualifiedTable, AlterObject, IvorySqlRoutine
+};
+
+struct ObjectRename {
+    K dialect;
+    RenameMethod method;
+};
+
+ObjectRename objectRename(K driver, const QString& kind) {
+    using M = RenameMethod;
+    if (routine(kind)) {
+        if (driver == K::Doltgres) return {driver, M::Unsupported};
+        if (driver == K::IvorySql) return {K::PostgreSQL, M::IvorySqlRoutine};
+        driver = routineSqlKind(driver);
+    } else if (kind == "view") {
+        driver = viewSqlKind(driver);
+    }
+    if (kind == "sequence") return {driver, supportsSequenceRename(driver) ? M::Sequence : M::Unsupported};
+    if (driver == K::Db2 && (kind == "table" || kind == "index")) return {driver, M::Db2};
+    if (driver == K::SQLServer) {
+        if (kind == "view") return {driver, M::SqlServerView};
+        if (kind == "column") return {driver, M::SqlServerColumn};
+        if (kind == "index") return {driver, M::SqlServerIndex};
+    }
+    if (kind == "view" || kind == "materializedView") {
+        if (driver == K::ClickHouse || (kind == "view" &&
+            (driver == K::MySQL || driver == K::MariaDB || driver == K::PolarDbMySql)))
+            return {driver, M::QualifiedTable};
+        if (kind == "view" && driver == K::Oracle) return {driver, M::OracleView};
+        if (usesNativePostgres(driver) || driver == K::OpenGauss ||
+            (kind == "view" && (driver == K::H2 || driver == K::DuckDb || usesPostgresCompatibleSql(driver))))
+            return {driver, M::AlterObject};
+    }
+    if (kind == "column") {
+        if (usesNativePostgres(driver) || driver == K::Oracle || driver == K::SQLite) return {driver, M::Column};
+    }
+    if (kind == "index") {
+        if (driver == K::MySQL || driver == K::MariaDB || driver == K::PolarDbMySql)
+            return {driver, M::MySqlIndex};
+        if (usesNativePostgres(driver) || driver == K::Oracle) return {driver, M::Index};
+    }
+    if (kind == "trigger") {
+        if (usesNativePostgres(driver)) return {driver, M::TableTrigger};
+        if (driver == K::Oracle) return {driver, M::OracleTrigger};
+    }
+    if (constraint(kind) && (usesNativePostgres(driver) || driver == K::Oracle)) return {driver, M::Constraint};
+    if (routine(kind) && usesNativePostgres(driver)) return {driver, M::AlterObject};
+    return {driver, M::Unsupported};
+}
+
+bool canRenameNode(const ObjectRename& strategy, const CatalogNode& node) {
+    using M = RenameMethod;
+    if (strategy.method == M::Unsupported || isPackageMember(node)) return false;
+    if (strategy.method == M::Db2) {
+        const bool table = node.kind == "table";
+        auto scope = node;
+        if (!table) scope.schema = node.tableProperties.value("db2IndexRenameSchema").toString();
+        return !scope.schema.isEmpty() && !node.schema.isEmpty() &&
+            !isSystemCatalogNode(strategy.dialect, node) && !isSystemCatalogNode(strategy.dialect, scope) &&
+            node.tableProperties.value(table ? "db2TableRenameIdentity" : "db2IndexRenameIdentity").toList().size() == 3;
+    }
+    if (strategy.method == M::SqlServerView)
+        return !node.key.isEmpty() && !node.tableProperties.value("sqlServerIndexed").toBool();
+    if (strategy.dialect == K::ClickHouse) {
+        if (isSystemCatalogNode(strategy.dialect, node) || QUuid(node.key).isNull()) return false;
+        if (node.kind == "view") return !node.database.isEmpty() && (node.detail.isEmpty() || node.detail == "View");
+    }
+    return true;
+}
+
 QString db2RenameSql(const CatalogNode& node, const QString& newName) {
     const bool index = node.kind == "index";
     const auto name = index ? node.name : node.object;
@@ -342,57 +415,72 @@ CatalogObjectChangeResult renameDb2Object(const ConnectionProfile& profile, cons
     return result;
 }
 
-QString renameSql(const ConnectionProfile& profile, const CatalogNode& node, const QString& newName) {
-    if(node.kind=="sequence")return sequenceRenameSql(profile,node,newName);
+QString renameSql(const ConnectionProfile& original, const CatalogNode& node, const QString& newName) {
+    using M = RenameMethod;
+    const auto strategy = objectRename(original.driver, node.kind);
+    if (strategy.method == M::Unsupported) fail("此对象不支持重命名");
+    if (!canRenameNode(strategy, node)) fail("请选择可重命名的用户对象并刷新目录。");
+    auto profile = original;
+    profile.driver = strategy.dialect;
     const auto driver = profile.driver;
-    if (!supportsObjectRename(driver, node.kind)) fail("此数据库未提供这个对象的重命名操作");
-    if (driver == K::Db2) return db2RenameSql(node, newName);
-    const bool child = tableChild(node.kind);
-    const auto oldName = child ? node.name : node.object;
+    if (strategy.method == M::Sequence) return sequenceRenameSql(profile, node, newName);
+    if (strategy.method == M::Db2) return db2RenameSql(node, newName);
+    if (strategy.method == M::SqlServerView) fail("SQL Server 视图重命名需要在事务中同步更新服务端定义。");
+
+    const auto oldName = tableChild(node.kind) ? node.name : node.object;
     const bool pgNameLimit = usesNativePostgres(driver) || driver == K::OpenGauss;
-    const int size = pgNameLimit || driver==K::Oracle ? newName.toUtf8().size() : newName.size();
-    const int maximum = pgNameLimit ? 63 : driver==K::Oracle &&
-        (profile.version==DatabaseVersion::Oracle11 || profile.detectedVersion==DatabaseVersion::Oracle11) ? 30 :
+    const int size = pgNameLimit || driver == K::Oracle ? newName.toUtf8().size() : newName.size();
+    const int maximum = pgNameLimit ? 63 : driver == K::Oracle &&
+        (profile.version == DatabaseVersion::Oracle11 || profile.detectedVersion == DatabaseVersion::Oracle11) ? 30 :
         isMySqlFamily(driver) ? 64 : 128;
     if (newName.trimmed().isEmpty() || size > maximum || newName == oldName ||
-        std::any_of(newName.cbegin(), newName.cend(), [](QChar ch) {return ch.unicode() < 32 || ch.unicode() == 127;}))
+        std::any_of(newName.cbegin(), newName.cend(), [](QChar ch) { return ch.unicode() < 32 || ch.unicode() == 127; }))
         fail(QString("请输入不同的有效名称，长度上限为 %1").arg(maximum));
-    const auto quote = [&](const QString& value) {return quoteIdentifier(value, driver);};
+    const auto quote = [&](const QString& value) { return quoteIdentifier(value, driver); };
     const auto replacement = quote(newName);
-    auto tableNode=node;if(node.kind=="trigger" && supportsCrossDatabaseTriggers(driver))tableNode.object=node.key;
+    auto tableNode = node;
+    if (strategy.method == M::TableTrigger && supportsCrossDatabaseTriggers(driver)) tableNode.object = node.key;
     const auto table = tableQualifiedName(profile, tableNode);
     auto childTarget = node;
     childTarget.object = oldName;
     const auto qualified = tableQualifiedName(profile, childTarget);
-    if (node.kind=="column") {
-        if (driver==K::SQLServer)
-            return "EXEC sys.sp_rename " + literal(table+"."+quote(oldName),driver) + ", " +
-                   literal(newName,driver) + ", 'COLUMN'";
+    switch (strategy.method) {
+    case M::SqlServerColumn:
+    case M::SqlServerIndex:
+        return "EXEC sys.sp_rename " + literal(table + "." + quote(oldName), driver) + ", " +
+            literal(newName, driver) + (strategy.method == M::SqlServerColumn ? ", 'COLUMN'" : ", 'INDEX'");
+    case M::Column:
         return "ALTER TABLE " + table + " RENAME COLUMN " + quote(oldName) + " TO " + replacement;
-    }
-    if (node.kind=="index") {
-        if (driver==K::SQLServer)
-            return "EXEC sys.sp_rename " + literal(table+"."+quote(oldName),driver) + ", " +
-                   literal(newName,driver) + ", 'INDEX'";
-        if (isMySqlFamily(driver)) return "ALTER TABLE " + table + " RENAME INDEX " + quote(oldName) + " TO " + replacement;
+    case M::MySqlIndex:
+        return "ALTER TABLE " + table + " RENAME INDEX " + quote(oldName) + " TO " + replacement;
+    case M::Index:
         return "ALTER INDEX " + qualified + " RENAME TO " + replacement;
-    }
-    if (constraint(node.kind))
+    case M::Constraint:
         return "ALTER TABLE " + table + " RENAME CONSTRAINT " + quote(oldName) + " TO " + replacement;
-    if (node.kind=="trigger")
-        return driver==K::Oracle ? "ALTER TRIGGER " + qualified + " RENAME TO " + replacement :
-            "ALTER TRIGGER " + quote(oldName) + " ON " + table + " RENAME TO " + replacement;
-    if (driver==K::SQLServer && node.kind=="view")
-        fail("SQL Server 视图重命名需要在事务中同步更新服务端定义。");
-    if (driver==K::Oracle)
-        return "RENAME " + quote(oldName) + " TO " + replacement; // Verified against the session and current schema.
-    if (isMySqlFamily(driver) || (driver == K::ClickHouse && (node.kind == "view" || node.kind == "materializedView"))) {
+    case M::OracleTrigger:
+        return "ALTER TRIGGER " + qualified + " RENAME TO " + replacement;
+    case M::TableTrigger:
+        return "ALTER TRIGGER " + quote(oldName) + " ON " + table + " RENAME TO " + replacement;
+    case M::OracleView:
+        return "RENAME " + quote(oldName) + " TO " + replacement;
+    case M::QualifiedTable: {
         auto target = node;
         target.object = newName;
         return "RENAME TABLE " + table + " TO " + tableQualifiedName(profile, target);
     }
-    const auto signature = routine(node.kind) ? sourceDropSql(profile,node).mid(6 + node.kind.size()) : table;
-    return "ALTER " + keyword(node.kind) + " " + signature + " RENAME TO " + replacement;
+    case M::IvorySqlRoutine: {
+        auto sql = sourceDropSql(original, node);
+        sql.replace(0, 4, "ALTER");
+        const auto name = node.tableProperties.value("ivoryCaseSwitch", true).toBool() ? ivorySqlIdentifierCase(newName) : newName;
+        return sql + " RENAME TO " + quote(name);
+    }
+    case M::AlterObject: {
+        const auto signature = routine(node.kind) ? sourceDropSql(profile, node).mid(6 + node.kind.size()) : table;
+        return "ALTER " + keyword(node.kind) + " " + signature + " RENAME TO " + replacement;
+    }
+    default:
+        fail("此对象不支持重命名");
+    }
 }
 
 void checkBatch(const QVector<CatalogNode>& nodes) {
@@ -583,21 +671,12 @@ bool supportsObjectCompile(K driver, const QString& kind) {
     return usesOracleSql(driver) && (routine(kind) || kind == "view" || kind == "materializedView" || kind == "trigger");
 }
 bool supportsObjectRename(K driver, const QString& kind) {
-    if(driver==K::Doltgres && routine(kind))return false;
-    if(routine(kind))driver=routineSqlKind(driver);
-    if(kind=="view")driver=viewSqlKind(driver);
-    if(kind=="sequence")return supportsSequenceRename(driver);
-    if(kind=="view" && (driver==K::H2 || driver==K::DuckDb || driver==K::ClickHouse || usesPostgresCompatibleSql(driver)))return true;
-    if (kind == "materializedView" && (driver == K::OpenGauss || driver == K::ClickHouse)) return true;
-    if (usesNativePostgres(driver))
-        return kind=="view" || kind=="materializedView" || routine(kind) || tableChild(kind);
-    if (driver==K::Oracle) return kind=="view" || tableChild(kind);
-    if (driver==K::SQLServer) return kind=="column" || kind=="index" || kind=="view";
-    if (driver==K::SQLite) return kind=="column";
-    if (driver==K::Db2) return kind=="table" || kind=="index";
-    return (driver==K::MySQL || driver==K::MariaDB || driver==K::PolarDbMySql) &&
-        (kind=="view" || kind=="index");
+    return objectRename(driver, kind).method != RenameMethod::Unsupported;
 }
+bool supportsObjectRename(K driver, const CatalogNode& node) {
+    return canRenameNode(objectRename(driver, node.kind), node);
+}
+
 QVector<CatalogObjectChange> materializedViewSettings(K driver) {
     if (driver == K::Oracle)
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
@@ -648,7 +727,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
                                const QString& newName) {
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
     if(node.kind=="sequence") {
-        if(change==Change::Rename)return sequenceRenameSql(profile,node,newName);
+        if(change==Change::Rename)return renameSql(original,node,newName);
         if(change==Change::Drop || change==Change::DropCascade)return sequenceDropSql(profile,node,change==Change::DropCascade);
         fail("序列不支持所选操作");
     }
@@ -664,10 +743,6 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if (node.tableProperties.value("indexStorageView").toBool()) fail("索引内部视图请通过索引管理。");
         if (QUuid(node.key).isNull()) fail("请刷新目录并选择具有对象标识的表或物化视图。");
         return (node.kind == "view" ? "DROP MATERIALIZED VIEW " : "DROP TABLE ") + cqlRelationQualifiedName(original, node);
-    }
-    if (kind == K::ClickHouse && node.kind == "view" && change == Change::Rename) {
-        if (node.database.isEmpty() || isSystemCatalogNode(kind, node) || QUuid(node.key).isNull())
-            fail("请选择带有 UUID 的 ClickHouse 用户视图。");
     }
     if (kind == K::ClickHouse && node.kind == "materializedView") {
         if (isSystemCatalogNode(kind, node)) fail("此菜单只操作用户对象");
@@ -711,8 +786,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         fail("请选择数据库支持的设置值");
     }
     if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
-    if(change==Change::Rename && original.driver==K::IvorySql && routine(node.kind)){renameSql(profile,node,newName);auto sql=sourceDropSql(original,node);sql.replace(0,4,"ALTER");return sql+" RENAME TO "+quoteIdentifier(node.tableProperties.value("ivoryCaseSwitch",true).toBool()?ivorySqlIdentifierCase(newName):newName,K::PostgreSQL);}
-    if (change == Change::Rename) {if(!supportsObjectRename(original.driver,node.kind))fail("此对象不支持重命名");return renameSql(profile,node,newName);}
+    if (change == Change::Rename) return renameSql(original, node, newName);
     if (change == Change::Compile) {
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
@@ -1081,10 +1155,9 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
 
 CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, const CatalogNode& node,
                                               Change change, const Cancellation& cancel, const QString& newName) {
-    if (profile.driver == K::SQLServer && node.kind == "view" && change == Change::Rename)
-        return renameSqlServerView(profile, node, newName, cancel);
-    if (profile.driver == K::Db2 && change == Change::Rename && (node.kind == "table" || node.kind == "index"))
-        return renameDb2Object(profile, node, newName, cancel);
+    const auto rename = change == Change::Rename ? objectRename(profile.driver, node.kind).method : RenameMethod::Unsupported;
+    if (rename == RenameMethod::SqlServerView) return renameSqlServerView(profile, node, newName, cancel);
+    if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
         if(profile.driver==K::Iris && change==Change::Compile) {
