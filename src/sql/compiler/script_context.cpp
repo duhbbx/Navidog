@@ -786,8 +786,10 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->selectedSchema = parent->d->selectedSchema;
   if (dialect == Dialect::SQLServer)
-    if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base)) {
       d->synapseMultiColumnDistribution = parent->d->synapseMultiColumnDistribution;
+      d->babelfishEstimatedPlan = parent->d->babelfishEstimatedPlan;
+    }
   if (dialect == Dialect::TiDB)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->names.tiDbReadContext = parent->namesAtStatement({}).tiDbReadContext;

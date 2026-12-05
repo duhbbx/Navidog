@@ -2791,7 +2791,7 @@ void Parser::parse() {
           fail("SQL Server CREATE SCHEMA elements require a nested definition model",DiagnosticCode::UnsupportedSyntax);
         batchExclusive=true;
       }
-      if (parsed.sqlServerSet)
+      if (parsed.sqlServerSet && context_.options.extension != SqlExtension::Babelfish)
         quotedIdentifier = sqlServerSessionChange(*parsed.sqlServerSet, SqlServerSetOption::QuotedIdentifier)
                                .value_or(quotedIdentifier);
       afterStatementParsed(parsed);

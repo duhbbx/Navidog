@@ -284,7 +284,9 @@ void babelfishBatchContext() {
       options, &session);
   success(*configure);
   const auto root = configure->model.roots.front();
-  const auto &setting = *configure->model.at(root - 1).sqlServerExecute->babelfishRowversion;
+  const auto &execution = configure->model.at(root - 1).sqlServerExecute;
+  CHECK(execution && execution->babelfishRowversion);
+  const auto &setting = *execution->babelfishRowversion;
   CHECK(setting.mode == BabelfishRowversionMode::Ignore && !setting.serverScope);
   CHECK(configure->source.slice(setting.origin) == "'IGNORE'");
   CHECK(dumpAST(*configure).find("\"babelfishRowversion\":{\"mode\":\"ignore\"") != std::string::npos);

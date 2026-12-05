@@ -165,3 +165,7 @@ GO
 SELECT id, note FROM dbo.actual;
 GO
 SQL
+case babelfish-direct-batch-keeps-opening-quote-mode valid catalog=warehouse <<SQL
+SET QUOTED_IDENTIFIER OFF;
+SELECT "id" FROM "dbo"."accounts";
+SQL

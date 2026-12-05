@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,295 条用例全部通过**，本批新增 27 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,296 条用例全部通过**，本批新增 28 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -145,7 +145,7 @@
 | Amazon Athena | 179 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查、脚本目录、`UNLOAD`、预处理参数、外部表和 Iceberg 的 Hive 建表语法、分区维护与目录绑定 |
 | SAP ASE | 92 | T-SQL 基线、默认双引号、GO、TOP、ROWS LIMIT/OFFSET、AT ISOLATION、表锁、SELECT INTO、集合查询输出、原生类型和脚本目录诊断 |
 | Yellowbrick | 125 | 标识符、查询绑定、字节长度和 DECIMAL、分布、排序、聚簇、临时表选项、CTAS 列清单、咨询性键约束及 RANGE/HASH 分区 |
-| Babelfish | 73 | T-SQL 词法与目录绑定、GO、TOP 百分比、版本化 OFFSET/FETCH、FOR 输出限制、执行计划、ROWVERSION 配置和写入语义 |
+| Babelfish | 74 | T-SQL 词法与目录绑定、GO、TOP 百分比、版本化 OFFSET/FETCH、FOR 输出限制、执行计划、ROWVERSION 配置和写入语义 |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -541,4 +541,4 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-06 · Babelfish TDS 增加独立配置。`TOP PERCENT` 在 4.8、5.4 各自的发布线开始支持，百分比单位保留在 AST 和 IR 中。Babelfish 5.4 和 6.1 实测字面量超过 100 报错，动态表达式可以得到超过 100 的值。使用 Babelfish 4.4、5.4 与 6.1 验证了引号、分页、查询计划设置和限制。新增 46 条用例，共 10,268 条。 [上游版本说明](https://github.com/babelfish-for-postgresql/babelfish-for-postgresql/releases) · [执行计划语法](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/working-with-babelfish-usage-notes-features.using.explain.html)
 
-- 2026-12-06 · Babelfish 的引号与 ROWVERSION 设置按 GO 边界生效。`sp_babelfish_configure` 的位置或命名实参可更新脚本上下文，IR 保留配置范围与值区间。`TIMESTAMP`、`ROWVERSION` 和 `sys.rowversion` 降级为同一种 8 字节类型，检查列默认值、重复列及显式写入。估算计划模式不写入脚本目录。已用 Babelfish 4.4、5.4 和 6.1 验证相关行为。新增 27 条用例，共 10,295 条。 [兼容设置](https://babelfishpg.org/docs/usage/escape_hatches/) · [类型及限制](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/babelfish-compatibility.tsql.limited-implementation.html)
+- 2026-12-06 · Babelfish 的引号与 ROWVERSION 设置按 GO 边界生效。`sp_babelfish_configure` 的位置或命名实参可更新脚本上下文，IR 保留配置范围与值区间。`TIMESTAMP`、`ROWVERSION` 和 `sys.rowversion` 降级为同一种 8 字节类型，检查列默认值、重复列及显式写入。估算计划模式不写入脚本目录。已用 Babelfish 4.4、5.4 和 6.1 验证相关行为。新增 28 条用例，共 10,296 条。 [兼容设置](https://babelfishpg.org/docs/usage/escape_hatches/) · [类型及限制](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/babelfish-compatibility.tsql.limited-implementation.html)
