@@ -1,5 +1,7 @@
 # Navidog
 
+[0.57.17 视图管理](docs/release-0.57.17.md) · [视图使用说明](docs/view-objects.md)
+
 <img src="resources/branding/navidog.png" alt="Navidog 应用图标" width="112" height="112">
 
 [English](README.md) · [路线图](ROADMAP.md#中文路线图) · [构建指南](BUILDING.md) · [Apache 2.0 许可证](LICENSE)

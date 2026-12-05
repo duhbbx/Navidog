@@ -709,11 +709,16 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             }
             if(saved && (result.applied || result.partial) && !result.dependentDrafts.isEmpty())
                 recoverPackageBodyDrafts(pane,result.dependentDrafts);
+            if(saved && result.applied && navidog::isSourceRelation(result.definition.node.kind)) {
+                for(int i=0;i<tabs_->count();++i)
+                    if(auto* data=qobject_cast<DataPane*>(tabs_->widget(i));data && data->matchesTable(pane->profileId,result.definition.node))
+                        data->invalidateTable();
+            }
             if (saved && result.applied) {
                 auto profileId = pane->profileId;
                 auto node = result.definition.node;
                 QTimer::singleShot(0, this, [this, profileId, node] {
-                    if (!service_.busy())
+                    if (node.kind=="view" || !service_.busy())
                         navigation_->refreshFolder(profileId, node,
                                                    navidog::isPackageObject(node.kind)?QString("packages"):node.kind + "s");
                 });
@@ -996,7 +1001,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                                 : navidog::previewSql(p, node),
                      id, node.database,
                      definition ? navidog::WorkspaceTabKind::Definition
-                                : navidog::WorkspaceTabKind::Preview);
+                                : navidog::WorkspaceTabKind::Preview, node.schema);
             if (navidog::isRedisFamily(p.driver))
                 currentPane()->setProperty("redisPreviewKey", node.key);
             tabs_->setTabText(tabs_->currentIndex(),

@@ -7713,6 +7713,95 @@ a
         clickTab(browser);
         QCOMPARE(tabs->currentWidget(),browser);
     }
+    void existingQuotedViewNamesRemainExact() {
+        navidog::ConnectionProfile p;p.driver=navidog::DatabaseKind::SQLite;
+        navidog::CatalogNode n;n.kind="view";n.schema="main";n.object=n.name=" view name ";
+        SourcePane pane(p,n,true);navidog::SourceDefinition d;d.node=n;d.exists=true;
+        d.sql="CREATE VIEW \" view name \" AS SELECT 1 AS id";pane.acceptDefinition(d);
+        QCOMPARE(pane.desiredNode().object,n.object);
+        SourcePane restored(p,n,true);restored.restoreState(pane.sessionState());
+        QCOMPARE(restored.desiredNode().object,n.object);
+    }
+    void viewEditorsAndBrowserRespectCapabilities() {
+        using namespace navidog;
+        for(auto kind:{DatabaseKind::SQLite,DatabaseKind::MySQL,DatabaseKind::PostgreSQL,
+                       DatabaseKind::H2,DatabaseKind::Db2,DatabaseKind::Dameng,
+                       DatabaseKind::DuckDb,DatabaseKind::OpenGauss,DatabaseKind::Kingbase}) {
+            ConnectionProfile p;p.id="owned-view-controls";p.driver=kind;p.database="owned";
+            CatalogNode n;n.kind="view";n.schema="app";n.name=n.object="owned_view";
+            SourcePane pane(p,n,false);QVERIFY(pane.save->isEnabled());QVERIFY(!pane.query->isEnabled());
+            pane.name->setText("changed_view");QVERIFY(pane.editor->toPlainText().contains("changed_view"));
+            auto d=pane.baseline;d.node=pane.desiredNode();d.exists=true;d.sql=pane.editor->toPlainText();
+            pane.acceptDefinition(d);QVERIFY(pane.query->isEnabled());QVERIFY(pane.run->isEnabled());
+            pane.editor->appendPlainText("-- unsaved draft");QVERIFY(!pane.run->isEnabled());QVERIFY(pane.query->isEnabled());
+            SourcePane restored(p,n,true);restored.restoreState(pane.sessionState());
+            QCOMPARE(restored.editor->toPlainText(),pane.editor->toPlainText());QVERIFY(restored.dirty());
+            restored.setBusy(true);QVERIFY(!restored.query->isEnabled());restored.setBusy(false);
+            CatalogNode folder=n;folder.kind="views";folder.object.clear();folder.name="视图";
+            ObjectsPane browser;browser.setContext(p,folder);browser.setNodes({d.node},true);
+            auto* list=browser.findChild<QTableView*>("objectList");list->setCurrentIndex(list->model()->index(0,0));
+            QVERIFY(browser.findChild<QToolButton*>("newBrowserObject")->isEnabled());
+            QVERIFY(browser.findChild<QToolButton*>("designBrowserObject")->isEnabled());
+            QVERIFY(browser.findChild<QToolButton*>("deleteBrowserObject")->isEnabled());
+            p.readOnly=true;browser.setContext(p,folder);browser.setNodes({d.node},true);
+            list->setCurrentIndex(list->model()->index(0,0));
+            QVERIFY(!browser.findChild<QToolButton*>("newBrowserObject")->isEnabled());
+            QVERIFY(browser.findChild<QToolButton*>("designBrowserObject")->isEnabled());
+            QVERIFY(!browser.findChild<QToolButton*>("deleteBrowserObject")->isEnabled());
+        }
+    }
+    void viewNavigationCreatesSavesQueriesAndRefreshes() {
+        using namespace navidog;QTemporaryDir own;MainWindow window(own.path());window.resize(1200,800);window.show();
+        auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);
+        root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);
+        auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);
+        QTreeWidgetItem* views=nullptr;
+        for(int i=0;i<database->childCount();++i)
+            if(database->child(i)->data(0,Qt::UserRole+2).value<CatalogNode>().kind=="views")views=database->child(i);
+        QVERIFY(views);tree->setCurrentItem(views);bool invoked=false;
+        QTimer::singleShot(30,&window,[&]{
+            auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
+            for(auto* action:menu->actions())if(action->text()=="新建视图…"){action->trigger();invoked=true;break;}
+            menu->close();
+        });
+        QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(views).center()));
+        QVERIFY(invoked);auto* pane=window.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);
+        pane->name->setText("queried_view_owned");pane->save->click();
+        QTRY_VERIFY_WITH_TIMEOUT(pane->baseline.exists,5000);QVERIFY(!pane->dirty());
+        QTRY_COMPARE_WITH_TIMEOUT(views->childCount(),1,5000);
+        if(!qEnvironmentVariableIsEmpty("NAVIDOG_VIEW_UI_SCREENSHOT"))QVERIFY(window.grab().save(qEnvironmentVariable("NAVIDOG_VIEW_UI_SCREENSHOT")));
+        QTRY_VERIFY_WITH_TIMEOUT(pane->query->isEnabled(),5000);pane->query->click();
+        auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* query=qobject_cast<QueryPane*>(tabs->currentWidget());
+        QVERIFY(query);QVERIFY(query->editor->toPlainText().contains("\"main\".\"queried_view_owned\""));
+        QSignalSpy done(&window,&MainWindow::queryFinished);query->run->click();
+        QTRY_VERIFY_WITH_TIMEOUT(done.count()>0,5000);
+        auto* grid=query->findChild<QTableView*>("resultTable");QVERIFY(grid);
+        QCOMPARE(grid->model()->index(0,0).data().toInt(),1);
+        tabs->setCurrentWidget(pane);QTRY_VERIFY(pane->run->isEnabled());pane->run->click();
+        auto* data=qobject_cast<DataPane*>(tabs->currentWidget());QVERIFY(data);QTRY_VERIFY(data->isLoaded());
+        QCOMPARE(data->cachedRows().rows[0][0].toInt(),1);
+        QSignalSpy filtered(data,&DataPane::operationFinished);
+        data->openSavedView({{"filterColumn",0},{"filter",int(DataFilter::Equal)},{"value",1},{"sortColumn",0}});
+        QTRY_COMPARE(filtered.count(),1);QCOMPARE(data->cachedRows().rows.size(),1);
+        tabs->setCurrentWidget(pane);auto sql=pane->editor->toPlainText();sql.replace("SELECT 1 AS id","SELECT 8 AS id");
+        pane->editor->setPlainText(sql);QTRY_VERIFY(pane->save->isEnabled());pane->save->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!pane->dirty(),5000);QTRY_VERIFY_WITH_TIMEOUT(pane->query->isEnabled(),5000);
+        QVERIFY(!data->isLoaded());data->requestRefresh();QTRY_VERIFY(data->isLoaded());
+        QCOMPARE(data->cachedRows().rows.size(),1);QCOMPARE(data->cachedRows().rows[0][0].toInt(),8);
+        QCOMPARE(data->findChild<QComboBox*>("dataFilterColumn")->currentData().toInt(),-1);
+        QCOMPARE(data->findChild<QComboBox*>("dataSortColumn")->currentData().toInt(),-1);
+        ConnectionProfile p;p.database=QDir(own.path()).filePath("harbor-demo.db");auto db=connectDatabase(p);
+        QCOMPARE(db->execute("SELECT id FROM queried_view_owned",{},cancellation()).rows[0][0].toInt(),8);
+        // A refresh requested during a different catalog read must remain queued.
+        auto* service=window.findChild<QueryService*>();QVERIFY(service);
+        QTRY_VERIFY(!service->busy());
+        QVERIFY(db->execute("CREATE VIEW extra_view_owned AS SELECT 9 AS id",{},cancellation()).error.isEmpty());
+        p.id=pane->profileId;const auto folder=views->data(0,Qt::UserRole+2).value<CatalogNode>();
+        QVERIFY(service->catalog(p,folder,"unrelated-view-catalog-owned",true));QVERIFY(service->catalogBusy());
+        auto* navigation=window.findChild<NavigationPane*>();QVERIFY(navigation);
+        navigation->refreshFolder(pane->profileId,pane->baseline.node,"views");
+        QTRY_COMPARE_WITH_TIMEOUT(views->childCount(),2,5000);
+    }
     void viewDefinitionEditorSavesAndRestoresItsDraft(){
         using namespace navidog;QTemporaryDir own;{MainWindow window(own.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);QTreeWidgetItem* views=nullptr;for(int i=0;i<database->childCount();++i)if(database->child(i)->data(0,Qt::UserRole+2).value<CatalogNode>().kind=="views")views=database->child(i);QVERIFY(views);tree->setCurrentItem(views);bool invoked=false;QTimer::singleShot(40,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* action:menu->actions())if(action->text()=="新建视图…"){action->trigger();invoked=true;break;}menu->close();});QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(views).center()));QVERIFY(invoked);auto* pane=window.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);pane->name->setText("view_ui_owned");QVERIFY(pane->editor->toPlainText().contains("view_ui_owned"));QSignalSpy done(&window,&MainWindow::queryFinished);pane->save->click();QTRY_VERIFY_WITH_TIMEOUT(pane->baseline.exists,3000);QVERIFY(pane->loaded);auto definition=pane->editor->toPlainText();definition.replace("SELECT 1 AS id","SELECT 3 AS id");pane->editor->setPlainText(definition);QVERIFY(pane->dirty());QTest::qWait(50);QTRY_VERIFY(pane->reload->isEnabled());window.close();QVERIFY(!window.isVisible());}
         MainWindow restored(own.path());auto* pane=restored.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);QVERIFY(pane->dirty());QVERIFY(pane->editor->toPlainText().contains("SELECT 3 AS id"));ConnectionProfile p;p.database=QDir(own.path()).filePath("harbor-demo.db");auto db=connectDatabase(p);QCOMPARE(db->execute("SELECT id FROM view_ui_owned",{},cancellation()).rows[0][0].toInt(),1);

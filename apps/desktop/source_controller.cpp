@@ -55,13 +55,18 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
     });
     connect(pane, &SourcePane::stopRequested, this, [this] { service_.cancel(); });
     connect(pane, &SourcePane::callRequested, this, [this, pane] { callSource(pane); });
+    connect(pane, &SourcePane::queryRequested, this, [this,pane] {
+        if(service_.busy() || !pane->query->isEnabled() || !navidog::isSourceRelation(pane->node.kind))return;
+        newQuery("SELECT * FROM "+navidog::tableQualifiedName(pane->profile,pane->baseline.node)+";",
+            pane->profileId,pane->database,navidog::WorkspaceTabKind::Query,pane->node.schema);
+    });
     connect(pane, &SourcePane::debugRequested, this, [this, pane] {
         if (pane->debugging()) return;
         if (auto target = databaseToolProfile(pane->profileId, pane->baseline.node))
             pane->startDebugger(*target);
     });
     connect(pane, &SourcePane::debugQueryRequested, this, [this, pane](const QString &sql) {
-        newQuery(sql, pane->profileId, pane->database);
+        newQuery(sql, pane->profileId, pane->database, navidog::WorkspaceTabKind::Query, pane->node.schema);
     });
     connect(pane, &SourcePane::draftChanged, this, [this, pane] {
         auto *workspace = sourceWorkspace(pane);
@@ -273,7 +278,9 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
         node.name = node.object;
         if(node.kind!="trigger")node.key.clear();
         node.detail.clear();
-        if (node.schema.isEmpty() && navidog::usesPostgresTriggers(profile->driver)) node.schema = "public";
+        if (node.schema.isEmpty() && (navidog::usesPostgresTriggers(profile->driver) || (navidog::isSourceRelation(node.kind) && navidog::usesPostgresCompatibleSql(profile->driver)))) node.schema = "public";
+        if (node.kind=="view" && node.schema.isEmpty() && profile->driver == navidog::DatabaseKind::H2) node.schema = "PUBLIC";
+        if (node.kind=="view" && node.schema.isEmpty() && (profile->driver == navidog::DatabaseKind::SQLite || profile->driver == navidog::DatabaseKind::DuckDb)) node.schema = "main";
         if (node.schema.isEmpty() && profile->driver == navidog::DatabaseKind::SQLServer) node.schema = "dbo";
     }
     if(node.kind=="sequence" && !existing){
@@ -447,7 +454,7 @@ void MainWindow::dropSource(QTreeWidgetItem* item) {
     if (item) changeObject(item->data(0, Qt::UserRole).toString(),
         item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>(), navidog::CatalogObjectChange::Drop);
 }
-void MainWindow::callSource(SourcePane* pane){if(tabs_->indexOf(pane)<0 || !pane->run->isEnabled())return;auto n=pane->baseline.node;if(navidog::isSourceRelation(n.kind)){QTreeWidgetItem item;item.setData(0,Qt::UserRole,pane->profileId);item.setData(0,Qt::UserRole+2,QVariant::fromValue(n));openObject(&item,false);return;}try{auto sql=navidog::sourceCallSql(pane->profile,pane->baseline);newQuery(sql,pane->profileId,pane->database);}catch(const std::exception& e){showError("无法生成调用 SQL",QString::fromUtf8(e.what()));}
+void MainWindow::callSource(SourcePane* pane){if(tabs_->indexOf(pane)<0 || !pane->run->isEnabled())return;auto n=pane->baseline.node;if(navidog::isSourceRelation(n.kind)){QTreeWidgetItem item;item.setData(0,Qt::UserRole,pane->profileId);item.setData(0,Qt::UserRole+2,QVariant::fromValue(n));openObject(&item,false);return;}try{auto sql=navidog::sourceCallSql(pane->profile,pane->baseline);newQuery(sql,pane->profileId,pane->database,navidog::WorkspaceTabKind::Query,pane->node.schema);}catch(const std::exception& e){showError("无法生成调用 SQL",QString::fromUtf8(e.what()));}
 }
 
 void MainWindow::openTriggerFunction(const QString& id,const navidog::CatalogNode& node){
