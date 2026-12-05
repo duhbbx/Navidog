@@ -13,7 +13,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
     if (k == K::SQLServer)
         return "?";
-    return (navidog::usesNativePostgres(k)?"$":k==K::Oracle?":":"?")+QString::number(args.size());
+    return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
     auto marker=bind(args,value,k);if(k!=K::Oracle || isNull(value))return marker;
@@ -70,7 +70,10 @@ QString sqlServerPageSql(const QStringList& columns, const QString& from, const 
         " ORDER BY " + alias;
 }
 }
-bool supportsDataEditing(DatabaseKind kind){return kind==K::SQLite || usesNativePostgres(kind) || mysqlEditing(kind) || kind==K::Oracle || kind==K::SQLServer;}
+bool supportsDataEditing(DatabaseKind kind) {
+    return kind == K::SQLite || kind == K::DuckDb || usesNativePostgres(kind) ||
+        mysqlEditing(kind) || kind == K::Oracle || kind == K::SQLServer;
+}
 QVector<int> primaryKeyColumns(const TableDefinition& d){QVector<int> out;for(int i=0;i<d.columns.size();++i)if(d.columns[i].primaryKey)out<<i;std::stable_sort(out.begin(),out.end(),[&](int a,int b){return d.columns[a].primaryKey<d.columns[b].primaryKey;});return out;}
 QVector<int> dataPageCursorColumns(const TableDefinition &schema, const DataPageRequest &request) {
     auto keys = primaryKeyColumns(schema);
@@ -87,6 +90,7 @@ struct DataPageReader::Cache {
     ConnectionProfile profile;
     std::unique_ptr<Database> database;
     TableDefinition schema;
+    CatalogNode requestedNode;
     QString editRestriction;
     QElapsedTimer lastRead, schemaAge;
 };
@@ -96,7 +100,8 @@ DataPageReader::~DataPageReader() = default;
 
 void DataPageReader::invalidate(const QString &profileId, const QString &database, bool disconnect) {
     if (cache_->profile.id != profileId ||
-        (!database.isEmpty() && database != cache_->profile.database))
+        (!database.isEmpty() && database != cache_->profile.database &&
+         database != cache_->requestedNode.database && database != cache_->schema.node.database))
         return;
     cache_->schemaAge.invalidate();
     if (disconnect)
@@ -133,12 +138,15 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         });
         const auto k = p.driver;
         const auto &node = request.node;
-        const auto &old = cached.schema.node;
+        const auto &old = cached.requestedNode;
         if (request.refreshSchema || !cached.schemaAge.isValid() || cached.schemaAge.hasExpired(30000) ||
             old.database != node.database || old.schema != node.schema || old.object != node.object ||
             old.kind != node.kind) {
             cached.schemaAge.invalidate();
             auto definition = readTableDefinition(*db, p, node, cancel, false);
+            if (k == K::DuckDb && !node.database.isEmpty() &&
+                node.database != p.database && node.database != definition.node.database)
+                fail("该表不在当前 DuckDB Catalog 中");
             QString restriction;
             if (mysqlEditing(k) && node.kind == "table") {
                 const auto engine = check(*db, "SELECT engine FROM information_schema.tables WHERE table_schema=?1 AND table_name=?2",
@@ -150,6 +158,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             }
             cached.schema = std::move(definition);
+            cached.requestedNode = node;
             cached.editRestriction = std::move(restriction);
             cached.schemaAge.start();
         }
@@ -202,8 +211,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     const auto &value = request.afterKey[j];
                     const bool nullableSort = key == request.sortColumn && !keys.contains(key) &&
                         out.schema.columns[key].nullable;
-                    const bool nullsLast = nullableSort &&
-                        (usesNativePostgres(k) || k == K::Oracle ? !descending(key) : descending(key));
+                    const bool nullsLast = nullableSort && (k == K::DuckDb ||
+                        (usesNativePostgres(k) || k == K::Oracle ? !descending(key) : descending(key)));
                     if (isNull(value)) {
                         if (!nullableSort)
                             fail("分页主键不能为 NULL");
@@ -224,12 +233,16 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             predicates << "(" + alternatives.join(" OR ") + ")";
         }
         QStringList order;
-        if (request.sortColumn >= 0)
-            order << columns[request.sortColumn] + (request.descending ? " DESC" : " ASC");
+        if (request.sortColumn >= 0) {
+            auto sort = columns[request.sortColumn] + (request.descending ? " DESC" : " ASC");
+            if (k == K::DuckDb)
+                sort += " NULLS LAST";
+            order << sort;
+        }
         for (int index : keys)
             if (index != request.sortColumn)
                 order << columns[index] + (descending(index) ? " DESC" : " ASC");
-        auto from = " FROM " + tableQualifiedName(p, request.node);
+        auto from = " FROM " + tableQualifiedName(p, out.schema.node);
         if (!predicates.isEmpty())
             from += " WHERE " + predicates.join(" AND ");
         auto sql = "SELECT " + select.join(", ") + from;
@@ -279,10 +292,20 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         } else {
             if(mysqlEditing(p.driver)){check(*db,"SET SESSION innodb_lock_wait_timeout=5",{},cancel);check(*db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED",{},cancel);}
             if(p.driver==K::Oracle){db->setAutoCommit(false);check(*db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED",{},cancel);transaction=true;check(*db,"LOCK TABLE "+table+" IN ROW EXCLUSIVE MODE NOWAIT",{},cancel);}
-            else{check(*db,p.driver==K::SQLite?"BEGIN IMMEDIATE":mysqlEditing(p.driver)?"START TRANSACTION":isDistributedPostgres(p.driver)?"BEGIN":"BEGIN ISOLATION LEVEL READ COMMITTED",{},cancel);transaction=true;}
+            else {
+                const QString begin = p.driver == K::SQLite ? "BEGIN IMMEDIATE"
+                    : mysqlEditing(p.driver) ? "START TRANSACTION"
+                    : (p.driver == K::DuckDb || isDistributedPostgres(p.driver)) ? "BEGIN"
+                    : "BEGIN ISOLATION LEVEL READ COMMITTED";
+                check(*db, begin, {}, cancel);
+                transaction = true;
+            }
         }
         if(mysqlEditing(p.driver)){check(*db,"SELECT 1 FROM "+tableQualifiedName(p,schema.node)+" LIMIT 0",{},cancel);auto engine=check(*db,"SELECT engine FROM information_schema.tables WHERE table_schema=?1 AND table_name=?2",{schema.node.database.isEmpty()?p.database:schema.node.database,schema.node.object},cancel);if(engine.rows.size()!=1 || engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)!=0)fail("仅允许向 InnoDB 表提交事务编辑");}
-        if(readTableDefinition(*db,p,schema.node,cancel,false).columns!=schema.columns)fail("表结构已改变，请重新加载后编辑");
+        const auto currentSchema = readTableDefinition(*db, p, schema.node, cancel, false);
+        if (currentSchema.columns != schema.columns ||
+            (p.driver == K::DuckDb && currentSchema.node.database != schema.node.database))
+            fail("表结构已改变，请重新加载后编辑");
         const auto cols=names(schema,p.driver);qint64 bytes=0;
         int writes = 0;
         const bool versioned = usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver);

@@ -1,6 +1,7 @@
 #include "data_pane.hpp"
 #include "components.hpp"
 #include "navidog/node_actions.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/operation_timing.hpp"
 #include "navidog/query_service.hpp"
 #include "result_grid.hpp"
@@ -307,8 +308,7 @@ void DataPane::setBusy(bool busy) {
 std::optional<navidog::ConnectionProfile> DataPane::targetProfile() {
     auto target = resolveProfile_();
     if (target) {
-        if (target->driver != navidog::DatabaseKind::SQLite && !database.isEmpty())
-            target->database = database;
+        *target = navidog::scopeDatabase(std::move(*target), node);
         exportContext_ = navidog::ui::exportContext(*target, node.database, node.schema);
         driver_ = target->driver;
     }

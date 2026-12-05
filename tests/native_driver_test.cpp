@@ -2860,6 +2860,107 @@ private slots:
 #endif
     }
 
+    void duckDbTableGridEditing() {
+#ifndef NAVIDOG_TEST_HAS_DUCKDB
+        QSKIP("需要 DuckDB SDK");
+#else
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::DuckDb;
+        profile.database = directory.filePath("table-grid.duckdb");
+        profile.tls = false;
+        duckdb_database fixture = nullptr;
+        QCOMPARE(duckdb_open(profile.database.toUtf8().constData(), &fixture), DuckDBSuccess);
+        duckdb_close(&fixture);
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        for (const auto& sql : QStringList{
+                 "CREATE SCHEMA owned",
+                 "CREATE TABLE owned.items(id INTEGER PRIMARY KEY, note VARCHAR UNIQUE, "
+                     "payload BLOB, computed INTEGER GENERATED ALWAYS AS (id + 1))",
+                 "INSERT INTO owned.items VALUES (1, 'one', from_hex('FF00')), (2, 'two', NULL), (3, NULL, NULL)",
+                 "CREATE VIEW owned.item_projection AS SELECT id, note FROM owned.items"}) {
+            const auto result = db->execute(sql, {}, token);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+        DataPageReader reader;
+        DataPageRequest request;
+        request.node.kind = "table";
+        request.node.database = "table-grid";
+        request.node.schema = "owned";
+        request.node.name = request.node.object = "items";
+        request.sortColumn = 1;
+        request.descending = true;
+        request.pageSize = 2;
+        const auto first = reader.read(profile, request, token);
+        QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
+        QVERIFY(first.editable);
+        QVERIFY(first.hasMore);
+        QCOMPARE(first.result.rows[0][0].toInt(), 2);
+        QCOMPARE(first.result.rows[1][2].toByteArray(), QByteArray::fromHex("FF00"));
+        QVERIFY(!first.schema.columns[3].protectedReason.isEmpty());
+        auto invalid = request;
+        invalid.node.database = "different-catalog";
+        QVERIFY(!reader.read(profile, invalid, token).error.isEmpty());
+
+        request.offset = 2;
+        request.afterKey = {first.result.rows[1][1], first.result.rows[1][0]};
+        const auto second = reader.read(profile, request, token);
+        QVERIFY2(second.error.isEmpty(), qPrintable(second.error));
+        QVERIFY(second.keyset);
+        QCOMPARE(second.result.rows.size(), 1);
+        QCOMPARE(second.result.rows[0][0].toInt(), 3);
+        request.offset = 0;
+        request.afterKey.clear();
+        request.filterColumn = 1;
+        request.filter = DataFilter::Contains;
+        request.filterValue = "two";
+        const auto filtered = reader.read(profile, request, token);
+        QVERIFY2(filtered.error.isEmpty(), qPrintable(filtered.error));
+        QCOMPARE(filtered.result.rows.size(), 1);
+        QCOMPARE(filtered.result.rows[0][0].toInt(), 2);
+        request.filter = DataFilter::None;
+
+        DataRowChange edit, remove, insert;
+        edit.state = DataRowState::Modified;
+        edit.original = edit.values = first.result.rows[1];
+        edit.values[1] = QString("edited");
+        edit.values[2] = QByteArray::fromHex("1234");
+        edit.touched = {1, 2};
+        remove.state = DataRowState::Deleted;
+        remove.original = remove.values = first.result.rows[0];
+        insert.state = DataRowState::Inserted;
+        insert.values = {4, QString("new"), {}, {}};
+        insert.touched = {0, 1};
+        const auto committed = commitDataChanges(profile, first.schema, {edit, remove, insert}, token);
+        QVERIFY2(committed.error.isEmpty(), qPrintable(committed.error));
+        QCOMPARE(committed.inserted, 1);
+        QCOMPARE(committed.updated, 1);
+        QCOMPARE(committed.deleted, 1);
+        const auto actual = db->execute("SELECT id,note,payload,computed FROM owned.items ORDER BY id", {}, token);
+        QCOMPARE(actual.rows.size(), 3);
+        QCOMPARE(actual.rows[0][1].toString(), QString("edited"));
+        QCOMPARE(actual.rows[0][2].toByteArray(), QByteArray::fromHex("1234"));
+        QCOMPARE(actual.rows[1][0].toInt(), 3);
+        QCOMPARE(actual.rows[2][3].toInt(), 5);
+
+        const auto stale = commitDataChanges(profile, first.schema, {edit}, token);
+        QVERIFY(stale.rolledBack);
+        QVERIFY2(stale.error.contains("其他会话"), qPrintable(stale.error));
+        insert.values[0] = 5;
+        const auto rolledBack = commitDataChanges(profile, first.schema, {insert}, token);
+        QVERIFY(rolledBack.rolledBack);
+        QVERIFY(!rolledBack.error.isEmpty());
+        request.node.kind = "view";
+        request.node.name = request.node.object = "item_projection";
+        const auto view = reader.read(profile, request, token);
+        QVERIFY2(view.error.isEmpty(), qPrintable(view.error));
+        QVERIFY(!view.editable);
+        QVERIFY(!view.result.rows.isEmpty());
+#endif
+    }
+
     void duckDbFileLimitsAndCancellation() {
 #ifndef NAVIDOG_TEST_HAS_DUCKDB
         QSKIP("需要 DuckDB SDK");
