@@ -103,7 +103,8 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
             ? QString("materializedView") : w=="PROC" ? QString("procedure") : w.toLower();
         index=i+1;break;}}
     if(index<0 || index>=tokens.size())fail("未找到视图、函数、存储过程或触发器名称");if(index+2<tokens.size() && word(index).compare("IF",Qt::CaseInsensitive)==0 && word(index+1).compare("NOT",Qt::CaseInsensitive)==0 && word(index+2).compare("EXISTS",Qt::CaseInsensitive)==0){out.ifNotExists=true;index+=3;}
-    auto name=[&](int i){if(i>=tokens.size())fail("对象名称不完整");auto token=tokens[i];auto value=word(i);if(token.kind==sql::TokenKind::Identifier || ((kind==K::GreatSql || kind==K::GoldenDb) && token.kind==sql::TokenKind::String && value.startsWith('"'))){auto quote=value.left(1);value=value.mid(1,value.size()-2);if (kind == K::ClickHouse && quote == "`") {
+    auto name=[&](int i){if(i>=tokens.size())fail("对象名称不完整");auto token=tokens[i];auto value=word(i);if(token.kind==sql::TokenKind::Identifier || ((kind==K::GreatSql || kind==K::GoldenDb) && token.kind==sql::TokenKind::String && value.startsWith('"'))){if (value.startsWith("U&\"", Qt::CaseInsensitive)) return decodeIvorySqlIdentifier(value);
+    auto quote=value.left(1);value=value.mid(1,value.size()-2);if (kind == K::ClickHouse && quote == "`") {
         QString identifier;
         for (qsizetype j = 0; j < value.size(); ++j) {
             const auto ch = value[j];
@@ -194,8 +195,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
-        kind==K::TimescaleDb || isDistributedPostgres(kind) || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb;
+    if (object=="materializedView") return usesNativePostgres(kind) || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -402,7 +402,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     auto p=original;if(isRoutineObject(definition.node.kind) || (definition.node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);
 
     if (usesOracleSql(p.driver)) return buildOracleRoutineCall(p, definition, nullptr);
-    auto n=definition.node;if(p.driver==K::DuckDb && definition.creationContext["overloads"].toInt()>1)fail("此宏包含多个重载，请按完整定义选择参数签名并编写调用");if(n.kind=="trigger")fail("触发器由表的 INSERT / UPDATE / DELETE 自动触发，不能直接调用");auto name=original.driver==K::IvorySql?ivorySqlRoutineTarget(n,definition.creationContext.value("ivoryCaseSwitch").toBool()):qualified(p,n);QStringList args,setup,outputs;int count=0;
+    auto n=definition.node;if(p.driver==K::DuckDb && definition.creationContext["overloads"].toInt()>1)fail("此宏包含多个重载，请按完整定义选择参数签名并编写调用");if(n.kind=="trigger")fail("触发器由表的 INSERT / UPDATE / DELETE 自动触发，不能直接调用");auto name=original.driver==K::IvorySql?qualified(original,n):qualified(p,n);QStringList args,setup,outputs;int count=0;
     auto comment=[](QString value){return value.replace("*/","* /").replace('\n',' ').replace('\r',' ');};
     bool hasOutput=false;
     for(auto parameter:definition.parameters){auto detail=parameter.detail;auto split=detail.indexOf(' ');auto mode=split<0?QString("IN"):detail.left(split);auto type=split<0?detail:detail.mid(split+1);if(parameter.name=="RETURN" || mode=="RETURN")continue;++count;auto variable="@p"+QString::number(count);bool output=mode=="OUT" || mode=="INOUT" || mode=="IN/OUT";hasOutput|=output;
@@ -426,7 +426,7 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     if((isRoutineObject(n.kind) || n.kind=="trigger") && !supportsSourceDesign(original.driver,n.kind))fail("此数据库不支持此对象的定义编辑");
     if(isRoutineObject(n.kind) && hasSpecializedRoutineDesign(original.driver))return routineDropSql(original,n);
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
-if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?ivorySqlRoutineTarget(n,n.tableProperties.value("ivoryCaseSwitch",true).toBool()):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
+if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
     if (original.driver==K::CockroachDb && node.kind=="materializedView")
         return readCockroachMaterializedView(db,original,node,cancel);
@@ -558,6 +558,26 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             }
         }
     }
+    if (p.driver==K::IvorySql && node.kind=="view") {
+        static const QRegularExpression forceView(R"(^\s*CREATE(?:\s+OR\s+REPLACE)?\s+FORCE\s+VIEW\b)",
+                                                   QRegularExpression::CaseInsensitiveOption);
+        if (forceView.match(out.sql).hasMatch()) {
+            const auto settings=db.executeBound(
+                "SELECT f.ident_case::text FROM pg_catalog.pg_force_view f "
+                "JOIN pg_catalog.pg_class c ON c.oid=f.fvoid "
+                "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=$2",
+                {node.schema,node.object},{2,8192,512},cancel);
+            if (settings.cancelled || cancel->load()) fail("操作已停止");
+            if (!settings.error.isEmpty()) fail(settings.error);
+            const auto mode=settings.rows.value(0).value(0).toString();
+            if (settings.truncated || settings.cellTruncated || settings.rows.size()!=1 ||
+                !QStringList{"n","i","l"}.contains(mode)) fail("无法核对 FORCE VIEW 保存时的标识符模式。");
+            out.creationContext["ivoryForceViewMode"]=mode=="i" ? "interchange" : mode=="l" ? "lowercase" : "normal";
+            out.creationContext["definitionNotice"]="此 FORCE VIEW 的依赖尚未就绪。保存可更新已存定义，可在依赖修复后编译。";
+            out.sql=rewriteSourceTarget(out.sql,p,node);
+            return out;
+        }
+    }
     if(navidog::usesPostgresCompatibleSql(p.driver) && p.driver!=K::CockroachDb && node.kind=="view"){auto options=checked(db,"SELECT option FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace CROSS JOIN unnest(c.reloptions) AS option WHERE s.nspname="+literal(node.schema,p.driver)+" AND c.relname="+literal(node.object,p.driver),cancel,{100,1048576,8192});if(options.truncated || options.cellTruncated)fail("视图选项超过完整读取上限");QStringList values;for(auto row:options.rows){auto option=row[0].toString();if(!QRegularExpression("^(security_barrier|security_invoker|check_option)=(true|false|local|cascaded)$").match(option).hasMatch())fail("视图含无法完整保留的选项");values<<option;}auto columns=checked(db,"SELECT a.attname FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace s ON s.oid=c.relnamespace WHERE s.nspname="+literal(node.schema,p.driver)+" AND c.relname="+literal(node.object,p.driver)+" AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",cancel,{4096,1048576,8192});if(columns.truncated || columns.cellTruncated || columns.rows.isEmpty())fail("未能完整读取视图字段");QStringList names;for(auto row:columns.rows)names<<quoteIdentifier(row[0].toString(),p.driver);out.sql="CREATE OR REPLACE VIEW "+qualified(p,node)+" ("+names.join(", ")+")"+(values.isEmpty()?QString{}:" WITH ("+values.join(", ")+")")+" AS\n"+out.sql;}
     if (p.driver == K::Firebird && node.kind == "view") {
         const auto relationId = result.rows.front().value(1).toString();
@@ -593,6 +613,8 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if(node.kind=="view"){const auto identity=target(out.sql.toUtf8(),p.driver);if(identity.kind!="view")fail("此对象不是普通视图，请使用对应的专用操作");}
     if (isRoutineObject(node.kind) && usesTypedPgwireValues(original.driver)) {
         readPostgresRoutineCall(db,original,out,cancel);
+        if (original.driver==K::IvorySql)
+            out.creationContext["ivoryCaseSwitch"]=ivorySqlInterchangesCase(db,cancel);
         return out;
     }
     if(isRoutineObject(node.kind) && usesNativePostgres(p.driver)){
@@ -719,6 +741,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (!node.database.isEmpty()) connection.database = node.database;
             connection.advanced.initialSql.clear();
         }
+        if (original.driver==K::IvorySql && !node.database.isEmpty())
+            connection.database=node.database;
         if ((postgresMaterializedView || isDistributedPostgres(p.driver)) && !node.database.isEmpty())
             connection.database = node.database;
         if (isDistributedPostgres(p.driver)) {
@@ -763,7 +787,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             fail("物化视图编辑需要启用 HeatWave 的 MySQL 9.5 或更高版本。");
         if (oceanBaseView && !oceanBaseMySqlMaterializedViewsAvailable(*db,cancel))
             fail("当前 OceanBase 版本或账号未提供物化视图目录。");
-        if(original.driver==K::IvorySql && isRoutineObject(node.kind) && !remove){const auto found=target(statement.toUtf8(),K::PostgreSQL);auto bytes=statement.toUtf8();bytes.replace(found.begin,found.end-found.begin,ivorySqlRoutineTarget(node,ivorySqlInterchangesCase(*db,cancel)).toUtf8());statement=QString::fromUtf8(bytes);}
+        if(original.driver==K::IvorySql && isRoutineObject(node.kind) && !remove){const auto found=target(statement.toUtf8(),K::PostgreSQL);auto bytes=statement.toUtf8();bytes.replace(found.begin,found.end-found.begin,qualified(original,node).toUtf8());statement=QString::fromUtf8(bytes);}
         const auto transact=[&](TransactionAction action,const Cancellation& token){
             const auto r=db->transaction(action,token);if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);
         };
@@ -773,6 +797,12 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 (node.kind=="view" && (usesPostgresCompatibleSql(p.driver) || p.driver==K::DuckDb || p.driver==K::Db2 ||
                     p.driver==K::Firebird) && original.driver!=K::YugabyteDb)) {
             transact(TransactionAction::Begin,cancel);transaction=true;
+        }
+        if (p.driver==K::IvorySql && node.kind=="view" && before.exists && !remove) {
+            const auto mode=before.creationContext.value("ivoryForceViewMode").toString("normal");
+            if (!QStringList{"normal","lowercase","interchange"}.contains(mode))
+                fail("请重新读取 IvorySQL 视图的创建模式。");
+            checked(*db,"SET LOCAL ivorysql.identifier_case_switch = "+mode,cancel);
         }
         const bool sqlServerViewEdit=p.driver==K::SQLServer && node.kind=="view" && before.exists && !remove;
         const auto replay=before.creationContext.value("sqlServerViewIndexes").toArray();

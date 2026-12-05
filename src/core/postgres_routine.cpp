@@ -10,13 +10,15 @@ namespace {
 constexpr auto engine = DatabaseKind::PostgreSQL;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 
-QString ident(const QString& value) {
+QString ident(const QString& value, DatabaseKind driver = engine) {
     if (value.isEmpty() || value.toUtf8().size() > 63 || value.contains(QChar(0)))
         fail("PostgreSQL 对象或参数名称无效。");
-    return quoteIdentifier(value, engine);
+    return quoteIdentifier(value, driver);
 }
 
-QString quoted(const QString& schema, const QString& object) { return ident(schema) + '.' + ident(object); }
+QString quoted(const QString& schema, const QString& object, DatabaseKind driver = engine) {
+    return ident(schema, driver) + '.' + ident(object, driver);
+}
 
 QueryResult read(Database& db, const QString& sql, const Cancellation& cancel,
                  const QVector<QVariant>& arguments = {}, int maxRows = 2) {
@@ -62,9 +64,10 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
     if (!definition.exists || (!procedure && node.kind != "function") ||
         isSystemCatalogNode(engine,node) || !definition.creationContext.contains("pgCallOverloaded"))
         fail("请选择已读取完整 PostgreSQL 参数签名的用户例程。");
+    const auto driver = definition.creationContext.value("ivoryCallIdentifiers").toBool() ? DatabaseKind::IvorySql : engine;
     const auto target=isPackageMember(node)
-        ? quoted(node.schema,node.tableProperties.value("packageName").toString())+'.'+quoteIdentifier(node.object,engine)
-        : quoted(node.schema,node.object);
+        ? quoted(node.schema,node.tableProperties.value("packageName").toString(),driver)+'.'+ident(node.object,driver)
+        : quoted(node.schema,node.object,driver);
     const bool overloaded = definition.creationContext.value("pgCallOverloaded").toBool();
     const bool named=definition.creationContext.value("polarMemberNamedCall").toBool();
     QStringList bound, preview;
@@ -89,11 +92,11 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
             fail("此例程的多态或专用参数需要通过原生 SQL 调用。");
         const auto schema = parameter.tableProperties.value("pgArgTypeSchema").toString();
         const auto name = parameter.tableProperties.value("pgArgTypeName").toString();
-        const auto cast = "::" + quoted(schema,name) +
+        const auto cast = "::" + quoted(schema,name,driver) +
             (parameter.tableProperties.value("pgArgArray").toBool() ? "[]" : "");
         if (named && (parameter.name.startsWith('$') || mode=="v"))
             fail("此重载需要具名参数，请用原生 SQL 指定完整签名。");
-        const auto prefix=named ? quoteIdentifier(parameter.name,engine)+" => " : mode=="v" ? "VARIADIC " : QString{};
+        const auto prefix=named ? ident(parameter.name,driver)+" => " : mode=="v" ? "VARIADIC " : QString{};
         variadic = mode == "v";
         if (mode == "o") {
             bound << prefix+"NULL"+cast;
@@ -149,6 +152,7 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
     if (node.database.isEmpty()) node.database = row.value(0).toString();
     const bool overloaded = QStringList{"t","true","1"}.contains(row.value(6).toString());
     definition.creationContext["pgCallOverloaded"] = overloaded;
+    if (profile.driver == DatabaseKind::IvorySql) definition.creationContext["ivoryCallIdentifiers"] = true;
     definition.creationContext["pgRoutineLanguage"] = row.value(4).toString();
     definition.debugSql = row.value(7).toString();
     const auto parameters = read(db, "SELECT a.ordinality,COALESCE(p.proargnames[a.ordinality::integer],''),"
@@ -250,7 +254,7 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
             "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
             "JOIN pg_catalog.pg_language l ON l.oid=p.prolang LEFT JOIN pg_catalog.pg_proc v ON v.oid=l.lanvalidator "
             "LEFT JOIN pg_catalog.pg_namespace vn ON vn.oid=v.pronamespace "
-            "WHERE p.oid=$1::oid AND n.nspname=$2 AND p.proname=$3 AND p.prokind=$4::\"char\"",
+            "WHERE p.oid=$1::oid AND n.nspname=$2 AND p.proname=$3 AND p.prokind::text=$4",
             cancel,{oidText(node.key),node.schema,node.object,node.kind=="procedure"?"p":"f"});
     }
     const auto row = result.rows.value(0);
@@ -260,7 +264,8 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
         fail("无法确认需要编译或验证的例程。请刷新目录。");
     const bool builtin=row.value(4).toString()=="pg_catalog" &&
         ((language=="plpgsql" && validator=="plpgsql_validator") ||
-         (language=="sql" && validator=="fmgr_sql_validator"));
+         (language=="sql" && validator=="fmgr_sql_validator") ||
+         (profile.driver==DatabaseKind::IvorySql && language=="plisql" && validator=="plisql_validator"));
     if (!builtin && profile.driver==DatabaseKind::PolarDbPostgres &&
         QStringList{"plsql","spl","edbspl"}.contains(language)) {
         requirePolarPackageVersion(db,cancel,"2.0.14.22.48.0","独立编译 Oracle 兼容例程");
@@ -269,7 +274,7 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
                 "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 "
                 "AND t.tgname=$2 AND NOT t.tgisinternal",cancel,{node.schema,node.object})
             : read(db,"SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
-                "WHERE n.nspname=$1 AND p.proname=$2 AND p.prokind=$3::\"char\"",
+                "WHERE n.nspname=$1 AND p.proname=$2 AND p.prokind::text=$3",
                 cancel,{node.schema,node.object,node.kind=="procedure"?"p":"f"});
         if (count.rows.value(0).value(0).toInt()!=1)
             fail("独立编译需要名称在此 Schema 内唯一。请通过保存所选定义重新编译。");
@@ -277,7 +282,7 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
         return;
     }
     if (!builtin)
-        fail("可验证 PostgreSQL 内置 SQL 和 PL/pgSQL 例程。请确认所选对象、权限及语言。");
+        fail("未找到受支持的原生例程验证器。请确认所选对象、权限及语言。");
     read(db,"SET check_function_bodies = on",cancel);
     read(db,"SELECT pg_catalog." + validator + "($1::oid)",cancel,{oidText(row.value(1).toString())});
 }

@@ -340,7 +340,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
     using M = RenameMethod;
     if (routine(kind)) {
         if (driver == K::Doltgres) return {driver, M::Unsupported};
-        if (driver == K::IvorySql) return {K::PostgreSQL, M::IvorySqlRoutine};
+        if (driver == K::IvorySql) return {K::IvorySql, M::IvorySqlRoutine};
         driver = routineSqlKind(driver);
     } else if (kind == "view") {
         driver = viewSqlKind(driver);
@@ -540,8 +540,7 @@ QString renameSql(const ConnectionProfile& original, const CatalogNode& node, co
     case M::IvorySqlRoutine: {
         auto sql = sourceDropSql(original, node);
         sql.replace(0, 4, "ALTER");
-        const auto name = node.tableProperties.value("ivoryCaseSwitch", true).toBool() ? ivorySqlIdentifierCase(newName) : newName;
-        return sql + " RENAME TO " + quote(name);
+        return sql + " RENAME TO " + replacement;
     }
     case M::AlterObject: {
         const auto signature = routine(node.kind) ? sourceDropSql(profile, node).mid(6 + node.kind.size()) : table;
@@ -603,11 +602,11 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             }
         }
         add(fields, "表空间", storage);
-        if (storage.isEmpty() && profile.driver==K::PolarDbPostgres) {
+        if (storage.isEmpty() && (profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql)) {
             const auto actual=read(db,"SELECT s.spcname FROM pg_catalog.pg_class c "
                 "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
                 "JOIN pg_catalog.pg_tablespace s ON s.oid=COALESCE(NULLIF(c.reltablespace,0),d.dattablespace) "
-                "WHERE c.oid="+literal(tableQualifiedName(profile,table),profile.driver)+"::regclass",cancel,1);
+                "WHERE c.oid="+literal(profile.driver==K::IvorySql ? ivorySqlCatalogRelationName(table) : tableQualifiedName(profile,table),profile.driver)+"::regclass",cancel,1);
             add(fields,"表空间",actual.rows.value(0).value(0).toString());
         }
         QStringList timescalePartition;
@@ -763,6 +762,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
+    if (driver==K::IvorySql && kind=="view") return true;
     if ((driver == K::SQLServer || driver==K::YugabyteDb || usesPostgresCatalogDdl(driver)) && (routine(kind) || kind=="trigger")) return true;
     if(driver==K::Oscar && kind=="trigger")return false;
     if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
@@ -813,7 +813,7 @@ QVector<CatalogObjectChange> materializedViewSettings(K driver, const CatalogNod
                 Change::SetMaterializedViewParallel, Change::SetMaterializedViewComment};
     if (driver == K::OpenGauss)
         return {Change::SetMaterializedViewOwner, Change::SetMaterializedViewComment};
-    if (driver == K::PostgreSQL || driver == K::PolarDbPostgres || driver == K::TimescaleDb)
+    if (usesPostgresCatalogDdl(driver))
         return {Change::SetMaterializedViewOwner, Change::SetMaterializedViewTablespace,
                 Change::SetMaterializedViewComment};
     return {};
@@ -989,6 +989,8 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
         if (isPackageObject(node.kind)) return packageCompileSql(original,node);
+        if (original.driver==K::IvorySql && node.kind=="view")
+            return "ALTER VIEW "+viewQualifiedName(original,node)+" COMPILE";
         if (usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb) return postgresRoutineValidationPreview(original,node);
         if (original.driver == K::SQLServer)
             return "EXEC sys.sp_recompile @objname=" + literal(
@@ -1246,7 +1248,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             details.incompleteDefinition=d.creationContext.contains("whenInternal");
             return details;
         }
-        if (supportsObjectCompile(profile.driver, node.kind)) {
+        if (supportsObjectCompile(profile.driver, node.kind) && !usesTypedPgwireValues(profile.driver) &&
+            profile.driver!=K::SQLServer) {
             addRow(details, read(db, "SELECT status AS \"状态\", created AS \"创建时间\", "
                 "last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE" +
                 oraclePredicate(profile, node, "object_name", "object_type") + " AND subobject_name IS NULL", cancel, 2));
@@ -1607,7 +1610,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if ((profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) ||
             ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) ||
             (profile.driver == K::TimescaleDb && node.kind == "materializedView") ||
-            profile.driver==K::PolarDbPostgres || isDistributedPostgres(profile.driver)) {
+            profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || isDistributedPostgres(profile.driver)) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
@@ -1630,6 +1633,24 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if (profile.driver == K::SQLServer && change == Change::DropCascade) {
             executeSqlServerCascade(*db,targetProfile,node,cancel);
+            result.applied=true;
+            return result;
+        }
+        if (profile.driver==K::IvorySql && node.kind=="view" && change==Change::Compile) {
+            const auto definition=readSourceDefinition(*db,targetProfile,node,cancel);
+            const auto mode=definition.creationContext.value("ivoryForceViewMode").toString();
+            if (!mode.isEmpty()) {
+                if (!QStringList{"normal","lowercase","interchange"}.contains(mode))
+                    fail("请重新读取 IvorySQL 视图的创建模式。");
+                read(*db,"SET ivorysql.identifier_case_switch = "+mode,cancel);
+                read(*db,sql,cancel);
+            }
+            result.applied=true;
+            return result;
+        }
+        if (profile.driver==K::IvorySql && change==Change::Compile &&
+            (isPackageObject(node.kind) || isPackageMember(node))) {
+            validateIvorySqlPackage(*db,targetProfile,isPackageMember(node) ? packageMemberBody(node) : node,cancel);
             result.applied=true;
             return result;
         }
@@ -1698,10 +1719,6 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                 fail("对象已变化，请刷新目录后重新选择。");
             if (view)
                 verifyCqlViewStorage(*db, profile.driver, node, current.rows.front().value(1).toString(), cancel);
-        }
-        if(profile.driver==K::IvorySql && routine(node.kind)) {
-            auto current=node; current.tableProperties["ivoryCaseSwitch"]=ivorySqlInterchangesCase(*db,cancel);
-            sql=catalogObjectChangeSql(profile,current,change,newName);
         }
         if (isPackageObject(node.kind) && (profile.driver==K::IvorySql || profile.driver==K::MogDb))
             verifyPackageWriteScope(*db,profile,node,cancel);
@@ -1936,7 +1953,7 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         const bool sqlServerCascade=driver==K::SQLServer && cascade;
         if (damengCascade || greatSqlViews || sqlServerCascade) target.advanced.initialSql.clear();
         if (sqlServerCascade && !nodes.front().database.isEmpty()) target.database=nodes.front().database;
-        if (driver==K::PolarDbPostgres) {
+        if (driver==K::PolarDbPostgres || driver==K::IvorySql) {
             target.advanced.initialSql.clear();
             if (!nodes.front().database.isEmpty()) target.database=nodes.front().database;
         }

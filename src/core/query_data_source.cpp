@@ -6,12 +6,14 @@
 #include "navidog/sql.hpp"
 #include "navidog/tdsql_table.hpp"
 #include "navidog/goldendb.hpp"
+#include "navidog/ivorysql_identifiers.hpp"
 #include "dolt_catalog.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
 #include <QVersionNumber>
+#include <algorithm>
 
 namespace navidog {
 namespace {
@@ -77,12 +79,14 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind) {
             return {};
         auto identifier = QString::fromUtf8(part);
         auto name = identifier;
-        if (tokens[i].kind == sql::TokenKind::Identifier) {
+        const bool ivoryDelimited = kind==DatabaseKind::IvorySql && identifier.startsWith("U&\"",Qt::CaseInsensitive);
+        if (ivoryDelimited) name=decodeIvorySqlIdentifier(identifier);
+        else if (tokens[i].kind == sql::TokenKind::Identifier) {
             const QChar close = identifier.startsWith('[') ? QChar(']') : identifier.front();
             name = identifier.mid(1, identifier.size() - 2);
             name.replace(QString(2, close), QString(close));
         }
-        if (name.isEmpty() || part.contains('\\') || name.startsWith('#') || relation.names.size() == 2)
+        if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') || relation.names.size() == 2)
             return {};
         relation.names << name;
         relation.identifiers << identifier;
@@ -603,6 +607,37 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 match = database.executeBound(catalog + " AND c.relname=? AND " +
                     (owned ? "n.nspname=?" : "pg_catalog.pg_table_is_visible(c.oid)"),
                     requested, limits, cancel);
+            } else if (kind==K::IvorySql) {
+                // A wire-protocol result OID is the exact object resolved by the query's own parser.
+                const auto oid=snapshot ? snapshot->columnTableOids.value(0) : 0;
+                if (oid && snapshot->columnTableOids.size()==snapshot->columns.size() &&
+                    std::all_of(snapshot->columnTableOids.cbegin(),snapshot->columnTableOids.cend(),
+                                [oid](quint32 value) { return value==oid; })) {
+                    match=database.executeBound(catalog+" AND c.oid=$1::oid",
+                                                {QString::number(oid)},limits,cancel);
+                } else {
+                    const auto settings=database.execute(
+                        "SELECT current_setting('ivorysql.compatible_mode',true),"
+                        "current_setting('ivorysql.enable_case_switch',true),"
+                        "current_setting('ivorysql.identifier_case_switch',true)",limits,cancel);
+                    if (!settings.error.isEmpty() || settings.cancelled || settings.rows.size()!=1 ||
+                        settings.rows.front().size()!=3) return {};
+                    const auto row=settings.rows.front();
+                    const auto mode=row.value(0).toString()=="oracle" && row.value(1).toString()=="on"
+                        ? row.value(2).toString() : QString("normal");
+                    QStringList names;
+                    for (qsizetype index=0;index<relation->names.size();++index) {
+                        auto name=relation->names.at(index);
+                        const auto& spelling=relation->identifiers.at(index);
+                        if (spelling.startsWith('"')) {
+                            if (mode=="interchange" || (mode=="lowercase" && name==name.toUpper()))
+                                name=ivorySqlIdentifierCase(name);
+                        } else if (!spelling.startsWith("U&\"",Qt::CaseInsensitive)) name=name.toLower();
+                        names << quoteIdentifier(name,K::PostgreSQL);
+                    }
+                    match=database.executeBound(catalog+" AND c.oid=pg_catalog.to_regclass($1)",
+                                                {names.join('.')},limits,cancel);
+                }
             } else {
                 match = database.executeBound(catalog + " AND c.oid=pg_catalog.to_regclass($1)",
                                               {target}, limits, cancel);
@@ -613,7 +648,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto& row = match.rows.front();
         QueryDataSource source{row.value(0).toString(), row.value(1).toString(),
                                row.value(2).toString(), relation->filter};
-        if (source.database.isEmpty() || source.schema.isEmpty() || source.object.isEmpty())
+        if (source.database.isEmpty() || source.schema.isEmpty() || source.object.isEmpty() ||
+            (kind==K::IvorySql && source.schema=="sys"))
             return {};
         if ((kind==K::SQLServer || usesTypedPgwireValues(kind)) && snapshot) {
             try {

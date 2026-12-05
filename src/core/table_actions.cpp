@@ -1,3 +1,4 @@
+#include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/table_actions.hpp"
 #include "navidog/sqlserver_dependency_drop.hpp"
@@ -139,7 +140,7 @@ QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,c
     const bool ysql=kind==K::YugabyteDb;
     const auto table=tableQualifiedName(profile,source);
     const auto copy=tableQualifiedName(profile,target);
-    const auto relation=literal(table,kind)+"::regclass";
+    const auto relation=literal(kind==K::IvorySql ? ivorySqlCatalogRelationName(source) : table,kind)+"::regclass";
     const auto catalog=checked(db,"SELECT c.relkind::text,c.relpersistence::text,c.relispartition,"
         "c.relrowsecurity,COALESCE(s.spcname,''),"
         "EXISTS(SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid OR i.inhparent=c.oid),am.amname "
@@ -465,7 +466,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.report="已保存 CockroachDB 表 SQL 脚本。";
             return out;
         }
-        if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres)) {
+        if (a==A::ExportSql && (p.driver==K::YugabyteDb || (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql))) {
             const auto error=exportPgwireSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
             if (!error.isEmpty()) fail(error);
             out.applied=true;
@@ -492,7 +493,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         if (sqlServerTransfer) connection.advanced.initialSql.clear();
         if (p.driver == K::PolarDbX && (a == A::CopyStructure || a == A::CopyData))
             connection.database = task.node.database;
-        if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres ||
+        if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql) ||
             p.driver == K::TimescaleDb || isDistributedPostgres(p.driver)) {
             if (!task.node.database.isEmpty()) connection.database = task.node.database;
             connection.advanced.initialSql.clear();
@@ -592,7 +593,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             for(auto c:schema.columns)columns<<QJsonObject{{"name",c.name},{"type",c.type},{"pk",c.primaryKey},{"nullable",c.nullable}};
             QString refSql;
             if(p.driver==K::SQLite)refSql="SELECT [table],[from]||' → '||[to] AS detail FROM pragma_foreign_key_list("+literal(task.node.object,p.driver)+", "+literal(task.node.schema.isEmpty()?"main":task.node.schema,p.driver)+")";
-            else if(navidog::usesNativePostgres(p.driver))refSql="SELECT n.nspname||'.'||t.relname,pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON t.oid=c.confrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE c.contype='f' AND c.conrelid="+literal(tableQualifiedName(p,task.node),p.driver)+"::regclass";
+            else if(navidog::usesNativePostgres(p.driver))refSql="SELECT n.nspname||'.'||t.relname,pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON t.oid=c.confrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE c.contype='f' AND c.conrelid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(task.node) : tableQualifiedName(p,task.node),p.driver)+"::regclass";
             else if(mysql(p.driver))refSql="SELECT CONCAT(referenced_table_schema,'.',referenced_table_name),CONCAT(column_name,' → ',referenced_column_name) FROM information_schema.key_column_usage WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND referenced_table_name IS NOT NULL";
             else if(p.driver==K::SQLServer)refSql="SELECT OBJECT_SCHEMA_NAME(referenced_object_id)+'.'+OBJECT_NAME(referenced_object_id),name FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID("+literal(tableQualifiedName(p,task.node),p.driver)+")";
             else refSql="SELECT r.owner||'.'||r.table_name,f.constraint_name FROM all_constraints f JOIN all_constraints r ON r.owner=f.r_owner AND r.constraint_name=f.r_constraint_name WHERE f.constraint_type='R' AND f.owner="+literal(task.node.schema,p.driver)+" AND f.table_name="+literal(task.node.object,p.driver);
@@ -634,9 +635,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 fail("仅可复制普通用户表。");
             if(p.driver==K::SQLite || (navidog::usesNativePostgres(p.driver) && p.driver!=K::YugabyteDb))begin();
             QStringList foreignKeys;
-            if (p.driver==K::PolarDbPostgres)
+            if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql))
                 run("LOCK TABLE ONLY "+tableQualifiedName(p,task.node)+" IN ACCESS SHARE MODE");
-            const auto scripts=(p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres)
+            const auto scripts=(p.driver==K::YugabyteDb || (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql))
                 ? pgwireCopyDefinition(*db,p,task.node,destination,cancel,foreignKeys)
                 : definition(*db,p,task.node,cancel,task.targetName);
             for (const auto& ddl : scripts) {
@@ -658,7 +659,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 auto schema=readTableDefinition(*db,p,task.node,cancel,false);QStringList columns;
                 if(navidog::usesNativePostgres(p.driver)) {
                     const auto fields=run("SELECT a.attname FROM pg_catalog.pg_attribute a "
-                        "WHERE a.attrelid="+literal(tableQualifiedName(p,task.node),p.driver)+"::regclass "
+                        "WHERE a.attrelid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(task.node) : tableQualifiedName(p,task.node),p.driver)+"::regclass "
                         "AND a.attnum>0 AND NOT a.attisdropped AND COALESCE(to_jsonb(a)->>'attgenerated','')='' "
                         "ORDER BY a.attnum");
                     for (const auto& row:fields.rows) columns << quoteIdentifier(row.value(0).toString(),p.driver);
@@ -669,7 +670,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+(navidog::usesNativePostgres(p.driver) && p.driver!=K::CockroachDb?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
                 if(navidog::usesNativePostgres(p.driver) && out.rows>0) {
                     auto identity=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(destination.schema,p.driver)+" AND table_name="+literal(destination.object,p.driver)+" AND is_identity='YES'");
-                    for(auto row:identity.rows){auto column=row[0].toString();auto seq="pg_get_serial_sequence("+literal(tableQualifiedName(p,destination),p.driver)+", "+literal(column,p.driver)+")";run("SELECT setval("+seq+", (SELECT CASE WHEN (SELECT seqincrement FROM pg_sequence WHERE seqrelid=("+seq+")::regclass)>0 THEN MAX("+quoteIdentifier(column,p.driver)+") ELSE MIN("+quoteIdentifier(column,p.driver)+") END FROM "+tableQualifiedName(p,destination)+"), true)");}
+                    for(auto row:identity.rows){auto column=row[0].toString();auto seq="pg_get_serial_sequence("+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(destination) : tableQualifiedName(p,destination),p.driver)+", "+literal(column,p.driver)+")";run("SELECT setval("+seq+", (SELECT CASE WHEN (SELECT seqincrement FROM pg_sequence WHERE seqrelid=("+seq+")::regclass)>0 THEN MAX("+quoteIdentifier(column,p.driver)+") ELSE MIN("+quoteIdentifier(column,p.driver)+") END FROM "+tableQualifiedName(p,destination)+"), true)");}
                 }
             }
             if (p.driver==K::YugabyteDb) commit();
@@ -836,8 +837,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (backgroundProgress) backgroundProgress({0, sourceBytes, TaskUnit::Bytes, "正在读取 CSV"});
             if(file.peek(3)==QByteArray::fromHex("efbbbf"))file.read(3);QVector<CsvField> row;if(!csvRow(file,row,cancel))fail("CSV 文件为空");
             const bool sqlServerImport = p.driver == K::SQLServer;
-            const bool polarImport=p.driver==K::PolarDbPostgres;
-            const bool typed = typedTableData(p.driver) || sqlServerImport || polarImport;
+            const bool typedPgwireImport=(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql);
+            const bool typed = typedTableData(p.driver) || sqlServerImport || typedPgwireImport;
             const bool bound = nativeCsv(p.driver) || typed || exactMySqlFiles;
             if (p.driver == K::Oracle) {
                 run("ALTER SESSION SET NLS_CALENDAR='GREGORIAN'");

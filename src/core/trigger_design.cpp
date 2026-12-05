@@ -1,6 +1,7 @@
 #include "navidog/routine_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/iris_sources.hpp"
+#include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/table_design.hpp"
@@ -99,6 +100,7 @@ struct Tokens {
                 fail("对象名称不完整");
             auto s = text(j);
             if (values[j].kind == sql::TokenKind::Identifier) {
+                if (s.startsWith("U&\"", Qt::CaseInsensitive)) return decodeIvorySqlIdentifier(s);
                 auto a = s.left(1);
                 s = s.mid(1, s.size() - 2);
                 s.replace(a == "[" ? "]]" : a + a, a == "[" ? "]" : a);
@@ -287,7 +289,6 @@ QString oracleErrors(Database &db, const ConnectionProfile &p, const CatalogNode
 }
 } // namespace
 bool usesPostgresTriggers(K k) {
-    if(k==K::IvorySql)return false;
     return usesPostgresCompatibleSql(k) || routineSqlKind(k)==K::PostgreSQL;
 }
 bool usesOracleTriggers(K k) {
@@ -849,7 +850,12 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             sql.back() = mode(sql.back(), k, replace);
             if(k==K::SapHana && sql.back().trimmed().endsWith(';')){sql.back()=sql.back().trimmed();sql.back().chop(1);}
         }
-        db = connectDatabase(p);
+        auto connection = p;
+        if (k==K::IvorySql) {
+            if (!n.database.isEmpty()) connection.database=n.database;
+            connection.advanced.initialSql.clear();
+        }
+        db = connectDatabase(connection);
         // CockroachDB trigger DDL requires autocommit; YugabyteDB DDL is
         // independently committed unless its optional server feature is enabled.
         // Failed rebuilds restore the old trigger below instead of claiming rollback.
@@ -859,6 +865,11 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             if(k==K::Firebird)db->setAutoCommit(false);
             transaction(*db, TransactionAction::Begin, c);
             tx = true;
+            if (k==K::IvorySql) {
+                run(*db, "SET LOCAL ivorysql.identifier_case_switch = normal", c);
+                if (before.exists)
+                    run(*db, "LOCK TABLE "+qualified(n.schema,before.node.key,k)+" IN SHARE ROW EXCLUSIVE MODE",c);
+            }
         }
         if (before.exists) {
             const auto fresh = readTriggerDefinition(*db, p, before.node, c);

@@ -311,8 +311,11 @@ public:
             args==QVector<QVariant>{"sample","public","items"})
             return mockRows({{"42","2200","86","110","87"}});
         if (sql.startsWith("SELECT pg_catalog.current_database(), n.nspname, c.relname") &&
-            args==QVector<QVariant>{"public.items"})
+            (args==QVector<QVariant>{"public.items"} || args==QVector<QVariant>{"86"} ||
+             args==QVector<QVariant>{"\"public\".\"items\""}))
             return mockRows({{"sample","public","items"}});
+        if (sql.startsWith("SELECT current_setting('ivorysql.compatible_mode'"))
+            return mockRows({{"oracle","on","interchange"}});
         if (sql.startsWith("SELECT a.attname,format_type"))
             return mockRows({{"id","bigint","1",QVariant{},1,"",""},
                              {"Amount","numeric(38,3)","0",QVariant{},0,"",""}});
@@ -874,6 +877,25 @@ private slots:
         QCOMPARE(chunks.nodes.front().schema,QString("_timescaledb_internal"));
         QVERIFY(isSystemCatalogNode(profile.driver,chunks.nodes.front()));
         QVERIFY(previewSql(profile,chunks.nodes.front()).endsWith("LIMIT 100"));
+    }
+    void ivorySqlEditableResultsResolveNamesAndDatabaseFromWireProvenance() {
+        PostgresOperationsCatalog fixture;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::IvorySql;
+        profile.database="sample";
+        QueryResult result;
+        result.columns={"id","Amount"};
+        result.columnTypes={"bigint","numeric(38,3)"};
+        result.columnTableOids={86,86};
+        result.rows={{"9223372036854775807","2.500"}};
+        const auto source=queryDataSource(fixture,profile,"SELECT * FROM U&\"public\".U&\"items\"",cancellation(),&result);
+        QVERIFY(source);
+        QVERIFY(source->editableSnapshot);
+        QVERIFY(fixture.statements.front().endsWith("c.oid=$1::oid"));
+        QCOMPARE(source->schema,QString("public"));
+        const auto fallback=queryDataSource(fixture,profile,"SELECT * FROM \"PUBLIC\".\"ITEMS\"",cancellation());
+        QVERIFY(fallback);
+        QCOMPARE(fallback->object,QString("items"));
     }
     void postgresResultCacheUsesServerProvenanceAndRetainsNativeTypes() {
         PostgresOperationsCatalog fixture;

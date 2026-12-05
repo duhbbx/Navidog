@@ -76,8 +76,8 @@ QString ivoryIdentifierCase(QString name, bool quoted) {
 QString packageIdentifier(const QString &name, K kind) {
     // IvorySQL's default Oracle parser swaps uniformly cased quoted names.
     // The conversion is its own inverse, so encode stable catalog names here.
-    return quoteIdentifier(kind == K::IvorySql ? ivoryIdentifierCase(name, true)
-                                                 : name,
+    if (kind == K::IvorySql) return quoteIdentifier(ivoryIdentifierCase(name, true), K::PostgreSQL);
+    return quoteIdentifier(name,
                            transwarp(kind) ? K::MariaDB : kind == K::GoldenDb ? K::Oracle : kind);
 }
 QString lit(QString s, K k) {
@@ -1079,7 +1079,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
     return (oracle(k) && k != K::Db2) ||
-           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase;
+           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql;
 }
 bool supportsPackageBodyDrop(K k) {
     // OpenTenBase 5.21's DROP PACKAGE BODY corrupts package collation metadata.
@@ -1281,6 +1281,8 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
 }
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
+    if (p.driver == K::IvorySql)
+        return "-- IvorySQL 通过事务内验证并回滚 " + packageKeyword(n.kind) + " " + qualified(p,n);
     if (p.driver == K::XuguDb)
         return "ALTER PACKAGE " + qualified(p, n) + " RECOMPILE";
     if (p.driver == K::Vastbase || p.driver == K::OpenTenBase)
@@ -1902,6 +1904,40 @@ QString packageScript(Database &db, const ConnectionProfile &p,
     return sql.join('\n') + '\n';
 }
 
+void validateIvorySqlPackage(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
+                            const Cancellation& cancel) {
+    if (profile.driver!=K::IvorySql || profile.readOnly || profile.http.enabled)
+        fail("验证 IvorySQL 程序包需要可写的直连或 SSH 会话。");
+    identity(profile,node);
+    verifyPackageWriteScope(db,profile,node,cancel);
+    const auto database=read(db,"SELECT pg_catalog.current_database()",cancel,{1,8192,2048});
+    if (database.rows.size()!=1 || (!node.database.isEmpty() && database.rows.front().value(0).toString()!=node.database))
+        fail("程序包所在数据库已变化，请刷新目录。");
+    transactionAction(db,TransactionAction::Begin,cancel);
+    try {
+        execute(db,"SET LOCAL lock_timeout = '5s'",cancel);
+        execute(db,"SET LOCAL check_function_bodies = on",cancel);
+        QVector<SourceDefinition> definitions;
+        definitions << readPackageDefinition(db,profile,node,cancel);
+        if (node.kind=="package") {
+            const auto parts=loadPackageCatalog(db,profile,node,cancel);
+            if (parts.cancelled || !parts.error.isEmpty())
+                fail(parts.error.isEmpty() ? QString("验证已停止。") : parts.error);
+            for (const auto& part:parts.nodes)
+                if (part.kind=="packageBody") definitions << readPackageDefinition(db,profile,part,cancel);
+        }
+        for (const auto& definition:definitions) {
+            if (definition.creationContext.value("readOnlyDefinition").toBool())
+                fail("当前账号只能查看此程序包。");
+            execute(db,preparePackageSql(definition.sql,profile,definition.node,true),cancel);
+        }
+        transactionAction(db,TransactionAction::Rollback,cancellation());
+    } catch (...) {
+        try { transactionAction(db,TransactionAction::Rollback,cancellation()); } catch (...) {}
+        throw;
+    }
+}
+
 SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
                                        const SourceDefinition &before,
                                        const CatalogNode &n,
@@ -2139,7 +2175,7 @@ SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
         if (!remove)
             preparePackageSql(sql, p, n, before.exists);
         auto connection = p;
-        if ((p.driver==K::GoldenDb || p.driver==K::PolarDbPostgres) && !n.database.isEmpty())
+        if ((p.driver==K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql) && !n.database.isEmpty())
             connection.database = n.database;
         if (p.driver==K::PolarDbPostgres) connection.advanced.initialSql.clear();
         if (p.driver == K::MariaDB &&
@@ -2149,7 +2185,7 @@ SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
             connection.advanced.charset =
                 before.creationContext["charset"].toString();
         auto db = connectDatabase(connection);
-        return applyPackageChanges(*db,p.driver==K::PolarDbPostgres ? connection : p,before,n,sql,remove,cancel);
+        return applyPackageChanges(*db,(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql) ? connection : p,before,n,sql,remove,cancel);
     } catch (const std::exception &e) {
         SourceDesignResult r;
         r.definition = before;

@@ -338,14 +338,130 @@ void readPolarMemberCall(Database& db,const ConnectionProfile& profile,SourceDef
     definition.creationContext["polarMemberOid"]=routine.node.key;
     definition.creationContext["polarMemberNamedCall"]=sameTypes>1;
 }
+QVector<PublicPackageMember> ivorySqlMembers(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+    if (!ivorySqlPackageMode(db,cancel))
+        fail("IvorySQL 公开包成员需要启用 Oracle 兼容模式和标识符大小写互换。");
+    if (isSystemCatalogNode(K::IvorySql,node) || node.schema.isEmpty())
+        fail("请选择当前数据库中可访问的用户程序包。");
+    const auto members=run(db,
+        "SELECT k.oid::text,s.fno,s.proc_name,s.kind,s.nargs,s.rettypname,pg_catalog.current_database() "
+        "FROM pg_catalog.pg_package k JOIN pg_catalog.pg_namespace n ON n.oid=k.pkgnamespace "
+        "JOIN pg_catalog.pg_get_subprocs_in_package() s ON s.oid=k.oid AND s.namespace=n.oid "
+        "WHERE n.nspname=$1 AND k.pkgname=$2 ORDER BY s.proc_name,s.fno",
+        cancel,1000,{node.schema,packageName(node)});
+    const auto arguments=run(db,
+        "SELECT s.fno,a.ordinality,COALESCE(s.argnames[a.ordinality::integer],''),"
+        "s.argmodes[a.ordinality::integer]::text,s.argtypenames[a.ordinality::integer],"
+        "CASE WHEN et.typarray=t.oid THEN en.nspname ELSE tn.nspname END,"
+        "CASE WHEN et.typarray=t.oid THEN et.typname ELSE t.typname END,"
+        "COALESCE(et.typarray=t.oid,false),t.typtype,s.argdefaults[a.ordinality::integer] "
+        "FROM pg_catalog.pg_package k JOIN pg_catalog.pg_namespace n ON n.oid=k.pkgnamespace "
+        "JOIN pg_catalog.pg_get_subprocs_in_package() s ON s.oid=k.oid AND s.namespace=n.oid "
+        "CROSS JOIN LATERAL pg_catalog.unnest(s.argtypes::oid[]) WITH ORDINALITY a(typ,ordinality) "
+        "LEFT JOIN pg_catalog.pg_type t ON t.oid=a.typ LEFT JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace "
+        "LEFT JOIN pg_catalog.pg_type et ON et.oid=t.typelem LEFT JOIN pg_catalog.pg_namespace en ON en.oid=et.typnamespace "
+        "WHERE n.nspname=$1 AND k.pkgname=$2 AND (s.kind::text='p' OR a.ordinality>1) "
+        "ORDER BY s.fno,a.ordinality",cancel,8192,{node.schema,packageName(node)});
+    QHash<int,QVector<QVector<QVariant>>> parameters;
+    for (const auto& row:arguments.rows) parameters[row.value(0).toInt()] << row;
+    QVector<PublicPackageMember> result;
+    QSet<QString> seen;
+    for (const auto& row:members.rows) {
+        const auto database=row.value(6).toString();
+        const auto packageOid=row.value(0).toString();
+        const auto number=row.value(1).toInt();
+        const auto kind=row.value(3).toString();
+        const auto signature=parameters.take(number);
+        if (database.isEmpty() || (!node.database.isEmpty() && node.database!=database) ||
+            !packageOid.toUInt() || number<0 || (kind!="f" && kind!="p") || signature.size()!=row.value(4).toInt())
+            fail("IvorySQL 返回了不完整的公开包签名，请刷新目录。");
+        auto member=node;
+        member.database=database;
+        member.kind=kind=="f" ? "function" : "procedure";
+        member.object=member.name=row.value(2).toString();
+        member.expandable=true;
+        member.tableProperties["packageName"]=packageName(node);
+        member.tableProperties["ivoryReturnType"]=row.value(5).toString();
+        PublicPackageMember entry;
+        QStringList inputs;
+        QByteArray identity;
+        for (const auto& field:signature) {
+            const auto mode=field.value(3).toString();
+            if (mode!="i" && mode!="o" && mode!="b") fail("IvorySQL 返回了未知的包参数模式。");
+            auto argument=member;
+            argument.kind="parameter";
+            argument.expandable=false;
+            argument.name=field.value(2).toString();
+            if (argument.name.isEmpty()) argument.name="$"+field.value(1).toString();
+            const auto type=field.value(4).toString();
+            argument.detail=(mode=="i" ? "IN " : mode=="o" ? "OUT " : "INOUT ")+type;
+            const auto hasType=!field.value(5).toString().isEmpty() && !field.value(6).toString().isEmpty();
+            argument.tableProperties={{"pgArgMode",mode},{"pgArgTypeSchema",field.value(5)},
+                {"pgArgTypeName",field.value(6)},{"pgArgArray",QStringList{"t","true","1"}.contains(field.value(7).toString())},
+                {"pgPseudoType",!hasType || field.value(8).toString()=="p"},
+                {"defaulted",mode=="i" && !field.value(9).isNull() && field.value(9).toString()!="_NULL_"}};
+            if (mode!="o") inputs << type;
+            identity+=QJsonDocument(QJsonArray{argument.name,mode,type,field.value(5).toString(),
+                field.value(6).toString()}).toJson(QJsonDocument::Compact);
+            entry.parameters << std::move(argument);
+        }
+        member.detail=inputs.join(", ");
+        member.key=packageOid+":"+QString::number(number)+":"+QString::fromLatin1(
+            QCryptographicHash::hash(identity,QCryptographicHash::Sha256).toHex());
+        if (member.name.isEmpty() || seen.contains(member.key)) fail("IvorySQL 包成员身份不唯一。");
+        seen.insert(member.key);
+        for (auto& argument:entry.parameters) argument.key=member.key;
+        entry.node=std::move(member);
+        result << std::move(entry);
+    }
+    return result;
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || usesSchemaOnlyJdbc(k);}
+
+SourceDefinition readIvorySqlMember(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
+                                    const Cancellation& cancel) {
+    const auto candidates=ivorySqlMembers(db,node,cancel);
+    const auto selected=std::find_if(candidates.cbegin(),candidates.cend(),[&](const auto& member) {
+        return node.key==member.node.key && node.object==member.node.object && node.kind==member.node.kind;
+    });
+    if (selected==candidates.cend()) fail("公开包成员签名已变化，请刷新目录。");
+    const auto specification=publicPackageSpecification(db,profile,node,cancel);
+    SourceDefinition definition;
+    try {
+        definition=readPackageDefinition(db,profile,packageMemberBody(node),cancel);
+    } catch (const std::exception&) {
+        if (cancel->load()) throw;
+        definition.sql=specification.sql;
+        definition.creationContext["readOnlyDefinition"]=true;
+        definition.creationContext["readOnlyReason"]="包体源码不可见。此处显示公开规范。";
+    }
+    definition.node=selected->node;
+    definition.exists=true;
+    definition.parameters=selected->parameters;
+    definition.creationContext["memberSpecHash"]=QString::fromLatin1(
+        QCryptographicHash::hash(specification.sql.toUtf8(),QCryptographicHash::Sha256).toHex());
+    definition.creationContext["ivoryCallIdentifiers"]=true;
+    const auto sameName=[&](const auto& member) { return member.node.kind==node.kind && member.node.object==node.object; };
+    definition.creationContext["pgCallOverloaded"]=std::count_if(candidates.cbegin(),candidates.cend(),sameName)>1;
+    const auto sameTypes=[&](const auto& member) { return sameName(member) && member.node.detail==selected->node.detail; };
+    definition.creationContext["polarMemberNamedCall"]=std::count_if(candidates.cbegin(),candidates.cend(),sameTypes)>1;
+    if (node.kind=="function" && std::any_of(definition.parameters.cbegin(),definition.parameters.cend(),
+            [](const auto& param) { return param.tableProperties.value("pgArgMode").toString()!="i"; }))
+        definition.creationContext["pgCallUnavailable"]="带 OUT 或 IN OUT 参数的 PL/iSQL 函数请在 PL/iSQL 块中执行。";
+    return definition;
+}
+
+}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
         if(!supportsPackageMembers(p.driver))return out;
         if(n.kind=="parameters"){auto member=n;member.kind=n.tableProperties.value("routineKind").toString();out.nodes=readPackageMember(db,p,member,c).parameters;return out;}
         if(isPackageMember(n)){auto folder=n;folder.kind="parameters";folder.name="参数";folder.tableProperties["routineKind"]=n.kind;out.nodes<<folder;return out;}
+        if (p.driver==K::IvorySql) {
+            for (const auto& member:ivorySqlMembers(db,n,c)) out.nodes << member.node;
+            return out;
+        }
         if (p.driver == K::Dameng) return damengMembers(db, n, c);
         if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres) {
             const auto members = publicPackageMembers(publicPackageSpecification(db,p,n,c),p.driver);
@@ -364,6 +480,7 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
 }
 SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     if(!supportsPackageMembers(p.driver) || !isPackageMember(n))fail("此数据库未提供独立包成员目录");
+    if (p.driver==K::IvorySql) return readIvorySqlMember(db,p,n,c);
     if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres) {
         const auto specification = publicPackageSpecification(db, p, n, c);
         const auto declarations = publicPackageMembers(specification,p.driver);
@@ -445,7 +562,7 @@ SourceDesignResult applyPackageMember(const ConnectionProfile& p,const SourceDef
         auto db=connectDatabase(connection);const auto fresh=readPackageMember(*db,connection,n,c);
         if(fresh.creationContext["memberSpecHash"]!=before.creationContext["memberSpecHash"])fail("包规范已变化，请重新读取后保存包体");
         auto baseline=before;baseline.node=packageMemberBody(n);baseline.creationContext.remove("memberSpecHash");baseline.creationContext.remove("selectable");baseline.creationContext.remove("goldenDbMemberOverloaded");
-        for (const auto& field:{"pgCallOverloaded","pgCallUnavailable","polarMemberOid","polarMemberNamedCall"})
+        for (const auto& field:{"pgCallOverloaded","pgCallUnavailable","polarMemberOid","polarMemberNamedCall","ivoryCallIdentifiers"})
             baseline.creationContext.remove(field);
         out=applyPackageChanges(*db,connection,baseline,baseline.node,text,false,c);
         if(out.applied && out.refreshError.isEmpty() && usesOracleSql(p.driver)){

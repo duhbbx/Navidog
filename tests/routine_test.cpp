@@ -207,12 +207,12 @@ private slots:
         n.object="another_name";QVERIFY(rewriteDatabendRoutine(d.sql,n).contains("CREATE FUNCTION another_name AS"));
         const auto ddl=sourceTemplate(p,node("procedure"));QVERIFY(ddl.contains("$$"));std::string error;QVERIFY2(sql::isSingleStatement(ddl.toStdString(),sql::Dialect::Databend,error),error.c_str());
     }
-    void ivorySqlCatalogNamesUseTheRecordedSessionCaseMode() {
+    void ivorySqlCatalogNamesPreserveExactCaseInEachSessionMode() {
         auto p=profile(DatabaseKind::IvorySql);auto n=node();n.key="42";n.detail="integer";n.tableProperties["ivoryCaseSwitch"]=true;
         QCOMPARE(ivorySqlIdentifierCase("Mixed_Name"),QString("Mixed_Name"));QCOMPARE(ivorySqlIdentifierCase("lower_name"),QString("LOWER_NAME"));QCOMPARE(ivorySqlIdentifierCase("UPPER_NAME"),QString("upper_name"));
-        QCOMPARE(sourceDropSql(p,n),QString("DROP FUNCTION \"OWNED\".\"OWNED_ROUTINE\"(integer)"));
-        QCOMPARE(catalogObjectChangeSql(p,n,CatalogObjectChange::Rename,"renamed_function"),QString("ALTER FUNCTION \"OWNED\".\"OWNED_ROUTINE\"(integer) RENAME TO \"RENAMED_FUNCTION\""));
-        n.tableProperties["ivoryCaseSwitch"]=false;QCOMPARE(sourceDropSql(p,n),QString("DROP FUNCTION \"owned\".\"owned_routine\"(integer)"));
+        QCOMPARE(sourceDropSql(p,n),QString("DROP FUNCTION U&\"owned\".U&\"owned_routine\"(integer)"));
+        QCOMPARE(catalogObjectChangeSql(p,n,CatalogObjectChange::Rename,"renamed_function"),QString("ALTER FUNCTION U&\"owned\".U&\"owned_routine\"(integer) RENAME TO U&\"renamed_function\""));
+        n.tableProperties["ivoryCaseSwitch"]=false;QCOMPARE(sourceDropSql(p,n),QString("DROP FUNCTION U&\"owned\".U&\"owned_routine\"(integer)"));
         MetadataDatabase db;db.replies<<rows({{"oracle","on","interchange"}})<<rows({{"oracle","off","interchange"}});QVERIFY(ivorySqlInterchangesCase(db,cancellation()));QVERIFY(!ivorySqlInterchangesCase(db,cancellation()));
     }
     void everyManagedRoutineAndTriggerHasMatchingNavigationActions() {

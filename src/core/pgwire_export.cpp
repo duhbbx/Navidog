@@ -50,10 +50,18 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         fail("原生 SQL 转储需要直接连接，以及客户端能够应用的连接设置。");
     const bool yugabyte=p.driver==DatabaseKind::YugabyteDb;
     const bool polar=p.driver==DatabaseKind::PolarDbPostgres;
+    const bool ivory=p.driver==DatabaseKind::IvorySql;
     const auto tool=yugabyte ? QString("ysql_dump") : QString("pg_dump");
     const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
     if (rawVersion<=0) fail("无法识别底层 PostgreSQL 版本。");
     auto executable=QStandardPaths::findExecutable(tool);
+    if (ivory) {
+        const auto configured=qEnvironmentVariable("NAVIDOG_IVORYSQL_PG_DUMP");
+        if (configured.isEmpty() || !QFileInfo(configured).isAbsolute() ||
+            !QFileInfo(configured).isFile() || !QFileInfo(configured).isExecutable())
+            fail("请将 IvorySQL 自带 pg_dump 的绝对路径配置为 NAVIDOG_IVORYSQL_PG_DUMP。");
+        executable=configured;
+    }
     if (polar) {
         const auto configured=qEnvironmentVariable("NAVIDOG_POLARDB_PG_DUMP");
         if (!configured.isEmpty()) {
@@ -68,7 +76,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     }
 #ifdef Q_OS_MACOS
     const auto installed=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(rawVersion/10000);
-    if (!yugabyte && !polar && QFileInfo(installed).isExecutable()) executable=installed;
+    if (!yugabyte && !polar && !ivory && QFileInfo(installed).isExecutable()) executable=installed;
 #endif
     if (executable.isEmpty()) fail("请在 PATH 中提供与服务器版本兼容的 "+tool+"。");
     auto environment=QProcessEnvironment::systemEnvironment();
@@ -277,7 +285,7 @@ QStringList pgwireDumpArguments(DatabaseKind driver,const CatalogNode& scope,boo
     if (isSystemCatalogNode(driver,scope)) fail("请选择用户对象。");
     QStringList options;
     if (scope.kind=="schema" && !scope.schema.isEmpty())
-        options << "--strict-names" << "--schema" << quoteIdentifier(scope.schema,driver);
+        options << "--strict-names" << "--schema" << quoteIdentifier(scope.schema,DatabaseKind::PostgreSQL);
     else if (scope.kind=="table" && !scope.schema.isEmpty() && !scope.object.isEmpty())
         options << "--strict-names" << "--table" << name(scope);
     else if (scope.kind=="database")
@@ -291,7 +299,9 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
                         const TaskContext& task,bool withData) {
     try {
         const bool ysql=profile.driver==DatabaseKind::YugabyteDb;
-        if ((!ysql && profile.driver!=DatabaseKind::PolarDbPostgres) || destination.isEmpty() || QFileInfo::exists(destination))
+        const bool ivory=profile.driver==DatabaseKind::IvorySql;
+        if ((!ysql && !ivory && profile.driver!=DatabaseKind::PolarDbPostgres) ||
+            destination.isEmpty() || QFileInfo::exists(destination))
             fail("请选择用户对象及尚未存在的输出文件。");
         auto args=pgwireDumpArguments(profile.driver,scope,withData);
         if (!ysql) args << "--column-inserts";
@@ -311,6 +321,9 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
         write(ysql
             ? "-- Navidog YSQL logical export. Create referenced tablespaces before restoring.\n"
               "-- Restore through the matching ysqlsh client with ON_ERROR_STOP enabled.\n\n"
+            : ivory
+            ? "-- Navidog IvorySQL logical export. Restore with the matching IvorySQL psql client.\n"
+              "-- Review cross-schema dependencies and enable ON_ERROR_STOP before restoring.\n\n"
             : "-- Navidog PolarDB logical export. Review cross-schema dependencies before restoring.\n"
               "-- Restore using a compatible psql client with ON_ERROR_STOP enabled.\n\n");
         run(program,args,task,write);

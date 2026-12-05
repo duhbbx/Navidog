@@ -280,7 +280,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     const bool populated = truth(row.value(6));
     const auto method = row.value(7).toString();
     const auto tablespace = row.value(8).toString();
-    bool protectedView = truth(row.value(10)) || isSystemCatalogNode(engine,node);
+    bool protectedView = truth(row.value(10)) || isSystemCatalogNode(profile.driver,node);
     const auto ownerId = row.value(11).toString();
     if (ownerId.toUInt() == 0 || owner.isEmpty() || tablespace.isEmpty())
         fail("未能读取物化视图所有者或表空间。");
@@ -446,6 +446,8 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
         transaction = true;
         apply("BEGIN");
         apply("SET LOCAL lock_timeout = '5s'");
+        if (profile.driver==DatabaseKind::IvorySql)
+            apply("SET LOCAL ivorysql.identifier_case_switch = normal");
         // A no-op owner assignment acquires the same relation lock used for DDL.
         apply("ALTER MATERIALIZED VIEW " + name + " OWNER TO " + ident(owner));
         const auto fresh = readPostgresMaterializedView(db,profile,before.node,cancel);

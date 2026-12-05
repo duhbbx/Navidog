@@ -613,6 +613,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     case DatabaseKind::PostgreSQL:
     case DatabaseKind::TimescaleDb:
     case DatabaseKind::PolarDbPostgres:
+    case DatabaseKind::IvorySql:
     case DatabaseKind::OpenGauss:
         return Family::PostgreSql;
     case DatabaseKind::YugabyteDb:
@@ -674,7 +675,7 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         return {Action::Rename,Action::SetReplicaPlacement,Action::SetReadReplicaPlacement,Action::SetOwner,Action::SetComment,Action::Drop};
     if (family == Family::PostgreSql) {
         QVector<Action> result{Action::Rename,Action::SetOwner,Action::SetComment};
-        if (profile.driver==DatabaseKind::PolarDbPostgres) result << Action::SetPlannerCost;
+        if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql) result << Action::SetPlannerCost;
         return result << Action::Drop;
     }
     if (family == Family::OceanBaseMySql)

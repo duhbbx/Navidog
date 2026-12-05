@@ -50,9 +50,11 @@ LexResult lex(std::string_view s, Dialect dialect) {
                 else i = close + tag.size();
                 emit(TokenKind::String, start);
             } else { ++i; emit(TokenKind::Symbol, start); }
-        } else if (s[i] == '\'' || s[i] == '"' ||
+        } else if ((dialect == Dialect::PostgreSQL && (s.substr(i, 3) == "U&\"" || s.substr(i, 3) == "u&\"")) ||
+                   s[i] == '\'' || s[i] == '"' ||
                    ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || dialect == Dialect::Databend) && s[i] == '`') ||
                    ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer) && s[i] == '[')) {
+            if (s[i] == 'U' || s[i] == 'u') i += 2;
             const char opening = s[i++], closing = opening == '[' ? ']' : opening;
             bool closed = false;
             const bool pgEscape = dialect == Dialect::PostgreSQL && opening == '\'' && start > 0 &&

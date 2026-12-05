@@ -4,6 +4,7 @@
 #include "navidog/jdbc_routine_call.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/package_members.hpp"
+#include "navidog/postgres_routine.hpp"
 #include "navidog/sql.hpp"
 #include <QTemporaryDir>
 #include <QTest>
@@ -32,6 +33,7 @@ class Fixture final : public Database {
     QVector<TransactionAction> actions;
     std::function<QueryResult(const QString &)> reader;
     std::function<QueryResult(const QString &)> writer;
+    std::function<QueryResult(const QString &, const QVector<QVariant>&)> boundReader;
     std::function<QueryResult(TransactionAction, const Cancellation &)>
         transactor;
     std::function<QueryResult(JdbcMetadata)> metadataReader;
@@ -44,6 +46,10 @@ class Fixture final : public Database {
         }
         queries << s;
         return reader ? reader(s) : QueryResult{};
+    }
+    QueryResult executeBound(const QString& sql, const QVector<QVariant>& args, QueryLimits limits,
+                             const Cancellation& cancel) override {
+        return boundReader ? boundReader(sql,args) : Database::executeBound(sql,args,limits,cancel);
     }
     QueryResult transaction(TransactionAction a,
                             const Cancellation &cancel) override {
@@ -201,7 +207,7 @@ class PackageTest : public QObject {
                                                   : QString("public");
         const auto name = (n.schema.isEmpty() || gbase
                                ? QString{}
-                               : quoteIdentifier(ivory ? n.schema.toUpper() : n.schema, p.driver) + ".") +
+                               : quoteIdentifier(n.schema, p.driver) + ".") +
                           quoteIdentifier(n.object, p.driver);
         const auto db2CompileSchema =
             "NDG_CONTEXT_" +
@@ -915,8 +921,76 @@ class PackageTest : public QObject {
         const auto statements = sql::splitStatements(script, scriptDialect(p.driver));
         QCOMPARE(statements.size(), 1u);
         QVERIFY(statements.front().compound);
-        QVERIFY(!supportsPackageCompile(p.driver));
+        QVERIFY(supportsPackageCompile(p.driver));
         QVERIFY(supportsPackageBodyDrop(p.driver));
+    }
+    void ivorySqlValidatesStoredPackageSourceAndAlwaysRollsBack() {
+        const auto p=profile(DatabaseKind::IvorySql);
+        auto n=node("packageSpec");
+        n.schema="public";
+        n.object=n.name="owned_api";
+        Fixture db;
+        db.reader=[](const QString& sql) {
+            if (sql.contains("current_setting"))
+                return rows({},{{"oracle","on","interchange","UTF8",true}});
+            if (sql=="SELECT pg_catalog.current_database()")
+                return rows({},{{"app"}});
+            return rows({"package_oid","owner_oid","package_owner","define_invok","editable",
+                         "use_collation","accesssource","pkgacl","body_oid","package_source"},
+                        {{123,456,"owner",true,true,false,QVariant{},QVariant{},789,
+                          "PROCEDURE run(p IN NUMBER); END"}});
+        };
+        validateIvorySqlPackage(db,p,n,cancellation());
+        QCOMPARE(db.actions,QVector<TransactionAction>({TransactionAction::Begin,TransactionAction::Rollback}));
+        QCOMPARE(db.definitions.size(),3);
+        QVERIFY(db.definitions.last().startsWith("CREATE OR REPLACE EDITIONABLE PACKAGE"));
+        db.actions.clear();
+        db.writer=[](const QString& sql) {
+            QueryResult result;
+            if (sql.startsWith("CREATE")) result.error="stored code failed validation";
+            return result;
+        };
+        QVERIFY_EXCEPTION_THROWN(validateIvorySqlPackage(db,p,n,cancellation()),std::runtime_error);
+        QCOMPARE(db.actions,QVector<TransactionAction>({TransactionAction::Begin,TransactionAction::Rollback}));
+    }
+    void ivorySqlReadsOnlyPublicPackageSignaturesAndBindsTheSelectedTypes() {
+        const auto p=profile(DatabaseKind::IvorySql);
+        auto n=node("package");
+        n.schema="public";
+        n.object=n.name="owned_api";
+        Fixture db;
+        db.reader=[](const QString& sql) {
+            if (sql.contains("current_setting"))
+                return rows({},{{"oracle","on","interchange","UTF8",true}});
+            if (sql.contains("pkgsrc"))
+                return rows({"package_oid","owner_oid","package_owner","define_invok","editable",
+                             "use_collation","accesssource","pkgacl","body_oid","package_source"},
+                            {{123,456,"owner",true,true,false,QVariant{},QVariant{},789,
+                              "PROCEDURE run(p IN int4); PROCEDURE run(p IN text); END"}});
+            return rows({"body_oid","owner_oid","package_owner","package_source"},
+                        {{789,456,"owner","PROCEDURE run(p IN int4) AS BEGIN NULL; END run; END"}});
+        };
+        db.boundReader=[](const QString& sql,const QVector<QVariant>& args) {
+            if (args!=QVector<QVariant>{"public","owned_api"}) return QueryResult{};
+            if (sql.contains("WITH ORDINALITY"))
+                return rows({},{{0,1,"p","i","integer","pg_catalog","int4",false,"b","_NULL_"},
+                                {1,1,"p","i","text","pg_catalog","text",false,"b","_NULL_"}});
+            return rows({},{{123,0,"run","p",1,QVariant{},"app"},
+                            {123,1,"run","p",1,QVariant{},"app"}});
+        };
+        const auto catalog=loadPackageMembers(db,p,n,cancellation());
+        QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+        QCOMPARE(catalog.nodes.size(),2);
+        QVERIFY(catalog.nodes.front().key!=catalog.nodes.back().key);
+        const auto definition=readPackageMember(db,p,catalog.nodes.front(),cancellation());
+        QVERIFY(definition.creationContext["pgCallOverloaded"].toBool());
+        QCOMPARE(definition.parameters.size(),1);
+        QHash<int,JdbcRoutineArgument> values{{0,{JdbcRoutineArgumentMode::Value,"12"}}};
+        QCOMPARE(postgresRoutineCallSql(definition,values),
+                 QString("CALL U&\"public\".U&\"owned_api\".U&\"run\"(E'12'::U&\"pg_catalog\".U&\"int4\");"));
+        auto stale=catalog.nodes.front();
+        stale.key="123:0:replaced";
+        QVERIFY_EXCEPTION_THROWN(readPackageMember(db,p,stale,cancellation()),std::runtime_error);
     }
     void openTenBaseCatalogPreservesSourcesAndCreationContext() {
         auto p = profile(DatabaseKind::OpenTenBase);
@@ -1753,7 +1827,7 @@ class PackageTest : public QObject {
             QVERIFY_EXCEPTION_THROWN(
                 readPackageDefinition(db, p, n, cancellation()),
                 std::runtime_error);
-            QCOMPARE(supportsPackageCompile(k),k == DatabaseKind::GoldenDb);
+            QVERIFY(supportsPackageCompile(k));
         }
         Fixture plainPostgres;
         plainPostgres.reader = [](const QString &query) {
@@ -2122,11 +2196,14 @@ class PackageTest : public QObject {
               DatabaseKind::Vastbase, DatabaseKind::GBase8c,
               DatabaseKind::OpenTenBase, DatabaseKind::GoldenDb,
               DatabaseKind::Inceptor, DatabaseKind::ArgoDb,
-              DatabaseKind::PolarDbPostgres}) {
+              DatabaseKind::PolarDbPostgres, DatabaseKind::IvorySql}) {
             Fixture db;
             const auto source =
                 QString("CREATE PACKAGE API AS -- 跨片段中文\nEND;");
             db.reader = [kind, source](const QString &query) {
+                if (query.contains("to_regclass('all_source')")) return rows({},{{true}});
+                if (query.contains("ivorysql.compatible_mode"))
+                    return rows({},{{"oracle","on","interchange","UTF8",true}});
                 if (query.contains("b.data"))
                     return rows({"schema", "name", "kind", "text"},
                                 {{"app", "API", "package",
@@ -2146,7 +2223,8 @@ class PackageTest : public QObject {
                                   kind == DatabaseKind::GBase8c ||
                                   kind == DatabaseKind::OpenTenBase ||
                                   kind == DatabaseKind::Inceptor ||
-                                  kind == DatabaseKind::ArgoDb
+                                  kind == DatabaseKind::ArgoDb ||
+                                  kind == DatabaseKind::IvorySql
                               ? source
                               : QString{},
                           "", ""}});
@@ -2162,13 +2240,14 @@ class PackageTest : public QObject {
                 [](const auto &object) {
                     return object.kind == "package" && object.name == "API";
                 });
-            QVERIFY(found != snapshot.objects.cend());
+            QVERIFY2(found != snapshot.objects.cend(),qPrintable(databaseKindName(kind)));
             QCOMPARE(found->definition, source);
             QCOMPARE(snapshot.driver, kind);
             if (kind != DatabaseKind::GBase8s &&
                 kind != DatabaseKind::Inceptor &&
                 kind != DatabaseKind::ArgoDb &&
-                kind != DatabaseKind::PolarDbPostgres)
+                kind != DatabaseKind::PolarDbPostgres &&
+                kind != DatabaseKind::IvorySql)
                 QVERIFY(!snapshot.tablesComplete);
         }
     }

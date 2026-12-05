@@ -1,0 +1,7 @@
+# Navidog 0.57.59
+
+- IvorySQL now uses database and Schema navigation backed by its PostgreSQL catalog. The query workspace, console, object search, table designer, and typed result editor use the selected database and Schema.
+- Manage tables, constraints, indexes, views, triggers, roles, and tablespaces. Generated SQL preserves the exact stored object name in Oracle and PostgreSQL modes. Table copies preserve ordinary table layout, supported constraints, and independent sequences. Use a matching IvorySQL native client for logical SQL exports. Set the absolute path to its pg_dump executable in NAVIDOG_IVORYSQL_PG_DUMP.
+- Edit ordinary materialized views with transactional replacement and preservation of supported metadata. On servers that support FORCE VIEW, inspect and update the stored definition and compile it when its dependencies are ready.
+- Inspect exact routine signatures and use the server validators for SQL, PL/pgSQL, and PL/iSQL. Interactive debugging uses PL/pgSQL and pldbgapi. Triggers preserve the activation mode and can open their associated function.
+- Oracle-mode packages expose public signatures through the IvorySQL package catalog. Open their containing body, call supported signatures, and validate the specification or body in a transaction that rolls back. Casts use the actual catalog types. Package tools require UTF8 and the identifier interchange setting. IvorySQL compiles packages on save and validates their stored definitions on demand.

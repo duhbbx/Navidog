@@ -41,7 +41,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             if (out.objects.size() > 20000) throw std::runtime_error("搜索对象超过 20000 个，请缩小 Schema 范围");
         }
         out.tablesComplete &= !schemas.truncated && !schemas.cellTruncated;
-    } else if(p.driver==K::HighGo || p.driver==K::Vastbase || p.driver==K::GBase8c || p.driver==K::OpenTenBase || p.driver==K::GoldenDb || p.driver==K::IvorySql) {
+    } else if(p.driver==K::HighGo || p.driver==K::Vastbase || p.driver==K::GBase8c || p.driver==K::OpenTenBase || p.driver==K::GoldenDb) {
         // These wire profiles do not yet provide general metadata collection.
         // Their package catalogs below are independent and remain searchable.
         out.objectWarning="此连接当前仅收集程序包搜索目录，其他对象目录尚不完整";

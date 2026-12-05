@@ -1,3 +1,4 @@
+#include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/timescale_design.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/view_design.hpp"
@@ -658,7 +659,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
             if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-                p.driver==K::PolarDbPostgres) {
+                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql)) {
                 if (!after.node.database.isEmpty()) connection.database = after.node.database;
                 connection.advanced.initialSql.clear();
             }
@@ -725,6 +726,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
            p.driver==K::DuckDb || p.driver==K::OpenGauss || driverTransaction) {
             transact(TransactionAction::Begin,cancel);
             transaction=true;
+            if (p.driver==K::IvorySql)
+                checked(*db,"SET LOCAL ivorysql.identifier_case_switch = normal",cancel);
         }
         if(before.exists && ((usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver)) ||
                              p.driver==K::OpenGauss || usesPostgresTableDesignJdbc(p.driver))) {
@@ -746,11 +749,11 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
         }
-        if (p.driver==K::PolarDbPostgres && after.tablespace!=before.tablespace && !after.tablespace.isEmpty()) {
+        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql) && after.tablespace!=before.tablespace && !after.tablespace.isEmpty()) {
             const auto placement=checked(*db,"SELECT s.spcname FROM pg_catalog.pg_class c "
                 "JOIN pg_catalog.pg_database d ON d.datname=current_database() "
                 "JOIN pg_catalog.pg_tablespace s ON s.oid=COALESCE(NULLIF(c.reltablespace,0),d.dattablespace) "
-                "WHERE c.oid="+literal(tableQualifiedName(p,after.node),p.driver)+"::regclass",cancel);
+                "WHERE c.oid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(after.node) : tableQualifiedName(p,after.node),p.driver)+"::regclass",cancel);
             if (placement.rows.value(0).value(0).toString()!=after.tablespace)
                 fail("服务器未采用指定表空间。已取消本次保存，请确认部署支持自定义表空间。");
         }

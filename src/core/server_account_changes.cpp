@@ -267,11 +267,11 @@ bool credentialChange(E engine, const ServerAccountChange &change) {
            (engine!=E::SqlServer || !change.password.isEmpty()));
 }
 
-QStringList polarRoleTablespaces(const ConnectionProfile& profile,const ServerAccountChange& change) {
-    if (profile.driver!=DatabaseKind::PolarDbPostgres || change.action!=A::Create || change.principal.kind!=P::User)
+QStringList pgwireRoleTablespaces(const ConnectionProfile& profile,const ServerAccountChange& change) {
+    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql) || change.action!=A::Create || change.principal.kind!=P::User)
         return {};
     if (change.tablespaceQuotaMiB || !change.defaultIndexTablespace.isEmpty())
-        fail("PolarDB PostgreSQL 角色支持默认和临时表空间设置。");
+        fail("此连接的角色支持默认和临时表空间设置。");
     const auto role=principalSql(profile.driver,change.principal);
     QStringList spaces{change.defaultTablespace,change.temporaryTablespace};
     spaces.removeAll(QString{});
@@ -284,7 +284,9 @@ QStringList polarRoleTablespaces(const ConnectionProfile& profile,const ServerAc
     if (!change.defaultTablespace.isEmpty())
         statements << "ALTER ROLE "+role+" SET default_tablespace TO "+pgLiteral(change.defaultTablespace);
     if (!change.temporaryTablespace.isEmpty())
-        statements << "ALTER ROLE "+role+" SET temp_tablespaces TO "+identifier(change.temporaryTablespace,profile.driver);
+        statements << "ALTER ROLE "+role+" SET temp_tablespaces TO "+(profile.driver==DatabaseKind::IvorySql ?
+            pgLiteral(quoteIdentifier(change.temporaryTablespace,DatabaseKind::PostgreSQL)) :
+            identifier(change.temporaryTablespace,profile.driver));
     return statements;
 }
 
@@ -292,12 +294,12 @@ QStringList polarRoleTablespaces(const ConnectionProfile& profile,const ServerAc
 
 QString previewServerAccountChange(const ConnectionProfile &p, const ServerAccountChange &change) {
     const auto command=build(p,change,true);
-    const auto storage=polarRoleTablespaces(p,change);
+    const auto storage=pgwireRoleTablespaces(p,change);
     return storage.isEmpty() ? command : (QStringList{"BEGIN",command}+storage+QStringList{"COMMIT"}).join(";\n");
 }
 
 AccountTablespaces accountTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
-    if (profile.driver==DatabaseKind::PolarDbPostgres) {
+    if ((profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql)) {
         const auto choices=read(db,"SELECT spcname FROM pg_catalog.pg_tablespace WHERE spcname<>'pg_global' "
             "AND pg_catalog.has_tablespace_privilege(oid,'CREATE WITH GRANT OPTION') ORDER BY spcname",cancel);
         const auto names=firstColumn(choices);
@@ -363,7 +365,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if ((change.action==A::Create)==exists)
             fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
     }
-    if ((usesSchemaOnlyJdbc(p.driver) || p.driver==DatabaseKind::PolarDbPostgres) &&
+    if ((usesSchemaOnlyJdbc(p.driver) || p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::IvorySql) &&
         change.action == A::Create && change.principal.kind == P::User &&
         (!change.defaultTablespace.isEmpty() || !change.defaultIndexTablespace.isEmpty() || !change.temporaryTablespace.isEmpty())) {
         const auto spaces = accountTablespaces(db, p, cancel);
@@ -373,7 +375,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
             fail("所选表空间已不可用，请刷新后重新选择。");
     }
     const auto command=build(scoped,change,false,mysqlLiteral);
-    const auto storage=polarRoleTablespaces(scoped,change);
+    const auto storage=pgwireRoleTablespaces(scoped,change);
     bool transaction=false, committing=false;
     try {
         if (!storage.isEmpty()) {

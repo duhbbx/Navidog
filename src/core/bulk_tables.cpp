@@ -543,7 +543,7 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
             else run(*db,approved.transaction,task.cancel);
             active=true;
         }
-        if (target.driver==K::PostgreSQL || target.driver==K::PolarDbPostgres || target.driver==K::TimescaleDb) {
+        if (usesPostgresCatalogDdl(target.driver)) {
             // Lock exactly the reviewed objects before checking their dependency graph again.
             QStringList names;
             const auto tables=inventory(*db,target,scope,task.cancel);

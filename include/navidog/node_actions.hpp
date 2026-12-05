@@ -65,7 +65,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind=="view" && supportsSourceDesign(driver,"view")) {
         QVector<A> actions{A::Preview,A::NewQuery};
         if(driver==DatabaseKind::SQLite || isMySqlFamily(driver) || driver==DatabaseKind::PostgreSQL ||
-           driver==DatabaseKind::PolarDbPostgres || driver==DatabaseKind::TimescaleDb ||
+           driver==DatabaseKind::PolarDbPostgres || driver==DatabaseKind::IvorySql || driver==DatabaseKind::TimescaleDb ||
            usesOracleSql(driver) || driver==DatabaseKind::YashanDb || driver==DatabaseKind::SQLServer)actions<<A::GenerateSql;
         actions<<A::EditSource<<A::NewSource<<A::DropSource;
         if(supportsObjectRename(driver,kind))actions<<A::RenameObject;

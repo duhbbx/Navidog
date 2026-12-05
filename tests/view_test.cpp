@@ -103,6 +103,22 @@ private slots:
         QVERIFY(nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
         QVERIFY(nodeActions(node, true, profile.driver).contains(NodeAction::EditSource));
     }
+    void ivorySqlPreservesForceViewSourceAndItsCreationMode() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::IvorySql;
+        auto node=viewNode("Case_Schema","VIEW_1");
+        ViewCatalog db;
+        db.answer=[](const QString& sql) {
+            if (sql.contains("pg_force_view")) return rows({{"i"}});
+            return rows({{"CREATE FORCE VIEW \"Case_Schema\".\"view_1\" AS SELECT mixed FROM missing_table"}});
+        };
+        const auto definition=readSourceDefinition(db,profile,node,cancellation());
+        QVERIFY(definition.sql.startsWith("CREATE FORCE VIEW U&\"Case_Schema\".U&\"VIEW_1\""));
+        QCOMPARE(definition.creationContext["ivoryForceViewMode"].toString(),QString("interchange"));
+        QCOMPARE(db.bindings,QVector<QVariant>({"Case_Schema","VIEW_1"}));
+        QCOMPARE(catalogObjectChangeSql(profile,node,CatalogObjectChange::Compile),
+                 QString("ALTER VIEW U&\"Case_Schema\".U&\"VIEW_1\" COMPILE"));
+    }
     void oracleMaterializedViewDistinguishesFullDdlFromQueryText() {
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Oracle;
@@ -440,7 +456,10 @@ private slots:
                 return rows({{"SELECT 1 AS original"}});
             };
             const auto d=readSourceDefinition(db,p,n,cancellation());
-            QVERIFY(d.sql.contains("\"owned.schema\".\"quoted.view\" (\"column.alias\") WITH (security_barrier=true)"));
+            const auto expected=k==DatabaseKind::IvorySql
+                ? QString("U&\"owned.schema\".U&\"quoted.view\" (U&\"column.alias\") WITH (security_barrier=true)")
+                : QString("\"owned.schema\".\"quoted.view\" (\"column.alias\") WITH (security_barrier=true)");
+            QVERIFY2(d.sql.contains(expected),qPrintable(d.sql));
             QVERIFY(db.statements.first().contains("pg_get_viewdef"));
         }
     }

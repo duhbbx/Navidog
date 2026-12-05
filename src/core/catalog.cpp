@@ -739,6 +739,11 @@ CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const
 }
 } // namespace
 QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
+  if (driver == DatabaseKind::IvorySql) {
+    // The Oracle parser applies its session case rules only to ordinary quoted identifiers.
+    name.replace("\\", "\\\\").replace("\"", "\"\"");
+    return "U&\"" + name + "\"";
+  }
   if (driver == DatabaseKind::ClickHouse) {
     name.replace("\\", "\\\\").replace("`", "\\`");
     return "`" + name + "`";
@@ -794,7 +799,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
              "FROM timescaledb_information.chunks WHERE hypertable_schema = " +
              sqlLiteral(node.schema, p) + " AND hypertable_name = " + sqlLiteral(node.object, p) + " ORDER BY chunk_name";
   }
-  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && !isMySqlFamily(p.driver)) {
+  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver)) {
     if (p.driver==DatabaseKind::ManticoreSearch) return "SHOW STATUS LIKE 'version'";
     return p.driver==DatabaseKind::QuestDb ? "SELECT build()" : "SELECT version()";
   }
@@ -1055,7 +1060,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
            (n.kind == "procedure" ? " AND p.prokind='p'" : " AND p.prokind IN ('f','w')");
   }
   if (isSourceRelation(n.kind))
-    return "SELECT pg_get_viewdef(" + literal(qualified(p, n)) +
+    return "SELECT pg_get_viewdef(" + literal(p.driver==DatabaseKind::IvorySql ? ivorySqlCatalogRelationName(n) : qualified(p,n)) +
            "::regclass, true) AS definition;";
   return "SELECT column_name, data_type, is_nullable, column_default FROM "
          "information_schema.columns WHERE table_schema = " +
@@ -1149,7 +1154,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
     return out;
   }
-  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && !isMySqlFamily(p.driver)) {
+  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver)) {
     CatalogResult result;
     result.cancelled = cancel->load();
     if (!result.cancelled && n.kind == "connection")
@@ -1830,7 +1835,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if(n.kind=="table" && supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
   // Protocol presets formerly exposed only service information. Add namespaces
   // for sequence browsing without pretending every preset supports PG tables.
-  if (nativeWireProfile(p.driver) && p.driver != DatabaseKind::TimescaleDb && !isMySqlFamily(p.driver) && n.kind == "connection" &&
+  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && n.kind == "connection" &&
       (supportsPackages(p.driver) || supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure") || supportsSourceDesign(p.driver,"view"))) {
     const auto protocol=nativeWireProfile(p.driver)->protocol;
     const bool mysql=protocol==DatabaseKind::MySQL;
@@ -1842,9 +1847,6 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
       if(!mysql)node.database=p.database;
       result.nodes<<node;
     }
-  }
-  if(p.driver==DatabaseKind::IvorySql && (n.kind=="functions" || n.kind=="procedures") && !result.nodes.isEmpty()){
-    const bool interchange=ivorySqlInterchangesCase(db,cancel);for(auto& entry:result.nodes)entry.tableProperties["ivoryCaseSwitch"]=interchange;
   }
   if(supportsSequences(p.driver) && sequenceFolderParent(p,n) && std::none_of(result.nodes.cbegin(),result.nodes.cend(),[](const auto& item){return item.kind=="sequences";}))
     result.nodes<<child(n,"sequences","序列");

@@ -124,6 +124,7 @@ bool isSystemSchema(K driver, const QString& schema) {
         return schema == "information_schema" || schema == "pg_catalog" || schema == "pg_toast" ||
             schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||
             (driver == K::CockroachDb && schema == "crdb_internal") ||
+            (driver == K::IvorySql && schema == "sys") ||
             (driver == K::PolarDbPostgres && QStringList{"sys","polar_catalog","polar_ivm",
                 "polar_matview","polar_matview_monitor","polar_autonest_dimv","polar_feature_utils","wmsys"}.contains(schema.toLower())) ||
             (driver == K::TimescaleDb && (schema.startsWith("_timescaledb_") ||
@@ -273,7 +274,7 @@ QString literal(QString text, DatabaseKind kind) {
 }
 
 bool supportsDatabaseEdit(DatabaseKind kind) {
-    return (isMySqlFamily(kind) && kind != K::Dolt) || kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
+    return (isMySqlFamily(kind) && kind != K::Dolt) || kind==K::PostgreSQL || kind==K::PolarDbPostgres || kind==K::IvorySql ||
         kind==K::SQLServer || kind==K::SQLite;
 }
 

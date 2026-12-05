@@ -622,6 +622,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                         ? "已标记，下次运行时重新编译" :
                         (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ?
                             "服务器已验证例程定义" :
+                        driver==navidog::DatabaseKind::IvorySql ? "服务器已验证定义" :
                         driver==navidog::DatabaseKind::PolarDbPostgres && !navidog::isPackageObject(node.kind) &&
                             !navidog::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
                     if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);

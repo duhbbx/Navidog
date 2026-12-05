@@ -41,7 +41,7 @@ QVector<Clause> preservedClauses(const QByteArray& bytes,K kind) {
 DatabaseKind viewSqlKind(DatabaseKind k) {
     switch(k){
     case K::CustomPostgres:case K::Doltgres:case K::Cloudberry:case K::OpenTenBase:
-    case K::HighGo:case K::Vastbase:case K::GBase8c:case K::IvorySql:case K::MogDb:return K::PostgreSQL;
+    case K::HighGo:case K::Vastbase:case K::GBase8c:case K::MogDb:return K::PostgreSQL;
     case K::SelectDb:return K::Doris;
     default:return k;
     }
@@ -237,7 +237,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || isDistributedPostgres(k) || usesOracleSql(k) ||
+    return usesNativePostgres(k) || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
 }
