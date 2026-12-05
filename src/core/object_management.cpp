@@ -756,7 +756,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
-    if ((driver == K::SQLServer || usesUpstreamPostgres(driver)) && (routine(kind) || kind=="trigger")) return true;
+    if ((driver == K::SQLServer || driver==K::YugabyteDb || usesUpstreamPostgres(driver)) && (routine(kind) || kind=="trigger")) return true;
     if(driver==K::Oscar && kind=="trigger")return false;
     if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
     if((driver==K::SunDb || driver==K::Oscar || driver==K::XuguDb) && routine(kind))return true;
@@ -783,6 +783,8 @@ QVector<CatalogObjectChange> materializedViewSettings(K driver, const CatalogNod
         return {Change::SetContinuousAggregateMode,Change::SetMaterializedViewOwner,Change::SetMaterializedViewComment};
     if (driver == K::CockroachDb)
         return {Change::SetMaterializedViewOwner,Change::SetMaterializedViewComment};
+    if (driver==K::YugabyteDb)
+        return {Change::SetMaterializedViewTablespace,Change::SetMaterializedViewComment};
     if (usesSchemaOnlyJdbc(driver))
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
                 Change::SetMaterializedViewRewrite};
@@ -979,7 +981,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (change == Change::Compile) {
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
-        if (usesUpstreamPostgres(original.driver)) return postgresRoutineValidationPreview(original,node);
+        if (usesUpstreamPostgres(original.driver) || original.driver==K::YugabyteDb) return postgresRoutineValidationPreview(original,node);
         if (original.driver == K::SQLServer)
             return "EXEC sys.sp_recompile @objname=" + literal(
                 quoteIdentifier(node.schema,K::SQLServer) + "." + quoteIdentifier(node.object,K::SQLServer),K::SQLServer);
@@ -1249,6 +1251,16 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         if ((tableMetadataSupported(profile.driver) && (node.kind == "table" || tableChild(node.kind))) ||
             (profile.driver == K::Firebird && node.kind == "table")) {
             describeTable(db, profile, node, cancel, details);
+            if (profile.driver==K::YugabyteDb && node.kind=="table" && !isSystemCatalogNode(profile.driver,node)) {
+                const auto table=literal(tableQualifiedName(profile,node),profile.driver)+"::regclass";
+                const auto physical=read(db,"SELECT c.relpersistence='p' AND c.relkind='r' "
+                    "FROM pg_catalog.pg_class c WHERE c.oid="+table,cancel,1);
+                if (physical.rows.value(0).value(0).toBool())
+                    addRow(details,read(db,"SELECT num_tablets AS \"Tablet 数\", "
+                        "num_hash_key_columns AS \"哈希键字段数\", is_colocated AS \"共置\", "
+                        "NULLIF(tablegroup_oid::text,'0') AS \"共置组 OID\" FROM pg_catalog.yb_table_properties("+
+                        table+")",cancel,1));
+            }
             return details;
         }
         if (profile.driver == K::MongoDb && node.kind == "database") {
@@ -1482,7 +1494,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         const auto definition = readSourceDefinition(db, original, node, cancel);
         details.sql = isPackageObject(node.kind)?packageScript(db,original,node,cancel):definition.sql;
-        if (usesUpstreamPostgres(original.driver) && node.kind=="materializedView" &&
+        if ((usesUpstreamPostgres(original.driver) || original.driver==K::YugabyteDb) && node.kind=="materializedView" &&
             definition.creationContext.contains("pgMatOid")) {
             details.sql=postgresMaterializedViewScript(definition);
             details.warning=definition.creationContext.value("readOnlyReason").toString();
@@ -1583,14 +1595,16 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             targetProfile.advanced.initialSql.clear();
         }
         if ((profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) ||
-            (usesUpstreamPostgres(profile.driver) && change == Change::Compile) ||
-            (profile.driver == K::TimescaleDb && node.kind == "materializedView") || profile.driver==K::CockroachDb) {
+            ((usesUpstreamPostgres(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) ||
+            (profile.driver == K::TimescaleDb && node.kind == "materializedView") || isDistributedPostgres(profile.driver)) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
         auto db = connectDatabase(targetProfile);
         if (profile.driver==K::CockroachDb && node.kind=="materializedView")
             readCockroachMaterializedView(*db,targetProfile,node,cancel);
+        if (profile.driver==K::YugabyteDb && node.kind=="materializedView")
+            readPostgresMaterializedView(*db,targetProfile,node,cancel);
         if (profile.driver == K::TimescaleDb && node.kind == "materializedView" &&
             (change == Change::RefreshMaterializedView || change == Change::SetContinuousAggregateMode ||
              node.tableProperties.value("timescaleContinuous").toBool())) {
@@ -1608,7 +1622,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if (usesUpstreamPostgres(profile.driver) && change == Change::Compile) {
+        if ((usesUpstreamPostgres(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) {
             validatePostgresRoutine(*db,targetProfile,node,cancel);
             result.applied = true;
             return result;

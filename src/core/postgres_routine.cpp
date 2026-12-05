@@ -216,7 +216,7 @@ QueryResult executePostgresRoutine(const ConnectionProfile& profile, const Sourc
 }
 
 QString postgresRoutineValidationPreview(const ConnectionProfile& profile, const CatalogNode& node) {
-    if (!usesUpstreamPostgres(profile.driver) || profile.readOnly || profile.http.enabled ||
+    if ((!usesUpstreamPostgres(profile.driver) && profile.driver!=DatabaseKind::YugabyteDb) || profile.readOnly || profile.http.enabled ||
         isSystemCatalogNode(engine,node) || node.schema.isEmpty() || node.object.isEmpty())
         fail("请选择可写的 PostgreSQL 用户例程。");
     if (node.kind == "trigger") return "-- 验证触发器绑定的 PostgreSQL 触发函数 " + quoted(node.schema,node.object);

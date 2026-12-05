@@ -4,6 +4,7 @@
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/postgres_routine.hpp"
 #include "navidog/timescale_design.hpp"
+#include "navidog/timescale_export.hpp"
 #include "navidog/cockroach_schema_export.hpp"
 #include "navidog/cockroach_materialized_view.hpp"
 #include "navidog/dameng_schema_export.hpp"
@@ -628,6 +629,82 @@ private slots:
         node.key="samples";
         const auto sql=catalogObjectChangeSql(profile,node,CatalogObjectChange::DisableTrigger);
         QCOMPARE(sql,QString("ALTER TABLE \"series\".\"samples\" DISABLE TRIGGER \"on_write\""));
+    }
+
+    void yugabyteDumpFiltersAndMaterializedActions() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::YugabyteDb;
+        CatalogNode node;
+        node.kind="table";
+        node.database="metrics";
+        node.schema="series_*";
+        node.object="values\"2026";
+        QCOMPARE(ysqlDumpArguments(node,false), (QStringList{"--strict-names","--table",
+            "\"series_*\".\"values\"\"2026\"","--schema-only"}));
+        TableTask truncate;
+        truncate.action=TableAction::Truncate;
+        truncate.node=node;
+        QCOMPARE(tableTaskSql(profile,truncate),QString("TRUNCATE TABLE \"series_*\".\"values\"\"2026\" RESTRICT"));
+        node.kind="database";
+        QCOMPARE(ysqlDumpArguments(node,true), QStringList{"--create"});
+        node.kind="materializedView";
+        node.schema="series";
+        node.object=node.name="rollup";
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::EditSource));
+        QCOMPARE(materializedViewRefreshSql(profile,node),QString("REFRESH MATERIALIZED VIEW \"series\".\"rollup\""));
+        QVERIFY(sourceDropSql(profile,node).startsWith("DROP MATERIALIZED VIEW"));
+        QVERIFY(definitionSql(profile,node).contains("c.relkind='m'"));
+    }
+
+    void yugabyteTablespaceUsesReplicaPlacementAndScopedDefault() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::YugabyteDb;
+        CatalogNode node;
+        node.kind="tablespaces";
+        TablespaceRequest request;
+        request.action=TablespaceAction::Create;
+        request.name="west zones";
+        request.replicaPlacement=R"({"num_replicas":3,"placement_blocks":[{"cloud":"us","region":"west","zone":"a","min_num_replicas":1}]})";
+        QVERIFY(tablespaceSql(profile,node,request).startsWith("CREATE TABLESPACE \"west zones\" WITH (replica_placement = E'"));
+        const auto live=request.replicaPlacement;
+        request.replicaPlacement.replace("3","0");
+        QVERIFY_EXCEPTION_THROWN(tablespaceSql(profile,node,request),std::runtime_error);
+        node.kind="tablespace";
+        node.name=node.object=request.name;
+        node.tableProperties["replicaPlacement"]=live;
+        request.action=TablespaceAction::SetReplicaPlacement;
+        request.replicaPlacement.clear();
+        QCOMPARE(tablespaceSql(profile,node,request),QString("ALTER TABLESPACE \"west zones\" RESET (replica_placement)"));
+        QVERIFY(!tablespaceActions(profile,node).contains(TablespaceAction::ReadOnly));
+        node.kind="database";
+        node.name=node.database="metrics";
+        request.action=TablespaceAction::SetDatabaseDefault;
+        request.expectedDefault="pg_default";
+        request.expectedDatabase="127";
+        QCOMPARE(tablespaceSql(profile,node,request),QString("ALTER DATABASE \"metrics\" SET default_tablespace TO E'west zones'"));
+    }
+
+    void yugabytePrimaryKeyNativeRewritePlans() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::YugabyteDb;
+        TableDefinition before;
+        before.exists=true;
+        before.node.kind="table";
+        before.node.schema="series";
+        before.node.name=before.node.object="samples";
+        before.columns={TableColumn{.originalName="old",.name="old",.type="INTEGER",.nullable=false,.primaryKey=1},
+            TableColumn{.originalName="new",.name="new",.type="INTEGER"}};
+        before.primaryKeyName="samples_pkey";
+        auto after=before;
+        after.columns[0].primaryKey=0;
+        QCOMPARE(tableChangeSql(profile,before,after),
+            QStringList{"ALTER TABLE \"series\".\"samples\" DROP CONSTRAINT \"samples_pkey\" RESTRICT"});
+        after.columns[1].primaryKey=1;
+        after.columns[1].nullable=false;
+        QCOMPARE(tableChangeSql(profile,before,after),
+            QStringList{"ALTER TABLE \"series\".\"samples\" DROP CONSTRAINT \"samples_pkey\" RESTRICT, ADD CONSTRAINT \"samples_pkey\" PRIMARY KEY (\"new\")"});
+        after.comment="unrelated";
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,before,after),std::runtime_error);
     }
 
     void timescaleHypertableDesignAndCopyRetainNativeDimensions() {

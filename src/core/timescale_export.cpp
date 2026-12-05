@@ -47,15 +47,17 @@ struct DumpProgram {
 DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContext& task) {
     if (p.ssh.enabled || p.http.enabled || !p.ssl.serverName.isEmpty() ||
         !p.ssl.tlsVersions.isEmpty() || !p.ssl.ciphers.isEmpty() || !p.advanced.initialSql.isEmpty())
-        fail("TimescaleDB pg_dump 需要直接连接，以及客户端能够应用的连接设置。");
+        fail("原生 SQL 转储需要直接连接，以及客户端能够应用的连接设置。");
+    const bool yugabyte=p.driver==DatabaseKind::YugabyteDb;
+    const auto tool=yugabyte ? QString("ysql_dump") : QString("pg_dump");
     const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
     if (rawVersion<=0) fail("无法识别底层 PostgreSQL 版本。");
-    auto executable=QStandardPaths::findExecutable("pg_dump");
+    auto executable=QStandardPaths::findExecutable(tool);
 #ifdef Q_OS_MACOS
     const auto installed=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(rawVersion/10000);
-    if (QFileInfo(installed).isExecutable()) executable=installed;
+    if (!yugabyte && QFileInfo(installed).isExecutable()) executable=installed;
 #endif
-    if (executable.isEmpty()) fail("请安装与 PostgreSQL 服务器兼容的 pg_dump。");
+    if (executable.isEmpty()) fail("请在 PATH 中提供与服务器版本兼容的 "+tool+"。");
     auto environment=QProcessEnvironment::systemEnvironment();
     environment.remove("PGSERVICE");
     environment.remove("PGSERVICEFILE");
@@ -67,7 +69,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     environment.insert("PGPASSWORD",p.password);
     environment.insert("PGDATABASE",p.database);
     environment.insert("PGCONNECT_TIMEOUT",QString::number(p.advanced.connectTimeout));
-    environment.insert("PGAPPNAME","Navidog TimescaleDB export");
+    environment.insert("PGAPPNAME","Navidog SQL export");
     environment.insert("PGSSLMODE",!p.tls?"disable":p.ssl.verification==SslVerification::Identity?
         "verify-full":p.ssl.verification==SslVerification::CertificateAuthority?"verify-ca":"require");
     for (const auto& [key,value] : QVector<QPair<QString,QString>>{{"PGSSLROOTCERT",p.ssl.caFile},
@@ -107,7 +109,7 @@ void run(const DumpProgram& program,const QStringList& arguments,const TaskConte
     }
     drain();
     if (process.exitStatus()!=QProcess::NormalExit || process.exitCode()!=0)
-        fail("pg_dump 执行失败。\n" + QString::fromUtf8(diagnostic));
+        fail(QFileInfo(program.executable).fileName()+" 执行失败。\n"+QString::fromUtf8(diagnostic));
 }
 
 void writeHypertableData(Database& db,const CatalogNode& node,const TaskContext& task,const Write& write) {
@@ -256,6 +258,56 @@ void scopedDump(Database& db,const DumpProgram& program,const CatalogNode& scope
     read(db,"ROLLBACK",task);
     active=false;
 }
+}
+
+QStringList ysqlDumpArguments(const CatalogNode& scope,bool withData) {
+    const auto driver=DatabaseKind::YugabyteDb;
+    if (isSystemCatalogNode(driver,scope)) fail("请选择 YugabyteDB 用户对象。");
+    QStringList options;
+    if (scope.kind=="schema" && !scope.schema.isEmpty())
+        options << "--strict-names" << "--schema" << quoteIdentifier(scope.schema,driver);
+    else if (scope.kind=="table")
+        options << "--strict-names" << "--table" << name(scope);
+    else if (scope.kind=="database")
+        options << "--create";
+    else fail("请选择数据库、Schema 或表。");
+    if (!withData) options << "--schema-only";
+    return options;
+}
+
+QString exportYugabyteSql(const ConnectionProfile& profile,const CatalogNode& scope,const QString& destination,
+                          const TaskContext& task,bool withData) {
+    try {
+        if (profile.driver!=DatabaseKind::YugabyteDb || destination.isEmpty() || QFileInfo::exists(destination))
+            fail("请选择 YugabyteDB 用户对象及尚未存在的输出文件。");
+        const auto args=ysqlDumpArguments(scope,withData);
+        if (profile.ssh.enabled || profile.http.enabled || !profile.advanced.initialSql.isEmpty())
+            fail("ysql_dump 使用原生直连配置。");
+        auto target=scopeDatabase(profile,scope);
+        auto db=connectDatabase(target);
+        const auto program=dumpProgram(*db,target,task);
+        db.reset();
+        QTemporaryFile file(QFileInfo(destination).absolutePath()+"/.navidog-ysql-XXXXXX");
+        if (!file.open()) fail(file.errorString());
+        file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+        const Write write=[&](const QByteArray& data) {
+            if (task.cancel->load()) fail("转储已停止。");
+            if (file.pos()+data.size()>maxOutput) fail("导出超过 256 MiB，请按 Schema 分批处理。");
+            if (file.write(data)!=data.size()) fail(file.errorString());
+            if (task.report) task.report({file.pos(),0,TaskUnit::Bytes,"正在读取 YSQL 转储"});
+        };
+        write("-- Navidog YSQL logical export. Create referenced tablespaces before restoring.\n"
+              "-- Restore through the matching ysqlsh client with ON_ERROR_STOP enabled.\n\n");
+        run(program,args,task,write);
+        if (!file.flush()) fail(file.errorString());
+        file.close();
+        if (task.cancel->load()) fail("转储已停止。");
+        if (!file.rename(destination)) fail(file.errorString());
+        file.setAutoRemove(false);
+        return {};
+    } catch (const std::exception& error) {
+        return QString::fromUtf8(error.what());
+    }
 }
 
 QString exportTimescaleSql(const ConnectionProfile& profile,const CatalogNode& scope,const QString& destination,

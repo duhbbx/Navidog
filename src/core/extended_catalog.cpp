@@ -350,9 +350,9 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         add("tables", "表");
         add("views", "视图");
         if(supportsCrossDatabaseTriggers(kind))add("triggers","触发器");
-        if (kind == DatabaseKind::ClickHouse || kind == DatabaseKind::CockroachDb)
+        if (kind == DatabaseKind::ClickHouse || isDistributedPostgres(kind))
             add("materializedViews", "物化视图");
-        if (kind==DatabaseKind::CockroachDb) {
+        if (isDistributedPostgres(kind)) {
             add("functions","函数");
             add("procedures","存储过程");
         }
@@ -371,6 +371,17 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             auto& view = result.nodes.last();
             view.key = uuid == "00000000-0000-0000-0000-000000000000" ? QString{} : uuid;
             view.tableProperties["scheduledRefresh"] = scheduled;
+        }
+    } else if (kind==DatabaseKind::YugabyteDb && node=="materializedViews") {
+        const auto schema=literal(parent.schema,kind);
+        const auto values=rows("SELECT v.matviewname,c.oid::text,obj_description(c.oid,'pg_class') "
+            "FROM pg_catalog.pg_matviews v JOIN pg_catalog.pg_namespace n ON n.nspname=v.schemaname "
+            "JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=v.matviewname "
+            "WHERE v.schemaname="+schema+" ORDER BY v.matviewname");
+        for (const auto& row:values) {
+            const auto before=result.nodes.size();
+            add("materializedView",row.value(0).toString(),{},true,row.value(2).toString());
+            if (result.nodes.size()>before) result.nodes.last().key=row.value(1).toString();
         }
     } else if (kind==DatabaseKind::CockroachDb &&
                (node=="tables" || node=="views" || node=="materializedViews")) {

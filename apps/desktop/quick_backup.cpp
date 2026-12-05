@@ -263,7 +263,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema", withData)) return;
     const bool cql = navidog::isCqlFamily(target->driver);
     if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
-        target->driver == DatabaseKind::CockroachDb ||
+        target->driver == DatabaseKind::CockroachDb || target->driver==DatabaseKind::YugabyteDb ||
         target->driver == DatabaseKind::Oracle ||
         target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird ||
         target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::Dameng ||
@@ -283,6 +283,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::Dolt ? (withData ? "Dolt 数据库结构和数据" : "Dolt 数据库结构")
             : target->driver == DatabaseKind::TimescaleDb ? (withData ? "TimescaleDB 结构和数据" : "TimescaleDB 结构")
             : target->driver == DatabaseKind::CockroachDb ? (withData ? "CockroachDB 结构和数据" : "CockroachDB 结构")
+            : target->driver == DatabaseKind::YugabyteDb ? (withData ? "YSQL 结构和数据" : "YSQL 结构")
             : (withData ? "SQL Server 结构和数据" : "SQL Server 结构");
         const QString title = "导出 " + subject;
         const auto destination = navidog::ui::chooseExportFile(this, title,
@@ -290,6 +291,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             subject, cql ? "CQL 文件 (*.cql)" : "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
         if (!destination.isEmpty())
             startBackupOperation([profile = *target, node, destination, withData](const navidog::TaskContext& task) {
+                if (profile.driver == DatabaseKind::YugabyteDb)
+                    return navidog::exportYugabyteSql(profile,node,destination,task,withData);
                 if (profile.driver == DatabaseKind::CockroachDb)
                     return navidog::exportCockroachSchemaSql(profile,node,destination,task,withData);
                 if (profile.driver == DatabaseKind::TimescaleDb)

@@ -78,7 +78,7 @@ constexpr bool usesUpstreamPostgres(DatabaseKind kind) {
     return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb;
 }
 constexpr bool usesTypedPgwireValues(DatabaseKind kind) {
-    return usesUpstreamPostgres(kind) || kind == DatabaseKind::CockroachDb;
+    return usesUpstreamPostgres(kind) || isDistributedPostgres(kind);
 }
 constexpr bool usesNativePostgres(DatabaseKind kind) {
     return usesUpstreamPostgres(kind) || kind == DatabaseKind::PolarDbPostgres || isDistributedPostgres(kind);

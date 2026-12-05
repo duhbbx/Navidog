@@ -379,8 +379,36 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if (candidate!=before.columns[i]) fail("请先单独保存 CockroachDB 显式主键的移除。");
         }
     }
-    if (k==K::YugabyteDb && keyChanged && !primary(before).isEmpty())
-        fail("YugabyteDB 更换现有主键会重建表及其存储布局，请使用 SQL 操作");
+    const bool ysqlKeyChange=k==K::YugabyteDb && keyChanged;
+    if (ysqlKeyChange) {
+        if (before.node.tableProperties.value("partitionedTable").toBool())
+            fail("分区表的主键请按分区规则管理。");
+        if (before.columns.size()!=after.columns.size() || before.objects!=after.objects ||
+            before.comment!=after.comment || before.tablespace!=after.tablespace)
+            fail("请单独保存 YugabyteDB 主键变更。");
+        QStringList changes, keys;
+        QSet<QString> afterNames;
+        for (int i=0;i<before.columns.size();++i) {
+            auto candidate=after.columns[i];
+            candidate.primaryKey=before.columns[i].primaryKey;
+            if (after.columns[i].primaryKey) candidate.nullable=before.columns[i].nullable;
+            if (candidate!=before.columns[i])
+                fail("请先单独保存主键之外的字段变更。");
+            afterNames.insert(candidate.name);
+        }
+        for (const auto& column:requestedPrimary) {
+            if (!afterNames.contains(column)) fail("新主键字段必须已经存在。");
+            keys << quoteIdentifier(column,k);
+        }
+        if (!existingPrimary.isEmpty()) {
+            if (before.primaryKeyName.isEmpty()) fail("请重新读取主键名称。");
+            changes << "DROP CONSTRAINT "+quoteIdentifier(before.primaryKeyName,k)+" RESTRICT";
+        }
+        if (!keys.isEmpty())
+            changes << "ADD "+(before.primaryKeyName.isEmpty() ? QString{} :
+                "CONSTRAINT "+quoteIdentifier(before.primaryKeyName,k)+" ")+"PRIMARY KEY ("+keys.join(", ")+")";
+        return {"ALTER TABLE "+table+' '+changes.join(", ")};
+    }
     const bool tiDbReplacePrimary = k==K::TiDB && keyChanged &&
         !existingPrimary.isEmpty() && !requestedPrimary.isEmpty();
     QStringList tiDbPrimaryGuards;
@@ -679,6 +707,12 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (p.driver == K::OceanBase ? !mysqlVersion || !mysqlVersion->couldMeet(4,0)
                                        : QVersionNumber::fromString(version).majorVersion() < 4)
                 fail("在已有表上新增、替换或删除主键需要 OceanBase 4.0 或更高版本。");
+        }
+        if (p.driver==K::YugabyteDb && before.exists && !primary(before).isEmpty() &&
+            !primary(after).isEmpty() && primary(before)!=primary(after,true)) {
+            const auto supported=checked(*db,"SELECT current_setting('yb_enable_alter_table_rewrite',true)",cancel);
+            if (supported.rows.value(0).value(0).toString()!="on")
+                fail("替换现有主键需要启用 YugabyteDB 的原生表重写。可单独添加或删除显式主键。");
         }
         if (usesSchemaOnlyJdbc(p.driver) || p.driver == K::DuckDb)
             applyQuerySchema(*db, p, after.node.schema, cancel);

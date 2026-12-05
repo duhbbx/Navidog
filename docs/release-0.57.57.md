@@ -1,0 +1,9 @@
+# Navidog 0.57.57
+
+- YugabyteDB YSQL exposes the database console, table operations, materialized views, and overloaded routines through the native object directory.
+- Database, schema, and table SQL exports use the installed `ysql_dump` client with exact schema and table filters. Select data or definition-only export. Cluster settings and dependent objects outside the selected scope can be backed up through YugabyteDB's platform tools. Direct or TLS connections are supported by this export action.
+- Inspect tablet and key layout on persistent tables. Copy ordinary tables within a schema with placement, constraints, and optional data. Native identity columns and copies of owned serial columns use independent sequences. Use a native dump for partitioned tables, row-level policies, and specialized colocation groups.
+- Edit explicit primary keys with YSQL's native table rewrite. Changing the key and applying unrelated DDL are separate saves. Replacing an existing key requires the server's table rewrite support.
+- Inspect, create, refresh, and drop materialized views. Definition replacement prepares a new view, recreates its indexes and permissions, and checks dependencies and identity before swapping names. Shared colocation groups and definitions with unsupported dependencies remain inspectable.
+- Create and manage tablespaces using live replica and read replica placement. The catalog reflects placement changes before the cluster's load balancer finishes moving replicas. Database defaults apply to newly created objects.
+- Invoke routines by catalog signature, verify routine and trigger definitions, and use the debugger when a compatible server exposes the debugger extension. Result-grid writes use source-column provenance and recheck the original row in a serializable transaction.

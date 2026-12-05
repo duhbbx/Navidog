@@ -237,7 +237,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || k==K::CockroachDb || usesOracleSql(k) ||
+    return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || isDistributedPostgres(k) || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
 }

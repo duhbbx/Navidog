@@ -123,8 +123,9 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     const bool byName = family == Family::OceanBaseMySql && node.kind == "tablespaces";
     const bool moveDatabase = action == Action::SetDatabaseDefault && node.kind == "database";
     const bool oceanBaseDefault = moveDatabase && family == Family::OceanBaseMySql;
+    const bool yugabyteDefault = moveDatabase && family==Family::Yugabyte;
     const bool moveIndex = action == Action::MoveIndex;
-    const auto title = oceanBaseDefault ? QString("设置数据库默认表空间") :
+    const auto title = oceanBaseDefault || yugabyteDefault ? QString("设置数据库默认表空间") :
         moveDatabase ? QString("迁移数据库表空间") : navidog::tablespaceActionName(action);
     const auto targetName = moveDatabase ? node.database : moveIndex ? node.name : node.object;
     const auto context = targetName.isEmpty() ? target->name : target->name + " / " + targetName;
@@ -173,7 +174,8 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         bigfile->setObjectName("tablespaceBigfile");
         fields->addRow("大文件模式", bigfile);
     }
-    auto* location = (create && family != Family::Db2 && family != Family::OceanBaseOracle && family != Family::OceanBaseMySql) || action == Action::AddFile
+    auto* location = (create && family != Family::Db2 && family != Family::OceanBaseOracle &&
+        family != Family::OceanBaseMySql && family!=Family::Yugabyte) || action == Action::AddFile
         ? input(family == Family::PostgreSql ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
     auto* newFilePath = renameFile ? input("新服务器路径", "tablespaceNewFilePath") : nullptr;
     if (location && family == Family::Oracle) location->setPlaceholderText("可由 Oracle 管理");
@@ -276,6 +278,20 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         comment->setMaximumHeight(105);
         fields->addRow("注释", comment);
     }
+    const auto placementField=[&](bool readReplica) -> ui::MultiLineInput* {
+        const auto edit=readReplica ? Action::SetReadReplicaPlacement : Action::SetReplicaPlacement;
+        if (family!=Family::Yugabyte || (!create && action!=edit)) return nullptr;
+        auto* input=new ui::MultiLineInput(form);
+        const auto key=readReplica ? "readReplicaPlacement" : "replicaPlacement";
+        input->setObjectName(readReplica ? "tablespaceReadReplicaPlacement" : "tablespaceReplicaPlacement");
+        input->setPlainText(node.tableProperties.value(key).toString());
+        input->setMaximumHeight(110);
+        input->setPlaceholderText(create ? "可选 JSON" : "留空恢复默认");
+        fields->addRow(readReplica ? "只读副本放置" : "主副本放置",input);
+        return input;
+    };
+    auto* placement=placementField(false);
+    auto* readPlacement=placementField(true);
     auto* confirmation = drop ? input(dropFile ? "确认文件路径" : "确认名称", "confirmNamespaceDrop") : nullptr;
     if (confirmation)
         confirmation->setPlaceholderText(dropFile ? "输入完整服务器文件路径" : "输入完整表空间名称");
@@ -307,6 +323,8 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         request.fileLimit = fileLimit ? fileLimit->value() : 0;
         request.owner = owner ? owner->text().trimmed() : QString{};
         request.comment = comment ? comment->toPlainText() : QString{};
+        request.replicaPlacement = placement ? placement->toPlainText() : QString{};
+        request.readReplicaPlacement = readPlacement ? readPlacement->toPlainText() : QString{};
         request.encryption = encryption ? encryption->currentData().toString() : QString{};
         request.confirmation = confirmation ? confirmation->text() : QString{};
         request.enableSetting = logging && logging->isChecked();
@@ -348,7 +366,10 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
                 growthChanged = qint64(request.sizeMiB) * 1048576 != fileInfo.value("sizeBytes").toLongLong();
             }
         }
-        hint->setText(operationHint(family, target->driver, action, request.temporary, request.relative));
+        hint->setText(yugabyteDefault ? QString("为后续 YSQL 会话设置默认放置，已有对象保留当前放置。") :
+            family==Family::Yugabyte && (placement || readPlacement || moveIndex) ?
+            QString("副本放置变更由服务器在后台执行。") :
+            operationHint(family, target->driver, action, request.temporary, request.relative));
         hint->setVisible(!hint->text().isEmpty());
         try {
             preview->setPlainText(navidog::tablespaceSql(*target, node, request) + ";");
@@ -372,6 +393,8 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     if (destination) connect(destination, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (encryption) connect(encryption, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (comment) connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
+    if (placement) connect(placement,&QPlainTextEdit::textChanged,&dialog,rebuild);
+    if (readPlacement) connect(readPlacement,&QPlainTextEdit::textChanged,&dialog,rebuild);
     if (relative) connect(relative, &QCheckBox::toggled, &dialog, rebuild);
     if (size) connect(size, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
     if (fileLimit) connect(fileLimit, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);
@@ -406,7 +429,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
                 for (int i = 0; i < tabs_->count(); ++i)
                     if (auto* pane = qobject_cast<DataPane*>(tabs_->widget(i)); pane && pane->profileId == id)
                         pane->preventEditingAfterSchemaChange();
-            status_->setText(title + "完成");
+            status_->setText(result.diagnostics.isEmpty() ? title+"完成" : result.diagnostics);
             dialog.accept();
             return;
         }

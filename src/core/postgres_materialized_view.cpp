@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
+#include <QUuid>
 #include <algorithm>
 
 namespace navidog {
@@ -94,11 +95,164 @@ QStringList attributes(const SourceDefinition& definition) {
     if (!cluster.isEmpty()) clauses << "ALTER MATERIALIZED VIEW " + name + " CLUSTER ON " + ident(cluster);
     return clauses;
 }
+
+QString ysqlCloneIndex(QString definition,const CatalogNode& target,const QString& indexName) {
+    auto bytes=definition.toUtf8();
+    const auto parsed=sql::lex(std::string_view(bytes.constData(),bytes.size()),sql::Dialect::PostgreSQL);
+    if (!parsed.diagnostics.empty()) fail("无法解析索引定义。");
+    const auto& tokens=parsed.tokens;
+    const auto token=[&](std::size_t i){return bytes.mid(tokens.at(i).begin,tokens.at(i).end-tokens.at(i).begin);};
+    std::size_t index=1;
+    if (tokens.size()>1 && token(index).toUpper()=="UNIQUE") ++index;
+    if (tokens.size()<index+5 || token(0).toUpper()!="CREATE" || token(index).toUpper()!="INDEX")
+        fail("无法确认物化视图的索引定义。");
+    auto indexStart=++index;
+    if (token(indexStart).toUpper()=="NONCONCURRENTLY" || token(indexStart).toUpper()=="CONCURRENTLY")
+        ++indexStart;
+    auto on=indexStart+1;
+    if (on+2<tokens.size() && token(on)==".") on+=2;
+    if (on+2>=tokens.size() || token(on).toUpper()!="ON") fail("索引定义未指定表。");
+    auto relation=on+1;
+    if (token(relation).toUpper()=="ONLY") ++relation;
+    if (relation>=tokens.size()) fail("未找到索引所属视图。");
+    auto end=relation;
+    while (end+2<tokens.size() && token(end+1)==".") end+=2;
+    bytes.replace(tokens[relation].begin,tokens[end].end-tokens[relation].begin,objectName(target).toUtf8());
+    bytes.replace(tokens[indexStart].begin,tokens[on-1].end-tokens[indexStart].begin,ident(indexName).toUtf8());
+    return QString::fromUtf8(bytes);
+}
+
+QString materializedId(Database& db,const CatalogNode& node,const Cancellation& cancel) {
+    const auto data=read(db,"SELECT c.oid::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
+        "ON n.oid=c.relnamespace WHERE c.relkind='m' AND n.nspname=$1 AND c.relname=$2",
+        cancel,{node.schema,node.object});
+    if (data.rows.isEmpty()) return {};
+    const auto id=data.rows.front().value(0).toString();
+    if (data.rows.size()!=1 || !id.toUInt()) fail("无法唯一确认物化视图。");
+    return id;
+}
+
+SourceDesignResult replaceYsqlMaterializedView(Database& db,const ConnectionProfile& profile,
+                                              const SourceDefinition& before,const QString& statement,
+                                              const Cancellation& cancel) {
+    SourceDesignResult result;
+    result.definition=before;
+    const auto old=before.node;
+    const auto owner=before.creationContext.value("pgMatOwner").toString();
+    const auto suffix=QUuid::createUuid().toString(QUuid::Id128).left(14);
+    auto staged=old,backup=old;
+    staged.object=staged.name="navidog_yb_new_"+suffix;
+    backup.object=backup.name="navidog_yb_old_"+suffix;
+    staged.key.clear();
+    backup.key.clear();
+    const auto rename=[&](const CatalogNode& from,const CatalogNode& to,const Cancellation& token) {
+        read(db,"ALTER MATERIALIZED VIEW "+objectName(from)+" RENAME TO "+ident(to.object),token);
+    };
+    QString newId;
+    QVector<QPair<QString,QString>> indexNames;
+    try {
+        if (before.creationContext.value("readOnlyDefinition").toBool() || isSystemCatalogNode(profile.driver,old))
+            fail("当前物化视图的列、角色或放置设置需要专用 SQL 管理。");
+        const auto checkFresh=[&] {
+            const auto fresh=readPostgresMaterializedView(db,profile,old,cancel);
+            if (fresh.sql!=before.sql || fresh.creationContext!=before.creationContext)
+                fail("YSQL 物化视图定义或权限已变化，请重新读取。");
+            const auto dependencies=read(db,"SELECT 1 FROM pg_catalog.pg_depend d "
+                "LEFT JOIN pg_catalog.pg_rewrite r ON d.classid='pg_catalog.pg_rewrite'::regclass AND r.oid=d.objid "
+                "WHERE d.refclassid='pg_catalog.pg_class'::regclass AND d.refobjid=$1::oid "
+                "AND d.deptype='n' AND (r.ev_class IS NULL OR r.ev_class<>$1::oid) LIMIT 1",cancel,{old.key},1);
+            if (!dependencies.rows.isEmpty()) fail("有对象依赖这张物化视图，无法直接替换。");
+        };
+        checkFresh();
+        const auto path=read(db,"SELECT COALESCE(pg_catalog.string_agg(pg_catalog.quote_ident(s),',' ORDER BY ord),'') "
+            "FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS p(s,ord)",cancel)
+            .rows.value(0).value(0).toString();
+        read(db,"SET ROLE "+ident(owner),cancel);
+        read(db,"SELECT pg_catalog.set_config('search_path',$1,false)",cancel,{path});
+        read(db,rewriteSourceTarget(statement,profile,staged),cancel);
+        newId=materializedId(db,staged,cancel);
+        if (newId.isEmpty()) fail("未能确认新物化视图。");
+        const auto created=readPostgresMaterializedView(db,profile,staged,cancel);
+        const auto desired=before.creationContext.value("pgMatAcl").toArray();
+        auto stagedBefore=before;
+        stagedBefore.node=staged;
+        const auto stageGrants=grants(stagedBefore);
+        const auto qualified=objectName(staged);
+        for (const auto& entry:created.creationContext.value("pgMatAcl").toArray()) {
+            const auto permission=entry.toObject();
+            if (!stageGrants.contains(grant(qualified,permission)))
+                read(db,"REVOKE "+privilege(permission)+" ON TABLE "+qualified+" FROM "+grantee(permission),cancel);
+        }
+        for (const auto& entry:desired) read(db,grant(qualified,entry.toObject()),cancel);
+        for (const auto& ddl:attributes(stagedBefore)) read(db,ddl,cancel);
+        for (const auto& item:before.creationContext.value("pgMatIndexes").toArray()) {
+            const auto index=item.toObject();
+            const auto temporary="navidog_yb_ix_"+suffix+'_'+QString::number(indexNames.size()+1);
+            read(db,ysqlCloneIndex(index.value("definition").toString(),staged,temporary),cancel);
+            const auto indexPath=ident(staged.schema)+'.'+ident(temporary);
+            auto info=read(db,"SELECT s.spcname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "JOIN pg_database d ON d.datname=current_database() "
+                "JOIN pg_tablespace s ON s.oid=COALESCE(NULLIF(c.reltablespace,0),d.dattablespace) "
+                "WHERE n.nspname=$1 AND c.relname=$2",cancel,{old.schema,temporary},1);
+            if (info.rows.size()!=1) fail("未能读取新索引的表空间。");
+            if (info.rows.front().value(0).toString()!=index.value("space").toString())
+                read(db,"ALTER INDEX "+indexPath+" SET TABLESPACE "+ident(index.value("space").toString()),cancel);
+            if (index.contains("comment"))
+                read(db,"COMMENT ON INDEX "+indexPath+" IS "+literal(index.value("comment").toString()),cancel);
+            indexNames << qMakePair(temporary,index.value("name").toString());
+        }
+        const auto verified=readPostgresMaterializedView(db,profile,staged,cancel);
+        if (verified.node.key!=newId || grants(verified)!=stageGrants || verified.creationContext.value("pgMatOwner").toString()!=owner)
+            fail("新物化视图的所有者或授权无法确认。");
+        checkFresh();
+        if (!materializedId(db,backup,cancel).isEmpty()) fail("恢复对象名称已存在。");
+        rename(old,backup,cancel);
+        rename(staged,old,cancel);
+        auto current=old;
+        current.key=newId;
+        result.definition=readPostgresMaterializedView(db,profile,current,cancel);
+        result.applied=true;
+        try {
+            if (materializedId(db,backup,cancel)!=old.key) fail("旧视图身份变化。");
+            read(db,"DROP MATERIALIZED VIEW "+objectName(backup)+" RESTRICT",cancel);
+            for (const auto& [temporary,index]:indexNames)
+                read(db,"ALTER INDEX "+ident(old.schema)+'.'+ident(temporary)+" RENAME TO "+ident(index),cancel);
+            result.definition=readPostgresMaterializedView(db,profile,current,cancel);
+        } catch (const std::exception& error) {
+            result.warning="物化视图已切换，请核对旧视图或临时索引。\n"+QString::fromUtf8(error.what());
+        }
+    } catch (const std::exception& error) {
+        result.cancelled=cancel->load();
+        result.error=QString::fromUtf8(error.what());
+        const auto recovery=cancellation();
+        try {
+            const auto visible=materializedId(db,old,recovery);
+            if (materializedId(db,backup,recovery)==old.key) {
+                if (!newId.isEmpty() && visible==newId) rename(old,staged,recovery);
+                if (materializedId(db,old,recovery).isEmpty()) {
+                    rename(backup,old,recovery);
+                    result.restored=true;
+                }
+            }
+            const auto pending=materializedId(db,staged,recovery);
+            if (materializedId(db,old,recovery)!=old.key || (newId.isEmpty() && !pending.isEmpty()))
+                fail("有待核对的物化视图。");
+            if (!newId.isEmpty() && pending==newId)
+                read(db,"DROP MATERIALIZED VIEW "+objectName(staged)+" RESTRICT",recovery);
+        } catch (const std::exception&) {
+            result.partial=true;
+            result.warning="请核对恢复对象 "+objectName(backup)+" 和 "+objectName(staged)+"。";
+        }
+    }
+    return result;
+}
 }
 
 SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProfile& profile,
                                               const CatalogNode& node, const Cancellation& cancel) {
-    if (!usesUpstreamPostgres(profile.driver) || node.kind != "materializedView") fail("请选择 PostgreSQL 物化视图。");
+    const bool yugabyte=profile.driver==DatabaseKind::YugabyteDb;
+    if ((!usesUpstreamPostgres(profile.driver) && !yugabyte) || node.kind != "materializedView")
+        fail("请选择 PostgreSQL 兼容的物化视图。");
     const auto identity = read(db, "SELECT pg_catalog.current_database(),n.nspname,c.relname,c.oid::text,"
         "pg_catalog.pg_get_viewdef(c.oid,false),pg_catalog.pg_get_userbyid(c.relowner),c.relispopulated,"
         "COALESCE(am.amname,''),COALESCE(s.spcname,''),pg_catalog.obj_description(c.oid,'pg_class'),"
@@ -167,10 +321,24 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
         "ORDER BY 1",cancel,{id},128);
     for (const auto& opt : storage.rows)
         options << optionName(opt.value(0).toString()) + " = " + literal(opt.value(1).toString());
+    auto spaceClause=" TABLESPACE "+ident(tablespace);
+    if (yugabyte) {
+        const auto layout=read(db,"SELECT is_colocated,pg_catalog.yb_is_database_colocated(false) "
+            "FROM pg_catalog.yb_table_properties($1::oid)",cancel,{id});
+        if (layout.rows.size()!=1) fail("未能确认 YSQL 物化视图的放置方式。");
+        const bool colocated=truth(layout.rows.front().value(0));
+        const bool databaseColocated=truth(layout.rows.front().value(1));
+        // A colocated relation may share a tablegroup and require a distinct colocation ID.
+        protectedView|=colocated;
+        if (databaseColocated && std::none_of(storage.rows.cbegin(),storage.rows.cend(),[](const auto& opt) {
+                return opt.value(0).toString().compare("colocation",Qt::CaseInsensitive)==0;
+            })) options << (colocated ? "COLOCATION = true" : "COLOCATION = false");
+        if (colocated && tablespace=="pg_default") spaceClause.clear();
+    }
     result.sql = "CREATE MATERIALIZED VIEW " + objectName(node) + " (" + names.join(", ") + ")" +
-        (method.isEmpty() ? QString{} : " USING " + ident(method)) +
+        (method.isEmpty() || yugabyte ? QString{} : " USING " + ident(method)) +
         (options.isEmpty() ? QString{} : " WITH (" + options.join(", ") + ")") +
-        " TABLESPACE " + ident(tablespace) + " AS\n" + query + (populated ? "\nWITH DATA;" : "\nWITH NO DATA;");
+        spaceClause+" AS\n"+query+(populated ? "\nWITH DATA;" : "\nWITH NO DATA;");
 
     const auto indexRows = read(db,"SELECT i.relname,pg_catalog.pg_get_indexdef(i.oid),x.indisvalid,"
         "x.indisready,x.indisclustered,pg_catalog.obj_description(i.oid,'pg_class'),"
@@ -193,6 +361,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
         protectedView |= !truth(index.value(2)) || !truth(index.value(3)) || truth(index.value(6));
     }
     context["pgMatIndexes"] = indexEntries;
+    if (yugabyte) protectedView|=context.contains("pgMatClusterIndex");
 
     const auto acl = read(db,"SELECT a.grantee::text,CASE WHEN a.grantee=0 THEN '' ELSE pg_catalog.pg_get_userbyid(a.grantee) END,"
         "a.privilege_type,a.is_grantable,a.grantor::text FROM pg_catalog.pg_class c "
@@ -232,6 +401,8 @@ QString postgresMaterializedViewScript(const SourceDefinition& definition) {
 SourceDesignResult replacePostgresMaterializedView(Database& db, const ConnectionProfile& profile,
                                                    const SourceDefinition& before, const CatalogNode& node,
                                                    const QString& statement, const Cancellation& cancel) {
+    if (profile.driver==DatabaseKind::YugabyteDb)
+        return replaceYsqlMaterializedView(db,profile,before,statement,cancel);
     SourceDesignResult result;
     result.definition = before;
     bool transaction = false, committing = false;

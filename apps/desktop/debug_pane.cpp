@@ -682,7 +682,7 @@ void DebugPane::start() {
     const bool yashan = capabilities_.backend == navidog::DebugBackend::YashanDb;
     const bool jdbc = dameng || yashan;
     if (!capabilities_.context) mode->removeItem(1);
-    const bool postgres = navidog::usesUpstreamPostgres(profile_.driver) &&
+    const bool postgres = (navidog::usesUpstreamPostgres(profile_.driver) || profile_.driver==navidog::DatabaseKind::YugabyteDb) &&
         definition_.creationContext.contains("pgCallOverloaded");
     for (int index = 0; index < definition_.parameters.size(); ++index) {
         const auto& p = definition_.parameters[index];

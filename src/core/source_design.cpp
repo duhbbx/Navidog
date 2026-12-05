@@ -195,7 +195,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
-        kind==K::TimescaleDb || kind==K::CockroachDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb;
+        kind==K::TimescaleDb || isDistributedPostgres(kind) || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -430,7 +430,7 @@ if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && suppor
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
     if (original.driver==K::CockroachDb && node.kind=="materializedView")
         return readCockroachMaterializedView(db,original,node,cancel);
-    if (usesUpstreamPostgres(original.driver) && node.kind=="materializedView") {
+    if ((usesUpstreamPostgres(original.driver) || original.driver==K::YugabyteDb) && node.kind=="materializedView") {
         if (original.driver==K::TimescaleDb) {
             if (auto aggregate=readTimescaleContinuousAggregate(db,node,cancel)) return *aggregate;
             if (node.tableProperties.value("timescaleContinuous").toBool())
@@ -677,7 +677,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
         const bool cockroachView = node.kind == "materializedView" && p.driver==K::CockroachDb;
-        const bool postgresMaterializedView = node.kind == "materializedView" && usesUpstreamPostgres(p.driver);
+        const bool postgresMaterializedView = node.kind == "materializedView" && (usesUpstreamPostgres(p.driver) || p.driver==K::YugabyteDb);
         const bool clickHouseMaterializedView = node.kind == "materializedView" && p.driver == K::ClickHouse;
         const bool heatWaveView = node.kind == "materializedView" && usesStandardMySqlDialect(p.driver);
         const bool oceanBaseView = node.kind == "materializedView" && p.driver == K::OceanBase;
@@ -719,9 +719,9 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (!node.database.isEmpty()) connection.database = node.database;
             connection.advanced.initialSql.clear();
         }
-        if ((postgresMaterializedView || p.driver==K::CockroachDb) && !node.database.isEmpty())
+        if ((postgresMaterializedView || isDistributedPostgres(p.driver)) && !node.database.isEmpty())
             connection.database = node.database;
-        if (p.driver==K::CockroachDb) {
+        if (isDistributedPostgres(p.driver)) {
             if (isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象。");
             connection.advanced.initialSql.clear();
         }

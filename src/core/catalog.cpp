@@ -944,7 +944,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if(usesPostgresCompatibleSql(p.driver) && !usesNativePostgres(p.driver))
       return "SELECT pg_get_viewdef("+sqlLiteral(qualified(p,n),p)+"::regclass, true) AS definition";
   }
-  if (p.driver == DatabaseKind::OpenGauss && n.kind == "materializedView")
+  if ((p.driver == DatabaseKind::OpenGauss || p.driver==DatabaseKind::YugabyteDb) && n.kind == "materializedView")
     return "SELECT pg_catalog.pg_get_viewdef(c.oid, true) FROM pg_catalog.pg_class c "
            "JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE c.relkind='m' AND s.nspname=" +
            sqlLiteral(n.schema, p) + " AND c.relname=" + sqlLiteral(n.object, p);
@@ -1188,9 +1188,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
     return out;
   }
-  const bool cockroachRoutine=p.driver==DatabaseKind::CockroachDb &&
+  const bool distributedRoutine=isDistributedPostgres(p.driver) &&
       (isRoutineObject(n.kind) || n.kind=="functions" || n.kind=="procedures" || n.kind=="parameters");
-  if ((usesExtendedCatalog(p.driver) && !cockroachRoutine) || isMongoFamily(p.driver) ||
+  if ((usesExtendedCatalog(p.driver) && !distributedRoutine) || isMongoFamily(p.driver) ||
       (p.driver == DatabaseKind::OpenGauss && n.kind == "constraints"))
     return loadExtendedCatalog(db,p,n,cancel);
   if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)

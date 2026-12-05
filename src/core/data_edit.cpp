@@ -1229,7 +1229,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         auto connection = p;
         const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
         const bool postgresCached = usesUpstreamPostgres(p.driver) && !queryEditIdentity.isEmpty();
-        if (p.driver == K::SQLServer || p.driver == K::CockroachDb || postgresCached) {
+        if (p.driver == K::SQLServer || isDistributedPostgres(p.driver) || postgresCached) {
             if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
             connection.advanced.initialSql.clear();
         }
@@ -1285,8 +1285,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     : p.driver == K::TiDB ? "BEGIN PESSIMISTIC"
                     : p.driver == K::TdSql ? "BEGIN"
                     : isMySqlFamily(p.driver) ? "START TRANSACTION"
-                    : p.driver == K::CockroachDb ? "BEGIN ISOLATION LEVEL SERIALIZABLE"
-                    : (p.driver == K::DuckDb || isDistributedPostgres(p.driver)) ? "BEGIN"
+                    : isDistributedPostgres(p.driver) ? "BEGIN ISOLATION LEVEL SERIALIZABLE"
+                    : p.driver == K::DuckDb ? "BEGIN"
                     : "BEGIN ISOLATION LEVEL READ COMMITTED";
                 check(*db, begin, {}, cancel);
                 transaction = true;
@@ -1298,7 +1298,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (!restriction.isEmpty())
                 fail(restriction);
         }
-        if (p.driver==K::CockroachDb)
+        if (isDistributedPostgres(p.driver))
             check(*db,"SELECT 1 FROM " + table + " LIMIT 0",{},cancel);
         if (postgresCached) {
             check(*db, "SET LOCAL lock_timeout = '5s'", {}, cancel);

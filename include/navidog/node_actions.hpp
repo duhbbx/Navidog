@@ -140,7 +140,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
-        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || driver == DatabaseKind::CockroachDb || usesUpstreamPostgres(driver)) actions << A::EditSource;
+        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || isDistributedPostgres(driver) || usesUpstreamPostgres(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
         if (!materializedViewSettings(driver).isEmpty()) actions << A::EditMaterializedViewSettings;
@@ -277,7 +277,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="index") return {A::Definition,A::ObjectProperties,A::MongoDropIndex,A::Separator,A::CopyName};
         return {A::CopyName};
     }
-    if((usesExtendedCatalog(driver) && driver != DatabaseKind::CockroachDb) || driver==DatabaseKind::OpenGauss) {
+    if((usesExtendedCatalog(driver) && !isDistributedPostgres(driver)) || driver==DatabaseKind::OpenGauss) {
         const bool tableDesigner = hasExtendedTableDesigner(driver);
         if(kind=="database" || kind=="schema") {
             QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,A::Separator};
@@ -353,7 +353,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="database" && supportsDatabaseTablespaceMove(driver))a<<A::SetDatabaseTablespace;
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(supportsNamespace(driver,NamespaceKind::Schema))a<<A::NewSchema;
-        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && driver!=DatabaseKind::CockroachDb && !usesUpstreamPostgres(driver))))
+        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && !usesTypedPgwireValues(driver))))
             a<<A::DropNamespace;
         if(supportsObjectCascade(driver,kind))a<<A::DropCascade;
         a<<A::NamespaceProperties;

@@ -235,7 +235,7 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(!isSystemCatalogNode(profile.driver,node),"不能删除系统数据库。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
     }
-    if (usesUpstreamPostgres(profile.driver) && kind == NamespaceKind::Database) {
+    if ((usesUpstreamPostgres(profile.driver) || profile.driver==DatabaseKind::YugabyteDb) && kind == NamespaceKind::Database) {
         require(name != "template0" && name != "template1", "内置模板数据库不能通过此入口删除。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
     }
@@ -347,9 +347,10 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             }
             else if(profile.driver==DatabaseKind::MongoDb)administration.database=name;
             else if(usesNativePostgres(profile.driver) && (profile.database==name || profile.database.isEmpty())) {
-                const auto maintenance = profile.driver==DatabaseKind::CockroachDb ? QString("defaultdb") : QString("postgres");
+                const auto maintenance = profile.driver==DatabaseKind::CockroachDb ? QString("defaultdb") :
+                    profile.driver==DatabaseKind::YugabyteDb ? QString("yugabyte") : QString("postgres");
                 administration.database = name==maintenance ?
-                    (profile.driver==DatabaseKind::CockroachDb ? QString("postgres") : QString("template1")) : maintenance;
+                    (isDistributedPostgres(profile.driver) ? QString("postgres") : QString("template1")) : maintenance;
             } else if(isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver)) administration.database.clear();
             else if(profile.driver==DatabaseKind::ClickHouse && (profile.database==name || profile.database.isEmpty()))
                 administration.database = name=="default" ? "system" : "default";

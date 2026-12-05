@@ -3,18 +3,19 @@
 #include "navidog/object_management.hpp"
 
 namespace navidog {
-enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle, YashanDb, OceanBaseMySql, GoldenDb };
+enum class TablespaceFamily { Unsupported, PostgreSql, Yugabyte, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle, YashanDb, OceanBaseMySql, GoldenDb };
 enum class Db2TablespaceType { Regular, Large, UserTemporary };
 enum class IndexStorageKind { Index, Partition, Subpartition };
 enum class TablespaceAction {
     Create, Rename, SetOwner, SetComment, Drop, Online, Offline, ReadOnly, ReadWrite,
     AddFile, Encrypt, Decrypt, DropWithContents, ConfigureFileGrowth, SetDatabaseDefault,
     SetLogging, SetForceLogging, ResizeFile, DropFile, SetDatabaseTemporaryDefault, MoveIndex, RenameFile, SetFileLimit, Shrink,
-    SetAutoExtendSize
+    SetAutoExtendSize, SetReplicaPlacement, SetReadReplicaPlacement
 };
 struct TablespaceRequest {
     TablespaceAction action = TablespaceAction::Create;
     QString name, location, owner, comment, encryption;
+    QString replicaPlacement, readReplicaPlacement;
     int sizeMiB = 64;
     bool temporary = false, bigfile = false, relative = false;
     Db2TablespaceType db2Type = Db2TablespaceType::Regular;
@@ -48,7 +49,7 @@ struct Db2TableMoveResult {
 };
 
 constexpr bool supportsDatabaseTablespaceMove(DatabaseKind kind) {
-    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb ||
+    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb || kind == DatabaseKind::YugabyteDb ||
            kind == DatabaseKind::OceanBase;
 }
 bool supportsOceanBaseMySqlDefaultTablespace(const QString& serverVersion);

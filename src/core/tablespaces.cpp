@@ -6,6 +6,9 @@
 #include <algorithm>
 
 #include <QRegularExpression>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QSet>
 #include <QScopeGuard>
 #include <QVersionNumber>
 
@@ -33,10 +36,10 @@ QString literal(QString value, Family family) {
         fail("值不能包含空字符");
     if (family == Family::MySql && (value.contains('\\') || value.contains('\'')))
         fail("MySQL 数据文件路径请使用正斜线，且不能包含单引号");
-    if (family == Family::PostgreSql)
+    if (family == Family::PostgreSql || family==Family::Yugabyte)
         value.replace("\\", "\\\\");
     value.replace("'", "''");
-    return (family == Family::PostgreSql ? "E'" : "'") + value + "'";
+    return (family == Family::PostgreSql || family==Family::Yugabyte ? "E'" : "'") + value + "'";
 }
 
 QString damengIndexPlacement(const QString& definition, const QString& target, const ConnectionProfile& profile) {
@@ -98,7 +101,7 @@ bool reserved(const CatalogNode& node, Family family) {
     if (node.tableProperties["system"].toBool())
         return true;
     const auto name = node.object.toLower();
-    if (family == Family::PostgreSql)
+    if (family == Family::PostgreSql || family==Family::Yugabyte)
         return name.startsWith("pg_");
     if (family == Family::Oracle)
         return oracleSystemSpace(name) || node.detail == "UNDO";
@@ -140,6 +143,44 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& cancel,
     return result;
 }
 
+QString replicaPlacementJson(const QString& value,bool readReplica) {
+    if (value.trimmed().isEmpty()) return {};
+    if (value.toUtf8().size()>65536) fail("副本配置超过 64 KiB。");
+    QJsonParseError error;
+    const auto parsed=QJsonDocument::fromJson(value.toUtf8(),&error);
+    if (error.error!=QJsonParseError::NoError || !parsed.isObject())
+        fail("请输入副本配置 JSON 对象。");
+    const auto json=parsed.object();
+    const auto total=json.value("num_replicas").toInt();
+    const auto blocks=json.value("placement_blocks");
+    if (total<1 || !blocks.isArray() || blocks.toArray().isEmpty())
+        fail("请设置正整数 num_replicas 和 placement_blocks。");
+    QSet<QString> locations;
+    QSet<int> leaders;
+    qint64 minimum=0;
+    for (const auto& entry:blocks.toArray()) {
+        const auto block=entry.toObject();
+        const auto cloud=block.value("cloud").toString(),region=block.value("region").toString(),
+            zone=block.value("zone").toString();
+        const auto replicas=block.value("min_num_replicas").toInt();
+        if (cloud.isEmpty() || region.isEmpty() || zone.isEmpty() || (region=="*" && zone!="*") || replicas<1)
+            fail("每个区域块需要云、区域、可用区和正整数副本下限。");
+        const auto location=cloud+QChar(0)+region+QChar(0)+zone;
+        if (locations.contains(location)) fail("副本配置中有重复的区域块。");
+        locations.insert(location);
+        minimum+=replicas;
+        if (block.contains("leader_preference")) {
+            const auto priority=block.value("leader_preference").toInt();
+            if (readReplica || priority<1) fail("仅主副本支持正整数的 leader_preference。");
+            leaders.insert(priority);
+        }
+    }
+    if (minimum>total) fail("各区域副本下限之和不能超过总数。");
+    for (int priority=1;priority<=leaders.size();++priority)
+        if (!leaders.contains(priority)) fail("Leader 优先级应从 1 连续编号。");
+    return QString::fromUtf8(parsed.toJson(QJsonDocument::Compact));
+}
+
 struct SpaceRows {
     QVector<CatalogNode> nodes;
     bool truncated = false;
@@ -153,7 +194,21 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
     const QVector<QVariant> args = one ? QVector<QVariant>{name} : QVector<QVariant>{};
     QueryResult result;
     SpaceRows spaces;
-    if (family == Family::PostgreSql) {
+    if (family==Family::Yugabyte) {
+        result=read(db,QString("SELECT s.spcname,s.oid::text,pg_get_userbyid(s.spcowner),"
+            "(SELECT option_value FROM pg_catalog.pg_options_to_table(s.spcoptions) WHERE option_name='replica_placement'),"
+            "(SELECT option_value FROM pg_catalog.pg_options_to_table(s.spcoptions) WHERE option_name='read_replica_placement'),"
+            "shobj_description(s.oid,'pg_tablespace') FROM pg_catalog.pg_tablespace s")+
+            (one ? " WHERE s.spcname=$1" : "")+" ORDER BY s.spcname",cancel,args,limit);
+        for (const auto& row:result.rows) {
+            const auto name=row.value(0).toString();
+            auto node=item(name,row.value(1).toString(),"副本放置",{
+                {"owner",row.value(2)},{"replicaPlacement",row.value(3)},{"readReplicaPlacement",row.value(4)},
+                {"system",name.startsWith("pg_")}});
+            node.comment=row.value(5).toString();
+            spaces.nodes << node;
+        }
+    } else if (family == Family::PostgreSql) {
         const auto nameFilter = profile.driver == DatabaseKind::OpenGauss ? " WHERE spcname=?" : " WHERE spcname=$1";
         result = read(db, QString("SELECT spcname,oid::text,pg_get_userbyid(spcowner),"
             "pg_tablespace_location(oid),spcoptions::text,shobj_description(oid,'pg_tablespace') "
@@ -381,6 +436,18 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
     return spaces;
 }
 
+QVariantMap yugabyteDatabaseStorage(Database& db,const CatalogNode& node,const Cancellation& cancel) {
+    const auto data=read(db,
+        "SELECT d.oid::text,COALESCE(NULLIF((SELECT substr(v.setting,length('default_tablespace=')+1) "
+        "FROM pg_catalog.pg_db_role_setting s CROSS JOIN LATERAL unnest(s.setconfig) AS v(setting) "
+        "WHERE s.setdatabase=d.oid AND s.setrole=0 AND split_part(v.setting,'=',1)='default_tablespace'),''),"
+        "'pg_default') FROM pg_catalog.pg_database d WHERE d.datname=$1",cancel,{node.database},2);
+    if (data.rows.size()!=1 || data.truncated || data.cellTruncated || !data.rows.front().value(0).toUInt())
+        fail("无法确认 YSQL 数据库的默认表空间。");
+    const auto& row=data.rows.front();
+    return {{"databaseIdentity",row.value(0)},{"databaseDefault",row.value(1)}};
+}
+
 QVariantMap postgresDatabaseStorage(Database& db, const CatalogNode& node, const Cancellation& cancel) {
     const auto result = read(db, "SELECT d.oid::text,t.spcname FROM pg_catalog.pg_database d "
         "JOIN pg_catalog.pg_tablespace t ON t.oid=d.dattablespace WHERE d.datname=$1 AND NOT d.datistemplate",
@@ -485,7 +552,8 @@ bool supportsOceanBaseMySqlDefaultTablespace(const QString& serverVersion) {
 }
 
 ConnectionProfile databaseTablespaceAdmin(ConnectionProfile profile, const CatalogNode& node) {
-    if (profile.driver != DatabaseKind::OceanBase && (profile.database.isEmpty() || profile.database == node.database))
+    if (profile.driver != DatabaseKind::OceanBase && profile.driver!=DatabaseKind::YugabyteDb &&
+        (profile.database.isEmpty() || profile.database == node.database))
         profile.database = node.database == "postgres" ? "template1" : "postgres";
     profile.advanced.initialSql.clear();
     return profile;
@@ -529,7 +597,8 @@ CatalogObjectDetails readDatabaseTablespaceSettings(Database& db, const Connecti
             }
             details.settings = {{"databaseDefault",name},{"databaseIdentity",ddl}};
         } else {
-            details.settings = postgresDatabaseStorage(db,node,cancel);
+            details.settings = profile.driver==DatabaseKind::YugabyteDb ? yugabyteDatabaseStorage(db,node,cancel) :
+                postgresDatabaseStorage(db,node,cancel);
             details.settings["databaseTablespaces"] = postgresDatabaseStorageTargets(db,cancel);
         }
     } catch (const std::exception& error) {
@@ -545,6 +614,8 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     case DatabaseKind::TimescaleDb:
     case DatabaseKind::OpenGauss:
         return Family::PostgreSql;
+    case DatabaseKind::YugabyteDb:
+        return Family::Yugabyte;
     case DatabaseKind::Oracle:
         return Family::Oracle;
     case DatabaseKind::OceanBaseOracle:
@@ -592,12 +663,14 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
          supportsOceanBaseMySqlDefaultTablespace(profile.serverVersion)))
         return {Action::SetDatabaseDefault};
     if ((family == Family::Oracle || family == Family::OceanBaseOracle || family == Family::Dameng ||
-         family == Family::YashanDb || usesUpstreamPostgres(profile.driver)) &&
+         family == Family::YashanDb || family==Family::Yugabyte || usesUpstreamPostgres(profile.driver)) &&
         node.kind == "index" && !node.schema.isEmpty() &&
         !node.object.isEmpty() && !node.name.isEmpty() && !protectedSchema(profile.driver, node.schema))
         return {Action::MoveIndex};
     if (node.kind != "tablespace" || reserved(node, family))
         return {};
+    if (family==Family::Yugabyte)
+        return {Action::Rename,Action::SetReplicaPlacement,Action::SetReadReplicaPlacement,Action::SetOwner,Action::SetComment,Action::Drop};
     if (family == Family::PostgreSql)
         return {Action::Rename, Action::SetOwner, Action::SetComment, Action::Drop};
     if (family == Family::OceanBaseMySql)
@@ -663,6 +736,8 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
 
 QString tablespaceActionName(TablespaceAction action) {
     switch (action) {
+    case Action::SetReplicaPlacement: return "设置主副本放置";
+    case Action::SetReadReplicaPlacement: return "设置只读副本放置";
     case Action::SetAutoExtendSize: return "调整自动扩展步长";
     case Action::Create: return "新建表空间";
     case Action::Rename: return "重命名表空间";
@@ -701,7 +776,7 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             request.name == request.expectedIndexTablespace)
             fail("请选择索引段和不同的目标表空间。");
         if (protectedSchema(profile.driver, request.indexOwner)) fail("此菜单只操作用户索引。");
-        if (usesUpstreamPostgres(profile.driver)) {
+        if (usesUpstreamPostgres(profile.driver) || family==Family::Yugabyte) {
             if (request.indexStorageKind != IndexStorageKind::Index || !request.indexSegment.isEmpty() ||
                 request.expectedIndexTablespace.isEmpty() || request.name == "pg_global" || node.schema != request.indexOwner)
                 fail("请选择普通用户索引和有效的目标表空间。");
@@ -740,6 +815,11 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
         if (request.expectedDefault.isEmpty() || request.expectedDatabase.isEmpty()) fail("未能确认当前默认表空间。");
         if (request.name == request.expectedDefault) fail("此表空间已是数据库默认表空间。");
         if (request.name == "pg_global") fail("系统表空间 pg_global 不能作为数据库默认表空间。");
+        if (family==Family::Yugabyte) {
+            identifier(request.name,profile);
+            return "ALTER DATABASE "+identifier(node.database,profile)+" SET default_tablespace TO "+
+                literal(request.name,family);
+        }
         return "ALTER DATABASE " + identifier(node.database, profile) + " SET TABLESPACE " + identifier(request.name, profile);
     }
     if (family == Family::OceanBaseMySql && (node.kind == "tablespaces" || node.kind == "tablespace")) {
@@ -782,7 +862,31 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
         return (create ? "CREATE TABLESPACE " + name : alter) + " ENCRYPTION USING " + literal(encryption, family);
     }
     switch (request.action) {
+    case Action::SetReplicaPlacement:
+    case Action::SetReadReplicaPlacement: {
+        const bool readReplica=request.action==Action::SetReadReplicaPlacement;
+        const auto option=readReplica?QString("read_replica_placement"):QString("replica_placement");
+        const auto value=replicaPlacementJson(readReplica?request.readReplicaPlacement:request.replicaPlacement,readReplica);
+        const auto current=node.tableProperties.value(readReplica?"readReplicaPlacement":"replicaPlacement").toString();
+        if (value==replicaPlacementJson(current,readReplica)) fail("当前副本放置已相同。");
+        if (value.isEmpty()) {
+            if (!readReplica && !node.tableProperties.value("readReplicaPlacement").toString().isEmpty())
+                fail("请先清除只读副本放置。");
+            return alter+" RESET ("+option+")";
+        }
+        if (readReplica && node.tableProperties.value("replicaPlacement").toString().isEmpty())
+            fail("请先设置主副本放置。");
+        return alter+" SET ("+option+" = "+literal(value,family)+")";
+    }
     case Action::Create:
+        if (family==Family::Yugabyte) {
+            const auto live=replicaPlacementJson(request.replicaPlacement,false);
+            const auto readReplica=replicaPlacementJson(request.readReplicaPlacement,true);
+            if (live.isEmpty() && !readReplica.isEmpty()) fail("只读副本需要主副本放置。");
+            if (live.isEmpty()) return "CREATE TABLESPACE "+name;
+            const auto clause=readReplica.isEmpty() ? QString{} : ", read_replica_placement = "+literal(readReplica,family);
+            return "CREATE TABLESPACE "+name+" WITH (replica_placement = "+literal(live,family)+clause+")";
+        }
         if (family == Family::PostgreSql) {
             const bool relative = profile.driver == DatabaseKind::OpenGauss && request.relative;
             if (relative) {
@@ -977,7 +1081,25 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         add("连接", profile.name);
         add("用途", node.detail);
         if (reserved(node, family)) add("系统表空间", "是");
-        if (family == Family::PostgreSql) {
+        if (family==Family::Yugabyte) {
+            add("所有者",fields["owner"]);
+            add("主副本放置",fields.value("replicaPlacement").toString().isEmpty() ?
+                QVariant("集群默认") : fields.value("replicaPlacement"));
+            add("只读副本放置",fields["readReplicaPlacement"]);
+            add("注释",node.comment);
+            const auto relations=read(db,"SELECT n.nspname,c.relname,CASE WHEN c.relkind IN ('r','i','m') "
+                "THEN (SELECT p.num_tablets FROM pg_catalog.yb_table_properties(c.oid) p) END "
+                "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE c.reltablespace=$1::oid AND c.relkind IN ('r','i','m','p','I') "
+                "AND n.nspname NOT IN ('pg_catalog','information_schema','pg_toast') ORDER BY 1,2",
+                cancel,{node.key},250);
+            for (const auto& row:relations.rows) {
+                auto label=row.value(0).toString()+'.'+row.value(1).toString();
+                if (!row.value(2).isNull()) label+=QString(" · %1 Tablet").arg(row.value(2).toLongLong());
+                add("当前库关联对象",label);
+            }
+            if (relations.truncated) result.warning="仅显示当前数据库中的前 250 个对象。";
+        } else if (family == Family::PostgreSql) {
             add("所有者", fields["owner"]);
             add("服务器目录", fields["location"]);
             if (usesUpstreamPostgres(profile.driver)) {
@@ -1127,7 +1249,7 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
     CatalogObjectDetails result;
     try {
         if (!tablespaceActions(profile, node).contains(Action::MoveIndex)) fail("请选择支持该操作的用户索引。");
-        if (usesUpstreamPostgres(profile.driver)) {
+        if (usesUpstreamPostgres(profile.driver) || profile.driver==DatabaseKind::YugabyteDb) {
             const auto indexes = read(db, "SELECT pg_catalog.current_database(),s.nspname,i.relname,"
                 "i.oid::text,sp.spcname,pg_catalog.pg_get_indexdef(i.oid),t.oid::text "
                 "FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class i ON i.oid=x.indexrelid "
@@ -1135,7 +1257,9 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
                 "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
                 "JOIN pg_catalog.pg_tablespace sp ON sp.oid=COALESCE(NULLIF(i.reltablespace,0),d.dattablespace) "
                 "WHERE s.nspname=$1 AND t.relname=$2 AND i.relname=$3 AND i.relnamespace=t.relnamespace "
-                "AND i.relkind='i' AND i.relpersistence IN ('p','u') AND x.indisvalid AND x.indisready",
+                "AND i.relkind='i' AND i.relpersistence IN ('p','u') AND x.indisvalid AND x.indisready"+
+                QString(profile.driver==DatabaseKind::YugabyteDb ? " AND NOT x.indisprimary AND "
+                    "NOT (SELECT is_colocated FROM pg_catalog.yb_table_properties(i.oid))" : ""),
                 cancel, {node.schema,node.object,node.name}, 2);
             const auto row = indexes.rows.value(0);
             const auto database = node.database.isEmpty() ? profile.database : node.database;
@@ -1261,7 +1385,8 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         auto target = moveDatabase ? databaseTablespaceAdmin(profile, node) : profile;
         // All tablespace DDL runs on an isolated connection in autocommit mode.
         target.advanced.initialSql.clear();
-        if (postgresIndex && !node.database.isEmpty()) target.database = node.database;
+        if (request.action==Action::MoveIndex && !node.database.isEmpty() &&
+            (postgresIndex || profile.driver==DatabaseKind::YugabyteDb)) target.database = node.database;
         const auto db = connectDatabase(target);
         bool movingIndex = false;
         const auto rollback = qScopeGuard([&] {
@@ -1308,7 +1433,8 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
                 details.settings.value("databaseDefault").toString() != request.expectedDefault)
                 fail("数据库默认表空间已变化，请重新打开设置。");
         } else if (moveDatabase) {
-            const auto current = postgresDatabaseStorage(*db, node, cancel);
+            const auto current = target.driver==DatabaseKind::YugabyteDb ? yugabyteDatabaseStorage(*db,node,cancel) :
+                postgresDatabaseStorage(*db, node, cancel);
             if (current.value("databaseIdentity").toString() != request.expectedDatabase ||
                 current.value("databaseDefault").toString() != request.expectedDefault)
                 fail("数据库或默认表空间已变化，请重新读取后再迁移。");
@@ -1318,6 +1444,11 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
             const auto current = oracleDefaultTablespace(*db, request.action == Action::SetDatabaseTemporaryDefault, cancel);
             if (current.first != request.expectedDefault || (!request.expectedDatabase.isEmpty() && current.second != request.expectedDatabase))
                 fail("当前容器或默认表空间已变化，请重新打开设置核对。");
+        }
+        if (request.action==Action::SetReplicaPlacement || request.action==Action::SetReadReplicaPlacement) {
+            for (auto key:{"replicaPlacement","readReplicaPlacement"})
+                if (actionTarget.tableProperties.value(key)!=node.tableProperties.value(key))
+                    fail("副本放置已变化，请刷新目录后再修改。");
         }
         if (request.action == Action::SetLogging || request.action == Action::SetForceLogging) {
             const auto field = request.action == Action::SetLogging ? "logging" : "forceLogging";
@@ -1362,6 +1493,14 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
             read(*db,"COMMIT",cancel);
             movingIndex = false;
             result.applied = true;
+        } else if (moveIndex && profile.driver==DatabaseKind::YugabyteDb && result.applied) {
+            const auto after=readIndexTablespaceSettings(*db,target,node,cancel);
+            const auto entries=after.settings.value("indexSegments").toList();
+            if (!after.error.isEmpty() || entries.size()!=1 ||
+                entries.front().toMap().value("identity").toString()!=request.indexIdentity ||
+                entries.front().toMap().value("space").toString()!=request.name)
+                result.diagnostics="已提交索引迁移，目录尚待核对。";
+            else result.diagnostics="已修改索引放置。底层副本由 YugabyteDB 在后台迁移。";
         }
     } catch (const std::exception& error) {
         result.cancelled = cancel->load();

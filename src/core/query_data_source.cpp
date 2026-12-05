@@ -204,7 +204,7 @@ bool supportsCachedQueryEditing(DatabaseKind driver) {
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
-    if (driver == DatabaseKind::CockroachDb) {
+    if (isDistributedPostgres(driver)) {
         if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
             isSystemCatalogNode(driver,node)) return {};
         const auto result=database.executeBound(

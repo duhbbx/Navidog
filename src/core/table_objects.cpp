@@ -406,7 +406,8 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
         else if((before.exists || (!o.enabled && k!=K::Dameng)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+quoteIdentifier(o.name,k);}
     }return out;}
 bool supportsIndexTablespace(DatabaseKind kind) {
-    return kind == K::PostgreSQL || kind == K::TimescaleDb || kind == K::OpenGauss || usesOracleSql(kind) || kind == K::YashanDb;
+    return kind == K::PostgreSQL || kind == K::TimescaleDb || kind == K::YugabyteDb ||
+        kind == K::OpenGauss || usesOracleSql(kind) || kind == K::YashanDb;
 }
 bool supportsTableTablespace(DatabaseKind kind, bool existing) {
     if (kind == K::Db2 || kind == K::YashanDb) return !existing;
