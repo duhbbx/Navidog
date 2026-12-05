@@ -1119,6 +1119,7 @@ class PackageTest : public QObject {
                 QVERIFY(supportsSourceDesign(k, kind));
                 const auto actions = nodeActions(kind, false, k);
                 QVERIFY(actions.contains(NodeAction::EditSource));
+                QVERIFY(actions.contains(NodeAction::EditPackageSplit));
                 QCOMPARE(actions.contains(NodeAction::DropSource),
                          QString(kind) != "packageBody" ||
                              supportsPackageBodyDrop(k));
@@ -1141,6 +1142,8 @@ class PackageTest : public QObject {
             QVERIFY(!supportsSourceDesign(k, "package"));
             QVERIFY(!nodeActions("packages", false, k)
                          .contains(NodeAction::NewSource));
+            QVERIFY(!nodeActions("package", false, k)
+                         .contains(NodeAction::EditPackageSplit));
         }
     }
     void folderPlacement() {

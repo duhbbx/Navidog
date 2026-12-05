@@ -1426,9 +1426,9 @@ bool MainWindow::hasConnectionDrafts(const QString &id) const {
             query &&
             query->hasActiveTransaction())
             return true;
-        if (auto *source = dynamic_cast<SourcePane *>(pane);
-            source && source->dirty())
-            return true;
+        for (auto *source : sourceEditors(pane))
+            if (source->dirty())
+                return true;
         if (auto *data = dynamic_cast<DataPane *>(pane); data && data->dirty())
             return true;
         if (auto *table = dynamic_cast<TablePane *>(pane);
@@ -1475,14 +1475,13 @@ void MainWindow::handleConnectionSaved(const QString &id, bool edited, bool endp
             if (auto *table = dynamic_cast<TablePane *>(tabs_->widget(i));
                 table && table->profileId == id)
                 table->invalidateConnection();
-            if (auto *source = dynamic_cast<SourcePane *>(tabs_->widget(i));
-                source && source->profileId == id) {
-                source->needsReload = true;
-                source->loaded = false;
-                source->setBusy(false);
-                source->message->setText(
-                    "连接配置已修改，请重新读取对象定义。");
-            }
+            for (auto *source : sourceEditors(tabs_->widget(i)))
+                if (source->profileId == id) {
+                    source->needsReload = true;
+                    source->loaded = false;
+                    source->setBusy(false);
+                    source->message->setText("连接配置已修改，请重新读取对象定义。");
+                }
         }
     }
     if (edited)
@@ -1902,10 +1901,12 @@ void MainWindow::removeConnection() {
     status_->setText("连接已删除，数据库数据未改变。");
 }
 void MainWindow::formatCurrent() {
-    auto *query = currentPane();
-    auto *source = dynamic_cast<SourcePane *>(tabs_->currentWidget());
-    auto *snippet = qobject_cast<QuerySnippetPane *>(tabs_->currentWidget());
-    auto *workspace = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
+    formatWorkspaceEditor(activeSourceEditor(tabs_->currentWidget()));
+}
+void MainWindow::formatWorkspaceEditor(SourcePane *source) {
+    auto *query = source ? nullptr : currentPane();
+    auto *snippet = source ? nullptr : qobject_cast<QuerySnippetPane *>(tabs_->currentWidget());
+    auto *workspace = source ? sourceWorkspace(source) : dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
     if (!workspace || workspace->property("closingWorkspace").toBool() ||
         (!source && !snippet &&
          (!query || query->kind != navidog::WorkspaceTabKind::Query)))
@@ -1928,7 +1929,7 @@ void MainWindow::formatCurrent() {
     const auto db = query ? query->sessionDatabase : workspace->database,
                schema = query ? query->schema : source ? source->node.schema : QString{};
     QPointer<MainWindow> self(this);
-    QPointer<WorkspacePane> guarded(workspace);
+    QPointer<WorkspacePane> guarded(source ? source : workspace);
     formatEditorAsync(
         editor, dialect, navidog::localStorePath(dataDirectory_), {},
         [guarded, id, db, schema] {
@@ -1941,6 +1942,7 @@ void MainWindow::formatCurrent() {
                 return snippet->database == db;
             auto *s = dynamic_cast<SourcePane *>(guarded.data());
             return s && s->database == db && s->node.schema == schema &&
+                   !sourceWorkspace(s)->property("closingWorkspace").toBool() &&
                    !s->loading && !s->saving;
         },
         [self](const QString &message) {
@@ -1963,7 +1965,7 @@ void MainWindow::applyEditorSettings() {
 }
 void MainWindow::showSettings(int category) {
     auto *pane = currentPane();
-    auto *source = dynamic_cast<SourcePane *>(tabs_->currentWidget());
+    auto *source = activeSourceEditor(tabs_->currentWidget());
     auto *workspace = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
     auto p =
         std::find_if(profiles_.begin(), profiles_.end(), [&](const auto &p) {
@@ -2121,7 +2123,7 @@ void MainWindow::updateWorkspaceActions() {
         query && query->kind == navidog::WorkspaceTabKind::Query &&
         !query->property("closingWorkspace").toBool();
     const bool canRun = query && query->canRun(service_.operationBusy());
-    const bool source = dynamic_cast<SourcePane *>(active) != nullptr;
+    const bool source = activeSourceEditor(active) != nullptr;
     const bool snippet = qobject_cast<QuerySnippetPane *>(active) != nullptr;
     if (runAction_)
         runAction_->setEnabled(canRun);
@@ -2680,18 +2682,10 @@ void MainWindow::restoreSession() {
             n.database = q["database"].toString();
             n.schema = q["schema"].toString();
             createDataPane(p, n)->restoreState(q);
-        } else if (kind == "source") {
-            auto p = *std::find_if(profiles_.begin(), profiles_.end(),
-                                   [&](auto p) { return p.id == id; });
-            auto value = q["node"].toObject();
-            navidog::CatalogNode n;
-            n.kind = value["kind"].toString();
-            n.object = n.name = value["object"].toString();
-            n.database = value["database"].toString();
-            n.schema = value["schema"].toString();
-            n.key = value["key"].toString();
-            n.detail = value["detail"].toString();
-            createSourcePane(p, n, q["exists"].toBool())->restoreState(q);
+        } else if (kind == "source" || kind == "packageSplit") {
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [&](const auto &p) { return p.id == id; });
+            restoreSourceTab(*profile, q);
         } else if (kind == "createTable" || kind == "alterTable") {
             auto p = *std::find_if(profiles_.begin(), profiles_.end(),
                                    [&](auto p) { return p.id == id; });
@@ -2775,7 +2769,7 @@ void MainWindow::saveCurrentDocument(bool saveAs) {
         return;
     if (auto *pane = dynamic_cast<TablePane *>(tabs_->currentWidget()))
         pane->requestSave();
-    else if (auto *pane = dynamic_cast<SourcePane *>(tabs_->currentWidget());
+    else if (auto *pane = activeSourceEditor(tabs_->currentWidget());
              pane && pane->save->isEnabled())
         saveSource(pane);
 }

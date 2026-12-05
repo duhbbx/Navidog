@@ -58,6 +58,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::EditDatabase:
   case A::EditTableChild:
   case A::EditSource:
+  case A::EditPackageSplit:
   case A::EditSnippet: return Icon::Edit;
   case A::DropNamespace:
   case A::DeleteConnection:
@@ -474,6 +475,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           ->setEnabled(idle && sourceWritable);
       break;
     }
+    case A::EditPackageSplit:
+      added = menu.addAction("并排编辑包头与包体…", this,
+                             [this, id, node] { openPackageSplit(id, node); });
+      added->setObjectName("contextEditPackageSplit");
+      break;
     case A::EditSource:
       added = menu.addAction("设计 / 编辑定义…", this,
                              [this, item] { openSource(item, true); });

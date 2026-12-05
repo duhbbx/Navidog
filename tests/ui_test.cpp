@@ -264,6 +264,71 @@ private slots:
             QVERIFY(!readonly.compile->isEnabled());QVERIFY(readonly.properties->isEnabled());
         }
     }
+    void packageSplitRestoresBothDraftsAndCanDetach() {
+        using namespace navidog;
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        ConnectionProfile profile;
+        profile.id = "owned-package-split";
+        profile.name = "Owned package split";
+        profile.driver = DatabaseKind::Oracle;
+        ProfileStore(localStorePath(workspace.path())).save({profile});
+        CatalogNode node;
+        node.kind = "packageSpec";
+        node.name = node.object = "OWNED_API";
+        node.schema = "OWNED";
+        QString headDraft, bodyDraft;
+        {
+            QMainWindow holder;
+            QTabWidget tabs;
+            auto *head = new SourcePane(profile, node, true);
+            node.kind = "packageBody";
+            auto *body = new SourcePane(profile, node, true);
+            auto *split = new PackageSplitPane(head, body);
+            for (auto *editor : {head, body}) {
+                SourceDefinition definition;
+                definition.node = editor->node;
+                definition.exists = true;
+                definition.sql = packageTemplate(profile, editor->node);
+                editor->acceptDefinition(definition);
+                editor->editor->appendPlainText("-- draft for " + editor->node.kind);
+            }
+            headDraft = head->editor->toPlainText();
+            bodyDraft = body->editor->toPlainText();
+            split->selectEditor(body);
+            tabs.addTab(split, split->tabTitle());
+            WorkspaceSessionStore(workspace.path()).save(holder, tabs, true);
+        }
+        MainWindow window(workspace.path());
+        window.resize(1250, 800);
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("queryTabs");
+        QVERIFY(tabs);
+        auto *split = dynamic_cast<PackageSplitPane *>(tabs->currentWidget());
+        QVERIFY(split);
+        QCOMPARE(split->activeEditor(), split->body);
+        auto *divider = split->findChild<QSplitter *>("packageEditorSplitter");
+        QVERIFY(divider);
+        QCOMPARE(divider->orientation(), Qt::Horizontal);
+        QCOMPARE(divider->widget(0), split->spec);
+        QCOMPARE(divider->widget(1), split->body);
+        QVERIFY(split->spec->editor->isVisible());
+        QVERIFY(split->body->editor->isVisible());
+        QVERIFY(divider->sizes().value(0) > 0);
+        QVERIFY(divider->sizes().value(1) > 0);
+        QCOMPARE(split->spec->editor->toPlainText(), headDraft);
+        QCOMPARE(split->body->editor->toPlainText(), bodyDraft);
+        QVERIFY(split->spec->save->isEnabled());
+        QVERIFY(split->body->save->isEnabled());
+        auto *head = split->spec;
+        auto *body = split->body;
+        split->detachButton->click();
+        QCOMPARE(tabs->currentWidget(), body);
+        QVERIFY(tabs->indexOf(head) >= 0);
+        QVERIFY(tabs->indexOf(body) >= 0);
+        QCOMPARE(head->editor->toPlainText(), headDraft);
+        QCOMPARE(body->editor->toPlainText(), bodyDraft);
+    }
     void ownedPackageRecoveryUi() {
         using namespace navidog;
         const auto port=qEnvironmentVariableIntValue("NAVIDOG_PACKAGE_TEST_PORT");
@@ -302,19 +367,44 @@ private slots:
             auto add=[&](const CatalogNode& node){auto* item=new QTreeWidgetItem(root,{node.kind});item->setData(0,Qt::UserRole,p.id);item->setData(0,Qt::UserRole+2,QVariant::fromValue(node));return item;};
             auto* headerItem=add(n);auto* bodyItem=add(b);
             auto open=[&](QTreeWidgetItem* item){QMenu menu;nav->populateContextMenu(&menu,item);for(auto* action:menu.actions())if(action->text()=="设计 / 编辑定义…"){QVERIFY(action->isEnabled());action->trigger();return;}QFAIL("Missing package source action");};
+            {
+                QMenu menu;
+                nav->populateContextMenu(&menu, headerItem);
+                auto *action = menu.findChild<QAction *>("contextEditPackageSplit");
+                QVERIFY(action && action->isEnabled());
+                action->trigger();
+            }
+            const auto splitTab = [&] { return dynamic_cast<PackageSplitPane *>(tabs->currentWidget()); };
+            QTRY_VERIFY_WITH_TIMEOUT(splitTab() && splitTab()->spec->loaded && splitTab()->body->loaded && !service->busy(), 15000);
+            auto *originalHead = splitTab()->spec;
+            auto *originalBody = splitTab()->body;
+            splitTab()->detachButton->click();
             open(bodyItem);
             QTRY_VERIFY_WITH_TIMEOUT(qobject_cast<SourcePane*>(tabs->currentWidget()) && qobject_cast<SourcePane*>(tabs->currentWidget())->loaded && !service->busy(),15000);
             auto* bodyPane=qobject_cast<SourcePane*>(tabs->currentWidget());QVERIFY(bodyPane);QCOMPARE(bodyPane->node.kind,QString("packageBody"));
+            QCOMPARE(bodyPane, originalBody);
             bodyPane->editor->appendPlainText("-- retained UI implementation change");const auto local=bodyPane->editor->toPlainText();
             open(headerItem);
             QTRY_VERIFY_WITH_TIMEOUT(qobject_cast<SourcePane*>(tabs->currentWidget()) && qobject_cast<SourcePane*>(tabs->currentWidget())->loaded && !service->busy(),15000);
             auto* headerPane=qobject_cast<SourcePane*>(tabs->currentWidget());QVERIFY(headerPane && headerPane!=bodyPane);
-            headerPane->editor->appendPlainText("-- revised UI specification");headerPane->save->click();
+            QCOMPARE(headerPane, originalHead);
+            headerPane->editor->appendPlainText("-- revised UI specification");
+            auto *join = headerPane->findChild<QToolButton *>("splitPackageSource");
+            QVERIFY(join && join->isEnabled());
+            join->click();
+            QVERIFY(splitTab());
+            QCOMPARE(splitTab()->spec, headerPane);
+            QCOMPARE(splitTab()->body, bodyPane);
+            QVERIFY(bodyPane->editor->document()->isUndoAvailable());
+            QCOMPARE(bodyPane->editor->toPlainText(), local);
+            open(bodyItem);
+            QCOMPARE(splitTab()->activeEditor(), bodyPane);
+            headerPane->save->click();
             QTRY_VERIFY_WITH_TIMEOUT(!headerPane->saving && !service->busy() && !bodyPane->baseline.exists,15000);
             QCOMPARE(errors,0);QCOMPARE(bodyPane->editor->toPlainText(),local);QVERIFY(bodyPane->save->isEnabled());QVERIFY(bodyPane->name->isReadOnly());
             QCOMPARE(window.findChildren<SourcePane*>().size(),2);
             const auto capture=qEnvironmentVariable("NAVIDOG_PACKAGE_UI_SCREENSHOT");
-            if(!capture.isEmpty()){tabs->setCurrentWidget(bodyPane);QVERIFY(window.grab().save(capture));}
+            if(!capture.isEmpty()){QVERIFY(window.grab().save(capture));}
             const auto invalid="CREATE PACKAGE BODY "+name+" AS FUNCTION score(p INT) RETURN INT AS BEGIN RETURN +; END; END;";
             bodyPane->editor->setPlainText(invalid);bodyPane->save->click();
             QTRY_VERIFY_WITH_TIMEOUT(!bodyPane->saving && !service->busy(),15000);
