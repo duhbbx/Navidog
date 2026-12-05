@@ -818,6 +818,8 @@ private:
   DmlGrammar dmlGrammar() const override;
   bool customAliasBoundary() const override;
   void pagination(SelectStatement &) override;
+  void tableRevision(TableSource &, bool rowSource) override;
+  void tableRevisionAfterAlias(TableSource &, bool rowSource) override;
   ExprId postfix(ExprId) override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;

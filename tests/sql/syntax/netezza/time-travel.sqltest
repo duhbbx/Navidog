@@ -1,0 +1,133 @@
+# IBM Netezza Performance Server temporal table references.
+catalog retained <<SQL
+CREATE TABLE orders (order_id BIGINT, amount DECIMAL(12,2), event_time TIMESTAMP) DATA_VERSION_RETENTION_TIME 30;
+CREATE TABLE customers (customer_id BIGINT, label VARCHAR(48)) DATA_VERSION_RETENTION_TIME 15;
+SQL
+case netezza-temporal-as-of-literal valid catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF '2022-10-31 20:00:00';
+SQL
+case netezza-temporal-as-of-typed-literal valid catalog=retained <<SQL
+SELECT amount FROM orders FOR SYSTEM_TIME AS OF TIMESTAMP '2022-10-31 20:00:00';
+SQL
+case netezza-temporal-before-stable-timestamp valid catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME BEFORE CURRENT_TIMESTAMP;
+SQL
+case netezza-temporal-as-of-stable-date valid catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF CURRENT_DATE;
+SQL
+case netezza-temporal-before-interval valid catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME BEFORE CURRENT_TIMESTAMP - INTERVAL '1 day';
+SQL
+case netezza-temporal-alias-before valid catalog=retained <<SQL
+SELECT o.order_id FROM orders AS o FOR SYSTEM_TIME AS OF NOW();
+SQL
+case netezza-temporal-alias-after valid catalog=retained <<SQL
+SELECT o.order_id FROM orders FOR SYSTEM_TIME AS OF NOW() AS o;
+SQL
+case netezza-temporal-preserves-where valid catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF NOW() WHERE amount > 10 AND order_id > 20;
+SQL
+case netezza-temporal-between-casts valid catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME BETWEEN '2022-10-01'::TIMESTAMP AND '2022-10-31'::TIMESTAMP;
+SQL
+case netezza-temporal-between-params valid catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME BETWEEN ? AND ?;
+SQL
+case netezza-temporal-inverted-range-is-empty valid catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME FROM '2022-10-31' TO '2022-10-01';
+SQL
+case netezza-temporal-retention-start-as-of valid catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF RETENTION_START_TIMESTAMP;
+SQL
+case netezza-temporal-retention-start-between valid catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME BETWEEN RETENTION_START_TIMESTAMP AND NOW();
+SQL
+case netezza-temporal-retention-start-from valid catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME FROM RETENTION_START_TIMESTAMP TO NOW();
+SQL
+case netezza-temporal-retention-start-invalid-before syntax-error ExpectedToken catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME BEFORE RETENTION_START_TIMESTAMP;
+SQL
+case netezza-temporal-retention-start-invalid-end syntax-error ExpectedToken catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME BETWEEN NOW() AND RETENTION_START_TIMESTAMP;
+SQL
+case netezza-temporal-missing-between-keyword syntax-error ExpectedToken catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME BETWEEN NOW() TO NOW();
+SQL
+case netezza-temporal-missing-upper syntax-error ExpectedToken catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME FROM NOW() TO ;
+SQL
+case netezza-temporal-duplicate-snapshot syntax-error ExpectedToken catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF NOW() o FOR SYSTEM_TIME AS OF NOW();
+SQL
+case netezza-temporal-qualified-history-metadata valid catalog=retained <<SQL
+SELECT o.order_id, o._sys_start, o._SYS_END FROM orders o FOR SYSTEM_TIME AS OF NOW();
+SQL
+case netezza-temporal-pseudo-column-only-visible-with-history semantic-error UnknownColumn catalog=retained <<SQL
+SELECT _SYS_END FROM orders;
+SQL
+case netezza-temporal-independent-join-snapshots valid catalog=retained <<SQL
+SELECT o.order_id, c.label, c._SYS_START
+FROM orders o FOR SYSTEM_TIME AS OF '2022-10-28'
+JOIN customers FOR SYSTEM_TIME BEFORE NOW() AS c ON c.customer_id = o.order_id;
+SQL
+case netezza-temporal-query-source valid catalog=retained <<SQL
+SELECT nested.order_id FROM (SELECT order_id FROM orders FOR SYSTEM_TIME AS OF NOW()) AS nested;
+SQL
+case netezza-temporal-rejects-derived-relation syntax-error InvalidQueryShape catalog=retained <<SQL
+SELECT nested.order_id FROM (SELECT order_id FROM orders) AS nested FOR SYSTEM_TIME AS OF NOW();
+SQL
+case netezza-temporal-rejects-cte-relation semantic-error InvalidQueryShape catalog=retained <<SQL
+WITH sample_orders AS (SELECT order_id FROM orders)
+SELECT order_id FROM sample_orders FOR SYSTEM_TIME AS OF NOW();
+SQL
+case netezza-temporal-rejects-disabled-table semantic-error InvalidQueryShape <<SQL
+CREATE TABLE orders (order_id BIGINT) DATA_VERSION_RETENTION_TIME 0;
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF NOW();
+SQL
+case netezza-temporal-catalog-updates-on-alter valid <<SQL
+CREATE TABLE orders (order_id BIGINT) DATA_VERSION_RETENTION_TIME 0;
+ALTER TABLE orders DATA_VERSION_RETENTION_TIME 2;
+SELECT order_id, _SYS_END FROM orders FOR SYSTEM_TIME AS OF NOW();
+SQL
+case netezza-temporal-alter-zero-disables-history semantic-error InvalidQueryShape catalog=retained <<SQL
+ALTER TABLE orders DATA_VERSION_RETENTION_TIME 0;
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF NOW();
+SQL
+case netezza-temporal-temporary-relation semantic-error InvalidQueryShape <<SQL
+CREATE TEMP TABLE orders (order_id BIGINT);
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF NOW();
+SQL
+case netezza-temporal-view-relation semantic-error InvalidQueryShape <<SQL
+CREATE TABLE orders (order_id BIGINT) DATA_VERSION_RETENTION_TIME 2;
+CREATE VIEW order_list AS SELECT order_id FROM orders;
+SELECT order_id FROM order_list FOR SYSTEM_TIME AS OF NOW();
+SQL
+case netezza-temporal-number-bound semantic-error InvalidQueryShape catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF 42;
+SQL
+case netezza-temporal-null-bound semantic-error InvalidQueryShape catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF NULL;
+SQL
+case netezza-temporal-boolean-bound semantic-error InvalidQueryShape catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF TRUE;
+SQL
+case netezza-temporal-no-table-column-in-bound semantic-error InvalidQueryShape catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF event_time;
+SQL
+case netezza-temporal-no-volatile-call-in-bound semantic-error InvalidQueryShape catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF RANDOM();
+SQL
+case netezza-temporal-no-subquery-in-bound semantic-error InvalidQueryShape catalog=retained <<SQL
+SELECT order_id FROM orders FOR SYSTEM_TIME AS OF (SELECT MAX(event_time) FROM orders);
+SQL
+case netezza-temporal-in-insert-select valid catalog=retained <<SQL
+INSERT INTO orders (order_id, amount, event_time)
+SELECT order_id, amount, event_time FROM orders FOR SYSTEM_TIME BEFORE NOW();
+SQL
+case netezza-temporal-unavailable-table-retention-provisional valid <<SQL
+SELECT order_id FROM external_orders FOR SYSTEM_TIME AS OF NOW();
+SQL
+case netezza-temporal-preserves-quoted-system-name-case semantic-error UnknownColumn catalog=retained <<SQL
+SELECT "_sys_end" FROM orders FOR SYSTEM_TIME AS OF NOW();
+SQL

@@ -1899,6 +1899,17 @@ public:
         timestamp = ids.at(timestamp);
         bind(m, timestamp, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       }
+      if (t.netezzaTimeTravel) {
+        out.netezzaTimeTravel = t.netezzaTimeTravel;
+        const auto noRelations = std::make_shared<const Shape>();
+        const auto bindBound = [&](ExprId &bound) {
+          if (!bound) return;
+          bound = ids.at(bound);
+          bind(m, bound, {}, false, ctes, {}, pendingQueries, noRelations);
+        };
+        bindBound(out.netezzaTimeTravel->lower);
+        bindBound(out.netezzaTimeTravel->upper);
+      }
       if (t.oracleFlashback) {
         out.oracleFlashback = t.oracleFlashback;
         const auto noRelations = std::make_shared<const Shape>();
@@ -2365,6 +2376,33 @@ public:
         if (out.definition && out.definition->kind == ObjectKind::View && !out.partitionSelection.empty())
           c.report(DiagnosticCode::InvalidQueryShape, t.partitionSelectionRange,
                    "partition selection is unavailable on views");
+      }
+      if (out.netezzaTimeTravel) {
+        const auto range = out.netezzaTimeTravel->origin;
+        if (out.query || (out.definition && out.definition->kindKnown &&
+                          out.definition->kind != ObjectKind::Table)) {
+          c.report(DiagnosticCode::InvalidQueryShape, range, "Netezza time travel requires a base table");
+        } else if (out.definition && (out.definition->sessionTemporary ||
+                                      out.definition->netezzaRetentionDays == 0)) {
+          c.report(DiagnosticCode::InvalidQueryShape, range, "Netezza time travel requires history retention");
+        } else if (out.definition) {
+          auto definition = *out.definition;
+          auto addColumn = [&](const char *name, Nullability nullability) {
+            if (std::any_of(definition.columns.begin(), definition.columns.end(),
+                            [&](const auto &column) { return column.name == name; })) return;
+            SqlType timestamp;
+            timestamp.family = TypeFamily::Timestamp;
+            timestamp.timeZone = TimeZoneKind::Without;
+            timestamp.nullability = nullability;
+            definition.columns.push_back({name, ValueType::Unknown,
+                std::make_shared<const SqlType>(std::move(timestamp)), nullability == Nullability::NotNull, true});
+            definition.columns.back().writable = false;
+          };
+          chargeColumns(2);
+          addColumn("_SYS_START", Nullability::NotNull);
+          addColumn("_SYS_END", Nullability::Nullable);
+          out.definition = std::make_shared<const TableDefinition>(std::move(definition));
+        }
       }
       if (!out.sqlServerHints.empty())
         validateSqlServerTableHints(c, t, out, tableOffset && m.tables.empty() ? s.kind : StatementKind::Select, catalog, names);
@@ -5457,6 +5495,10 @@ private:
       if (t.firebirdProcedure)
         work.insert(work.end(), t.firebirdProcedure->arguments.begin(), t.firebirdProcedure->arguments.end());
       if (t.tiDbSnapshot) work.push_back(t.tiDbSnapshot->timestamp);
+      if (t.netezzaTimeTravel) {
+        work.push_back(t.netezzaTimeTravel->lower);
+        work.push_back(t.netezzaTimeTravel->upper);
+      }
       if (t.doltRevision) work.push_back(t.doltRevision->expression);
       if (t.oracleFlashback) {
         if (t.oracleFlashback->asOf) work.push_back(t.oracleFlashback->asOf->value);
@@ -9863,6 +9905,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   }
   validateModelSemantics(c, bindingOrder);
   inferSqlTypes(c, bindingOrder);
+  if (c.dialect == Dialect::Netezza) validateNetezzaTimeTravel(c);
   if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {
     std::size_t visited = 0;
     for (const auto &query : c.model.queries) {

@@ -2052,7 +2052,7 @@ class Inference {
       }
       break;
     case ExprKind::Parameter:
-      if (c.dialect == Dialect::Ydb && e.sqlType)
+      if ((c.dialect == Dialect::Ydb || c.dialect == Dialect::Netezza) && e.sqlType)
         type = c.model.types.get(e.sqlType);
       if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
         type = categoryType(ValueType::String);
@@ -4005,6 +4005,19 @@ public:
     for(std::size_t i=0;i<c.model.queries.size();++i) {
       auto &q=c.model.queries[i];states[i].resize(q.expressions.size());
       declarations(q);outerNullable(i);
+      if (c.dialect == Dialect::Netezza) {
+        SqlType timestamp;
+        timestamp.family = TypeFamily::Timestamp;
+        timestamp.timeZone = TimeZoneKind::Without;
+        for (const auto &table : q.tables) {
+          tick(0);
+          if (!table.netezzaTimeTravel) continue;
+          for (const auto id : {table.netezzaTimeTravel->lower, table.netezzaTimeTravel->upper}) {
+            if (id && q.expressions.at(id).kind == ExprKind::Parameter)
+              q.expressions.at(id).sqlType = intern(timestamp);
+          }
+        }
+      }
       if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
         for (const auto &choice : q.expressions) {
           tick(0);

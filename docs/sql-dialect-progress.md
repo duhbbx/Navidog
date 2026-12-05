@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **9,112 条用例全部通过**，本批新增 46 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **9,151 条用例全部通过**，本批新增 39 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -55,7 +55,7 @@
 | 43 | ksqlDB | 独立词法与流式查询前端。覆盖流表定义、Kafka 主题属性、列角色与复合主键，三种聚合窗口、非对称连接窗口、重分区、ALTER 增列和可写列检查。已对照 0.29.0 官方 ANTLR 语法。 | 补元数据命令、复合键连接、实际 Kafka 主题及服务端执行验证。 |
 | 44 | AlloyDB / AlloyDB Omni | PostgreSQL 家族独立配置。接入 VECTOR 维数与字面量、距离操作符及参数类型推断、ScaNN 索引键和版本选项。 | 运行厂商实例验收 ScaNN、目录和扩展版本，补 embedding 与列存管理。 |
 
-| 45 | IBM Netezza Performance Server | 独立前端，覆盖默认大写标识符、分布键、组织键、CTAS 输出别名、备份和保留时间选项、统计和 GROOM 命令。 | 补时间旅行查询、外部表、NZPLSQL 与服务端验收。 |
+| 45 | IBM Netezza Performance Server | 独立前端，覆盖默认大写标识符、分布键、组织键、CTAS 输出别名、备份和保留时间选项、统计和 GROOM 命令、四种基表时态引用及历史列。 | 补查询尾部时态子句、Schema 和数据库层级保留策略、外部表、NZPLSQL 与服务端验收。 |
 
 | 46 | VoltDB / Volt Active Data | 独立前端，覆盖表和流、分区键、分区内唯一约束、TTL、导出和迁移、旧版类型边界。已对照 10.1.1 官方目录编译器。 | 补程序声明、主题对象、索引选项与集群执行。 |
 
@@ -142,7 +142,7 @@
 | SAP SQL Anywhere 17 | 114 | ANSI、方括号和反引号，字符串及变量，FIRST/TOP 和 LIMIT，UPDATE/DELETE 分页，游标并发意图、脚本内变量生命周期、临时表目录遮蔽、自动编号及计算列 |
 | ksqlDB | 103 | 流表和消息头、Kafka 主题属性、复合主键、聚合及连接窗口、EMIT、重分区、目录更新和可写列 |
 | AlloyDB / AlloyDB Omni | 53 | PostgreSQL 名称与参数、VECTOR 类型和字面量、三种距离操作符、ScaNN 键和选项的类型与版本校验 |
-| IBM Netezza Performance Server | 54 | 默认名称规则、分布和组织键、CTAS 输出、保留时间和存储、咨询性约束、统计和 GROOM 的目录及事务检查 |
+| IBM Netezza Performance Server | 93 | 默认名称规则、布局、CTAS、维护和事务检查、四种时态引用、参数绑定与历史列 |
 | VoltDB / Volt Active Data | 57 | 无引号名称和参数、表和流、分区键、ASSUMEUNIQUE、TTL、导出和迁移、目录绑定与版本边界 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
@@ -473,3 +473,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · VoltDB 新增 57 条用例。以官方 10.1.1 VoltCompiler 对照表、流、键和 TTL，在 Linux x86-64 环境生成目录。保留 VARBINARY 与 VARCHAR 字节长度、固定 DECIMAL 存储类型、分区内唯一性以及咨询性 CHECK。10.1 允许整数 TTL 列，较新版本按 TIMESTAMP 规则检查。主题子句按新版资料验收，本批尚未运行 VoltDB 集群。 [10.x 建表说明](https://docs.voltdb.com/v10docs/UsingVoltDB/ddlref_createtable.php) [官方编译器包](https://central.sonatype.com/artifact/org.voltdb/voltdb)
 
 - 2026-12-05 · ksqlDB 又增加 46 条用例。连接窗口在 IR 中保留前后时长与宽限期，重分区键绑定输入列。新增流表的 ALTER 增列、流表连接限制、右表单列主键以及 INSERT VALUES 的消息头和元数据列检查。与 0.29.0 官方 ANTLR 语法及查询分析器源码对照。 [流与表连接](https://docs.ksqldb.io/en/latest/developer-guide/joins/join-streams-and-tables/) [查询分析器](https://github.com/confluentinc/ksql/blob/v0.29.0/ksqldb-engine/src/main/java/io/confluent/ksql/analyzer/Analyzer.java) [INSERT VALUES](https://docs.ksqldb.io/en/latest/developer-guide/ksqldb-reference/insert-values/)
+
+- 2026-12-05 · IBM Netezza 又增加 39 条用例。基表支持 FOR SYSTEM_TIME AS OF、BEFORE、BETWEEN 和 FROM TO，IR 保留边界类型、表达式与保留期起点，时间占位符推导为 TIMESTAMP。脚本中的保留期变化即时生效，历史列可显式读取并且不会进入通配投影。 [语法和时间戳](https://cloud.ibm.com/docs/netezza?topic=netezza-runningqueries_tt) [时态对象](https://cloud.ibm.com/docs/netezza?topic=netezza-enablingdisabling_tt)

@@ -1025,6 +1025,15 @@ void tiDbSnapshotJson(std::ostream &out, const std::optional<TiDbSnapshot> &snap
   out << ",\"tiDbSnapshot\":{\"timestamp\":" << snapshot->timestamp
       << ",\"range\":[" << snapshot->origin.begin << ',' << snapshot->origin.end << "]}";
 }
+void netezzaTimeTravelJson(std::ostream &out, const std::optional<NetezzaTimeTravel> &temporal) {
+  if (!temporal) return;
+  constexpr const char *modes[]{"as-of", "before", "between", "from-to"};
+  out << ",\"netezzaTimeTravel\":{\"mode\":" << json(modes[static_cast<std::size_t>(temporal->mode)])
+      << ",\"lower\":" << temporal->lower << ",\"upper\":" << temporal->upper
+      << ",\"retentionStart\":" << (temporal->retentionStart ? "true" : "false") << ",\"range\":";
+  range(out, temporal->origin);
+  out << '}';
+}
 void oracleFlashbackJson(std::ostream &out, const std::optional<OracleFlashback> &flashback) {
   if (!flashback) return;
   const auto unit = [](OracleFlashbackUnit value) { return value == OracleFlashbackUnit::Scn ? "SCN" : "TIMESTAMP"; };
@@ -4249,6 +4258,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
     if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
     oracleFlashbackJson(out, t.oracleFlashback);
+    netezzaTimeTravelJson(out, t.netezzaTimeTravel);
     tiDbSnapshotJson(out, t.tiDbSnapshot);
     doltRevisionJson(out, t.doltRevision);
     postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
@@ -4763,6 +4773,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       if (t.trinoUnnest) trinoUnnestJson(out, t.trinoUnnest->syntax);
       if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
       oracleFlashbackJson(out, t.oracleFlashback);
+      netezzaTimeTravelJson(out, t.netezzaTimeTravel);
       tiDbSnapshotJson(out, t.tiDbSnapshot);
       doltRevisionJson(out, t.doltRevision);
       postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { out << json(n); });

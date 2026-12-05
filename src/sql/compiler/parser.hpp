@@ -100,6 +100,7 @@ bool isAlloyDbVector(const SqlType &);
 std::optional<std::uint64_t> alloyDbVectorLiteralSize(Compilation &, const std::string &);
 void validateAlloyDbIndex(Compilation &, ModelStatement &);
 void validateNetezza(Compilation &, const ModelStatement &, const ScriptContext &);
+void validateNetezzaTimeTravel(Compilation &);
 void validateVoltDb(Compilation &, QueryId root, const ScriptContext &);
 void validateKsqlDb(Compilation &, QueryId root, const ScriptContext &);
 void validateSqlAnywhere(Compilation &, QueryId root, const ScriptContext &);
@@ -697,6 +698,7 @@ protected:
   virtual bool tableAliasWithAS() const { return true; }
   virtual bool customAliasBoundary() const { return false; }
   virtual void tableRevision(TableSource &, bool) {}
+  virtual void tableRevisionAfterAlias(TableSource &, bool) {}
   virtual bool dialectRowSourceAhead() const { return false; }
   virtual TableSource dialectRowSource();
   virtual Statement update();

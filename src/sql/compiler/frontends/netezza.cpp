@@ -31,6 +31,49 @@ bool NetezzaParser::customAliasBoundary() const {
 
 void NetezzaParser::pagination(SelectStatement &query) { limitOffset(query, false, true); }
 
+void NetezzaParser::tableRevision(TableSource &source, bool rowSource) {
+  if (!at("FOR") || !at("SYSTEM_TIME", 1)) return;
+  if (!rowSource || source.query)
+    fail("Netezza time travel requires a base table row source", DiagnosticCode::InvalidQueryShape);
+  if (source.netezzaTimeTravel) fail("duplicate Netezza temporal clause");
+  const auto begin = take().range.begin;
+  expect("SYSTEM_TIME");
+  auto &temporal = source.netezzaTimeTravel.emplace();
+  if (eat("AS")) {
+    expect("OF");
+    temporal.mode = NetezzaTimeMode::AsOf;
+  } else if (eat("BEFORE")) {
+    temporal.mode = NetezzaTimeMode::Before;
+  } else if (eat("BETWEEN")) {
+    temporal.mode = NetezzaTimeMode::Between;
+  } else {
+    expect("FROM");
+    temporal.mode = NetezzaTimeMode::FromTo;
+  }
+
+  const auto bound = [&] {
+    if (at("RETENTION_START_TIMESTAMP"))
+      fail("RETENTION_START_TIMESTAMP is only valid as the lower bound of AS OF, BETWEEN or FROM");
+    const auto value = expression(precedence("AND") + 1);
+    requireScalar(value);
+    return value;
+  };
+  if (temporal.mode != NetezzaTimeMode::Before && eat("RETENTION_START_TIMESTAMP"))
+    temporal.retentionStart = true;
+  else
+    temporal.lower = bound();
+  if (temporal.mode == NetezzaTimeMode::Between || temporal.mode == NetezzaTimeMode::FromTo) {
+    expect(temporal.mode == NetezzaTimeMode::Between ? "AND" : "TO");
+    temporal.upper = bound();
+  }
+  temporal.origin = {begin, previous().range.end};
+}
+
+void NetezzaParser::tableRevisionAfterAlias(TableSource &source, bool rowSource) {
+  tableRevision(source, rowSource);
+}
+
+
 ExprId NetezzaParser::postfix(ExprId value) {
   while (eat("::")) value = castType(value, context_.ast.expression(value).range.begin);
   return Parser::postfix(value);
@@ -253,6 +296,47 @@ void validateNetezza(Compilation &c, const ModelStatement &statement, const Scri
         if (!target.name.empty() && std::find(keys.begin(), keys.end(), target.name.back()) != keys.end())
           c.report(DiagnosticCode::InvalidQueryShape, target.origin,
                    "Netezza cannot update a column used as a distribution key");
+      }
+    }
+  }
+}
+
+
+void validateNetezzaTimeTravel(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    for (const auto &table : query.tables) {
+      checkStop(c);
+      if (!table.netezzaTimeTravel) continue;
+      for (const auto id : {table.netezzaTimeTravel->lower, table.netezzaTimeTravel->upper}) {
+        if (!id) continue;
+        const auto &bound = query.expressions.at(id);
+        std::vector<ExprId> pending{id};
+        while (!pending.empty()) {
+          checkStop(c);
+          const auto &expression = query.expressions.at(pending.back());
+          pending.pop_back();
+          const bool randomCall = expression.kind == ExprKind::Call && expression.name.size() == 1 &&
+                                  expression.name.front() == "RANDOM";
+          const bool nonconstant = expression.kind == ExprKind::Subquery || expression.kind == ExprKind::Exists ||
+                                  expression.kind == ExprKind::Star || expression.query ||
+                                  (expression.kind == ExprKind::Name && !expression.localSymbol) ||
+                                  expression.routineVolatility == FunctionVolatility::Volatile ||
+                                  expression.routineKind == RoutineKind::Aggregate ||
+                                  expression.routineKind == RoutineKind::Window ||
+                                  randomCall;
+          if (nonconstant) {
+            c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                     "Netezza time travel bounds must be row-independent timestamp expressions");
+            break;
+          }
+          pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());
+        }
+        const auto &type = c.model.types.get(bound.sqlType);
+        if (type.arrayDimensions || (type.family != TypeFamily::Unknown && type.family != TypeFamily::Timestamp &&
+            type.family != TypeFamily::Date && type.family != TypeFamily::String &&
+            type.family != TypeFamily::Character && type.family != TypeFamily::VarCharacter))
+          c.report(DiagnosticCode::InvalidQueryShape, bound.origin,
+                   "Netezza time travel bound must be a timestamp or convertible character or date expression");
       }
     }
   }

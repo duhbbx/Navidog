@@ -682,8 +682,11 @@ public:
                (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt) || static_cast<unsigned char>(s[i]) < 128) &&
                (!(ydb || firebolt) || s[i] != '$'))
           ++i;
-        if (netezza && s[start] == '_') error(start, "Netezza regular identifiers must start with a letter");
-        else emit(TokenKind::Word, start);
+        if (netezza && s[start] == '_') {
+          const auto name = asciiUpper(std::string_view(s).substr(start, i - start));
+          if (name == "_SYS_START" || name == "_SYS_END") emit(TokenKind::Word, start);
+          else error(start, "Netezza regular identifiers must start with a letter");
+        } else emit(TokenKind::Word, start);
         continue;
       }
       if (pg && postgresOperator()) {

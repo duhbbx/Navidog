@@ -875,6 +875,13 @@ struct OracleVersionRange {
   ExprId upper = 0; // Omitted expression represents MAXVALUE.
   SourceRange origin;
 };
+enum class NetezzaTimeMode { AsOf, Before, Between, FromTo };
+struct NetezzaTimeTravel {
+  NetezzaTimeMode mode = NetezzaTimeMode::AsOf;
+  ExprId lower = 0, upper = 0;
+  bool retentionStart = false;
+  SourceRange origin;
+};
 struct TiDbSnapshot {
   ExprId timestamp = 0;
   SourceRange origin;
@@ -949,6 +956,7 @@ struct TableSource {
   std::optional<OracleFlashback> oracleFlashback = {};
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
+  std::optional<NetezzaTimeTravel> netezzaTimeTravel;
   std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
@@ -5276,6 +5284,7 @@ struct ModelTable {
   std::optional<OracleFlashback> oracleFlashback = {};
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
+  std::optional<NetezzaTimeTravel> netezzaTimeTravel;
   std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};

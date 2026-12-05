@@ -2158,6 +2158,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     expect(")");
     oracleFlashbackClause(source, rowSource);
     source.alias = relationAlias();
+    tableRevisionAfterAlias(source, rowSource);
     const bool aliasAfterTransform=context_.dialect==Dialect::Oracle ||
         (context_.dialect==Dialect::PostgreSQL && context_.options.calciteExtensions);
     if (!source.alias && context_.dialect != Dialect::SQLite && context_.dialect != Dialect::Oracle &&
@@ -2216,6 +2217,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
           !(deletePartitionAfterAlias && at("PARTITION")) && !tableIndexHintAhead() &&
           !(context_.dialect == Dialect::SQLServer && at("WITH")) && !tiDbSnapshotAhead())
         source.alias = relationAlias();
+  tableRevisionAfterAlias(source, rowSource);
   if (rowSource) tiDbTableSnapshot(source, false);
   if (deletePartitionAfterAlias) {
     mysqlPartitionSelection(source);
