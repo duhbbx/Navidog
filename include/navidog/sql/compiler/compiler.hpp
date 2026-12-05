@@ -1064,6 +1064,14 @@ struct GroupedRowLimit {
   SourceRange origin;
 };
 enum class CouchbaseProjectionMode { Raw, Value, Element };
+enum class CouchbaseBindingKind : std::uint8_t { Let, GroupKey, GroupRows, Letting };
+template<class Name>
+struct BasicCouchbaseBinding {
+  CouchbaseBindingKind kind;
+  Name name;
+  ExprId value = 0;
+  SourceRange origin;
+};
 enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection, HsqlPrefix, SqlAnywhereFirst, SqlAnywhereTop, TimesTenFirst, TimesTenRows, SapAseRows };
 struct TdengineDuration {
   std::uint64_t amount;
@@ -4908,6 +4916,7 @@ struct Statement {
 
   SourceRange range;
   std::optional<CouchbaseProjectionMode> couchbaseProjection;
+  std::vector<BasicCouchbaseBinding<NamePart>> couchbaseBindings;
   bool distinct = false;
   std::optional<GoogleSqlValueTableSyntax> googleSqlValueTable;
   bool accessDistinctRow = false;
@@ -5375,9 +5384,11 @@ struct ColumnBinding {
   std::size_t table = 0, column = 0;
   QueryId scope = 0;
 };
-struct CouchbaseFieldBinding {
-  std::size_t table, firstField;
+struct CouchbaseNameBinding {
+  enum class Kind : std::uint8_t { Document, Variable };
+  std::size_t index, firstField;
   QueryId scope;
+  Kind kind;
 };
 struct RowBinding {
   std::size_t table = 0;
@@ -5425,7 +5436,7 @@ struct ModelExpression {
   std::shared_ptr<const IntervalSpec> interval = {};
   std::optional<ColumnBinding> binding;
   std::optional<RowBinding> rowBinding;
-  std::optional<CouchbaseFieldBinding> couchbaseField;
+  std::optional<CouchbaseNameBinding> couchbaseName;
   std::vector<ColumnBinding> coalescedBindings;
   QueryId query = 0;
   bool distinct = false;
@@ -5751,6 +5762,7 @@ struct ModelStatement {
   QueryId id = 0;
   NameResolutionContext context;
   std::optional<CouchbaseProjectionMode> couchbaseProjection;
+  std::vector<BasicCouchbaseBinding<std::string>> couchbaseBindings;
   bool distinct = false;
   std::shared_ptr<const ModelGoogleSqlValueTable> googleSqlValueTable;
   bool accessDistinctRow = false;

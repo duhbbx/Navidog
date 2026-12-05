@@ -1545,6 +1545,12 @@ public:
         }
       }
       walk(q, q.having, false, true);
+      for (const auto &binding : q.couchbaseBindings) {
+        if (binding.kind == CouchbaseBindingKind::Let)
+          walk(q, binding.value, false, false);
+        else if (binding.kind == CouchbaseBindingKind::Letting)
+          walk(q, binding.value, false, true);
+      }
       for (auto id : q.groupBy)
         walk(q, id, false, false);
       for (const auto &r : q.relations)

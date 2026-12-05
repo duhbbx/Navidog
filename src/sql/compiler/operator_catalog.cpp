@@ -20,7 +20,7 @@ constexpr DialectMask PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  SS=mask(Dialect::SQLServer), SQ=mask(Dialect::SQLite),
  TI=mask(Dialect::TiDB), OB=mask(Dialect::OceanBase),
  H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), FB=mask(Dialect::Firebird), TR=mask(Dialect::Trino),
- SP=mask(Dialect::SparkSql),
+ SP=mask(Dialect::SparkSql), CB=mask(Dialect::CouchbaseSql),
  WH=mask(Dialect::SparkSql)|mask(Dialect::GoogleSql)|mask(Dialect::Snowflake)|
     mask(Dialect::Impala)|mask(Dialect::Dremio)|mask(Dialect::Databend),
  KY=mask(Dialect::Kylin), HA=mask(Dialect::SapHana), PH=mask(Dialect::Phoenix),
@@ -122,7 +122,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     };
     const auto agg=RoutineKind::Aggregate, scalar=RoutineKind::Scalar, win=RoutineKind::Window;
     add("GROUPING",scalar,PG|ORA|SS|MY|KY,1,64,ValueType::Integer,false,false,false);
-    add("COUNT",agg,(ALL & ~QU)|DB2|FB|TR|CU|SA|KS|NZ|VT,1,1,ValueType::Integer);
+    add("COUNT",agg,(ALL & ~QU)|DB2|FB|TR|CU|SA|KS|NZ|VT|CB,1,1,ValueType::Integer);
     for (const auto *name : {"ROWNUM", "INST_NUM", "GROUPBY_NUM", "ORDERBY_NUM"})
       add(name,scalar,CU,0,0,ValueType::Integer,false,false,false);
     add("COUNT",agg,QU,0,1,ValueType::Integer);
@@ -136,9 +136,9 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("OB_VERSION",scalar,OB,0,0,ValueType::String,false,false,false);
     for (auto name : {"DATABASE", "SCHEMA"})
       add(name, scalar, MY, 0, 0, ValueType::String, false, false, false, FunctionVolatility::Stable);
-    for(auto name:{"SUM","MIN","MAX"})add(name,agg,ALL|DB2|FB|TR|CU|SA|KS|NZ|VT,1,1,ValueType::Unknown,true);
+    for(auto name:{"SUM","MIN","MAX"})add(name,agg,ALL|DB2|FB|TR|CU|SA|KS|NZ|VT|CB,1,1,ValueType::Unknown,true);
     add("LIST",agg,SA,1,2,ValueType::String);
-    add("AVG",agg,ALL|DB2|FB|TR|CU|SA|KS|NZ|VT,1,1,ValueType::Decimal);
+    add("AVG",agg,ALL|DB2|FB|TR|CU|SA|KS|NZ|VT|CB,1,1,ValueType::Decimal);
     add("TOTAL",agg,SQ,1,1,ValueType::Decimal);
     for(auto name:{"STDDEV","STDDEV_POP","STDDEV_SAMP","VARIANCE","VAR_POP","VAR_SAMP"})
       add(name,agg,PG|ORA|MY,1,1,ValueType::Decimal);
@@ -164,6 +164,8 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("IIF",scalar,FB,3,3);
     for (auto name : {"ARRAY_AGG", "JSON_AGG", "JSONB_AGG", "XMLAGG"})
       add(name, agg, PG, 1, 1);
+    add("ARRAY_AGG", agg, CB, 1, 1);
+    add("ARRAY_LENGTH", scalar, CB, 1, 1, ValueType::Integer, false, false, false);
     for (auto name : {"JSON_OBJECT_AGG", "JSONB_OBJECT_AGG"})
       add(name, agg, PG, 2, 2);
     add("MODE",agg,PG,1,1,ValueType::Unknown,true);

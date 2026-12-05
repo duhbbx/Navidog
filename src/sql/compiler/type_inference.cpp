@@ -2094,6 +2094,18 @@ class Inference {
       type = e.expandedOutputField ? projectedComposite(q, projection, e.expandedOutputField - 1, depth)
                                    : expression(query, projection.expression, depth + 1);
     }
+    else if (e.couchbaseName && e.couchbaseName->kind == CouchbaseNameBinding::Kind::Variable &&
+             e.name.size() == 1) {
+      const auto &binding = *e.couchbaseName;
+      const auto &declaration = c.model.queries.at(binding.scope - 1).couchbaseBindings.at(binding.index);
+      if (declaration.kind == CouchbaseBindingKind::GroupRows) {
+        type.flavor = "json-array";
+        type.arrayDimensions = 1;
+        type.nullability = Nullability::NotNull;
+      } else {
+        type = expression(binding.scope, declaration.value, depth + 1);
+      }
+    }
     else if (e.oracleSubscriptReceiver || e.kind == ExprKind::OracleRecordField) {
       if (e.routineType) type = *e.routineType;
     }
@@ -2696,6 +2708,12 @@ class Inference {
       type = categoryType(ValueType::Boolean, child(0).nullability);
       break;
     case ExprKind::Subquery:
+      if (c.dialect == Dialect::CouchbaseSql) {
+        type.flavor = "json-array";
+        type.arrayDimensions = 1;
+        type.nullability = Nullability::NotNull;
+        break;
+      }
       type = e.query && c.model.queries.at(e.query - 1).googleSqlValueTable
           ? googleSqlValueType(c.model.queries.at(e.query - 1), depth + 1)
           : projected(e.query, 0, depth + 1);
@@ -4537,6 +4555,8 @@ public:
       // binding completion order so a chain of CTEs reuses inferred types.
       for (auto query : bindingOrder) {
         const auto &q = c.model.queries.at(query - 1);
+        for (const auto &binding : q.couchbaseBindings)
+          if (binding.value) expression(q.id, binding.value, 0);
         for (ExprId id = 1; id < q.expressions.size(); ++id) expression(q.id,id,0);
       }
     };

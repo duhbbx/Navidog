@@ -721,6 +721,7 @@ protected:
   virtual void historicalReadClause(SelectStatement &) {}
   RelationId relation(Statement &, Relation);
   virtual void afterSelectFrom(SelectStatement &) {}
+  virtual bool dialectGroupingClause(SelectStatement &) { return false; }
   virtual void beforeSelectHaving(SelectStatement &) {}
   virtual void beforeJoinCondition(Relation &) {}
   void distinctOnClause(SelectStatement &);

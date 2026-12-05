@@ -159,6 +159,10 @@ private:
   int precedence(std::string_view) const override;
   void selectPrefix(SelectStatement &) override;
   void selectAfterProjections(SelectStatement &, bool) override;
+  void afterSelectFrom(SelectStatement &) override;
+  bool dialectGroupingClause(SelectStatement &) override;
+  void beforeSelectHaving(SelectStatement &) override;
+  void bindings(SelectStatement &, CouchbaseBindingKind);
   void pagination(SelectStatement &) override;
   void validateDialectStatement(const Statement &) override;
 };

@@ -1995,6 +1995,26 @@ void couchbaseSourceJson(std::ostream &out, const std::optional<BasicCouchbaseSo
   out << '}';
 }
 
+template<class Name, class WriteName>
+void couchbaseBindingsJson(std::ostream &out, const std::vector<BasicCouchbaseBinding<Name>> &bindings,
+                           WriteName writeName) {
+  if (bindings.empty()) return;
+  constexpr const char *kinds[]{"let", "groupKey", "groupRows", "letting"};
+  out << ",\"couchbaseBindings\":[";
+  bool first = true;
+  for (const auto &binding : bindings) {
+    if (!first) out << ',';
+    first = false;
+    out << "{\"kind\":" << json(kinds[static_cast<std::size_t>(binding.kind)]) << ",\"name\":";
+    writeName(binding.name);
+    if (binding.value) out << ",\"value\":" << binding.value;
+    out << ",\"range\":";
+    range(out, binding.origin);
+    out << '}';
+  }
+  out << ']';
+}
+
 void couchbaseProjectionJson(std::ostream &out, std::optional<CouchbaseProjectionMode> projection) {
   if (!projection) return;
   constexpr const char *modes[]{"raw", "value", "element"};
@@ -4189,6 +4209,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   inspectionJson(out, s.inspection, [&](const auto &n) { names(out, c, {n}); },
                   [&](const auto &target) { names(out, c, target); });
   couchbaseProjectionJson(out, s.couchbaseProjection);
+  couchbaseBindingsJson(out, s.couchbaseBindings, [&](const auto &name) { namePartJson(out, c, name); });
   transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); },
       [&](const auto &name) { names(out, c, name); });
   oracleSessionJson(out, s.oracleSession);
@@ -4590,6 +4611,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     inspectionJson(out, m.inspection, [&](const auto &n) { out << json(n); },
                     [&](const auto &target) { strings(out, target); });
     couchbaseProjectionJson(out, m.couchbaseProjection);
+    couchbaseBindingsJson(out, m.couchbaseBindings, [&](const auto &name) { out << json(name); });
     transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); },
         [&](const auto &name) { strings(out, name); });
     oracleSessionJson(out, m.oracleSession);
@@ -4721,10 +4743,14 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ",\"outputColumn\":" << *e.outputColumn;
       if (e.expandedOutputField)
         out << ",\"expandedOutputField\":" << e.expandedOutputField;
-      if (e.couchbaseField) {
-        const auto &field = *e.couchbaseField;
-        out << ",\"couchbaseFieldBinding\":{\"table\":" << field.table << ",\"scope\":" << field.scope
-            << ",\"firstField\":" << field.firstField << '}';
+      if (e.couchbaseName) {
+        const auto &binding = *e.couchbaseName;
+        if (binding.kind == CouchbaseNameBinding::Kind::Document)
+          out << ",\"couchbaseFieldBinding\":{\"table\":";
+        else
+          out << ",\"couchbaseVariableBinding\":{\"declaration\":";
+        out << binding.index << ",\"scope\":" << binding.scope
+            << ",\"firstField\":" << binding.firstField << '}';
       }
       out << ",\"operands\":";
       numbers(out, e.operands);

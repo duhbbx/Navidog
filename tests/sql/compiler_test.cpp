@@ -444,17 +444,58 @@ void couchbaseSqlDocumentScope() {
     return query.expressions.at(query.projections.at(index).expression);
   };
   CHECK(expression(0).binding && expression(0).binding->table == 0 && expression(0).type == ValueType::String);
-  CHECK(!expression(1).binding && expression(1).couchbaseField && expression(1).couchbaseField->firstField == 1);
-  CHECK(expression(2).couchbaseField && expression(2).couchbaseField->firstField == 1 &&
-        expression(2).couchbaseField->table == 1);
+  CHECK(!expression(1).binding && expression(1).couchbaseName && expression(1).couchbaseName->firstField == 1);
+  CHECK(expression(2).couchbaseName && expression(2).couchbaseName->firstField == 1 &&
+        expression(2).couchbaseName->index == 1);
   const auto relative = compile(Dialect::CouchbaseSql,
       "SELECT RAW P.Name FROM `probe`.`catalog`.products p;", {}, &catalog);
   success(*relative);
   const auto &single = relative->model.at(relative->model.roots.front() - 1);
   const auto &field = single.expressions.at(single.projections.front().expression);
-  CHECK(field.couchbaseField && field.couchbaseField->firstField == 0 && !field.binding);
+  CHECK(field.couchbaseName && field.couchbaseName->firstField == 0 && !field.binding);
   CHECK(dumpAST(*compiled).find("\"couchbaseSource\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"couchbaseFieldBinding\":") != std::string::npos);
+}
+void couchbaseSqlGroupingScope() {
+  const auto lexical = compile(Dialect::CouchbaseSql, R"sql(
+    SELECT RAW (SELECT base AS b, tax AS t)
+    LET base=1, tax=base+2;
+  )sql");
+  success(*lexical);
+  const auto &root = lexical->model.at(lexical->model.roots.front() - 1);
+  CHECK(root.couchbaseBindings.size() == 2);
+  CHECK(root.couchbaseBindings[0].kind == CouchbaseBindingKind::Let);
+  CHECK(lexical->source.slice(root.couchbaseBindings[0].origin) == "base=1");
+  const auto &projection = root.expressions.at(root.projections.front().expression);
+  CHECK(projection.query);
+  CHECK(lexical->model.types.get(projection.sqlType).flavor == "json-array");
+  const auto &nested = lexical->model.at(projection.query - 1);
+  const auto &base = nested.expressions.at(nested.projections.front().expression);
+  CHECK(base.couchbaseName && base.couchbaseName->kind == CouchbaseNameBinding::Kind::Variable);
+  CHECK(base.couchbaseName->scope == root.id && base.couchbaseName->index == 0);
+  CHECK(lexical->model.types.get(base.sqlType).family == TypeFamily::Integer);
+  CHECK(dumpAST(*lexical).find("\"couchbaseBindings\":") != std::string::npos);
+  CHECK(dumpModel(*lexical).find("\"couchbaseVariableBinding\":") != std::string::npos);
+
+  const auto grouped = compile(Dialect::CouchbaseSql, R"sql(
+    SELECT key_number, row_group, count_rows FROM [1,2] AS n
+    WHERE count_rows IS MISSING
+    GROUP BY n AS key_number GROUP AS row_group
+    LETTING count_rows=COUNT(*) HAVING count_rows>0 ORDER BY 99;
+  )sql");
+  success(*grouped);
+  const auto &query = grouped->model.at(grouped->model.roots.front() - 1);
+  CHECK(query.couchbaseBindings.size() == 3);
+  CHECK(query.couchbaseBindings[0].kind == CouchbaseBindingKind::GroupKey);
+  CHECK(query.couchbaseBindings[0].value == query.groupBy.at(0));
+  CHECK(query.couchbaseBindings[1].kind == CouchbaseBindingKind::GroupRows);
+  CHECK(query.couchbaseBindings[2].kind == CouchbaseBindingKind::Letting);
+  const auto &where = query.expressions.at(query.expressions.at(query.where).operands.front());
+  CHECK(where.couchbaseName && where.couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
+  CHECK(where.couchbaseName->firstField == 0);
+  const auto &rows = query.expressions.at(query.projections.at(1).expression);
+  CHECK(grouped->model.types.get(rows.sqlType).arrayDimensions == 1);
+  CHECK(!query.expressions.at(query.orderBy.front().expression).outputColumn);
 }
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
@@ -11642,6 +11683,7 @@ int main() {
       {"Aurora DSQL scripts model snapshot timing and rejected transaction boundaries", auroraDsqlTransactionState},
       {"Couchbase SQL++ preserves JSON access, missing values and raw projections", couchbaseSqlJsonAndProjection},
       {"Couchbase SQL++ binds case-sensitive document paths and lateral inputs", couchbaseSqlDocumentScope},
+      {"Couchbase SQL++ stages row and group variable scopes", couchbaseSqlGroupingScope},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

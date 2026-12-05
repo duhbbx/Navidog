@@ -2542,8 +2542,11 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         const auto quantifier = at("ALL") ? GroupingQuantifier::All : GroupingQuantifier::Distinct;
         s.groupQuantifier = GroupingSetQuantifier{quantifier, take().range};
       }
-      if (!s.groupByAll) groupingClause(s);
-      else if (at(",")) fail("GROUP BY ALL cannot be mixed with explicit grouping keys");
+      if (!s.groupByAll) {
+        if (!dialectGroupingClause(s)) groupingClause(s);
+      } else if (at(",")) {
+        fail("GROUP BY ALL cannot be mixed with explicit grouping keys");
+      }
     }
     beforeSelectHaving(s);
     havingClause();

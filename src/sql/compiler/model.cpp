@@ -2518,6 +2518,10 @@ public:
         bind(m, out.couchbaseSource->keys, visible, false, ctes, outer, pendingQueries, shapeForTables(m, visible));
       }
       const auto symbol = out.alias.empty() && !out.name.empty() ? out.name.back() : out.alias;
+      if (c.dialect == Dialect::CouchbaseSql && !symbol.empty() &&
+          couchbaseOuterName(outer, symbol))
+        c.report(DiagnosticCode::DuplicateAlias, t.range,
+                 "Couchbase SQL++ source name is already in an enclosing scope: " + symbol);
       for (const auto &existing : m.scope.tables)
         if (!symbol.empty() && existing.name == symbol)
           c.report(DiagnosticCode::DuplicateAlias, t.range,
@@ -2659,6 +2663,8 @@ public:
     }
     for (auto id : s.groupBy)
       m.groupBy.push_back(ids[id]);
+    for (const auto &binding : s.couchbaseBindings)
+      m.couchbaseBindings.push_back({binding.kind, identifier(c, binding.name), ids.at(binding.value), binding.origin});
     if (m.ksqlQuery && m.ksqlQuery->partition)
       for (auto &id : m.ksqlQuery->partition->keys) id = ids.at(id);
     for(const auto &set:s.groupingSets) {
@@ -4009,6 +4015,9 @@ public:
               {m.expressions[row.front()].origin.begin, m.expressions[row.back()].origin.end});
       }
     }
+    const bool couchbaseQuery = c.dialect == Dialect::CouchbaseSql && m.kind == StatementKind::Select;
+    if (couchbaseQuery)
+      bindCouchbaseDeclarations(m, visible, ctes, outer, pendingQueries, visibleShape);
     for (auto &p : m.projections) {
       bind(m, p.expression, visible, false, ctes, outer, pendingQueries,
            visibleShape);
@@ -4031,8 +4040,9 @@ public:
         bind(m, key, visible, false, ctes, outer, pendingQueries, visibleShape);
     bind(m, m.prewhere, visible, false, ctes, outer, pendingQueries, visibleShape);
     const bool sqlAnywhereAliases = c.dialect == Dialect::SqlAnywhere && m.kind == StatementKind::Select;
-    bind(m, m.where, visible, sqlAnywhereAliases, ctes, outer, pendingQueries,
-         visibleShape, 1, false, sqlAnywhereAliases);
+    if (!couchbaseQuery)
+      bind(m, m.where, visible, sqlAnywhereAliases, ctes, outer, pendingQueries,
+           visibleShape, 1, false, sqlAnywhereAliases);
     if (m.sqlServerCreateStatistics)
       bind(m, m.sqlServerCreateStatistics->filter, visible, false, ctes, outer, pendingQueries, visibleShape);
     if (m.postgresStatistics) {
@@ -4171,15 +4181,16 @@ public:
         }
       }
       for (const auto &order : m.orderBy)
-        ordinal(order.expression, true, "ORDER BY");
+        ordinal(order.expression, !couchbaseQuery, "ORDER BY");
       if (c.dialect == Dialect::PostgreSQL)
         for (const auto key : m.distinctOn)
           ordinal(key, true, "DISTINCT ON");
     }
-    for (auto id : m.groupBy)
-      bind(m, id, visible,
-           oracleGroupingAliases || expressionAliases || c.dialect == Dialect::PostgreSQL, ctes, outer,
-           pendingQueries, visibleShape, 1, true, expressionAliases);
+    if (!couchbaseQuery)
+      for (auto id : m.groupBy)
+        bind(m, id, visible,
+             oracleGroupingAliases || expressionAliases || c.dialect == Dialect::PostgreSQL, ctes, outer,
+             pendingQueries, visibleShape, 1, true, expressionAliases);
     if (m.ksqlQuery && m.ksqlQuery->partition)
       for (const auto key : m.ksqlQuery->partition->keys)
         bind(m, key, visible, false, ctes, outer, pendingQueries, visibleShape);
@@ -5116,6 +5127,7 @@ public:
         }))
       (void)output(m, true);
     validateMariaDbSequenceOptions(c, m);
+    if (!m.couchbaseBindings.empty()) couchbaseLocalNames.erase(m.id);
     c.model.queries[id - 1] = std::move(m);
     bindingOrder.push_back(id);
     return id;
@@ -5670,6 +5682,7 @@ private:
       work.push_back(s.prepared->source);
       work.insert(work.end(), s.prepared->arguments.begin(), s.prepared->arguments.end());
     }
+    for (const auto &binding : s.couchbaseBindings) work.push_back(binding.value);
     for (const auto &p : s.projections) {
       work.push_back(p.expression);
       for (const auto &replacement : p.replacements) work.push_back(replacement.expression);
@@ -7312,6 +7325,7 @@ private:
   std::size_t inferredColumns = 0, duckDbGeneratedNameBytes = 0;
   std::size_t duckDbColumnEvaluationBudget = 100000;
   std::unordered_map<QueryId, std::shared_ptr<const Shape>> queryShapes;
+  std::unordered_map<QueryId, std::map<std::string_view, std::size_t, std::less<>>> couchbaseLocalNames;
   const ExternalSymbol *localBinding(const std::vector<std::string> &name, bool record = false) {
     if (names.localScope) return names.localScope->find(name, record);
     if (names.locals.empty()) return nullptr;
@@ -9210,12 +9224,64 @@ private:
     if (result.bindings.empty()) result.bindings = std::move(hiddenRowids);
     return result;
   }
+  static std::string_view couchbaseSourceAlias(const ModelTable &table) {
+    return table.alias.empty() && !table.name.empty() ? table.name.back() : table.alias;
+  }
+  bool couchbaseOuterName(const Frames &outer, std::string_view name) const {
+    return std::any_of(outer.rbegin(), outer.rend(), [&](const auto &frame) {
+      const auto locals = couchbaseLocalNames.find(frame.query->id);
+      if (locals != couchbaseLocalNames.end() && locals->second.count(name)) return true;
+      return std::any_of(frame.visible.begin(), frame.visible.end(), [&](const auto index) {
+        return couchbaseSourceAlias(frame.query->tables[index]) == name;
+      });
+    });
+  }
+  void bindCouchbaseDeclarations(ModelSelect &m, const Visible &visible, const Ctes &ctes,
+                                 const Frames &outer, PendingExpressions &pending,
+                                 const std::shared_ptr<const Shape> &shape) {
+    std::size_t next = 0;
+    std::set<std::string_view> sources;
+    if (!m.couchbaseBindings.empty())
+      for (const auto index : visible) sources.insert(couchbaseSourceAlias(m.tables[index]));
+    const auto publish = [&] {
+      const auto &binding = m.couchbaseBindings[next];
+      auto &locals = couchbaseLocalNames[m.id];
+      if (sources.count(binding.name) || couchbaseOuterName(outer, binding.name) ||
+          !locals.emplace(binding.name, next).second)
+        c.report(DiagnosticCode::DuplicateAlias, binding.origin,
+                 "Couchbase SQL++ variable name is already in scope: " + binding.name);
+      ++next;
+    };
+    const auto bindValue = [&](ExprId value) {
+      bind(m, value, visible, false, ctes, outer, pending, shape);
+    };
+    const auto is = [&](CouchbaseBindingKind kind) {
+      return next < m.couchbaseBindings.size() && m.couchbaseBindings[next].kind == kind;
+    };
+    // Declarations become visible only after their initializer has been bound.
+    // Nested queries are lowered while binding that initializer.
+    while (is(CouchbaseBindingKind::Let)) {
+      bindValue(m.couchbaseBindings[next].value);
+      publish();
+    }
+    bindValue(m.where);
+    for (const auto key : m.groupBy) {
+      bindValue(key);
+      if (is(CouchbaseBindingKind::GroupKey) && m.couchbaseBindings[next].value == key)
+        publish();
+    }
+    if (is(CouchbaseBindingKind::GroupRows)) publish();
+    while (is(CouchbaseBindingKind::Letting)) {
+      bindValue(m.couchbaseBindings[next].value);
+      publish();
+    }
+  }
   void bindCouchbaseName(ModelSelect &m, ModelExpression &e, const Visible &visible, const Frames &outer) {
-    if (e.name.empty() || e.kind != ExprKind::Name || e.localSymbol) return;
+    if (e.name.empty() || e.localSymbol) return;
     const auto setBinding = [&](const ModelSelect &query, std::size_t index, std::size_t firstField) {
-      e.couchbaseField = CouchbaseFieldBinding{index, firstField, query.id};
+      e.couchbaseName = CouchbaseNameBinding{index, firstField, query.id, CouchbaseNameBinding::Kind::Document};
       const auto &table = query.tables[index];
-      if (!table.definition || e.name.size() > firstField + 1) return;
+      if (e.kind == ExprKind::Star || !table.definition || e.name.size() > firstField + 1) return;
       const bool readsValue = firstField == e.name.size() && table.couchbaseSource &&
                                table.couchbaseSource->kind != CouchbaseSourceKind::Keyspace;
       if (!readsValue && firstField == e.name.size()) return;
@@ -9228,20 +9294,24 @@ private:
         e.type = column->type;
       }
     };
-    const auto findAlias = [&](const ModelSelect &query, const Visible &inputs) {
+    const auto findName = [&](const ModelSelect &query, const Visible &inputs) {
+      if (const auto locals = couchbaseLocalNames.find(query.id); locals != couchbaseLocalNames.end()) {
+        if (const auto name = locals->second.find(e.name.front()); name != locals->second.end()) {
+          e.couchbaseName = CouchbaseNameBinding{name->second, 1, query.id, CouchbaseNameBinding::Kind::Variable};
+          return true;
+        }
+      }
       for (const auto index : inputs) {
-        const auto &table = query.tables[index];
-        const auto &alias = table.alias.empty() && !table.name.empty() ? table.name.back() : table.alias;
-        if (alias == e.name.front()) {
+        if (couchbaseSourceAlias(query.tables[index]) == e.name.front()) {
           setBinding(query, index, 1);
           return true;
         }
       }
       return false;
     };
-    if (findAlias(m, visible)) return;
+    if (findName(m, visible)) return;
     for (auto it = outer.rbegin(); it != outer.rend(); ++it)
-      if (findAlias(*it->query, it->visible)) return;
+      if (findName(*it->query, it->visible)) return;
     // With one document source, an unqualified path belongs to that document,
     // even when sampled metadata has never contained the field.
     if (visible.size() == 1) {
@@ -10352,11 +10422,12 @@ private:
                  m.expressions[e.operands.front()].kind==ExprKind::Row)
           arity=m.expressions[e.operands.front()].operands.size();
         const bool valueTable = c.model.queries.at(e.query - 1).googleSqlValueTable != nullptr;
-        if (e.kind!=ExprKind::Exists && (valueTable ? arity != 1 : result.arityKnown && result.columns.size() != arity))
+        if (c.dialect != Dialect::CouchbaseSql && e.kind != ExprKind::Exists &&
+            (valueTable ? arity != 1 : result.arityKnown && result.columns.size() != arity))
           c.report(DiagnosticCode::InvalidQueryShape,e.origin,e.kind==ExprKind::ArrayConstructor?
                    "ARRAY subquery must return one column":"scalar/IN subquery must return one column");
         if (!valueTable && result.columns.size() == 1) {
-          if (e.kind == ExprKind::Subquery) e.type = result.columns[0].type;
+          if (e.kind == ExprKind::Subquery && c.dialect != Dialect::CouchbaseSql) e.type = result.columns[0].type;
           if (postgresTypes && (e.kind == ExprKind::Subquery || e.kind == ExprKind::ArrayConstructor))
             bindPostgresCompositeType(e, result.columns[0].sqlType.get(), e.kind == ExprKind::ArrayConstructor);
         }

@@ -232,6 +232,56 @@ void CouchbaseSqlParser::selectAfterProjections(SelectStatement &query, bool) {
     fail("Couchbase SQL++ raw projection requires an expression before wildcard expansion");
 }
 
+void CouchbaseSqlParser::bindings(SelectStatement &query, CouchbaseBindingKind kind) {
+  do {
+    const auto name = namePart();
+    expect("=");
+    const auto value = expression();
+    requireScalar(value);
+    syntaxNode();
+    query.couchbaseBindings.push_back({kind, name, value, {name.range.begin, previous().range.end}});
+  } while (eat(","));
+}
+
+void CouchbaseSqlParser::afterSelectFrom(SelectStatement &query) {
+  if (!eat("LET")) return;
+  bindings(query, CouchbaseBindingKind::Let);
+  if (at("LET")) fail("write multiple Couchbase SQL++ LET declarations in one comma-separated clause");
+}
+
+bool CouchbaseSqlParser::dialectGroupingClause(SelectStatement &query) {
+  do {
+    const auto key = expression();
+    requireScalar(key);
+    syntaxNode();
+    query.groupBy.push_back(key);
+    if (eat("AS")) {
+      const auto name = namePart();
+      query.couchbaseBindings.push_back({CouchbaseBindingKind::GroupKey, name, key,
+                                        {context_.ast.expression(key).range.begin, name.range.end}});
+    }
+  } while (eat(","));
+  if (eat("GROUP")) {
+    const auto begin = previous().range.begin;
+    expect("AS");
+    const auto name = namePart();
+    syntaxNode();
+    query.couchbaseBindings.push_back({CouchbaseBindingKind::GroupRows, name, 0, {begin, name.range.end}});
+  }
+  return true;
+}
+
+void CouchbaseSqlParser::beforeSelectHaving(SelectStatement &query) {
+  const bool letting = eat("LETTING");
+  if (letting) {
+    bindings(query, CouchbaseBindingKind::Letting);
+    if (at("WHERE")) fail("Couchbase SQL++ WHERE must precede LETTING");
+    if (at("LETTING")) fail("write multiple Couchbase SQL++ LETTING declarations in one comma-separated clause");
+  }
+  if (at("HAVING") && query.groupBy.empty() && !letting)
+    fail("Couchbase SQL++ HAVING requires GROUP BY or LETTING");
+}
+
 void CouchbaseSqlParser::pagination(SelectStatement &query) {
   while (at("LIMIT") || at("OFFSET")) {
     const bool limit = eat("LIMIT");
