@@ -2285,6 +2285,54 @@ void fabricWarehouseQueryModel() {
   CHECK(model.expressions.at(model.projections[1].expression).window.has_value());
   CHECK(!compile(dialect, source)->ok());
 }
+void edbCompatibilityModel() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  constexpr DialectProfile profile{dialect, SqlExtension::EdbAdvancedServer};
+  CHECK(parseDialectProfile("epas") == profile);
+  CHECK(analysisOnlyProfile(profile));
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto script = compile(dialect,
+      "CREATE TABLE default_date (event_time DATE); "
+      "BEGIN; SET LOCAL edb_redwood_date = on; "
+      "SAVEPOINT s; SET LOCAL edb_redwood_date = off; ROLLBACK TO s; "
+      "CREATE TABLE scoped_date (event_time DATE); "
+      "SELECT event_time FROM scoped_date; COMMIT; "
+      "CREATE TABLE after_tx (event_time DATE); "
+      "SELECT event_time FROM after_tx; "
+      "SELECT CAST('2026-12-06 08:00:00' AS DATE), GREATEST(1,NULL), "
+      "'prefix' || NULL; "
+      "SET edb_redwood_strings = on; SET edb_redwood_greatest_least = off; "
+      "SELECT SYSDATE, GREATEST(1,NULL), 'prefix' || NULL; "
+      "RESET ALL; SELECT SYSDATE, GREATEST(1,NULL);", options);
+  success(*script);
+  std::vector<const ModelStatement *> queries;
+  for (const auto root : script->model.roots) {
+    const auto &statement = script->model.at(root - 1);
+    if (statement.kind == StatementKind::Select) queries.push_back(&statement);
+  }
+  CHECK(queries.size() == 5);
+  const auto type = [&](std::size_t query, std::size_t column) {
+    const auto &select = *queries.at(query);
+    return script->model.types.get(select.expressions.at(select.projections.at(column).expression).sqlType);
+  };
+  CHECK(type(0, 0).family == TypeFamily::Timestamp && type(0, 0).precision == 0);
+  CHECK(type(1, 0).family == TypeFamily::Date);
+  CHECK(type(2, 0).family == TypeFamily::Timestamp && type(2, 0).precision == 0);
+  CHECK(type(2, 1).nullability == Nullability::Nullable);
+  CHECK(type(2, 2).nullability == Nullability::Nullable);
+  CHECK(type(3, 0).family == TypeFamily::Timestamp && type(3, 0).precision == 0);
+  CHECK(type(3, 1).nullability == Nullability::NotNull);
+  CHECK(type(3, 2).nullability == Nullability::NotNull);
+  CHECK(type(4, 1).nullability == Nullability::Nullable);
+
+  const auto large = compile(dialect, "CREATE TABLE payloads (raw_data LONG RAW);", options);
+  success(*large);
+  CHECK(large->source.slice(large->model.front().ddl->definitions.front().type.origin) == "LONG RAW");
+  const auto decode = compile(dialect, "SELECT decode('41','hex'), decode(1,1,'A');", options);
+  success(*decode);
+  CHECK(decode->model.types.get(projection(*decode).sqlType).family == TypeFamily::Bytes);
+}
 void synapseDedicatedTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::SynapseDedicated;
@@ -12421,6 +12469,7 @@ int main() {
       {"Synapse physical layout and informational keys are modeled", synapseDedicatedTableModel},
       {"Fabric Warehouse storage, desugared DDL and collation stay in its profile", fabricWarehouseStorageModel},
       {"Fabric Warehouse query order and QUALIFY aliases retain source and IR binding", fabricWarehouseQueryModel},
+      {"EDB settings are transactional and change native types and null behavior", edbCompatibilityModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},

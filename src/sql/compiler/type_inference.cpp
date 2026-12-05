@@ -1012,7 +1012,8 @@ class Inference {
       const auto &syntax=q.ddl->definitions[i];
       const bool spanner = c.options.extension == SqlExtension::Spanner;
       const bool auroraDsql = c.options.extension == SqlExtension::AuroraDsql;
-      const bool nativeType = spanner || auroraDsql || c.options.extension == SqlExtension::MariaDbOracle;
+      const bool nativeType = spanner || auroraDsql || c.options.extension == SqlExtension::MariaDbOracle ||
+          c.options.extension == SqlExtension::EdbAdvancedServer;
       auto column=declaredColumn(syntax, nativeType ? c.model.sourceProfile() : DialectProfile{c.dialect});
       auto type=*column.sqlType;
       for(const auto &key:q.ddl->constraints)if(!spanner && key.kind==ConstraintKind::PrimaryKey &&
@@ -2846,6 +2847,19 @@ class Inference {
     }
     case ExprKind::Binary: {
       const auto a=child(0),b=child(1);
+      if (q.context.edbCompatibility && q.context.edbCompatibility->concatenateNullAsEmpty && e.value == "CONCAT") {
+        const auto text = [](const SqlType &input) {
+          return !input.arrayDimensions && input.opaqueName.empty() && (input.family == TypeFamily::String ||
+              input.family == TypeFamily::Character || input.family == TypeFamily::VarCharacter ||
+              input.family == TypeFamily::Null || pgUntyped(input));
+        };
+        if (text(a) && text(b)) {
+          type = categoryType(ValueType::String);
+          type.nullability = a.nullability == Nullability::NotNull || b.nullability == Nullability::NotNull
+              ? Nullability::NotNull : Nullability::Unknown;
+          break;
+        }
+      }
       if (c.options.extension == SqlExtension::MariaDbOracle && e.value == "CONCAT") {
         type = mariaDbOracleConcatType(operands);
         break;
@@ -4028,23 +4042,31 @@ class Inference {
           type.unsignedInteger = false;
         }
         if(c.dialect==Dialect::SQLServer && (name=="COUNT" || name=="COUNT_BIG"))type.nullability=Nullability::Unknown;
-      } else if(name=="COALESCE" || (c.dialect == Dialect::MariaDB && name=="NVL")) {
+      } else if(name=="COALESCE" || ((c.dialect == Dialect::MariaDB || q.context.edbCompatibility) && name=="NVL")) {
         type=commonResult(operands, e.origin);
         for(const auto &operand:operands)if(operand.nullability==Nullability::NotNull){type.nullability=Nullability::NotNull;break;}
-      } else if (c.dialect == Dialect::MariaDB && name == "NVL2" && operands.size() == 3) {
+      } else if ((c.dialect == Dialect::MariaDB || q.context.edbCompatibility) && name == "NVL2" && operands.size() == 3) {
         type = commonResult({operands[1], operands[2]}, e.origin);
       } else if (c.options.extension == SqlExtension::MariaDbOracle && name == "CONCAT") {
         type = mariaDbOracleConcatType(operands);
-      } else if (c.options.extension == SqlExtension::MariaDbOracle && name == "DECODE" && operands.size() >= 3) {
+      } else if ((c.options.extension == SqlExtension::MariaDbOracle || q.context.edbCompatibility) &&
+                 name == "DECODE" && operands.size() >= 3) {
         std::vector<SqlType> results;
         for (std::size_t i = 2; i < operands.size(); i += 2) results.push_back(operands[i]);
         if (operands.size() % 2 == 0) results.push_back(operands.back());
         else results.push_back(categoryType(ValueType::Null, Nullability::Nullable));
         type = commonResult(results, e.origin);
       } else if (pg && (name=="GREATEST" || name=="LEAST")) {
-
-        type=commonResult(operands, e.origin);
-        for(const auto &operand:operands)if(operand.nullability==Nullability::NotNull){type.nullability=Nullability::NotNull;break;}
+        type = commonResult(operands, e.origin);
+        if (q.context.edbCompatibility && q.context.edbCompatibility->greatestLeastPropagateNull) {
+          type.nullability = combined(operands);
+        } else {
+          for (const auto &operand : operands)
+            if (operand.nullability == Nullability::NotNull) {
+              type.nullability = Nullability::NotNull;
+              break;
+            }
+        }
       } else if (name=="NULLIF") {
         const auto left = child(0), right = child(1);
         type = left;

@@ -411,6 +411,18 @@ const std::unordered_map<std::string, Entries> &registry() {
     constexpr DialectProfile mariaOracle{Dialect::MariaDB, SqlExtension::MariaDbOracle};
     addProfile(mariaOracle, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
 
+    constexpr DialectProfile edb{Dialect::PostgreSQL, SqlExtension::EdbAdvancedServer};
+    SqlType edbSystemDate;
+    edbSystemDate.family = TypeFamily::Timestamp;
+    edbSystemDate.precision = 0;
+    edbSystemDate.timeZone = TimeZoneKind::Without;
+    edbSystemDate.nullability = Nullability::NotNull;
+    addProfile(edb, "SYSDATE", scalar, 0, 0, FunctionVolatility::Stable,
+               std::make_shared<const SqlType>(edbSystemDate), false);
+    addProfile(edb, "NVL", scalar, 2, 2, FunctionVolatility::Immutable, {}, false);
+    addProfile(edb, "NVL2", scalar, 3, 3, FunctionVolatility::Immutable, {}, false);
+    addProfile(edb, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
+
     constexpr DialectProfile dameng{Dialect::Oracle, SqlExtension::Dameng};
     auto nullableInteger = *integer;
     nullableInteger.nullability = Nullability::Nullable;
@@ -679,7 +691,9 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
   const bool nativeSchema = qualified && ((dialect == Dialect::PostgreSQL && name[0] == "pg_catalog") ||
                                            (dialect == Dialect::Db2 && name[0] == "SYSIBM"));
   if (qualified && !nativeSchema) return {};
-  const auto *entry = operatorVariant(profile, uppercaseName);
+  const auto *entry = profile.extension == SqlExtension::EdbAdvancedServer && uppercaseName == "DECODE" &&
+      (qualified || arguments == 2) ? operatorVariant({dialect, SqlExtension::None}, uppercaseName)
+                                  : operatorVariant(profile, uppercaseName);
   if (!entry || (qualified && !entry->nativeQualified)) return {};
   auto out = entry->info;
   if (dialect == Dialect::SQLServer && sqlServerExactPercentile(out.name)) {

@@ -2417,7 +2417,10 @@ public:
             !out.name.empty() && out.name.back() == "dual" &&
             ((out.name.size() == 1 && names.ivorySqlMode == IvorySqlMode::Oracle) ||
              (out.name.size() == 2 && out.name.front() == "sys"));
-        if (!definition && ivoryDual) {
+        const bool edbDual = c.options.extension == SqlExtension::EdbAdvancedServer &&
+            !out.name.empty() && out.name.back() == "dual" &&
+            (out.name.size() == 1 || (out.name.size() == 2 && out.name.front() == "sys"));
+        if (!definition && (ivoryDual || edbDual)) {
           definition.emplace();
           definition->name = "dual";
           definition->columns.push_back({"dummy", ValueType::String});
@@ -2740,6 +2743,19 @@ public:
     }
     if (s.ddl) {
       m.ddl = lowerDdl(c, s.kind, *s.ddl, ids);
+      if (m.context.edbCompatibility && m.context.edbCompatibility->dateColumnsTimestamp) {
+        const auto storeDateWithTime = [](auto &type) {
+          if (type.name.size() != 1 || (!type.nameQuoted.empty() && type.nameQuoted.front()) ||
+              asciiUpper(type.name.front()) != "DATE" || !type.arguments.empty() || !type.modifiers.empty()) return;
+          type.name.front() = "timestamp";
+          type.arguments = {{TokenKind::Number, "0"}};
+        };
+        for (auto &column : m.ddl->definitions) storeDateWithTime(column.type);
+        for (auto &action : m.ddl->actions) {
+          if (action.column) storeDateWithTime(action.column->type);
+          if (action.type) storeDateWithTime(*action.type);
+        }
+      }
       if (isDb2ForI(c.options.extension)) validateDb2iNames(c, *s.ddl, *m.ddl);
       if (m.ddl->couchbaseNamespace)
         bind(m, m.ddl->couchbaseNamespace->options, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());

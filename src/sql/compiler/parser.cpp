@@ -2129,6 +2129,7 @@ bool Parser::trailingProjectionAlias() const {
 std::optional<NamePart> Parser::alias(bool isTable) {
   const auto extension = context_.options.extension;
   if ((extension == SqlExtension::ClickHouse && (at("PREWHERE") || (isTable && (at("FINAL") || at("SAMPLE"))))) ||
+      (extension == SqlExtension::EdbAdvancedServer && at("MINUS")) ||
       (at("QUALIFY") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify)) ||
       (isTable && historicalReadAhead()) || customAliasBoundary()) return {};
   if (isTable && (pivotAhead() || unpivotAhead())) return {};

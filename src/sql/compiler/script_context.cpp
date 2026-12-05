@@ -177,6 +177,7 @@ struct ScriptContext::Impl {
   IvorySqlMode ivoryDefaultMode = IvorySqlMode::PostgreSQL;
   IvorySqlMode ivorySessionMode = IvorySqlMode::PostgreSQL;
   IvorySqlMode ivoryEffectiveMode = IvorySqlMode::PostgreSQL;
+  std::optional<EdbCompatibility> edbDefaults, edbSession, edbEffective;
   bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
     std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits, duckDbMacroEdits;
@@ -185,6 +186,7 @@ struct ScriptContext::Impl {
     LocalNamePolicy pgSessionRoutinePolicy, pgEffectiveRoutinePolicy;
     std::optional<bool> polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation;
     IvorySqlMode ivorySessionMode, ivoryEffectiveMode;
+    std::optional<EdbCompatibility> edbSession, edbEffective;
     bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited;
   };
   struct Savepoint {
@@ -267,7 +269,7 @@ struct ScriptContext::Impl {
             routines.size(), bytes, cursorGeneration,
             pgSessionPath, pgEffectivePath, pgSessionRoutinePolicy, pgEffectiveRoutinePolicy,
             polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation,
-            ivorySessionMode, ivoryEffectiveMode,
+            ivorySessionMode, ivoryEffectiveMode, edbSession, edbEffective,
             pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
   }
   void begin(bool fromSavepoint = false) {
@@ -298,6 +300,8 @@ struct ScriptContext::Impl {
     polarEffectiveSkipPartitionValidation = state.polarEffectiveSkipPartitionValidation;
     ivorySessionMode = state.ivorySessionMode;
     ivoryEffectiveMode = state.ivoryEffectiveMode;
+    edbSession = state.edbSession;
+    edbEffective = state.edbEffective;
     pgSessionPrincipalUnknown = state.pgSessionPrincipalUnknown;
     pgEffectivePrincipalUnknown = state.pgEffectivePrincipalUnknown;
     inherited = state.inherited;
@@ -320,6 +324,7 @@ struct ScriptContext::Impl {
     polarEffectiveSkipPartitionValidation = polarSessionSkipPartitionValidation;
     pgEffectivePrincipalUnknown = pgSessionPrincipalUnknown;
     ivoryEffectiveMode = ivorySessionMode;
+    edbEffective = edbSession;
     transactionStart.reset();
     auroraDsqlWork = {};
     savepoints.clear();
@@ -882,6 +887,7 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   if (dialect == Dialect::PostgreSQL) {
     d->pgDefaultRoutinePolicy = d->names.postgresRoutineNamePolicy;
     d->ivoryDefaultMode = d->names.ivorySqlMode;
+    d->edbDefaults = d->names.edbCompatibility;
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base)) {
       d->names.cockroachTransactionTimestamp = parent->namesAtStatement({}).cockroachTransactionTimestamp;
       d->pgDefaultRoutinePolicy = parent->d->pgDefaultRoutinePolicy;
@@ -889,11 +895,16 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
       d->names.polarSkipPartitionValidation = parent->d->polarEffectiveSkipPartitionValidation;
       d->ivoryDefaultMode = parent->d->ivoryDefaultMode;
       d->names.ivorySqlMode = parent->d->ivoryEffectiveMode;
+      if (d->names.edbCompatibility && parent->d->edbEffective) {
+        d->edbDefaults = parent->d->edbDefaults;
+        d->names.edbCompatibility = parent->d->edbEffective;
+      }
     }
     d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy = d->names.postgresRoutineNamePolicy;
     d->polarSessionSkipPartitionValidation = d->polarEffectiveSkipPartitionValidation = d->names.polarSkipPartitionValidation;
     d->pgSessionPath = d->pgEffectivePath = {d->names.postgresSearchPath, d->names.postgresSearchPathUnknown};
     d->ivorySessionMode = d->ivoryEffectiveMode = d->names.ivorySqlMode;
+    d->edbSession = d->edbEffective = d->names.edbCompatibility;
   }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive = dialect != Dialect::CouchbaseSql &&
@@ -993,6 +1004,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
     result.postgresRoutineNamePolicy = d->pgEffectiveRoutinePolicy;
     result.polarSkipPartitionValidation = d->polarEffectiveSkipPartitionValidation;
     result.ivorySqlMode = d->ivoryEffectiveMode;
+    if (d->edbEffective) result.edbCompatibility = d->edbEffective;
     result.postgresSearchPath = d->pgEffectivePath.entries;
     result.postgresSearchPathUnknown = d->pgEffectivePath.unknown ||
         (d->pgEffectivePrincipalUnknown && !result.postgresSearchPath);
@@ -3207,6 +3219,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       d->pgSessionPath = d->pgEffectivePath = Impl::PgPathState{{}, true};
       d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy = d->pgDefaultRoutinePolicy;
       d->ivorySessionMode = d->ivoryEffectiveMode = d->ivoryDefaultMode;
+      d->edbSession = d->edbEffective = d->edbDefaults;
       d->polarSessionSkipPartitionValidation.reset();
       d->polarEffectiveSkipPartitionValidation.reset();
     }
@@ -3217,6 +3230,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (setting->ivoryCompatibility && setting->ivoryCompatibility->valid) {
       d->ivoryEffectiveMode = setting->ivoryCompatibility->value.value_or(d->ivoryDefaultMode);
       if (!local) d->ivorySessionMode = d->ivoryEffectiveMode;
+    }
+    if (setting->edbAssignment && d->edbEffective) {
+      const auto &assignment = *setting->edbAssignment;
+      const auto enabled = assignment.enabled.value_or(d->edbDefaults->value(assignment.setting));
+      d->edbEffective->value(assignment.setting) = enabled;
+      if (!local) d->edbSession->value(assignment.setting) = enabled;
     }
     if (const auto &policy = setting->polarPartitionValidation) {
       d->polarEffectiveSkipPartitionValidation = policy->skip;
@@ -4717,7 +4736,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
             program.sourceExtension == SqlExtension::SapAse || program.sourceExtension == SqlExtension::Yellowbrick ||
             program.sourceExtension == SqlExtension::Babelfish || program.sourceExtension == SqlExtension::SapIq ||
             program.sourceExtension == SqlExtension::AuroraDsql || program.sourceExtension == SqlExtension::MariaDbOracle ||
-            isDb2ForI(program.sourceExtension))
+            program.sourceExtension == SqlExtension::EdbAdvancedServer || isDb2ForI(program.sourceExtension))
           table.columns.push_back(declaredColumn(col, program.sourceProfile()));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {
@@ -5270,7 +5289,8 @@ std::optional<Diagnostic> applyTableAlterations(
   const auto declarationProfile = profile.extension == SqlExtension::SapAse ||
       profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish ||
       profile.extension == SqlExtension::SapIq || profile.extension == SqlExtension::AuroraDsql ||
-      profile.extension == SqlExtension::MariaDbOracle ? profile : DialectProfile{dialect};
+      profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::EdbAdvancedServer
+          ? profile : DialectProfile{dialect};
   if (profile.extension == SqlExtension::AuroraDsql) {
     if (auto error = applyAuroraDsqlTableChanges(table, ddl)) return error;
     const bool metadataOnly = !ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
@@ -5389,7 +5409,9 @@ std::optional<Diagnostic> applyTableAlterations(
     } else if (action.kind == AlterKind::AlterType && action.type) {
       if (column != table.columns.end()) {
         column->type = action.type->arrayDimensions ? ValueType::Unknown : typeCategory(action.type->name,dialect);
-        auto type=resolveDeclaredType(*action.type,dialect).type;
+        auto type = profile.extension == SqlExtension::EdbAdvancedServer
+            ? resolveDeclaredType(*action.type, profile).type : resolveDeclaredType(*action.type, dialect).type;
+        if (profile.extension == SqlExtension::EdbAdvancedServer) column->type = valueCategory(type);
         if(column->sqlType)type.nullability=column->sqlType->nullability;
         column->sqlType=std::make_shared<const SqlType>(std::move(type));
       }

@@ -1,0 +1,141 @@
+catalog edb_catalog <<SQL
+CREATE TABLE demo.employee (id NUMBER(8), name VARCHAR2(64), joined DATE, photo BLOB);
+SQL
+case edb-number-default valid <<SQL
+CREATE TABLE demo.t (amount NUMBER, precise_amount NUMBER(14,5));
+SQL
+case edb-numeric-aliases valid <<SQL
+CREATE TABLE demo.t (small PLS_INTEGER, n BINARY_INTEGER, huge BIGINT, ratio DOUBLE PRECISION);
+SQL
+case edb-character-aliases valid <<SQL
+CREATE TABLE demo.t (short_text VARCHAR2(42), national_text NVARCHAR2(256),
+  description CLOB, national_description NCLOB, legacy LONG VARCHAR);
+SQL
+case edb-binary-aliases valid <<SQL
+CREATE TABLE demo.t (snapshot RAW(8), body BLOB, legacy LONG RAW);
+SQL
+case edb-xmltype valid <<SQL
+CREATE TABLE demo.t (doc XMLTYPE);
+SQL
+case edb-standard-pg-types-remain-valid valid <<SQL
+CREATE TABLE demo.t (doc JSONB, tags TEXT[], bounds INT4RANGE, span INTERVAL);
+SQL
+case edb-raw-length-must-be-positive semantic-error InvalidQueryShape <<SQL
+CREATE TABLE demo.t (bad RAW(0));
+SQL
+case edb-number-precision-must-be-positive semantic-error InvalidQueryShape <<SQL
+CREATE TABLE demo.t (bad NUMBER(0,0));
+SQL
+case edb-varchar2-length-must-be-positive semantic-error InvalidQueryShape <<SQL
+CREATE TABLE demo.t (bad VARCHAR2(0));
+SQL
+case edb-xmltype-no-modifier semantic-error InvalidQueryShape <<SQL
+CREATE TABLE demo.t (bad XMLTYPE(4));
+SQL
+case edb-blob-no-modifier semantic-error InvalidQueryShape <<SQL
+CREATE TABLE demo.t (bad BLOB(12));
+SQL
+case edb-select-column-binding valid catalog=edb_catalog <<SQL
+SELECT e.id, e.name, e.joined, e.photo FROM demo.employee e WHERE e.id > 1;
+SQL
+case edb-missing-column-from-compatible-table semantic-error UnknownColumn catalog=edb_catalog <<SQL
+SELECT e.missing FROM demo.employee e;
+SQL
+case edb-typed-date-and-bare-sysdate valid <<SQL
+SELECT DATE '2026-12-06 07:15:00', SYSDATE FROM SYS.DUAL;
+SQL
+case edb-unqualified-dual-column valid <<SQL
+SELECT d.dummy FROM DUAL AS d;
+SQL
+case edb-cast-datetime valid <<SQL
+SELECT CAST('2026-12-06 07:15:00' AS DATE) FROM dual;
+SQL
+case edb-postgresql-cast valid <<SQL
+SELECT '7.2'::NUMBER(4,1) AS amount, 'tag'::VARCHAR2(10) AS tag FROM dual;
+SQL
+case edb-qualified-pg-date-stays-valid valid <<SQL
+SELECT CAST('2026-12-06' AS pg_catalog.date);
+SQL
+case edb-quoted-sysdate-is-an-identifier valid <<SQL
+SELECT x."sysdate" FROM (SELECT 1 AS "sysdate") AS x;
+SQL
+case edb-nvl-family valid <<SQL
+SELECT NVL(NULL::INTEGER, 7), NVL2('input', 'yes', 'no') FROM dual;
+SQL
+case edb-decode-oracle-form valid <<SQL
+SELECT DECODE(12, 12, 'a', 20, 'b', 'other') FROM dual;
+SQL
+case edb-decode-postgres-form-stays-available valid <<SQL
+SELECT decode('74657374', 'hex');
+SQL
+case edb-minus-operator valid <<SQL
+SELECT 17 AS n MINUS SELECT 17;
+SQL
+case edb-minus-union-precedence-same-tier valid <<SQL
+SELECT 1 AS n UNION SELECT 2 MINUS SELECT 2 INTERSECT SELECT 2;
+SQL
+case edb-except-all-keeps-postgres-semantics valid <<SQL
+SELECT 1 AS n UNION ALL SELECT 1 EXCEPT ALL SELECT 1;
+SQL
+case edb-minus-all-is-unavailable syntax-error ExpectedToken <<SQL
+SELECT 1 AS n MINUS ALL SELECT 1;
+SQL
+case edb-minus-distinct-not-repeated syntax-error ExpectedToken <<SQL
+SELECT 1 AS n MINUS DISTINCT SELECT 1;
+SQL
+case edb-minus-source-width semantic-error InvalidQueryShape <<SQL
+SELECT 1 AS n, 2 AS different_width MINUS SELECT 1;
+SQL
+case edb-settings-on valid <<SQL
+SET edb_redwood_date TO on;
+SQL
+case edb-settings-string-value valid <<SQL
+SET edb_redwood_strings = 'yes';
+SQL
+case edb-settings-numeric-boolean valid <<SQL
+SET edb_redwood_greatest_least = 0;
+SQL
+case edb-settings-default valid <<SQL
+SET edb_redwood_date TO DEFAULT;
+SQL
+case edb-settings-reset valid <<SQL
+RESET edb_redwood_date;
+SQL
+case edb-settings-show valid <<SQL
+SHOW edb_redwood_date;
+SQL
+case edb-settings-invalid-bool semantic-error InvalidQueryShape <<SQL
+SET edb_redwood_date = 'nonsense';
+SQL
+case edb-settings-no-multiple-values semantic-error InvalidQueryShape <<SQL
+SET edb_redwood_strings TO on, off;
+SQL
+case edb-settings-invalid-number semantic-error InvalidQueryShape <<SQL
+SET edb_redwood_greatest_least TO 2;
+SQL
+case edb-settings-transactional-lifecycle script-valid <<SQL
+SET edb_redwood_date = off;
+BEGIN;
+SET LOCAL edb_redwood_date TO on;
+SAVEPOINT edb_policy;
+SET LOCAL edb_redwood_date TO off;
+ROLLBACK TO SAVEPOINT edb_policy;
+CREATE TABLE timed (event_time DATE);
+COMMIT;
+RESET edb_redwood_date;
+SELECT event_time FROM timed;
+SQL
+case edb-settings-profile-catalog-alter script-valid <<SQL
+SET edb_redwood_date TO on;
+CREATE TABLE timed (event_time DATE, recorded_on DATE);
+ALTER TABLE timed ADD COLUMN amount NUMBER(12,2);
+ALTER TABLE timed ALTER COLUMN recorded_on TYPE DATE;
+SELECT event_time, recorded_on, amount FROM timed;
+SQL
+case edb-regular-dml-with-pg-behavior script-valid <<SQL
+CREATE TABLE demo.employee (id NUMBER(8) PRIMARY KEY, name VARCHAR2(64));
+INSERT INTO demo.employee VALUES (1, 'sample')
+ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name RETURNING id;
+UPDATE demo.employee SET name = NVL(NULL::VARCHAR2(64), 'entry') RETURNING name;
+DELETE FROM demo.employee WHERE id = 1 RETURNING *;
+SQL

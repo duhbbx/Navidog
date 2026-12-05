@@ -9,7 +9,7 @@ add_library(navidog_sql_frontend STATIC
     frontends/hologres.cpp frontends/athena.cpp frontends/athena_table.cpp frontends/athena_partitions.cpp frontends/yellowbrick.cpp frontends/yellowbrick_partitions.cpp
     frontends/cratedb.cpp
     frontends/drill.cpp frontends/druid.cpp frontends/druid_intervals.cpp frontends/pinot.cpp frontends/pinot_ddl.cpp frontends/cubrid.cpp frontends/sqlanywhere.cpp frontends/ksqldb.cpp frontends/alloydb.cpp frontends/netezza.cpp frontends/voltdb.cpp frontends/timesten.cpp
-    frontends/synapse.cpp frontends/fabric_warehouse.cpp frontends/sap_ase.cpp frontends/babelfish.cpp frontends/sap_iq.cpp frontends/sap_iq_indexes.cpp frontends/aurora_dsql.cpp frontends/couchbase_sql.cpp frontends/vitess.cpp vitess_vschema.cpp vitess_inspection.cpp vitess_sequence.cpp
+    frontends/synapse.cpp frontends/fabric_warehouse.cpp frontends/edb.cpp frontends/sap_ase.cpp frontends/babelfish.cpp frontends/sap_iq.cpp frontends/sap_iq_indexes.cpp frontends/aurora_dsql.cpp frontends/couchbase_sql.cpp frontends/vitess.cpp vitess_vschema.cpp vitess_inspection.cpp vitess_sequence.cpp
     frontends/firebolt.cpp
     frontends/monetdb.cpp
     frontends/ydb.cpp frontends/gbase.cpp frontends/iotdb_tree.cpp frontends/gbase8c.cpp frontends/xugu.cpp frontends/golden.cpp frontends/manticore.cpp frontends/transwarp.cpp frontends/doltgres.cpp frontends/ivorysql.cpp frontends/sundb.cpp frontends/oscar.cpp frontends/vastbase.cpp frontends/highgo.cpp frontends/flink.cpp frontends/cql.cpp frontends/cql_keyspace.cpp frontends/cql_index.cpp

@@ -936,6 +936,8 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       tokens.push_back(t);
   if (dialect == Dialect::Ydb) options.ydbAnsiLexer = lexed.options.ydbAnsiLexer;
   setFabricWarehouseNamePolicy(names, options, catalog);
+  if (options.extension == SqlExtension::EdbAdvancedServer && !names.edbCompatibility)
+    names.edbCompatibility.emplace();
   ScriptContext context(dialect, catalog, names);
   const auto *activeCatalog = &context;
   auto batch = separators.begin();

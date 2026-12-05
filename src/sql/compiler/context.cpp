@@ -542,6 +542,8 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
                                            std::move(file));
   names.dialect = d;
   setFabricWarehouseNamePolicy(names, options, catalog);
+  if (options.extension == SqlExtension::EdbAdvancedServer && !names.edbCompatibility)
+    names.edbCompatibility.emplace();
   out->names = names;
   try {
     checkStop(*out);

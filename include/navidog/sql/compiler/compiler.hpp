@@ -142,7 +142,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, EdbAdvancedServer, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -161,6 +161,7 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   case SqlExtension::None:
   case SqlExtension::PolarDbPostgres:
   case SqlExtension::AuroraDsql:
+  case SqlExtension::EdbAdvancedServer:
   case SqlExtension::GreatSql:
   case SqlExtension::Vitess:
   case SqlExtension::PolarDbMySql:
@@ -234,6 +235,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Vitess || isDb2ForI(profile.extension) ||
          profile.extension == SqlExtension::Db2ForZos ||
          profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::FabricWarehouse ||
+         profile.extension == SqlExtension::EdbAdvancedServer ||
          profile.dialect == Dialect::CouchbaseSql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
@@ -1606,6 +1608,20 @@ struct PgSearchPath {
   std::vector<PgSearchPathEntry> schemas;
 };
 enum class IvorySqlMode { PostgreSQL, Oracle };
+enum class EdbCompatibilitySetting { Date, Strings, GreatestLeast };
+struct EdbCompatibility {
+  bool dateColumnsTimestamp = false;
+  bool concatenateNullAsEmpty = false;
+  bool greatestLeastPropagateNull = true;
+  bool &value(EdbCompatibilitySetting setting) {
+    switch (setting) {
+    case EdbCompatibilitySetting::Date: return dateColumnsTimestamp;
+    case EdbCompatibilitySetting::Strings: return concatenateNullAsEmpty;
+    case EdbCompatibilitySetting::GreatestLeast: return greatestLeastPropagateNull;
+    }
+    return dateColumnsTimestamp;
+  }
+};
 enum class PgSettingAction { Set, SetLocal, Reset, Show };
 enum class PgSettingForm { Parameter, All, TimeZone };
 enum class LocalNamePolicy { PreferLocals, PreferColumns, ErrorOnConflict };
@@ -1633,6 +1649,10 @@ struct PgRuntimeSetting {
   struct PolarPartitionValidation {
     std::optional<bool> skip; // DEFAULT, RESET and SHOW carry no Boolean assignment.
   };
+  struct EdbAssignment {
+    EdbCompatibilitySetting setting;
+    std::optional<bool> enabled;
+  };
   PgSettingAction action = PgSettingAction::Set;
   PgSettingForm form = PgSettingForm::Parameter;
   std::vector<std::string> parameter;
@@ -1641,6 +1661,7 @@ struct PgRuntimeSetting {
   std::optional<RoutineNamePolicy> routineNamePolicy;
   std::optional<PolarPartitionValidation> polarPartitionValidation;
   std::optional<IvoryCompatibility> ivoryCompatibility;
+  std::optional<EdbAssignment> edbAssignment;
   std::optional<SystemOptions> system;
 };
 template <class Name> struct BasicPgNotification {
@@ -5553,6 +5574,7 @@ struct NameResolutionContext {
   LocalNamePolicy postgresRoutineNamePolicy = LocalNamePolicy::ErrorOnConflict;
   std::optional<bool> polarSkipPartitionValidation;
   IvorySqlMode ivorySqlMode = IvorySqlMode::PostgreSQL;
+  std::optional<EdbCompatibility> edbCompatibility;
   bool separateMySqlSchema = false; // A two-part table name selects a schema in the current database.
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();

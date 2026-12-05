@@ -991,7 +991,8 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
       if (profile.extension == SqlExtension::MariaDbOracle) {
         if (!context_.options.mariaDbAtLeast(10, 6))
           indicate("MINUS in MariaDB Oracle mode requires MariaDB 10.6 or later", DiagnosticCode::UnsupportedVersion);
-      } else if (dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase) {
+      } else if (dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase &&
+                 profile.extension != SqlExtension::EdbAdvancedServer) {
         indicate("MINUS set operator is not enabled in this SQL dialect", DiagnosticCode::UnsupportedSyntax);
       }
     }
@@ -1005,9 +1006,10 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
         featureStatus(dialect, context_.options, SqlFeature::MySqlIntersectExcept) == FeatureStatus::RequiresNewerVersion)
       indicate("INTERSECT and EXCEPT require MySQL 8.0.31 or later", DiagnosticCode::UnsupportedVersion);
     const bool oracleQuantifier = dialect == Dialect::Oracle && profile.extension != SqlExtension::Dameng;
-    const auto allowAll = supportsSetAll(profile, kind) &&
+    const bool edbMinus = profile.extension == SqlExtension::EdbAdvancedServer && op == "MINUS";
+    const auto allowAll = !edbMinus && supportsSetAll(profile, kind) &&
         (!oracleQuantifier || kind == SetKind::Union || oracleModern == FeatureStatus::Available);
-    const auto allowDistinct = supportsExplicitSetDistinct(profile, kind) &&
+    const auto allowDistinct = !edbMinus && supportsExplicitSetDistinct(profile, kind) &&
         (!oracleQuantifier || oracleModern == FeatureStatus::Available);
     const auto offer = [&](bool quantifier) {
       if (!completionNameAhead()) return;
@@ -1026,6 +1028,7 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
     offer(true);
     const bool all = eat("ALL");
     if (all && !allowAll) {
+      if (edbMinus) indicate("EDB MINUS does not accept ALL", DiagnosticCode::ExpectedToken);
       if (dialect == Dialect::H2) fail("H2 only permits ALL with UNION");
       indicate("ALL is unavailable for this set operator on the selected server",
                oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion

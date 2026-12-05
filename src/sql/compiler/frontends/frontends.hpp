@@ -1494,6 +1494,15 @@ private:
   void validateColumnType(const BasicTypeSpec<QualifiedName> &) override;
   void layoutOptions(BasicSynapseTable<NamePart> &);
 };
+class EdbAdvancedServerParser final : public PostgreSQLParser {
+public:
+  using PostgreSQLParser::PostgreSQLParser;
+
+private:
+  Statement sessionStatement() override;
+  ExprId specializedValue() override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+};
 class FabricWarehouseParser final : public SQLServerParser {
 public:
   using SQLServerParser::SQLServerParser;

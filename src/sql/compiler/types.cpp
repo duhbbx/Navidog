@@ -1094,10 +1094,49 @@ std::optional<TypeResolution> mariaDbOracleType(
   return {};
 }
 
+std::optional<TypeResolution> edbType(const BasicTypeSpec<std::vector<std::string>> &syntax, TypeUse use) {
+  if (syntax.name.size() != 1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) return {};
+  const auto original = upper(syntax.name.front());
+  auto canonical = syntax;
+  auto &name = canonical.name.front();
+  if (original == "NUMBER") name = "NUMERIC";
+  else if (original == "BINARY_INTEGER" || original == "PLS_INTEGER") name = "INTEGER";
+  else if (original == "VARCHAR2" || original == "NVARCHAR2") name = "VARCHAR";
+  else if (original == "CLOB" || original == "NCLOB") name = "TEXT";
+  else if (original == "XMLTYPE") name = "XML";
+  else if (original == "BLOB" || original == "RAW" || original == "LONG") {
+    name = original == "LONG" && canonical.modifiers != std::vector<std::string>{"RAW"} ? "TEXT" : "BYTEA";
+    const bool raw = original == "RAW";
+    if ((!raw && !syntax.arguments.empty()) || (raw && syntax.arguments.size() > 1))
+      return TypeResolution{{}, "invalid length specification for EDB " + original};
+    std::optional<int> width;
+    if (raw && !syntax.arguments.empty()) {
+      width = integer(syntax.arguments.front().value);
+      if (!width || *width < 1) return TypeResolution{{}, "EDB RAW requires a positive length"};
+    }
+    canonical.modifiers.clear();
+    canonical.arguments.clear();
+    auto native = resolveDeclaredType(canonical, Dialect::PostgreSQL, use);
+    if (width) native.type.length = *width;
+    return native;
+  } else if (original == "DATE" && use != TypeUse::Declaration && use != TypeUse::Catalog) {
+    if (!syntax.arguments.empty() || !syntax.modifiers.empty())
+      return TypeResolution{{}, "EDB DATE does not take precision or time zone modifiers"};
+    name = "TIMESTAMP";
+    canonical.arguments = {{TokenKind::Number, "0"}};
+  } else return {};
+  if ((original == "CLOB" || original == "NCLOB" || original == "XMLTYPE") && !syntax.arguments.empty())
+    return TypeResolution{{}, "EDB " + original + " does not take type arguments"};
+  auto native = resolveDeclaredType(canonical, Dialect::PostgreSQL, use);
+  if (original == "NVARCHAR2" || original == "NCLOB") native.type.nationalCharacter = true;
+  return native;
+}
 } // namespace
 
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::EdbAdvancedServer)
+    if (auto type = edbType(syntax, use)) return *type;
   if (profile.dialect == Dialect::MariaDB)
     if (auto type = mariaDbOracleType(syntax, profile.extension == SqlExtension::MariaDbOracle, use)) return *type;
   if (profile.extension == SqlExtension::Babelfish && !syntax.name.empty() &&
