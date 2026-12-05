@@ -21,6 +21,7 @@
 #include "../src/core/dolt_catalog.hpp"
 #include "navidog/query_data_source.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/innodb_tablespace_transport.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/object_management.hpp"
 #include "navidog/view_design.hpp"
@@ -553,6 +554,44 @@ private slots:
                  QString("GRANT SELECT, INDEX ON `sample_dev`.* TO `sample`@`localhost`"));
         account.privilegesOn.scope = MySqlPrivilegeScope::Global;
         QVERIFY_EXCEPTION_THROWN(previewMySqlAccountChange(profile.driver,account,false),std::runtime_error);
+    }
+    void customMySqlUsesNativeFeaturesAndDetectsHeatWave() {
+        const auto kind=DatabaseKind::CustomMySql;
+        ConnectionProfile profile;
+        profile.driver=kind;
+        profile.database="sample";
+        QueryResult snapshot;
+        snapshot.columns={"id"};
+        snapshot.rows={{1}};
+        MySqlCatalog db;
+        const auto cancel=cancellation();
+        const auto editable=queryDataSource(db,profile,"SELECT * FROM items",cancel,&snapshot);
+        QVERIFY(editable && editable->editableSnapshot);
+        const auto& source=editable->editableSnapshot->table;
+        QVERIFY(supportsInnoDbTablespaceTransport(kind,source.node));
+        QCOMPARE(innoDbTransportSql(profile,source.node,InnoDbTransportAction::Import),
+                 QString("ALTER TABLE `sample`.`items` IMPORT TABLESPACE"));
+        QVERIFY(supportsNamespace(kind,NamespaceKind::Database));
+        QVERIFY(supportsMysqlEvents(kind));
+        QVERIFY(supportsMySqlAccountWorkbench(kind));
+        QVERIFY(supportsMySqlTestCopy(kind));
+        QCOMPARE(tablespaceFamily(kind),TablespaceFamily::MySql);
+        const auto version=compilerMySqlVersion(kind,DatabaseVersion::Auto,DatabaseVersion::Unknown,"8.4.6");
+        QVERIFY(version && version->major==8 && version->minor==4);
+        CatalogNode views;
+        views.kind="materializedViews";
+        views.database="sample";
+        const auto catalog=loadCatalog(db,profile,views,cancel);
+        QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+        QCOMPARE(catalog.nodes.size(),1);
+        const auto view=catalog.nodes.front();
+        QCOMPARE(view.object,QString("snapshot_view"));
+        QVERIFY(!sourceTemplate(profile,view).contains("REFRESH COMPLETE"));
+        QCOMPARE(materializedViewRefreshSql(profile,view),QString("SELECT COUNT(*) FROM `sample`.`snapshot_view`"));
+        QCOMPARE(catalogObjectChangeSql(profile,view,CatalogObjectChange::Drop),
+                 QString("DROP VIEW `sample`.`snapshot_view`"));
+        db.heatWave=false;
+        QVERIFY(loadCatalog(db,profile,views,cancel).nodes.isEmpty());
     }
     void goldenDbRetainsShardPlacementAndCatalogIdentity() {
         ConnectionProfile profile;

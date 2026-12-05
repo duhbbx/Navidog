@@ -234,7 +234,7 @@ void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profi
         readPolarDbXMaterializedViewDefinition(db,profile,node,cancel);
         return;
     }
-    if (profile.driver == K::MySQL || profile.driver == K::OceanBase || profile.driver == K::PolarDbMySql) {
+    if (usesStandardMySqlDialect(profile.driver) || profile.driver == K::OceanBase || profile.driver == K::PolarDbMySql) {
         readSourceDefinition(db,profile,node,cancel);
         if (profile.driver == K::PolarDbMySql && !node.key.isEmpty()) {
             const auto found = db.executeBound(
@@ -349,7 +349,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
     }
     if (kind == "view" || kind == "materializedView") {
         if (driver == K::ClickHouse || driver == K::OceanBase || (kind == "view" &&
-            (driver == K::MySQL || driver == K::MariaDB || driver == K::TiDB || driver == K::PolarDbMySql ||
+            (usesStandardMySqlDialect(driver) || driver == K::MariaDB || driver == K::TiDB || driver == K::PolarDbMySql ||
              driver == K::PolarDbXStandard || driver == K::GreatSql || driver == K::Dolt || driver == K::GoldenDb)))
             return {driver, M::QualifiedTable};
         if ((kind == "view" && usesOracleSql(driver)) ||
@@ -582,7 +582,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         add(fields, "主键", definition.primaryKeyName);
         add(fields, "字符集", definition.charset);
         auto storage = definition.tablespace;
-        if ((profile.driver == K::MySQL || profile.driver == K::PolarDbMySql || profile.driver == K::PolarDbXStandard ||
+        if ((usesStandardMySqlDialect(profile.driver) || profile.driver == K::PolarDbMySql || profile.driver == K::PolarDbXStandard ||
              profile.driver == K::GreatSql || (profile.driver == K::MariaDB && storage.isEmpty())) &&
             definition.engine.compare("InnoDB", Qt::CaseInsensitive) == 0) {
             try {
@@ -1468,8 +1468,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         auto targetProfile = profile;
         const bool damengCascade = profile.driver == K::Dameng && change == Change::DropCascade &&
             (node.kind == "table" || node.kind == "view");
-        const bool heatWaveRefresh = profile.driver == K::MySQL && change == Change::RefreshMaterializedView;
-        const bool checkedViewRename = (profile.driver == K::TiDB || profile.driver == K::OceanBase ||
+        const bool heatWaveRefresh = usesStandardMySqlDialect(profile.driver) && change == Change::RefreshMaterializedView;
+        const bool checkedViewRename = (profile.driver == K::CustomMySql || profile.driver == K::TiDB || profile.driver == K::OceanBase ||
             profile.driver == K::PolarDbMySql || profile.driver == K::PolarDbXStandard || profile.driver == K::GreatSql ||
             profile.driver == K::Dolt || profile.driver == K::GoldenDb) && node.kind == "view" && change == Change::Rename;
         const bool polarView = profile.driver == K::PolarDbMySql && node.kind == "materializedView";

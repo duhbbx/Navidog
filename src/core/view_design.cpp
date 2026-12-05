@@ -40,7 +40,6 @@ QVector<Clause> preservedClauses(const QByteArray& bytes,K kind) {
 }
 DatabaseKind viewSqlKind(DatabaseKind k) {
     switch(k){
-    case K::CustomMySql:return K::MySQL;
     case K::CustomPostgres:case K::Doltgres:case K::Cloudberry:case K::OpenTenBase:
     case K::HighGo:case K::Vastbase:case K::GBase8c:case K::IvorySql:case K::MogDb:return K::PostgreSQL;
     case K::SelectDb:return K::Doris;
@@ -239,7 +238,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
     return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || usesOracleSql(k) ||
-        k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || k==K::MySQL || k==K::OceanBase ||
+        k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
@@ -311,7 +310,7 @@ QString clickHouseMaterializedViewAlterSql(const ConnectionProfile& p, const Cat
 QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
     const bool clickhouse = p.driver == K::ClickHouse;
-    const bool mysql = p.driver == K::MySQL;
+    const bool mysql = usesStandardMySqlDialect(p.driver);
     const bool oceanBase = p.driver == K::OceanBase;
     const bool polar = p.driver == K::PolarDbMySql || p.driver == K::PolarDbX;
     const bool golden = p.driver == K::GoldenDb;

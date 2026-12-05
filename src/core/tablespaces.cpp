@@ -542,6 +542,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     case DatabaseKind::OceanBase:
         return Family::OceanBaseMySql;
     case DatabaseKind::MySQL:
+    case DatabaseKind::CustomMySql:
     case DatabaseKind::PolarDbMySql:
     case DatabaseKind::PolarDbXStandard:
     case DatabaseKind::GreatSql:

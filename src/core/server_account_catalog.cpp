@@ -116,10 +116,12 @@ void catalogOracle(Database &db, const ConnectionProfile& profile, const Cancell
 void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &cancel, ServerAccountCatalog &out) {
     const auto engine = accountEngine(p.driver);
     if (engine == E::MySql) {
-        const bool supportsRoleVersion = p.driver == DatabaseKind::PolarDbXStandard || p.driver == DatabaseKind::GreatSql;
+        const bool supportsRoleVersion = p.driver == DatabaseKind::CustomMySql || p.driver == DatabaseKind::PolarDbXStandard || p.driver == DatabaseKind::GreatSql;
         const auto version = supportsRoleVersion ? QVersionNumber::fromString(db.serverVersion()) : QVersionNumber{};
+        const bool customMySqlRoles = p.driver != DatabaseKind::CustomMySql ||
+            (version >= QVersionNumber(8,0) && !db.serverVersion().contains("MariaDB",Qt::CaseInsensitive));
         QSet<QPair<QString,QString>> memberships;
-        if (p.driver != DatabaseKind::TdSql && p.driver != DatabaseKind::GoldenDb && (version.isNull() || version >= QVersionNumber(8,0))) readSection(out.notice, cancel, "角色目录", [&] {
+        if (customMySqlRoles && p.driver != DatabaseKind::TdSql && p.driver != DatabaseKind::GoldenDb && (version.isNull() || version >= QVersionNumber(8,0))) readSection(out.notice, cancel, "角色目录", [&] {
             try {
                 for (const auto &row : read(db, "SELECT DISTINCT FROM_USER,FROM_HOST FROM mysql.role_edges LIMIT 5001", cancel).rows)
                     memberships.insert({row.value(0).toString(), row.value(1).toString()});

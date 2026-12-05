@@ -1107,6 +1107,7 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
     QString sql;
     switch (profile->driver) {
     case DatabaseKind::MySQL:
+    case DatabaseKind::CustomMySql:
     case DatabaseKind::MariaDB:
     case DatabaseKind::PolarDbMySql:
     case DatabaseKind::PolarDbXStandard:

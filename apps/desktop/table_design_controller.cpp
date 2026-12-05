@@ -42,7 +42,7 @@ TableDesignController::TableDesignController(TablePane &pane, navidog::QueryServ
                     (target.driver != navidog::DatabaseKind::PolarDbXStandard || node.detail == "General"))
                     choices << node.name;
             }
-            if (request.kind == "tablespaces" && target.driver == navidog::DatabaseKind::MySQL)
+            if (request.kind == "tablespaces" && navidog::usesStandardMySqlDialect(target.driver))
                 choices << "innodb_file_per_table" << "innodb_system";
             if (request.kind == "tablespaces" && target.driver == navidog::DatabaseKind::PolarDbXStandard)
                 choices << "innodb_file_per_table";

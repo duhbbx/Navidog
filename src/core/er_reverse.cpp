@@ -87,7 +87,7 @@ Queries mysqlQueries(K kind,const QString& scope,bool views,const QVersionNumber
                 " FROM information_schema.statistics t WHERE t.table_schema="+scope+
                 " AND t.table_name IN ($names) AND t.index_name<>'PRIMARY'"
                 " ORDER BY BINARY t.table_name,t.index_name,t.seq_in_index";
-    if (kind == K::MySQL && version >= QVersionNumber(8,0,16)) {
+    if (usesStandardMySqlDialect(kind) && version >= QVersionNumber(8,0,16)) {
         q.checks = "SELECT t.table_name,t.constraint_name,c.check_clause,t.enforced='YES'"
                    " FROM information_schema.table_constraints t JOIN information_schema.check_constraints c"
                    " ON c.constraint_schema=t.constraint_schema AND c.constraint_name=t.constraint_name"
@@ -96,7 +96,7 @@ Queries mysqlQueries(K kind,const QString& scope,bool views,const QVersionNumber
         q.checks = "SELECT table_name,constraint_name,check_clause,1 FROM information_schema.check_constraints"
                    " WHERE constraint_schema="+scope+" AND table_name IN ($names)";
     } else {
-        q.checksPartial = kind != K::MySQL || version.isNull();
+        q.checksPartial = !usesStandardMySqlDialect(kind) || version.isNull();
     }
     return q;
 }

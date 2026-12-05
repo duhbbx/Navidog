@@ -486,7 +486,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   QHash<QString, int> routineIds;
   auto tableRows = query(tables, 20000);
   out.tablesComplete = !tableRows.truncated && !tableRows.cellTruncated;
-  const bool heatWave = p.driver == DatabaseKind::MySQL && mysqlHeatWaveAvailable(db,cancel);
+  const bool heatWave = usesStandardMySqlDialect(p.driver) && mysqlHeatWaveAvailable(db,cancel);
   for (const auto &row : tableRows.rows) {
     MetadataObject o;
     o.schema = row[0].toString();

@@ -22,7 +22,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
     if (isTrinoFamily(kind))
         return sql::Dialect::Trino;
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::Dolt ||
-        kind == DatabaseKind::SelectDb || kind == DatabaseKind::CustomMySql ||
+        kind == DatabaseKind::SelectDb ||
         kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j)
         return sql::Dialect::MySQL;
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres || isStreamingSql(kind) ||
@@ -37,7 +37,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
     return sql::Dialect::SQLite;
 }
 inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseKind kind) {
-    if (kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard)
+    if (kind == DatabaseKind::CustomMySql || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard)
         return sql::compiler::parseDialectProfile("mysql");
     if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb)
         return sql::compiler::parseDialectProfile("postgresql");
@@ -111,7 +111,7 @@ inline std::optional<sql::compiler::MySqlVersion> compilerMySqlVersion(
     }
     if (kind == DatabaseKind::GreatSql || kind == DatabaseKind::PolarDbXStandard)
         return sql::compiler::parseMySqlVersion(raw.trimmed().toStdString());
-    if (kind != DatabaseKind::MySQL) return {};
+    if (!usesStandardMySqlDialect(kind)) return {};
     const bool otherProduct = raw.contains("MariaDB", Qt::CaseInsensitive) ||
                               raw.contains("TiDB", Qt::CaseInsensitive) ||
                               raw.contains("OceanBase", Qt::CaseInsensitive);
@@ -133,7 +133,7 @@ inline std::optional<sql::compiler::MySqlVersion> compilerMySqlVersion(
     return family;
 }
 inline bool compilerMysqlLegacyLockPriority(DatabaseKind kind, DatabaseVersion selected, DatabaseVersion detected) {
-    if (kind != DatabaseKind::MySQL) return false;
+    if (!usesStandardMySqlDialect(kind)) return false;
     using V = DatabaseVersion;
     const auto version = selected == V::Auto || selected == V::Unknown ? detected : selected;
     return version == V::MySQL5_7 || version == V::MySQL8_0;

@@ -337,7 +337,7 @@ void MainWindow::showQuickBackup() {
     auto* connection = new navidog::ui::Select;
     connection->setObjectName("backupConnection");
     for (const auto& p : profiles_)
-        if (p.driver == DatabaseKind::SQLite || p.driver == DatabaseKind::MySQL || p.driver == DatabaseKind::PostgreSQL)
+        if (p.driver == DatabaseKind::SQLite || navidog::usesStandardMySqlDialect(p.driver) || p.driver == DatabaseKind::PostgreSQL)
             connection->addItem(navidog::ui::connectionListIcon(p.driver),
                                 p.name + " · " + navidog::databaseKindName(p.driver), p.id);
     connection->setCurrentIndex(connection->findData(id));
@@ -371,13 +371,13 @@ void MainWindow::showQuickBackup() {
             return p.id == connection->currentData().toString();
         });
         const auto kind = profile != profiles_.cend() ? profile->driver : DatabaseKind::Unknown;
-        database->setEnabled(kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::MySQL);
+        database->setEnabled(kind == DatabaseKind::PostgreSQL || navidog::usesStandardMySqlDialect(kind));
         database->setText(profile == profiles_.cend() || kind == DatabaseKind::SQLite ? QString{} :
                           profile->id == id && !context.database.isEmpty() ? context.database : profile->database);
         backup->setEnabled(kind != DatabaseKind::Unknown && quickBackup_.isEmpty());
         restore->setEnabled((kind == DatabaseKind::SQLite || kind == DatabaseKind::PostgreSQL) && quickBackup_.isEmpty());
         description->setText(kind == DatabaseKind::PostgreSQL ? "用 pg_dump 创建数据库归档。恢复需要一个空数据库。"
-            : kind == DatabaseKind::MySQL ? "用 mysqldump 导出结构、数据、例程和事件。事务表使用一致性快照。"
+            : navidog::usesStandardMySqlDialect(kind) ? "用 mysqldump 导出结构、数据、例程和事件。事务表使用一致性快照。"
             : kind == DatabaseKind::SQLite ? "创建 SQLite 快照，或将备份恢复为新的数据库文件。"
             : "请选择 SQLite、MySQL 或 PostgreSQL 连接。");
     };

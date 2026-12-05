@@ -587,7 +587,7 @@ DebugCapabilities MySqlRoutineDebugger::inspect(const CatalogNode &node,
                                            "performance_schema"};
     const bool eligible =
         !systemDatabases.contains(d.profile.database.toLower()) &&
-        isRoutineObject(node.kind) && (d.profile.driver == DatabaseKind::MySQL || maria) &&
+        isRoutineObject(node.kind) && (usesStandardMySqlDialect(d.profile.driver) || maria) &&
         !d.profile.database.trimmed().isEmpty() && !d.profile.readOnly &&
         !d.profile.http.enabled;
     capabilities.checks.push_back(

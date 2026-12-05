@@ -38,7 +38,7 @@ bool usesTableTransaction(K kind) { return kind == K::Firebird || copiesCatalogT
 bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
 bool typedMySqlTableFiles(K kind) {
-    return kind == K::TiDB || kind == K::OceanBase || kind == K::PolarDbMySql || kind == K::PolarDbX ||
+    return kind == K::CustomMySql || kind == K::TiDB || kind == K::OceanBase || kind == K::PolarDbMySql || kind == K::PolarDbX ||
            kind == K::PolarDbXStandard || kind == K::GreatSql || kind == K::Dolt || kind == K::TdSql || kind == K::GoldenDb;
 }
 bool csvBinaryField(const QString& type, K kind) {
@@ -359,7 +359,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         const bool exactMySqlFiles = typedMySqlTableFiles(p.driver);
         const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
             p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard ||
-            p.driver == K::GreatSql || p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb;
+            p.driver == K::GreatSql || p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql;
         const bool damengCascade = p.driver == K::Dameng && a == A::Drop && task.cascade;
         if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || exactMySqlFiles)) ||
             (exactMySqlFiles && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
@@ -452,7 +452,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         run("SET SESSION foreign_key_checks = 1");
                         run("SET SESSION time_zone = '+00:00'");
                     }
-                    if (p.driver == K::MySQL || p.driver == K::MariaDB)
+                    if (usesStandardMySqlDialect(p.driver) || p.driver == K::MariaDB)
                         run("SET SESSION sql_mode = IF(FIND_IN_SET('STRICT_ALL_TABLES', @@sql_mode),"
                             "@@sql_mode, CONCAT_WS(',', NULLIF(@@sql_mode,''), 'STRICT_ALL_TABLES'))");
                     if (p.driver == K::MariaDB) run("SET SESSION check_constraint_checks = 1");
@@ -777,7 +777,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
             p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard ||
-            p.driver == K::GreatSql || p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb;
+            p.driver == K::GreatSql || p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql;
         if (created && db && guardedCopy && !out.commitUnknown && !destinationIdentity.isEmpty()) {
             try {
                 if (queryEditTableIdentity(*db, destination, cancellation(), p.driver) == destinationIdentity) {

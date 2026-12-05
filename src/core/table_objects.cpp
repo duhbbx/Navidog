@@ -18,11 +18,11 @@ bool sameTableStructure(const TableDefinition& a,const TableDefinition& b){auto 
     std::tie(a.comment,a.primaryKeyName,a.engine,a.charset,a.collation,a.rowFormat,a.tablespace,a.rawSql,a.sqlMode,a.withoutRowid,a.strict)==std::tie(b.comment,b.primaryKeyName,b.engine,b.charset,b.collation,b.rowFormat,b.tablespace,b.rawSql,b.sqlMode,b.withoutRowid,b.strict);}
 namespace {
 QString storageIdentifier(const QString& name, K kind) {
-    const auto max = kind == K::MySQL ? 64 : usesPostgresCompatibleSql(kind) ? 63 : 128;
-    const auto length = kind == K::MySQL ? name.size() : name.toUtf8().size();
+    const auto max = usesStandardMySqlDialect(kind) ? 64 : usesPostgresCompatibleSql(kind) ? 63 : 128;
+    const auto length = usesStandardMySqlDialect(kind) ? name.size() : name.toUtf8().size();
     if (name.trimmed().isEmpty() || length > max ||
         std::any_of(name.cbegin(), name.cend(), [](QChar c) { return c.unicode() < 32 || c.unicode() == 127; }) ||
-        (kind == K::MySQL && (name.contains('/') || name.contains(QChar(92)))))
+        (usesStandardMySqlDialect(kind) && (name.contains('/') || name.contains(QChar(92)))))
         fail("请填写有效的表空间名称");
     return quoteIdentifier(name, kind);
 }
@@ -409,7 +409,7 @@ bool supportsIndexTablespace(DatabaseKind kind) {
 bool supportsTableTablespace(DatabaseKind kind, bool existing) {
     if (kind == K::Db2 || kind == K::YashanDb) return !existing;
     return (usesNativePostgres(kind) && kind != K::CockroachDb) || kind == K::OpenGauss ||
-        usesOracleSql(kind) || kind == K::Dameng || kind == K::MySQL || kind == K::OceanBase ||
+        usesOracleSql(kind) || kind == K::Dameng || usesStandardMySqlDialect(kind) || kind == K::OceanBase ||
         kind == K::PolarDbMySql || kind == K::PolarDbXStandard || kind == K::GreatSql;
 }
 

@@ -166,7 +166,7 @@ QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, Catalog
         if (node.kind!="table" && node.kind!="cassandraTable" && node.kind!="streamTable") continue;
         if (node.database.isEmpty()) node.database=scope.database;
         if (node.object.isEmpty() || systemScope(node.schema,k) || systemScope(node.database,k) ||
-            ((k == K::Dolt || k == K::TdSql || k == K::GoldenDb) && isSystemCatalogNode(k,node))) continue;
+            ((k == K::Dolt || k == K::TdSql || k == K::GoldenDb || k == K::CustomMySql) && isSystemCatalogNode(k,node))) continue;
         auto key=tableKey(node,k);
         if (seen.contains(key)) continue;
         seen.insert(key);

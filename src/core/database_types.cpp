@@ -379,6 +379,7 @@ V detectVersion(K kind,const QString& raw) {
     case K::Db2:return major==11 ? V::Db2_11 : major==12 ? V::Db2_12 : V::Unknown;
     case K::Dameng:return major==8 ? V::Dameng8 : V::Unknown;
     case K::SQLite:return major==3 ? V::SQLite3 : V::Unknown;
+    case K::CustomMySql:
     case K::MySQL:
         if(major==5 && minor==7)return V::MySQL5_7;
         if(major==8 && minor==0)return V::MySQL8_0;

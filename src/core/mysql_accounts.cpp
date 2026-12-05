@@ -77,7 +77,7 @@ MySqlAccountState flag(const QVariant &value, bool defaultFalse = false) {
 
 bool partialRevokes(Database &db, DatabaseKind kind,
                     const Cancellation &cancel) {
-    if (kind != DatabaseKind::MySQL)
+    if (!usesStandardMySqlDialect(kind))
         return false;
     const auto rows =
         checked(db, "SHOW VARIABLES WHERE Variable_name = 'partial_revokes'",
@@ -181,7 +181,7 @@ QStringList values(const QueryResult &result, int max, const QString &error) {
 } // namespace
 
 bool supportsMySqlAccountWorkbench(DatabaseKind kind) {
-    return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
+    return usesStandardMySqlDialect(kind) || kind == DatabaseKind::MariaDB ||
            kind == DatabaseKind::OceanBase || kind == DatabaseKind::PolarDbX;
 }
 

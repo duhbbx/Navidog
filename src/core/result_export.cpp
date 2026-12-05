@@ -46,7 +46,7 @@ QString mysqlInsertValue(const QVariant& value, const QString& spelling, Databas
         if (bytes.size() < 9 || bytes[4] != 1) fail("空间数据的 WKB 格式无效");
         const auto srid = qFromLittleEndian<quint32>(bytes.constData());
         const auto wkb = QString::fromLatin1(bytes.mid(4).toHex());
-        const auto order = srid != 0 && kind == DatabaseKind::MySQL
+        const auto order = srid != 0 && usesStandardMySqlDialect(kind)
             ? QString(" /*!80012 , 'axis-order=long-lat' */") : QString{};
         return QString("ST_GeomFromWKB(X'%1', %2%3)").arg(wkb, QString::number(srid), order);
     }

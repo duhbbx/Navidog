@@ -1262,7 +1262,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       if(p.driver==DatabaseKind::SQLite)folder("triggers","触发器");
       if (mysql(p)) {
         if (!isSystemCatalogNode(p.driver,n) &&
-            (p.driver == DatabaseKind::PolarDbX || (p.driver == DatabaseKind::MySQL && mysqlHeatWaveAvailable(db,cancel)) ||
+            (p.driver == DatabaseKind::PolarDbX || (usesStandardMySqlDialect(p.driver) && mysqlHeatWaveAvailable(db,cancel)) ||
              (p.driver == DatabaseKind::OceanBase && oceanBaseMySqlMaterializedViewsAvailable(db,cancel)) ||
              (p.driver == DatabaseKind::PolarDbMySql && polarDbMySqlMaterializedViewsAvailable(db,cancel)) ||
              (p.driver == DatabaseKind::GreatSql && greatSqlMaterializedViewsAvailable(db,cancel)) ||
@@ -1434,7 +1434,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT MVIEW_NAME, REFRESH_MODE FROM oceanbase.DBA_MVIEWS WHERE OWNER=" +
             database + " ORDER BY MVIEW_NAME","materializedView");
     } else if ((n.kind == "views" || n.kind == "materializedViews") && !isSystemCatalogNode(p.driver,n) &&
-               ((p.driver == DatabaseKind::MySQL && mysqlHeatWaveAvailable(db,cancel)) ||
+               ((usesStandardMySqlDialect(p.driver) && mysqlHeatWaveAvailable(db,cancel)) ||
                 (p.driver == DatabaseKind::PolarDbMySql && polarDbMySqlMaterializedViewsAvailable(db,cancel)))) {
       // Materialized views can appear as ordinary VIEW rows in INFORMATION_SCHEMA.
       // PolarDB exposes a named catalog when the account has access to it.
@@ -1479,7 +1479,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         if (!storage.has_value()) out.truncated |= materialized;
         if (storage.value_or(false)) {
           view.kind = "materializedView";
-          view.detail = p.driver == DatabaseKind::MySQL ? "HeatWave" : "PolarDB";
+          view.detail = usesStandardMySqlDialect(p.driver) ? "HeatWave" : "PolarDB";
         }
         if (materialized == (view.kind == "materializedView")) out.nodes.push_back(std::move(view));
       }

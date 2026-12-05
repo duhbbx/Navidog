@@ -231,7 +231,7 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         (profile.driver == DatabaseKind::OceanBase || profile.driver == DatabaseKind::PolarDbMySql ||
          profile.driver == DatabaseKind::PolarDbX || profile.driver == DatabaseKind::PolarDbXStandard ||
          profile.driver == DatabaseKind::GreatSql || profile.driver == DatabaseKind::TdSql ||
-         profile.driver == DatabaseKind::GoldenDb)) {
+         profile.driver == DatabaseKind::GoldenDb || profile.driver == DatabaseKind::CustomMySql)) {
         CatalogNode scope;
         scope.kind = "database";
         scope.database = name;
@@ -293,7 +293,8 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         if (profile.driver == DatabaseKind::DuckDb || profile.driver == DatabaseKind::OceanBase ||
             profile.driver == DatabaseKind::PolarDbMySql || profile.driver == DatabaseKind::PolarDbX ||
             profile.driver == DatabaseKind::PolarDbXStandard || profile.driver == DatabaseKind::GreatSql ||
-            profile.driver == DatabaseKind::Dolt || profile.driver == DatabaseKind::TdSql || profile.driver == DatabaseKind::GoldenDb)
+            profile.driver == DatabaseKind::Dolt || profile.driver == DatabaseKind::TdSql || profile.driver == DatabaseKind::GoldenDb ||
+            profile.driver == DatabaseKind::CustomMySql)
             administration.advanced.initialSql.clear();
         if(kind==NamespaceKind::Database) {
             if(profile.driver==DatabaseKind::SQLServer)administration.database="master";

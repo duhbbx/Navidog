@@ -566,7 +566,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                 node->database=catalog;
             }
         }
-        if ((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && isSystemCatalogNode(p.driver,after.node))
+        if ((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql) && isSystemCatalogNode(p.driver,after.node))
             fail("系统表仅供查看。");
         auto statements=tableChangeSql(p,before,after);if(statements.isEmpty()){result.definition=after;return result;}
         if(cancel->load()) {result.cancelled=true;return result;}
@@ -575,7 +575,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
-            if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) {
+            if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql) {
                 if (!after.node.database.isEmpty()) connection.database = after.node.database;
                 connection.advanced.initialSql.clear();
             }
@@ -585,7 +585,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
             checked(*db,"SET SESSION foreign_key_checks=1",cancel);
         if (p.driver == K::TiDB || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
-            p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb) {
+            p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql) {
             const auto addedOrChanged = [&](TableObjectKind kind) {
                 return std::any_of(after.objects.cbegin(), after.objects.cend(), [&](const auto &object) {
                     return object.kind == kind && std::find(before.objects.cbegin(), before.objects.cend(), object) ==
@@ -594,8 +594,9 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             };
             const bool foreign = addedOrChanged(TableObjectKind::ForeignKey);
             const bool check = addedOrChanged(TableObjectKind::Check);
-            if (p.driver == K::GoldenDb && check && !readsEnforcedMySqlChecks(*db,cancel))
-                fail("当前 GoldenDB 租户未提供可验证的 CHECK 约束目录。");
+            if ((p.driver == K::GoldenDb || p.driver == K::CustomMySql) && check &&
+                !readsEnforcedMySqlChecks(*db,cancel))
+                fail("当前服务器未提供可验证的 CHECK 约束目录。");
             if (p.driver == K::GoldenDb && foreign &&
                 !goldenDbCatalogAvailable(*db,"SELECT constraint_name FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE 1=0",cancel))
                 fail("当前 GoldenDB 租户未提供外键约束目录。");

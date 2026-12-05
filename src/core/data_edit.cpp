@@ -666,7 +666,7 @@ QString mysqlEditRestriction(Database& db, const ConnectionProfile& profile, con
             return "仅普通持久表支持事务编辑";
         return {};
     }
-    if (profile.driver == K::GoldenDb && isSystemCatalogNode(profile.driver,table))
+    if ((profile.driver == K::GoldenDb || profile.driver == K::CustomMySql) && isSystemCatalogNode(profile.driver,table))
         return "系统表仅供查看。";
     if (profile.driver == K::TdSql) {
         if (isSystemCatalogNode(profile.driver,table)) return "系统表仅供查看。";
@@ -1228,7 +1228,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
-            p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb)
+            p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql)
             connection.advanced.initialSql.clear();
         if (p.driver == K::Dolt) {
             connection.database = schema.node.tableProperties.value("doltWorkingBranch").toString();
