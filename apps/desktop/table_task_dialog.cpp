@@ -237,7 +237,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     if(task.action==A::Rename || task.action==A::CopyData || task.action==A::CopyStructure){target_->setText(task.targetName.isEmpty()?(task.action==A::Rename?task.node.object:task.node.object+"_copy"):task.targetName);form->addRow("新表名：",target_);}else target_->hide();
     file_=new navidog::ui::TextInput(fields_);file_->setObjectName("taskFile");file_->setText(task.path);
     if(fileAction(task.action)) {
-        auto* pathRow=new QWidget;auto* line=new QHBoxLayout(pathRow);line->setContentsMargins(0,0,0,0);line->addWidget(file_);auto* browse=new navidog::ui::PushButton("选择…");browse->setObjectName("taskBrowse");line->addWidget(browse);form->addRow(task.action==A::ImportCsv?"来源文件：":"保存文件：",pathRow);
+        auto* pathRow=new QWidget;auto* line=new QHBoxLayout(pathRow);line->setContentsMargins(0,0,0,0);line->addWidget(file_);auto* browse=new navidog::ui::PushButton("选择");browse->setObjectName("taskBrowse");line->addWidget(browse);form->addRow(task.action==A::ImportCsv?"来源文件：":"保存文件：",pathRow);
         connect(browse, &QPushButton::clicked, this, [this] {
             const auto action = original_.action;
             const auto filter = action == A::Dictionary ? "Markdown (*.md)"

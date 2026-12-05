@@ -216,7 +216,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     input(auth, "sshPassword", "密码", true);
     check(auth, "saveSshPassword", "保存密码");
     file(auth, "sshKey", "私钥");
-    auto *keys = new Button("SSH 密钥管理…", "connection_sshKeyManager", QuickActionIcon::Key);
+    auto *keys = new Button("SSH 密钥管理", "connection_sshKeyManager", QuickActionIcon::Key);
     rows_["sshKey"]->layout()->addWidget(keys);
     connect(keys, &Button::clicked, this, [this] {
         const auto path = chooseSshKey(rows_["sshKey"], text_["sshKey"]->text());
@@ -245,7 +245,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     input(http, "httpPassword", "密码", true);
     check(http, "saveHttpPassword", "保存密码");
     check(http, "httpBase64", "用 base64 编码传出查询");
-    auto* script = new PushButton("导出隧道脚本…");
+    auto* script = new PushButton("导出隧道脚本");
     script->setObjectName("exportHttpTunnelScript");
     buttonIcon(script, "file-code");
     http->addRow(QString{}, script);

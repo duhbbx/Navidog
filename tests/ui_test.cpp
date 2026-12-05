@@ -370,7 +370,7 @@ private slots:
             QVERIFY(root);root->setData(0,Qt::UserRole+3,true);root->setExpanded(true);
             auto add=[&](const CatalogNode& node){auto* item=new QTreeWidgetItem(root,{node.kind});item->setData(0,Qt::UserRole,p.id);item->setData(0,Qt::UserRole+2,QVariant::fromValue(node));return item;};
             auto* headerItem=add(n);auto* bodyItem=add(b);
-            auto open=[&](QTreeWidgetItem* item){QMenu menu;nav->populateContextMenu(&menu,item);for(auto* action:menu.actions())if(action->text()=="设计 / 编辑定义…"){QVERIFY(action->isEnabled());action->trigger();return;}QFAIL("Missing package source action");};
+            auto open=[&](QTreeWidgetItem* item){QMenu menu;nav->populateContextMenu(&menu,item);for(auto* action:menu.actions())if(action->text()=="设计 / 编辑定义"){QVERIFY(action->isEnabled());action->trigger();return;}QFAIL("Missing package source action");};
             {
                 QMenu menu;
                 nav->populateContextMenu(&menu, headerItem);
@@ -664,7 +664,7 @@ private slots:
         auto* item=add(n);
         QMenu sourceMenu;nav->populateContextMenu(&sourceMenu,item);
         QAction* edit=nullptr;
-        for(auto* a:sourceMenu.actions())if(a->text()=="编辑定义…")edit=a;
+        for(auto* a:sourceMenu.actions())if(a->text()=="编辑定义")edit=a;
         QVERIFY(edit);edit->trigger();
         auto* source=qobject_cast<SourcePane*>(tabs->currentWidget());QVERIFY(source);QTRY_VERIFY_WITH_TIMEOUT(source->loaded,10000);
         const QString draft="ALTER SEQUENCE PUBLIC.OWNED_SEQUENCE INCREMENT BY 3;";
@@ -4487,6 +4487,64 @@ private slots:
             QVERIFY(tabs.isTabVisible(i));
     }
 
+    void workspaceOverflowShowsCountAndUnsavedStatus() {
+        navidog::ui::WorkspaceTabs tabs;
+        navidog::ui::applyTheme(&tabs);
+        WorkspaceTabSettings settings;
+        settings.keepEditedVisible = false;
+        tabs.applyPreferences(settings);
+        tabs.resize(360, 300);
+        tabs.show();
+        auto* overflow = tabs.findChild<QToolButton*>("workspaceTabPicker");
+        QVERIFY(overflow);
+        QCOMPARE(overflow->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+
+        for (int i = 0; i < 18; ++i)
+            tabs.insertWorkspace(new QWidget, {}, QString("Query draft number %1").arg(i, 2, 10, QChar('0')));
+        tabs.setCurrentIndex(tabs.count() - 1);
+        tabs.setTabText(tabs.currentIndex(), "Visible draft *");
+        const auto foldedCount = [&] {
+            int folded = 0;
+            for (int i = 0; i < tabs.count(); ++i)
+                folded += !tabs.isTabVisible(i);
+            return folded;
+        };
+        QTRY_VERIFY(foldedCount() >= 10);
+        QTRY_COMPARE(overflow->text(), QString::number(foldedCount()));
+        QTRY_VERIFY(overflow->width() >= overflow->sizeHint().width());
+        QVERIFY(!overflow->toolTip().contains("未保存"));
+
+        int dirtyIndex = 0;
+        while (tabs.isTabVisible(dirtyIndex))
+            ++dirtyIndex;
+        const auto title = tabs.tabText(dirtyIndex);
+        tabs.setTabText(dirtyIndex, title + " *");
+        overflow->click();
+        auto* search = tabs.findChild<QLineEdit*>("workspaceTabSearch");
+        auto* choices = tabs.findChild<QTreeWidget*>("workspaceTabChoices");
+        QVERIFY(search && choices);
+        QCOMPARE(choices->topLevelItemCount(), foldedCount());
+        search->setText(title + " *");
+        QCOMPARE(choices->topLevelItemCount(), 1);
+        QCOMPARE(choices->topLevelItem(0)->text(0), title + " *");
+        QVERIFY(choices->topLevelItem(0)->toolTip(0).endsWith("未保存修改"));
+        QTRY_COMPARE(overflow->text(), QString::number(foldedCount()));
+
+        search->setText(title);
+        QCOMPARE(choices->topLevelItemCount(), 1);
+        tabs.setTabText(dirtyIndex, title);
+        QTRY_COMPARE(choices->topLevelItem(0)->text(0), title);
+        QVERIFY(!choices->topLevelItem(0)->toolTip(0).contains("未保存"));
+        search->clear();
+        const int beforeClose = foldedCount();
+        auto* foldedPane = tabs.widget(dirtyIndex);
+        tabs.removeTab(dirtyIndex);
+        delete foldedPane;
+        QTRY_VERIFY(foldedCount() < beforeClose);
+        QTRY_COMPARE(overflow->text(), QString::number(foldedCount()));
+        QTRY_COMPARE(choices->topLevelItemCount(), foldedCount());
+    }
+
     void workspaceTabsPersistSettingsAndPinnedTitles() {
         using navidog::ui::WorkspaceTabs;
         struct DraftPage final : WorkspacePane {
@@ -5167,7 +5225,7 @@ private slots:
             bool created=false;
             QTimer::singleShot(20,&window,[&]{
                 auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
-                for(auto* action:menu->actions())if(action->text()=="新建触发器…"){
+                for(auto* action:menu->actions())if(action->text()=="新建触发器"){
                     QVERIFY(action->isEnabled());created=true;action->trigger();break;
                 }
                 menu->close();
@@ -5189,9 +5247,9 @@ private slots:
             });
             QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,
                                       Q_ARG(QPoint,tree->visualItemRect(item).center()));
-            for(const auto& expected:{"设计 / 编辑定义…","删除触发器…","复制名称","刷新"})
+            for(const auto& expected:{"设计 / 编辑定义","删除触发器","复制名称","刷新"})
                 QVERIFY2(labels.contains(expected),expected);
-            QVERIFY(!labels.contains("启用触发器…"));QVERIFY(!labels.contains("生成调用 SQL"));
+            QVERIFY(!labels.contains("启用触发器"));QVERIFY(!labels.contains("生成调用 SQL"));
             window.close();
         }
     }
@@ -8084,7 +8142,7 @@ a
         QVERIFY(views);tree->setCurrentItem(views);bool invoked=false;
         QTimer::singleShot(30,&window,[&]{
             auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
-            for(auto* action:menu->actions())if(action->text()=="新建视图…"){action->trigger();invoked=true;break;}
+            for(auto* action:menu->actions())if(action->text()=="新建视图"){action->trigger();invoked=true;break;}
             menu->close();
         });
         QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(views).center()));
@@ -8126,7 +8184,7 @@ a
         QTRY_COMPARE_WITH_TIMEOUT(views->childCount(),2,5000);
     }
     void viewDefinitionEditorSavesAndRestoresItsDraft(){
-        using namespace navidog;QTemporaryDir own;{MainWindow window(own.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);QTreeWidgetItem* views=nullptr;for(int i=0;i<database->childCount();++i)if(database->child(i)->data(0,Qt::UserRole+2).value<CatalogNode>().kind=="views")views=database->child(i);QVERIFY(views);tree->setCurrentItem(views);bool invoked=false;QTimer::singleShot(40,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* action:menu->actions())if(action->text()=="新建视图…"){action->trigger();invoked=true;break;}menu->close();});QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(views).center()));QVERIFY(invoked);auto* pane=window.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);pane->name->setText("view_ui_owned");QVERIFY(pane->editor->toPlainText().contains("view_ui_owned"));QSignalSpy done(&window,&MainWindow::queryFinished);pane->save->click();QTRY_VERIFY_WITH_TIMEOUT(pane->baseline.exists,3000);QVERIFY(pane->loaded);auto definition=pane->editor->toPlainText();definition.replace("SELECT 1 AS id","SELECT 3 AS id");pane->editor->setPlainText(definition);QVERIFY(pane->dirty());QTest::qWait(50);QTRY_VERIFY(pane->reload->isEnabled());window.close();QVERIFY(!window.isVisible());}
+        using namespace navidog;QTemporaryDir own;{MainWindow window(own.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);QTreeWidgetItem* views=nullptr;for(int i=0;i<database->childCount();++i)if(database->child(i)->data(0,Qt::UserRole+2).value<CatalogNode>().kind=="views")views=database->child(i);QVERIFY(views);tree->setCurrentItem(views);bool invoked=false;QTimer::singleShot(40,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* action:menu->actions())if(action->text()=="新建视图"){action->trigger();invoked=true;break;}menu->close();});QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(views).center()));QVERIFY(invoked);auto* pane=window.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);pane->name->setText("view_ui_owned");QVERIFY(pane->editor->toPlainText().contains("view_ui_owned"));QSignalSpy done(&window,&MainWindow::queryFinished);pane->save->click();QTRY_VERIFY_WITH_TIMEOUT(pane->baseline.exists,3000);QVERIFY(pane->loaded);auto definition=pane->editor->toPlainText();definition.replace("SELECT 1 AS id","SELECT 3 AS id");pane->editor->setPlainText(definition);QVERIFY(pane->dirty());QTest::qWait(50);QTRY_VERIFY(pane->reload->isEnabled());window.close();QVERIFY(!window.isVisible());}
         MainWindow restored(own.path());auto* pane=restored.findChild<SourcePane*>("sourceDesigner");QVERIFY(pane);QVERIFY(pane->dirty());QVERIFY(pane->editor->toPlainText().contains("SELECT 3 AS id"));ConnectionProfile p;p.database=QDir(own.path()).filePath("harbor-demo.db");auto db=connectDatabase(p);QCOMPARE(db->execute("SELECT id FROM view_ui_owned",{},cancellation()).rows[0][0].toInt(),1);
     }
     void runRealQueryAndOpenTable() {
@@ -8191,7 +8249,7 @@ a
         bool renamed=false;
         QTimer::singleShot(30,&window,[&] {
             auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget()); if(!menu) return;
-            for(auto* action:menu->actions()) if(action->text()=="重命名分组…") {
+            for(auto* action:menu->actions()) if(action->text()=="重命名分组") {
                 QTimer::singleShot(30,&window,[&] {
                     if(auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {dialog->setTextValue("Production");dialog->accept();renamed=true;}
                 }); action->trigger();break;
@@ -8355,12 +8413,12 @@ a
         QTemporaryDir directory;navidog::ConnectionProfile p;p.database=navidog::ensureDemoDatabase(directory.path());auto db=navidog::connectDatabase(p);db->execute("CREATE TABLE ui_actions(id INTEGER PRIMARY KEY,label TEXT)",{},navidog::cancellation());db->execute("INSERT INTO ui_actions VALUES(1,'owned')",{},navidog::cancellation());
         MainWindow window(directory.path());window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);auto* folder=database->child(0);folder->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(folder->childCount(),3,3000);auto* object=folder->child(2);QCOMPARE(object->text(0),QString("ui_actions"));tree->scrollToItem(object);QSignalSpy loaded(&window,&MainWindow::queryFinished);tree->itemDoubleClicked(object,0);QTRY_COMPARE_WITH_TIMEOUT(loaded.count(),1,3000);auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* data=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(data);QVERIFY(data->isLoaded());
         bool renamed=false;
-        QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="重命名…"){QTimer::singleShot(20,&window,[&]{auto* dialog=window.findChild<TableTaskDialog*>("tableTaskDialog");if(!dialog)return;dialog->findChild<QLineEdit*>("taskTargetName")->setText("ui_renamed");dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();renamed=true;});a->trigger();break;}menu->close();});
+        QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="重命名"){QTimer::singleShot(20,&window,[&]{auto* dialog=window.findChild<TableTaskDialog*>("tableTaskDialog");if(!dialog)return;dialog->findChild<QLineEdit*>("taskTargetName")->setText("ui_renamed");dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();renamed=true;});a->trigger();break;}menu->close();});
         QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(object).center());QTRY_VERIFY(renamed);QCOMPARE(data->tabTitle(), QString("ui_renamed · 数据"));QCOMPARE(tabs->tabText(tabs->indexOf(data)), data->tabTitle());QVERIFY(!data->isLoaded());QTRY_COMPARE_WITH_TIMEOUT(folder->child(2)->text(0),QString("ui_renamed"),3000);auto *refresh = data->findChild<QToolButton *>("refreshData");QVERIFY(refresh);QTRY_VERIFY_WITH_TIMEOUT(refresh->isEnabled(),3000);QTest::mouseClick(refresh,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(loaded.count(),2,3000);QVERIFY(data->isLoaded());QCOMPARE(data->cachedRows().rows.size(),1);
         // Refreshing tables must not change the database's open/close state.
         bool hasClose=false;QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="关闭数据库")hasClose=true;menu->close();});QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(database).center());QTRY_VERIFY(hasClose);
         object=folder->child(2);QCOMPARE(object->text(0),QString("ui_renamed"));tree->scrollToItem(object);bool confirmed=false;
-        QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="删除表…"){QTimer::singleShot(20,&window,[&]{auto* dialog=window.findChild<TableTaskDialog*>("tableTaskDialog");if(!dialog)return;auto* ok=dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);QVERIFY(!ok->isEnabled());dialog->findChild<QLineEdit*>("taskConfirmName")->setText("ui_renamed");QVERIFY(ok->isEnabled());ok->click();confirmed=true;});a->trigger();break;}menu->close();});
+        QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="删除表"){QTimer::singleShot(20,&window,[&]{auto* dialog=window.findChild<TableTaskDialog*>("tableTaskDialog");if(!dialog)return;auto* ok=dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);QVERIFY(!ok->isEnabled());dialog->findChild<QLineEdit*>("taskConfirmName")->setText("ui_renamed");QVERIFY(ok->isEnabled());ok->click();confirmed=true;});a->trigger();break;}menu->close();});
         QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(object).center());QTRY_VERIFY(confirmed);QVERIFY(!db->tables().contains("ui_renamed"));QCOMPARE(tabs->count(),1);
     }
     void tableGroupingAndFilteredViewConfigurationsPersistLocally() {
@@ -8372,7 +8430,7 @@ a
         customers=group->child(0);QCOMPARE(customers->text(0),QString("customers"));group->setExpanded(true);tree->scrollToItem(customers);
         tree->itemDoubleClicked(customers,0);auto* tabs=window.findChild<QTabWidget*>("queryTabs");auto* data=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(data);QTRY_VERIFY_WITH_TIMEOUT(data->isLoaded(),3000);
         auto *column = data->findChild<QComboBox *>("dataFilterColumn");auto *operation = data->findChild<QComboBox *>("dataFilterOperator");column->setCurrentIndex(column->findData(0));operation->setCurrentIndex(operation->findData(int(navidog::DataFilter::Equal)));data->findChild<QLineEdit *>("dataFilterValue")->setText("1");QTest::mouseClick(data->findChild<QToolButton *>("applyDataFilter"),Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(data->cachedRows().rows.size(),1,3000);
-        bool saved=false;QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="通过配置文件打开表"){for(auto* child:a->menu()->actions())if(child->text()=="保存当前筛选为配置…"){QTimer::singleShot(20,&window,[]{if(auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){dialog->setTextValue("Only customer 1");dialog->accept();}});child->trigger();saved=true;break;}break;}menu->close();});QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(customers).center());QTRY_VERIFY(saved);
+        bool saved=false;QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="通过配置文件打开表"){for(auto* child:a->menu()->actions())if(child->text()=="保存当前筛选为配置"){QTimer::singleShot(20,&window,[]{if(auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){dialog->setTextValue("Only customer 1");dialog->accept();}});child->trigger();saved=true;break;}break;}menu->close();});QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(customers).center());QTRY_VERIFY(saved);
         navidog::LocalStore settings(navidog::localStorePath(directory.path()));auto stored=settings.document("table-views");QVERIFY(stored);auto bytes=*stored;QVERIFY(bytes.contains("Owned group"));QVERIFY(bytes.contains("Only customer 1"));QVERIFY(!bytes.contains("password"));
         bool opened=false;QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="通过配置文件打开表"){for(auto* child:a->menu()->actions())if(child->text()=="Only customer 1"){child->trigger();opened=true;break;}break;}menu->close();});QTest::mouseClick(tree->viewport(),Qt::RightButton,Qt::NoModifier,tree->visualItemRect(customers).center());QTRY_VERIFY(opened);auto* restored=dynamic_cast<DataPane*>(tabs->currentWidget());QVERIFY(restored!=data);QTRY_VERIFY_WITH_TIMEOUT(restored->isLoaded(),3000);QCOMPARE(restored->viewSettings()["filter"].toInt(), int(navidog::DataFilter::Equal));QCOMPARE(restored->cachedRows().rows.size(),1);
 
@@ -8915,16 +8973,16 @@ a
             QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<< (a->isSeparator()?"---":a->text());const auto* create=menu->findChild<QAction*>("contextNewSchema");const auto* drop=menu->findChild<QAction*>("contextDropNamespace");const auto screenshot=qEnvironmentVariable("NAVIDOG_MENU_SCREENSHOT");const bool captured=item!=root || screenshot.isEmpty() || menu->grab().save(screenshot);checked=true;menu->close();QCOMPARE(labels,expected);if(create)QCOMPARE(create->isEnabled(),enabled);if(drop)QCOMPARE(drop->isEnabled(),enabled);QVERIFY(captured);});
             tree->setCurrentItem(item);QTest::keyClick(tree,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(checked);
         };
-        inspect(root,{"打开连接","---","编辑连接…","新建连接…","删除连接…","复制连接…","重命名…","导出连接…","---","新建数据库…","新建查询","执行 SQL 文件…","用户与权限","在连接中查找…","---","管理组","---","刷新"},true);
+        inspect(root,{"打开连接","---","编辑连接","新建连接","删除连接","复制连接","重命名","导出连接","---","新建数据库","新建查询","执行 SQL 文件","用户与权限","在连接中查找","---","管理组","---","刷新"},true);
         // Catalog fixtures only; never connect these profiles to any server.
         navidog::ProfileStore store(directory.filePath("navidog.sqlite"));auto profiles=store.load();navidog::ConnectionProfile pg;pg.id="pg-menu-fixture";pg.name="PG fixture";pg.driver=navidog::DatabaseKind::PostgreSQL;pg.database="owned";pg.readOnly=true;profiles<<pg;store.save(profiles);
         MainWindow pgWindow(directory.path());pgWindow.show();tree=pgWindow.findChild<QTreeWidget*>("connectionTree");auto* parent=tree->topLevelItem(1);
         navidog::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
         // Mark the parent loaded before expanding to avoid fixture network access.
         parent->setData(0,Qt::UserRole+3,true);parent->setExpanded(true);
-        inspect(database,{"打开数据库","---","编辑数据库…","新建数据库…","新建 Schema…","删除数据库…","数据库属性","---","新建查询","---","命令列","执行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在数据库中查找…","---","清空所有表数据…","删除所有表…","---","刷新","复制名称"},false);
+        inspect(database,{"打开数据库","---","编辑数据库","新建数据库","新建 Schema","删除数据库","数据库属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","刷新","复制名称"},false);
         node.kind="schema";node.name=node.schema="draft";database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
-        inspect(database,{"打开 Schema","---","新建数据库…","新建 Schema…","删除 Schema…","级联删除Schema…","Schema 属性","---","新建查询","新建表…","新建对象","---","命令列","执行 SQL 文件…","转储 SQL 文件","数据库字典…","逆向到 ER 图…","在 Schema 中查找…","---","清空所有表数据…","删除所有表…","---","刷新","复制名称"},false);
+        inspect(database,{"打开 Schema","---","新建数据库","新建 Schema","删除 Schema","级联删除Schema","Schema 属性","---","新建查询","新建表","新建对象","---","命令列","执行 SQL 文件","转储 SQL 文件","数据库字典","逆向到 ER 图","在 Schema 中查找","---","清空所有表数据","删除所有表","---","刷新","复制名称"},false);
     }
     void bulkTableMenusRequireExactConfirmation() {
         QTemporaryDir directory;
@@ -9588,7 +9646,7 @@ a
         const auto hitIndex = grid->model()->index(0, 0);
         QTest::mouseClick(grid->viewport(), Qt::RightButton, Qt::NoModifier, grid->visualRect(hitIndex).center());
         QTRY_VERIFY(resultMenu.contains("打开表"));
-        QVERIFY(resultMenu.contains("修改表…") && resultMenu.contains("删除表…"));
+        QVERIFY(resultMenu.contains("修改表") && resultMenu.contains("删除表"));
         QCOMPARE(QApplication::clipboard()->text(), hitIndex.data().toString().section('.', -1));
         const auto searchScreenshot=qEnvironmentVariable("NAVIDOG_SEARCH_SCREENSHOT");
         if(!searchScreenshot.isEmpty())QVERIFY(window.grab().save(searchScreenshot));
@@ -9633,7 +9691,7 @@ a
             respond.start(25);
             action->trigger();
         };
-        runPresetDialog(presetAction("dictionarySaveConfiguration","保存为本地方案…"),true);
+        runPresetDialog(presetAction("dictionarySaveConfiguration","保存为本地方案"),true);
         const auto configPath = directory.filePath("dictionary-settings.json");
         const auto selectConfigurationFile = [&](QAction* action) {
             QVERIFY(action);
@@ -9651,15 +9709,15 @@ a
             reply.start(25);
             action->trigger();
         };
-        selectConfigurationFile(presetAction("dictionarySaveConfiguration","另存为配置文件…"));
+        selectConfigurationFile(presetAction("dictionarySaveConfiguration","另存为配置文件"));
         QFile configFile(configPath);
         QVERIFY(configFile.open(QIODevice::ReadOnly));
         QCOMPARE(QJsonDocument::fromJson(configFile.readAll()).object()["format"].toString(),QString("navidog-dictionary"));
         configFile.close();
-        selectConfigurationFile(presetAction("dictionaryLoadConfiguration","从配置文件加载…"));
+        selectConfigurationFile(presetAction("dictionaryLoadConfiguration","从配置文件加载"));
         QTRY_VERIFY(dictionaryDialog->findChild<QTreeWidget *>("dictionaryScopeTree")->isVisible());
         title->setText("临时修改");
-        runPresetDialog(presetAction("dictionaryLoadConfiguration","选择本地方案…"),false);
+        runPresetDialog(presetAction("dictionaryLoadConfiguration","选择本地方案"),false);
         QTRY_VERIFY(dictionaryDialog->findChild<QTreeWidget *>("dictionaryScopeTree")->isVisible());
         next->click();
         QTRY_VERIFY(objects->isVisible());
@@ -10063,7 +10121,7 @@ a
         QTimer::singleShot(20,&window,[&] {
             auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
             QStringList labels;for(auto* a:menu->actions())labels<<a->text();
-            QVERIFY(!labels.contains("新建连接…"));QVERIFY(!labels.contains("删除连接…"));
+            QVERIFY(!labels.contains("新建连接"));QVERIFY(!labels.contains("删除连接"));
             for(auto* a:menu->actions())if(a->text()=="打开数据库"){
                 openHasIcon = a->isIconVisibleInMenu() && !a->icon().pixmap(16, 16).isNull();
                 a->trigger();openOffered=true;break;
@@ -10086,7 +10144,7 @@ a
                         return !child->icon().pixmap(16, 16).isNull();
                     });
             }
-            checked = labels.contains("打开表") && !labels.contains("新建连接…") && !labels.contains("删除连接…");
+            checked = labels.contains("打开表") && !labels.contains("新建连接") && !labels.contains("删除连接");
             menu->close();
         });
         QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(table).center()));QVERIFY(checked);QVERIFY(submenuHasIcon);

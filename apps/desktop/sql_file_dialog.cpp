@@ -155,7 +155,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
     auto* filePanel = appearance::panel(layout, "databaseActionPanel", 1);
     auto* fileHeader = new QHBoxLayout;
     fileHeader->addWidget(connectionForm::iconHeading("folder-open", "SQL 文件", "databaseActionSection"), 1);
-    auto* browse = iconButton("添加文件…", "browseSqlTaskFiles", Icon::Open, dialog);
+    auto* browse = iconButton("添加文件", "browseSqlTaskFiles", Icon::Open, dialog);
     auto* remove = iconButton("移除", "removeSqlTaskFile", Icon::Remove, dialog);
     fileHeader->addWidget(remove);
     fileHeader->addWidget(browse);

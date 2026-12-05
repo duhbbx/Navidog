@@ -42,7 +42,7 @@ QWidget *eventTimeField(ui::TextInput *input, const QString &label) {
     layout->addWidget(input, 1);
     row->setFocusProxy(input);
     input->setAccessibleName(label);
-    auto *choose = new ui::Button("选择…", input->objectName() + "Picker");
+    auto *choose = new ui::Button("选择", input->objectName() + "Picker");
     choose->setAccessibleName("选择" + label);
     layout->addWidget(choose);
     QObject::connect(choose, &QToolButton::clicked, input, [input, label] {

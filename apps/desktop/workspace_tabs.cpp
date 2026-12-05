@@ -15,6 +15,7 @@ namespace {
 constexpr auto pinnedProperty = "workspaceTabPinned";
 constexpr auto titleProperty = "workspacePinnedTitle";
 constexpr auto recentProperty = "workspaceTabRecency";
+constexpr auto unsavedSuffix = " *";
 
 class WorkspaceTabStyle final : public QProxyStyle {
     static constexpr int closeTrailingPadding = 1;
@@ -179,8 +180,7 @@ WorkspaceTabs::WorkspaceTabs(QWidget* parent) : QTabWidget(parent) {
     newQuery_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     newQuery_->setAccessibleName("新建查询");
     newQuery_->setToolTip("新建查询");
-    overflow_ = new Button("已收起的标签页", "workspaceTabPicker", QuickActionIcon::Down);
-    overflow_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    overflow_ = new Button({}, "workspaceTabPicker", QuickActionIcon::Down);
     overflow_->setAccessibleName("已收起的标签页");
     overflow_->hide();
     static_cast<QHBoxLayout*>(rightTools_->layout())->addWidget(overflow_);
@@ -376,6 +376,7 @@ void WorkspaceTabs::fitTabs() {
     QList<int> candidates;
     QList<int> widths;
     int candidateWidth = 0;
+    const auto isUnsaved = [this](int index) { return tabText(index).endsWith(unsavedSuffix); };
     QSet<int> visible;
     for (int i = 0; i < count(); ++i) {
         const int width = bar->preferredWidth(i);
@@ -388,27 +389,37 @@ void WorkspaceTabs::fitTabs() {
             candidateWidth += width;
         }
     }
-    // Decide whether the tabs overflow before reserving space for the arrow itself.
+    // Check whether every tab fits before reserving room for the overflow button.
     if (!candidates.isEmpty() && candidateWidth > remaining) {
-        remaining -= overflow_->sizeHint().width();
-        if (!settings_.newButtonOnLeft)
-            remaining -= rightLayout->spacing();
-    }
-    const auto edited = [this](int index) {
-        return settings_.keepEditedVisible && tabText(index).endsWith(" *");
-    };
-    std::stable_sort(candidates.begin(), candidates.end(), [&](int a, int b) {
-        if (edited(a) != edited(b))
-            return edited(a);
-        return lastUsed(a) > lastUsed(b);
-    });
-    for (int index : candidates) {
-        const int width = widths[index];
-        if (width <= remaining) {
-            visible.insert(index);
-            remaining -= width;
+        std::stable_sort(candidates.begin(), candidates.end(), [&](int a, int b) {
+            if (settings_.keepEditedVisible && isUnsaved(a) != isUnsaved(b))
+                return isUnsaved(a);
+            return lastUsed(a) > lastUsed(b);
+        });
+        const int gap = settings_.newButtonOnLeft ? 0 : rightLayout->spacing();
+        int reserved = 0;
+        for (;;) {
+            QList<int> fitted;
+            int available = remaining - reserved;
+            for (int index : candidates) {
+                if (widths[index] <= available) {
+                    fitted.append(index);
+                    available -= widths[index];
+                }
+            }
+            overflow_->setText(QString::number(candidates.size() - fitted.size()));
+            const int buttonWidth = overflow_->sizeHint().width() + gap;
+            if (buttonWidth <= reserved) {
+                for (int index : fitted)
+                    visible.insert(index);
+                break;
+            }
+            // The count can gain another digit after the button takes space.
+            reserved = buttonWidth;
         }
-    }
+    } else
+        for (int index : candidates)
+            visible.insert(index);
     // Restore newly eligible tabs first so Qt always has an available selection.
     for (int i = 0; i < count(); ++i)
         if (visible.contains(i) && !isTabVisible(i))
@@ -419,9 +430,11 @@ void WorkspaceTabs::fitTabs() {
     bar->updateCloseButtons(bar->tabAt(bar->mapFromGlobal(QCursor::pos())));
     const auto hidden = count() - visible.size();
     overflow_->setVisible(hidden > 0);
-    if (hidden > 0)
-        overflow_->setToolTip(QString("%1 个已收起的标签页").arg(hidden));
-    else if (picker_ && !pickerAllTabs_)
+    if (hidden > 0) {
+        const auto summary = QString("%1 个已收起的标签页").arg(hidden);
+        overflow_->setToolTip(summary);
+        overflow_->setAccessibleName(summary);
+    } else if (picker_ && !pickerAllTabs_)
         picker_->close();
 }
 
@@ -512,14 +525,20 @@ void WorkspaceTabs::rebuildPicker() {
         auto* item = new QTreeWidgetItem(choices_);
         item->setText(0, title);
         item->setIcon(0, tabIcon(i));
-        item->setToolTip(0, tabToolTip(i).isEmpty() ? title : tabToolTip(i));
+        auto tooltip = tabToolTip(i).isEmpty() ? title : tabToolTip(i);
+        const bool unsaved = title.endsWith(unsavedSuffix);
+        if (unsaved) {
+            tooltip += "\n未保存修改";
+            item->setData(0, Qt::AccessibleDescriptionRole, "未保存修改");
+        }
+        item->setToolTip(0, tooltip);
         item->setToolTip(1, isPinned(i) ? "已固定" : "关闭标签页");
         item->setIcon(1, quickActionIcon(isPinned(i) ? QuickActionIcon::Protection : QuickActionIcon::Close, false));
         item->setData(0, Qt::UserRole, int(pickerPanes_.size()));
         pickerPanes_.append(widget(i));
         auto font = item->font(0);
         font.setBold(i == currentIndex());
-        font.setItalic(title.endsWith(" *"));
+        font.setItalic(unsaved);
         item->setFont(0, font);
         if (widget(i) == selected || (!selected && needle.isEmpty() && i == currentIndex()))
             choices_->setCurrentItem(item);

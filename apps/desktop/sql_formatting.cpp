@@ -546,7 +546,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *exportDirectory = new navidog::ui::TextInput(settings.exportDirectory);
   exportDirectory->setObjectName("settingsExportDirectory");
   exportDirectory->setPlaceholderText(QDir::toNativeSeparators(navidog::ui::systemDownloadDirectory()));
-  auto *chooseDirectory = new navidog::ui::PushButton("选择…");
+  auto *chooseDirectory = new navidog::ui::PushButton("选择");
   auto *resetDirectory = new navidog::ui::PushButton("使用系统默认");
   resetDirectory->setObjectName("settingsResetExportDirectory");
   directoryLayout->addWidget(exportDirectory, 1);

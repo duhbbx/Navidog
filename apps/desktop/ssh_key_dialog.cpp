@@ -66,7 +66,7 @@ public:
         layout->addLayout(tools);
         auto *footer = new QHBoxLayout;
 #ifdef Q_OS_MACOS
-        keychain_ = add(footer, "保存到钥匙串…", "sshRememberKeyPassphrase", Icon::Key, [this] {
+        keychain_ = add(footer, "保存到钥匙串", "sshRememberKeyPassphrase", Icon::Key, [this] {
             bool accepted = false;
             auto phrase = QInputDialog::getText(this, "保存私钥密码",
                  "输入此私钥的解锁密码。", QLineEdit::Password, {}, &accepted);

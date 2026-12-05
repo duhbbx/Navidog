@@ -487,7 +487,7 @@ public:
     auto *footer = new QHBoxLayout;
     footer->addStretch();
     copy = new navidog::ui::Button("复制目标 SQL", "copyConvertedSql");
-    save = new navidog::ui::Button("导出 SQL…", "saveConvertedSql");
+    save = new navidog::ui::Button("导出 SQL", "saveConvertedSql");
     auto *close = new navidog::ui::Button("关闭", "closeSqlConversion");
     footer->addWidget(copy);
     footer->addWidget(save);

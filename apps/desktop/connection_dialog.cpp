@@ -610,7 +610,7 @@ void ConnectionDialog::buildSettings() {
     auto* endpointLayout = inlineRow(endpoint_);
     endpointLayout->addWidget(host_, 1);
     endpointLayout->addWidget(port_);
-    redisUri_ = new Button("URI…", "redisConnectionUri", QuickActionIcon::Link);
+    redisUri_ = new Button("URI", "redisConnectionUri", QuickActionIcon::Link);
     redisUri_->hide();
     endpointLayout->addWidget(redisUri_);
     connect(redisUri_, &QToolButton::clicked, this, [this] {
@@ -652,7 +652,7 @@ void ConnectionDialog::buildSettings() {
     path_ = new QWidget;
     auto* pathLayout = inlineRow(path_);
     pathLayout->addWidget(database_, 1);
-    browse_ = new PushButton("浏览…");
+    browse_ = new PushButton("浏览");
     browse_->setObjectName("browseDatabase");
     buttonIcon(browse_, "folder-open");
     pathLayout->addWidget(browse_);
@@ -665,7 +665,7 @@ void ConnectionDialog::buildSettings() {
     sshEnvironment_->setObjectName("sshEnvironmentSelect");
     sshEnvironment_->addItems({"按连接分组", "开发", "测试", "生产"});
     extra_->sshForm->addRow("环境", sshEnvironment_);
-    editSshRoute_ = new navidog::ui::PushButton("配置跳板…", extra_->sshPage);
+    editSshRoute_ = new navidog::ui::PushButton("配置跳板", extra_->sshPage);
     editSshRoute_->setObjectName("editSshRoute");
     extra_->sshForm->addRow("跳板链路", editSshRoute_);
     connect(editSshRoute_, &QPushButton::clicked, this, &ConnectionDialog::editSshRoute);
@@ -1166,8 +1166,8 @@ void ConnectionDialog::updateSshRouteLabel() {
     for (const auto &id : sshJumpIds_) chain << sshRouteChoices_.value(id, QStringLiteral("连接已移除"));
     chain << QStringLiteral("目标主机");
     const auto route = chain.join("  →  ");
-    editSshRoute_->setText(sshJumpIds_.isEmpty() ? QStringLiteral("直连 · 配置跳板…")
-        : QString("%1 层跳板 · 编辑链路…").arg(sshJumpIds_.size()));
+    editSshRoute_->setText(sshJumpIds_.isEmpty() ? QStringLiteral("直连 · 配置跳板")
+        : QString("%1 层跳板 · 编辑链路").arg(sshJumpIds_.size()));
     editSshRoute_->setToolTip(Qt::convertFromPlainText(route));
     editSshRoute_->setAccessibleDescription(route);
 }

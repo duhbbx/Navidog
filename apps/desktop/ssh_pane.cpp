@@ -344,8 +344,8 @@ public:
         if (split && !pane_->split_)
             button(header, "分屏", "sshSplit", Icon::Columns, [this, split] {
                 QMenu menu(pane_);
-                menu.addAction("左右分屏…", pane_, [this, split] { split(pane_, Qt::Horizontal); });
-                menu.addAction("上下分屏…", pane_, [this, split] { split(pane_, Qt::Vertical); });
+                menu.addAction("左右分屏", pane_, [this, split] { split(pane_, Qt::Horizontal); });
+                menu.addAction("上下分屏", pane_, [this, split] { split(pane_, Qt::Vertical); });
                 menu.exec(QCursor::pos());
             });
         if (pane_->split_) button(header, "关闭分屏", "sshCloseSplit", Icon::Close, [this] { pane_->closeSplit(); });
@@ -546,7 +546,7 @@ private:
 
     void showKeys() {
         const bool deploy = online_;
-        const auto path = chooseSshKey(pane_, profile_.ssh.keyFile, deploy ? QStringLiteral("部署到当前主机…")
+        const auto path = chooseSshKey(pane_, profile_.ssh.keyFile, deploy ? QStringLiteral("部署到当前主机")
                                                                          : QStringLiteral("复制私钥路径"));
         if (path.isEmpty()) return;
         if (!deploy) { QApplication::clipboard()->setText(path); return; }
@@ -691,7 +691,7 @@ private:
         manage->addStretch();
         bool startupRequested = false;
         if (!profile_.ssh.startupCommand.isEmpty())
-            action(manage, "重连并执行登录命令…", "sshRunStartup", Icon::Refresh, [&] {
+            action(manage, "重连并执行登录命令", "sshRunStartup", Icon::Refresh, [&] {
                 startupRequested = true;
                 dialog.accept();
             })->setEnabled(!busy_ && !waiting_);
@@ -717,7 +717,7 @@ private:
             QTimer::singleShot(0, pane_, [this] { focusTerminal(); });
         };
         action(footer, "插入终端", "sshInsertCommand", Icon::Terminal, [&] { send(false); })->setEnabled(online_);
-        action(footer, "执行…", "sshRunCommand", Icon::Terminal, [&] { send(true); })->setEnabled(online_);
+        action(footer, "执行", "sshRunCommand", Icon::Terminal, [&] { send(true); })->setEnabled(online_);
         action(footer, "关闭", "sshCloseCommands", Icon::Close, [&] { dialog.reject(); });
         layout->addLayout(footer);
         dialog.exec();
@@ -939,15 +939,15 @@ private:
             if (!item) return;
             if (!item->isSelected()) filesTree_->setCurrentItem(item);
             navidog::ui::ContextMenu menu(filesTree_);
-            menu.addAction("下载到本地目录…", download_, &QToolButton::click)->setEnabled(download_->isEnabled());
-            menu.addAction("另存为…", pane_, [this] { downloadAs(); })
+            menu.addAction("下载到本地目录", download_, &QToolButton::click)->setEnabled(download_->isEnabled());
+            menu.addAction("另存为", pane_, [this] { downloadAs(); })
                 ->setEnabled(download_->isEnabled() && filesTree_->selectedItems().size() == 1);
-            menu.addAction("用本地编辑器打开…", pane_, [this] { openRemoteEdit(); })->setEnabled(canEditRemote());
-            menu.addAction("权限…", pane_, [this] { changePermissions(); })
+            menu.addAction("用本地编辑器打开", pane_, [this] { openRemoteEdit(); })->setEnabled(canEditRemote());
+            menu.addAction("权限", pane_, [this] { changePermissions(); })
                 ->setEnabled(filesTree_->canTransfer() && filesTree_->selectedItems().size() == 1 &&
                              !item->data(0, Qt::UserRole + 2).toBool() && item->data(0, Qt::UserRole + 4).toInt() >= 0);
-            menu.addAction("重命名…", rename_, &QToolButton::click)->setEnabled(rename_->isEnabled());
-            menu.addAction("删除…", remove_, &QToolButton::click)->setEnabled(remove_->isEnabled());
+            menu.addAction("重命名", rename_, &QToolButton::click)->setEnabled(rename_->isEnabled());
+            menu.addAction("删除", remove_, &QToolButton::click)->setEnabled(remove_->isEnabled());
             menu.execAt(filesTree_->viewport()->mapToGlobal(point), filesTree_);
         });
         localFiles_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -958,7 +958,7 @@ private:
             if (!selection->isSelected(index))
                 selection->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
             navidog::ui::ContextMenu menu(localFiles_);
-            menu.addAction("上传到远程目录…", upload_, &QToolButton::click)->setEnabled(upload_->isEnabled());
+            menu.addAction("上传到远程目录", upload_, &QToolButton::click)->setEnabled(upload_->isEnabled());
             menu.execAt(localFiles_->viewport()->mapToGlobal(point), localFiles_);
         });
         tabs_->addTab(page, navidog::ui::quickActionIcon(Icon::Folder, false), "SFTP 文件");
@@ -978,7 +978,7 @@ private:
         localPath_->setObjectName("sftpLocalPath");
         localPath_->setAccessibleName("本地目录");
         row->addWidget(localPath_, 1);
-        button(row, "选择目录…", "sftpChooseLocalDirectory", Icon::Folder, [this] {
+        button(row, "选择目录", "sftpChooseLocalDirectory", Icon::Folder, [this] {
             const auto path = QFileDialog::getExistingDirectory(pane_, "选择本地目录", localDirectory_);
             if (!path.isEmpty()) showLocalDirectory(path);
         });
@@ -1344,15 +1344,15 @@ navidog_cwd)OSC7"));
 
     void showEditMenu() {
         QMenu menu(pane_);
-        menu.addAction("打开所选文件…", pane_, [this] { openRemoteEdit(); })->setEnabled(canEditRemote());
+        menu.addAction("打开所选文件", pane_, [this] { openRemoteEdit(); })->setEnabled(canEditRemote());
         if (edit_) {
             menu.addSeparator();
             menu.addAction("重新打开本地编辑文件", pane_, [this] { openLocalDraft(); });
             menu.addAction("复制本地编辑路径", pane_, [this] { QApplication::clipboard()->setText(edit_->local); });
-            menu.addAction("上传编辑…", pane_, [this] { saveRemoteEdit(true); })->setEnabled(online_ && !busy_);
-            menu.addAction("另存远程副本…", pane_, [this] { saveRemoteEdit(true, true); })->setEnabled(online_ && !busy_);
+            menu.addAction("上传编辑", pane_, [this] { saveRemoteEdit(true); })->setEnabled(online_ && !busy_);
+            menu.addAction("另存远程副本", pane_, [this] { saveRemoteEdit(true, true); })->setEnabled(online_ && !busy_);
             if (editConflict_)
-                menu.addAction("查看版本差异…", pane_, [this] { showEditConflict(); });
+                menu.addAction("查看版本差异", pane_, [this] { showEditConflict(); });
         }
         menu.exec(editButton_->mapToGlobal(QPoint(0, editButton_->height())));
     }
@@ -1436,7 +1436,7 @@ navidog_cwd)OSC7"));
         }
         layout->addWidget(versions, 1);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-        auto *saveAs = buttons->addButton("另存远程副本…", QDialogButtonBox::ActionRole);
+        auto *saveAs = buttons->addButton("另存远程副本", QDialogButtonBox::ActionRole);
         QObject::connect(saveAs, &QPushButton::clicked, &dialog, &QDialog::accept);
         QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         layout->addWidget(buttons);
@@ -1576,7 +1576,7 @@ navidog_cwd)OSC7"));
         if (pendingTransfer_.isEmpty()) { updateActions(); return; }
         QMenu menu(pane_);
         auto *resume = menu.addAction("校验暂存数据并继续");
-        auto *restart = menu.addAction("从头重新传输…");
+        auto *restart = menu.addAction("从头重新传输");
         const auto *selected = menu.exec(retry_->mapToGlobal(QPoint(0, retry_->height())));
         if (!selected) return;
         if (selected == restart && !confirmTransfer("重新传输", "检查源和目标后，丢弃这些任务已有的暂存数据并从头传输。")) return;

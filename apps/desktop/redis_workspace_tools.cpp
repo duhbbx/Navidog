@@ -539,7 +539,7 @@ void RedisWorkspaceTools::disconnectPubSub() {
 void RedisWorkspaceTools::updatePubSubControls() {
     const bool opening = busy_[PubSub] && currentPubOp_ == Operation::PubSubOpen;
     const bool actionable = pubConnected_ && (!busy_[PubSub] || currentPubOp_ == Operation::PubSubRead);
-    pubConnect_->setText(pubConnected_ ? "断开" : opening ? "连接中…" : "连接");
+    pubConnect_->setText(pubConnected_ ? "断开" : opening ? "连接中" : "连接");
     pubConnect_->setEnabled(!opening);
     subscribe_->setEnabled(actionable);
     subscribePattern_->setEnabled(actionable);

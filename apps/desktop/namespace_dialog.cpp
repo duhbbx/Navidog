@@ -116,7 +116,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     auto *line = new QHBoxLayout(pathRow);
     line->setContentsMargins(0, 0, 0, 0);
     line->addWidget(path_);
-    auto *browse = new navidog::ui::PushButton("选择…");
+    auto *browse = new navidog::ui::PushButton("选择");
     browse->setObjectName("namespaceBrowse");
     connectionForm::buttonIcon(browse, "folder-open");
     line->addWidget(browse);

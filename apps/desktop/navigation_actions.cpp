@@ -200,18 +200,18 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       menu.addSeparator();
       break;
     case A::NewConnection:
-      menu.addAction("新建连接…", this, &MainWindow::addConnection)
+      menu.addAction("新建连接", this, &MainWindow::addConnection)
           ->setEnabled(idle);
       break;
     case A::ImportConnections:
-      menu.addAction("导入连接…", connectionController_, &ConnectionController::importConnections);
+      menu.addAction("导入连接", connectionController_, &ConnectionController::importConnections);
       break;
     case A::ExportConnection:
-      menu.addAction("导出连接…", connectionController_,
+      menu.addAction("导出连接", connectionController_,
                      [this, id] { connectionController_->exportConnections(id); });
       break;
     case A::DuplicateConnection:
-      menu.addAction("复制连接…", this,
+      menu.addAction("复制连接", this,
                      [this, id] { connectionController_->duplicate(id); })
           ->setEnabled(idle);
       break;
@@ -252,7 +252,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       menu.addAction(removeAction_);
       break;
     case A::BrowseRedisKeys:
-      added = menu.addAction("浏览 Redis 键…", this, [this, id, node] { openRedisBrowser(id, node.database); });
+      added = menu.addAction("浏览 Redis 键", this, [this, id, node] { openRedisBrowser(id, node.database); });
       break;
     case A::OpenDatabase:
     case A::CloseDatabase: {
@@ -275,7 +275,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::NewDatabase:
-      added = menu.addAction("新建数据库…", this, [this, item] {
+      added = menu.addAction("新建数据库", this, [this, item] {
         namespaceDialog(item, navidog::NamespaceKind::Database);
       });
       added->setObjectName("contextNewDatabase");
@@ -284,8 +284,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::NewSchema:
       added = menu.addAction(
-          driver == navidog::DatabaseKind::Oracle ? "新建用户 / Schema…"
-                                                  : "新建 Schema…",
+          driver == navidog::DatabaseKind::Oracle ? "新建用户 / Schema"
+                                                  : "新建 Schema",
           this, [this, item] {
             namespaceDialog(item, navidog::NamespaceKind::Schema);
           });
@@ -294,10 +294,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::DropNamespace:
-      added = menu.addAction(kind == "database" ? "删除数据库…"
+      added = menu.addAction(kind == "database" ? "删除数据库"
                              : driver == navidog::DatabaseKind::Oracle
-                                 ? "删除用户 / Schema…"
-                                 : "删除 Schema…",
+                                 ? "删除用户 / Schema"
+                                 : "删除 Schema",
                              this, [this, item] { dropNamespaceDialog(item); });
       added->setObjectName("contextDropNamespace");
       added->setEnabled(!readOnly && idle && !namespaceDeletion_);
@@ -314,7 +314,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       switch (action) {
       case A::EditDatabase:
         handler = &MainWindow::editDatabaseProperties;
-        title = "编辑数据库…"; objectName = "contextEditDatabase";
+        title = "编辑数据库"; objectName = "contextEditDatabase";
         break;
       case A::DatabaseConsole:
         handler = &MainWindow::openDatabaseConsole;
@@ -322,16 +322,16 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         break;
       case A::RunDatabaseSqlFile:
         handler = &MainWindow::runDatabaseSqlFile;
-        title = "执行 SQL 文件…"; objectName = "contextRunDatabaseSqlFile";
+        title = "执行 SQL 文件"; objectName = "contextRunDatabaseSqlFile";
         break;
       case A::DatabaseDictionary:
         handler = &MainWindow::showDatabaseDictionary;
-        title = "数据库字典…"; objectName = "contextDatabaseDictionary";
+        title = "数据库字典"; objectName = "contextDatabaseDictionary";
         break;
       default:
         handler = &MainWindow::openDatabaseSearch;
-        title = kind == "connection" ? "在连接中查找…" :
-                kind == "schema" ? "在 Schema 中查找…" : "在数据库中查找…";
+        title = kind == "connection" ? "在连接中查找" :
+                kind == "schema" ? "在 Schema 中查找" : "在数据库中查找";
         objectName = "contextDatabaseSearch";
         break;
       }
@@ -348,7 +348,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       dump->setObjectName("contextDumpDatabaseSql");
       dump->setEnabled(quickBackup_.isEmpty());
       for (bool withData : {true, false})
-        addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据…" : "仅结构…", this, [this, id, node, withData] {
+        addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] {
           QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); });
         })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
       break;
@@ -400,7 +400,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                    : op == 3 ? "启用"
                    : op == 4 ? "禁用"
                              : "设计") +
-                  label + "…";
+                  label;
       auto *childAction = menu.addAction(
           text, this, [this, item, op] { editTableChild(item, op); });
       childAction->setObjectName(op == 1   ? "contextNewTableChild"
@@ -410,13 +410,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::NewTable:
-      added = menu.addAction("新建表…", this,
+      added = menu.addAction("新建表", this,
                              [this, item] { openTableDesigner(item, false); });
       added->setEnabled(!readOnly && idle);
       added = nullptr;
       break;
     case A::AlterTable:
-      added = menu.addAction("修改表…", this,
+      added = menu.addAction("修改表", this,
                              [this, item] { openTableDesigner(item, true); });
       added->setEnabled(!readOnly && idle);
       added = nullptr;
@@ -457,13 +457,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         if(object=="sequence" && profile!=profiles_.cend() && !navidog::supportsSequences(*profile))continue;
         auto target = node;
         target.kind = object;
-        addIconAction(*objects, Icon::Add, navidog::catalogObjectTypeName(object) + "…", this,
+        addIconAction(*objects, Icon::Add, navidog::catalogObjectTypeName(object), this,
                            [this, id, target] { if(target.kind=="sequence") sequenceDialog(id,target,false); else openSource(id, target, false); });
       }
       break;
     }
     case A::NewPackageBody: {
-      added=menu.addAction("新建 / 打开包体…",this,[this,id,node]{
+      added=menu.addAction("新建 / 打开包体",this,[this,id,node]{
         auto body=node;body.kind="packageBody";body.name="包体";body.expandable=false;
         // Resolve existence in the worker before choosing creation or editing.
         openPackageBody(id,body);
@@ -474,7 +474,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::NewSequence:
     case A::EditSequence:
-      added = menu.addAction(action == A::NewSequence ? "新建序列…" : !navidog::supportsSequenceAlter(driver) || readOnly || node.detail=="TIME" || node.detail=="GROUP" ? "查看序列参数…" : "可视化编辑参数…", this,
+      added = menu.addAction(action == A::NewSequence ? "新建序列" : !navidog::supportsSequenceAlter(driver) || readOnly || node.detail=="TIME" || node.detail=="GROUP" ? "查看序列参数" : "可视化编辑参数", this,
           [this,id,node,action] { sequenceDialog(id,node,action==A::EditSequence); });
       added->setObjectName(action==A::NewSequence ? "contextNewSequence" : "contextEditSequence");
       added->setEnabled(idle && (action==A::EditSequence || sourceWritable));
@@ -483,29 +483,29 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::NewSource: {
       auto object = kind;
       if (object.endsWith('s')) object.chop(1);
-      menu.addAction(object=="sequence" ? "新建序列（SQL 定义）…" : "新建" + navidog::catalogObjectTypeName(object) + "…",
+      menu.addAction(object=="sequence" ? "新建序列（SQL 定义）" : "新建" + navidog::catalogObjectTypeName(object),
                      this, [this, item] { openSource(item, false); })
           ->setEnabled(idle && sourceWritable);
       break;
     }
     case A::EditPackageSplit:
-      added = menu.addAction("并排编辑包头与包体…", this,
+      added = menu.addAction("并排编辑包头与包体", this,
                              [this, id, node] { openPackageSplit(id, node); });
       added->setObjectName("contextEditPackageSplit");
       break;
     case A::EditSource:
-      added = menu.addAction(navidog::isPackageMember(node)?"编辑所属包体…":kind=="sequence"?"编辑定义…":"设计 / 编辑定义…", this,
+      added = menu.addAction(navidog::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":"设计 / 编辑定义", this,
                              [this, item] { openSource(item, true); });
       break;
     case A::DropSource:
-      added = menu.addAction("删除" + navidog::catalogObjectTypeName(kind) + "…",
+      added = menu.addAction("删除" + navidog::catalogObjectTypeName(kind),
                              this, [this, item] { dropSource(item); });
       added->setObjectName("contextDropObject");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
     case A::DropCascade:
-      added = menu.addAction("级联删除" + navidog::catalogObjectTypeName(kind) + "…", this,
+      added = menu.addAction("级联删除" + navidog::catalogObjectTypeName(kind), this,
         [this, item, id, node, kind] {
           if (kind == "table") tableTaskDialog(item, navidog::TableAction::Drop, {}, true, true);
           else if (kind == "schema") dropNamespaceDialog(item, true);
@@ -520,7 +520,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added=menu.addAction(action==A::EnableTrigger?"启用触发器":"禁用触发器",this,[this,id,node,action]{changeObject(id,node,action==A::EnableTrigger?navidog::CatalogObjectChange::EnableTrigger:navidog::CatalogObjectChange::DisableTrigger);});
       added->setEnabled(idle && sourceWritable);added=nullptr;break;
     case A::TriggerFunction:
-      added=menu.addAction("打开触发函数…",this,[this,id,node]{openTriggerFunction(id,node);});break;
+      added=menu.addAction("打开触发函数",this,[this,id,node]{openTriggerFunction(id,node);});break;
     case A::CompileObject:
       added = menu.addAction(navidog::isPackageMember(node)?QString("编译所属包体"):"编译" + navidog::catalogObjectTypeName(kind), this,
         [this, id, node] { changeObject(id, node, navidog::CatalogObjectChange::Compile); });
@@ -529,19 +529,19 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::RenameObject:
-      added = menu.addAction("重命名…", this,
+      added = menu.addAction("重命名", this,
         [this, id, node] { changeObject(id,node,navidog::CatalogObjectChange::Rename); });
       added->setObjectName("contextRenameObject");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
     case A::ObjectProperties:
-      added = menu.addAction("属性…", this, [this, id, node] { showObjectProperties(id, node); });
+      added = menu.addAction("属性", this, [this, id, node] { showObjectProperties(id, node); });
       added->setObjectName("contextObjectProperties");
       break;
     case A::DebugSource:
     case A::CallSource:
-      added = menu.addAction(action==A::DebugSource?"调试例程…":"生成调用 SQL…", this, [this, item, action] {
+      added = menu.addAction(action==A::DebugSource?"调试例程":"生成调用 SQL", this, [this, item, action] {
         openSource(item, true);
         auto *p = dynamic_cast<SourcePane *>(tabs_->currentWidget());
         if (!p)
@@ -632,7 +632,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           });
         }
       }
-      auto *saveView = addIconAction(*views, Icon::Save, "保存当前筛选为配置…", this,
+      auto *saveView = addIconAction(*views, Icon::Save, "保存当前筛选为配置", this,
                                         [this, item] { saveTableView(item); });
       auto *pane = dynamic_cast<DataPane *>(tabs_->currentWidget());
       saveView->setEnabled(pane && pane->isLoaded() && pane->matchesTable(id, node));
@@ -641,7 +641,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::TablePermissions:
       if (navidog::supportsTableAction(driver,
                                        navidog::TableAction::GrantPrivileges)) {
-        added = menu.addAction("设置权限…", this, [this, item] {
+        added = menu.addAction("设置权限", this, [this, item] {
           tableTaskDialog(item, navidog::TableAction::GrantPrivileges);
         });
         added->setEnabled(idle && !readOnly);
@@ -650,7 +650,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::GenerateTableData:
       if (navidog::supportsTableAction(driver, navidog::TableAction::GenerateData)) {
-        added = menu.addAction("数据生成…", this, [this, item] {
+        added = menu.addAction("数据生成", this, [this, item] {
           tableTaskDialog(item, navidog::TableAction::GenerateData);
         });
         added->setEnabled(idle);
@@ -659,13 +659,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::TableModel: {
       if (refreshSearch) {
-        added = menu.addAction("逆向到 ER 图…", this, [this, id, node] {
+        added = menu.addAction("逆向到 ER 图", this, [this, id, node] {
           QTimer::singleShot(0, this, [this, id, node] { importErProject(id, node); });
         });
         break;
       }
       const QPersistentModelIndex index(navigation_->indexFor(item));
-      added = menu.addAction("逆向到 ER 图…", this, [this, index] {
+      added = menu.addAction("逆向到 ER 图", this, [this, index] {
         QTimer::singleShot(0, this, [this, index] {
           if (index.isValid())
             importErProject(navigation_->itemFor(index));
@@ -674,12 +674,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::TableBI:
-      added = menu.addAction("创建 BI 工作区…", this, [this, item] {
+      added = menu.addAction("创建 BI 工作区", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::BuildBI);
       });
       break;
     case A::ShareTable:
-      added = menu.addAction("共享结构文档…", this, [this, item] {
+      added = menu.addAction("共享结构文档", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::Dictionary);
       });
       break;
@@ -698,14 +698,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       });
       break;
     case A::RenameTable:
-      added = menu.addAction("重命名…", this, [this, item] {
+      added = menu.addAction("重命名", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::Rename);
       });
       added->setEnabled(idle && !readOnly);
       added = nullptr;
       break;
     case A::DropTable:
-      added = menu.addAction("删除表…", this, [this, item] {
+      added = menu.addAction("删除表", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::Drop);
       });
       added->setEnabled(idle && !readOnly);
@@ -715,11 +715,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::ClearAllTables:
     case A::DropAllTables: {
       const bool drop=action==A::DropAllTables;
-      const auto title=navidog::isRedisFamily(driver) ? QString("清空当前库的键…")
-          : navidog::isMongoFamily(driver) ? (drop ? QString("删除所有集合…")
-                : kind=="mongoCollection" ? QString("清空集合…") : QString("清空所有集合数据…"))
-          : drop ? QString("删除所有表…") : kind=="table" || kind=="cassandraTable"
-                ? QString("清空表…") : QString("清空所有表数据…");
+      const auto title=navidog::isRedisFamily(driver) ? QString("清空当前库的键")
+          : navidog::isMongoFamily(driver) ? (drop ? QString("删除所有集合")
+                : kind=="mongoCollection" ? QString("清空集合") : QString("清空所有集合数据"))
+          : drop ? QString("删除所有表") : kind=="table" || kind=="cassandraTable"
+                ? QString("清空表") : QString("清空所有表数据");
       added=menu.addAction(title,this,[this,id,node,drop] {
           QTimer::singleShot(0,this,[this,id,node,drop] {bulkTableDialog(id,node,drop);});
       });
@@ -728,7 +728,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::TruncateTable:
-      added = menu.addAction("截断表…", this, [this, item] {
+      added = menu.addAction("截断表", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::Truncate);
       });
       added->setEnabled(idle && !readOnly);
@@ -739,28 +739,28 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         break;
       auto *copy = menu.addMenu("复制表");
       copy->setEnabled(idle && !readOnly);
-      addIconAction(*copy, Icon::Tables, "结构和数据…", this, [this, item] {
+      addIconAction(*copy, Icon::Tables, "结构和数据", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::CopyData);
       });
-      addIconAction(*copy, Icon::Document, "仅结构…", this, [this, item] {
+      addIconAction(*copy, Icon::Document, "仅结构", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::CopyStructure);
       });
       break;
     }
     case A::ImportTable:
-      added = menu.addAction("导入向导…", this, [this, item] {
+      added = menu.addAction("导入向导", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::ImportCsv);
       });
       added->setEnabled(idle && !readOnly);
       added = nullptr;
       break;
     case A::ExportTable:
-      added = menu.addAction("导出向导…", this, [this, item] {
+      added = menu.addAction("导出向导", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::ExportCsv);
       });
       break;
     case A::Dictionary:
-      added = menu.addAction("数据字典…", this, [this, item] {
+      added = menu.addAction("数据字典", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::Dictionary);
       });
       break;
@@ -770,10 +770,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         break;
       auto *dump = menu.addMenu("转储 SQL 文件");
       dump->setEnabled(idle);
-      addIconAction(*dump, Icon::Tables, "结构和数据…", this, [this, item] {
+      addIconAction(*dump, Icon::Tables, "结构和数据", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::ExportSql, {}, true);
       });
-      addIconAction(*dump, Icon::Document, "仅结构…", this, [this, item] {
+      addIconAction(*dump, Icon::Document, "仅结构", this, [this, item] {
         tableTaskDialog(item, navidog::TableAction::ExportSql, {}, false);
       });
       break;
@@ -791,7 +791,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         action->setEnabled(idle &&
                            (!readOnly || !navidog::tableActionWrites(a)));
       };
-      taskAction(maintain, "分析表…", T::Analyze);
+      taskAction(maintain, "分析表", T::Analyze);
       if (navidog::supportsTableAction(driver, T::Check)) {
         if (navidog::isMySqlFamily(driver)) {
           auto *checks = addIconMenu(*maintain, Icon::Check, "检查表");
@@ -803,17 +803,17 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                 qMakePair(QString("扩展"), QString("EXTENDED"))})
             taskAction(checks, pair.first, T::Check, pair.second);
         } else
-          taskAction(maintain, "检查表…", T::Check);
+          taskAction(maintain, "检查表", T::Check);
       }
       if (navidog::supportsTableAction(driver, T::Optimize))
         taskAction(maintain,
-                   driver == navidog::DatabaseKind::SQLite ? "整理数据库文件…"
-                                                           : "优化表…",
+                   driver == navidog::DatabaseKind::SQLite ? "整理数据库文件"
+                                                           : "优化表",
                    T::Optimize);
       if (navidog::supportsTableAction(driver, T::Repair)) {
         auto *repairs = addIconMenu(*maintain, Icon::Repair, "修复表");
-        taskAction(repairs, "快速（Quick）…", T::Repair, "QUICK");
-        taskAction(repairs, "扩展…", T::Repair, "EXTENDED");
+        taskAction(repairs, "快速（Quick）", T::Repair, "QUICK");
+        taskAction(repairs, "扩展", T::Repair, "EXTENDED");
       }
       taskAction(maintain, "获取行的总数", T::CountRows);
       break;
@@ -838,7 +838,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                                   .object()
                             : QJsonObject{};
       auto *paste =
-          menu.addAction("粘贴…", this, [this, item] { pasteTable(item); });
+          menu.addAction("粘贴", this, [this, item] { pasteTable(item); });
       paste->setEnabled(
           idle && !readOnly && reference["profile"].toString() == id &&
           reference["database"].toString() == node.database &&
