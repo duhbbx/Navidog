@@ -1990,6 +1990,24 @@ void couchbaseSourceJson(std::ostream &out, const std::optional<BasicCouchbaseSo
   if (source->expression) out << ",\"expression\":" << source->expression;
   if (source->keys) out << ",\"useKeys\":" << source->keys;
   if (source->primaryKeysKeyword) out << ",\"primaryKeysKeyword\":true";
+  if (source->indexes) {
+    out << ",\"useIndexes\":[";
+    bool first = true;
+    for (const auto &hint : *source->indexes) {
+      if (!first) out << ',';
+      first = false;
+      out << "{\"engine\":" << json(hint.engine == CouchbaseIndexEngine::Fts ? "fts" : "gsi");
+      if (hint.engine != CouchbaseIndexEngine::ImplicitGsi) out << ",\"explicitUsing\":true";
+      if (hint.name) {
+        out << ",\"name\":";
+        writeName(*hint.name);
+      }
+      out << ",\"range\":";
+      range(out, hint.origin);
+      out << '}';
+    }
+    out << ']';
+  }
   if (source->flatten) out << ",\"flatten\":true";
   out << ",\"range\":";
   range(out, source->origin);

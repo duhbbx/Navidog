@@ -1917,6 +1917,12 @@ public:
         source.keys = ids.at(written.keys);
         source.flatten = written.flatten;
         source.primaryKeysKeyword = written.primaryKeysKeyword;
+        if (written.indexes) {
+          auto &hints = source.indexes.emplace();
+          for (const auto &hint : *written.indexes)
+            hints.push_back({hint.name ? std::optional{identifier(c, *hint.name)} : std::nullopt,
+                             hint.engine, hint.origin});
+        }
         source.origin = written.origin;
       }
       out.inheritance = t.inheritance;
@@ -2906,7 +2912,7 @@ public:
                        "NULL is not allowed in a YugabyteDB range split point");
         }
       }
-      if (ddl.couchbaseNamespace)
+      if (ddl.couchbaseNamespace || ddl.couchbaseIndex)
         m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
       else if (s.kind == StatementKind::DeclareTableVariable)
         m.transactionEffect = TransactionEffect::PreservesTransaction;
@@ -2979,6 +2985,11 @@ public:
             const auto &host = s.ddl->indexedTable;
             c.report(DiagnosticCode::UnknownTable, {host.front().range.begin, host.back().range.end},
                      "ALTER INDEX target table or view not found");
+          }
+          if (ddl.couchbaseIndex && !definition && catalog->current() && catalog->tableLookupComplete(names, local.name)) {
+            const auto &host = s.ddl->indexedTable;
+            c.report(DiagnosticCode::UnknownTable, {host.front().range.begin, host.back().range.end},
+                     "Couchbase index target collection not found");
           }
           if (ddl.sapIqIndex && !definition && catalog->current() && catalog->tableLookupComplete(names, local.name)) {
             const auto &host = s.ddl->indexedTable;
@@ -4915,6 +4926,13 @@ public:
         bindDdl(key.prefixLength, false);
       }
       if (ddl.sapIqIndex) validateSapIqIndex(c, m);
+      if (ddl.couchbaseIndex) {
+        const auto &index = *ddl.couchbaseIndex;
+        bindDdl(index.options, false);
+        for (const auto key : index.hashPartitionKeys) bindDdl(key, true);
+        for (const auto &entry : index.build)
+          if (const auto *value = std::get_if<ExprId>(&entry.value)) bindDdl(*value, false);
+      }
       if (ddl.oracleDomainIndex) {
         for (const auto column : ddl.oracleDomainIndex->filterColumns) bindDdl(column, true);
         for (const auto &order : ddl.oracleDomainIndex->orderColumns) bindDdl(order.column, true);
@@ -5155,6 +5173,7 @@ public:
       (void)output(m, true);
     validateMariaDbSequenceOptions(c, m);
     if (m.ddl && m.ddl->couchbaseNamespace) validateCouchbaseNamespace(c, m);
+    if (m.ddl && m.ddl->couchbaseIndex) validateCouchbaseIndex(c, m);
     c.model.queries[id - 1] = std::move(m);
     bindingOrder.push_back(id);
     return id;

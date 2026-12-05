@@ -149,11 +149,15 @@ private:
   DdlGrammar ddlGrammar() const override { return {}; }
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
-  TableSource keyspace(NameCompletionKind);
+  TableSource keyspace(NameCompletionKind, bool allowAlias = true);
   std::optional<NamePart> namespaceName(bool systemAllowed);
   Statement namespaceDdl();
   void requireStaticOption(ExprId);
-  void useKeys(TableSource &);
+  void useKeyspaceHint(TableSource &);
+  CouchbaseIndexEngine indexEngine();
+  Statement indexDdl();
+  void createIndexKeys(Statement &);
+  void buildIndexList(DdlSyntax &);
   std::optional<TableSource> dialectLateralJoin() override;
   bool fullJoin() const override { return false; }
   bool nullOrdering() const override { return true; }

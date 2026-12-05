@@ -590,6 +590,45 @@ void couchbaseCollectionCatalog() {
   CHECK(has(*compile(dialect,
       "CREATE COLLECTION app.testing.new_docs WITH {\"maxTTL\":0};", older), DiagnosticCode::UnsupportedVersion));
 }
+void couchbaseIndexCatalog() {
+  const auto dialect = Dialect::CouchbaseSql;
+  const auto compiled = compile(dialect, R"sql(
+    CREATE SCOPE app.test_space;
+    CREATE COLLECTION app.test_space.items;
+    CREATE COLLECTION app.test_space.other_items;
+    CREATE INDEX shared_idx IF NOT EXISTS ON default:app.test_space.items
+      (items.price DESC INCLUDE MISSING) PARTITION BY HASH(META().id)
+      WHERE price>0 USING GSI WITH {"defer_build":true};
+    CREATE INDEX shared_idx ON app.test_space.other_items (price);
+    BUILD INDEX ON app.test_space.items (["shared_idx"], shared_idx) USING GSI;
+    DROP INDEX shared_idx ON app.test_space.items;
+    DROP COLLECTION app.test_space.items;
+    CREATE COLLECTION app.test_space.items;
+    CREATE INDEX shared_idx ON app.test_space.items (price);
+    SELECT RAW p.price FROM app.test_space.items p USE INDEX (shared_idx, USING FTS) WHERE p.price>1;
+  )sql");
+  success(*compiled);
+  const auto &create = compiled->model.at(compiled->model.roots.at(3) - 1);
+  CHECK(create.ddl && create.ddl->couchbaseIndex);
+  const auto &index = *create.ddl->couchbaseIndex;
+  CHECK(index.action == CouchbaseIndexAction::Create && index.nameSpace == "default");
+  CHECK(index.includeMissing.size() == 1 && index.includeMissing.front().first == 0 && index.options);
+  CHECK(index.hashPartitionKeys.size() == 1 && create.ddl->predicate);
+  CHECK(create.ddl->keys.front().descending);
+  const auto &key = create.expressions.at(create.ddl->keys.front().expression);
+  CHECK(key.couchbaseName && key.couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
+  const auto &build = compiled->model.at(compiled->model.roots.at(5) - 1).ddl->couchbaseIndex;
+  CHECK(build->build.size() == 2 && std::holds_alternative<ExprId>(build->build.front().value));
+  const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
+  const auto &hints = *query.tables.at(0).couchbaseSource->indexes;
+  CHECK(hints[0].name == "shared_idx" && !hints[1].name && hints[1].engine == CouchbaseIndexEngine::Fts);
+  CHECK(dumpAST(*compiled).find("\"hashPartitionKeys\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"useIndexes\":") != std::string::npos);
+  const auto stale = compile(dialect,
+      "DROP INDEX old_idx IF EXISTS ON app.test_space.items; "
+      "BUILD INDEX ON app.test_space.items (old_idx);");
+  CHECK(has(*stale, DiagnosticCode::InvalidQueryShape));
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11780,6 +11819,7 @@ int main() {
       {"Couchbase SQL++ binds document insert expressions to their source row", couchbaseDocumentInserts},
       {"Couchbase SQL++ binds update iteration variables per assignment", couchbaseDocumentUpdates},
       {"Couchbase SQL++ scopes and collections overlay the script catalog", couchbaseCollectionCatalog},
+      {"Couchbase SQL++ binds index keys, hints and collection-local identity", couchbaseIndexCatalog},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

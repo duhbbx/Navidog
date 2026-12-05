@@ -975,11 +975,19 @@ struct IoTDbTreeRead {
   std::optional<std::uint64_t> seriesLimit, seriesOffset;
 };
 enum class CouchbaseSourceKind { Keyspace, Expression, Unnest };
+enum class CouchbaseIndexEngine : std::uint8_t { ImplicitGsi, Gsi, Fts };
+template<class Name>
+struct BasicCouchbaseIndexHint {
+  std::optional<Name> name;
+  CouchbaseIndexEngine engine;
+  SourceRange origin;
+};
 template<class Name> struct BasicCouchbaseSource {
   CouchbaseSourceKind kind = CouchbaseSourceKind::Keyspace;
   std::optional<Name> nameSpace;
   ExprId expression = 0, keys = 0;
   bool flatten = false, primaryKeysKeyword = false;
+  std::optional<std::vector<BasicCouchbaseIndexHint<Name>>> indexes;
   SourceRange origin;
 };
 
@@ -4455,8 +4463,28 @@ struct BasicCouchbaseNamespace {
   ExprId options = 0;
   SourceRange nameOrigin, origin;
 };
+enum class CouchbaseIndexAction : std::uint8_t { Create, Build, Drop };
+template<class Name>
+struct BasicCouchbaseIndexRequest {
+  std::variant<Name, ExprId> value;
+  SourceRange origin;
+};
+template<class Name>
+struct BasicCouchbaseIndex {
+  CouchbaseIndexAction action;
+  CouchbaseIndexEngine engine = CouchbaseIndexEngine::ImplicitGsi;
+  CouchbaseExistencePlacement guard = CouchbaseExistencePlacement::None;
+  bool primary = false, legacyDropTarget = false;
+  std::optional<Name> nameSpace;
+  ExprId options = 0;
+  std::vector<ExprId> hashPartitionKeys;
+  std::vector<BasicCouchbaseIndexRequest<Name>> build;
+  std::vector<std::pair<std::size_t, SourceRange>> includeMissing;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicCouchbaseNamespace<Name>> couchbaseNamespace;
+  std::optional<BasicCouchbaseIndex<Name>> couchbaseIndex;
   std::optional<BasicCqlLayout<Name>> cqlLayout;
   std::optional<CqlKeyspaceSpec> cqlKeyspace;
   std::optional<BasicCqlIndex<Name>> cqlIndex;

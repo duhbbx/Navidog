@@ -106,6 +106,27 @@ struct ScriptContext::Impl {
            couchbaseScopeState({key.database, key.schema, {}}).value_or(State::Unknown) != State::Unknown;
   }
   std::optional<Diagnostic> observeCouchbaseNamespace(const ModelStatement &, const ScriptContext &);
+  std::optional<Diagnostic> observeCouchbaseIndex(const ModelStatement &);
+  static std::size_t couchbaseIndexCharge(const ObjectKey &identity) {
+    const auto &[kind, key, parent] = identity;
+    (void)kind;
+    return sizeof(ObjectKey) + sizeof(CatalogObjectDefinition) +
+        2 * (key.database.size() + key.schema.size() + key.name.size() + parent.size());
+  }
+  void forgetCouchbaseIndexes(std::string_view bucket, std::string_view scope, std::string_view collection) {
+    for (auto index = objects.lower_bound({CatalogObjectKind::Index,
+                                          {std::string(bucket), std::string(scope), {}}, {}});
+         index != objects.end();) {
+      const auto &[kind, key, parent] = index->first;
+      if (kind != CatalogObjectKind::Index || key.database != bucket || key.schema != scope) break;
+      if (collection.empty() || parent == collection) {
+        bytes -= couchbaseIndexCharge(index->first);
+        index = objects.erase(index);
+      } else {
+        ++index;
+      }
+    }
+  }
   std::map<std::string, SqlType, std::less<>> ydbParameters;
   bool ydbDeclarationsOpen = true;
   using SqlAnywhereVariableKey = std::pair<bool, Key>;
@@ -378,7 +399,8 @@ struct ScriptContext::Impl {
         kind == CatalogObjectKind::Subscription || kind == CatalogObjectKind::ForeignDataWrapper ||
         kind == CatalogObjectKind::ForeignServer || kind == CatalogObjectKind::EventTrigger) object.schema.clear();
     const bool tableOwned = kind == CatalogObjectKind::Statistic ||
-        (kind == CatalogObjectKind::Index && (mysql(dialect) || dialect == Dialect::SQLServer));
+        (kind == CatalogObjectKind::Index &&
+         (mysql(dialect) || dialect == Dialect::SQLServer || dialect == Dialect::CouchbaseSql));
     if (kind == CatalogObjectKind::Index && mysql(dialect)) object.name = fold(std::move(object.name));
     return {kind, std::move(object), tableOwned ? canonical(parent) : std::string{}};
   }
@@ -2565,6 +2587,82 @@ std::optional<State> ScriptContext::Impl::couchbaseScopeState(const Key &scopeKe
   return {};
 }
 
+std::optional<Diagnostic> ScriptContext::Impl::observeCouchbaseIndex(const ModelStatement &query) {
+  const auto &ddl = *query.ddl;
+  const auto &command = *ddl.couchbaseIndex;
+  if (command.engine == CouchbaseIndexEngine::Fts) return {};
+  auto host = key(query.context, ddl.indexedTable);
+  if (ddl.indexedTable.size() == 1 && (command.legacyDropTarget || host.database.empty() || host.schema.empty()))
+    host = {ddl.indexedTable.front(), "_default", "_default"};
+  auto context = query.context;
+  context.database = host.database;
+  context.schema = host.schema;
+  const auto kind = CatalogObjectKind::Index;
+  const auto entryKey = [&](std::string_view name) {
+    return objectKey(kind, context, {std::string(name)}, host.name);
+  };
+  const auto issue = [&](DiagnosticCode code, SourceRange origin, std::string message) -> std::optional<Diagnostic> {
+    return Diagnostic{code, origin, std::move(message)};
+  };
+  if (command.action == CouchbaseIndexAction::Build) {
+    const auto validate = [&](std::string_view name, SourceRange origin) -> std::optional<Diagnostic> {
+      const auto local = objects.find(entryKey(name));
+      if (local != objects.end() && !local->second)
+        return issue(DiagnosticCode::InvalidQueryShape, origin, "Couchbase index was dropped earlier in this script: " + std::string(name));
+      return {};
+    };
+    for (const auto &entry : command.build) {
+      if (const auto *name = std::get_if<std::string>(&entry.value)) {
+        if (auto error = validate(*name, entry.origin)) return error;
+      } else {
+        const auto &value = query.expressions.at(std::get<ExprId>(entry.value));
+        if (value.kind == ExprKind::String) {
+          if (auto error = validate(value.value, value.origin)) return error;
+        } else if (value.kind == ExprKind::ArrayConstructor) {
+          for (const auto element : value.operands) {
+            const auto &name = query.expressions.at(element);
+            if (name.kind == ExprKind::String)
+              if (auto error = validate(name.value, name.origin)) return error;
+          }
+        }
+      }
+    }
+    return {};
+  }
+  const auto name = ddl.name.empty() ? std::string("#primary") : ddl.name.front();
+  const auto identity = entryKey(name);
+  const auto existing = objects.find(identity);
+  const bool create = command.action == CouchbaseIndexAction::Create;
+  if (existing != objects.end()) {
+    const bool present = existing->second.has_value();
+    if (create && present)
+      return ddl.ifNotExists ? std::nullopt :
+          issue(DiagnosticCode::DuplicateAlias, command.origin, "Couchbase index already exists on this collection: " + name);
+    if (!create && !present)
+      return ddl.ifExists ? std::nullopt :
+          issue(DiagnosticCode::InvalidQueryShape, command.origin, "Couchbase index was dropped earlier in this script: " + name);
+  } else if (create && baseCurrent() && !couchbaseShadowsBase(host) && !relations.count(host)) {
+    const auto inheritedIndexes = base->listObjects(context, kind, 4096);
+    if (std::any_of(inheritedIndexes.begin(), inheritedIndexes.end(), [&](const auto &index) {
+          return index.database == host.database && index.schema == host.schema &&
+                 index.parent == host.name && index.name == name;
+        }))
+      return ddl.ifNotExists ? std::nullopt :
+          issue(DiagnosticCode::DuplicateAlias, command.origin, "Couchbase index already exists on this collection: " + name);
+  }
+  const auto charge = couchbaseIndexCharge(identity);
+  if (existing == objects.end()) {
+    if (objects.size() >= 4096 || charge > 8 * 1024 * 1024 - bytes)
+      return issue(DiagnosticCode::ResourceLimit, command.origin, "Couchbase script index declaration limit exceeded");
+    bytes += charge;
+  }
+  if (create)
+    putObject(identity, CatalogObjectDefinition{kind, host.database, host.schema, name, host.name, "script declaration"});
+  else
+    putObject(identity, std::nullopt);
+  return {};
+}
+
 std::optional<Diagnostic> ScriptContext::Impl::observeCouchbaseNamespace(
     const ModelStatement &query, const ScriptContext &catalog) {
   const auto &ddl = *query.ddl;
@@ -2586,7 +2684,11 @@ std::optional<Diagnostic> ScriptContext::Impl::observeCouchbaseNamespace(
     }
     if (!create && !existing && catalog.tableLookupComplete(query.context, ddl.name) && !ddl.ifExists)
       return issue(DiagnosticCode::UnknownTable, "Couchbase collection does not exist: " + identity.name);
-    if (!create) return put(std::move(identity), {State::Absent, {}}, command.origin);
+    if (!create) {
+      if (auto error = put(identity, {State::Absent, {}}, command.origin)) return error;
+      forgetCouchbaseIndexes(identity.database, identity.schema, identity.name);
+      return {};
+    }
     TableDefinition table{identity.database, identity.schema, identity.name, {}};
     table.complete = table.arityKnown = false;
     return put(std::move(identity), {State::Present, std::move(table)}, command.origin);
@@ -2622,6 +2724,7 @@ std::optional<Diagnostic> ScriptContext::Impl::observeCouchbaseNamespace(
     return {};
   }
   couchbaseScopes.insert_or_assign(identity, State::Absent);
+  forgetCouchbaseIndexes(identity.database, identity.schema, {});
   auto relation = relations.lower_bound(identity);
   while (relation != relations.end() && relation->first.database == identity.database &&
          relation->first.schema == identity.schema) {
@@ -3076,6 +3179,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     return {};
   }
   if (q.ddl && q.ddl->couchbaseNamespace) return d->observeCouchbaseNamespace(q, *this);
+  if (q.ddl && q.ddl->couchbaseIndex) return d->observeCouchbaseIndex(q);
   if (q.ddl && q.ddl->cqlKeyspace) return d->observeCqlKeyspace(q);
   if (q.trinoSession) {
     const auto &setting = *q.trinoSession;

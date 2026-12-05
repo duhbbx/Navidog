@@ -54,6 +54,13 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
 }
 void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.couchbaseNamespace) work.push_back(d.couchbaseNamespace->options);
+  if (d.couchbaseIndex) {
+    const auto &index = *d.couchbaseIndex;
+    work.push_back(index.options);
+    work.insert(work.end(), index.hashPartitionKeys.begin(), index.hashPartitionKeys.end());
+    for (const auto &entry : index.build)
+      if (const auto *value = std::get_if<ExprId>(&entry.value)) work.push_back(*value);
+  }
   auto constraint = [&](const auto &k) { work.push_back(k.check); };
   const auto partitionValues = [&](const auto &definitions) {
     for (const auto &definition : definitions)
@@ -1260,6 +1267,25 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     command.options = id(native.options);
     command.nameOrigin = native.nameOrigin;
     command.origin = native.origin;
+  }
+  if (in.couchbaseIndex) {
+    const auto &native = *in.couchbaseIndex;
+    auto &index = out.couchbaseIndex.emplace();
+    index.action = native.action;
+    index.engine = native.engine;
+    index.guard = native.guard;
+    index.primary = native.primary;
+    index.legacyDropTarget = native.legacyDropTarget;
+    if (native.nameSpace) index.nameSpace = name(*native.nameSpace);
+    index.options = id(native.options);
+    index.origin = native.origin;
+    index.includeMissing = native.includeMissing;
+    for (const auto key : native.hashPartitionKeys) index.hashPartitionKeys.push_back(id(key));
+    for (const auto &entry : native.build)
+      if (const auto *dynamic = std::get_if<ExprId>(&entry.value))
+        index.build.push_back({id(*dynamic), entry.origin});
+      else
+        index.build.push_back({name(std::get<NamePart>(entry.value)), entry.origin});
   }
   if (in.cqlIndex) {
     const auto &source = *in.cqlIndex;

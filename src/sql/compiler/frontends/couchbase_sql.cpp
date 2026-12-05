@@ -78,7 +78,7 @@ std::optional<NamePart> CouchbaseSqlParser::namespaceName(bool systemAllowed) {
   return name;
 }
 
-TableSource CouchbaseSqlParser::keyspace(NameCompletionKind completion) {
+TableSource CouchbaseSqlParser::keyspace(NameCompletionKind completion, bool allowAlias) {
   TableSource source;
   const auto begin = current().range.begin;
   auto &detail = source.couchbaseSource.emplace();
@@ -86,7 +86,7 @@ TableSource CouchbaseSqlParser::keyspace(NameCompletionKind completion) {
   source.name = referencedName(completion);
   if (source.name.size() != 1 && source.name.size() != 3)
     fail("Couchbase SQL++ keyspaces use a collection or bucket.scope.collection");
-  source.alias = alias(true);
+  if (allowAlias) source.alias = alias(true);
   source.range = detail.origin = {begin, previous().range.end};
   return source;
 }
@@ -108,19 +108,43 @@ TableSource CouchbaseSqlParser::dialectRowSource() {
     requireScalar(expressionSource.expression);
     source.alias = alias(true);
   }
-  useKeys(source);
+  useKeyspaceHint(source);
   source.range = source.couchbaseSource->origin = {begin, previous().range.end};
   return source;
 }
 
-void CouchbaseSqlParser::useKeys(TableSource &source) {
+CouchbaseIndexEngine CouchbaseSqlParser::indexEngine() {
+  if (!eat("USING")) return CouchbaseIndexEngine::ImplicitGsi;
+  if (eat("GSI")) return CouchbaseIndexEngine::Gsi;
+  expect("FTS");
+  return CouchbaseIndexEngine::Fts;
+}
+
+void CouchbaseSqlParser::useKeyspaceHint(TableSource &source) {
   if (!eat("USE")) return;
   auto &detail = *source.couchbaseSource;
-  if (detail.kind != CouchbaseSourceKind::Keyspace) fail("USE KEYS requires a named keyspace");
-  detail.primaryKeysKeyword = eat("PRIMARY");
-  expect("KEYS");
-  detail.keys = expression();
-  requireScalar(detail.keys);
+  if (detail.kind != CouchbaseSourceKind::Keyspace) fail("Couchbase SQL++ hints require a named keyspace");
+  if (eat("INDEX")) {
+    auto &indexes = detail.indexes.emplace();
+    expect("(");
+    if (!eat(")")) {
+      do {
+        const auto begin = current().range.begin;
+        std::optional<NamePart> name;
+        if (!at("USING")) name = namePart();
+        const auto engine = indexEngine();
+        syntaxNode();
+        indexes.push_back({name, engine, {begin, previous().range.end}});
+      } while (eat(","));
+      expect(")");
+    }
+  } else {
+    detail.primaryKeysKeyword = eat("PRIMARY");
+    expect("KEYS");
+    detail.keys = expression();
+    requireScalar(detail.keys);
+  }
+  if (at("USE")) fail("Couchbase SQL++ accepts one USE hint per keyspace");
   source.range.end = detail.origin.end = previous().range.end;
 }
 
@@ -330,6 +354,9 @@ std::optional<Statement> CouchbaseSqlParser::dialectStatement() {
   if (at("DELETE")) return modifyDocuments(false);
   if ((at("CREATE") || at("DROP")) && (at("SCOPE", 1) || at("COLLECTION", 1)))
     return namespaceDdl();
+  if (((at("CREATE") || at("DROP")) && (at("INDEX", 1) || (at("PRIMARY", 1) && at("INDEX", 2)))) ||
+      (at("BUILD") && at("INDEX", 1)))
+    return indexDdl();
   if (at("ALTER") && at("COLLECTION", 1))
     fail("Couchbase Server 7.6 SQL++ does not accept ALTER COLLECTION");
   return {};
@@ -514,7 +541,7 @@ Statement CouchbaseSqlParser::modifyDocuments(bool update) {
     expect("FROM");
   }
   statement.target = keyspace(NameCompletionKind::Relation);
-  useKeys(*statement.target);
+  useKeyspaceHint(*statement.target);
   if (update) {
     if (eat("SET")) documentUpdateTerms(statement, true);
     if (eat("UNSET")) documentUpdateTerms(statement, false);
@@ -600,8 +627,135 @@ Statement CouchbaseSqlParser::namespaceDdl() {
   return statement;
 }
 
+void CouchbaseSqlParser::createIndexKeys(Statement &statement) {
+  auto &ddl = *statement.ddl;
+  auto &index = *ddl.couchbaseIndex;
+  if (index.primary && at("("))
+    fail("a Couchbase SQL++ primary index does not take a key list");
+  if (!index.primary) {
+    expect("(");
+    do {
+      StandaloneIndexElement<QualifiedName> key;
+      key.expression = expression();
+      requireScalar(key.expression);
+      bool direction = false, missing = false;
+      while (at("ASC") || at("DESC") || at("INCLUDE")) {
+        if (eat("INCLUDE")) {
+          const auto begin = previous().range.begin;
+          expect("MISSING");
+          if (missing) fail("Couchbase SQL++ index key may specify INCLUDE MISSING once");
+          missing = true;
+          const SourceRange range{begin, previous().range.end};
+          index.includeMissing.emplace_back(ddl.keys.size(), range);
+        } else {
+          if (direction) fail("Couchbase SQL++ index key may specify a direction once");
+          key.descending = eat("DESC");
+          if (!key.descending) expect("ASC");
+          direction = true;
+        }
+      }
+      syntaxNode();
+      ddl.keys.push_back(std::move(key));
+    } while (eat(","));
+    expect(")");
+  }
+  if (eat("PARTITION")) {
+    expect("BY");
+    expect("HASH");
+    expect("(");
+    do {
+      const auto key = expression();
+      requireScalar(key);
+      index.hashPartitionKeys.push_back(key);
+    } while (eat(","));
+    expect(")");
+  }
+  if (!index.primary && eat("WHERE")) {
+    ddl.predicate = expression();
+    requireScalar(ddl.predicate);
+  }
+}
+
+void CouchbaseSqlParser::buildIndexList(DdlSyntax &ddl) {
+  expect("(");
+  auto &names = ddl.couchbaseIndex->build;
+  do {
+    const auto begin = current().range.begin;
+    syntaxNode();
+    if (nameToken() && (at(",", 1) || at(")", 1))) {
+      const auto name = namePart();
+      names.push_back({name, name.range});
+    } else {
+      const auto value = expression();
+      requireScalar(value);
+      names.push_back({value, {begin, previous().range.end}});
+    }
+  } while (eat(","));
+  expect(")");
+}
+
+Statement CouchbaseSqlParser::indexDdl() {
+  const auto begin = current().range.begin;
+  const bool create = eat("CREATE");
+  const bool build = !create && eat("BUILD");
+  if (!create && !build) expect("DROP");
+  Statement statement;
+  statement.kind = create ? StatementKind::Create : build ? StatementKind::Alter : StatementKind::Drop;
+  auto &ddl = statement.ddl.emplace();
+  ddl.object = ObjectKind::Index;
+  auto &index = ddl.couchbaseIndex.emplace();
+  index.action = create ? CouchbaseIndexAction::Create : build ? CouchbaseIndexAction::Build : CouchbaseIndexAction::Drop;
+  index.primary = !build && eat("PRIMARY");
+  expect("INDEX");
+  const auto guard = [&] {
+    if (create) ifNotExists(ddl);
+    else ifExists(ddl);
+  };
+  if (!build && at("IF")) {
+    guard();
+    index.guard = CouchbaseExistencePlacement::Prefix;
+  }
+  if (!build && !(index.primary && (at("ON") || at("IF")))) {
+    if (!create) index.nameSpace = namespaceName(false);
+    ddl.name = referencedName(NameCompletionKind::Relation);
+    if (!create && !at("ON") && ddl.name.size() == 2 && !index.primary) {
+      index.legacyDropTarget = true;
+      ddl.indexedTable.push_back(ddl.name.front());
+      ddl.name.erase(ddl.name.begin());
+    } else if (ddl.name.size() != 1 || index.nameSpace) {
+      fail("Couchbase SQL++ expects an unqualified index name before ON");
+    }
+  }
+  if (!build && at("IF")) {
+    if (index.guard != CouchbaseExistencePlacement::None || (index.legacyDropTarget && index.nameSpace))
+      fail("invalid placement of Couchbase SQL++ index existence guard");
+    guard();
+    index.guard = CouchbaseExistencePlacement::Suffix;
+  }
+  if (!index.legacyDropTarget) {
+    expect("ON");
+    auto target = keyspace(NameCompletionKind::Relation, false);
+    if (target.couchbaseSource->nameSpace &&
+        context_.ast.identifier(target.couchbaseSource->nameSpace->identifier) == "system")
+      fail("Couchbase SQL++ indexes require a collection in the default namespace");
+    index.nameSpace = target.couchbaseSource->nameSpace;
+    ddl.indexedTable = std::move(target.name);
+  }
+  if (create) createIndexKeys(statement);
+  if (build) buildIndexList(ddl);
+  if (at("IF")) fail("write the existence guard before the Couchbase SQL++ index target");
+  index.engine = indexEngine();
+  if (create && eat("WITH")) {
+    index.options = expression();
+    requireScalar(index.options);
+    requireStaticOption(index.options);
+  }
+  index.origin = {begin, previous().range.end};
+  return statement;
+}
+
 void CouchbaseSqlParser::validateDialectStatement(const Statement &statement) {
-  if (statement.ddl && statement.ddl->couchbaseNamespace) return;
+  if (statement.ddl && (statement.ddl->couchbaseNamespace || statement.ddl->couchbaseIndex)) return;
   if (statement.target && statement.target->couchbaseSource &&
       (statement.couchbaseInsert || !statement.couchbaseUpdates.empty() || statement.kind == StatementKind::Delete))
     return;
@@ -617,6 +771,77 @@ void CouchbaseSqlParser::validateDialectStatement(const Statement &statement) {
   context_.report(DiagnosticCode::UnsupportedSyntax, statement.range,
                   "this Couchbase SQL++ statement is outside the local frontend's current coverage");
   throw ParseFailure{};
+}
+
+void validateCouchbaseIndex(Compilation &c, const ModelStatement &query) {
+  const auto &ddl = *query.ddl;
+  const auto &command = *ddl.couchbaseIndex;
+  const auto issue = [&](SourceRange origin, std::string message) {
+    c.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));
+  };
+  if (command.action == CouchbaseIndexAction::Create) {
+    constexpr std::string_view valid = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#_-";
+    if (!ddl.name.empty() && (ddl.name.front().empty() || ddl.name.front().find_first_not_of(valid) != std::string::npos))
+      issue(command.origin, "invalid Couchbase SQL++ index name");
+    if (command.engine == CouchbaseIndexEngine::Fts)
+      issue(command.origin, "Couchbase SQL++ CREATE INDEX requires GSI");
+    for (const auto &[key, origin] : command.includeMissing)
+      if (key) issue(origin, "Couchbase SQL++ INCLUDE MISSING is only valid on the leading index key");
+
+    const auto indexable = [&](ExprId id, bool requireDocument) {
+      if (!id) return;
+      bool document = false, dynamic = false;
+      std::vector<ExprId> work{id};
+      while (!work.empty()) {
+        checkStop(c);
+        const auto &value = query.expressions.at(work.back());
+        work.pop_back();
+        document |= value.couchbaseName && value.couchbaseName->kind == CouchbaseNameBinding::Kind::Document;
+        const auto op = value.kind == ExprKind::Call
+            ? builtinOperator(c.dialect, value.name, value.nameQuoted, value.argumentCount()) : std::nullopt;
+        const bool metadata = op && op->name == "META";
+        document |= metadata;
+        dynamic |= value.query || value.kind == ExprKind::Parameter || value.kind == ExprKind::Window ||
+            (op && !metadata && (op->kind != RoutineKind::Scalar || op->volatility != FunctionVolatility::Immutable));
+        work.insert(work.end(), value.operands.begin(), value.operands.end());
+      }
+      if (dynamic || (requireDocument && !document))
+        issue(query.expressions.at(id).origin, "Couchbase index expression must be indexable and depend on the document");
+    };
+    for (const auto &key : ddl.keys) indexable(key.expression, true);
+    for (const auto key : command.hashPartitionKeys) indexable(key, true);
+    indexable(ddl.predicate, true);
+    if (command.options) {
+      const auto &options = query.expressions.at(command.options);
+      if (options.kind != ExprKind::CouchbaseObject && options.kind != ExprKind::Null &&
+          (options.type != ValueType::Unknown || options.kind == ExprKind::CouchbaseMissing ||
+           options.kind == ExprKind::ArrayConstructor))
+        issue(options.origin, "Couchbase index WITH requires a JSON options object");
+      if (options.kind == ExprKind::CouchbaseObject)
+        for (std::size_t i = 0; i < options.operands.size(); i += 2) {
+          const auto &name = query.expressions.at(options.operands[i]);
+          const auto &value = query.expressions.at(options.operands[i + 1]);
+          const bool nonnegative = name.kind == ExprKind::String &&
+              (name.value == "num_replica" || name.value == "num_partition");
+          if (nonnegative && value.kind == ExprKind::Unary && value.value == "-" &&
+              query.expressions.at(value.operands.front()).kind == ExprKind::Number &&
+              std::strtod(query.expressions.at(value.operands.front()).value.c_str(), nullptr) > 0)
+            issue(value.origin, "Couchbase index replica and partition counts cannot be negative");
+        }
+    }
+  }
+  for (const auto &entry : command.build) {
+    const auto *id = std::get_if<ExprId>(&entry.value);
+    if (!id) continue;
+    const auto &value = query.expressions.at(*id);
+    if (value.kind == ExprKind::ArrayConstructor) {
+      for (const auto element : value.operands)
+        if (const auto &item = query.expressions.at(element); item.type != ValueType::String && item.type != ValueType::Unknown)
+          issue(item.origin, "Couchbase BUILD INDEX arrays must contain index names as strings");
+    } else if (value.kind != ExprKind::String && value.type != ValueType::Unknown) {
+      issue(value.origin, "Couchbase BUILD INDEX requires a string or an array of index names");
+    }
+  }
 }
 
 void validateCouchbaseNamespace(Compilation &c, const ModelStatement &query) {

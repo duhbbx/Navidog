@@ -2206,6 +2206,70 @@ public:
       if (index.optionsSpecified) { key("options"); cqlOptions(index.options); }
       out << '}';
     }
+    if (d.couchbaseIndex) {
+      const auto &index = *d.couchbaseIndex;
+      constexpr const char *actions[]{"create", "build", "drop"};
+      key("couchbaseIndex");
+      out << "{\"action\":";
+      value(std::string(actions[static_cast<std::size_t>(index.action)]));
+      key("engine"); value(std::string(index.engine == CouchbaseIndexEngine::Fts ? "fts" : "gsi"));
+      if (index.engine != CouchbaseIndexEngine::ImplicitGsi) { key("explicitUsing"); value(true); }
+      if (index.primary) { key("primary"); value(true); }
+      if (index.legacyDropTarget) { key("legacyDropTarget"); value(true); }
+      if (index.nameSpace) { key("namespace"); value(*index.nameSpace); }
+      if (index.guard != CouchbaseExistencePlacement::None) {
+        key("existenceGuard");
+        value(std::string(index.guard == CouchbaseExistencePlacement::Prefix ? "prefix" : "suffix"));
+      }
+      if (!index.includeMissing.empty()) {
+        key("includeMissing");
+        out << '[';
+        bool first = true;
+        for (const auto &[position, origin] : index.includeMissing) {
+          if (!first) out << ',';
+          first = false;
+          out << "{\"key\":";
+          value(position);
+          key("range"); range(origin);
+          out << '}';
+        }
+        out << ']';
+      }
+      if (index.options) { key("options"); value(index.options); }
+      if (!index.hashPartitionKeys.empty()) {
+        key("hashPartitionKeys");
+        out << '[';
+        bool first = true;
+        for (const auto part : index.hashPartitionKeys) {
+          if (!first) out << ',';
+          first = false;
+          value(part);
+        }
+        out << ']';
+      }
+      if (!index.build.empty()) {
+        key("build");
+        out << '[';
+        bool first = true;
+        for (const auto &entry : index.build) {
+          if (!first) out << ',';
+          first = false;
+          out << '{';
+          if (const auto *expression = std::get_if<ExprId>(&entry.value)) {
+            out << "\"expression\":";
+            value(*expression);
+          } else {
+            out << "\"name\":";
+            value(std::get<N>(entry.value));
+          }
+          key("range"); range(entry.origin);
+          out << '}';
+        }
+        out << ']';
+      }
+      key("range"); range(index.origin);
+      out << '}';
+    }
     if (d.couchbaseNamespace) {
       const auto &spec = *d.couchbaseNamespace;
       key("couchbaseNamespace");

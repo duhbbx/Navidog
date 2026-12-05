@@ -79,6 +79,7 @@ void validateAuroraDsqlStorage(Compilation &);
 void validateCouchbaseSqlPagination(Compilation &);
 void validateCouchbaseInserts(Compilation &);
 void validateCouchbaseNamespace(Compilation &, const ModelStatement &);
+void validateCouchbaseIndex(Compilation &, const ModelStatement &);
 std::optional<Diagnostic> declareAuroraDsqlConstraints(TableDefinition &, const ModelDdl &);
 std::optional<Diagnostic> applyAuroraDsqlTableChanges(TableDefinition &, const ModelDdl &);
 void validateYellowbrickLayout(Compilation &, ModelStatement &, TableDefinition);

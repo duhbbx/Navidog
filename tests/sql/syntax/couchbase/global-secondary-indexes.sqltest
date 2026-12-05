@@ -1,0 +1,136 @@
+case couchbase-gsi-primary-with-default-name valid <<SQL
+CREATE PRIMARY INDEX IF NOT EXISTS ON `probe`.nd_fixture.nd_collection_b USING GSI WITH {"defer_build":true};
+SQL
+case couchbase-gsi-primary-with-explicit-name valid <<SQL
+CREATE PRIMARY INDEX nd_fixture_primary IF NOT EXISTS ON `probe`.nd_fixture.nd_collection_b WITH {"defer_build":true};
+SQL
+case couchbase-gsi-primary-lists-no-key-expressions syntax-error ExpectedToken <<SQL
+CREATE PRIMARY INDEX nd_fixture_nonprimary ON `probe`.nd_fixture.nd_collection_b (price);
+SQL
+case couchbase-gsi-create-descending-and-include-missing valid <<SQL
+CREATE INDEX nd_fixture_desc IF NOT EXISTS ON default:`probe`.nd_fixture.nd_collection_b
+(price DESC INCLUDE MISSING) USING GSI WITH {"defer_build":true};
+SQL
+case couchbase-gsi-leading-missing-before-direction valid <<SQL
+CREATE INDEX IF NOT EXISTS nd_fixture_missing ON `probe`.nd_fixture.nd_collection_b
+(price INCLUDE MISSING DESC, n ASC) USING GSI WITH {"defer_build":true};
+SQL
+case couchbase-gsi-nonleading-include-missing-rejected semantic-error InvalidQueryShape <<SQL
+CREATE INDEX nd_fixture_nonleading ON `probe`.nd_fixture.nd_collection_b
+(price, n INCLUDE MISSING) WITH {"defer_build":true};
+SQL
+case couchbase-gsi-duplicate-include-missing-rejected syntax-error ExpectedToken <<SQL
+CREATE INDEX nd_fixture_dup_missing ON `probe`.nd_fixture.nd_collection_b
+(price INCLUDE MISSING INCLUDE MISSING) WITH {"defer_build":true};
+SQL
+case couchbase-gsi-duplicate-direction-attribute syntax-error ExpectedToken <<SQL
+CREATE INDEX nd_fixture_dup_direction ON `probe`.nd_fixture.nd_collection_b
+(price DESC ASC) USING GSI WITH {"defer_build":true};
+SQL
+case couchbase-gsi-filtered-functional-index valid <<SQL
+CREATE INDEX IF NOT EXISTS nd_fixture_filtered ON `probe`.nd_fixture.nd_collection_b
+(LOWER(Name), META().id) WHERE price>0 USING GSI WITH {"defer_build":true};
+SQL
+case couchbase-gsi-qualified-document-property valid <<SQL
+CREATE INDEX IF NOT EXISTS nd_fixture_qualified ON `probe`.nd_fixture.nd_collection_b
+(nd_collection_b.price) WITH {"defer_build":true};
+SQL
+case couchbase-gsi-repeated-document-path-allowed valid <<SQL
+CREATE INDEX IF NOT EXISTS nd_fixture_repeat ON `probe`.nd_fixture.nd_collection_b
+(price,price) WITH {"defer_build":true};
+SQL
+case couchbase-gsi-quoted-leading-digit-accepted valid <<SQL
+CREATE INDEX IF NOT EXISTS `9nd_fixture_num` ON `probe`.nd_fixture.nd_collection_b
+(price) WITH {"defer_build":true};
+SQL
+case couchbase-gsi-invalid-name-characters semantic-error InvalidQueryShape <<SQL
+CREATE INDEX `nd fixture bad` ON `probe`.nd_fixture.nd_collection_b (price) WITH {"defer_build":true};
+SQL
+case couchbase-gsi-constant-key-rejected semantic-error InvalidQueryShape <<SQL
+CREATE INDEX nd_fixture_constant ON `probe`.nd_fixture.nd_collection_b (42) WITH {"defer_build":true};
+SQL
+case couchbase-gsi-aggregate-key-rejected semantic-error InvalidQueryShape <<SQL
+CREATE INDEX nd_fixture_aggregate ON `probe`.nd_fixture.nd_collection_b (SUM(price)) WITH {"defer_build":true};
+SQL
+case couchbase-gsi-runtime-key-parameter-rejected semantic-error InvalidQueryShape <<SQL
+CREATE INDEX nd_fixture_param ON `probe`.nd_fixture.nd_collection_b ($id) WITH {"defer_build":true};
+SQL
+case couchbase-gsi-runtime-predicate-parameter-rejected semantic-error InvalidQueryShape <<SQL
+CREATE INDEX nd_fixture_pred_param ON `probe`.nd_fixture.nd_collection_b (price) WHERE price>$min WITH {"defer_build":true};
+SQL
+case couchbase-gsi-constant-predicate-rejected semantic-error InvalidQueryShape <<SQL
+CREATE INDEX nd_fixture_const_pred ON `probe`.nd_fixture.nd_collection_b (ABS(price)) WHERE TRUE WITH {"defer_build":true};
+SQL
+case couchbase-gsi-volatile-key-rejected semantic-error InvalidQueryShape <<SQL
+CREATE INDEX nd_fixture_volatile ON `probe`.nd_fixture.nd_collection_b (NOW_MILLIS()+price) WITH {"defer_build":true};
+SQL
+case couchbase-gsi-requires-a-secondary-key syntax-error ExpectedToken <<SQL
+CREATE INDEX nd_fixture_no_key ON `probe`.nd_fixture.nd_collection_b () WITH {"defer_build":true};
+SQL
+case couchbase-gsi-fts-provider-cannot-create-secondary-index semantic-error InvalidQueryShape <<SQL
+CREATE INDEX nd_fixture_fts ON `probe`.nd_fixture.nd_collection_b (price) USING FTS;
+SQL
+case couchbase-gsi-options-use-static-expressions syntax-error ExpectedToken <<SQL
+CREATE INDEX nd_fixture_dyn_opts ON `probe`.nd_fixture.nd_collection_b (price) WITH $options;
+SQL
+case couchbase-gsi-null-options-allowed valid <<SQL
+CREATE INDEX IF NOT EXISTS nd_fixture_no_opts ON `probe`.nd_fixture.nd_collection_b (price) WITH NULL;
+SQL
+case couchbase-gsi-options-reject-numeric-scalar semantic-error InvalidQueryShape <<SQL
+CREATE INDEX nd_fixture_num_opts ON `probe`.nd_fixture.nd_collection_b (price) WITH 7;
+SQL
+case couchbase-gsi-accepts-string-defer-build-value valid <<SQL
+CREATE INDEX IF NOT EXISTS nd_fixture_defer ON `probe`.nd_fixture.nd_collection_b (price) WITH {"defer_build":"true"};
+SQL
+case couchbase-gsi-negative-replica-count-invalid semantic-error InvalidQueryShape <<SQL
+CREATE INDEX nd_fixture_bad_replica ON `probe`.nd_fixture.nd_collection_b
+(price) WITH {"defer_build":true,"num_replica":-1};
+SQL
+case couchbase-gsi-drop-guard-before-name valid <<SQL
+DROP INDEX IF EXISTS nd_fixture_missing_one ON `probe`.nd_fixture.nd_collection_b USING GSI;
+SQL
+case couchbase-gsi-drop-guard-after-name valid <<SQL
+DROP INDEX nd_fixture_missing_two IF EXISTS ON `probe`.nd_fixture.nd_collection_b USING GSI;
+SQL
+case couchbase-gsi-drop-guard-after-keyspace-invalid syntax-error ExpectedToken <<SQL
+DROP INDEX nd_fixture_missing_three ON `probe`.nd_fixture.nd_collection_b IF EXISTS USING GSI;
+SQL
+case couchbase-gsi-drop-legacy-bucket-index-path valid <<SQL
+DROP INDEX `probe`.nd_fixture_missing_four IF EXISTS;
+SQL
+case couchbase-gsi-drop-primary-index-prefix-guard valid <<SQL
+DROP PRIMARY INDEX IF EXISTS ON `probe`.nd_fixture.nd_collection_a USING GSI;
+SQL
+case couchbase-gsi-build-index-by-identifier valid <<SQL
+BUILD INDEX ON `probe`.nd_fixture.nd_collection_b (nd_fixture_online) USING GSI;
+SQL
+case couchbase-gsi-build-index-by-array valid <<SQL
+BUILD INDEX ON `probe`.nd_fixture.nd_collection_b (["nd_fixture_online"]) USING GSI;
+SQL
+case couchbase-gsi-build-requires-at-least-one-name syntax-error ExpectedToken <<SQL
+BUILD INDEX ON `probe`.nd_fixture.nd_collection_b () USING GSI;
+SQL
+case couchbase-gsi-build-name-rejects-number semantic-error InvalidQueryShape <<SQL
+BUILD INDEX ON `probe`.nd_fixture.nd_collection_b (42) USING GSI;
+SQL
+case couchbase-gsi-build-name-array-rejects-number semantic-error InvalidQueryShape <<SQL
+BUILD INDEX ON `probe`.nd_fixture.nd_collection_b ([42]) USING GSI;
+SQL
+case couchbase-gsi-use-index-explicit-engine valid <<SQL
+SELECT RAW d.price FROM `probe`.nd_fixture.nd_collection_b d USE INDEX (nd_fixture_online USING GSI) WHERE d.price>0;
+SQL
+case couchbase-gsi-use-index-by-engine-only valid <<SQL
+SELECT RAW d.price FROM `probe`.nd_fixture.nd_collection_b d USE INDEX (USING GSI, USING FTS) WHERE d.price>0;
+SQL
+case couchbase-gsi-use-index-with-empty-list valid <<SQL
+SELECT RAW d.price FROM `probe`.nd_fixture.nd_collection_b d USE INDEX () WHERE d.price>0;
+SQL
+case couchbase-gsi-use-index-names-are-identifiers syntax-error ExpectedToken <<SQL
+SELECT RAW d.price FROM `probe`.nd_fixture.nd_collection_b d USE INDEX ("nd_fixture_online") WHERE d.price>0;
+SQL
+case couchbase-gsi-index-and-key-hints-are-mutually-exclusive syntax-error ExpectedToken <<SQL
+SELECT RAW d.price FROM `probe`.nd_fixture.nd_collection_b d USE INDEX (nd_fixture_online) USE KEYS [];
+SQL
+case couchbase-gsi-use-index-requires-keyspace syntax-error ExpectedToken <<SQL
+SELECT RAW doc.id FROM [{"id":1}] doc USE INDEX (nd_fixture_online);
+SQL
