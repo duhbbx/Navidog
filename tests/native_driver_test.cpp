@@ -16,6 +16,7 @@
 #include "navidog/duckdb_schema_export.hpp"
 #include "navidog/firebird_schema_export.hpp"
 #include "navidog/db2_materialized_query.hpp"
+#include "navidog/db2_schema_export.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/query_parameters.hpp"
@@ -3442,6 +3443,127 @@ private slots:
         QVERIFY2(ddl.error.isEmpty(), qPrintable(ddl.error));
         changed = applyTablespace(p, node, request, token);
         QVERIFY2(changed.applied, qPrintable(changed.error));
+    }
+
+    void ownedDb2SchemaExport() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_PORT");
+        const auto jar = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_JAR");
+        const auto destinationDatabase = qEnvironmentVariable("NAVIDOG_TEST_DB2_SCHEMA_EXPORT_TARGET");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_JDBC_GRID_OWNED") != 1 || !port || jar.isEmpty() ||
+            qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_KIND") != "db2" || destinationDatabase.isEmpty())
+            QSKIP("需要专用 Db2 LUW 源数据库和空的恢复数据库");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Db2;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.database = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_DATABASE");
+        profile.user = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_USER");
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_JDBC_GRID_PASSWORD");
+        profile.jdbcDriverJar = jar;
+        profile.tls = false;
+        QVERIFY(profile.database.compare(destinationDatabase, Qt::CaseInsensitive) != 0);
+        auto target = profile;
+        target.database = destinationDatabase;
+
+        const auto db = connectDatabase(profile);
+        const auto restored = connectDatabase(target);
+        const auto token = cancellation();
+        const auto run = [&](Database& database, const QString& sql) {
+            const auto result = database.executeDefinition(sql, {}, token);
+            if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+            return result;
+        };
+        const auto scalar = [&](Database& database, const QString& sql) {
+            return run(database, sql).rows.value(0).value(0);
+        };
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10);
+        const auto schema = "Ndg Export " + suffix;
+        const auto source = quoteIdentifier(schema, profile.driver);
+        const auto other = "NDG_OTHER_" + suffix;
+        const auto parent = source + ".PARENT", child = source + ".CHILD", sourceView = source + ".SHOW_ITEMS";
+        const auto routine = source + ".TRIPLE", trigger = source + ".CHECK_ID";
+        const auto sequence = source + ".SEQ_OWNED";
+        const auto cleanup = qScopeGuard([&] {
+            for (auto* database : {db.get(), restored.get()}) {
+                for (const auto& sql : {"DROP TRIGGER " + trigger, "DROP VIEW " + sourceView, "DROP FUNCTION " + routine,
+                                        "DROP TABLE " + child, "DROP TABLE " + parent, "DROP SEQUENCE " + sequence,
+                                        "DROP SCHEMA " + source + " RESTRICT"}) {
+                    try { run(*database, sql); } catch (const std::exception&) {}
+                }
+            }
+            try { run(*db, "DROP TABLE " + other + ".SHOULD_NOT_EXPORT"); } catch (const std::exception&) {}
+            try { run(*db, "DROP SCHEMA " + other + " RESTRICT"); } catch (const std::exception&) {}
+        });
+        run(*db, "CREATE SCHEMA " + source);
+        run(*db, "CREATE SCHEMA " + other);
+        run(*db, "CREATE TABLE " + other + ".SHOULD_NOT_EXPORT (ID INT)");
+        run(*db, "CREATE TABLE " + parent + " (ID INTEGER NOT NULL PRIMARY KEY, TITLE VARCHAR(40))");
+        run(*db, "CREATE TABLE " + child + " (ID INTEGER NOT NULL PRIMARY KEY, PARENT_ID INTEGER REFERENCES " + parent + "(ID))");
+        run(*db, "CREATE VIEW " + sourceView + " AS SELECT ID,TITLE FROM " + parent);
+        run(*db, "CREATE SEQUENCE " + sequence + " START WITH 9");
+        run(*db, "COMMENT ON TABLE " + parent + " IS 'Db2 export notes; support@example.invalid'");
+        run(*db, "CREATE FUNCTION " + routine + "(N INT) RETURNS INT LANGUAGE SQL DETERMINISTIC"
+                 " NO EXTERNAL ACTION RETURN N * 3");
+        run(*db, "CREATE TRIGGER " + trigger + " NO CASCADE BEFORE INSERT ON " + parent +
+                 " REFERENCING NEW AS N FOR EACH ROW BEGIN ATOMIC IF N.ID < 0 THEN SIGNAL SQLSTATE '75000'; END IF; END");
+        run(*db, "INSERT INTO " + parent + " VALUES(1,'source row must stay in source')");
+
+        const auto staged = [&] {
+            if (!scalar(*db,"SELECT COUNT(*) FROM SYSCAT.TABLES WHERE TABSCHEMA='SYSTOOLS' AND TABNAME='DB2LOOK_INFO'").toInt())
+                return 0;
+            return scalar(*db,"SELECT COUNT(*) FROM SYSTOOLS.DB2LOOK_INFO").toInt();
+        };
+        const int countBefore = staged();
+        const CatalogNode node{"schema", schema, profile.database, schema};
+        QVERIFY(nodeActions(node, true, profile.driver).contains(NodeAction::DumpDatabaseSql));
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const auto path = fixture.filePath("db2-structure.sql");
+        const auto error = exportDb2SchemaSql(profile, node, path, {token, {}});
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(staged(), countBefore);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto script = file.readAll();
+        QVERIFY(!script.contains("SHOULD_NOT_EXPORT"));
+        QVERIFY(!script.contains("AUTHORIZATION"));
+        QVERIFY(!script.contains("source row must stay in source"));
+        QVERIFY(!script.contains(profile.password.toUtf8()));
+        QCOMPARE(script.count("CREATE SCHEMA"), 1);
+        QVERIFY(script.contains("support@example.invalid"));
+        const auto cancelled = cancellation();
+        cancelled->store(true);
+        const auto unused = fixture.filePath("cancelled.sql");
+        QVERIFY(!exportDb2SchemaSql(profile,node,unused,{cancelled,{}}).isEmpty());
+        QVERIFY(!QFileInfo::exists(unused));
+        QVERIFY(!exportDb2SchemaSql(profile,node,path,{token,{}}).isEmpty());
+
+        const auto bytes = std::string_view(script.constData(), size_t(script.size()));
+        const auto lexed = sql::lex(bytes, sql::Dialect::SQLite);
+        QVERIFY(lexed.diagnostics.empty());
+        size_t begin = 0;
+        for (const auto& part : lexed.tokens) {
+            if (part.kind != sql::TokenKind::Symbol || bytes[part.begin] != '@') continue;
+            // Line comments, quoted identifiers, and literals may contain the CLP terminator.
+            const auto fragment = QString::fromUtf8(bytes.data()+begin, qsizetype(part.begin-begin));
+            run(*restored, fragment);
+            begin = part.end;
+        }
+        QVERIFY(QString::fromUtf8(bytes.data()+begin, qsizetype(bytes.size()-begin)).trimmed().isEmpty());
+        QCOMPARE(scalar(*restored,"SELECT COUNT(*) FROM " + sourceView).toInt(), 0);
+        QCOMPARE(scalar(*restored,"VALUES " + routine + "(7)").toInt(), 21);
+        QCOMPARE(scalar(*restored,"VALUES NEXT VALUE FOR " + sequence).toInt(), 9);
+        run(*restored, "INSERT INTO " + parent + " VALUES(7,'restored')");
+        run(*restored, "INSERT INTO " + child + " VALUES(3,7)");
+        QCOMPARE(scalar(*restored,"SELECT ID FROM " + sourceView).toInt(), 7);
+        QString triggerError;
+        try {
+            triggerError = restored->execute("INSERT INTO " + parent + " VALUES(-7,'trigger rejection')", {}, token).error;
+        } catch (const std::exception& error) {
+            triggerError = QString::fromUtf8(error.what());
+        }
+        QVERIFY2(triggerError.contains("75000"), qPrintable(triggerError));
+        QCOMPARE(scalar(*db,"SELECT ID FROM " + sourceView).toInt(), 1);
     }
 
     void ownedDb2MaterializedQueryTables() {

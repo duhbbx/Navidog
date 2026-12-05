@@ -20,7 +20,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -122,13 +122,15 @@ public:
         QElapsedTimer elapsed;
         elapsed.start();
         qint64 cancelledAt = -1;
+        // Db2 must obtain and clean the vendor export token before acknowledging cancellation.
+        const auto cancellationGrace = operation == Operation::Db2SchemaDdl ? timeout : cancelGraceMs;
         while (!reply->done && healthy()) {
             const auto now = elapsed.elapsed();
             if (cancelledAt < 0 && token && token->load()) {
                 cancelledAt = now;
                 enqueue(id, Operation::Cancel, session, {});
             }
-            if ((cancelledAt >= 0 && now - cancelledAt > cancelGraceMs) ||
+            if ((cancelledAt >= 0 && now - cancelledAt > cancellationGrace) ||
                 (cancelledAt < 0 && timeout > 0 && now > timeout)) {
                 disconnectLocked(cancelledAt >= 0 ? "JDBC 查询取消超时，辅助进程已断开"
                                                     : "JDBC 操作超时，辅助进程已断开");
@@ -481,6 +483,18 @@ private:
     }
 
 public:
+    QString readDb2SchemaDdl(const QString& schema, const Cancellation& token) override {
+        if (!db2_ || !autoCommit_ || schema.isEmpty() || schema.toUtf8().size() > 128)
+            fail("Db2 Schema 结构导出需要独立的 JDBC 会话及有效名称。");
+        QByteArray data;
+        QDataStream out(&data, QIODevice::WriteOnly);
+        configure(out);
+        out << schema;
+        QString ddl;
+        if (!exchange(Operation::Db2SchemaDdl, data, 300000, token, [&](QDataStream& in) { in >> ddl; }))
+            fail("操作已停止。");
+        return ddl;
+    }
     QueryResult irisSource(const IrisSourceRequest& request,const Cancellation& token) override {
         if(request.className.isEmpty() || request.className.size()>1024 || request.memberName.isEmpty() ||
            request.memberName.size()>1024 || request.body.contains(QChar(0)) || request.expectedBody.contains(QChar(0)) ||

@@ -54,6 +54,9 @@ public:
     virtual QueryResult jdbcMetadata(JdbcMetadata, const QString&, const QString&, QueryLimits, const Cancellation&) {
         throw std::runtime_error("此驱动未提供 JDBC 元数据");
     }
+    virtual QString readDb2SchemaDdl(const QString&, const Cancellation&) {
+        throw std::runtime_error("此驱动未提供 Db2 结构导出");
+    }
     virtual QueryResult irisSource(const IrisSourceRequest&,const Cancellation&) {
         throw std::runtime_error("此驱动未提供 IRIS 源码访问");
     }

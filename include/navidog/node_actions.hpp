@@ -312,7 +312,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                 if (supportsObjectCascade(driver, kind)) actions << A::DropCascade;
                 actions << A::Separator;
             }
-            return actions << A::NewQuery << A::NewTable << A::SearchDatabase << A::Separator << A::Refresh << A::CopyName;
+            actions << A::NewQuery << A::NewTable;
+            if (supportsDatabaseSqlDump(driver, true)) actions << A::DumpDatabaseSql;
+            return actions << A::SearchDatabase << A::Separator << A::Refresh << A::CopyName;
         }
         if(kind=="table")return details({A::Preview,A::AlterTable,A::Separator,A::Refresh,A::CopyName});
         if(kind=="view")return {A::Preview,A::Separator,A::Refresh,A::CopyName};
@@ -448,6 +450,7 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     if (driver == DatabaseKind::Db2) {
         using A = NodeAction;
         const bool available = supportsDb2Mqt(driver, n);
+        if (isSystemCatalogNode(driver, n)) actions.removeAll(A::DumpDatabaseSql);
         if (n.kind == "materializedViews") {
             actions = {A::Refresh, A::CopyName};
             if (available) actions.prepend(A::NewDb2Mqt);

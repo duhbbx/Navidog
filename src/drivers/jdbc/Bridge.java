@@ -17,6 +17,7 @@ public final class Bridge {
     private static final int MAX_COLUMNS = 4096;
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
+    private static final int DB2_SCHEMA_DDL = 11;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -167,6 +168,7 @@ public final class Bridge {
                             case TABLES -> tables(connection, response);
                             case METADATA -> metadata(request, connection, data, response);
                             case IRIS_SOURCE -> irisSource(request, connection, data, response);
+                            case DB2_SCHEMA_DDL -> db2SchemaDdl(request, connection, data, response);
                             default -> throw new IOException("未知 JDBC 操作");
                         }
                     } finally {
@@ -277,6 +279,80 @@ public final class Bridge {
             return name;
         }
         return name.replace(escape, escape + escape).replace("%", escape + "%").replace("_", escape + "_");
+    }
+
+    private static void db2SchemaDdl(Request request, Connection connection, DataInputStream input,
+                                     Bytes response) throws Exception {
+        String schema = readText(input);
+        if (schema.isBlank() || schema.getBytes(StandardCharsets.UTF_8).length > 128 ||
+            schema.indexOf('"') >= 0 || schema.indexOf('\\') >= 0 || schema.chars().anyMatch(Character::isISOControl))
+            throw new IOException("Db2 结构导出不支持此 Schema 名称。");
+        final int maximumUnits = 12 * 1024 * 1024;
+        try (PreparedStatement exists = connection.prepareStatement(
+                "SELECT 1 FROM SYSCAT.SCHEMATA WHERE SCHEMANAME=?")) {
+            exists.setString(1, schema);
+            request.statement = exists;
+            try (ResultSet rows = exists.executeQuery()) {
+                if (!rows.next()) throw new SQLException("找不到选定的 Db2 Schema。");
+            } finally {
+                request.statement = null;
+            }
+        }
+        request.checkCancelled();
+        final String quoted = "\"" + schema + "\"";
+        final StringBuilder script = new StringBuilder("CREATE SCHEMA " + quoted + "@\n\n");
+        int token = 0;
+        try {
+            try (CallableStatement generate = connection.prepareCall("CALL SYSPROC.DB2LK_GENERATE_DDL(?, ?)")) {
+                generate.setString(1, "-e -td @ -z " + quoted);
+                generate.registerOutParameter(2, Types.INTEGER);
+                // Interrupting generation before reading OP_TOKEN would leave staging rows without an owner.
+                generate.execute();
+                token = generate.getInt(2);
+                if (generate.wasNull() || token <= 0) throw new SQLException("Db2 未返回有效的结构导出编号。");
+            }
+            request.checkCancelled();
+            try (PreparedStatement select = connection.prepareStatement(
+                    "SELECT SQL_OPERATION,OBJ_TYPE,OBJ_SCHEMA,OBJ_NAME,SQL_STMT FROM SYSTOOLS.DB2LOOK_INFO " +
+                    "WHERE OP_TOKEN=? ORDER BY OP_SEQUENCE")) {
+                select.setInt(1, token);
+                request.statement = select;
+                try (ResultSet rows = select.executeQuery()) {
+                    char[] chunk = new char[4096];
+                    while (rows.next()) {
+                        request.checkCancelled();
+                        boolean schemaDefinition = "CREATE".equals(rows.getString(1)) && "SCHEMA".equals(rows.getString(2));
+                        if (!schema.equals(rows.getString(schemaDefinition ? 4 : 3)))
+                            throw new SQLException("Db2 返回了 Schema 范围外的定义（" +
+                                rows.getString(1) + " " + rows.getString(2) + "）。");
+                        if (schemaDefinition) continue;
+                        try (Reader reader = rows.getCharacterStream(5)) {
+                            if (reader == null) throw new SQLException("Db2 返回了空的对象定义。");
+                            int count;
+                            while ((count = reader.read(chunk)) >= 0) {
+                                request.checkCancelled();
+                                if (script.length() + count + 2 > maximumUnits)
+                                    throw new IOException("Db2 结构 SQL 超过导出上限。");
+                                script.append(chunk, 0, count);
+                            }
+                        }
+                        script.append("\n\n");
+                    }
+                } finally {
+                    request.statement = null;
+                }
+            }
+        } finally {
+            if (token > 0) {
+                try (CallableStatement clean = connection.prepareCall("CALL SYSPROC.DB2LK_CLEAN_TABLE(?)")) {
+                    clean.setInt(1, token);
+                    clean.setQueryTimeout(30);
+                    clean.execute();
+                }
+            }
+        }
+        request.checkCancelled();
+        writeText(response.data, script.toString());
     }
 
     private static void irisSource(Request request,Connection connection,DataInputStream input,Bytes response) throws Exception {
