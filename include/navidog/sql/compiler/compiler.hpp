@@ -2666,11 +2666,13 @@ template <class Name> struct BasicMySqlSpecialIndex {
   std::optional<Name> parser;
   SourceRange origin;
 };
+template <class Name> struct BasicPolarDbXIndex;
 template <class Name> struct BasicTableIndex {
   std::optional<Name> name;
   std::vector<IndexElement> keys;
   TableIndexMethod method = TableIndexMethod::Default;
   bool unique = false, global = false;
+  std::shared_ptr<const BasicPolarDbXIndex<Name>> polarDbX = {};
   std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
   std::optional<MySqlIndexVisibility> visibility;
   ExprId predicate = 0; // TiDB partial index on CREATE TABLE or ALTER TABLE.
@@ -3565,6 +3567,22 @@ template <class Name> struct BasicDrdsLayout {
   std::optional<std::uint64_t> tablePartitions;
   std::optional<std::string> locality;
 };
+enum class PolarDbXDatabaseMode { Auto, Drds };
+struct PolarDbXDatabaseOptions {
+  std::optional<PolarDbXDatabaseMode> mode;
+  std::optional<bool> defaultSingle;
+  std::optional<std::string> locality;
+  SourceRange modeOrigin, defaultSingleOrigin, localityOrigin;
+};
+enum class PolarDbXIndexKind { Local, Global, Clustered };
+template <class Name> struct BasicPolarDbXIndex {
+  PolarDbXIndexKind kind = PolarDbXIndexKind::Local;
+  std::vector<Name> coveringColumns;
+  std::vector<SourceRange> coveringOrigins;
+  std::optional<BasicTablePartition<Name>> partition;
+  std::optional<BasicDrdsLayout<Name>> drds;
+  SourceRange origin;
+};
 enum class GBase8sTableKind { Raw, Standard };
 enum class GBase8sDatabaseLogging { Unbuffered, Buffered, Ansi };
 enum class GBase8sLockMode { Row, Page };
@@ -3763,6 +3781,9 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicGBase8sLayout<Name>> gbase8sLayout;
   std::optional<BasicShardLayout<Name>> sharding;
   std::optional<BasicDrdsLayout<Name>> drdsLayout;
+  std::optional<SourceRange> polarDbXPartitionPrefix;
+  std::shared_ptr<const PolarDbXDatabaseOptions> polarDbXDatabase = {};
+  std::shared_ptr<const BasicPolarDbXIndex<Name>> polarDbXIndex = {};
   std::optional<BasicYashanTable<Name>> yashanTable;
   std::optional<KwDbTimeSeriesDatabase> kwDbTimeSeriesDatabase;
   std::optional<BasicKwDbTimeSeriesTable<Name, Qualified>> kwDbTimeSeriesTable;

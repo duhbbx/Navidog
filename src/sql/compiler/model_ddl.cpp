@@ -54,7 +54,19 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &c,const
 }
 void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   auto constraint = [&](const auto &k) { work.push_back(k.check); };
+  const auto partitionValues = [&](const auto &definitions) {
+    for (const auto &definition : definitions)
+      for (const auto &tuple : definition.values)
+        for (const auto &value : tuple) work.push_back(value.expression);
+  };
+  const auto partitionExpressions = [&](const auto &partition) {
+    if (!partition) return;
+    work.push_back(partition->keyExpression);
+    if (partition->subpartition) work.push_back(partition->subpartition->keyExpression);
+    partitionValues(partition->definitions);
+  };
   const auto indexKeys = [&](const auto &index) {
+    if (index.polarDbX) partitionExpressions(index.polarDbX->partition);
     work.push_back(index.predicate);
     for (const auto &key : index.keys) {
       work.push_back(key.expression);
@@ -135,16 +147,8 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   for (const auto &index:d.tableIndexes) indexKeys(index);
   for (const auto &option : d.sequenceOptions)
     work.push_back(option.second);
-  const auto partitionValues = [&](const auto &definitions) {
-    for (const auto &definition : definitions)
-      for (const auto &tuple : definition.values)
-        for (const auto &value : tuple) work.push_back(value.expression);
-  };
-  if (d.partition) {
-    work.push_back(d.partition->keyExpression);
-    if (d.partition->subpartition) work.push_back(d.partition->subpartition->keyExpression);
-    partitionValues(d.partition->definitions);
-  }
+  partitionExpressions(d.partition);
+  if (d.polarDbXIndex) partitionExpressions(d.polarDbXIndex->partition);
   if (d.partitionOperation) partitionValues(d.partitionOperation->definitions);
   if (d.oraclePartition)
     visitOraclePartitionExpressions(*d.oraclePartition, [&](ExprId expression) { work.push_back(expression); });
@@ -344,11 +348,83 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     if (index->parser) result.parser = name(*index->parser);
     return result;
   };
+  const auto lowerPartitions = [&](const auto &input, auto &output) {
+    for (const auto &in : input) {
+      auto &definition = output.emplace_back();
+      definition.name = name(in.name);
+      definition.origin = in.origin;
+      if (in.engine) definition.engine = name(*in.engine);
+      definition.comment = in.comment;
+      definition.values = in.values;
+      for (auto &tuple : definition.values)
+        for (auto &value : tuple) value.expression = id(value.expression);
+      for (const auto &child : in.subpartitions) {
+        auto &sub = definition.subpartitions.emplace_back();
+        sub.name = name(child.name);
+        if (child.engine) sub.engine = name(*child.engine);
+        sub.comment = child.comment;
+        sub.origin = child.origin;
+      }
+    }
+  };
+  const auto lowerPartition = [&](const auto &source) {
+    BasicTablePartition<std::string> partition;
+    partition.origin = source.origin;
+    partition.method = source.method;
+    partition.linear = source.linear;
+    partition.columnList = source.columnList;
+    partition.keyExpression = id(source.keyExpression);
+    partition.count = source.count;
+    partition.algorithm = source.algorithm;
+    for (const auto &column : source.columns) partition.columns.push_back(name(column));
+    if (source.subpartition) {
+      const auto &input = *source.subpartition;
+      auto &sub = partition.subpartition.emplace();
+      sub.method = input.method;
+      sub.linear = input.linear;
+      sub.keyExpression = id(input.keyExpression);
+      sub.count = input.count;
+      sub.algorithm = input.algorithm;
+      sub.origin = input.origin;
+      for (const auto &column : input.columns) sub.columns.push_back(name(column));
+    }
+    lowerPartitions(source.definitions, partition.definitions);
+    return partition;
+  };
+  const auto lowerDrds = [&](const auto &source) {
+    BasicDrdsLayout<std::string> layout;
+    const auto lowerRule = [&](const auto &rule) {
+      BasicDrdsPartitionRule<std::string> result;
+      result.algorithm = rule.algorithm;
+      for (const auto &column : rule.columns) result.columns.push_back(name(column));
+      result.columnOrigins = rule.columnOrigins;
+      result.argument = rule.argument;
+      result.origin = rule.origin;
+      return result;
+    };
+    if (source.database) layout.database = lowerRule(*source.database);
+    if (source.table) layout.table = lowerRule(*source.table);
+    layout.tablePartitions = source.tablePartitions;
+    layout.locality = source.locality;
+    return layout;
+  };
+  const auto lowerDistributedIndex = [&](const auto &source) -> std::shared_ptr<const BasicPolarDbXIndex<std::string>> {
+    if (!source) return {};
+    auto index = std::make_shared<BasicPolarDbXIndex<std::string>>();
+    index->kind = source->kind;
+    index->coveringColumns = qualified(source->coveringColumns);
+    index->coveringOrigins = source->coveringOrigins;
+    if (source->partition) index->partition = lowerPartition(*source->partition);
+    if (source->drds) index->drds = lowerDrds(*source->drds);
+    index->origin = source->origin;
+    return index;
+  };
   const auto lowerTableIndex = [&](const auto &index) {
     BasicTableIndex<std::string> result;
     if (index.name) result.name = name(*index.name);
     result.unique = index.unique;
     result.global = index.global;
+    result.polarDbX = lowerDistributedIndex(index.polarDbX);
     result.method = index.method;
     result.origin = index.origin;
     result.mysqlSpecialIndex = lowerSpecialIndex(index.mysqlSpecialIndex);
@@ -801,23 +877,10 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     layout.origin = source.origin;
     layout.keyOrigin = source.keyOrigin;
   }
-  if (in.drdsLayout) {
-    const auto &source = *in.drdsLayout;
-    auto &layout = out.drdsLayout.emplace();
-    const auto lowerRule = [&](const auto &rule) {
-      BasicDrdsPartitionRule<std::string> result;
-      result.algorithm = rule.algorithm;
-      for (const auto &column : rule.columns) result.columns.push_back(name(column));
-      result.columnOrigins = rule.columnOrigins;
-      result.argument = rule.argument;
-      result.origin = rule.origin;
-      return result;
-    };
-    if (source.database) layout.database = lowerRule(*source.database);
-    if (source.table) layout.table = lowerRule(*source.table);
-    layout.tablePartitions = source.tablePartitions;
-    layout.locality = source.locality;
-  }
+  if (in.drdsLayout) out.drdsLayout = lowerDrds(*in.drdsLayout);
+  out.polarDbXPartitionPrefix = in.polarDbXPartitionPrefix;
+  out.polarDbXDatabase = in.polarDbXDatabase;
+  out.polarDbXIndex = lowerDistributedIndex(in.polarDbXIndex);
   if (in.yashanTable) {
     const auto &source = *in.yashanTable;
     auto &table = out.yashanTable.emplace();
@@ -1054,25 +1117,6 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.tiDbTtl = std::move(ttl);
   }
   out.indexScope = in.indexScope;
-  const auto lowerPartitions = [&](const auto &input, auto &output) {
-    for (const auto &in : input) {
-      auto &definition = output.emplace_back();
-      definition.name = name(in.name);
-      definition.origin = in.origin;
-      if (in.engine) definition.engine = name(*in.engine);
-      definition.comment = in.comment;
-      definition.values = in.values;
-      for (auto &tuple : definition.values)
-        for (auto &value : tuple) value.expression = id(value.expression);
-      for (const auto &child : in.subpartitions) {
-        auto &sub = definition.subpartitions.emplace_back();
-        sub.name = name(child.name);
-        if (child.engine) sub.engine = name(*child.engine);
-        sub.comment = child.comment;
-        sub.origin = child.origin;
-      }
-    }
-  };
   if (in.partitionOperation) {
     const auto &source = *in.partitionOperation;
     auto &operation = out.partitionOperation.emplace();
@@ -1086,30 +1130,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     operation.validation = source.validation;
     operation.origin = source.origin;
   }
-  if (in.partition) {
-    const auto &source = *in.partition;
-    auto &partition = out.partition.emplace();
-    partition.origin = source.origin;
-    partition.method = source.method;
-    partition.linear = source.linear;
-    partition.columnList = source.columnList;
-    partition.keyExpression = id(source.keyExpression);
-    partition.count = source.count;
-    partition.algorithm = source.algorithm;
-    for (const auto &column : source.columns) partition.columns.push_back(name(column));
-    if (source.subpartition) {
-      const auto &input = *source.subpartition;
-      auto &sub = partition.subpartition.emplace();
-      sub.method = input.method;
-      sub.linear = input.linear;
-      sub.keyExpression = id(input.keyExpression);
-      sub.count = input.count;
-      sub.algorithm = input.algorithm;
-      sub.origin = input.origin;
-      for (const auto &column : input.columns) sub.columns.push_back(name(column));
-    }
-    lowerPartitions(source.definitions, partition.definitions);
-  }
+  if (in.partition) out.partition = lowerPartition(*in.partition);
   return out;
 }
 } // namespace navidog::sql::compiler

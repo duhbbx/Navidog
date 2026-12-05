@@ -47,6 +47,7 @@ public:
     key("method");
     out << int(index.method);
     if (index.mysqlSpecialIndex) mysqlSpecialIndex(*index.mysqlSpecialIndex);
+    if (index.polarDbX) polarDbXIndex(*index.polarDbX);
     if (index.visibility) mysqlIndexVisibility(*index.visibility);
     if (index.predicate) {
       key("predicate");
@@ -299,6 +300,88 @@ public:
       out << '}';
     }
     out << ']';
+  }
+
+  template<class Name>
+  void mysqlPartition(const BasicTablePartition<Name> &partition) {
+    out << "{\"method\":";
+    value(std::string(partition.method == PartitionMethod::Hash ? "hash" : partition.method == PartitionMethod::Key ? "key" :
+                      partition.method == PartitionMethod::Range ? "range" : "list"));
+    key("linear");
+    value(partition.linear);
+    key("columnList");
+    value(partition.columnList);
+    key("keyExpression");
+    out << partition.keyExpression;
+    key("columns");
+    list(partition.columns);
+    key("count");
+    if (partition.count) out << *partition.count; else out << "null";
+    key("algorithm");
+    if (partition.algorithm) out << *partition.algorithm; else out << "null";
+    if (partition.subpartition) {
+      const auto &sub = *partition.subpartition;
+      key("subpartition");
+      out << "{\"method\":";
+      value(std::string(sub.method == PartitionMethod::Key ? "key" : "hash"));
+      key("linear"); value(sub.linear);
+      key("keyExpression"); out << sub.keyExpression;
+      key("columns"); list(sub.columns);
+      key("count");
+      if (sub.count) out << *sub.count; else out << "null";
+      key("algorithm");
+      if (sub.algorithm) out << *sub.algorithm; else out << "null";
+      key("origin"); range(sub.origin);
+      out << '}';
+    }
+    key("definitions"); partitionDefinitions(partition.definitions);
+    out << '}';
+  }
+  template<class Name>
+  void drdsLayout(const BasicDrdsLayout<Name> &layout) {
+    out << "{\"locality\":";
+    value(layout.locality);
+    const auto rule = [&](const char *label, const auto &rule) {
+      if (!rule) return;
+      key(label);
+      out << "{\"algorithm\":";
+      value(rule->algorithm);
+      key("columns");
+      list(rule->columns);
+      if (rule->argument) {
+        key("argument");
+        out << *rule->argument;
+      }
+      key("range");
+      range(rule->origin);
+      out << '}';
+    };
+    rule("database", layout.database);
+    rule("table", layout.table);
+    if (layout.tablePartitions) {
+      key("tablePartitions");
+      out << *layout.tablePartitions;
+    }
+    out << '}';
+  }
+
+  template<class Name>
+  void polarDbXIndex(const BasicPolarDbXIndex<Name> &index) {
+    key("polarDbXIndex");
+    out << "{\"kind\":";
+    constexpr const char *kinds[]{"local", "global", "clustered"};
+    value(std::string(kinds[static_cast<std::size_t>(index.kind)]));
+    key("coveringColumns"); list(index.coveringColumns);
+    if (index.partition) {
+      key("partition");
+      mysqlPartition(*index.partition);
+    }
+    if (index.drds) {
+      key("drdsLayout");
+      drdsLayout(*index.drds);
+    }
+    key("origin"); range(index.origin);
+    out << '}';
   }
 
   void range(SourceRange origin) {
@@ -2101,31 +2184,23 @@ public:
       out << '}';
     }
     if (d.drdsLayout) {
-      const auto &layout = *d.drdsLayout;
       key("drdsLayout");
-      out << "{\"locality\":";
-      value(layout.locality);
-      const auto rule = [&](const char *label, const auto &rule) {
-        if (!rule) return;
-        key(label);
-        out << "{\"algorithm\":";
-        value(rule->algorithm);
-        key("columns");
-        list(rule->columns);
-        if (rule->argument) {
-          key("argument");
-          out << *rule->argument;
-        }
-        key("range");
-        range(rule->origin);
-        out << '}';
-      };
-      rule("database", layout.database);
-      rule("table", layout.table);
-      if (layout.tablePartitions) {
-        key("tablePartitions");
-        out << *layout.tablePartitions;
-      }
+      drdsLayout(*d.drdsLayout);
+    }
+    if (d.polarDbXPartitionPrefix) {
+      key("polarDbXPartitionPrefix");
+      range(*d.polarDbXPartitionPrefix);
+    }
+    if (d.polarDbXIndex) polarDbXIndex(*d.polarDbXIndex);
+    if (d.polarDbXDatabase) {
+      const auto &options = *d.polarDbXDatabase;
+      key("polarDbXDatabase");
+      out << "{\"mode\":";
+      if (options.mode) value(std::string(*options.mode == PolarDbXDatabaseMode::Auto ? "auto" : "drds"));
+      else out << "null";
+      key("defaultSingle");
+      if (options.defaultSingle) value(*options.defaultSingle); else out << "null";
+      key("locality"); value(options.locality);
       out << '}';
     }
     if (d.yashanTable) {
@@ -2559,40 +2634,8 @@ public:
       out << '}';
     }
     if (d.partition) {
-      const auto &partition = *d.partition;
       key("partition");
-      out << "{\"method\":";
-      value(std::string(partition.method == PartitionMethod::Hash ? "hash" : partition.method == PartitionMethod::Key ? "key" :
-                        partition.method == PartitionMethod::Range ? "range" : "list"));
-      key("linear");
-      value(partition.linear);
-      key("columnList");
-      value(partition.columnList);
-      key("keyExpression");
-      out << partition.keyExpression;
-      key("columns");
-      list(partition.columns);
-      key("count");
-      if (partition.count) out << *partition.count; else out << "null";
-      key("algorithm");
-      if (partition.algorithm) out << *partition.algorithm; else out << "null";
-      if (partition.subpartition) {
-        const auto &sub = *partition.subpartition;
-        key("subpartition");
-        out << "{\"method\":";
-        value(std::string(sub.method == PartitionMethod::Key ? "key" : "hash"));
-        key("linear"); value(sub.linear);
-        key("keyExpression"); out << sub.keyExpression;
-        key("columns"); list(sub.columns);
-        key("count");
-        if (sub.count) out << *sub.count; else out << "null";
-        key("algorithm");
-        if (sub.algorithm) out << *sub.algorithm; else out << "null";
-        key("origin"); range(sub.origin);
-        out << '}';
-      }
-      key("definitions"); partitionDefinitions(partition.definitions);
-      out << '}';
+      mysqlPartition(*d.partition);
     }
     if (d.mariaDbSequenceType) {
       key("mariaDbSequenceType");

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,676 条用例全部通过**，本批新增 40 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,706 条用例全部通过**，本批新增 30 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -27,7 +27,7 @@
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
 | 16 | HSQLDB、Apache Derby | 两个独立前端已接入并对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 会话临时表、游标和锁定读。 |
 | 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
-| 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入独立的分布式建表前端。覆盖 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X DRDS 的分库分表规则。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X AUTO 模式和全局索引。三者服务端验收待做。 |
+| 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X AUTO 与 DRDS 两类分布语法、库模式和全局索引。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X 新版分区算法与实际库模式识别。三者服务端验收待做。 |
 | 19 | GBase 8a、GBase 8s | 独立前端保留 8a 分布键与复制表，以及 8s 日志、表类型、锁和分片谓词。8s 已对照 8.8 实库。 | 对照 8a 实库，补 8s ALTER FRAGMENT、区间分片和 SPL 过程。 |
 | 20 | IoTDB 树模型 | 树路径、通配符、测点建模、对齐写入和读取、时间字面量、删除与目录检查。精确设备路径上的测点及别名可在脚本内绑定类型。已对照 2.0.11。 | 补分组窗口、持续查询、设备模板、通配路径目录展开和时间表达式。 |
 | 21 | XuguDB、GBase 8c | XuguDB 覆盖两级列表、范围、哈希分区和自动时间分区、分区读、相邻值元组写入。GBase 8c 覆盖 Hash、Modulo、复制策略、节点归属及存储参数。 | 两者的分布式实库验收待做。继续补 XuguDB 分区维护和 GBase 8c 的 LIST/RANGE 分布。 |
@@ -58,7 +58,7 @@
 | 已接入基础 | Access、InterSystems IRIS／Caché | 待覆盖项见第 15 项和各产品的用例统计。 |
 | 已接入基础 | HSQLDB、Apache Derby | 待覆盖项见第 16 项和各产品的用例统计。 |
 | 已接入基础 | 崖山 YashanDB Oracle 兼容、KWDB | 待覆盖项见第 17 项和各产品的用例统计。 |
-| 已接入基础 | TDSQL MySQL、OpenTenBase、PolarDB-X DRDS | 待覆盖项见第 18 项和各产品的用例统计。 |
+| 已接入基础 | TDSQL MySQL、OpenTenBase、PolarDB-X | 待覆盖项见第 18 项和各产品的用例统计。 |
 | 已接入基础 | GBase 8a、GBase 8s | 待覆盖项见第 19 项和各产品用例统计。 |
 | 已接入基础 | XuguDB、GBase 8c | 待覆盖项见第 21 项和各产品用例统计。 |
 | 已接入基础 | GoldenDB、Manticore Search | 待覆盖项见第 22 项和各产品用例统计。 |
@@ -136,7 +136,7 @@
 | KWDB | 24 | 时序库、分区间隔、标签、主标签、表保留期、哈希设置及跨语句字段绑定 |
 | TDSQL MySQL | 13 | SHARDKEY、广播表、分片字段类型及主键和唯一键覆盖检查 |
 | OpenTenBase | 12 | SHARD、REPLICATION、TO GROUP、分片字段绑定和 RETURNING |
-| PolarDB-X DRDS | 16 | DBPARTITION、TBPARTITION、拆分函数、分表数、SINGLE/BROADCAST、LOCALITY 与字段绑定 |
+| PolarDB-X | 45 | AUTO 与 DRDS 库模式和分布策略、全局及聚簇索引、覆盖列、索引独立分区，以及基于目录的字段绑定 |
 | GBase 8a | 11 | 分布键、复制表、字段绑定、分布键类型 |
 | GBase 8s | 25 | 日志、NLS、表空间、锁、RAW 约束、分片谓词和 REMAINDER |
 | XuguDB | 27 | 两级分区、分区值与界限、自动扩展、分区读和相邻值元组写入 |
@@ -363,3 +363,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Cassandra 4.1.9 和 ScyllaDB 6.2.3 实库对照了复合分区键、静态列、UUID、Blob、美元字符串、TTL、条件写入和查询限行。在这些版本中 Cassandra 拒绝非正限行值，ScyllaDB 接受 `LIMIT 0` 和负值以及 `PER PARTITION LIMIT 0`。`BYPASS CACHE` 在 ScyllaDB 可用。两种模式新增 40 条本地用例。 [Cassandra CQL 查询与写入](https://cassandra.apache.org/doc/stable/cassandra/developing/cql/dml.html)
 
 - 2026-12-05 · Kyuubi 增加显式会话引擎识别，覆盖 Spark SQL、Hive SQL、Flink SQL、Trino 和指定数据库类型的 JDBC 引擎。配置缺失或未知时，本地诊断报告引擎未知。Qt 回归验证配置隔离、查询分析选用 Flink 前端和统一 IR。实际集群的默认引擎及会话复用待验收。 [Kyuubi Hive JDBC URL](https://kyuubi.readthedocs.io/en/v1.8.3/client/jdbc/hive_jdbc.html)
+
+- 2026-12-05 · PolarDB-X 补建库 AUTO / DRDS、按主键自动分区、全局和聚簇索引，IR 分开保留主表分区与索引分区。检查覆盖字段及索引分区键，同时保留 MySQL 的唯一键分区规则。新增 29 条 PolarDB-X 用例及 1 条 MySQL 隔离用例。用 PolarDB-X 5.4.19 官方解析器对照语法，语义规则参考产品文档，待 CN 集群执行对照。 [AUTO 建表](https://doc.polardbx.com/en/dev-guide/topics/create-table2.html) [创建索引](https://doc.polardbx.com/en/dev-guide/topics/create-index2.html) [索引诊断](https://doc.polardbx.com/en/dev-guide/topics/error-code.html#pxc-5316-err_global_secondary_index_index_and_sharding_columns_not_match)

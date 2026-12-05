@@ -1714,7 +1714,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       fail("UNLOGGED is PostgreSQL-specific");
     d.unlogged = true;
   }
-  d.unique = eat("UNIQUE");
+  d.unique = eat("UNIQUE") || d.unique;
   const bool bitmap = g.oracle && context_.options.extension == SqlExtension::None && eat("BITMAP");
   const auto bitmapOrigin = bitmap ? previous().range : SourceRange{};
   if (g.mysql && !d.unique) d.mysqlSpecialIndex = mysqlSpecialIndex();
@@ -1818,7 +1818,8 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       if (at(")") && !g.postgres && context_.dialect != Dialect::IoTDbTable)
         fail("CREATE TABLE requires a column or constraint");
       if (!at(")")) do {
-        if (g.mysql && (at("INDEX") || at("KEY") || at("FULLTEXT") || at("SPATIAL") ||
+        if (customInlineIndexAhead()) d.tableIndexes.push_back(customInlineIndex(d));
+        else if (g.mysql && (at("INDEX") || at("KEY") || at("FULLTEXT") || at("SPATIAL") ||
                         (at("UNIQUE") && (at("INDEX",1) || at("KEY",1)))))
           d.tableIndexes.push_back(tableIndex(d));
         else if (!customTableElement(d)) {
@@ -1876,6 +1877,11 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     const bool yugabyte = context_.options.extension == SqlExtension::YugabyteDb;
     BasicTableIndex<NamePart> tiDbOptions;
     if (g.tidb && eat("USING")) tableIndexMethod(tiDbOptions);
+    if (d.polarDbXIndex && eat("USING")) {
+      BasicTableIndex<NamePart> method;
+      tableIndexMethod(method);
+      d.mysqlIndexMethod = method.method;
+    }
     expect("ON");
     d.postgresIndexOnly = g.postgres && eat("ONLY");
     const bool wrapped = d.postgresIndexOnly && eat("(");
@@ -2014,6 +2020,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
           [&](ExprId id)->const Expr & {return context_.ast.expression(id);}))
         fail("SQL Server filtered indexes require column predicates joined by AND and literal comparison values with at most one CAST/CONVERT");
     }
+    customIndexTail(d);
     if (g.postgres && (storedColumnsAhead() || at("NULLS") || at("WITH") || at("TABLESPACE") || at("WHERE")))
       fail(cockroach ? "index stored-column clause must appear once, before WHERE" :
                      "PostgreSQL index clauses must appear once in order: INCLUDE, NULLS, WITH, TABLESPACE, WHERE");
@@ -2167,6 +2174,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       take();
       action.kind = AlterKind::AddIndex;
       action.index = tableIndex(d);
+    } else if (at("ADD") && customInlineIndexAhead(1)) {
+      take();
+      action.kind = AlterKind::AddIndex;
+      action.index = customInlineIndex(d);
     } else if (indexAlter && at("ADD") &&
         (at("INDEX", 1) || at("KEY", 1) ||
          (at("UNIQUE", 1) && (at("INDEX", 2) || at("KEY", 2))))) {

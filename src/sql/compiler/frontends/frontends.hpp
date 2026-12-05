@@ -55,7 +55,16 @@ public:
   using MySQLParser::MySQLParser;
 
 private:
+  void tableStorePrefix(DdlSyntax &) override;
   bool customTableOption(DdlSyntax &) override;
+  bool takeGlobalIndexPrefix(DdlSyntax &) override;
+  bool customInlineIndexAhead(std::size_t offset) const override;
+  BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax &) override;
+  void customIndexTail(DdlSyntax &) override;
+  std::shared_ptr<const BasicPolarDbXIndex<NamePart>> indexTail(PolarDbXIndexKind, SourceRange, bool temporary);
+  std::optional<PolarDbXIndexKind> indexKind(std::size_t offset) const;
+  bool databaseOption(DdlSyntax &);
+  BasicDrdsLayout<NamePart> drdsPartition();
   BasicDrdsPartitionRule<NamePart> partitionRule(bool database);
 };
 class DoltParser final : public MySQLParser {

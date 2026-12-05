@@ -601,6 +601,10 @@ protected:
   BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
                                       bool *ifNotExists = nullptr);
   virtual bool customTableElement(DdlSyntax &) { return false; }
+  virtual bool customInlineIndexAhead(std::size_t = 0) const { return false; }
+  virtual BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax &) { return {}; }
+  virtual void customIndexTail(DdlSyntax &) {}
+  BasicTablePartition<NamePart> mysqlPartitionSpec(bool temporary);
   BasicConstraint<NamePart, QualifiedName>
   constraintSpec(std::optional<NamePart> column = {});
   bool constraintStart() const;

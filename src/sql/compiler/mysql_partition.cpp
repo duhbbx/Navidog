@@ -41,14 +41,18 @@ PartitionValue Parser::mysqlPartitionValue(bool allowMaximum) {
 }
 
 void Parser::mysqlPartition(DdlSyntax &ddl) {
+  ddl.partition = mysqlPartitionSpec(ddl.temporary);
+}
+
+BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
   constexpr std::uint32_t maximumPartitions = 8192;
   const bool mysql = context_.dialect == Dialect::MySQL;
-  auto &partition = ddl.partition.emplace();
+  BasicTablePartition<NamePart> partition;
   partition.origin.begin = current().range.begin;
   expect("PARTITION");
   expect("BY");
-  if (ddl.temporary)
-    fail("MySQL temporary tables cannot be partitioned", DiagnosticCode::InvalidQueryShape);
+  if (temporary)
+    fail("temporary tables cannot be partitioned", DiagnosticCode::InvalidQueryShape);
   partition.linear = eat("LINEAR");
   if (eat("HASH")) partition.method = PartitionMethod::Hash;
   else if (eat("KEY")) partition.method = PartitionMethod::Key;
@@ -118,6 +122,7 @@ void Parser::mysqlPartition(DdlSyntax &ddl) {
       fail("PARTITIONS count must match the number of explicit definitions", DiagnosticCode::InvalidQueryShape);
   }
   partition.origin.end = previous().range.end;
+  return partition;
 }
 
 void Parser::mysqlPartitionSelection(TableSource &table) {
@@ -589,7 +594,7 @@ public:
     if (q.kind == StatementKind::Create) {
       for (const auto &[name, origin] : used)
         if (!declared.count(name)) report(origin, "partition column is not declared: " + name, DiagnosticCode::UnknownColumn);
-      validateKeys();
+      if (c.options.extension != SqlExtension::PolarDbX) validateKeys();
     } else if (table && table->complete && table->arityKnown) {
       std::set<std::string> names;
       for (const auto &field : table->columns) names.insert(asciiUpper(field.name));

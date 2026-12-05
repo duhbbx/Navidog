@@ -4420,6 +4420,18 @@ public:
         if (action.constraint)
           constraint(*action.constraint);
       }
+      const auto bindPartitionValues = [&](const auto &definitions) {
+        for (const auto &definition : definitions)
+          for (const auto &tuple : definition.values)
+            for (const auto &value : tuple) bindDdl(value.expression, false);
+      };
+      const auto bindIndexPartition = [&](const auto &index, const auto &bindKey) {
+        if (!index || !index->partition) return;
+        const auto &layout = *index->partition;
+        bindKey(layout.keyExpression);
+        if (layout.subpartition) bindKey(layout.subpartition->keyExpression);
+        bindPartitionValues(layout.definitions);
+      };
       if (std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) { return bool(action.index); })) {
         Visible indexScope = visible;
         auto indexShape = ddlShape;
@@ -4451,6 +4463,9 @@ public:
         }
         for (const auto &action : ddl.actions)
           if (action.index && !action.indexCreationSkipped) {
+            bindIndexPartition(action.index->polarDbX, [&](ExprId expression) {
+              bind(m, expression, indexScope, false, ctes, outer, pendingQueries, indexShape);
+            });
             bind(m, action.index->predicate, indexScope, false, ctes, outer, pendingQueries, indexShape);
             for (const auto &key : action.index->keys) {
               bind(m, key.expression, indexScope, false, ctes, outer, pendingQueries, indexShape);
@@ -4466,18 +4481,16 @@ public:
         for (const auto column : ddl.oracleDomainIndex->filterColumns) bindDdl(column, true);
         for (const auto &order : ddl.oracleDomainIndex->orderColumns) bindDdl(order.column, true);
       }
+      const auto bindIndexKey = [&](ExprId expression) { bindDdl(expression, true); };
+      bindIndexPartition(ddl.polarDbXIndex, bindIndexKey);
       for (const auto &index:ddl.tableIndexes) {
+        bindIndexPartition(index.polarDbX, bindIndexKey);
         bindDdl(index.predicate, true);
         for (const auto &key:index.keys) {
           bindDdl(key.expression,true);
           bindDdl(key.prefixLength,false);
         }
       }
-      const auto bindPartitionValues = [&](const auto &definitions) {
-        for (const auto &definition : definitions)
-          for (const auto &tuple : definition.values)
-            for (const auto &value : tuple) bindDdl(value.expression, false);
-      };
       if (ddl.partition) {
         if (s.kind != StatementKind::Alter || ddl.actions.empty()) {
           bindDdl(ddl.partition->keyExpression, true);

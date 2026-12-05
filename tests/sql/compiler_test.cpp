@@ -555,6 +555,30 @@ void shardSqlFrontends() {
   CHECK(drds.table->algorithm == "MM" && drds.tablePartitions == 12);
   CHECK(drds.locality == "dn=fixture");
   CHECK(dumpModel(*polar).find("\"drdsLayout\":") != std::string::npos);
+  const auto autoPartition = compile(Dialect::MySQL,
+      "CREATE DATABASE app PARTITION_MODE='partitioning' DEFAULT_SINGLE='off'; "
+      "CREATE PARTITION TABLE app.orders (id INT PRIMARY KEY, created DATE, detail VARCHAR(24), "
+      "UNIQUE GLOBAL KEY g_created(created) COVERING(detail) "
+      "PARTITION BY RANGE(TO_DAYS(created)) "
+      "(PARTITION historical VALUES LESS THAN (TO_DAYS('2026-01-01')), "
+      "PARTITION current VALUES LESS THAN (MAXVALUE))) PARTITION BY KEY(id);", options);
+  success(*autoPartition);
+  const auto &database = *autoPartition->model.at(0).ddl->polarDbXDatabase;
+  CHECK(database.mode == PolarDbXDatabaseMode::Auto && database.defaultSingle == false);
+  const auto &table = autoPartition->model.at(1);
+  CHECK(table.ddl->polarDbXPartitionPrefix);
+  CHECK(table.ddl->partition->method == PartitionMethod::Key);
+  const auto &secondary = table.ddl->tableIndexes.front();
+  CHECK(secondary.unique && secondary.polarDbX->kind == PolarDbXIndexKind::Global);
+  CHECK(secondary.polarDbX->coveringColumns == std::vector<std::string>{"detail"});
+  const auto &indexPartition = *secondary.polarDbX->partition;
+  CHECK(indexPartition.method == PartitionMethod::Range);
+  const auto &partitionKey = table.expressions.at(indexPartition.keyExpression);
+  CHECK(partitionKey.kind == ExprKind::Call);
+  CHECK(table.expressions.at(partitionKey.operands.front()).binding);
+  CHECK(table.expressions.at(indexPartition.definitions.front().values.front().front().expression).kind == ExprKind::Call);
+  CHECK(indexPartition.definitions.back().values.front().front().maximum);
+  CHECK(dumpModel(*autoPartition).find("\"polarDbXIndex\":") != std::string::npos);
 }
 void gBaseSqlFrontends() {
   LanguageOptions options;
