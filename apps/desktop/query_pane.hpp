@@ -49,6 +49,9 @@ class QueryPane : public WorkspacePane {
     bool analysisPending_ = false, astPending_ = false, generatedPending_ = false;
     navidog::DatabaseKind analysisDriver_ = navidog::DatabaseKind::Unknown;
     QHash<QWidget *, navidog::QueryResult> pendingResultGrids_;
+    QToolButton *resultColumns_, *resultColumnJump_;
+    QTableView *activeResultGrid() const;
+    void updateResultColumnActions();
     void materializeResultPage();
     void resetResultDetails();
     void showResults(const navidog::QueryOutcome &);
@@ -207,7 +210,12 @@ public:
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
         auto* resultHeader = new QWidget; resultHeader->setObjectName("resultHeader"); auto* headerLayout = new QHBoxLayout(resultHeader); headerLayout->setContentsMargins(10, 4, 10, 4);
         auto* title = new QLabel("查询结果"); title->setObjectName("sectionTitle"); headerLayout->addWidget(title);
-        summary = new QLabel("运行 SQL 后查看结果"); summary->setObjectName("muted"); headerLayout->addStretch(); headerLayout->addWidget(summary); resultLayout->addWidget(resultHeader);
+        summary = new QLabel("运行 SQL 后查看结果"); summary->setObjectName("muted"); headerLayout->addStretch(); headerLayout->addWidget(summary);
+        resultColumns_ = button("显示字段", "queryResultColumns", Icon::Columns);
+        resultColumnJump_ = button("跳转列", "queryResultColumnJump", Icon::Locate);
+        headerLayout->addWidget(resultColumns_);
+        headerLayout->addWidget(resultColumnJump_);
+        resultLayout->addWidget(resultHeader);
         resultTabs = new QTabWidget; resultTabs->setObjectName("resultTabs");
         table = new navidog::ui::ObjectGrid; table->setObjectName("resultTable"); model = new ResultModel(table); table->setModel(model);
         navidog::ui::configureResultGrid(table);

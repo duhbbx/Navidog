@@ -3,6 +3,7 @@
 #include "navidog/operation_timing.hpp"
 #include "navidog/query_service.hpp"
 #include "result_grid.hpp"
+#include <QActionGroup>
 #include <QTableView>
 #include <QHeaderView>
 #include <QVBoxLayout>
@@ -20,7 +21,9 @@
 #include <QClipboard>
 #include <QApplication>
 #include <QSignalBlocker>
+#include <QSet>
 #include <QUuid>
+#include <algorithm>
 #include <utility>
 namespace {
 bool nullValue(const QVariant& v){return !v.isValid() || v.isNull();}
@@ -64,7 +67,35 @@ bool DataGridModel::setData(const QModelIndex& i,const QVariant& input,int role)
 }
 void DataGridModel::setPage(const navidog::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;rows.clear();for(int i=0;i<page.result.rows.size();++i){navidog::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}endResetModel();emit pendingChanged();}
 void DataGridModel::addRow(){if(!editable || rows.size()>=1000)return;int index=rows.size();beginInsertRows({},index,index);navidog::DataRowChange row;row.state=navidog::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;endInsertRows();emit pendingChanged();}
-void DataGridModel::deleteRow(int index){if(!editable || index<0 || index>=rows.size())return;auto& row=rows[index];if(row.state==navidog::DataRowState::Inserted){beginRemoveRows({},index,index);rows.removeAt(index);endRemoveRows();}else{row.state=row.state==navidog::DataRowState::Deleted?(row.touched.isEmpty()?navidog::DataRowState::Clean:navidog::DataRowState::Modified):navidog::DataRowState::Deleted;emit dataChanged(this->index(index,0),this->index(index,columnCount()-1));emit headerDataChanged(Qt::Vertical,index,index);}emit pendingChanged();}
+void DataGridModel::deleteRows(QVector<int> selection) {
+    if (!editable || selection.isEmpty())
+        return;
+    std::sort(selection.begin(), selection.end(), std::greater<int>{});
+    selection.erase(std::unique(selection.begin(), selection.end()), selection.end());
+    const bool toggle = selection.size() == 1;
+    bool changed = false;
+    for (int index : selection) {
+        if (index < 0 || index >= rows.size())
+            continue;
+        auto& row = rows[index];
+        using State = navidog::DataRowState;
+        if (row.state == State::Inserted) {
+            beginRemoveRows({}, index, index);
+            rows.removeAt(index);
+            endRemoveRows();
+        } else {
+            if (row.state == State::Deleted && !toggle)
+                continue;
+            row.state = row.state == State::Deleted
+                ? (row.touched.isEmpty() ? State::Clean : State::Modified) : State::Deleted;
+            emit dataChanged(this->index(index, 0), this->index(index, columnCount() - 1));
+            emit headerDataChanged(Qt::Vertical, index, index);
+        }
+        changed = true;
+    }
+    if (changed)
+        emit pendingChanged();
+}
 void DataGridModel::restoreCell(const QModelIndex& i){if(!i.isValid() || i.row()>=rows.size())return;auto& row=rows[i.row()];if(row.state==navidog::DataRowState::Inserted){useDefault(i);return;}setData(i,row.original[i.column()]);}
 void DataGridModel::useDefault(const QModelIndex& i){if(!i.isValid() || i.row()>=rows.size() || rows[i.row()].state!=navidog::DataRowState::Inserted)return;rows[i.row()].touched.remove(i.column());rows[i.row()].values[i.column()]={};emit dataChanged(i,i);emit pendingChanged();}
 void DataGridModel::discard(){beginResetModel();for(int i=rows.size()-1;i>=0;--i){if(rows[i].state==navidog::DataRowState::Inserted)rows.removeAt(i);else{rows[i].values=rows[i].original;rows[i].state=navidog::DataRowState::Clean;rows[i].touched.clear();}}endResetModel();emit pendingChanged();}
@@ -81,7 +112,27 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
     auto* toolbar=new QWidget;toolbar->setObjectName("dataToolbar");auto* tools=new QHBoxLayout(toolbar);navidog::ui::compactToolbarRow(tools,3,3);
     auto button=[&](const char* text,const char* name,navidog::ui::QuickActionIcon icon){auto* b=new navidog::ui::Button(text,name,icon);tools->addWidget(b);return b;};
-    refresh=button("刷新","refreshData", navidog::ui::QuickActionIcon::Refresh);add=button("新增记录","insertDataRow", navidog::ui::QuickActionIcon::Add);remove=button("删除记录","deleteDataRow", navidog::ui::QuickActionIcon::Remove);commit=button("提交修改","commitData",navidog::ui::QuickActionIcon::Check);navidog::ui::setButtonIcon(commit,navidog::ui::QuickActionIcon::Check,Qt::white);commit->setProperty("primary",true);discard=button("放弃修改","discardData", navidog::ui::QuickActionIcon::Undo);auto* cell=button("查看单元格","viewDataCell", navidog::ui::QuickActionIcon::Views);stop=button("停止","stopData", navidog::ui::QuickActionIcon::Stop);tools->addStretch();layout->addWidget(toolbar);
+    using Icon = navidog::ui::QuickActionIcon;
+    refresh = button("刷新", "refreshData", Icon::Refresh);
+    autoRefreshButton_ = button("自动刷新", "dataAutoRefresh", Icon::Events);
+    autoRefreshButton_->setToolTip("仅刷新已打开且没有待提交修改的数据页。");
+    auto* intervals = navidog::ui::attachToolbarMenu(autoRefreshButton_);
+    auto* intervalGroup = new QActionGroup(intervals);
+    intervalGroup->setExclusive(true);
+    for (int seconds : {0, 5, 15, 30, 60}) {
+        auto* action = intervals->addAction(seconds ? QString("每 %1 秒刷新").arg(seconds) : QString("关闭自动刷新"));
+        action->setData(seconds);
+        action->setCheckable(true);
+        intervalGroup->addAction(action);
+        if (seconds == 0)
+            autoRefreshOff_ = action;
+        connect(action, &QAction::triggered, this, [this, seconds] { setAutoRefreshInterval(seconds); });
+    }
+    autoRefreshOff_->setChecked(true);
+    autoRefresh_ = new QTimer(this);
+    autoRefresh_->setObjectName("tableDataRefreshTimer");
+    connect(autoRefresh_, &QTimer::timeout, this, &DataPane::refreshAutomatically);
+    add=button("新增记录","insertDataRow", Icon::Add);remove=button("删除所选行","deleteDataRow", Icon::Remove);commit=button("提交修改","commitData",Icon::Check);navidog::ui::setButtonIcon(commit,Icon::Check,Qt::white);commit->setProperty("primary",true);discard=button("放弃修改","discardData", Icon::Undo);auto* cell=button("查看单元格","viewDataCell", Icon::Views);stop=button("停止","stopData", Icon::Stop);tools->addStretch();layout->addWidget(toolbar);
     auto* filter=new QWidget;filter->setObjectName("dataFilterToolbar");auto* controls=new QHBoxLayout(filter);navidog::ui::compactToolbarRow(controls,3,3);
     filterColumn=new navidog::ui::Select;filterColumn->setObjectName("dataFilterColumn");filterColumn->addItem("筛选字段",-1);controls->addWidget(filterColumn);
     filterOp=new navidog::ui::Select;filterOp->setObjectName("dataFilterOperator");
@@ -91,12 +142,21 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     direction=new navidog::ui::Select;direction->setObjectName("dataSortDirection");direction->addItems({"升序","降序"});controls->addWidget(direction);
     apply=new navidog::ui::Button("应用","applyDataFilter", navidog::ui::QuickActionIcon::Filter);controls->addWidget(apply);layout->addWidget(filter);
     grid=new navidog::ui::ObjectGrid;grid->setObjectName("dataGrid");model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->setWordWrap(false);layout->addWidget(grid,1);
+    navidog::ui::retainResultColumnVisibility(*grid);
     auto* footer=new QWidget;auto* nav=new QHBoxLayout(footer);navidog::ui::compactToolbarRow(nav,3,3);
     first=new navidog::ui::Button("首页","firstDataPage", navidog::ui::QuickActionIcon::First);previous=new navidog::ui::Button("上一页","previousDataPage", navidog::ui::QuickActionIcon::Previous);next=new navidog::ui::Button("下一页","nextDataPage", navidog::ui::QuickActionIcon::Next);nav->addWidget(first);nav->addWidget(previous);nav->addWidget(next);
     pageSize=new navidog::ui::Select;pageSize->setObjectName("dataPageSize");for(int size:{100,250,500,1000})pageSize->addItem(QString::number(size)+" 行 / 页",size);nav->addWidget(pageSize);summary=new QLabel("点击刷新加载数据");summary->setObjectName("dataSummary");nav->addWidget(summary,1);auto* exportButton=new navidog::ui::Button("导出","exportDataCsv", navidog::ui::QuickActionIcon::Export);nav->addWidget(exportButton);layout->addWidget(footer);
+    columns_ = new navidog::ui::Button("显示字段", "dataResultColumns", Icon::Columns);
+    columnJump_ = new navidog::ui::Button("跳转列", "dataResultColumnJump", Icon::Locate);
+    nav->insertWidget(nav->count() - 1, columns_);
+    nav->insertWidget(nav->count() - 1, columnJump_);
+    connect(columns_, &QToolButton::clicked, this, [this] { navidog::ui::editResultColumns(*grid); });
+    connect(columnJump_, &QToolButton::clicked, this, [this] { navidog::ui::jumpToResultColumn(*grid); });
     transaction=new QLabel("修改暂存在当前页，点击提交后统一写入事务；失败时整批回滚。");transaction->setObjectName("dataTransactionStatus");transaction->setMargin(8);transaction->setWordWrap(true);layout->addWidget(transaction);
     connect(model,&DataGridModel::pendingChanged,this,[this]{updateActions();emit tabTitleChanged(tabTitle());});connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this]{updateActions();});
-    connect(add,&QToolButton::clicked,this,[this]{model->addRow();auto index=model->index(model->rowCount()-1,0);grid->setCurrentIndex(index);grid->scrollTo(index);});connect(remove,&QToolButton::clicked,this,[this]{model->deleteRow(grid->currentIndex().row());});
+    connect(grid->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateActions(); });
+    connect(add,&QToolButton::clicked,this,[this]{model->addRow();auto index=model->index(model->rowCount()-1,0);grid->setCurrentIndex(index);grid->scrollTo(index);});
+    connect(remove, &QToolButton::clicked, this, [this] { model->deleteRows(selectedRowsForDeletion()); });
     connect(commit, &QToolButton::clicked, this, &DataPane::commitChanges);
     connect(discard, &QToolButton::clicked, model, &DataGridModel::discard);
     connect(stop, &QToolButton::clicked, this, [this] {
@@ -140,15 +200,34 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     setBusy(service_.operationBusy());
 }
 
+QVector<int> DataPane::selectedRowsForDeletion() const {
+    QSet<int> selected;
+    for (const auto& range : grid->selectionModel()->selection())
+        for (int row = range.top(); row <= range.bottom(); ++row)
+            selected.insert(row);
+    if (selected.isEmpty() && grid->currentIndex().isValid())
+        selected.insert(grid->currentIndex().row());
+    return QVector<int>(selected.cbegin(), selected.cend());
+}
+
 void DataPane::updateActions() {
     const bool dirty = this->dirty();
     const bool writable = loaded && model->editable && !busy_ && !blocked;
     const bool canFilter = loaded && !busy_;
     add->setEnabled(writable && model->rowCount() < 1000);
-    remove->setEnabled(writable && grid->currentIndex().isValid());
+    const auto selected = writable ? selectedRowsForDeletion() : QVector<int>{};
+    const bool undoDelete = selected.size() == 1 && selected.first() >= 0 &&
+        selected.first() < model->rows.size() &&
+        model->rows[selected.first()].state == navidog::DataRowState::Deleted;
+    remove->setEnabled(!selected.isEmpty());
+    remove->setText(undoDelete ? QString("撤销删除")
+        : selected.size() > 1 ? QString("删除 %1 行").arg(selected.size()) : QString("删除所选行"));
     commit->setEnabled(writable && dirty && !service_.busy());
     discard->setEnabled(!busy_ && dirty);
     refresh->setEnabled(!busy_);
+    autoRefreshButton_->setEnabled(loaded || autoRefresh_->isActive());
+    columns_->setEnabled(loaded && !busy_ && model->columnCount() > 0);
+    columnJump_->setEnabled(columns_->isEnabled());
     stop->setEnabled(operation_ != Operation::Idle);
     first->setEnabled(!busy_ && loaded && !dirty && page.request.offset > 0);
     previous->setEnabled(!busy_ && !dirty && !history_.isEmpty());
@@ -180,17 +259,58 @@ std::optional<navidog::ConnectionProfile> DataPane::targetProfile() {
     return target;
 }
 
-bool DataPane::loadPage() {
-    const auto profile = targetProfile();
+bool DataPane::loadPage(bool automatic) {
+    const auto profile = automatic ? autoRefreshProfile_ : targetProfile();
     const auto id = QUuid::createUuid().toString(QUuid::Id128);
     if (!profile)
         return false;
     if (!service_.dataPage(*profile, pending, id)) {
-        emit statusChanged("数据读取队列已满或正在执行其他数据库操作");
+        if (!automatic)
+            emit statusChanged("数据读取队列已满或正在执行其他数据库操作");
         return false;
     }
-    startOperation(Operation::Load, id, "正在读取表数据…");
+    automaticRead_ = automatic;
+    startOperation(Operation::Load, id, automatic ? QString("正在自动刷新表数据…") : QString("正在读取表数据…"));
     return true;
+}
+
+void DataPane::setAutoRefreshInterval(int seconds) {
+    if (seconds > 0) {
+        if (!autoRefreshProfile_)
+            autoRefreshProfile_ = targetProfile();
+        if (autoRefreshProfile_) {
+            autoRefresh_->start(seconds * 1000);
+            autoRefreshButton_->setText(QString("每 %1 秒刷新").arg(seconds));
+            return;
+        }
+    }
+    autoRefresh_->stop();
+    autoRefreshProfile_.reset();
+    autoRefreshOff_->setChecked(true);
+    autoRefreshButton_->setText("自动刷新");
+}
+
+void DataPane::stopAutomaticRefresh() {
+    if (operation_ == Operation::Load && automaticRead_)
+        cancelLoad();
+    else
+        setAutoRefreshInterval(0);
+}
+
+void DataPane::refreshAutomatically() {
+    if (!autoRefresh_->isActive() || !loaded || busy_ || blocked || dirty() || !isVisible() ||
+        grid->isEditingCell() || QApplication::activeModalWidget() || QApplication::activePopupWidget())
+        return;
+    const auto controls = controlsRequest();
+    if (controls.filterColumn != page.request.filterColumn || controls.filter != page.request.filter ||
+        controls.filterValue.toString() != page.request.filterValue.toString() ||
+        controls.sortColumn != page.request.sortColumn || controls.descending != page.request.descending ||
+        controls.pageSize != page.request.pageSize)
+        return;
+    pending = page.request;
+    pending.refreshSchema = false;
+    pendingHistory_ = history_;
+    loadPage(true);
 }
 
 void DataPane::commitChanges() {
@@ -222,7 +342,23 @@ void DataPane::finishOperation() {
 void DataPane::finishPage(const QString &id, const navidog::DataPageResult &result) {
     if (operation_ != Operation::Load || requestId_ != id)
         return;
+    const bool automatic = std::exchange(automaticRead_, false);
     finishOperation();
+    if (automatic) {
+        if (result.cancelled || !result.error.isEmpty()) {
+            setAutoRefreshInterval(0);
+            summary->setText(result.cancelled ? "自动刷新已停止" : "自动刷新已停止，请手动刷新");
+            emit statusChanged(summary->text());
+        } else if (result.result.rows != page.result.rows || result.versions != page.versions ||
+                   result.hasMore != page.hasMore || result.editable != page.editable ||
+                   result.result.columns != page.result.columns ||
+                   result.result.truncated != page.result.truncated ||
+                   result.result.cellTruncated != page.result.cellTruncated) {
+            emit statusChanged(applyPageResult(result));
+        }
+        emit operationFinished();
+        return;
+    }
     emit statusChanged(applyPageResult(result));
     if (!result.error.isEmpty() && !result.cancelled)
         emit errorOccurred("数据加载失败", result.error);
@@ -255,6 +391,8 @@ void DataPane::cancelLoad() {
     if (operation_ != Operation::Load)
         return;
     service_.cancelRead(requestId_);
+    if (std::exchange(automaticRead_, false))
+        setAutoRefreshInterval(0);
     finishOperation();
 }
 
@@ -298,6 +436,7 @@ void DataPane::preventEditingAfterSchemaChange() {
 }
 
 void DataPane::preventEditingAfterConnectionChange() {
+    stopAutomaticRefresh();
     blocked = true;
     model->editable = false;
     updateActions();

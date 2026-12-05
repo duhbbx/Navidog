@@ -7528,6 +7528,65 @@ a
         grid.setCurrentIndex(model.index(0,0));bool contextOpened=false;QTimer::singleShot(20,&grid,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* action:menu->actions())labels<<action->text();QVERIFY(labels.contains("复制并包含列名"));contextOpened=true;menu->close();});QTest::keyClick(&grid,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(contextOpened);
         result.columns={"bounded"};result.columnTypes.clear();result.rows.clear();for(int i=0;i<10001;++i)result.rows<<QVector<QVariant>{i};model.setResult(result);grid.selectAll();QVERIFY_THROWS_EXCEPTION(std::runtime_error,navidog::ui::resultSelectionText(&grid));
     }
+
+    void queryResultColumnToolsRespectHiddenFieldsAndResultShape() {
+        QueryPane pane({}, navidog::WorkspaceTabKind::Query);
+        pane.show();
+        auto* columns = pane.findChild<QToolButton*>("queryResultColumns");
+        auto* jump = pane.findChild<QToolButton*>("queryResultColumnJump");
+        QVERIFY(columns && jump);
+        QVERIFY(!columns->isEnabled());
+        navidog::QueryResult result;
+        result.columns = {"id", "details", "details"};
+        result.rows = {{1, QString("left"), QString("right")}};
+        pane.model->setResult(result);
+        QVERIFY(columns->isEnabled());
+
+        bool edited = false;
+        QTimer::singleShot(0, &pane, [&] {
+            auto* dialog = pane.findChild<QDialog*>("resultColumnVisibilityDialog");
+            if (!dialog)
+                return;
+            auto* list = dialog->findChild<QTreeWidget*>("resultColumnList");
+            if (list && list->topLevelItemCount() == 3) {
+                list->topLevelItem(1)->setCheckState(0, Qt::Unchecked);
+                edited = true;
+            }
+            dialog->accept();
+        });
+        columns->click();
+        QVERIFY(edited);
+        QVERIFY(pane.table->isColumnHidden(1));
+        pane.table->selectAll();
+        QCOMPARE(navidog::ui::resultSelectionText(pane.table, true), QString("id\tdetails\n1\tright"));
+        pane.model->setResult(result);
+        QVERIFY(pane.table->isColumnHidden(1));
+
+        bool located = false;
+        QTimer::singleShot(0, &pane, [&] {
+            auto* dialog = pane.findChild<QDialog*>("resultColumnJumpDialog");
+            if (!dialog)
+                return;
+            auto* search = dialog->findChild<QLineEdit*>("resultColumnSearch");
+            auto* list = dialog->findChild<QTreeWidget*>("resultColumnList");
+            if (search && list && list->topLevelItemCount() == 3) {
+                search->setText("DETAIL");
+                located = list->topLevelItem(0)->isHidden();
+                list->setCurrentItem(list->topLevelItem(1));
+            }
+            dialog->accept();
+        });
+        jump->click();
+        QVERIFY(located);
+        QVERIFY(!pane.table->isColumnHidden(1));
+        QCOMPARE(pane.table->currentIndex().column(), 1);
+        pane.table->setColumnHidden(1, true);
+        result.columns[1] = "changed_result";
+        pane.model->setResult(result);
+        QVERIFY(!pane.table->isColumnHidden(1));
+        pane.resultTabs->setCurrentWidget(pane.messages);
+        QVERIFY(!jump->isEnabled());
+    }
     void oracleUserDialogMasksPasswordAndValidatesConfirmationWithoutConnecting(){
         navidog::QueryService service;navidog::ConnectionProfile p;p.driver=navidog::DatabaseKind::Oracle;p.database="owned_pdb";
         NamespaceDialog dialog(p,navidog::NamespaceKind::Schema,service);auto password="N9_"+QUuid::createUuid().toString(QUuid::Id128).left(16);
@@ -10569,6 +10628,66 @@ a
         QVERIFY(second.cachedRows().columns.contains("order_no"));
         QVERIFY(!first.isLoaded());
         QCOMPARE(firstFinished.count(), 0);
+    }
+
+    void tableDataBulkDeleteAndAutomaticRefreshKeepDraftsSafe() {
+        QTemporaryDir directory;
+        navidog::ConnectionProfile profile;
+        profile.id = "owned-grid";
+        profile.database = navidog::ensureDemoDatabase(directory.path());
+        auto db = navidog::connectDatabase(profile);
+        const auto token = navidog::cancellation();
+        QVERIFY(db->execute("CREATE TABLE owned_grid(id INTEGER PRIMARY KEY, note TEXT)", {}, token).error.isEmpty());
+        QVERIFY(db->execute("INSERT INTO owned_grid VALUES (1, 'a'), (2, 'b'), (3, 'c')", {}, token).error.isEmpty());
+        navidog::CatalogNode object;
+        object.kind = "table";
+        object.name = object.object = "owned_grid";
+        navidog::QueryService service;
+        int credentialRequests = 0;
+        DataPane pane(profile, object, service, [&] {
+            ++credentialRequests;
+            return std::optional{profile};
+        });
+        pane.show();
+        QSignalSpy loaded(&service, &navidog::QueryService::dataPageCompleted);
+        pane.requestRefresh();
+        QTRY_VERIFY_WITH_TIMEOUT(pane.isLoaded(), 3000);
+        auto* grid = pane.findChild<QTableView*>("dataGrid");
+        auto* model = qobject_cast<DataGridModel*>(grid->model());
+        QVERIFY(model && model->editable);
+        auto* autoRefresh = pane.findChild<QToolButton*>("dataAutoRefresh");
+        auto* timer = pane.findChild<QTimer*>("tableDataRefreshTimer");
+        auto* remove = pane.findChild<QToolButton*>("deleteDataRow");
+        auto* discard = pane.findChild<QToolButton*>("discardData");
+        QVERIFY(autoRefresh && timer && remove && discard);
+        for (auto* action : autoRefresh->menu()->actions())
+            if (action->data().toInt() == 5)
+                action->trigger();
+        QVERIFY(timer->isActive());
+        const int manualAuthCount = credentialRequests;
+
+        model->addRow();
+        grid->selectionModel()->clearSelection();
+        grid->selectionModel()->select(model->index(0, 0), QItemSelectionModel::Select);
+        grid->selectionModel()->select(model->index(2, 1), QItemSelectionModel::Select);
+        grid->selectionModel()->select(model->index(3, 0), QItemSelectionModel::Select);
+        remove->click();
+        QCOMPARE(model->rowCount(), 3);
+        QCOMPARE(model->rows[0].state, navidog::DataRowState::Deleted);
+        QCOMPARE(model->rows[1].state, navidog::DataRowState::Clean);
+        QCOMPARE(model->rows[2].state, navidog::DataRowState::Deleted);
+        QCOMPARE(db->execute("SELECT count(*) FROM owned_grid", {}, token).rows[0][0].toInt(), 3);
+
+        QVERIFY(db->execute("INSERT INTO owned_grid VALUES(4, 'new')", {}, token).error.isEmpty());
+        timer->start(20);
+        QTest::qWait(100);
+        QCOMPARE(loaded.count(), 1);
+        QVERIFY(pane.dirty());
+        discard->click();
+        QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 4, 3000);
+        QCOMPARE(credentialRequests, manualAuthCount);
+        pane.stopAutomaticRefresh();
+        QVERIFY(!timer->isActive());
     }
     void connectionDraftCanBeTestedWithoutOpeningOrSavingIt() {
         QTemporaryDir dir;navidog::ConnectionProfile profile;profile.id="test-only";profile.name="Test draft";profile.database=navidog::ensureDemoDatabase(dir.path());

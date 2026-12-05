@@ -124,6 +124,16 @@ navidog::sql::Dialect dialectFor(navidog::DatabaseKind driver) {
 void QueryPane::connectControls() {
     connect(resultTabs, &QTabWidget::currentChanged, this,
             [this] { materializeResultPage(); });
+    connect(model, &QAbstractItemModel::modelReset, this, &QueryPane::updateResultColumnActions);
+    connect(resultColumns_, &QToolButton::clicked, this, [this] {
+        if (auto* grid = activeResultGrid())
+            navidog::ui::editResultColumns(*grid);
+    });
+    connect(resultColumnJump_, &QToolButton::clicked, this, [this] {
+        if (auto* grid = activeResultGrid())
+            navidog::ui::jumpToResultColumn(*grid);
+    });
+    updateResultColumnActions();
 
     connect(editor, &SqlEditor::largeDocumentChanged, this, [this] {
         updateScriptPolicy();
@@ -414,6 +424,18 @@ void QueryPane::resetResultDetails() {
     generatedSql->setSourceSql({});
 }
 
+QTableView* QueryPane::activeResultGrid() const {
+    auto* grid = qobject_cast<QTableView*>(resultTabs->currentWidget());
+    return grid && dynamic_cast<ResultModel*>(grid->model()) && grid->model()->columnCount() > 0
+        ? grid : nullptr;
+}
+
+void QueryPane::updateResultColumnActions() {
+    const bool available = activeResultGrid() != nullptr;
+    resultColumns_->setEnabled(available);
+    resultColumnJump_->setEnabled(available);
+}
+
 void QueryPane::materializeResultPage() {
     const navidog::OperationTimer timing(navidog::TimedOperation::ApplyQueryDetails);
     auto *active = resultTabs->currentWidget();
@@ -441,6 +463,7 @@ void QueryPane::materializeResultPage() {
         grid->setModel(data);
         navidog::ui::configureResultGrid(grid);
     }
+    updateResultColumnActions();
 }
 
 void QueryPane::showResults(const navidog::QueryOutcome &outcome) {

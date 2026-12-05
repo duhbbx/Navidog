@@ -652,6 +652,7 @@ using ObjectList = DeferredItemView<QListView>;
 class ObjectGrid : public DeferredItemView<QTableView> {
 public:
     using DeferredItemView<QTableView>::DeferredItemView;
+    bool isEditingCell() const { return state() == QAbstractItemView::EditingState; }
 
 protected:
     void mouseReleaseEvent(QMouseEvent* event) override {

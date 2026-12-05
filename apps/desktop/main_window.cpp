@@ -958,6 +958,9 @@ void MainWindow::closeConnection(QTreeWidgetItem *item) {
         status_->setText("当前有数据库操作正在执行，请稍后关闭连接");
         return;
     }
+    for (int tab = 0; tab < tabs_->count(); ++tab)
+        if (auto* data = dynamic_cast<DataPane*>(tabs_->widget(tab)); data && data->profileId == id)
+            data->stopAutomaticRefresh();
     querySessions_->disconnectProfile(id);
     navigation_->clearConnectionCatalog(navigation_->itemFor(index));
     refreshObjectsPanes();

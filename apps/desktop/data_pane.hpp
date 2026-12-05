@@ -7,11 +7,13 @@
 #include <optional>
 
 namespace navidog { class QueryService; }
+namespace navidog::ui { class ObjectGrid; }
 
-class QTableView;
+class QAction;
 class QComboBox;
 class QLineEdit;
 class QToolButton;
+class QTimer;
 class QLabel;
 class DataGridModel final : public QAbstractTableModel {
     Q_OBJECT
@@ -28,7 +30,7 @@ public:
     bool setData(const QModelIndex&,const QVariant&,int role=Qt::EditRole)override;
     void setPage(const navidog::DataPageResult&);
     void addRow();
-    void deleteRow(int);
+    void deleteRows(QVector<int>);
     void restoreCell(const QModelIndex&);
     void useDefault(const QModelIndex&);
     void discard();
@@ -60,6 +62,7 @@ public:
     void preventEditingAfterSchemaChange();
     void preventEditingAfterConnectionChange();
     void requestRefresh();
+    void stopAutomaticRefresh();
     void openSavedView(const QJsonObject &);
     void invalidateTable(const QString &replacementName = {});
     void exportData();
@@ -85,9 +88,14 @@ private:
     QString requestId_;
     Operation operation_ = Operation::Idle;
     bool busy_ = false, loaded = false, blocked = false;
+    bool automaticRead_ = false;
+    QTimer *autoRefresh_;
+    QAction *autoRefreshOff_;
+    QToolButton *autoRefreshButton_, *columns_, *columnJump_;
+    std::optional<navidog::ConnectionProfile> autoRefreshProfile_;
 
     DataGridModel *model;
-    QTableView *grid;
+    navidog::ui::ObjectGrid *grid;
     QToolButton *refresh, *add, *remove, *commit, *discard, *stop, *first,
         *previous, *next, *apply;
     QComboBox *filterColumn, *filterOp, *sortColumn, *direction, *pageSize;
@@ -95,7 +103,10 @@ private:
     QLabel *summary, *transaction;
 
     std::optional<navidog::ConnectionProfile> targetProfile();
-    bool loadPage();
+    bool loadPage(bool automatic = false);
+    void setAutoRefreshInterval(int seconds);
+    void refreshAutomatically();
+    QVector<int> selectedRowsForDeletion() const;
     void commitChanges();
     void finishPage(const QString &, const navidog::DataPageResult &);
     void finishCommit(const QString &, const navidog::DataCommitResult &);

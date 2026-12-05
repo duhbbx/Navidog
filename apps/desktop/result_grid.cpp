@@ -8,14 +8,18 @@
 #include <QItemSelectionModel>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QPointer>
 #include "message_dialog.hpp"
 #include <QPlainTextEdit>
 #include <QSet>
+#include <QScrollBar>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QTableView>
 #include <QTabWidget>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <memory>
 #include <stdexcept>
 namespace navidog::ui {
 namespace {
@@ -27,6 +31,129 @@ QString valueText(const QVariant& value){
 QString tsvField(QString value){
     if(value.contains('\t') || value.contains('\n') || value.contains('\r') || value.contains('"')){value.replace('"',"\"\"");return '"'+value+'"';}return value;
 }
+
+QStringList columnNames(const QAbstractItemModel& model) {
+    QStringList names;
+    names.reserve(model.columnCount());
+    for (int column = 0; column < model.columnCount(); ++column)
+        names << model.headerData(column, Qt::Horizontal, Qt::UserRole).toString();
+    return names;
+}
+
+void chooseColumns(QTableView& grid, bool visibility) {
+    QPointer<QAbstractItemModel> model = grid.model();
+    if (!model || model->columnCount() == 0)
+        return;
+    const auto names = columnNames(*model);
+    Dialog dialog(&grid);
+    dialog.setObjectName(visibility ? "resultColumnVisibilityDialog" : "resultColumnJumpDialog");
+    dialog.setWindowTitle(visibility ? "显示字段" : "跳转到列");
+    dialog.resize(510, 420);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* search = new TextInput(&dialog);
+    search->setObjectName("resultColumnSearch");
+    search->setAccessibleName("搜索字段");
+    search->setPlaceholderText("输入字段名称");
+    search->setClearButtonEnabled(true);
+    layout->addWidget(search);
+    auto* list = new ObjectTree(&dialog);
+    list->setObjectName("resultColumnList");
+    list->setAccessibleName("字段列表");
+    list->setColumnCount(2);
+    list->setHeaderLabels({"字段", "列号"});
+    list->setRootIsDecorated(false);
+    list->setUniformRowHeights(true);
+    list->header()->setStretchLastSection(false);
+    list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    list->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    layout->addWidget(list, 1);
+    auto* empty = new QLabel("没有匹配的字段", &dialog);
+    empty->setObjectName("muted");
+    empty->hide();
+    layout->addWidget(empty);
+    FormButtons* buttons = new FormButtons(&dialog);
+    auto* confirm = buttons->button(QDialogButtonBox::Save);
+    confirm->setText(visibility ? "应用" : "跳转");
+    layout->addWidget(buttons);
+    QVector<QTreeWidgetItem*> items;
+    items.reserve(names.size());
+    for (int visual = 0; visual < names.size(); ++visual) {
+        const int column = grid.horizontalHeader()->logicalIndex(visual);
+        if (column < 0)
+            continue;
+        auto* item = new QTreeWidgetItem(list, {names[column].isEmpty() ? "未命名字段" : names[column], QString::number(visual + 1)});
+        item->setData(0, Qt::UserRole, column);
+        if (visibility)
+            item->setCheckState(0, grid.isColumnHidden(column) ? Qt::Unchecked : Qt::Checked);
+        items << item;
+    }
+    const auto updateConfirm = [&] {
+        confirm->setEnabled(visibility
+            ? std::any_of(items.cbegin(), items.cend(), [](const auto* item) { return item->checkState(0) == Qt::Checked; })
+            : list->currentItem() && !list->currentItem()->isHidden());
+    };
+    QObject::connect(list, &QTreeWidget::itemChanged, &dialog, updateConfirm);
+    QObject::connect(list, &QTreeWidget::currentItemChanged, &dialog, updateConfirm);
+    QObject::connect(search, &QLineEdit::textChanged, &dialog, [&](const QString& text) {
+        QTreeWidgetItem* first = nullptr;
+        for (auto* item : items) {
+            item->setHidden(!item->text(0).contains(text.trimmed(), Qt::CaseInsensitive));
+            if (!first && !item->isHidden())
+                first = item;
+        }
+        if (!list->currentItem() || list->currentItem()->isHidden())
+            list->setCurrentItem(first);
+        empty->setVisible(!first);
+        updateConfirm();
+    });
+    if (visibility) {
+        auto* all = new PushButton("显示全部", &dialog);
+        buttons->addButton(all, QDialogButtonBox::ActionRole);
+        QObject::connect(all, &QPushButton::clicked, &dialog, [&] {
+            const QSignalBlocker blocker(list);
+            for (auto* item : items)
+                item->setCheckState(0, Qt::Checked);
+            updateConfirm();
+        });
+    } else {
+        QObject::connect(list, &QTreeWidget::itemActivated, &dialog, [&] {
+            if (confirm->isEnabled())
+                dialog.accept();
+        });
+    }
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    list->setCurrentItem(items.value(0));
+    search->setFocus();
+    updateConfirm();
+    if (dialog.exec() != QDialog::Accepted || !model || model != grid.model() ||
+        names != columnNames(*model) || !confirm->isEnabled())
+        return;
+    if (visibility) {
+        for (const auto* item : items)
+            grid.setColumnHidden(item->data(0, Qt::UserRole).toInt(), item->checkState(0) != Qt::Checked);
+        return;
+    }
+    const int column = list->currentItem()->data(0, Qt::UserRole).toInt();
+    grid.setColumnHidden(column, false);
+    const int row = grid.currentIndex().isValid() ? grid.currentIndex().row() : 0;
+    const auto index = model->index(row, column);
+    if (index.isValid()) {
+        grid.setCurrentIndex(index);
+        grid.scrollTo(index, QAbstractItemView::EnsureVisible);
+    } else {
+        auto* header = grid.horizontalHeader();
+        const int visual = header->visualIndex(column);
+        int sections = 0;
+        for (int i = 0; i < visual; ++i)
+            if (!header->isSectionHidden(header->logicalIndex(i)))
+                ++sections;
+        grid.horizontalScrollBar()->setValue(grid.horizontalScrollMode() == QAbstractItemView::ScrollPerPixel
+            ? header->sectionPosition(column) : sections);
+    }
+    grid.setFocus();
+}
+
 void copySelection(QTableView* grid,bool headers){
     try{auto text=resultSelectionText(grid,headers);if(!text.isNull())QApplication::clipboard()->setText(text);}
     catch(const std::exception& e){navidog::ui::MessageDialog::information(grid,"选择范围过大",QString::fromUtf8(e.what()));}
@@ -45,10 +172,41 @@ void inspectCell(QTableView* grid,const QModelIndex& index){
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close);auto* copy=buttons->addButton("复制原值",QDialogButtonBox::ActionRole);QObject::connect(copy,&QPushButton::clicked,&dialog,[value]{QApplication::clipboard()->setText(valueText(value));});QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);layout->addWidget(buttons);dialog.exec();
 }
 }
+
+void retainResultColumnVisibility(QTableView& grid) {
+    auto* model = grid.model();
+    if (!model)
+        return;
+    struct Visibility {
+        QStringList names;
+        QSet<int> hidden;
+    };
+    const auto before = std::make_shared<Visibility>();
+    QObject::connect(model, &QAbstractItemModel::modelAboutToBeReset, &grid, [&grid, model, before] {
+        before->names = columnNames(*model);
+        before->hidden.clear();
+        for (int column = 0; column < model->columnCount(); ++column)
+            if (grid.isColumnHidden(column))
+                before->hidden.insert(column);
+    });
+    QObject::connect(model, &QAbstractItemModel::modelReset, &grid, [&grid, model, before] {
+        const bool sameColumns = before->names == columnNames(*model);
+        for (int column = 0; column < model->columnCount(); ++column)
+            grid.setColumnHidden(column, sameColumns && before->hidden.contains(column));
+    });
+}
+
+void editResultColumns(QTableView& grid) { chooseColumns(grid, true); }
+void jumpToResultColumn(QTableView& grid) { chooseColumns(grid, false); }
+
 QString resultSelectionText(QTableView* grid,bool includeHeaders,int valueRole){
     if(!grid || !grid->model() || !grid->selectionModel())return {};
     qint64 count=0;for(const auto& range:grid->selectionModel()->selection()){count+=qint64(range.height())*range.width();if(count>maxCopyCells)throw std::runtime_error("最多复制 10000 个单元格，请缩小选择范围或使用导出。");}
-    auto indexes=grid->selectionModel()->selectedIndexes();if(indexes.isEmpty() && grid->currentIndex().isValid())indexes<<grid->currentIndex();if(indexes.isEmpty())return {};
+    auto indexes=grid->selectionModel()->selectedIndexes();if(indexes.isEmpty() && grid->currentIndex().isValid())indexes<<grid->currentIndex();
+    indexes.erase(std::remove_if(indexes.begin(), indexes.end(), [grid](const auto& index) {
+        return grid->isColumnHidden(index.column());
+    }), indexes.end());
+    if(indexes.isEmpty())return {};
     std::sort(indexes.begin(),indexes.end(),[](auto a,auto b){return a.row()==b.row()?a.column()<b.column():a.row()<b.row();});
     QSet<int> selectedColumns,selectedRows;for(auto index:indexes){selectedColumns.insert(index.column());selectedRows.insert(index.row());}
     if(qint64(selectedRows.size())*selectedColumns.size()>maxCopyCells)throw std::runtime_error("不连续选择展开后超过 10000 个单元格，请缩小选择范围或使用导出。");
@@ -66,6 +224,7 @@ QString resultSelectionText(QTableView* grid,bool includeHeaders,int valueRole){
     return text;
 }
 void configureResultGrid(ObjectGrid* grid){
+    retainResultColumnVisibility(*grid);
     grid->setAlternatingRowColors(true);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->setWordWrap(false);
     grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumWidth(38);auto* header=grid->horizontalHeader();header->setSectionResizeMode(QHeaderView::Interactive);header->setDefaultSectionSize(155);header->setStretchLastSection(false);header->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);header->setSectionsMovable(true);
     auto* copy=new QShortcut(QKeySequence::Copy,grid);copy->setContext(Qt::WidgetWithChildrenShortcut);QObject::connect(copy,&QShortcut::activated,grid,[grid]{copySelection(grid,false);});
