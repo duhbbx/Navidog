@@ -58,6 +58,7 @@ enum class Dialect {
   Flink,
   Cassandra,
   MonetDb,
+  Ydb,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -115,7 +116,7 @@ enum class DiagnosticCode {
   UnknownRoutine,
   RoutineArgumentCount,
   RoutineArgumentName,
-  CursorRuntime, PreparedRuntime, UnsupportedVersion, DynamicSqlRuntime
+  CursorRuntime, PreparedRuntime, UnsupportedVersion, DynamicSqlRuntime, UnknownParameter
 };
 struct Diagnostic {
   DiagnosticCode code;
@@ -200,7 +201,8 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::HighGo ||
          profile.extension == SqlExtension::HighGoMySql || profile.extension == SqlExtension::SingleStore ||
          profile.extension == SqlExtension::Hologres ||
-         profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb;
+         profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
+         profile.dialect == Dialect::Ydb;
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -298,6 +300,7 @@ struct LanguageOptions : ServerVersionOptions {
   // MySQL/MariaDB/TiDB native function-token lookup skips whitespace in this mode.
   bool mysqlIgnoreSpace = false;
   bool sqlServerQuotedIdentifier = true;
+  bool ydbAnsiLexer = false;
   // Effective SQL Server ANSI_NULLS mode, when known by the caller or script.
   std::optional<bool> sqlServerAnsiNulls;
   void setServerVersions(const ServerVersionOptions &versions) { ServerVersionOptions::operator=(versions); }
@@ -1206,7 +1209,8 @@ enum class StatementKind {
   OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription,
   OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger, TrinoSession, DamengIdentityInsert,
   MySqlDo,
-  UseSchema
+  UseSchema,
+  YdbDeclare
 };
 
 enum class SqlServerSetOption {
@@ -3628,6 +3632,43 @@ template <class Name> struct BasicSingleStoreLayout {
   std::optional<SourceRange> columnGroup;
   std::vector<SingleStoreTableOption> options;
 };
+template <class Qualified> struct BasicYdbDeclaration {
+  std::string name;
+  BasicTypeSpec<Qualified> type;
+  bool optional = false;
+  SourceRange origin, nameOrigin;
+};
+enum class YdbStorage { Row, Column };
+enum class YdbTtlUnit { Seconds, Milliseconds, Microseconds, Nanoseconds };
+struct YdbTableSetting {
+  std::string name, value;
+  std::optional<std::uint64_t> integer;
+  std::optional<bool> enabled;
+  bool reset = false;
+  ExprId expression = 0;
+  SourceRange origin;
+};
+template <class Qualified> struct BasicYdbTtlTier {
+  std::string duration;
+  std::optional<std::uint64_t> microseconds;
+  Qualified externalSource;
+  SourceRange origin;
+};
+template <class Name, class Qualified> struct BasicYdbTtl {
+  Name column;
+  std::vector<BasicYdbTtlTier<Qualified>> tiers;
+  std::optional<YdbTtlUnit> unit;
+  SourceRange origin, columnOrigin;
+};
+template <class Name, class Qualified> struct BasicYdbTable {
+  std::optional<YdbStorage> storage;
+  std::vector<Name> partitions;
+  std::vector<SourceRange> partitionOrigins;
+  std::vector<YdbTableSetting> settings;
+  std::optional<SourceRange> settingsOrigin;
+  std::optional<BasicYdbTtl<Name, Qualified>> ttl;
+  bool resetTtl = false;
+};
 enum class MonetDbTableKind { Regular, Merge, Replica };
 enum class MonetDbPartitionStrategy { None, Range, Values };
 enum class MonetDbPartitionBound { None, Range, Values, NullOnly };
@@ -3882,6 +3923,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<SourceRange> polarDbXPartitionPrefix;
   std::shared_ptr<const BasicSingleStoreLayout<Name>> singleStoreLayout = {};
   std::shared_ptr<const std::vector<HologresProperty>> hologresProperties = {};
+  std::optional<BasicYdbTable<Name, Qualified>> ydbTable;
   std::optional<MonetDbTableLayout> monetDbTable;
   std::optional<BasicMonetDbTableLink<Qualified>> monetDbLink;
   std::shared_ptr<const PolarDbXDatabaseOptions> polarDbXDatabase = {};
@@ -4164,6 +4206,7 @@ struct Statement {
   std::shared_ptr<const SqlServerPermissionSyntax> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<SqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
+  std::optional<BasicYdbDeclaration<QualifiedName>> ydbDeclaration;
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const PgExtensionSyntax> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
@@ -4925,6 +4968,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
+  std::optional<BasicYdbDeclaration<std::vector<std::string>>> ydbDeclaration;
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.

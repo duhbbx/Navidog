@@ -22,6 +22,7 @@ public:
   // Unmodeled namespace or transaction changes remove assumptions.
   void invalidate();
   std::vector<std::string> preparedNames(std::size_t limit) const;
+  const SqlType *ydbParameterType(std::string_view) const;
   std::vector<std::string> cursorNames(std::size_t limit) const;
   struct MySqlHandlerBinding {
     std::string alias;

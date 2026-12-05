@@ -2031,6 +2031,8 @@ class Inference {
       }
       break;
     case ExprKind::Parameter:
+      if (c.dialect == Dialect::Ydb && e.sqlType)
+        type = c.model.types.get(e.sqlType);
       if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
         type = categoryType(ValueType::String);
       if (e.sqlServerScalar && q.context.sqlServerScalars &&

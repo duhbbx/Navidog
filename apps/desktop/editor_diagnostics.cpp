@@ -47,6 +47,8 @@ QString message(const Diagnostic &d) {
     if (detail.startsWith("undeclared procedural variable: "))
       return "未声明的过程变量：" + detail.mid(32);
     return "字段未找到或不在当前作用域：" + detail;
+  case DiagnosticCode::UnknownParameter:
+    return "查询参数未声明：" + detail;
   case DiagnosticCode::UnknownRoutine:
     return "未找到该函数或存储过程。";
   case DiagnosticCode::RoutineArgumentCount:

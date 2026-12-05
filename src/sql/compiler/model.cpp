@@ -406,6 +406,12 @@ public:
     c.model.queries.emplace_back(); // Reserve ID before descending; never
                                     // retain arena references.
     m.kind = s.kind;
+    if (s.ydbDeclaration) {
+      const auto &declaration = *s.ydbDeclaration;
+      m.ydbDeclaration = BasicYdbDeclaration<std::vector<std::string>>{
+          declaration.name, lowerTypeSpec(c, declaration.type), declaration.optional,
+          declaration.origin, declaration.nameOrigin};
+    }
     m.mySqlQueryGroup = s.mySqlQueryGroup;
     m.iotDbRead = s.iotDbRead;
     m.iotDbAlignedWrite = s.iotDbAlignedWrite;
@@ -1389,6 +1395,15 @@ public:
           out.type = ValueType::Boolean;
           break;
         }
+      }
+      if (c.dialect == Dialect::Ydb && out.kind == ExprKind::Parameter) {
+        const auto *script = dynamic_cast<const ScriptContext *>(catalog);
+        const auto *type = script ? script->ydbParameterType(out.value) : nullptr;
+        if (type) {
+          out.sqlType = c.model.types.intern(*type);
+          out.type = valueCategory(*type);
+        } else
+          c.report(DiagnosticCode::UnknownParameter, out.origin, "undeclared YDB query parameter: " + out.value);
       }
       if (c.dialect == Dialect::SQLServer && out.kind == ExprKind::Parameter && !out.localSymbol &&
           !out.value.empty() && out.value.front() == '@' && !tableArguments.count(id)) {
@@ -4531,6 +4546,11 @@ public:
         validateSpannerDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
       if (c.options.extension == SqlExtension::Hologres)
         validateHologresDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
+      if (c.dialect == Dialect::Ydb) {
+        if (ddl.ydbTable)
+          for (const auto &setting : ddl.ydbTable->settings) bindDdl(setting.expression, false);
+        validateYdbTable(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
+      }
       if (ddl.monetDbTable) bindDdl(ddl.monetDbTable->key, true);
       if (ddl.monetDbLink) {
         const auto &link = *ddl.monetDbLink;

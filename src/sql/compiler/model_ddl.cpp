@@ -161,6 +161,8 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     for (const auto &datum : bounds.lower) work.push_back(datum.expression);
     for (const auto &datum : bounds.upper) work.push_back(datum.expression);
   }
+  if (d.ydbTable)
+    for (const auto &setting : d.ydbTable->settings) work.push_back(setting.expression);
   if (d.monetDbTable) work.push_back(d.monetDbTable->key);
   if (d.monetDbLink) {
     work.push_back(d.monetDbLink->lower);
@@ -934,6 +936,26 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.singleStoreLayout = std::move(layout);
   }
   out.hologresProperties = in.hologresProperties;
+  if (in.ydbTable) {
+    const auto &source = *in.ydbTable;
+    auto &layout = out.ydbTable.emplace();
+    layout.storage = source.storage;
+    layout.partitions = qualified(source.partitions);
+    layout.partitionOrigins = source.partitionOrigins;
+    layout.settingsOrigin = source.settingsOrigin;
+    layout.settings = source.settings;
+    for (auto &setting : layout.settings) setting.expression = id(setting.expression);
+    layout.resetTtl = source.resetTtl;
+    if (source.ttl) {
+      auto &policy = layout.ttl.emplace();
+      policy.column = name(source.ttl->column);
+      policy.columnOrigin = source.ttl->columnOrigin;
+      policy.unit = source.ttl->unit;
+      policy.origin = source.ttl->origin;
+      for (const auto &tier : source.ttl->tiers)
+        policy.tiers.push_back({tier.duration, tier.microseconds, qualified(tier.externalSource), tier.origin});
+    }
+  }
   if (in.monetDbTable) {
     out.monetDbTable = in.monetDbTable;
     out.monetDbTable->key = id(in.monetDbTable->key);

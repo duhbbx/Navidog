@@ -62,6 +62,7 @@ struct ScriptContext::Impl {
   using UndoLog = std::vector<std::pair<typename Map::key_type,
                                        std::optional<typename Map::mapped_type>>>;
   Relations relations;
+  std::map<std::string, SqlType, std::less<>> ydbParameters;
   struct IoTDbMeasurement {
     ColumnDefinition column;
     std::optional<std::string> alias;
@@ -2236,6 +2237,13 @@ std::optional<Diagnostic> checkPreparedCall(const ModelStatement &statement, boo
   return {};
 }
 }
+const SqlType *ScriptContext::ydbParameterType(std::string_view name) const {
+  const auto found = d->ydbParameters.find(name);
+  if (found != d->ydbParameters.end()) return &found->second;
+  const auto *parent = dynamic_cast<const ScriptContext *>(d->base);
+  return parent ? parent->ydbParameterType(name) : nullptr;
+}
+
 std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                                                  QueryId id) {
   if (!id || id > program.queries.size())
@@ -2243,6 +2251,26 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (q.ydbDeclaration) {
+    const auto &declaration = *q.ydbDeclaration;
+    if (ydbParameterType(declaration.name))
+      return Diagnostic{DiagnosticCode::DuplicateAlias, declaration.nameOrigin,
+                        "duplicate YDB parameter declaration: " + declaration.name};
+    auto resolved = resolveDeclaredType(declaration.type, program.sourceProfile(), TypeUse::Declaration);
+    if (!resolved.error.empty())
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, declaration.type.origin, std::move(resolved.error)};
+    if (resolved.type.family == TypeFamily::Unknown) {
+      const auto &name = resolved.type.opaqueName;
+      const auto kind = name.size() == 1 ? asciiUpper(name.front()) : std::string{};
+      if (kind != "JSON" && kind != "JSONDOCUMENT" && kind != "YSON" &&
+          kind != "UUID" && kind != "DYNUMBER" && kind != "VOID" && kind != "NULL")
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, declaration.type.origin,
+                          "unknown or unsupported YDB parameter type"};
+    }
+    resolved.type.nullability = declaration.optional ? Nullability::Nullable : Nullability::NotNull;
+    d->ydbParameters.emplace(declaration.name, std::move(resolved.type));
+    return {};
+  }
   if (d->dialect == Dialect::IoTDbTree) {
     if (q.ddl && q.ddl->iotDbTree) {
       const auto &definition = *q.ddl->iotDbTree;

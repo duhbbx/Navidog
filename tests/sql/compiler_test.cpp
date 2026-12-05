@@ -657,6 +657,27 @@ void singleStoreSqlFrontend() {
   CHECK(temporary.temporary && temporary.globalTemporary && temporary.singleStoreLayout->rowstore);
   CHECK(dumpModel(*result).find("\"singleStoreLayout\":") != std::string::npos);
 }
+void ydbTableAndParameterModel() {
+  const auto result = compile(Dialect::Ydb,
+      "DECLARE $Id AS Uint64?; SELECT $Id; "
+      "CREATE TABLE audit (Created Timestamp NOT NULL, Id Uint64 NOT NULL, PRIMARY KEY(Created,Id)) "
+      "PARTITION BY HASH(Id) WITH (STORE=COLUMN, AUTO_PARTITIONING_MIN_PARTITIONS_COUNT=8, "
+      "TTL=Interval('PT2H5.5S') ON Created);");
+  success(*result);
+  CHECK(result->model.at(0).ydbDeclaration->optional);
+  const auto &read = result->model.at(1);
+  const auto &bound = read.expressions.at(read.projections.front().expression);
+  const auto &type = result->model.types.get(bound.sqlType);
+  CHECK(type.family == TypeFamily::Integer && type.bits == 64 && type.unsignedInteger == true);
+  CHECK(type.nullability == Nullability::Nullable);
+  const auto &layout = *result->model.at(2).ddl->ydbTable;
+  CHECK(layout.storage == YdbStorage::Column && layout.partitions == std::vector<std::string>{"Id"});
+  CHECK(layout.settings.at(1).integer == 8 && layout.ttl->column == "Created");
+  CHECK(layout.ttl->tiers.front().microseconds == 7205500000ULL);
+  const auto dump = dumpModel(*result);
+  CHECK(dump.find("\"ydbDeclaration\":") != std::string::npos);
+  CHECK(dump.find("\"ydbTable\":") != std::string::npos);
+}
 void monetDbMergeTableModel() {
   const auto result = compile(Dialect::MonetDb,
       "CREATE MERGE TABLE audit (id INT, event_date DATE) PARTITION BY RANGE ON(event_date); "
@@ -10387,6 +10408,7 @@ int main() {
       {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
       {"Hologres table properties retain typed column modes", hologresTableOptions},
       {"MonetDB merge table keys and partition bounds survive lowering", monetDbMergeTableModel},
+      {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},
       {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
       {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},
       {"XuguDB and GBase 8c preserve partition and distribution clauses", xuguAndGBase8cFrontends},

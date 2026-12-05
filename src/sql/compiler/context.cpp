@@ -296,6 +296,8 @@ const char *statementKindName(StatementKind k) {
   case StatementKind::SqlServerSet:
   case StatementKind::SqlServerAssignScalar:
     return "SET";
+  case StatementKind::YdbDeclare:
+    return "DECLARE";
   case StatementKind::SqlServerDeclareScalar:
     return "DECLARE";
   case StatementKind::PostgresRole:

@@ -67,6 +67,7 @@ void validateShardLayouts(Compilation &);
 void validateSingleStoreLayouts(Compilation &);
 void validateHologresDdl(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateMonetDbDdl(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
+void validateYdbTable(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 std::optional<Diagnostic> checkSpannerTtl(const TableDefinition &, const BasicSpannerTtl<std::string> &);
 std::optional<Diagnostic> checkSpannerTtlColumnChange(

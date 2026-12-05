@@ -164,6 +164,40 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   TypeResolution result;auto &type=result.type;
   type.arrayDimensions=dialect==Dialect::PostgreSQL && syntax.arrayDimensions>0?1:syntax.arrayDimensions;
   if(syntax.name.empty())return result;
+  if (dialect == Dialect::Ydb && syntax.name.size() == 1) {
+    const auto name = upper(syntax.name.front());
+    const bool unsignedInteger = name.compare(0, 4, "UINT") == 0;
+    const auto prefixLength = unsignedInteger ? 4u : 3u;
+    if (unsignedInteger || name.compare(0, prefixLength, "INT") == 0) {
+      const auto bits = integer(name.substr(prefixLength));
+      if (bits == 8 || bits == 16 || bits == 32 || bits == 64) {
+        type.family = TypeFamily::Integer;
+        type.bits = bits;
+        type.unsignedInteger = unsignedInteger;
+        return result;
+      }
+    }
+    if (name == "STRING" || name == "UTF8") {
+      type.family = name == "STRING" ? TypeFamily::Bytes : TypeFamily::String;
+      type.flavor = name;
+      return result;
+    }
+    if (name == "DATE" || name == "DATE32" || name == "DATETIME" || name == "DATETIME64" ||
+        name == "TIMESTAMP" || name == "TIMESTAMP64") {
+      type.family = name == "DATE" || name == "DATE32" ? TypeFamily::Date : TypeFamily::Timestamp;
+      type.flavor = name;
+      return result;
+    }
+    if (name == "BOOL" || name == "FLOAT" || name == "DOUBLE") {
+      type.family = name == "BOOL" ? TypeFamily::Boolean : TypeFamily::Floating;
+      if (name != "BOOL") type.bits = name == "FLOAT" ? 32 : 64;
+      return result;
+    }
+    if (name == "YSON" || name == "JSON" || name == "JSONDOCUMENT" || name == "UUID" || name == "DYNUMBER" || name == "VOID" || name == "NULL") {
+      type.opaqueName = {name};
+      return result;
+    }
+  }
   if (dialect == Dialect::Firebird && !syntax.firebirdArrayBounds.empty()) {
     if (syntax.name.size() == 1 && (syntax.nameQuoted.empty() || !syntax.nameQuoted.front()) &&
         upper(syntax.name.front()) == "BLOB") {

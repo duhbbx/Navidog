@@ -153,6 +153,23 @@ public:
 private:
   void materializedViewOptions(DdlSyntax &) override;
 };
+class YdbParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DdlGrammar ddlGrammar() const override { return {}; }
+  DmlGrammar dmlGrammar() const override { return {}; }
+  bool customAliasBoundary() const override;
+  bool customTableOption(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  std::pair<std::string, int> binaryOperator() const override;
+  void pagination(SelectStatement &) override;
+  ExprId specializedValue() override;
+  void tableSettings(DdlSyntax &, SourceRange, bool reset);
+  BasicYdbTtl<NamePart, QualifiedName> ttlPolicy();
+  std::optional<Statement> dialectStatement() override;
+};
 class MonetDbParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;

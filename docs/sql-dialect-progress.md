@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,945 条用例全部通过**，本批新增 49 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,004 条用例全部通过**，本批新增 59 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -41,8 +41,9 @@
 | 29 | Apache Kyuubi | JDBC URL 明确配置引擎时，编辑器与本地执行分析选择对应的 Spark、Hive、Trino、Flink 或 JDBC 数据库前端。 | 补从实际会话确认引擎、识别服务端默认引擎及集群测试。 |
 | 30 | SingleStore | 独立前端使用 MySQL 词法和原生协议，保留行存、列存、引用表、分片键和排序键。检查键引用、唯一性约束和时序列类型。 | 补流水线 DDL、向量、旧列存索引语法及实际服务端验收。 |
 | 31 | 阿里云 Hologres | PostgreSQL 原生协议和独立方言。支持内联表属性、存储方向、布局键、编码与数据生命周期。已接目录绑定、核心约束与版本检查。 | 补旧版 CALL 的布局语义、动态表、外表和云上验收。 |
-
 | 32 | MonetDB | 独立词法、Parser 和 IR。支持原始与转义字符串、十六进制 BLOB、合并表、复制表和分区成员操作。 | 补 Unicode 字面量 UESCAPE、远程表、索引、分区成员生命周期和桌面官方驱动。 |
+
+| 33 | YDB / YQL | 独立词法、大小写敏感标识符、ANSI 字符串模式、带类型的参数作用域、行列存储和哈希分区、TTL 与目录绑定。 | 补数值类型后缀、具名表达式、复合参数类型、UPSERT、二级索引及桌面驱动。 |
 
 ## 待接入的 SQL 前端
 
@@ -57,7 +58,7 @@
 | 已接入基础 | Apache Flink SQL | 覆盖范围见第 27 项和用例统计。 |
 | 已接入基础 | Cassandra CQL、ScyllaDB | 覆盖范围见第 28 项和用例统计。 |
 | 已接入基础 | SingleStore、阿里云 Hologres | 可使用 MySQL 或 PostgreSQL 原生驱动。差异见第 30、31 项。 |
-| 已接入本地编译 | MonetDB | 语法与实库对照见第 32 项，桌面驱动待接入。 |
+| 已接入本地编译 | MonetDB、YDB / YQL | 语法范围见第 32、33 项，桌面驱动待接入。 |
 | 已接入显式后端 | Kyuubi | JDBC URL 明确配置的引擎映射见第 29 项。 |
 | 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
 | 已接入基础 | Apache Ignite 2／3 | 待覆盖项见第 14 项和各产品的用例统计。 |
@@ -108,6 +109,7 @@
 | Hive | 6 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断 |
 | Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
 | BigQuery | 17 | 带引号的表路径和目录绑定、字符串与原始字符串、参数模式、数组与结构体、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
+| YDB / YQL | 59 | 字符串模式、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、列类型及目录校验 |
 | MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
 | Hologres | 41 | PostgreSQL 名称和参数、建表属性与版本、分布键和主键约束、存储模式、属性列和原始值、ALTER 目录校验 |
 | SingleStore | 34 | 行存和引用表、分片和排序键、列组、时序列与自动统计选项、列绑定和唯一键覆盖 |
@@ -386,3 +388,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Hologres 增加 41 条本地用例。支持 V2.1 起的内联表属性，保留存储模式、分布键、聚簇键、事件时间列、位图、字典编码、TTL 和分层存储。校验双引号名称、主键包含关系、非法类型、修改位置和已有列。旧版 CALL 可按 PostgreSQL 过程调用解析，其表属性尚未专门绑定。运行限制受云服务和会话参数影响，实际实例待验收。 [Hologres CREATE TABLE](https://www.alibabacloud.com/help/en/hologres/developer-reference/create-tables) [ALTER TABLE](https://www.alibabacloud.com/help/en/hologres/developer-reference/alter-table)
 
 - 2026-12-05 · MonetDB 增加 49 条用例。原生 11.55.1 对照了合并表、复制表、分区成员、WITH NULL VALUES、区间边界及原始字符串和 BLOB。按实库行为允许分区成员的列名不同，检查已知布局的列类型和顺序，保留 CTAS 的输出列绑定。已接入本地编译器，桌面驱动、跨语句成员关系和重叠分区检查待补。 [MonetDB 合并表](https://www.monetdb.org/documentation-Dec2025/user-guide/sql-manual/data-definition/merge-tables/) [SQL 词法](https://www.monetdb.org/documentation-Sep2022/user-guide/sql-manual/lexical-structure/)
+
+- 2026-12-05 · YDB 增加 59 条本地用例，覆盖双引号、反引号、ANSI 词法、长字符串、内联字符串类型、基本类型参数声明及跨语句绑定。IR 保留行列存储、哈希键、TTL 多层策略、时长和单位。校验主键、分区列、TTL 列以及已有列。复合参数、SQL 写入差异、桌面驱动和实库对照待补。 [YQL 词法](https://ydb.tech/docs/en/yql/reference/syntax/lexer) [CREATE TABLE](https://ydb.tech/docs/en/yql/reference/syntax/create_table/?version=v26.2) [TTL](https://ydb.tech/docs/en/concepts/ttl)

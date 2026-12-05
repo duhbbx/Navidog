@@ -24,6 +24,7 @@ constexpr std::pair<sql::DiagnosticCode, std::string_view> diagnosticNames[] = {
     {sql::DiagnosticCode::ResourceLimit, "ResourceLimit"},
     {sql::DiagnosticCode::DuplicateAlias, "DuplicateAlias"},
     {sql::DiagnosticCode::UnknownTable, "UnknownTable"},
+    {sql::DiagnosticCode::UnknownParameter, "UnknownParameter"},
     {sql::DiagnosticCode::UnknownColumn, "UnknownColumn"},
     {sql::DiagnosticCode::AmbiguousColumn, "AmbiguousColumn"},
     {sql::DiagnosticCode::InvalidQueryShape, "InvalidQueryShape"},

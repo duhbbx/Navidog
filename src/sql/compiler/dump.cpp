@@ -3189,6 +3189,17 @@ void sqlServerExecuteJson(std::ostream &out, const Compilation &c,
   }
   out << '}';
 }
+template <class Qualified>
+void ydbDeclarationJson(std::ostream &out, const Compilation &c,
+                        const std::optional<BasicYdbDeclaration<Qualified>> &declaration) {
+  if (!declaration) return;
+  out << ",\"ydbDeclaration\":{\"name\":" << json(declaration->name) << ",\"type\":";
+  dumpTypeSpec(out, c, declaration->type);
+  out << ",\"optional\":" << (declaration->optional ? "true" : "false");
+  out << ",\"nameRange\":";
+  range(out, declaration->nameOrigin);
+  out << '}';
+}
 void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   if (s.firebirdUpsert) {
     out << ",\"firebirdUpsert\":{\"matching\":";
@@ -3236,6 +3247,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
       << ",\"replaceExisting\":" << (s.replaceExisting ? "true" : "false")
       << ",\"source\":" << s.source;
   nativeUpsertJson(out, s.nativeUpsert);
+  ydbDeclarationJson(out, c, s.ydbDeclaration);
   if (s.cockroachUpsert) {
     out << ",\"cockroachUpsert\":";
     range(out, *s.cockroachUpsert);
@@ -3387,6 +3399,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
       << ",\"replaceExisting\":" << (m.replaceExisting ? "true" : "false")
       << ",\"source\":" << m.source;
   nativeUpsertJson(out, m.nativeUpsert);
+  ydbDeclarationJson(out, c, m.ydbDeclaration);
   if (m.cockroachUpsert) {
     out << ",\"cockroachUpsert\":";
     range(out, *m.cockroachUpsert);

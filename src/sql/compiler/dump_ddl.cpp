@@ -2237,6 +2237,60 @@ public:
       key("drdsLayout");
       drdsLayout(*d.drdsLayout);
     }
+    if (d.ydbTable) {
+      const auto &layout = *d.ydbTable;
+      key("ydbTable"); out << "{\"partitions\":";
+      list(layout.partitions);
+      if (layout.storage) {
+        key("storage");
+        value(std::string(*layout.storage == YdbStorage::Row ? "row" : "column"));
+      }
+      if (layout.settingsOrigin) { key("settingsRange"); range(*layout.settingsOrigin); }
+      if (!layout.settings.empty()) {
+        key("settings"); out << '[';
+        bool comma = false;
+        for (const auto &setting : layout.settings) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"name\":";
+          value(setting.name);
+          key("value"); value(setting.value);
+          key("range"); range(setting.origin);
+          if (setting.reset) { key("reset"); value(true); }
+          if (setting.integer) { key("integer"); out << *setting.integer; }
+          if (setting.enabled) { key("enabled"); value(*setting.enabled); }
+          if (setting.expression) { key("expression"); out << setting.expression; }
+          out << '}';
+        }
+        out << ']';
+      }
+      if (layout.ttl) {
+        const auto &policy = *layout.ttl;
+        key("ttl"); out << "{\"column\":";
+        value(policy.column);
+        key("columnRange"); range(policy.columnOrigin);
+        key("range"); range(policy.origin);
+        if (policy.unit) {
+          constexpr const char *units[]{"seconds", "milliseconds", "microseconds", "nanoseconds"};
+          key("unit"); value(std::string(units[static_cast<std::size_t>(*policy.unit)]));
+        }
+        key("tiers"); out << '[';
+        bool comma = false;
+        for (const auto &tier : policy.tiers) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"duration\":";
+          value(tier.duration);
+          if (tier.microseconds) { key("microseconds"); out << *tier.microseconds; }
+          key("externalSource"); list(tier.externalSource);
+          key("range"); range(tier.origin);
+          out << '}';
+        }
+        out << "]}";
+      }
+      if (layout.resetTtl) { key("resetTtl"); value(true); }
+      out << '}';
+    }
     if (d.monetDbTable) {
       constexpr const char *kinds[]{"regular", "merge", "replica"};
       constexpr const char *strategies[]{"none", "range", "values"};

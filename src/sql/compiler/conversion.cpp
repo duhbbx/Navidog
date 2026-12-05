@@ -934,6 +934,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
   for (const auto &t : lexed.tokens)
     if (t.kind != TokenKind::Comment)
       tokens.push_back(t);
+  if (dialect == Dialect::Ydb) options.ydbAnsiLexer = lexed.options.ydbAnsiLexer;
   ScriptContext context(dialect, catalog, names);
   const auto *activeCatalog = &context;
   auto batch = separators.begin();

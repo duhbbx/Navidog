@@ -1,0 +1,217 @@
+catalog events <<SQL
+CREATE TABLE Events (ID Uint64 NOT NULL, Name Utf8, Epoch Uint64, LoggedAt Timestamp, PRIMARY KEY(ID));
+SQL
+case native-row-storage valid <<SQL
+CREATE TABLE IF NOT EXISTS Events (
+  ID Uint64 NOT NULL,
+  Name Utf8,
+  LoggedAt Timestamp,
+  PRIMARY KEY(ID)
+) WITH (
+  STORE=ROW,
+  AUTO_PARTITIONING_BY_SIZE=ENABLED,
+  AUTO_PARTITIONING_PARTITION_SIZE_MB=512,
+  AUTO_PARTITIONING_MIN_PARTITIONS_COUNT=2,
+  AUTO_PARTITIONING_MAX_PARTITIONS_COUNT=8,
+  KEY_BLOOM_FILTER=DISABLED
+);
+SQL
+case native-column-storage valid <<SQL
+CREATE TABLE Events(ID Uint64 NOT NULL, Category Utf8 NOT NULL, PRIMARY KEY(ID,Category))
+  PARTITION BY HASH(Category) WITH (STORE=COLUMN, AUTO_PARTITIONING_MIN_PARTITIONS_COUNT=6);
+SQL
+case inline-primary-key valid <<SQL
+CREATE TABLE Events(ID Uint64 PRIMARY KEY, Name Utf8);
+SQL
+case missing-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64, Name Utf8);
+SQL
+case unknown-primary-key-column semantic-error UnknownColumn <<SQL
+CREATE TABLE Events(ID Uint64, PRIMARY KEY(id));
+SQL
+case unsupported-row-primary-key-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(Measurement Double, PRIMARY KEY(Measurement));
+SQL
+case unsupported-json-primary-key-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(Tag Json, PRIMARY KEY(Tag));
+SQL
+case hash-requires-column-storage semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) PARTITION BY HASH(ID);
+SQL
+case hash-keys-must-belong-to-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64 NOT NULL, Tag Utf8 NOT NULL, PRIMARY KEY(ID))
+  PARTITION BY HASH(Tag) WITH (STORE=COLUMN);
+SQL
+case unknown-hash-column semantic-error UnknownColumn <<SQL
+CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) PARTITION BY HASH(id) WITH (STORE=COLUMN);
+SQL
+case repeated-hash-column semantic-error DuplicateAlias <<SQL
+CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) PARTITION BY HASH(ID,ID) WITH (STORE=COLUMN);
+SQL
+case duplicate-table-setting syntax-error ExpectedToken <<SQL
+CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) WITH (STORE=ROW, store=COLUMN);
+SQL
+case invalid-storage-kind syntax-error ExpectedToken <<SQL
+CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) WITH (STORE=HYBRID);
+SQL
+case wrong-table-setting-value syntax-error ExpectedToken <<SQL
+CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) WITH (AUTO_PARTITIONING_BY_SIZE=ON);
+SQL
+case positive-partition-size syntax-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) WITH (AUTO_PARTITIONING_PARTITION_SIZE_MB=0);
+SQL
+case partition-count-order semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID))
+  WITH (AUTO_PARTITIONING_MIN_PARTITIONS_COUNT=9, AUTO_PARTITIONING_MAX_PARTITIONS_COUNT=3);
+SQL
+case implicit-timestamp-ttl-unit valid <<SQL
+CREATE TABLE Events(ID Uint64, LoggedAt Timestamp, PRIMARY KEY(ID)) WITH (TTL=Interval("PT1H") ON LoggedAt);
+SQL
+case explicit-epoch-unit valid <<SQL
+CREATE TABLE Events(ID Uint64, Epoch Uint32, PRIMARY KEY(ID))
+  WITH (TTL=Interval('PT24H') ON Epoch AS MILLISECONDS);
+SQL
+case explicit-numeric-unit-requires-numeric-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64, LoggedAt Timestamp, PRIMARY KEY(ID))
+  WITH (TTL=Interval("PT1H") ON LoggedAt AS SECONDS);
+SQL
+case numeric-ttl-requires-unit semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64, Epoch Uint64, PRIMARY KEY(ID)) WITH (TTL=Interval("PT1H") ON Epoch);
+SQL
+case text-invalid-for-ttl semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64, Name Utf8, PRIMARY KEY(ID)) WITH (TTL=Interval("PT1H") ON Name);
+SQL
+case unknown-ttl-column semantic-error UnknownColumn <<SQL
+CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) WITH (TTL=Interval("PT1H") ON absent);
+SQL
+case invalid-ttl-unit syntax-error ExpectedToken <<SQL
+CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) WITH (TTL=Interval("PT1H") ON ID AS HOURS);
+SQL
+case external-eviction-in-row-storage semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64, LoggedAt Timestamp, PRIMARY KEY(ID)) WITH (
+  TTL=Interval("PT1H") TO EXTERNAL DATA SOURCE `/Root/cold` ON LoggedAt
+);
+SQL
+case multiple-ttl-tiers-in-column-storage valid <<SQL
+CREATE TABLE Events(LoggedAt Timestamp NOT NULL, ID Uint64 NOT NULL, PRIMARY KEY(LoggedAt,ID))
+  WITH (STORE=COLUMN, TTL=Interval("PT1H") TO EXTERNAL DATA SOURCE `/Root/cold`,
+                         Interval("P1D") DELETE ON LoggedAt);
+SQL
+case delete-is-the-last-ttl-tier syntax-error ExpectedToken <<SQL
+CREATE TABLE Events(LoggedAt Timestamp NOT NULL, PRIMARY KEY(LoggedAt))
+  WITH (STORE=COLUMN, TTL=Interval("PT1H") DELETE, Interval("P1D") TO EXTERNAL DATA SOURCE `cold` ON LoggedAt);
+SQL
+case alter-adds-ttl valid catalog=events <<SQL
+ALTER TABLE Events SET (TTL = Interval("PT1H") ON Epoch AS SECONDS);
+SQL
+case alter-clears-ttl valid catalog=events <<SQL
+ALTER TABLE Events RESET (TTL);
+SQL
+case alter-updates-partition-options valid catalog=events <<SQL
+ALTER TABLE Events SET (AUTO_PARTITIONING_BY_LOAD = ENABLED, AUTO_PARTITIONING_MIN_PARTITIONS_COUNT = 8);
+SQL
+case cannot-change-store semantic-error InvalidQueryShape catalog=events <<SQL
+ALTER TABLE Events SET (STORE=COLUMN);
+SQL
+case alter-unknown-ttl-column semantic-error UnknownColumn catalog=events <<SQL
+ALTER TABLE Events SET (TTL=Interval("PT1H") ON Missing);
+SQL
+case alter-ttl-type-from-catalog semantic-error InvalidQueryShape catalog=events <<SQL
+ALTER TABLE Events SET (TTL=Interval("PT1H") ON Name);
+SQL
+case sql-query-and-limit valid catalog=events <<SQL
+SELECT `ID`, Name FROM Events WHERE ID > 5 ORDER BY ID LIMIT 2 OFFSET 1;
+SQL
+case columns-are-case-sensitive semantic-error UnknownColumn catalog=events <<SQL
+SELECT name FROM Events;
+SQL
+case named-query-parameter valid catalog=events <<SQL
+DECLARE $min AS Uint64;
+SELECT ID FROM Events WHERE ID > $min;
+SQL
+case quoted-path-and-column-name valid <<SQL
+CREATE TABLE `/Root/db/Events` (`Order Id` Uint64, PRIMARY KEY(`Order Id`));
+SQL
+case default-double-quoted-string valid <<SQL
+SELECT "hello"u, 'hello's, @@{"a":1}@@j;
+SQL
+case multiline-double-at-literal valid <<SQL
+SELECT @@one; two
+three@@@@four@@ AS Contents;
+SQL
+case ansi-double-quoted-identifier valid catalog=events <<SQL
+--!ansi_lexer
+SELECT "Name" FROM Events WHERE Name = 'a''b';
+SQL
+case ansi-profile-propagates-in-script script-valid catalog=events <<SQL
+--!ansi_lexer
+SELECT "Name" FROM Events;
+SELECT "Name" FROM Events WHERE Name = 'a''b';
+SQL
+case no-postgres-positional-parameter syntax-error LexicalError <<SQL
+SELECT $1;
+SQL
+case invalid-name-parameter syntax-error LexicalError <<SQL
+SELECT $;
+SQL
+case unterminated-at-literal syntax-error LexicalError <<SQL
+SELECT @@incomplete;
+SQL
+case unsupported-calendar-month-ttl syntax-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64, LoggedAt Timestamp, PRIMARY KEY(ID)) WITH (TTL=Interval("P1M") ON LoggedAt);
+SQL
+case negative-ttl syntax-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64, LoggedAt Timestamp, PRIMARY KEY(ID)) WITH (TTL=Interval("-P1D") ON LoggedAt);
+SQL
+case zero-and-fractional-ttl valid <<SQL
+CREATE TABLE Events(ID Uint64, LoggedAt Timestamp, PRIMARY KEY(ID)) WITH (TTL=Interval("PT0.000001S") ON LoggedAt);
+SQL
+case compound-ttl-with-weeks valid <<SQL
+CREATE TABLE Events(ID Uint64, LoggedAt Timestamp, PRIMARY KEY(ID)) WITH (TTL=Interval("P1W2DT2H3M4.567890S") ON LoggedAt);
+SQL
+case dynamic-number-has-epoch-units valid <<SQL
+CREATE TABLE Events(ID Uint64, Epoch DyNumber, PRIMARY KEY(ID)) WITH (TTL=Interval("P1D") ON Epoch AS SECONDS);
+SQL
+case decimal-is-not-a-ttl-epoch semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(ID Uint64, Epoch Decimal(22,9), PRIMARY KEY(ID))
+  WITH (TTL=Interval("P1D") ON Epoch AS SECONDS);
+SQL
+case decreasing-ttl-tiers semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events(LoggedAt Timestamp NOT NULL, PRIMARY KEY(LoggedAt)) WITH (STORE=COLUMN,
+  TTL=Interval("P1D") TO EXTERNAL DATA SOURCE cold, Interval("PT1H") DELETE ON LoggedAt);
+SQL
+case declaration-with-optional-suffix valid <<SQL
+DECLARE $Name AS Utf8?;
+SELECT $Name, 2;
+SQL
+case declaration-in-script valid <<SQL
+DECLARE $ID AS Uint64;
+SELECT $ID;
+SELECT $ID;
+SQL
+case declaration-in-script-check script-valid <<SQL
+DECLARE $ID AS Uint64;
+SELECT $ID;
+SELECT $ID;
+SQL
+case undeclared-parameter semantic-error UnknownParameter <<SQL
+SELECT $Missing;
+SQL
+case parameter-names-retain-case semantic-error UnknownParameter <<SQL
+DECLARE $Identifier AS Uint64;
+SELECT $identifier;
+SQL
+case forward-reference-is-undeclared semantic-error UnknownParameter <<SQL
+SELECT $age;
+DECLARE $age AS Int32;
+SQL
+case repeated-parameter-declaration semantic-error DuplicateAlias <<SQL
+DECLARE $id AS Uint64;
+DECLARE $id AS Uint32;
+SQL
+case unknown-parameter-type semantic-error InvalidQueryShape <<SQL
+DECLARE $id AS ImaginaryType;
+SQL
+case declaration-requires-dollar-marker syntax-error ExpectedToken <<SQL
+DECLARE id AS Uint64;
+SQL

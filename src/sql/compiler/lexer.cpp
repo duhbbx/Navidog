@@ -116,6 +116,7 @@ public:
     const bool flink = c.dialect == Dialect::Flink;
     const bool cql = c.dialect == Dialect::Cassandra;
     const bool monetDb = c.dialect == Dialect::MonetDb;
+    const bool ydb = c.dialect == Dialect::Ydb;
     const bool snowflake = c.dialect == Dialect::Snowflake;
     const bool impala = c.dialect == Dialect::Impala;
     const bool databend = c.dialect == Dialect::Databend;
@@ -130,6 +131,41 @@ public:
         break;
       }
       const auto start = i;
+      if (ydb && s.compare(i, 2, "@@") == 0) {
+        i += 2;
+        std::string value;
+        while (i < s.size() && s.compare(i, 2, "@@") != 0) {
+          if ((i & 4095u) == 0) checkStop(c);
+          value += s[i++];
+        }
+        while (s.compare(i, 4, "@@@@") == 0) {
+          value += "@@";
+          i += 4;
+          while (i < s.size() && s.compare(i, 2, "@@") != 0) {
+            if ((i & 4095u) == 0) checkStop(c);
+            value += s[i++];
+          }
+        }
+        if (i == s.size()) error(start, "unterminated YDB multi-line string");
+        else {
+          i += 2;
+          emit(TokenKind::String, start, std::move(value));
+        }
+        continue;
+      }
+      if (ydb && s[i] == '$') {
+        ++i;
+        if (i == s.size() || !alpha(s[i]) || static_cast<unsigned char>(s[i]) >= 128) {
+          error(start, "expected the name of a YDB parameter");
+          continue;
+        }
+        do {
+          if ((i & 4095u) == 0) checkStop(c);
+          ++i;
+        } while (i < s.size() && (alpha(s[i]) || digit(s[i])) && static_cast<unsigned char>(s[i]) < 128);
+        emit(TokenKind::Parameter, start);
+        continue;
+      }
       if (cql) {
         if (s.compare(i, 2, "$$") == 0) {
           const auto close = s.find("$$", i + 2);
@@ -171,6 +207,8 @@ public:
           ((mysql || google) && s[i] == '#')) {
         while (i < s.size() && s[i] != '\r' && s[i] != '\n')
           ++i;
+        if (ydb && c.tokens.empty() && s.compare(start, i - start, "--!ansi_lexer") == 0)
+          c.options.ydbAnsiLexer = true;
         emit(TokenKind::Comment, start);
         continue;
       }
@@ -309,7 +347,8 @@ public:
       }
       if (s[i] == '\'') {
         quoted(start, '\'', TokenKind::String,
-               monetDb || snowflake || databend || (mysql && !c.options.mysqlNoBackslashEscapes));
+               monetDb || (ydb && !c.options.ydbAnsiLexer) || snowflake || databend ||
+               (mysql && !c.options.mysqlNoBackslashEscapes));
         continue;
       }
       if (databend && s[i] == '`') {
@@ -326,16 +365,16 @@ public:
         continue;
       }
       if (s[i] == '"') {
-        const bool identifier = mssql ? c.options.sqlServerQuotedIdentifier :
+        const bool identifier = ydb ? c.options.ydbAnsiLexer : mssql ? c.options.sqlServerQuotedIdentifier :
             c.dialect != Dialect::Access && c.dialect != Dialect::IoTDbTree &&
                 (!mysql || c.options.mysqlAnsiQuotes);
         quoted(start, '"',
                identifier ? TokenKind::Identifier : TokenKind::String,
-               mysql && !identifier && !c.options.mysqlNoBackslashEscapes);
+               (ydb && !identifier) || (mysql && !identifier && !c.options.mysqlNoBackslashEscapes));
         continue;
       }
-      if (s[i] == '`' && (mysql || sqlite || flink || c.dialect == Dialect::IoTDbTree)) {
-        quoted(start, '`', TokenKind::Identifier, false);
+      if (s[i] == '`' && (mysql || sqlite || flink || ydb || c.dialect == Dialect::IoTDbTree)) {
+        quoted(start, '`', TokenKind::Identifier, ydb && !c.options.ydbAnsiLexer);
         continue;
       }
       if (s[i] == '[' && (mssql || sqlite || c.dialect == Dialect::Access)) {
@@ -408,6 +447,11 @@ public:
                    "Cloudflare D1 bindings require ? or ?NNN parameters");
         else
           emit(TokenKind::Parameter, start);
+        continue;
+      }
+      if (ydb && s[i] == '?') {
+        ++i;
+        emit(TokenKind::Symbol, start);
         continue;
       }
       if (s[i] == '?' && (mysql || sqlite || c.dialect == Dialect::Firebird ||
@@ -884,6 +928,7 @@ private:
         kind == TokenKind::String;
     const bool firebirdString = c.dialect == Dialect::Firebird && close == '\'' && kind == TokenKind::String;
     const bool monetDbString = c.dialect == Dialect::MonetDb && close == '\'' && kind == TokenKind::String;
+    const bool ydb = c.dialect == Dialect::Ydb;
     std::string value;
     while (i < s.size()) {
       char ch = s[i++];
@@ -938,11 +983,12 @@ private:
       if (ch == '\\' && escapes) {
         if (i == s.size())
           break;
-        if (postgresString || monetDbString) {
+        if (postgresString || monetDbString || ydb) {
           const auto escape = decodePostgresStringEscape(std::string_view(s).substr(i - 1));
           if (!escape) {
-            error(start, monetDbString ? "invalid Unicode or zero-byte escape in MonetDB string"
-                                       : "invalid Unicode or zero-byte escape in PostgreSQL string");
+            error(start, ydb ? "invalid Unicode or zero-byte escape in YDB token"
+                             : monetDbString ? "invalid Unicode or zero-byte escape in MonetDB string"
+                                             : "invalid Unicode or zero-byte escape in PostgreSQL string");
             return;
           }
           value.append(escape->bytes.data(), escape->decodedWidth);
