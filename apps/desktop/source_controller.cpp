@@ -1,3 +1,4 @@
+#include "navidog/postgres_routine.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/jdbc_routine_call.hpp"
@@ -614,7 +615,8 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                               (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
                 } else if (change == Change::Compile) {
                     status_->setText(driver==navidog::DatabaseKind::SQLServer
-                        ? "已标记，下次运行时重新编译" : "服务器已编译对象");
+                        ? "已标记，下次运行时重新编译" :
+                        driver==navidog::DatabaseKind::PostgreSQL ? "服务器已验证例程定义" : "服务器已编译对象");
                     if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
                 } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
                 } else if(result.applied && change==Change::RefreshMaterializedView){
@@ -666,12 +668,15 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     ui::Dialog dialog(parent);
     const bool mysql = navidog::supportsNativeMySqlRoutineCall(connection.driver);
     const bool sqlServer = connection.driver==navidog::DatabaseKind::SQLServer;
-    dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" : "jdbcRoutineCall");
+    const bool postgres = connection.driver==navidog::DatabaseKind::PostgreSQL;
+    dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" :
+        postgres ? "postgresRoutineCall" : "jdbcRoutineCall");
     dialog.setWindowTitle("调用 " + (mysql ? definition.node.database : definition.node.schema) + "." + definition.node.object);
     dialog.resize(800, 620);
     auto* layout = new QVBoxLayout(&dialog);
     auto* note = new QLabel("调用使用独立会话并自动提交。文本无需加引号，二进制值使用十六进制。");
     if (sqlServer) note->setText(note->text()+" 有声明默认值的输入参数可选择默认值。");
+    if (postgres) note->setText(note->text()+" 可省略末尾带默认值的参数。重载例程需要全部输入参数。");
     note->setWordWrap(true);
     layout->addWidget(note);
     auto* form = new QWidget;
@@ -694,7 +699,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
         mode->addItem("NULL",int(Mode::Null));
         if (connection.driver != navidog::DatabaseKind::MySQL && parameter.tableProperties.value("defaulted").toBool()) {
             mode->addItem("默认值",int(Mode::Default));
-            mode->setCurrentIndex(sqlServer ? 1 : 2);
+            mode->setCurrentIndex(sqlServer || postgres ? 1 : 2);
         } else mode->setCurrentIndex(1);
         auto* value = new ui::TextInput;
         value->setAccessibleName(parameter.name);
@@ -715,11 +720,12 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     preview->setReadOnly(true);
     preview->setSqlToolsEnabled(false,false);
     preview->setHighlightDialect(mysql ? navidog::sql::compiler::Dialect::MySQL :
-        sqlServer ? navidog::sql::compiler::Dialect::SQLServer : navidog::sql::compiler::Dialect::Oracle);
+        sqlServer ? navidog::sql::compiler::Dialect::SQLServer : postgres ? navidog::sql::compiler::Dialect::PostgreSQL :
+        navidog::sql::compiler::Dialect::Oracle);
     preview->setMaximumHeight(100);
     layout->addWidget(preview);
     auto* results = new QTabWidget;
-    results->setObjectName(mysql ? "mysqlRoutineResults" : sqlServer ? "sqlServerRoutineResults" : "damengRoutineResults");
+    results->setObjectName(mysql ? "mysqlRoutineResults" : sqlServer ? "sqlServerRoutineResults" : postgres ? "postgresRoutineResults" : "damengRoutineResults");
     results->hide();
     layout->addWidget(results,1);
     auto* status = new QLabel;
@@ -748,6 +754,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
         try {
             preview->setPlainText(mysql ? navidog::mysqlRoutineCallSql(connection.driver,definition,current) :
                 sqlServer ? navidog::sqlServerRoutineCallSql(definition,current) :
+                postgres ? navidog::postgresRoutineCallSql(definition,current) :
                 navidog::jdbcRoutineCall(connection.driver,definition,current).sql);
             if (!token) status->clear();
             run->setEnabled(!token);
@@ -779,9 +786,10 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             page->deleteLater();
         }
         results->hide();
-        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql,sqlServer] {
+        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql,sqlServer,postgres] {
             if (mysql) return navidog::executeMySqlRoutine(connection,definition,parameters,cancel);
             if (sqlServer) return navidog::executeSqlServerRoutine(connection,definition,parameters,cancel);
+            if (postgres) return navidog::executePostgresRoutine(connection,definition,parameters,cancel);
             return navidog::executeJdbcRoutine(connection,definition,parameters,cancel);
         },[&](std::optional<navidog::QueryResult> result,const QString& error) {
             const bool cancelled=token && token->load();
@@ -914,7 +922,7 @@ void MainWindow::callSource(SourcePane* pane) {
         return;
     }
     if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SQLServer ||
-        navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
+        pane->profile.driver==navidog::DatabaseKind::PostgreSQL || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
         if (auto target = databaseToolProfile(pane->profileId,node)) {
             if (target->readOnly || target->http.enabled) {
                 showError("无法调用例程","例程调用需要可写的数据库连接。");

@@ -699,7 +699,8 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer;
+    const bool toolsInResult = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
+        driver_ == navidog::DatabaseKind::PostgreSQL;
     for (const auto& [available, task, icon] : dataTools) {
         const auto writes = navidog::tableActionWrites(task);
         if (!actions.contains(available) || !navidog::supportsTableAction(p.driver, task) ||
@@ -1244,7 +1245,8 @@ void DataPane::updateSortIndicator() {
 }
 
 void DataPane::exportData() {
-    const bool hasAuthoritativeCache = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer;
+    const bool hasAuthoritativeCache = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
+        driver_ == navidog::DatabaseKind::PostgreSQL;
     auto result = hasAuthoritativeCache ? page.result : cachedRows();
     if (hasAuthoritativeCache)
         result.truncated |= page.hasMore || page.request.offset > 0 || !history_.isEmpty();
@@ -1255,7 +1257,7 @@ void DataPane::exportData() {
     try {
         const auto path = navidog::ui::exportCachedResult(
             this, result, exportContext_, "表数据-" + node.object, driver_, node.object,
-            driver_ == navidog::DatabaseKind::SQLServer && node.kind == "table" ? &page.schema : nullptr);
+            (driver_ == navidog::DatabaseKind::SQLServer || driver_ == navidog::DatabaseKind::PostgreSQL) && node.kind == "table" ? &page.schema : nullptr);
         if (!path.isEmpty())
             emit statusChanged("已提交导出任务：" + path);
     } catch (const std::exception &error) {

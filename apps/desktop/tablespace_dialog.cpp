@@ -89,6 +89,8 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         return "缩小文件时，Oracle 会检查新大小是否覆盖已分配的区。";
     if (action == Action::SetAutoExtendSize)
         return "步长按 4 MiB 调整。填 0 使用服务器默认步长。";
+    if (action == Action::MoveIndex && family == Family::PostgreSql)
+        return "迁移期间 PostgreSQL 会锁定索引。提交前将复核索引身份和目标表空间。";
     if (action == Action::MoveIndex && family == Family::Dameng)
         return "达梦会在所选表空间替换索引。重建期间，相关表的写入可能需要等待。";
     if (action == Action::MoveIndex && family == Family::YashanDb)

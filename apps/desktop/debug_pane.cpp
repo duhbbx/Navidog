@@ -1,3 +1,4 @@
+#include "navidog/postgres_routine.hpp"
 #include "navidog/jdbc_routine_call.hpp"
 #include "debug_pane.hpp"
 #include "components.hpp"
@@ -681,10 +682,12 @@ void DebugPane::start() {
     const bool yashan = capabilities_.backend == navidog::DebugBackend::YashanDb;
     const bool jdbc = dameng || yashan;
     if (!capabilities_.context) mode->removeItem(1);
+    const bool postgres = profile_.driver == navidog::DatabaseKind::PostgreSQL &&
+        definition_.creationContext.contains("pgCallOverloaded");
     for (int index = 0; index < definition_.parameters.size(); ++index) {
         const auto& p = definition_.parameters[index];
         if (p.name != "RETURN") {
-            const bool input = jdbc ? navidog::jdbcRoutineInput(p) : !oracle || navidog::oracleRoutineInput(p);
+            const bool input = (jdbc || postgres) ? navidog::jdbcRoutineInput(p) : !oracle || navidog::oracleRoutineInput(p);
             auto *value = new QStandardItem(input
                 ? ((oracle || jdbc) && p.tableProperties.value("defaulted").toBool() ? QString("DEFAULT") : QString("NULL"))
                 : QString("调用后返回"));
@@ -699,6 +702,19 @@ void DebugPane::start() {
     invocation->setHighlightDialect(navidog::compilerDialectFor(profile_.driver)
         .value_or(navidog::sql::compiler::Dialect::PostgreSQL));
     invocation->setObjectName("debugInvocation");
+    const auto postgresInvocation = [this, params] {
+        using Mode = navidog::JdbcRoutineArgumentMode;
+        QHash<int,navidog::JdbcRoutineArgument> args;
+        for (int row = 0; row < params->rowCount(); ++row) {
+            const auto* value = params->item(row,2);
+            if (!value->isEditable()) continue;
+            const auto text = value->text();
+            const auto marker = text.trimmed().toUpper();
+            args.insert(value->data(Qt::UserRole).toInt(),{
+                marker == "NULL" ? Mode::Null : marker == "DEFAULT" ? Mode::Default : Mode::Value, text});
+        }
+        return navidog::postgresRoutineCallSql(definition_,args);
+    };
     QString templateSql;
     try {
         if (profile_.driver == navidog::DatabaseKind::OpenGauss ||
@@ -723,7 +739,8 @@ void DebugPane::start() {
             }
             templateSql = jdbc ? navidog::jdbcDebugCallSql(profile_.driver, definition_, inputs)
                                   : navidog::oracleRoutineCallSql(profile_, definition_, inputs);
-        } else
+        } else if (postgres) templateSql = postgresInvocation();
+        else
             templateSql = navidog::sourceCallSql(profile_, definition_);
     } catch (...) {
         templateSql = profile_.driver == navidog::DatabaseKind::OpenGauss ||
@@ -743,6 +760,17 @@ void DebugPane::start() {
             [=, this](QStandardItem *item) {
                 if (item->column() != 2)
                     return;
+                if (postgres) {
+                    try {
+                        invocation->setPlainText(postgresInvocation());
+                        invocationError->hide();
+                    } catch (const std::exception& error) {
+                        invocation->clear();
+                        invocationError->setText(QString::fromUtf8(error.what()));
+                        invocationError->show();
+                    }
+                    return;
+                }
                 if (oracle || jdbc) {
                     QHash<int, QString> inputs;
                     for (int row = 0; row < params->rowCount(); ++row) {

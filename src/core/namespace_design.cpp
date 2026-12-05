@@ -221,6 +221,10 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         return "DROP KEYSPACE " + quoteIdentifier(name, profile.driver) + ";";
     }
     identifier(name,profile.driver);
+    if (profile.driver == DatabaseKind::PostgreSQL && kind == NamespaceKind::Database) {
+        require(name != "template0" && name != "template1", "内置模板数据库不能通过此入口删除。");
+        return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
+    }
     if (profile.driver == DatabaseKind::SQLServer) {
         CatalogNode node;
         node.database = kind==NamespaceKind::Database ? name : profile.database;
@@ -312,6 +316,8 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             return db->dropDb2Schema(name, cancel);
         }
         if (isCqlFamily(profile.driver)) administration.database.clear();
+        if (profile.driver == DatabaseKind::PostgreSQL && kind == NamespaceKind::Database)
+            administration.advanced.initialSql.clear();
         if (profile.driver == DatabaseKind::DuckDb || profile.driver == DatabaseKind::OceanBase ||
             profile.driver == DatabaseKind::PolarDbMySql || profile.driver == DatabaseKind::PolarDbX ||
             profile.driver == DatabaseKind::PolarDbXStandard || profile.driver == DatabaseKind::GreatSql ||

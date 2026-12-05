@@ -145,7 +145,7 @@ QString chooseExportFile(QWidget *parent, const QString &title, const ExportCont
 
 QString exportCachedResult(QWidget *parent, const QueryResult &result,
                            const ExportContext &context, const QString &purpose,
-                           DatabaseKind kind, QString tableName, const TableDefinition *sqlServerTable) {
+                           DatabaseKind kind, QString tableName, const TableDefinition *tableDefinition) {
   QString filter = "CSV (*.csv)";
   const auto path = chooseExportFile(parent, "导出当前缓存结果", context, purpose,
                                      "CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)", &filter);
@@ -158,9 +158,9 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
   bool identityInsert = false;
   QueryResult exported = result;
   if (format == ResultExportFormat::Sql) {
-    if (sqlServerTable) {
-      schema = sqlServerTable->node.schema;
-      auto complete = projectSqlServerTableInsert(result, *sqlServerTable);
+    if (tableDefinition) {
+      schema = tableDefinition->node.schema;
+      auto complete = projectTableInsert(result, *tableDefinition, kind);
       exported = std::move(complete.result);
       identityInsert = complete.identityInsert;
     }

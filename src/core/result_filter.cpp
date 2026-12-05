@@ -20,7 +20,7 @@ constexpr auto cacheSchema = "result";
 
 enum class CachedType { RowId, Number, Text, LobText, Boolean, Opaque };
 
-CachedType cachedType(const QString& spelling, bool mysql, bool sqlServer) {
+CachedType cachedType(const QString& spelling, bool mysql, bool sqlServer, bool postgres) {
     const auto type = spelling.trimmed().toUpper();
     auto base = type.section('(', 0, 0).trimmed();
     if (mysql && base.endsWith(" UNSIGNED")) base.chop(9);
@@ -30,12 +30,14 @@ CachedType cachedType(const QString& spelling, bool mysql, bool sqlServer) {
     if (numericTypes.contains(base) || (mysql && base == "YEAR") ||
         (sqlServer && (base == "MONEY" || base == "SMALLMONEY")))
         return CachedType::Number;
-    if (type == "BOOLEAN" || (!mysql && base == "BIT")) return CachedType::Boolean;
+    if (type == "BOOLEAN" || (!mysql && !postgres && base == "BIT")) return CachedType::Boolean;
     if (type == "CLOB" || type == "NCLOB" || type == "TEXT") return CachedType::LobText;
     if (type == "BLOB" || type == "IMAGE" || base == "BINARY" || base == "VARBINARY" ||
         type.startsWith("RAW") || type == "LONG RAW" || type == "BFILE" ||
         type.startsWith("ORACLE TYPE") || type == "VECTOR" || type == "REF CURSOR" ||
         (sqlServer && QSet<QString>{"GEOMETRY","GEOGRAPHY","HIERARCHYID","ROWVERSION","TIMESTAMP","SQL_VARIANT"}.contains(base)) ||
+        (postgres && (type.endsWith("[]") || type.startsWith("OID ") ||
+                      QStringList{"BYTEA","JSON","JSONB","XML","MONEY","INTERVAL"}.contains(base))) ||
         (mysql && (base == "BIT" || base.endsWith("BLOB") || base == "GEOMETRY" || base.startsWith("TYPE "))))
         return CachedType::Opaque;
     return CachedType::Text;
@@ -78,9 +80,10 @@ public:
                 row.emplace_back(*number);
             } else if (type == CachedType::Boolean) {
                 const auto normalized = text.toUpper();
-                if (normalized != "TRUE" && normalized != "FALSE" && normalized != "1" && normalized != "0")
+                if (normalized != "TRUE" && normalized != "FALSE" && normalized != "1" && normalized != "0" &&
+                    normalized != "T" && normalized != "F")
                     throw Local::RelationScanError{Compiler::DiagnosticCode::InvalidQueryShape, "缓存中出现未知的 BOOLEAN 表示"};
-                row.emplace_back(normalized == "TRUE" || normalized == "1");
+                row.emplace_back(normalized == "TRUE" || normalized == "1" || normalized == "T");
             } else if (type == CachedType::Text && emptyStringIsNull_ && text.isEmpty()) {
                 // Oracle treats a zero-length character string as NULL.
                 row.emplace_back(std::monostate{});
@@ -151,7 +154,7 @@ QString localPredicate(const QString& expression, const QHash<QString,QString>& 
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return isMySqlFamily(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isMySqlFamily(driver) || driver == DatabaseKind::PostgreSQL || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -161,6 +164,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     if (result.rows.size() > 50000) fail("离线 WHERE 最多筛选 50,000 个缓存行");
     const bool mysql = isMySqlFamily(driver);
     const bool sqlServer = driver == DatabaseKind::SQLServer;
+    const bool postgres = driver == DatabaseKind::PostgreSQL;
     const auto expression = dataWhereExpression(driver, where);
     const auto dialectType = [](Compiler::Dialect dialect, const char* type) {
         const auto parsed = Compiler::catalogTypeFromText(dialect, type);
@@ -182,7 +186,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     QSet<QString> aliases;
     QHash<QString,QString> identifiers;
     for (int i = 0; i < result.columns.size(); ++i) {
-        const auto type = cachedType(result.columnTypes.value(i), mysql, sqlServer);
+        const auto type = cachedType(result.columnTypes.value(i), mysql, sqlServer, postgres);
         auto name = result.columns.at(i);
         if (aliases.contains(name) || name.isEmpty()) {
             name = "COLUMN_" + QString::number(i + 1);
@@ -202,7 +206,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     catalog.tables.push_back(std::move(table));
     const auto quote = [](const QString& name) { return quoteIdentifier(name, DatabaseKind::PostgreSQL); };
     const auto statement = "SELECT " + quote(rowId) + " FROM " + quote(relation) + " WHERE (" +
-        localPredicate(expression, identifiers, mysql, sqlServer) + ')';
+        (postgres ? expression : localPredicate(expression, identifiers, mysql, sqlServer)) + ')';
     const auto query = Compiler::compile(localDialect, statement.toStdString(), {}, &catalog,
         {cacheDatabase, cacheSchema, localDialect});
     if (!query->ok())
@@ -212,7 +216,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     limits.maxTimeMs = 1500;
     limits.shouldStop = [&] { return cancel->load(); };
     limits.binaryTextComparison = true;
-    CachedRelation provider(result, types, !mysql && !sqlServer);
+    CachedRelation provider(result, types, !mysql && !sqlServer && !postgres);
     const auto filtered = Local::interpretWithRelations(query->model, provider, limits);
     if (!filtered.ok()) fail(QString::fromStdString(filtered.diagnostics.front().message));
     QVector<int> rows;

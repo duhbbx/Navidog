@@ -1,4 +1,5 @@
 #pragma once
+#include <QMap>
 #include "estimated_plan.hpp"
 #include "database_types.hpp"
 #include "connection_options.hpp"
@@ -120,6 +121,8 @@ struct QueryResult {
     QStringList columns;
     // Aligned with columns; empty entries mean the driver has no declared type.
     QStringList columnTypes;
+    QVector<quint32> columnTableOids;
+    QMap<QString,QString> postgresOutputSettings;
     QVector<QVector<QVariant>> rows;
     QString error;
     QByteArray redisNextCursor;

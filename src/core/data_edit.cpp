@@ -1227,7 +1227,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" || primaryKeyColumns(schema).isEmpty())fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
-        if (p.driver == K::SQLServer) {
+        const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
+        const bool postgresCached = p.driver == K::PostgreSQL && !queryEditIdentity.isEmpty();
+        if (p.driver == K::SQLServer || postgresCached) {
             if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
             connection.advanced.initialSql.clear();
         }
@@ -1295,7 +1297,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (!restriction.isEmpty())
                 fail(restriction);
         }
-        const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
+        if (postgresCached) {
+            check(*db, "SET LOCAL lock_timeout = '5s'", {}, cancel);
+            check(*db, "LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE", {}, cancel);
+        }
         if (supportsCachedQueryEditing(p.driver) && !queryEditIdentity.isEmpty() &&
             queryEditTableIdentity(*db, schema.node, cancel, p.driver) != queryEditIdentity)
             fail("结果来源表已改变，请重新运行查询再编辑");
@@ -1310,7 +1315,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             fail("表结构已改变，请重新加载后编辑");
         const auto cols=names(schema,p.driver);qint64 bytes=0;
         int writes = 0;
-        const bool versioned = usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver);
+        const bool versioned = usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver) && !postgresCached;
         for(auto change:changes) {
             if(change.state==DataRowState::Clean)continue;
             if(change.values.size()!=schema.columns.size())fail("待提交行不完整");

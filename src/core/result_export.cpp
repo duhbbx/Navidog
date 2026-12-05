@@ -54,6 +54,34 @@ QString mysqlInsertValue(const QVariant& value, const QString& spelling, Databas
     return literal(value, kind);
 }
 
+QString postgresInsertValue(const QVariant& value, const QString& spelling) {
+    constexpr auto kind = DatabaseKind::PostgreSQL;
+    if (!value.isValid() || value.isNull()) return "NULL";
+    const auto type = spelling.trimmed().toLower().section('(', 0, 0).trimmed();
+    static const QSet<QString> numeric{"smallint","integer","bigint","numeric","decimal","real","double precision","oid"};
+    static const QRegularExpression digits(R"(\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z)");
+    if (numeric.contains(type)) {
+        const auto number = value.toString();
+        if (digits.match(number).hasMatch()) {
+            if (type == "real" || type == "double precision")
+                return literal(number, kind) + "::" + type;
+            return number;
+        }
+        if ((type == "real" || type == "double precision" || type == "numeric") &&
+            QStringList{"NaN","Infinity","-Infinity"}.contains(number))
+            return literal(number, kind) + "::" + type;
+        fail("PostgreSQL 数字缓存格式无法生成精确 SQL。");
+    }
+    if (type == "boolean") {
+        const auto boolean = value.toString().toLower();
+        if (boolean == "t" || boolean == "true" || boolean == "1") return "TRUE";
+        if (boolean == "f" || boolean == "false" || boolean == "0") return "FALSE";
+        fail("PostgreSQL boolean 缓存格式无效。");
+    }
+    if (type == "money") fail("money 缓存受来源地区格式影响，请在查询中转为 numeric 后导出。");
+    return literal(value, kind);
+}
+
 QString sqlServerInsertValue(const QVariant& value, const QString& spelling) {
     constexpr auto kind = DatabaseKind::SQLServer;
     const auto type = spelling.trimmed().section('(', 0, 0).trimmed().toUpper();
@@ -212,7 +240,7 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
 
 void writeResult(QIODevice& target, const QueryResult& result, ResultExportFormat format,
                  DatabaseKind kind, const QString& tableName, const TaskContext& context,
-                 const QString& schema = {}, bool header = true) {
+                 const QString& schema = {}, bool header = true, bool postgresIdentity = false) {
     if (result.columns.isEmpty()) fail("结果没有可导出的列");
     const auto check = [&] { if (context.cancel->load()) fail("导出已停止"); };
     const auto write = [&](const QByteArray& bytes) {
@@ -224,6 +252,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         return '"' + value + '"';
     };
     QString prefix;
+    bool postgresSettings = false;
     if (format == ResultExportFormat::Json) {
         write("{\"columns\":" + QJsonDocument(QJsonArray::fromStringList(result.columns)).toJson(QJsonDocument::Compact)
               + ",\n\"rows\":[");
@@ -233,13 +262,13 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
-        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer) && result.cellTruncated)
+        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind == DatabaseKind::PostgreSQL) && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
-            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer) {
-                const auto folded = name.toCaseFolded();
+            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind == DatabaseKind::PostgreSQL) {
+                const auto folded = kind == DatabaseKind::PostgreSQL ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -254,7 +283,17 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                 write("-- WARNING: result/cells are truncated; this is not a full data backup.\n");
         }
         const auto table = (schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
-        prefix = "INSERT INTO " + table + " (" + columns.join(", ") + ") VALUES (";
+        prefix = "INSERT INTO " + table + " (" + columns.join(", ") + ")" +
+            (postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
+        if (header && kind == DatabaseKind::PostgreSQL && !result.postgresOutputSettings.isEmpty()) {
+            postgresSettings = true;
+            write("BEGIN;\n");
+            for (const auto* key : {"DateStyle", "IntervalStyle", "TimeZone"}) {
+                const auto setting = result.postgresOutputSettings.value(QString::fromLatin1(key));
+                if (!setting.isEmpty())
+                    write((QString("SET LOCAL ") + QString::fromLatin1(key) + " TO " + literal(setting, kind) + ";\n").toUtf8());
+            }
+        }
     }
     qint64 done = 0;
     if (context.report) context.report({done, result.rows.size(), TaskUnit::Rows, "正在写入文件"});
@@ -287,6 +326,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << mysqlInsertValue(value, result.columnTypes.value(column), kind);
                 else if (kind == DatabaseKind::SQLServer)
                     fields << sqlServerInsertValue(value, result.columnTypes.value(column));
+                else if (kind == DatabaseKind::PostgreSQL)
+                    fields << postgresInsertValue(value, result.columnTypes.value(column));
                 else
                     fields << literal(value, kind);
             }
@@ -297,6 +338,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         if (context.report && (done % 64 == 0 || done == result.rows.size()))
             context.report({done, result.rows.size(), TaskUnit::Rows, "正在写入文件"});
     }
+    if (postgresSettings) write("COMMIT;\n");
     if (format == ResultExportFormat::Json) {
         write(QByteArray("],\n\"truncated\":") + (result.truncated ? "true" : "false")
               + ",\n\"cellTruncated\":" + (result.cellTruncated ? "true" : "false") + "}\n");
@@ -323,8 +365,9 @@ QByteArray exportInsertRows(const QueryResult& result, DatabaseKind kind, const 
     return bytes;
 }
 
-SqlServerTableInsert projectSqlServerTableInsert(const QueryResult& original, const TableDefinition& table) {
-    SqlServerTableInsert output;
+TableInsertProjection projectTableInsert(const QueryResult& original, const TableDefinition& table, DatabaseKind kind) {
+    TableInsertProjection output;
+    output.result.postgresOutputSettings = original.postgresOutputSettings;
     output.result.truncated = original.truncated;
     output.result.cellTruncated = original.cellTruncated;
     QVector<int> projected;
@@ -336,8 +379,9 @@ SqlServerTableInsert projectSqlServerTableInsert(const QueryResult& original, co
         if (!c->autoIncrement && !c->protectedReason.isEmpty()) continue;
         projected << i;
         output.result.columns << name;
-        output.result.columnTypes << c->type;
-        output.identityInsert |= c->autoIncrement;
+        output.result.columnTypes << (kind == DatabaseKind::PostgreSQL ? original.columnTypes.value(i) : c->type);
+        output.identityInsert |= c->autoIncrement &&
+            (kind == DatabaseKind::SQLServer || c->generation == "ALWAYS");
     }
     if (projected.isEmpty()) fail("结果没有可写入的字段。");
     output.result.rows.reserve(original.rows.size());
@@ -357,9 +401,9 @@ TaskResult exportResultFile(const QString& path, const QueryResult& result, Resu
                             const QString& schema, bool identityInsert) {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
-    if (identityInsert) {
-        if (kind != DatabaseKind::SQLServer || format != ResultExportFormat::Sql || tableName.trimmed().isEmpty())
-            fail("标识列导出需要 SQL Server 的目标表。");
+    if (identityInsert && kind == DatabaseKind::SQLServer) {
+        if (format != ResultExportFormat::Sql || tableName.trimmed().isEmpty())
+            fail("标识列导出需要有效的目标表。");
         const auto qualified = (schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') +
                                quoteIdentifier(tableName, kind);
         const auto writeSetting = [&](const QString& value) {
@@ -369,7 +413,10 @@ TaskResult exportResultFile(const QString& path, const QueryResult& result, Resu
         writeSetting("ON");
         writeResult(file, result, format, kind, tableName, context, schema);
         writeSetting("OFF");
-    } else writeResult(file, result, format, kind, tableName, context, schema);
+    } else {
+        const bool postgresIdentity = identityInsert && kind == DatabaseKind::PostgreSQL;
+        writeResult(file, result, format, kind, tableName, context, schema, true, postgresIdentity);
+    }
     if (context.cancel->load()) fail("导出已停止");
     if (!file.commit()) fail(file.errorString());
     TaskResult outcome;

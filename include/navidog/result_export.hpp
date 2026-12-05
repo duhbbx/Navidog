@@ -2,11 +2,11 @@
 #include "background_tasks.hpp"
 namespace navidog {
 struct TableDefinition;
-struct SqlServerTableInsert {
+struct TableInsertProjection {
     QueryResult result;
     bool identityInsert = false;
 };
-SqlServerTableInsert projectSqlServerTableInsert(const QueryResult&, const TableDefinition&);
+TableInsertProjection projectTableInsert(const QueryResult&, const TableDefinition&, DatabaseKind);
 enum class ResultExportFormat { Csv, Json, Sql };
 QByteArray exportResult(const QueryResult&,ResultExportFormat,DatabaseKind,const QString& tableName={});
 QByteArray exportInsertRows(const QueryResult&, DatabaseKind, const QString& schema, const QString& tableName,

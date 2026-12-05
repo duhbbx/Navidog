@@ -2,6 +2,7 @@
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/sqlserver_dependency_drop.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
+#include "navidog/postgres_routine.hpp"
 #include "navidog/dameng_schema_export.hpp"
 #include "navidog/jdbc_routine_call.hpp"
 #include "navidog/mysql_accounts.hpp"
@@ -202,6 +203,51 @@ public:
     }
     QStringList tables() override { return {}; }
     QString serverVersion() override { return version; }
+};
+
+class PostgresOperationsCatalog final : public Database {
+public:
+    QStringList statements;
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "16.4"; }
+    QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& cancel) override {
+        return executeBound(sql,{},limits,cancel);
+    }
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+        statements << sql;
+        if (sql.startsWith("SELECT d.oid::text,n.oid::text,c.oid::text") &&
+            args==QVector<QVariant>{"sample","public","items"})
+            return mockRows({{"42","2200","86","110","87"}});
+        if (sql.startsWith("SELECT pg_catalog.current_database(), n.nspname, c.relname") &&
+            args==QVector<QVariant>{"public.items"})
+            return mockRows({{"sample","public","items"}});
+        if (sql.startsWith("SELECT a.attname,format_type"))
+            return mockRows({{"id","bigint","1",QVariant{},1,"",""},
+                             {"Amount","numeric(38,3)","0",QVariant{},0,"",""}});
+        if (sql.startsWith("SELECT pg_catalog.current_database(),n.nspname,p.proname,p.prokind") &&
+            args==QVector<QVariant>{"67"})
+            return mockRows({{"sample","public","overloaded","p","plpgsql",1,"f","BEGIN END"}});
+        if (sql.startsWith("SELECT a.ordinality") && args==QVector<QVariant>{"67"})
+            return mockRows({{1,"input","i","integer","pg_catalog","int4","f","b",2},
+                             {2,"answer","b","text","pg_catalog","text","f","b",2}});
+        if (sql.startsWith("SELECT pg_catalog.current_database(),p.oid::text,l.lanname,v.proname"))
+            return mockRows({{"sample",args.size()==3?"78":"67","plpgsql","plpgsql_validator","pg_catalog"}});
+        if (sql == "SET check_function_bodies = on" ||
+            (sql == "SELECT pg_catalog.plpgsql_validator($1::oid)" &&
+                (args == QVector<QVariant>{"67"} || args == QVector<QVariant>{"78"}))) return {};
+        if (sql.startsWith("SELECT spcname,oid::text,pg_get_userbyid") && args==QVector<QVariant>{"fast"})
+            return mockRows({{"fast","981","owner","/pgdata/fast",QVariant{},"space"}});
+        if (sql.startsWith("SELECT pg_catalog.pg_tablespace_size") && args==QVector<QVariant>{"981"})
+            return mockRows({{"8192","sample","8192"}});
+        if (sql.startsWith("SELECT pg_catalog.pg_relation_filepath") && args==QVector<QVariant>{"981"})
+            return mockRows({{"pg_tblspc/981/PG_16/42/86","8192","public.items","86"}});
+        if (sql.startsWith("SELECT pg_catalog.current_database(),s.nspname,i.relname") &&
+            args==QVector<QVariant>{"public","items","by_id"})
+            return mockRows({{"sample","public","by_id","55","pg_default","CREATE INDEX by_id ON public.items(id)","86"}});
+        if (sql.startsWith("SELECT spcname FROM pg_catalog.pg_tablespace"))
+            return mockRows({{"fast"},{"pg_default"}});
+        throw std::runtime_error(("Unexpected disconnected PostgreSQL statement: " + sql).toStdString());
+    }
 };
 
 class SqlServerCatalog final : public Database {
@@ -421,6 +467,99 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void postgresResultCacheUsesServerProvenanceAndRetainsNativeTypes() {
+        PostgresOperationsCatalog fixture;
+        ConnectionProfile p;
+        p.driver=DatabaseKind::PostgreSQL;
+        p.database="sample";
+        QueryResult r;
+        r.columns={"id","Amount"};
+        r.columnTypes={"bigint","numeric(38,3)"};
+        r.columnTableOids={86,86};
+        r.rows={{"9223372036854775807","123456789123456789123456789.321"}};
+        auto source=queryDataSource(fixture,p,"SELECT * FROM public.items",cancellation(),&r);
+        QVERIFY(source);
+        QVERIFY(source->editableSnapshot);
+        QCOMPARE(source->editableSnapshot->table.node.tableProperties.value("queryEditIdentity").toString(),
+            QString("42/2200/86/110/87"));
+        r.columnTableOids[1]=87;
+        source=queryDataSource(fixture,p,"SELECT * FROM public.items",cancellation(),&r);
+        QVERIFY(source);
+        QVERIFY(!source->editableSnapshot);
+        r.columns << "active" << "label" << "bytes";
+        r.columnTypes << "boolean" << "text" << "bytea";
+        r.rows[0] << "t" << QStringLiteral("") << QByteArray::fromHex("00ffff");
+        r.postgresOutputSettings={{"DateStyle","ISO, MDY"},{"IntervalStyle","iso_8601"},{"TimeZone","UTC"}};
+        QCOMPARE(filterCachedResult(r,p.driver,R"sql("Amount" > 123456789123456789123456789.320 AND active AND label = '')sql",
+            cancellation()),(QVector<int>{0}));
+        const auto sql=exportResult(r,ResultExportFormat::Sql,p.driver,"target");
+        QVERIFY(sql.contains("SET LOCAL DateStyle TO E'ISO, MDY';"));
+        QVERIFY(sql.contains("VALUES (9223372036854775807, 123456789123456789123456789.321, TRUE, E'', decode('00ffff','hex'));"));
+        QVERIFY(sql.endsWith("COMMIT;\n"));
+        r.cellTruncated=true;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, exportResult(r,ResultExportFormat::Sql,p.driver,"target"));
+    }
+    void postgresStorageAndCascadeUseNativeCommands() {
+        PostgresOperationsCatalog fixture;
+        ConnectionProfile p;
+        p.driver=DatabaseKind::PostgreSQL;
+        p.database="sample";
+        CatalogNode tablespace;
+        tablespace.kind="tablespace";
+        tablespace.object=tablespace.name="fast";
+        tablespace.key="981";
+        const auto cancel=cancellation();
+        const auto details=readTablespaceDetails(fixture,p,tablespace,cancel);
+        QVERIFY2(details.error.isEmpty(),qPrintable(details.error));
+        QVERIFY(details.properties.contains(qMakePair(QString("占用空间（字节）"),QString("8192"))));
+        QVERIFY(details.properties.contains(qMakePair(QString("主文件起始路径 1"),QString("pg_tblspc/981/PG_16/42/86"))));
+        CatalogNode index;
+        index.kind="index";
+        index.schema="public";
+        index.name="by_id";
+        index.object="items";
+        QVERIFY(nodeActions(index,true,p.driver).contains(NodeAction::ManageTablespace));
+        const auto placement=readIndexTablespaceSettings(fixture,p,index,cancel);
+        QVERIFY2(placement.error.isEmpty(),qPrintable(placement.error));
+        const auto segment=placement.settings.value("indexSegments").toList().value(0).toMap();
+        TablespaceRequest request;
+        request.action=TablespaceAction::MoveIndex;
+        request.name="fast";
+        request.indexOwner="public";
+        request.indexIdentity=segment.value("identity").toString();
+        request.expectedIndexTablespace=segment.value("space").toString();
+        QCOMPARE(tablespaceSql(p,index,request),QString(R"sql(ALTER INDEX "public"."by_id" SET TABLESPACE "fast")sql"));
+        QCOMPARE(dropNamespaceSql(p,NamespaceKind::Database,"sample",true),QString(R"sql(DROP DATABASE "sample";)sql"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, dropNamespaceSql(p,NamespaceKind::Database,"template1",true));
+    }
+    void postgresRoutineUsesQualifiedTypesForCallAndDebug() {
+        PostgresOperationsCatalog fixture;
+        ConnectionProfile p;
+        p.driver=DatabaseKind::PostgreSQL;
+        p.database="sample";
+        SourceDefinition procedure;
+        procedure.exists=true;
+        procedure.node.kind="procedure";
+        procedure.node.schema="public";
+        procedure.node.object="overloaded";
+        procedure.node.key="67";
+        const auto cancel=cancellation();
+        readPostgresRoutineCall(fixture,p,procedure,cancel);
+        QCOMPARE(procedure.parameters.size(),2);
+        QVERIFY(!procedure.creationContext.value("pgCallOverloaded").toBool());
+        QCOMPARE(procedure.parameters.at(1).detail,QString("INOUT text"));
+        using Mode=JdbcRoutineArgumentMode;
+        const auto statement=postgresRoutineCallSql(procedure,{{0,{Mode::Value,"2"}},{1,{Mode::Value,"O'Brien"}}});
+        QCOMPARE(statement,QString(R"sql(CALL "public"."overloaded"(E'2'::"pg_catalog"."int4", E'O''Brien'::"pg_catalog"."text");)sql"));
+        QCOMPARE(sourceCallSql(p,procedure),postgresRoutineCallSql(procedure));
+        validatePostgresRoutine(fixture,p,procedure.node,cancel);
+        auto trigger=procedure.node;
+        trigger.kind="trigger";
+        trigger.object="on_change";
+        trigger.key="items";
+        validatePostgresRoutine(fixture,p,trigger,cancel);
+        QCOMPARE(fixture.statements.count("SELECT pg_catalog.plpgsql_validator($1::oid)"),2);
+    }
     void sqlServerCachedResultPreservesValuesAndRecognizesNativeQuotedColumns() {
         QueryResult r;
         r.columns = {"Amount","Note] Text","When","Bytes","flag"};
@@ -444,7 +583,7 @@ private slots:
                          TableColumn{.name="When",.type="datetimeoffset"},
                          TableColumn{.name="Bytes",.type="timestamp",.protectedReason="rowversion"},
                          TableColumn{.name="flag",.type="bit"}};
-        const auto projected = projectSqlServerTableInsert(r,table);
+        const auto projected = projectTableInsert(r,table,driver);
         QVERIFY(projected.identityInsert);
         QVERIFY(!projected.result.columns.contains("Bytes"));
         QVERIFY(!exportResult(projected.result,ResultExportFormat::Sql,driver,"target").contains("0xff01"));

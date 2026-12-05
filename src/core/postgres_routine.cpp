@@ -1,0 +1,242 @@
+#include "navidog/postgres_routine.hpp"
+#include "navidog/database_tools.hpp"
+#include "navidog/source_design.hpp"
+#include <QRegularExpression>
+#include <algorithm>
+
+namespace navidog {
+namespace {
+constexpr auto engine = DatabaseKind::PostgreSQL;
+[[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
+
+QString ident(const QString& value) {
+    if (value.isEmpty() || value.toUtf8().size() > 63 || value.contains(QChar(0)))
+        fail("PostgreSQL 对象或参数名称无效。");
+    return quoteIdentifier(value, engine);
+}
+
+QString quoted(const QString& schema, const QString& object) { return ident(schema) + '.' + ident(object); }
+
+QueryResult read(Database& db, const QString& sql, const Cancellation& cancel,
+                 const QVector<QVariant>& arguments = {}, int maxRows = 2) {
+    if (cancel->load()) fail("操作已停止。");
+    const QueryLimits limits{maxRows, 2*1024*1024, 1048576};
+    const auto result = arguments.isEmpty() ? db.execute(sql, limits, cancel) : db.executeBound(sql, arguments, limits, cancel);
+    if (result.cancelled || cancel->load()) fail("操作已停止。");
+    if (!result.error.isEmpty()) fail(result.error);
+    if (result.truncated || result.cellTruncated) fail("例程目录超过完整读取上限。");
+    return result;
+}
+
+QString targetsDatabase(const ConnectionProfile& profile, const CatalogNode& node) {
+    return node.database.isEmpty() ? profile.database : node.database;
+}
+
+QString oidText(const QString& key) {
+    bool ok = false;
+    const auto id = key.toUInt(&ok);
+    if (!ok || id == 0) fail("请从目录重新选择带精确签名的例程。");
+    return QString::number(id);
+}
+
+QString valueSql(QVariant value) {
+    if (!value.isValid() || value.isNull()) return "NULL";
+    if (value.userType() == QMetaType::QByteArray)
+        return "pg_catalog.decode('" + QString::fromLatin1(value.toByteArray().toHex()) + "','hex')";
+    auto text = value.toString();
+    text.replace("\\","\\\\").replace("'","''");
+    return "E'" + text + "'";
+}
+
+struct Call {
+    QString boundSql, preview;
+    QVector<QVariant> values;
+};
+
+Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& arguments) {
+    const auto& node = definition.node;
+    const auto procedure = node.kind == "procedure";
+    if (!definition.exists || (!procedure && node.kind != "function") ||
+        isSystemCatalogNode(engine,node) || !definition.creationContext.contains("pgCallOverloaded"))
+        fail("请选择已读取完整 PostgreSQL 参数签名的用户例程。");
+    const auto target = quoted(node.schema,node.object);
+    const bool overloaded = definition.creationContext.value("pgCallOverloaded").toBool();
+    QStringList bound, preview;
+    Call result;
+    bool omitted = false, variadic = false;
+    qsizetype bytes = 0;
+    for (int index = 0; index < definition.parameters.size(); ++index) {
+        const auto& parameter = definition.parameters.at(index);
+        const auto mode = parameter.tableProperties.value("pgArgMode").toString();
+        if (mode == "t" || (mode == "o" && !procedure)) continue;
+        if (mode != "i" && mode != "o" && mode != "b" && mode != "v")
+            fail("服务器返回了未知的 PostgreSQL 参数模式。");
+        const auto argument = arguments.value(index);
+        if (mode != "o" && argument.mode == JdbcRoutineArgumentMode::Default) {
+            if (overloaded || mode == "v" || !parameter.tableProperties.value("defaulted").toBool())
+                fail("此参数需要明确的值。重载调用必须提供全部输入参数。");
+            omitted = true;
+            continue;
+        }
+        if (omitted || variadic) fail("只可省略末尾带默认值的参数。");
+        if (parameter.tableProperties.value("pgPseudoType").toBool())
+            fail("此例程的多态或专用参数需要通过原生 SQL 调用。");
+        const auto schema = parameter.tableProperties.value("pgArgTypeSchema").toString();
+        const auto name = parameter.tableProperties.value("pgArgTypeName").toString();
+        const auto cast = "::" + quoted(schema,name) +
+            (parameter.tableProperties.value("pgArgArray").toBool() ? "[]" : "");
+        const auto prefix = mode == "v" ? QString("VARIADIC ") : QString{};
+        variadic = mode == "v";
+        if (mode == "o") {
+            bound << "NULL" + cast;
+            preview << "NULL" + cast;
+            continue;
+        }
+        QVariant value;
+        if (argument.mode == JdbcRoutineArgumentMode::Value) {
+            const auto text = argument.text.isNull() ? QStringLiteral("") : argument.text;
+            const auto length = text.toUtf8().size();
+            bytes += length;
+            if (length > 1024*1024 || bytes > 4*1024*1024 || text.contains(QChar(0)))
+                fail("参数包含空字符或超过调用大小上限。");
+            if (schema == "pg_catalog" && name == "bytea" && !parameter.tableProperties.value("pgArgArray").toBool()) {
+                static const QRegularExpression hex(R"(\A(?:[0-9a-fA-F]{2})*\z)");
+                if (!hex.match(text).hasMatch()) fail("bytea 参数需要偶数位十六进制字符。");
+                value = text.isEmpty() ? QByteArray("") : QByteArray::fromHex(text.toLatin1());
+            } else value = text;
+        }
+        if (mode == "v" && !value.isValid()) {
+            bound << prefix + "NULL" + cast;
+            preview << prefix + "NULL" + cast;
+            continue;
+        }
+        result.values << value;
+        bound << prefix + '$' + QString::number(result.values.size()) + cast;
+        preview << prefix + valueSql(value) + cast;
+    }
+    const auto command = (procedure ? QString("CALL ") : QString("SELECT * FROM ")) + target + '(';
+    result.boundSql = command + bound.join(", ") + ")";
+    result.preview = command + preview.join(", ") + ");";
+    return result;
+}
+}
+
+void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, SourceDefinition& definition,
+                             const Cancellation& cancel) {
+    if (profile.driver != engine) return;
+    auto& node = definition.node;
+    const auto id = oidText(node.key);
+    const auto identity = read(db, "SELECT pg_catalog.current_database(),n.nspname,p.proname,p.prokind,"
+        "l.lanname,p.pronargdefaults,EXISTS(SELECT 1 FROM pg_catalog.pg_proc q WHERE q.pronamespace=p.pronamespace "
+        "AND q.proname=p.proname AND q.oid<>p.oid),p.prosrc "
+        "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+        "JOIN pg_catalog.pg_language l ON l.oid=p.prolang WHERE p.oid=$1::oid",
+        cancel, {id});
+    const auto row = identity.rows.value(0);
+    const QString kind = node.kind == "procedure" ? "p" : "f";
+    const auto database = targetsDatabase(profile,node);
+    if (identity.rows.size() != 1 || (!database.isEmpty() && row.value(0).toString() != database) ||
+        row.value(1).toString() != node.schema || row.value(2).toString() != node.object || row.value(3).toString() != kind)
+        fail("例程或参数签名已变化，请刷新目录。");
+    if (node.database.isEmpty()) node.database = row.value(0).toString();
+    const bool overloaded = QStringList{"t","true","1"}.contains(row.value(6).toString());
+    definition.creationContext["pgCallOverloaded"] = overloaded;
+    definition.creationContext["pgRoutineLanguage"] = row.value(4).toString();
+    definition.debugSql = row.value(7).toString();
+    const auto parameters = read(db, "SELECT a.ordinality,COALESCE(p.proargnames[a.ordinality::integer],''),"
+        "COALESCE(p.proargmodes[a.ordinality::integer],'i'),pg_catalog.format_type(t.oid,NULL),"
+        "CASE WHEN et.typarray=t.oid THEN en.nspname ELSE n.nspname END,"
+        "CASE WHEN et.typarray=t.oid THEN et.typname ELSE t.typname END,"
+        "COALESCE(et.typarray=t.oid,false),t.typtype,p.pronargs "
+        "FROM pg_catalog.pg_proc p CROSS JOIN LATERAL "
+        "pg_catalog.unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH ORDINALITY a(typ,ordinality) "
+        "JOIN pg_catalog.pg_type t ON t.oid=a.typ JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace "
+        "LEFT JOIN pg_catalog.pg_type et ON et.oid=t.typelem "
+        "LEFT JOIN pg_catalog.pg_namespace en ON en.oid=et.typnamespace "
+        "WHERE p.oid=$1::oid ORDER BY a.ordinality", cancel,{id},256);
+    int seenInputs = 0;
+    definition.parameters.clear();
+    const auto defaults = row.value(5).toInt();
+    for (const auto& field : parameters.rows) {
+        const auto mode = field.value(2).toString();
+        if (mode != "t" && mode != "o") ++seenInputs;
+        const bool hasDefault = !overloaded && mode == "i" && seenInputs > field.value(8).toInt() - defaults;
+        auto parameter = node;
+        parameter.kind = "parameter";
+        parameter.expandable = false;
+        parameter.name = field.value(1).toString();
+        if (parameter.name.isEmpty()) parameter.name = "$" + field.value(0).toString();
+        const auto label = mode == "t" || mode == "o" ? "OUT " : mode == "b" ? "INOUT " : "IN ";
+        parameter.detail = label + field.value(3).toString();
+        const auto isArray = QStringList{"t","true","1"}.contains(field.value(6).toString());
+        parameter.tableProperties = {{"pgArgMode",mode},{"pgArgTypeSchema",field.value(4)},
+            {"pgArgTypeName",field.value(5)},{"pgArgArray",isArray},{"pgPseudoType",field.value(7).toString()=="p"},
+            {"defaulted",hasDefault}};
+        definition.parameters << std::move(parameter);
+    }
+}
+
+QString postgresRoutineCallSql(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& args) {
+    return plan(definition,args).preview;
+}
+
+QueryResult executePostgresRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
+                                   const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
+    if (profile.driver != engine || profile.readOnly || profile.http.enabled)
+        fail("调用需要可写的 PostgreSQL 直连或 SSH 连接。");
+    const auto call = plan(definition,args);
+    auto target = scopeDatabase(profile,definition.node);
+    target.advanced.initialSql.clear();
+    const auto db = connectDatabase(target);
+    const auto current = readSourceDefinition(*db,target,definition.node,cancel);
+    if (current.sql != definition.sql || current.creationContext != definition.creationContext ||
+        current.parameters.size() != definition.parameters.size() ||
+        !std::equal(current.parameters.cbegin(),current.parameters.cend(),definition.parameters.cbegin(),
+            [](const auto& a, const auto& b) { return a.name == b.name && a.detail == b.detail &&
+                a.tableProperties == b.tableProperties; }))
+        fail("定义或参数已变化，请重新读取后调用。");
+    return db->executeBound(call.boundSql,call.values,{5000,15*1024*1024,1024*1024},cancel);
+}
+
+QString postgresRoutineValidationPreview(const ConnectionProfile& profile, const CatalogNode& node) {
+    if (profile.driver != engine || profile.readOnly || profile.http.enabled ||
+        isSystemCatalogNode(engine,node) || node.schema.isEmpty() || node.object.isEmpty())
+        fail("请选择可写的 PostgreSQL 用户例程。");
+    if (node.kind == "trigger") return "-- 验证触发器绑定的 PostgreSQL 触发函数 " + quoted(node.schema,node.object);
+    return "-- 验证 PostgreSQL 例程定义 " + quoted(node.schema,node.object) + "，OID " + oidText(node.key);
+}
+
+void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
+                             const Cancellation& cancel) {
+    postgresRoutineValidationPreview(profile,node);
+    const auto database = targetsDatabase(profile,node);
+    QueryResult result;
+    if (node.kind == "trigger") {
+        if (node.key.isEmpty()) fail("请重新选择有宿主表的触发器。");
+        result = read(db,"SELECT pg_catalog.current_database(),p.oid::text,l.lanname,v.proname,vn.nspname "
+            "FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid "
+            "JOIN pg_catalog.pg_language l ON l.oid=p.prolang JOIN pg_catalog.pg_proc v ON v.oid=l.lanvalidator "
+            "JOIN pg_catalog.pg_namespace vn ON vn.oid=v.pronamespace "
+            "WHERE n.nspname=$1 AND c.relname=$2 AND t.tgname=$3 AND NOT t.tgisinternal",
+            cancel,{node.schema,node.key,node.object});
+    } else {
+        result = read(db,"SELECT pg_catalog.current_database(),p.oid::text,l.lanname,v.proname,vn.nspname "
+            "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+            "JOIN pg_catalog.pg_language l ON l.oid=p.prolang JOIN pg_catalog.pg_proc v ON v.oid=l.lanvalidator "
+            "JOIN pg_catalog.pg_namespace vn ON vn.oid=v.pronamespace "
+            "WHERE p.oid=$1::oid AND n.nspname=$2 AND p.proname=$3 AND p.prokind=$4::\"char\"",
+            cancel,{oidText(node.key),node.schema,node.object,node.kind=="procedure"?"p":"f"});
+    }
+    const auto row = result.rows.value(0);
+    const auto language = row.value(2).toString();
+    const auto validator = row.value(3).toString();
+    if (result.rows.size() != 1 || (!database.isEmpty() && row.value(0).toString() != database) ||
+        row.value(4).toString() != "pg_catalog" ||
+        !((language=="plpgsql" && validator=="plpgsql_validator") ||
+          (language=="sql" && validator=="fmgr_sql_validator")))
+        fail("可验证 PostgreSQL 内置 SQL 和 PL/pgSQL 例程。请确认所选对象、权限及语言。");
+    read(db,"SET check_function_bodies = on",cancel);
+    read(db,"SELECT pg_catalog." + validator + "($1::oid)",cancel,{oidText(row.value(1).toString())});
+}
+}

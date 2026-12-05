@@ -1,6 +1,7 @@
 #include "navidog/node_actions.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/view_design.hpp"
+#include "navidog/postgres_materialized_view.hpp"
 #include "navidog/table_design.hpp"
 #include <QJsonArray>
 #include <QTemporaryDir>
@@ -574,6 +575,56 @@ private slots:
         }
         QVERIFY(db.statements.join('\n').contains("SYSCAT.VIEWS"));
         QVERIFY(db.statements.join('\n').contains("DBMS_METADATA.GET_DDL('VIEW'"));
+    }
+    void postgresMaterializedViewEditReplaysMetadataOrRollsBack() {
+        ViewCatalog fixture;
+        fixture.version="16.4";
+        auto node=viewNode("reporting","summary");
+        node.kind="materializedView";
+        node.database="sample";
+        node.key="25";
+        bool rebuilt=false, blockDrop=false, rolledBack=false;
+        fixture.answer=[&](const QString& sql) {
+            if (sql.startsWith("SELECT pg_catalog.current_database(),n.nspname,c.relname,c.oid"))
+                return rows({{"sample","reporting","summary",rebuilt?"26":"25",rebuilt?"SELECT 2 AS id;":"SELECT 1 AS id;",
+                              "reports","t","heap","fast","A report","f","8"}});
+            if (sql.startsWith("SELECT a.attname,pg_catalog.col_description")) return rows({{"id","Report ID","f"}});
+            if (sql.startsWith("SELECT opt.option_name")) return rows({{"fillfactor","85"}});
+            if (sql.startsWith("SELECT i.relname,pg_catalog.pg_get_indexdef"))
+                return rows({{"summary_idx","CREATE UNIQUE INDEX summary_idx ON reporting.summary USING btree (id)",
+                              "t","t","f","Unique ID","f","index storage"}});
+            if (sql.startsWith("SELECT a.grantee::text"))
+                return rows({{"8","reports","SELECT","f","8"},{"9","reader","SELECT","f","8"}});
+            if (sql.startsWith("DROP MATERIALIZED VIEW") && blockDrop)
+                throw std::runtime_error("Other objects depend on the materialized view");
+            if (sql.startsWith("CREATE MATERIALIZED VIEW")) rebuilt=true;
+            if (sql=="ROLLBACK") { rebuilt=false; rolledBack=true; }
+            return QueryResult{};
+        };
+        ConnectionProfile p;
+        p.driver=DatabaseKind::PostgreSQL;
+        p.database=node.database;
+        const auto cancel=cancellation();
+        const auto before=readSourceDefinition(fixture,p,node,cancel);
+        QVERIFY(before.sql.contains(R"sql(TABLESPACE "fast" AS)sql"));
+        QVERIFY(before.sql.contains(R"sql("fillfactor" = E'85')sql"));
+        const auto script=postgresMaterializedViewScript(before);
+        QVERIFY(script.contains(R"sql(COMMENT ON INDEX "reporting"."summary_idx")sql"));
+        QVERIFY(script.contains(R"sql(ALTER INDEX "reporting"."summary_idx" SET TABLESPACE "index storage")sql"));
+        QVERIFY(script.contains(R"sql(GRANT SELECT ON TABLE "reporting"."summary" TO "reader")sql"));
+        auto updated=before.sql;
+        updated.replace("SELECT 1","SELECT 2");
+        blockDrop=true;
+        const auto failure=replacePostgresMaterializedView(fixture,p,before,node,updated,cancel);
+        QVERIFY(failure.rolledBack);
+        QVERIFY(rolledBack);
+        QVERIFY(!rebuilt);
+        blockDrop=false;
+        const auto success=replacePostgresMaterializedView(fixture,p,before,node,updated,cancel);
+        QVERIFY2(success.applied,qPrintable(success.error));
+        QCOMPARE(success.definition.node.key,QString("26"));
+        QVERIFY(fixture.statements.contains(R"sql(ALTER INDEX "reporting"."summary_idx" SET TABLESPACE "index storage")sql"));
+        QCOMPARE(fixture.statements.last(),QString("COMMIT"));
     }
     void sqlServerIndexedDefinitionRetainsIndexPlacementAndNativeOptions() {
         auto node = viewNode("dbo", "indexed");

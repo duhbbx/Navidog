@@ -1,3 +1,5 @@
+#include "navidog/postgres_routine.hpp"
+#include "navidog/postgres_materialized_view.hpp"
 #include <QScopeGuard>
 #include "navidog/database_tools.hpp"
 #include "navidog/database_sql.hpp"
@@ -729,12 +731,13 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::OceanBaseOracle || driver == K::YashanDb) return kind == "table";
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
+    if (driver == K::PostgreSQL && kind == "database") return true;
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
-    if (driver == K::SQLServer && (routine(kind) || kind=="trigger")) return true;
+    if ((driver == K::SQLServer || driver == K::PostgreSQL) && (routine(kind) || kind=="trigger")) return true;
     if(driver==K::Oscar && kind=="trigger")return false;
     if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
     if((driver==K::SunDb || driver==K::Oscar || driver==K::XuguDb) && routine(kind))return true;
@@ -831,10 +834,10 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
-    if (profile.driver==K::SQLServer && change==Change::DropCascade) {
-        if (node.kind=="database") return dropNamespaceSql(profile,NamespaceKind::Database,node.database,true);
+    if ((profile.driver==K::SQLServer || profile.driver==K::PostgreSQL) && node.kind=="database" && change==Change::DropCascade)
+        return dropNamespaceSql(profile,NamespaceKind::Database,node.database,true);
+    if (profile.driver==K::SQLServer && change==Change::DropCascade)
         return sqlServerCascadePreview(profile,node);
-    }
     if(node.kind=="sequence") {
         if(change==Change::Rename)return renameSql(original,node,newName);
         if(change==Change::Drop || change==Change::DropCascade)return sequenceDropSql(profile,node,change==Change::DropCascade);
@@ -946,6 +949,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (change == Change::Compile) {
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
+        if (original.driver == K::PostgreSQL) return postgresRoutineValidationPreview(original,node);
         if (original.driver == K::SQLServer)
             return "EXEC sys.sp_recompile @objname=" + literal(
                 quoteIdentifier(node.schema,K::SQLServer) + "." + quoteIdentifier(node.object,K::SQLServer),K::SQLServer);
@@ -1421,6 +1425,10 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         const auto definition = readSourceDefinition(db, original, node, cancel);
         details.sql = isPackageObject(node.kind)?packageScript(db,original,node,cancel):definition.sql;
+        if (original.driver==K::PostgreSQL && node.kind=="materializedView") {
+            details.sql=postgresMaterializedViewScript(definition);
+            details.warning=definition.creationContext.value("readOnlyReason").toString();
+        }
         if (original.driver==K::SQLServer && node.kind=="view") {
             const auto scripts=definition.creationContext.value("sqlServerViewIndexes").toArray();
             if (!scripts.isEmpty()) {
@@ -1478,7 +1486,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
-        if (profile.driver==K::SQLServer && node.kind=="database" && change==Change::DropCascade) {
+        if ((profile.driver==K::SQLServer || profile.driver==K::PostgreSQL) && node.kind=="database" && change==Change::DropCascade) {
             const auto dropped=dropNamespace(profile,NamespaceKind::Database,node.database,cancel,true);
             result.error=dropped.error;
             result.applied=dropped.applied;
@@ -1516,7 +1524,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if (!node.database.isEmpty()) targetProfile.database = node.database;
             targetProfile.advanced.initialSql.clear();
         }
-        if (profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) {
+        if ((profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) ||
+            (profile.driver == K::PostgreSQL && change == Change::Compile)) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
@@ -1524,6 +1533,11 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if (profile.driver == K::SQLServer && change == Change::DropCascade) {
             executeSqlServerCascade(*db,targetProfile,node,cancel);
             result.applied=true;
+            return result;
+        }
+        if (profile.driver == K::PostgreSQL && change == Change::Compile) {
+            validatePostgresRoutine(*db,targetProfile,node,cancel);
+            result.applied = true;
             return result;
         }
         if (profile.driver == K::SQLServer && change == Change::Compile) {

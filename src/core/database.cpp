@@ -312,7 +312,17 @@ public:
                 }
                 fail(message.isEmpty()?"当前版本不支持 COPY 或此类结果":message);
             }
-            if (c.result.columns.isEmpty()) for (int i = 0; i < PQnfields(raw); ++i){c.result.columns << codec_.decode(PQfname(raw, i));c.result.columnTypes<<postgresResultType(PQftype(raw,i),PQfmod(raw,i));}
+            if (c.result.columns.isEmpty() && PQnfields(raw) > 0) {
+                for (int i = 0; i < PQnfields(raw); ++i) {
+                    c.result.columns << codec_.decode(PQfname(raw, i));
+                    c.result.columnTypes << postgresResultType(PQftype(raw, i), PQfmod(raw, i));
+                    c.result.columnTableOids << PQftable(raw, i);
+                }
+                for (const auto* key : {"DateStyle", "IntervalStyle", "TimeZone"}) {
+                    if (const auto* setting = PQparameterStatus(db_, key))
+                        c.result.postgresOutputSettings.insert(QString::fromLatin1(key), codec_.decode(setting));
+                }
+            }
             if (status == PGRES_COMMAND_OK) c.result.affectedRows = QString::fromUtf8(PQcmdTuples(raw)).toLongLong();
             if (status == PGRES_SINGLE_TUPLE && c.wantsRow()) {
                 QVector<QVariant> row;

@@ -200,10 +200,32 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return isMySqlFamily(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isMySqlFamily(driver) || driver == DatabaseKind::PostgreSQL || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver == DatabaseKind::PostgreSQL) {
+        if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
+            isSystemCatalogNode(driver,node)) return {};
+        const auto result = database.executeBound(
+            "SELECT d.oid::text,n.oid::text,c.oid::text,pg_catalog.pg_relation_filenode(c.oid)::text,c.reltype::text "
+            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
+            "WHERE d.datname=$1 AND n.nspname=$2 AND c.relname=$3 AND c.relkind='r' "
+            "AND c.relpersistence IN ('p','u') AND NOT EXISTS "
+            "(SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)",
+            {node.database,node.schema,node.object}, {2,8192,1024}, cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
+            result.rows.size()!=1 || result.rows.front().size()!=5) return {};
+        QStringList identity;
+        for (const auto& value : result.rows.front()) {
+            bool ok = false;
+            const auto id = value.toUInt(&ok);
+            if (!ok || id == 0) return {};
+            identity << QString::number(id);
+        }
+        return identity.join('/');
+    }
     if (driver == DatabaseKind::SQLServer) {
         if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
             isSystemCatalogNode(driver,node)) return {};
@@ -431,6 +453,12 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     }
     const auto identity = queryEditTableIdentity(db, node, cancel, profile.driver);
     if (identity.isEmpty()) return {};
+    if (profile.driver == DatabaseKind::PostgreSQL) {
+        const auto oid = identity.section('/', 2, 2).toUInt();
+        if (snapshot.columnTableOids.size() != snapshot.columns.size() || snapshot.columnTableOids.isEmpty() ||
+            std::any_of(snapshot.columnTableOids.cbegin(), snapshot.columnTableOids.cend(),
+                [oid](quint32 sourceOid) { return sourceOid != oid; })) return {};
+    }
     node.tableProperties["queryEditIdentity"] = identity;
     auto schema = readTableDefinition(db, profile, node, cancel, false);
     QStringList columns;
@@ -451,7 +479,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
     using K = DatabaseKind;
     const auto kind = profile.driver;
     const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 ||
-        (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind) && kind != K::SQLServer);
+        (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind) && kind != K::SQLServer && kind != K::PostgreSQL);
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && !isMySqlFamily(kind) &&
          kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
@@ -565,7 +593,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                                row.value(2).toString(), relation->filter};
         if (source.database.isEmpty() || source.schema.isEmpty() || source.object.isEmpty())
             return {};
-        if (kind==K::SQLServer && snapshot) {
+        if ((kind==K::SQLServer || kind==K::PostgreSQL) && snapshot) {
             try {
                 source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
             } catch (const std::exception&) {

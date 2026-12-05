@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QVersionNumber>
 
 namespace navidog {
@@ -410,6 +411,15 @@ QPair<QString, QString> oracleDefaultTablespace(Database& db, bool temporary, co
 QueryResult storageFiles(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                          const Cancellation& cancel) {
     const auto family = tablespaceFamily(profile.driver);
+    if (profile.driver == DatabaseKind::PostgreSQL) {
+        return read(db, "SELECT pg_catalog.pg_relation_filepath(c.oid),pg_catalog.pg_relation_size(c.oid),"
+            "pg_catalog.format('%I.%I',n.nspname,c.relname),c.oid::text "
+            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
+            "WHERE COALESCE(NULLIF(c.reltablespace,0),d.dattablespace)=$1::oid "
+            "AND c.relkind IN ('r','i','m','S','t') AND c.relpersistence IN ('p','u') "
+            "ORDER BY n.nspname,c.relname,c.oid", cancel, {node.key}, 250);
+    }
     if (family == Family::Oracle) {
         const QString view = node.detail == "TEMPORARY" ? "dba_temp_files" : "dba_data_files";
         const auto blockSize = node.tableProperties["blockSize"].toInt();
@@ -581,7 +591,8 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         (profile.driver != DatabaseKind::OceanBase ||
          supportsOceanBaseMySqlDefaultTablespace(profile.serverVersion)))
         return {Action::SetDatabaseDefault};
-    if ((family == Family::Oracle || family == Family::OceanBaseOracle || family == Family::Dameng || family == Family::YashanDb) &&
+    if ((family == Family::Oracle || family == Family::OceanBaseOracle || family == Family::Dameng ||
+         family == Family::YashanDb || profile.driver == DatabaseKind::PostgreSQL) &&
         node.kind == "index" && !node.schema.isEmpty() &&
         !node.object.isEmpty() && !node.name.isEmpty() && !protectedSchema(profile.driver, node.schema))
         return {Action::MoveIndex};
@@ -690,6 +701,13 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             request.name == request.expectedIndexTablespace)
             fail("请选择索引段和不同的目标表空间。");
         if (protectedSchema(profile.driver, request.indexOwner)) fail("此菜单只操作用户索引。");
+        if (profile.driver == DatabaseKind::PostgreSQL) {
+            if (request.indexStorageKind != IndexStorageKind::Index || !request.indexSegment.isEmpty() ||
+                request.expectedIndexTablespace.isEmpty() || request.name == "pg_global" || node.schema != request.indexOwner)
+                fail("请选择普通用户索引和有效的目标表空间。");
+            return "ALTER INDEX " + identifier(node.schema, profile) + '.' + identifier(node.name, profile) +
+                " SET TABLESPACE " + identifier(request.name, profile);
+        }
         if (family == Family::Dameng) {
             if (request.indexStorageKind != IndexStorageKind::Index || !request.indexSegment.isEmpty() ||
                 request.expectedIndexTablespace.isEmpty() || request.indexDefinition.isEmpty())
@@ -962,6 +980,21 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         if (family == Family::PostgreSql) {
             add("所有者", fields["owner"]);
             add("服务器目录", fields["location"]);
+            if (profile.driver == DatabaseKind::PostgreSQL) {
+                if (fields.value("location").toString().isEmpty())
+                    add("服务器目录", node.name == "pg_global" ? "PGDATA/global" : "PGDATA/base");
+                try {
+                    const auto usage = read(db, "SELECT pg_catalog.pg_tablespace_size($1::oid)::text,"
+                        "pg_catalog.current_database(),current_setting('block_size')", cancel, {node.key}, 1);
+                    const auto row = usage.rows.value(0);
+                    add("占用空间（字节）", row.value(0));
+                    add("文件所属数据库", row.value(1));
+                    add("数据库块大小（字节）", row.value(2));
+                } catch (const std::exception& error) {
+                    if (cancel->load()) throw;
+                    result.warning = "无法读取表空间总占用。\n" + QString::fromUtf8(error.what());
+                }
+            }
             add("存储参数", fields["options"]);
             add("注释", node.comment);
         } else if (family == Family::Oracle) {
@@ -1054,15 +1087,20 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
             files = storageFiles(db, profile, node, cancel);
         } catch (const std::exception& error) {
             if (cancel->load()) throw;
-            result.warning = "无法读取数据文件信息。\n" + QString::fromUtf8(error.what());
+            if (!result.warning.isEmpty()) result.warning += '\n';
+            result.warning += "无法读取数据文件信息。\n" + QString::fromUtf8(error.what());
         }
         int fileNumber = 0;
         QVariantList selectable;
         for (const auto& row : files.rows) {
             const auto suffix = QString::number(++fileNumber);
-            add("数据文件 " + suffix, row.value(0));
-            add("文件大小（字节） " + suffix, row.value(1));
-            add("自动扩展 " + suffix, row.value(2));
+            add((profile.driver == DatabaseKind::PostgreSQL ? QString("主文件起始路径 ") : QString("数据文件 ")) + suffix,
+                row.value(0));
+            add((profile.driver == DatabaseKind::PostgreSQL ? QString("主文件总大小（字节） ") : QString("文件大小（字节） ")) + suffix,
+                row.value(1));
+            if (profile.driver == DatabaseKind::PostgreSQL)
+                add("文件所属对象 " + suffix, row.value(2));
+            else add("自动扩展 " + suffix, row.value(2));
             if (row.size() >= 6) {
                 if (row.value(2).toString() == "YES") {
                     add("扩展步长（KiB） " + suffix, row.value(4));
@@ -1089,6 +1127,36 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
     CatalogObjectDetails result;
     try {
         if (!tablespaceActions(profile, node).contains(Action::MoveIndex)) fail("请选择支持该操作的用户索引。");
+        if (profile.driver == DatabaseKind::PostgreSQL) {
+            const auto indexes = read(db, "SELECT pg_catalog.current_database(),s.nspname,i.relname,"
+                "i.oid::text,sp.spcname,pg_catalog.pg_get_indexdef(i.oid),t.oid::text "
+                "FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class i ON i.oid=x.indexrelid "
+                "JOIN pg_catalog.pg_class t ON t.oid=x.indrelid JOIN pg_catalog.pg_namespace s ON s.oid=t.relnamespace "
+                "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
+                "JOIN pg_catalog.pg_tablespace sp ON sp.oid=COALESCE(NULLIF(i.reltablespace,0),d.dattablespace) "
+                "WHERE s.nspname=$1 AND t.relname=$2 AND i.relname=$3 AND i.relnamespace=t.relnamespace "
+                "AND i.relkind='i' AND i.relpersistence IN ('p','u') AND x.indisvalid AND x.indisready",
+                cancel, {node.schema,node.object,node.name}, 2);
+            const auto row = indexes.rows.value(0);
+            const auto database = node.database.isEmpty() ? profile.database : node.database;
+            if (indexes.rows.size() != 1 || indexes.truncated || indexes.cellTruncated ||
+                (!database.isEmpty() && row.value(0).toString() != database) ||
+                row.value(1).toString() != node.schema || row.value(2).toString() != node.name ||
+                row.value(3).toUInt() == 0 || row.value(4).toString().isEmpty() || row.value(5).toString().isEmpty())
+                fail("仅支持迁移可以唯一确认的普通 PostgreSQL 索引。");
+            const auto locations = read(db, "SELECT spcname FROM pg_catalog.pg_tablespace WHERE spcname<>'pg_global' "
+                "AND (pg_catalog.has_tablespace_privilege(oid,'CREATE') OR oid=(SELECT dattablespace "
+                "FROM pg_catalog.pg_database WHERE datname=pg_catalog.current_database())) ORDER BY spcname",
+                cancel, {}, 4096);
+            if (locations.truncated || locations.cellTruncated) fail("未能完整读取可用表空间。");
+            QStringList targets;
+            for (const auto& space : locations.rows) targets << space.value(0).toString();
+            const auto key = row.value(3).toString() + '/' + row.value(6).toString();
+            const QVariantList entries{QVariantMap{{"kind",int(IndexStorageKind::Index)}, {"space",row.value(4)},
+                {"identity",key}, {"definition",row.value(5)}}};
+            result.settings = {{"owner",node.schema}, {"indexSegments",entries}, {"databaseTablespaces",targets}};
+            return result;
+        }
         if (profile.driver == DatabaseKind::Dameng) {
             const auto indexes = read(db, "SELECT i.owner,i.tablespace_name,o.object_id, "
                 "SYS.DBMS_METADATA.GET_DDL('INDEX',i.index_name,i.owner) "
@@ -1189,10 +1257,26 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         tablespaceSql(profile, node, request);
         if (cancel->load()) { result.cancelled = true; return result; }
         const bool moveDatabase = request.action == Action::SetDatabaseDefault && node.kind == "database";
+        const bool postgresIndex = request.action == Action::MoveIndex && profile.driver == DatabaseKind::PostgreSQL;
         auto target = moveDatabase ? databaseTablespaceAdmin(profile, node) : profile;
         // All tablespace DDL runs on an isolated connection in autocommit mode.
         target.advanced.initialSql.clear();
+        if (postgresIndex && !node.database.isEmpty()) target.database = node.database;
         const auto db = connectDatabase(target);
+        bool movingIndex = false;
+        const auto rollback = qScopeGuard([&] {
+            if (movingIndex) {
+                try { db->execute("ROLLBACK", {}, cancellation()); }
+                catch (...) {}
+            }
+        });
+        if (postgresIndex) {
+            movingIndex = true;
+            read(*db,"BEGIN",cancel);
+            read(*db,"SET LOCAL lock_timeout = '5s'",cancel);
+            read(*db,"LOCK TABLE " + identifier(node.schema,profile) + '.' + identifier(node.object,profile) +
+                " IN SHARE ROW EXCLUSIVE MODE",cancel);
+        }
         const bool moveIndex = request.action == Action::MoveIndex;
         const bool byName = target.driver == DatabaseKind::OceanBase && node.kind == "tablespaces";
         const auto actionTarget = moveDatabase || moveIndex || byName || request.action == Action::Create
@@ -1267,6 +1351,18 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         result.cancelled = outcome.cancelled || cancel->load();
         result.error = outcome.error;
         result.applied = !outcome.cancelled && outcome.error.isEmpty();
+        if (postgresIndex && result.applied) {
+            result.applied = false;
+            const auto after = readIndexTablespaceSettings(*db,target,node,cancel);
+            const auto entries = after.settings.value("indexSegments").toList();
+            if (!after.error.isEmpty() || entries.size() != 1 ||
+                entries.front().toMap().value("identity").toString() != request.indexIdentity ||
+                entries.front().toMap().value("space").toString() != request.name)
+                fail("索引迁移后无法复核对象和表空间，已撤销本次操作。");
+            read(*db,"COMMIT",cancel);
+            movingIndex = false;
+            result.applied = true;
+        }
     } catch (const std::exception& error) {
         result.cancelled = cancel->load();
         if (!result.cancelled) result.error = QString::fromUtf8(error.what());

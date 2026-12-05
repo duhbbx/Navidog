@@ -26,6 +26,6 @@ QString chooseExportFile(QWidget *, const QString &title, const ExportContext &,
                          QString *selectedFilter = nullptr, QFileDialog::Options = {});
 QString exportCachedResult(QWidget *, const QueryResult &, const ExportContext &,
                            const QString &purpose, DatabaseKind, QString tableName,
-                           const TableDefinition *sqlServerTable = nullptr);
+                           const TableDefinition *tableDefinition = nullptr);
 } // namespace ui
 } // namespace navidog
