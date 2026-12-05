@@ -146,7 +146,7 @@ private slots:
         for(auto k:{DatabaseKind::Doris,DatabaseKind::StarRocks,DatabaseKind::SelectDb}) {
             ConnectionProfile p;p.driver=k;
             const auto baseline=QString("CREATE VIEW `owned`.`v` (`c` COMMENT 'column') COMMENT 'view' SECURITY INVOKER AS SELECT 1");
-            auto next=baseline;next.replace("SELECT 1","SELECT 8");
+            auto next=baseline;next.replace("SELECT 1","SELECT 8");next.replace("SECURITY INVOKER","security invoker");
             const auto alter=viewAlterStatement(p,next,baseline);
             QVERIFY(alter.startsWith("ALTER VIEW"));QVERIFY(alter.contains("`c` COMMENT 'column'"));
             QVERIFY(!alter.contains("COMMENT 'view'"));QVERIFY(!alter.contains("SECURITY"));QVERIFY(alter.contains("SELECT 8"));

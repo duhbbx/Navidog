@@ -29,7 +29,7 @@ QVector<Clause> preservedClauses(const QByteArray& bytes,K kind) {
             if((w=="COMMENT" && ts[i+1].kind!=sql::TokenKind::String) ||
                (w=="SECURITY" && !QStringList{"NONE","INVOKER","DEFINER"}.contains(value.toUpper())))
                 fail("无法保留此视图选项，请使用专用 SQL 修改");
-            out<<Clause{int(ts[i].begin),int(ts[i+1].end),w+" "+value};++i;
+            out<<Clause{int(ts[i].begin),int(ts[i+1].end),w+" "+(w=="SECURITY"?value.toUpper():value)};++i;
         }
     }
     return out;
