@@ -1258,6 +1258,8 @@ public:
   using Db2Parser::Db2Parser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
+  Statement labelStatement();
   ExprId specializedValue() override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) override;

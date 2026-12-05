@@ -903,6 +903,42 @@ void db2iRecordNumbersAndLibraryList() {
   success(*defaultSql);
   CHECK(defaultSql->model.at(defaultSql->model.roots.back() - 1).context.schema == "WEST");
 }
+void db2iLabelMetadata() {
+  const auto profile = *parseDialectProfile("db2-for-i-system");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto sql = R"sql(
+    CREATE TABLE APP/ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (
+      CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT,
+      ORDER_AMOUNT FOR COLUMN ORDAMT DECIMAL(12, 2)
+    );
+    LABEL ON TABLE APP/ORDHIST IS 'Orders';
+    LABEL ON APP/ORDHIST (CUST_ID IS 'Customer', ORDAMT TEXT IS 'Order total');
+  )sql";
+  const auto compiled = compile(profile.dialect, sql, options);
+  success(*compiled);
+  const auto &object = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(object.db2iLabel && object.db2iLabel->entries.front().style == Db2iLabelStyle::ObjectText);
+  const auto &label = *compiled->model.at(compiled->model.roots.at(2) - 1).db2iLabel;
+  CHECK(label.table == (std::vector<std::string>{"APP", "ORDHIST"}));
+  CHECK(label.entries.size() == 2);
+  const auto &first = label.entries.front();
+  CHECK(first.style == Db2iLabelStyle::ColumnHeading && first.column == "CUST_ID");
+  CHECK(first.resolvedColumn == "CUSTOMER_IDENTIFIER");
+  CHECK(compiled->source.slice(first.columnOrigin) == "CUST_ID");
+  CHECK(compiled->source.slice(first.textOrigin) == "'Customer'");
+  CHECK(label.entries.back().style == Db2iLabelStyle::ColumnText);
+  CHECK(label.entries.back().resolvedColumn == "ORDER_AMOUNT");
+  CHECK(dumpAST(*compiled).find("\"db2iLabel\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"resolvedColumn\":\"ORDER_AMOUNT\"") != std::string::npos);
+
+  MemoryCatalog catalog;
+  catalog.tables.push_back({{}, "SESSION", "TEMP_ORDERS", {{"ID", ValueType::Integer}}});
+  catalog.tables.back().sessionTemporary = true;
+  const auto rejected = compile(profile.dialect, "LABEL ON TABLE SESSION/TEMP_ORDERS IS 'Temporary';", options, &catalog);
+  CHECK(rejected->syntaxValid && has(*rejected, DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(Dialect::Db2, "LABEL ON TABLE APP.ORDERS IS 'Orders';")->ok());
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -12100,6 +12136,7 @@ int main() {
       {"Vitess sequence allocation binds counts, placement and registered table type", vitessSequenceAllocation},
       {"Db2 for i binds SQL and system identifiers to the same script objects", db2iSystemAndSqlNames},
       {"Db2 for i binds relative record numbers and ordered library lookup", db2iRecordNumbersAndLibraryList},
+      {"Db2 for i LABEL preserves heading and text bindings", db2iLabelMetadata},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},

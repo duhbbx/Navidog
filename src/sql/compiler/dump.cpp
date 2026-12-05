@@ -3064,6 +3064,36 @@ void db2PathJson(std::ostream &out, const std::shared_ptr<const Db2PathSetting> 
   out << ']';
 }
 
+template<class Command, class WriteNames, class WriteName>
+void db2iLabelJson(std::ostream &out, const Command &label, WriteNames names, WriteName name) {
+  constexpr const char *styles[]{"object-text", "column-text", "column-heading"};
+  out << ",\"db2iLabel\":{\"table\":";
+  names(label.table);
+  out << ",\"range\":";
+  range(out, label.origin);
+  out << ",\"entries\":[";
+  for (std::size_t index = 0; index < label.entries.size(); ++index) {
+    if (index) out << ',';
+    const auto &entry = label.entries[index];
+    out << "{\"style\":" << json(styles[static_cast<std::size_t>(entry.style)])
+        << ",\"text\":" << json(entry.text);
+    if (entry.column) {
+      out << ",\"column\":";
+      name(*entry.column);
+      out << ",\"columnRange\":";
+      range(out, entry.columnOrigin);
+    }
+    if (entry.resolvedColumn) {
+      out << ",\"resolvedColumn\":";
+      name(*entry.resolvedColumn);
+    }
+    out << ",\"textRange\":";
+    range(out, entry.textOrigin);
+    out << '}';
+  }
+  out << "]}";
+}
+
 void db2SchemaJson(std::ostream &out, const std::shared_ptr<const Db2SchemaSetting> &setting) {
   if (!setting) return;
   out << ",\"db2Schema\":{\"kind\":" << int(setting->kind) << ",\"value\":" << json(setting->value)
@@ -4404,6 +4434,9 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
       [&](const auto &name) { names(out, c, name); });
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
+  if (s.db2iLabel)
+    db2iLabelJson(out, *s.db2iLabel, [&](const auto &q) { names(out, c, q); },
+                 [&](const auto &name) { namePartJson(out, c, name); });
   trinoSessionJson(out, s.trinoSession, [&](const auto &q) { names(out, c, q); });
   if (s.athenaUnload)
     athenaUnloadJson(out, *s.athenaUnload, [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
@@ -4814,6 +4847,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         [&](const auto &name) { strings(out, name); });
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
+    if (m.db2iLabel)
+      db2iLabelJson(out, *m.db2iLabel, [&](const auto &q) { strings(out, q); },
+                   [&](const auto &name) { out << json(name); });
     trinoSessionJson(out, m.trinoSession, [&](const auto &q) { strings(out, q); });
     if (m.athenaUnload)
       athenaUnloadJson(out, *m.athenaUnload, [&](const std::string &name) { out << json(name); });

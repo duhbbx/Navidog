@@ -1,0 +1,155 @@
+case db2i-label-object-text valid <<SQL
+LABEL ON TABLE APP.ORDERS IS 'Order history';
+SQL
+case db2i-label-object-empty valid <<SQL
+LABEL ON TABLE APP.ORDERS IS '';
+SQL
+case db2i-label-object-escaped-quote valid <<SQL
+LABEL ON TABLE APP.ORDERS IS 'Customer''s orders';
+SQL
+case db2i-label-object-unicode valid <<SQL
+LABEL ON TABLE APP.ORDERS IS '订单';
+SQL
+case db2i-label-object-label-exact-byte-limit valid <<SQL
+LABEL ON TABLE APP.ORDERS IS 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+SQL
+case db2i-label-heading-exact-byte-limit valid <<SQL
+LABEL ON COLUMN APP.ORDERS.ID IS 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+SQL
+case db2i-label-field-text-exact-byte-limit valid <<SQL
+LABEL ON COLUMN APP.ORDERS.ID TEXT IS 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+SQL
+case db2i-label-heading-single valid <<SQL
+LABEL ON COLUMN APP.ORDERS.ORDER_ID IS 'Order               Identifier ';
+SQL
+case db2i-label-field-text-single valid <<SQL
+LABEL ON COLUMN APP.ORDERS.ORDER_ID TEXT IS 'Internal identifier';
+SQL
+case db2i-label-heading-unqualified-schema valid <<SQL
+LABEL ON COLUMN ORDERS.ORDER_ID IS 'ID';
+SQL
+case db2i-label-table-server-qualified valid <<SQL
+LABEL ON TABLE IBMIRDB.APP.ORDERS IS 'Orders';
+SQL
+case db2i-label-field-server-qualified valid <<SQL
+LABEL ON COLUMN IBMIRDB.APP.ORDERS.ID IS 'ID';
+SQL
+case db2i-label-field-with-delimited-name valid <<SQL
+LABEL ON COLUMN APP.ORDERS."Customer Identifier" TEXT IS 'ID';
+SQL
+case db2i-label-bulk-heading-list valid <<SQL
+LABEL ON APP.ORDERS (ORDER_ID IS 'ID', ORDER_TOTAL IS 'Amount');
+SQL
+case db2i-label-bulk-column-comments valid <<SQL
+LABEL ON APP.ORDERS (ORDER_ID TEXT IS 'ID', ORDER_TOTAL TEXT IS 'Amount');
+SQL
+case db2i-label-bulk-preserves-heading-and-text valid <<SQL
+LABEL ON APP.ORDERS (ORDER_ID IS 'ID', ORDER_TOTAL TEXT IS 'Amount');
+SQL
+case db2i-label-binds-physically-named-table-and-field valid <<SQL
+CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (
+    CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT,
+    ORDER_IDENTIFIER FOR COLUMN ORD_ID BIGINT
+);
+LABEL ON COLUMN APP.ORDHIST.CUST_ID TEXT IS 'Customer';
+SQL
+case db2i-label-bulk-resolves-both-name-forms valid <<SQL
+CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (
+    CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT,
+    ORDER_IDENTIFIER FOR COLUMN ORD_ID BIGINT
+);
+LABEL ON APP.ORDHIST (CUST_ID IS 'Customer', ORDER_IDENTIFIER TEXT IS 'Order');
+SQL
+case db2i-label-view-label valid <<SQL
+CREATE VIEW APP.OPENORDERS AS SELECT ID FROM APP.ORDERS;
+LABEL ON TABLE APP.OPENORDERS IS 'Open orders';
+SQL
+case db2i-label-view-field-label valid <<SQL
+CREATE VIEW APP.OPENORDERS AS SELECT ID FROM APP.ORDERS;
+LABEL ON COLUMN APP.OPENORDERS.ID IS 'Order';
+SQL
+case db2i-label-label-does-not-treat-sql-comment-as-keyword valid <<SQL
+LABEL -- object heading
+ON TABLE APP.ORDERS IS '-- orders';
+SQL
+case db2i-label-allow-replacing-existing-label valid <<SQL
+CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (
+    CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT,
+    ORDER_IDENTIFIER FOR COLUMN ORD_ID BIGINT
+);
+LABEL ON COLUMN APP.ORDHIST.ORD_ID TEXT IS 'Previous';
+LABEL ON COLUMN APP.ORDHIST.ORD_ID TEXT IS 'New';
+SQL
+case db2i-label-column-preserves-distinct-text-and-heading valid <<SQL
+CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (
+    CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT,
+    ORDER_IDENTIFIER FOR COLUMN ORD_ID BIGINT
+);
+LABEL ON APP.ORDHIST (CUST_ID IS 'Heading', CUSTOMER_IDENTIFIER TEXT IS 'Text');
+SQL
+case db2i-label-unknown-column-in-declared-table semantic-error UnknownColumn <<SQL
+CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (
+    CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT,
+    ORDER_IDENTIFIER FOR COLUMN ORD_ID BIGINT
+);
+LABEL ON APP.ORDHIST (NO_COLUMN IS 'Missing');
+SQL
+case db2i-label-unknown-column-through-logical-name semantic-error UnknownColumn <<SQL
+CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (
+    CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT,
+    ORDER_IDENTIFIER FOR COLUMN ORD_ID BIGINT
+);
+LABEL ON COLUMN APP.ORDER_ACTIVITY_HISTORY.NO_COLUMN TEXT IS 'Missing';
+SQL
+case db2i-label-label-dropped-table semantic-error UnknownTable <<SQL
+CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (
+    CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT,
+    ORDER_IDENTIFIER FOR COLUMN ORD_ID BIGINT
+);
+DROP TABLE APP.ORDHIST;
+LABEL ON TABLE APP.ORDHIST IS 'Gone';
+SQL
+case db2i-label-duplicate-column-heading semantic-error DuplicateAlias <<SQL
+CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (
+    CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT,
+    ORDER_IDENTIFIER FOR COLUMN ORD_ID BIGINT
+);
+LABEL ON APP.ORDHIST (CUST_ID IS 'A', CUST_ID IS 'B');
+SQL
+case db2i-label-duplicate-alias-forms-of-same-column semantic-error DuplicateAlias <<SQL
+CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (
+    CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT,
+    ORDER_IDENTIFIER FOR COLUMN ORD_ID BIGINT
+);
+LABEL ON APP.ORDHIST (CUST_ID IS 'A', CUSTOMER_IDENTIFIER IS 'B');
+SQL
+case db2i-label-label-heading-over-limit semantic-error InvalidQueryShape <<SQL
+LABEL ON COLUMN APP.ORDERS.ID IS 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+SQL
+case db2i-label-label-object-over-limit semantic-error InvalidQueryShape <<SQL
+LABEL ON TABLE APP.ORDERS IS 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+SQL
+case db2i-label-label-field-text-over-limit semantic-error InvalidQueryShape <<SQL
+LABEL ON COLUMN APP.ORDERS.ID TEXT IS 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+SQL
+case db2i-label-label-no-unqualified-column syntax-error ExpectedToken <<SQL
+LABEL ON COLUMN ID IS 'Order';
+SQL
+case db2i-label-label-cannot-use-numeric-literal syntax-error ExpectedToken <<SQL
+LABEL ON TABLE APP.ORDERS IS 7;
+SQL
+case db2i-label-label-cannot-use-host-binding syntax-error ExpectedToken <<SQL
+LABEL ON TABLE APP.ORDERS IS :txt;
+SQL
+case db2i-label-label-cannot-use-null syntax-error ExpectedToken <<SQL
+LABEL ON COLUMN APP.ORDERS.ID IS NULL;
+SQL
+case db2i-label-label-bulk-requires-column-item syntax-error ExpectedToken <<SQL
+LABEL ON APP.ORDERS ();
+SQL
+case db2i-label-label-missing-is syntax-error ExpectedToken <<SQL
+LABEL ON TABLE APP.ORDERS 'Orders';
+SQL
+case db2i-label-label-object-text-keyword-not-allowed syntax-error ExpectedToken <<SQL
+LABEL ON TABLE APP.ORDERS TEXT IS 'Orders';
+SQL

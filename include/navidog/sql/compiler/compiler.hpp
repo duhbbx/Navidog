@@ -1641,6 +1641,21 @@ template <class Name> struct BasicPgNotification {
   std::optional<std::string> payload;
   SourceRange payloadOrigin;
 };
+enum class Db2iLabelStyle : std::uint8_t { ObjectText, ColumnText, ColumnHeading };
+template<class Name> struct BasicDb2iLabelEntry {
+  std::optional<Name> column, resolvedColumn;
+  Db2iLabelStyle style = Db2iLabelStyle::ObjectText;
+  std::string text;
+  SourceRange columnOrigin, textOrigin;
+};
+template<class Name, class Qualified> struct BasicDb2iLabel {
+  Qualified table;
+  std::vector<BasicDb2iLabelEntry<Name>> entries;
+  SourceRange origin, tableOrigin;
+};
+using Db2iLabelSyntax = BasicDb2iLabel<NamePart, QualifiedName>;
+using ModelDb2iLabel = BasicDb2iLabel<std::string, std::vector<std::string>>;
+
 enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable, Default };
 struct Db2SchemaSetting {
   Db2SchemaValueKind kind = Db2SchemaValueKind::Identifier;
@@ -4983,6 +4998,7 @@ struct Statement {
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::shared_ptr<const Db2iLabelSyntax> db2iLabel = {};
   std::optional<BasicTrinoSession<QualifiedName>> trinoSession;
   std::shared_ptr<const BasicAthenaUnload<NamePart>> athenaUnload;
   std::optional<BasicDamengIdentityInsert<QualifiedName>> damengIdentityInsert;
@@ -5841,6 +5857,7 @@ struct ModelStatement {
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::shared_ptr<const ModelDb2iLabel> db2iLabel = {};
   std::optional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
   std::shared_ptr<const BasicAthenaUnload<std::string>> athenaUnload;
   std::optional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;

@@ -849,6 +849,7 @@ public:
                      "SQL Server variable is already declared in this statement: " + variable.name);
         }
     }
+    if (s.db2iLabel) m.db2iLabel = lowerDb2iLabel(c, *s.db2iLabel, names, catalog);
     m.context = names;
     m.sqlAnywhereSetting = s.sqlAnywhereSetting;
     if (s.sqlAnywhereSetting)

@@ -43,6 +43,11 @@ bool supportsSystemName(ObjectKind kind) {
 
 } // namespace
 
+std::optional<Statement> Db2iParser::dialectStatement() {
+  if (at("LABEL")) return labelStatement();
+  return {};
+}
+
 ExprId Db2iParser::specializedValue() {
   if (!at("RRN") || !at("(", 1)) return 0;
   Expr number;
