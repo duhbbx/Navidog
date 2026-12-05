@@ -555,11 +555,11 @@ public:
 
 protected:
   bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
   std::vector<BasicTrinoProperty<NamePart>> trinoProperties(bool parenthesized);
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
 
 private:
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
   Statement refreshMaterializedView() override;
   ExprId specializedValue() override;
   Statement inspectionStatement() override;
@@ -588,9 +588,11 @@ private:
   std::optional<Statement> dialectStatement() override;
   void tableStorePrefix(DdlSyntax &) override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   void validateDialectStatement(const Statement &) override;
   void tableDefinition(DdlSyntax &);
+  Statement repairTable();
   std::vector<AthenaTextProperty> textProperties();
   Token hiveText();
   std::uint32_t tableCount();

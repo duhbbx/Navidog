@@ -1683,6 +1683,33 @@ public:
       key("damengAutoIncrementStart");
       out << *d.damengAutoIncrementStart;
     }
+    if (d.athenaPartitionChange) {
+      const auto &change = *d.athenaPartitionChange;
+      key("athenaPartitionChange");
+      out << "{\"action\":" << static_cast<unsigned>(change.action);
+      key("guarded"); value(change.guarded);
+      key("partitions"); out << '[';
+      for (std::size_t i = 0; i < change.partitions.size(); ++i) {
+        if (i) out << ',';
+        const auto &partition = change.partitions[i];
+        out << "{\"location\":"; value(partition.location);
+        key("locationOrigin"); range(partition.locationOrigin);
+        key("origin"); range(partition.origin);
+        key("keys"); out << '[';
+        for (std::size_t j = 0; j < partition.keys.size(); ++j) {
+          if (j) out << ',';
+          const auto &entry = partition.keys[j];
+          out << "{\"column\":"; value(entry.column);
+          key("value"); out << entry.value;
+          key("origin"); range(entry.origin);
+          out << '}';
+        }
+        out << "]}";
+      }
+      out << ']';
+      key("origin"); range(change.origin);
+      out << '}';
+    }
     if (d.athenaTable) {
       const auto &table = *d.athenaTable;
       key("athenaTable");

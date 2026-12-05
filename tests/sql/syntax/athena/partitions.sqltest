@@ -1,0 +1,153 @@
+catalog physical <<SQL
+CREATE EXTERNAL TABLE raw_events (id INT)
+PARTITIONED BY (region STRING, day_id INT)
+STORED AS PARQUET LOCATION 's3://example-data/events/';
+CREATE EXTERNAL TABLE date_events (id INT)
+PARTITIONED BY (day_date DATE) LOCATION 's3://example-data/dates/';
+CREATE EXTERNAL TABLE flat_events (id INT) LOCATION 's3://example-data/flat/';
+CREATE TABLE iceberg_events (id INT, received_at TIMESTAMP)
+PARTITIONED BY (day(received_at)) LOCATION 's3://example-data/iceberg/'
+TBLPROPERTIES ('table_type'='ICEBERG');
+SQL
+case athena-add-partition-complete-key valid catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (region='eu', day_id=5);
+SQL
+case athena-add-guard-and-explicit-location valid catalog=physical <<SQL
+ALTER TABLE raw_events ADD IF NOT EXISTS PARTITION (region='eu', day_id=5)
+LOCATION 's3://example-data/events/region=eu/day_id=5/';
+SQL
+case athena-add-two-adjacent-partitions valid catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (region='eu', day_id=6)
+PARTITION (region='us', day_id=6) LOCATION 's3://example-data/events/region=us/day_id=6/';
+SQL
+case athena-add-two-separated-partitions valid catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (region='eu', day_id=7), PARTITION (region='us', day_id=7);
+SQL
+case athena-add-key-order-independent valid catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (DAY_ID=-5, REGION='eu');
+SQL
+case athena-add-hive-quoted-keys-and-values valid catalog=physical <<SQL
+ALTER TABLE `raw_events` ADD PARTITION (`region`="eu", `day_id`='6')
+LOCATION "s3://example-data/events/region=eu/day_id=6/";
+SQL
+case athena-add-scalar-coercions valid catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (region=6, day_id='7');
+SQL
+case athena-add-duplicate-key-last-value-wins valid catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (region='eu', day_id='invalid', day_id=8);
+SQL
+case athena-add-typed-date valid catalog=physical <<SQL
+ALTER TABLE date_events ADD PARTITION (day_date=DATE '2026-12-06');
+SQL
+case athena-add-missing-key semantic-error InvalidQueryShape catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (region='eu');
+SQL
+case athena-add-data-column-is-not-partition-key semantic-error UnknownColumn catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (region='eu', day_id=5, id=2);
+SQL
+case athena-add-conversion-fails semantic-error InvalidQueryShape catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (region='eu', day_id='err');
+SQL
+case athena-add-duplicate-invalid-last-value semantic-error InvalidQueryShape catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (region='eu', day_id=8, day_id='invalid');
+SQL
+case athena-add-location-needs-s3 semantic-error InvalidQueryShape catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (region='eu', day_id=5) LOCATION 'gs://example-data/';
+SQL
+case athena-add-iceberg-incompatible semantic-error InvalidQueryShape catalog=physical <<SQL
+ALTER TABLE iceberg_events ADD PARTITION (received_at='2026-12-06');
+SQL
+case athena-add-unpartitioned-incompatible semantic-error InvalidQueryShape catalog=physical <<SQL
+ALTER TABLE flat_events ADD PARTITION (id=1);
+SQL
+case athena-add-prepared-parameters-are-not-partition-literals semantic-error InvalidQueryShape <<SQL
+ALTER TABLE raw_events ADD PARTITION (region=?, day_id=1);
+SQL
+case athena-add-source-name-is-not-a-literal semantic-error InvalidQueryShape <<SQL
+ALTER TABLE raw_events ADD PARTITION (region=my_region);
+SQL
+case athena-add-resource-guard-requires-not syntax-error ExpectedToken <<SQL
+ALTER TABLE raw_events ADD IF EXISTS PARTITION (region='eu', day_id=5);
+SQL
+case athena-add-not-exists-without-if-invalid syntax-error ExpectedToken <<SQL
+ALTER TABLE raw_events ADD NOT EXISTS PARTITION (region='eu', day_id=5);
+SQL
+case athena-add-location-must-be-quoted syntax-error ExpectedToken <<SQL
+ALTER TABLE raw_events ADD PARTITION (region='eu', day_id=5) LOCATION plain;
+SQL
+case athena-add-empty-keys-rejected syntax-error ExpectedToken <<SQL
+ALTER TABLE raw_events ADD PARTITION ();
+SQL
+case athena-drop-partial-specification valid catalog=physical <<SQL
+ALTER TABLE raw_events DROP PARTITION (region='eu');
+SQL
+case athena-drop-two-partitions-with-guard valid catalog=physical <<SQL
+ALTER TABLE raw_events DROP IF EXISTS PARTITION (region='eu', day_id=6), PARTITION (region='us');
+SQL
+case athena-drop-comparison-rejected syntax-error ExpectedToken <<SQL
+ALTER TABLE raw_events DROP PARTITION (day_id > 5);
+SQL
+case athena-drop-filter-expression-rejected semantic-error InvalidQueryShape <<SQL
+ALTER TABLE raw_events DROP PARTITION (day_id=5 AND day_id=6);
+SQL
+case athena-drop-location-rejected syntax-error ExpectedToken <<SQL
+ALTER TABLE raw_events DROP PARTITION (day_id=5) LOCATION 's3://example-data/';
+SQL
+case athena-drop-no-implicit-second-partition syntax-error ExpectedToken <<SQL
+ALTER TABLE raw_events DROP PARTITION (region='eu') PARTITION (region='us');
+SQL
+case athena-drop-unknown-partition-key semantic-error UnknownColumn catalog=physical <<SQL
+ALTER TABLE raw_events DROP IF EXISTS PARTITION (other='eu');
+SQL
+case athena-drop-iceberg-incompatible semantic-error InvalidQueryShape catalog=physical <<SQL
+ALTER TABLE iceberg_events DROP PARTITION (received_at='2026-12-06');
+SQL
+case athena-repair-hive valid catalog=physical <<SQL
+MSCK REPAIR TABLE `raw_events`;
+SQL
+case athena-repair-without-metadata valid <<SQL
+MSCK REPAIR TABLE example_db.raw_events;
+SQL
+case athena-repair-iceberg-incompatible semantic-error InvalidQueryShape catalog=physical <<SQL
+MSCK REPAIR TABLE iceberg_events;
+SQL
+case athena-repair-unpartitioned-incompatible semantic-error InvalidQueryShape catalog=physical <<SQL
+MSCK REPAIR TABLE flat_events;
+SQL
+case athena-repair-view-incompatible semantic-error InvalidQueryShape catalog=physical <<SQL
+CREATE VIEW event_view AS SELECT id, region, day_id FROM raw_events;
+MSCK REPAIR TABLE event_view;
+SQL
+case athena-repair-unknown-relation semantic-error UnknownTable catalog=physical <<SQL
+MSCK REPAIR TABLE absent_table;
+SQL
+case athena-repair-missing-keyword syntax-error ExpectedToken <<SQL
+MSCK TABLE raw_events;
+SQL
+case athena-partition-maintenance-retains-columns valid catalog=physical <<SQL
+ALTER TABLE raw_events ADD PARTITION (region='eu', day_id=5);
+ALTER TABLE raw_events DROP PARTITION (region='eu');
+MSCK REPAIR TABLE raw_events;
+SELECT id, region, day_id FROM raw_events;
+SQL
+case athena-ctas-partition-layout-available-in-script valid <<SQL
+CREATE TABLE derived_events WITH (partitioned_by=ARRAY['region']) AS
+SELECT 1 AS id, 'eu' AS region WITH NO DATA;
+ALTER TABLE derived_events ADD PARTITION (region='eu');
+SELECT region FROM derived_events;
+SQL
+case athena-ctas-partition-layout-checks-key semantic-error UnknownColumn <<SQL
+CREATE TABLE derived_events WITH (partitioned_by=ARRAY['region']) AS
+SELECT 1 AS id, 'eu' AS region WITH NO DATA;
+ALTER TABLE derived_events DROP PARTITION (id=1);
+SQL
+case athena-ctas-iceberg-partition-maintenance-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE derived_events WITH (table_type='ICEBERG', is_external=false,
+location='s3://example-data/derived/', partitioning=ARRAY['region']) AS
+SELECT 1 AS id, 'eu' AS region WITH NO DATA;
+MSCK REPAIR TABLE derived_events;
+SQL
+case athena-alter-lexer-resets-after-partition-maintenance valid <<SQL
+ALTER TABLE raw_events ADD PARTITION (region="ea", day_id=5);
+SELECT "double_quoted_column", 'a\b' FROM raw_events;
+SQL

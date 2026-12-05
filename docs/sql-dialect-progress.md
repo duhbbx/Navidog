@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **9,963 条用例全部通过**，本批新增 48 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,005 条用例全部通过**，本批新增 42 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -60,7 +60,7 @@
 | 46 | VoltDB / Volt Active Data | 独立前端，覆盖表和流、分区键、分区内唯一约束、TTL、导出和迁移、旧版类型边界。已对照 10.1.1 官方目录编译器。 | 补程序声明、主题对象、索引选项与集群执行。 |
 | 47 | Oracle TimesTen Classic／Scaleout | 两种本地配置共用 Oracle 家族词法，以独立解析器覆盖 FIRST 和 ROWS 分页、原生类型、表与全局临时表、哈希索引、Classic 老化策略和 Scaleout 三种分布方案。 | 补缓存组、压缩、独立索引 DDL、跨表共置检查和实库验收。 |
 
-| 48 | Amazon Athena 引擎 SQL | 新增独立本地配置，查询共享 Trino 前端。CTAS 区分 Hive、Iceberg 和显式 S3 Tables 目录，覆盖分区和分桶、S3 位置、压缩属性、版本及结果列绑定。`UNLOAD` 保留查询、目的路径和导出属性。外部表与 Iceberg 建表已覆盖 Hive 类型、分区、文件格式与 SerDe。 | 补 Athena 分区维护、数据库 DDL 和 AWS 原生会话验收。专属属性按 AWS 文档回归，查询语法在 Trino 484 对照执行。 |
+| 48 | Amazon Athena 引擎 SQL | 新增独立本地配置，查询共享 Trino 前端。CTAS 区分 Hive、Iceberg 和显式 S3 Tables 目录，覆盖分区和分桶、S3 位置、压缩属性、版本及结果列绑定。`UNLOAD` 保留查询、目的路径和导出属性。外部表与 Iceberg 建表已覆盖 Hive 类型、分区、文件格式与 SerDe。分区维护支持批量添加、删除与 MSCK 修复，按目录区分 Hive 和 Iceberg。 | 补分区重命名、SHOW PARTITIONS、数据库 DDL 和 AWS 原生会话验收。专属属性按 AWS 文档回归，查询语法在 Trino 484 对照执行。 |
 
 ## 待接入的 SQL 前端
 
@@ -133,7 +133,7 @@
 | Firebird | 269 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型、跨版本时间字面量、二进制和分段字符串、字符集引导符、`AT`、`EXTRACT`、时区与 `DECFLOAT` 会话上下文 |
 | 达梦 DM8 | 116 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器 |
 | Trino | 149 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句 |
-| Amazon Athena | 137 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查、脚本目录、`UNLOAD`、预处理参数、外部表和 Iceberg 的 Hive 建表语法 |
+| Amazon Athena | 179 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查、脚本目录、`UNLOAD`、预处理参数、外部表和 Iceberg 的 Hive 建表语法、分区维护与目录绑定 |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -516,3 +516,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Athena 新增 35 条 `UNLOAD` 用例，覆盖嵌套查询与目录绑定、S3 目标、五类文件格式、ZSTD 等级和引擎版本检查、分区列尾部顺序，以及预处理中的查询参数。AST 和 IR 保存来源查询、目标字符串、属性与源码范围。AWS 云端执行待验收。 [Athena UNLOAD](https://docs.aws.amazon.com/athena/latest/ug/unload.html) [ZSTD 压缩等级](https://docs.aws.amazon.com/athena/latest/ug/compression-support-zstd-levels.html)
 
 - 2026-12-06 · Athena 新增 48 条直接建表用例。Lexer 区分 Hive DDL 与 Trino 查询里的引号和转义。外部表保留嵌套类型、分区列、分桶、SerDe、文件格式和 S3 位置。Iceberg 建表检查隐藏分区变换的列与参数，并处理显式 S3 Tables 目录。Hive 4.0.1 对照了共享外部表语法和目录类型，Iceberg 与 S3 专属规则按 AWS 文档验收。 [Athena 外部表](https://docs.aws.amazon.com/athena/latest/ug/create-table.html) [Athena Iceberg 建表](https://docs.aws.amazon.com/athena/latest/ug/querying-iceberg-creating-tables.html) [Athena 标识符规则](https://docs.aws.amazon.com/athena/latest/ug/reserved-words.html)
+
+- 2026-12-06 · Athena 增加 `ALTER TABLE ADD/DROP PARTITION` 和 `MSCK REPAIR TABLE`。AST 和 IR 保留批量分区、修饰符、键值、S3 位置和源码范围。在脚本目录里识别 Hive 与 Iceberg、绑定分区列名并检查可判定的整型值错误。以 Hive 4.0.1 对照键顺序、重复键、字符串转整数和部分键删除，以 AWS 文档约束删除语法。新增 42 条用例，共 10,005 条。 [添加分区](https://docs.aws.amazon.com/athena/latest/ug/alter-table-add-partition.html) · [删除分区](https://docs.aws.amazon.com/athena/latest/ug/alter-table-drop-partition.html) · [修复分区目录](https://docs.aws.amazon.com/athena/latest/ug/msck-repair-table.html)

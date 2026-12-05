@@ -861,7 +861,7 @@ private:
     DefinitionAlgorithmValue, Definer, Other
   };
   RolePrefix rolePrefix = RolePrefix::Start;
-  enum class AthenaLex { Start, Create, External, Table, Hive, Query };
+  enum class AthenaLex { Start, Create, External, Table, Alter, AlterTable, PartitionAction, Hive, Query };
   AthenaLex athenaLex = AthenaLex::Start;
   std::size_t i = 0, trailingSignsEnd = 0;
   void tidbFeatureComment() {
@@ -1080,7 +1080,8 @@ private:
     const auto key = kind == TokenKind::Word ? asciiUpper(value) : std::string{};
     switch (athenaLex) {
     case AthenaLex::Start:
-      athenaLex = key == "CREATE" ? AthenaLex::Create : AthenaLex::Query;
+      athenaLex = key == "CREATE" ? AthenaLex::Create :
+          key == "ALTER" ? AthenaLex::Alter : AthenaLex::Query;
       break;
     case AthenaLex::Create:
       athenaLex = key == "EXTERNAL" ? AthenaLex::External :
@@ -1092,6 +1093,16 @@ private:
     case AthenaLex::Table:
       if (kind == TokenKind::Symbol && value == "(") athenaLex = AthenaLex::Hive;
       else if (key == "AS" || key == "WITH") athenaLex = AthenaLex::Query;
+      break;
+    case AthenaLex::Alter:
+      athenaLex = key == "TABLE" ? AthenaLex::AlterTable : AthenaLex::Query;
+      break;
+    case AthenaLex::AlterTable:
+      if (key == "ADD" || key == "DROP") athenaLex = AthenaLex::PartitionAction;
+      break;
+    case AthenaLex::PartitionAction:
+      if (key == "PARTITION") athenaLex = AthenaLex::Hive;
+      else if (key != "IF" && key != "NOT" && key != "EXISTS") athenaLex = AthenaLex::Query;
       break;
     case AthenaLex::Query: case AthenaLex::Hive:
       break;

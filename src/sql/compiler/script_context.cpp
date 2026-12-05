@@ -3784,6 +3784,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
         handler.open = false;
     }
   }
+  if (ddl.athenaPartitionChange) return {};
   if (program.sourceExtension == SqlExtension::Dameng && ddl.object == ObjectKind::Table &&
       (q.kind == StatementKind::Drop || q.kind == StatementKind::Rename ||
        std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
@@ -4237,6 +4238,8 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
     table.schema = key.schema;
     table.name = ddl.name.back();
     table.kind = ddl.object;
+    if (program.sourceExtension == SqlExtension::Athena && table.kind == ObjectKind::Table)
+      table.athenaLayout = athenaCatalogLayout(q);
     table.sessionTemporary = d->dialect == Dialect::SqlAnywhere ? key.localTemporary : ddl.temporary;
     table.sqlAnywhereTemporaryTable = ddl.sqlAnywhereTemporaryTable;
     if (ddl.voltDbTable) {

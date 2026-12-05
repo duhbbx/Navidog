@@ -76,6 +76,8 @@ void validateGreenplumTable(Compilation &, const ModelStatement &);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateAthenaCtas(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateAthenaTable(Compilation &, const ModelDdl &);
+void validateAthenaPartitionChange(Compilation &, const ModelStatement &, const CatalogSnapshot *);
+std::shared_ptr<const AthenaCatalogLayout> athenaCatalogLayout(const ModelStatement &);
 bool athenaS3Location(std::string_view);
 bool athenaManagedIcebergCatalog(std::string_view);
 bool athenaIcebergTransformType(std::string_view, const SqlType &);

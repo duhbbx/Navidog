@@ -10,6 +10,7 @@
 namespace navidog::sql::compiler {
 
 std::optional<Statement> AthenaParser::dialectStatement() {
+  if (at("MSCK")) return repairTable();
   if (!eat("UNLOAD")) return {};
   auto unload = std::make_shared<BasicAthenaUnload<NamePart>>();
   unload->origin.begin = previous().range.begin;

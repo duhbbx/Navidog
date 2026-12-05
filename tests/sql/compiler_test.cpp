@@ -242,6 +242,43 @@ void athenaExternalTables() {
   CHECK(dumpAST(*compiled).find("\"athenaTable\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"athenaTable\":") != std::string::npos);
 }
+void athenaPartitionMaintenance() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Athena;
+  const auto compiled = compile(Dialect::Trino, R"sql(
+    CREATE EXTERNAL TABLE source_events (id BIGINT)
+    PARTITIONED BY (region STRING, day_id INT) LOCATION 's3://example/events/';
+    ALTER TABLE source_events ADD IF NOT EXISTS PARTITION (region="eu", day_id=-5)
+    LOCATION 's3://example/events/region=eu/day_id=-5/' PARTITION (region='us', day_id=7);
+    ALTER TABLE source_events DROP IF EXISTS PARTITION (region='eu');
+    MSCK REPAIR TABLE source_events;
+    SELECT region, day_id FROM source_events;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 5);
+  const auto &add = compiled->model.at(roots.at(1) - 1);
+  const auto &partitions = *add.ddl->athenaPartitionChange;
+  CHECK(partitions.action == AthenaPartitionAction::Add && partitions.guarded);
+  CHECK(partitions.partitions.size() == 2);
+  const auto &first = partitions.partitions.front();
+  CHECK(first.keys.size() == 2 && first.keys.at(1).column == "day_id");
+  CHECK(first.location == "s3://example/events/region=eu/day_id=-5/");
+  CHECK(compiled->source.slice(first.keys.at(1).origin) == "day_id=-5");
+  CHECK(add.expressions.at(first.keys.at(0).value).value == "eu");
+  CHECK(add.expressions.at(first.keys.at(1).value).kind == ExprKind::Unary);
+  const auto &drop = *compiled->model.at(roots.at(2) - 1).ddl->athenaPartitionChange;
+  CHECK(drop.action == AthenaPartitionAction::Drop && drop.guarded);
+  const auto &repair = compiled->model.at(roots.at(3) - 1);
+  CHECK(repair.kind == StatementKind::AthenaRepairTable);
+  CHECK(repair.ddl->athenaPartitionChange->action == AthenaPartitionAction::Repair);
+  const auto &read = compiled->model.at(roots.back() - 1);
+  const auto &table = *read.tables.at(0).definition;
+  CHECK(table.columns.size() == 3 && table.athenaLayout);
+  CHECK((table.athenaLayout->partitionColumns == std::vector<std::string>{"region", "day_id"}));
+  CHECK(dumpAST(*compiled).find("\"athenaPartitionChange\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"athenaPartitionChange\":") != std::string::npos);
+}
 void athenaUnload() {
   LanguageOptions options;
   options.extension = SqlExtension::Athena;
@@ -11098,6 +11135,7 @@ int main() {
       {"Athena CTAS binds storage properties and preserves result schema", athenaCtas},
       {"Athena UNLOAD preserves a bound source query and storage properties", athenaUnload},
       {"Athena external tables preserve Hive types, storage and lexer mode", athenaExternalTables},
+      {"Athena partition maintenance preserves operations and known keys", athenaPartitionMaintenance},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},

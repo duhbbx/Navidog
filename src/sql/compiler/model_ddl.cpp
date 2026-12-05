@@ -118,6 +118,9 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
     work.insert(work.end(), layout.clustering.begin(), layout.clustering.end());
     work.insert(work.end(), layout.partitionExpressions.begin(), layout.partitionExpressions.end());
   }
+  if (d.athenaPartitionChange)
+    for (const auto &partition : d.athenaPartitionChange->partitions)
+      for (const auto &key : partition.keys) work.push_back(key.value);
   if (d.trino) {
     work.push_back(d.trino->gracePeriod);
     for (const auto &property : d.trino->properties) work.push_back(property.value);
@@ -1034,6 +1037,22 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
       table.ttl = BasicVoltTtl<std::string>{name(source.ttl->column), source.ttl->value, source.ttl->unit,
                                           source.ttl->batchSize, source.ttl->maxFrequency, source.ttl->origin};
     }
+  }
+  if (in.athenaPartitionChange) {
+    const auto &source = *in.athenaPartitionChange;
+    auto change = std::make_shared<BasicAthenaPartitionChange<std::string>>();
+    change->action = source.action;
+    change->guarded = source.guarded;
+    change->origin = source.origin;
+    for (const auto &entry : source.partitions) {
+      auto &partition = change->partitions.emplace_back();
+      partition.location = entry.location;
+      partition.origin = entry.origin;
+      partition.locationOrigin = entry.locationOrigin;
+      for (const auto &key : entry.keys)
+        partition.keys.push_back({name(key.column), id(key.value), key.origin});
+    }
+    out.athenaPartitionChange = std::move(change);
   }
   if (in.athenaTable) {
     const auto &source = *in.athenaTable;

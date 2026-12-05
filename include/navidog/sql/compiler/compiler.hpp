@@ -1269,7 +1269,7 @@ enum class StatementKind {
   MySqlDo,
   UseSchema,
   YdbDeclare,
-  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload
+  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload, AthenaRepairTable
 };
 
 enum class SqlServerSetOption {
@@ -3509,6 +3509,27 @@ template<class Name> struct BasicAthenaTable {
   std::vector<AthenaTextProperty> delimiters, serdeProperties, tableProperties;
   SourceRange origin, locationOrigin;
 };
+enum class AthenaPartitionAction { Add, Drop, Repair };
+template<class Name> struct BasicAthenaPartitionChange {
+  struct Key {
+    Name column;
+    ExprId value = 0;
+    SourceRange origin;
+  };
+  struct Partition {
+    std::vector<Key> keys;
+    std::optional<std::string> location;
+    SourceRange origin, locationOrigin;
+  };
+  AthenaPartitionAction action = AthenaPartitionAction::Add;
+  bool guarded = false;
+  std::vector<Partition> partitions;
+  SourceRange origin;
+};
+struct AthenaCatalogLayout {
+  bool iceberg = false;
+  std::vector<std::string> partitionColumns;
+};
 template<class Qualified> struct BasicTrinoTableLike {
   Qualified table;
   std::size_t beforeColumn = 0;
@@ -4389,6 +4410,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<std::uint64_t> damengAutoIncrementStart = {};
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;
+  std::shared_ptr<const BasicAthenaPartitionChange<Name>> athenaPartitionChange;
   std::optional<BasicOlapLayout<Name>> olap;
   std::shared_ptr<const BasicRedshiftLayout<Name>> redshiftLayout;
   std::optional<BasicSpannerInterleave<Qualified>> spannerInterleave, spannerIndexInterleave;
@@ -4924,6 +4946,7 @@ struct TableDefinition {
   std::optional<MonetDbPartitionStrategy> monetDbPartitionStrategy;
   // Absent for server metadata without key sort order.
   std::optional<std::vector<bool>> spannerKeyDescending;
+  std::shared_ptr<const AthenaCatalogLayout> athenaLayout = {};
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
