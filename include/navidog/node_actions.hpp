@@ -3,6 +3,7 @@
 #pragma once
 #include "catalog.hpp"
 #include "namespace_design.hpp"
+#include "document_commands.hpp"
 #include "bulk_tables.hpp"
 #include "database_tools.hpp"
 #include "source_design.hpp"
@@ -237,7 +238,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if(driver==DatabaseKind::MongoDb) {
         if(kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,
-                                    A::MongoCreateCollection,A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
+                                    A::MongoCreateCollection,A::NamespaceProperties,A::DropNamespace,
+                                    A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
         if(kind=="mongoCollection") return {A::Preview,A::Definition,A::NewQuery,A::Separator,
             A::MongoInsertDocument,A::MongoCreateIndex,A::MongoDropCollection,A::Separator,A::Refresh,A::CopyName};
         if(kind=="index") return {A::Definition,A::MongoDropIndex,A::Separator,A::CopyName};
@@ -427,6 +429,8 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
     auto actions=nodeActions(n.kind,opened,driver);
+    if (driver == DatabaseKind::MongoDb && n.kind == "database" && isSystemMongoDatabase(n.database))
+        actions.removeAll(NodeAction::DropNamespace);
     if (n.kind == "schema" && protectedSchema(driver, n.schema)) {
         actions.removeAll(NodeAction::EditDatabase);
         actions.removeAll(NodeAction::DropNamespace);

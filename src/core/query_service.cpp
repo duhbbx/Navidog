@@ -1067,7 +1067,7 @@ bool QueryService::namespaceOptions(const ConnectionProfile& p, NamespaceKind ki
 }
 bool QueryService::createNamespace(const ConnectionProfile& p,const NamespaceDraft& draft,QString id) {
     if(busy())return false;
-    invalidateMetadata(p.id,isCqlFamily(p.driver) ? QString{} : p.database);
+    invalidateMetadata(p.id,isCqlFamily(p.driver) || p.driver == DatabaseKind::MongoDb ? QString{} : p.database);
     busy_=true;cancellation_=cancellation();auto token=cancellation_;
     QMetaObject::invokeMethod(worker_,[this,p,draft,id,token]{
         auto result=navidog::createNamespace(p,draft,token);

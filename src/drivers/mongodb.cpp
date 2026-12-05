@@ -115,7 +115,7 @@ public:
         if (!command) { result.error = QString::fromUtf8(error.message); return result; }
         const auto database = parsed.name == "listDatabases" ? QByteArray("admin") : current_;
         Bson reply(bson_new(), &bson_destroy);
-        const bool read = QStringList{"find","aggregate","listDatabases","listCollections","listIndexes","count","distinct","explain"}.contains(parsed.name);
+        const bool read = QStringList{"find","aggregate","listDatabases","listCollections","listIndexes","count","distinct","explain","dbStats"}.contains(parsed.name);
         std::unique_ptr<mongoc_server_description_t,decltype(&mongoc_server_description_destroy)> server(
             mongoc_client_select_server(client_.get(), !read, nullptr, &error), &mongoc_server_description_destroy);
         if (!server) { result.error = QString::fromUtf8(error.message); return result; }

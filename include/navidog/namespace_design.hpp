@@ -21,6 +21,7 @@ struct NamespaceDraft {
     QString keyspaceReplication;
     bool keyspaceDurableWrites = true;
     std::optional<KeyspaceSettings> keyspaceBaseline;
+    QString firstCollection;
 };
 struct NamespaceOptions {
     QStringList owners, charsets, collations;

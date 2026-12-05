@@ -20,6 +20,7 @@ private:
   navidog::NamespaceOptions options_;
   QString optionsId_, createId_;
   const QString keyspace_;
+  navidog::ui::TextInput *firstCollection_ = nullptr;
   navidog::ui::MultiLineInput *replication_ = nullptr;
   navidog::ui::CheckBox *durableWrites_ = nullptr;
   bool loading_ = false, applying_ = false, partial_ = false;

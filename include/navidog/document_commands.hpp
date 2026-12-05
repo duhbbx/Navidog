@@ -8,6 +8,8 @@ struct DocumentCommand {
     int position = 0;
 };
 DocumentCommand parseDocumentCommand(const QString&);
+bool isSystemMongoDatabase(const QString& name);
+QString mongoDatabaseLookupCommand(const QString& name);
 QStringList mongoCommandNames();
 QStringList mongoCommandOptions(const QString& command);
 QString mongoCatalogCommand(const QString& command, const QString& collection = {});

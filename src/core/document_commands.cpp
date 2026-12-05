@@ -55,9 +55,16 @@ DocumentCommand parseDocumentCommand(const QString& text) {
         out.error = "createIndexes 的 indexes 需要 JSON 数组";
     return out;
 }
+bool isSystemMongoDatabase(const QString& name) {
+    const auto lower = name.toCaseFolded();
+    return lower == "admin" || lower == "config" || lower == "local";
+}
+QString mongoDatabaseLookupCommand(const QString& name) {
+    return QString("{\"listDatabases\":1,\"nameOnly\":true,\"filter\":{\"name\":%1}}").arg(jsonValue(name));
+}
 QStringList mongoCommandNames() {
-    return {"aggregate", "count", "create", "createIndexes", "delete", "distinct", "drop",
-            "dropIndexes", "explain", "find", "insert", "listCollections", "listDatabases",
+    return {"aggregate", "count", "create", "createIndexes", "dbStats", "delete", "distinct", "drop",
+            "dropDatabase", "dropIndexes", "explain", "find", "insert", "listCollections", "listDatabases",
             "listIndexes", "ping", "update"};
 }
 QStringList mongoCommandOptions(const QString& command) {

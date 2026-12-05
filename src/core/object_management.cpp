@@ -336,6 +336,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
     return (driver==K::SQLite && kind=="builtin") || supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
            (isTrinoFamily(driver) && kind == "materializedView") ||
            (tableMetadataSupported(driver) && (kind == "table" || tableChild(kind))) ||
+           (driver == K::MongoDb && kind == "database") ||
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
@@ -662,6 +663,18 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         if (tableMetadataSupported(profile.driver) && (node.kind == "table" || tableChild(node.kind))) {
             describeTable(db, profile, node, cancel, details);
+            return details;
+        }
+        if (profile.driver == K::MongoDb && node.kind == "database") {
+            const auto stats = read(db, "{\"dbStats\":1}", cancel, 2);
+            if (stats.rows.size() != 1 || stats.cellTruncated) fail("无法完整读取数据库统计信息");
+            const auto values = QJsonDocument::fromJson(stats.rows.front().value(0).toString().toUtf8()).object();
+            if (values.value("db").toString() != node.database) fail("数据库统计信息与当前对象不匹配");
+            for (const auto& field : QVector<QPair<QString, QString>>{
+                     {"collections", "集合"}, {"views", "视图"}, {"objects", "文档"}, {"indexes", "索引"},
+                     {"dataSize", "数据大小（字节）"}, {"storageSize", "存储大小（字节）"}, {"indexSize", "索引大小（字节）"}}) {
+                if (values.contains(field.first)) add(props, field.second, values.value(field.first).toVariant().toString());
+            }
             return details;
         }
         if (node.kind == "database" || node.kind == "schema") {

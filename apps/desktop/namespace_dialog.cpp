@@ -19,6 +19,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   namespace appearance = databaseActionForm;
   const bool schema = kind == navidog::NamespaceKind::Schema,
              local = p.driver == navidog::DatabaseKind::SQLite,
+             mongo = p.driver == navidog::DatabaseKind::MongoDb,
              oracle = p.driver == navidog::DatabaseKind::Oracle,
              cql = navidog::isCqlFamily(p.driver);
   const auto title = cql ? (keyspace_.isEmpty() ? QString("新建键空间") : QString("编辑键空间"))
@@ -49,6 +50,12 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
                  : schema ? "Schema 名称"
                           : "数据库名称",
                  name_);
+  if (mongo) {
+    firstCollection_ = textInput("mongoFirstCollection");
+    firstCollection_->setPlaceholderText("例如 items");
+    fields->addRow("首个集合", firstCollection_);
+    fields->addRow({}, appearance::message("MongoDB 在首个集合创建后显示新数据库。"));
+  }
   auto select = [this](const char *id, const QString &placeholder) {
     auto *combo = new Select(form_);
     combo->setObjectName(id);
@@ -179,9 +186,8 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   connect(buttons_, &QDialogButtonBox::rejected, this,
           &NamespaceDialog::reject);
   connect(retry_, &QPushButton::clicked, this, &NamespaceDialog::loadOptions);
-  for (auto *input : {name_, path_, password_, confirmPassword_})
-    connect(input, &QLineEdit::textChanged, this,
-            &NamespaceDialog::updatePreview);
+  for (auto *input : {name_, path_, password_, confirmPassword_, firstCollection_})
+    if (input) connect(input, &QLineEdit::textChanged, this, &NamespaceDialog::updatePreview);
   for (auto *combo :
        {owner_, charset_, collation_, tablespace_, temporaryTablespace_})
     connect(combo, &QComboBox::currentTextChanged, this, [this, combo] {
@@ -268,7 +274,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
       });
   updatePreview();
   name_->setFocus();
-  if (!local)
+  if (!local && !mongo)
     QTimer::singleShot(0, this, &NamespaceDialog::loadOptions);
 }
 navidog::NamespaceDraft NamespaceDialog::draft() const {
@@ -285,6 +291,7 @@ navidog::NamespaceDraft NamespaceDialog::draft() const {
   d.quotaMiB = quota_->value();
   d.grantSession = grantSession_->isChecked();
   d.accountLocked = locked_->isChecked();
+  if (firstCollection_) d.firstCollection = firstCollection_->text();
   if (replication_) {
     d.keyspaceReplication = replication_->toPlainText();
     d.keyspaceDurableWrites = durableWrites_->isChecked();
@@ -344,7 +351,12 @@ void NamespaceDialog::updatePreview() {
     preview_->setSourceSql(sql);
   } catch (const std::exception &e) {
     valid = false;
-    preview_->setSourceSql("-- " + QString::fromUtf8(e.what()));
+    if (firstCollection_) {
+      preview_->setSourceSql({});
+      preview_->setPlaceholderText(QString::fromUtf8(e.what()));
+    } else {
+      preview_->setSourceSql("-- " + QString::fromUtf8(e.what()));
+    }
   }
   create->setEnabled(valid && !loading_ && !applying_ && !partial_);
 }
@@ -408,6 +420,7 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
   auto *warning = appearance::panel(layout, "databaseActionWarning");
   warning->addWidget(appearance::message(
       keyspace ? "将永久删除此键空间及其中的表、视图以及数据。本地标签和草稿会保留。"
+      : navidog::isMongoFamily(driver) ? "将永久删除此数据库及其中的集合、索引和数据。目标数据库会话会关闭，本地标签和草稿会保留。"
       : database
           ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"
           : cascade ? "将删除此对象及其中的内容，也可能删除其他 Schema 中的依赖对象。"

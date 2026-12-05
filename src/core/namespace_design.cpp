@@ -1,5 +1,6 @@
 #include "navidog/namespace_design.hpp"
 #include "navidog/database.hpp"
+#include "navidog/document_commands.hpp"
 #include "navidog/object_management.hpp"
 #include <QFile>
 #include <QFileInfo>
@@ -51,6 +52,20 @@ void userKeyspace(const QString& name) {
     require(QRegularExpression("^[A-Za-z0-9_]{1,48}$").match(name).hasMatch(),
         "键空间名称须为 1–48 个英文字母、数字或下划线。");
     require(!isSystemKeyspace(name), "此入口只操作用户键空间。");
+}
+void userMongoDatabase(const QString& name) {
+    require(!name.isEmpty() && name.toUtf8().size() < 64, "数据库名称须为 1–63 个 UTF-8 字节。");
+    require(!isSystemMongoDatabase(name), "此入口只操作用户数据库。");
+    for (const auto ch : name)
+        require(ch.unicode() >= 32 && !ch.isSpace() && !QString("/\\.\"$").contains(ch), "MongoDB 数据库名称包含无效字符。");
+}
+QString mongoCreateDatabaseCommand(const NamespaceDraft& draft) {
+    userMongoDatabase(draft.name);
+    const auto& collection = draft.firstCollection;
+    require(!collection.trimmed().isEmpty() && !collection.contains(QChar(0)) && !collection.contains('$') &&
+        !collection.startsWith("system."), "请填写有效的首个集合名称。");
+    require(draft.name.toUtf8().size() + 1 + collection.toUtf8().size() <= 255, "数据库名和集合名合计过长。");
+    return mongoCommandDraft("create", collection);
 }
 QString keyspaceSql(const ConnectionProfile& profile, const NamespaceDraft& draft) {
     userKeyspace(draft.name);
@@ -136,7 +151,7 @@ bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
         driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || driver==DatabaseKind::Oracle ||
         supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver);
     return driver==DatabaseKind::SQLite || isMySqlFamily(driver) || isAnalyticalMySql(driver) ||
-        usesNativePostgres(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer;
+        usesNativePostgres(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer || driver==DatabaseKind::MongoDb;
 }
 bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
     return driver!=DatabaseKind::SQLite && supportsNamespace(driver,kind);
@@ -144,6 +159,11 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (profile.driver == DatabaseKind::MongoDb) {
+        userMongoDatabase(name);
+        require(!cascade, "MongoDB 原生数据库删除包含其集合及数据。");
+        return "{\"dropDatabase\": 1}";
+    }
     if (isCqlFamily(profile.driver)) {
         userKeyspace(name);
         require(!cascade, "键空间原生删除包含其内容。");
@@ -177,6 +197,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         if (isCqlFamily(profile.driver)) administration.database.clear();
         if(kind==NamespaceKind::Database) {
             if(profile.driver==DatabaseKind::SQLServer)administration.database="master";
+            else if(profile.driver==DatabaseKind::MongoDb)administration.database=name;
             else if(usesNativePostgres(profile.driver) && (profile.database==name || profile.database.isEmpty())) {
                 const auto maintenance = profile.driver==DatabaseKind::CockroachDb ? QString("defaultdb") : QString("postgres");
                 administration.database = name==maintenance ?
@@ -187,6 +208,14 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         }
         auto db=connectDatabase(administration);
         if(cancel->load()){result.cancelled=true;return result;}
+        if (profile.driver == DatabaseKind::MongoDb) {
+            const auto listed = db->execute(mongoDatabaseLookupCommand(name), {2, 8192, 4096}, cancel);
+            if (listed.cancelled || cancel->load()) { result.cancelled = true; return result; }
+            require(listed.error.isEmpty(), listed.error);
+            require(!listed.truncated && !listed.cellTruncated && listed.rows.size() == 1 &&
+                QJsonDocument::fromJson(listed.rows.front().value(0).toString().toUtf8()).object().value("name").toString() == name,
+                "无法确认目标数据库，请刷新目录后重试。");
+        }
         if (profile.driver == DatabaseKind::Dameng && kind == NamespaceKind::Schema) {
             const auto owner = db->executeBound("SELECT USERNAME FROM SYS.ALL_USERS WHERE USERNAME=?", {name},
                 {2, 8192, 512}, cancel);
@@ -206,6 +235,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
     if (isCqlFamily(p.driver)) return keyspaceSql(p, d);
+    if (p.driver == DatabaseKind::MongoDb) return mongoCreateDatabaseCommand(d);
     if(p.driver==DatabaseKind::Oracle) {
         auto sql="-- 密码已隐藏；用户名保持输入的大小写。\n"+oracleUserSql(d,false)+";";
         if(d.grantSession)sql+="\nGRANT CREATE SESSION TO "+quoteIdentifier(d.name,p.driver)+";";
@@ -236,7 +266,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
-    if(p.driver==DatabaseKind::SQLite)return options;
+    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::MongoDb)return options;
     try {
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
         auto administration = p;
@@ -290,7 +320,14 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
         }else {
             auto administration = p;
             if (isCqlFamily(p.driver)) administration.database.clear();
+            if (p.driver == DatabaseKind::MongoDb) administration.database = d.name;
             auto db=connectDatabase(administration);
+            if (p.driver == DatabaseKind::MongoDb) {
+                const auto listed = db->execute(mongoDatabaseLookupCommand(d.name), {2, 8192, 4096}, cancel);
+                if (listed.cancelled || cancel->load()) { result.cancelled = true; return result; }
+                require(listed.error.isEmpty(), listed.error);
+                require(!listed.truncated && listed.rows.isEmpty(), "数据库已存在，请通过集合菜单进行操作。");
+            }
             if (isCqlFamily(p.driver) && d.keyspaceBaseline)
                 require(readKeyspaceSettings(*db, d.name, cancel) == *d.keyspaceBaseline,
                     "键空间设置已变化，请重新读取后再保存。");

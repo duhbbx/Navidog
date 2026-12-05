@@ -96,15 +96,32 @@ inline QVBoxLayout* panel(QVBoxLayout* outer, const char* role = "databaseAction
 
 inline SqlReadOnlyView* sqlPreview(QVBoxLayout* outer, DatabaseKind driver, const char* name) {
     auto* area = panel(outer, "databaseActionPanel", 1);
-    area->addWidget(connectionForm::iconHeading("file-code", "SQL 预览", "databaseActionSection"));
+    const bool mongo = isMongoFamily(driver);
+    const auto title = mongo ? "命令预览" : "SQL 预览";
+    area->addWidget(connectionForm::iconHeading("file-code", title, "databaseActionSection"));
     auto* preview = new SqlReadOnlyView;
     preview->setObjectName(name);
-    preview->setAccessibleName("SQL 预览");
+    preview->setAccessibleName(title);
     preview->setDatabaseKind(driver);
     preview->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     preview->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     preview->setMinimumHeight(102);
-    area->addWidget(preview->withActions(), 1);
+    if (mongo) {
+        preview->setFormattingEnabled(false);
+        auto* row = new QHBoxLayout;
+        compactToolbarRow(row);
+        auto* copy = new Button("复制命令", "copyNamespaceCommand", QuickActionIcon::Copy);
+        copy->setEnabled(false);
+        QObject::connect(copy, &QToolButton::clicked, preview, &SqlReadOnlyView::copySql);
+        QObject::connect(preview, &QPlainTextEdit::textChanged, copy,
+            [preview, copy] { copy->setEnabled(!preview->document()->isEmpty()); });
+        row->addWidget(copy);
+        row->addStretch();
+        area->addLayout(row);
+        area->addWidget(preview, 1);
+    } else {
+        area->addWidget(preview->withActions(), 1);
+    }
     return preview;
 }
 }

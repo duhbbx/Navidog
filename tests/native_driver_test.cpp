@@ -4683,6 +4683,72 @@ private slots:
         QCOMPARE(again.rows.at(0).at(0).toInt(), 42);
 #endif
     }
+    void ownedMongoNamespaceLifecycle() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MONGO_NAMESPACE_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_MONGO_NAMESPACE_OWNED") != 1 || port <= 0 ||
+            !availableDrivers().contains(DatabaseKind::MongoDb))
+            QSKIP("需要独立、已启用认证的 MongoDB 测试实例");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MongoDb;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "navidog_fixture";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_MONGO_NAMESPACE_PASSWORD");
+        profile.mongoAuthDatabase = "admin";
+        profile.tls = false;
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10);
+        NamespaceDraft draft;
+        draft.name = "ndg_mongo_" + suffix;
+        draft.firstCollection = "notes \"quoted\"";
+        auto sentinel = draft;
+        sentinel.name += "_other";
+        sentinel.firstCollection = "keep";
+        profile.database = sentinel.name;
+        const auto cleanup = qScopeGuard([&] {
+            dropNamespace(profile, draft.kind, draft.name, token);
+            dropNamespace(profile, sentinel.kind, sentinel.name, token);
+        });
+        QVERIFY(nodeActions("connection", true, profile.driver).contains(NodeAction::NewDatabase));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, dropNamespaceSql(profile, draft.kind, "admin"));
+        auto created = createNamespace(profile, sentinel, token);
+        QVERIFY2(created.applied, qPrintable(created.error));
+        created = createNamespace(profile, draft, token);
+        QVERIFY2(created.applied, qPrintable(created.error));
+        auto duplicate = draft;
+        duplicate.firstCollection = "should_not_create";
+        QVERIFY(!createNamespace(profile, duplicate, token).applied);
+        const auto db = connectDatabase(profile);
+        const auto root = loadCatalog(*db, profile, {}, token);
+        QVERIFY2(root.error.isEmpty(), qPrintable(root.error));
+        const auto item = std::find_if(root.nodes.cbegin(), root.nodes.cend(), [&](const auto& node) {
+            return node.kind == "database" && node.database == draft.name;
+        });
+        QVERIFY(item != root.nodes.cend());
+        QVERIFY(nodeActions(*item, true, profile.driver).contains(NodeAction::DropNamespace));
+        auto target = profile;
+        target.database = draft.name;
+        const auto targetDb = connectDatabase(target);
+        const auto collections = loadCatalog(*targetDb, target, *item, token);
+        QVERIFY2(collections.error.isEmpty(), qPrintable(collections.error));
+        QCOMPARE(collections.nodes.size(), 1);
+        QCOMPARE(collections.nodes.front().object, draft.firstCollection);
+        const auto details = readCatalogObjectDetails(*targetDb, target, *item, token);
+        QVERIFY2(details.error.isEmpty(), qPrintable(details.error));
+        QVERIFY(details.properties.contains(qMakePair(QString("集合"), QString("1"))));
+        const auto removed = dropNamespace(profile, draft.kind, draft.name, token);
+        QVERIFY2(removed.applied, qPrintable(removed.error));
+        QVERIFY(!dropNamespace(profile, draft.kind, draft.name, token).applied);
+        const auto after = loadCatalog(*db, profile, {}, token);
+        QVERIFY2(after.error.isEmpty(), qPrintable(after.error));
+        QVERIFY(std::none_of(after.nodes.cbegin(), after.nodes.cend(), [&](const auto& node) {
+            return node.database == draft.name;
+        }));
+        QVERIFY(std::any_of(after.nodes.cbegin(), after.nodes.cend(), [&](const auto& node) {
+            return node.database == sentinel.name;
+        }));
+    }
+
     void mongoLegacyAuthenticatedFixture() {
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_MONGO_LEGACY_PORT");
         if (port == 0 || !availableDrivers().contains(DatabaseKind::MongoDb))
