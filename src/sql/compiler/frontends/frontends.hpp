@@ -485,6 +485,32 @@ private:
   bool customTableOption(DdlSyntax &) override;
   bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) override;
 };
+class AccessParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  void selectBeforeQuantifier(SelectStatement &) override;
+  void selectPrefix(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
+  ExprId specializedValue() override;
+  std::pair<std::string, int> binaryOperator() const override;
+};
+class InterSystemsParser final : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override { return {}; }
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nameToken() const override;
+  void selectBeforeQuantifier(SelectStatement &) override;
+  void selectPrefix(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  std::pair<std::string, int> binaryOperator() const override;
+};
 class FirebirdParser final : public Parser {
 public:
   using Parser::Parser;

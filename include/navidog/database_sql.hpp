@@ -22,6 +22,8 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
     if (kind == DatabaseKind::InfluxDb3) return sql::Dialect::InfluxDb3;
     if (kind == DatabaseKind::CnosDb) return sql::Dialect::CnosDb;
     if (kind == DatabaseKind::Tdengine) return sql::Dialect::Tdengine;
+    if (kind == DatabaseKind::Access) return sql::Dialect::Access;
+    if (isInterSystems(kind)) return sql::Dialect::InterSystems;
     if (kind == DatabaseKind::IoTDb && iotdbTable) return sql::Dialect::IoTDbTable;
     if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)
         return sql::Dialect::MySQL;

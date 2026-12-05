@@ -214,8 +214,13 @@ public:
         quoted(start, '`', TokenKind::Identifier, false);
         continue;
       }
+      if (c.dialect == Dialect::Access && s[i] == '#') {
+        quoted(start, '#', TokenKind::AccessDateTime, false);
+        continue;
+      }
       if (s[i] == '"') {
-        const bool identifier = mssql ? c.options.sqlServerQuotedIdentifier : !mysql || c.options.mysqlAnsiQuotes;
+        const bool identifier = mssql ? c.options.sqlServerQuotedIdentifier :
+            c.dialect != Dialect::Access && (!mysql || c.options.mysqlAnsiQuotes);
         quoted(start, '"',
                identifier ? TokenKind::Identifier : TokenKind::String,
                mysql && !identifier && !c.options.mysqlNoBackslashEscapes);
@@ -225,7 +230,7 @@ public:
         quoted(start, '`', TokenKind::Identifier, false);
         continue;
       }
-      if (s[i] == '[' && (mssql || sqlite)) {
+      if (s[i] == '[' && (mssql || sqlite || c.dialect == Dialect::Access)) {
         quoted(start, ']', TokenKind::Identifier, false);
         continue;
       }
@@ -302,7 +307,7 @@ public:
                            c.options.extension == SqlExtension::Dameng || google || snowflake || c.dialect == Dialect::Dremio ||
                            c.dialect == Dialect::Kylin || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
                            c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
-                           isIgniteSql(c.dialect) ||
+                           isIgniteSql(c.dialect) || isInterSystemsSql(c.dialect) || c.dialect == Dialect::Access ||
                            (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
@@ -431,7 +436,7 @@ public:
         else emit(TokenKind::Word,start);
         continue;
       }
-      if (alpha(s[i])) {
+      if (alpha(s[i]) || (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
         ++i;
         while (i < s.size() && word(s[i]))
           ++i;
@@ -479,7 +484,8 @@ public:
       }
       if (combined)
         continue;
-      if ((oracle && s[i] == '@') || ((pg || google || spark || snowflake || isDataFusionSql(c.dialect) ||
+      if ((oracle && s[i] == '@') || (c.dialect == Dialect::Access && s[i] == '&') ||
+          (isInterSystemsSql(c.dialect) && s[i] == '[') || ((pg || google || spark || snowflake || isDataFusionSql(c.dialect) ||
           c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird) &&
           (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=

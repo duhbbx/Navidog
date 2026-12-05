@@ -2418,6 +2418,9 @@ public:
     for(const auto &set:s.groupingSets) {
       std::vector<ExprId> mapped;for(auto id:set)mapped.push_back(ids.at(id));m.groupingSets.push_back(std::move(mapped));
     }
+    m.accessDistinctRow = s.accessDistinctRow;
+    m.irisDistinctBy = s.irisDistinctBy;
+    m.irisNoLock = s.irisNoLock;
     for (const auto key : s.distinctOn)
       m.distinctOn.push_back(ids.at(key));
     for (const auto &order : s.orderBy)
@@ -2652,7 +2655,8 @@ public:
                 c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
                 c.dialect == Dialect::QuestDb || c.dialect == Dialect::CnosDb ||
                 c.dialect == Dialect::IoTDbTable || c.dialect == Dialect::Tdengine ||
-                c.options.extension == SqlExtension::RisingWave || isIgniteSql(c.dialect))
+                c.options.extension == SqlExtension::RisingWave || isIgniteSql(c.dialect) ||
+                c.dialect == Dialect::Access || isInterSystemsSql(c.dialect))
               def.columns.push_back(declaredColumn(col, c.dialect));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
@@ -3740,7 +3744,7 @@ public:
         bind(m, key.expression, visible, true, ctes, outer, pendingQueries, visibleShape, 1, false, true);
     }
     for (const auto key : m.distinctOn)
-      bind(m, key, visible, true, ctes, outer, pendingQueries, visibleShape);
+      bind(m, key, visible, !m.irisDistinctBy, ctes, outer, pendingQueries, visibleShape);
     for (std::size_t i = 0; i < m.relations.size(); ++i)
       if (m.relations[i].condition) {
         auto scope = relationLeaves(m, RelationId(i + 1), [&] { checkStop(c); });

@@ -2351,6 +2351,14 @@ class Inference {
     }
     case ExprKind::Binary: {
       const auto a=child(0),b=child(1);
+      if (isInterSystemsSql(c.dialect) && (e.value == "%STARTSWITH" || e.value == "[")) {
+        type = categoryType(ValueType::Boolean, combined(operands));
+        break;
+      }
+      if (c.dialect == Dialect::Access && e.value == "&") {
+        type = categoryType(ValueType::String);
+        break;
+      }
       if (c.options.extension == SqlExtension::DuckDb && (e.value == "/" || e.value == "//")) {
         type = inferDuckDbDivision(q, e, a, b, c.options.duckDbIntegerDivision);
         type.nullability = Nullability::Nullable;

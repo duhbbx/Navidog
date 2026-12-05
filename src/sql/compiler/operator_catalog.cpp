@@ -27,7 +27,8 @@ constexpr DialectMask PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  QU=mask(Dialect::QuestDb), INF=mask(Dialect::InfluxDb3), CN=mask(Dialect::CnosDb),
  TSDB=mask(Dialect::Tdengine), IOT=mask(Dialect::IoTDbTable),
  IG=mask(Dialect::Ignite2)|mask(Dialect::Ignite3),
- MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH|IFX|VE|TD|EX|QU|INF|CN|TSDB|IOT|IG;
+ AC=mask(Dialect::Access), IS=mask(Dialect::Iris)|mask(Dialect::Cache),
+ MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH|IFX|VE|TD|EX|QU|INF|CN|TSDB|IOT|IG|AC|IS;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
   SqlType type;
@@ -122,6 +123,8 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("COUNT",agg,(ALL & ~QU)|DB2|FB|TR,1,1,ValueType::Integer);
     add("COUNT",agg,QU,0,1,ValueType::Integer);
     add("COUNT_BIG",agg,SS|DB2,1,1,ValueType::Integer);
+    add("%SQLUPPER",scalar,IS,1,1,ValueType::String,false,false,false);
+    add("%EXACT",scalar,IS,1,1,ValueType::String,false,false,false);
     add("TIDB_VERSION",scalar,TI,0,0,ValueType::String,false,false,false);
     add("H2VERSION",scalar,H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     add("RANDOM_UUID",scalar,H2,0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Volatile);

@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,065 条用例全部通过**，本批新增 47 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **7,115 条用例全部通过**，本批新增 50 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -24,6 +24,7 @@
 | 12 | TDengine、IoTDB 表模型 | 已接入前端并对照执行。覆盖 TDengine 超级表和间隔窗口、IoTDB 列角色、隐式时间和 TTL。 | 补 TDengine 会话和状态窗口、IoTDB 设备管理及树模型。 |
 | 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区和唯一键限制、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
 | 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；已对照 2.17.0 和 3.1.0。 | 补 Ignite 3 分布区 DDL、两代产品的索引选项和复杂写入语句。 |
+| 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
 
 ## 待接入的 SQL 前端
 
@@ -38,7 +39,8 @@
 | 待识别后端模式 | Kyuubi | 从会话配置识别 SQL 引擎，再选择对应编译前端。 |
 | 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
 | 已接入基础 | Apache Ignite 2／3 | 待覆盖项见第 14 项和各产品的用例统计。 |
-| 待接入 | Access、InterSystems IRIS／Caché | 按产品实现词法、基础查询和数据类型。 |
+| 已接入基础 | Access、InterSystems IRIS／Caché | 待覆盖项见第 15 项和各产品的用例统计。 |
+| 待接入 | HSQLDB、Apache Derby | 核对表存储、从查询建表、分页、自动编号和物理类型。 |
 | 待接入 | TDSQL、GoldenDB、GBase 8a／8s、HighGo、Vastbase、YashanDB、KWDB、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
 | 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
 | 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
@@ -100,6 +102,9 @@
 | Materialize | 12 | 物化视图 IN CLUSTER、ASSERT NOT NULL、PARTITION BY 与查询输出校验 |
 | Apache Ignite 2 | 24 | JDBC 问号参数、TOP、LIMIT、FETCH、EXPLAIN PLAN FOR、缓存选项和亲和键 |
 | Apache Ignite 3 | 23 | JDBC 问号参数、LIMIT/FETCH、EXPLAIN、共置键、分布区、存储 profile、排序/散列主键 |
+| Microsoft Access | 21 | 方括号名称、日期与时间字面量、货币精度、TOP PERCENT、DISTINCTROW 和 DELETE * |
+| InterSystems IRIS | 22 | DISTINCT BY 输入列绑定、TOP、LIMIT/FETCH、%NOLOCK、%STARTSWITH 和包含谓词 |
+| InterSystems Caché | 7 | DISTINCT BY、TOP、%NOLOCK、前缀和包含谓词，保留独立连接与编译身份 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
 | H2 | 84 | 查询、行函数、类型化表、`MERGE` |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -130,6 +135,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · 新增 Access、InterSystems IRIS 与 Caché 的本地 SQL 前端。Access IR 保留 TOP 的百分比、排序时的并列语义和 DISTINCTROW，日期保持原文、货币保持四位小数。UCanAccess 5.2.0 已对照日期、金额、TOP、LIKE 和 DISTINCTROW。ACE 文档所述 TOP PERCENT 与并列语义仍待 Windows 验收，UCanAccess 对这两处行为有差异。IRIS 2026.3.0.212 对照验证了 DISTINCT BY 输入绑定、%NOLOCK、前缀与包含匹配、TOP 及分页。Caché 2018.1 参考产品文档覆盖共享语法，待独立实例验收。新增 50 条本地用例。 [Access 选择谓词](https://learn.microsoft.com/en-us/office/vba/access/concepts/structured-query-language/all-distinct-distinctrow-top-predicates-microsoft-access-sql) [IRIS SELECT](https://docs.intersystems.com/irislatest/csp/docbook/Doc.View.cls?KEY=RSQL_select) [Caché DISTINCT](https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=RSQL_distinct)
 
 - 2026-12-05 · 新增 Ignite 2 与 Ignite 3 的独立前端。Ignite 2 的缓存选项保留大小写和源码范围，亲和键绑定到主键。Ignite 3 的 IR 保留共置字段、分布区和存储配置，以及主键索引类型和列方向。对照执行了 Ignite 2.17.0 和 Ignite 3.1.0 的分页、建表、主键、选项、EXPLAIN 和代表性错误。新增 47 条本地回归。 [Ignite 2 DDL](https://ignite.apache.org/docs/ignite2/latest/sql-reference/ddl) [Ignite 3 DDL](https://ignite.apache.org/docs/ignite3/latest/sql-reference/ddl)
 

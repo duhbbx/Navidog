@@ -1,0 +1,69 @@
+catalog samples <<SQL
+CREATE TABLE SQLUser.Probe (id INTEGER, Name VARCHAR(64), City VARCHAR(64));
+SQL
+case top valid catalog=samples <<SQL
+SELECT TOP 2 Name FROM SQLUser.Probe ORDER BY Name;
+SQL
+case top-all valid catalog=samples <<SQL
+SELECT TOP ALL Name FROM SQLUser.Probe;
+SQL
+case distinct-by-column-outside-projection valid catalog=samples <<SQL
+SELECT DISTINCT BY (City) Name FROM SQLUser.Probe ORDER BY Name;
+SQL
+case distinct-by-scalar valid catalog=samples <<SQL
+SELECT DISTINCT BY (%SQLUPPER(City)) Name, City FROM SQLUser.Probe;
+SQL
+case distinct-by-literal valid catalog=samples <<SQL
+SELECT DISTINCT BY (1) Name FROM SQLUser.Probe;
+SQL
+case distinct-by-output-alias-is-out-of-scope semantic-error UnknownColumn catalog=samples <<SQL
+SELECT DISTINCT BY (Place) City AS Place, Name FROM SQLUser.Probe;
+SQL
+case distinct-by-binds-input-only semantic-error UnknownColumn catalog=samples <<SQL
+SELECT DISTINCT BY (absent) Name FROM SQLUser.Probe;
+SQL
+case distinct-by-with-top valid catalog=samples <<SQL
+SELECT DISTINCT BY (City) TOP 2 Name FROM SQLUser.Probe;
+SQL
+case legacy-nolock-prefix valid catalog=samples <<SQL
+SELECT %NOLOCK TOP 2 Name FROM SQLUser.Probe ORDER BY Name;
+SQL
+case nolock-must-precede-top unsupported catalog=samples <<SQL
+SELECT Name FROM SQLUser.Probe %NOLOCK;
+SQL
+case starts-with-predicate valid catalog=samples <<SQL
+SELECT Name FROM SQLUser.Probe WHERE Name %STARTSWITH 'al' ORDER BY Name;
+SQL
+case starts-with-decimal-coercion valid catalog=samples <<SQL
+SELECT id FROM SQLUser.Probe WHERE id %STARTSWITH '1';
+SQL
+case contains-predicate valid catalog=samples <<SQL
+SELECT Name FROM SQLUser.Probe WHERE Name [ 'li';
+SQL
+case not-starts-with-predicate valid catalog=samples <<SQL
+SELECT Name FROM SQLUser.Probe WHERE NOT Name %STARTSWITH 'al';
+SQL
+case known-lhs-required semantic-error UnknownColumn catalog=samples <<SQL
+SELECT Name FROM SQLUser.Probe WHERE Missing %STARTSWITH 'al';
+SQL
+case prepared-prefix-search valid catalog=samples <<SQL
+SELECT Name FROM SQLUser.Probe WHERE Name %STARTSWITH ?;
+SQL
+case upper-function-follows-native-identifier valid catalog=samples <<SQL
+SELECT %EXACT(Name) AS exactName FROM SQLUser.Probe;
+SQL
+case limit-offset valid catalog=samples <<SQL
+SELECT Name FROM SQLUser.Probe ORDER BY Name LIMIT 3 OFFSET 2;
+SQL
+case ansi-fetch-valid valid catalog=samples <<SQL
+SELECT Name FROM SQLUser.Probe ORDER BY Name OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY;
+SQL
+case direct-fetch-rows valid catalog=samples <<SQL
+SELECT Name FROM SQLUser.Probe FETCH 2;
+SQL
+case stand-alone-offset valid catalog=samples <<SQL
+SELECT Name FROM SQLUser.Probe OFFSET 1;
+SQL
+case cannot-combine-top-with-limit syntax-error InvalidQueryShape catalog=samples <<SQL
+SELECT TOP 2 Name FROM SQLUser.Probe LIMIT 3;
+SQL

@@ -49,8 +49,12 @@ enum class Dialect {
   IoTDbTable,
   Ignite2,
   Ignite3,
+  Access,
+  Iris,
+  Cache,
   Count
 };
+constexpr bool isInterSystemsSql(Dialect dialect) { return dialect == Dialect::Iris || dialect == Dialect::Cache; }
 constexpr bool isIgniteSql(Dialect dialect) { return dialect == Dialect::Ignite2 || dialect == Dialect::Ignite3; }
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
@@ -143,7 +147,8 @@ constexpr bool isMppSql(Dialect dialect) {
 }
 constexpr bool caseInsensitiveIdentifiers(Dialect dialect) {
   return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::QuestDb ||
-         dialect == Dialect::Tdengine || dialect == Dialect::IoTDbTable;
+         dialect == Dialect::Tdengine || dialect == Dialect::IoTDbTable ||
+         dialect == Dialect::Access || isInterSystemsSql(dialect);
 }
 constexpr bool isDataFusionSql(Dialect dialect) {
   return dialect == Dialect::CnosDb || dialect == Dialect::InfluxDb3;
@@ -155,6 +160,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::QuestDb || isDataFusionSql(profile.dialect) ||
          profile.dialect == Dialect::Tdengine || profile.dialect == Dialect::IoTDbTable || isIgniteSql(profile.dialect) ||
          profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres ||
+         profile.dialect == Dialect::Access || isInterSystemsSql(profile.dialect) ||
          profile.extension == SqlExtension::Cloudberry || profile.extension == SqlExtension::RisingWave ||
          profile.extension == SqlExtension::Materialize;
 }
@@ -288,7 +294,8 @@ enum class TokenKind {
   Variable,
   Window,
   AggregateFilter, // operands: [aggregate call, boolean predicate].
-  Duration
+  Duration,
+  AccessDateTime
 };
 struct Token {
   TokenKind kind;
@@ -3733,6 +3740,9 @@ struct Statement {
 
   SourceRange range;
   bool distinct = false;
+  bool accessDistinctRow = false;
+  std::optional<SourceRange> irisDistinctBy;
+  std::optional<SourceRange> irisNoLock;
   std::vector<ExprId> distinctOn;
   bool fixedJoinOrder = false;
   std::vector<Projection> projections;
@@ -4479,6 +4489,9 @@ struct ModelStatement {
   QueryId id = 0;
   NameResolutionContext context;
   bool distinct = false;
+  bool accessDistinctRow = false;
+  std::optional<SourceRange> irisDistinctBy;
+  std::optional<SourceRange> irisNoLock;
   std::vector<ExprId> distinctOn;
   std::shared_ptr<const DistinctSelectionRewrite> distinctSelection;
   bool fixedJoinOrder = false;

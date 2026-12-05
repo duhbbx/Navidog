@@ -56,7 +56,8 @@ LexResult lex(std::string_view s, Dialect dialect) {
             } else { ++i; emit(TokenKind::Symbol, start); }
         } else if (s[i] == '\'' || s[i] == '"' ||
                    ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || databend) && s[i] == '`') ||
-                   ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer) && s[i] == '[')) {
+                   ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer || dialect == Dialect::Access) && s[i] == '[') ||
+                   (dialect == Dialect::Access && s[i] == '#')) {
             const char opening = s[i++], closing = opening == '[' ? ']' : opening;
             bool closed = false;
             const bool pgEscape = dialect == Dialect::PostgreSQL && opening == '\'' && start > 0 &&
@@ -66,12 +67,14 @@ LexResult lex(std::string_view s, Dialect dialect) {
                 if (s[i] == '\\' && (dialect == Dialect::MySQL || pgEscape || ((snowflake || databend) && opening == '\'')) &&
                     i + 1 < s.size()) { i += 2; continue; }
                 if (s[i++] == closing) {
-                    if ((opening != '[' || dialect == Dialect::SQLServer) && i < s.size() && s[i] == closing) { ++i; continue; }
+                    if (opening != '#' && (opening != '[' || dialect == Dialect::SQLServer || dialect == Dialect::Access) && i < s.size() && s[i] == closing) { ++i; continue; }
                     closed = true; break;
                 }
             }
             if (!closed) out.diagnostics.push_back({start, "引号未闭合"});
-            emit(opening == '\'' || (opening == '"' && dialect == Dialect::MySQL) ? TokenKind::String : TokenKind::Identifier, start);
+            const bool string = opening == '\'' || opening == '#' ||
+                (opening == '"' && (dialect == Dialect::MySQL || dialect == Dialect::Access));
+            emit(string ? TokenKind::String : TokenKind::Identifier, start);
         } else if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) &&
                    (s[i] == 'q' || s[i] == 'Q') && i + 2 < s.size() && s[i+1] == '\'') {
             const char opening = s[i+2];

@@ -435,6 +435,32 @@ void igniteSqlFrontends() {
   CHECK(index.descending == (std::vector<std::optional<bool>>{true, false}));
   CHECK(dumpModel(*modern).find("\"ignitePrimaryKey\":{\"method\":\"SORTED\"") != std::string::npos);
 }
+void accessAndInterSystemsFrontends() {
+  const auto access = compile(Dialect::Access,
+      "CREATE TABLE [History] ([Id] COUNTER PRIMARY KEY, [Posted At] DATETIME, [Amount] CURRENCY); "
+      "SELECT TOP 25 PERCENT [Amount] FROM [history] WHERE [Posted At] >= #2026-12-03# ORDER BY [Amount] DESC; "
+      "SELECT DISTINCTROW [Amount] FROM [History];");
+  success(*access);
+  const auto &q = access->model.at(1);
+  CHECK(q.limitUnit == RowLimitUnit::Percent && q.limitWithTies);
+  const auto &numeric = access->model.types.get(q.expressions.at(q.projections.front().expression).sqlType);
+  CHECK(numeric.family == TypeFamily::Decimal && numeric.scale == 4 && numeric.precision == 19);
+  const auto &date = q.expressions.at(q.expressions.at(q.where).operands.back());
+  CHECK(date.kind == ExprKind::TypedLiteral && date.value == "2026-12-03");
+  CHECK(access->model.types.get(date.sqlType).family == TypeFamily::Timestamp);
+  CHECK(access->model.at(2).accessDistinctRow);
+
+  const auto iris = compile(Dialect::Iris,
+      "CREATE TABLE SQLUser.Employees (Name VARCHAR(64), City VARCHAR(64)); "
+      "SELECT %NOLOCK DISTINCT BY (City) Name FROM SQLUser.Employees WHERE Name %STARTSWITH 'Al';");
+  success(*iris);
+  const auto &read = iris->model.at(1);
+  CHECK(read.irisNoLock && read.irisDistinctBy && read.distinctOn.size() == 1);
+  CHECK(read.expressions.at(read.distinctOn.front()).binding);
+  const auto &predicate = read.expressions.at(read.where);
+  CHECK(predicate.value == "%STARTSWITH" && iris->model.types.get(predicate.sqlType).family == TypeFamily::Boolean);
+  CHECK(dumpModel(*iris).find("\"irisNoLock\":") != std::string::npos);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9779,6 +9805,7 @@ int main() {
       {"TDengine and IoTDB preserve windows, table roles and TTL in IR", telemetrySqlFrontends},
       {"Cloudberry, RisingWave and Materialize retain DDL semantics in IR", streamingSqlFrontends},
       {"Ignite 2 cache options and Ignite 3 keys lower to IR", igniteSqlFrontends},
+      {"Access and InterSystems preserve native query semantics in IR", accessAndInterSystemsFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

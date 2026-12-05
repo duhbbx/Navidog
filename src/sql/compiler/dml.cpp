@@ -1345,6 +1345,7 @@ Statement Parser::deleteStatement() {
     if (ignore) s.modifiers.push_back("IGNORE");
   }
   dmlTop(s);
+  if (context_.dialect == Dialect::Access && eat("*")) s.modifiers.push_back("ACCESS DELETE STAR");
   if (g.mysql && !at("FROM")) {
     do {
       auto target = qualifiedName(true);

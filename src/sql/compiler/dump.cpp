@@ -3924,6 +3924,9 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   if (s.groupQuantifier)
     out << ",\"groupQuantifier\":" << json(s.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct");
   limitByJson(out, s.limitBy);
+  if (s.accessDistinctRow) out << ",\"accessDistinctRow\":true";
+  if (s.irisDistinctBy) { out << ",\"irisDistinctBy\":"; range(out, *s.irisDistinctBy); }
+  if (s.irisNoLock) { out << ",\"irisNoLock\":"; range(out, *s.irisNoLock); }
   questDbQueryJson(out, s.questDbLatest, s.questDbSample);
   tdengineWindowJson(out, s.tdengineWindow);
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
@@ -4436,6 +4439,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << ",\"groupQuantifier\":" << json(m.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct")
           << ",\"groupingSetMultiplicityResolved\":" << (m.groupingSetMultiplicityResolved ? "true" : "false");
     limitByJson(out, m.limitBy);
+    if (m.accessDistinctRow) out << ",\"accessDistinctRow\":true";
+    if (m.irisDistinctBy) { out << ",\"irisDistinctBy\":"; range(out, *m.irisDistinctBy); }
+    if (m.irisNoLock) { out << ",\"irisNoLock\":"; range(out, *m.irisNoLock); }
     questDbQueryJson(out, m.questDbLatest, m.questDbSample);
     tdengineWindowJson(out, m.tdengineWindow);
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });

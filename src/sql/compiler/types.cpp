@@ -287,6 +287,25 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     }
   }
   const auto name=upper(syntax.name.back());
+  if (dialect == Dialect::Access && syntax.name.size() == 1 &&
+      (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
+    if (name == "CURRENCY") {
+      if (!syntax.arguments.empty()) result.error = "Access CURRENCY has a fixed precision and scale";
+      result.type.family = TypeFamily::Decimal;
+      result.type.precision = 19;
+      result.type.scale = 4;
+      result.type.flavor = "access-currency";
+      return result;
+    }
+    const char *alias = name == "LONGTEXT" || name == "MEMO" ? "TEXT" :
+        name == "TEXT" && !syntax.arguments.empty() ? "VARCHAR" :
+        name == "YESNO" ? "BOOLEAN" : name == "COUNTER" || name == "AUTOINCREMENT" ? "INTEGER" : nullptr;
+    if (alias) {
+      auto plain = syntax;
+      plain.name = {alias};
+      return resolveDeclaredType(plain, dialect, use);
+    }
+  }
   if (dialect==Dialect::TiDB && syntax.name.size()==1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted[0])) {
     static const std::map<std::string,std::string> aliases{
