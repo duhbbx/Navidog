@@ -431,6 +431,17 @@ public:
       key("sqlServerHashBuckets"); out << k.sqlServerHashBuckets->count;
     }
     if (k.sqlServerIgnoreDuplicateKeys) { key("sqlServerIgnoreDuplicateKeys"); value(*k.sqlServerIgnoreDuplicateKeys); }
+    if (k.ignitePrimaryKey) {
+      const auto &index = *k.ignitePrimaryKey;
+      key("ignitePrimaryKey");
+      out << "{\"method\":";
+      value(std::string(index.method == IgnitePrimaryIndex::Sorted ? "SORTED" : "HASH"));
+      key("descending");
+      list(index.descending);
+      key("range");
+      range(index.origin);
+      out << '}';
+    }
     if (!k.yugabyteKeyOrder.empty()) {
       key("yugabyteKeyOrder");
       out << '[';
@@ -1615,6 +1626,30 @@ public:
     if (d.teradataMultiset) {
       key("teradataMultiset");
       out << (*d.teradataMultiset ? "true" : "false");
+    }
+    if (d.igniteTable) {
+      const auto &table = *d.igniteTable;
+      key("igniteTable");
+      out << "{\"zone\":";
+      value(table.zone);
+      key("storageProfile");
+      value(table.storageProfile);
+      key("colocation");
+      list(table.colocation);
+      key("cacheOptions");
+      out << '[';
+      for (std::size_t i = 0; i < table.cacheOptions.size(); ++i) {
+        if (i) out << ',';
+        const auto &option = table.cacheOptions[i];
+        out << "{\"name\":";
+        value(option.name);
+        key("value");
+        value(option.value);
+        key("range");
+        range(option.origin);
+        out << '}';
+      }
+      out << "]}";
     }
     if (d.risingWaveWatermark) {
       const auto &watermark = *d.risingWaveWatermark;

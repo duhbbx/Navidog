@@ -456,6 +456,35 @@ private:
   bool customTableOption(DdlSyntax &) override;
   void pagination(SelectStatement &) override;
 };
+class IgniteParser : public Parser {
+public:
+  using Parser::Parser;
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  bool nullOrdering() const override { return true; }
+  bool dialectExplainAhead() const override { return at("EXPLAIN") && at("PLAN", 1); }
+  Statement dialectExplain() override;
+  void pagination(SelectStatement &) override;
+  void validateDialectStatement(const Statement &) override;
+};
+class Ignite2Parser final : public IgniteParser {
+public:
+  using IgniteParser::IgniteParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+  void selectPrefix(SelectStatement &) override;
+};
+class Ignite3Parser final : public IgniteParser {
+public:
+  using IgniteParser::IgniteParser;
+
+private:
+  bool customTableOption(DdlSyntax &) override;
+  bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) override;
+};
 class FirebirdParser final : public Parser {
 public:
   using Parser::Parser;

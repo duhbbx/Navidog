@@ -624,7 +624,9 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     else if (constraint.kind == ConstraintKind::PrimaryKey &&
              context_.options.extension == SqlExtension::YugabyteDb)
       yugabytePrimaryKey(constraint);
-    else if (nativePostgres) {
+    else if (customConstraintColumns(constraint)) {
+      // The dedicated parser retained the key method and column order.
+    } else if (nativePostgres) {
       const bool foreign = constraint.kind == ConstraintKind::ForeignKey;
       postgresKeyColumns(constraint.columns, foreign ? postgres.period : postgres.withoutOverlaps, foreign);
     } else

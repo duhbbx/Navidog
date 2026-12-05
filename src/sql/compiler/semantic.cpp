@@ -1842,6 +1842,76 @@ void validateSpannerPostgres(Compilation &c) {
                "Spanner ON CONFLICT DO UPDATE must assign every inserted column");
   }
 }
+void validateIgniteTables(Compilation &c) {
+  const bool legacy = c.dialect == Dialect::Ignite2;
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table) continue;
+    const auto &ddl = *query.ddl;
+    using Constraint = BasicConstraint<std::string, std::vector<std::string>>;
+    const Constraint *primary = nullptr;
+    const auto report = [&](SourceRange origin, std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));
+    };
+    const auto constraint = [&](const Constraint &item) {
+      if (item.kind != ConstraintKind::PrimaryKey) {
+        report(item.origin, "Ignite CREATE TABLE supports PRIMARY KEY as its table constraint");
+      } else if (primary) {
+        report(item.origin, "Ignite CREATE TABLE accepts a single primary key");
+      } else {
+        primary = &item;
+      }
+    };
+    for (const auto &item : ddl.constraints) constraint(item);
+    std::set<std::string_view> columns;
+    for (const auto &column : ddl.definitions) {
+      checkStop(c);
+      if (!columns.insert(column.name).second)
+        report(column.origin, "duplicate Ignite column: " + column.name);
+      if (legacy && (column.name == "_KEY" || column.name == "_VAL"))
+        report(column.origin, "Ignite 2 reserves the _KEY and _VAL columns");
+      for (const auto &item : column.constraints) constraint(item);
+    }
+    if (!primary) {
+      report(query.origin, "Ignite CREATE TABLE requires a primary key");
+      continue;
+    }
+    std::set<std::string_view> key;
+    for (const auto &column : primary->columns) {
+      if (!columns.count(column))
+        c.report(DiagnosticCode::UnknownColumn, primary->origin, "unknown Ignite primary-key column: " + column);
+      else if (!key.insert(column).second)
+        report(primary->origin, "duplicate Ignite primary-key column: " + column);
+    }
+    if (legacy && key.size() == columns.size())
+      report(primary->origin, "Ignite 2 CREATE TABLE requires at least one non-key column");
+    if (!ddl.igniteTable) continue;
+    const auto &layout = *ddl.igniteTable;
+    for (const auto &option : layout.cacheOptions) {
+      if (option.name != "AFFINITY_KEY") continue;
+      auto name = option.value;
+      const bool quoted = name.size() > 1 && name.front() == '\'' && name.back() == '\'';
+      if (quoted) name = name.substr(1, name.size() - 2);
+      if (!quoted && !columns.count(name)) name = asciiUpper(name);
+      if (!columns.count(name))
+        c.report(DiagnosticCode::UnknownColumn, option.origin, "unknown Ignite 2 affinity column: " + name);
+      else if (!key.count(name))
+        report(option.origin, "Ignite 2 affinity column must be part of the primary key: " + name);
+    }
+    std::set<std::string_view> seen;
+    for (std::size_t i = 0; i < layout.colocation.size(); ++i) {
+      const auto &name = layout.colocation[i];
+      const auto range = layout.colocationOrigins[i];
+      if (!columns.count(name))
+        c.report(DiagnosticCode::UnknownColumn, range, "unknown Ignite 3 colocation column: " + name);
+      else if (!key.count(name))
+        report(range, "Ignite 3 colocation column must be part of the primary key: " + name);
+      else if (!seen.insert(name).second)
+        report(range, "duplicate Ignite 3 colocation column: " + name);
+    }
+  }
+}
+
 void validateIoTDbTables(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
@@ -2132,6 +2202,7 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (c.dialect == Dialect::InfluxDb3) validateInfluxGapFill(c);
   if (c.dialect == Dialect::IoTDbTable) validateIoTDbTables(c);
   if (c.dialect == Dialect::Tdengine) validateTdengine(c);
+  if (isIgniteSql(c.dialect)) validateIgniteTables(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
   if (c.options.extension == SqlExtension::RisingWave)

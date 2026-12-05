@@ -4083,6 +4083,13 @@ private slots:
         const auto iotdbTable = compilerProfileFor(Kind::IoTDb, true);
         QVERIFY(iotdbTable && iotdbTable->dialect == Dialect::IoTDbTable && analysisOnlyProfile(*iotdbTable));
         QVERIFY(!compilerProfileFor(Kind::IoTDb));
+        for (const auto kind : {Kind::Ignite2, Kind::Ignite3, Kind::Cloudberry, Kind::RisingWave, Kind::Materialize}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile && analysisOnlyProfile(*profile));
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+        }
+        QCOMPARE(compilerProfileFor(Kind::Ignite2)->dialect, Dialect::Ignite2);
+        QCOMPARE(compilerProfileFor(Kind::Ignite3)->dialect, Dialect::Ignite3);
         QCOMPARE(scriptDialect(Kind::Tdengine), sql::Dialect::Tdengine);
         QCOMPARE(scriptDialect(Kind::IoTDb, true), sql::Dialect::IoTDbTable);
         QCOMPARE(scriptDialect(Kind::IoTDb), sql::Dialect::MySQL);

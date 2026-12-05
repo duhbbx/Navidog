@@ -47,8 +47,11 @@ enum class Dialect {
   CnosDb,
   Tdengine,
   IoTDbTable,
+  Ignite2,
+  Ignite3,
   Count
 };
+constexpr bool isIgniteSql(Dialect dialect) { return dialect == Dialect::Ignite2 || dialect == Dialect::Ignite3; }
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
          dialect == Dialect::OceanBase || dialect == Dialect::TiDB;
@@ -150,7 +153,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::Kylin || profile.dialect == Dialect::SapHana || profile.dialect == Dialect::Phoenix ||
          profile.dialect == Dialect::Informix || isMppSql(profile.dialect) ||
          profile.dialect == Dialect::QuestDb || isDataFusionSql(profile.dialect) ||
-         profile.dialect == Dialect::Tdengine || profile.dialect == Dialect::IoTDbTable ||
+         profile.dialect == Dialect::Tdengine || profile.dialect == Dialect::IoTDbTable || isIgniteSql(profile.dialect) ||
          profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres ||
          profile.extension == SqlExtension::Cloudberry || profile.extension == SqlExtension::RisingWave ||
          profile.extension == SqlExtension::Materialize;
@@ -2453,6 +2456,12 @@ struct SqlServerHashBuckets {
   std::uint64_t count = 0;
   SourceRange origin;
 };
+enum class IgnitePrimaryIndex { Hash, Sorted };
+struct IgnitePrimaryKey {
+  IgnitePrimaryIndex method = IgnitePrimaryIndex::Hash;
+  std::vector<std::optional<bool>> descending;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicConstraint {
   ConstraintKind kind = ConstraintKind::Check;
   std::optional<Name> name;
@@ -2469,6 +2478,7 @@ template <class Name, class Qualified> struct BasicConstraint {
   std::vector<std::optional<bool>> sqlServerKeyDescending = {};
   std::optional<SqlServerHashBuckets> sqlServerHashBuckets = {};
   std::optional<bool> sqlServerIgnoreDuplicateKeys = {};
+  std::optional<IgnitePrimaryKey> ignitePrimaryKey = {};
 };
 enum class JsonTableColumnKind { Path, Exists, Ordinality, Nested };
 enum class JsonTableResponseKind { Unspecified, Null, Error, Default };
@@ -3401,7 +3411,19 @@ struct IoTDbTtl {
   std::uint64_t milliseconds = 0;
   SourceRange origin;
 };
+struct IgniteCacheOption {
+  std::string name, value;
+  SourceRange origin;
+};
+template <class Name> struct BasicIgniteTable {
+  std::vector<IgniteCacheOption> cacheOptions;
+  std::vector<Name> colocation;
+  std::vector<SourceRange> colocationOrigins;
+  std::optional<Name> zone;
+  std::optional<std::string> storageProfile;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<BasicIgniteTable<Name>> igniteTable;
   bool tdengineSuperTable = false;
   std::vector<BasicColumnSpec<Name, Qualified>> tdengineTags;
   std::optional<BasicTdengineSubtable<Name>> tdengineSubtable;

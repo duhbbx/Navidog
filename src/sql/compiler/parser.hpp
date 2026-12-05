@@ -718,6 +718,7 @@ private:
   constraintSpec(std::optional<NamePart> column = {});
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
   bool constraintStart() const;
+  virtual bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) { return false; }
   void postgresKeyColumns(std::vector<NamePart> &, std::optional<SourceRange> &temporal, bool foreign);
   void oracleDomainIndex(DdlSyntax &);
   void oracleIndexDdl(DdlSyntax &, OracleIndexOperation);

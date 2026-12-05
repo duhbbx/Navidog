@@ -179,6 +179,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.sqlServerKeyDescending = k.sqlServerKeyDescending;
     out.sqlServerHashBuckets = k.sqlServerHashBuckets;
     out.sqlServerIgnoreDuplicateKeys = k.sqlServerIgnoreDuplicateKeys;
+    out.ignitePrimaryKey = k.ignitePrimaryKey;
     out.yugabyteKeyOrder = k.yugabyteKeyOrder;
     if (const auto &syntax = k.postgres) {
       auto details = std::make_shared<BasicPgConstraintDetails<std::string>>();
@@ -744,6 +745,15 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     const auto &source = *in.spannerInterleave;
     out.spannerInterleave = BasicSpannerInterleave<std::vector<std::string>>{
         qualified(source.parent), source.enforceParent, source.onDelete, source.origin};
+  }
+  if (in.igniteTable) {
+    const auto &source = *in.igniteTable;
+    auto &table = out.igniteTable.emplace();
+    table.cacheOptions = source.cacheOptions;
+    for (const auto &key : source.colocation) table.colocation.push_back(name(key));
+    table.colocationOrigins = source.colocationOrigins;
+    if (source.zone) table.zone = name(*source.zone);
+    table.storageProfile = source.storageProfile;
   }
   out.informixNoLog = in.informixNoLog;
   out.teradataMultiset = in.teradataMultiset;

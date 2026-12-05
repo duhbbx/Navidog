@@ -47,7 +47,9 @@ constexpr FrontendRegistration frontends[] = {
     {Dialect::InfluxDb3, "influxdb3", makeParser<InfluxDb3Parser>},
     {Dialect::CnosDb, "cnosdb", makeParser<CnosDbParser>},
     {Dialect::Tdengine, "tdengine", makeParser<TdengineParser>},
-    {Dialect::IoTDbTable, "iotdb-table", makeParser<IoTDbTableParser>}
+    {Dialect::IoTDbTable, "iotdb-table", makeParser<IoTDbTableParser>},
+    {Dialect::Ignite2, "ignite2", makeParser<Ignite2Parser>},
+    {Dialect::Ignite3, "ignite3", makeParser<Ignite3Parser>}
 };
 
 struct NamedProfile {

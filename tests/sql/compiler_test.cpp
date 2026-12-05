@@ -408,6 +408,33 @@ void streamingSqlFrontends() {
   const auto &view = *materialize->model.at(0).ddl->materializeView;
   CHECK(view.cluster == "Compute" && view.assertNotNull.front().name == "id");
 }
+void igniteSqlFrontends() {
+  const auto legacy = compile(Dialect::Ignite2,
+      "CREATE TABLE example (id INT, city INT, label VARCHAR, PRIMARY KEY (id, city)) "
+      "WITH \"BACKUPS=1,AFFINITY_KEY=city,CACHE_NAME=MixedCase\"; "
+      "SELECT TOP 2 COUNT(*) FROM example WHERE city = ?;");
+  success(*legacy);
+  const auto &legacyTable = *legacy->model.at(0).ddl;
+  const auto &cache = legacyTable.igniteTable->cacheOptions;
+  CHECK(legacyTable.name.front() == "EXAMPLE" && cache.size() == 3);
+  CHECK(cache[1].name == "AFFINITY_KEY" && cache[2].value == "MixedCase");
+  CHECK(legacy->model.at(1).limitSyntax == LimitSyntax::Top);
+  const auto &select = legacy->model.at(1);
+  const auto &where = select.expressions.at(select.where);
+  CHECK(select.expressions.at(where.operands.back()).kind == ExprKind::Parameter);
+
+  const auto modern = compile(Dialect::Ignite3,
+      "CREATE TABLE data (id INT, tenant INT, PRIMARY KEY USING SORTED (id DESC, tenant ASC)) "
+      "COLOCATE BY (tenant) ZONE \"Default\" STORAGE PROFILE 'default';");
+  success(*modern);
+  const auto &ddl = *modern->model.at(0).ddl;
+  CHECK(ddl.igniteTable->colocation == std::vector<std::string>{"TENANT"});
+  CHECK(ddl.igniteTable->zone == "Default" && ddl.igniteTable->storageProfile == "default");
+  const auto &index = *ddl.constraints.front().ignitePrimaryKey;
+  CHECK(index.method == IgnitePrimaryIndex::Sorted);
+  CHECK(index.descending == (std::vector<std::optional<bool>>{true, false}));
+  CHECK(dumpModel(*modern).find("\"ignitePrimaryKey\":{\"method\":\"SORTED\"") != std::string::npos);
+}
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
   const std::string source = "SELECT hierarchyid::GetRoot(), sys.hierarchyid::Parse('/7/3/').GetLevel(), "
@@ -9751,6 +9778,7 @@ int main() {
       {"QuestDB, InfluxDB 3 and CnosDB preserve time and schema semantics in IR", timeSeriesSqlFrontends},
       {"TDengine and IoTDB preserve windows, table roles and TTL in IR", telemetrySqlFrontends},
       {"Cloudberry, RisingWave and Materialize retain DDL semantics in IR", streamingSqlFrontends},
+      {"Ignite 2 cache options and Ignite 3 keys lower to IR", igniteSqlFrontends},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},

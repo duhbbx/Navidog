@@ -2652,7 +2652,7 @@ public:
                 c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
                 c.dialect == Dialect::QuestDb || c.dialect == Dialect::CnosDb ||
                 c.dialect == Dialect::IoTDbTable || c.dialect == Dialect::Tdengine ||
-                c.options.extension == SqlExtension::RisingWave)
+                c.options.extension == SqlExtension::RisingWave || isIgniteSql(c.dialect))
               def.columns.push_back(declaredColumn(col, c.dialect));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
