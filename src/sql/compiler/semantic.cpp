@@ -114,6 +114,8 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
         e.type = ValueType::Integer;
       } else if (profile.extension == SqlExtension::DuckDb && (e.value == "/" || e.value == "//")) {
         e.type = ValueType::Unknown;
+      } else if (profile.extension == SqlExtension::EdbAdvancedServer && (e.value == "**" || e.value == "^")) {
+        e.type = ValueType::Decimal;
       } else if (e.value == "+" || e.value == "-" || e.value == "*" ||
           e.value == "/" || e.value == "%") {
         const auto a = child(0), b = child(1);
@@ -1328,18 +1330,35 @@ public:
       }
     }
   }
-  void oracleHierarchy(const ModelSelect &q) {
+  void validateHierarchy(const ModelSelect &q) {
     const auto *tree = q.hierarchy ? &*q.hierarchy : nullptr;
     const bool hierarchical = tree && tree->connectBy;
     const bool siblings = tree && tree->orderSiblingsRange.end;
+    const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
+    const bool legacyEdb = edb && featureStatus(c.dialect, c.options, SqlFeature::EdbGeneralizedHierarchy) ==
+        FeatureStatus::RequiresNewerVersion;
     if (tree && tree->startWith && !hierarchical)
       c.report(DiagnosticCode::InvalidQueryShape, tree->startWithRange, "START WITH requires CONNECT BY in the same query block");
-    if (siblings && (!hierarchical || !q.groupBy.empty() || !q.groupingSets.empty()))
+    if (siblings && (!hierarchical || (!edb && (!q.groupBy.empty() || !q.groupingSets.empty()))))
       c.report(DiagnosticCode::InvalidQueryShape, tree->orderSiblingsRange,
-               "ORDER SIBLINGS BY requires CONNECT BY and does not accept GROUP BY");
+               edb ? "ORDER SIBLINGS BY requires CONNECT BY in the same query block" :
+                     "ORDER SIBLINGS BY requires CONNECT BY and does not accept GROUP BY");
     if (hierarchical) {
       walk(q, tree->startWith, false, false, "START WITH");
       walk(q, tree->connectBy, false, false, "CONNECT BY");
+      if (edb && q.tables.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, tree->connectByRange, "EDB CONNECT BY requires a FROM row source");
+      if (legacyEdb) {
+        const auto &link = expr(q, tree->connectBy);
+        const auto isPrior = [&](ExprId id) {
+          const auto &operand = expr(q, id);
+          return operand.kind == ExprKind::Unary && operand.value == "PRIOR";
+        };
+        if (link.kind != ExprKind::Binary || link.value != "=" || link.operands.size() != 2 ||
+            isPrior(link.operands[0]) == isPrior(link.operands[1]))
+          c.report(DiagnosticCode::UnsupportedVersion, tree->connectByRange,
+                   "before EPAS 14.1, CONNECT BY requires one equality with PRIOR on exactly one side");
+      }
     }
     const auto within = [](SourceRange outer, SourceRange inner) {
       return outer.end && inner.begin >= outer.begin && inner.end <= outer.end;
@@ -1358,7 +1377,7 @@ public:
       }
       return marked;
     };
-    std::vector<bool> pathAllowed, joinConditions;
+    std::vector<bool> pathAllowed, joinConditions, targetList;
     for (ExprId id = 1; id < q.expressions.size(); ++id) {
       const auto &e = q.expressions[id];
       if ((++visits & 127u) == 0) checkStop(c);
@@ -1382,6 +1401,16 @@ public:
           (pseudo && e.value != "LEVEL" && (start || connect))) {
         report(e, std::string(spelling) + (start ? " is not allowed in START WITH" : " is not allowed in CONNECT BY"));
         continue;
+      }
+      if (edb && unary && e.value == "PRIOR" && !connect) {
+        if (targetList.empty()) {
+          std::vector<ExprId> roots;
+          for (const auto &item : q.projections) roots.push_back(item.expression);
+          targetList = markOperands(std::move(roots));
+        }
+        if (!targetList[id]) report(e, "EDB PRIOR requires CONNECT BY or the hierarchical SELECT list");
+        else if (legacyEdb)
+          c.report(DiagnosticCode::UnsupportedVersion, e.origin, "PRIOR in the SELECT list requires EPAS 14.1 or later");
       }
       if ((unary || pseudo) && joinConditions.empty()) {
         std::vector<ExprId> roots;
@@ -1467,7 +1496,7 @@ public:
       mysqlTemporalOperands(q);
       checkStop(c);
       conditions(q);
-      if (c.dialect == Dialect::Oracle) oracleHierarchy(q);
+      if (c.dialect == Dialect::Oracle || c.options.extension == SqlExtension::EdbAdvancedServer) validateHierarchy(q);
       if (c.dialect == Dialect::H2) h2RowFunctions(q);
       clickHouseSamples(q);
       validateClickHouseFill(c, q);

@@ -192,7 +192,7 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
     options.openGaussVersion = parsed;
     return options;
   }
-  if (profile.extension == Extension::AlloyDb) {
+  if (profile.extension == Extension::AlloyDb || profile.extension == Extension::EdbAdvancedServer) {
     options.nativeProductVersion = parsed;
     options.postgresMajor = parsed->major;
     return options;

@@ -1389,6 +1389,14 @@ public:
       if (out.oracleIteratorCursor) out.oracleIteratorRow = out.oracleIteratorCursor->row;
       out.oracleIteratorSymbol = e.oracleIteratorSymbol;
       out.type = literalType(out);
+      if (c.options.extension == SqlExtension::EdbAdvancedServer && s.hierarchy && s.hierarchy->connectBy &&
+          out.kind == ExprKind::Name && out.name.size() == 1 && !out.nameQuoted.front() && out.name.front() == "level") {
+        out.kind = ExprKind::HierarchyValue;
+        out.value = "LEVEL";
+        out.name.clear();
+        out.nameQuoted.clear();
+        out.type = ValueType::Integer;
+      }
       if (s.mySqlQueryGroup && out.kind == ExprKind::Name && out.name.size() > 1)
         c.report(DiagnosticCode::InvalidQueryShape, out.origin,
                  "outer ORDER BY cannot use a table qualifier from the parenthesized query");

@@ -422,6 +422,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     addProfile(edb, "NVL", scalar, 2, 2, FunctionVolatility::Immutable, {}, false);
     addProfile(edb, "NVL2", scalar, 3, 3, FunctionVolatility::Immutable, {}, false);
     addProfile(edb, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
+    addProfile(edb, "SYS_CONNECT_BY_PATH", scalar, 2, 2, FunctionVolatility::Immutable, text, false);
 
     constexpr DialectProfile dameng{Dialect::Oracle, SqlExtension::Dameng};
     auto nullableInteger = *integer;

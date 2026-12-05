@@ -1506,6 +1506,8 @@ private:
   ExprId specializedValue() override;
   bool bareProjectionAliasToken() const override;
   std::pair<std::string, int> binaryOperator() const override;
+  bool customAliasBoundary() const override;
+  void hierarchyClause(SelectStatement &) override;
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
 };
 class FabricWarehouseParser final : public SQLServerParser {

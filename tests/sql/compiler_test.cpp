@@ -2404,6 +2404,36 @@ void edbSynonymAndDatabaseLinkModel() {
     CHECK(dump.find("\"edbConnector\":\"postgres_fdw\"") != std::string::npos);
   }
 }
+void edbHierarchicalQueryModel() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  LanguageOptions options;
+  options.extension = SqlExtension::EdbAdvancedServer;
+  MemoryCatalog catalog;
+  const auto sql = "CREATE TABLE org.tree (id INTEGER NOT NULL, parent_id INTEGER, level VARCHAR(10)); "
+      "SELECT t.id, LEVEL AS depth, PRIOR t.id AS parent, CONNECT_BY_ROOT t.id AS root, t.level "
+      "FROM org.tree t START WITH t.parent_id IS NULL "
+      "CONNECT BY NOCYCLE PRIOR t.id = t.parent_id AND LEVEL <= 8 ORDER SIBLINGS BY t.id DESC; "
+      "SELECT level FROM org.tree;";
+  const auto result = compile(dialect, sql, options, &catalog);
+  success(*result);
+  const auto &read = result->model.at(result->model.roots.at(1) - 1);
+  const auto &tree = *read.hierarchy;
+  CHECK(tree.noCycle && result->source.slice(tree.startWithRange) == "START WITH t.parent_id IS NULL");
+  CHECK(result->source.slice(tree.orderSiblingsRange) == "ORDER SIBLINGS BY t.id DESC");
+  CHECK(read.orderBy.size() == 1 && read.orderBy.front().descending);
+  const auto &level = read.expressions.at(read.projections[1].expression);
+  const auto &parent = read.expressions.at(read.projections[2].expression);
+  const auto &root = read.expressions.at(read.projections[3].expression);
+  CHECK(level.kind == ExprKind::HierarchyValue && level.value == "LEVEL");
+  CHECK(result->model.types.get(level.sqlType).bits == 32);
+  CHECK(parent.value == "PRIOR" && result->model.types.get(parent.sqlType).nullability == Nullability::Nullable);
+  const auto &rootColumn = read.expressions.at(root.operands.front());
+  CHECK(root.value == "CONNECT_BY_ROOT" && rootColumn.binding && rootColumn.binding->column == 0);
+  const auto &ordinary = result->model.at(result->model.roots.at(2) - 1);
+  const auto &ordinaryLevel = ordinary.expressions.at(ordinary.projections.front().expression);
+  CHECK(ordinaryLevel.kind == ExprKind::Name && ordinaryLevel.binding && ordinaryLevel.binding->column == 2);
+  CHECK(!compile(dialect, sql, {}, &catalog)->ok());
+}
 void synapseDedicatedTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::SynapseDedicated;
@@ -12543,6 +12573,7 @@ int main() {
       {"EDB settings are transactional and change native types and null behavior", edbCompatibilityModel},
       {"EDB exponent range, identifier and routine parameters remain bound", edbLexicalRoutineModel},
       {"EDB binds transactional synonyms and redacts database link credentials", edbSynonymAndDatabaseLinkModel},
+      {"EDB binds hierarchy parent, root and level expressions within each query", edbHierarchicalQueryModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},

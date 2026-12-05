@@ -838,7 +838,10 @@ OrderItem Parser::orderItem() {
 void Parser::orderBy(Statement &s) {
   if (eat("ORDER")) {
     const auto begin = previous().range.begin;
-    const bool siblings = context_.dialect == Dialect::Oracle && eat("SIBLINGS");
+    const bool edb = context_.options.extension == SqlExtension::EdbAdvancedServer;
+    const bool siblings = (context_.dialect == Dialect::Oracle || edb) && eat("SIBLINGS");
+    if (edb && s.hierarchy && s.hierarchy->orderSiblingsRange.end)
+      fail("EDB hierarchy has already specified ORDER SIBLINGS BY");
     const bool clickHouse = context_.options.extension == SqlExtension::ClickHouse && s.kind == StatementKind::Select;
     expect("BY");
     if (context_.options.extension == SqlExtension::FabricWarehouse && s.kind == StatementKind::Select) {

@@ -119,6 +119,7 @@ enum class SqlFeature {
   PolarDbAlterSystemOptions,
   OracleReturningRowVersion,
   OracleMergeReturning,
+  EdbGeneralizedHierarchy,
   Count
 };
 

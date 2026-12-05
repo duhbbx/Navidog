@@ -2274,6 +2274,14 @@ class Inference {
       type.nullability = Nullability::NotNull;
       break;
     case ExprKind::HierarchyValue:
+      if (q.context.edbCompatibility) {
+        type.family = TypeFamily::Integer;
+        type.bits = 32;
+        type.unsignedInteger = false;
+        type.nullability = Nullability::NotNull;
+        break;
+      }
+      [[fallthrough]];
     case ExprKind::OracleSequenceValue:
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
       type.nullability=Nullability::NotNull;

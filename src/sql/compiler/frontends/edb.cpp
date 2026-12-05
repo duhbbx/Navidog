@@ -184,6 +184,31 @@ bool EdbAdvancedServerParser::bareProjectionAliasToken() const {
   return !at("FINAL") && PostgreSQLParser::bareProjectionAliasToken();
 }
 
+bool EdbAdvancedServerParser::customAliasBoundary() const {
+  return (at("START") && at("WITH", 1)) || (at("CONNECT") && at("BY", 1));
+}
+
+void EdbAdvancedServerParser::hierarchyClause(SelectStatement &select) {
+  if (!customAliasBoundary()) return;
+  auto &tree = select.hierarchy.emplace();
+  const auto condition = [&](std::string_view keyword, ExprId &value, SourceRange &origin) {
+    const auto start = previous().range.begin;
+    expect(keyword);
+    if (keyword == "BY") {
+      tree.noCycle = eat("NOCYCLE");
+      if (tree.noCycle && at("NOCYCLE")) fail("duplicate NOCYCLE in CONNECT BY");
+    }
+    value = expression();
+    requireScalar(value);
+    origin = {start, previous().range.end};
+  };
+  if (eat("START")) condition("WITH", tree.startWith, tree.startWithRange);
+  if (eat("CONNECT")) condition("BY", tree.connectBy, tree.connectByRange);
+  if (customAliasBoundary()) fail("EDB hierarchical queries accept one START WITH before one CONNECT BY");
+  if (at("WHERE")) fail("WHERE precedes START WITH and CONNECT BY in EDB");
+  if (at("ORDER") && at("SIBLINGS", 1)) orderBy(select);
+}
+
 std::pair<std::string, int> EdbAdvancedServerParser::binaryOperator() const {
   if (at("**") || at("^")) return {current().value, 100};
   return PostgreSQLParser::binaryOperator();
