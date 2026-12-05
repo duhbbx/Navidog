@@ -6,6 +6,8 @@
 
 Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以在一个桌面应用里管理数据库连接、编写和执行 SQL、查看执行计划，以及设计关系数据库结构。
 
+[0.57.31 CQL 新增记录、DuckDB Schema、Firebird 导出与 SQL Server 视图重命名](docs/release-0.57.31.md)
+
 [0.57.30 CQL 表设计、Db2 物化查询表和 Oracle 结构导出](docs/release-0.57.30.md)
 
 [0.57.29 CQL 数据浏览和 SQL Server 结构导出](docs/release-0.57.29.md)

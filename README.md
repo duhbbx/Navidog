@@ -6,6 +6,8 @@
 
 Navidog is a native database workbench built with C++ and Qt Widgets. Manage connections, edit and run SQL, inspect execution plans, and design relational schemas in one desktop app.
 
+[0.57.31 CQL row insertion, DuckDB schemas, Firebird exports, and SQL Server view renaming](docs/release-0.57.31.md)
+
 [0.57.30 CQL table design, Db2 materialized query tables, and Oracle exports](docs/release-0.57.30.md)
 
 [0.57.29 CQL data browsing and SQL Server schema exports](docs/release-0.57.29.md)
