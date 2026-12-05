@@ -12,6 +12,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/tablespaces.hpp"
+#include "navidog/innodb_tablespace_transport.hpp"
 #include "navidog/server_accounts.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/duckdb_schema_export.hpp"
@@ -6260,6 +6261,72 @@ private slots:
         run(*restored, "INSERT INTO NDG_EXPORT_PARENT VALUES(7,'restored')");
         run(*restored, "INSERT INTO NDG_EXPORT_CHILD VALUES(1,7)");
         QCOMPARE(run(*restored, "SELECT ID FROM NDG_EXPORT_VIEW").rows.front().front().toInt(), 7);
+    }
+
+    void ownedInnoDbTablespaceTransport() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TRANSPORT_PORT");
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_TRANSPORT_KIND");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TRANSPORT_OWNED") != 1 || !port ||
+            (kind != "mysql" && kind != "mariadb"))
+            QSKIP("需要独立 MySQL 或 MariaDB 文件导入测试实例");
+        ConnectionProfile profile;
+        profile.driver = kind == "mysql" ? DatabaseKind::MySQL : DatabaseKind::MariaDB;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "root";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_TRANSPORT_PASSWORD");
+        profile.database = "ndg_target";
+        profile.tls = false;
+        const auto token = cancellation();
+        CatalogNode table;
+        table.kind = "table";
+        table.database = "ndg_target";
+        table.object = "orders";
+        using Action = InnoDbTransportAction;
+        QVERIFY(nodeActions(table, true, profile.driver).contains(NodeAction::InnoDbTablespaceTransport));
+        QCOMPARE(innoDbTransportSql(profile, table, Action::Import),
+                 QString("ALTER TABLE `ndg_target`.`orders` IMPORT TABLESPACE"));
+
+        auto other = table;
+        other.object = "weird name";
+        const auto referenced = readInnoDbTransportState(profile, other, token);
+        QVERIFY2(referenced.error.isEmpty(), qPrintable(referenced.error));
+        QVERIFY2(referenced.unavailable.contains("外键"), qPrintable(referenced.unavailable));
+        other.object = "partitioned_orders";
+        const auto partitioned = readInnoDbTransportState(profile, other, token);
+        QVERIFY2(partitioned.unavailable.contains("分区"), qPrintable(partitioned.error + partitioned.unavailable));
+        other.database = "mysql";
+        QVERIFY(!nodeActions(other, true, profile.driver).contains(NodeAction::InnoDbTablespaceTransport));
+        QVERIFY(!readInnoDbTransportState(profile, other, token).error.isEmpty());
+
+        auto connected = connectDatabase(profile);
+        const auto sourceSql = "SELECT value FROM ndg_source.orders WHERE id=1";
+        QCOMPARE(connected->execute(sourceSql, {4,4096,4096}, token).rows.value(0).value(0).toString(),
+                 QString("transported row"));
+        const auto before = readInnoDbTransportState(profile, table, token);
+        QVERIFY2(before.discarded && !before.tableId.isEmpty(), qPrintable(before.error + before.unavailable));
+        auto stale = before;
+        stale.tableId += "0";
+        QVERIFY(!applyInnoDbTransport(profile, table, Action::Import, stale, token).submitted);
+        auto readOnly = profile;
+        readOnly.readOnly = true;
+        QVERIFY(!applyInnoDbTransport(readOnly, table, Action::Import, before, token).submitted);
+
+        const auto imported = applyInnoDbTransport(profile, table, Action::Import, before, token);
+        QVERIFY2(imported.applied, qPrintable(imported.error));
+        QCOMPARE(connected->execute("SELECT id,value FROM ndg_target.orders", {4,4096,4096}, token).rows,
+                 (QVector<QVector<QVariant>>{{QVariant(1), QVariant("transported row")}}));
+        const auto online = readInnoDbTransportState(profile, table, token);
+        QVERIFY2(!online.discarded && !online.file.isEmpty(), qPrintable(online.error + online.unavailable));
+        QVERIFY(!applyInnoDbTransport(profile, table, Action::Import, online, token).submitted);
+        const auto discarded = applyInnoDbTransport(profile, table, Action::Discard, online, token);
+        QVERIFY2(discarded.applied, qPrintable(discarded.error));
+        const auto after = readInnoDbTransportState(profile, table, token);
+        QVERIFY2(after.discarded && after.tableId != online.tableId, qPrintable(after.error + after.unavailable));
+        QCOMPARE(after.spaceId, online.spaceId);
+        QVERIFY(!applyInnoDbTransport(profile, table, Action::Discard, online, token).submitted);
+        QCOMPARE(connected->execute(sourceSql, {4,4096,4096}, token).rows.value(0).value(0).toString(),
+                 QString("transported row"));
     }
 
     void ownedFirebirdDatabaseLifecycle() {

@@ -84,6 +84,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::RemoveSnippetGroup: return Icon::Remove;
   case A::MoveConnection:
   case A::ManageTableGroup: return Icon::Folder;
+  case A::InnoDbTablespaceTransport: return Icon::Settings;
   case A::BrowseRedisKeys: return Icon::Search;
   case A::OpenDatabase:
   case A::OpenSnippet: return Icon::Open;
@@ -276,6 +277,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         });
         added->setEnabled(idle);
       }
+      break;
+    case A::InnoDbTablespaceTransport:
+      added = menu.addAction("迁移独立表空间…", this, [this, id, node] {
+        innoDbTablespaceTransportDialog(id, node);
+      });
+      added->setObjectName("contextInnoDbTablespaceTransport");
+      added->setEnabled(idle && sourceWritable);
       break;
     case A::ManageTablespace:
       if (profile != profiles_.cend()) {

@@ -1141,6 +1141,38 @@ bool QueryService::changeTablespace(const ConnectionProfile& profile, const Cata
     }, Qt::QueuedConnection);
     return true;
 }
+bool QueryService::inspectInnoDbTransport(const ConnectionProfile& profile, const CatalogNode& node,
+                                         const QString& id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, id, token] {
+        auto state = readInnoDbTransportState(profile, node, token);
+        QMetaObject::invokeMethod(this, [this, id, state = std::move(state)] {
+            busy_ = false;
+            emit innoDbTransportInspected(id, state);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
+bool QueryService::changeInnoDbTransport(const ConnectionProfile& profile, const CatalogNode& node,
+                                        InnoDbTransportAction action, const InnoDbTransportState& state,
+                                        const QString& id) {
+    if (busy()) return false;
+    busy_ = true;
+    const auto token = cancellation_ = cancellation();
+    QMetaObject::invokeMethod(worker_, [this, profile, node, action, state, id, token] {
+        const auto result = applyInnoDbTransport(profile, node, action, state, token);
+        QMetaObject::invokeMethod(this, [this, id, profile, node, result] {
+            busy_ = false;
+            if (result.submitted) invalidateMetadata(profile.id, node.database);
+            emit innoDbTransportCompleted(id, result);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+    return true;
+}
+
 bool QueryService::db2TableMoveState(const ConnectionProfile& profile, const CatalogNode& node, const QString& id) {
     if (busy()) return false;
     busy_ = true;

@@ -643,6 +643,90 @@ private slots:
         dialog.acceptDefinition(d);QCOMPARE(dialog.previewSql(),d.sql);QVERIFY(!dialog.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
     }
 
+    void innoDbTablespaceDialogUsesLiveStateAndRequiresConfirmation() {
+        using namespace navidog;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_TRANSPORT_PORT");
+        const auto engine = qEnvironmentVariable("NAVIDOG_TEST_TRANSPORT_KIND");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_TRANSPORT_OWNED") != 1 || !port ||
+            (engine != "mysql" && engine != "mariadb")) QSKIP("需要独立的 InnoDB 表空间测试实例");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.id = "owned-innodb-transport";
+        profile.name = "InnoDB transport fixture";
+        profile.driver = engine == "mysql" ? DatabaseKind::MySQL : DatabaseKind::MariaDB;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "root";
+        profile.database = "ndg_target";
+        profile.tls = false;
+        ProfileStore(localStorePath(directory.path())).save({profile});
+        const auto secret = qEnvironmentVariable("NAVIDOG_TEST_TRANSPORT_PASSWORD");
+        MainWindow window(directory.path());
+        window.show();
+        auto* nav = window.findChild<NavigationPane*>("navigationPane");
+        QVERIFY(nav);
+        for (const bool discarded : {true, false}) {
+            const QString db = discarded ? "ndg_target" : "ndg_source";
+            CatalogNode table;
+            table.kind = "table";
+            table.database = db;
+            table.object = table.name = "orders";
+            QTreeWidgetItem item;
+            item.setData(0, Qt::UserRole, profile.id);
+            item.setData(0, Qt::UserRole + 2, QVariant::fromValue(table));
+            QMenu context;
+            nav->populateContextMenu(&context, &item);
+            auto* entry = context.findChild<QAction*>("contextInnoDbTablespaceTransport");
+            QVERIFY(entry && entry->isEnabled() && !entry->icon().isNull());
+
+            bool verified = false;
+            QTimer timer;
+            timer.setInterval(20);
+            connect(&timer, &QTimer::timeout, &window, [&] {
+                if (auto* prompt = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                    prompt->setTextValue(secret);
+                    prompt->accept();
+                    return;
+                }
+                auto* dialog = window.findChild<QDialog*>("innoDbTablespaceTransportDialog");
+                if (!dialog) return;
+                timer.stop();
+                const auto close = qScopeGuard([&] { dialog->reject(); });
+                auto* apply = dialog->findChild<QPushButton*>("executeInnoDbTablespaceTransport");
+                auto* stage = dialog->findChild<QCheckBox*>("confirmInnoDbTablespaceStaging");
+                auto* confirm = dialog->findChild<QLineEdit*>("confirmInnoDbTablespaceDiscard");
+                auto* preview = dialog->findChild<QPlainTextEdit*>("innoDbTablespaceTransportSql");
+                QVERIFY(apply && confirm && stage && preview);
+                QTRY_VERIFY_WITH_TIMEOUT(!preview->toPlainText().isEmpty(), 5000);
+                QVERIFY(!apply->isEnabled());
+                const QString name = "`" + db + "`.`orders`";
+                QCOMPARE(preview->toPlainText(),
+                    "ALTER TABLE " + name + (discarded ? " IMPORT TABLESPACE;" : " DISCARD TABLESPACE;"));
+                if (discarded) {
+                    QVERIFY(stage->isVisible() && !confirm->isVisible());
+                    stage->setChecked(true);
+                } else {
+                    QVERIFY(confirm->isVisible() && !stage->isVisible());
+                    confirm->setText("orders");
+                    QVERIFY(!apply->isEnabled());
+                    confirm->setText(name);
+                }
+                QVERIFY(apply->isEnabled());
+                verified = true;
+            });
+            QTimer failsafe;
+            failsafe.setSingleShot(true);
+            connect(&failsafe, &QTimer::timeout, &window, [] {
+                if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) dialog->reject();
+            });
+            timer.start();
+            failsafe.start(8000);
+            entry->trigger();
+            QVERIFY(verified);
+        }
+    }
+
     void tablespaceNavigationFormsPreviewAndConfirm() {
         using namespace navidog;
         QTemporaryDir directory;

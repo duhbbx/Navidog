@@ -264,6 +264,7 @@ class MainWindow final : public QMainWindow {
     void cqlTableDialog(const QString&, const navidog::CatalogNode&, navidog::CqlTableAction);
     void cqlViewDialog(const QString&, const navidog::CatalogNode&, bool edit);
     void cqlIndexDialog(const QString&, const navidog::CatalogNode&, bool drop);
+    void innoDbTablespaceTransportDialog(const QString &id, const navidog::CatalogNode &);
     void tablespaceDialog(const QString &id, const navidog::CatalogNode &, navidog::TablespaceAction);
     void db2TableMoveDialog(const QString &id, const navidog::CatalogNode &);
     void db2MqtDialog(const QString &id, const navidog::CatalogNode &, navidog::Db2MqtAction);

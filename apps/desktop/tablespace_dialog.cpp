@@ -560,3 +560,143 @@ void MainWindow::db2TableMoveDialog(const QString& id, const navidog::CatalogNod
     load();
     dialog.exec();
 }
+
+void MainWindow::innoDbTablespaceTransportDialog(const QString& id, const navidog::CatalogNode& node) {
+    using Transport = navidog::InnoDbTransportAction;
+    if (service_.busy()) return;
+    const auto target = databaseToolProfile(id, node);
+    if (!target || target->readOnly || target->http.enabled ||
+        !navidog::supportsInnoDbTablespaceTransport(target->driver, node))
+        return;
+
+    const auto qualified = navidog::tableQualifiedName(*target, node);
+    const auto activeDraft = [&] {
+        return hasTableDataDraft(id, node) || querySessions_->hasActiveTransaction(id, &target->database);
+    };
+    TablespaceDialog dialog(this);
+    dialog.setObjectName("innoDbTablespaceTransportDialog");
+    dialog.setProperty("databaseAction", true);
+    dialog.setWindowTitle("迁移独立表空间");
+    dialog.resize(690, 460);
+    auto* outer = appearance::layout(dialog, dialog.windowTitle(), target->name + " / " + qualified, "database");
+    auto* fields = ui::connectionForm::section(outer, "表空间状态", "sliders-horizontal");
+    auto* stateLabel = appearance::message("正在读取…");
+    auto* pathLabel = appearance::message({});
+    fields->addRow("状态", stateLabel);
+    fields->addRow("数据文件", pathLabel);
+    const auto guide = appearance::panel(outer, "databaseActionWarning");
+    auto* hint = appearance::message({}, "databaseActionWarningText");
+    guide->addWidget(hint);
+    auto* confirm = new ui::TextInput;
+    confirm->setObjectName("confirmInnoDbTablespaceDiscard");
+    confirm->setProperty("databaseActionInput", true);
+    confirm->setAccessibleName("确认丢弃的表");
+    confirm->setPlaceholderText("输入 " + qualified + " 以确认丢弃");
+    guide->addWidget(confirm);
+    auto* staged = new ui::CheckBox("已将兼容的导出文件放入目标数据库目录");
+    staged->setObjectName("confirmInnoDbTablespaceStaging");
+    guide->addWidget(staged);
+
+    auto* preview = appearance::sqlPreview(outer, target->driver, "innoDbTablespaceTransportSql");
+    auto* feedback = appearance::message({});
+    feedback->setObjectName("innoDbTablespaceTransportStatus");
+    outer->addWidget(feedback);
+
+    auto* buttons = new QDialogButtonBox(&dialog);
+    auto* refresh = buttons->addButton("重新读取", QDialogButtonBox::ActionRole);
+    auto* close = buttons->addButton("关闭", QDialogButtonBox::RejectRole);
+    auto* apply = buttons->addButton("执行", QDialogButtonBox::AcceptRole);
+    apply->setAutoDefault(false);
+    apply->setObjectName("executeInnoDbTablespaceTransport");
+    outer->addWidget(buttons);
+
+    const auto readId = QUuid::createUuid().toString();
+    const auto applyId = QUuid::createUuid().toString();
+    navidog::InnoDbTransportState state;
+    bool working = false;
+    auto action = Transport::Discard;
+    const auto report = [&](const QString& message, bool error = false) {
+        feedback->setText(message);
+        feedback->setStyleSheet(error ? "color: #a22b2b;" : "color: #355875;");
+        feedback->setVisible(!message.isEmpty());
+    };
+    const auto updateApply = [&] {
+        const bool confirmed = state.discarded ? staged->isChecked() : confirm->text() == qualified;
+        apply->setEnabled(!working && !state.tableId.isEmpty() && confirmed);
+    };
+    const auto render = [&] {
+        const bool available = !state.tableId.isEmpty();
+        action = state.discarded ? Transport::Import : Transport::Discard;
+        stateLabel->setText(working ? "处理中…" : !available ? "待确认" : state.discarded ? "已丢弃" : "可用");
+        pathLabel->setText(state.file.isEmpty() ? QString("—") : state.file);
+        guide->parentWidget()->setVisible(available);
+        confirm->setVisible(!state.discarded);
+        staged->setVisible(state.discarded);
+        hint->setText(state.discarded
+            ? "请先从结构、引擎版本和页大小兼容的源表导出表空间，在服务端放置对应的 .ibd 与 .cfg 文件。"
+              "加密表空间须按服务端要求同时放置密钥传输文件。"
+            : "丢弃会移除此表的数据文件，表定义会保留。请先备份原有数据。执行需要表级锁，可能等待其他会话结束。");
+        preview->setPlainText(available ? navidog::innoDbTransportSql(*target, node, action) + ";" : QString{});
+        apply->setText(state.discarded ? "导入表空间" : "丢弃表空间");
+        apply->setIcon(ui::quickActionIcon(state.discarded ? ui::QuickActionIcon::Import : ui::QuickActionIcon::Remove, false));
+        refresh->setEnabled(!working);
+        confirm->setEnabled(!working);
+        staged->setEnabled(!working);
+        updateApply();
+    };
+    const auto load = [&] {
+        if (!service_.inspectInnoDbTransport(*target, node, readId)) {
+            report("存在正在执行的操作，请稍后重新读取。", true);
+            return;
+        }
+        working = true;
+        state = {};
+        confirm->clear();
+        staged->setChecked(false);
+        report("正在读取 InnoDB 目录…");
+        render();
+    };
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
+    connect(refresh, &QPushButton::clicked, &dialog, load);
+    connect(confirm, &QLineEdit::textChanged, &dialog, updateApply);
+    connect(staged, &QCheckBox::toggled, &dialog, updateApply);
+    connect(&service_, &navidog::QueryService::innoDbTransportInspected, &dialog,
+        [&](const QString& requestId, navidog::InnoDbTransportState current) {
+            if (requestId != readId) return;
+            state = std::move(current);
+            working = false;
+            render();
+            report(state.error.isEmpty() ? state.unavailable : state.error, true);
+        });
+    connect(apply, &QPushButton::clicked, &dialog, [&] {
+        if (!apply->isEnabled()) return;
+        if (activeDraft()) {
+            report("请先结束此数据库的活动事务，并处理该表的数据草稿。", true);
+            return;
+        }
+        if (!service_.changeInnoDbTransport(*target, node, action, state, applyId)) {
+            report("存在正在执行的操作，请稍后重试。", true);
+            return;
+        }
+        dialog.setRunning(true);
+        close->setEnabled(false);
+        working = true;
+        render();
+        report("正在等待 InnoDB 执行操作…");
+    });
+    connect(&service_, &navidog::QueryService::innoDbTransportCompleted, &dialog,
+        [&](const QString& requestId, const navidog::InnoDbTransportResult& result) {
+            if (requestId != applyId) return;
+            const bool imported = action == Transport::Import;
+            state = {};
+            working = false;
+            dialog.setRunning(false);
+            close->setEnabled(true);
+            render();
+            report(result.applied ? (imported ? "表空间已导入，服务器已确认表可读取。"
+                : "表空间已丢弃。准备好导出文件后可重新读取并导入。") : result.error, !result.applied);
+            if (result.submitted) handleTableStructureSaved(id, node);
+        });
+    load();
+    dialog.exec();
+}

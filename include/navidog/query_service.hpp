@@ -5,6 +5,7 @@
 #include "data_edit.hpp"
 #include "namespace_design.hpp"
 #include "tablespaces.hpp"
+#include "innodb_tablespace_transport.hpp"
 #include "table_actions.hpp"
 #include "source_design.hpp"
 #include "object_management.hpp"
@@ -59,6 +60,9 @@ public:
     bool changeCqlTable(const ConnectionProfile&, const CatalogNode&, const CqlTableRequest&, const QString& requestId);
     bool changeCqlView(const ConnectionProfile&, const CatalogNode&, const CqlViewRequest&, const QString& requestId);
     bool changeTablespace(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&, const QString& requestId);
+    bool inspectInnoDbTransport(const ConnectionProfile&, const CatalogNode&, const QString& requestId);
+    bool changeInnoDbTransport(const ConnectionProfile&, const CatalogNode&, InnoDbTransportAction,
+                              const InnoDbTransportState&, const QString& requestId);
     bool db2TableMoveState(const ConnectionProfile&, const CatalogNode&, const QString& requestId);
     bool changeDb2TablePlacement(const ConnectionProfile&, const CatalogNode&, const Db2TableMoveRequest&, const QString& requestId);
     bool inspectIndexedView(const ConnectionProfile&, const CatalogNode&, const QString& select, const QString& requestId);
@@ -95,6 +99,8 @@ signals:
     void tableDesignCompleted(QString requestId,navidog::TableDesignResult result);
     void objectDetailsCompleted(QString requestId, navidog::CatalogObjectDetails);
     void objectChangeCompleted(QString requestId, navidog::CatalogObjectChangeResult);
+    void innoDbTransportInspected(QString requestId, navidog::InnoDbTransportState);
+    void innoDbTransportCompleted(QString requestId, navidog::InnoDbTransportResult);
     void db2TableMoveStateCompleted(QString requestId, navidog::Db2TableMoveState);
     void db2TableMoveCompleted(QString requestId, navidog::Db2TableMoveResult);
     void indexedViewInspectionCompleted(QString requestId, navidog::SqlServerIndexedViewState);
