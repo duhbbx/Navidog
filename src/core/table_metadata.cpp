@@ -655,7 +655,12 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         r=q("SELECT name,definition,is_disabled FROM sys.check_constraints WHERE parent_object_id="+oid+" ORDER BY name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Check;o.name=o.originalName=row[0].toString();o.expression=row[1].toString();o.enabled=!row[2].toBool();d.objects<<o;}
         r=q("SELECT name,OBJECT_DEFINITION(object_id),is_disabled FROM sys.triggers WHERE parent_id="+oid+" ORDER BY name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.name=o.originalName=row[0].toString();o.sql=row[1].toString();o.enabled=!row[2].toBool();if(o.sql.isEmpty())fail("触发器定义不可见，请确认 VIEW DEFINITION 权限");d.objects<<o;}
     }else if(usesOracleSql(k)){
-        auto where=" WHERE owner="+l(d.node.schema)+" AND table_name="+l(d.node.object);auto r=q("SELECT comments FROM all_tab_comments"+where);if(!r.rows.isEmpty())d.comment=r.rows[0][0].toString();r=q("SELECT column_name,comments FROM all_col_comments"+where);for(auto row:r.rows)for(auto& c:d.columns)if(c.name==row[0].toString())c.comment=row[1].toString();r=q("SELECT tablespace_name FROM all_tables"+where);if(!r.rows.isEmpty())d.tablespace=r.rows[0][0].toString();
+        auto where=" WHERE owner="+l(d.node.schema)+" AND table_name="+l(d.node.object);auto r=q("SELECT comments FROM all_tab_comments"+where);if(!r.rows.isEmpty())d.comment=r.rows[0][0].toString();r=q("SELECT column_name,comments FROM all_col_comments"+where);for(auto row:r.rows)for(auto& c:d.columns)if(c.name==row[0].toString())c.comment=row[1].toString();r = q((k == K::OceanBaseOracle ? "SELECT tablespace_name,partitioned FROM all_tables" :
+            "SELECT tablespace_name FROM all_tables") + where);
+        if (!r.rows.isEmpty()) {
+            d.tablespace = r.rows[0][0].toString();
+            if (k == K::OceanBaseOracle) d.node.tableProperties["partitionedTable"] = r.rows[0].value(1) == "YES";
+        }
         r=q("SELECT c.constraint_name,c.constraint_type,c.search_condition,c.status,c.deferrable,c.deferred,c.validated FROM all_constraints c WHERE c.owner="+l(d.node.schema)+" AND c.table_name="+l(d.node.object)+" ORDER BY c.constraint_name");for(auto row:r.rows){auto type=row[1].toString();if(type=="P"){d.primaryKeyName=row[0].toString();continue;}if(type!="U" && type!="R" && type!="C")continue;TableObject o;o.name=o.originalName=row[0].toString();o.enabled=row[3].toString()=="ENABLED";o.deferrable=row[4].toString()=="DEFERRABLE";o.initiallyDeferred=row[5].toString()=="DEFERRED";
             if(type=="C"){o.kind=TableObjectKind::Check;o.expression=row[2].toString();if(o.name.startsWith("SYS_C") && o.expression.contains(QRegularExpression("^\"[^\"]+\" IS NOT NULL$",QRegularExpression::CaseInsensitiveOption)))continue;if(o.expression.isEmpty())o.protectedReason="检查约束定义不可见，请使用 SQL 修改";}
             else {auto fields=q("SELECT column_name FROM all_cons_columns WHERE owner="+l(d.node.schema)+" AND constraint_name="+l(o.name)+" ORDER BY position");for(auto f:fields.rows)o.columns<<f[0].toString();if(type=="U"){o.kind=TableObjectKind::Index;o.unique=o.constraint=true;o.expression=formatIdentifierList(o.columns,k);}else{o.kind=TableObjectKind::ForeignKey;auto refs=q("SELECT r.owner,r.table_name,rc.column_name,c.delete_rule FROM all_constraints c JOIN all_constraints r ON r.owner=c.r_owner AND r.constraint_name=c.r_constraint_name JOIN all_cons_columns rc ON rc.owner=r.owner AND rc.constraint_name=r.constraint_name WHERE c.owner="+l(d.node.schema)+" AND c.constraint_name="+l(o.name)+" ORDER BY rc.position");for(auto f:refs.rows){o.referenceSchema=f[0].toString();o.referenceTable=f[1].toString();o.referenceColumns<<f[2].toString();o.onDelete=f[3].toString();
@@ -671,7 +676,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         d.objects<<o;}
         if (k==K::OceanBaseOracle) {
             r=q("SELECT i.owner,i.index_name,i.uniqueness,i.index_type,c.column_name,c.descend,"
-                "i.partitioned,i.visibility,i.status "
+                "i.partitioned,i.visibility,i.status,i.tablespace_name "
                 "FROM all_indexes i LEFT JOIN all_ind_columns c ON c.index_owner=i.owner AND "
                 "c.index_name=i.index_name AND c.table_owner=i.table_owner AND c.table_name=i.table_name "
                 "WHERE i.table_owner="+l(d.node.schema)+" AND i.table_name="+l(d.node.object)+
@@ -687,6 +692,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                     object.name=object.originalName=owner==d.node.schema ? name : owner+"."+name;
                     object.unique=row[2].toString()=="UNIQUE";
                     object.method=row[3].toString();
+                    object.tablespace=row.value(9).toString();
                     if (owner!=d.node.schema || (object.method!="NORMAL" && !object.method.isEmpty()) ||
                         row[6].toString()=="YES" || row[7].toString()=="INVISIBLE" || row[8].toString()=="UNUSABLE")
                         object.protectedReason="请通过 SQL 修改特殊、不可用或跨 Schema 的 OceanBase 索引";

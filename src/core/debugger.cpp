@@ -135,7 +135,7 @@ QString logName(K k, const QString &schema = {}) {
 QString castText(K k, const QString &name) {
     if (k == K::SQLServer)
         return "CONVERT(nvarchar(max), " + name + ")";
-    if (k == K::Oracle)
+    if (usesOracleSql(k))
         return "TO_CHAR(" + name + ")";
     if (isMySqlFamily(k))
         return "CAST(" + name + " AS CHAR)";
@@ -186,12 +186,14 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
         c.context = true;
         c.summary =
             "需安装 pldbgapi 并加载 plugin_debugger；环境检查通过后启用 L1。";
-    } else if (k == K::Oracle) {
+    } else if (usesOracleSql(k)) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::Oracle;
         c.context = true;
-        c.summary = "需 DEBUG CONNECT SESSION、目标对象 DEBUG 权限及 COMPILE "
-                    "DEBUG；使用 DBMS_DEBUG。Oracle 12c 以上支持结果传回。";
+        c.summary = k == K::OceanBaseOracle
+            ? "使用 DBMS_DEBUG。交互调试需要支持 DBMS_SQL.RETURN_RESULT 的 OceanBase 版本和目标对象调试权限。"
+            : "需 DEBUG CONNECT SESSION、目标对象 DEBUG 权限及 COMPILE "
+              "DEBUG；使用 DBMS_DEBUG。Oracle 12c 以上支持结果传回。";
     } else if (k == K::OpenGauss || k == K::GaussDb) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::OpenGauss;
@@ -339,20 +341,27 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
                 "请 DBA 授予 DEBUG CONNECT SESSION。",
                 "https://docs.oracle.com/en/database/oracle/oracle-database/26/"
                 "arpls/DBMS_DEBUG.html");
-            auto obj =
-                checked(db,
-                        "SELECT plsql_debug FROM all_plsql_object_settings "
-                        "WHERE owner=" +
-                            lit(n.schema, K::Oracle) +
-                            " AND name=" + lit(n.object, K::Oracle) +
-                            " AND type=" + lit(n.kind.toUpper(), K::Oracle),
-                        cancel);
-            add("例程调试信息",
-                !obj.rows.isEmpty() && obj.rows[0][0].toString() == "TRUE",
-                "由对象所有者执行 ALTER " + n.kind.toUpper() + " " +
-                    quoteIdentifier(n.schema, K::Oracle) + "." +
-                    quoteIdentifier(n.object, K::Oracle) +
-                    " COMPILE DEBUG；此处不会自动重新编译。");
+            if (p.driver == K::OceanBaseOracle) {
+                auto status = scalar(db, "SELECT status FROM sys.all_objects WHERE owner=" +
+                    lit(n.schema, p.driver) + " AND object_name=" + lit(n.object, p.driver) +
+                    " AND object_type=" + lit(n.kind.toUpper(), p.driver) + " AND subobject_name IS NULL", cancel);
+                add("例程有效", status == "VALID", "请确认目标例程有效，并使用 COMPILE DEBUG 生成调试信息。");
+            } else {
+                auto obj =
+                    checked(db,
+                            "SELECT plsql_debug FROM all_plsql_object_settings "
+                            "WHERE owner=" +
+                                lit(n.schema, K::Oracle) +
+                                " AND name=" + lit(n.object, K::Oracle) +
+                                " AND type=" + lit(n.kind.toUpper(), K::Oracle),
+                            cancel);
+                add("例程调试信息",
+                    !obj.rows.isEmpty() && obj.rows[0][0].toString() == "TRUE",
+                    "由对象所有者执行 ALTER " + n.kind.toUpper() + " " +
+                        quoteIdentifier(n.schema, K::Oracle) + "." +
+                        quoteIdentifier(n.object, K::Oracle) +
+                        " COMPILE DEBUG；此处不会自动重新编译。");
+            }
             auto owner = scalar(db, "SELECT USER FROM dual", cancel);
             auto grants = checked(
                 db,
@@ -371,20 +380,23 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
             add("对象 DEBUG / EXECUTE 权限", debug && execute,
                 "请 DBA "
                 "核对对象授权；通过角色获得的授权可能需要直接授予当前用户。");
-            checked(db,
-                    oracleCursor("a BINARY_INTEGER; b BINARY_INTEGER;",
-                                 "DBMS_DEBUG.PROBE_VERSION(a,b);",
-                                 "SELECT a,b FROM dual"),
-                    cancel);
-            add("DBMS_DEBUG API", true);
-            auto version =
-                scalar(db,
-                       "SELECT version FROM product_component_version WHERE "
-                       "product LIKE 'Oracle%Database%'",
-                       cancel);
-            add("Oracle 12c 及以上", version.section('.', 0, 0).toInt() >= 12,
-                "当前驱动使用 DBMS_SQL.RETURN_RESULT 传回调试数据，需要 Oracle "
-                "12c 及以上。");
+            if (p.driver == K::OceanBaseOracle) {
+                const auto canReadResults = checked(db,
+                    oracleCursor({}, {}, "SELECT 1 FROM dual"), cancel);
+                add("OceanBase 隐式结果", canReadResults.rows.size() == 1 && canReadResults.rows[0].value(0).toInt() == 1,
+                    "需要支持 DBMS_SQL.RETURN_RESULT 的版本。4.4.2 系列从 4.4.2.3 hotfix1 起提供。");
+            }
+            const auto debuggerApi = checked(db,
+                oracleCursor("a BINARY_INTEGER; b BINARY_INTEGER;",
+                             "DBMS_DEBUG.PROBE_VERSION(a,b);", "SELECT a,b FROM dual"), cancel);
+            add("DBMS_DEBUG API", p.driver != K::OceanBaseOracle || debuggerApi.rows.size() == 1,
+                "请确认当前 OceanBase 租户可访问 DBMS_DEBUG。");
+            if (p.driver == K::Oracle) {
+                auto version = scalar(db,
+                    "SELECT version FROM product_component_version WHERE product LIKE 'Oracle%Database%'", cancel);
+                add("Oracle 12c 及以上", version.section('.', 0, 0).toInt() >= 12,
+                    "当前驱动使用 DBMS_SQL.RETURN_RESULT 传回调试数据，需要 Oracle 12c 及以上。");
+            }
         } else {
             auto funcs = checked(
                 db,
@@ -557,7 +569,7 @@ discoverDebugVariables(const QString &text, K kind, int cursorLine,
             const auto event = boundaries[boundary++];
             const auto word = event.captured().toUpper();
             if (word == "DECLARE" &&
-                (kind == K::Oracle || usesPostgresCompatibleSql(kind)))
+                (usesOracleSql(kind) || usesPostgresCompatibleSql(kind)))
                 scopes.push_back({nextScope++, true, false});
             else if (word == "BEGIN") {
                 if (scopes.last().pending)
@@ -629,7 +641,7 @@ QString debugOutputSql(K kind, const QStringList &variables,
     QStringList lines;
     for (auto v : variables) {
         variableName(v, kind);
-        if (kind == K::Oracle)
+        if (usesOracleSql(kind))
             lines << "DBMS_OUTPUT.PUT_LINE(" + lit(v + "=", kind) + " || " +
                          castText(kind, v) + ");";
         else if (usesPostgresCompatibleSql(kind))
@@ -648,7 +660,7 @@ QString debugOutputSql(K kind, const QStringList &variables,
     return lines.join('\n') + '\n';
 }
 static QString debugLogTableDefinitionSql(K k) {
-    if (k == K::Oracle)
+    if (usesOracleSql(k))
         return "CREATE TABLE navidog_debug_log (id NUMBER GENERATED ALWAYS AS "
                "IDENTITY PRIMARY KEY, run_id VARCHAR2(64) NOT NULL, "
                "recorded_at TIMESTAMP DEFAULT SYSTIMESTAMP, routine_name "
@@ -712,7 +724,7 @@ QString debugTraceSql(K k, const QString &run, const QString &variable,
            (variable.isEmpty() ? QString{}
                                : " AND variable_name=" + lit(variable, k)) +
            " ORDER BY id" +
-           (k == K::Oracle      ? " FETCH FIRST 1000 ROWS ONLY"
+           (usesOracleSql(k)    ? " FETCH FIRST 1000 ROWS ONLY"
             : k == K::SQLServer ? " OFFSET 0 ROWS FETCH NEXT 1000 ROWS ONLY"
                                 : " LIMIT 1000") +
            ";";
@@ -1123,7 +1135,7 @@ struct DebugSession::Impl {
                 }
         }
         try {
-            const auto suffix = profile.driver == K::Oracle ? " FROM dual" : "";
+            const auto suffix = usesOracleSql(profile.driver) ? " FROM dual" : "";
             auto r = checked(*control,
                              "SELECT (" + QString::fromUtf8(rewritten) + ")" +
                                  suffix,
@@ -1273,7 +1285,7 @@ struct DebugSession::Impl {
             const auto& target = start.definition.node;
             const auto sameRoutine = viewed.routine == target.object && viewed.schema == target.schema;
             auto candidates = discoverDebugVariables(
-                snapshot.source, K::Oracle, viewed.line,
+                snapshot.source, profile.driver, viewed.line,
                 sameRoutine ? start.definition.parameters : QVector<CatalogNode>{});
             for (auto v : candidates) {
                 auto value = oracleValue(v.name, frame, cancel);

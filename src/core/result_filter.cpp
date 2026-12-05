@@ -22,7 +22,8 @@ enum class CachedType { RowId, Number, Text, LobText, Boolean, Opaque };
 
 CachedType oracleType(const QString& spelling) {
     const auto type = spelling.trimmed().toUpper();
-    if (type == "NUMBER" || type.startsWith("NUMBER(") || type == "BINARY_FLOAT" || type == "BINARY_DOUBLE")
+    if (type == "NUMBER" || type.startsWith("NUMBER(") || type == "INTEGER" || type == "FLOAT" ||
+        type == "BINARY_FLOAT" || type == "BINARY_DOUBLE")
         return CachedType::Number;
     if (type == "BOOLEAN") return CachedType::Boolean;
     if (type == "CLOB" || type == "NCLOB") return CachedType::LobText;
@@ -115,7 +116,7 @@ QString localOraclePredicate(const QString& expression, const QHash<QString,QStr
 }
 }
 
-bool supportsCachedSqlWhere(DatabaseKind driver) { return driver == DatabaseKind::Oracle; }
+bool supportsCachedSqlWhere(DatabaseKind driver) { return usesOracleSql(driver); }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
                                const Cancellation& cancel) {

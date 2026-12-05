@@ -27,10 +27,13 @@ void identifier(const QString& name,DatabaseKind kind) {
 QString option(const QString& value) {
     require(QRegularExpression("^[A-Za-z0-9_]+$").match(value).hasMatch(),"字符集或排序规则名称无效。");return value;
 }
-QString oracleUserSql(const NamespaceDraft& d,bool revealPassword) {
+QString oracleUserSql(DatabaseKind kind, const NamespaceDraft& d, bool revealPassword) {
+    const bool oceanBase = kind == DatabaseKind::OceanBaseOracle;
     // Use the legacy identifier bound so the same dialog also works with 11g.
     for(const auto& name:{d.name,d.defaultTablespace,d.temporaryTablespace})if(!name.isEmpty()) {
-        require(!name.trimmed().isEmpty() && name.toUtf8().size()<=30 && !name.contains(QChar(0)) && !name.contains('"'),"Oracle 用户或表空间名称须为 1–30 字节，不能包含双引号。");
+        const int limit = oceanBase ? 64 : 30;
+        require(!name.trimmed().isEmpty() && name.toUtf8().size() <= limit && !name.contains(QChar(0)) &&
+            !name.contains('"'), QString("用户或表空间名称须为 1–%1 字节，不能包含双引号。").arg(limit));
         for(auto c:name)require(!c.isSpace() || c==QChar(' '),"Oracle 名称不能包含换行或控制字符。");
         for(auto c:name)require(c.unicode()>=32 && c.unicode()!=127,"Oracle 名称不能包含控制字符。");
     }
@@ -40,12 +43,17 @@ QString oracleUserSql(const NamespaceDraft& d,bool revealPassword) {
     for(auto c:d.password)require(c.unicode()>=32 && c.unicode()!=127 && c!=QChar('"') && c!=QChar(0x2028) && c!=QChar(0x2029),"Oracle 密码不能包含双引号、换行或控制字符。");
     require(d.quotaMiB>=0 && d.quotaMiB<=1048576,"配额须为 0–1048576 MiB。");
     require(d.quotaMiB==0 || !d.defaultTablespace.isEmpty(),"设置配额前请指定默认表空间。");
-    auto q=[](const QString& name){return quoteIdentifier(name,DatabaseKind::Oracle);};
+    if (oceanBase) {
+        require(d.temporaryTablespace.isEmpty() && d.quotaMiB == 0,
+            "OceanBase Oracle 用户可设置默认逻辑表空间。");
+        require(!d.accountLocked, "OceanBase 创建账户后可使用 ALTER USER 锁定。");
+    }
+    auto q=[kind](const QString& name){return quoteIdentifier(name,kind);};
     QString sql="CREATE USER "+q(d.name)+" IDENTIFIED BY \""+(revealPassword?d.password:QString("<password>"))+"\"";
     if(!d.defaultTablespace.isEmpty())sql+=" DEFAULT TABLESPACE "+q(d.defaultTablespace);
     if(!d.temporaryTablespace.isEmpty())sql+=" TEMPORARY TABLESPACE "+q(d.temporaryTablespace);
     if(d.quotaMiB>0)sql+=" QUOTA "+QString::number(d.quotaMiB)+"M ON "+q(d.defaultTablespace);
-    sql+=d.accountLocked?" ACCOUNT LOCK":" ACCOUNT UNLOCK";
+    if (!oceanBase) sql += d.accountLocked ? " ACCOUNT LOCK" : " ACCOUNT UNLOCK";
     return sql;
 }
 QString cqlString(QString value) {
@@ -176,7 +184,7 @@ static QString firebirdDatabaseCharset(QString input) {
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
     if(kind==NamespaceKind::Schema)return usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
-        driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || driver==DatabaseKind::Oracle ||
+        driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || usesOracleSql(driver) ||
         supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver);
     return driver==DatabaseKind::SQLite || isMySqlFamily(driver) || isAnalyticalMySql(driver) ||
         usesNativePostgres(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer ||
@@ -187,7 +195,7 @@ bool supportsDb2SchemaCascade(const QString& name) {
         !name.contains(QChar(0)) && !protectedSchema(DatabaseKind::Db2, name);
 }
 bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
-    return driver!=DatabaseKind::SQLite && supportsNamespace(driver,kind);
+    return driver != DatabaseKind::SQLite && driver != DatabaseKind::OceanBaseOracle && supportsNamespace(driver,kind);
 }
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
@@ -307,8 +315,8 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
         address.replace("'","''");
         return "CREATE DATABASE '" + address + "' DEFAULT CHARACTER SET " + firebirdDatabaseCharset(d.charset) + ";";
     }
-    if(p.driver==DatabaseKind::Oracle) {
-        auto sql="-- 密码已隐藏；用户名保持输入的大小写。\n"+oracleUserSql(d,false)+";";
+    if(usesOracleSql(p.driver)) {
+        auto sql="-- 密码已隐藏；用户名保持输入的大小写。\n"+oracleUserSql(p.driver,d,false)+";";
         if(d.grantSession)sql+="\nGRANT CREATE SESSION TO "+quoteIdentifier(d.name,p.driver)+";";
         return sql;
     }
@@ -364,7 +372,18 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind k
         }else if(p.driver==DatabaseKind::SQLServer) {
             if(kind==NamespaceKind::Schema)for(const auto& row:read("SELECT name FROM sys.database_principals WHERE type IN ('S','U','G','R') ORDER BY name").rows)options.owners<<row[0].toString();
             else for(const auto& row:read("SELECT name FROM sys.fn_helpcollations() ORDER BY name").rows)options.collations<<row[0].toString();
-        }else if(p.driver==DatabaseKind::Oracle) {
+        } else if (p.driver == DatabaseKind::OceanBaseOracle) {
+            QueryResult tablespaces;
+            try {
+                tablespaces = read("SELECT tablespace_name FROM sys.dba_tablespaces ORDER BY tablespace_name");
+            } catch (const std::exception& e) {
+                const auto error = QString::fromUtf8(e.what());
+                if (!error.contains("ORA-00942") && !error.contains("ORA-01031") &&
+                    !error.contains("OBE-00942") && !error.contains("OBE-01031")) throw;
+                tablespaces = read("SELECT tablespace_name FROM sys.user_tablespaces ORDER BY tablespace_name");
+            }
+            for (const auto& row : tablespaces.rows) options.tablespaces << row.value(0).toString();
+        } else if (p.driver == DatabaseKind::Oracle) {
             QueryResult tablespaces;
             try{tablespaces=read("SELECT tablespace_name,contents FROM dba_tablespaces WHERE contents IN ('PERMANENT','TEMPORARY') ORDER BY tablespace_name");}
             catch(const std::exception& e){auto error=QString::fromUtf8(e.what());if(!error.contains("ORA-00942") && !error.contains("ORA-01031"))throw;tablespaces=read("SELECT tablespace_name,contents FROM user_tablespaces WHERE contents IN ('PERMANENT','TEMPORARY') ORDER BY tablespace_name");}
@@ -413,10 +432,10 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
                 require(readKeyspaceSettings(*db, d.name, cancel) == *d.keyspaceBaseline,
                     "键空间设置已变化，请重新读取后再保存。");
             if(cancel->load()){result.cancelled=true;return result;}
-            if(p.driver==DatabaseKind::Oracle) {
-                // Oracle DDL commits implicitly. Once CREATE succeeds, a failed
+            if(usesOracleSql(p.driver)) {
+                // Oracle-family DDL commits implicitly. Once CREATE succeeds, a failed
                 // grant is partial success, never silently undone or retried.
-                auto executed=db->execute(oracleUserSql(d,true),{},cancel);
+                auto executed=db->execute(oracleUserSql(p.driver,d,true),{},cancel);
                 result.error=executed.error;result.cancelled=executed.cancelled;
                 if(!result.error.isEmpty() || result.cancelled){result.error.replace(d.password,"[redacted]");return result;}
                 result.partial=true;
@@ -435,7 +454,7 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
             }
         }
     }catch(const std::exception& e){result.error=QString::fromUtf8(e.what());if(result.partial)result.error="用户已创建，后续操作未完成。请刷新核对，不要重复创建。\n"+result.error;}
-    if(p.driver==DatabaseKind::Oracle && !d.password.isEmpty())result.error.replace(d.password,"[redacted]");
+    if(usesOracleSql(p.driver) && !d.password.isEmpty())result.error.replace(d.password,"[redacted]");
     return result;
 }
 }

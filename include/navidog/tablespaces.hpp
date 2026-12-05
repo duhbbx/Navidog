@@ -3,7 +3,7 @@
 #include "navidog/object_management.hpp"
 
 namespace navidog {
-enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2, MariaDb };
+enum class TablespaceFamily { Unsupported, PostgreSql, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle };
 enum class Db2TablespaceType { Regular, Large, UserTemporary };
 enum class IndexStorageKind { Index, Partition, Subpartition };
 enum class TablespaceAction {
@@ -13,7 +13,7 @@ enum class TablespaceAction {
 };
 struct TablespaceRequest {
     TablespaceAction action = TablespaceAction::Create;
-    QString name, location, owner, comment;
+    QString name, location, owner, comment, encryption;
     int sizeMiB = 64;
     bool temporary = false, bigfile = false, relative = false;
     Db2TablespaceType db2Type = Db2TablespaceType::Regular;

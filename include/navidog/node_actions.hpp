@@ -86,7 +86,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(kind=="connection") {
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
-        if(driver==DatabaseKind::Oracle || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss || supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver))a<<A::NewSchema;
+        if(usesOracleSql(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss || supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver))a<<A::NewSchema;
         a<<A::NewQuery;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
@@ -552,7 +552,7 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     }
     if(isPackageMember(n))for(auto a:{NodeAction::NewSource,NodeAction::DropSource,NodeAction::DropCascade,NodeAction::DebugSource})actions.removeAll(a);
     if (!supportsObjectRename(driver, n)) actions.removeAll(NodeAction::RenameObject);
-    if (driver == DatabaseKind::Oracle && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
+    if (usesOracleSql(driver) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
         ConnectionProfile profile;
         profile.driver = driver;
         if (tablespaceActions(profile, n).contains(TablespaceAction::MoveIndex)) {

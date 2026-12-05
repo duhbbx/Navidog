@@ -83,7 +83,7 @@ QString viewAlterStatement(const ConnectionProfile& p,const QString& definition,
     return QString::fromUtf8(bytes);
 }
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || k==K::Oracle ||
+    return k==K::PostgreSQL || k==K::PolarDbPostgres || k==K::TimescaleDb || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || k==K::ClickHouse;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
@@ -166,7 +166,14 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
             fail("只有具有定时刷新策略的物化视图可手动刷新");
         return "SYSTEM REFRESH VIEW " + name;
     }
-    if(p.driver==K::Oracle){auto value=name;value.replace("'","''");return "DECLARE targets DBMS_UTILITY.UNCL_ARRAY; BEGIN targets(1) := '"+value+"'; DBMS_MVIEW.REFRESH(tab => targets); END;";}
+    if (usesOracleSql(p.driver)) {
+        auto value = name;
+        value.replace("'", "''");
+        if (p.driver == K::OceanBaseOracle)
+            return "BEGIN SYS.DBMS_MVIEW.REFRESH(list => '" + value + "'); END;";
+        return "DECLARE targets DBMS_UTILITY.UNCL_ARRAY; BEGIN targets(1) := '" + value +
+            "'; DBMS_MVIEW.REFRESH(tab => targets); END;";
+    }
     const bool incremental = p.driver == K::OpenGauss && n.tableProperties["incremental"].toBool();
     return QString(incremental ? "REFRESH INCREMENTAL MATERIALIZED VIEW " : "REFRESH MATERIALIZED VIEW ") + name;
 }

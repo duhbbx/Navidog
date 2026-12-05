@@ -447,6 +447,10 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
         } else if (property == Change::SetMaterializedViewRewrite) {
             choice->addItem("启用", "Y");
             choice->addItem("禁用", "N");
+        } else if (property == Change::SetMaterializedViewNestedRefresh) {
+            choice->addItem("独立刷新", "INDIVIDUAL");
+            choice->addItem("级联非一致刷新", "INCONSISTENT");
+            choice->addItem("级联一致刷新", "CONSISTENT");
         } else if (property == Change::SetMaterializedViewLogging) {
             choice->addItem("记录日志", "LOGGING");
             choice->addItem("最少日志", "NOLOGGING");
@@ -460,7 +464,9 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
         } else {
             inputs->setCurrentWidget(name);
             name->setText(prior);
-            name->setPlaceholderText(property == Change::SetMaterializedViewParallel ? "正整数或 DEFAULT" : QString{});
+            name->setPlaceholderText(property == Change::SetMaterializedViewParallel
+                ? (profile->driver == navidog::DatabaseKind::OceanBaseOracle ? "正整数" : "正整数或 DEFAULT")
+                : QString{});
         }
         rebuild();
     };
@@ -723,7 +729,7 @@ void MainWindow::callSource(SourcePane* pane) {
         return;
     }
     try {
-        const auto sql = pane->profile.driver == navidog::DatabaseKind::Oracle
+        const auto sql = navidog::usesOracleSql(pane->profile.driver)
             ? prepareOracleCall(pane, pane->profile, pane->baseline)
             : navidog::sourceCallSql(pane->profile, pane->baseline);
         if (!sql.isEmpty())

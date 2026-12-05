@@ -39,6 +39,8 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
             return "只能删除空表空间。MySQL 会移除关联的数据文件。";
         if (family == Family::Oracle)
             return "只能删除空表空间。由 Oracle 管理的关联文件可能同时被删除。";
+        if (family == Family::OceanBaseOracle)
+            return "只能删除没有对象的逻辑表空间。物理存储由 OceanBase 管理。";
         if (family == Family::Dameng)
             return "只能删除空表空间。达梦会同时移除该表空间的数据文件。";
         return "只能删除空表空间。PostgreSQL 会移除目录中的表空间数据结构。";
@@ -51,6 +53,8 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         }
         return "请填写 PostgreSQL 服务器上已存在的空目录，该目录应由数据库服务账户拥有。";
     }
+    if (action == Action::Create && family == Family::OceanBaseOracle)
+        return "创建当前租户的逻辑表空间。物理存储由 OceanBase 管理。";
     if (action == Action::Create && family == Family::Oracle)
         return temporary
             ? "文件路径留空时，由 Oracle 创建临时文件。这需要服务器已配置 Oracle Managed Files。"
@@ -73,7 +77,9 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
     if (action == Action::ResizeFile)
         return "缩小文件时，Oracle 会检查新大小是否覆盖已分配的区。";
     if (action == Action::MoveIndex)
-        return "Oracle 会在所选表空间重建索引段。重建期间，相关表的写入可能需要等待。";
+        return family == Family::OceanBaseOracle
+            ? "将索引关联到所选逻辑表空间。"
+            : "Oracle 会在所选表空间重建索引段。重建期间，相关表的写入可能需要等待。";
     if (action == Action::Offline)
         return "脱机后，位于此表空间中的对象暂时不可用。";
     if (action == Action::ReadOnly)
@@ -141,9 +147,18 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         bigfile->setObjectName("tablespaceBigfile");
         fields->addRow("大文件模式", bigfile);
     }
-    auto* location = (create && family != Family::Db2) || action == Action::AddFile
+    auto* location = (create && family != Family::Db2 && family != Family::OceanBaseOracle) || action == Action::AddFile
         ? input(family == Family::PostgreSql ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
     if (location && type) location->setPlaceholderText("可由 Oracle 管理");
+    auto* encryption = family == Family::OceanBaseOracle && (create || action == Action::Encrypt)
+        ? new ui::Select(form) : nullptr;
+    if (encryption) {
+        encryption->setObjectName("tablespaceEncryption");
+        if (create) encryption->addItem("不加密", QString{});
+        for (const auto& algorithm : QStringList{"AES-256", "AES-128", "AES-192", "SM4-CBC"})
+            encryption->addItem(algorithm, algorithm);
+        fields->addRow("加密算法", encryption);
+    }
     auto* relative = create && target->driver == navidog::DatabaseKind::OpenGauss
         ? new ui::CheckBox("使用相对目录", form) : nullptr;
     if (relative) {
@@ -249,6 +264,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         request.location = location ? location->text().trimmed() : QString{};
         request.owner = owner ? owner->text().trimmed() : QString{};
         request.comment = comment ? comment->toPlainText() : QString{};
+        request.encryption = encryption ? encryption->currentData().toString() : QString{};
         request.confirmation = confirmation ? confirmation->text() : QString{};
         request.enableSetting = logging && logging->isChecked();
         if (segment) {
@@ -308,6 +324,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         if (control) connect(control, &QLineEdit::textChanged, &dialog, rebuild);
     }
     if (destination) connect(destination, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
+    if (encryption) connect(encryption, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (comment) connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
     if (relative) connect(relative, &QCheckBox::toggled, &dialog, rebuild);
     if (size) connect(size, qOverload<int>(&QSpinBox::valueChanged), &dialog, rebuild);

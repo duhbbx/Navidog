@@ -42,15 +42,20 @@ SourceDefinition readOracleMaterializedView(Database& db, const ConnectionProfil
         if (source.isEmpty()) fail("服务器未返回物化视图定义");
         return source;
     };
+    const bool oceanBase = profile.driver == K::OceanBaseOracle;
     SourceDefinition result;
     result.node = node;
     result.exists = true;
     try {
-        result.sql = read("SELECT SYS.DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW', :1, :2) FROM dual");
+        result.sql = read(oceanBase
+            ? "SELECT SYS.DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW', ?, ?) FROM dual"
+            : "SELECT SYS.DBMS_METADATA.GET_DDL('MATERIALIZED_VIEW', :1, :2) FROM dual");
     } catch (const std::exception& error) {
         if (cancel->load()) throw;
         const auto metadataError = QString::fromUtf8(error.what());
-        result.sql = read("SELECT query FROM all_mviews WHERE mview_name=:1 AND owner=:2");
+        result.sql = read(oceanBase
+            ? "SELECT query FROM sys.all_mviews WHERE mview_name=? AND owner=?"
+            : "SELECT query FROM all_mviews WHERE mview_name=:1 AND owner=:2");
         result.creationContext["queryOnly"] = true;
         result.creationContext["definitionNotice"] = "当前只读取到查询正文。完整定义需要对象所有者或具有目录权限的账号。\n" + metadataError;
     }
@@ -168,7 +173,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::OceanBase || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
-        kind==K::TimescaleDb || kind==K::OpenGauss || kind==K::Oracle || kind==K::ClickHouse;
+        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || kind==K::ClickHouse;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -256,7 +261,7 @@ QString buildOracleRoutineCall(const ConnectionProfile& profile, const SourceDef
         profile.detectedVersion == DatabaseVersion::Oracle11;
     QStringList args, queryArgs, declarations, outputs, implicit, assignments;
     QString returnType;
-    bool block = !function || (inputs && !legacyServer);
+    bool block = !function || (inputs && !legacyServer && profile.driver != K::OceanBaseOracle);
     if (inputs)
         for (auto it = inputs->cbegin(); it != inputs->cend(); ++it)
             if (it.key() < 0 || it.key() >= definition.parameters.size() ||
@@ -346,7 +351,7 @@ bool oracleRoutineInput(const CatalogNode& parameter) {
 
 QString oracleRoutineCallSql(const ConnectionProfile& profile, const SourceDefinition& definition,
                              const QHash<int, QString>& inputs) {
-    if (profile.driver != K::Oracle) fail("参数化调用仅用于 Oracle 连接");
+    if (!usesOracleSql(profile.driver)) fail("参数化调用仅用于 Oracle 兼容连接");
     return buildOracleRoutineCall(profile, definition, &inputs);
 }
 
@@ -395,7 +400,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
 
     if(node.kind=="sequence")return readSequenceDefinition(db,p,node,cancel);
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return readTriggerDefinition(db,p,node,cancel);
-    if (p.driver == K::Oracle && node.kind == "materializedView")
+    if (usesOracleSql(p.driver) && node.kind == "materializedView")
         return readOracleMaterializedView(db, p, node, cancel);
     if(original.driver==K::Dameng && isRoutineObject(node.kind)) {
         const auto r=checked(db,"SELECT DBMS_METADATA.GET_DDL("+literal(node.kind.toUpper(),p.driver)+","+literal(node.object,p.driver)+","+literal(node.schema,p.driver)+") FROM dual",cancel,{2,4*1024*1024,1024*1024});
@@ -479,9 +484,10 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         if(options.rows.size()!=1 || options.truncated || options.cellTruncated)fail("未能完整读取例程创建选项");
         out.creationContext={{"ansiNulls",options.rows[0][0].toBool()},{"quotedIdentifier",options.rows[0][1].toBool()}};
     }
-    if(isRoutineObject(node.kind) && p.driver==K::Oracle){
+    if (isRoutineObject(node.kind) && usesOracleSql(original.driver)) {
         auto source=checked(db,"SELECT text FROM all_source WHERE owner="+literal(node.schema,p.driver)+" AND name="+literal(node.object,p.driver)+" AND type="+literal(node.kind.toUpper(),p.driver)+" ORDER BY line",cancel,{50000,4*1024*1024,65536});
-        for(const auto& row:source.rows)out.debugSql+=row[0].toString();
+        if (source.truncated || source.cellTruncated) fail("未能完整读取例程调试源码");
+        for (const auto& row : source.rows) out.debugSql += row[0].toString();
         if(out.debugSql.toUtf8().size()>1024*1024)fail("调试源码超过 1 MB 上限");
     }
     if(isRoutineObject(node.kind)){auto n=node;n.kind="parameters";auto parameters=loadCatalog(db,original,n,cancel);if(!parameters.error.isEmpty())fail(parameters.error);if(parameters.truncated)fail("例程参数超过读取上限");out.parameters=parameters.nodes;if(original.driver==K::Doltgres)out.node.detail=routineInputTypeSignature(out.parameters);if(original.driver==K::IvorySql){const bool mode=ivorySqlInterchangesCase(db,cancel);out.creationContext["ivoryCaseSwitch"]=mode;out.node.tableProperties["ivoryCaseSwitch"]=mode;}}return out;

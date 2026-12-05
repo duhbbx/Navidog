@@ -165,7 +165,7 @@ QString dbCharset(Database& db, K driver, const TableDefinition& table, const Ca
     QString sql;
     if (driver == K::SQLite) sql = "PRAGMA encoding";
     else if (usesNativePostgres(driver)) sql = "SHOW server_encoding";
-    else if (driver == K::Oracle) sql = "SELECT VALUE FROM NLS_DATABASE_PARAMETERS WHERE PARAMETER='NLS_CHARACTERSET'";
+    else if (usesOracleSql(driver)) sql = "SELECT VALUE FROM NLS_DATABASE_PARAMETERS WHERE PARAMETER='NLS_CHARACTERSET'";
     else if (isMySqlFamily(driver)) sql = "SELECT @@character_set_database";
     if (sql.isEmpty()) return {};
     const auto result = execute(db, sql, cancel);
@@ -379,7 +379,7 @@ QVector<ForeignPool> foreignPools(Database& db, const ConnectionProfile& p, cons
         const auto prefix = driver == K::SQLServer ? "SELECT TOP (" + limit + ") " : QString("SELECT ");
         auto sql = prefix + columns.join(", ") + " FROM " + tableQualifiedName(p, reference) +
                    " parent_key WHERE " + predicates.join(" AND ") + " ORDER BY " + columns.join(", ");
-        if (driver == K::Oracle)
+        if (usesOracleSql(driver))
             sql = "SELECT * FROM (" + sql + ") WHERE ROWNUM <= " + limit;
         else if (driver != K::SQLServer) sql += " LIMIT " + limit;
         if (bytesLeft < 1024) fail("外键采样超过总内存上限");
@@ -456,7 +456,7 @@ void validateValue(const Field& field, const QVariant& value, K kind) {
             const auto limit = field.type.width;
             auto count = field.type.widthInBytes ? bytes : columnCharacters(text);
             if (kind == K::SQLServer && field.type.name.startsWith('n')) count = int(text.size());
-            if (kind == K::Oracle && text.isEmpty() && !field.definition->nullable)
+            if (usesOracleSql(kind) && text.isEmpty() && !field.definition->nullable)
                 fail("Oracle 将空字符串视为 NULL");
             if (kind != K::SQLite && limit && count > limit)
                 fail(QString("生成内容长度 %1 超出声明长度 %2").arg(count).arg(limit));
@@ -617,8 +617,8 @@ QVector<QVariant> makeRow(QVector<Field>& fields, const QVector<ForeignPool>& po
 
 QString parameter(int ordinal, K driver, const FieldType& type, bool notNull) {
     if (usesNativePostgres(driver)) return "$" + QString::number(ordinal);
-    if (driver != K::Oracle) return "?" + QString::number(ordinal);
-    const auto bind = ":" + QString::number(ordinal);
+    if (!usesOracleSql(driver)) return "?" + QString::number(ordinal);
+    const auto bind = driver == K::OceanBaseOracle ? QString("?") : ":" + QString::number(ordinal);
     if (!notNull) return bind;
     if (type.family == Family::Date)
         return "TO_DATE(" + bind + ", 'YYYY-MM-DD')";
@@ -796,10 +796,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         std::shuffle(pool.rows.begin(), pool.rows.end(), random);
     }
     const QString prefix = "INSERT INTO " + tableName;
-    if (insertColumns.isEmpty() && driver == K::Oracle)
+    if (insertColumns.isEmpty() && usesOracleSql(driver))
         fail("Oracle 至少需要一列显式值才能使用本工具写入");
     const auto header = prefix + " (" + insertColumns.join(", ") + ") VALUES ";
-    const int batchSize = driver == K::Oracle || insertIndices.isEmpty() ? 1 :
+    const int batchSize = usesOracleSql(driver) || insertIndices.isEmpty() ? 1 :
         std::max(1, std::min(250, 900 / int(insertIndices.size())));
     QVector<QVariant> arguments;
     QStringList tuples;
@@ -837,6 +837,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             auto value = std::move(values[index]);
             if (driver == K::SQLServer) {
                 markers << literal(value, driver);
+            } else if (driver == K::OceanBaseOracle && fields[index].type.family == Family::Decimal) {
+                markers << bindDataColumn(arguments, value, driver, *fields[index].definition);
             } else {
                 markers << parameter(int(arguments.size()) + 1, driver, fields[index].type, value.isValid() && !value.isNull());
                 arguments << std::move(value);

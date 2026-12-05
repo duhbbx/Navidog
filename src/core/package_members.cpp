@@ -33,20 +33,20 @@ QVector<CatalogNode> oracleParameters(Database& db,const CatalogNode& n,const Ca
     if(function!=(n.kind=="function"))fail("包成员类型已变化，请刷新目录");return args;
 }
 }
-bool supportsPackageMembers(K k){return k==K::Oracle || k==K::Firebird;}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird;}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
         if(!supportsPackageMembers(p.driver))return out;
         if(n.kind=="parameters"){auto member=n;member.kind=n.tableProperties.value("routineKind").toString();out.nodes=readPackageMember(db,p,member,c).parameters;return out;}
         if(isPackageMember(n)){auto folder=n;folder.kind="parameters";folder.name="参数";folder.tableProperties["routineKind"]=n.kind;out.nodes<<folder;return out;}
-        const auto r=run(db,p.driver==K::Oracle?
+        const auto r=run(db,usesOracleSql(p.driver)?
             "SELECT p.procedure_name,CASE WHEN EXISTS(SELECT 1 FROM all_arguments a WHERE a.owner=p.owner AND a.package_name=p.object_name AND a.subprogram_id=p.subprogram_id AND a.position=0 AND a.data_level=0) THEN 'function' ELSE 'procedure' END,p.subprogram_id FROM all_procedures p WHERE p.owner="+lit(n.schema)+" AND p.object_name="+lit(n.object)+" AND p.procedure_name IS NOT NULL ORDER BY p.procedure_name,p.subprogram_id":
             "SELECT TRIM(TRAILING FROM RDB$FUNCTION_NAME),'function',TRIM(TRAILING FROM RDB$FUNCTION_NAME) FROM RDB$FUNCTIONS WHERE RDB$PACKAGE_NAME="+lit(n.object)+" AND COALESCE(RDB$PRIVATE_FLAG,0)=0 UNION ALL SELECT TRIM(TRAILING FROM RDB$PROCEDURE_NAME),'procedure',TRIM(TRAILING FROM RDB$PROCEDURE_NAME) FROM RDB$PROCEDURES WHERE RDB$PACKAGE_NAME="+lit(n.object)+" AND COALESCE(RDB$PRIVATE_FLAG,0)=0 ORDER BY 1,2",c);
         QMap<QString,QStringList> signatures;
-        if(p.driver==K::Oracle){const auto args=run(db,"SELECT subprogram_id,argument_name,in_out,position,data_type,type_owner,type_name,type_subname FROM all_arguments WHERE owner="+lit(n.schema)+" AND package_name="+lit(n.object)+" AND data_level=0 ORDER BY subprogram_id,sequence",c,10000);
+        if(usesOracleSql(p.driver)){const auto args=run(db,"SELECT subprogram_id,argument_name,in_out,position,data_type,type_owner,type_name,type_subname FROM all_arguments WHERE owner="+lit(n.schema)+" AND package_name="+lit(n.object)+" AND data_level=0 ORDER BY subprogram_id,sequence",c,10000);
             for(const auto& arg:args.rows)if(arg[3].toInt()!=0 && arg[2].toString()!="OUT")signatures[arg[0].toString()]<<oracleType(arg.mid(1));}
-        for(const auto& row:r.rows){auto member=n;member.kind=row[1].toString().trimmed();member.name=member.object=row[0].toString();member.key=row[2].toString();member.tableProperties["packageName"]=n.object;member.detail=p.driver==K::Oracle?signatures.value(member.key).join(", "):QString{};if(p.driver==K::Firebird)member.tableProperties["routineIdentityLabel"]=n.object+"."+member.object;member.expandable=true;out.nodes<<member;}
+        for(const auto& row:r.rows){auto member=n;member.kind=row[1].toString().trimmed();member.name=member.object=row[0].toString();member.key=row[2].toString();member.tableProperties["packageName"]=n.object;member.detail=usesOracleSql(p.driver)?signatures.value(member.key).join(", "):QString{};if(p.driver==K::Firebird)member.tableProperties["routineIdentityLabel"]=n.object+"."+member.object;member.expandable=true;out.nodes<<member;}
 
     }catch(const std::exception& e){out.error=QString::fromUtf8(e.what());out.cancelled=c->load();}return out;
 }
@@ -54,7 +54,7 @@ SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const
     if(!supportsPackageMembers(p.driver) || !isPackageMember(n))fail("此数据库未提供独立包成员目录");
     auto d=readPackageDefinition(db,p,packageMemberBody(n),c);d.node=n;
     if(d.creationContext["wrapped"].toBool())fail("所属包体源码已包装，不能完整编辑成员");
-    d.parameters=p.driver==K::Oracle?oracleParameters(db,n,c):readFirebirdPackageParameters(db,n,c);
+    d.parameters=usesOracleSql(p.driver)?oracleParameters(db,n,c):readFirebirdPackageParameters(db,n,c);
     if(p.driver==K::Firebird && n.kind=="procedure"){
         const auto r=run(db,"SELECT RDB$PROCEDURE_TYPE FROM RDB$PROCEDURES WHERE RDB$PACKAGE_NAME="+lit(packageName(n))+" AND RDB$PROCEDURE_NAME="+lit(n.object)+" AND COALESCE(RDB$PRIVATE_FLAG,0)=0",c,2);
         if(r.rows.size()!=1)fail("包成员身份已变化");d.creationContext["selectable"]=r.rows[0][0].toInt()==1;
@@ -71,7 +71,7 @@ SourceDesignResult applyPackageMember(const ConnectionProfile& p,const SourceDef
         if(fresh.creationContext["memberSpecHash"]!=before.creationContext["memberSpecHash"])fail("包规范已变化，请重新读取后保存包体");
         auto baseline=before;baseline.node=packageMemberBody(n);baseline.creationContext.remove("memberSpecHash");baseline.creationContext.remove("selectable");
         out=applyPackageChanges(*db,p,baseline,baseline.node,text,false,c);
-        if(out.applied && out.refreshError.isEmpty() && p.driver==K::Oracle){
+        if(out.applied && out.refreshError.isEmpty() && usesOracleSql(p.driver)){
             const auto errors=run(*db,"SELECT line,position,text FROM all_errors WHERE owner="+lit(n.schema)+" AND name="+lit(packageName(n))+" AND type='PACKAGE BODY' AND attribute='ERROR' ORDER BY sequence",c);
             if(!errors.rows.isEmpty()){
                 QString diagnostics;for(const auto& row:errors.rows)diagnostics+=QString("%1:%2 %3\n").arg(row[0].toString(),row[1].toString(),row[2].toString());

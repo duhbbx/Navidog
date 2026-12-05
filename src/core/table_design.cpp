@@ -5,6 +5,7 @@
 #include "navidog/sql.hpp"
 #include "table_design_internal.hpp"
 #include <QRegularExpression>
+#include <QVersionNumber>
 #include <QSet>
 #include <algorithm>
 #include <stdexcept>
@@ -296,7 +297,12 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     for(auto c:after.columns)if(!c.originalName.isEmpty() && c.originalName!=c.name)
         for(auto old:before.columns)if(old.name.compare(c.name,exactNames ? Qt::CaseSensitive : Qt::CaseInsensitive)==0)fail("重命名的目标字段名已存在，请分次修改");
     // Existing primary keys, identity, generated fields and dependencies need richer editors.
-    const bool keyChanged=primary(before)!=primary(after,true);
+    const auto existingPrimary = primary(before);
+    const auto requestedPrimary = primary(after);
+    const bool keyChanged = existingPrimary != primary(after,true);
+    const bool oceanBaseReplaceKey = k == K::OceanBaseOracle && keyChanged &&
+        !existingPrimary.isEmpty() && !requestedPrimary.isEmpty();
+    QStringList afterPrimaryChange;
     if (k == K::Dameng && keyChanged) {
         const auto source = design::tokens(before.rawSql, k);
         for (int i = 0; i + 2 < source.size(); ++i) {
@@ -311,16 +317,20 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         fail("CockroachDB 请在设计器中指定替代主键");
     if (k==K::YugabyteDb && keyChanged && !primary(before).isEmpty())
         fail("YugabyteDB 更换现有主键会重建表及其存储布局，请使用 SQL 操作");
-    if(keyChanged && !primary(before).isEmpty() && k!=K::CockroachDb){
+    if(keyChanged && !existingPrimary.isEmpty() && k!=K::CockroachDb && !oceanBaseReplaceKey){
         if(k==K::DuckDb)fail("DuckDB 支持添加主键。替换或删除已有主键需要重建表。");
-        if(mysql(k))statements<<"ALTER TABLE "+table+" DROP PRIMARY KEY";
+        if (mysql(k) || k == K::OceanBaseOracle) statements << "ALTER TABLE " + table + " DROP PRIMARY KEY";
         else {if(before.primaryKeyName.isEmpty())fail("请重新读取主键约束名称");statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(before.primaryKeyName,k);}
     }
     for(auto old:before.columns) {
         auto now=std::find_if(after.columns.begin(),after.columns.end(),[&](auto a){return a.originalName==old.name;});
         if(now==after.columns.end()) {
             if(!old.protectedReason.isEmpty())fail(old.protectedReason);
-            statements<<"ALTER TABLE "+table+(k==K::Firebird?" DROP ":" DROP COLUMN ")+quoteIdentifier(old.name,k);continue;
+            const auto drop = "ALTER TABLE " + table + (k == K::Firebird ? " DROP " : " DROP COLUMN ") +
+                quoteIdentifier(old.name, k);
+            if (oceanBaseReplaceKey && old.primaryKey) afterPrimaryChange << drop;
+            else statements << drop;
+            continue;
         }
         auto properties = *now;
         properties.primaryKey = old.primaryKey;
@@ -386,7 +396,11 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             const bool removeDefault = k==K::Dameng && !old.defaultExpression.isEmpty() && now->defaultExpression.isEmpty();
             if(removeDefault)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" DROP DEFAULT";
             else if(old.defaultExpression!=now->defaultExpression)changes<<"DEFAULT "+(now->defaultExpression.isEmpty()?QString("NULL"):now->defaultExpression);
-            if(old.nullable!=now->nullable)changes<<(now->nullable?"NULL":"NOT NULL");
+            if (old.nullable != now->nullable) {
+                if (oceanBaseReplaceKey && old.primaryKey && !now->primaryKey && now->nullable)
+                    afterPrimaryChange << "ALTER TABLE " + table + " MODIFY (" + column + " NULL)";
+                else changes << (now->nullable ? "NULL" : "NOT NULL");
+            }
             if(!changes.isEmpty())
                 statements<<"ALTER TABLE "+table+" MODIFY ("+column+" "+changes.join(' ')+")";
         } else if(k==K::SQLServer) {
@@ -401,10 +415,13 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
 
         statements<<"ALTER TABLE "+table+(usesOracleSql(k)?" ADD (":" ADD ")+columnSql(c,k,false)+(usesOracleSql(k)?")":"");
     }
-    if(keyChanged && !primary(after).isEmpty()){
-        auto keys=primary(after);for(auto& key:keys)key=quoteIdentifier(key,k);
+    if (keyChanged && !requestedPrimary.isEmpty()) {
+        auto keys = requestedPrimary;
+        for (auto& key : keys) key = quoteIdentifier(key, k);
         if (k==K::CockroachDb)
             statements<<"ALTER TABLE "+table+" ALTER PRIMARY KEY USING COLUMNS ("+keys.join(", ")+")";
+        else if (oceanBaseReplaceKey)
+            statements << "ALTER TABLE " + table + " MODIFY PRIMARY KEY (" + keys.join(", ") + ")";
         else {
             const auto keyName = k==K::Dameng && design::damengSystemConstraintName(before.primaryKeyName) ?
                 QString{} : before.primaryKeyName;
@@ -416,7 +433,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         auto current=design::existingColumnOrder(before,after);auto desired=design::columnOrder(after);
         for(int i=0;i<desired.size();++i){int at=current.indexOf(desired[i]);if(at==i)continue;const auto& c=after.columns[i];if(!c.protectedReason.isEmpty())fail(c.protectedReason);statements<<"ALTER TABLE "+table+" MODIFY COLUMN "+columnSql(c,k)+(i==0?" FIRST":" AFTER "+quoteIdentifier(desired[i-1],k));current.move(at,i);}
     }
-    statements<<tableObjectCreates(p,before,after)<<tablePropertySql(p,before,after);
+    statements << afterPrimaryChange << tableObjectCreates(p,before,after) << tablePropertySql(p,before,after);
     if(mysql(k)){
         QStringList combined,remaining;int anchor=-1;auto prefix="ALTER TABLE "+table+" ";auto suffix=" ON "+table;
         const QRegularExpression createIndex("^CREATE (?:UNIQUE |FULLTEXT |SPATIAL )?INDEX ");
@@ -471,6 +488,9 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         auto statements=tableChangeSql(p,before,after);if(statements.isEmpty()){result.definition=after;return result;}
         if(cancel->load()) {result.cancelled=true;return result;}
         if(!db)db=connectDatabase(p);
+        if (p.driver == K::OceanBaseOracle && before.exists && primary(before) != primary(after, true) &&
+            QVersionNumber::fromString(db->serverVersion()).majorVersion() < 4)
+            fail("在已有表上新增、替换或删除主键需要 OceanBase 4.0 或更高版本。");
         if (p.driver == K::Dameng || p.driver == K::DuckDb)
             applyQuerySchema(*db, p, after.node.schema, cancel);
         const bool rebuild=p.driver==K::SQLite && before.exists && requiresSqliteRebuild(before,after);

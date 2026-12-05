@@ -316,7 +316,8 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
         (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle ? o.name : o.name.toCaseFolded());if(names.contains(key))fail("对象名称重复："+o.name);names.insert(key);auto old=std::find_if(before.objects.begin(),before.objects.end(),[&](const auto& a){return a.kind==o.kind && a.name==o.originalName;});if(old!=before.objects.end() && *old==o)continue;
         if (old != before.objects.end() && changingIndexTablespace(*old, o, k)) {
             out << "ALTER INDEX " + qualifiedIndex(p, after.node, o.name) +
-                (k == K::Oracle ? " REBUILD TABLESPACE " : " SET TABLESPACE ") +
+                (k == K::Oracle ? " REBUILD TABLESPACE " :
+                 k == K::OceanBaseOracle ? " TABLESPACE " : " SET TABLESPACE ") +
                 storageIdentifier(o.tablespace, k);
             continue;
         }
@@ -349,12 +350,12 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
         else if((before.exists || (!o.enabled && k!=K::Dameng)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+quoteIdentifier(o.name,k);}
     }return out;}
 bool supportsIndexTablespace(DatabaseKind kind) {
-    return kind == K::PostgreSQL || kind == K::TimescaleDb || kind == K::OpenGauss || kind == K::Oracle;
+    return kind == K::PostgreSQL || kind == K::TimescaleDb || kind == K::OpenGauss || usesOracleSql(kind);
 }
 bool supportsTableTablespace(DatabaseKind kind, bool existing) {
     if (kind == K::Db2) return !existing;
     return (usesNativePostgres(kind) && kind != K::CockroachDb) || kind == K::OpenGauss ||
-        kind == K::Oracle || kind == K::Dameng || kind == K::MySQL;
+        usesOracleSql(kind) || kind == K::Dameng || kind == K::MySQL;
 }
 
 namespace {
@@ -402,7 +403,8 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
             out << "ALTER TABLE " + table + " TABLESPACE=" + space;
         } else {
             out << "ALTER TABLE " + table +
-                (k == K::Oracle || k == K::Dameng ? " MOVE TABLESPACE " : " SET TABLESPACE ") + space;
+                (k == K::Oracle || k == K::Dameng ? " MOVE TABLESPACE " :
+                 k == K::OceanBaseOracle ? " TABLESPACE " : " SET TABLESPACE ") + space;
         }
     }
     for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});auto comment=old==before.columns.end()?QString{}:old->comment;if(comment==c.comment)continue;if(navidog::usesNativePostgres(k) || usesOracleSql(k) || k==K::Dameng || k==K::DuckDb || k==K::Firebird || hasJdbcTableObjects(k))out<<"COMMENT ON COLUMN "+table+"."+quoteIdentifier(c.name,k)+" IS "+lit(c.comment,k);}

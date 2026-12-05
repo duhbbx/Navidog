@@ -187,6 +187,63 @@ private slots:
         QVERIFY(function.contains("v_result := \"Owner\".\"Dispatch\"(\"P_IN\" => v_p1);"));
         QVERIFY(function.contains("OPEN v_output FOR SELECT v_result AS result"));
     }
+    void oceanBaseObjectChangesUseTheVendorSyntax() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBaseOracle;
+        using Change = CatalogObjectChange;
+        auto node = viewNode("Owner", "Report");
+        QVERIFY(nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+        QCOMPARE(catalogObjectChangeSql(profile, node, Change::Rename, "New Report"),
+            QString("RENAME \"Report\" TO \"New Report\""));
+        QVERIFY(!supportsObjectCascade(profile.driver, "view"));
+        node.kind = "sequence";
+        QCOMPARE(catalogObjectChangeSql(profile, node, Change::Rename, "New Report"),
+            QString("RENAME \"Report\" TO \"New Report\""));
+        QVERIFY(!supportsObjectCascade(profile.driver, "sequence"));
+        node.kind = "table";
+        QCOMPARE(catalogObjectChangeSql(profile, node, Change::DropCascade),
+            QString("DROP TABLE \"Owner\".\"Report\" CASCADE CONSTRAINTS"));
+        node.kind = "materializedView";
+        QVERIFY(supportsSourceDesign(profile.driver, node.kind));
+        QVERIFY(materializedViewRefreshSql(profile, node).contains("DBMS_MVIEW.REFRESH(list =>"));
+        QCOMPARE(catalogObjectChangeSql(profile, node, Change::SetMaterializedViewParallel, "2"),
+            QString("ALTER MATERIALIZED VIEW \"Owner\".\"Report\" PARALLEL 2"));
+        QCOMPARE(catalogObjectChangeSql(profile, node, Change::SetMaterializedViewNestedRefresh, "CONSISTENT"),
+            QString("ALTER MATERIALIZED VIEW \"Owner\".\"Report\" REFRESH CONSISTENT"));
+        ViewCatalog db;
+        const auto ddl = sourceTemplate(profile, node);
+        db.answer = [&](const QString& statement) {
+            return statement.count('?') == 2 ? rows({{ddl}}) : QueryResult{};
+        };
+        const auto definition = readSourceDefinition(db, profile, node, cancellation());
+        QCOMPARE(definition.sql, ddl);
+        QCOMPARE(db.bindings, (QVector<QVariant>{"Report", "Owner"}));
+    }
+    void oceanBasePrimaryKeyReplacementUsesOneNativeOperation() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBaseOracle;
+        TableDefinition original;
+        original.exists = true;
+        original.node = viewNode("Owner", "Report");
+        original.node.kind = "table";
+        TableColumn oldKey, newKey;
+        oldKey.name = oldKey.originalName = "OLD_ID";
+        oldKey.type = newKey.type = "NUMBER";
+        oldKey.primaryKey = 1;
+        newKey.name = newKey.originalName = "NEW_ID";
+        original.columns = {oldKey, newKey};
+
+        auto edit = original;
+        edit.columns.removeFirst();
+        edit.columns[0].primaryKey = 1;
+        QCOMPARE(tableChangeSql(profile, original, edit),
+            (QStringList{"ALTER TABLE \"Owner\".\"Report\" MODIFY PRIMARY KEY (\"NEW_ID\")",
+                         "ALTER TABLE \"Owner\".\"Report\" DROP COLUMN \"OLD_ID\""}));
+        edit = original;
+        edit.columns[0].primaryKey = 0;
+        QCOMPARE(tableChangeSql(profile, original, edit),
+            (QStringList{"ALTER TABLE \"Owner\".\"Report\" DROP PRIMARY KEY"}));
+    }
     void aliasCatalogAndDefinitionsUseTheViewDialect() {
         for(auto k:{DatabaseKind::GreatSql,DatabaseKind::Dolt,DatabaseKind::TdSql,
                     DatabaseKind::GoldenDb,DatabaseKind::PolarDbX,DatabaseKind::PolarDbXStandard,

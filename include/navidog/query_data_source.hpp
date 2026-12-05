@@ -6,5 +6,6 @@ struct CatalogNode;
 // Resolve a simple SELECT against the same session that ran it.
 std::optional<QueryDataSource> queryDataSource(Database&, const ConnectionProfile&, const QString&,
                                                const Cancellation&, const QueryResult* snapshot = nullptr);
-QString oracleQueryTableIdentity(Database&, const CatalogNode&, const Cancellation&);
+QString oracleQueryTableIdentity(Database&, const CatalogNode&, const Cancellation&,
+                                 DatabaseKind = DatabaseKind::Oracle);
 }

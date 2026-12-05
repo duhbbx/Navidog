@@ -867,8 +867,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                     return;
                 if (source.editableSnapshot) {
                     auto authenticated = connectionController_->authenticatedProfile(pane->profileId);
-                    if (!authenticated || authenticated->readOnly ||
-                        authenticated->driver != navidog::DatabaseKind::Oracle)
+                    if (!authenticated || authenticated->readOnly || !navidog::usesOracleSql(authenticated->driver))
                         return;
                     const auto& table = source.editableSnapshot->table;
                     const auto target = navidog::scopeDatabase(std::move(*authenticated), table.node);

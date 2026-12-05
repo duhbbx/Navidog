@@ -230,7 +230,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     const auto relationComments = [&](const QString& sql) { enrich(sql,false,false,{"table","view","materializedView"}); };
     const auto routineComments = [&](const QString& sql) { enrich(sql,false,false,{"function","procedure"}); };
     const auto database = lit(p.database, p.driver);
-    const auto owner = schema.isEmpty() && usesOracleSql(p.driver) ? p.user.toUpper() : schema;
+    const auto owner = schema.isEmpty() && usesOracleSql(p.driver) ? out.searchPath.value(0) : schema;
     if(p.driver==K::GBase8s)
         enrich("SELECT TRIM(p.owner),p.procname,'package',b.data FROM sysprocedures p JOIN sysprocbody b ON b.procid=p.procid WHERE p.isproc='p' AND p.type IN(1,2) AND b.datakey='T'"+(schema.isEmpty()?QString{}:" AND p.owner="+lit(schema,p.driver))+" ORDER BY p.owner,p.procname,p.type,b.seqno",true,true,{"package"},QString{});
     if (isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver)) {

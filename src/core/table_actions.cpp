@@ -5,6 +5,8 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/oracle_schema_export.hpp"
+#include "navidog/query_data_source.hpp"
+#include "navidog/result_export.hpp"
 #include "navidog/sql.hpp"
 #include <QFile>
 #include <QSaveFile>
@@ -17,6 +19,7 @@
 #include <QStandardPaths>
 #include <QFileInfo>
 #include <QDir>
+#include <QCryptographicHash>
 #include <functional>
 #include <algorithm>
 #include <cmath>
@@ -73,7 +76,10 @@ QString literal(const QVariant& value,K k) {
 }
 void validName(const QString& name,K k) {
     if(name.trimmed().isEmpty() || name.contains(QChar::Null))fail("请填写有效表名");
-    if((navidog::usesNativePostgres(k)?name.toUtf8().size():name.size())>(navidog::usesNativePostgres(k)?63:k==K::SQLServer?128:k==K::Oracle?128:64))fail("表名超过该数据库长度限制");
+    const bool postgres = usesNativePostgres(k);
+    const auto length = postgres || usesOracleSql(k) ? name.toUtf8().size() : name.size();
+    const int limit = postgres ? 63 : (k == K::SQLServer || usesOracleSql(k)) ? 128 : 64;
+    if (length > limit) fail("对象名称超过该数据库长度限制");
     if(mysql(k) && (name.contains('.') || name.contains('/') || name.contains('\\') || name.endsWith(' ')))fail("表名包含不支持的字符");
 }
 QueryResult checked(Database& db,const QString& sql,const Cancellation& cancel,QueryLimits limits={}) {
@@ -116,7 +122,33 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
         auto r=checked(db,"SHOW CREATE TABLE "+tableQualifiedName(p,node),cancel);if(r.rows.isEmpty() || r.rows[0].size()<2)fail("未读取到表定义");return {r.rows[0][1].toString()};
     }
     if(navidog::usesNativePostgres(p.driver) && !destination.isEmpty())return {"CREATE TABLE "+tableQualifiedName(p,target)+" (LIKE "+tableQualifiedName(p,node)+" INCLUDING ALL)"};
-    if(p.driver==K::Oracle && destination.isEmpty()){
+    if(p.driver==K::OceanBaseOracle && !destination.isEmpty()){
+        auto base = readTableDefinition(db, p, node, cancel);
+        if (base.columns.isEmpty() || base.node.tableProperties.value("partitionedTable").toBool() ||
+            std::any_of(base.columns.cbegin(), base.columns.cend(), [](const auto& column) {
+                return !column.protectedReason.isEmpty();
+            }) || std::any_of(base.objects.cbegin(), base.objects.cend(), [](const auto& object) {
+                return !object.protectedReason.isEmpty() || object.kind == TableObjectKind::Trigger;
+            }))
+            fail("此表含有需要单独迁移的结构，请先导出原生 DDL。");
+        base.node = target;
+        base.exists = false;
+        const auto prefix = "NDG_" + QString::fromLatin1(QCryptographicHash::hash(
+            (node.schema + '/' + destination).toUtf8(), QCryptographicHash::Sha256).toHex().left(18)).toUpper();
+        if (!base.primaryKeyName.isEmpty()) base.primaryKeyName = prefix + "_PK";
+        int ordinal = 0;
+        for (auto& object : base.objects) {
+            object.name = prefix + '_' + QString::number(++ordinal);
+            object.originalName.clear();
+            if (object.kind == TableObjectKind::ForeignKey && object.referenceTable == node.object &&
+                object.referenceSchema == node.schema)
+                object.referenceTable = destination;
+        }
+        QStringList scripts{createTableSql(p, base)};
+        scripts << tableObjectCreates(p, {}, base) << tablePropertySql(p, {}, base);
+        return scripts;
+    }
+    if(usesOracleSql(p.driver) && destination.isEmpty()){
         QueryLimits limits;limits.maxCellBytes=1024*1024;
         auto r=checked(db,"SELECT DBMS_METADATA.GET_DDL('TABLE',"+literal(node.object,p.driver)+", "+literal(node.schema,p.driver)+") FROM dual",cancel,limits);if(r.rows.isEmpty())fail("未读取到 Oracle 建表定义");QStringList statements{r.rows[0][0].toString().trimmed()};
         r=checked(db,"SELECT DBMS_METADATA.GET_DDL('INDEX',i.index_name,i.owner) FROM all_indexes i WHERE i.table_owner="+literal(node.schema,p.driver)+" AND i.table_name="+literal(node.object,p.driver)+" AND NOT EXISTS (SELECT 1 FROM all_constraints c WHERE c.index_owner=i.owner AND c.index_name=i.index_name)",cancel,limits);for(auto row:r.rows)statements<<row[0].toString().trimmed();return statements;
@@ -164,7 +196,7 @@ TableTaskResult postgresDump(const ConnectionProfile& p,const TableTask& task,co
 QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset) {
     auto sql="SELECT * FROM "+tableQualifiedName(p,n);
     if(p.driver==K::SQLServer)return sql+" ORDER BY (SELECT NULL) OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
-    if(p.driver==K::Oracle)return sql+" ORDER BY ROWID OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
+    if(usesOracleSql(p.driver))return sql+" ORDER BY ROWID OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
     if (p.driver == K::Firebird) return sql;
     if (p.driver == K::DuckDb) sql += " ORDER BY ALL";
     return sql+" LIMIT 250 OFFSET "+QString::number(offset);
@@ -182,10 +214,11 @@ bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
     if (isCqlFamily(k)) return a == A::ExportCsv || a == A::Dictionary;
     if(a==A::GenerateData)
-        return k==K::SQLite || usesNativePostgres(k) || mysql(k) || k==K::Oracle || k==K::SQLServer;
+        return k==K::SQLite || usesNativePostgres(k) || mysql(k) || usesOracleSql(k) || k==K::SQLServer;
     if(a==A::GrantPrivileges || a==A::TablePrivileges)return k!=K::SQLite;
-    if(a==A::CopyData || a==A::CopyStructure)return k==K::SQLite || navidog::usesNativePostgres(k) || mysql(k);
-    if(a==A::ExportSql)return k==K::SQLite || navidog::usesNativePostgres(k) || k==K::Oracle || mysql(k);
+    if(a==A::CopyData || a==A::CopyStructure)return k==K::SQLite || navidog::usesNativePostgres(k) || mysql(k) ||
+        k==K::OceanBaseOracle;
+    if(a==A::ExportSql)return k==K::SQLite || navidog::usesNativePostgres(k) || usesOracleSql(k) || mysql(k);
     if(a==A::Repair)return mysql(k);
     if(a==A::Check)return k==K::SQLite || mysql(k) || k==K::SQLServer;
     if(a==A::Optimize)return k==K::SQLite || navidog::usesNativePostgres(k) || mysql(k) || k==K::SQLServer;
@@ -199,6 +232,9 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("请选择 Cassandra 或 ScyllaDB 的普通用户表。");
     const bool preview = task.action == A::GenerateData && task.generation.preview;
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
+    if (p.driver == K::OceanBaseOracle && tableActionWrites(task.action) && !preview &&
+        isSystemCatalogNode(p.driver, task.node))
+        fail("不能通过此菜单修改 OceanBase 系统表。");
     if(task.action == A::GenerateData && !preview && p.http.enabled)
         fail("HTTP 隧道不支持整批写入事务，请使用直连或 SSH");
     if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (navidog::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
@@ -214,7 +250,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         if(mysql(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.table_privileges WHERE table_schema="+literal(task.node.database,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
         if(k==K::SQLServer)return "SELECT USER_NAME(grantee_principal_id) AS grantee,permission_name,state_desc FROM sys.database_permissions WHERE class=1 AND major_id=OBJECT_ID("+literal(table,k)+") ORDER BY grantee,permission_name";
         return "SELECT grantee, privilege, grantable FROM all_tab_privs WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege";
-    case A::BuildBI:{validName(task.dimension,k);auto q=quoteIdentifier(task.dimension,k);auto sql=QString(k==K::SQLServer?"SELECT TOP (20) ":"SELECT ")+q+" AS category, COUNT(*) AS value FROM "+table+" GROUP BY "+q+" ORDER BY value DESC";return sql+(k==K::Oracle?" FETCH FIRST 20 ROWS ONLY":k==K::SQLServer?"":" LIMIT 20");}
+    case A::BuildBI:{validName(task.dimension,k);auto q=quoteIdentifier(task.dimension,k);auto sql=QString(k==K::SQLServer?"SELECT TOP (20) ":"SELECT ")+q+" AS category, COUNT(*) AS value FROM "+table+" GROUP BY "+q+" ORDER BY value DESC";return sql+(usesOracleSql(k)?" FETCH FIRST 20 ROWS ONLY":k==K::SQLServer?"":" LIMIT 20");}
     case A::GenerateData:case A::ReverseModel:return {};
     case A::Rename:{validName(task.targetName,k);auto target=task.node;target.object=task.targetName;if(mysql(k))return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);if(k==K::SQLServer)return "EXEC sp_rename "+literal(table,k)+", "+literal(task.targetName,k)+", 'OBJECT'";return "ALTER TABLE "+table+" RENAME TO "+quoteIdentifier(task.targetName,k);}
     case A::Drop:
@@ -223,7 +259,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::DeleteRows:return "DELETE FROM "+table;
     case A::Truncate:return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(navidog::usesNativePostgres(k)?" RESTART IDENTITY":"");
     case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table;
-    case A::Analyze:return mysql(k)?"ANALYZE TABLE "+table:k==K::SQLServer?"UPDATE STATISTICS "+table:k==K::Oracle?"CALL DBMS_STATS.GATHER_TABLE_STATS("+literal(task.node.schema,k)+", "+literal(task.node.object,k)+")":"ANALYZE "+table;
+    case A::Analyze:return mysql(k)?"ANALYZE TABLE "+table:k==K::SQLServer?"UPDATE STATISTICS "+table:usesOracleSql(k)?"CALL DBMS_STATS.GATHER_TABLE_STATS("+literal(task.node.schema,k)+", "+literal(task.node.object,k)+")":"ANALYZE "+table;
     case A::Check:case A::Repair:{
         static const QSet<QString> options={"","QUICK","FAST","MEDIUM","CHANGED","EXTENDED"};if(!options.contains(task.option))fail("维护选项无效");
         if(k==K::SQLite)return "PRAGMA "+quoteIdentifier(task.node.schema.isEmpty()?"main":task.node.schema,k)+".integrity_check("+literal(task.node.object,k)+")";
@@ -238,6 +274,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
 TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,const Cancellation& cancel,
                              const GenerationProgress& progress, const TaskProgressCallback& backgroundProgress) {
     TableTaskResult out;std::unique_ptr<Database> db;bool transaction=false,created=false,committing=false,irreversibleStarted=false;CatalogNode destination=task.node;destination.object=destination.name=task.targetName;
+    QString destinationIdentity;
     const auto a=task.action;
     try {
         auto sql=tableTaskSql(p,task);
@@ -248,8 +285,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         // run outside its transaction or introduce writes while estimating.
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
         const bool cql = isCqlFamily(p.driver);
-        if (a == A::GenerateData || (csv && (nativeCsv(p.driver) || cql || p.driver == K::Oracle)) ||
-            (a == A::ExportSql && p.driver == K::Oracle)) connection.advanced.initialSql.clear();
+        if (a == A::GenerateData || (csv && (nativeCsv(p.driver) || cql || usesOracleSql(p.driver))) ||
+            (a == A::ExportSql && usesOracleSql(p.driver))) connection.advanced.initialSql.clear();
         if (cql) {
             // CQL file tasks submit fixed read statements using the server user's grants.
             connection.readOnly = false;
@@ -263,20 +300,20 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (!result.error.isEmpty()) fail(result.error);
         };
         auto begin=[&]{
-            if (p.driver == K::Firebird) changeTransaction(TransactionAction::Begin);
+            if (p.driver == K::Firebird || p.driver == K::OceanBaseOracle) changeTransaction(TransactionAction::Begin);
             else if(p.driver!=K::Oracle)run(mysql(p.driver)?"START TRANSACTION":p.driver==K::SQLServer?"BEGIN TRANSACTION":"BEGIN");
             transaction=true;
         };
         auto commit=[&]{
             if (!transaction) return;
             committing=true;
-            if (p.driver == K::Firebird) changeTransaction(TransactionAction::Commit);
+            if (p.driver == K::Firebird || p.driver == K::OceanBaseOracle) changeTransaction(TransactionAction::Commit);
             else run("COMMIT");
             transaction=false;
             committing=false;
         };
         const auto readDefinition = [&] {
-            if ((nativeCsv(p.driver) || p.driver == K::Oracle) && isSystemCatalogNode(p.driver, task.node) && a == A::ImportCsv)
+            if ((nativeCsv(p.driver) || usesOracleSql(p.driver)) && isSystemCatalogNode(p.driver, task.node) && a == A::ImportCsv)
                 fail("不能通过导入工具修改系统表。");
             const auto definition = cql ? readCqlDataSchema(*db, connection, task.node, cancel)
                                         : readTableDefinition(*db,p,task.node,cancel,false);
@@ -330,9 +367,20 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 out.report = QString("已生成 %1 行，整批写入已提交。").arg(out.rows);
             }
         }else if(a==A::CopyStructure || a==A::CopyData) {
+            if (p.driver == K::OceanBaseOracle && oracleQueryTableIdentity(*db, task.node, cancel, p.driver).isEmpty())
+                fail("仅可复制 OceanBase 的普通用户表。");
             if(p.driver==K::SQLite || navidog::usesNativePostgres(p.driver))begin();
-            const auto scripts=definition(*db,p,task.node,cancel,task.targetName);for(const auto& s:scripts){if(!transaction)irreversibleStarted=true;run(s);created=true;}
+            const auto scripts=definition(*db,p,task.node,cancel,task.targetName);
+            for (const auto& ddl : scripts) {
+                if (!transaction) irreversibleStarted = true;
+                run(ddl);
+                const bool firstStatement = !created;
+                created = true;
+                if (firstStatement && p.driver == K::OceanBaseOracle)
+                    destinationIdentity = oracleQueryTableIdentity(*db, destination, cancel, p.driver);
+            }
             if(a==A::CopyData) {
+                if (p.driver == K::OceanBaseOracle) begin();
                 auto schema=readTableDefinition(*db,p,task.node,cancel,false);QStringList columns;
                 if(navidog::usesNativePostgres(p.driver)) {
                     auto r=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(task.node.schema,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND is_generated='NEVER' ORDER BY ordinal_position");for(auto row:r.rows)columns<<quoteIdentifier(row[0].toString(),p.driver);
@@ -355,6 +403,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if(navidog::usesNativePostgres(p.driver)){run("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");transaction=true;}
             else if(mysql(p.driver)){run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");run("START TRANSACTION WITH CONSISTENT SNAPSHOT");transaction=true;}
             else if(p.driver==K::SQLite || nativeCsv(p.driver))begin();
+            else if (p.driver == K::OceanBaseOracle && (a == A::ExportCsv || (a == A::ExportSql && task.withData))) {
+                run("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+                begin();
+            }
             else if (p.driver == K::Oracle && ((a == A::ExportSql && task.withData) || a == A::ExportCsv)) {
                 const auto session = run("SELECT SYS_CONTEXT('USERENV','SESSION_USER') FROM dual");
                 if (session.rows.value(0).value(0).toString() == "SYS")
@@ -383,7 +435,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (task.withData)
                     out.rows = writeOracleTableInsertSql(*db, node.schema, node.object, {cancel, backgroundProgress}, write);
             } else {
-                if(a==A::ExportSql){write("-- Navidog table export; triggers and grants are not included.\n");for(auto s:definition(*db,p,task.node,cancel))write((s+";\n").toUtf8());}
+                if (a == A::ExportSql) {
+                    write("-- Navidog table export; triggers and grants are not included.\n");
+                    for (auto ddl : definition(*db, p, task.node, cancel)) {
+                        if (!ddl.endsWith(';')) ddl += ';';
+                        write((ddl + "\n").toUtf8());
+                    }
+                }
                 QStringList projected, expectedColumns;
                 QByteArray pagingState;
                 if (cql) {
@@ -413,6 +471,27 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         pagingState = std::move(fetched.nextState);
                         page = std::move(fetched.result);
                     } else page = checked(*db,pageSql(p,task.node,offset),cancel,limits);
+                    if (a == A::ExportSql && p.driver == K::OceanBaseOracle) {
+                        QueryResult inserts;
+                        inserts.rows.resize(page.rows.size());
+                        for (int col = 0; col < page.columns.size(); ++col) {
+                            const auto column = std::find_if(schema.columns.cbegin(), schema.columns.cend(),
+                                [&](const auto& field) { return field.name == page.columns[col]; });
+                            if (column == schema.columns.cend()) fail("OceanBase 表字段在导出期间发生变化。");
+                            if (!column->generatedExpression.isEmpty() || column->protectedReason.contains("生成")) continue;
+                            inserts.columns << page.columns[col];
+                            const auto type = page.columnTypes.value(col);
+                            inserts.columnTypes << (type.isEmpty() ? column->type : type);
+                            for (int row = 0; row < page.rows.size(); ++row)
+                                inserts.rows[row] << page.rows.at(row).value(col);
+                        }
+                        write(exportInsertRows(inserts, p.driver, schema.node.schema, schema.node.object, cancel));
+                        out.rows += inserts.rows.size();
+                        offset += page.rows.size();
+                        if (backgroundProgress) backgroundProgress({out.rows, 0, TaskUnit::Rows, "正在导出数据"});
+                        if (page.rows.size() < 250) break;
+                        continue;
+                    }
                     if(!header && a==A::ExportCsv){QByteArray line;for(auto col:page.columns){if(!line.isEmpty())line+=',';line+=csvValue(col);}write(line+"\r\n");header=true;}
                     QStringList names;for(auto col:page.columns)names<<quoteIdentifier(col,p.driver);
                     for(auto row:page.rows) {
@@ -440,14 +519,16 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const auto sourceBytes = file.size();
             if (backgroundProgress) backgroundProgress({0, sourceBytes, TaskUnit::Bytes, "正在读取 CSV"});
             if(file.peek(3)==QByteArray::fromHex("efbbbf"))file.read(3);QVector<CsvField> row;if(!csvRow(file,row,cancel))fail("CSV 文件为空");
-            const bool oracle = p.driver == K::Oracle;
+            const bool oracle = usesOracleSql(p.driver);
             const bool bound = nativeCsv(p.driver) || oracle;
-            if (oracle) {
+            if (p.driver == K::Oracle) {
                 run("ALTER SESSION SET NLS_CALENDAR='GREGORIAN'");
                 run("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
             }
             if (bound) begin();
-            if (oracle) run("LOCK TABLE " + tableQualifiedName(p, task.node) + " IN ROW EXCLUSIVE MODE NOWAIT");
+            if (p.driver == K::Oracle) run("LOCK TABLE " + tableQualifiedName(p, task.node) + " IN ROW EXCLUSIVE MODE NOWAIT");
+            if (p.driver == K::OceanBaseOracle && oracleQueryTableIdentity(*db, task.node, cancel, p.driver).isEmpty())
+                fail("仅可向 OceanBase 的普通用户表导入。");
             auto schema=readDefinition();QVector<TableColumn> columns;QSet<QString> seen;QStringList names;
             for(const auto& f:row) {
                 auto name=decode(f.value);if(seen.contains(name))fail("CSV 表头重复");seen.insert(name);
@@ -507,15 +588,26 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         out.error=QString::fromUtf8(e.what());out.cancelled=cancel->load();out.commitUnknown=committing || (irreversibleStarted && (out.cancelled || QRegularExpression("connection|connect|closed|lost|transport|network|ORA-031|DPI-1080",QRegularExpression::CaseInsensitiveOption).match(out.error).hasMatch()));
         if(transaction && db){
             try {
-                if (p.driver == K::Firebird) {
+                if (p.driver == K::Firebird || p.driver == K::OceanBaseOracle) {
                     const auto rolledBack = db->transaction(TransactionAction::Rollback, cancellation());
                     if (!rolledBack.error.isEmpty()) fail(rolledBack.error);
                 } else checked(*db,"ROLLBACK",cancellation());
                 out.rolledBack=!committing;
             } catch(...) { db.reset();out.rolledBack=!committing; }
         }
-        if(created && !out.rolledBack && db){try{checked(*db,"DROP TABLE "+tableQualifiedName(p,destination),cancellation());created=false;}catch(...){}}
-        out.partial=(created || (irreversibleStarted && a==A::DeleteRows)) && !out.rolledBack;
+        if (created && db && p.driver == K::OceanBaseOracle && !out.commitUnknown && !destinationIdentity.isEmpty()) {
+            try {
+                if (oracleQueryTableIdentity(*db, destination, cancellation(), p.driver) == destinationIdentity) {
+                    checked(*db, "DROP TABLE " + tableQualifiedName(p, destination), cancellation());
+                    created = false;
+                }
+            } catch (...) {}
+        } else if (created && !out.rolledBack && db && p.driver != K::OceanBaseOracle) {
+            try { checked(*db, "DROP TABLE " + tableQualifiedName(p, destination), cancellation()); created = false; }
+            catch (...) {}
+        }
+        out.partial = (created && p.driver == K::OceanBaseOracle) ||
+            ((created || (irreversibleStarted && a == A::DeleteRows)) && !out.rolledBack);
     }
     return out;
 }

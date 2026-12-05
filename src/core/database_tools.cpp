@@ -128,7 +128,8 @@ bool isSystemSchema(K driver, const QString& schema) {
     if (usesOracleSql(driver)) {
         static const QSet<QString> owners{"SYS", "SYSTEM", "OUTLN", "XDB", "MDSYS", "CTXSYS",
             "ORDSYS", "DBSNMP", "AUDSYS", "GSMADMIN_INTERNAL", "OJVMSYS", "WMSYS", "LBACSYS"};
-        return owners.contains(schema);
+        return owners.contains(schema) || (driver == K::OceanBaseOracle &&
+            schema.compare("OCEANBASE", Qt::CaseInsensitive) == 0);
     }
     const auto name = schema.toCaseFolded();
     if (driver == K::SQLServer) return name == "sys" || name == "information_schema";
@@ -439,7 +440,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             discovery = connectDatabase(target);
             if (oracle) {
                 for (const auto& row : read(*discovery, "SELECT DISTINCT owner FROM all_objects WHERE object_type "
-                    "IN('TABLE','VIEW','FUNCTION','PROCEDURE','INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE') "
+                    "IN('TABLE','VIEW','MATERIALIZED VIEW','FUNCTION','PROCEDURE','INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE') "
                     "ORDER BY owner", cancel, 4096).rows) {
                     const auto owner = row.value(0).toString();
                     if (!candidates.contains({profile.database, owner})) addScope(profile.database, owner);

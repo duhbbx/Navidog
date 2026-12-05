@@ -145,6 +145,14 @@ class NativeDebugDatabase final : public Database {
                     {{"DEBUG CONNECT SESSION"}, {"DEBUG ANY PROCEDURE"}});
             if (sql.contains("all_plsql_object_settings"))
                 return rows({{"TRUE"}});
+            if (sql.startsWith("SELECT status FROM sys.all_objects"))
+                return rows({{"VALID"}});
+            if (sql.contains("OPEN c FOR SELECT 1 FROM dual")) {
+                QueryResult response, result = rows({{1}});
+                result.columns = {"probe"};
+                response.moreResults << std::move(result);
+                return response;
+            }
             if (sql == "SELECT USER FROM dual")
                 return rows({{"OWNER"}});
             if (sql.contains("all_tab_privs"))
@@ -456,9 +464,15 @@ class DebuggerTest : public QObject {
         QVERIFY(snap.error.contains("runtime failure"));
         QVERIFY(snap.variables[0].stale);
     }
+    void oracleProtocolUsesDebugApiAndCleansUp_data() {
+        QTest::addColumn<int>("driver");
+        QTest::newRow("oracle") << int(DatabaseKind::Oracle);
+        QTest::newRow("oceanbase-oracle") << int(DatabaseKind::OceanBaseOracle);
+    }
     void oracleProtocolUsesDebugApiAndCleansUp() {
+        QFETCH(int, driver);
         ConnectionProfile p;
-        p.driver = DatabaseKind::Oracle;
+        p.driver = DatabaseKind(driver);
         auto probe = std::make_shared<NativeProbe>();
         DebugSession session(p, [probe](const auto &) {
             return std::make_unique<NativeDebugDatabase>(probe);

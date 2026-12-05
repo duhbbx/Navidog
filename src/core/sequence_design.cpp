@@ -611,7 +611,7 @@ bool supportsSequenceRename(K k) {
         k == K::Doltgres)
         return false;
     const auto f = family(k);
-    return f == Family::Postgres || k == K::Oracle || k == K::SQLServer ||
+    return f == Family::Postgres || usesOracleSql(k) || k == K::SQLServer ||
            f == Family::Snowflake;
 }
 bool supportsSequenceCascade(K k) {
@@ -1136,7 +1136,7 @@ QString sequenceRenameSql(const ConnectionProfile &p, const CatalogNode &n,
         return "EXEC sys.sp_rename " +
                literal(sequenceQualifiedName(p, n), p.driver) + ", " +
                literal(newName, p.driver) + ", 'OBJECT'";
-    if (p.driver == K::Oracle)
+    if (usesOracleSql(p.driver))
         return "RENAME " + quote(n.object, p.driver) + " TO " +
                quote(newName, p.driver);
     auto renamed = n;

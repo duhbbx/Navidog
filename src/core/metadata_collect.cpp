@@ -318,9 +318,15 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     out.searchPath = QStringList{
         schema.isEmpty() ? current.rows.value(0).value(0).toString() : schema};
     sch = literal(out.searchPath[0], p);
-    tables = "SELECT owner,object_name,LOWER(object_type),TO_CHAR(object_id) "
-             "FROM all_objects WHERE owner=" +
-             sch + " AND object_type IN('TABLE','VIEW') ORDER BY object_name";
+    const bool oceanBase = p.driver == DatabaseKind::OceanBaseOracle;
+    tables = oceanBase
+        ? "SELECT o.owner,o.object_name,CASE WHEN o.object_type='MATERIALIZED VIEW' THEN 'materializedView' "
+          "ELSE LOWER(o.object_type) END,TO_CHAR(o.object_id) FROM sys.all_objects o WHERE o.owner=" +
+          sch + " AND o.object_type IN('TABLE','VIEW','MATERIALIZED VIEW') AND o.subobject_name IS NULL "
+          "AND (o.object_type<>'TABLE' OR NOT EXISTS (SELECT 1 FROM sys.all_objects m WHERE "
+          "m.owner=o.owner AND m.object_name=o.object_name AND m.object_type='MATERIALIZED VIEW')) ORDER BY o.object_name"
+        : "SELECT owner,object_name,LOWER(object_type),TO_CHAR(object_id) FROM all_objects WHERE owner=" +
+          sch + " AND object_type IN('TABLE','VIEW') ORDER BY object_name";
     columns = "SELECT owner,table_name,column_id,column_name,data_type FROM "
               "all_tab_columns WHERE owner=" +
               sch + " ORDER BY table_name,column_id";
@@ -336,35 +342,33 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                 "CASE WHEN hidden_column='YES' THEN 1 ELSE 0 END "
                 "FROM all_tab_cols WHERE user_generated='YES' AND owner=" +
                 sch + " ORDER BY table_name,3";
+    const QString standalone = oceanBase ? " AND p.object_name IS NULL" : " AND p.procedure_name IS NULL";
+    const QString routineName = oceanBase ? "o.object_name" : "p.object_name";
     routines =
-        "SELECT p.owner,p.object_name,LOWER(o.object_type),MAX(CASE WHEN "
+        "SELECT p.owner," + routineName + ",LOWER(o.object_type),MAX(CASE WHEN "
         "a.position=0 THEN a.data_type "
         "END),TO_CHAR(p.object_id)||':'||p.subprogram_id,SUM(CASE WHEN "
-        "a.position>0 AND a.defaulted<>'Y' THEN 1 ELSE 0 END),COUNT(CASE WHEN "
+        "a.position>0 AND NVL(a.defaulted,'N')<>'Y' THEN 1 ELSE 0 END),COUNT(CASE WHEN "
         "a.position>0 THEN 1 END),0 FROM all_procedures p JOIN all_objects o "
         "ON o.object_id=p.object_id LEFT JOIN "
         "all_arguments a ON a.object_id=p.object_id AND "
         "a.subprogram_id=p.subprogram_id AND a.data_level=0 WHERE p.owner=" +
-        sch +
-        " AND p.procedure_name IS NULL AND o.object_type "
-        "IN('FUNCTION','PROCEDURE') GROUP BY "
-        "p.owner,p.object_name,o.object_type,p.object_id,p.subprogram_id ORDER "
-        "BY p.object_name";
+        sch + standalone + " AND o.object_type IN('FUNCTION','PROCEDURE') GROUP BY "
+        "p.owner," + routineName + ",o.object_type,p.object_id,p.subprogram_id ORDER BY " + routineName;
     const QString oracleParameterType = p.driver == DatabaseKind::Oracle ?
         "CASE WHEN a.type_owner IN('SYS','PUBLIC') AND a.type_name='DBMS_TF' AND "
         "a.type_subname IN('TABLE_T','COLUMNS_T') THEN 'DBMS_TF.'||a.type_subname ELSE a.data_type END" :
         "a.data_type";
     parameters =
         "SELECT "
-        "p.owner,p.object_name,LOWER(o.object_type),TO_CHAR(p.object_id)||':'||"
+        "p.owner," + routineName + ",LOWER(o.object_type),TO_CHAR(p.object_id)||':'||"
         "p.subprogram_id,a.position,a.argument_name," + oracleParameterType + ",a.in_out,CASE "
         "WHEN a.in_out IN('IN','IN/OUT') THEN 1 ELSE 0 END,CASE WHEN "
         "a.defaulted='Y' THEN 1 ELSE 0 END,0 FROM all_procedures p JOIN "
         "all_objects o ON o.object_id=p.object_id JOIN "
         "all_arguments a ON a.object_id=p.object_id AND "
         "a.subprogram_id=p.subprogram_id WHERE p.owner=" +
-        sch +
-        " AND p.procedure_name IS NULL AND o.object_type "
+        sch + standalone + " AND o.object_type "
         "IN('FUNCTION','PROCEDURE') AND a.data_level=0 AND a.position>0 ORDER "
         "BY p.object_id,p.subprogram_id,a.position";
     const auto packageMembers = "p.owner=" + sch +

@@ -5,6 +5,7 @@
 #include "navidog/result_filter.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/query_data_source.hpp"
+#include "navidog/namespace_design.hpp"
 #include <QBuffer>
 #include <QTest>
 
@@ -87,6 +88,12 @@ public:
     }
     QueryResult executeBound(const QString& sql, const QVector<QVariant>& values, QueryLimits,
                              const Cancellation&) override {
+        if (sql.startsWith("SELECT o.object_id FROM SYS.ALL_OBJECTS") &&
+            sql.count('?') == 2 && values == QVector<QVariant>{"Owner", "Table"})
+            return mockRows({{objectId}});
+        if (sql.startsWith("SELECT o.owner,o.object_name FROM SYS.ALL_OBJECTS") &&
+            sql.count('?') == 2 && values == QVector<QVariant>{"Table", "Owner"})
+            return mockRows({{"Owner", "Table"}});
         if (sql.contains("DB_UNIQUE_NAME") && values == QVector<QVariant>{"Owner", "Table"})
             return mockRows({{"INSTANCE", "4", objectId}});
         if (sql.startsWith("SELECT t.owner,t.table_name") &&
@@ -127,6 +134,75 @@ private slots:
         source = queryDataSource(catalog, profile, query, token, &original);
         QVERIFY(source && !source->editableSnapshot);
         QVERIFY(!queryDataSource(catalog, profile, "SELECT ID FROM \"Owner\".\"Table\"", token, &original));
+    }
+    void oceanBaseQueryEditRequiresTheBoundTableIdentity() {
+        OracleQuerySourceCatalog catalog;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBaseOracle;
+        QueryResult original;
+        original.columns = {"ID", "NAME"};
+        original.rows = {{8, "A"}, {19, "B"}};
+        const auto token = cancellation();
+        const auto query = QStringLiteral("SELECT * FROM \"Owner\".\"Table\" WHERE ID>1");
+        auto resolved = queryDataSource(catalog, profile, query, token, &original);
+        QVERIFY(resolved && resolved->editableSnapshot);
+        const auto& node = resolved->editableSnapshot->table.node;
+        QCOMPARE(node.tableProperties.value("queryEditIdentity").toString(), QString("oceanbase/19"));
+        catalog.objectId = 23;
+        QCOMPARE(oracleQueryTableIdentity(catalog, node, token, profile.driver), QString("oceanbase/23"));
+        original.cellTruncated = true;
+        resolved = queryDataSource(catalog, profile, query, token, &original);
+        QVERIFY(resolved && !resolved->editableSnapshot);
+    }
+    void oceanBaseTableDataUsesNativeMarkersAndTypedOfflineExport() {
+        const auto driver = DatabaseKind::OceanBaseOracle;
+        TableColumn field;
+        field.type = "NUMBER(38,6)";
+        const QString number = "90071992547409930.012345";
+        QVector<QVariant> bindings;
+        QCOMPARE(bindDataColumn(bindings, number, driver, field), QString("?"));
+        QCOMPARE(bindings.front().value<OracleInput>().bytes, number.toUtf8());
+        field.type = "DATE";
+        QCOMPARE(bindDataColumn(bindings, "2026-12-05", driver, field), QString("TO_DATE(?, 'YYYY-MM-DD')"));
+        QueryResult result;
+        result.columns = {"Amount", "Text"};
+        result.columnTypes = {"NUMBER(38,6)", "NVARCHAR2(40)"};
+        result.rows = {{number, QString("O'Hara")}, {QString("12"), QVariant{}}};
+        QCOMPARE(filterCachedResult(result, driver, "\"Amount\" > 12", cancellation()), (QVector<int>{0}));
+        const auto sql = exportResult(result, ResultExportFormat::Sql, driver, "Sample Table");
+        QVERIFY(sql.contains(number.toUtf8()));
+        QVERIFY(sql.contains("N'O''Hara'"));
+        QVERIFY(sql.contains("INSERT INTO \"Sample Table\""));
+    }
+    void oceanBaseTablespaceCommandsKeepOnlyLogicalStorageOptions() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBaseOracle;
+        CatalogNode folder;
+        folder.kind = "tablespaces";
+        TablespaceRequest change;
+        change.action = TablespaceAction::Create;
+        change.name = "App Space";
+        change.encryption = "AES-256";
+        QCOMPARE(tablespaceSql(profile, folder, change),
+            QString("CREATE TABLESPACE \"App Space\" ENCRYPTION USING 'AES-256'"));
+        auto space = folder;
+        space.kind = "tablespace";
+        space.name = space.object = change.name;
+        QCOMPARE(tablespaceActions(profile, space), (QVector<TablespaceAction>{TablespaceAction::Drop}));
+        space.tableProperties["canEncrypt"] = true;
+        change.action = TablespaceAction::Encrypt;
+        QCOMPARE(tablespaceSql(profile, space, change),
+            QString("ALTER TABLESPACE \"App Space\" ENCRYPTION USING 'AES-256'"));
+        change.action = TablespaceAction::ResizeFile;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, tablespaceSql(profile, space, change));
+        NamespaceDraft user;
+        user.kind = NamespaceKind::Schema;
+        user.name = "Owner";
+        user.password = "offlineSecret";
+        user.defaultTablespace = space.name;
+        const auto preview = namespaceSql(profile, user);
+        QVERIFY(preview.contains("DEFAULT TABLESPACE \"App Space\""));
+        QVERIFY(!preview.contains(user.password));
     }
     void oracleCachedRowsPreserveTypesAndLargeObjects() {
         QueryResult result;

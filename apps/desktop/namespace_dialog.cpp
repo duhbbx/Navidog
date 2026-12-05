@@ -21,7 +21,8 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
              local = p.driver == navidog::DatabaseKind::SQLite,
              mongo = p.driver == navidog::DatabaseKind::MongoDb,
              firebird = p.driver == navidog::DatabaseKind::Firebird,
-             oracle = p.driver == navidog::DatabaseKind::Oracle,
+             oracle = navidog::usesOracleSql(p.driver),
+             oceanBase = p.driver == navidog::DatabaseKind::OceanBaseOracle,
              cql = navidog::isCqlFamily(p.driver);
   const auto title = cql ? (keyspace_.isEmpty() ? QString("新建键空间") : QString("编辑键空间"))
                      : oracle ? QString("新建用户 / Schema")
@@ -134,13 +135,19 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     fields->addRow("密码", password_);
     fields->addRow("确认密码", confirmPassword_);
     fields->addRow("默认表空间", tablespace_);
-    fields->addRow("临时表空间", temporaryTablespace_);
-    fields->addRow("默认表空间配额", quota_);
     fields->addRow({}, grantSession_);
-    fields->addRow({}, locked_);
-    auto *hint = new QLabel("连接目标 PDB "
-                            "创建本地用户。仅授予勾选的登录权限；建表等权限可随"
-                            "后按需授予。密码不会保存到本地。");
+    if (oceanBase) {
+      temporaryTablespace_->hide();
+      quota_->hide();
+      locked_->hide();
+    } else {
+      fields->addRow("临时表空间", temporaryTablespace_);
+      fields->addRow("默认表空间配额", quota_);
+      fields->addRow({}, locked_);
+    }
+    auto *hint = new QLabel(oceanBase
+        ? "在当前 Oracle 租户创建用户。可选择默认逻辑表空间。"
+        : "连接目标 PDB 创建本地用户。仅授予勾选的登录权限；建表等权限可随后按需授予。密码不会保存到本地。");
     hint->setObjectName("muted");
     hint->setWordWrap(true);
     fields->addRow({}, hint);
@@ -348,7 +355,7 @@ void NamespaceDialog::updatePreview() {
   bool valid = true;
   try {
     auto sql = navidog::namespaceSql(profile_, draft());
-    if (profile_.driver == navidog::DatabaseKind::Oracle &&
+    if (navidog::usesOracleSql(profile_.driver) &&
         password_->text() != confirmPassword_->text())
       throw std::runtime_error("两次输入的密码不一致。");
     if (profile_.driver == navidog::DatabaseKind::SQLite) {
@@ -372,7 +379,7 @@ void NamespaceDialog::accept() {
   if (loading_ || applying_ || partial_ || name_->text().trimmed().isEmpty() ||
       (!keyspace_.isEmpty() && !options_.keyspace))
     return;
-  if (profile_.driver == navidog::DatabaseKind::Oracle &&
+  if (navidog::usesOracleSql(profile_.driver) &&
       password_->text() != confirmPassword_->text()) {
     message_->setText("两次输入的密码不一致。");
     return;

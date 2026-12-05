@@ -30,6 +30,7 @@
 #include <QIODevice>
 #include <QSet>
 #include <QUuid>
+#include <QVersionNumber>
 #include <algorithm>
 
 namespace navidog {
@@ -45,7 +46,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return kind == K::SQLite || kind == K::SQLServer || kind == K::Oracle ||
+    return kind == K::SQLite || kind == K::SQLServer || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || kind == K::OpenGauss || kind == K::Dameng || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -210,9 +211,13 @@ QString compileMessages(Database& db, const ConnectionProfile& profile, const Ca
 void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profile,
                                     const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind != "materializedView") return;
-    if (profile.driver == K::Oracle && !node.key.isEmpty()) {
-        const auto rows = db.executeBound("SELECT object_id FROM all_objects WHERE owner=:1 AND object_name=:2 "
-            "AND object_type='MATERIALIZED VIEW' AND subobject_name IS NULL", {node.schema, node.object},
+    if (usesOracleSql(profile.driver) && !node.key.isEmpty()) {
+        const auto sql = profile.driver == K::OceanBaseOracle
+            ? "SELECT object_id FROM sys.all_objects WHERE owner=? AND object_name=? "
+              "AND object_type='MATERIALIZED VIEW' AND subobject_name IS NULL"
+            : "SELECT object_id FROM all_objects WHERE owner=:1 AND object_name=:2 "
+              "AND object_type='MATERIALIZED VIEW' AND subobject_name IS NULL";
+        const auto rows = db.executeBound(sql, {node.schema, node.object},
             {2,4096,1024}, cancel);
         if (rows.cancelled || cancel->load()) fail("已停止");
         if (!rows.error.isEmpty()) fail(rows.error);
@@ -299,7 +304,9 @@ ObjectRename objectRename(K driver, const QString& kind) {
         if (driver == K::ClickHouse || (kind == "view" &&
             (driver == K::MySQL || driver == K::MariaDB || driver == K::PolarDbMySql)))
             return {driver, M::QualifiedTable};
-        if (kind == "view" && driver == K::Oracle) return {driver, M::OracleView};
+        if ((kind == "view" && usesOracleSql(driver)) ||
+            (kind == "materializedView" && driver == K::OceanBaseOracle))
+            return {driver, M::OracleView};
         if (usesNativePostgres(driver) || driver == K::OpenGauss ||
             (kind == "view" && (driver == K::H2 || driver == K::DuckDb || usesPostgresCompatibleSql(driver))))
             return {driver, M::AlterObject};
@@ -665,6 +672,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if(kind=="view")driver=viewSqlKind(driver);
     if(kind=="sequence")return supportsSequenceCascade(driver);
     if (driver == K::Oracle) return kind == "table" || kind == "view" || kind == "schema";
+    if (driver == K::OceanBaseOracle) return kind == "table";
     if (driver == K::Dameng || driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
@@ -678,7 +686,8 @@ bool supportsObjectCompile(K driver, const QString& kind) {
     if(routine(kind) && driver==K::GaussDb)return true;
     if(routine(kind))driver=routineSqlKind(driver);
     if(kind=="trigger" && usesOracleTriggers(driver))return true;
-    return usesOracleSql(driver) && (routine(kind) || kind == "view" || kind == "materializedView" || kind == "trigger");
+    return usesOracleSql(driver) && (routine(kind) || kind == "view" ||
+        (kind == "materializedView" && driver == K::Oracle) || kind == "trigger");
 }
 bool supportsObjectRename(K driver, const QString& kind) {
     return objectRename(driver, kind).method != RenameMethod::Unsupported;
@@ -688,6 +697,8 @@ bool supportsObjectRename(K driver, const CatalogNode& node) {
 }
 
 QVector<CatalogObjectChange> materializedViewSettings(K driver) {
+    if (driver == K::OceanBaseOracle)
+        return {Change::SetMaterializedViewParallel, Change::SetMaterializedViewNestedRefresh};
     if (driver == K::Oracle)
         return {Change::SetMaterializedViewRefreshMethod, Change::SetMaterializedViewRefreshMode,
                 Change::SetMaterializedViewRewrite, Change::SetMaterializedViewLogging,
@@ -709,7 +720,8 @@ QString materializedViewSettingName(Change option) {
     case Change::SetMaterializedViewRefreshMode: return "刷新时机";
     case Change::SetMaterializedViewRewrite: return "查询重写";
     case Change::SetMaterializedViewLogging: return "日志模式";
-    case Change::SetMaterializedViewParallel: return "并行度";
+    case Change::SetMaterializedViewParallel: return "查询并行度";
+    case Change::SetMaterializedViewNestedRefresh: return "嵌套视图刷新策略";
     default: return {};
     }
 }
@@ -724,6 +736,7 @@ QString materializedViewSettingKey(Change option) {
     case Change::SetMaterializedViewRewrite: return "rewrite";
     case Change::SetMaterializedViewLogging: return "logging";
     case Change::SetMaterializedViewParallel: return "parallel";
+    case Change::SetMaterializedViewNestedRefresh: return "nestedRefresh";
     default: return {};
     }
 }
@@ -767,7 +780,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         fail("请刷新导航树并重新选择带有 Schema 的对象");
     const auto schema = node.schema.toLower();
     const auto db = node.database.isEmpty() ? profile.database.toLower() : node.database.toLower();
-    if ((kind == K::Oracle && (schema == "sys" || schema == "system")) ||
+    if ((usesOracleSql(kind) && isSystemCatalogNode(kind, node)) ||
         ((usesNativePostgres(kind) || kind == K::OpenGauss) &&
             (schema.startsWith("pg_") || schema == "information_schema")) ||
         (isMySqlFamily(kind) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(db)) ||
@@ -802,12 +815,16 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
             const auto mode = value.toUpper();
             if (mode == "LOGGING" || mode == "NOLOGGING") return prefix + ' ' + mode;
         }
+        if (change == Change::SetMaterializedViewNestedRefresh &&
+            QStringList{"INDIVIDUAL", "INCONSISTENT", "CONSISTENT"}.contains(value))
+            return prefix + " REFRESH " + value;
         if (change == Change::SetMaterializedViewParallel) {
-            if (value == "DEFAULT") return prefix + " PARALLEL";
+            if (value == "DEFAULT" && kind != K::OceanBaseOracle) return prefix + " PARALLEL";
             static const QRegularExpression positive("^[1-9][0-9]{0,8}$");
             if (positive.match(value).hasMatch())
                 return prefix + (value == "1" ? QString(" NOPARALLEL") : " PARALLEL " + value);
-            fail("请输入正整数、1（关闭并行）或 DEFAULT。");
+            fail(kind == K::OceanBaseOracle ? "请输入正整数，1 表示关闭并行。" :
+                "请输入正整数、1（关闭并行）或 DEFAULT。");
         }
         fail("请选择数据库支持的设置值");
     }
@@ -833,7 +850,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (node.kind == "table") sql = "DROP TABLE " + tableQualifiedName(profile, node);
     else if (supportsSourceDesign(kind, node.kind)) sql = sourceDropSql(original, node);
     else fail("此对象不支持删除");
-    if (cascade) sql += kind == K::Oracle ? " CASCADE CONSTRAINTS" : " CASCADE";
+    if (cascade) sql += usesOracleSql(kind) ? " CASCADE CONSTRAINTS" : " CASCADE";
     return sql;
 }
 
@@ -1137,6 +1154,21 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                     if (!row.value(3).toString().isEmpty()) details.warning = row.value(3).toString();
                 }
             }
+        } else if (node.kind == "materializedView" && profile.driver == K::OceanBaseOracle) {
+            const auto metadata = read(db, "SELECT m.refresh_method,m.refresh_mode,m.rewrite_enabled,m.staleness,"
+                "m.last_refresh_date,TRIM(t.degree) FROM sys.all_mviews m LEFT JOIN sys.all_tables t "
+                "ON t.owner=m.owner AND t.table_name=m.container_name WHERE m.owner=" +
+                literal(node.schema, profile.driver) + " AND m.mview_name=" + literal(node.object, profile.driver), cancel, 2);
+            if (metadata.rows.size() == 1) {
+                const auto& row = metadata.rows.front();
+                details.settings.insert("parallel", row.value(5));
+                add(props, "刷新方式", row.value(0).toString());
+                add(props, "刷新时机", row.value(1).toString());
+                add(props, "查询重写", row.value(2).toString());
+                add(props, "数据状态", row.value(3).toString());
+                add(props, "最近刷新", row.value(4).toString());
+                add(props, "查询并行度", row.value(5).toString());
+            }
         } else if (node.kind == "materializedView" && profile.driver == K::Oracle) {
             const auto metadata = read(db, "SELECT m.REFRESH_METHOD,m.REFRESH_MODE,m.REWRITE_ENABLED,m.STALENESS,"
                 "m.LAST_REFRESH_DATE,CASE t.logging WHEN 'YES' THEN 'LOGGING' WHEN 'NO' THEN 'NOLOGGING' END,"
@@ -1259,11 +1291,26 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             const auto found=read(*db,"SELECT count(*) FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+literal(node.schema,profile.driver)+" AND p.proname="+literal(node.object,profile.driver),cancel,1);
             if(found.rows.size()!=1 || found.rows[0][0].toInt()!=1)fail("独立编译按名称定位；此对象有重载，请通过保存完整定义重新编译当前签名");
         }
-        if (change==Change::Rename && profile.driver==K::Oracle && (node.kind=="view" || node.kind=="sequence")) {
+        if (profile.driver == K::OceanBaseOracle && node.kind == "materializedView" &&
+            (change == Change::Rename || change == Change::SetMaterializedViewNestedRefresh) &&
+            QVersionNumber::fromString(db->serverVersion()) < QVersionNumber(4, 4, 2))
+            fail("物化视图重命名和嵌套刷新策略需要 OceanBase 4.4.2 或更高版本。");
+        if (change == Change::Rename && usesOracleSql(profile.driver) &&
+            (node.kind == "view" || node.kind == "sequence" || node.kind == "materializedView")) {
             const auto scope = read(*db, "SELECT SYS_CONTEXT('USERENV','SESSION_USER'),"
                 "SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual", cancel, 2);
             if (scope.rows.size()!=1 || scope.rows[0][0].toString()!=node.schema || scope.rows[0][1].toString()!=node.schema)
                 fail("请用对象所属 Schema 的账号连接，在该 Schema 下重命名");
+            if (profile.driver == K::OceanBaseOracle && node.kind == "view") {
+                const auto identity = db->executeBound("SELECT object_id FROM sys.all_objects "
+                    "WHERE owner=? AND object_name=? AND object_type='VIEW' AND subobject_name IS NULL",
+                    {node.schema, node.object}, {2, 4096, 1024}, cancel);
+                if (identity.cancelled || cancel->load()) fail("已停止");
+                if (!identity.error.isEmpty()) fail(identity.error);
+                if (identity.rows.size() != 1 || identity.truncated || identity.cellTruncated ||
+                    (!node.key.isEmpty() && identity.rows.front().value(0).toString() != node.key))
+                    fail("视图已变化，请刷新目录后重新选择。");
+            }
         }
         if(change==Change::EnableTrigger || change==Change::DisableTrigger){
             const auto d=readTriggerDefinition(*db,profile,node,cancel);

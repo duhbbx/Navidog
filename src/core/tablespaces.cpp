@@ -13,7 +13,8 @@ using Action = TablespaceAction;
 
 QString identifier(const QString& value, const ConnectionProfile& profile) {
     const auto family = tablespaceFamily(profile.driver);
-    const int limit = family == Family::Oracle || family == Family::Dameng || family == Family::Db2 ? 128
+    const int limit = family == Family::OceanBaseOracle ? 30
+        : family == Family::Oracle || family == Family::Dameng || family == Family::Db2 ? 128
         : family == Family::MySql ? 64 : 63;
     const auto utf8 = value.toUtf8();
     const auto length = family == Family::MySql ? value.size() : utf8.size();
@@ -51,6 +52,8 @@ bool reserved(const CatalogNode& node, Family family) {
         return name.startsWith("pg_");
     if (family == Family::Oracle)
         return oracleSystemSpace(name) || node.detail == "UNDO";
+    if (family == Family::OceanBaseOracle)
+        return oracleSystemSpace(name) || name == "temp" || name.startsWith("undo");
     if (family == Family::MySql)
         return name == "mysql" || name.startsWith("innodb_");
     if (family == Family::Dameng)
@@ -133,6 +136,25 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
                 {"blockSize", row[5]}, {"extents", row[6]}, {"segments", row[7]},
                 {"forceLogging", row.value(8)},
                 {"system", oracleSystemSpace(name) || type == "UNDO"}
+            });
+        }
+    } else if (family == Family::OceanBaseOracle) {
+        const auto select = [&](const QString& view) {
+            return read(db, "SELECT tablespace_name,encrypted,def_tab_compression FROM SYS." + view +
+                (one ? " WHERE tablespace_name=?" : "") + " ORDER BY tablespace_name", cancel, args, limit);
+        };
+        try {
+            result = select("DBA_TABLESPACES");
+        } catch (const std::exception& error) {
+            const auto message = QString::fromUtf8(error.what());
+            if (cancel->load() || (!message.contains("00942") && !message.contains("01031"))) throw;
+            result = select("USER_TABLESPACES");
+        }
+        const auto alterEncryption = QVersionNumber::fromString(db.serverVersion()) >= QVersionNumber(5, 0, 1);
+        for (const auto& row : result.rows) {
+            const auto name = row.value(0).toString();
+            spaces.nodes << item(name, {}, "租户逻辑表空间", {
+                {"encryption", row.value(1)}, {"compression", row.value(2)}, {"canEncrypt", alterEncryption}
             });
         }
     } else if (family == Family::MySql) {
@@ -311,6 +333,8 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
         return Family::PostgreSql;
     case DatabaseKind::Oracle:
         return Family::Oracle;
+    case DatabaseKind::OceanBaseOracle:
+        return Family::OceanBaseOracle;
     case DatabaseKind::MySQL:
         return Family::MySql;
     case DatabaseKind::MariaDB:
@@ -332,13 +356,17 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         return {Action::Create};
     if (node.kind == "database" && supportsDatabaseTablespaceMove(profile.driver) && !node.database.isEmpty() &&
         node.database != "template0" && node.database != "template1") return {Action::SetDatabaseDefault};
-    if (family == Family::Oracle && node.kind == "index" && !node.schema.isEmpty() &&
+    if ((family == Family::Oracle || family == Family::OceanBaseOracle) &&
+        node.kind == "index" && !node.schema.isEmpty() &&
         !node.object.isEmpty() && !node.name.isEmpty() && !protectedSchema(profile.driver, node.schema))
         return {Action::MoveIndex};
     if (node.kind != "tablespace" || reserved(node, family))
         return {};
     if (family == Family::PostgreSql)
         return {Action::Rename, Action::SetOwner, Action::SetComment, Action::Drop};
+    if (family == Family::OceanBaseOracle)
+        return node.tableProperties.value("canEncrypt").toBool()
+            ? QVector<Action>{Action::Encrypt, Action::Drop} : QVector<Action>{Action::Drop};
     if (family == Family::Oracle) {
         QVector<Action> result{Action::Rename};
         const bool online = node.tableProperties.value("status").toString() == "ONLINE";
@@ -410,9 +438,16 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
         fail("当前表空间或连接不支持此操作");
     if (request.action == Action::MoveIndex) {
         if (request.indexIdentity.isEmpty() || request.indexOwner.isEmpty() ||
-            request.expectedIndexTablespace.isEmpty() || request.name == request.expectedIndexTablespace)
+            request.name == request.expectedIndexTablespace)
             fail("请选择索引段和不同的目标表空间。");
         if (protectedSchema(profile.driver, request.indexOwner)) fail("此菜单只操作用户索引。");
+        if (family == Family::OceanBaseOracle) {
+            if (request.indexStorageKind != IndexStorageKind::Index || !request.indexSegment.isEmpty())
+                fail("OceanBase 按索引设置表空间。");
+            return "ALTER INDEX " + quoteIdentifier(request.indexOwner, profile.driver) + '.' +
+                quoteIdentifier(node.name, profile.driver) + " TABLESPACE " + identifier(request.name, profile);
+        }
+        if (request.expectedIndexTablespace.isEmpty()) fail("索引段缺少当前表空间。");
         QString segment;
         if (request.indexStorageKind == IndexStorageKind::Partition)
             segment = " PARTITION " + identifier(request.indexSegment, profile);
@@ -441,6 +476,14 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             fail("请填写数据库服务器上的目录或文件路径");
         return literal(value, family);
     };
+    if (family == Family::OceanBaseOracle && (request.action == Action::Create || request.action == Action::Encrypt)) {
+        const QStringList algorithms{"AES-256", "AES-128", "AES-192", "SM4-CBC"};
+        const auto encryption = request.encryption.trimmed().toUpper();
+        const bool create = request.action == Action::Create;
+        if (create && encryption.isEmpty()) return "CREATE TABLESPACE " + name;
+        if (!algorithms.contains(encryption)) fail("请选择 OceanBase 支持的加密算法。");
+        return (create ? "CREATE TABLESPACE " + name : alter) + " ENCRYPTION USING " + literal(encryption, family);
+    }
     switch (request.action) {
     case Action::Create:
         if (family == Family::PostgreSql) {
@@ -607,6 +650,10 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
                     result.warning = "无法读取数据库默认表空间。\n" + QString::fromUtf8(error.what());
                 }
             }
+        } else if (family == Family::OceanBaseOracle) {
+            add("加密", fields["encryption"]);
+            add("默认压缩", fields["compression"]);
+            add("存储方式", "OceanBase 租户管理数据文件");
         } else if (family == Family::MariaDb) {
             add("数据库", node.database);
             add("表空间 ID", node.key);
@@ -669,11 +716,13 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
                                                 const Cancellation& cancel) {
     CatalogObjectDetails result;
     try {
-        if (!tablespaceActions(profile, node).contains(Action::MoveIndex)) fail("请选择 Oracle 用户索引。");
-        const auto indexes = read(db, "SELECT i.owner,i.tablespace_name,i.partitioned,i.index_type,i.temporary,o.object_id "
+        if (!tablespaceActions(profile, node).contains(Action::MoveIndex)) fail("请选择支持该操作的用户索引。");
+        const bool oceanBase = profile.driver == DatabaseKind::OceanBaseOracle;
+        const auto indexes = read(db, QString("SELECT i.owner,i.tablespace_name,i.partitioned,i.index_type,i.temporary,o.object_id "
             "FROM all_indexes i JOIN all_objects o ON o.owner=i.owner AND o.object_name=i.index_name "
-            "AND o.object_type='INDEX' AND o.subobject_name IS NULL "
-            "WHERE i.table_owner=:1 AND i.table_name=:2 AND i.index_name=:3",
+            "AND o.object_type='INDEX' AND o.subobject_name IS NULL ") +
+            (oceanBase ? "WHERE i.table_owner=? AND i.table_name=? AND i.index_name=?"
+                       : "WHERE i.table_owner=:1 AND i.table_name=:2 AND i.index_name=:3"),
             cancel, {node.schema, node.object, node.name}, 2);
         if (indexes.truncated || indexes.cellTruncated || indexes.rows.size() != 1)
             fail("无法唯一识别索引，请刷新目录后重试。");
@@ -686,10 +735,10 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
         QVariantList segments;
         const auto include = [&](IndexStorageKind kind, const QString& name, const QString& space,
                                  const QString& id, const QString& parent = {}) {
-            if (id.isEmpty() || space.isEmpty()) fail("索引段的目录信息不完整。");
+            if (id.isEmpty() || (!oceanBase && space.isEmpty())) fail("索引段的目录信息不完整。");
             segments << QVariantMap{{"kind", int(kind)}, {"name", name}, {"space", space}, {"identity", id}, {"parent", parent}};
         };
-        if (index.value(2).toString() == "YES") {
+        if (!oceanBase && index.value(2).toString() == "YES") {
             const auto partitions = read(db, "SELECT p.partition_name,p.tablespace_name,o.object_id FROM all_ind_partitions p "
                 "JOIN all_objects o ON o.owner=p.index_owner AND o.object_name=p.index_name AND o.subobject_name=p.partition_name "
                 "AND o.object_type='INDEX PARTITION' WHERE p.index_owner=:1 AND p.index_name=:2 AND p.composite='NO' "
@@ -712,9 +761,11 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
         const auto storage = spaces(db, profile, cancel);
         if (storage.truncated) fail("未能完整读取目标表空间列表。");
         QStringList targets;
+        const auto family = tablespaceFamily(profile.driver);
         for (const auto& candidate : storage.nodes)
-            if (candidate.detail == "PERMANENT" && candidate.tableProperties.value("status").toString() == "ONLINE" &&
-                !reserved(candidate, Family::Oracle)) targets << candidate.object;
+            if (!reserved(candidate, family) && (oceanBase ||
+                (candidate.detail == "PERMANENT" && candidate.tableProperties.value("status").toString() == "ONLINE")))
+                targets << candidate.object;
         result.settings = {{"owner", owner}, {"indexSegments", segments}, {"databaseTablespaces", targets}};
     } catch (const std::exception& error) {
         result.cancelled = cancel->load();

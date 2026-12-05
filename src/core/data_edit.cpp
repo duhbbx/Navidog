@@ -19,7 +19,8 @@ bool mysqlEditing(K kind) {
     return kind == K::MySQL || kind == K::MariaDB || kind == K::TiDB;
 }
 bool usesDriverEditTransaction(K kind) {
-    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind == K::Dameng || kind == K::OpenGauss;
+    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind == K::Dameng ||
+        kind == K::OpenGauss || kind == K::OceanBaseOracle;
 }
 bool explicitNullsLast(K kind) {
     return kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || kind == K::Dameng || kind == K::OpenGauss;
@@ -48,7 +49,7 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
             fail("此列类型不支持按值比较，请使用自定义 WHERE");
         return "CAST(" + marker + " AS " + column.type + ")";
     }
-    if(k!=K::Oracle || isNull(value))return marker;
+    if (!usesOracleSql(k) || isNull(value)) return marker;
     const auto type=column.type.toUpper();
     if(type=="DATE")return "TO_DATE("+marker+(value.toString().size()==10 ? ", 'YYYY-MM-DD')" : ", 'YYYY-MM-DD HH24:MI:SS')");
     if(type.startsWith("TIMESTAMP")){if(type.contains("WITH TIME ZONE"))return "TO_TIMESTAMP_TZ("+marker+", 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')";return "TO_TIMESTAMP("+marker+", 'YYYY-MM-DD HH24:MI:SS.FF9')";}
@@ -626,7 +627,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         if (condition == DataFilter::Contains)
             pattern.prepend('%');
         pattern.append('%');
-        const QString type = mysqlEditing(kind) ? "CHAR" : kind == K::Oracle ? "VARCHAR2(4000)"
+        const QString type = mysqlEditing(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : kind == K::Db2 ? "VARCHAR(32672)" : kind == K::Dameng ? "VARCHAR(4000)"
             : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
@@ -698,6 +699,11 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
         return firebirdEditRestriction(db, table.object, cancel);
     if (kind == K::H2)
         return h2EditRestriction(db, table, cancel);
+    if (kind == K::OceanBaseOracle) {
+        if (isSystemCatalogNode(kind, table)) return "系统表只读";
+        return oracleQueryTableIdentity(db, table, cancel, kind).isEmpty()
+            ? QString("仅 OceanBase 的普通持久表支持事务编辑") : QString{};
+    }
     if (kind == K::OpenGauss) {
         const auto storage = check(db,
             "SELECT COALESCE(array_to_string(c.reloptions, ','), '') "
@@ -1064,7 +1070,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     const auto &value = request.afterKey[j];
                     const bool nullableSort = !keys.contains(key) && out.schema.columns[key].nullable;
                     const bool nullsLast = nullableSort && (explicitNullsLast(k) ||
-                        (usesNativePostgres(k) || k == K::Oracle ? !descending : descending));
+                        (usesNativePostgres(k) || usesOracleSql(k) ? !descending : descending));
                     if (isNull(value)) {
                         if (!nullableSort)
                             fail("分页主键不能为 NULL");
@@ -1115,7 +1121,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             sql += QString(" LIMIT %1").arg(request.pageSize + 1);
             if (k == K::ClickHouse && request.offset)
                 sql += QString(" OFFSET %1").arg(request.offset);
-        } else if(k==K::Oracle || k==K::Dameng){
+        } else if(usesOracleSql(k) || k==K::Dameng){
             const auto offset=out.keyset?0:request.offset;auto upper=bind(args,offset+request.pageSize+1,k);
             if (offset) {
                 QString alias = "__NAVIDOG_PAGE_ROW";
@@ -1215,8 +1221,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 fail(restriction);
         }
         const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
-        if (p.driver == K::Oracle && !queryEditIdentity.isEmpty() &&
-            oracleQueryTableIdentity(*db, schema.node, cancel) != queryEditIdentity)
+        if (usesOracleSql(p.driver) && !queryEditIdentity.isEmpty() &&
+            oracleQueryTableIdentity(*db, schema.node, cancel, p.driver) != queryEditIdentity)
             fail("结果来源表已改变，请重新运行查询再编辑");
         const auto currentSchema = readTableDefinition(*db, p, schema.node, cancel, false);
         if (currentSchema.columns != schema.columns ||
@@ -1235,7 +1241,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 QVector<QVariant> args;
                 auto where = keyWhere(schema,change.original,args,p.driver);
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
-                const QString rowLock = (p.driver == K::Oracle || p.driver == K::Dameng || p.driver == K::OpenGauss)
+                const QString rowLock = (usesOracleSql(p.driver) || p.driver == K::Dameng || p.driver == K::OpenGauss)
                     ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
                     : (usesNativePostgres(p.driver) || mysqlEditing(p.driver) || p.driver == K::H2) ? " FOR UPDATE" : "";
                 auto sql = "SELECT " + cols.join(", ") + " FROM " + table + lock + " WHERE " + where + rowLock;
@@ -1251,7 +1257,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 ? QString(" OUTPUT %1 INTO #navidog_edit_rows").arg(writes + 1) : QString{};
             if(change.state==DataRowState::Inserted) {
                 QStringList fields,values;for(int index:touched){fields<<cols[index];values<<bindColumn(args,change.values[index],p.driver,schema.columns[index]);}
-                if (fields.isEmpty() && (p.driver == K::Oracle || p.driver == K::Dameng || p.driver == K::Db2)) {
+                if (fields.isEmpty() && (usesOracleSql(p.driver) || p.driver == K::Dameng || p.driver == K::Db2)) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];
                         if (column.protectedReason.isEmpty() && column.generatedExpression.isEmpty()) {

@@ -71,7 +71,7 @@ QString oracleCachedRow(const QString& prefix, const QVector<QVariant>& row, con
             if (!timestamp.match(data).hasMatch()) fail("Oracle TIMESTAMP 缓存格式无法生成精确 SQL");
             fields << "TIMESTAMP " + oracleString(data);
         } else if (type == "NUMBER" || type.startsWith("NUMBER(") || type == "BINARY_FLOAT" || type == "BINARY_DOUBLE" ||
-                   type == "PLS_INTEGER" || type == "BINARY_INTEGER") {
+                   type == "PLS_INTEGER" || type == "BINARY_INTEGER" || type == "INTEGER" || type == "FLOAT") {
             if (!number.match(data).hasMatch()) fail("Oracle 数字缓存格式无法生成精确 SQL");
             fields << data + (type == "BINARY_FLOAT" ? "f" : type == "BINARY_DOUBLE" ? "d" : "");
         } else if (type == "BOOLEAN") {
@@ -80,7 +80,7 @@ QString oracleCachedRow(const QString& prefix, const QVector<QVariant>& row, con
             fields << (v == "TRUE" || v == "1" ? "TRUE" : "FALSE");
         } else if (type == "INTERVAL DAY TO SECOND" || type == "INTERVAL YEAR TO MONTH") {
             fields << (type == "INTERVAL DAY TO SECOND" ? "TO_DSINTERVAL(" : "TO_YMINTERVAL(") + oracleString(data) + ")";
-        } else if (type.startsWith("NCHAR(") || type.startsWith("NVARCHAR2(")) {
+        } else if (type == "NCHAR" || type == "NVARCHAR2" || type.startsWith("NCHAR(") || type.startsWith("NVARCHAR2(")) {
             if (data.toUtf8().size() > 4000) fail("Oracle SQL 导出国家字符列超过 4000 字节");
             fields << "N" + oracleString(data);
         } else {
@@ -147,7 +147,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             }
             if (done) write(",\n");
             write(QJsonDocument(values).toJson(QJsonDocument::Compact));
-        } else if (format == ResultExportFormat::Sql && kind == DatabaseKind::Oracle) {
+        } else if (format == ResultExportFormat::Sql && usesOracleSql(kind)) {
             write(oracleCachedRow(prefix, row, result.columnTypes).toUtf8());
         } else {
             QStringList fields;

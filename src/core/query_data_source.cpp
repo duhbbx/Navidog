@@ -95,7 +95,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
                                             const Relation& relation, const Cancellation& cancel) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
-    if (profile.database.isEmpty()) return {};
+    if (profile.database.isEmpty() && kind != K::OceanBaseOracle) return {};
     const bool qualified = relation.names.size() == 2;
     constexpr QueryLimits limits{3, 16384, 4096};
     bool foldUpper = true, foldLower = false;
@@ -145,6 +145,15 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         const auto& row = result.rows.front();
         const auto storage = row.value(3).toString();
         if (row.value(2).toString() != "BASE TABLE" || (storage != "MEMORY" && storage != "CACHED")) return {};
+    } else if (kind == K::OceanBaseOracle) {
+        result = database.executeBound(QString("SELECT o.owner,o.object_name FROM SYS.ALL_OBJECTS o "
+            "JOIN SYS.ALL_TABLES t ON o.owner=t.owner AND o.object_name=t.table_name "
+            "WHERE o.object_name=? AND o.object_type='TABLE' AND o.subobject_name IS NULL "
+            "AND t.temporary='N' AND NVL(t.external,'NO')='NO' "
+            "AND UPPER(o.owner) NOT IN ('SYS','SYSTEM','OCEANBASE') AND o.owner=") +
+            (qualified ? "?" : "SYS_CONTEXT('USERENV','CURRENT_SCHEMA')") +
+            " AND NOT EXISTS (SELECT 1 FROM SYS.ALL_OBJECTS m WHERE m.owner=o.owner "
+            "AND m.object_name=o.object_name AND m.object_type='MATERIALIZED VIEW')", bindings, limits, cancel);
     } else if (kind == K::Oracle) {
         if (profile.oracle.addressKind != OracleAddressKind::ServiceName) return {};
         result = database.executeBound(QString("SELECT t.owner,t.table_name FROM all_tables t "
@@ -165,7 +174,25 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 }
 
-QString oracleQueryTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel) {
+QString oracleQueryTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
+                                 DatabaseKind driver) {
+    if (driver == DatabaseKind::OceanBaseOracle) {
+        const auto result = database.executeBound(
+            "SELECT o.object_id FROM SYS.ALL_OBJECTS o JOIN SYS.ALL_TABLES t "
+            "ON o.owner=t.owner AND o.object_name=t.table_name "
+            "WHERE o.owner=? AND o.object_name=? AND o.object_type='TABLE' "
+            "AND o.subobject_name IS NULL AND t.temporary='N' AND NVL(t.external,'NO')='NO' "
+            "AND UPPER(o.owner) NOT IN ('SYS','SYSTEM','OCEANBASE') "
+            "AND NOT EXISTS (SELECT 1 FROM SYS.ALL_OBJECTS v WHERE v.owner=o.owner "
+            "AND v.object_name=o.object_name AND v.object_type IN ('MATERIALIZED VIEW','EXTERNAL TABLE'))",
+            {node.schema, node.object}, {2, 8192, 1024}, cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated ||
+            result.cellTruncated || result.rows.size() != 1)
+            return {};
+        bool valid = false;
+        const auto id = result.rows.front().value(0).toULongLong(&valid);
+        return valid && id ? QString("oceanbase/") + QString::number(id) : QString{};
+    }
     const auto result = database.executeBound(
         "SELECT SYS_CONTEXT('USERENV','DB_UNIQUE_NAME'), SYS_CONTEXT('USERENV','CON_ID'), o.object_id "
         "FROM all_objects o JOIN all_tables t ON o.owner=t.owner AND o.object_name=t.table_name "
@@ -195,7 +222,7 @@ static std::shared_ptr<const EditableQuerySnapshot> oracleEditSnapshot(
     node.database = source.database;
     node.schema = source.schema;
     node.name = node.object = source.object;
-    const auto identity = oracleQueryTableIdentity(db, node, cancel);
+    const auto identity = oracleQueryTableIdentity(db, node, cancel, profile.driver);
     if (identity.isEmpty()) return {};
     node.tableProperties["queryEditIdentity"] = identity;
     auto schema = readTableDefinition(db, profile, node, cancel, false);
@@ -216,7 +243,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                                                const QueryResult* snapshot) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
-    const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 || kind == K::Oracle;
+    const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 || usesOracleSql(kind);
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && kind != K::MySQL && kind != K::MariaDB && kind != K::TiDB &&
          kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
@@ -227,7 +254,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             return {};
         if (directCatalog) {
             auto source = catalogTable(database, profile, *relation, cancel);
-            if (source && kind == K::Oracle && snapshot)
+            if (source && usesOracleSql(kind) && snapshot)
                 source->editableSnapshot = oracleEditSnapshot(database, profile, *source, *snapshot, cancel);
             return source;
         }
