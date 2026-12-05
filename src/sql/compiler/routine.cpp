@@ -5690,7 +5690,12 @@ public:
       out.ast.scopes[scope].label = out.ast.name.back();
       parameters(out.ast.parameters);
       if (out.ast.function) {
-        need(lexed.dialect == Dialect::Oracle || mariaOracle() ? "RETURN" : "RETURNS");
+        if (lexed.options.extension == SqlExtension::EdbAdvancedServer) {
+          completionKeywords({"RETURNS", "RETURN"});
+          if (!eat("RETURN")) need("RETURNS");
+        } else {
+          need(lexed.dialect == Dialect::Oracle || mariaOracle() ? "RETURN" : "RETURNS");
+        }
         if (lexed.dialect == Dialect::PostgreSQL) postgresResult();
         else out.ast.result = type(out.ast.resultTypeSource, TypeUse::Signature, nullptr, nullptr, true, &out.ast.mariaDbRowResult);
         const auto &result = out.ast.result;
@@ -6265,8 +6270,9 @@ void lower(RoutineCompilation &out, const std::string &source,
       type = std::move(resolved.first);
       record = std::move(resolved.second);
     } else {
-      const auto profile = DialectProfile{out.ast.dialect, out.ast.extension == SqlExtension::MariaDbOracle
-          ? out.ast.extension : SqlExtension::None};
+      const bool nativeTypes = out.ast.extension == SqlExtension::MariaDbOracle ||
+          out.ast.extension == SqlExtension::EdbAdvancedServer;
+      const auto profile = DialectProfile{out.ast.dialect, nativeTypes ? out.ast.extension : SqlExtension::None};
       const auto resolved = resolveDeclaredType(syntax, profile,
           symbol.kind == SymbolKind::Parameter ? TypeUse::Signature : TypeUse::Declaration);
       if (!resolved.error.empty()) {
@@ -8832,11 +8838,12 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
   if (ast.oracleSqlMacro)
     result.oracleSqlMacro = ast.oracleSqlMacro->kind;
   result.minArguments = result.maxArguments = 0;
+  const bool nativeTypes = ast.extension == SqlExtension::MariaDbOracle || ast.extension == SqlExtension::EdbAdvancedServer;
+  const DialectProfile signatureProfile{ast.dialect, nativeTypes ? ast.extension : SqlExtension::None};
   if (ast.function && ast.result.anchor == TypeAnchor::None) {
-    const bool mariaPl = ast.extension == SqlExtension::MariaDbOracle;
-    result.sqlType = std::make_shared<const SqlType>(resolveDeclaredType(ast.result,
-        DialectProfile{ast.dialect, mariaPl ? ast.extension : SqlExtension::None}, TypeUse::Signature).type);
-    if (mariaPl) result.resultType = valueCategory(*result.sqlType);
+    result.sqlType = std::make_shared<const SqlType>(
+        resolveDeclaredType(ast.result, signatureProfile, TypeUse::Signature).type);
+    if (nativeTypes) result.resultType = valueCategory(*result.sqlType);
     else result.resultType = ast.result.arrayDimensions ? ValueType::Unknown : typeCategory(ast.result.name, ast.dialect);
   }
   if (ast.firebirdModule && result.procedure && !ast.firebirdModule->trigger) {
@@ -8859,7 +8866,7 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
       ColumnDefinition definition;
       definition.name = column.name;
       if (column.type.anchor == TypeAnchor::None) {
-        const auto type = resolveDeclaredType(column.type, ast.dialect, TypeUse::Signature).type;
+        const auto type = resolveDeclaredType(column.type, signatureProfile, TypeUse::Signature).type;
         definition.type = valueCategory(type);
         definition.sqlType = std::make_shared<const SqlType>(std::move(type));
       }

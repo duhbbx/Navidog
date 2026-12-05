@@ -1501,6 +1501,8 @@ public:
 private:
   Statement sessionStatement() override;
   ExprId specializedValue() override;
+  bool bareProjectionAliasToken() const override;
+  std::pair<std::string, int> binaryOperator() const override;
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
 };
 class FabricWarehouseParser final : public SQLServerParser {

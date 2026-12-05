@@ -39,6 +39,14 @@ Statement EdbAdvancedServerParser::sessionStatement() {
 }
 
 ExprId EdbAdvancedServerParser::specializedValue() {
+  if (at("SQL") && at("%", 1) &&
+      (at("FOUND", 2) || at("NOTFOUND", 2) || at("ROWCOUNT", 2) || at("ISOPEN", 2))) {
+    const auto begin = take().range.begin;
+    take();
+    context_.report(DiagnosticCode::InvalidQueryShape, {begin, take().range.end},
+                    "implicit cursor attributes are available only in EDB SPL");
+    throw ParseFailure{};
+  }
   if (at("SYSDATE") && !at("(", 1) && !at(".", 1)) {
     const auto token = take();
     Expr call;
@@ -48,6 +56,15 @@ ExprId EdbAdvancedServerParser::specializedValue() {
     return node(std::move(call));
   }
   return 0;
+}
+
+bool EdbAdvancedServerParser::bareProjectionAliasToken() const {
+  return !at("FINAL") && PostgreSQLParser::bareProjectionAliasToken();
+}
+
+std::pair<std::string, int> EdbAdvancedServerParser::binaryOperator() const {
+  if (at("**") || at("^")) return {current().value, 100};
+  return PostgreSQLParser::binaryOperator();
 }
 
 void EdbAdvancedServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {

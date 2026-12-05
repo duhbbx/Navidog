@@ -122,6 +122,7 @@ public:
     const bool crate = c.options.extension == SqlExtension::CrateDb;
     const bool firebolt = isFireboltFamily(c.options.extension);
     const bool yellowbrick = c.options.extension == SqlExtension::Yellowbrick;
+    const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
     const bool drill = c.dialect == Dialect::Drill;
     const bool pinot = c.dialect == Dialect::Pinot;
     const bool cubrid = c.dialect == Dialect::Cubrid;
@@ -751,7 +752,8 @@ public:
           (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
         ++i;
         while (i < s.size() && (ksql ? ksqlWord(s[i]) :
-               word(s[i]) || (cubrid && s[i] == '#') || ((sqlAnywhere || db2NationalNames) && nationalIdentifierCharacter(s[i]))) &&
+               word(s[i]) || ((cubrid || edb) && s[i] == '#') ||
+               ((sqlAnywhere || db2NationalNames) && nationalIdentifierCharacter(s[i]))) &&
                (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt || yellowbrick) || static_cast<unsigned char>(s[i]) < 128) &&
                (!(ydb || firebolt) || s[i] != '$'))
           ++i;

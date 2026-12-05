@@ -2333,6 +2333,40 @@ void edbCompatibilityModel() {
   success(*decode);
   CHECK(decode->model.types.get(projection(*decode).sqlType).family == TypeFamily::Bytes);
 }
+void edbLexicalRoutineModel() {
+  LanguageOptions options;
+  options.extension = SqlExtension::EdbAdvancedServer;
+  constexpr auto dialect = Dialect::PostgreSQL;
+  const auto power = compile(dialect, "SELECT 2 + 3 ** 4 ^ 2 * 5;", options);
+  success(*power);
+  const auto &root = projection(*power);
+  const auto &expressions = power->model.front().expressions;
+  CHECK(root.value == "+");
+  const auto &product = expressions.at(root.operands[1]);
+  CHECK(product.value == "*");
+  const auto &outerPower = expressions.at(product.operands[0]);
+  CHECK(outerPower.value == "^");
+  const auto &innerPower = expressions.at(outerPower.operands[0]);
+  CHECK(innerPower.value == "**" && power->source.slice(innerPower.origin) == "3 ** 4");
+  CHECK(!compile(dialect, "SELECT 3 ** 4;")->ok());
+
+  const std::string sql = "CREATE FUNCTION event_copy(Value# VARCHAR2) RETURN DATE LANGUAGE SQL "
+      "RETURN CAST(Value# AS DATE);";
+  const auto routine = compileRoutine(dialect, sql, options);
+  if (!routine.ok()) throw std::runtime_error(routine.diagnostics.front().message);
+  CHECK(routine.ast.postgresBody == PostgresRoutineBody::SqlReturn);
+  const auto parameter = routine.ast.parameters.front();
+  CHECK(routine.ast.symbols.at(parameter).name == "value#");
+  const auto &body = routine.model.nodes.at(routine.ast.body).code;
+  CHECK(body.roots.size() == 1);
+  const auto &returnQuery = body.at(body.roots.front() - 1);
+  const auto &cast = returnQuery.expressions.at(returnQuery.projections.front().expression);
+  CHECK(returnQuery.expressions.at(cast.operands.front()).localSymbol == parameter);
+  CHECK(body.types.get(cast.sqlType).precision == 0);
+  const auto signature = routineSignature(routine.ast);
+  CHECK(signature.sqlType->family == TypeFamily::Timestamp && signature.sqlType->timeZone == TimeZoneKind::Without);
+  CHECK(!compileRoutine(dialect, sql).ok());
+}
 void synapseDedicatedTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::SynapseDedicated;
@@ -12470,6 +12504,7 @@ int main() {
       {"Fabric Warehouse storage, desugared DDL and collation stay in its profile", fabricWarehouseStorageModel},
       {"Fabric Warehouse query order and QUALIFY aliases retain source and IR binding", fabricWarehouseQueryModel},
       {"EDB settings are transactional and change native types and null behavior", edbCompatibilityModel},
+      {"EDB exponent range, identifier and routine parameters remain bound", edbLexicalRoutineModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},

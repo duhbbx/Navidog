@@ -2847,6 +2847,26 @@ class Inference {
     }
     case ExprKind::Binary: {
       const auto a=child(0),b=child(1);
+      if (q.context.edbCompatibility && (e.value == "**" || e.value == "^")) {
+        const auto numericRank = std::max(pgNumericRank(a), pgNumericRank(b));
+        for (std::size_t index = 0; index < operands.size(); ++index) {
+          const auto &operand = operands[index];
+          const auto category = knownPgCategory(operand);
+          if (operand.arrayDimensions || (category && *category != PgTypeCategory::Numeric &&
+                                          *category != PgTypeCategory::Text && operand.opaqueName.empty()))
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[index]).origin,
+                     "EDB exponentiation requires numeric operands");
+        }
+        if (numericRank >= 5) {
+          type.family = TypeFamily::Floating;
+          type.bits = 64;
+        } else if (knownPgCategory(a) == PgTypeCategory::Numeric && knownPgCategory(b) == PgTypeCategory::Numeric) {
+          type.family = TypeFamily::Numeric;
+        }
+        type.nullability = combined(operands);
+        e.type = valueCategory(type);
+        break;
+      }
       if (q.context.edbCompatibility && q.context.edbCompatibility->concatenateNullAsEmpty && e.value == "CONCAT") {
         const auto text = [](const SqlType &input) {
           return !input.arrayDimensions && input.opaqueName.empty() && (input.family == TypeFamily::String ||
@@ -4056,6 +4076,7 @@ class Inference {
         if (operands.size() % 2 == 0) results.push_back(operands.back());
         else results.push_back(categoryType(ValueType::Null, Nullability::Nullable));
         type = commonResult(results, e.origin);
+        if (q.context.edbCompatibility) e.type = valueCategory(type);
       } else if (pg && (name=="GREATEST" || name=="LEAST")) {
         type = commonResult(operands, e.origin);
         if (q.context.edbCompatibility && q.context.edbCompatibility->greatestLeastPropagateNull) {
