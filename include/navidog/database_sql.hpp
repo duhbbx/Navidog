@@ -65,6 +65,13 @@ inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseK
         return sql::compiler::parseDialectProfile("postgresql");
     return sql::compiler::parseDialectProfile(databaseKindKey(kind).toStdString());
 }
+// Kyuubi routes Hive JDBC sessions to multiple SQL engines.
+std::optional<sql::compiler::DialectProfile> kyuubiQueryProfile(const QString &jdbcUrl);
+inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(
+    DatabaseKind kind, const sql::compiler::ServerVersionOptions &versions) {
+    if (kind == DatabaseKind::Kyuubi) return versions.queryEngine;
+    return compilerProfileFor(kind, versions.iotdbTable);
+}
 inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
     if (const auto profile = compilerProfileFor(kind)) return profile->dialect;
     return {};

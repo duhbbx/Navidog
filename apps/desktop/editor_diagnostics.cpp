@@ -197,7 +197,11 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     return out;
   }
   try {
-    const auto profile = navidog::compilerProfileFor(kind, versions.iotdbTable);
+    const auto profile = navidog::compilerProfileFor(kind, versions);
+    if (!profile && kind == navidog::DatabaseKind::Kyuubi) {
+      out.status = "Kyuubi 的 SQL 引擎未知";
+      return out;
+    }
     if (!profile) throw std::invalid_argument("unsupported database kind");
     const auto dialect = profile->dialect;
     LanguageOptions options;
@@ -681,7 +685,8 @@ void SqlDiagnosticController::setContext(navidog::DatabaseKind kind,
                                          const QString &schema,
                                          bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
   const bool sameScope=kind_==kind && database_==database && schema_==schema &&
-                       serverVersions_.iotdbTable == versions.iotdbTable;
+                       serverVersions_.iotdbTable == versions.iotdbTable &&
+                       serverVersions_.queryEngine == versions.queryEngine;
   if (sameScope && calciteExtensions_ == calciteExtensions && serverVersions_ == versions)
     return;
   if (!sameScope) {

@@ -1,4 +1,5 @@
 #include "navidog/manual_jdbc_profiles.hpp"
+#include "navidog/database_sql.hpp"
 #include "navidog/types.hpp"
 
 #include <QRegularExpression>
@@ -54,6 +55,37 @@ const ManualJdbcProfile *manualJdbcProfile(DatabaseKind kind) {
         return preset.kind == kind;
     });
     return entry == presets.cend() ? nullptr : &*entry;
+}
+
+std::optional<sql::compiler::DialectProfile> kyuubiQueryProfile(const QString &jdbcUrl) {
+    using sql::compiler::parseDialectProfile;
+    const auto url = QStringView(jdbcUrl).trimmed();
+    if (url.size() > 4096 || (!url.startsWith(u"jdbc:hive2://") && !url.startsWith(u"jdbc:kyuubi://")))
+        return {};
+    const auto fragment = url.indexOf(u'#');
+    const auto optionsEnd = fragment < 0 ? url.size() : fragment;
+    const auto first = url.indexOf(u'?');
+    if (first < 0 || first >= optionsEnd) return {};
+    const auto options = url.sliced(first + 1, optionsEnd - first - 1);
+    QString engine, jdbcType;
+    for (const auto option : options.split(u';', Qt::SkipEmptyParts)) {
+        const auto equals = option.indexOf(u'=');
+        if (equals < 0) continue;
+        const auto key = option.left(equals);
+        if (key == u"kyuubi.engine.type")
+            engine = QUrl::fromPercentEncoding(option.mid(equals + 1).toUtf8()).trimmed().toUpper();
+        else if (key == u"kyuubi.engine.jdbc.type")
+            jdbcType = QUrl::fromPercentEncoding(option.mid(equals + 1).toUtf8()).trimmed().toLower();
+    }
+    if (engine == "SPARK_SQL") return parseDialectProfile("sparksql");
+    if (engine == "FLINK_SQL") return parseDialectProfile("flink");
+    if (engine == "HIVE_SQL") return parseDialectProfile("hive");
+    if (engine == "TRINO") return parseDialectProfile("trino");
+    if (engine == "JDBC" && (jdbcType == "doris" || jdbcType == "mysql" || jdbcType == "postgresql" ||
+                            jdbcType == "phoenix" || jdbcType == "starrocks" || jdbcType == "impala" ||
+                            jdbcType == "clickhouse" || jdbcType == "oracle"))
+        return parseDialectProfile(jdbcType.toStdString());
+    return {};
 }
 
 void validateManualJdbc(const ConnectionProfile &profile) {

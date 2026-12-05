@@ -924,6 +924,8 @@ void SqlEditor::setDatabaseContext(const navidog::ConnectionProfile &profile,
   auto versions = navidog::compilerServerVersions(profile.driver, profile.version, profile.detectedVersion,
                                                   profile.serverVersion);
   versions.iotdbTable = profile.iotdbTable;
+  if (profile.driver == navidog::DatabaseKind::Kyuubi)
+    versions.queryEngine = navidog::kyuubiQueryProfile(profile.jdbcConnectionUrl);
   setDiagnosticContext(profile.driver, navidog::metadataDatabase(profile, database), schema, false, versions);
 }
 
@@ -932,10 +934,11 @@ void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,
                                      const QString &schema,
                                      bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
   const auto contextChanged = diagnosticKind_ != kind || diagnosticDatabase_ != database ||
-                              serverVersions_.iotdbTable != versions.iotdbTable;
+                              serverVersions_.iotdbTable != versions.iotdbTable ||
+                              serverVersions_.queryEngine != versions.queryEngine;
   diagnosticKind_ = kind;
-  extension_ = navidog::compilerExtensionFor(kind);
-  const auto profile = navidog::compilerProfileFor(kind, versions.iotdbTable);
+  const auto profile = navidog::compilerProfileFor(kind, versions);
+  extension_ = profile ? profile->extension : navidog::sql::compiler::SqlExtension::None;
   setHighlightDialect(profile ? profile->dialect : displayDialect(kind));
   highlighter_->setCommandMode(navidog::isCommandDatabase(kind) ? kind : navidog::DatabaseKind::Unknown);
   if (contextChanged) compilerMetadata_.reset();

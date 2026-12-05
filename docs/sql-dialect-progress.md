@@ -38,6 +38,7 @@
 | 26 | Vastbase G100、HighGo PG / MySQL | Vastbase 保留行列存储、列压缩和局部聚簇键，绑定兼容类型。HighGo 按独立 PG 和 MySQL 配置解析，MySQL 模式的 USE 更新脚本 schema，并检查建表和索引的 9.0.5 版本门槛。 | 补 Vastbase 表空间和兼容模式；补 HighGo Oracle 模式、桌面 MySQL 模式选择、实际连接模式识别与实库验收。 |
 | 27 | Apache Flink SQL | 独立词法及大小写敏感绑定，流表的计算列、元数据列、分区、非强制主键、水位线和连接器选项。 | 补窗口表值函数、时态连接、LIKE 和完整类型系统。 |
 | 28 | Cassandra CQL、ScyllaDB | 支持 CQL 字面量、带引号的大小写规则、复合分区键、静态列、集合类型、分区限行和插入 TTL。ScyllaDB 保留 `BYPASS CACHE` 及限行边界差异。 | 补键空间上下文、集合字面量、UPDATE / DELETE 选项、二级索引及基于目录的分区键条件校验。 |
+| 29 | Apache Kyuubi | JDBC URL 明确配置引擎时，编辑器与本地执行分析选择对应的 Spark、Hive、Trino、Flink 或 JDBC 数据库前端。 | 补从实际会话确认引擎、识别服务端默认引擎及集群测试。 |
 
 ## 待接入的 SQL 前端
 
@@ -51,7 +52,7 @@
 | 已接入基础 | Kylin、SAP HANA、Phoenix | 待覆盖项见上表第 9 项，验收范围见各产品的统计和本轮记录。 |
 | 已接入基础 | Apache Flink SQL | 覆盖范围见第 27 项和用例统计。 |
 | 已接入基础 | Cassandra CQL、ScyllaDB | 覆盖范围见第 28 项和用例统计。 |
-| 待识别后端模式 | Kyuubi | 从会话配置识别 SQL 引擎，再选择对应编译前端。 |
+| 已接入显式后端 | Kyuubi | JDBC URL 明确配置的引擎映射见第 29 项。 |
 | 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
 | 已接入基础 | Apache Ignite 2／3 | 待覆盖项见第 14 项和各产品的用例统计。 |
 | 已接入基础 | Access、InterSystems IRIS／Caché | 待覆盖项见第 15 项和各产品的用例统计。 |
@@ -360,3 +361,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · Apache Flink SQL 独立前端增加 36 条用例。覆盖流表计算列、连接器元数据列、水位线、NOT ENFORCED 主键与分区布置，并按读写方向区分虚拟列。用原生 Flink 2.2.0 TableEnvironment 对照了 11 个场景，包括大小写敏感、毫秒水位线精度、非强制主键、计算列写入限制和重复连接器选项。 [Flink 2.2 流表语法](https://nightlies.apache.org/flink/flink-docs-release-2.2/docs/dev/table/sql/create/)
 
 - 2026-12-05 · Cassandra 4.1.9 和 ScyllaDB 6.2.3 实库对照了复合分区键、静态列、UUID、Blob、美元字符串、TTL、条件写入和查询限行。在这些版本中 Cassandra 拒绝非正限行值，ScyllaDB 接受 `LIMIT 0` 和负值以及 `PER PARTITION LIMIT 0`。`BYPASS CACHE` 在 ScyllaDB 可用。两种模式新增 40 条本地用例。 [Cassandra CQL 查询与写入](https://cassandra.apache.org/doc/stable/cassandra/developing/cql/dml.html)
+
+- 2026-12-05 · Kyuubi 增加显式会话引擎识别，覆盖 Spark SQL、Hive SQL、Flink SQL、Trino 和指定数据库类型的 JDBC 引擎。配置缺失或未知时，本地诊断报告引擎未知。Qt 回归验证配置隔离、查询分析选用 Flink 前端和统一 IR。实际集群的默认引擎及会话复用待验收。 [Kyuubi Hive JDBC URL](https://kyuubi.readthedocs.io/en/v1.8.3/client/jdbc/hive_jdbc.html)

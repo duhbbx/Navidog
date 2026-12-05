@@ -158,7 +158,14 @@ constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   default: return false;
   }
 }
-struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
+struct DialectProfile {
+  Dialect dialect;
+  SqlExtension extension = SqlExtension::None;
+  bool operator==(const DialectProfile &other) const {
+    return dialect == other.dialect && extension == other.extension;
+  }
+  bool operator!=(const DialectProfile &other) const { return !(*this == other); }
+};
 constexpr bool isMppSql(Dialect dialect) {
   return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::Exasol;
 }
@@ -240,6 +247,7 @@ struct Db2AggregateOptions {
 struct ServerVersionOptions {
   bool mysqlLegacyLockPriority = false; // MySQL removed LOW_PRIORITY WRITE table locks in 8.4.
   bool iotdbTable = false;
+  std::optional<DialectProfile> queryEngine;
   std::optional<int> postgresMajor, oracleMajor, oracleReleaseUpdate, sqlServerMajor;
   std::optional<int> sqlServerCompatibilityLevel;
   std::optional<bool> sqlServerCaseSensitiveIdentifiers;
@@ -261,7 +269,8 @@ struct ServerVersionOptions {
         tiDbVersion == other.tiDbVersion && oceanBaseVersion == other.oceanBaseVersion &&
         openGaussVersion == other.openGaussVersion && openGaussMode == other.openGaussMode &&
         nativeProductVersion == other.nativeProductVersion &&
-        mysqlLegacyLockPriority == other.mysqlLegacyLockPriority && iotdbTable == other.iotdbTable;
+        mysqlLegacyLockPriority == other.mysqlLegacyLockPriority && iotdbTable == other.iotdbTable &&
+        queryEngine == other.queryEngine;
   }
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }
 };

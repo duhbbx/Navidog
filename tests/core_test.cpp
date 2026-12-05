@@ -3023,6 +3023,53 @@ private slots:
         QVERIFY(result.statements.front().generatedSql.contains("OPTIMIZE FOR 2 ROWS WITH UR"));
         QVERIFY(!result.statements.front().unifiedAst.isEmpty());
     }
+    void kyuubiQueryEngineUsesTheExplicitSessionConfiguration() {
+        using namespace navidog;
+        using namespace sql::compiler;
+        const auto selected = kyuubiQueryProfile(
+            "jdbc:hive2://host:10009/default;transportMode=http?kyuubi.engine.type=flink_sql#kyuubi.engine.type=TRINO");
+        QVERIFY(selected);
+        QCOMPARE(selected->dialect, Dialect::Flink);
+        ServerVersionOptions versions;
+        versions.queryEngine = selected;
+        QCOMPARE(compilerProfileFor(DatabaseKind::Kyuubi, versions)->dialect, Dialect::Flink);
+        QCOMPARE(compilerProfileFor(DatabaseKind::PostgreSQL, versions)->dialect, Dialect::PostgreSQL);
+        const auto query = [&](const QString &settings) {
+            return kyuubiQueryProfile("jdbc:kyuubi://host:10009/default?" + settings);
+        };
+        QCOMPARE(query("kyuubi.engine.type=SPARK_SQL")->dialect, Dialect::SparkSql);
+        QCOMPARE(query("kyuubi.engine.type=HIVE_SQL")->extension, SqlExtension::Hive);
+        QCOMPARE(query("kyuubi.engine.type=TRINO")->dialect, Dialect::Trino);
+        QCOMPARE(query("kyuubi.engine.jdbc.type=postgresql;kyuubi.engine.type=JDBC")->dialect, Dialect::PostgreSQL);
+        QCOMPARE(query("kyuubi.engine.type=JDBC;kyuubi.engine.jdbc.type=StarRocks")->extension, SqlExtension::StarRocks);
+        QCOMPARE(query("kyuubi.engine.type=%46LINK_SQL")->dialect, Dialect::Flink);
+        QVERIFY(!query("kyuubi.engine.type=JDBC"));
+        QVERIFY(!query("kyuubi.engine.type=CHAT"));
+        QVERIFY(!kyuubiQueryProfile("jdbc:hive2://host:10009/default"));
+        QVERIFY(!kyuubiQueryProfile("jdbc:hive2://host:10009/default#var=x?kyuubi.engine.type=TRINO"));
+    }
+    void queryAnalysisUsesTheKyuubiFlinkFrontend() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Kyuubi;
+        profile.database = "default";
+        profile.jdbcConnectionUrl = "jdbc:hive2://host:10009/default?kyuubi.engine.type=FLINK_SQL";
+        const std::string source =
+            "CREATE TABLE Events(Id INT, Ts TIMESTAMP(3), WATERMARK FOR Ts AS Ts) "
+            "WITH ('connector'='datagen'); SELECT Id FROM Events;";
+        const auto spans = sql::splitStatements(source, scriptDialect(profile.driver));
+        const auto result = analyzeQueryScript(profile, "default", source, spans, cancellation());
+        QCOMPARE(result.statements.size(), 2);
+        QCOMPARE(result.statements.front().state, SqlAnalysisState::Parsed);
+        const auto ast = result.statements.front().unifiedAst;
+        QCOMPARE(ast["sourceDialect"].toString(), QString("flink"));
+        const auto ddl = ast["queries"].toArray().first().toObject()["ddl"].toObject();
+        QVERIFY(ddl.contains("flinkLayout"));
+        QCOMPARE(result.statements.back().state, SqlAnalysisState::Parsed);
+        profile.jdbcConnectionUrl = "jdbc:hive2://host:10009/default";
+        const auto missing = analyzeQueryScript(profile, "default", source, spans, cancellation());
+        QVERIFY(missing.statements.isEmpty());
+    }
     void queryAnalysisRecognizesPostgresDoSource() {
         using namespace navidog;
         auto profile = profile_;

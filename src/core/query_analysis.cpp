@@ -46,7 +46,8 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
       QCryptographicHash::hash(QByteArray(source.data(), int(source.size())),
                                QCryptographicHash::Sha256);
   std::size_t astBytes = 0, generatedBytes = 0;
-  const auto frontend = compilerProfileFor(profile.driver);
+  const auto frontend = profile.driver == DatabaseKind::Kyuubi ? kyuubiQueryProfile(profile.jdbcConnectionUrl) :
+                                                                compilerProfileFor(profile.driver, profile.iotdbTable);
   if (!frontend) {
     report.truncated = true;
     return report;
