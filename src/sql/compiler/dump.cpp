@@ -991,6 +991,19 @@ void trinoUnnestJson(std::ostream &out, const TrinoUnnest &unnest) {
   out << "]}";
 }
 
+template<class Name, class WriteName>
+void googleSqlUnnestJson(std::ostream &out, const BasicGoogleSqlUnnest<Name> &unnest, WriteName writeName) {
+  out << ",\"googleSqlUnnest\":{\"expression\":" << unnest.expression
+      << ",\"implicit\":" << (unnest.implicit ? "true" : "false")
+      << ",\"withOffset\":" << (unnest.withOffset ? "true" : "false") << ",\"range\":";
+  range(out, unnest.origin);
+  if (unnest.offsetAlias) {
+    out << ",\"offsetAlias\":";
+    writeName(*unnest.offsetAlias);
+  }
+  out << '}';
+}
+
 void firebirdProcedureSourceJson(std::ostream &out, const FirebirdProcedureSource &procedure) {
   out << ",\"firebirdProcedure\":{\"origin\":";
   range(out, procedure.origin);
@@ -4256,6 +4269,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     sqliteJsonWalkJson(out, t.sqliteJsonWalk);
     if (t.oracleRowSource) oracleRowSourceJson(out, *t.oracleRowSource);
     if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
+    if (t.googleSqlUnnest)
+      googleSqlUnnestJson(out, *t.googleSqlUnnest, [&](const auto &part) { names(out, c, {part}); });
     if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
     oracleFlashbackJson(out, t.oracleFlashback);
     netezzaTimeTravelJson(out, t.netezzaTimeTravel);
@@ -4771,6 +4786,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       sqliteJsonWalkJson(out, t.sqliteJsonWalk);
       if (t.oracleRowSource) oracleRowSourceJson(out, t.oracleRowSource->syntax);
       if (t.trinoUnnest) trinoUnnestJson(out, t.trinoUnnest->syntax);
+      if (t.googleSqlUnnest)
+        googleSqlUnnestJson(out, t.googleSqlUnnest->syntax, [&](const auto &name) { out << json(name); });
       if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
       oracleFlashbackJson(out, t.oracleFlashback);
       netezzaTimeTravelJson(out, t.netezzaTimeTravel);

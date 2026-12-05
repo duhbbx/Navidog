@@ -32,6 +32,7 @@
 #include "sqlserver_type_methods.hpp"
 #include "sqlserver_permissions.hpp"
 #include "sqlserver_syntax.hpp"
+#include "sql_literal.hpp"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -368,8 +369,8 @@ public:
   Lowering(Compilation &c, const CatalogSnapshot *catalog,
            const NameResolutionContext &names, std::vector<QueryId> &bindingOrder)
       : c(c), catalog(catalog), names(names),
-        foldCteCase(c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino || c.options.extension == SqlExtension::DuckDb ||
-                    (catalog && catalog->relationNameEquals("A", "a"))),
+        foldCteCase(c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
+                    c.options.extension == SqlExtension::DuckDb || (catalog && catalog->relationNameEquals("A", "a"))),
         bindingOrder(bindingOrder) {}
   QueryId run(const SelectStatement &s, const Ctes &parentCtes = {}, Frames outer = {},
               const CommonTableExpression *recursiveCte = nullptr, bool commandBody = false,
@@ -1944,7 +1945,8 @@ public:
       if (t.ordinalityColumn)
         out.ordinalityColumn=identifier(c,*t.ordinalityColumn);
       const bool explicitLateral = t.lateralLeft && !t.jsonTable && !t.postgresTableFunction &&
-                                   !t.postgresJsonTable && !t.oracleRowSource && !t.trinoUnnest && !t.firebirdProcedure;
+                                   !t.postgresJsonTable && !t.oracleRowSource && !t.trinoUnnest &&
+                                   !t.googleSqlUnnest && !t.firebirdProcedure;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
       const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink
@@ -1984,6 +1986,8 @@ public:
           chargeColumns(shape->columns.size());
           out.definition = std::make_shared<const TableDefinition>(std::move(*shape));
         }
+      } else if (t.googleSqlUnnest) {
+        bindGoogleSqlUnnest(m, s, t, out, ids[t.googleSqlUnnest->expression], tableOffset, ctes, outer, pendingQueries);
       } else if (t.trinoUnnest) {
         auto function = std::make_shared<ModelTrinoUnnest>();
         function->syntax = *t.trinoUnnest;
@@ -2001,8 +2005,8 @@ public:
         for (auto &argument : function->syntax.arguments) {
           argument = ids.at(argument);
           bind(m, argument, function->argumentTables, false, ctes, outer, pendingQueries, shape);
-          validateTrinoUnnestArgument(m, argument, forbiddenTables);
-          auto type = trinoEarlyType(m, argument);
+          validateUnnestArgument(m, argument, forbiddenTables);
+          auto type = earlyRowSourceType(m, argument);
           auto fields = trinoUnnestFields(type);
           if (fields.empty()) {
             definition.arityKnown = definition.complete = false;
@@ -5501,7 +5505,7 @@ private:
     }
     for (const auto &t : s.tables) {
       if (!t.lateralLeft || t.jsonTable || t.postgresTableFunction || t.postgresJsonTable || t.oracleRowSource ||
-          t.trinoUnnest || t.firebirdProcedure)
+          t.trinoUnnest || t.googleSqlUnnest || t.firebirdProcedure)
         work.push_back(t.condition);
       if (t.jsonTable) work.push_back(t.jsonTable->document);
       if (t.postgresJsonTable) {
@@ -5521,6 +5525,7 @@ private:
         work.insert(work.end(), t.sqliteJsonWalk->arguments.begin(), t.sqliteJsonWalk->arguments.end());
       if (t.trinoUnnest)
         work.insert(work.end(), t.trinoUnnest->arguments.begin(), t.trinoUnnest->arguments.end());
+      if (t.googleSqlUnnest) work.push_back(t.googleSqlUnnest->expression);
       if (t.firebirdProcedure)
         work.insert(work.end(), t.firebirdProcedure->arguments.begin(), t.firebirdProcedure->arguments.end());
       if (t.tiDbSnapshot) work.push_back(t.tiDbSnapshot->timestamp);
@@ -5752,30 +5757,63 @@ private:
     }
     return inputs;
   }
-  void validateTrinoUnnestArgument(const ModelStatement &query, ExprId root,
-                                  const std::unordered_set<std::size_t> &forbiddenTables) {
+  void validateUnnestArgument(const ModelStatement &query, ExprId root,
+                              const std::unordered_set<std::size_t> &forbiddenTables) {
+    const auto refersToLeft = [&](const auto &binding) {
+      return binding && binding->scope == query.id && forbiddenTables.count(binding->table);
+    };
+    const auto checkCorrelation = [&](const ModelExpression &value) {
+      if (refersToLeft(value.binding) || refersToLeft(value.rowBinding) ||
+          std::any_of(value.coalescedBindings.begin(), value.coalescedBindings.end(),
+                      [&](const auto &binding) { return binding.scope == query.id && forbiddenTables.count(binding.table); }))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 "RIGHT or FULL JOIN cannot correlate UNNEST with its left input");
+    };
+    std::vector<QueryId> nested;
     std::vector<ExprId> work{root};
     while (!work.empty()) {
       checkStop(c);
       const auto &value = query.expressions.at(work.back());
       work.pop_back();
-      if (value.binding && value.binding->scope == query.id && forbiddenTables.count(value.binding->table))
-        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
-                 "Trino RIGHT or FULL JOIN cannot correlate UNNEST with its left input");
+      checkCorrelation(value);
+      if (!forbiddenTables.empty() && value.query) nested.push_back(value.query);
       if (value.kind == ExprKind::Window || value.routineKind == RoutineKind::Aggregate ||
           value.routineKind == RoutineKind::Window)
         c.report(DiagnosticCode::InvalidQueryShape, value.origin,
-                 "Trino UNNEST arguments cannot contain aggregate or window functions");
+                 "UNNEST arguments cannot contain aggregate or window functions");
       work.insert(work.end(), value.operands.begin(), value.operands.end());
     }
+    std::unordered_set<QueryId> seen;
+    while (!nested.empty()) {
+      checkStop(c);
+      const auto id = nested.back();
+      nested.pop_back();
+      if (!id || id > c.model.queries.size() || id == query.id || !seen.insert(id).second) continue;
+      const auto &scope = c.model.queries.at(id - 1);
+      for (const auto &value : scope.expressions) {
+        checkStop(c);
+        checkCorrelation(value);
+        if (value.query) nested.push_back(value.query);
+      }
+      for (const auto &table : scope.tables) {
+        checkStop(c);
+        if (table.query) nested.push_back(table.query);
+      }
+      if (scope.setOperation) {
+        nested.push_back(scope.setOperation->left);
+        nested.push_back(scope.setOperation->right);
+      }
+    }
   }
-  SqlType trinoEarlyType(const ModelStatement &query, ExprId id, std::size_t depth = 0) {
+  SqlType earlyRowSourceType(const ModelStatement &query, ExprId id, std::size_t depth = 0) {
     if (depth >= 32) return {};
     checkStop(c);
     const auto &value = query.expressions.at(id);
     if (value.sqlType) return c.model.types.get(value.sqlType);
+    const bool google = c.dialect == Dialect::GoogleSql;
     if (value.castType) {
-      const auto type = resolveDeclaredType(*value.castType, Dialect::Trino, TypeUse::Cast);
+      const auto type = resolveDeclaredType(*value.castType,
+          google ? c.model.sourceProfile() : DialectProfile{Dialect::Trino}, TypeUse::Cast);
       if (type.error.empty()) return type.type;
       return {};
     }
@@ -5790,18 +5828,19 @@ private:
     if (value.kind == ExprKind::Row) {
       auto shape = std::make_shared<StructuredSqlType>();
       shape->kind = StructuredTypeKind::Row;
+      if (google) shape->names = value.name;
       shape->names.resize(value.operands.size());
-      for (const auto field : value.operands) shape->fields.push_back(trinoEarlyType(query, field, depth + 1));
+      for (const auto field : value.operands) shape->fields.push_back(earlyRowSourceType(query, field, depth + 1));
       SqlType row;
       row.structured = std::move(shape);
       return row;
     }
-    if (trinoMapConstructor(value)) {
+    if (!google && trinoMapConstructor(value)) {
       if (!value.operands.empty() && value.operands.size() != 2) return {};
       auto shape = std::make_shared<StructuredSqlType>();
       shape->kind = StructuredTypeKind::Map;
       for (const auto operand : value.operands) {
-        auto field = trinoEarlyType(query, operand, depth + 1);
+        auto field = earlyRowSourceType(query, operand, depth + 1);
         if (field.arrayDimensions) --field.arrayDimensions;
         else field = {};
         shape->fields.push_back(std::move(field));
@@ -5814,7 +5853,7 @@ private:
     if (value.kind == ExprKind::ArrayConstructor && !value.query) {
       std::optional<SqlType> element;
       for (const auto item : value.operands) {
-        auto type = trinoEarlyType(query, item, depth + 1);
+        auto type = earlyRowSourceType(query, item, depth + 1);
         if (type.family == TypeFamily::Null && !type.arrayDimensions) continue;
         if (!type.structured && !type.arrayDimensions && type.family == TypeFamily::Unknown && type.opaqueName.empty())
           return {};
@@ -5826,17 +5865,25 @@ private:
                                           element->structured->names != type.structured->names)))
           return {};
       }
-      auto array = element.value_or(categoryType(ValueType::Null));
+      auto array = element.value_or(categoryType(google ? ValueType::Integer : ValueType::Null));
+      if (!element && google) array.bits = 64;
       ++array.arrayDimensions;
       return array;
     }
     switch (value.kind) {
     case ExprKind::Number:
+      if (google) {
+        SqlType type;
+        type.family = googleSqlIntegerToken(value.value) ? TypeFamily::Integer : TypeFamily::Floating;
+        type.bits = 64;
+        return type;
+      }
       return value.value.find_first_not_of("0123456789") == std::string::npos
           ? trinoIntegerLiteralType(value.value) : categoryType(ValueType::Decimal);
     case ExprKind::Unary:
       if ((value.value == "-" || value.value == "+") && value.operands.size() == 1) {
         const auto &operand = query.expressions.at(value.operands.front());
+        if (google) return earlyRowSourceType(query, value.operands.front(), depth + 1);
         if (operand.kind == ExprKind::Number &&
             operand.value.find_first_not_of("0123456789") == std::string::npos)
           return trinoIntegerLiteralType(operand.value, value.value == "-");
@@ -5848,6 +5895,60 @@ private:
     case ExprKind::Null: return categoryType(ValueType::Null);
     default: return categoryType(value.type);
     }
+  }
+  void bindGoogleSqlUnnest(ModelStatement &query, const Statement &statement, const TableSource &table,
+                           ModelTable &output, ExprId argument, std::size_t tableOffset,
+                           const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries) {
+    const auto &source = *table.googleSqlUnnest;
+    auto unnest = std::make_shared<ModelGoogleSqlUnnest>();
+    auto &syntax = unnest->syntax;
+    syntax.expression = argument;
+    syntax.withOffset = source.withOffset;
+    syntax.implicit = source.implicit;
+    syntax.origin = source.origin;
+    if (source.offsetAlias) syntax.offsetAlias = identifier(c, *source.offsetAlias);
+    unnest->argumentTables = lateralTableInputs(statement, table, query.tables.size() - tableOffset);
+    for (auto &index : unnest->argumentTables) index += tableOffset;
+    bind(query, argument, unnest->argumentTables, false, ctes, outer, pendingQueries,
+         shapeForTables(query, unnest->argumentTables));
+    std::unordered_set<std::size_t> forbidden;
+    if (table.lateralLeft && (table.join == JoinKind::Right || table.join == JoinKind::Full))
+      for (const auto left : lateralInputs(statement, table.lateralLeft, query.tables.size() - tableOffset))
+        forbidden.insert(left + tableOffset);
+    validateUnnestArgument(query, argument, forbidden);
+    auto input = earlyRowSourceType(query, argument);
+    TableDefinition definition;
+    definition.name = output.alias;
+    definition.complete = definition.arityKnown = input.arrayDimensions == 1 &&
+        (input.family != TypeFamily::Unknown || input.structured || !input.opaqueName.empty());
+    const auto addColumn = [&](std::string name, SqlType type, bool notNull = false) {
+      if (definition.columns.size() >= c.options.limits.columnsPerQuery) limit("GoogleSQL UNNEST output column limit exceeded");
+      definition.columns.push_back({std::move(name), valueCategory(type),
+          std::make_shared<const SqlType>(std::move(type)), notNull});
+    };
+    if (input.arrayDimensions == 1) --input.arrayDimensions;
+    else input = {};
+    if (input.structured && input.structured->kind == StructuredTypeKind::Row) {
+      unnest->structElement = true;
+      for (std::size_t i = 0; i < input.structured->fields.size(); ++i)
+        addColumn(input.structured->names[i], input.structured->fields[i]);
+    } else {
+      addColumn(output.alias, std::move(input));
+    }
+    if (syntax.withOffset) {
+      const auto offset = syntax.offsetAlias.value_or("offset");
+      if (!output.alias.empty() && columnEquals(offset, output.alias))
+        c.report(DiagnosticCode::DuplicateAlias, source.offsetAlias ? source.offsetAlias->range : source.origin,
+                 "UNNEST element and offset aliases must differ");
+      unnest->offsetColumn = definition.columns.size();
+      auto offsetType = categoryType(ValueType::Integer, Nullability::NotNull);
+      offsetType.bits = 64;
+      offsetType.unsignedInteger = false;
+      addColumn(offset, std::move(offsetType), true);
+    }
+    chargeColumns(definition.columns.size());
+    output.definition = std::make_shared<const TableDefinition>(std::move(definition));
+    output.googleSqlUnnest = std::move(unnest);
   }
   std::optional<TableDefinition> firebirdProcedureOutput(const std::vector<std::string> &name,
                                                          std::size_t arguments, SourceRange origin, bool explicitCall) {
@@ -6719,9 +6820,9 @@ private:
         if (c.dialect == Dialect::Trino) {
           auto &fact = columns[i].sqlType;
           if (&row == &q.rows.front()) {
-            auto type = trinoEarlyType(q, row[i]);
+            auto type = earlyRowSourceType(q, row[i]);
             if (type.arrayDimensions || type.structured) fact = std::make_shared<const SqlType>(std::move(type));
-          } else if (fact && cell != ValueType::Null && *fact != trinoEarlyType(q, row[i])) {
+          } else if (fact && cell != ValueType::Null && *fact != earlyRowSourceType(q, row[i])) {
             fact.reset();
           }
         }
@@ -7413,7 +7514,7 @@ private:
   bool columnEquals(std::string_view a, std::string_view b) const {
     return a == b || (catalog && catalog->columnNameEquals(a, b)) ||
            ((mysqlColumnNames() || c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino ||
-             c.options.extension == SqlExtension::DuckDb || caseInsensitiveIdentifiers(c.dialect)) &&
+             c.dialect == Dialect::GoogleSql || c.options.extension == SqlExtension::DuckDb || caseInsensitiveIdentifiers(c.dialect)) &&
             asciiUpper(a) == asciiUpper(b));
   }
   void validateTargetColumns(const std::vector<std::string> &columns,
@@ -7553,7 +7654,7 @@ private:
                "INSERT supplies more values than the target has columns");
   }
   bool relationEquals(std::string_view a, std::string_view b) const {
-    if (c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino ||
+    if (c.dialect == Dialect::SQLite || c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
         c.dialect == Dialect::SparkSql || c.options.extension == SqlExtension::DuckDb ||
         caseInsensitiveIdentifiers(c.dialect))
       return asciiUpper(a) == asciiUpper(b);
@@ -8581,7 +8682,8 @@ private:
             chargeColumns(t.definition->columns.size());
             const bool absent = t.rowVersion && dmlRowVersionMayBeMissing(m, *t.rowVersion);
             for (std::size_t col = 0; col < t.definition->columns.size(); ++col) {
-              if (t.definition->columns[col].hidden || omittedSlot(i, col)) continue;
+              if (t.definition->columns[col].hidden || omittedSlot(i, col) ||
+                  (t.googleSqlUnnest && t.googleSqlUnnest->offsetColumn == col)) continue;
               result.columns.push_back(t.definition->columns[col]);
               if (absent) {
                 auto &field = result.columns.back();
@@ -8668,8 +8770,8 @@ private:
           type.nullability = Nullability::Nullable;
           sqlType = std::make_shared<const SqlType>(std::move(type));
         }
-        if (!sqlType && c.dialect == Dialect::Trino) {
-          auto type = trinoEarlyType(m, p.expression);
+        if (!sqlType && (c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql)) {
+          auto type = earlyRowSourceType(m, p.expression);
           if (type.arrayDimensions || type.structured) sqlType = std::make_shared<const SqlType>(std::move(type));
         }
         const auto typedCategory = sqlType ? valueCategory(*sqlType) : ValueType::Unknown;
@@ -8714,6 +8816,8 @@ private:
       }
       for (std::size_t j = 0; j < t.definition->columns.size(); ++j) {
         const auto &column = t.definition->columns[j];
+        if (qualified && t.googleSqlUnnest &&
+            (!t.googleSqlUnnest->structElement || t.googleSqlUnnest->offsetColumn == j)) continue;
         if (t.sqliteJsonWalk && column.name == "rowid") {
           if (rowid) hiddenRowids.push_back({i, j, m.id});
         } else if (columnEquals(column.name, e.name.back())) {
@@ -8811,6 +8915,23 @@ private:
     const std::vector<std::string> prefix = (versionColumn || returningRowid) && qualified
         ? std::vector<std::string>(e.name.begin(), e.name.end() - 1) : std::vector<std::string>{};
     for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+      if (c.dialect == Dialect::GoogleSql && e.name.size() <= 2) {
+        const auto source = std::find_if(it->visible.begin(), it->visible.end(), [&](const auto index) {
+          const auto &table = it->query->tables[index];
+          return table.googleSqlUnnest && !table.alias.empty() && relationEquals(table.alias, e.name.front());
+        });
+        if (source != it->visible.end()) {
+          const auto &table = it->query->tables[*source];
+          if (!qualified && !star) {
+            e.rowBinding = RowBinding{*source, it->query->id};
+            return;
+          }
+          if (qualified && table.definition && table.definition->complete && !table.googleSqlUnnest->structElement) {
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin, "a scalar UNNEST element has no fields");
+            return;
+          }
+        }
+      }
       auto found = lookup(*it, e);
       if (qualified && !found.qualifier)
         continue;

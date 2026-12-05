@@ -1258,11 +1258,35 @@ class Inference {
     return trinoUnnestTypes.emplace(key, std::move(columns)).first->second;
   }
 
+  SqlType googleSqlUnnestElement(const ModelStatement &q, const ModelGoogleSqlUnnest &source, std::size_t depth) {
+    auto input = expression(q.id, source.syntax.expression, depth + 1);
+    if (input.arrayDimensions != 1) return {};
+    --input.arrayDimensions;
+    input.nullability = Nullability::Nullable;
+    return input;
+  }
+
   SqlType binding(const ColumnBinding &binding,std::size_t depth) {
     if(!binding.scope || binding.scope>c.model.queries.size())return {};
     const auto &q=c.model.queries[binding.scope-1];
     if(binding.table>=q.tables.size())return {};
     const auto &table=q.tables[binding.table];SqlType type;
+    if (const auto &source = table.googleSqlUnnest) {
+      if (source->offsetColumn == binding.column) {
+        type = categoryType(ValueType::Integer, Nullability::NotNull);
+        type.bits = 64;
+        type.unsignedInteger = false;
+      } else {
+        type = googleSqlUnnestElement(q, *source, depth);
+        if (source->structElement && type.structured && binding.column < type.structured->fields.size()) {
+          auto field = type.structured->fields[binding.column];
+          field.nullability = Nullability::Nullable;
+          type = std::move(field);
+        }
+      }
+      if (nullableTables[q.id - 1][binding.table]) type.nullability = Nullability::Nullable;
+      return type;
+    }
     if (table.trinoUnnest) {
       const auto &columns = trinoUnnestColumns(q, binding.table, depth);
       if (columns && binding.column < columns->size()) return *columns->at(binding.column).sqlType;
@@ -2008,9 +2032,13 @@ class Inference {
     else if(e.rowBinding) {
       const auto &row = *e.rowBinding;
       const auto &owner = c.model.queries.at(row.scope - 1);
-      type = {};
-      type.opaqueName = owner.target ? owner.target->name : std::vector<std::string>{"record"};
-      type.nullability = nullableTables.at(row.scope - 1).at(row.table) ? Nullability::Nullable : Nullability::NotNull;
+      if (const auto &unnest = owner.tables.at(row.table).googleSqlUnnest) {
+        type = googleSqlUnnestElement(owner, *unnest, depth);
+      } else {
+        type = {};
+        type.opaqueName = owner.target ? owner.target->name : std::vector<std::string>{"record"};
+        type.nullability = nullableTables.at(row.scope - 1).at(row.table) ? Nullability::Nullable : Nullability::NotNull;
+      }
     }
     else if(!e.coalescedBindings.empty()) {
       std::vector<SqlType> columns;for(const auto &column:e.coalescedBindings)columns.push_back(binding(column,depth+1));
@@ -4360,6 +4388,30 @@ public:
         projection.compositeFields = std::make_shared<const TableDefinition>(std::move(fields));
       }
     }
+    if (c.dialect == Dialect::GoogleSql)
+      for (auto &q : c.model.queries)
+        for (std::size_t index = 0; index < q.tables.size(); ++index) {
+          auto &table = q.tables[index];
+          if (!table.googleSqlUnnest) continue;
+          const auto argument = table.googleSqlUnnest->syntax.expression;
+          const auto input = expression(q.id, argument, 0);
+          if (!input.arrayDimensions) {
+            if (input.family != TypeFamily::Unknown || !input.opaqueName.empty() || input.structured)
+              c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(argument).origin,
+                       "GoogleSQL UNNEST requires an array argument");
+            continue;
+          }
+          if (!table.definition || !table.definition->complete) continue;
+          auto definition = *table.definition;
+          for (std::size_t column = 0; column < definition.columns.size(); ++column) {
+            tick(0);
+            auto type = binding({index, column, q.id}, 0);
+            definition.columns[column].type = valueCategory(type);
+            definition.columns[column].nonNullKnown = type.nullability == Nullability::NotNull;
+            definition.columns[column].sqlType = std::make_shared<const SqlType>(std::move(type));
+          }
+          table.definition = std::make_shared<const TableDefinition>(std::move(definition));
+        }
     if (c.dialect == Dialect::Trino)
       for (auto &q : c.model.queries)
         for (std::size_t index = 0; index < q.tables.size(); ++index) {

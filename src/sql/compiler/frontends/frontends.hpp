@@ -662,6 +662,8 @@ private:
   bool nameToken() const override;
   void pagination(SelectStatement &) override;
   void tableRevision(TableSource &, bool) override;
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
 };
 class SpannerGoogleSqlParser final : public GoogleSqlParser {
 public:

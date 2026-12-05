@@ -55,7 +55,34 @@ void SparkSqlParser::queryTail(SelectStatement &query) {
 }
 
 bool GoogleSqlParser::nameToken() const {
-  return at("VALUE") || Parser::nameToken();
+  return at("VALUE") || at("OFFSET") || Parser::nameToken();
+}
+
+bool GoogleSqlParser::dialectRowSourceAhead() const {
+  return at("UNNEST") && at("(", 1);
+}
+
+TableSource GoogleSqlParser::dialectRowSource() {
+  const auto begin = take().range.begin;
+  expect("(");
+  if (at(")")) fail("GoogleSQL UNNEST requires one array expression");
+  auto unnest = std::make_shared<BasicGoogleSqlUnnest<NamePart>>();
+  unnest->expression = expression();
+  requireScalar(unnest->expression);
+  if (at(",")) fail("GoogleSQL UNNEST takes exactly one array expression");
+  expect(")");
+  TableSource source;
+  source.alias = alias(true);
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"WITH OFFSET"};
+  if (at("WITH") && at("OFFSET", 1)) {
+    take();
+    take();
+    unnest->withOffset = true;
+    unnest->offsetAlias = alias(true);
+  }
+  source.range = unnest->origin = {begin, previous().range.end};
+  source.googleSqlUnnest = std::move(unnest);
+  return source;
 }
 
 void GoogleSqlParser::pagination(SelectStatement &query) {

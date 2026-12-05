@@ -1,0 +1,127 @@
+# Explicit GoogleSQL value tables and zero-based offsets.
+catalog arrays <<SQL
+CREATE TABLE ArrayLog (
+  id INT64, nums ARRAY<INT64>, records ARRAY<STRUCT<entry_id INT64, label STRING>>
+);
+SQL
+case unnest-one-unnamed-element valid <<SQL
+SELECT * FROM UNNEST([1,2]);
+SQL
+case unnest-default-offset valid <<SQL
+SELECT n, offset FROM UNNEST([10,20]) AS n WITH OFFSET ORDER BY offset;
+SQL
+case unnest-aliased-offset valid <<SQL
+SELECT n, ix FROM UNNEST([10,20]) AS n WITH OFFSET AS ix ORDER BY ix DESC;
+SQL
+case unnest-implicit-alias-spelling valid <<SQL
+SELECT n, ix FROM UNNEST([10,20]) n WITH OFFSET ix;
+SQL
+case unnest-empty-typed-array valid <<SQL
+SELECT e, ix FROM UNNEST(ARRAY<DATE>[]) e WITH OFFSET ix;
+SQL
+case unnest-array-valued-parameter valid <<SQL
+SELECT e FROM UNNEST(@items) e;
+SQL
+case unnest-scalar-subquery-returning-array valid <<SQL
+SELECT e FROM UNNEST((SELECT [1,2])) e;
+SQL
+case unnest-array-subquery valid <<SQL
+SELECT e FROM UNNEST(ARRAY(SELECT 1)) e;
+SQL
+case unnest-null-element valid <<SQL
+SELECT e FROM UNNEST(ARRAY<INT64>[NULL,3]) e;
+SQL
+case unnest-null-array-cast valid <<SQL
+SELECT e FROM UNNEST(CAST(NULL AS ARRAY<INT64>)) e;
+SQL
+case unnest-scalar-rejected semantic-error InvalidQueryShape <<SQL
+SELECT e FROM UNNEST(42) e;
+SQL
+case unnest-untyped-null-rejected semantic-error InvalidQueryShape <<SQL
+SELECT e FROM UNNEST(NULL) e;
+SQL
+case unnest-too-many-arguments syntax-error ExpectedToken <<SQL
+SELECT * FROM UNNEST([1],[2]);
+SQL
+case unnest-empty-arguments syntax-error ExpectedToken <<SQL
+SELECT * FROM UNNEST();
+SQL
+case unnest-offset-name-duplicates-element-alias semantic-error DuplicateAlias <<SQL
+SELECT * FROM UNNEST([10,20]) x WITH OFFSET x;
+SQL
+case unnest-offset-case-insensitive-alias-conflict semantic-error DuplicateAlias <<SQL
+SELECT * FROM UNNEST([10,20]) x WITH OFFSET X;
+SQL
+case unnest-scalar-alias-has-no-fields semantic-error InvalidQueryShape <<SQL
+SELECT x.x FROM UNNEST([10,20]) x WITH OFFSET ix;
+SQL
+case unnest-scalar-cannot-expand-dot-star semantic-error InvalidQueryShape <<SQL
+SELECT x.* FROM UNNEST([10,20]) x WITH OFFSET ix;
+SQL
+case unnest-struct-fields-and-offset valid <<SQL
+SELECT rec.a, b, ix FROM UNNEST([STRUCT(1 AS a, 'x' AS b)]) rec WITH OFFSET ix;
+SQL
+case unnest-struct-fields-use-case-insensitive-scope valid <<SQL
+SELECT REC.A, B, IX FROM UNNEST([STRUCT(1 AS a, 'x' AS b)]) rec WITH OFFSET ix;
+SQL
+case unnest-struct-alias-is-whole-value valid <<SQL
+SELECT rec FROM UNNEST([STRUCT(1 AS a, 'x' AS b)]) rec WITH OFFSET ix;
+SQL
+case unnest-struct-value-name-precedes-its-own-field valid <<SQL
+SELECT a FROM UNNEST([STRUCT(1 AS a, 'x' AS b)]) AS a;
+SQL
+case unnest-struct-wildcard-excludes-offset valid <<SQL
+SELECT rec.* FROM UNNEST([STRUCT(1 AS a, 'x' AS b)]) rec WITH OFFSET ix;
+SQL
+case unnest-struct-offset-does-not-belong-to-element semantic-error UnknownColumn <<SQL
+SELECT rec.ix FROM UNNEST([STRUCT(1 AS a, 'x' AS b)]) rec WITH OFFSET ix;
+SQL
+case unnest-struct-field-must-exist semantic-error UnknownColumn <<SQL
+SELECT rec.missing FROM UNNEST([STRUCT(1 AS a, 'x' AS b)]) rec;
+SQL
+case unnest-duplicate-struct-fields-ambiguous semantic-error AmbiguousColumn <<SQL
+SELECT a FROM UNNEST([STRUCT(1 AS a, 'x' AS a)]) rec;
+SQL
+case unnest-catalog-array-and-join-condition valid catalog=arrays <<SQL
+SELECT l.id, elem, ix
+FROM ArrayLog l LEFT JOIN UNNEST(l.nums) elem WITH OFFSET ix ON elem > 0;
+SQL
+case unnest-catalog-array-element-struct valid catalog=arrays <<SQL
+SELECT l.id, rec.entry_id, rec.label, ix
+FROM ArrayLog l CROSS JOIN UNNEST(l.records) rec WITH OFFSET ix;
+SQL
+case unnest-cannot-use-catalog-scalar semantic-error InvalidQueryShape catalog=arrays <<SQL
+SELECT l.id, elem FROM ArrayLog l CROSS JOIN UNNEST(l.id) elem;
+SQL
+case unnest-correlated-cross-join valid <<SQL
+SELECT src.id, elem, ix
+FROM (SELECT [10,20] AS nums, 5 AS id) src
+CROSS JOIN UNNEST(src.nums) elem WITH OFFSET ix;
+SQL
+case unnest-correlated-comma-unqualified valid <<SQL
+SELECT src.id, elem
+FROM (SELECT [10,20] AS nums, 5 AS id) src, UNNEST(nums) elem;
+SQL
+case unnest-correlated-right-join-invalid semantic-error InvalidQueryShape <<SQL
+SELECT src.id, elem
+FROM (SELECT [10,20] AS nums, 5 AS id) src RIGHT JOIN UNNEST(src.nums) elem ON TRUE;
+SQL
+case unnest-noncorrelated-right-join-valid valid <<SQL
+SELECT src.id, elem FROM (SELECT 5 AS id) src RIGHT JOIN UNNEST([10,20]) elem ON TRUE;
+SQL
+case unnest-left-join-null-extension valid <<SQL
+SELECT src.id, elem, ix
+FROM (SELECT ARRAY<INT64>[] AS nums, 5 AS id) src
+LEFT JOIN UNNEST(src.nums) elem WITH OFFSET ix ON TRUE;
+SQL
+case unnest-cte-struct-elements valid <<SQL
+WITH DataSet AS (SELECT [STRUCT(1 AS a, 'x' AS b)] AS rows_array)
+SELECT r.a, r.b, idx FROM dataset d, UNNEST(d.rows_array) r WITH OFFSET idx;
+SQL
+case unnest-cte-struct-field-must-exist semantic-error UnknownColumn <<SQL
+WITH DataSet AS (SELECT [STRUCT(1 AS a, 'x' AS b)] AS rows_array)
+SELECT r.missing FROM dataset d, UNNEST(d.rows_array) r;
+SQL
+case unnest-correlated-right-join-nested-array-query-invalid semantic-error InvalidQueryShape <<SQL
+SELECT src.id, n FROM (SELECT 1 AS id) src RIGHT JOIN UNNEST(ARRAY(SELECT src.id)) n ON TRUE;
+SQL

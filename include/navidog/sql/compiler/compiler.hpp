@@ -916,6 +916,12 @@ struct TrinoUnnest {
   bool withOrdinality = false;
   SourceRange origin;
 };
+template<class Name> struct BasicGoogleSqlUnnest {
+  ExprId expression = 0;
+  bool withOffset = false, implicit = false;
+  std::optional<Name> offsetAlias;
+  SourceRange origin;
+};
 struct FirebirdProcedureSource {
   std::vector<ExprId> arguments;
   SourceRange origin;
@@ -984,6 +990,7 @@ struct TableSource {
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::optional<OracleRowSource> oracleRowSource = {};
   std::optional<TrinoUnnest> trinoUnnest = {};
+  std::shared_ptr<const BasicGoogleSqlUnnest<NamePart>> googleSqlUnnest = {};
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ClickHouseOrderFill {
@@ -5291,6 +5298,12 @@ struct ModelTrinoUnnest {
   std::vector<std::size_t> argumentTables;
   std::vector<std::string> postgresElementTypes; // Present only on a verified lowering to PostgreSQL.
 };
+struct ModelGoogleSqlUnnest {
+  BasicGoogleSqlUnnest<std::string> syntax;
+  std::vector<std::size_t> argumentTables;
+  std::optional<std::size_t> offsetColumn;
+  bool structElement = false;
+};
 struct ModelTable {
   std::vector<std::string> name;
   bool xuguSubpartition = false;
@@ -5341,6 +5354,7 @@ struct ModelTable {
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::shared_ptr<const ModelOracleRowSource> oracleRowSource = {};
   std::shared_ptr<const ModelTrinoUnnest> trinoUnnest = {};
+  std::shared_ptr<const ModelGoogleSqlUnnest> googleSqlUnnest = {};
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ScopeSymbol {

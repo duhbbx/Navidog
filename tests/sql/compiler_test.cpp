@@ -207,6 +207,40 @@ void warehouseSqlFrontends() {
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[0].expression).sqlType).nullability == Nullability::Nullable);
   CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[1].expression).sqlType).nullability == Nullability::NotNull);
 }
+void googleSqlValueSources() {
+  LanguageOptions options;
+  options.extension = SqlExtension::BigQuery;
+  const auto sql = "SELECT elem, elem.a, idx FROM (SELECT 1 AS id) src "
+                   "LEFT JOIN UNNEST([STRUCT(2 AS a, 'x' AS b)]) elem WITH OFFSET AS idx ON src.id < 0;";
+  const auto parsed = compile(Dialect::GoogleSql, sql, options);
+  success(*parsed);
+  const auto &query = parsed->model.at(parsed->model.roots.front() - 1);
+  const auto &table = query.tables.back();
+  CHECK(table.googleSqlUnnest && table.definition);
+  const auto &unnest = *table.googleSqlUnnest;
+  CHECK(!unnest.syntax.implicit && unnest.syntax.withOffset && unnest.syntax.offsetAlias == "idx");
+  CHECK(unnest.argumentTables == std::vector<std::size_t>{0} && unnest.offsetColumn == 2);
+  CHECK(table.definition->columns.size() == 3 && table.definition->columns[1].name == "b");
+  CHECK(parsed->source.slice(unnest.syntax.origin) == "UNNEST([STRUCT(2 AS a, 'x' AS b)]) elem WITH OFFSET AS idx");
+  const auto &record = projection(*parsed);
+  CHECK(record.rowBinding && record.rowBinding->table == 1);
+  const auto &types = parsed->model.types;
+  const auto &row = types.get(record.sqlType);
+  CHECK(row.structured && (row.structured->names == std::vector<std::string>{"a", "b"}));
+  CHECK(row.nullability == Nullability::Nullable);
+  const auto &field = projection(*parsed, 1);
+  CHECK(field.binding && field.binding->column == 0 && types.get(field.sqlType).bits == 64);
+  const auto &offset = projection(*parsed, 2);
+  CHECK(offset.binding && offset.binding->column == 2);
+  CHECK(types.get(offset.sqlType).family == TypeFamily::Integer && types.get(offset.sqlType).bits == 64);
+  CHECK(types.get(offset.sqlType).nullability == Nullability::Nullable);
+  CHECK(dumpAST(*parsed).find("\"googleSqlUnnest\":") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"offsetAlias\":\"idx\"") != std::string::npos);
+
+  const auto indexed = compile(Dialect::GoogleSql, "SELECT offset FROM UNNEST([0xA,0xE]) e WITH OFFSET;", options);
+  success(*indexed);
+  CHECK(indexed->model.types.get(projection(*indexed).sqlType).nullability == Nullability::NotNull);
+}
 void cloudSqlFrontends() {
   const auto redshift = parseDialectProfile("redshift");
   const auto spanner = parseDialectProfile("spanner-postgresql");
@@ -10812,6 +10846,7 @@ int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
       {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
+      {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},
       {"Kylin, SAP HANA and Phoenix preserve pagination, mutations and storage in IR", enterpriseSqlFrontends},
