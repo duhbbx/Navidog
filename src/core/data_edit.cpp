@@ -11,7 +11,7 @@ bool mysqlEditing(K kind){return kind==K::MySQL || kind==K::MariaDB;}
 bool isNull(const QVariant& v){return !v.isValid() || v.isNull();}
 QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
-    if (k == K::SQLServer)
+    if (k == K::SQLServer || k == K::Firebird)
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -48,6 +48,28 @@ QString sqlServerEditRestriction(Database& db, const QString& table, const Cance
     return {};
 }
 
+QString firebirdEditRestriction(Database& db, const QString& name, const Cancellation& cancel) {
+    const auto result = check(db, "SELECT COALESCE(RDB$RELATION_TYPE,0), COALESCE(RDB$SYSTEM_FLAG,0) "
+        "FROM RDB$RELATIONS WHERE RDB$RELATION_NAME=?", {name}, cancel);
+    if (result.rows.size() != 1)
+        return "未能确认 Firebird 表的存储类型";
+    if (result.rows[0].value(0).toInt() != 0 || result.rows[0].value(1).toInt() != 0)
+        return "仅普通持久表支持事务编辑";
+    return {};
+}
+
+void finishEditTransaction(Database& db, K kind, TransactionAction action, const Cancellation& cancel) {
+    if (kind == K::Firebird) {
+        const auto result = db.transaction(action, cancel);
+        if (result.cancelled)
+            fail("操作已停止");
+        if (!result.error.isEmpty())
+            fail(result.error);
+    } else {
+        check(db, action == TransactionAction::Commit ? "COMMIT" : "ROLLBACK", {}, cancel);
+    }
+}
+
 QString sqlServerPageSql(const QStringList& columns, const QString& from, const QStringList& order,
                          int offset, int fetch) {
     const auto fields = columns.join(", ");
@@ -72,7 +94,7 @@ QString sqlServerPageSql(const QStringList& columns, const QString& from, const 
 }
 bool supportsDataEditing(DatabaseKind kind) {
     return kind == K::SQLite || kind == K::DuckDb || usesNativePostgres(kind) ||
-        mysqlEditing(kind) || kind == K::Oracle || kind == K::SQLServer;
+        mysqlEditing(kind) || kind == K::Oracle || kind == K::SQLServer || kind == K::Firebird;
 }
 QVector<int> primaryKeyColumns(const TableDefinition& d){QVector<int> out;for(int i=0;i<d.columns.size();++i)if(d.columns[i].primaryKey)out<<i;std::stable_sort(out.begin(),out.end(),[&](int a,int b){return d.columns[a].primaryKey<d.columns[b].primaryKey;});return out;}
 QVector<int> dataPageCursorColumns(const TableDefinition &schema, const DataPageRequest &request) {
@@ -156,6 +178,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     restriction = "该表引擎不支持本工作台的事务编辑（仅支持 InnoDB）";
             } else if (k == K::SQLServer && node.kind == "table") {
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
+            } else if (k == K::Firebird && node.kind == "table") {
+                restriction = firebirdEditRestriction(*db, node.object, cancel);
             }
             cached.schema = std::move(definition);
             cached.requestedNode = node;
@@ -185,7 +209,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 if (k == K::SQLServer)
                     text.replace("[", "![");
                 const QString type = mysqlEditing(k) ? "CHAR" : k == K::Oracle ? "VARCHAR2(4000)"
-                    : k == K::SQLServer ? "NVARCHAR(MAX)" : "TEXT";
+                    : k == K::SQLServer ? "NVARCHAR(MAX)" : k == K::Firebird ? "VARCHAR(8191)" : "TEXT";
                 predicates << "CAST(" + col + " AS " + type + ") LIKE " +
                     bind(args, "%" + text + "%", k) + " ESCAPE '!'";
                 break;
@@ -252,6 +276,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if (k == K::SQLServer) {
             sql = sqlServerPageSql(columns, from, order, out.keyset ? 0 : request.offset,
                                    request.pageSize + 1);
+        } else if (k == K::Firebird) {
+            const auto offset = out.keyset ? 0 : request.offset;
+            sql += QString(" ROWS %1 TO %2").arg(offset + 1).arg(offset + request.pageSize + 1);
         } else if(k==K::Oracle){
             const auto offset=out.keyset?0:request.offset;auto upper=bind(args,offset+request.pageSize+1,k);
             if(offset){QString alias="__NAVIDOG_PAGE_ROW";while(columns.contains(quoteIdentifier(alias,k)))alias+="_";alias=quoteIdentifier(alias,k);sql="SELECT * FROM (SELECT q.*, ROWNUM "+alias+" FROM ("+sql+") q WHERE ROWNUM <= "+upper+") WHERE "+alias+" > "+bind(args,offset,k);oracleOffset=true;}
@@ -289,6 +316,16 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             check(*db, "BEGIN TRANSACTION", {}, cancel);
             transaction = true;
             check(*db, "CREATE TABLE #navidog_edit_rows (operation_no INT NOT NULL PRIMARY KEY)", {}, cancel);
+        } else if (p.driver == K::Firebird) {
+            const auto started = db->transaction(TransactionAction::Begin, cancel);
+            if (started.cancelled)
+                fail("操作已停止");
+            if (!started.error.isEmpty())
+                fail(started.error);
+            transaction = true;
+            const auto restriction = firebirdEditRestriction(*db, schema.node.object, cancel);
+            if (!restriction.isEmpty())
+                fail(restriction);
         } else {
             if(mysqlEditing(p.driver)){check(*db,"SET SESSION innodb_lock_wait_timeout=5",{},cancel);check(*db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED",{},cancel);}
             if(p.driver==K::Oracle){db->setAutoCommit(false);check(*db,"SET TRANSACTION ISOLATION LEVEL READ COMMITTED",{},cancel);transaction=true;check(*db,"LOCK TABLE "+table+" IN ROW EXCLUSIVE MODE NOWAIT",{},cancel);}
@@ -319,7 +356,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 QVector<QVariant> args;
                 auto where = keyWhere(schema,change.original,args,p.driver);
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
-                auto sql="SELECT "+cols.join(", ")+" FROM "+table+lock+" WHERE "+where+(p.driver==K::Oracle?" FOR UPDATE NOWAIT":navidog::usesNativePostgres(p.driver) || mysqlEditing(p.driver)?" FOR UPDATE":"");
+                const QString rowLock = p.driver == K::Oracle ? " FOR UPDATE NOWAIT"
+                    : p.driver == K::Firebird ? " WITH LOCK"
+                    : (usesNativePostgres(p.driver) || mysqlEditing(p.driver)) ? " FOR UPDATE" : "";
+                auto sql = "SELECT " + cols.join(", ") + " FROM " + table + lock + " WHERE " + where + rowLock;
                 QueryLimits limit;limit.maxRows=2;auto current=check(*db,sql,args,cancel,limit);
                 if(current.truncated || current.cellTruncated || current.rows.size()!=1)fail("记录已被删除或无法唯一定位；本批修改未提交");
                 if(current.rows[0].size()!=change.original.size())fail("原始行不完整");
@@ -372,10 +412,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (counted.rows.size() != 1 || counted.rows.first().value(0).toInt() != writes)
                 fail("SQL Server 未能确认每次写入恰好影响一行；本批修改已取消");
         }
-        committing=true;check(*db,"COMMIT",{},cancel);transaction=false;
+        committing=true;finishEditTransaction(*db,p.driver,TransactionAction::Commit,cancel);transaction=false;
     } catch(const std::exception& e) {
         out.error=QString::fromUtf8(e.what());out.cancelled=cancel->load();
-        if(transaction && db){try{check(*db,"ROLLBACK",{},cancellation());out.rolledBack=true;}catch(...){db.reset();if(!committing)out.rolledBack=true;}}
+        if(transaction && db){try{finishEditTransaction(*db,p.driver,TransactionAction::Rollback,cancellation());out.rolledBack=true;}catch(...){db.reset();if(!committing)out.rolledBack=true;}}
         out.commitUnknown=committing && !out.rolledBack;out.inserted=out.updated=out.deleted=0;
     }
     return out;

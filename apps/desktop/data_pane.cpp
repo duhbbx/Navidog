@@ -32,8 +32,8 @@ bool nullValue(const QVariant& v){return !v.isValid() || v.isNull();}
 bool sameValue(const QVariant& a,const QVariant& b){return nullValue(a)||nullValue(b)?nullValue(a)&&nullValue(b):a.userType()==b.userType() && a==b;}
 bool binary(const navidog::TableColumn& column) {
     const auto type = column.type.section('(', 0, 0).trimmed().toUpper();
-    return type.contains("BLOB") || type == "BYTEA" || type == "BINARY" ||
-        type == "VARBINARY" || type == "IMAGE";
+    const bool blob = type.contains("BLOB") && type != "BLOB SUB_TYPE 1" && type != "BLOB SUB_TYPE TEXT";
+    return blob || type == "BYTEA" || type == "BINARY" || type == "VARBINARY" || type == "IMAGE";
 }
 class CellDelegate final : public QStyledItemDelegate {
 public:

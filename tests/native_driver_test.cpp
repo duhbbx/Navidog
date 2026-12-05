@@ -3090,6 +3090,120 @@ private slots:
         QVERIFY(partial.cellTruncated);
 #endif
     }
+    void firebirdOwnedTableGridEditing() {
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT");
+        const auto database = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_DATABASE");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_EDIT_OWNED") != 1 ||
+            !port || database.isEmpty() || !availableDrivers().contains(DatabaseKind::Firebird))
+            QSKIP("需要独立、可写入的 Firebird 测试数据库");
+        ConnectionProfile p;
+        p.driver = DatabaseKind::Firebird;
+        p.host = "127.0.0.1";
+        p.port = port;
+        p.user = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_USER", "SYSDBA");
+        p.password = qEnvironmentVariable("NAVIDOG_TEST_FIREBIRD_PASSWORD");
+        p.database = database;
+        p.tls = false;
+        const auto token = cancellation();
+        auto db = connectDatabase(p);
+        const auto table = "NDG_GRID_" + QUuid::createUuid().toString(QUuid::Id128).left(10).toUpper();
+        const auto temporary = table + "_TMP";
+        const auto run = [&](const QString& sql) { return db->execute(sql, {}, token); };
+        bool createdTable = false, createdTemp = false;
+        const auto cleanup = qScopeGuard([&] {
+            try {
+                if (createdTemp) run("DROP TABLE " + temporary);
+                if (createdTable) run("DROP TABLE " + table);
+            } catch (...) {}
+        });
+        auto result = run("CREATE TABLE " + table + " (id INT PRIMARY KEY, note VARCHAR(80) UNIQUE, "
+            "payload BLOB SUB_TYPE 0, doc BLOB SUB_TYPE TEXT, derived COMPUTED BY (id+1))");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        createdTable = true;
+        result = db->executeBound("INSERT INTO " + table + " (id,note,payload,doc) VALUES (?,?,?,?)",
+            {1, QString("第一行"), QByteArray::fromHex("00FF0102"), QString("详细说明")}, {}, token);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        for (const auto& sql : QStringList{
+                 "INSERT INTO " + table + " (id,note) VALUES (2, 'second')",
+                 "INSERT INTO " + table + " (id,note) VALUES (3, NULL)",
+                 "CREATE GLOBAL TEMPORARY TABLE " + temporary + " (id INTEGER PRIMARY KEY) ON COMMIT PRESERVE ROWS"}) {
+            result = run(sql);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+        createdTemp = true;
+
+        DataPageRequest request;
+        request.node.kind = "table";
+        request.node.database = database;
+        request.node.name = request.node.object = table;
+        request.pageSize = 2;
+        DataPageReader reader;
+        const auto first = reader.read(p, request, token);
+        QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
+        QVERIFY(first.editable);
+        QVERIFY(first.hasMore);
+        QCOMPARE(first.result.rows[0][2].toByteArray(), QByteArray::fromHex("00FF0102"));
+        QCOMPARE(first.result.rows[0][3].toString(), QString("详细说明"));
+        QVERIFY(!first.schema.columns[4].protectedReason.isEmpty());
+        request.offset = 2;
+        request.afterKey = {first.result.rows[1][0]};
+        const auto second = reader.read(p, request, token);
+        QVERIFY2(second.error.isEmpty(), qPrintable(second.error));
+        QVERIFY(second.keyset);
+        QCOMPARE(second.result.rows.size(), 1);
+        QCOMPARE(second.result.rows[0][0].toInt(), 3);
+        request.afterKey.clear();
+        const auto offsetPage = reader.read(p, request, token);
+        QVERIFY2(offsetPage.error.isEmpty(), qPrintable(offsetPage.error));
+        QCOMPARE(offsetPage.result.rows, second.result.rows);
+
+        request.offset = 0;
+        request.filterColumn = 3;
+        request.filter = DataFilter::Contains;
+        request.filterValue = "说明";
+        const auto filtered = reader.read(p, request, token);
+        QVERIFY2(filtered.error.isEmpty(), qPrintable(filtered.error));
+        QCOMPARE(filtered.result.rows, QVector<QVector<QVariant>>{first.result.rows[0]});
+        request.filter = DataFilter::None;
+        DataRowChange edit, remove, insert;
+        edit.state = DataRowState::Modified;
+        edit.original = edit.values = first.result.rows[0];
+        edit.values[2] = QByteArray(20000, '\x4A');
+        edit.values[3] = QString("更新中文字段");
+        edit.touched = {2, 3};
+        remove.state = DataRowState::Deleted;
+        remove.original = remove.values = first.result.rows[1];
+        insert.state = DataRowState::Inserted;
+        insert.values = {4, QString("new"), {}, {}, {}};
+        insert.touched = {0, 1};
+        const auto committed = commitDataChanges(p, first.schema, {edit, remove, insert}, token);
+        QVERIFY2(committed.error.isEmpty(), qPrintable(committed.error));
+        QCOMPARE(committed.inserted, 1);
+        QCOMPARE(committed.updated, 1);
+        QCOMPARE(committed.deleted, 1);
+        result = run("SELECT id,note,payload,doc FROM " + table + " ORDER BY id");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.rows.size(), 3);
+        QCOMPARE(result.rows[0][2].toByteArray(), QByteArray(20000, '\x4A'));
+        QCOMPARE(result.rows[0][3].toString(), QString("更新中文字段"));
+        QCOMPARE(result.rows[1][0].toInt(), 3);
+        QCOMPARE(result.rows[2][0].toInt(), 4);
+        const auto stale = commitDataChanges(p, first.schema, {edit}, token);
+        QVERIFY(stale.rolledBack);
+        QVERIFY2(stale.error.contains("其他会话"), qPrintable(stale.error));
+
+        insert.values[0] = 5;
+        const auto rolledBack = commitDataChanges(p, first.schema, {insert}, token);
+        QVERIFY(rolledBack.rolledBack);
+        QVERIFY(!rolledBack.error.isEmpty());
+        QCOMPARE(run("SELECT COUNT(*) FROM " + table).rows.value(0).value(0).toInt(), 3);
+        request.node.name = request.node.object = temporary;
+        const auto readOnly = reader.read(p, request, token);
+        QVERIFY2(readOnly.error.isEmpty(), qPrintable(readOnly.error));
+        QVERIFY(!readOnly.editable);
+        QVERIFY(readOnly.readOnlyReason.contains("持久表"));
+    }
+
     void firebirdRemoteCatalogAndTransactions() {
         bool set = false;
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_FIREBIRD_PORT", &set);

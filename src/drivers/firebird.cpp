@@ -276,6 +276,31 @@ class FirebirdDatabase final : public Database {
         if (text.size() > limit) return omitted();
         return QString::fromUtf8(text);
     }
+    ISC_QUAD binaryParameter(const QByteArray& bytes, const Cancellation& cancel) {
+        constexpr qsizetype segmentSize = 16384;
+        constexpr qsizetype maxBytes = 1024 * 1024;
+        if (bytes.size() > maxBytes)
+            native::fail("Firebird 二进制参数超过 1 MiB");
+        ISC_STATUS_ARRAY status{};
+        isc_blob_handle handle = 0;
+        ISC_QUAD id{};
+        check(isc_create_blob2(status, &database_, &transaction_, &handle, &id, 0, nullptr), status);
+        const auto abort = qScopeGuard([&] {
+            if (handle) {
+                ISC_STATUS_ARRAY ignored{};
+                isc_cancel_blob(ignored, &handle);
+            }
+        });
+        for (qsizetype offset = 0; offset < bytes.size(); offset += segmentSize) {
+            if (cancel->load())
+                native::fail("操作已停止");
+            const auto length = static_cast<unsigned short>(qMin(segmentSize, bytes.size() - offset));
+            check(isc_put_segment(status, &handle, length, bytes.constData() + offset), status);
+        }
+        check(isc_close_blob(status, &handle), status);
+        return id;
+    }
+
     QVariant blob(const ISC_QUAD &id, bool text, int limit, QueryResult &out, const Cancellation &cancel) {
         ISC_STATUS_ARRAY status{};
         isc_blob_handle handle = 0;
@@ -432,16 +457,26 @@ public:
                 std::vector<Field> bound(parameters.size()), fields(output->sqld);
                 for (int i = 0; i < input->sqld; ++i) {
                     const auto &value = parameters[i];
-                    if (value.userType() == QMetaType::QByteArray) native::fail("Firebird 暂不支持绑定二进制参数");
+                    auto &field = bound[i];
+                    auto &v = input->sqlvar[i];
+                    field.indicator = !value.isValid() || value.isNull() ? -1 : 0;
+                    if (value.userType() == QMetaType::QByteArray) {
+                        if ((v.sqltype & ~1) != SQL_BLOB || v.sqlsubtype != 0)
+                            native::fail("Firebird 二进制参数需要 BLOB SUB_TYPE 0 字段");
+                        const auto id = field.indicator == -1 ? ISC_QUAD{} : binaryParameter(value.toByteArray(), cancel);
+                        field.bytes = QByteArray(reinterpret_cast<const char*>(&id), sizeof(id));
+                        v.sqltype = SQL_BLOB | 1;
+                        v.sqllen = sizeof(id);
+                        v.sqldata = field.bytes.data();
+                        v.sqlind = &field.indicator;
+                        continue;
+                    }
                     const auto bytes = value.toString().toUtf8();
                     if (bytes.size() > 32765) native::fail("Firebird 文本参数超过 32765 字节");
-                    auto &field = bound[i];
                     const auto length = short(bytes.size());
                     field.bytes.resize(sizeof(length));
                     std::memcpy(field.bytes.data(), &length, sizeof(length));
                     field.bytes.append(bytes);
-                    field.indicator = !value.isValid() || value.isNull() ? -1 : 0;
-                    auto &v = input->sqlvar[i];
                     v.sqltype = SQL_VARYING | 1;
                     v.sqllen = length;
                     v.sqldata = field.bytes.data();
