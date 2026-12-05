@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **9,545 条用例全部通过**，本批新增 52 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **9,597 条用例全部通过**，本批新增 52 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -15,7 +15,7 @@
 | 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，关联数组可从集合、静态和动态 SQL、显式游标与 REF CURSOR 构造。PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，MariaDB 复合触发器、多事件触发和更新列过滤，SQL Server `EXEC … WITH RESULT SETS`、`sp_executesql`、表类型目录、表值参数、内联索引、内存优化表类型和动态分支、循环与异常处理的结果描述已接入。 | 后续补 MySQL 外层排序与嵌套 WITH 的版本化绑定、Oracle 复杂锚定类型，以及 T-SQL 运行时调用和影响结果描述的会话状态。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的方言前端 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
-| 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。GoogleSQL 字面量、显式数组、结构体元素类型及有符号 INT64 边界已对照两个模拟器。 | GoogleSQL 已覆盖显式和同一 FROM 作用域内的隐式 `UNNEST WITH OFFSET` 以及 `IN UNNEST`。继续补值表投影及结构体路径。Spanner 已覆盖表级主键、交错表和行删除策略，继续补列选项、索引和依赖的目录校验。Spark 家族补命名窗口、`LATERAL VIEW`、分区写入、数据源 DDL 及目录验收。 |
+| 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。GoogleSQL 字面量、显式数组、结构体元素类型及有符号 INT64 边界已对照两个模拟器。 | GoogleSQL 已覆盖显式和同一 FROM 作用域内的隐式 `UNNEST WITH OFFSET` 以及 `IN UNNEST`。值表投影已覆盖 `AS STRUCT` 与 `AS VALUE`，继续补多层结构体字段路径及集合修饰。Spanner 已覆盖表级主键、交错表和行删除策略，继续补列选项、索引和依赖的目录校验。Spark 家族补命名窗口、`LATERAL VIEW`、分区写入、数据源 DDL 及目录验收。 |
 | 7 | Spanner PostgreSQL、Redshift、Snowflake | 三个本地前端已接入。Spanner PostgreSQL 支持交错表、交错索引、TTL、主键和 UPSERT 检查。Redshift 支持表分布和排序键以及窗口过滤。Snowflake 支持标识符大小写、半结构化路径和窗口过滤。 | Spanner PostgreSQL 补提交时间戳、从服务器目录读取 TTL、生成列依赖及系统函数。Redshift 补列级编码和布局、SUPER 路径及大小写会话设置。Snowflake 补 `FLATTEN`、`VARIANT` 内置函数目录、Time Travel、Stage 和脚本语言。 |
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
@@ -133,7 +133,7 @@
 | Spark SQL | 13 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT` |
 | Hive | 6 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断 |
 | Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
-| BigQuery | 211 | 带引号的表路径和目录绑定、字符串与 BYTES、参数模式、显式数组与结构体类型、`UNNEST WITH OFFSET`、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
+| BigQuery | 251 | 带引号的表路径和目录绑定、字符串与 BYTES、参数模式、显式数组与结构体类型、`UNNEST WITH OFFSET`、值表投影、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
 | Firebolt | 41 | 标识符及参数、Fact／Dimension、主索引、分区表达式、存储选项、CTAS 前缀别名、CLONE、主索引维护 |
 | Firebolt Core | 43 | 运行环境特性、主索引、表与列压缩、CTAS 输出列、外键与咨询性唯一约束的目录绑定 |
 | Azure Synapse 专用 SQL 池 | 58 | Hash、Round Robin、Replicate、行存与列存索引、分区常量、CTAS 列绑定和 MAXDOP、非强制主键与唯一键、临时表、数据库兼容级别和 RENAME OBJECT |
@@ -152,7 +152,7 @@
 | MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
 | Hologres | 41 | PostgreSQL 名称和参数、建表属性与版本、分布键和主键约束、存储模式、属性列和原始值、ALTER 目录校验 |
 | SingleStore | 34 | 行存和引用表、分片和排序键、列组、时序列与自动统计选项、列绑定和唯一键覆盖 |
-| Spanner GoogleSQL | 137 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定及 `QUALIFY` 方言边界 |
+| Spanner GoogleSQL | 149 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、值表投影、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定及 `QUALIFY` 方言边界 |
 | Spanner PostgreSQL | 68 | PostgreSQL 参数与名称解析、UPSERT、交错表与交错索引、索引过滤谓词、TTL 时长求值及脚本内策略生命周期 |
 | Redshift | 16 | `QUALIFY` 别名、`TOP` 与分页、默认引号大小写行为、`DISTSTYLE`／`DISTKEY`／`SORTKEY`、`BACKUP` 和 `ENCODE AUTO` |
 | Snowflake | 19 | 大小写及引号、美元引号字符串、半结构化路径与类型、数值和时间戳类型检查、`TOP`／`FETCH`、窗口与名称绑定 |
@@ -496,3 +496,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · BigQuery 与 Spanner GoogleSQL 新增 48 条显式 UNNEST 用例。IR 保留数组表达式、元素别名、WITH OFFSET、关联作用域和源码范围。支持结构体字段、整行值、零起点偏移列、左连接补空与基于目录的参数类型检查。禁止 RIGHT／FULL JOIN 的左侧关联，包括藏在子查询中的关联。用两个模拟器对照了输入类型、行集形态、别名和关联边界。无法从语法和目录提前确定形状的数组暂保留待解析类型。 [BigQuery UNNEST](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unnest_operator) [Spanner UNNEST](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/query-syntax#unnest_operator)
 
 - 2026-12-06 · BigQuery 与 Spanner GoogleSQL 新增 52 条隐式数组行源及 IN UNNEST 用例。隐式行源解析同一 FROM 作用域的已声明别名，保留数组路径、关联与偏移信息。IN UNNEST 按数组元素类型检查左操作数，覆盖空数组、带类型的 NULL、结构体比较和不允许的类型缩窄。两个模拟器对照了作用域、空值与类型规则，Qt 核心通过截至显式 UNNEST 检查点的构建与回归。跨子查询作用域的隐式数组路径及多层结构体字段路径仍待覆盖。 [BigQuery UNNEST](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unnest_operator) [Spanner UNNEST](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/query-syntax#unnest_operator)
+
+- 2026-12-06 · BigQuery 与 Spanner GoogleSQL 新增 52 条值表投影用例。SELECT AS STRUCT 与 SELECT AS VALUE 在 AST 和 IR 中保留投影策略、字段绑定、行类型和源码范围。支持星号展开、整行别名、数组与标量子查询，检查单列约束及集合操作的类型兼容。两个模拟器对照了典型行结构和错误边界。另为 UNNEST 保留关系层的原始 JOIN ON 条件。 [BigQuery 值表](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#value_tables) [Spanner SELECT](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/query-syntax)

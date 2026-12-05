@@ -662,6 +662,7 @@ private:
   bool nameToken() const override;
   void pagination(SelectStatement &) override;
   void tableRevision(TableSource &, bool) override;
+  void selectPrefix(SelectStatement &) override;
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
   void implicitRowSource(TableSource &, const std::unordered_set<std::string> &) override;

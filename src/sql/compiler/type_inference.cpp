@@ -569,6 +569,7 @@ class Inference {
   std::unordered_map<std::uint32_t, OracleIteratorTypeSource> oracleIteratorTypes;
   std::map<std::pair<QueryId, std::size_t>, SqlType> valuesTypes;
   std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> trinoUnnestTypes;
+  std::map<QueryId, SqlType> googleSqlValueTypes;
   std::map<std::tuple<QueryId,std::size_t,std::size_t>,SqlType> unpivotTypes;
   std::map<std::pair<QueryId,ExprId>, SqlType> arrayCastTypes;
   std::map<std::pair<QueryId,ExprId>,std::vector<std::size_t>> arrayShapes;
@@ -1290,6 +1291,85 @@ class Inference {
     return trinoUnnestTypes.emplace(key, std::move(columns)).first->second;
   }
 
+  std::optional<SqlType> mergeGoogleSqlValues(const ModelStatement &q, SqlType left, const SqlType &right,
+                                               std::size_t depth) {
+    tick(depth);
+    const auto nullability = combined({left, right});
+    if (left.family == TypeFamily::Null ||
+        (left.family == TypeFamily::Unknown && !left.structured && left.opaqueName.empty()))
+      left = right;
+    else if (right.family != TypeFamily::Null &&
+             (right.family != TypeFamily::Unknown || right.structured || !right.opaqueName.empty())) {
+      if (left.arrayDimensions == right.arrayDimensions && left.structured && right.structured &&
+          left.structured->fields.size() == right.structured->fields.size()) {
+        auto unionRow = std::make_shared<StructuredSqlType>(*left.structured);
+        for (std::size_t i = 0; i < unionRow->fields.size(); ++i) {
+          auto field = mergeGoogleSqlValues(q, unionRow->fields[i], right.structured->fields[i], depth + 1);
+          if (!field) return {};
+          unionRow->fields[i] = std::move(*field);
+        }
+        left.structured = std::move(unionRow);
+      } else if (googleSqlCoercible(q, 0, left, right, depth + 1)) {
+        left = right;
+      } else if (!googleSqlCoercible(q, 0, right, left, depth + 1)) {
+        return {};
+      }
+    }
+    left.nullability = nullability;
+    return left;
+  }
+
+  const SqlType &googleSqlValueType(const ModelStatement &q, std::size_t depth) {
+    tick(depth);
+    auto [cached, fresh] = googleSqlValueTypes.try_emplace(q.id);
+    if (!fresh) return cached->second;
+    if (q.setOperation) {
+      const auto &set = *q.setOperation;
+      const auto left = googleSqlValueType(c.model.queries.at(set.left - 1), depth + 1);
+      const auto &right = googleSqlValueType(c.model.queries.at(set.right - 1), depth + 1);
+      if (auto combined = mergeGoogleSqlValues(q, left, right, depth + 1))
+        cached->second = std::move(*combined);
+      else
+        c.report(DiagnosticCode::InvalidQueryShape, set.origin, "GoogleSQL value-table set operands have incompatible types");
+      return cached->second;
+    }
+    const auto &value = *q.googleSqlValueTable;
+    if (!value.arityKnown) return cached->second;
+    const auto fieldType = [&](const ModelGoogleSqlValueTable::Field &field) {
+      if (field.expression) return expression(q.id, field.expression, depth + 1);
+      if (field.bindings.size() == 1) return binding(field.bindings.front(), depth + 1);
+      std::vector<SqlType> types;
+      for (const auto &reference : field.bindings)
+        types.push_back(binding(reference, depth + 1));
+      return commonResult(types);
+    };
+    if (value.syntax.mode == GoogleSqlSelectAs::Value) {
+      if (value.fields.size() == 1) cached->second = fieldType(value.fields.front());
+      return cached->second;
+    }
+    auto row = std::make_shared<StructuredSqlType>();
+    row->kind = StructuredTypeKind::Row;
+    for (const auto &field : value.fields) {
+      tick(depth);
+      row->names.push_back(field.name);
+      row->fields.push_back(fieldType(field));
+    }
+    cached->second.structured = std::move(row);
+    cached->second.nullability = Nullability::NotNull;
+    return cached->second;
+  }
+
+  SqlType googleSqlValueColumn(const ModelStatement &q, std::size_t column, std::size_t depth) {
+    const auto &value = googleSqlValueType(q, depth + 1);
+    if (value.structured && !value.arrayDimensions) {
+      if (column >= value.structured->fields.size()) return {};
+      auto field = value.structured->fields[column];
+      if (value.nullability == Nullability::Nullable) field.nullability = Nullability::Nullable;
+      return field;
+    }
+    return column == 0 ? value : SqlType{};
+  }
+
   SqlType googleSqlUnnestElement(const ModelStatement &q, const ModelGoogleSqlUnnest &source, std::size_t depth) {
     auto input = expression(q.id, source.syntax.expression, depth + 1);
     if (input.arrayDimensions != 1) return {};
@@ -1365,6 +1445,8 @@ class Inference {
         type=commonResult(cells);
         valuesTypes.emplace(key,type);
       }
+    } else if(q.setOperation && binding.table==0 && q.googleSqlValueTable) {
+      type = googleSqlValueColumn(q, binding.column, depth);
     } else if(q.setOperation && binding.table==0) {
       type=projected(q.setOperation->left,binding.column,depth);
       if (!q.setOperation->recursive) {
@@ -1398,6 +1480,8 @@ class Inference {
     } else if (table.ordinalityColumn && binding.column==1 && table.definition &&
                table.definition->columns.size()==2 && table.definition->columns.back().sqlType) {
       type=*table.definition->columns.back().sqlType;
+    } else if (table.query && c.model.queries.at(table.query - 1).googleSqlValueTable) {
+      type = googleSqlValueColumn(c.model.queries.at(table.query - 1), binding.column, depth);
     } else if(table.query)type=projected(table.query,binding.column,depth);
     if(type.family==TypeFamily::Unknown && table.definition && binding.column<table.definition->columns.size()) {
       const auto &column=table.definition->columns[binding.column];
@@ -2064,8 +2148,12 @@ class Inference {
     else if(e.rowBinding) {
       const auto &row = *e.rowBinding;
       const auto &owner = c.model.queries.at(row.scope - 1);
-      if (const auto &unnest = owner.tables.at(row.table).googleSqlUnnest) {
+      const auto &table = owner.tables.at(row.table);
+      if (const auto &unnest = table.googleSqlUnnest) {
         type = googleSqlUnnestElement(owner, *unnest, depth);
+      } else if (table.query && c.model.queries.at(table.query - 1).googleSqlValueTable) {
+        type = googleSqlValueType(c.model.queries.at(table.query - 1), depth + 1);
+        if (nullableTables.at(row.scope - 1).at(row.table)) type.nullability = Nullability::Nullable;
       } else {
         type = {};
         type.opaqueName = owner.target ? owner.target->name : std::vector<std::string>{"record"};
@@ -2551,7 +2639,12 @@ class Inference {
     case ExprKind::PostgresJsonPredicate:
       type = categoryType(ValueType::Boolean, child(0).nullability);
       break;
-    case ExprKind::Subquery:type=projected(e.query,0,depth+1);type.nullability=Nullability::Nullable;break;
+    case ExprKind::Subquery:
+      type = e.query && c.model.queries.at(e.query - 1).googleSqlValueTable
+          ? googleSqlValueType(c.model.queries.at(e.query - 1), depth + 1)
+          : projected(e.query, 0, depth + 1);
+      type.nullability = Nullability::Nullable;
+      break;
     case ExprKind::Unary:
       if(e.value=="IS NULL" || e.value=="IS NOT NULL")type=categoryType(ValueType::Boolean,Nullability::NotNull);
       else {type=e.value=="NOT"?categoryType(ValueType::Boolean):child(0);type.nullability=combined(operands);}
@@ -2894,7 +2987,9 @@ class Inference {
       break;
     case ExprKind::ArrayConstructor:
       if (e.query) {
-        type=commonResult({projected(e.query,0,depth+1)});
+        const auto &nested = c.model.queries.at(e.query - 1);
+        type = nested.googleSqlValueTable ? googleSqlValueType(nested, depth + 1) :
+            commonResult({projected(e.query, 0, depth + 1)});
         if (c.dialect == Dialect::GoogleSql && type.arrayDimensions) {
           c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY subqueries cannot produce nested arrays");
           type = {};
@@ -4405,6 +4500,7 @@ public:
       // occurrence inside RETURNING, a CTE or a scalar subquery.
       valuesTypes.clear();
       trinoUnnestTypes.clear();
+      googleSqlValueTypes.clear();
       arrayShapes.clear();
       for (auto &queryStates : states) std::fill(queryStates.begin(), queryStates.end(), 0);
       inferExpressions();
@@ -4425,7 +4521,12 @@ public:
       }
     }
     if (c.dialect == Dialect::GoogleSql)
-      for (auto &q : c.model.queries)
+      for (auto &q : c.model.queries) {
+        if (q.googleSqlValueTable) {
+          auto output = std::make_shared<ModelGoogleSqlValueTable>(*q.googleSqlValueTable);
+          output->rowType = intern(googleSqlValueType(q, 0));
+          q.googleSqlValueTable = std::move(output);
+        }
         for (std::size_t index = 0; index < q.tables.size(); ++index) {
           auto &table = q.tables[index];
           if (!table.googleSqlUnnest) continue;
@@ -4448,6 +4549,7 @@ public:
           }
           table.definition = std::make_shared<const TableDefinition>(std::move(definition));
         }
+      }
     if (c.dialect == Dialect::Trino)
       for (auto &q : c.model.queries)
         for (std::size_t index = 0; index < q.tables.size(); ++index) {

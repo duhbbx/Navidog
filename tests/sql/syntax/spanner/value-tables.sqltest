@@ -1,0 +1,37 @@
+# GoogleSQL value tables can be consumed by arrays on the Spanner emulator.
+case spanner-as-struct-array valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT 1 AS id, 'x' AS label) AS recs;
+SQL
+case spanner-as-struct-wildcard valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT * FROM (SELECT 1 AS id, 'x' AS label)) AS recs;
+SQL
+case spanner-as-struct-qualified-and-offset valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT r.*, ix FROM UNNEST([STRUCT(1 AS a,'x' AS b)]) r WITH OFFSET ix) AS recs;
+SQL
+case spanner-as-struct-set-keeps-value-shape valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT 1 AS id UNION ALL SELECT AS STRUCT 2 AS diff) AS recs;
+SQL
+case spanner-as-value-scalar-array valid <<SQL
+SELECT ARRAY(SELECT AS VALUE 1 UNION ALL SELECT AS VALUE 2) AS nums;
+SQL
+case spanner-as-value-scalar-derived-alias valid <<SQL
+SELECT src FROM (SELECT AS VALUE 1 AS n) src;
+SQL
+case spanner-as-struct-derived-source valid <<SQL
+SELECT a.id, a.label FROM (SELECT AS STRUCT 1 AS id, 'x' AS label) a;
+SQL
+case spanner-as-value-derived-record valid <<SQL
+SELECT a.id, a.label FROM (SELECT AS VALUE STRUCT(1 AS id, 'x' AS label) AS item) a;
+SQL
+case spanner-as-value-unexpected-second-field semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY(SELECT AS VALUE 1 AS id, 2 AS count_value);
+SQL
+case spanner-as-value-rejects-missing-struct-field semantic-error UnknownColumn <<SQL
+SELECT a.missing FROM (SELECT AS VALUE STRUCT(1 AS id, 'x' AS label)) a;
+SQL
+case spanner-as-struct-distinct-requires-from semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY(SELECT DISTINCT AS STRUCT 1 AS id);
+SQL
+case spanner-as-struct-set-ordinary-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT AS STRUCT 1 AS id UNION ALL SELECT 2 AS id;
+SQL

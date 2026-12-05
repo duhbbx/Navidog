@@ -1697,7 +1697,17 @@ public:
                    "recursive CTE seed output needs a known shape and named columns");
       }
       m.setOperation = set;
-      if (definition.arityKnown && right.arityKnown &&
+      const auto &seed = c.model.queries.at(set.left - 1);
+      if (seed.googleSqlValueTable && member.googleSqlValueTable) {
+        auto valueTable = std::make_shared<ModelGoogleSqlValueTable>();
+        valueTable->syntax = seed.googleSqlValueTable->syntax;
+        valueTable->arityKnown = seed.googleSqlValueTable->arityKnown && member.googleSqlValueTable->arityKnown;
+        m.googleSqlValueTable = std::move(valueTable);
+      } else if (seed.googleSqlValueTable || member.googleSqlValueTable) {
+        c.report(DiagnosticCode::InvalidQueryShape, set.origin,
+                 "GoogleSQL set operands must agree on whether they produce value tables");
+      }
+      if (!m.googleSqlValueTable && definition.arityKnown && right.arityKnown &&
           definition.columns.size() != right.columns.size())
         c.report(DiagnosticCode::InvalidQueryShape, set.origin,
                  "set operands must return the same number of columns");
@@ -3605,6 +3615,10 @@ public:
                            s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || s.trinoExplain ||
                            createAs || prepared || (c.dialect == Dialect::Trino && m.prepared), oracleSequenceSource);
       }
+      if (c.dialect == Dialect::GoogleSql && m.kind == StatementKind::Create && m.ddl &&
+          m.ddl->object == ObjectKind::Table && c.model.queries.at(m.source - 1).googleSqlValueTable)
+        c.report(DiagnosticCode::InvalidQueryShape, c.model.queries.at(m.source - 1).origin,
+                 "GoogleSQL CREATE TABLE AS requires a named-column query result");
       if (c.dialect == Dialect::Trino && m.ddl && m.ddl->object == ObjectKind::Table && !m.ddl->columns.empty()) {
         const auto result = output(c.model.queries.at(m.source - 1));
         if (result.arityKnown && result.columns.size() != m.ddl->columns.size())
@@ -3870,6 +3884,10 @@ public:
       for (const auto &replacement : p.replacements)
         bind(m, replacement.expression, visible, false, ctes, outer, pendingQueries, visibleShape);
     }
+    if (s.googleSqlValueTable)
+      m.googleSqlValueTable = googleSqlValueFields(m, *s.googleSqlValueTable, visible, *visibleShape);
+    if (c.dialect == Dialect::GoogleSql && m.kind == StatementKind::Select && m.distinct && !m.from)
+      c.report(DiagnosticCode::InvalidQueryShape, s.range, "GoogleSQL SELECT DISTINCT requires FROM");
     if (m.sqlServerOutput && isSqlServerJsonOutput(m.sqlServerOutput->mode))
       validateJsonOutputNames(m);
     for (const auto &window : m.namedWindows)
@@ -5727,7 +5745,8 @@ private:
     trigger.postgres = std::move(native);
   }
   bool lowerLateralAsApply(const Statement &s, const Relation &r) const {
-    if (!r.lateral || r.implicitLateral || c.dialect == Dialect::Trino) return false;
+    if (!r.lateral || r.implicitLateral || c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql)
+      return false;
     const auto &right = s.relations.at(r.right - 1);
     return right.left || (!s.tables.at(right.table).postgresTableFunction && !s.tables.at(right.table).postgresJsonTable);
   }
@@ -5811,6 +5830,12 @@ private:
     const auto &value = query.expressions.at(id);
     if (value.sqlType) return c.model.types.get(value.sqlType);
     const bool google = c.dialect == Dialect::GoogleSql;
+    if (google && value.query && c.model.queries.at(value.query - 1).googleSqlValueTable &&
+        (value.kind == ExprKind::Subquery || value.kind == ExprKind::ArrayConstructor)) {
+      auto type = googleSqlEarlyValueType(c.model.queries.at(value.query - 1), depth + 1);
+      if (value.kind == ExprKind::ArrayConstructor && !type.arrayDimensions) ++type.arrayDimensions;
+      return type;
+    }
     if (value.castType) {
       const auto type = resolveDeclaredType(*value.castType,
           google ? c.model.sourceProfile() : DialectProfile{Dialect::Trino}, TypeUse::Cast);
@@ -5896,6 +5921,82 @@ private:
     default: return categoryType(value.type);
     }
   }
+  std::shared_ptr<const ModelGoogleSqlValueTable> googleSqlValueFields(
+      const ModelStatement &query, GoogleSqlValueTableSyntax syntax, const Visible &visible, const Shape &shape) {
+    auto result = std::make_shared<ModelGoogleSqlValueTable>();
+    result->syntax = syntax;
+    const auto append = [&](ModelGoogleSqlValueTable::Field field) {
+      if (result->fields.size() >= c.options.limits.columnsPerQuery)
+        limit("GoogleSQL value table field limit exceeded");
+      chargeColumns(1);
+      result->fields.push_back(std::move(field));
+    };
+    for (const auto &projection : query.projections) {
+      checkStop(c);
+      const auto &expression = query.expressions.at(projection.expression);
+      if (expression.kind != ExprKind::Star) {
+        auto name = projection.alias;
+        if (name.empty() && expression.kind == ExprKind::Name && !expression.name.empty()) name = expression.name.back();
+        append({std::move(name), projection.expression, {}});
+        continue;
+      }
+      if (expression.name.empty()) {
+        result->arityKnown &= shape.arityKnown;
+        for (const auto &column : shape.columns)
+          if (!column.hidden) append({column.name, 0, column.bindings});
+      } else {
+        const std::vector<std::string> qualifier(expression.name.begin(), expression.name.end() - 1);
+        bool found = false;
+        for (const auto index : visible) {
+          checkStop(c);
+          if (!matchesTable(query, index, qualifier)) continue;
+          const auto &table = query.tables[index];
+          found = true;
+          result->arityKnown &= table.definition && table.definition->arityKnown;
+          if (!table.definition) continue;
+          for (std::size_t i = 0; i < table.definition->columns.size(); ++i) {
+            const auto &column = table.definition->columns[i];
+            if (column.hidden || (table.googleSqlUnnest && table.googleSqlUnnest->offsetColumn == i)) continue;
+            append({column.name, 0, {{index, i, query.id}}});
+          }
+        }
+        result->arityKnown &= found;
+      }
+    }
+    if (syntax.mode == GoogleSqlSelectAs::Value && result->arityKnown && result->fields.size() != 1)
+      c.report(DiagnosticCode::InvalidQueryShape, syntax.origin, "GoogleSQL SELECT AS VALUE requires exactly one output column");
+    return result;
+  }
+
+  SqlType googleSqlEarlyValueType(const ModelStatement &query, std::size_t depth = 0) {
+    if (!query.googleSqlValueTable || depth >= 32) return {};
+    checkStop(c);
+    if (query.setOperation)
+      return googleSqlEarlyValueType(c.model.queries.at(query.setOperation->left - 1), depth + 1);
+    const auto &table = *query.googleSqlValueTable;
+    if (!table.arityKnown) return {};
+    const auto earlyType = [&](const ModelGoogleSqlValueTable::Field &field) {
+      if (field.expression) return earlyRowSourceType(query, field.expression, depth + 1);
+      if (field.bindings.empty()) return SqlType{};
+      const auto &binding = field.bindings.front();
+      const auto &definition = query.tables.at(binding.table).definition;
+      if (!definition || binding.column >= definition->columns.size()) return SqlType{};
+      const auto &column = definition->columns[binding.column];
+      return column.sqlType ? *column.sqlType : categoryType(column.type);
+    };
+    if (table.syntax.mode == GoogleSqlSelectAs::Value)
+      return table.fields.size() == 1 ? earlyType(table.fields.front()) : SqlType{};
+    auto row = std::make_shared<StructuredSqlType>();
+    row->kind = StructuredTypeKind::Row;
+    for (const auto &field : table.fields) {
+      row->names.push_back(field.name);
+      row->fields.push_back(earlyType(field));
+    }
+    SqlType type;
+    type.structured = std::move(row);
+    return type;
+  }
+
   void bindGoogleSqlUnnest(ModelStatement &query, const Statement &statement, const TableSource &table,
                            ModelTable &output, ExprId argument, std::size_t tableOffset,
                            const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries) {
@@ -8541,6 +8642,22 @@ private:
   }
   TableDefinition output(const ModelSelect &m, bool diagnoseExclusions = false) {
     TableDefinition result;
+    if (m.googleSqlValueTable && !m.setOperation && m.googleSqlValueTable->syntax.mode == GoogleSqlSelectAs::Value) {
+      auto type = googleSqlEarlyValueType(m);
+      if (type.structured && !type.arrayDimensions) {
+        chargeColumns(type.structured->fields.size());
+        for (std::size_t i = 0; i < type.structured->fields.size(); ++i) {
+          const auto &field = type.structured->fields[i];
+          result.columns.push_back({type.structured->names[i], valueCategory(field), std::make_shared<const SqlType>(field)});
+        }
+      } else {
+        chargeColumns(1);
+        result.arityKnown = result.complete = type.family != TypeFamily::Unknown || type.arrayDimensions ||
+            !type.opaqueName.empty();
+        result.columns.push_back({{}, valueCategory(type), std::make_shared<const SqlType>(std::move(type))});
+      }
+      return result;
+    }
     if (m.h2Explain) {
       chargeColumns(1);
       auto type = catalogTypeFromText(Dialect::H2, "CHARACTER VARYING").value_or(SqlType{});
@@ -8918,7 +9035,10 @@ private:
       if (c.dialect == Dialect::GoogleSql && e.name.size() <= 2) {
         const auto source = std::find_if(it->visible.begin(), it->visible.end(), [&](const auto index) {
           const auto &table = it->query->tables[index];
-          return table.googleSqlUnnest && !table.alias.empty() && relationEquals(table.alias, e.name.front());
+          const bool valueTable = table.googleSqlUnnest ||
+              (table.query && c.model.queries.at(table.query - 1).googleSqlValueTable);
+          const auto &alias = it->query->scope.tables[index].name;
+          return valueTable && !alias.empty() && relationEquals(alias, e.name.front());
         });
         if (source != it->visible.end()) {
           const auto &table = it->query->tables[*source];
@@ -8926,9 +9046,17 @@ private:
             e.rowBinding = RowBinding{*source, it->query->id};
             return;
           }
-          if (qualified && table.definition && table.definition->complete && !table.googleSqlUnnest->structElement) {
-            c.report(DiagnosticCode::InvalidQueryShape, e.origin, "a scalar UNNEST element has no fields");
-            return;
+          if (qualified && table.definition && table.definition->complete) {
+            bool scalar = false;
+            if (table.googleSqlUnnest) scalar = !table.googleSqlUnnest->structElement;
+            else {
+              const auto type = googleSqlEarlyValueType(c.model.queries.at(table.query - 1));
+              scalar = !type.structured || type.arrayDimensions;
+            }
+            if (scalar) {
+              c.report(DiagnosticCode::InvalidQueryShape, e.origin, "a scalar GoogleSQL value table has no fields");
+              return;
+            }
           }
         }
       }
@@ -9904,10 +10032,11 @@ private:
         else if ((e.kind==ExprKind::In || e.kind==ExprKind::Quantified) && !e.operands.empty() &&
                  m.expressions[e.operands.front()].kind==ExprKind::Row)
           arity=m.expressions[e.operands.front()].operands.size();
-        if (e.kind!=ExprKind::Exists && result.arityKnown && result.columns.size()!=arity)
+        const bool valueTable = c.model.queries.at(e.query - 1).googleSqlValueTable != nullptr;
+        if (e.kind!=ExprKind::Exists && (valueTable ? arity != 1 : result.arityKnown && result.columns.size() != arity))
           c.report(DiagnosticCode::InvalidQueryShape,e.origin,e.kind==ExprKind::ArrayConstructor?
                    "ARRAY subquery must return one column":"scalar/IN subquery must return one column");
-        if (result.columns.size() == 1) {
+        if (!valueTable && result.columns.size() == 1) {
           if (e.kind == ExprKind::Subquery) e.type = result.columns[0].type;
           if (postgresTypes && (e.kind == ExprKind::Subquery || e.kind == ExprKind::ArrayConstructor))
             bindPostgresCompositeType(e, result.columns[0].sqlType.get(), e.kind == ExprKind::ArrayConstructor);

@@ -2930,6 +2930,12 @@ void order(std::ostream &out, const std::vector<OrderItem> &items) {
   }
   out << ']';
 }
+void googleSqlValueTableBegin(std::ostream &out, const GoogleSqlValueTableSyntax &syntax) {
+  out << ",\"googleSqlValueTable\":{\"mode\":"
+      << json(syntax.mode == GoogleSqlSelectAs::Struct ? "struct" : "value") << ",\"range\":";
+  range(out, syntax.origin);
+}
+
 void sparkPartitioning(std::ostream &out, const std::shared_ptr<const SparkPartitioning> &partition) {
   if (!partition) return;
   out << ",\"sparkPartitioning\":{\"cluster\":" << (partition->cluster ? "true" : "false")
@@ -4314,6 +4320,10 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   out << ",\"having\":" << s.having << ",\"orderBy\":";
   order(out, s.orderBy);
   sparkPartitioning(out, s.sparkPartitioning);
+  if (s.googleSqlValueTable) {
+    googleSqlValueTableBegin(out, *s.googleSqlValueTable);
+    out << '}';
+  }
   interpolationJson(out, s.clickHouseInterpolation);
   out << ",\"limit\":{\"syntax\":" << int(s.limit.syntax)
       << ",\"count\":" << s.limit.count << ",\"offset\":" << s.limit.offset
@@ -4886,6 +4896,24 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     out << ",\"having\":" << m.having << ",\"orderBy\":";
     order(out, m.orderBy);
     sparkPartitioning(out, m.sparkPartitioning);
+    if (m.googleSqlValueTable) {
+      const auto &value = *m.googleSqlValueTable;
+      googleSqlValueTableBegin(out, value.syntax);
+      out << ",\"arityKnown\":" << (value.arityKnown ? "true" : "false")
+          << ",\"rowType\":" << value.rowType << ",\"fields\":[";
+      for (std::size_t i = 0; i < value.fields.size(); ++i) {
+        if (i) out << ',';
+        const auto &field = value.fields[i];
+        out << "{\"name\":" << json(field.name) << ",\"expression\":" << field.expression << ",\"bindings\":[";
+        for (std::size_t j = 0; j < field.bindings.size(); ++j) {
+          if (j) out << ',';
+          const auto &column = field.bindings[j];
+          out << "{\"table\":" << column.table << ",\"column\":" << column.column << ",\"scope\":" << column.scope << '}';
+        }
+        out << "]}";
+      }
+      out << "]}";
+    }
     interpolationJson(out, m.clickHouseInterpolation);
     out << ",\"namedWindows\":[";
     bool namedComma = false;

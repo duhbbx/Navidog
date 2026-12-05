@@ -4595,6 +4595,11 @@ struct DruidIngestion {
   std::vector<OrderItem> clusteredBy;
   SourceRange origin, partitionOrigin, overwriteOrigin, clusterOrigin;
 };
+enum class GoogleSqlSelectAs { Struct, Value };
+struct GoogleSqlValueTableSyntax {
+  GoogleSqlSelectAs mode;
+  SourceRange origin;
+};
 struct Statement {
   StatementKind kind = StatementKind::Select;
   std::optional<DdlSyntax> ddl;
@@ -4715,6 +4720,7 @@ struct Statement {
 
   SourceRange range;
   bool distinct = false;
+  std::optional<GoogleSqlValueTableSyntax> googleSqlValueTable;
   bool accessDistinctRow = false;
   std::optional<SourceRange> irisDistinctBy;
   std::optional<SourceRange> irisNoLock;
@@ -5393,6 +5399,17 @@ struct ModelConflict {
   std::optional<RowLockStrength> selectLock;
   SourceRange origin, actionRange;
 };
+struct ModelGoogleSqlValueTable {
+  GoogleSqlValueTableSyntax syntax;
+  struct Field {
+    std::string name;
+    ExprId expression = 0;
+    std::vector<ColumnBinding> bindings;
+  };
+  std::vector<Field> fields;
+  TypeId rowType = 0;
+  bool arityKnown = true;
+};
 struct ModelStatement {
   StatementKind kind = StatementKind::Select;
   std::optional<ModelDdl> ddl;
@@ -5520,6 +5537,7 @@ struct ModelStatement {
   QueryId id = 0;
   NameResolutionContext context;
   bool distinct = false;
+  std::shared_ptr<const ModelGoogleSqlValueTable> googleSqlValueTable;
   bool accessDistinctRow = false;
   std::optional<SourceRange> irisDistinctBy;
   std::optional<SourceRange> irisNoLock;

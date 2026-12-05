@@ -215,6 +215,9 @@ void googleSqlValueSources() {
   const auto parsed = compile(Dialect::GoogleSql, sql, options);
   success(*parsed);
   const auto &query = parsed->model.at(parsed->model.roots.front() - 1);
+  const auto &join = query.relations.back();
+  CHECK(join.join == JoinKind::Left && join.lateral && join.condition);
+  CHECK(parsed->source.slice(query.expressions.at(join.condition).origin) == "src.id < 0");
   const auto &table = query.tables.back();
   CHECK(table.googleSqlUnnest && table.definition);
   const auto &unnest = *table.googleSqlUnnest;
@@ -256,6 +259,35 @@ void googleSqlValueSources() {
   CHECK(membership.kind == ExprKind::In && membership.value == "NOT IN UNNEST");
   const auto &boolean = implicit->model.types.get(membership.sqlType);
   CHECK(boolean.family == TypeFamily::Boolean && boolean.nullability == Nullability::NotNull);
+
+  const auto values = compile(Dialect::GoogleSql,
+      "SELECT ARRAY(SELECT AS STRUCT r.*, i FROM UNNEST([STRUCT(2 AS a, 'x' AS b)]) r WITH OFFSET i), "
+      "(SELECT AS STRUCT 1 AS id, [2,3] AS nums), "
+      "ARRAY(SELECT AS STRUCT 1 AS id UNION ALL SELECT AS STRUCT 2.5 AS renamed);", options);
+  success(*values);
+  const auto &array = projection(*values, 0);
+  const auto &schema = *values->model.at(array.query - 1).googleSqlValueTable;
+  CHECK(schema.syntax.mode == GoogleSqlSelectAs::Struct && schema.fields.size() == 3);
+  CHECK(schema.fields[0].bindings.size() == 1 && schema.fields[2].expression);
+  CHECK(values->source.slice(schema.syntax.origin) == "AS STRUCT");
+  const auto &typesValue = values->model.types;
+  const auto &arrayValue = typesValue.get(array.sqlType);
+  CHECK(arrayValue.arrayDimensions == 1 && arrayValue.structured);
+  CHECK((arrayValue.structured->names == std::vector<std::string>{"a", "b", "i"}));
+  CHECK(arrayValue.structured->fields[0].family == TypeFamily::Integer);
+  CHECK(arrayValue.structured->fields[1].family == TypeFamily::String);
+  CHECK(arrayValue.structured->fields[2].family == TypeFamily::Integer);
+  CHECK(typesValue.get(schema.rowType).arrayDimensions == 0);
+  CHECK(typesValue.get(schema.rowType).nullability == Nullability::NotNull);
+
+  const auto &scalar = typesValue.get(projection(*values, 1).sqlType);
+  CHECK(scalar.structured && scalar.structured->fields[1].arrayDimensions == 1);
+  CHECK(scalar.nullability == Nullability::Nullable);
+  const auto &merged = typesValue.get(projection(*values, 2).sqlType);
+  CHECK(merged.arrayDimensions == 1 && merged.structured && merged.structured->names.front() == "id");
+  CHECK(merged.structured->fields.front().family == TypeFamily::Floating);
+  CHECK(dumpAST(*values).find("\"googleSqlValueTable\":{\"mode\":\"struct\"") != std::string::npos);
+  CHECK(dumpModel(*values).find("\"rowType\":") != std::string::npos);
 }
 void cloudSqlFrontends() {
   const auto redshift = parseDialectProfile("redshift");

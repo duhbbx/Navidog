@@ -122,6 +122,16 @@ void GoogleSqlParser::implicitRowSource(TableSource &source, const std::unordere
          DiagnosticCode::InvalidQueryShape);
 }
 
+void GoogleSqlParser::selectPrefix(SelectStatement &query) {
+  if (!eat("AS")) return;
+  const auto start = previous().range.begin;
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"STRUCT", "VALUE"};
+  const auto mode = eat("STRUCT") ? GoogleSqlSelectAs::Struct : GoogleSqlSelectAs::Value;
+  if (mode == GoogleSqlSelectAs::Value) expect("VALUE");
+  if (at("DISTINCT") || at("ALL")) fail("GoogleSQL SELECT quantifiers precede AS STRUCT or AS VALUE");
+  query.googleSqlValueTable = GoogleSqlValueTableSyntax{mode, {start, previous().range.end}};
+}
+
 void GoogleSqlParser::pagination(SelectStatement &query) {
   limitOffset(query, false, false);
 }
