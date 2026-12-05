@@ -63,7 +63,15 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
     if (namespaceDetails_) {
         sql_->hide();
         sql_->setParent(this);
-    } else sections->addTab(sql_->withActions(), "SQL 定义");
+    } else if (profile.driver == DatabaseKind::MongoDb) {
+        sql_->setFormattingEnabled(false);
+        auto* panel = sql_->withActions();
+        if (auto* format = panel->findChild<QToolButton*>("formatSqlPreview")) format->hide();
+        if (auto* copy = panel->findChild<QToolButton*>("copySqlPreview")) copy->setText("复制 JSON");
+        sections->addTab(panel, "目录 JSON");
+    } else {
+        sections->addTab(sql_->withActions(), "SQL 定义");
+    }
 
     status_ = new QLabel("正在读取服务器目录…", this);
     status_->setObjectName("objectPropertiesStatus");

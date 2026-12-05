@@ -1,4 +1,5 @@
 #include "navidog/cql_indexes.hpp"
+#include "navidog/document_commands.hpp"
 #include "navidog/standard_routines.hpp"
 #include "navidog/databend_routines.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
@@ -76,6 +77,44 @@ void addRow(CatalogObjectDetails& details, const QueryResult& rows) {
     const auto& row = rows.rows.front();
     for (int i = 0; i < row.size() && i < rows.columns.size(); ++i)
         add(details.properties, rows.columns[i], row[i].toString());
+}
+
+CatalogObjectDetails readMongoCollectionDetails(Database& db, const ConnectionProfile& profile,
+                                                const CatalogNode& node, const Cancellation& cancel) {
+    if (node.database.isEmpty() || profile.database != node.database || node.object.isEmpty())
+        fail("请选择数据库下的集合或索引。");
+    CatalogObjectDetails details;
+    const bool index = node.kind == "index";
+    const auto name = index ? node.name : node.object;
+    const auto command = mongoCatalogCommand(index ? "listIndexes" : "collectionInfo", index ? node.object : name);
+    const auto rows = read(db, command, cancel, index ? 128 : 2);
+    for (const auto& row : rows.rows) {
+        const auto document = row.value(0).toString();
+        const auto object = QJsonDocument::fromJson(document.toUtf8()).object();
+        if (object.value("name").toString() != name) continue;
+        auto& properties = details.properties;
+        const auto type = object.value("type").toString();
+        const auto options = object.value("options").toObject();
+        add(properties, "名称", name);
+        add(properties, "对象类型", index ? "索引" : type == "view" ? "视图" : type == "timeseries" ? "时序集合" : "集合");
+        add(properties, "数据库", node.database);
+        add(properties, "连接", profile.name);
+        if (index) {
+            add(properties, "所属集合", node.object);
+            add(properties, "唯一", object.value("unique").toBool(name == "_id_") ? "是" : "否");
+            add(properties, "稀疏", object.value("sparse").toBool() ? "是" : "否");
+            add(properties, "隐藏", object.value("hidden").toBool() ? "是" : "否");
+        } else if (type == "view") {
+            add(properties, "源集合", options.value("viewOn").toString());
+            add(properties, "管道阶段数", QString::number(options.value("pipeline").toArray().size()));
+        } else {
+            add(properties, "固定大小集合", options.value("capped").toBool() ? "是" : "否");
+            add(properties, "文档验证", options.contains("validator") ? "已设置" : "未设置");
+        }
+        details.sql = document;
+        return details;
+    }
+    fail("目录中已找不到此对象，请刷新后重新选择。");
 }
 
 bool isCqlRelation(K kind, const CatalogNode& node) {
@@ -404,7 +443,7 @@ QString catalogObjectTypeName(const QString& kind) {
         {"procedure", "存储过程"}, {"column", "字段"}, {"trigger", "触发器"}, {"index", "索引"},
         {"primaryKey", "主键"}, {"foreignKey", "外键"}, {"check", "检查约束"}, {"schema", "Schema"},
         {"database", "数据库"}, {"sequence", "序列"}, {"package", "包"}, {"packageSpec", "包头"}, {"packageBody", "包体"},
-        {"builtin", "函数"},
+        {"builtin", "函数"}, {"mongoCollection", "集合"},
     };
     return names.value(kind, kind);
 }
@@ -415,7 +454,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
     return (driver==K::SQLite && kind=="builtin") || supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
            (isTrinoFamily(driver) && kind == "materializedView") ||
            (tableMetadataSupported(driver) && (kind == "table" || tableChild(kind))) ||
-           (driver == K::MongoDb && kind == "database") || (isCqlFamily(driver) && (kind == "index" || kind == "table" || kind == "view")) ||
+           (driver == K::MongoDb && (kind == "database" || kind == "mongoCollection" || kind == "index")) || (isCqlFamily(driver) && (kind == "index" || kind == "table" || kind == "view")) ||
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
@@ -639,6 +678,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if (profile.driver == K::MongoDb && (node.kind == "mongoCollection" || node.kind == "index"))
+            return readMongoCollectionDetails(db, profile, node, cancel);
         if(profile.driver==K::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View") {
             add(props,"引擎",node.detail);
             const auto result=read(db,definitionSql(profile,node),cancel,2);

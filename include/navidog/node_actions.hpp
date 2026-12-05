@@ -246,9 +246,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,
                                     A::MongoCreateCollection,A::NamespaceProperties,A::DropNamespace,
                                     A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
-        if(kind=="mongoCollection") return {A::Preview,A::Definition,A::NewQuery,A::Separator,
+        if(kind=="mongoCollection") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::Separator,
             A::MongoInsertDocument,A::MongoCreateIndex,A::MongoDropCollection,A::Separator,A::Refresh,A::CopyName};
-        if(kind=="index") return {A::Definition,A::MongoDropIndex,A::Separator,A::CopyName};
+        if(kind=="index") return {A::Definition,A::ObjectProperties,A::MongoDropIndex,A::Separator,A::CopyName};
         return {A::CopyName};
     }
     if(usesExtendedCatalog(driver) || driver==DatabaseKind::OpenGauss) {

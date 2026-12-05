@@ -5024,6 +5024,42 @@ private slots:
         const auto details = readCatalogObjectDetails(*targetDb, target, *item, token);
         QVERIFY2(details.error.isEmpty(), qPrintable(details.error));
         QVERIFY(details.properties.contains(qMakePair(QString("集合"), QString("1"))));
+        const auto original = collections.nodes.front();
+        QVERIFY(nodeActions(original, true, target.driver).contains(NodeAction::ObjectProperties));
+        const auto attributes = readCatalogObjectDetails(*targetDb, target, original, token);
+        QVERIFY2(attributes.warning.isEmpty(), qPrintable(attributes.warning));
+        QCOMPARE(QJsonDocument::fromJson(attributes.sql.toUtf8()).object().value("name").toString(), original.object);
+        const auto names = QJsonDocument(QJsonArray{draft.firstCollection}).toJson(QJsonDocument::Compact).trimmed();
+        const auto quotedCollection = QString::fromUtf8(names.mid(1, names.size()-2));
+        const auto createdIndex = targetDb->execute("{\"createIndexes\":" + quotedCollection +
+            R"(,"indexes":[{"key":{"z":1,"a":-1},"name":"pair_index","unique":true}]})", {}, token);
+        QVERIFY2(createdIndex.error.isEmpty(), qPrintable(createdIndex.error));
+        const auto indexes = loadCatalog(*targetDb, target, original, token);
+        QVERIFY2(indexes.error.isEmpty(), qPrintable(indexes.error));
+        const auto index = std::find_if(indexes.nodes.cbegin(), indexes.nodes.cend(), [](const auto& node) {
+            return node.name == "pair_index";
+        });
+        QVERIFY(index != indexes.nodes.cend());
+        QVERIFY(nodeActions(*index, true, target.driver).contains(NodeAction::ObjectProperties));
+        const auto indexDetails = readCatalogObjectDetails(*targetDb, target, *index, token);
+        QVERIFY2(indexDetails.warning.isEmpty(), qPrintable(indexDetails.warning));
+        QVERIFY(indexDetails.properties.contains(qMakePair(QString("唯一"), QString("是"))));
+        const auto indexJson = QJsonDocument::fromJson(indexDetails.sql.toUtf8()).object();
+        QCOMPARE(indexJson.value("name").toString(), QString("pair_index"));
+        QVERIFY(indexDetails.sql.indexOf("\"z\"") < indexDetails.sql.indexOf("\"a\""));
+        const auto createdView = targetDb->execute(R"({"create":"owned_view","viewOn":)" + quotedCollection +
+            R"(,"pipeline":[{"$match":{"active":true}}]})", {}, token);
+        QVERIFY2(createdView.error.isEmpty(), qPrintable(createdView.error));
+        auto view = original;
+        view.object = view.name = "owned_view";
+        auto readOnly = target;
+        readOnly.readOnly = true;
+        const auto viewDetails = readCatalogObjectDetails(*targetDb, readOnly, view, token);
+        QVERIFY2(viewDetails.warning.isEmpty(), qPrintable(viewDetails.warning));
+        QVERIFY(viewDetails.properties.contains(qMakePair(QString("源集合"), original.object)));
+        QVERIFY(viewDetails.properties.contains(qMakePair(QString("管道阶段数"), QString("1"))));
+        view.database = sentinel.name;
+        QVERIFY(readCatalogObjectDetails(*targetDb, readOnly, view, token).sql.isEmpty());
         const auto removed = dropNamespace(profile, draft.kind, draft.name, token);
         QVERIFY2(removed.applied, qPrintable(removed.error));
         QVERIFY(!dropNamespace(profile, draft.kind, draft.name, token).applied);

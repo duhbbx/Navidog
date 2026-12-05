@@ -827,6 +827,31 @@ private slots:
         QVERIFY(!systemMenu.findChild<QAction*>("contextDropCqlIndex"));
     }
 
+    void mongoObjectPropertiesKeepOrderedJson() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MongoDb;
+        CatalogNode node;
+        node.kind = "index";
+        node.name = "owned_index";
+        ui::ObjectDetailsDialog dialog(profile, node, nullptr);
+        dialog.show();
+        auto* tabs = dialog.findChild<QTabWidget*>();
+        QVERIFY(tabs);
+        QCOMPARE(tabs->tabText(1), QString("目录 JSON"));
+        tabs->setCurrentIndex(1);
+        CatalogObjectDetails details;
+        details.sql = R"({"key":{"z":1,"a":-1},"name":"owned_index"})";
+        dialog.showDetails(details);
+        auto* copy = dialog.findChild<QToolButton*>("copySqlPreview");
+        auto* format = dialog.findChild<QToolButton*>("formatSqlPreview");
+        QVERIFY(copy && copy->isEnabled());
+        QVERIFY(format && !format->isVisible() && !format->isEnabled());
+        QCOMPARE(copy->text(), QString("复制 JSON"));
+        copy->click();
+        QCOMPARE(QApplication::clipboard()->text(), details.sql);
+    }
+
     void ownedSequenceParameterMenuLifecycle() {
         using namespace navidog;
         const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
