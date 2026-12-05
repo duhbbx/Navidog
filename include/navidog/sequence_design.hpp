@@ -10,6 +10,19 @@ bool supportsSequences(const ConnectionProfile &);
 bool supportsSequenceAlter(DatabaseKind);
 bool supportsSequenceRename(DatabaseKind);
 bool supportsSequenceCascade(DatabaseKind);
+struct SequenceParameterField {
+    QString key, label;
+    QStringList choices;
+    QString hint;
+};
+QJsonObject sequenceParameterDefaults(const ConnectionProfile &,
+                                      const SourceDefinition &);
+QVector<SequenceParameterField>
+sequenceParameterFields(const ConnectionProfile &, const SourceDefinition &,
+                        const QJsonObject &values = {});
+QString sequenceParameterSql(const ConnectionProfile &,
+                             const SourceDefinition &, const CatalogNode &,
+                             const QJsonObject &values);
 bool sequenceFolderParent(const ConnectionProfile &, const CatalogNode &);
 void verifySequenceSessionScope(Database &, const ConnectionProfile &,
                                 const CatalogNode &, const Cancellation &);

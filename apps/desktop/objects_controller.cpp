@@ -65,6 +65,10 @@ MainWindow::createObjectsPane(const navidog::ConnectionProfile &profile,
             if (action == "refresh") {
               navigation_->expandCatalog(item, true);
               item->setExpanded(true);
+            } else if (action == "create" && node.kind == "sequences") {
+              sequenceDialog(pane->profileId,node,false);
+            } else if (action == "design" && node.kind == "sequence") {
+              sequenceDialog(pane->profileId,node,true);
             } else if (action == "create") {
               if (node.kind == "tables" || node.kind == "tableGroup")
                 openTableDesigner(item, false);

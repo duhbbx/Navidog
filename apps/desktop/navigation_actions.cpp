@@ -57,6 +57,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::EditConnection:
   case A::EditDatabase:
   case A::EditTableChild:
+  case A::EditSequence:
   case A::EditSource:
   case A::EditPackageSplit:
   case A::EditSnippet: return Icon::Edit;
@@ -83,6 +84,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::NewTableChild:
   case A::MongoCreateCollection:
   case A::MongoCreateIndex:
+  case A::NewSequence:
   case A::NewSource:
   case A::NewPackageBody:
   case A::NewSourceList: return Icon::Add;
@@ -456,7 +458,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         auto target = node;
         target.kind = object;
         addIconAction(*objects, Icon::Add, navidog::catalogObjectTypeName(object) + "…", this,
-                           [this, id, target] { openSource(id, target, false); });
+                           [this, id, target] { if(target.kind=="sequence") sequenceDialog(id,target,false); else openSource(id, target, false); });
       }
       break;
     }
@@ -470,10 +472,18 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added=nullptr;
       break;
     }
+    case A::NewSequence:
+    case A::EditSequence:
+      added = menu.addAction(action == A::NewSequence ? "新建序列…" : !navidog::supportsSequenceAlter(driver) || readOnly || node.detail=="TIME" || node.detail=="GROUP" ? "查看序列参数…" : "可视化编辑参数…", this,
+          [this,id,node,action] { sequenceDialog(id,node,action==A::EditSequence); });
+      added->setObjectName(action==A::NewSequence ? "contextNewSequence" : "contextEditSequence");
+      added->setEnabled(idle && (action==A::EditSequence || sourceWritable));
+      added=nullptr;
+      break;
     case A::NewSource: {
       auto object = kind;
       if (object.endsWith('s')) object.chop(1);
-      menu.addAction("新建" + navidog::catalogObjectTypeName(object) + "…",
+      menu.addAction(object=="sequence" ? "新建序列（SQL 定义）…" : "新建" + navidog::catalogObjectTypeName(object) + "…",
                      this, [this, item] { openSource(item, false); })
           ->setEnabled(idle && sourceWritable);
       break;
@@ -484,7 +494,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextEditPackageSplit");
       break;
     case A::EditSource:
-      added = menu.addAction(navidog::isPackageMember(node)?"编辑所属包体…":"设计 / 编辑定义…", this,
+      added = menu.addAction(navidog::isPackageMember(node)?"编辑所属包体…":kind=="sequence"?"编辑定义…":"设计 / 编辑定义…", this,
                              [this, item] { openSource(item, true); });
       break;
     case A::DropSource:

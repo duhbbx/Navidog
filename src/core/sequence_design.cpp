@@ -470,7 +470,7 @@ QJsonObject parameters(const ConnectionProfile &p, const QueryResult &r,
     return out;
 }
 QString options(const ConnectionProfile &p, const QJsonObject &params,
-                bool alter) {
+                bool alter, bool explicitChanges = false) {
     const auto f = family(p.driver);
     QStringList out;
     const auto add = [&](const char *key, const char *clause) {
@@ -514,7 +514,8 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
     // Oracle can reject even an unchanged MINVALUE before the first NEXTVAL
     // (the internal current value is below MINVALUE). Repeating special flags
     // is also edition-dependent. ALTER leaves all omitted parameters intact.
-    if (alter && (p.driver == K::Oracle || p.driver == K::GreatSql))
+    if (alter && !explicitChanges &&
+        (p.driver == K::Oracle || p.driver == K::GreatSql))
         return out.isEmpty() ? QString{} : "\n  " + out.join("\n  ");
     if (f != Family::Firebird && f != Family::Databend &&
         f != Family::Snowflake) {
@@ -530,7 +531,7 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
                                 f == Family::TiDB || f == Family::OceanMySql ||
                                 f == Family::Informix ||
                                 f == Family::Transwarp || f == Family::Great ||
-                                f == Family::PolarEngine
+                                f == Family::PolarEngine || f == Family::TdSql
                             ? "NOCACHE"
                             : "NO CACHE");
             else
@@ -543,7 +544,7 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
                              f == Family::TiDB || f == Family::OceanMySql ||
                              f == Family::Informix || f == Family::Transwarp ||
                              f == Family::Xugu || f == Family::Great ||
-                             f == Family::PolarEngine;
+                             f == Family::PolarEngine || f == Family::TdSql;
         out << (params["cycle"] == "true" ? "CYCLE"
                 : compact                 ? "NOCYCLE"
                                           : "NO CYCLE");
@@ -573,8 +574,8 @@ QString options(const ConnectionProfile &p, const QJsonObject &params,
     if (p.driver == K::TdSql) {
         for (auto &clause : out) {
             for (const auto &keyword :
-                 QStringList{"INCREMENT", "MINVALUE", "NOMINVALUE",
-                             "NOMAXVALUE", "NOCACHE", "NOCYCLE", "CYCLE"})
+                 QStringList{"INCREMENT", "MINVALUE", "MAXVALUE", "NOMINVALUE",
+                             "NOMAXVALUE", "CACHE", "NOCACHE", "NOCYCLE", "CYCLE"})
                 if (clause == keyword || clause.startsWith(keyword + " ")) {
                     clause.prepend("TDSQL_");
                     break;
@@ -1253,5 +1254,274 @@ SourceDesignResult applySequenceChanges(const ConnectionProfile &p,
         out.cancelled = cancel->load();
         return out;
     }
+}
+
+QJsonObject sequenceParameterDefaults(const ConnectionProfile &p,
+                                      const SourceDefinition &before) {
+    auto raw = before.exists ? before.creationContext["parameters"].toObject()
+                             : QJsonObject{};
+    if (!before.exists && !isSpanner(p.driver)) {
+        raw["start"] = "1";
+        raw["increment"] = "1";
+        if (p.driver == K::PolarDbX)
+            raw["sequenceType"] = "SIMPLE";
+        if (p.driver == K::PolarDbXStandard)
+            raw["sequenceType"] = "NUMBER";
+    }
+    QJsonObject out;
+    for (const auto &field : sequenceParameterFields(p, before, raw))
+        if (raw.contains(field.key))
+            out[field.key] = raw[field.key];
+    return out;
+}
+QVector<SequenceParameterField>
+sequenceParameterFields(const ConnectionProfile &p,
+                        const SourceDefinition &before,
+                        const QJsonObject &values) {
+    QVector<SequenceParameterField> fields;
+    if (!supportsSequences(p))
+        return fields;
+    const auto f = family(p.driver);
+    const auto baseline = before.creationContext["parameters"].toObject();
+    const auto type = before.exists
+                          ? baseline["sequenceType"].toString()
+                          : values["sequenceType"].toString(
+                                p.driver == K::PolarDbX ? "SIMPLE" : "NUMBER");
+    const auto add = [&](const char *key, const char *label,
+                         QStringList choices = {}, QString hint = {}) {
+        fields << SequenceParameterField{key, label, std::move(choices),
+                                         std::move(hint)};
+    };
+    if (isSpanner(p.driver)) {
+        if (!before.exists)
+            add("start_with_counter", "计数器起点", {},
+                "仅新建时设置；已有序列不重置计数器");
+        add("skip_range_min", "跳过范围下界");
+        add("skip_range_max", "跳过范围上界");
+        return fields;
+    }
+    if (before.exists && before.creationContext["maxValueOnly"].toBool()) {
+        add("max", "最大值");
+        return fields;
+    }
+    if (f == Family::PolarX || f == Family::PolarEngine) {
+        if (!before.exists)
+            add("sequenceType", "序列类型",
+                f == Family::PolarX
+                    ? QStringList{"SIMPLE", "NEW", "GROUP", "TIME"}
+                    : QStringList{"NUMBER", "TIMESTAMP"},
+                f == Family::PolarX
+                    ? "NEW 需要 AUTO 模式数据库；已有序列不切换类型"
+                    : "NUMBER 为数值序列，TIMESTAMP 为时间戳序列");
+        if (type == "TIME")
+            return fields;
+        if (type == "TIMESTAMP") {
+            add("cache", "缓存秒数", {}, "1 至 300 秒");
+            return fields;
+        }
+        if (type == "GROUP") {
+            if (!before.exists) {
+                add("start", "参考起点", {}, "可留空；实际起点由服务端分配");
+                add("unit_count", "节点数量");
+                add("unit_index", "节点索引", {}, "从 0 开始，小于节点数量");
+            }
+            return fields;
+        }
+    }
+    if (!before.exists &&
+        (f == Family::Postgres || f == Family::H2 || f == Family::SqlServer ||
+         f == Family::Db2 || f == Family::Hsql || f == Family::Derby) &&
+        p.driver != K::OpenGauss && p.driver != K::GaussDb &&
+        p.driver != K::GBase8c)
+        add("type", "数据类型", {"SMALLINT", "INTEGER", "BIGINT"});
+    if (!before.exists)
+        add("start", f == Family::Firebird ? "起始参数" : "起始值", {},
+            f == Family::Firebird
+                ? "Firebird 3 首次取值为起点加步长；4 及以上版本从起点开始"
+                : QString{});
+    add("increment", "步长");
+    if (f != Family::Firebird && f != Family::Databend &&
+        f != Family::Snowflake) {
+        if (f != Family::PolarX)
+            add("min", "最小值");
+        add("max", "最大值");
+    }
+    const bool session = p.driver == K::Oracle && baseline["session"] == "true";
+    if (f != Family::Firebird && f != Family::Duck && f != Family::Databend &&
+        f != Family::Snowflake && f != Family::Hsql && f != Family::Derby &&
+        f != Family::PolarX && !session)
+        add("cache", "缓存数量", {},
+            p.driver == K::Doltgres ? "此版本仅支持 1"
+                                    : "留空使用默认值或保留当前设置");
+    if (f != Family::Firebird && f != Family::Databend &&
+        f != Family::Snowflake)
+        add("cycle", "循环", {"false", "true"});
+    if ((f == Family::Oracle || f == Family::Snowflake || f == Family::Db2 ||
+         f == Family::Informix || f == Family::Great) &&
+        !session)
+        add("order", "保证顺序", {"false", "true"});
+    return fields;
+}
+namespace {
+QString canonicalSequenceInteger(QString value) {
+    value = number(value.trimmed());
+    const bool negative = value.startsWith('-');
+    if (value.startsWith('+') || negative)
+        value.remove(0, 1);
+    while (value.size() > 1 && value.startsWith('0'))
+        value.remove(0, 1);
+    return negative && value != "0" ? '-' + value : value;
+}
+int compareSequenceIntegers(QString a, QString b) {
+    a = canonicalSequenceInteger(a);
+    b = canonicalSequenceInteger(b);
+    const bool an = a.startsWith('-'), bn = b.startsWith('-');
+    if (an != bn)
+        return an ? -1 : 1;
+    if (an) {
+        a.remove(0, 1);
+        b.remove(0, 1);
+    }
+    const int magnitude = a.size() == b.size()  ? QString::compare(a, b)
+                          : a.size() < b.size() ? -1
+                                                : 1;
+    return an ? -magnitude : magnitude;
+}
+} // namespace
+QString sequenceParameterSql(const ConnectionProfile &p,
+                             const SourceDefinition &before,
+                             const CatalogNode &n, const QJsonObject &values) {
+    writable(p, n);
+    const auto f = family(p.driver);
+    const auto original = before.creationContext["parameters"].toObject();
+    if (before.exists &&
+        (!supportsSequenceAlter(p.driver) ||
+         !before.creationContext.value("alterSupported").toBool(true)))
+        fail("此序列不支持参数修改；可以查看定义或新建序列");
+    if (before.exists && p.driver == K::PolarDbX &&
+        (original["sequenceType"] == "TIME" ||
+         original["sequenceType"] == "GROUP"))
+        fail("此类型没有不重置起点的可视化修改参数；可使用编辑定义");
+    const auto fields = sequenceParameterFields(p, before, values);
+    QJsonObject selected;
+    QSet<QString> known;
+    for (const auto &field : fields) {
+        known.insert(field.key);
+        const auto input = values[field.key];
+        if (!input.isUndefined() && !input.isString())
+            fail("序列参数必须是文本值");
+        auto value = input.toString().trimmed();
+        if (value.isEmpty())
+            continue;
+        if (!field.choices.isEmpty()) {
+            if (!field.choices.contains(value))
+                fail("无效的" + field.label);
+        } else
+            value = canonicalSequenceInteger(value);
+        auto previous = original[field.key].toString();
+        if (field.choices.isEmpty() && !previous.isEmpty())
+            previous = canonicalSequenceInteger(previous);
+        if (!before.exists || value != previous)
+            selected[field.key] = value;
+    }
+    for (auto it = values.begin(); it != values.end(); ++it)
+        if (!known.contains(it.key()) && !it.value().toString().isEmpty())
+            fail("此数据库不支持参数：" + it.key());
+    if (before.exists && selected.isEmpty())
+        fail("尚未修改序列参数");
+    auto effective = original;
+    for (auto it = selected.begin(); it != selected.end(); ++it)
+        effective[it.key()] = it.value();
+    if (selected.contains("increment") && selected["increment"] == "0")
+        fail("步长不能为 0");
+    if (selected.contains("cache")) {
+        const auto cache = selected["cache"].toString();
+        if (compareSequenceIntegers(cache, "0") < 0)
+            fail("缓存不能小于 0");
+        if ((f == Family::Postgres || f == Family::Standard ||
+             f == Family::Hana || f == Family::Vertica ||
+             f == Family::Phoenix || f == Family::Xugu ||
+             f == Family::Golden) &&
+            cache == "0")
+            fail("此数据库的缓存数量必须为正整数");
+        if (p.driver == K::Doltgres && cache != "1")
+            fail("DoltgreSQL 此版本仅支持 CACHE 1");
+    }
+    const auto min = effective["min"].toString(),
+               max = effective["max"].toString();
+    if (!min.isEmpty() && !max.isEmpty() &&
+        compareSequenceIntegers(min, max) >= 0)
+        fail("最大值必须大于最小值");
+    if (!before.exists && selected.contains("start")) {
+        const auto start = selected["start"].toString();
+        if ((!min.isEmpty() && compareSequenceIntegers(start, min) < 0) ||
+            (!max.isEmpty() && compareSequenceIntegers(start, max) > 0))
+            fail("起始值必须位于最小值和最大值之间");
+    }
+    QString sql;
+    if (isSpanner(p.driver)) {
+        const auto lo = effective["skip_range_min"].toString(),
+                   hi = effective["skip_range_max"].toString();
+        if (lo.isEmpty() != hi.isEmpty())
+            fail("请同时填写跳过范围的上下界");
+        if (!lo.isEmpty() && compareSequenceIntegers(lo, hi) > 0)
+            fail("跳过范围的下界不能大于上界");
+        const auto start = selected["start_with_counter"].toString();
+        if (!start.isEmpty() && compareSequenceIntegers(start, "0") < 0)
+            fail("计数器起点不能小于 0");
+        sql = command(p, before.exists ? "ALTER" : "CREATE") +
+              sequenceQualifiedName(p, n);
+        if (p.driver == K::Spanner) {
+            QStringList options;
+            if (!before.exists)
+                options << "sequence_kind = 'bit_reversed_positive'";
+            if (!start.isEmpty())
+                options << "start_with_counter = " + start;
+            if (!lo.isEmpty())
+                options << "skip_range_min = " + lo << "skip_range_max = " + hi;
+            sql += before.exists ? " SET OPTIONS (" : " OPTIONS (";
+            sql += options.join(", ") + ")";
+        } else {
+            if (!before.exists)
+                sql += " BIT_REVERSED_POSITIVE";
+            if (!start.isEmpty())
+                sql += " START COUNTER WITH " + start;
+            if (!lo.isEmpty())
+                sql += " SKIP RANGE " + lo + ", " + hi;
+        }
+    } else {
+        if (f == Family::PolarX || f == Family::PolarEngine) {
+            const auto type =
+                before.exists ? original["sequenceType"].toString()
+                              : values["sequenceType"].toString(
+                                    f == Family::PolarX ? "SIMPLE" : "NUMBER");
+            selected["sequenceType"] = type;
+            if (type == "GROUP") {
+                const auto count = selected["unit_count"].toString(),
+                           index = selected["unit_index"].toString();
+                if (count.isEmpty() != index.isEmpty())
+                    fail("请同时填写节点数量与索引");
+                if (!count.isEmpty() &&
+                    (compareSequenceIntegers(count, "1") < 0 ||
+                     compareSequenceIntegers(index, "0") < 0 ||
+                     compareSequenceIntegers(index, count) >= 0))
+                    fail("节点索引必须从 0 开始且小于节点数量");
+            }
+            if (f == Family::PolarEngine && type == "TIMESTAMP" &&
+                selected.contains("cache") &&
+                (compareSequenceIntegers(selected["cache"].toString(), "1") <
+                     0 ||
+                 compareSequenceIntegers(selected["cache"].toString(), "300") >
+                     0))
+                fail("时间戳序列缓存应为 1 至 300 秒");
+        }
+        sql =
+            f == Family::PolarX && !before.exists
+                ? "CREATE " + selected["sequenceType"].toString() + " SEQUENCE "
+                : command(p, before.exists ? "ALTER" : "CREATE");
+        sql += sequenceQualifiedName(p, n) +
+               options(p, selected, before.exists, true);
+    }
+    return sequenceChangeSql(p, before, n, sql + ";");
 }
 } // namespace navidog

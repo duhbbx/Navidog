@@ -46,14 +46,14 @@ inline QVBoxLayout* layout(Dialog& dialog, const QString& title, const QString& 
         QDialog[databaseAction="true"] QPushButton:focus { border-color: #2277ad; }
         QPushButton#databasePropertiesSave { background: #f5faff; border-color: #a1bfd6; color: #204f75; }
         QPushButton#databasePropertiesSave:hover { background: #e6f1fa; }
-        QPushButton#executeNamespaceCreate, QPushButton#executeSqlFiles {
+        QPushButton#executeNamespaceCreate, QPushButton#executeSqlFiles, QPushButton#executeSequenceParameters {
             background: #146397; border-color: #146397; color: white;
         }
-        QPushButton#executeNamespaceCreate:hover, QPushButton#executeSqlFiles:hover { background: #104f7a; }
+        QPushButton#executeNamespaceCreate:hover, QPushButton#executeSqlFiles:hover, QPushButton#executeSequenceParameters:hover { background: #104f7a; }
         QPushButton#executeNamespaceDrop { background: #aa3834; border-color: #aa3834; color: white; }
         QPushButton#executeNamespaceDrop:hover { background: #912c29; }
         QDialog[databaseAction="true"] QPushButton:disabled, QPushButton#executeNamespaceDrop:disabled,
-        QPushButton#databasePropertiesSave:disabled, QPushButton#executeNamespaceCreate:disabled {
+        QPushButton#databasePropertiesSave:disabled, QPushButton#executeNamespaceCreate:disabled, QPushButton#executeSequenceParameters:disabled {
             background: #e7edf3; border-color: #d4dfe8; color: #60758a;
         }
     )");
