@@ -2052,7 +2052,7 @@ class Inference {
       }
       break;
     case ExprKind::Parameter:
-      if ((c.dialect == Dialect::Ydb || c.dialect == Dialect::Netezza) && e.sqlType)
+      if ((c.dialect == Dialect::Ydb || c.dialect == Dialect::Netezza || isTimesTenFamily(c.options.extension)) && e.sqlType)
         type = c.model.types.get(e.sqlType);
       if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
         type = categoryType(ValueType::String);
@@ -4016,6 +4016,22 @@ public:
             if (id && q.expressions.at(id).kind == ExprKind::Parameter)
               q.expressions.at(id).sqlType = intern(timestamp);
           }
+        }
+      }
+      if (isTimesTenFamily(c.options.extension) &&
+          (q.limitSyntax == LimitSyntax::TimesTenFirst || q.limitSyntax == LimitSyntax::TimesTenRows)) {
+        SqlType integer;
+        integer.family = TypeFamily::Integer;
+        integer.bits = 32;
+        integer.unsignedInteger = false;
+        const auto seed = [&](ExprId id) {
+          if (id && q.expressions.at(id).kind == ExprKind::Parameter)
+            q.expressions.at(id).sqlType = intern(integer);
+        };
+        seed(q.limit);
+        if (q.rowNumberRange) {
+          seed(q.rowNumberRange->first);
+          seed(q.rowNumberRange->last);
         }
       }
       if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)

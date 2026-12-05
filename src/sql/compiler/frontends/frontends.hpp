@@ -1123,6 +1123,18 @@ protected:
   bool nullOrdering() const override { return true; }
   std::pair<std::string, int> binaryOperator() const override;
 };
+class TimesTenParser final : public OracleParser {
+public:
+  using OracleParser::OracleParser;
+
+private:
+  void selectBeforeQuantifier(SelectStatement &) override;
+  void pagination(SelectStatement &) override {}
+  bool customAliasBoundary() const override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  ExprId pageBound();
+  TimesTenAgingPeriod period();
+};
 class SunDbParser final : public OracleParser {
 public:
   using OracleParser::OracleParser;

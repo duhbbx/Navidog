@@ -494,7 +494,8 @@ public:
                            c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
                            isIgniteSql(c.dialect) || isInterSystemsSql(c.dialect) || c.dialect == Dialect::Access ||
                            isEmbeddedJavaSql(c.dialect) || cql || monetDb || crate || drill || c.dialect == Dialect::Druid || pinot || cubrid ||
-                           sqlAnywhere || voltDb || (spark && c.options.extension != SqlExtension::Hive))) {
+                           sqlAnywhere || voltDb || isTimesTenFamily(c.options.extension) ||
+                           (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
           while (i < s.size() && digit(s[i]))

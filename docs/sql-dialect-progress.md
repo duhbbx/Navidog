@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **9,151 条用例全部通过**，本批新增 39 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **9,214 条用例全部通过**，本批新增 63 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -58,6 +58,7 @@
 | 45 | IBM Netezza Performance Server | 独立前端，覆盖默认大写标识符、分布键、组织键、CTAS 输出别名、备份和保留时间选项、统计和 GROOM 命令、四种基表时态引用及历史列。 | 补查询尾部时态子句、Schema 和数据库层级保留策略、外部表、NZPLSQL 与服务端验收。 |
 
 | 46 | VoltDB / Volt Active Data | 独立前端，覆盖表和流、分区键、分区内唯一约束、TTL、导出和迁移、旧版类型边界。已对照 10.1.1 官方目录编译器。 | 补程序声明、主题对象、索引选项与集群执行。 |
+| 47 | Oracle TimesTen Classic／Scaleout | 两种本地配置共用 Oracle 家族词法，以独立解析器覆盖 FIRST 和 ROWS 分页、原生类型、表与全局临时表、哈希索引、Classic 老化策略和 Scaleout 三种分布方案。 | 补缓存组、压缩、独立索引 DDL、跨表共置检查和实库验收。 |
 
 ## 待接入的 SQL 前端
 
@@ -98,6 +99,7 @@
 | 已接入本地编译 | AlloyDB / AlloyDB Omni | 覆盖范围见第 44 项。桌面连接待接入。 |
 | 已接入本地编译 | IBM Netezza Performance Server | 覆盖范围见第 45 项。桌面连接待接入。 |
 | 已接入本地编译 | VoltDB / Volt Active Data | 覆盖范围见第 46 项。桌面连接待接入。 |
+| 已接入本地编译 | Oracle TimesTen Classic／Scaleout | 覆盖范围见第 47 项。桌面连接待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -144,6 +146,7 @@
 | AlloyDB / AlloyDB Omni | 53 | PostgreSQL 名称与参数、VECTOR 类型和字面量、三种距离操作符、ScaNN 键和选项的类型与版本校验 |
 | IBM Netezza Performance Server | 93 | 默认名称规则、布局、CTAS、维护和事务检查、四种时态引用、参数绑定与历史列 |
 | VoltDB / Volt Active Data | 57 | 无引号名称和参数、表和流、分区键、ASSUMEUNIQUE、TTL、导出和迁移、目录绑定与版本边界 |
+| Oracle TimesTen Classic／Scaleout | 63 | 位置和命名参数、FIRST 和 ROWS、TT 原生类型、CTAS、全局临时表、哈希索引、老化和分布策略 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
 | MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
@@ -475,3 +478,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · ksqlDB 又增加 46 条用例。连接窗口在 IR 中保留前后时长与宽限期，重分区键绑定输入列。新增流表的 ALTER 增列、流表连接限制、右表单列主键以及 INSERT VALUES 的消息头和元数据列检查。与 0.29.0 官方 ANTLR 语法及查询分析器源码对照。 [流与表连接](https://docs.ksqldb.io/en/latest/developer-guide/joins/join-streams-and-tables/) [查询分析器](https://github.com/confluentinc/ksql/blob/v0.29.0/ksqldb-engine/src/main/java/io/confluent/ksql/analyzer/Analyzer.java) [INSERT VALUES](https://docs.ksqldb.io/en/latest/developer-guide/ksqldb-reference/insert-values/)
 
 - 2026-12-05 · IBM Netezza 又增加 39 条用例。基表支持 FOR SYSTEM_TIME AS OF、BEFORE、BETWEEN 和 FROM TO，IR 保留边界类型、表达式与保留期起点，时间占位符推导为 TIMESTAMP。脚本中的保留期变化即时生效，历史列可显式读取并且不会进入通配投影。 [语法和时间戳](https://cloud.ibm.com/docs/netezza?topic=netezza-runningqueries_tt) [时态对象](https://cloud.ibm.com/docs/netezza?topic=netezza-enablingdisabling_tt)
+
+- 2026-12-05 · TimesTen Classic 和 Scaleout 新增 63 条本地用例。支持位置和命名参数，将分页参数推导为 32 位整数，保留 TT 原生类型、哈希页数、老化周期和分布方式。可检查主键与哈希索引、老化列的类型与非空约束、分布外键及 CTAS 输出宽度。依据 TimesTen 22.1 官方语法，服务端验收待做。 [查询](https://docs.oracle.com/en/database/other-databases/timesten/22.1/sql-reference/select.html) [建表](https://docs.oracle.com/en/database/other-databases/timesten/22.1/sql-reference/create-table.html) [数据类型](https://docs.oracle.com/en/database/other-databases/timesten/22.1/sql-reference/type-specifications.html)

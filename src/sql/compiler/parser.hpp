@@ -101,6 +101,7 @@ std::optional<std::uint64_t> alloyDbVectorLiteralSize(Compilation &, const std::
 void validateAlloyDbIndex(Compilation &, ModelStatement &);
 void validateNetezza(Compilation &, const ModelStatement &, const ScriptContext &);
 void validateNetezzaTimeTravel(Compilation &);
+void validateTimesTen(Compilation &, const ModelStatement &);
 void validateVoltDb(Compilation &, QueryId root, const ScriptContext &);
 void validateKsqlDb(Compilation &, QueryId root, const ScriptContext &);
 void validateSqlAnywhere(Compilation &, QueryId root, const ScriptContext &);

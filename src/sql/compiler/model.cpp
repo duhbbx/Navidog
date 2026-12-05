@@ -2817,7 +2817,7 @@ public:
       const bool createsTable = (s.kind == StatementKind::Create ||
           s.kind == StatementKind::DeclareTableVariable) && (ddl.object == ObjectKind::Table ||
           (c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type));
-      const bool namedCtasShape = s.source && (usesPartialCtasNames(c.options.extension) || ddl.netezzaTable);
+      const bool namedCtasShape = s.source && (usesPartialCtasNames(c.options.extension) || ddl.netezzaTable || ddl.timesTenTable);
       if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable || ddl.monetDbTable || ddl.postgresPartition ||
                             ddl.postgresPartitionLink || namedCtasShape)) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
@@ -3648,15 +3648,17 @@ public:
     }
     if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout || m.ddl->mppLayout ||
                              m.ddl->questDbTable || m.ddl->monetDbTable ||
-                             ((usesPartialCtasNames(c.options.extension) || m.ddl->netezzaTable) &&
+                             ((usesPartialCtasNames(c.options.extension) || m.ddl->netezzaTable || m.ddl->timesTenTable) &&
                               m.ddl->object == ObjectKind::Table))) {
       auto &table=m.tables.front();
       auto combined=*table.definition;
       auto source=output(c.model.queries[m.source-1]);
-      if (usesPartialCtasNames(c.options.extension) || m.ddl->netezzaTable) {
+      if (usesPartialCtasNames(c.options.extension) || m.ddl->netezzaTable || m.ddl->timesTenTable) {
         const auto &declared = m.ddl->columns;
         if (source.arityKnown && declared.size() > source.columns.size())
           c.report(DiagnosticCode::InvalidQueryShape, m.origin, "too many CTAS column names for the query width");
+        if (m.ddl->timesTenTable && source.arityKnown && !declared.empty() && declared.size() < source.columns.size())
+          c.report(DiagnosticCode::InvalidQueryShape, m.origin, "TimesTen CTAS column names must match the query width");
         if (!source.arityKnown && declared.size() > source.columns.size())
           source.columns.resize(declared.size());
         for (std::size_t i = 0; i < std::min(declared.size(), source.columns.size()); ++i)
@@ -9871,6 +9873,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       validateAlloyDbIndex(c, c.model.queries.at(root - 1));
     if (c.dialect == Dialect::Netezza && c.diagnostics.size() == errors)
       validateNetezza(c, c.model.at(root - 1), script);
+    if (isTimesTenFamily(c.options.extension) && c.diagnostics.size() == errors)
+      validateTimesTen(c, c.model.at(root - 1));
     if (c.dialect == Dialect::VoltDb && c.diagnostics.size() == errors)
       validateVoltDb(c, root, script);
     if (c.dialect == Dialect::Pinot) {

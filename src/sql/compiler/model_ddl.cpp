@@ -994,6 +994,23 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.sqlAnywhereTemporaryTable = in.sqlAnywhereTemporaryTable;
   out.ksqlSource = in.ksqlSource;
   out.netezzaTable = in.netezzaTable;
+  if (in.timesTenTable) {
+    const auto &source = *in.timesTenTable;
+    auto &table = out.timesTenTable.emplace();
+    table.hashColumns = qualified(source.hashColumns);
+    table.hashPages = source.hashPages;
+    table.distribution = source.distribution;
+    table.distributionColumns = qualified(source.distributionColumns);
+    if (source.foreignKey) table.foreignKey = name(*source.foreignKey);
+    if (source.aging) {
+      auto &aging = table.aging.emplace();
+      if (source.aging->column) aging.column = name(*source.aging->column);
+      aging.lifetime = source.aging->lifetime;
+      aging.cycle = source.aging->cycle;
+      aging.enabled = source.aging->enabled;
+    }
+    table.origin = source.origin;
+  }
   if (in.voltDbTable) {
     const auto &source = *in.voltDbTable;
     auto &table = out.voltDbTable.emplace();

@@ -2542,6 +2542,33 @@ public:
       }
       out << '}';
     }
+    if (d.timesTenTable) {
+      const auto &table = *d.timesTenTable;
+      key("timesTenTable"); out << "{\"range\":"; range(table.origin);
+      if (table.hashPages) {
+        key("hashColumns"); list(table.hashColumns);
+        key("hashPages"); out << *table.hashPages;
+      }
+      if (table.distribution) {
+        constexpr const char *modes[]{"hash", "reference", "duplicate"};
+        key("distribution"); value(std::string(modes[static_cast<std::size_t>(*table.distribution)]));
+        if (!table.distributionColumns.empty()) { key("distributionColumns"); list(table.distributionColumns); }
+        if (table.foreignKey) { key("foreignKey"); value(*table.foreignKey); }
+      }
+      if (table.aging) {
+        key("aging"); out << "{\"enabled\":"; value(table.aging->enabled);
+        if (table.aging->column) { key("column"); value(*table.aging->column); }
+        const auto writePeriod = [&](const char *field, const TimesTenAgingPeriod &period) {
+          key(field); out << "{\"amount\":" << period.amount;
+          key("unit"); value(std::string(intervalUnitName(period.unit)));
+          key("range"); range(period.origin); out << '}';
+        };
+        if (table.aging->lifetime) writePeriod("lifetime", *table.aging->lifetime);
+        if (table.aging->cycle) writePeriod("cycle", *table.aging->cycle);
+        out << '}';
+      }
+      out << '}';
+    }
     if (d.netezzaTable) {
       const auto &table = *d.netezzaTable;
       key("netezzaTable"); out << "{\"range\":"; range(table.origin);

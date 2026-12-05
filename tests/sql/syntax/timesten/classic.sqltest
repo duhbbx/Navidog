@@ -1,0 +1,169 @@
+# Oracle TimesTen Classic 22.1, table layout and query limits.
+catalog inventory <<SQL
+CREATE TABLE inventory (item_id TT_BIGINT PRIMARY KEY, quantity TT_INTEGER, updated_at TT_TIMESTAMP NOT NULL, label VARCHAR2(80));
+SQL
+case timesten-classic-folds-unquoted-names valid catalog=inventory <<SQL
+SELECT ITEM_ID, Quantity FROM INVENTORY;
+SQL
+case timesten-classic-keeps-quoted-case valid <<SQL
+CREATE TABLE "Mixed Orders" ("Qty" TT_INTEGER);
+SELECT "Qty" FROM "Mixed Orders";
+SQL
+case timesten-classic-quoted-column-mismatch semantic-error UnknownColumn <<SQL
+CREATE TABLE "Mixed Orders" ("Qty" TT_INTEGER);
+SELECT qty FROM "Mixed Orders";
+SQL
+case timesten-first-literal valid catalog=inventory <<SQL
+SELECT FIRST 10 item_id FROM inventory ORDER BY item_id;
+SQL
+case timesten-first-distinct valid catalog=inventory <<SQL
+SELECT FIRST 10 DISTINCT quantity FROM inventory ORDER BY quantity;
+SQL
+case timesten-first-jdbc-parameter valid catalog=inventory <<SQL
+SELECT FIRST ? item_id FROM inventory ORDER BY item_id;
+SQL
+case timesten-first-named-parameter valid catalog=inventory <<SQL
+SELECT FIRST :count_items item_id FROM inventory ORDER BY item_id;
+SQL
+case timesten-first-zero syntax-error InvalidQueryShape catalog=inventory <<SQL
+SELECT FIRST 0 item_id FROM inventory;
+SQL
+case timesten-first-integer-overflow syntax-error InvalidQueryShape catalog=inventory <<SQL
+SELECT FIRST 2147483648 item_id FROM inventory;
+SQL
+case timesten-first-signed-invalid syntax-error ExpectedToken catalog=inventory <<SQL
+SELECT FIRST -1 item_id FROM inventory;
+SQL
+case timesten-rows-range valid catalog=inventory <<SQL
+SELECT ROWS 11 TO 20 item_id FROM inventory ORDER BY item_id;
+SQL
+case timesten-rows-bound-parameters valid catalog=inventory <<SQL
+SELECT ROWS :start_at TO ? item_id FROM inventory ORDER BY item_id;
+SQL
+case timesten-rows-requires-to syntax-error ExpectedToken catalog=inventory <<SQL
+SELECT ROWS 1 AND 5 item_id FROM inventory;
+SQL
+case timesten-rows-starts-at-one syntax-error InvalidQueryShape catalog=inventory <<SQL
+SELECT ROWS 0 TO 5 item_id FROM inventory;
+SQL
+case timesten-unknown-column-still-binds semantic-error UnknownColumn catalog=inventory <<SQL
+SELECT FIRST 2 unknown_item FROM inventory;
+SQL
+case timesten-hash-single-column valid <<SQL
+CREATE TABLE inventory (item_id TT_INTEGER PRIMARY KEY, qty TT_SMALLINT)
+UNIQUE HASH ON (item_id) PAGES = 128;
+SQL
+case timesten-hash-multicolumn-key valid <<SQL
+CREATE TABLE inventory (site TT_SMALLINT, item_id TT_INTEGER, qty TT_INTEGER, PRIMARY KEY (site, item_id))
+UNIQUE HASH ON (site, item_id) PAGES = 128;
+SQL
+case timesten-hash-without-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE inventory (item_id TT_INTEGER, qty TT_SMALLINT)
+UNIQUE HASH ON (item_id) PAGES = 128;
+SQL
+case timesten-hash-column-must-match-pk semantic-error InvalidQueryShape <<SQL
+CREATE TABLE inventory (item_id TT_INTEGER PRIMARY KEY, qty TT_SMALLINT)
+UNIQUE HASH ON (qty) PAGES = 128;
+SQL
+case timesten-hash-duplicate-columns semantic-error InvalidQueryShape <<SQL
+CREATE TABLE inventory (item_id TT_INTEGER PRIMARY KEY, qty TT_SMALLINT)
+UNIQUE HASH ON (item_id, ITEM_ID) PAGES = 128;
+SQL
+case timesten-hash-column-must-exist semantic-error UnknownColumn <<SQL
+CREATE TABLE inventory (item_id TT_INTEGER PRIMARY KEY, qty TT_SMALLINT)
+UNIQUE HASH ON (absent) PAGES = 128;
+SQL
+case timesten-hash-positive-pages syntax-error InvalidQueryShape <<SQL
+CREATE TABLE inventory (item_id TT_INTEGER PRIMARY KEY)
+UNIQUE HASH ON (item_id) PAGES = 0;
+SQL
+case timesten-hash-page-count-required syntax-error ExpectedToken <<SQL
+CREATE TABLE inventory (item_id TT_INTEGER PRIMARY KEY) UNIQUE HASH ON (item_id);
+SQL
+case timesten-aging-lru-enabled valid <<SQL
+CREATE TABLE samples (item_id TT_INTEGER PRIMARY KEY) AGING LRU ON;
+SQL
+case timesten-aging-lru-disabled valid <<SQL
+CREATE TABLE samples (item_id TT_INTEGER PRIMARY KEY) AGING LRU OFF;
+SQL
+case timesten-aging-timestamp-lifetime valid <<SQL
+CREATE TABLE samples (item_id TT_INTEGER PRIMARY KEY, collected_at TT_TIMESTAMP NOT NULL)
+AGING USE collected_at LIFETIME 7 DAYS CYCLE 1 HOUR ON;
+SQL
+case timesten-aging-calendar-date valid <<SQL
+CREATE TABLE samples (item_id TT_INTEGER, collected_at TT_DATE NOT NULL)
+AGING USE collected_at LIFETIME 7 DAYS;
+SQL
+case timesten-aging-column-cannot-be-nullable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE samples (item_id TT_INTEGER, collected_at TT_TIMESTAMP)
+AGING USE collected_at LIFETIME 7 DAYS;
+SQL
+case timesten-aging-column-must-be-temporal semantic-error InvalidQueryShape <<SQL
+CREATE TABLE samples (item_id TT_INTEGER, collected_at TT_INTEGER NOT NULL)
+AGING USE collected_at LIFETIME 7 DAYS;
+SQL
+case timesten-aging-column-must-exist semantic-error UnknownColumn <<SQL
+CREATE TABLE samples (item_id TT_INTEGER, collected_at TT_TIMESTAMP NOT NULL)
+AGING USE created_at LIFETIME 7 DAYS;
+SQL
+case timesten-aging-period-invalid-unit syntax-error ExpectedToken <<SQL
+CREATE TABLE samples (item_id TT_INTEGER, collected_at TT_TIMESTAMP NOT NULL)
+AGING USE collected_at LIFETIME 2 FORTNIGHTS;
+SQL
+case timesten-aging-period-must-be-positive syntax-error InvalidQueryShape <<SQL
+CREATE TABLE samples (item_id TT_INTEGER, collected_at TT_TIMESTAMP NOT NULL)
+AGING USE collected_at LIFETIME 0 MINUTES;
+SQL
+case timesten-global-temporary-preserve valid <<SQL
+CREATE GLOBAL TEMPORARY TABLE scratch_orders (id TT_INTEGER PRIMARY KEY) ON COMMIT PRESERVE ROWS;
+INSERT INTO scratch_orders (id) VALUES (1);
+SELECT id FROM scratch_orders;
+SQL
+case timesten-global-temporary-default-delete valid <<SQL
+CREATE GLOBAL TEMPORARY TABLE scratch_orders (id TT_INTEGER);
+SELECT id FROM scratch_orders;
+SQL
+case timesten-temporary-rejects-aging syntax-error InvalidQueryShape <<SQL
+CREATE GLOBAL TEMPORARY TABLE scratch_orders (id TT_INTEGER) AGING LRU;
+SQL
+case timesten-temporary-rejects-ctas syntax-error InvalidQueryShape catalog=inventory <<SQL
+CREATE GLOBAL TEMPORARY TABLE scratch_orders AS SELECT item_id FROM inventory;
+SQL
+case timesten-classic-rejects-scaleout-clause syntax-error InvalidQueryShape <<SQL
+CREATE TABLE samples (id TT_INTEGER PRIMARY KEY) DISTRIBUTE BY DUPLICATE;
+SQL
+case timesten-fixed-tinyint-timestamp valid <<SQL
+CREATE TABLE measurements (flag TT_TINYINT, recorded TT_TIMESTAMP(6));
+SELECT flag, recorded FROM measurements;
+SQL
+case timesten-type-rejects-explicit-integer-size semantic-error InvalidQueryShape <<SQL
+CREATE TABLE measurements (flag TT_INTEGER(8));
+SQL
+case timesten-timestamp-rejects-other-precision semantic-error InvalidQueryShape <<SQL
+CREATE TABLE measurements (recorded TT_TIMESTAMP(8));
+SQL
+case timesten-ctas-keeps-column-aliases valid catalog=inventory <<SQL
+CREATE TABLE materialized_stock (key_id, stock_count) AS SELECT item_id, quantity FROM inventory;
+SELECT key_id, stock_count FROM materialized_stock;
+SQL
+case timesten-ctas-width-exact semantic-error InvalidQueryShape catalog=inventory <<SQL
+CREATE TABLE materialized_stock (key_id) AS SELECT item_id, quantity FROM inventory;
+SQL
+case timesten-ctas-cannot-declare-typed-columns syntax-error ExpectedToken catalog=inventory <<SQL
+CREATE TABLE materialized_stock (key_id TT_INTEGER) AS SELECT item_id FROM inventory;
+SQL
+case timesten-ctas-rejects-ordering syntax-error ExpectedToken catalog=inventory <<SQL
+CREATE TABLE materialized_stock AS SELECT item_id FROM inventory ORDER BY item_id;
+SQL
+case timesten-first-forbidden-in-derived-query semantic-error InvalidQueryShape catalog=inventory <<SQL
+SELECT item_id FROM (SELECT FIRST 1 item_id FROM inventory) short_list;
+SQL
+case timesten-first-forbidden-on-set-left semantic-error InvalidQueryShape catalog=inventory <<SQL
+SELECT FIRST 1 item_id FROM inventory UNION ALL SELECT item_id FROM inventory;
+SQL
+case timesten-first-forbidden-on-set-right semantic-error InvalidQueryShape catalog=inventory <<SQL
+SELECT item_id FROM inventory UNION ALL SELECT FIRST 1 item_id FROM inventory;
+SQL
+case timesten-rows-on-set-operands valid catalog=inventory <<SQL
+SELECT ROWS 1 TO 3 item_id FROM inventory UNION ALL SELECT ROWS 4 TO 6 item_id FROM inventory ORDER BY item_id;
+SQL

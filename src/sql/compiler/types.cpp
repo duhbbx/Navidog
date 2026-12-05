@@ -854,6 +854,34 @@ std::optional<TypeResolution> resolveIvorySqlType(
 }
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (isTimesTenFamily(profile.extension) && syntax.name.size() == 1 &&
+      (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
+    const auto &name = syntax.name.front();
+    const std::pair<std::string_view, int> integers[]{
+        {"TT_TINYINT", 8}, {"TT_SMALLINT", 16}, {"TT_INTEGER", 32}, {"TT_BIGINT", 64}};
+    const auto integerType = std::find_if(std::begin(integers), std::end(integers),
+        [&](const auto &candidate) { return name == candidate.first; });
+    TypeResolution result;
+    if (integerType != std::end(integers)) {
+      result.type.family = TypeFamily::Integer;
+      result.type.bits = integerType->second;
+      result.type.unsignedInteger = integerType->second == 8;
+    } else if (name == "TT_DATE" || name == "TT_TIME" || name == "TIME" || name == "TT_TIMESTAMP") {
+      result.type.family = name == "TT_DATE" ? TypeFamily::Date :
+          name == "TT_TIMESTAMP" ? TypeFamily::Timestamp : TypeFamily::Time;
+      if (result.type.family != TypeFamily::Date) result.type.timeZone = TimeZoneKind::Without;
+      if (name == "TT_TIMESTAMP") result.type.precision = 6;
+    }
+    if (result.type.family != TypeFamily::Unknown) {
+      result.type.flavor = "timesten";
+      result.type.opaqueName = syntax.name;
+      const bool fixedTimestampPrecision = name == "TT_TIMESTAMP" && syntax.arguments.size() == 1 &&
+          syntax.arguments.front().kind == TokenKind::Number && integer(syntax.arguments.front().value) == 6;
+      if ((!syntax.arguments.empty() && !fixedTimestampPrecision) || syntax.arrayDimensions || !syntax.modifiers.empty())
+        result.error = "TimesTen native type does not support these modifiers";
+      return result;
+    }
+  }
   if (profile.extension == SqlExtension::AlloyDb && !syntax.name.empty() &&
       syntax.name.size() <= 2 && syntax.name.back() == "vector") {
     TypeResolution result;

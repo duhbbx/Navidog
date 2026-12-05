@@ -141,10 +141,13 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
+}
+constexpr bool isTimesTenFamily(SqlExtension extension) {
+  return extension == SqlExtension::TimesTen || extension == SqlExtension::TimesTenScaleout;
 }
 constexpr bool isFireboltFamily(SqlExtension extension) {
   return extension == SqlExtension::Firebolt || extension == SqlExtension::FireboltCore;
@@ -220,7 +223,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill || profile.dialect == Dialect::Druid ||
          profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid || profile.dialect == Dialect::SqlAnywhere || profile.dialect == Dialect::KsqlDb || profile.dialect == Dialect::VoltDb ||
          profile.extension == SqlExtension::SynapseDedicated || profile.extension == SqlExtension::AlloyDb ||
-         isFireboltFamily(profile.extension);
+         isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
@@ -1016,7 +1019,7 @@ struct GroupedRowLimit {
   std::vector<OrderItem> order;
   SourceRange origin;
 };
-enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection, HsqlPrefix, SqlAnywhereFirst, SqlAnywhereTop };
+enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection, HsqlPrefix, SqlAnywhereFirst, SqlAnywhereTop, TimesTenFirst, TimesTenRows };
 struct TdengineDuration {
   std::uint64_t amount;
   char unit;
@@ -4163,6 +4166,25 @@ struct VoltDbCatalog {
 
 enum class NetezzaBackup { On, Off, DataOff };
 enum class NetezzaStorage { Block, Object };
+enum class TimesTenDistribution { Hash, Reference, Duplicate };
+struct TimesTenAgingPeriod {
+  std::uint64_t amount = 0;
+  IntervalUnit unit = IntervalUnit::None;
+  SourceRange origin;
+};
+template<class Name> struct BasicTimesTenAging {
+  std::optional<Name> column;
+  std::optional<TimesTenAgingPeriod> lifetime, cycle;
+  bool enabled = true;
+};
+template<class Name> struct BasicTimesTenTable {
+  std::vector<Name> hashColumns, distributionColumns;
+  std::optional<std::uint64_t> hashPages;
+  std::optional<TimesTenDistribution> distribution;
+  std::optional<Name> foreignKey;
+  std::optional<BasicTimesTenAging<Name>> aging;
+  SourceRange origin;
+};
 struct NetezzaTableOptions {
   std::optional<NetezzaBackup> backup;
   std::optional<NetezzaStorage> storage;
@@ -4366,6 +4388,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<KsqlSource> ksqlSource;
   std::optional<AlloyDbScannIndex> alloyDbScann;
   std::optional<NetezzaTableOptions> netezzaTable;
+  std::optional<BasicTimesTenTable<Name>> timesTenTable;
   std::optional<BasicVoltTable<Name>> voltDbTable;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
 };

@@ -1,0 +1,63 @@
+# TimesTen Scaleout 22.1 uses partitioned or replicated tables.
+case timesten-scaleout-hash-uses-primary-key valid <<SQL
+CREATE TABLE members (id TT_BIGINT PRIMARY KEY, label VARCHAR2(64)) DISTRIBUTE BY HASH;
+SELECT id FROM members;
+SQL
+case timesten-scaleout-hash-explicit-key valid <<SQL
+CREATE TABLE members (club TT_INTEGER, id TT_BIGINT, label VARCHAR2(64), PRIMARY KEY (club, id))
+DISTRIBUTE BY HASH (club);
+SQL
+case timesten-scaleout-hash-unknown-key semantic-error UnknownColumn <<SQL
+CREATE TABLE members (id TT_BIGINT PRIMARY KEY, label VARCHAR2(64)) DISTRIBUTE BY HASH (unknown_col);
+SQL
+case timesten-scaleout-hash-repeated-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE members (id TT_BIGINT PRIMARY KEY, label VARCHAR2(64)) DISTRIBUTE BY HASH (id, ID);
+SQL
+case timesten-scaleout-hash-empty-list syntax-error ExpectedToken <<SQL
+CREATE TABLE members (id TT_BIGINT PRIMARY KEY, label VARCHAR2(64)) DISTRIBUTE BY HASH ();
+SQL
+case timesten-scaleout-duplicate-valid valid <<SQL
+CREATE TABLE regions (region_id TT_SMALLINT PRIMARY KEY, label VARCHAR2(64)) DISTRIBUTE BY DUPLICATE;
+SQL
+case timesten-scaleout-duplicate-rejects-parameter unsupported <<SQL
+CREATE TABLE regions (region_id TT_SMALLINT PRIMARY KEY) DISTRIBUTE BY DUPLICATE(region_id);
+SQL
+case timesten-scaleout-reference-selected-foreign-key valid <<SQL
+CREATE TABLE members (id TT_BIGINT PRIMARY KEY) DISTRIBUTE BY HASH(id);
+CREATE TABLE orders (order_id TT_BIGINT PRIMARY KEY, owner_id TT_BIGINT NOT NULL,
+CONSTRAINT fk_owner FOREIGN KEY(owner_id) REFERENCES members(id))
+DISTRIBUTE BY REFERENCE (fk_owner);
+SQL
+case timesten-scaleout-reference-single-implicit-key valid <<SQL
+CREATE TABLE members (id TT_BIGINT PRIMARY KEY) DISTRIBUTE BY HASH (id);
+CREATE TABLE orders (order_id TT_BIGINT PRIMARY KEY, owner_id TT_BIGINT NOT NULL,
+FOREIGN KEY(owner_id) REFERENCES members(id)) DISTRIBUTE BY REFERENCE;
+SQL
+case timesten-scaleout-invalid-reference-name semantic-error InvalidQueryShape <<SQL
+CREATE TABLE members (id TT_BIGINT PRIMARY KEY) DISTRIBUTE BY HASH(id);
+CREATE TABLE orders (order_id TT_BIGINT PRIMARY KEY, owner_id TT_BIGINT NOT NULL,
+CONSTRAINT fk_owner FOREIGN KEY(owner_id) REFERENCES members(id))
+DISTRIBUTE BY REFERENCE (unknown_fk);
+SQL
+case timesten-scaleout-ambiguous-reference semantic-error InvalidQueryShape <<SQL
+CREATE TABLE members (id TT_BIGINT PRIMARY KEY) DISTRIBUTE BY HASH(id);
+CREATE TABLE orders (order_id TT_BIGINT PRIMARY KEY, owner_id TT_BIGINT NOT NULL, buyer_id TT_BIGINT NOT NULL,
+CONSTRAINT fk_owner FOREIGN KEY(owner_id) REFERENCES members(id),
+CONSTRAINT fk_buyer FOREIGN KEY(buyer_id) REFERENCES members(id))
+DISTRIBUTE BY REFERENCE;
+SQL
+case timesten-scaleout-reference-needs-foreign-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE orders (order_id TT_BIGINT PRIMARY KEY, owner_id TT_BIGINT NOT NULL)
+DISTRIBUTE BY REFERENCE;
+SQL
+case timesten-scaleout-temporary-rejects-distribution syntax-error InvalidQueryShape <<SQL
+CREATE GLOBAL TEMPORARY TABLE scratch_orders (id TT_INTEGER PRIMARY KEY) DISTRIBUTE BY HASH;
+SQL
+case timesten-scaleout-permanent-rejects-aging syntax-error InvalidQueryShape <<SQL
+CREATE TABLE scratch_orders (id TT_INTEGER PRIMARY KEY) AGING LRU;
+SQL
+case timesten-scaleout-shares-first-and-rows valid <<SQL
+CREATE TABLE orders (id TT_BIGINT PRIMARY KEY) DISTRIBUTE BY HASH (id);
+SELECT FIRST ? id FROM orders;
+SELECT ROWS :begin_at TO :end_at id FROM orders ORDER BY id;
+SQL
