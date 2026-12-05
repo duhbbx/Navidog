@@ -7,6 +7,7 @@ struct SqlServerSetSpelling {
   SqlServerSetOption option;
   std::string_view name;
   bool statistics = false;
+  bool babelfish = false;
 };
 inline constexpr std::array sqlServerSetSpellings{
     SqlServerSetSpelling{SqlServerSetOption::AnsiDefaults, "ANSI_DEFAULTS"},
@@ -31,6 +32,8 @@ inline constexpr std::array sqlServerSetSpellings{
     SqlServerSetSpelling{SqlServerSetOption::StatisticsProfile, "PROFILE", true},
     SqlServerSetSpelling{SqlServerSetOption::StatisticsTime, "TIME", true},
     SqlServerSetSpelling{SqlServerSetOption::StatisticsXml, "XML", true},
+    SqlServerSetSpelling{SqlServerSetOption::BabelfishShowplanAll, "BABELFISH_SHOWPLAN_ALL", false, true},
+    SqlServerSetSpelling{SqlServerSetOption::BabelfishStatisticsProfile, "BABELFISH_STATISTICS PROFILE", false, true},
 };
 const SqlServerSetSpelling *sqlServerSetSpelling(SqlServerSetOption);
 const SqlServerSetSpelling *sqlServerSetSpelling(std::string_view word, bool statistics);

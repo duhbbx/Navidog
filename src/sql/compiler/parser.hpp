@@ -705,6 +705,7 @@ protected:
   bool damengAutoIncrementOption(DdlSyntax &);
   virtual ExprId specializedValue() { return 0; }
   virtual ExprId postfix(ExprId base);
+  virtual void dmlTop(Statement &);
   virtual void selectBeforeQuantifier(SelectStatement &) {}
   virtual void selectPrefix(SelectStatement &statement);
   virtual void selectAfterProjections(SelectStatement &, bool) {}
@@ -909,7 +910,6 @@ private:
   };
   OpenGaussConflictScope *openGaussConflict_ = nullptr;
   void conflictArm(ConflictClause &);
-  virtual void dmlTop(Statement &);
   void dmlTail(Statement &, bool allowLimit);
   void clickHouseOrderFill(OrderItem &);
   void clickHouseInterpolate(Statement &);

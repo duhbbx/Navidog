@@ -122,6 +122,8 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"polardbx", {Dialect::MySQL, SqlExtension::PolarDbX}, makeParser<PolarDbXParser>},
     {"singlestore", {Dialect::MySQL, SqlExtension::SingleStore}, makeParser<SingleStoreParser>},
     {"synapse-dedicated", {Dialect::SQLServer, SqlExtension::SynapseDedicated}, makeParser<SynapseParser>},
+    {"babelfish", {Dialect::SQLServer, SqlExtension::Babelfish}, makeParser<BabelfishParser>},
+    {"babelfish-tsql", {Dialect::SQLServer, SqlExtension::Babelfish}, makeParser<BabelfishParser>},
     {"sap-ase", {Dialect::SQLServer, SqlExtension::SapAse}, makeParser<SapAseParser>},
     {"sybase-ase", {Dialect::SQLServer, SqlExtension::SapAse}, makeParser<SapAseParser>},
     {"firebolt", {Dialect::PostgreSQL, SqlExtension::Firebolt}, makeParser<FireboltParser>},

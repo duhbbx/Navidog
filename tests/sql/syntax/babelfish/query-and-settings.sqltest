@@ -1,0 +1,166 @@
+catalog warehouse <<SQL
+CREATE TABLE dbo.accounts (id INT NOT NULL, balance DECIMAL(12,2), [region code] NVARCHAR(30));
+CREATE TABLE dbo.snapshots (id INT, balance DECIMAL(12,2));
+SQL
+case babelfish-brackets-and-n-string valid catalog=warehouse <<SQL
+SELECT [region code], N'你好' AS [quote]]check] FROM dbo.accounts;
+SQL
+case babelfish-double-quoted-identifiers-default valid catalog=warehouse <<SQL
+SELECT "region code" AS "region display" FROM "dbo"."accounts";
+SQL
+case babelfish-quoted-identifier-scope script-valid catalog=warehouse <<SQL
+SET QUOTED_IDENTIFIER OFF;
+GO
+SELECT "Bob's region" AS [label];
+GO
+SET QUOTED_IDENTIFIER ON;
+GO
+SELECT "region code" FROM dbo.accounts;
+GO
+SQL
+case babelfish-single-quotes-never-quote-relation syntax-error ExpectedToken <<SQL
+SELECT id FROM 'accounts';
+SQL
+case babelfish-unknown-table semantic-error UnknownTable catalog=warehouse <<SQL
+SELECT a.id FROM dbo.absent AS a;
+SQL
+case babelfish-unknown-column semantic-error UnknownColumn catalog=warehouse <<SQL
+SELECT a.missing FROM dbo.accounts AS a;
+SQL
+case babelfish-temp-table-across-batches script-valid <<SQL
+CREATE TABLE #snapshot (id INT);
+GO
+INSERT INTO #snapshot (id) VALUES (1);
+SELECT id FROM #snapshot;
+GO
+SQL
+case babelfish-top-count-legacy-valid valid version=4.4.0 catalog=warehouse <<SQL
+SELECT TOP (5) id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-percent-supported-4-series valid version=4.8.0 catalog=warehouse <<SQL
+SELECT TOP (50.5) PERCENT id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-percent-supported-5-series valid version=5.4.0 catalog=warehouse <<SQL
+SELECT TOP 100 PERCENT id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-percent-optional-version-valid valid catalog=warehouse <<SQL
+SELECT TOP (5+2) PERCENT id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-percent-optional-minor-valid valid version=5 catalog=warehouse <<SQL
+SELECT TOP 2 PERCENT id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-percent-scalar-variable script-valid version=5.4.0 catalog=warehouse <<SQL
+DECLARE @percentage DECIMAL(5,2) = 50.25;
+SELECT TOP (@percentage) PERCENT id FROM dbo.accounts ORDER BY id;
+GO
+SQL
+case babelfish-percent-version-4-legacy-rejected syntax-error UnsupportedVersion version=4.4.0 catalog=warehouse <<SQL
+SELECT TOP 5 PERCENT id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-percent-version-5-legacy-rejected syntax-error UnsupportedVersion version=5.3.0 catalog=warehouse <<SQL
+SELECT TOP 5 PERCENT id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-percent-in-subquery-still-versioned syntax-error UnsupportedVersion version=4.4.0 catalog=warehouse <<SQL
+SELECT outerq.id FROM (SELECT TOP 5 PERCENT id FROM dbo.accounts) AS outerq;
+SQL
+case babelfish-top-percent-subquery unsupported version=5.4.0 <<SQL
+SELECT TOP ((SELECT 1)) PERCENT 5 AS sample;
+SQL
+case babelfish-top-with-ties unsupported catalog=warehouse <<SQL
+SELECT TOP (10) WITH TIES id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-query-with-percent-and-ties unsupported version=5.4.0 catalog=warehouse <<SQL
+SELECT TOP 10 PERCENT WITH TIES id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-update-top-percent-rejected unsupported version=5.4.0 catalog=warehouse <<SQL
+UPDATE TOP (10) PERCENT dbo.accounts SET balance = 0;
+SQL
+case babelfish-delete-top-percent-rejected unsupported version=5.4.0 catalog=warehouse <<SQL
+DELETE TOP (10) PERCENT FROM dbo.accounts;
+SQL
+case babelfish-insert-top-percent-rejected unsupported version=5.4.0 catalog=warehouse <<SQL
+INSERT TOP (10) PERCENT INTO dbo.snapshots SELECT id, balance FROM dbo.accounts;
+SQL
+case babelfish-offset-valid-4-series valid version=4.4.0 catalog=warehouse <<SQL
+SELECT id FROM dbo.accounts ORDER BY id OFFSET 3 ROWS FETCH NEXT 10 ROWS ONLY;
+SQL
+case babelfish-offset-legacy-4-series-rejected syntax-error UnsupportedVersion version=4.0.0 catalog=warehouse <<SQL
+SELECT id FROM dbo.accounts ORDER BY id OFFSET 3 ROWS;
+SQL
+case babelfish-offset-valid-3-series valid version=3.5.0 catalog=warehouse <<SQL
+SELECT id FROM dbo.accounts ORDER BY id OFFSET 3 ROWS;
+SQL
+case babelfish-offset-legacy-3-series-rejected syntax-error UnsupportedVersion version=3.4.0 catalog=warehouse <<SQL
+SELECT id FROM dbo.accounts ORDER BY id OFFSET 3 ROWS;
+SQL
+case babelfish-top-and-offset-rejected unsupported version=5.4.0 catalog=warehouse <<SQL
+SELECT TOP 10 PERCENT id FROM dbo.accounts ORDER BY id OFFSET 0 ROWS;
+SQL
+case babelfish-json-path-valid valid version=4.4.0 catalog=warehouse <<SQL
+SELECT id, balance FROM dbo.accounts FOR JSON PATH;
+SQL
+case babelfish-explicit-xml-mode-rejected unsupported <<SQL
+SELECT 1 AS x FOR XML EXPLICIT;
+SQL
+case babelfish-for-browse-rejected unsupported <<SQL
+SELECT 1 AS x FOR BROWSE;
+SQL
+case babelfish-merge-rejected unsupported catalog=warehouse <<SQL
+MERGE INTO dbo.accounts AS d USING dbo.snapshots AS s ON d.id=s.id WHEN MATCHED THEN UPDATE SET balance=s.balance;
+SQL
+case babelfish-default-values-valid valid catalog=warehouse <<SQL
+INSERT INTO dbo.snapshots DEFAULT VALUES;
+SQL
+case babelfish-estimated-plan-setting valid version=4.4.0 <<SQL
+SET BABELFISH_SHOWPLAN_ALL ON;
+SQL
+case babelfish-actual-plan-setting valid version=2.1.0 <<SQL
+SET BABELFISH_STATISTICS PROFILE OFF;
+SQL
+case babelfish-plan-setting-batch script-valid version=4.4.0 catalog=warehouse <<SQL
+SET BABELFISH_SHOWPLAN_ALL ON;
+GO
+SELECT id FROM dbo.accounts;
+GO
+SET BABELFISH_SHOWPLAN_ALL OFF;
+GO
+SET BABELFISH_STATISTICS PROFILE ON;
+GO
+SELECT balance FROM dbo.accounts;
+GO
+SET BABELFISH_STATISTICS PROFILE OFF;
+GO
+SQL
+case babelfish-old-plan-setting-rejected syntax-error UnsupportedVersion version=2.0.0 <<SQL
+SET BABELFISH_SHOWPLAN_ALL ON;
+SQL
+case babelfish-statistics-needs-profile syntax-error ExpectedToken <<SQL
+SET BABELFISH_STATISTICS XML ON;
+SQL
+case babelfish-showplan-needs-switch syntax-error ExpectedToken <<SQL
+SET BABELFISH_SHOWPLAN_ALL TRUE;
+SQL
+case babelfish-plan-setting-not-combinable syntax-error <<SQL
+SET BABELFISH_SHOWPLAN_ALL, NOCOUNT ON;
+SQL
+case babelfish-accepted-numeric-roundabort-ignored valid version=4.4.0 <<SQL
+SET NUMERIC_ROUNDABORT ON;
+SQL
+case babelfish-direct-percent-literal-above-100 semantic-error InvalidQueryShape version=5.4.0 catalog=warehouse <<SQL
+SELECT TOP 101 PERCENT id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-computed-percent-above-100 valid version=5.4.0 catalog=warehouse <<SQL
+SELECT TOP (100 + 1) PERCENT id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-null-percent-rejected semantic-error InvalidQueryShape version=5.4.0 <<SQL
+SELECT TOP (NULL) PERCENT 5 AS sample;
+SQL
+case babelfish-top-percent-with-decimal-cast valid version=5.4.0 catalog=warehouse <<SQL
+SELECT TOP (CAST(8.5 AS DECIMAL(10,2))) PERCENT id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-top-percent-string-coercion valid version=5.4.0 catalog=warehouse <<SQL
+SELECT TOP ('33') PERCENT id FROM dbo.accounts ORDER BY id;
+SQL
+case babelfish-negative-percent-clips-to-zero valid version=5.4.0 catalog=warehouse <<SQL
+SELECT TOP (-1) PERCENT id FROM dbo.accounts ORDER BY id;
+SQL

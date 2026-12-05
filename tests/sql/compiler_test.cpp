@@ -242,6 +242,38 @@ void athenaExternalTables() {
   CHECK(dumpAST(*compiled).find("\"athenaTable\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"athenaTable\":") != std::string::npos);
 }
+void babelfishQueryProfile() {
+  const auto profile = parseDialectProfile("babelfish");
+  CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
+  CHECK(parseDialectProfile("babelfish-tsql") == profile);
+  CHECK(analysisOnlyProfile(*profile));
+  LanguageOptions options;
+  options.extension = profile->extension;
+  options.nativeProductVersion = parseEngineVersion("5.4.0");
+  const auto compiled = compile(profile->dialect, R"sql(
+    CREATE TABLE dbo.accounts ([primary id] INT NOT NULL, balance DECIMAL(12,2));
+    SET BABELFISH_SHOWPLAN_ALL ON;
+    SELECT TOP (CAST(12.5 AS DECIMAL(4,1))) PERCENT "primary id" FROM dbo.accounts;
+    SET BABELFISH_SHOWPLAN_ALL OFF;
+    SET BABELFISH_STATISTICS PROFILE ON;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 5);
+  const auto &estimated = *compiled->model.at(roots.at(1) - 1).sqlServerSet;
+  CHECK(estimated.enabled && estimated.options == std::vector{SqlServerSetOption::BabelfishShowplanAll});
+  const auto &top = compiled->model.at(roots.at(2) - 1);
+  CHECK(top.limitSyntax == LimitSyntax::Top && top.limitUnit == RowLimitUnit::Percent);
+  const auto &bound = top.expressions.at(top.limit);
+  CHECK(bound.kind == ExprKind::Cast && compiled->model.types.get(bound.sqlType).precision == 4);
+  CHECK(compiled->source.slice(bound.origin) == "CAST(12.5 AS DECIMAL(4,1))");
+  CHECK(top.tables.front().definition && top.tables.front().definition->columns.size() == 2);
+  const auto &actual = *compiled->model.at(roots.back() - 1).sqlServerSet;
+  CHECK(actual.enabled && actual.options == std::vector{SqlServerSetOption::BabelfishStatisticsProfile});
+  CHECK(dumpAST(*compiled).find("\"unit\":\"percent\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"limitUnit\":\"percent\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("BABELFISH_STATISTICS PROFILE") != std::string::npos);
+}
 void yellowbrickPartitionLayout() {
   LanguageOptions options;
   options.extension = SqlExtension::Yellowbrick;
@@ -11291,6 +11323,7 @@ int main() {
       {"Athena UNLOAD preserves a bound source query and storage properties", athenaUnload},
       {"Athena external tables preserve Hive types, storage and lexer mode", athenaExternalTables},
       {"Athena partition maintenance preserves operations and known keys", athenaPartitionMaintenance},
+      {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
       {"SAP ASE SELECT INTO binds native types in the script catalog", sapAseSelectIntoAndTypes},
       {"Yellowbrick CTAS binds distribution, storage types and advisory constraints", yellowbrickTableLayout},

@@ -1285,12 +1285,14 @@ public:
 
 protected:
   bool nameToken() const override;
+  bool sessionStatementAhead() const override;
+  Statement sessionStatement() override;
+  void queryTail(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
 
 private:
   ExprId postfix(ExprId base) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
-  bool sessionStatementAhead() const override;
-  Statement sessionStatement() override;
   bool privilegeStatementAhead() const override;
   Statement privilegeStatement() override;
   bool functionNameToken() const override;
@@ -1298,11 +1300,25 @@ private:
   void selectPrefix(SelectStatement &) override;
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
-  void pagination(SelectStatement &) override;
-  void queryTail(SelectStatement &) override;
+  virtual ExprId topExpression() { return limitValue(); }
+  virtual void validateTopPercent() const;
   ExprId limitValue() override;
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const override;
+};
+class BabelfishParser final : public SQLServerParser {
+public:
+  using SQLServerParser::SQLServerParser;
+
+private:
+  ExprId topExpression() override;
+  void validateTopPercent() const override;
+  bool sessionStatementAhead() const override;
+  Statement sessionStatement() override;
+  void queryTail(SelectStatement &) override;
+  void pagination(SelectStatement &) override;
+  void dmlTop(Statement &) override;
+  void validateDialectStatement(const Statement &) override;
 };
 class SapAseParser final : public SQLServerParser {
 public:

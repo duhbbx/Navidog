@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,222 条用例全部通过**，本批新增 53 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **10,268 条用例全部通过**，本批新增 46 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -66,6 +66,8 @@
 
 | 50 | Yellowbrick Data Warehouse | 独立 PostgreSQL 家族前端，接入标识符、字节长度与原生类型、CREATE TABLE/CTAS、表分布排序、咨询性键约束、脚本目录及 RANGE/HASH 分区。 | 补 ALTER TABLE、动态时间边界和原生节点验收。 |
 
+| 51 | Babelfish for PostgreSQL（TDS） | 独立 T-SQL 前端，覆盖查询、GO 批次、目录绑定、版本化分页、TOP PERCENT、专属计划设置及不支持的查询语法。 | 补 ROWVERSION 兼容设置、批次上下文和产品特有 DDL。 |
+
 ## 待接入的 SQL 前端
 
 连接入口和 JDBC 预设记录驱动类别。下表按是否已有本地 Lexer、Parser、语义及 IR 路由记录方言进度。
@@ -109,6 +111,7 @@
 | 已接入本地编译 | Amazon Athena 引擎 SQL | 覆盖范围见第 48 项。AWS 服务端与桌面连接待接入。 |
 | 已接入本地编译 | SAP ASE（Sybase ASE） | 覆盖范围见第 49 项。ASE 服务端与桌面连接待接入。 |
 | 已接入本地编译 | Yellowbrick Data Warehouse | 覆盖范围见第 50 项。原生节点与桌面连接待接入。 |
+| 已接入本地编译 | Babelfish for PostgreSQL（TDS） | 覆盖范围见第 51 项。已在 Babelfish 4.4、5.4 和 6.1 的 TDS 端验证，桌面连接待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -142,6 +145,7 @@
 | Amazon Athena | 179 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查、脚本目录、`UNLOAD`、预处理参数、外部表和 Iceberg 的 Hive 建表语法、分区维护与目录绑定 |
 | SAP ASE | 92 | T-SQL 基线、默认双引号、GO、TOP、ROWS LIMIT/OFFSET、AT ISOLATION、表锁、SELECT INTO、集合查询输出、原生类型和脚本目录诊断 |
 | Yellowbrick | 125 | 标识符、查询绑定、字节长度和 DECIMAL、分布、排序、聚簇、临时表选项、CTAS 列清单、咨询性键约束及 RANGE/HASH 分区 |
+| Babelfish | 46 | T-SQL 词法与目录绑定、GO、TOP 百分比、版本化 OFFSET/FETCH、FOR 输出限制和原生执行计划设置 |
 | Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
 | Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
 | Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
@@ -534,3 +538,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · 新增 Yellowbrick 本地配置。按产品限制处理 ASCII 非引号标识符、128 字节截断、字节字符类型与 DECIMAL 精度。CTAS 随查询保留分布、排序和聚簇选项，并将绑定后的输出列写入脚本目录。主键、唯一键及外键在 IR 中标为咨询性约束。共享查询、字符串及 CTAS 列类型用 PostgreSQL 18 对照，专属 DDL 按 Yellowbrick 7.4.5 文档验证。新增 72 条用例，共 10,169 条。 [建表](https://docs.yellowbrick.com/7.4.5/ybd_sqlref/create_table.html) · [CTAS](https://docs.yellowbrick.com/7.4.5/ybd_sqlref/create_table_as.html) · [数据类型](https://docs.yellowbrick.com/7.4.5/ybd_sqlref/data_types_intro.html)
 
 - 2026-12-06 · Yellowbrick 接入 HASH/RANGE 分区，建表及 CTAS 保存分区键、边界、步长和空值选项。脚本目录绑定分区键，检查类型、空值、边界和已知容量，并计入 NULL 与 OUTSIDE RANGE 分区。时间戳及依赖日历的可变步长保留在 IR 中，完整容量留给服务器确认。新增 53 条用例，共 10,222 条。 [分区规则](https://docs.yellowbrick.com/7.4.5/ybd_sqlref/partitioning_options.html)
+
+- 2026-12-06 · Babelfish TDS 增加独立配置。`TOP PERCENT` 在 4.8、5.4 各自的发布线开始支持，百分比单位保留在 AST 和 IR 中。Babelfish 5.4 和 6.1 实测字面量超过 100 报错，动态表达式可以得到超过 100 的值。使用 Babelfish 4.4、5.4 与 6.1 验证了引号、分页、查询计划设置和限制。新增 46 条用例，共 10,268 条。 [上游版本说明](https://github.com/babelfish-for-postgresql/babelfish-for-postgresql/releases) · [执行计划语法](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/working-with-babelfish-usage-notes-features.using.explain.html)

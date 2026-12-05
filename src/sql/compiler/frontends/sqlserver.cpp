@@ -15,7 +15,7 @@ const SqlServerSetSpelling *sqlServerSetSpelling(SqlServerSetOption option) {
 const SqlServerSetSpelling *sqlServerSetSpelling(std::string_view word, bool statistics) {
   const auto upper = asciiUpper(word);
   const auto found = std::find_if(sqlServerSetSpellings.begin(), sqlServerSetSpellings.end(),
-                                  [&](const auto &entry) { return entry.statistics == statistics && entry.name == upper; });
+                                  [&](const auto &entry) { return !entry.babelfish && entry.statistics == statistics && entry.name == upper; });
   return found == sqlServerSetSpellings.end() ? nullptr : &*found;
 }
 std::optional<bool> sqlServerSessionChange(const SqlServerSet &setting, SqlServerSetOption requested) {
@@ -766,17 +766,22 @@ void SQLServerParser::selectPrefix(SelectStatement &s) {
     fail("nonconstant TOP requires parentheses");
   // A bare TOP consumes one constant. In TOP 1 +1, +1 is the projection,
   // whereas TOP (1+1) owns the complete parenthesized count expression.
-  s.limit.count = parenthesized ? limitValue() : primary();
+  s.limit.count = parenthesized ? topExpression() : primary();
   if (parenthesized)
     expect(")");
-  if (at("PERCENT"))
-    fail("TOP PERCENT requires percentage-based row limiting",
-         DiagnosticCode::UnsupportedSyntax);
+  if (at("PERCENT")) {
+    validateTopPercent();
+    take();
+    s.limit.unit = RowLimitUnit::Percent;
+  }
   if (eat("WITH")) {
     expect("TIES");
     s.limit.withTies = true;
   }
   s.limit.syntax = LimitSyntax::Top;
+}
+void SQLServerParser::validateTopPercent() const {
+  fail("TOP PERCENT requires percentage-based row limiting", DiagnosticCode::UnsupportedSyntax);
 }
 ExprId SQLServerParser::limitValue() {
   if (at("ROW") || at("ROWS") || at("ONLY") || at("OFFSET") || at("FETCH") || at(")"))

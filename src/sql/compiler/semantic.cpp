@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <set>
@@ -1583,6 +1584,15 @@ public:
       if (c.dialect==Dialect::SQLServer) {
         for (const auto id:{q.limit,q.offset}) if (id) {
           const auto &bound=expr(q,id);
+          if (c.options.extension == SqlExtension::Babelfish && id == q.limit &&
+              q.limitSyntax == LimitSyntax::Top && q.limitUnit == RowLimitUnit::Percent) {
+            if (bound.kind == ExprKind::Null)
+              report(bound, "Babelfish TOP PERCENT requires a non-NULL value");
+            // Direct literals are range-checked by the server before evaluation.
+            if (bound.kind == ExprKind::Number && std::strtod(bound.value.c_str(), nullptr) > 100)
+              report(bound, "Babelfish TOP PERCENT literal cannot exceed 100");
+            continue;
+          }
           const auto *literal=&bound;
           bool negative=false;
           while (literal->kind==ExprKind::Unary && literal->operands.size()==1 &&

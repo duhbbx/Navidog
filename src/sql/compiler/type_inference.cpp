@@ -4022,6 +4022,9 @@ class Inference {
     const auto text = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
     const auto integer = pgNumericLiteral("0");
     const auto bigint = pgNumericLiteral("2147483648");
+    SqlType percentage;
+    percentage.family = TypeFamily::Floating;
+    percentage.bits = 64;
     // Lowering reserves a root before visiting its subqueries, so contiguous
     // query IDs between roots belong to one SQL statement's parameter scope.
     for (std::size_t root = 0; root < c.model.roots.size(); ++root) {
@@ -4298,7 +4301,7 @@ class Inference {
             }
           }
         }
-        here(q.limit, bigint);
+        here(q.limit, q.limitUnit == RowLimitUnit::Percent ? percentage : bigint);
         here(q.offset, bigint);
         if (q.valuesQuery) {
           for (const auto &row : q.rows)
