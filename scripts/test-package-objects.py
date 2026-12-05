@@ -308,6 +308,8 @@ exec postgres --datanode -D /home/ndg/data'''
                     routine_env["NAVIDOG_ROUTINE_URL"]=routine_env["NAVIDOG_ROUTINE_URL"].replace(";sqlmode=oracle;",";")
                 routine_tests=["disposableServerRoutineLifecycle","disposableServerTriggerLifecycle"]
                 if engine=="gbase8s":routine_tests.append("disposableInformixRoutineFailures")
+                if engine=="ivorysql":routine_tests.append("disposableIvoryCaseModesCannotRetargetDeletion")
+                if engine=="xugudb":routine_tests.append("disposableXuguLargeDefinitionRoundTrip")
                 if engine=="oscar":routine_tests.append("disposableOscarDefaultsAndOutputParameters")
                 routine=subprocess.run([str(args.routine_binary.resolve()),*routine_tests],env=routine_env,capture_output=True,text=True,timeout=240)
                 print((routine.stdout+routine.stderr).replace(password,"[redacted]"),flush=True)

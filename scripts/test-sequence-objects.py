@@ -246,7 +246,9 @@ def main():
                 for field in ("USER","PASSWORD","DATABASE"):
                     routine_env["NAVIDOG_ROUTINE_"+field]=env.get("NAVIDOG_SEQUENCE_TEST_"+field,"")
                 if engine=="databend":routine_env.update(NAVIDOG_ROUTINE_USER="navidog_sequence_owner",NAVIDOG_ROUTINE_DATABASE="default")
-                executed=subprocess.run([str(args.routine_binary.resolve()),"disposableServerRoutineLifecycle"],env=routine_env,capture_output=True,text=True,timeout=180)
+                routine_tests=["disposableServerRoutineLifecycle"]
+                if engine=="databend":routine_tests.append("disposableDatabendRoutinesPreserveGrantsTagsAndOverloads")
+                executed=subprocess.run([str(args.routine_binary.resolve()),*routine_tests],env=routine_env,capture_output=True,text=True,timeout=180)
                 print((executed.stdout+executed.stderr).replace(password,"[redacted]"),flush=True)
                 if executed.returncode:failures.append(engine+" routines")
         except (subprocess.SubprocessError, OSError, RuntimeError, ValueError) as error:

@@ -497,8 +497,10 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             const auto d=readRoutineDefinition(db,profile,node,cancel);details.sql=d.sql;
             if(!node.key.isEmpty() && profile.driver==K::Db2)add(props,"SPECIFIC NAME",node.key);
             else if(!node.key.isEmpty() && (profile.driver==K::SapHana || profile.driver==K::Redshift))add(props,"对象 ID",node.key);
+            if(profile.driver==K::HsqlDb)add(props,"SPECIFIC NAME",d.node.key);
+            else if(profile.driver==K::Derby || profile.driver==K::Informix || profile.driver==K::GBase8s || profile.driver==K::XuguDb || (profile.driver==K::Databend && node.kind=="procedure"))add(props,"对象 ID",d.node.key);
             const QMap<QString,QString> labels{{"className","所属类"},{"memberName","类成员"},{"owner","所有者"},{"language","语言"},{"status","状态"},
-                {"qualifier","创建 Schema"},{"path","SQL PATH"},{"created","创建时间"},{"altered","最近 DDL"},{"security","SQL SECURITY"},{"defaultSchema","默认 Schema"},{"signature","参数类型签名"},{"scope","作用域"}};
+                {"qualifier","创建 Schema"},{"path","SQL PATH"},{"created","创建时间"},{"altered","最近 DDL"},{"security","SQL SECURITY"},{"defaultSchema","默认 Schema"},{"signature","参数类型签名"},{"scope","作用域"},{"specificName","特定名称"},{"comment","注释"}};
             for(auto it=labels.cbegin();it!=labels.cend();++it)add(props,it.value(),d.creationContext[it.key()].toString());
             for(const auto& arg:d.parameters)add(props,arg.name,arg.detail);
             details.warning=d.creationContext["readOnlyDefinition"].toBool()?d.creationContext["readOnlyReason"].toString():routineDesignHint(profile.driver);return details;
@@ -604,9 +606,13 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             auto db=connectDatabase(profile);const auto compiled=compileIrisSource(*db,profile,node,cancel);
             result.error=compiled.error;result.cancelled=compiled.cancelled;result.applied=result.error.isEmpty() && !result.cancelled;return result;
         }
-        const auto sql = catalogObjectChangeSql(profile, node, change, newName);
+        auto sql = catalogObjectChangeSql(profile, node, change, newName);
         if (cancel->load()) { result.cancelled = true; return result; }
         auto db = connectDatabase(profile);
+        if(profile.driver==K::IvorySql && routine(node.kind)) {
+            auto current=node; current.tableProperties["ivoryCaseSwitch"]=ivorySqlInterchangesCase(*db,cancel);
+            sql=catalogObjectChangeSql(profile,current,change,newName);
+        }
         if (isPackageObject(node.kind) && (profile.driver==K::IvorySql || profile.driver==K::MogDb))
             verifyPackageWriteScope(*db,profile,node,cancel);
         if(isPackageObject(node.kind) && profile.driver==K::GBase8s){
