@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,731 条用例全部通过**，本批新增 59 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **8,800 条用例全部通过**，本批新增 69 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -52,6 +52,8 @@
 | 40 | Apache Pinot | 独立 MYSQL_ANSI 词法和查询前端。支持 SET、OPTION、EXPLAIN、名称绑定及明确单阶段模式下的查询限制。1.6 列表式建表、表属性、列角色、元数据查询及物理表类型已接入，并对照官方 SQL 编译器。 | 补物化视图、分组集版本门槛、文件摄取、多阶段原生执行和桌面连接。 |
 | 41 | CUBRID | 独立词法与查询前端，覆盖三种标识符引号、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX、写语句行数限制、SERIAL 数值界限与归属变更。已对照 11.4.7 官方服务端。 | 补集合类型、GROUP BY 方向、层次查询和 PL/CSQL。 |
 
+| 42 | SAP SQL Anywhere 17 | 独立词法和查询前端。三种引用方式、两种行注释、嵌套注释、转义、动态引号模式、可启用的 LIMIT、FIRST/TOP、带类型的变量与游标并发意图。 | 补全局与本地临时表、原生表选项及 Watcom SQL；等可用环境后进行服务端校验。 |
+
 ## 待接入的 SQL 前端
 
 连接入口和 JDBC 预设记录驱动类别。下表按是否已有本地 Lexer、Parser、语义及 IR 路由记录方言进度。
@@ -86,6 +88,7 @@
 | 已接入本地编译 | Apache Druid | 覆盖范围见第 39 项。桌面连接和任务执行待接入。 |
 | 已接入本地编译 | Apache Pinot | 覆盖范围见第 40 项。桌面连接待接入。 |
 | 已接入本地编译 | CUBRID | 覆盖范围见第 41 项。桌面连接待接入。 |
+| 已接入本地编译 | SAP SQL Anywhere 17 | 覆盖范围见第 42 项。桌面连接待接入。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -127,6 +130,7 @@
 | Apache Druid | 72 | ANSI 引号与大小写、参数、SELECT 和 VALUES 摄取、时间分区、聚簇列、覆盖谓词、UTC 半开区间及查询目录 |
 | Apache Pinot | 102 | ANSI 引号与大小写、分页、CTE、EXPLAIN、SET 和 OPTION 作用域、查询引擎语义、列角色、表属性、两种物理表、SHOW 和 DROP |
 | CUBRID | 116 | 标识符和参数、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX 和 KEYLIMIT、SERIAL 定义、取值和归属变更 |
+| SAP SQL Anywhere 17 | 69 | ANSI、方括号和反引号，字符串及变量，FIRST/TOP 和 LIMIT，UPDATE/DELETE 分页，游标并发意图与脚本内变量生命周期 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
 | MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
@@ -442,3 +446,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-05 · 新增 CUBRID 前端和 57 条用例。复用共享查询结构，保留 CUBRID 的 DISTINCTROW 与 UNIQUE 语义、LIMIT 两种偏移形式、WITH ROLLUP、FOR UPDATE、索引选择以及 SERIAL 的 38 位数值类型。首次实现对照了 11.4.7 正式源码。下一轮服务端实测随后修正了部分标识符和 SERIAL 边界。 [CUBRID 11.4.7 语法源码](https://github.com/CUBRID/cubrid/blob/v11.4.7/src/parser/csql_grammar.y) [SERIAL 手册](https://github.com/CUBRID/cubrid-manual/blob/develop/en/sql/schema/serial_stmt.rst)
 
 - 2026-12-05 · CUBRID 表达式分页、UPDATE 和 DELETE 行数限制、ORDER BY FOR 和索引提示新增 59 条用例。11.4.7 原生服务端对照覆盖语句级分页与 KEYLIMIT，区分可忽略的未知索引与非法提示组合。SERIAL 按 38 位十进制值做范围和缓存校验，支持默认计数、引号成员及跨所有者移动。CSQL 单机批处理无法为占位符传参，相关场景只通过本地测试。 [查询语法](https://github.com/CUBRID/cubrid-manual/blob/develop/en/sql/query/select.rst) [SERIAL 运行时实现](https://github.com/CUBRID/cubrid/blob/v11.4.7/src/query/execute_statement.c)
+
+- 2026-12-05 · SAP SQL Anywhere 17 新增独立前端与 69 条用例。按会话选项切换引号和 LIMIT 关键字的解释，保留分页原式并将 START AT 降级为零基偏移。连接变量和数据库变量进入独立的脚本作用域，游标并发模式保留在 IR 中。本批依据 17.0 SP01 官方参考验证本地用例，尚未接入服务端。 [分页规则](https://help.sap.com/docs/SAP_SQL_Anywhere/e38b2f6217f24bdb90a3ff8ae57b1dd5/81866acf6ce2101481bee48a07967c87.html) [变量定义](https://help.sap.com/docs/SAP_SQL_Anywhere/93079d4ba8e44920ae63ffb4def91f5b/816d2ee66ce2101495f2da956754df03.html)

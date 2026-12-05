@@ -795,7 +795,8 @@ public:
       m.deleteTargets.push_back(qualified(c, target));
     if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 || c.dialect == Dialect::Trino ||
          c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Firebird || c.dialect == Dialect::Drill ||
-         c.dialect == Dialect::Cassandra || c.dialect == Dialect::Pinot || names.separateMySqlSchema) &&
+         c.dialect == Dialect::Cassandra || c.dialect == Dialect::Pinot || c.dialect == Dialect::SqlAnywhere ||
+         names.separateMySqlSchema) &&
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
@@ -822,6 +823,32 @@ public:
         }
     }
     m.context = names;
+    m.sqlAnywhereSetting = s.sqlAnywhereSetting;
+    if (s.sqlAnywhereSetting)
+      m.transactionEffect = s.sqlAnywhereSetting->temporary ? TransactionEffect::NonTransactionalWithoutCommit
+                                                            : TransactionEffect::ImplicitCommit;
+    if (s.sqlAnywhereVariable) {
+      const auto &syntax = *s.sqlAnywhereVariable;
+      auto &variable = m.sqlAnywhereVariable.emplace();
+      variable.action = syntax.action;
+      variable.name = qualified(c, syntax.name);
+      variable.database = syntax.database;
+      variable.replace = syntax.replace;
+      variable.existenceGuard = syntax.existenceGuard;
+      variable.origin = syntax.origin;
+      variable.nameOrigin = syntax.nameOrigin;
+      if (syntax.type)
+        variable.type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(lowerTypeSpec(c, *syntax.type));
+      m.transactionEffect = syntax.database && syntax.action != SqlAnywhereVariableAction::Assign
+          ? TransactionEffect::ImplicitCommit : TransactionEffect::NonTransactionalWithoutCommit;
+    }
+    if (s.sqlAnywhereCursor) {
+      const auto &cursor = *s.sqlAnywhereCursor;
+      auto &out = m.sqlAnywhereCursor.emplace();
+      out.mode = cursor.mode;
+      out.origin = cursor.origin;
+      for (const auto &column : cursor.columns) out.columns.push_back(identifier(c, column));
+    }
     if (s.sqlServerScalarDeclarations) {
       auto declarations = std::make_shared<std::vector<ModelSqlServerScalarDeclaration>>();
       for (std::size_t i = 0; i < s.sqlServerScalarDeclarations->size(); ++i) {
@@ -1329,6 +1356,7 @@ public:
         }
       } else if (!out.duckDbLambdaSymbol && !out.oracleIteratorSymbol &&
                  (out.kind == ExprKind::Name || out.kind == ExprKind::Parameter ||
+          (c.dialect == Dialect::SqlAnywhere && out.kind == ExprKind::Variable) ||
           (c.dialect == Dialect::PostgreSQL && out.kind == ExprKind::Star && !out.name.empty()))) {
         const bool firebirdPsql = c.dialect == Dialect::Firebird && c.names.firebirdPsql;
         const bool damengTriggerField = c.options.extension == SqlExtension::Dameng &&
@@ -1451,6 +1479,7 @@ public:
       }
       m.expressions.push_back(std::move(out));
     }
+    m.sqlAnywhereStartAt = ids.at(s.sqlAnywhereStartAt);
     m.cubridOrderFilter = ids.at(s.cubridOrderFilter);
     if (s.cubridIndexHints) {
       auto &hints = m.cubridIndexHints.emplace();
@@ -5463,6 +5492,7 @@ private:
     work.push_back(s.having);
     work.push_back(s.limit.count);
     work.push_back(s.limit.offset);
+    work.push_back(s.sqlAnywhereStartAt);
     work.push_back(s.cubridOrderFilter);
     if (s.cubridIndexHints)
       for (const auto &index : s.cubridIndexHints->indexes)
@@ -8730,8 +8760,9 @@ private:
           // Leave its unqualified SQL reference unresolved until metadata
           // determines whether a column shadows it.
           const auto exact = [&](const auto &candidate) {
-            return candidate.symbol == local && candidate.name == e.name &&
-                   candidate.preserveUnresolvedSpelling;
+            return candidate.symbol == local &&
+                   (c.dialect == Dialect::SqlAnywhere ||
+                    (candidate.name == e.name && candidate.preserveUnresolvedSpelling));
           };
           if (std::any_of(m.context.localSymbols().begin(), m.context.localSymbols().end(), exact)) {
             e.localSymbol = 0;
@@ -9745,6 +9776,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
     c.model.roots.push_back(root);
     if (c.dialect == Dialect::Cubrid && c.diagnostics.size() == errors)
       validateCubrid(c, root, script);
+    if (c.dialect == Dialect::SqlAnywhere && c.diagnostics.size() == errors)
+      validateSqlAnywhere(c, root, script);
     if (c.dialect == Dialect::Pinot) {
       if (c.diagnostics.size() == errors) validatePinotRequest(c, root);
       if (c.diagnostics.size() != errors) script.endPinotRequest();

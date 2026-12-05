@@ -390,7 +390,8 @@ int main(int argc, char **argv) {
   const auto acceptsProductVersion = [](DialectProfile profile) {
     return profile.extension != SqlExtension::None || profile.dialect == Dialect::H2 ||
         profile.dialect == Dialect::Trino || profile.dialect == Dialect::Firebird ||
-        profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid;
+        profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid ||
+        profile.dialect == Dialect::SqlAnywhere;
   };
   if ((options.nativeProductVersion && !acceptsProductVersion({*dialect, extension})) ||
       (targetLanguage.nativeProductVersion && (!convertDialect || !acceptsProductVersion(*convertDialect)))) {

@@ -2740,6 +2740,7 @@ void Parser::parse() {
         fail("SQL Server GO client batch boundaries require a separate script model",DiagnosticCode::UnsupportedSyntax);
       if (batchExclusive)
         fail("SQL Server schema/view definition requires a separate batch");
+      beforeStatementParsed();
       auto parsed=statement();
       if (context_.dialect==Dialect::SQLServer && parsed.ddl &&
           sqlServerDefinitionRequiresBatch(parsed.kind,parsed.ddl->object)) {
@@ -2753,6 +2754,7 @@ void Parser::parse() {
       if (parsed.sqlServerSet)
         quotedIdentifier = sqlServerSessionChange(*parsed.sqlServerSet, SqlServerSetOption::QuotedIdentifier)
                                .value_or(quotedIdentifier);
+      afterStatementParsed(parsed);
       context_.statements.push_back(std::move(parsed));
     } catch (const ParseFailure &) {
       // Recover at statement boundaries; never treat a partial statement as

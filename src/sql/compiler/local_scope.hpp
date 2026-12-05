@@ -4,7 +4,8 @@
 
 namespace navidog::sql::compiler {
 inline std::vector<std::string> canonicalLocalName(std::vector<std::string> name, DialectProfile profile) {
-  if (isMySqlDialect(profile.dialect) || profile.dialect == Dialect::SQLServer || profile.extension == SqlExtension::DuckDb)
+  if (isMySqlDialect(profile.dialect) || profile.dialect == Dialect::SQLServer ||
+      profile.dialect == Dialect::SqlAnywhere || profile.extension == SqlExtension::DuckDb)
     for (auto &part : name)
       for (auto &ch : part)
         if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';

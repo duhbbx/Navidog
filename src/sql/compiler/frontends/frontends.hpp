@@ -192,6 +192,32 @@ private:
   void serialOptions(DdlSyntax &, bool alter);
   void validateDialectStatement(const Statement &) override;
 };
+class SqlAnywhereParser final : public Parser {
+public:
+  explicit SqlAnywhereParser(Compilation &);
+
+private:
+  DmlGrammar dmlGrammar() const override;
+  DdlGrammar ddlGrammar() const override { return {}; }
+  std::optional<Statement> dialectStatement() override;
+  void beforeStatementParsed() override;
+  void afterStatementParsed(const Statement &) override;
+  bool nameToken() const override;
+  bool customAliasBoundary() const override;
+  void selectPrefix(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
+  void dmlTop(Statement &) override;
+  void writeStatementTail(Statement &) override;
+  ExprId paginationValue(std::size_t nesting = 0);
+  ExprId paginationArithmetic(int precedence, std::size_t nesting);
+  ExprId specializedValue() override;
+  void cursorMode(Statement &);
+  Statement sessionOption(std::size_t begin, bool temporary, bool option);
+  Statement variable(SqlAnywhereVariableAction);
+  Statement createVariable();
+  bool quotedIdentifier_ = true;
+  bool limitReserved_ = false, limitExcluded_ = false;
+};
 class PinotParser final : public Parser {
 public:
   using Parser::Parser;

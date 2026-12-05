@@ -123,6 +123,7 @@ public:
     const bool drill = c.dialect == Dialect::Drill;
     const bool pinot = c.dialect == Dialect::Pinot;
     const bool cubrid = c.dialect == Dialect::Cubrid;
+    const bool sqlAnywhere = c.dialect == Dialect::SqlAnywhere;
     const bool snowflake = c.dialect == Dialect::Snowflake;
     const bool impala = c.dialect == Dialect::Impala;
     const bool databend = c.dialect == Dialect::Databend;
@@ -210,7 +211,7 @@ public:
       }
       if ((s.compare(i, 2, "--") == 0 &&
            (!mysql || i + 2 == s.size() || space(s[i + 2]))) ||
-          ((mysql || google) && s[i] == '#') || (drill && s.compare(i, 2, "//") == 0)) {
+          ((mysql || google) && s[i] == '#') || ((drill || sqlAnywhere) && s.compare(i, 2, "//") == 0)) {
         while (i < s.size() && s[i] != '\r' && s[i] != '\n')
           ++i;
         if (ydb && c.tokens.empty() && s.compare(start, i - start, "--!ansi_lexer") == 0)
@@ -230,7 +231,7 @@ public:
         continue;
       }
       if (s.compare(i, 2, "/*") == 0) {
-        if (!opaqueComments && i + 2 < s.size() &&
+        if (!opaqueComments && !sqlAnywhere && i + 2 < s.size() &&
             (s[i + 2] == '!' || s[i + 2] == '+' ||
              (s[i + 2] == 'M' && i + 3 < s.size() && s[i + 3] == '!'))) {
           c.report(
@@ -241,7 +242,7 @@ public:
         i += 2;
         std::size_t depth = 1;
         while (i < s.size() && depth) {
-          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || spark)) {
+          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || spark || sqlAnywhere)) {
             ++depth;
             i += 2;
           } else if (s.compare(i, 2, "*/") == 0) {
@@ -338,7 +339,7 @@ public:
         }
       }
       if ((pg && (s[i] == 'e' || s[i] == 'E')) ||
-          (mssql && (s[i] == 'n' || s[i] == 'N'))) {
+          ((mssql || sqlAnywhere) && (s[i] == 'n' || s[i] == 'N'))) {
         if (i + 1 < s.size() && s[i + 1] == '\'') {
           const bool escapes = pg;
           ++i;
@@ -388,7 +389,8 @@ public:
         continue;
       }
       if (s[i] == '"') {
-        const bool identifier = cubrid ? c.options.cubridAnsiQuotes :
+        const bool identifier = sqlAnywhere ? c.options.sqlAnywhereQuotedIdentifier :
+            cubrid ? c.options.cubridAnsiQuotes :
             ydb ? c.options.ydbAnsiLexer : mssql ? c.options.sqlServerQuotedIdentifier :
             c.dialect != Dialect::Access && c.dialect != Dialect::IoTDbTree &&
                 (!mysql || c.options.mysqlAnsiQuotes);
@@ -398,11 +400,11 @@ public:
                (mysql && !identifier && !c.options.mysqlNoBackslashEscapes));
         continue;
       }
-      if (s[i] == '`' && (mysql || sqlite || flink || ydb || cubrid || c.dialect == Dialect::IoTDbTree)) {
+      if (s[i] == '`' && (mysql || sqlite || flink || ydb || cubrid || sqlAnywhere || c.dialect == Dialect::IoTDbTree)) {
         quoted(start, '`', TokenKind::Identifier, ydb && !c.options.ydbAnsiLexer);
         continue;
       }
-      if (s[i] == '[' && (mssql || sqlite || cubrid || c.dialect == Dialect::Access)) {
+      if (s[i] == '[' && (mssql || sqlite || cubrid || sqlAnywhere || c.dialect == Dialect::Access)) {
         quoted(start, ']', TokenKind::Identifier, false);
         continue;
       }
@@ -459,7 +461,7 @@ public:
         emit(TokenKind::Parameter, start);
         continue;
       }
-      if ((s[i] == ':' && (oracle || sqlite || c.dialect == Dialect::Db2) && i + 1 < s.size() &&
+      if ((s[i] == ':' && (oracle || sqlite || sqlAnywhere || c.dialect == Dialect::Db2) && i + 1 < s.size() &&
            s[i + 1] != ':' && s[i + 1] != '=') ||
           (s[i] == '@' && sqlite) || (s[i] == '$' && sqlite)) {
         ++i;
@@ -486,7 +488,7 @@ public:
                            c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
                            isIgniteSql(c.dialect) || isInterSystemsSql(c.dialect) || c.dialect == Dialect::Access ||
                            isEmbeddedJavaSql(c.dialect) || cql || monetDb || crate || drill || c.dialect == Dialect::Druid || pinot || cubrid ||
-                           (spark && c.options.extension != SqlExtension::Hive))) {
+                           sqlAnywhere || (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
           while (i < s.size() && digit(s[i]))
@@ -538,7 +540,7 @@ public:
         }
         continue;
       }
-      if (mssql && (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0)) {
+      if ((mssql || sqlAnywhere) && (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0)) {
         i += 2;
         while (i < s.size() && word(s[i])) ++i;
         emit(TokenKind::BinaryLiteral, start);
@@ -645,9 +647,11 @@ public:
         error(start, "names with non-ASCII characters must be quoted for this dialect");
         continue;
       }
-      if (alpha(s[i]) || (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
+      const auto sqlAnywhereNameSign = [](char ch) { return ch == '@' || ch == '#' || ch == '$'; };
+      if (alpha(s[i]) || (sqlAnywhere && sqlAnywhereNameSign(s[i])) ||
+          (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
         ++i;
-        while (i < s.size() && (word(s[i]) || (cubrid && s[i] == '#')) &&
+        while (i < s.size() && (word(s[i]) || (cubrid && s[i] == '#') || (sqlAnywhere && sqlAnywhereNameSign(s[i]))) &&
                (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt) || static_cast<unsigned char>(s[i]) < 128) &&
                (!(ydb || firebolt) || s[i] != '$'))
           ++i;
@@ -979,7 +983,7 @@ private:
     emit(TokenKind::BinaryLiteral, start, asciiUpper(digits));
   }
   void quoted(std::size_t start, char close, TokenKind kind, bool escapes) {
-    ++i;
+    const auto opening = i++;
     const bool databendString = c.dialect == Dialect::Databend && kind == TokenKind::String;
     const bool postgresString = pg && (usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension)) && close == '\'' &&
         kind == TokenKind::String;
@@ -1036,8 +1040,11 @@ private:
           canonical += '`';
           if (!isCanonicalMySqlUserVariable(canonical)) error(start, "invalid quoted MySQL user variable name");
           else emit(kind, start, std::move(canonical));
-        } else if (kind == TokenKind::Identifier && value.empty() && !(mssql && close == '"'))
+        } else if (kind == TokenKind::Identifier && value.empty() &&
+                   !((mssql || c.dialect == Dialect::SqlAnywhere) && close == '"'))
           error(start, "empty quoted identifier");
+        else if (kind == TokenKind::String && c.dialect == Dialect::SqlAnywhere)
+          emit(kind, start, decodeSqlAnywhereQuoted(std::string_view(s).substr(opening, i - opening), false));
         else
           emit(kind, start, std::move(value));
         return;

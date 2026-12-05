@@ -63,6 +63,7 @@ enum class Dialect {
   Druid,
   Pinot,
   Cubrid,
+  SqlAnywhere,
   Count
 };
 constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
@@ -185,7 +186,8 @@ constexpr bool isMppSql(Dialect dialect) {
 constexpr bool caseInsensitiveIdentifiers(Dialect dialect) {
   return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::QuestDb ||
          dialect == Dialect::Tdengine || dialect == Dialect::IoTDbTable ||
-         dialect == Dialect::Access || dialect == Dialect::Cubrid || isInterSystemsSql(dialect);
+         dialect == Dialect::Access || dialect == Dialect::Cubrid || dialect == Dialect::SqlAnywhere ||
+         isInterSystemsSql(dialect);
 }
 constexpr bool isDataFusionSql(Dialect dialect) {
   return dialect == Dialect::CnosDb || dialect == Dialect::InfluxDb3;
@@ -213,7 +215,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
          profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
          profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill || profile.dialect == Dialect::Druid ||
-         profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid ||
+         profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid || profile.dialect == Dialect::SqlAnywhere ||
          profile.extension == SqlExtension::SynapseDedicated || isFireboltFamily(profile.extension);
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
@@ -319,6 +321,9 @@ struct LanguageOptions : ServerVersionOptions {
   bool ydbAnsiLexer = false;
   bool cubridAnsiQuotes = true;
   bool cubridBackslashEscapes = false;
+  bool sqlAnywhereQuotedIdentifier = true;
+  bool sqlAnywhereLimitKeyword = false;
+  bool sqlAnywhereLimitNonKeyword = false;
   DrillIdentifierQuote drillIdentifierQuote = DrillIdentifierQuote::Backtick;
   // Effective SQL Server ANSI_NULLS mode, when known by the caller or script.
   std::optional<bool> sqlServerAnsiNulls;
@@ -999,7 +1004,7 @@ struct GroupedRowLimit {
   std::vector<OrderItem> order;
   SourceRange origin;
 };
-enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection, HsqlPrefix };
+enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection, HsqlPrefix, SqlAnywhereFirst, SqlAnywhereTop };
 struct TdengineDuration {
   std::uint64_t amount;
   char unit;
@@ -1231,7 +1236,7 @@ enum class StatementKind {
   MySqlDo,
   UseSchema,
   YdbDeclare,
-  DrillCommand, PinotSetOption
+  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable
 };
 
 enum class SqlServerSetOption {
@@ -4345,6 +4350,27 @@ struct PinotQueryOption {
   SourceRange origin, valueOrigin;
 };
 using PinotQueryOptions = std::vector<PinotQueryOption>;
+enum class SqlAnywhereOptionKind { QuotedIdentifier, ReservedKeywords, NonKeywords };
+struct SqlAnywhereSetting {
+  SqlAnywhereOptionKind kind;
+  bool temporary = false, publicScope = false;
+  std::optional<std::string> value;
+  SourceRange origin;
+};
+enum class SqlAnywhereCursorMode { ReadOnly, Update, Lock, Values, Timestamp, Columns };
+template<class Name> struct BasicSqlAnywhereCursor {
+  SqlAnywhereCursorMode mode;
+  std::vector<Name> columns;
+  SourceRange origin;
+};
+enum class SqlAnywhereVariableAction { Create, Drop, Assign };
+template<class Qualified> struct BasicSqlAnywhereVariable {
+  SqlAnywhereVariableAction action;
+  Qualified name;
+  std::shared_ptr<const BasicTypeSpec<Qualified>> type;
+  bool database = false, replace = false, existenceGuard = false;
+  SourceRange origin, nameOrigin;
+};
 enum class CubridIndexDisposition { Use, Force, Ignore, NoTableIndex };
 enum class CubridIndexMode { Named, None, AllExcept };
 template<class Qualified> struct BasicCubridIndexHint {
@@ -4443,6 +4469,8 @@ struct Statement {
   std::optional<BasicDrillCommand<QualifiedName>> drillCommand;
   std::optional<SynapseCompatibility> synapseCompatibility;
   std::optional<BasicYdbDeclaration<QualifiedName>> ydbDeclaration;
+  std::optional<SqlAnywhereSetting> sqlAnywhereSetting;
+  std::optional<BasicSqlAnywhereVariable<QualifiedName>> sqlAnywhereVariable;
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const PgExtensionSyntax> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
@@ -4514,6 +4542,8 @@ struct Statement {
   std::shared_ptr<const SparkPartitioning> sparkPartitioning;
   RowLimit limit;
   std::vector<RowLockSyntax> rowLocks;
+  ExprId sqlAnywhereStartAt = 0;
+  std::optional<BasicSqlAnywhereCursor<NamePart>> sqlAnywhereCursor;
   ExprId cubridOrderFilter = 0;
   std::optional<BasicCubridIndexHints<QualifiedName>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
@@ -5221,6 +5251,8 @@ struct ModelStatement {
   std::optional<BasicDrillCommand<std::vector<std::string>>> drillCommand;
   std::optional<SynapseCompatibility> synapseCompatibility;
   std::optional<BasicYdbDeclaration<std::vector<std::string>>> ydbDeclaration;
+  std::optional<SqlAnywhereSetting> sqlAnywhereSetting;
+  std::optional<BasicSqlAnywhereVariable<std::vector<std::string>>> sqlAnywhereVariable;
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
@@ -5305,6 +5337,8 @@ struct ModelStatement {
   RowLimitUnit limitUnit = RowLimitUnit::Rows;
   std::optional<RowNumberRange> rowNumberRange;
   std::vector<ModelRowLock> rowLocks;
+  ExprId sqlAnywhereStartAt = 0;
+  std::optional<BasicSqlAnywhereCursor<std::string>> sqlAnywhereCursor;
   ExprId cubridOrderFilter = 0;
   std::optional<BasicCubridIndexHints<std::vector<std::string>>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;

@@ -95,6 +95,9 @@ void validateDruidIngestion(Compilation &, ModelStatement &, const ModelStatemen
 void validateDruidOverwrite(Compilation &, ModelStatement &);
 void validatePinotRequest(Compilation &, QueryId root);
 void validateCubrid(Compilation &, QueryId root, const ScriptContext &);
+void validateSqlAnywhere(Compilation &, QueryId root, const ScriptContext &);
+std::string decodeSqlAnywhereQuoted(std::string_view raw, bool identifier);
+bool sqlAnywhereLimitInKeywordList(std::string_view);
 void validatePinotTable(Compilation &, const ModelStatement &);
 TypeResolution resolvePinotType(const BasicTypeSpec<std::vector<std::string>> &, TypeUse);
 void validateCqlIndex(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
@@ -520,6 +523,7 @@ protected:
     bool naturalUsing = true, defaultExpression = true;
     bool insertTargetAlias = false, openGaussDuplicateKey = false;
     bool cockroachUpsert = false, returningNothing = false;
+    bool deleteFromOptional = false, deleteSecondFrom = false;
   };
   virtual DmlGrammar dmlGrammar() const = 0;
   struct DdlGrammar {
@@ -528,6 +532,8 @@ protected:
   };
   virtual DdlGrammar ddlGrammar() const = 0;
   virtual void validateDialectStatement(const Statement &) {}
+  virtual void beforeStatementParsed() {}
+  virtual void afterStatementParsed(const Statement &) {}
   virtual Statement inspectionStatement();
   Statement tableLockStatement();
   Statement mysqlSessionLocks();
@@ -861,7 +867,7 @@ private:
   };
   OpenGaussConflictScope *openGaussConflict_ = nullptr;
   void conflictArm(ConflictClause &);
-  void dmlTop(Statement &);
+  virtual void dmlTop(Statement &);
   void dmlTail(Statement &, bool allowLimit);
   void clickHouseOrderFill(OrderItem &);
   void clickHouseInterpolate(Statement &);

@@ -298,6 +298,10 @@ const char *statementKindName(StatementKind k) {
     return "SET";
   case StatementKind::PinotSetOption:
     return "pinot-set-option";
+  case StatementKind::SqlAnywhereSetOption:
+    return "SET OPTION";
+  case StatementKind::SqlAnywhereVariable:
+    return "VARIABLE";
   case StatementKind::DrillCommand:
     return "DRILL_COMMAND";
   case StatementKind::YdbDeclare:

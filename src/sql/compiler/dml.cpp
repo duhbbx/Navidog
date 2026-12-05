@@ -1368,7 +1368,7 @@ Statement Parser::deleteStatement() {
     target.range={target.name.front().range.begin,target.name.back().range.end};
     s.target = target;
   } else {
-    if (!g.output && !oracle)
+    if (!g.output && !oracle && !g.deleteFromOptional)
       expect("FROM");
     else
       eat("FROM");
@@ -1406,7 +1406,7 @@ Statement Parser::deleteStatement() {
       expect("USING");
       fromClause(s);
       s.targetInTables = true;
-    } else if (g.output && eat("FROM"))
+    } else if ((g.output || g.deleteSecondFrom) && eat("FROM"))
       fromClause(s);
     else if (oracle && (at("FROM") || at("USING"))) {
       if (oracleDirect == FeatureStatus::Unavailable)

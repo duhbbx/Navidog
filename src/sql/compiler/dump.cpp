@@ -3223,6 +3223,54 @@ void ydbDeclarationJson(std::ostream &out, const Compilation &c,
   range(out, declaration->nameOrigin);
   out << '}';
 }
+template <class StatementType, class WriteQualified, class WriteColumn>
+void sqlAnywhereJson(std::ostream &out, const Compilation &c, const StatementType &statement,
+                     WriteQualified writeQualified, WriteColumn writeColumn) {
+  if (statement.sqlAnywhereStartAt) out << ",\"sqlAnywhereStartAt\":" << statement.sqlAnywhereStartAt;
+  if (statement.sqlAnywhereSetting) {
+    const auto &setting = *statement.sqlAnywhereSetting;
+    constexpr const char *kinds[]{"quoted-identifier", "reserved-keywords", "non-keywords"};
+    out << ",\"sqlAnywhereSetting\":{\"kind\":" << json(kinds[static_cast<std::size_t>(setting.kind)])
+        << ",\"temporary\":" << (setting.temporary ? "true" : "false")
+        << ",\"public\":" << (setting.publicScope ? "true" : "false");
+    if (setting.value) out << ",\"value\":" << json(*setting.value);
+    out << ",\"range\":";
+    range(out, setting.origin);
+    out << '}';
+  }
+  if (statement.sqlAnywhereVariable) {
+    const auto &variable = *statement.sqlAnywhereVariable;
+    constexpr const char *actions[]{"create", "drop", "assign"};
+    out << ",\"sqlAnywhereVariable\":{\"action\":" << json(actions[static_cast<std::size_t>(variable.action)])
+        << ",\"name\":";
+    writeQualified(variable.name);
+    if (variable.type) {
+      out << ",\"type\":";
+      dumpTypeSpec(out, c, *variable.type);
+    }
+    out << ",\"database\":" << (variable.database ? "true" : "false")
+        << ",\"replace\":" << (variable.replace ? "true" : "false")
+        << ",\"existenceGuard\":" << (variable.existenceGuard ? "true" : "false")
+        << ",\"range\":";
+    range(out, variable.origin);
+    out << '}';
+  }
+  if (statement.sqlAnywhereCursor) {
+    const auto &cursor = *statement.sqlAnywhereCursor;
+    constexpr const char *modes[]{"read-only", "update", "lock", "values", "timestamp", "columns"};
+    out << ",\"sqlAnywhereCursor\":{\"mode\":" << json(modes[static_cast<std::size_t>(cursor.mode)])
+        << ",\"columns\":[";
+    bool comma = false;
+    for (const auto &column : cursor.columns) {
+      if (comma) out << ',';
+      comma = true;
+      writeColumn(column);
+    }
+    out << "],\"range\":";
+    range(out, cursor.origin);
+    out << '}';
+  }
+}
 void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   if (s.firebirdUpsert) {
     out << ",\"firebirdUpsert\":{\"matching\":";
@@ -3908,6 +3956,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                   [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
   pinotOptionsJson(out, "pinotOptions", s.pinotOptions);
+  sqlAnywhereJson(out, c, s, [&](const auto &name) { names(out, c, name); },
+                  [&](const auto &column) { names(out, c, {column}); });
   cubridIndexHintsJson(out, s.cubridIndexHints, [&](const auto &name) { names(out, c, name); });
   if (s.cubridOrderFilter) out << ",\"cubridOrderFilter\":" << s.cubridOrderFilter;
   druidIngestionJson(out, s.druidIngestion);
@@ -4287,6 +4337,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     pinotOptionsJson(out, "pinotOptions", m.pinotOptions);
     pinotOptionsJson(out, "pinotEffectiveOptions", m.pinotEffectiveOptions);
     if (m.pinotMultiStage) out << ",\"pinotMultiStage\":" << (*m.pinotMultiStage ? "true" : "false");
+    sqlAnywhereJson(out, c, m, [&](const auto &name) { strings(out, name); },
+                    [&](const auto &column) { out << json(column); });
     cubridIndexHintsJson(out, m.cubridIndexHints, [&](const auto &name) { strings(out, name); });
     if (m.cubridOrderFilter) out << ",\"cubridOrderFilter\":" << m.cubridOrderFilter;
     druidIngestionJson(out, m.druidIngestion);

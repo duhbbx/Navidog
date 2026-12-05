@@ -11,9 +11,11 @@
 #include "mysql_variables.hpp"
 #include "sqlserver_session.hpp"
 #include "sqlserver_local_scalar.hpp"
+#include "local_scope.hpp"
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
 #include <tuple>
@@ -97,6 +99,16 @@ struct ScriptContext::Impl {
   std::optional<Diagnostic> observeCqlKeyspace(const ModelStatement &);
   std::map<std::string, SqlType, std::less<>> ydbParameters;
   bool ydbDeclarationsOpen = true;
+  using SqlAnywhereVariableKey = std::pair<bool, Key>;
+  std::map<SqlAnywhereVariableKey, std::optional<ExternalSymbol>> sqlAnywhereVariables;
+  std::shared_ptr<const LocalBindingScope> sqlAnywhereVariableScope;
+  std::uint32_t sqlAnywhereVariableId = 0;
+  std::optional<bool> sqlAnywhereQuotedIdentifier, sqlAnywhereLimitKeyword, sqlAnywhereLimitNonKeyword;
+  SqlAnywhereVariableKey sqlAnywhereVariableKey(bool database, const NameResolutionContext &,
+                                                const std::vector<std::string> &) const;
+  std::optional<Diagnostic> observeSqlAnywhereVariable(const ModelProgram &, const ModelStatement &,
+                                                       const ScriptContext &);
+  void rebuildSqlAnywhereScope();
   struct IoTDbMeasurement {
     ColumnDefinition column;
     std::optional<std::string> alias;
@@ -751,6 +763,17 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   d->base = base;
   d->names = std::move(names);
   d->names.dialect = dialect;
+  if (dialect == Dialect::SqlAnywhere) {
+    for (const auto &symbol : d->names.localSymbols())
+      d->sqlAnywhereVariableId = std::max(d->sqlAnywhereVariableId, symbol.symbol);
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base); parent && parent->d->dialect == dialect) {
+      d->sqlAnywhereVariables = parent->d->sqlAnywhereVariables;
+      d->sqlAnywhereVariableId = std::max(d->sqlAnywhereVariableId, parent->d->sqlAnywhereVariableId);
+      d->sqlAnywhereQuotedIdentifier = parent->d->sqlAnywhereQuotedIdentifier;
+      d->sqlAnywhereLimitKeyword = parent->d->sqlAnywhereLimitKeyword;
+      d->sqlAnywhereLimitNonKeyword = parent->d->sqlAnywhereLimitNonKeyword;
+    }
+  }
   if (d->names.separateMySqlSchema || dialect == Dialect::Cassandra)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->selectedSchema = parent->d->selectedSchema;
@@ -783,6 +806,7 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   d->insensitive = dialect != Dialect::Cassandra && dialect != Dialect::Druid && dialect != Dialect::Pinot &&
       (caseInsensitiveIdentifiers(dialect) ||
        (base ? base->relationNameEquals("A", "a") : (dialect == Dialect::SQLServer || dialect == Dialect::SQLite)));
+  if (dialect == Dialect::SqlAnywhere && !d->sqlAnywhereVariables.empty()) d->rebuildSqlAnywhereScope();
 }
 ScriptContext::~ScriptContext() = default;
 void ScriptContext::endPinotRequest() { d->names.pinotRequestOptions.reset(); }
@@ -849,6 +873,11 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   if (d->selectedSchema) result.schema = *d->selectedSchema;
   if (d->drillPlugin) result.database = *d->drillPlugin;
   if (d->dialect == Dialect::Pinot) result.pinotRequestOptions = d->names.pinotRequestOptions;
+  if (d->dialect == Dialect::SqlAnywhere) {
+    result.localScope = d->sqlAnywhereVariableScope ? d->sqlAnywhereVariableScope : d->names.localScope;
+    result.locals = result.localScope ? std::vector<ExternalSymbol>{} : d->names.locals;
+    result.localPolicy = LocalNamePolicy::PreferColumns;
+  }
   if (d->trinoCatalog) result.database = *d->trinoCatalog;
   if (d->trinoSchema) result.schema = *d->trinoSchema;
   if (d->dialect == Dialect::Trino) result.trinoRoutinePath = d->names.trinoRoutinePath;
@@ -902,6 +931,9 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   return result;
 }
 void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
+  if (d->sqlAnywhereQuotedIdentifier) options.sqlAnywhereQuotedIdentifier = *d->sqlAnywhereQuotedIdentifier;
+  if (d->sqlAnywhereLimitKeyword) options.sqlAnywhereLimitKeyword = *d->sqlAnywhereLimitKeyword;
+  if (d->sqlAnywhereLimitNonKeyword) options.sqlAnywhereLimitNonKeyword = *d->sqlAnywhereLimitNonKeyword;
   if (d->sqlServerQuotedIdentifier) options.sqlServerQuotedIdentifier = *d->sqlServerQuotedIdentifier;
   if (d->synapseMultiColumnDistribution) options.synapseMultiColumnDistribution = *d->synapseMultiColumnDistribution;
   if (d->sqlServerAnsiNulls) {
@@ -1144,6 +1176,96 @@ std::optional<bool> ScriptContext::cubridSerialPresence(
     const auto *parent = scope->inherited ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
     scope = parent && parent->d->dialect == Dialect::Cubrid ? parent->d.get() : nullptr;
   }
+  return {};
+}
+ScriptContext::Impl::SqlAnywhereVariableKey ScriptContext::Impl::sqlAnywhereVariableKey(
+    bool database, const NameResolutionContext &context, const std::vector<std::string> &name) const {
+  auto identity = key(context, name);
+  if (!database) identity.schema.clear();
+  return {database, std::move(identity)};
+}
+bool ScriptContext::sqlAnywhereVariableWasDropped(
+    const NameResolutionContext &context, const std::vector<std::string> &name) const {
+  if (name.empty() || name.size() > 2) return false;
+  bool dropped = false;
+  const auto present = [&](const Impl::SqlAnywhereVariableKey &key) {
+    const auto entry = d->sqlAnywhereVariables.find(key);
+    if (entry == d->sqlAnywhereVariables.end()) return false;
+    if (entry->second) return true;
+    dropped = true;
+    return false;
+  };
+  if (name.size() == 1 && present(d->sqlAnywhereVariableKey(false, context, name))) return false;
+  if (present(d->sqlAnywhereVariableKey(true, context, name))) return false;
+  if (name.size() == 1 && present(d->sqlAnywhereVariableKey(true, context, {"PUBLIC", name.front()}))) return false;
+  return dropped;
+}
+void ScriptContext::Impl::rebuildSqlAnywhereScope() {
+  std::vector<ExternalSymbol> symbols = names.localSymbols();
+  const auto currentOwner = canonical(names.schema);
+  const auto currentDatabase = canonical(names.database);
+  std::vector<ExternalSymbol> publicAliases;
+  for (const auto &[key, symbol] : sqlAnywhereVariables) {
+    if (!symbol || key.second.database != currentDatabase) continue;
+    symbols.push_back(*symbol);
+    if (!key.first) continue;
+    auto unqualified = *symbol;
+    unqualified.name = {unqualified.name.back()};
+    if (key.second.schema == currentOwner) symbols.push_back(std::move(unqualified));
+    else if (key.second.schema == "public") publicAliases.push_back(std::move(unqualified));
+  }
+  symbols.insert(symbols.end(), std::make_move_iterator(publicAliases.begin()), std::make_move_iterator(publicAliases.end()));
+  sqlAnywhereVariableScope = std::make_shared<const LocalBindingScope>(
+      std::move(symbols), DialectProfile{Dialect::SqlAnywhere, SqlExtension::None}, [] {});
+}
+std::optional<Diagnostic> ScriptContext::Impl::observeSqlAnywhereVariable(
+    const ModelProgram &program, const ModelStatement &query, const ScriptContext &script) {
+  const auto &variable = *query.sqlAnywhereVariable;
+  if (variable.action == SqlAnywhereVariableAction::Assign) {
+    if (script.sqlAnywhereVariableWasDropped(query.context, variable.name))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, variable.nameOrigin,
+                        "SQL Anywhere variable was dropped earlier in this script"};
+    return {};
+  }
+  auto identity = sqlAnywhereVariableKey(variable.database, query.context, variable.name);
+  auto prior = sqlAnywhereVariables.find(identity);
+  if (variable.action == SqlAnywhereVariableAction::Drop && variable.database && variable.name.size() == 1 &&
+      (prior == sqlAnywhereVariables.end() || !prior->second)) {
+    const auto publicKey = sqlAnywhereVariableKey(true, query.context, {"PUBLIC", variable.name.front()});
+    if (const auto candidate = sqlAnywhereVariables.find(publicKey);
+        candidate != sqlAnywhereVariables.end() && candidate->second) {
+      identity = publicKey;
+      prior = candidate;
+    }
+  }
+  if (variable.action == SqlAnywhereVariableAction::Drop && prior != sqlAnywhereVariables.end() && !prior->second) {
+    if (variable.existenceGuard) return {};
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, variable.nameOrigin,
+                      "SQL Anywhere variable was dropped earlier in this script"};
+  }
+  if (prior == sqlAnywhereVariables.end() && sqlAnywhereVariables.size() >= 512)
+    return Diagnostic{DiagnosticCode::ResourceLimit, variable.origin, "SQL Anywhere variable scope exceeds the analysis limit"};
+  if (variable.action == SqlAnywhereVariableAction::Drop) {
+    sqlAnywhereVariables.insert_or_assign(std::move(identity), std::nullopt);
+  } else {
+    if (variable.existenceGuard && (prior == sqlAnywhereVariables.end() || prior->second))
+      return {}; // A server-side variable may already exist with another type.
+    if (prior != sqlAnywhereVariables.end() && prior->second && !variable.replace)
+      return Diagnostic{DiagnosticCode::DuplicateAlias, variable.nameOrigin,
+                        "SQL Anywhere variable already exists in this scope"};
+    if (sqlAnywhereVariableId == std::numeric_limits<std::uint32_t>::max())
+      return Diagnostic{DiagnosticCode::ResourceLimit, variable.origin, "SQL Anywhere variable ID limit exceeded"};
+    auto resolved = resolveDeclaredType(*variable.type, program.sourceProfile(), TypeUse::Declaration);
+    if (!resolved.error.empty())
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, variable.type->origin, std::move(resolved.error)};
+    auto name = variable.name;
+    if (variable.database && name.size() == 1 && !identity.second.schema.empty())
+      name.insert(name.begin(), identity.second.schema);
+    ExternalSymbol symbol{std::move(name), ++sqlAnywhereVariableId, valueCategory(resolved.type),
+                          std::make_shared<const SqlType>(std::move(resolved.type))};
+    sqlAnywhereVariables.insert_or_assign(std::move(identity), std::move(symbol));
+  }
+  rebuildSqlAnywhereScope();
   return {};
 }
 std::optional<SqlType> ScriptContext::findMariaDbSequenceType(const NameResolutionContext &ctx,
@@ -2470,6 +2592,22 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (q.sqlAnywhereVariable) return d->observeSqlAnywhereVariable(program, q, *this);
+  if (q.sqlAnywhereSetting) {
+    const auto &setting = *q.sqlAnywhereSetting;
+    switch (setting.kind) {
+      case SqlAnywhereOptionKind::QuotedIdentifier:
+        d->sqlAnywhereQuotedIdentifier = setting.value ? std::optional<bool>{asciiUpper(*setting.value) == "ON"} : std::nullopt;
+        break;
+      case SqlAnywhereOptionKind::ReservedKeywords:
+        d->sqlAnywhereLimitKeyword = setting.value && sqlAnywhereLimitInKeywordList(*setting.value);
+        break;
+      case SqlAnywhereOptionKind::NonKeywords:
+        d->sqlAnywhereLimitNonKeyword = setting.value && sqlAnywhereLimitInKeywordList(*setting.value);
+        break;
+    }
+    return {};
+  }
   if (d->dialect == Dialect::Ydb && !q.ydbDeclaration &&
       q.kind != StatementKind::Pragma && q.kind != StatementKind::UseSchema)
     d->ydbDeclarationsOpen = false;

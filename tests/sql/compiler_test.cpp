@@ -1233,6 +1233,30 @@ void cubridSerialAndQueryModel() {
   CHECK(update.expressions.at(update.limit).value == "+");
   CHECK(dumpModel(*page).find("\"cubridOrderFilter\":") != std::string::npos);
 }
+void sqlAnywherePagingAndScopeModel() {
+  const auto result = compile(Dialect::SqlAnywhere,
+      "CREATE TABLE sales.stock (id INT, quantity INT); "
+      "CREATE VARIABLE PageSize INTEGER = 10; "
+      "SET QUOTED_IDENTIFIER OFF; "
+      "SELECT TOP (pagesize - 1) START AT 3 ID, \"A\\x42\" AS label "
+      "FROM SALES.Stock ORDER BY ID FOR UPDATE BY LOCK;");
+  success(*result);
+  const auto &declaration = result->model.at(result->model.roots.at(1) - 1);
+  CHECK(declaration.sqlAnywhereVariable->action == SqlAnywhereVariableAction::Create);
+  CHECK(declaration.sqlAnywhereVariable->type->name.front() == "INTEGER");
+  const auto &select = result->model.at(result->model.roots.back() - 1);
+  const auto &count = select.expressions.at(select.limit);
+  const auto &variable = select.expressions.at(count.operands.front());
+  const auto &offset = select.expressions.at(select.offset);
+  CHECK(select.limitSyntax == LimitSyntax::SqlAnywhereTop && count.value == "-");
+  CHECK(variable.kind == ExprKind::Variable && variable.localSymbol && variable.type == ValueType::Integer);
+  CHECK(offset.kind == ExprKind::Binary && offset.operands.front() == select.sqlAnywhereStartAt);
+  CHECK(select.expressions.at(offset.operands.back()).value == "1");
+  CHECK(select.sqlAnywhereCursor->mode == SqlAnywhereCursorMode::Lock && select.rowLocks.empty());
+  CHECK(select.expressions.at(select.projections.back().expression).value == "AB");
+  CHECK(dumpModel(*result).find("\"sqlAnywhereStartAt\":") != std::string::npos);
+  CHECK(dumpAST(*result).find("\"sqlAnywhereSetting\":") != std::string::npos);
+}
 void pinotTableModel() {
   const auto result = compile(Dialect::Pinot,
       "CREATE TABLE analytics.Events (id LONG NOT NULL, tags STRING DIMENSION ARRAY, "
@@ -10732,6 +10756,7 @@ int main() {
       {"CQL keyspace state shadows stale catalog relations and resolves USE", cqlKeyspaceCatalogModel},
       {"Pinot query settings apply to one request and reach the model", pinotRequestOptionsModel},
       {"Pinot table types, column roles and physical table names are modeled", pinotTableModel},
+      {"SQL Anywhere paging keeps one-based positions, scoped types and cursor intent", sqlAnywherePagingAndScopeModel},
       {"CUBRID serial values, paging and query hints reach the model", cubridSerialAndQueryModel},
       {"Druid ingestion retains overwrite intervals and script datasource columns", druidIngestionModel},
       {"CQL secondary index IR preserves selectors and Scylla local partition keys", cqlIndexModel},
