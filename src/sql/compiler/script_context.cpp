@@ -1234,8 +1234,82 @@ std::optional<CatalogObjectDefinition> ScriptContext::findOracleSynonym(
   if (name.empty() || name.size() > 2) return {};
   const auto key = d->objectKey(CatalogObjectKind::Synonym, ctx, name, {});
   if (const auto found = d->objects.find(key); found != d->objects.end()) return found->second;
-  return d->baseCurrent() ? d->base->findOracleSynonym(ctx, name) : std::optional<CatalogObjectDefinition>{};
+  if (!d->baseCurrent()) return {};
+  if (!ctx.edbCompatibility || d->pgSchemaOrigins.empty()) return d->base->findOracleSynonym(ctx, name);
+  const auto &identity = std::get<1>(key);
+  const auto physical = d->postgresPhysicalName(identity, name);
+  auto result = physical ? d->base->findOracleSynonym(ctx, *physical) : std::nullopt;
+  if (result) result->schema = identity.schema;
+  return result;
 }
+
+namespace {
+std::vector<std::string> edbLookupSchemas(const NameResolutionContext &context) {
+  if (!context.postgresSearchPath) {
+    if (context.postgresSearchPathUnknown) return {};
+    if (context.schema == "public") return {context.schema};
+    return {context.schema, "public"};
+  }
+  const auto &path = *context.postgresSearchPath;
+  if (path.size() > 64) return {};
+  std::vector<std::string> schemas;
+  schemas.reserve(path.size() + 2);
+  for (const auto implicit : {"pg_temp", "pg_catalog"})
+    if (std::none_of(path.begin(), path.end(), [implicit](const auto &entry) { return entry.name == implicit; }))
+      schemas.emplace_back(implicit);
+  for (const auto &entry : path) if (!entry.name.empty()) schemas.push_back(entry.name);
+  return schemas;
+}
+} // namespace
+
+ScriptContext::OracleRelation ScriptContext::resolveEdbRelation(
+    const NameResolutionContext &context, const std::vector<std::string> &name) const {
+  using Status = OracleSynonymResolution;
+  if (name.empty() || name.size() > 2) return {findTable(context, name), Status::None};
+  std::vector<std::pair<std::string, std::string>> visited;
+  auto target = name;
+  bool provisional = false;
+  while (visited.size() < 64) {
+    std::optional<TableDefinition> table;
+    std::optional<CatalogObjectDefinition> alias;
+    const auto bind = [&](const std::vector<std::string> &qualified) {
+      table = findTable(context, qualified);
+      if (table) return true;
+      alias = findOracleSynonym(context, qualified);
+      return alias.has_value();
+    };
+    if (target.size() == 1) {
+      for (const auto &schema : edbLookupSchemas(context)) {
+        if (schema == "$user") {
+          provisional = true;
+          continue;
+        }
+        const std::vector<std::string> qualified{schema, target.back()};
+        if (bind(qualified)) break;
+        provisional |= !tableLookupComplete(context, qualified);
+      }
+    } else {
+      bind(target);
+    }
+    if (table) {
+      if (provisional) table->complete = table->arityKnown = false;
+      return {std::move(table), visited.empty() ? Status::None : provisional ? Status::Provisional : Status::Resolved};
+    }
+    if (!alias) {
+      if (visited.empty()) return {};
+      return {{}, !provisional && tableLookupComplete(context, target) ? Status::Broken : Status::Unresolved};
+    }
+    const auto identity = std::make_pair(alias->schema, alias->name);
+    if (std::find(visited.begin(), visited.end(), identity) != visited.end())
+      return {{}, provisional ? Status::Unresolved : Status::Cycle};
+    if (!alias->oracleSynonym || alias->oracleSynonym->target.empty()) return {{}, Status::Unresolved};
+    if (alias->oracleSynonym->remote) return {{}, Status::Remote};
+    visited.push_back(identity);
+    target = alias->oracleSynonym->target;
+  }
+  return {{}, Status::DepthLimit};
+}
+
 ScriptContext::OracleRelation ScriptContext::resolveOracleRelation(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
   using Status = OracleSynonymResolution;
@@ -3888,10 +3962,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     using Action = OracleDatabaseLinkAction;
     using Mode = OracleDatabaseLinkMode;
     constexpr auto kind = CatalogObjectKind::DatabaseLink;
+    const bool edb = program.sourceExtension == SqlExtension::EdbAdvancedServer;
     // A private link belongs to the connected user even after CURRENT_SCHEMA changes.
     auto owner = q.context;
     if (d->oracleSessionSchema) owner.schema = d->names.schema;
-    if (link.publicLink) owner.schema = "PUBLIC";
+    if (edb) owner.schema = link.publicLink ? "public" : std::string{};
+    else if (link.publicLink) owner.schema = "PUBLIC";
     const auto key = d->objectKey(kind, owner, {link.name}, {});
     const auto found = d->objects.find(key);
     const bool known = found != d->objects.end();
@@ -3901,13 +3977,14 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     };
     if (link.action == Action::Create && present) {
       if (link.guarded) return {};
-      return issue("this Oracle database link already exists in the script", link.nameOrigin);
+      return issue("this database link already exists in the script", link.nameOrigin);
     }
     if (link.action != Action::Create && known && !present) {
       if (link.guarded) return {};
-      return issue("this Oracle database link was dropped earlier in the script", link.nameOrigin);
+      return issue("this database link was dropped earlier in the script", link.nameOrigin);
     }
     if (link.action == Action::Alter) {
+      if (edb) return {};
       if (!present || !found->second->oracleDatabaseLinkState) return {};
       const auto &state = *found->second->oracleDatabaseLinkState;
       if (link.shared != state.shared)
@@ -3929,13 +4006,14 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         (link.connection ? link.connection->user.size() : 0) +
         (link.authentication ? link.authentication->user.size() : 0);
     if ((!known && d->objects.size() >= 4096) || charge > 8 * 1024 * 1024 - d->bytes)
-      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script Oracle database links exceed the object/byte budget"};
-    d->finish();
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script database links exceed the object/byte budget"};
+    if (!edb) d->finish();
     d->bytes += charge;
     if (link.action == Action::Drop) {
       d->putObject(key, std::nullopt);
     } else {
-      CatalogObjectDefinition object{kind, identity.database, identity.schema, link.name, {}, "Oracle database link"};
+      CatalogObjectDefinition object{kind, identity.database, identity.schema, link.name, {},
+                                     edb ? "EDB database link" : "Oracle database link"};
       if (!link.guarded || known)
         object.oracleDatabaseLinkState = std::make_shared<OracleDatabaseLinkState>(OracleDatabaseLinkState{
             link.mode, link.shared, link.connection ? link.connection->user : std::string{},
@@ -3947,22 +4025,38 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   if (q.oracleSynonym) {
     const auto &synonym = *q.oracleSynonym;
     using Action = OracleSynonymAction;
+    const bool edb = program.sourceExtension == SqlExtension::EdbAdvancedServer;
     if (synonym.name.empty() || (synonym.action == Action::Create && synonym.target.empty()))
-      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "missing Oracle synonym name or target"};
-    const auto name = synonym.publicSynonym ? std::vector<std::string>{"PUBLIC", synonym.name.back()} : synonym.name;
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "missing synonym name or target"};
+    auto name = synonym.publicSynonym ? std::vector<std::string>{edb ? "public" : "PUBLIC", synonym.name.back()}
+                                     : synonym.name;
+    if (edb && name.size() == 1) {
+      if (synonym.action == Action::Create) {
+        if (!q.context.schema.empty()) name.insert(name.begin(), q.context.schema);
+        else if (q.context.postgresSearchPath || q.context.postgresSearchPathUnknown) return {};
+      } else {
+        for (const auto &schema : edbLookupSchemas(q.context)) {
+          if (schema == "$user") return {};
+          const std::vector<std::string> qualified{schema, name.front()};
+          if (!findOracleSynonym(q.context, qualified)) continue;
+          name = qualified;
+          break;
+        }
+      }
+    }
     constexpr auto kind = CatalogObjectKind::Synonym;
     const auto key = d->objectKey(kind, q.context, name, {});
     const auto found = d->objects.find(key);
     const bool known = found != d->objects.end();
-    const bool present = known && found->second.has_value();
+    const bool present = known ? found->second.has_value() : edb && findOracleSynonym(q.context, name).has_value();
     if (synonym.action == Action::Create) {
       if (present && synonym.guarded) return {};
-      if ((present && !synonym.replace) || (!synonym.publicSynonym && findTable(q.context, name)))
+      if ((present && !synonym.replace) || ((edb || !synonym.publicSynonym) && findTable(q.context, name)))
         return Diagnostic{DiagnosticCode::DuplicateAlias, synonym.nameOrigin,
-                          "an object with this Oracle synonym name already exists"};
+                          "an object with this synonym name already exists"};
     } else if (known && !present && !synonym.guarded) {
       return Diagnostic{DiagnosticCode::InvalidQueryShape, synonym.nameOrigin,
-                        "the Oracle synonym was dropped earlier in this script"};
+                        "the synonym was dropped earlier in this script"};
     }
     if (synonym.action != Action::Create && synonym.action != Action::Drop) return {};
     const auto &identity = std::get<1>(key);
@@ -3973,18 +4067,25 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       for (const auto &part : synonym.target) charge += sizeof(part) + part.size();
     }
     if ((!known && d->objects.size() >= 4096) || charge > 8 * 1024 * 1024 - d->bytes)
-      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script Oracle synonyms exceed the object/byte budget"};
-    d->finish(); // Oracle synonym DDL commits separately from the current transaction.
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script synonyms exceed the object/byte budget"};
+    if (!edb) d->finish(); // Oracle synonym DDL commits separately from the current transaction.
     d->bytes += charge;
     if (synonym.action == Action::Drop) {
       d->putObject(key, std::nullopt);
       return {};
     }
-    CatalogObjectDefinition object{kind, identity.database, identity.schema, synonym.name.back(), {}, "Oracle synonym"};
+    CatalogObjectDefinition object{kind, identity.database, identity.schema, synonym.name.back(), {},
+                                   edb ? "EDB synonym" : "Oracle synonym"};
     if (!synonym.guarded || known) {
       auto reference = std::make_shared<OracleSynonymReference>();
       reference->target = synonym.target;
-      if (reference->target.size() == 1) reference->target.insert(reference->target.begin(), q.context.schema);
+      if (reference->target.size() == 1) {
+        auto schema = q.context.schema;
+        if (edb && synonym.databaseLink.empty()) {
+          if (const auto relation = findTable(q.context, reference->target)) schema = relation->schema;
+        }
+        reference->target.insert(reference->target.begin(), std::move(schema));
+      }
       reference->remote = !synonym.databaseLink.empty();
       object.oracleSynonym = std::move(reference);
     }

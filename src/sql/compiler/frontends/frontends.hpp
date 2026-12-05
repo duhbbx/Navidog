@@ -1499,6 +1499,9 @@ public:
   using PostgreSQLParser::PostgreSQLParser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
+  Statement synonymStatement();
+  Statement databaseLinkStatement();
   Statement sessionStatement() override;
   ExprId specializedValue() override;
   bool bareProjectionAliasToken() const override;

@@ -658,8 +658,14 @@ public:
       };
       link->connection = lower(syntax.connection);
       link->authentication = lower(syntax.authentication);
+      if (syntax.edbOwner) {
+        const auto &owner = *syntax.edbOwner;
+        link->edbOwner = ModelOracleDatabaseLink::Owner{owner.kind,
+            owner.name ? std::optional{identifier(c, *owner.name)} : std::nullopt, owner.origin};
+      }
       m.oracleDatabaseLink = std::move(link);
-      m.transactionEffect = TransactionEffect::ImplicitCommit;
+      m.transactionEffect = c.options.extension == SqlExtension::EdbAdvancedServer
+          ? TransactionEffect::TransactionalDdl : TransactionEffect::ImplicitCommit;
     }
     if (s.oracleSynonym) {
       const auto &syntax = *s.oracleSynonym;
@@ -668,7 +674,9 @@ public:
       synonym->name = qualified(c, syntax.name);
       synonym->target = qualified(c, syntax.target);
       synonym->databaseLink = qualified(c, syntax.databaseLink);
-      for (auto &part : synonym->databaseLink) part = asciiUpper(part);
+      const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
+      if (!edb) for (auto &part : synonym->databaseLink) part = asciiUpper(part);
+      synonym->newOwner = qualified(c, syntax.newOwner);
       synonym->nameOrigin = syntax.nameOrigin;
       synonym->targetOrigin = syntax.targetOrigin;
       synonym->sharing = syntax.sharing;
@@ -677,7 +685,7 @@ public:
       synonym->replace = syntax.replace;
       synonym->guarded = syntax.guarded;
       synonym->force = syntax.force;
-      if (synonym->action == OracleSynonymAction::Create && !synonym->publicSynonym &&
+      if (!edb && synonym->action == OracleSynonymAction::Create && !synonym->publicSynonym &&
           synonym->databaseLink.empty() && !synonym->name.empty() && !synonym->target.empty()) {
         const auto owner = [&](const auto &parts) -> const std::string & {
           return parts.size() == 2 ? parts.front() : names.schema;
@@ -687,7 +695,7 @@ public:
                    "an Oracle private synonym cannot name itself as its target");
       }
       m.oracleSynonym = std::move(synonym);
-      m.transactionEffect = TransactionEffect::ImplicitCommit;
+      m.transactionEffect = edb ? TransactionEffect::TransactionalDdl : TransactionEffect::ImplicitCommit;
     }
     m.postgresWalWait = s.postgresWalWait;
     m.mysqlSignal = s.mysqlSignal;
@@ -2402,9 +2410,11 @@ public:
                  !m.context.cockroachHistoricalRead) {
         // Historical rows can have a different schema from today's catalog.
         std::optional<TableDefinition> definition;
-        if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {
+        const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
+        if ((c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) || edb) {
           if (const auto *script = dynamic_cast<const ScriptContext *>(catalog)) {
-            auto resolved = script->resolveOracleRelation(names, out.name);
+            auto resolved = edb ? script->resolveEdbRelation(names, out.name)
+                                : script->resolveOracleRelation(names, out.name);
             definition = std::move(resolved.table);
             out.oracleSynonym = resolved.synonym;
           } else if (catalog) {
@@ -2473,15 +2483,17 @@ public:
               std::make_shared<const TableDefinition>(std::move(*definition));
         }
         using Synonym = OracleSynonymResolution;
+        if (edb && (out.oracleSynonym == Synonym::Remote || out.oracleSynonym == Synonym::Unresolved ||
+                    out.oracleSynonym == Synonym::Provisional)) m.catalogChecked = false;
         if (out.oracleSynonym == Synonym::Broken)
           c.report(DiagnosticCode::UnknownTable, out.sourceNameOrigin,
-                   "Oracle synonym target is no longer available");
+                   edb ? "EDB synonym target is not a visible relation" : "Oracle synonym target is no longer available");
         else if (out.oracleSynonym == Synonym::Cycle)
           c.report(DiagnosticCode::InvalidQueryShape, out.sourceNameOrigin,
-                   "circular Oracle synonym resolution");
+                   edb ? "circular EDB synonym resolution" : "circular Oracle synonym resolution");
         else if (out.oracleSynonym == Synonym::DepthLimit)
           c.report(DiagnosticCode::ResourceLimit, out.sourceNameOrigin,
-                   "Oracle synonym chain exceeds the local resolution limit");
+                   "synonym chain exceeds the local resolution limit");
         else if (out.oracleSynonym == Synonym::None && catalog && !out.definition &&
                  !(s.rowPolicy && s.rowPolicy->ifExists) && catalog->tableLookupComplete(names, out.name))
           c.report(DiagnosticCode::UnknownTable,

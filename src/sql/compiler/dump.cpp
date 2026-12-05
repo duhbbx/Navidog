@@ -2661,6 +2661,10 @@ void oracleSynonymJson(std::ostream &out, const std::shared_ptr<const BasicOracl
     out << ",\"databaseLink\":";
     writeNames(synonym->databaseLink);
   }
+  if (!synonym->newOwner.empty()) {
+    out << ",\"newOwner\":";
+    writeNames(synonym->newOwner);
+  }
   out << ",\"sharing\":" << int(synonym->sharing);
   if (synonym->editionable) out << ",\"editionable\":" << (*synonym->editionable ? "true" : "false");
   out << ",\"public\":" << (synonym->publicSynonym ? "true" : "false")
@@ -2694,6 +2698,17 @@ void oracleDatabaseLinkJson(std::ostream &out, const std::shared_ptr<const Link>
   identity("connection", link->connection);
   identity("authentication", link->authentication);
   if (link->service) out << ",\"service\":\"[redacted]\"";
+  if (link->edbConnector)
+    out << ",\"edbConnector\":" << json(*link->edbConnector == EdbDatabaseLinkConnector::Oci ? "oci" : "postgres_fdw");
+  if (link->edbOwner) {
+    out << ",\"edbOwner\":{\"kind\":" << int(link->edbOwner->kind) << ",\"range\":";
+    range(out, link->edbOwner->origin);
+    if (link->edbOwner->name) {
+      out << ",\"name\":";
+      writeName(*link->edbOwner->name);
+    }
+    out << '}';
+  }
   out << '}';
 }
 void oracleDatabaseLinkReferenceJson(std::ostream &out, const std::optional<OracleDatabaseLinkReference> &link) {

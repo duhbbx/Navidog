@@ -2367,6 +2367,43 @@ void edbLexicalRoutineModel() {
   CHECK(signature.sqlType->family == TypeFamily::Timestamp && signature.sqlType->timeZone == TimeZoneKind::Without);
   CHECK(!compileRoutine(dialect, sql).ok());
 }
+void edbSynonymAndDatabaseLinkModel() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  LanguageOptions options;
+  options.extension = SqlExtension::EdbAdvancedServer;
+  MemoryCatalog catalog;
+  const auto parsed = compile(dialect,
+      "CREATE TABLE accounting.invoices (id NUMBER(10), amount NUMERIC(12,2)); "
+      "CREATE PUBLIC SYNONYM current_invoices FOR accounting.invoices; "
+      "BEGIN; DROP PUBLIC SYNONYM current_invoices; ROLLBACK; "
+      "SELECT i.amount FROM public.current_invoices i; "
+      "CREATE PUBLIC DATABASE LINK \"Warehouse\" CONNECT TO reader IDENTIFIED BY 'private-value' "
+      "USING postgres_fdw 'private-connection'; "
+      "ALTER DATABASE LINK local_link OWNER TO SESSION_USER; "
+      "SELECT r.external_amount FROM accounting.invoices@\"Warehouse\" r;", options, &catalog);
+  success(*parsed);
+  const auto at = [&](std::size_t statement) -> const ModelStatement & {
+    return parsed->model.at(parsed->model.roots.at(statement) - 1);
+  };
+  CHECK(at(1).transactionEffect == TransactionEffect::TransactionalDdl);
+  const auto &query = at(5);
+  CHECK(query.tables.front().oracleSynonym == OracleSynonymResolution::Resolved);
+  CHECK(query.tables.front().definition->name == "invoices");
+  CHECK(query.expressions.at(query.projections.front().expression).binding->column == 1);
+  CHECK(at(6).oracleDatabaseLink->name == "Warehouse");
+  CHECK(at(6).oracleDatabaseLink->edbConnector == EdbDatabaseLinkConnector::PostgresFdw);
+  CHECK(at(6).transactionEffect == TransactionEffect::TransactionalDdl);
+  CHECK(at(7).oracleDatabaseLink->edbOwner->kind == EdbDatabaseLinkOwnerKind::SessionUser);
+  const auto &remote = at(8).tables.front();
+  CHECK(remote.oracleDatabaseLink && remote.oracleDatabaseLink->name == "Warehouse");
+  CHECK(parsed->source.slice(remote.oracleDatabaseLink->origin) == "@\"Warehouse\"");
+  CHECK(!remote.definition && !at(8).catalogChecked);
+  for (const auto &dump : {dumpAST(*parsed), dumpModel(*parsed)}) {
+    CHECK(dump.find("private-value") == std::string::npos);
+    CHECK(dump.find("private-connection") == std::string::npos);
+    CHECK(dump.find("\"edbConnector\":\"postgres_fdw\"") != std::string::npos);
+  }
+}
 void synapseDedicatedTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::SynapseDedicated;
@@ -12505,6 +12542,7 @@ int main() {
       {"Fabric Warehouse query order and QUALIFY aliases retain source and IR binding", fabricWarehouseQueryModel},
       {"EDB settings are transactional and change native types and null behavior", edbCompatibilityModel},
       {"EDB exponent range, identifier and routine parameters remain bound", edbLexicalRoutineModel},
+      {"EDB binds transactional synonyms and redacts database link credentials", edbSynonymAndDatabaseLinkModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},

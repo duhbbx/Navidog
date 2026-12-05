@@ -58,6 +58,16 @@ std::string Parser::oracleDatabaseLinkName() {
 }
 
 void Parser::oracleDatabaseLinkReference(TableSource &table) {
+  if (context_.options.extension == SqlExtension::EdbAdvancedServer) {
+    if (!eat("@")) return;
+    const auto begin = previous().range.begin;
+    noteReferencedName(NameCompletionKind::OracleDatabaseLink);
+    const auto name = namePart();
+    table.oracleDatabaseLink = OracleDatabaseLinkReference{
+        canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted),
+        {begin, name.range.end}};
+    return;
+  }
   if (context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None || !eat("@"))
     return;
   const auto begin = previous().range.begin;

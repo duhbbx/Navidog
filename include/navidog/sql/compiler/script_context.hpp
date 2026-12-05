@@ -57,6 +57,7 @@ public:
     OracleSynonymResolution synonym = OracleSynonymResolution::None;
   };
   OracleRelation resolveOracleRelation(const NameResolutionContext &, const std::vector<std::string> &) const;
+  OracleRelation resolveEdbRelation(const NameResolutionContext &, const std::vector<std::string> &) const;
   std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
       const std::vector<std::string> &) const override;
   std::optional<CatalogObjectDefinition> findPostgresType(const NameResolutionContext &,

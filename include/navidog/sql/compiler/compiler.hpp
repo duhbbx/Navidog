@@ -2485,7 +2485,7 @@ template<class Qualified> struct BasicOracleRoutineAlter {
 };
 using OracleRoutineAlterSyntax = BasicOracleRoutineAlter<QualifiedName>;
 using ModelOracleRoutineAlter = BasicOracleRoutineAlter<std::vector<std::string>>;
-enum class OracleSynonymAction { Create, Compile, SetEditionable, Drop };
+enum class OracleSynonymAction { Create, Compile, SetEditionable, Drop, SetOwner };
 enum class OracleSynonymSharing { Default, Metadata, None };
 template<class Qualified> struct BasicOracleSynonym {
   OracleSynonymAction action = OracleSynonymAction::Create;
@@ -2494,12 +2494,15 @@ template<class Qualified> struct BasicOracleSynonym {
   OracleSynonymSharing sharing = OracleSynonymSharing::Default;
   std::optional<bool> editionable;
   bool publicSynonym = false, replace = false, guarded = false, force = false;
+  Qualified newOwner;
 };
 using OracleSynonymSyntax = BasicOracleSynonym<QualifiedName>;
 using ModelOracleSynonym = BasicOracleSynonym<std::vector<std::string>>;
 
 enum class OracleDatabaseLinkAction { Create, Alter, Drop };
 enum class OracleDatabaseLinkMode { ConnectedUser, CurrentUser, FixedUser, Credential };
+enum class EdbDatabaseLinkConnector { Oci, PostgresFdw };
+enum class EdbDatabaseLinkOwnerKind { Named, CurrentRole, CurrentUser, SessionUser };
 struct OracleDatabaseLinkPassword {
   std::string value;
   bool quoted = false;
@@ -2518,10 +2521,17 @@ struct OracleDatabaseLinkOptions {
   SourceRange nameOrigin;
   bool shared = false, publicLink = false, guarded = false;
   std::optional<std::string> service;
+  std::optional<EdbDatabaseLinkConnector> edbConnector;
 };
 template<class Name, class Qualified> struct BasicOracleDatabaseLink : OracleDatabaseLinkOptions {
   using Identity = BasicOracleDatabaseLinkIdentity<Name, Qualified>;
   std::optional<Identity> connection, authentication;
+  struct Owner {
+    EdbDatabaseLinkOwnerKind kind = EdbDatabaseLinkOwnerKind::Named;
+    std::optional<Name> name;
+    SourceRange origin;
+  };
+  std::optional<Owner> edbOwner;
 };
 using OracleDatabaseLinkSyntax = BasicOracleDatabaseLink<NamePart, QualifiedName>;
 using ModelOracleDatabaseLink = BasicOracleDatabaseLink<std::string, std::vector<std::string>>;

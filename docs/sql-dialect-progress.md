@@ -78,7 +78,7 @@
 | 57 | Db2 for z/OS | 独立 db2-zos 前端，识别 z/OS 标识符与 CREATE／ALTER／DROP DATABASE、STOGROUP。AST 和 IR 保留缓冲池、存储类、磁盘卷、加密密钥标签及 CCSID，按脚本中已知的存储对象诊断。表空间支持现代 UTS 的增长和范围分区、页号、分区存储、物理依赖和工作文件用途。支持显式数据库／表空间位置、删除保护、编码、日志与 DATA CAPTURE 校验。285 条文档对照用例。 | 补 CREATE INDEX 的物理布局、非 UTS、未限定位置的目录解析及实机验收。 |
 | 58 | MariaDB Oracle 模式 | 独立 mariadb-oracle 配置，覆盖查询、声明类型和 SQL/PL 函数、过程及匿名块。建立参数、局部变量、游标参数、循环记录和异常处理作用域，IR 保留游标实参与行类型、SELECT INTO 和异常条件。 | 继续验证包、触发器和用户定义异常。接入连接模式和脚本 SQL_MODE 切换。 |
 | 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 补 COPY、SELECT INTO、查询时间旅行、平台函数及云端验收。 |
-| 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数运算和函数签名的 RETURN 写法。脚本分析记录三项 Redwood 设置及其事务作用域。 | 补同义词、数据库链接、层级查询、SPL 及实库验收。 |
+| 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词和数据库链接。脚本分析记录三项 Redwood 设置及其事务作用域。 | 补层级查询、类型与过程的同义词绑定、SPL 及实库验收。 |
 
 ## 待接入的 SQL 前端
 
@@ -254,7 +254,7 @@
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
 | MariaDB Oracle 模式 | 148 | 引号、DUAL、MINUS、类型重映射、脚本目录、函数、过程、局部作用域、循环、游标及异常处理 |
 | Microsoft Fabric Warehouse | 137 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL 及嵌套 CTE |
-| EDB Postgres Advanced Server | 72 | 兼容类型及函数、DUAL、MINUS 优先级、Redwood 事务作用域、# 标识符、指数、RETURN 签名及函数内参数绑定 |
+| EDB Postgres Advanced Server | 132 | 兼容类型及函数、DUAL、MINUS 优先级、Redwood 事务作用域、# 标识符、指数、RETURN、同义词的查询和 DML 绑定、数据库链接 |
 | DuckDB | 98 | 列选择器、Lambda、宏、`FROM` 优先与通配符修饰 |
 | ClickHouse | 43 | 查询修饰、采样、通配符排除、`WITH FILL` |
 | CockroachDB | 22 | 历史读、索引列、时区与 `EXPLAIN` 指纹 |
@@ -632,3 +632,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · 新增 EDB Postgres Advanced Server（`edb-postgres-advanced` / `epas`）本地前端。保留 Oracle 兼容类型的源码及 PostgreSQL 原生类型，检查集合操作优先级。脚本的 `SET`、`SET LOCAL`、`RESET`、保存点和回滚更新 `DATE` 列声明、文本拼接及 `GREATEST`／`LEAST` 的类型和空值信息。初始开关取文档默认值，可通过语言选项传入实际连接配置。新增 40 条用例，全库 11,865 条。 [兼容选项](https://www.enterprisedb.com/docs/epas/latest/database_administration/01_configuration_parameters/03_configuration_parameters_by_functionality/11_compatibility_options/) · [数据类型](https://www.enterprisedb.com/docs/epas/14/epas_compat_reference/02_the_sql_language/02_data_types/) · [SELECT](https://www.enterprisedb.com/docs/epas/latest/reference/oracle_compatibility_reference/epas_compat_sql/71_select/)
 
 - 2026-12-06 · EDB 词法区分标识符内的 `#` 与独立 JSON 运算符，语法处理裸 `FINAL` 投影别名、指数 `**`／`^` 和 SQL 中误用的隐式游标属性。函数签名支持 `RETURN` 和 `RETURNS`，SQL 与 PL/pgSQL 过程模型保留参数绑定及兼容返回类型。EDB 专用 SPL 函数体另行验收。新增 32 条用例，全库 11,897 条。 [EPAS 与 PostgreSQL 的差异](https://www.enterprisedb.com/docs/epas/latest/planning/planning_prerequisites/epas_known_differences/) · [数学运算](https://www.enterprisedb.com/docs/epas/latest/reference/sql_reference/03_functions_and_operators/03_mathematical_functions_and_operators/)
+
+- 2026-12-06 · EDB 同义词加入脚本目录，支持替换、所有者语法、删除、事务回滚和保存点，按搜索路径解析查询和 DML 中的表别名并诊断已知失效或循环引用。数据库链接解析 OCI／postgres_fdw、认证和所有者语法，保留远端引用和源码位置。AST 和 IR 导出隐藏连接凭据。新增 60 条用例，全库 11,957 条。 [同义词](https://www.enterprisedb.com/docs/epas/latest/fundamentals/sql_fundamentals/03_advanced_concepts/04_synonyms/) · [创建链接](https://www.enterprisedb.com/docs/epas/latest/reference/oracle_compatibility_reference/epas_compat_sql/21_create_public_database_link/) · [修改链接](https://www.enterprisedb.com/docs/epas/latest/reference/oracle_compatibility_reference/epas_compat_sql/05a_alter_public_database_link/)
