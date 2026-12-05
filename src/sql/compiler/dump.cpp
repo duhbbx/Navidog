@@ -3094,6 +3094,67 @@ void db2iLabelJson(std::ostream &out, const Command &label, WriteNames names, Wr
   out << "]}";
 }
 
+void db2zStorageJson(std::ostream &out, const std::shared_ptr<const Db2zStorageCommand> &command) {
+  if (!command) return;
+  constexpr std::string_view encodings[]{"ascii", "ebcdic", "unicode"};
+  const auto identifier = [&](const Db2zIdentifier &value) {
+    out << "{\"name\":" << json(value.name) << ",\"range\":";
+    range(out, value.origin);
+    out << '}';
+  };
+  const auto optional = [&](std::string_view key, const std::optional<Db2zIdentifier> &value) {
+    if (!value) return;
+    out << ',' << json(key) << ':';
+    identifier(*value);
+  };
+  const auto volumes = [&](std::string_view key, const std::vector<Db2zIdentifier> &values) {
+    if (values.empty()) return;
+    out << ',' << json(key) << ":[";
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      if (i) out << ',';
+      identifier(values[i]);
+    }
+    out << ']';
+  };
+  out << ",\"db2zStorage\":{\"name\":";
+  identifier(command->name);
+  out << ",\"range\":";
+  range(out, command->origin);
+  if (const auto *options = std::get_if<Db2zDatabaseOptions>(&command->options)) {
+    out << ",\"object\":\"database\"";
+    optional("storageGroup", options->storageGroup);
+    optional("bufferPool", options->bufferPool);
+    optional("indexBufferPool", options->indexBufferPool);
+    optional("member", options->member);
+    if (options->workFile) {
+      out << ",\"workFile\":";
+      range(out, *options->workFile);
+    }
+    if (options->encoding) {
+      out << ",\"encoding\":{\"scheme\":" << json(encodings[static_cast<unsigned>(options->encoding->scheme)])
+          << ",\"range\":";
+      range(out, options->encoding->origin);
+      out << '}';
+    }
+    if (options->ccsid) {
+      out << ",\"ccsid\":{\"number\":" << options->ccsid->number << ",\"range\":";
+      range(out, options->ccsid->origin);
+      out << '}';
+    }
+  } else {
+    const auto &group = std::get<Db2zStorageGroupOptions>(command->options);
+    out << ",\"object\":\"stogroup\"";
+    optional("catalog", group.catalog);
+    optional("dataClass", group.dataClass);
+    optional("managementClass", group.managementClass);
+    optional("storageClass", group.storageClass);
+    optional("keyLabel", group.keyLabel);
+    volumes("volumes", group.volumes);
+    volumes("addVolumes", group.addVolumes);
+    volumes("removeVolumes", group.removeVolumes);
+  }
+  out << '}';
+}
 void db2SchemaJson(std::ostream &out, const std::shared_ptr<const Db2SchemaSetting> &setting) {
   if (!setting) return;
   out << ",\"db2Schema\":{\"kind\":" << int(setting->kind) << ",\"value\":" << json(setting->value)
@@ -4434,6 +4495,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
       [&](const auto &name) { names(out, c, name); });
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
+  db2zStorageJson(out, s.db2zStorage);
   if (s.db2iLabel)
     db2iLabelJson(out, *s.db2iLabel, [&](const auto &q) { names(out, c, q); },
                  [&](const auto &name) { namePartJson(out, c, name); });
@@ -4847,6 +4909,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         [&](const auto &name) { strings(out, name); });
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
+    db2zStorageJson(out, m.db2zStorage);
     if (m.db2iLabel)
       db2iLabelJson(out, *m.db2iLabel, [&](const auto &q) { strings(out, q); },
                    [&](const auto &name) { out << json(name); });

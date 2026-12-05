@@ -1267,6 +1267,18 @@ private:
   bool allowsCreateOrReplace(ObjectKind) const override;
   Db2iPhysicalName physicalName();
 };
+class Db2zParser final : public Db2Parser {
+public:
+  using Db2Parser::Db2Parser;
+
+private:
+  std::optional<Statement> dialectStatement() override;
+  Db2zIdentifier storageName();
+  Db2zEncodingClause encodingScheme();
+  Db2zDatabaseOptions databaseOptions(bool create);
+  Db2zStorageGroupOptions stogroupOptions(bool create);
+  std::vector<Db2zIdentifier> storageVolumes();
+};
 class OracleParser : public Parser {
 public:
   using Parser::Parser;

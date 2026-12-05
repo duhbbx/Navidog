@@ -142,7 +142,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -232,6 +232,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::SapAse || profile.extension == SqlExtension::Yellowbrick ||
          profile.extension == SqlExtension::Babelfish || profile.extension == SqlExtension::AuroraDsql ||
          profile.extension == SqlExtension::Vitess || isDb2ForI(profile.extension) ||
+         profile.extension == SqlExtension::Db2ForZos ||
          profile.dialect == Dialect::CouchbaseSql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
@@ -1640,6 +1641,36 @@ template <class Name> struct BasicPgNotification {
   std::optional<Name> channel; // Absent for UNLISTEN *.
   std::optional<std::string> payload;
   SourceRange payloadOrigin;
+};
+struct Db2zIdentifier {
+  std::string name;
+  SourceRange origin;
+};
+enum class Db2zEncoding : std::uint8_t { Ascii, Ebcdic, Unicode };
+struct Db2zEncodingClause {
+  Db2zEncoding scheme;
+  SourceRange origin;
+};
+struct Db2zCodePage {
+  std::uint64_t number;
+  SourceRange origin;
+};
+struct Db2zDatabaseOptions {
+  std::optional<Db2zIdentifier> storageGroup, bufferPool, indexBufferPool, member;
+  std::optional<Db2zEncodingClause> encoding;
+  std::optional<Db2zCodePage> ccsid;
+  std::optional<SourceRange> workFile;
+};
+struct Db2zStorageGroupOptions {
+  std::vector<Db2zIdentifier> volumes, addVolumes, removeVolumes;
+  std::optional<Db2zIdentifier> catalog, dataClass, managementClass, storageClass;
+  // An empty identifier name represents explicit NO KEY LABEL.
+  std::optional<Db2zIdentifier> keyLabel;
+};
+struct Db2zStorageCommand {
+  Db2zIdentifier name;
+  std::variant<Db2zDatabaseOptions, Db2zStorageGroupOptions> options;
+  SourceRange origin;
 };
 enum class Db2iLabelStyle : std::uint8_t { ObjectText, ColumnText, ColumnHeading };
 template<class Name> struct BasicDb2iLabelEntry {
@@ -4998,6 +5029,7 @@ struct Statement {
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::shared_ptr<const Db2zStorageCommand> db2zStorage = {};
   std::shared_ptr<const Db2iLabelSyntax> db2iLabel = {};
   std::optional<BasicTrinoSession<QualifiedName>> trinoSession;
   std::shared_ptr<const BasicAthenaUnload<NamePart>> athenaUnload;
@@ -5857,6 +5889,7 @@ struct ModelStatement {
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::shared_ptr<const Db2zStorageCommand> db2zStorage = {};
   std::shared_ptr<const ModelDb2iLabel> db2iLabel = {};
   std::optional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
   std::shared_ptr<const BasicAthenaUnload<std::string>> athenaUnload;

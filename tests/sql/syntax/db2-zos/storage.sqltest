@@ -1,0 +1,299 @@
+case db2z-basic-database valid <<SQL
+CREATE DATABASE APPS;
+SQL
+case db2z-full-database valid <<SQL
+CREATE DATABASE APPDATA STOGROUP STORAGE_FOR_APP BUFFERPOOL BP49 INDEXBP BP8K9 CCSID UNICODE;
+SQL
+case db2z-workfile-with-member valid <<SQL
+CREATE DATABASE DSNDB07 AS WORKFILE FOR MEM1 BUFFERPOOL BP32K INDEXBP BP16K9;
+SQL
+case db2z-workfile-without-member valid <<SQL
+CREATE DATABASE TMPDB BUFFERPOOL BP0 AS WORKFILE;
+SQL
+case db2z-workfile-second-member valid <<SQL
+CREATE DATABASE TMPDB AS WORKFILE FOR MEM1;
+CREATE DATABASE TMPDB2 AS WORKFILE FOR MEM2;
+SQL
+case db2z-east-volume-names valid <<SQL
+CREATE STOGROUP DATAVOL VOLUMES(V001, '777001', ABCDEF) VCAT ALIASICF;
+SQL
+case db2z-sms-bare-wildcard valid <<SQL
+CREATE STOGROUP APPSMS VOLUMES (*) VCAT DSNCAT;
+SQL
+case db2z-sms-wildcard-repeats valid <<SQL
+CREATE STOGROUP APPSMS VOLUMES ('*', '*') DATACLAS DC1 MGMTCLAS MG1 STORCLAS STC1 KEY LABEL "DB2.DATA";
+SQL
+case db2z-sms-default-volume-list valid <<SQL
+CREATE STOGROUP STORAGE VCAT DSNCAT DATACLAS DC1;
+SQL
+case db2z-sms-no-key-label valid <<SQL
+CREATE STOGROUP STORAGE VCAT DSNCAT NO KEY LABEL;
+SQL
+case db2z-alter-sms-classes valid <<SQL
+ALTER STOGROUP SYSDEFLT DATACLAS DC1 MGMTCLAS MG1 STORCLAS SC1 NO KEY LABEL;
+SQL
+case db2z-alter-assumed-existing valid <<SQL
+ALTER STOGROUP STORAGE ADD VOLUMES ('33333') REMOVE VOLUMES ('22222');
+SQL
+case db2z-alter-volume-exchange valid <<SQL
+CREATE STOGROUP GRP VOLUMES (A1,A2) VCAT CAT;
+ALTER STOGROUP GRP ADD VOLUMES (A3) REMOVE VOLUMES (A2);
+SQL
+case db2z-alter-reuse-removed-volser valid <<SQL
+CREATE STOGROUP GRP VOLUMES (A1) VCAT CAT;
+ALTER STOGROUP GRP ADD VOLUMES (A1) REMOVE VOLUMES (A1);
+SQL
+case db2z-alter-sms-to-named valid <<SQL
+CREATE STOGROUP G VOLUMES('*','*') VCAT CAT;
+ALTER STOGROUP G REMOVE VOLUMES('*','*') ADD VOLUMES(A1);
+SQL
+case db2z-alter-add-wildcard valid <<SQL
+CREATE STOGROUP G VOLUMES('*') VCAT CAT;
+ALTER STOGROUP G ADD VOLUMES('*','*');
+SQL
+case db2z-alter-named-to-sms valid <<SQL
+CREATE STOGROUP G VOLUMES(A1) VCAT CAT;
+ALTER STOGROUP G REMOVE VOLUMES(A1) ADD VOLUMES(*);
+SQL
+case db2z-alter-database-defaults valid <<SQL
+ALTER DATABASE APPS BUFFERPOOL BP8K0 INDEXBP BP32K1 STOGROUP SYSDEFLT;
+SQL
+case db2z-alter-database-ascii-euro valid <<SQL
+CREATE DATABASE APPS CCSID ASCII;
+ALTER DATABASE APPS CCSID 5353;
+ALTER DATABASE APPS CCSID 1257;
+SQL
+case db2z-alter-database-ebcdic-euro valid <<SQL
+CREATE DATABASE APPS CCSID EBCDIC;
+ALTER DATABASE APPS CCSID 1148;
+ALTER DATABASE APPS CCSID 500;
+SQL
+case db2z-alter-unknown-database-ccsid valid <<SQL
+ALTER DATABASE APPS CCSID 4970;
+SQL
+case db2z-drop-implicit-database valid <<SQL
+DROP DATABASE DSN85012;
+SQL
+case db2z-drop-database-and-create-again valid <<SQL
+CREATE DATABASE APPS;
+DROP DATABASE APPS;
+CREATE DATABASE APPS BUFFERPOOL BP49;
+SQL
+case db2z-drop-stogroup-and-create-again valid <<SQL
+CREATE STOGROUP G VCAT CAT;
+DROP STOGROUP G;
+CREATE STOGROUP G VCAT NCAT;
+SQL
+case db2z-drop-current-default-storage-group valid <<SQL
+CREATE STOGROUP G VCAT CAT;
+CREATE DATABASE APPS STOGROUP G;
+DROP STOGROUP G;
+SQL
+case db2z-case-sensitive-delimited valid <<SQL
+CREATE DATABASE "Apps";
+CREATE DATABASE APPS;
+SQL
+case db2z-national-identifier valid <<SQL
+CREATE DATABASE #DB;
+CREATE STOGROUP @STG VCAT $CAT;
+SQL
+case db2z-transaction-clears-ledger-on-rollback valid <<SQL
+CREATE DATABASE APPS;
+ROLLBACK;
+CREATE DATABASE APPS;
+SQL
+case db2z-duplicate-create-bufferpool syntax-error ExpectedToken <<SQL
+CREATE DATABASE APPS BUFFERPOOL BP0 BUFFERPOOL BP2;
+SQL
+case db2z-duplicate-create-index-bufferpool syntax-error ExpectedToken <<SQL
+CREATE DATABASE APPS INDEXBP BP0 INDEXBP BP2;
+SQL
+case db2z-duplicate-create-encoding syntax-error ExpectedToken <<SQL
+CREATE DATABASE APPS CCSID UNICODE CCSID EBCDIC;
+SQL
+case db2z-duplicate-alter-encoding syntax-error ExpectedToken <<SQL
+ALTER DATABASE APPS CCSID 858 CCSID 850;
+SQL
+case db2z-duplicate-workfile syntax-error ExpectedToken <<SQL
+CREATE DATABASE APPS AS WORKFILE AS WORKFILE;
+SQL
+case db2z-missing-workfile-member syntax-error ExpectedToken <<SQL
+CREATE DATABASE WRK AS WORKFILE FOR;
+SQL
+case db2z-unsupported-workfile-member-keyword syntax-error ExpectedToken <<SQL
+CREATE DATABASE WRK AS WORKFILE FOR MEMBER DB2A;
+SQL
+case db2z-missing-create-database-name syntax-error ExpectedToken <<SQL
+CREATE DATABASE;
+SQL
+case db2z-db2-luw-storage-on syntax-error ExpectedToken <<SQL
+CREATE STOGROUP STORAGE ON '/db2/data' ;
+SQL
+case db2z-forbid-drop-extra-options syntax-error ExpectedToken <<SQL
+DROP DATABASE APPS CASCADE;
+SQL
+case db2z-workfile-is-create-only syntax-error ExpectedToken <<SQL
+ALTER DATABASE WRK AS WORKFILE;
+SQL
+case db2z-create-ccsid-scheme syntax-error ExpectedToken <<SQL
+CREATE DATABASE APPS CCSID 1140;
+SQL
+case db2z-alter-ccsid-number syntax-error ExpectedToken <<SQL
+ALTER DATABASE APPS CCSID ASCII;
+SQL
+case db2z-create-unexpected-option syntax-error ExpectedToken <<SQL
+CREATE STOGROUP GRP ALTER;
+SQL
+case db2z-alter-vcat-is-not-an-option syntax-error ExpectedToken <<SQL
+ALTER STOGROUP GRP VCAT CAT;
+SQL
+case db2z-qualified-db-name syntax-error ExpectedToken <<SQL
+CREATE DATABASE DB2.APPS;
+SQL
+case db2z-sg-volumes-no-empty-list syntax-error ExpectedToken <<SQL
+CREATE STOGROUP SG VOLUMES () VCAT CAT;
+SQL
+case db2z-sg-volumes-no-trailing-comma syntax-error ExpectedToken <<SQL
+CREATE STOGROUP SG VOLUMES (S1,) VCAT CAT;
+SQL
+case db2z-sg-duplicate-class syntax-error ExpectedToken <<SQL
+ALTER STOGROUP G STORCLAS S1 STORCLAS S2;
+SQL
+case db2z-sg-duplicate-volumes-clause syntax-error ExpectedToken <<SQL
+ALTER STOGROUP G ADD VOLUMES (A1) ADD VOLUMES (A2);
+SQL
+case db2z-sg-duplicate-key-clause syntax-error ExpectedToken <<SQL
+ALTER STOGROUP G NO KEY LABEL KEY LABEL T;
+SQL
+case db2z-database-name-too-long semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE TOOLONGDB;
+SQL
+case db2z-implicit-reserved-name semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE DSN12345;
+SQL
+case db2z-alter-implicit-reserved-name semantic-error InvalidQueryShape <<SQL
+ALTER DATABASE DSN12345 BUFFERPOOL BP0;
+SQL
+case db2z-reserved-dsndb-prefix semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE DSNDB06;
+SQL
+case db2z-workfile-exception-only semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE DSNDB07;
+SQL
+case db2z-workfile-duplicate-member semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE WRK AS WORKFILE FOR M1;
+CREATE DATABASE WRK2 AS WORKFILE FOR M1;
+SQL
+case db2z-workfile-member-too-long semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE WRK AS WORKFILE FOR TOOLONG01;
+SQL
+case db2z-bad-bufferpool semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE APPS BUFFERPOOL BP50;
+SQL
+case db2z-bad-index-bufferpool semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE APPS INDEXBP BP32K0;
+SQL
+case db2z-bad-leading-zero-bufferpool semantic-error InvalidQueryShape <<SQL
+ALTER DATABASE APPS BUFFERPOOL BP04;
+SQL
+case db2z-workfile-8k-pool semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE WRK BUFFERPOOL BP8K0 AS WORKFILE;
+SQL
+case db2z-workfile-16k-db-alter semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE WRK AS WORKFILE;
+ALTER DATABASE WRK BUFFERPOOL BP16K1;
+SQL
+case db2z-workfile-cannot-set-encoding semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE WRK AS WORKFILE CCSID UNICODE;
+SQL
+case db2z-workfile-cannot-change-codepage semantic-error InvalidQueryShape <<SQL
+ALTER DATABASE DSNDB07 CCSID 1149;
+SQL
+case db2z-wrong-codepage semantic-error InvalidQueryShape <<SQL
+ALTER DATABASE APPS CCSID 1208;
+SQL
+case db2z-wrong-codepage-scheme semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE APPS CCSID UNICODE;
+ALTER DATABASE APPS CCSID 1140;
+SQL
+case db2z-wrong-codepage-pair semantic-error InvalidQueryShape <<SQL
+ALTER DATABASE APPS CCSID 1148;
+ALTER DATABASE APPS CCSID 1149;
+SQL
+case db2z-duplicate-database semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE APPS;
+CREATE DATABASE APPS;
+SQL
+case db2z-alter-dropped-database semantic-error InvalidQueryShape <<SQL
+DROP DATABASE APPS;
+ALTER DATABASE APPS BUFFERPOOL BP2;
+SQL
+case db2z-duplicate-drop-database semantic-error InvalidQueryShape <<SQL
+DROP DATABASE APPS;
+DROP DATABASE APPS;
+SQL
+case db2z-duplicate-stogroup semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP SG VCAT CAT;
+CREATE STOGROUP SG VCAT CAT2;
+SQL
+case db2z-duplicate-drop-stogroup semantic-error InvalidQueryShape <<SQL
+DROP STOGROUP SG;
+DROP STOGROUP SG;
+SQL
+case db2z-dropped-stogroup-reference semantic-error InvalidQueryShape <<SQL
+DROP STOGROUP SG;
+CREATE DATABASE APPS STOGROUP SG;
+SQL
+case db2z-dropped-stogroup-alter semantic-error InvalidQueryShape <<SQL
+DROP STOGROUP SG;
+ALTER STOGROUP SG DATACLAS DC1;
+SQL
+case db2z-catalog-name-too-long semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP SG VCAT CATALOG12;
+SQL
+case db2z-sms-class-too-long semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP SG DATACLAS DATACLASS;
+SQL
+case db2z-volume-name-too-long semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP SG VOLUMES (ABCDEFG) VCAT CAT;
+SQL
+case db2z-duplicate-volume-in-clause semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP SG VOLUMES (ABC,'ABC') VCAT CAT;
+SQL
+case db2z-mixed-wildcard-and-explicit-volume semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP SG VOLUMES (*,A1) VCAT CAT;
+SQL
+case db2z-known-missing-volume semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP SG VOLUMES (A1) VCAT CAT;
+ALTER STOGROUP SG REMOVE VOLUMES (A2);
+SQL
+case db2z-known-duplicate-volume semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP SG VOLUMES (A1) VCAT CAT;
+ALTER STOGROUP SG ADD VOLUMES (A1);
+SQL
+case db2z-add-sms-to-named-volume semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP SG VOLUMES (A1) VCAT CAT;
+ALTER STOGROUP SG ADD VOLUMES (*);
+SQL
+case db2z-add-named-to-sms-volume semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP SG VOLUMES (*) VCAT CAT;
+ALTER STOGROUP SG ADD VOLUMES (A1);
+SQL
+case db2z-too-many-volumes-in-alter semantic-error InvalidQueryShape <<SQL
+ALTER STOGROUP SG ADD VOLUMES (V0,V1,V2,V3,V4,V5,V6,V7,V8,V9,V10,V11,V12,V13,V14,V15,V16,V17,V18,V19,V20,V21,V22,V23,V24,V25,V26,V27,V28,V29,V30,V31,V32,V33,V34,V35,V36,V37,V38,V39,V40,V41,V42,V43,V44,V45,V46,V47,V48,V49,V50,V51,V52,V53,V54,V55,V56,V57,V58,V59);
+SQL
+case db2z-too-many-volumes-in-create semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP SG VOLUMES (V0,V1,V2,V3,V4,V5,V6,V7,V8,V9,V10,V11,V12,V13,V14,V15,V16,V17,V18,V19,V20,V21,V22,V23,V24,V25,V26,V27,V28,V29,V30,V31,V32,V33,V34,V35,V36,V37,V38,V39,V40,V41,V42,V43,V44,V45,V46,V47,V48,V49,V50,V51,V52,V53,V54,V55,V56,V57,V58,V59,V60,V61,V62,V63,V64,V65,V66,V67,V68,V69,V70,V71,V72,V73,V74,V75,V76,V77,V78,V79,V80,V81,V82,V83,V84,V85,V86,V87,V88,V89,V90,V91,V92,V93,V94,V95,V96,V97,V98,V99,V100,V101,V102,V103,V104,V105,V106,V107,V108,V109,V110,V111,V112,V113,V114,V115,V116,V117,V118,V119,V120,V121,V122,V123,V124,V125,V126,V127,V128,V129,V130,V131,V132,V133) VCAT CAT;
+SQL
+case db2z-drop-system-database semantic-error InvalidQueryShape <<SQL
+DROP DATABASE DSNDB04;
+SQL
+case db2z-key-label-underscores semantic-error InvalidQueryShape <<SQL
+CREATE STOGROUP GRP KEY LABEL APPS_KEY;
+SQL
+case db2z-key-label-leading-dot semantic-error InvalidQueryShape <<SQL
+ALTER STOGROUP GRP KEY LABEL ".KEY";
+SQL
+case db2z-key-label-dotted-and-quoted valid <<SQL
+ALTER STOGROUP GRP KEY LABEL "APP.DB2.DATA";
+SQL

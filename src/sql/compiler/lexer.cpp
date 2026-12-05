@@ -131,7 +131,7 @@ public:
     const bool netezza = c.dialect == Dialect::Netezza;
     const bool voltDb = c.dialect == Dialect::VoltDb;
     const bool couchbase = c.dialect == Dialect::CouchbaseSql;
-    const bool db2i = isDb2ForI(c.options.extension);
+    const bool db2NationalNames = isDb2ForI(c.options.extension) || c.options.extension == SqlExtension::Db2ForZos;
     const auto ksqlWord = [](char ch) {
       return (alpha(ch) && static_cast<unsigned char>(ch) < 128) || digit(ch) || ch == '@';
     };
@@ -734,11 +734,11 @@ public:
         continue;
       }
       const auto nationalIdentifierCharacter = [](char ch) { return ch == '@' || ch == '#' || ch == '$'; };
-      if (alpha(s[i]) || ((sqlAnywhere || db2i) && nationalIdentifierCharacter(s[i])) ||
+      if (alpha(s[i]) || ((sqlAnywhere || db2NationalNames) && nationalIdentifierCharacter(s[i])) ||
           (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
         ++i;
         while (i < s.size() && (ksql ? ksqlWord(s[i]) :
-               word(s[i]) || (cubrid && s[i] == '#') || ((sqlAnywhere || db2i) && nationalIdentifierCharacter(s[i]))) &&
+               word(s[i]) || (cubrid && s[i] == '#') || ((sqlAnywhere || db2NationalNames) && nationalIdentifierCharacter(s[i]))) &&
                (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt || yellowbrick) || static_cast<unsigned char>(s[i]) < 128) &&
                (!(ydb || firebolt) || s[i] != '$'))
           ++i;

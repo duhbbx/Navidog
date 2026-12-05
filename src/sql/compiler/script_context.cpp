@@ -8,6 +8,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "db2_registers.hpp"
+#include "db2z_storage.hpp"
 #include "mysql_variables.hpp"
 #include "sqlserver_session.hpp"
 #include "sqlserver_local_scalar.hpp"
@@ -207,6 +208,7 @@ struct ScriptContext::Impl {
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
   bool vitessInTransaction = false;
   std::unique_ptr<VitessScriptVSchema> vitessVSchema;
+  std::unique_ptr<Db2zScriptStorage> db2zStorage;
   std::optional<bool> oracleGroupByPosition;
   struct OracleTablespace {
     OracleStorageKind kind;
@@ -326,6 +328,7 @@ struct ScriptContext::Impl {
   }
   void clearDeclarations(bool keepMySqlAccounts = false) {
     db2iSystemRelations.clear();
+    db2zStorage.reset();
     finish();
     inherited = false;
     relations.clear();
@@ -3275,6 +3278,10 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       d->inherited = false;
     }
     return {};
+  }
+  if (q.db2zStorage) {
+    if (!d->db2zStorage) d->db2zStorage = std::make_unique<Db2zScriptStorage>();
+    return d->db2zStorage->observe(q);
   }
   if (q.db2SetIsolation) {
     d->names.db2SessionIsolation = q.db2SetIsolation->level;

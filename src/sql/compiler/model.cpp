@@ -544,6 +544,7 @@ public:
     m.sqlServerSet = s.sqlServerSet;
     if (m.sqlServerSet) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     m.db2Schema = s.db2Schema;
+    m.db2zStorage = s.db2zStorage;
     if (m.db2Schema && isDb2ForI(c.options.extension) &&
         m.db2Schema->kind != Db2SchemaValueKind::Default && m.db2Schema->value == "*LIBL")
       c.report(DiagnosticCode::InvalidQueryShape, m.db2Schema->origin,

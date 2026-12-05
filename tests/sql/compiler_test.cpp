@@ -939,6 +939,34 @@ void db2iLabelMetadata() {
   CHECK(rejected->syntaxValid && has(*rejected, DiagnosticCode::InvalidQueryShape));
   CHECK(!compile(Dialect::Db2, "LABEL ON TABLE APP.ORDERS IS 'Orders';")->ok());
 }
+void db2zStorageProfile() {
+  const auto profile = parseDialectProfile("db2-for-zos");
+  CHECK(profile && profile->dialect == Dialect::Db2 && profile->extension == SqlExtension::Db2ForZos);
+  CHECK(parseDialectProfile("db2zos") == profile);
+  CHECK(analysisOnlyProfile(*profile));
+  LanguageOptions options;
+  options.extension = profile->extension;
+  const auto sql = R"sql(
+    CREATE STOGROUP storage_group VOLUMES ('ABC001') VCAT CAT;
+    CREATE DATABASE #WRK AS WORKFILE FOR DB2A BUFFERPOOL BP32K STOGROUP storage_group;
+    ALTER DATABASE APPS CCSID 1140;
+  )sql";
+  const auto compiled = compile(profile->dialect, sql, options);
+  success(*compiled);
+  const auto &source = *compiled->statements.at(1).db2zStorage;
+  const auto &model = *compiled->model.at(compiled->model.roots.at(1) - 1).db2zStorage;
+  CHECK(model.name.name == "#WRK");
+  CHECK(source.origin.begin == model.origin.begin && source.origin.end == model.origin.end);
+  const auto &workFile = std::get<Db2zDatabaseOptions>(model.options);
+  CHECK(workFile.workFile && workFile.storageGroup->name == "STORAGE_GROUP");
+  CHECK(compiled->source.slice(workFile.member->origin) == "DB2A");
+  CHECK(workFile.bufferPool->name == "BP32K");
+  CHECK(std::get<Db2zDatabaseOptions>(compiled->model.at(2).db2zStorage->options).ccsid->number == 1140);
+  CHECK(dumpAST(*compiled).find("\"object\":\"stogroup\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"ccsid\":{\"number\":1140") != std::string::npos);
+  CHECK(!compile(Dialect::Db2, "CREATE DATABASE WRK AS WORKFILE FOR DB2A;")->ok());
+  CHECK(!compile(profile->dialect, "CREATE STOGROUP SG ON '/var/app';", options)->ok());
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -12137,6 +12165,7 @@ int main() {
       {"Db2 for i binds SQL and system identifiers to the same script objects", db2iSystemAndSqlNames},
       {"Db2 for i binds relative record numbers and ordered library lookup", db2iRecordNumbersAndLibraryList},
       {"Db2 for i LABEL preserves heading and text bindings", db2iLabelMetadata},
+      {"Db2 for z/OS physical storage structure and canonical names", db2zStorageProfile},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
