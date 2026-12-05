@@ -423,7 +423,7 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
       : navidog::isMongoFamily(driver) ? "将永久删除此数据库及其中的集合、索引和数据。目标数据库会话会关闭，本地标签和草稿会保留。"
       : database
           ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"
-          : cascade && driver == DatabaseKind::DuckDb
+          : cascade && driver == navidog::DatabaseKind::DuckDb
                     ? "将删除此 Schema 及其中的对象。其他 Schema 中引用这些对象的视图可能失效。"
           : cascade ? "将删除此对象及其中的内容，也可能删除其他 Schema 中的依赖对象。"
                     : "将删除此对象。数据库会拒绝删除仍有对象或被依赖的 Schema。",
