@@ -6964,7 +6964,13 @@ a
         MetadataObject table;table.kind="table";table.name="items";table.schema="public";table.database="owned";table.key="items";table.columns={{"id","integer",{},1}};snapshot->objects<<table;
         SqlEditor editor;editor.setDiagnosticContext(DatabaseKind::PostgreSQL,"owned","public");editor.setMetadataSnapshot(snapshot);editor.setPlainText("SELECT absent FROM public.items");
         QTRY_COMPARE_WITH_TIMEOUT(editor.diagnostics().size(),1,4000);QVERIFY(editor.diagnostics()[0].metadata);QVERIFY(!editor.diagnostics()[0].error);QVERIFY(editor.diagnosticAtPosition(editor.diagnostics()[0].begin).contains("后台"));
-        bool red=false;for(const auto& mark:editor.extraSelections())if(mark.format.underlineColor()==QColor("#d00020"))red=true;QVERIFY(red);
+        const auto rendered = [&] {
+            const auto decorations = editor.extraSelections();
+            return std::any_of(decorations.cbegin(), decorations.cend(), [](const auto& mark) {
+                return mark.format.underlineColor() == QColor("#d00020");
+            });
+        };
+        QTRY_VERIFY(rendered());
         auto stale=std::make_shared<MetadataSnapshot>(*snapshot);stale->invalidated=true;editor.setMetadataSnapshot(stale);QVERIFY(editor.diagnostics().isEmpty());QTRY_VERIFY_WITH_TIMEOUT(editor.diagnosticStatus().contains("失效"),4000);QVERIFY(editor.diagnostics().isEmpty());
         auto disk=std::make_shared<MetadataSnapshot>(*snapshot);disk->verified=false;editor.setMetadataSnapshot(disk);QTRY_VERIFY_WITH_TIMEOUT(editor.diagnosticStatus().contains("待验证"),4000);QVERIFY(editor.diagnostics().isEmpty());
         auto cancel=std::make_shared<std::atomic_bool>(false);auto ddl=checkEditorSql("CREATE TABLE fresh_owned(id int);SELECT id FROM fresh_owned",DatabaseKind::PostgreSQL,"owned","public",cancel,snapshot);for(const auto& mark:ddl.diagnostics)QVERIFY(!mark.metadata);
@@ -6989,7 +6995,14 @@ a
         QCOMPARE(editor.diagnostics()[0].begin,bad);QCOMPARE(editor.diagnostics()[0].end,bad+1);
         QCOMPARE(editor.diagnostics()[1].begin,actual.indexOf(';',actual.indexOf("UPDATE")));
         QVERIFY(editor.diagnosticAtPosition(bad).contains("缺少表达式"));QVERIFY(!editor.document()->isModified());
-        int red=0;for(const auto& mark:editor.extraSelections())if(mark.format.underlineStyle()==QTextCharFormat::WaveUnderline){++red;QCOMPARE(mark.format.underlineColor(),QColor("#d00020"));}QCOMPARE(red,2);
+        const auto underlineCount = [&] {
+            const auto decorations = editor.extraSelections();
+            return std::count_if(decorations.cbegin(), decorations.cend(), [](const auto& mark) {
+                return mark.format.underlineStyle() == QTextCharFormat::WaveUnderline &&
+                       mark.format.underlineColor() == QColor("#d00020");
+            });
+        };
+        QTRY_COMPARE(underlineCount(), 2);
         auto cursor=editor.textCursor();cursor.setPosition(bad);editor.setTextCursor(cursor);
         QCOMPARE(editor.extraSelections().size(),3);auto point=editor.cursorRect(cursor).center()+QPoint(2,0);
         QHelpEvent help(QEvent::ToolTip,point,editor.viewport()->mapToGlobal(point));QApplication::sendEvent(editor.viewport(),&help);
