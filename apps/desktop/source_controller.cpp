@@ -4,6 +4,8 @@
 #include <QRegularExpression>
 #include "navidog/trigger_design.hpp"
 #include "navidog/sequence_design.hpp"
+#include "navidog/native_wire_profiles.hpp"
+#include "sequence_dialog.hpp"
 #include "main_window.hpp"
 #include "navidog/database_tools.hpp"
 #include "metadata_controller.hpp"
@@ -607,4 +609,68 @@ void MainWindow::recoverPackageBodyDrafts(SourcePane *origin, const QVector<navi
     }
     if (current)
         tabs_->setCurrentWidget(current);
+}
+
+void MainWindow::sequenceDialog(const QString &id, navidog::CatalogNode node, bool existing) {
+    if (service_.busy() || workspaceCloseFlow_) return;
+    node.kind = "sequence";
+    auto target = databaseToolProfile(id,node);
+    if (!target || !navidog::supportsSequences(*target)) return;
+    if (!existing) {
+        if (target->readOnly || target->http.enabled) return;
+        node.name = node.object = "new_sequence";
+        node.key.clear(); node.detail.clear(); node.tableProperties.clear(); node.expandable = false;
+        using K = navidog::DatabaseKind;
+        if (node.schema.isEmpty()) {
+            if (navidog::usesNativePostgres(target->driver) || navidog::usesPostgresCompatibleSql(target->driver) ||
+                (navidog::nativeWireProfile(target->driver) && navidog::nativeWireProfile(target->driver)->protocol==K::PostgreSQL)) node.schema="public";
+            else if (target->driver==K::SQLServer) node.schema="dbo";
+            else if (target->driver==K::H2 || target->driver==K::H2Legacy || target->driver==K::HsqlDb) node.schema="PUBLIC";
+            else if (target->driver==K::Derby) node.schema=target->user.isEmpty()?QString("APP"):target->user.toUpper();
+            else if (navidog::usesOracleSql(target->driver) || target->driver==K::Dameng || target->driver==K::Db2) node.schema=target->user.toUpper();
+        }
+    }
+    SequenceDialog dialog(*target,node,existing,this);
+    QString request;
+    bool saving = false;
+    connect(&service_, &navidog::QueryService::sourceDesignCompleted, &dialog,
+        [this,&dialog,&request,&saving](const QString &done, const navidog::SourceDesignResult &result) {
+            if (done!=request) return;
+            if (saving) dialog.showResult(result);
+            else if (!result.error.isEmpty() || result.cancelled || !result.definition.exists)
+                dialog.loadFailed(result.cancelled?QString("读取已停止，可重新读取。"):result.error.isEmpty()?QString("序列不存在或无权读取。"):result.error);
+            else dialog.acceptDefinition(result.definition);
+            refreshWorkspaceActivity();
+        });
+    connect(&dialog,&SequenceDialog::reloadRequested,&dialog,[this,&dialog,&request,&saving,target] {
+        if (service_.busy()) return;
+        request=QUuid::createUuid().toString(QUuid::Id128); saving=false;
+        if (service_.sourceDefinition(*target,dialog.desiredNode(),request)) {
+            dialog.setBusy(true); refreshWorkspaceActivity();
+        } else dialog.loadFailed("暂时无法读取，请稍后重试。");
+    });
+    connect(&dialog,&SequenceDialog::executeRequested,&dialog,[this,&dialog,&request,&saving,target] {
+        if (service_.busy()) return;
+        // Submit the immutable, displayed SQL; the worker rechecks the baseline.
+        const auto sql=dialog.previewSql();
+        request=QUuid::createUuid().toString(QUuid::Id128); saving=true;
+        if (service_.saveSource(*target,dialog.baseline(),dialog.desiredNode(),sql,false,request)) {
+            dialog.setBusy(true); refreshWorkspaceActivity();
+        }
+    });
+    connect(&dialog,&SequenceDialog::cancelRequested,&service_,&navidog::QueryService::cancel);
+    if (existing) emit dialog.reloadRequested();
+    dialog.exec();
+    refreshWorkspaceActivity();
+    if (!dialog.changedServer()) return;
+    const auto changed=dialog.desiredNode();
+    for (int i=0;i<tabs_->count();++i)
+        for (auto *pane : sourceEditors(tabs_->widget(i)))
+            if (pane->profileId==id && pane->node.kind=="sequence" && pane->node.database==changed.database &&
+                pane->node.schema==changed.schema && pane->node.object==changed.object) {
+                pane->needsReload=true;
+                pane->message->setText("序列参数已通过表单操作，请重新读取服务器定义后再保存。未保存的 SQL 草稿已保留。");
+                pane->setBusy(false);
+            }
+    QTimer::singleShot(0,this,[this,id,changed] { navigation_->refreshFolder(id,changed,"sequences"); });
 }

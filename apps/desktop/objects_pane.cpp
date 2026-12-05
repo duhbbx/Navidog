@@ -311,7 +311,7 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
   const bool sequenceActions = node.kind == "sequences" && navidog::supportsSequences(p.driver);
   writable_ = !p.readOnly && !p.http.enabled && !navidog::isCommandDatabase(p.driver) &&
               (!definitionOnly_ || sequenceActions);
-  design_->setText(definitionOnly_ ? "定义" : "设计");
+  design_->setText(node.kind=="sequences" ? "参数" : definitionOnly_ ? "定义" : "设计");
   create_->setText(node.kind == "tables" || node.kind == "tableGroup" ? "新建表"
                    : node.kind == "views"     ? "新建视图"
                    : node.kind == "materializedViews" ? "新建物化视图"
@@ -447,8 +447,8 @@ void ObjectsPane::updateSelection() {
       QStringList{"table", "view", "materializedView", "function", "procedure", "trigger", "sequence", "package", "builtin", "mongoCollection", "redisKey"}.contains(node.kind);
   open_->setEnabled(!busy_ && selected);
   const bool metadataOnly=(driver_==navidog::DatabaseKind::SQLite && node.kind=="builtin") || (navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(driver_,node.kind) && navidog::supportsObjectProperties(driver_,node.kind));
-  design_->setText(node.kind == "materializedView" || metadataOnly ? "属性" : definitionOnly_ ? "定义" : "设计");
-  design_->setEnabled(!busy_ && selected && (writable_ || definitionOnly_ || metadataOnly || node.kind == "materializedView" || (node.kind=="view" && navidog::supportsSourceDesign(driver_,"view"))));
+  design_->setText(node.kind=="sequence" ? "参数" : node.kind == "materializedView" || metadataOnly ? "属性" : definitionOnly_ ? "定义" : "设计");
+  design_->setEnabled(!busy_ && selected && (writable_ || definitionOnly_ || metadataOnly || node.kind=="sequence" || node.kind == "materializedView" || (node.kind=="view" && navidog::supportsSourceDesign(driver_,"view"))));
   remove_->setEnabled(!busy_ && writable_ && selected && !metadataOnly && !navidog::isPackageMember(node) && !((driver_==navidog::DatabaseKind::Inceptor || driver_==navidog::DatabaseKind::ArgoDb) && node.tableProperties.value("routineOverloads").toInt()>1));
   create_->setEnabled(!busy_ && writable_ && contextAvailable_);
   connection_->setEnabled(!busy_ && connection_->count() > 0);

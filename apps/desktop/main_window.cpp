@@ -976,8 +976,8 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 showObjectProperties(id,node);return;
             }
             if(node.kind=="sequence") {
-                if(definition || !navidog::supportsSequenceAlter(p.driver))showObjectProperties(id,node);
-                else openSource(item,true);
+                if(definition)showObjectProperties(id,node);
+                else sequenceDialog(id,node,true);
                 return;
             }
             const bool opensData = !definition && node.kind != "materializedView" &&

@@ -6,14 +6,17 @@ Sequence support is based on the database product, not its wire protocol. Redis 
 
 Expand a database or schema, open **序列**, and use the object list or context menu. Databend sequences are tenant-wide and appear directly under the connection. Firebird generators appear under the database. Protocol presets expose namespaces for sequence browsing.
 
-- **新建序列** opens an editable CREATE statement in the definition workspace. Set the name and options, then save.
-- **设计 / 编辑定义** opens an ALTER statement for existing sequences. Its default options never include START or RESTART. Deliberately entered restart clauses are passed to the server.
-- **查看定义 / 结构** and **对象属性** display catalog properties and generated CREATE DDL. No NEXTVAL or equivalent is called. Oracle-style generated DDL uses the allocated cache boundary as a start value for recreating the object; this is not the original start value or a promise about the next returned number.
-- **复制定义** copies the generated CREATE DDL when the editor has no changes, or the current editable SQL when it has a draft. Object-list batch SQL export uses CREATE DDL.
-- **删除序列** uses the existing confirmation flow. Rename and cascade are offered only for engines with the corresponding syntax. Cascade can also remove dependent objects according to the database's semantics.
-- Existing object drafts are persisted with their baseline and ALTER text. Read-only connections and HTTP tunnels cannot save sequence changes.
+- **新建序列…** opens a parameter form with live, read-only SQL preview. Fill the name and applicable fields, review the exact statement, then click **执行 SQL**. Merely opening, typing or previewing never writes to the database. Blank creation parameters use server defaults.
+- **可视化编辑参数… / 查看序列参数…** loads catalog metadata in the background. Only changed parameters produce ALTER clauses. Clearing a field means leave it unchanged, not reset it; existing names, types and start values are not editable here. Unsupported ALTER engines, read-only connections and PolarDB-X GROUP/TIME sequences remain read-only in this form.
+- **编辑定义…** retains the SQL workspace and saved drafts. **新建序列（SQL 定义）…** retains SQL-based creation. Advanced settings outside the parameter form remain available through these entry points; existing objects are never dropped and recreated to emulate a change.
+- **查看定义 / 结构** and **对象属性** display catalog properties and generated CREATE DDL. No NEXTVAL or equivalent is called. Oracle-style recreation DDL uses an allocated/cache boundary as a start value; it does not claim to recover the original start or next returned value.
+- **复制 SQL** copies the form's preview. The definition workspace's **复制定义** copies generated CREATE DDL when unchanged, or the current SQL draft. Object-list SQL export continues to use CREATE DDL.
+- **删除序列** retains the confirmation flow. Rename and cascade are offered only where supported; cascade can remove dependent objects according to server semantics.
+- Failed execution retains the form and its values. Cancelled or uncertain writes keep the submitted SQL visible and require **重新读取** before another write. Existing SQL definition drafts are retained and marked for reload when the parameter form changes their server object.
 
-An existing sequence is never dropped and recreated during editing. Saving rejects a different name/schema, multiple statements, CREATE OR REPLACE, rename/schema/owner clauses in the definition editor, and changed baseline parameters. Optimistic comparison excludes current/cache allocation values, so normal sequence use does not create false edit conflicts. Concurrent DDL is still subject to the server's locking and transaction semantics.
+Numeric form fields are bounded text inputs, with exact integer validation/comparison rather than floating-point or spin-box conversion. Engine-specific fields include numeric data types, bounds, cache/cycle/order settings, PolarDB-X sequence types and group unit settings, Standard Edition NUMBER/TIMESTAMP modes, and Spanner bit-reversed counters/skip ranges. Firebird 3 start semantics and legacy Gauss MAXVALUE-only editing are retained. Oracle SCALE/SHARD/SESSION/KEEP flags are not implicitly changed; advanced options remain in the SQL definition editor.
+
+Saving rejects a different object identity, multiple statements, CREATE OR REPLACE, rename/schema/owner clauses in the definition editor, and changed baseline parameters. Optimistic comparison excludes current/cache allocation values, so normal sequence use does not create false conflicts. Concurrent DDL remains subject to server locking and transaction semantics. Read-only connections and HTTP tunnels cannot save sequence changes.
 
 ## Engine coverage
 
@@ -107,6 +110,16 @@ The vendor's V953 product manual (2024-02-01 edition, downloaded from the offici
 - [XuguDB sequence dictionary](https://help.xugudb.com/content/reference/system-dictionary/system-heap-table/schema-objects/sys_sequences)
 
 ## Validation
+
+### 0.57.19 parameter forms
+
+- All 50 sequence-enabled connection kinds in the current registry are covered by generated CREATE/ALTER contracts. Tests verify exact integers above 2^53, bounds, invalid/multiple-statement input, unknown fields, unchanged edits, no implicit START/RESTART, typed PolarDB options, Spanner skip ranges and legacy Gauss limits.
+- The core, sequence and UI CTest groups passed together on the final revision (3/3, 80.53 seconds). Focused UI cases cover live previews, explicit execution, disabled controls while working, cancellation/reconciliation, read-only engines and typed field switching.
+- An end-to-end H2 UI test opened the visual editor from the actual object menu, changed a parameter, executed the preview through the background service, verified the database value, and retained an unsaved SQL-definition draft while requiring server reload. Its first NEXT VALUE remained 1.
+- Form-generated service lifecycles passed against owned PostgreSQL 18, MariaDB 11.4, GreatSQL 8.4.4-5, Oracle Free 23.26.1, SQL Server 2022 (16.00.4325), Firebird 5.0.4 and 3.0.13, plus temporary DuckDB, H2 2.3.232, HSQLDB 2.7.4 and Derby 10.17 embedded/network databases. SQL Server used verified official ODBC 18.7.2.1 files with a private ODBCSYSINI directory; no system driver registration was changed.
+- Other registered vendors retain their prior live-service validation limits; form contract coverage does not certify every vendor/server version. Existing-only advanced clauses remain available through the retained SQL definition editor.
+- PolarDB-X Standard Edition's owned 8.4.21 kernel also passed form-generated NUMBER and TIMESTAMP creation, metadata/definition round trips and deletion. TDSQL maximum/cache keyword prefixes are checked against the [official CREATE syntax](https://cloud.tencent.com/document/product/557/47526); a live TDSQL service remains pending.
+- The standalone macOS app passed signature, version, icon and isolated demo startup checks. Its review bundle is `build/sequence-parameter-preview/Navidog.app`; the installed application was not replaced. Disposable service containers and the owned Derby server were removed immediately after their tests.
 
 ### 0.57.15 additions
 

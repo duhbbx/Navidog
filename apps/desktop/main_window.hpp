@@ -223,6 +223,7 @@ class MainWindow final : public QMainWindow {
     void restoreSourceTab(const navidog::ConnectionProfile &, const QJsonObject &);
     void withPackageBody(const QString &, const navidog::CatalogNode &,
                          std::function<void(navidog::CatalogNode, bool)>);
+    void sequenceDialog(const QString &, navidog::CatalogNode, bool existing);
     void openSource(QTreeWidgetItem *, bool existing);
     void openSource(const QString &profileId, navidog::CatalogNode, bool existing);
     void openPackageBody(const QString&, const navidog::CatalogNode&);

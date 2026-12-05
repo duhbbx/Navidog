@@ -86,6 +86,7 @@
 #include "data_pane.hpp"
 #include "source_pane.hpp"
 #include "navidog/sequence_design.hpp"
+#include "sequence_dialog.hpp"
 #include "navidog/trigger_design.hpp"
 #include "objects_pane.hpp"
 #include "query_pane.hpp"
@@ -574,6 +575,123 @@ private slots:
         QVERIFY(pane.editor->isReadOnly());QVERIFY(!pane.compile->isEnabled());QVERIFY(pane.properties->isEnabled());
         d.creationContext.remove("readOnlyDefinition");d.creationContext["sourceFormat"]="iris-query";d.creationContext["language"]="SQL";d.sql="SELECT :pvalue";
         pane.acceptDefinition(d);QVERIFY(!pane.findChild<QToolButton*>("formatSource")->isHidden());QVERIFY(pane.compile->isEnabled());
+    }
+
+    void sequenceParameterFormPreviewsExactSqlAndWaitsForExecution() {
+        using namespace navidog;
+        ConnectionProfile p;p.driver=DatabaseKind::PostgreSQL;p.database="owned";p.name="Owned PostgreSQL";
+        CatalogNode n;n.kind="sequence";n.database="owned";n.schema="public";n.object=n.name="owned_sequence";
+        SequenceDialog dialog(p,n,false);dialog.show();
+        auto* start=dialog.findChild<QLineEdit*>("sequenceParameter_start");QVERIFY(start);
+        auto* max=dialog.findChild<QLineEdit*>("sequenceParameter_max");QVERIFY(max);
+        auto* execute=dialog.findChild<QPushButton*>("executeSequenceParameters");QVERIFY(execute);
+        auto* preview=dialog.findChild<SqlReadOnlyView*>("sequenceParameterSql");QVERIFY(preview);QVERIFY(preview->isReadOnly());
+        QSignalSpy requested(&dialog,&SequenceDialog::executeRequested),cancelled(&dialog,&SequenceDialog::cancelRequested);
+        start->setText("9007199254740993");max->setText("999999999999999999");
+        QVERIFY(execute->isEnabled());QCOMPARE(requested.count(),0);
+        QVERIFY(preview->toPlainText().contains("START WITH 9007199254740993"));
+        QCOMPARE(preview->toPlainText(),dialog.previewSql());
+        const auto sql=dialog.previewSql();
+        dialog.findChild<QPushButton*>("sequenceParameterCopy")->click();QCOMPARE(QApplication::clipboard()->text(),sql);
+        connect(&dialog,&SequenceDialog::executeRequested,&dialog,[&]{dialog.setBusy(true);});
+        execute->click();QCOMPARE(requested.count(),1);QVERIFY(!execute->isEnabled());QVERIFY(!start->isEnabled());
+        dialog.reject();QCOMPARE(cancelled.count(),1);QVERIFY(dialog.isVisible());
+        SourceDesignResult stopped;stopped.cancelled=true;stopped.partial=true;dialog.showResult(stopped);
+        QVERIFY(!execute->isEnabled());QCOMPARE(dialog.previewSql(),sql);QVERIFY(dialog.findChild<QPushButton*>("sequenceParameterReload")->isEnabled());
+    }
+    void sequenceParameterFormEditsOnlyChangedValuesAndHonorsReadonly() {
+        using namespace navidog;
+        ConnectionProfile p;p.driver=DatabaseKind::Oracle;p.name="Owned Oracle";
+        CatalogNode n;n.kind="sequence";n.schema="APP";n.object=n.name="OWNED_SEQUENCE";
+        SourceDefinition d;d.exists=true;d.node=n;d.sql="CREATE SEQUENCE APP.OWNED_SEQUENCE START WITH 1;";
+        d.creationContext={{"parameters",QJsonObject{{"increment","1"},{"min","1"},{"max","9999999999999999999999999999"},{"cache","20"},{"cycle","false"},{"order","false"}}},{"alterSupported",true}};
+        SequenceDialog dialog(p,n,true);dialog.acceptDefinition(d);dialog.show();
+        auto* execute=dialog.findChild<QPushButton*>("executeSequenceParameters");QVERIFY(!execute->isEnabled());
+        QVERIFY(!dialog.findChild<QLineEdit*>("sequenceParameter_start"));QVERIFY(dialog.findChild<QLineEdit*>("sequenceParameterName")->isReadOnly());
+        auto* inc=dialog.findChild<QLineEdit*>("sequenceParameter_increment");QVERIFY(inc);inc->setText("7");
+        QVERIFY(execute->isEnabled());QVERIFY(dialog.previewSql().contains("INCREMENT BY 7"));
+        QVERIFY(!dialog.previewSql().contains("START"));QVERIFY(!dialog.previewSql().contains("MINVALUE"));QVERIFY(!dialog.previewSql().contains("CACHE"));
+        inc->setText("0");QVERIFY(!execute->isEnabled());QVERIFY(dialog.previewSql().isEmpty());
+        p.readOnly=true;SequenceDialog readonly(p,n,true);readonly.acceptDefinition(d);
+        QCOMPARE(readonly.previewSql(),d.sql);QVERIFY(!readonly.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
+        p.readOnly=false;p.driver=DatabaseKind::Doltgres;SequenceDialog noAlter(p,n,true);noAlter.acceptDefinition(d);
+        QCOMPARE(noAlter.previewSql(),d.sql);QVERIFY(!noAlter.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
+        const auto path=qEnvironmentVariable("NAVIDOG_SEQUENCE_FORM_SCREENSHOT");
+        if(!path.isEmpty()){inc->setText("7");QApplication::processEvents();QVERIFY(dialog.grab().save(path));}
+    }
+    void sequenceParameterFormAdaptsTypedSequenceFields() {
+        using namespace navidog;
+        ConnectionProfile p;p.driver=DatabaseKind::PolarDbX;p.database="owned";
+        CatalogNode n;n.kind="sequence";n.database="owned";n.name=n.object="owned_sequence";
+        SequenceDialog dialog(p,n,false);dialog.show();
+        auto* type=dialog.findChild<QComboBox*>("sequenceParameter_sequenceType");QVERIFY(type);
+        type->setCurrentIndex(type->findData("GROUP"));
+        QTRY_VERIFY(dialog.findChild<QLineEdit*>("sequenceParameter_unit_count"));
+        QVERIFY(!dialog.findChild<QLineEdit*>("sequenceParameter_increment"));
+        dialog.findChild<QLineEdit*>("sequenceParameter_unit_count")->setText("3");
+        dialog.findChild<QLineEdit*>("sequenceParameter_unit_index")->setText("1");
+        QVERIFY(dialog.previewSql().contains("UNIT COUNT 3 INDEX 1"));
+        type=dialog.findChild<QComboBox*>("sequenceParameter_sequenceType");type->setCurrentIndex(type->findData("TIME"));
+        QTRY_VERIFY(!dialog.findChild<QLineEdit*>("sequenceParameter_unit_count"));
+        QVERIFY(dialog.previewSql().startsWith("CREATE TIME SEQUENCE"));
+        QVERIFY(dialog.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
+        SourceDefinition d;d.exists=true;d.node=n;d.sql="CREATE TIME SEQUENCE owned_sequence;";
+        d.creationContext={{"parameters",QJsonObject{{"sequenceType","TIME"}}},{"alterSupported",false}};
+        dialog.acceptDefinition(d);QCOMPARE(dialog.previewSql(),d.sql);QVERIFY(!dialog.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
+    }
+
+    void ownedSequenceParameterMenuLifecycle() {
+        using namespace navidog;
+        const auto jar=qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
+        if(jar.isEmpty()) QSKIP("Select an official H2 JAR for an owned temporary UI database");
+        QTemporaryDir own;QVERIFY(own.isValid());
+        ConnectionProfile p;p.id="owned-sequence-form-ui";p.name="Owned sequence form";p.driver=DatabaseKind::H2Legacy;
+        p.user="sa";p.tls=false;p.database="owned_sequences";p.credentialSource=CredentialSource::Passwordless;
+        p.jdbcDriverJar=jar;p.jdbcDriverClass="org.h2.Driver";p.jdbcConnectionUrl="jdbc:h2:"+own.filePath("database");
+        CatalogNode n;n.kind="sequence";n.database=p.database;n.schema="PUBLIC";n.object=n.name="OWNED_SEQUENCE";
+        auto seeded=applySequenceChanges(p,{},n,sequenceTemplate(p,n),false,cancellation());QVERIFY2(seeded.applied,qPrintable(seeded.error));
+        ProfileStore(localStorePath(own.path())).save({p});
+        MainWindow window(own.path());window.resize(1300,800);window.show();
+        auto* nav=window.findChild<NavigationPane*>("navigationPane");auto* tree=window.findChild<QTreeWidget*>("connectionTree");
+        auto* tabs=window.findChild<QTabWidget*>("queryTabs");QVERIFY(nav && tree && tabs);
+        QTreeWidgetItem* root=nullptr;
+        for(int i=0;i<tree->topLevelItemCount();++i)if(tree->topLevelItem(i)->data(0,Qt::UserRole).toString()==p.id)root=tree->topLevelItem(i);
+        QVERIFY(root);root->setExpanded(true);root->setData(0,Qt::UserRole+3,true);
+        auto add=[&](CatalogNode node){auto* item=new QTreeWidgetItem(root,{node.name});item->setData(0,Qt::UserRole,p.id);item->setData(0,Qt::UserRole+2,QVariant::fromValue(node));return item;};
+        auto* item=add(n);
+        QMenu sourceMenu;nav->populateContextMenu(&sourceMenu,item);
+        QAction* edit=nullptr;
+        for(auto* a:sourceMenu.actions())if(a->text()=="编辑定义…")edit=a;
+        QVERIFY(edit);edit->trigger();
+        auto* source=qobject_cast<SourcePane*>(tabs->currentWidget());QVERIFY(source);QTRY_VERIFY_WITH_TIMEOUT(source->loaded,10000);
+        const QString draft="ALTER SEQUENCE PUBLIC.OWNED_SEQUENCE INCREMENT BY 3;";
+        source->editor->setPlainText(draft);QVERIFY(source->dirty());
+        bool submitted=false;QString displayed;
+        QElapsedTimer elapsed;elapsed.start();
+        QTimer act;
+        connect(&act,&QTimer::timeout,&act,[&]{
+            if(auto* dialog=qobject_cast<SequenceDialog*>(QApplication::activeModalWidget())) {
+                if(elapsed.elapsed()>15000){dialog->reject();return;}
+                if(submitted)return;
+                auto* inc=dialog->findChild<QLineEdit*>("sequenceParameter_increment");
+                if(!inc || !inc->isEnabled())return;
+                inc->setText("7");displayed=dialog->previewSql();
+                auto* run=dialog->findChild<QPushButton*>("executeSequenceParameters");
+                if(!run->isEnabled())return;
+                submitted=true;run->click();
+            }
+        });act.start(10);
+        QMenu formMenu;nav->populateContextMenu(&formMenu,item);QAction* visual=nullptr;
+        for(auto* a:formMenu.actions())if(a->objectName()=="contextEditSequence")visual=a;
+        QVERIFY(visual);visual->trigger();act.stop();
+        QVERIFY(submitted);QVERIFY(displayed.contains("INCREMENT BY 7"));QVERIFY(!displayed.contains("START"));
+        QCOMPARE(source->editor->toPlainText(),draft);QVERIFY(source->dirty());QVERIFY(source->needsReload);QVERIFY(!source->save->isEnabled());
+        {
+            auto db=connectDatabase(p);const auto after=readSequenceDefinition(*db,p,n,cancellation());
+            QCOMPARE(after.creationContext["parameters"].toObject()["increment"].toString(),QString("7"));
+            auto next=db->execute("SELECT NEXT VALUE FOR PUBLIC.OWNED_SEQUENCE",{},cancellation());QVERIFY(next.error.isEmpty());
+            QCOMPARE(next.rows.front().front().toString(),QString("1"));
+        }
     }
     void sequenceEditorPreservesAlterDraftAndCreateDefinition() {
         using namespace navidog;

@@ -207,6 +207,154 @@ class SequenceTest final : public QObject {
                               "CREATE SIMPLE SEQUENCE unrelated.x;"),
             std::runtime_error);
     }
+
+    void parameterFormsCoverEveryRegisteredSequenceEngine() {
+        int count = 0;
+        for (const auto &driver : driverRegistry()) {
+            if (!supportsSequences(driver.id))
+                continue;
+            ++count;
+            auto p = profile(driver.id);
+            auto n = node();
+            const auto create = sequenceParameterSql(
+                p, {}, n, sequenceParameterDefaults(p, {}));
+            QVERIFY2(create.startsWith("CREATE"),
+                     qPrintable(driver.name + ": " + create));
+            QVERIFY(nodeActions("sequences", false, p.driver)
+                        .contains(NodeAction::NewSequence));
+            QVERIFY(nodeActions("sequence", false, p.driver)
+                        .contains(NodeAction::EditSequence));
+            SourceDefinition before;
+            before.node = n;
+            before.exists = true;
+            before.creationContext = {
+                {"parameters",
+                 QJsonObject{{"start", "100"},
+                             {"increment", "1"},
+                             {"min", "-1000"},
+                             {"max", "9999999999999999999999999999"},
+                             {"cache", "20"},
+                             {"cycle", "false"},
+                             {"order", "false"},
+                             {"sequenceType", "SIMPLE"}}}};
+            if (p.driver == DatabaseKind::OpenGauss ||
+                p.driver == DatabaseKind::GaussDb ||
+                p.driver == DatabaseKind::GBase8c)
+                before.creationContext["maxValueOnly"] = true;
+            if (!supportsSequenceAlter(p.driver)) {
+                QVERIFY_EXCEPTION_THROWN(sequenceParameterSql(p, before, n, {}),
+                                         std::runtime_error);
+                continue;
+            }
+            auto values = sequenceParameterDefaults(p, before);
+            if (isSpanner(p.driver))
+                values = {{"skip_range_min", "10"}, {"skip_range_max", "20"}};
+            else if (before.creationContext["maxValueOnly"].toBool())
+                values["max"] = "9999999999999999999999999998";
+            else
+                values["increment"] = "7";
+            const auto alter = sequenceParameterSql(p, before, n, values);
+            QVERIFY2(alter.startsWith("ALTER"),
+                     qPrintable(driver.name + ": " + alter));
+            QVERIFY(!alter.contains("START", Qt::CaseInsensitive));
+            QVERIFY(!alter.contains("MINVALUE"));
+            if (isSpanner(p.driver))
+                QVERIFY(alter.contains("skip_range") ||
+                        alter.contains("SKIP RANGE"));
+            else
+                QVERIFY(alter.contains(
+                    before.creationContext["maxValueOnly"].toBool()
+                        ? "MAXVALUE"
+                        : "INCREMENT"));
+        }
+        QVERIFY(count > 35);
+    }
+    void parameterFormsValidateExactIntegersAndVendorOptions() {
+        auto p = profile();
+        auto n = node();
+        auto values = sequenceParameterDefaults(p, {});
+        values["min"] = "9007199254740993";
+        values["start"] = "9007199254740994";
+        values["max"] = "9007199254740995";
+        auto sql = sequenceParameterSql(p, {}, n, values);
+        QVERIFY(sql.contains("9007199254740994"));
+        values["max"] = "9007199254740992";
+        QVERIFY_EXCEPTION_THROWN(sequenceParameterSql(p, {}, n, values),
+                                 std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(
+            sequenceParameterSql(p, {}, n,
+                                 {{"increment", "1; DROP SEQUENCE x"}}),
+            std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(
+            sequenceParameterSql(p, {}, n, {{"increment", "0"}}),
+            std::runtime_error);
+        p.driver = DatabaseKind::PolarDbX;
+        sql = sequenceParameterSql(p, {}, n,
+                                   {{"sequenceType", "GROUP"},
+                                    {"unit_count", "3"},
+                                    {"unit_index", "1"}});
+        QVERIFY(sql.contains("CREATE GROUP"));
+        QVERIFY(sql.contains("UNIT COUNT 3 INDEX 1"));
+        QVERIFY(!sql.contains("START"));
+        QVERIFY_EXCEPTION_THROWN(
+            sequenceParameterSql(p, {}, n,
+                                 {{"sequenceType", "GROUP"},
+                                  {"unit_count", "3"},
+                                  {"unit_index", "3"}}),
+            std::runtime_error);
+        QVERIFY(sequenceParameterSql(p, {}, n, {{"sequenceType", "TIME"}})
+                    .startsWith("CREATE TIME"));
+        p.driver = DatabaseKind::PolarDbXStandard;
+        sql = sequenceParameterSql(
+            p, {}, n, {{"sequenceType", "TIMESTAMP"}, {"cache", "2"}});
+        QVERIFY(sql.contains("CACHE 2"));
+        QVERIFY(sql.contains("TIMESTAMP"));
+        QVERIFY(!sql.contains("START"));
+        p.driver = DatabaseKind::TdSql;
+        sql = sequenceParameterSql(p, {}, n,
+                                   {{"start", "10"}, {"increment", "2"},
+                                    {"min", "1"}, {"max", "1000"},
+                                    {"cache", "20"}, {"cycle", "false"}});
+        QVERIFY(sql.startsWith("CREATE TDSQL_SEQUENCE"));
+        for (const auto &clause : {"START WITH 10", "TDSQL_INCREMENT BY 2",
+                                   "TDSQL_MINVALUE 1", "TDSQL_MAXVALUE 1000",
+                                   "TDSQL_CACHE 20", "TDSQL_NOCYCLE"})
+            QVERIFY2(sql.contains(clause), qPrintable(sql));
+        sql = sequenceParameterSql(p, {}, n, {{"cache", "0"}});
+        QVERIFY(sql.contains("TDSQL_NOCACHE"));
+        p.driver = DatabaseKind::Doltgres;
+        QVERIFY_EXCEPTION_THROWN(
+            sequenceParameterSql(p, {}, n, {{"cache", "2"}}),
+            std::runtime_error);
+        p.driver = DatabaseKind::Spanner;
+        QVERIFY_EXCEPTION_THROWN(
+            sequenceParameterSql(p, {}, n, {{"skip_range_min", "10"}}),
+            std::runtime_error);
+        sql = sequenceParameterSql(p, {}, n,
+                                   {{"start_with_counter", "100"},
+                                    {"skip_range_min", "10"},
+                                    {"skip_range_max", "20"}});
+        QVERIFY(sql.contains("sequence_kind = 'bit_reversed_positive'"));
+        QVERIFY(sql.contains("start_with_counter = 100"));
+        p.driver = DatabaseKind::Oracle;
+        SourceDefinition before;
+        before.exists = true;
+        before.node = n;
+        before.creationContext = {{"parameters", QJsonObject{{"increment", "1"},
+                                                             {"min", "1"},
+                                                             {"max", "999"},
+                                                             {"cache", "20"}}}};
+        sql = sequenceParameterSql(p, before, n, {{"cache", "30"}});
+        QVERIFY(sql.contains("CACHE 30"));
+        QVERIFY(!sql.contains("MINVALUE"));
+        QVERIFY(!sql.contains("START"));
+        QVERIFY_EXCEPTION_THROWN(
+            sequenceParameterSql(p, before, n, {{"start", "1"}}),
+            std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(
+            sequenceParameterSql(p, before, n, {{"increment", "+001"}}),
+            std::runtime_error);
+    }
     void capabilityMenusDoNotTreatProtocolsOrCountersAsSequences() {
         for (auto k :
              {DatabaseKind::MySQL, DatabaseKind::SQLite, DatabaseKind::Redis,
@@ -469,7 +617,9 @@ class SequenceTest final : public QObject {
         n.schema = "main";
         const auto token = cancellation();
         auto result = applySequenceChanges(
-            *db, p, {}, n, sequenceTemplate(p, n), false, token);
+            *db, p, {}, n,
+            sequenceParameterSql(p, {}, n, sequenceParameterDefaults(p, {})),
+            false, token);
         QVERIFY2(result.applied, qPrintable(result.error));
         QVERIFY2(result.refreshError.isEmpty(),
                  qPrintable(result.refreshError));
@@ -603,7 +753,10 @@ class SequenceTest final : public QObject {
                 n.name = n.object = "owned_sequence";
             phase = "create";
             auto created = applySequenceChanges(
-                *db, p, {}, n, sequenceTemplate(p, n), false, token);
+                *db, p, {}, n,
+                sequenceParameterSql(p, {}, n,
+                                     sequenceParameterDefaults(p, {})),
+                false, token);
             QVERIFY2(created.applied, qPrintable(created.error));
             QVERIFY2(created.refreshError.isEmpty(),
                      qPrintable(created.refreshError));
@@ -667,6 +820,10 @@ class SequenceTest final : public QObject {
                                       : "INCREMENT BY 7");
                 QVERIFY(draft.contains(maxOnly ? "MAXVALUE 9000000000000000000"
                                                : "INCREMENT BY 7"));
+                auto parameters = sequenceParameterDefaults(p, baseline);
+                parameters[maxOnly ? "max" : "increment"] =
+                    maxOnly ? "9000000000000000000" : "7";
+                draft = sequenceParameterSql(p, baseline, n, parameters);
                 const auto altered = applySequenceChanges(*db, p, baseline, n,
                                                           draft, false, token);
                 QVERIFY2(altered.applied, qPrintable(altered.error));
@@ -720,8 +877,9 @@ class SequenceTest final : public QObject {
                 phase = "Sequence Engine timestamp definitions";
                 auto timestamp = applySequenceChanges(
                     *db, p, {}, n,
-                    "CREATE SEQUENCE " + sequenceQualifiedName(p, n) +
-                        " CACHE 2 TIMESTAMP",
+                    sequenceParameterSql(
+                        p, {}, n,
+                        {{"sequenceType", "TIMESTAMP"}, {"cache", "2"}}),
                     false, token);
                 QVERIFY2(timestamp.applied, qPrintable(timestamp.error));
                 QVERIFY2(timestamp.refreshError.isEmpty(),
@@ -902,7 +1060,9 @@ class SequenceTest final : public QObject {
         auto n = node();
         n.schema = derby ? "APP" : "PUBLIC";
         auto created = applySequenceChanges(
-            *db, p, {}, n, sequenceTemplate(p, n), false, token);
+            *db, p, {}, n,
+            sequenceParameterSql(p, {}, n, sequenceParameterDefaults(p, {})),
+            false, token);
         QVERIFY2(created.applied, qPrintable(created.error));
         QVERIFY2(created.refreshError.isEmpty(),
                  qPrintable(created.refreshError));
@@ -933,7 +1093,8 @@ class SequenceTest final : public QObject {
         QCOMPARE(value.rows.front().front().toString(), "2");
         auto latest = readSequenceDefinition(*db, p, n, token);
         if (!derby) {
-            auto draft = sequenceEditSql(latest);
+            auto draft =
+                sequenceParameterSql(p, latest, n, {{"increment", "7"}});
             QVERIFY(!draft.contains("START WITH"));
             draft.replace("INCREMENT BY 1", "INCREMENT BY 7");
             auto changed =
@@ -982,7 +1143,9 @@ class SequenceTest final : public QObject {
         n.database = p.database;
         const auto token = cancellation();
         auto created = applySequenceChanges(
-            *db, p, {}, n, sequenceTemplate(p, n), false, token);
+            *db, p, {}, n,
+            sequenceParameterSql(p, {}, n, sequenceParameterDefaults(p, {})),
+            false, token);
         QVERIFY2(created.applied, qPrintable(created.error));
         QVERIFY2(created.refreshError.isEmpty(),
                  qPrintable(created.refreshError));
