@@ -605,8 +605,9 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         QComboBox *dataSpace=nullptr, *indexSpace=nullptr, *quotaMode=nullptr;
         QSpinBox *quotaValue=nullptr;
         const bool yashan = previewProfile_.driver == DatabaseKind::YashanDb;
+        const bool mogDb=previewProfile_.driver==DatabaseKind::MogDb;
         const bool roleTablespaces=previewProfile_.driver==DatabaseKind::PolarDbPostgres ||
-            previewProfile_.driver==DatabaseKind::IvorySql;
+            previewProfile_.driver==DatabaseKind::IvorySql || mogDb;
         if (action==A::Create && user && (usesSchemaOnlyJdbc(previewProfile_.driver) || roleTablespaces)) {
             dataSpace=new Select(&dialog);
             indexSpace=new Select(&dialog);
@@ -618,11 +619,16 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             }
             form->addRow("默认数据表空间",dataSpace);
             form->addRow(yashan || roleTablespaces ? "默认临时表空间" : "默认索引表空间",indexSpace);
-            if (!roleTablespaces) {
+            if (!roleTablespaces || mogDb) {
                 quotaMode=new Select(&dialog);
                 quotaMode->setObjectName("damengAccountQuotaMode");
-                quotaMode->addItems(QStringList{"服务器默认","禁止分配","不限","固定配额"});
-                form->addRow("表空间配额",quotaMode);
+                quotaMode->addItem("服务器默认",0);
+                if (!mogDb) {
+                    quotaMode->addItem("禁止分配",1);
+                    quotaMode->addItem("不限",2);
+                }
+                quotaMode->addItem("固定配额",3);
+                form->addRow(mogDb ? "用户持久空间配额" : "表空间配额",quotaMode);
                 quotaValue=new QSpinBox(&dialog);
                 quotaValue->setObjectName("damengAccountQuotaSize");
                 quotaValue->setRange(1,1048576);
@@ -631,7 +637,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
                 quotaValue->setEnabled(false);
                 form->addRow("配额大小",quotaValue);
                 connect(quotaMode,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,
-                        [quotaValue](int index){ quotaValue->setEnabled(index==3); });
+                        [quotaValue,quotaMode](int){ quotaValue->setEnabled(quotaMode->currentData().toInt()==3); });
             }
             message->setText("正在读取表空间…");
             dispatch([](Database& db,const Profile& profile,const Cancellation& token) {
@@ -678,11 +684,11 @@ void ServerAccountsPane::principalAction(A action, P kind) {
                     message->setText("设置配额前请选择默认数据表空间。");
                     return;
                 }
-                switch (quotaMode ? quotaMode->currentIndex() : 0) {
+                switch (quotaMode ? quotaMode->currentData().toInt() : 0) {
                 case 1: change.tablespaceQuotaMiB=0; break;
                 case 2: change.tablespaceQuotaMiB=-1; break;
                 case 3:
-                    if (change.defaultTablespace.isEmpty()) {
+                    if (!mogDb && change.defaultTablespace.isEmpty()) {
                         message->setText("固定配额需要选择默认数据表空间。");
                         return;
                     }

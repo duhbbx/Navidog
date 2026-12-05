@@ -2405,12 +2405,13 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
                                              const QJsonObject &tableSettings) {
     using navidog::DatabaseKind;
     const auto driver = profile.driver;
-    const bool schemaAtRoot = navidog::usesSchemaAtConnection(driver) ||
+    const bool schemaAtRoot = (navidog::usesSchemaAtConnection(driver) ||
                               navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb ||
-                              driver == DatabaseKind::IvorySql;
+                              driver == DatabaseKind::IvorySql) && driver != DatabaseKind::MogDb;
     const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
     const bool hasSchema = schemaAtRoot || navidog::usesNativePostgres(driver) ||
-                           navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer;
+                           navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer ||
+                           driver == DatabaseKind::MogDb;
     navidog::CatalogNode scope;
     if (driver == DatabaseKind::SQLite) {
         scope.database = scope.schema = "main";

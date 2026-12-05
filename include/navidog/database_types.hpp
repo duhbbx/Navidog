@@ -83,26 +83,29 @@ constexpr bool usesPostgresCatalogDdl(DatabaseKind kind) {
 constexpr bool usesTypedPgwireValues(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || isDistributedPostgres(kind);
 }
+constexpr bool usesOpenGaussJdbc(DatabaseKind kind) {
+    return kind == DatabaseKind::OpenGauss || kind == DatabaseKind::MogDb;
+}
 constexpr bool usesPostgresResultValues(DatabaseKind kind) {
-    return usesTypedPgwireValues(kind) || kind == DatabaseKind::OpenGauss;
+    return usesTypedPgwireValues(kind) || usesOpenGaussJdbc(kind);
 }
 constexpr bool usesNativePostgres(DatabaseKind kind) {
     return usesTypedPgwireValues(kind);
 }
 constexpr bool usesPostgresCompatibleSql(DatabaseKind kind) {
     return usesNativePostgres(kind) || kind == DatabaseKind::Kingbase ||
-           kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb || kind == DatabaseKind::OpenGauss;
+           kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb || usesOpenGaussJdbc(kind);
 }
 constexpr bool usesPostgresTableDesignJdbc(DatabaseKind kind) {
     return kind == DatabaseKind::Kingbase || kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb;
 }
 constexpr bool hasJdbcTableObjects(DatabaseKind kind) {
     return usesPostgresTableDesignJdbc(kind) || kind == DatabaseKind::Db2 ||
-           kind == DatabaseKind::H2 || kind == DatabaseKind::OpenGauss;
+           kind == DatabaseKind::H2 || usesOpenGaussJdbc(kind);
 }
 constexpr bool hasExtendedTableDesigner(DatabaseKind kind) {
     return kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird ||
-           kind == DatabaseKind::OpenGauss || isDistributedPostgres(kind);
+           usesOpenGaussJdbc(kind) || isDistributedPostgres(kind);
 }
 constexpr bool isInterSystems(DatabaseKind kind) {
     return kind == DatabaseKind::Iris || kind == DatabaseKind::Cache;
@@ -112,7 +115,7 @@ constexpr bool isSpanner(DatabaseKind kind) {
 }
 constexpr bool usesJdbcCatalog(DatabaseKind kind) {
     return kind == DatabaseKind::H2 || kind == DatabaseKind::Kingbase ||
-           kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb || kind == DatabaseKind::Db2 || kind == DatabaseKind::OpenGauss || kind == DatabaseKind::Ignite2 || isInterSystems(kind) || isSpanner(kind);
+           kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb || kind == DatabaseKind::Db2 || usesOpenGaussJdbc(kind) || kind == DatabaseKind::Ignite2 || isInterSystems(kind) || isSpanner(kind);
 }
 constexpr bool isTrinoFamily(DatabaseKind kind) {
     return kind == DatabaseKind::Trino || kind == DatabaseKind::PrestoSql;

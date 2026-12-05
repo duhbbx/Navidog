@@ -94,7 +94,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         a<<A::NewQuery;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSchemaOnlyJdbc(driver)) && !isTrinoFamily(driver) && !isHiveThrift(driver) && !isCqlFamily(driver) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb) && !isTrinoFamily(driver) && !isHiveThrift(driver) && !isCqlFamily(driver) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
     if(driver==DatabaseKind::SQLite && kind=="builtin")return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
@@ -183,7 +183,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (driver == DatabaseKind::TimescaleDb && kind.startsWith("timescale"))
         return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
     if (kind == "nativeWireInfo") return {A::Preview,A::CopyName};
-    if (isManualJdbc(driver) && !usesSchemaOnlyJdbc(driver)) {
+    if (isManualJdbc(driver) && !usesSchemaOnlyJdbc(driver) && driver != DatabaseKind::MogDb) {
         if (kind == "database" || kind == "schema") return {A::NewQuery,A::Refresh,A::CopyName};
         if (kind == "table" || kind == "view") return {A::Preview,A::Refresh,A::CopyName};
         if (kind == "tables" || kind == "views" || kind == "columns") return {A::Refresh,A::CopyName};
@@ -323,7 +323,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }
-    if(usesJdbcCatalog(driver)) {
+    if(usesJdbcCatalog(driver) && driver != DatabaseKind::MogDb) {
         if(isRoutineObject(kind) && driver==DatabaseKind::GaussDb)return {A::Definition,A::DebugSource,A::NewQuery,A::CopyName};
         if (kind == "schema") {
             QVector<A> actions{opened ? A::CloseDatabase : A::OpenDatabase};
@@ -544,9 +544,13 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             actions.removeAll(NodeAction::RefreshMaterializedView);
         }
     }
-    if(isPackageMember(n))for(auto a:{NodeAction::NewSource,NodeAction::DropSource,NodeAction::DropCascade,NodeAction::DebugSource})actions.removeAll(a);
+    if (isPackageMember(n)) {
+        for (auto action : {NodeAction::NewSource, NodeAction::DropSource, NodeAction::DropCascade, NodeAction::DebugSource})
+            actions.removeAll(action);
+        if (driver == DatabaseKind::MogDb) actions.removeAll(NodeAction::CompileObject);
+    }
     if (!supportsObjectRename(driver, n)) actions.removeAll(NodeAction::RenameObject);
-    if ((usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
+    if ((usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || usesNativePostgres(driver) || usesOpenGaussJdbc(driver)) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
         ConnectionProfile profile;
         profile.driver = driver;
         if (tablespaceActions(profile, n).contains(TablespaceAction::MoveIndex)) {

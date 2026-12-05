@@ -75,7 +75,7 @@ void parseIndex(TableObject& o,const QString& ddl,K k){o.sql=ddl;auto ts=tokens(
                 if (storage.size() >= 2 && unquote(storage[1].text) == o.tablespace)
                     tail = slice(tail, storage[1].end, tail.toUtf8().size()).trimmed();
             }
-            if (k==K::OpenGauss || k==K::GaussDb) {
+            if (usesOpenGaussJdbc(k) || k==K::GaussDb) {
                 static const QRegularExpression defaultStorage("^(?:TABLESPACE\\s+(?:pg_default|\"pg_default\"))(?:\\s+|$)",
                                                                QRegularExpression::CaseInsensitiveOption);
                 tail.remove(defaultStorage);
@@ -648,10 +648,10 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             }
             d.objects<<o;}
         }
-    }else if(navidog::usesNativePostgres(k) || k==K::OpenGauss || usesPostgresTableDesignJdbc(k)){
+    }else if(navidog::usesNativePostgres(k) || usesOpenGaussJdbc(k) || usesPostgresTableDesignJdbc(k)){
         if (k==K::CockroachDb)
             d.rawSql=q("SHOW CREATE TABLE "+table).rows.value(0).value(1).toString();
-        if (k==K::OpenGauss) {
+        if (usesOpenGaussJdbc(k)) {
             try {
                 d.rawSql=q("SELECT pg_get_tabledef("+l(table)+")").rows.value(0).value(0).toString();
             } catch (const std::runtime_error&) {
@@ -667,9 +667,14 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         const auto descriptions = catalog("description");
         const auto constraints = catalog("constraint");
         const auto attributes = catalog("attribute");
-        const auto scope = q("SELECT c.oid,COALESCE(d.description,''),COALESCE(t.spcname,'') FROM "+classes+
+        const bool useDatabaseDefault = k == K::MogDb;
+        const auto defaultTablespace = useDatabaseDefault ? QString(",default_space.spcname") : QString{};
+        const auto defaultJoin = useDatabaseDefault ? QString(
+            " LEFT JOIN pg_catalog.pg_database database_entry ON database_entry.datname=pg_catalog.current_database() "
+            "LEFT JOIN pg_catalog.pg_tablespace default_space ON default_space.oid=database_entry.dattablespace") : QString{};
+        const auto scope = q("SELECT c.oid,COALESCE(d.description,''),COALESCE(t.spcname"+defaultTablespace+",'') FROM "+classes+
             " c JOIN "+namespaces+" n ON n.oid=c.relnamespace LEFT JOIN "+catalog("tablespace")+
-            " t ON t.oid=c.reltablespace LEFT JOIN "+descriptions+" d ON d.objoid=c.oid "
+            " t ON t.oid=c.reltablespace"+defaultJoin+" LEFT JOIN "+descriptions+" d ON d.objoid=c.oid "
             "AND d.classoid='"+classes+"'::regclass AND d.objsubid=0 WHERE n.nspname="+l(d.node.schema)+
             " AND c.relname="+l(d.node.object));
         if (scope.rows.size()!=1) fail("无法唯一确定表所属的 Schema 和目录对象");
@@ -722,7 +727,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             static const QRegularExpression advanced(
                 R"(\b(?:NULLS\s+NOT\s+DISTINCT|INCLUDE\s*\(|MATCH\s+(?:FULL|PARTIAL)|NO\s+INHERIT|WITHOUT\s+OVERLAPS|PERIOD\s+))",
                 QRegularExpression::CaseInsensitiveOption);
-            if (advanced.match(definition).hasMatch() || ((k==K::OpenGauss || usesPostgresTableDesignJdbc(k)) && !object.enabled) ||
+            if (advanced.match(definition).hasMatch() || ((usesOpenGaussJdbc(k) || usesPostgresTableDesignJdbc(k)) && !object.enabled) ||
                 (object.kind==TableObjectKind::ForeignKey && object.referenceColumns.size()!=object.columns.size())) {
                 object.sql = definition;
                 object.protectedReason = "此约束包含高级属性，请使用 SQL 修改。";

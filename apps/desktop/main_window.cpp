@@ -468,13 +468,13 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (profile == profiles_.cend()) return;
                 const bool duckDbChild = profile->driver == navidog::DatabaseKind::DuckDb &&
                     (node.kind == "column" || node.kind == "index");
-                const bool designerChild = (profile->driver == navidog::DatabaseKind::OpenGauss ||
+                const bool designerChild = (navidog::usesOpenGaussJdbc(profile->driver) ||
                     profile->driver == navidog::DatabaseKind::Firebird || navidog::isDistributedPostgres(profile->driver)) &&
                     QStringList{"column","index","primaryKey","foreignKey","check"}.contains(node.kind);
                 if (duckDbChild || designerChild) {
                     editTableChild(item);
                 } else if (navidog::usesExtendedCatalog(profile->driver) ||
-                           profile->driver == navidog::DatabaseKind::OpenGauss ||
+                           navidog::usesOpenGaussJdbc(profile->driver) ||
                            navidog::isMongoFamily(profile->driver)) {
                     if (node.kind != "column") openObject(item, true);
                 } else {

@@ -84,11 +84,12 @@ QString sqlLiteral(QString s, const ConnectionProfile &p) {
                ? QString("''")
                : "CONVERT(0x" + QString::fromLatin1(s.toUtf8().toHex()) +
                      " USING utf8mb4)";
-  if (usesNativePostgres(p.driver))
+  const bool pgLiteral = usesNativePostgres(p.driver) || p.driver == DatabaseKind::MogDb;
+  if (pgLiteral)
     s.replace("\\", "\\\\");
   s.replace('\'', "''");
   return (p.driver == navidog::DatabaseKind::SQLServer    ? "N'"
-          : usesNativePostgres(p.driver) ? "E'"
+          : pgLiteral ? "E'"
                                                          : "'") +
          s + "'";
 }
@@ -1070,7 +1071,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
 static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                                       const CatalogNode &n, const Cancellation &cancel,
                                       std::optional<TableDefinition> &definition) {
-  if(viewSqlKind(p.driver)!=p.driver && (n.kind=="views" || n.kind=="view" || n.kind=="columns")){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return loadBaseCatalog(db,sqlProfile,n,cancel,definition);}
+  if(!usesJdbcCatalog(p.driver) && viewSqlKind(p.driver)!=p.driver && (n.kind=="views" || n.kind=="view" || n.kind=="columns")){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return loadBaseCatalog(db,sqlProfile,n,cancel,definition);}
   if(p.driver==DatabaseKind::Doltgres && (n.kind=="functions" || n.kind=="procedures")) {
     CatalogResult out;const auto c=sqlLiteral(n.schema,p);
     const auto rows=db.execute("SELECT p.proname,p.oid::text,p.pronargs FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+c+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
@@ -1095,7 +1096,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     auto result=db.execute("SELECT p.proname,p.oid::text,pg_get_function_identity_arguments(p.oid) "
       "FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+
       literal+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+
-      (p.driver==DatabaseKind::OpenGauss ? " AND p.propackageid=0" : "")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
+      (usesOpenGaussJdbc(p.driver) ? " AND p.propackageid=0" : "")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
     out.error=result.error;out.cancelled=result.cancelled;out.truncated=result.truncated || result.cellTruncated;
     for(const auto& row:result.rows){auto routine=n;routine.kind=n.kind=="procedures"?"procedure":"function";
       routine.object=row[0].toString();routine.name=routine.object;
@@ -1197,7 +1198,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   const bool distributedRoutine=isDistributedPostgres(p.driver) &&
       (isRoutineObject(n.kind) || n.kind=="functions" || n.kind=="procedures" || n.kind=="parameters");
   if ((usesExtendedCatalog(p.driver) && !distributedRoutine) || isMongoFamily(p.driver) ||
-      (p.driver == DatabaseKind::OpenGauss && n.kind == "constraints"))
+      (usesOpenGaussJdbc(p.driver) && n.kind == "constraints"))
     return loadExtendedCatalog(db,p,n,cancel);
   if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)
     return loadJdbcCatalog(db, p, n, cancel);

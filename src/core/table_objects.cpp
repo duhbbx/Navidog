@@ -66,7 +66,7 @@ void validateObjectSql(const ConnectionProfile& p,const TableDefinition& d,const
             if (ts[i].kind == sql::TokenKind::Symbol && ts[i].text == ";")
                 fail("请填写单条达梦索引定义。");
     }
-    auto identity=[&](int i){QStringList parts;if(i+2<ts.size() && ts[i].text.compare("IF",Qt::CaseInsensitive)==0)i+=3;if(i<ts.size() && ts[i].text.compare("ONLY",Qt::CaseInsensitive)==0)++i;while(i<ts.size()){if(ts[i].kind!=sql::TokenKind::Word && ts[i].kind!=sql::TokenKind::Identifier)break;parts<<unquote(ts[i++].text);if(i>=ts.size() || ts[i].text!=".")break;++i;}return parts;};auto name=identity(start),table=identity(on);if(name.isEmpty() || name.last()!=o.name)fail("完整定义中的对象名称必须与名称列一致："+o.name);if(table.isEmpty() || table.last()!=d.node.object)fail("完整定义的 ON 目标必须是当前表："+d.node.object);auto schema=mysql(p.driver)?d.node.database:d.node.schema;if(table.size()>1 && !schema.isEmpty() && table[table.size()-2]!=schema)fail("完整定义的数据库 / Schema 与当前表不一致");if((p.driver==K::OpenGauss || usesPostgresTableDesignJdbc(p.driver) || p.driver==K::OceanBaseOracle || p.driver==K::Db2) && !schema.isEmpty() && table.size()!=2)
+    auto identity=[&](int i){QStringList parts;if(i+2<ts.size() && ts[i].text.compare("IF",Qt::CaseInsensitive)==0)i+=3;if(i<ts.size() && ts[i].text.compare("ONLY",Qt::CaseInsensitive)==0)++i;while(i<ts.size()){if(ts[i].kind!=sql::TokenKind::Word && ts[i].kind!=sql::TokenKind::Identifier)break;parts<<unquote(ts[i++].text);if(i>=ts.size() || ts[i].text!=".")break;++i;}return parts;};auto name=identity(start),table=identity(on);if(name.isEmpty() || name.last()!=o.name)fail("完整定义中的对象名称必须与名称列一致："+o.name);if(table.isEmpty() || table.last()!=d.node.object)fail("完整定义的 ON 目标必须是当前表："+d.node.object);auto schema=mysql(p.driver)?d.node.database:d.node.schema;if(table.size()>1 && !schema.isEmpty() && table[table.size()-2]!=schema)fail("完整定义的数据库 / Schema 与当前表不一致");if((usesOpenGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver) || p.driver==K::OceanBaseOracle || p.driver==K::Db2) && !schema.isEmpty() && table.size()!=2)
         fail("完整定义中的目标表名需要带 Schema");
     if (isDistributedPostgres(p.driver) && table.size()>2) {
         const auto database=d.node.database.isEmpty() ? p.database : d.node.database;
@@ -146,7 +146,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     }
     if(k==K::SQLServer && (method=="CLUSTERED" || method=="NONCLUSTERED"))out+=method+" ";
     out+="INDEX "+index+" ON "+table;
-    if((navidog::usesNativePostgres(k) || k==K::OpenGauss || usesPostgresTableDesignJdbc(k)) && !method.isEmpty())out+=" USING "+method;
+    if((navidog::usesNativePostgres(k) || usesOpenGaussJdbc(k) || usesPostgresTableDesignJdbc(k)) && !method.isEmpty())out+=" USING "+method;
     else if(!mysql(k) && !method.isEmpty() && method!="BTREE" && method!="NORMAL" && method!="NONCLUSTERED" && method!="CLUSTERED")fail("该引擎不支持索引方法："+method);
     if (k==K::Firebird) {
         QStringList fields;
@@ -161,7 +161,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         if (!supportsIndexTablespace(k)) fail("该数据库的索引设计器不支持指定独立表空间");
         out += " TABLESPACE " + storageIdentifier(o.tablespace, k);
     }
-    if(!o.predicate.trimmed().isEmpty()){if(k!=K::SQLite && !usesNativePostgres(k) && k!=K::OpenGauss && k!=K::Firebird && !usesPostgresTableDesignJdbc(k) && k!=K::SQLServer && k!=K::TiDB)fail("该引擎不支持筛选索引");out+=" WHERE "+o.predicate;}
+    if(!o.predicate.trimmed().isEmpty()){if(k!=K::SQLite && !usesNativePostgres(k) && !usesOpenGaussJdbc(k) && k!=K::Firebird && !usesPostgresTableDesignJdbc(k) && k!=K::SQLServer && k!=K::TiDB)fail("该引擎不支持筛选索引");out+=" WHERE "+o.predicate;}
     if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard || k == K::GreatSql) && !o.enabled) out += " INVISIBLE";
     if (mysql(k) && !o.comment.isEmpty()) out += " COMMENT " + ddlLiteral(o.comment, k);
     if (k == K::TiDB) validateTiDbIndexSql(p, d, out);
@@ -398,7 +398,7 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
         }
         if(o.kind==TableObjectKind::Index && !o.constraint){
             out<<indexSql(p,after,o);
-            if((navidog::usesNativePostgres(k) || k==K::OpenGauss || usesPostgresTableDesignJdbc(k) || k==K::Firebird || k==K::Db2) && !o.comment.isEmpty())
+            if((navidog::usesNativePostgres(k) || usesOpenGaussJdbc(k) || usesPostgresTableDesignJdbc(k) || k==K::Firebird || k==K::Db2) && !o.comment.isEmpty())
                 out<<"COMMENT ON INDEX "+qualifiedIndex(p,after.node,o.name)+" IS "+ddlLiteral(o.comment,k);
             if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);
         }
@@ -407,11 +407,11 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
     }return out;}
 bool supportsIndexTablespace(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || kind == K::YugabyteDb ||
-        kind == K::OpenGauss || usesOracleSql(kind) || kind == K::YashanDb;
+        usesOpenGaussJdbc(kind) || usesOracleSql(kind) || kind == K::YashanDb;
 }
 bool supportsTableTablespace(DatabaseKind kind, bool existing) {
     if (kind == K::Db2 || kind == K::YashanDb) return !existing;
-    return (usesNativePostgres(kind) && kind != K::CockroachDb) || kind == K::OpenGauss ||
+    return (usesNativePostgres(kind) && kind != K::CockroachDb) || usesOpenGaussJdbc(kind) ||
         usesOracleSql(kind) || kind == K::Dameng || usesStandardMySqlDialect(kind) || kind == K::OceanBase ||
         kind == K::PolarDbMySql || kind == K::PolarDbXStandard || kind == K::GreatSql;
 }

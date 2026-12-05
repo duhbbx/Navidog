@@ -661,7 +661,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
-    if (kind == K::DuckDb || kind == K::YashanDb) return {false, true};
+    if (kind == K::DuckDb || kind == K::YashanDb || kind == K::MogDb) return {false, true};
     if (isFileDatabase(kind)) return {};
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || isRedisFamily(kind) || isMongoFamily(kind))
         return {true, false};
@@ -729,7 +729,12 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
         if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
         if (controls.database) result.databases = catalog.nodes;
         if (controls.schema) {
-            if (controls.database && !cancel->load()) {
+            if (profile.driver == K::MogDb && !cancel->load()) {
+                const auto current = std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),
+                    [](const auto& node) { return node.kind == "database"; });
+                if (current!=catalog.nodes.cend())
+                    catalog=loadCatalog(*connection,profile,*current,cancel);
+            } else if (controls.database && !cancel->load()) {
                 root.kind = "database";
                 if (!database.isEmpty() && profile.database != database) {
                     root.database = database;
@@ -739,6 +744,7 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
                 catalog = loadCatalog(*connection, profile, root, cancel);
                 if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
             }
+            if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
             result.schemas = std::move(catalog.nodes);
         }
     } catch (const std::exception& e) {
@@ -1571,7 +1577,8 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
                                           [&](const auto& p) { return p.id == id; });
         if (profile == profiles_.cend()) return;
         auto target = hit.node;
-        const bool overloaded = usesNativePostgres(profile->driver) && isRoutineObject(target.kind);
+        const bool overloaded = (usesNativePostgres(profile->driver) || profile->driver==K::MogDb) &&
+            isRoutineObject(target.kind);
         const auto matches = [target, overloaded, file = isFileDatabase(profile->driver),
                               fingerprint = hit.objectFingerprint](const CatalogNode& candidate) {
             if (candidate.kind != target.kind || candidate.name != target.name ||
@@ -1597,7 +1604,7 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             auto scoped = databaseToolProfile(id, target);
             if (!scoped || !pane) return;
             scoped->advanced.initialSql.clear();
-            scoped->readOnly = true;
+            if (scoped->driver!=K::MogDb) scoped->readOnly = true;
             auto folder = target;
             folder.kind = target.kind == "procedure" ? "procedures" : "functions";
             folder.name.clear();

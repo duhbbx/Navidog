@@ -1,5 +1,7 @@
 #include "navidog/result_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
+#include "../src/core/jdbc_catalog.hpp"
 #include "navidog/sqlserver_dependency_drop.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/postgres_routine.hpp"
@@ -300,6 +302,14 @@ public:
 class PostgresOperationsCatalog final : public Database {
 public:
     QStringList statements;
+    QueryResult jdbcMetadata(JdbcMetadata operation,const QString&,const QString&,
+                             QueryLimits,const Cancellation&) override {
+        if (operation!=JdbcMetadata::Schemas) throw std::runtime_error("Unexpected JDBC catalog operation");
+        auto result=mockRows({{"public"},{"App"}});
+        result.columns={"TABLE_SCHEM"};
+        return result;
+    }
+
     QStringList tables() override { return {}; }
     QString serverVersion() override { return "16.4"; }
     QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& cancel) override {
@@ -307,6 +317,8 @@ public:
     }
     QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
         statements << sql;
+        if (sql=="SELECT pg_catalog.current_database()") return mockRows({{"sample"}});
+        if (sql=="BEGIN" || sql=="COMMIT" || sql=="ROLLBACK") return {};
         if (sql.startsWith("SELECT d.oid::text,n.oid::text,c.oid::text") &&
             args==QVector<QVariant>{"sample","public","items"})
             return mockRows({{"42","2200","86","110","87"}});
@@ -743,6 +755,88 @@ private slots:
         const auto call=postgresRoutineCallSql(routine,{{0,{Mode::Value,"2"}},{1,{Mode::Value,"text"}}});
         QCOMPARE(call,QString(R"sql(CALL "public"."operations"."overloaded"(E'2'::"pg_catalog"."int4", E'text'::"pg_catalog"."text");)sql"));
 
+    }
+
+    void mogDbUsesJdbcBindingsAndExactTableIdentity() {
+        const auto driver=DatabaseKind::MogDb;
+        QVERIFY(supportsDataBrowsing(driver));
+        QVERIFY(supportsDataEditing(driver));
+        QVERIFY(supportsCachedSqlWhere(driver));
+        QVERIFY(supportsCachedQueryEditing(driver));
+
+        CatalogNode table;
+        table.kind="table";
+        table.database="sample";
+        table.schema="public";
+        table.object=table.name="items";
+        PostgresOperationsCatalog catalog;
+        QCOMPARE(queryEditTableIdentity(catalog,table,cancellation(),driver),QString("42/2200/86/110/87"));
+        const auto sql=catalog.statements.constLast();
+        QVERIFY(sql.contains("d.datname=? AND n.nspname=? AND c.relname=?"));
+        QVERIFY(sql.contains("c.parttype='n' AND NOT c.relisshared"));
+
+        QVector<QVariant> bindings;
+        TableColumn column;
+        column.name="id";
+        column.type="integer";
+        QCOMPARE(bindDataColumn(bindings,7,driver,column),QString("?"));
+        QCOMPARE(bindings,QVector<QVariant>{7});
+
+        ConnectionProfile profile;
+        profile.driver=driver;
+        profile.jdbcConnectionUrl="jdbc:opengauss://mog.example:5433/sample?sslmode=verify-full";
+        const auto url=mogDbJdbcAddress(profile);
+        QCOMPARE(url.port(),5433);
+        QCOMPARE(url.path(),QString("/sample"));
+
+        const auto root=loadCatalog(catalog,profile,CatalogNode{},cancellation());
+        QCOMPARE(root.nodes.front().kind,QString("database"));
+        QCOMPARE(root.nodes.front().database,QString("sample"));
+        const auto schemas=loadCatalog(catalog,profile,root.nodes.front(),cancellation());
+        QCOMPARE(schemas.nodes.size(),2);
+        QCOMPARE(schemas.nodes.back().database,QString("sample"));
+        QVERIFY(nodeActions(schemas.nodes.back(),true,driver).contains(NodeAction::DatabaseConsole));
+        QVERIFY(nodeActions(root.nodes.front(),true,driver).contains(NodeAction::SetDatabaseTablespace));
+        QVERIFY_EXCEPTION_THROWN(requireMogDbDatabase(catalog,"wrong_database",cancellation()),std::runtime_error);
+
+        QVERIFY(supportsSourceDesign(driver,"materializedView"));
+        QVERIFY(supportsObjectCompile(driver,"function"));
+        QVERIFY(supportsObjectCompile(driver,"trigger"));
+        QVERIFY(supportsPackageMembers(driver));
+        QVERIFY(!supportsPackageCompile(driver));
+        QCOMPARE(debugCapabilities(driver).backend,DebugBackend::OpenGauss);
+        const auto dump=pgwireDumpArguments(driver,table,true);
+        QCOMPARE(dump,QStringList({"--table","\"public\".\"items\""}));
+        mogDbTransaction(catalog,TransactionAction::Begin,cancellation());
+        mogDbTransaction(catalog,TransactionAction::Rollback,cancellation());
+        QCOMPARE(catalog.statements.mid(catalog.statements.size()-2),QStringList({"BEGIN","ROLLBACK"}));
+
+        CatalogNode tablespace;
+        tablespace.kind = "tablespace";
+        tablespace.name = tablespace.object = "data";
+        TablespaceRequest quota;
+        quota.action = TablespaceAction::ResizeMaxSize;
+        quota.maxSize = "9 gb";
+        QCOMPARE(tablespaceSql(profile,tablespace,quota),
+            QString("ALTER TABLESPACE \"data\" RESIZE MAXSIZE E'9GB'"));
+        quota.maxSize.clear();
+        QCOMPARE(tablespaceSql(profile,tablespace,quota),
+            QString("ALTER TABLESPACE \"data\" RESIZE MAXSIZE UNLIMITED"));
+        quota.maxSize = "8192PB";
+        QVERIFY_EXCEPTION_THROWN(tablespaceSql(profile,tablespace,quota),std::runtime_error);
+
+        ServerAccountChange role;
+        role.principal.name="reader";
+        role.principal.kind=PrincipalKind::User;
+        role.password="unpublished-password";
+        role.defaultTablespace="data";
+        role.temporaryTablespace="work";
+        role.tablespaceQuotaMiB=64;
+        const auto account=previewServerAccountChange(profile,role);
+        QVERIFY(account.contains(" PERM SPACE '64M'"));
+        QVERIFY(account.contains("SET default_tablespace"));
+        QVERIFY(account.contains("SET temp_tablespaces"));
+        QVERIFY(!account.contains(role.password));
     }
 
     void polarPostgresUsesNativeStorageAndResults() {

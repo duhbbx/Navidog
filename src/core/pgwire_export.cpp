@@ -1,6 +1,8 @@
 #include "navidog/pgwire_export.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/result_export.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
+#include "jdbc_catalog.hpp"
 #include "navidog/timescale_design.hpp"
 
 #include <QFileInfo>
@@ -10,6 +12,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryFile>
+#include <QUrlQuery>
 
 namespace navidog {
 namespace {
@@ -51,17 +54,20 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     const bool yugabyte=p.driver==DatabaseKind::YugabyteDb;
     const bool polar=p.driver==DatabaseKind::PolarDbPostgres;
     const bool ivory=p.driver==DatabaseKind::IvorySql;
-    const bool openGauss=p.driver==DatabaseKind::OpenGauss;
+    const bool openGauss=usesOpenGaussJdbc(p.driver);
+    const bool mogDb=p.driver==DatabaseKind::MogDb;
     const auto tool=yugabyte ? QString("ysql_dump") : openGauss ? QString("gs_dump") : QString("pg_dump");
     const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
     if (rawVersion<=0) fail("无法识别底层 PostgreSQL 版本。");
     auto executable=QStandardPaths::findExecutable(tool);
     if (openGauss) {
-        const auto configured=qEnvironmentVariable("NAVIDOG_OPENGAUSS_GS_DUMP");
+        const auto variable=mogDb ? "NAVIDOG_MOGDB_GS_DUMP" : "NAVIDOG_OPENGAUSS_GS_DUMP";
+        const auto configured=qEnvironmentVariable(variable);
+        if (mogDb && configured.isEmpty()) fail("请将 MogDB 自带 gs_dump 的绝对路径配置为 "+QString::fromLatin1(variable)+"。");
         if (!configured.isEmpty()) {
             if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
                 !QFileInfo(configured).isExecutable())
-                fail("NAVIDOG_OPENGAUSS_GS_DUMP 必须指向可执行的 gs_dump 绝对路径。");
+                fail(QString::fromLatin1(variable)+" 必须指向可执行的 gs_dump 绝对路径。");
             executable=configured;
         }
     }
@@ -107,6 +113,28 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
              {"PGSSLCERT",p.ssl.certificateFile},{"PGSSLKEY",p.ssl.keyFile}}) {
         if (value.isEmpty()) environment.remove(key);
         else environment.insert(key,value);
+    }
+    if (mogDb) {
+        const auto url=mogDbJdbcAddress(p);
+        if (QUrl::fromPercentEncoding(url.path(QUrl::FullyEncoded).mid(1).toUtf8())!=p.database)
+            fail("MogDB JDBC URL 与待转储数据库不一致。");
+        const auto options=QUrlQuery(url);
+        if (options.hasQueryItem("options") || options.hasQueryItem("sslfactory") ||
+            options.hasQueryItem("sslhostnameverifier") || options.hasQueryItem("socketFactory"))
+            fail("原生转储无法复用此 JDBC URL 的连接初始化或自定义网络设置。");
+        const auto ssl=options.queryItemValue("ssl",QUrl::FullyDecoded);
+        const auto sslMode=options.queryItemValue("sslmode",QUrl::FullyDecoded);
+        static const QStringList modes{"disable","allow","prefer","require","verify-ca","verify-full"};
+        if (!sslMode.isEmpty() && !modes.contains(sslMode))
+            fail("MogDB JDBC URL 的 SSL 模式无法用于原生转储。");
+        environment.insert("PGHOST",url.host());
+        environment.insert("PGPORT",QString::number(url.port(5432)));
+        environment.insert("PGSSLMODE",sslMode.isEmpty() ? (ssl=="true" ? "verify-full" : "prefer") : sslMode);
+        for (const auto& [option,key] : QVector<QPair<QString,QString>>{
+                {"sslrootcert","PGSSLROOTCERT"},{"sslcert","PGSSLCERT"},{"sslkey","PGSSLKEY"}}) {
+            const auto value=options.queryItemValue(option,QUrl::FullyDecoded);
+            if (!value.isEmpty()) environment.insert(key,value);
+        }
     }
     return {executable,{"--format=plain","--no-password","--no-owner","--no-privileges","--encoding=UTF8"},environment};
 }
@@ -294,7 +322,7 @@ void scopedDump(Database& db,const DumpProgram& program,const CatalogNode& scope
 QStringList pgwireDumpArguments(DatabaseKind driver,const CatalogNode& scope,bool withData) {
     if (isSystemCatalogNode(driver,scope)) fail("请选择用户对象。");
     QStringList options;
-    if ((scope.kind=="schema" || scope.kind=="table") && driver!=DatabaseKind::OpenGauss)
+    if ((scope.kind=="schema" || scope.kind=="table") && !usesOpenGaussJdbc(driver))
         options << "--strict-names";
     if (scope.kind=="schema" && !scope.schema.isEmpty())
         options << "--schema" << quoteIdentifier(scope.schema,DatabaseKind::PostgreSQL);
@@ -312,14 +340,17 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
     try {
         const bool ysql=profile.driver==DatabaseKind::YugabyteDb;
         const bool ivory=profile.driver==DatabaseKind::IvorySql;
-        const bool openGauss=profile.driver==DatabaseKind::OpenGauss;
+        const bool openGauss=usesOpenGaussJdbc(profile.driver);
         if ((!ysql && !ivory && !openGauss && profile.driver!=DatabaseKind::PolarDbPostgres) ||
             destination.isEmpty() || QFileInfo::exists(destination))
             fail("请选择用户对象及尚未存在的输出文件。");
         auto args=pgwireDumpArguments(profile.driver,scope,withData);
         if (!ysql) args << "--column-inserts";
         auto target=scopeDatabase(profile,scope);
+        if (target.driver==DatabaseKind::MogDb) target.advanced.initialSql.clear();
         auto db=connectDatabase(target);
+        if (target.driver==DatabaseKind::MogDb)
+            target.database=requireMogDbDatabase(*db,scope.database,task.cancel);
         if (openGauss) {
             const auto found=scope.kind=="schema" ?
                 read(*db,"SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname=?",task,{scope.schema},2) :

@@ -135,7 +135,7 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
 
 void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, SourceDefinition& definition,
                              const Cancellation& cancel) {
-    const auto openGauss=profile.driver==DatabaseKind::OpenGauss;
+    const auto openGauss=usesOpenGaussJdbc(profile.driver);
     if (!usesTypedPgwireValues(profile.driver) && !openGauss) return;
     auto& node = definition.node;
     const auto id = oidText(node.key);
@@ -210,7 +210,7 @@ QString postgresRoutineCallSql(const SourceDefinition& definition, const QHash<i
 
 QueryResult executePostgresRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
                                    const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel, bool trace) {
-    if ((!usesTypedPgwireValues(profile.driver) && profile.driver!=DatabaseKind::OpenGauss) || profile.readOnly || profile.http.enabled)
+    if ((!usesTypedPgwireValues(profile.driver) && !usesOpenGaussJdbc(profile.driver)) || profile.readOnly || profile.http.enabled)
         fail("调用需要可写的 PostgreSQL 直连或 SSH 连接。");
     const auto call = plan(definition,args);
     auto target = scopeDatabase(profile,definition.node);
@@ -244,8 +244,8 @@ QueryResult executePostgresRoutine(const ConnectionProfile& profile, const Sourc
 }
 
 QString postgresRoutineValidationPreview(const ConnectionProfile& profile, const CatalogNode& node) {
-    if ((!usesPostgresCatalogDdl(profile.driver) && profile.driver!=DatabaseKind::YugabyteDb && profile.driver!=DatabaseKind::OpenGauss) || profile.readOnly || profile.http.enabled ||
-        isSystemCatalogNode(engine,node) || node.schema.isEmpty() || node.object.isEmpty())
+    if ((!usesPostgresCatalogDdl(profile.driver) && profile.driver!=DatabaseKind::YugabyteDb && !usesOpenGaussJdbc(profile.driver)) || profile.readOnly || profile.http.enabled ||
+        isSystemCatalogNode(profile.driver,node) || node.schema.isEmpty() || node.object.isEmpty())
         fail("请选择可写的 PostgreSQL 用户例程。");
     if (node.kind == "trigger") return "-- 验证触发器绑定的 PostgreSQL 触发函数 " + quoted(node.schema,node.object);
     return "-- 验证 PostgreSQL 例程定义 " + quoted(node.schema,node.object) + "，OID " + oidText(node.key);
@@ -255,7 +255,7 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
                              const Cancellation& cancel) {
     postgresRoutineValidationPreview(profile,node);
     const auto database = targetsDatabase(profile,node);
-    const bool openGauss=profile.driver==DatabaseKind::OpenGauss;
+    const bool openGauss=usesOpenGaussJdbc(profile.driver);
     const auto lookup=[&](QString sql,const QVector<QVariant>& args) {
         if (openGauss) sql.replace(QRegularExpression("\\$[1-4]"),"?");
         return read(db,sql,cancel,args);
@@ -302,7 +302,7 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
         read(db,"ALTER "+node.kind.toUpper()+' '+quoted(node.schema,node.object)+" COMPILE",cancel);
         return;
     }
-    if (openGauss && node.kind!="trigger" && language=="plpgsql") {
+    if (profile.driver==DatabaseKind::OpenGauss && node.kind!="trigger" && language=="plpgsql") {
         const auto options=read(db,"SHOW behavior_compat_options",cancel);
         auto flags=options.rows.value(0).value(0).toString().split(',');
         for (auto& flag:flags) flag=flag.trimmed();

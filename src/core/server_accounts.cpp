@@ -14,7 +14,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     using K = DatabaseKind;
     switch (kind) {
     case K::PostgreSQL: case K::PolarDbPostgres: case K::IvorySql: case K::YugabyteDb: case K::TimescaleDb:
-    case K::Kingbase: case K::UxDb: case K::OpenGauss: case K::GaussDb:
+    case K::Kingbase: case K::UxDb: case K::OpenGauss: case K::GaussDb: case K::MogDb:
         return E::Postgres;
     case K::CockroachDb: return E::Cockroach;
     case K::SQLServer: return realm==AccountRealm::Instance ? E::SqlServerInstance : E::SqlServer;

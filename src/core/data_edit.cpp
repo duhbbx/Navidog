@@ -4,6 +4,7 @@
 #include "navidog/namespace_design.hpp"
 #include "navidog/query_data_source.hpp"
 #include "dolt_catalog.hpp"
+#include "jdbc_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
 #include "navidog/sql.hpp"
 #include <algorithm>
@@ -20,10 +21,10 @@ namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
     return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) ||
-        kind == K::OpenGauss || kind == K::OceanBaseOracle;
+        usesOpenGaussJdbc(kind) || kind == K::OceanBaseOracle;
 }
 bool explicitNullsLast(K kind) {
-    return kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || kind == K::OpenGauss;
+    return kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || usesOpenGaussJdbc(kind);
 }
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
 bool isNull(const QVariant& v){return !v.isValid() || v.isNull();}
@@ -747,7 +748,7 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
     if (kind == K::YashanDb)
         return queryEditTableIdentity(db, table, cancel, kind).isEmpty()
             ? QString("仅崖山普通持久堆表支持事务编辑") : QString{};
-    if (kind == K::OpenGauss) {
+    if (usesOpenGaussJdbc(kind)) {
         const auto storage = check(db,
             "SELECT COALESCE(array_to_string(c.reloptions, ','), '') "
             "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
@@ -757,7 +758,7 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
         if (storage.rows.size() != 1 || std::any_of(options.cbegin(), options.cend(), [](const auto& option) {
                 return option.startsWith("orientation=") && option != "orientation=row";
             }))
-            return "仅 openGauss 持久行存表支持事务编辑";
+            return "仅持久行存表支持事务编辑";
         return {};
     }
     const auto query = kind == K::Db2
@@ -776,7 +777,9 @@ void driverEditTransaction(Database& db, TransactionAction action, const Cancell
 }
 
 void finishEditTransaction(Database& db, K kind, TransactionAction action, const Cancellation& cancel) {
-    if (usesDriverEditTransaction(kind))
+    if (kind==K::MogDb)
+        mogDbTransaction(db,action,cancel);
+    else if (usesDriverEditTransaction(kind))
         driverEditTransaction(db, action, cancel);
     else
         check(db, action == TransactionAction::Commit ? "COMMIT" : "ROLLBACK", {}, cancel);
@@ -1035,6 +1038,11 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             } else if (usesDriverEditTransaction(k) && node.kind == "table") {
                 restriction = driverEditRestriction(*db, k, definition.node, cancel);
+                if (k == K::MogDb && restriction.isEmpty()) {
+                    const auto identity = queryEditTableIdentity(*db,definition.node,cancel,k);
+                    if (identity.isEmpty()) restriction = "无法确认 MogDB 表的目录身份";
+                    else definition.node.tableProperties["queryEditIdentity"] = identity;
+                }
             }
             cached.schema = std::move(definition);
             cached.requestedNode = node;
@@ -1229,7 +1237,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         auto connection = p;
         const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
         const bool postgresCached = usesPostgresCatalogDdl(p.driver) && !queryEditIdentity.isEmpty();
-        if (p.driver == K::SQLServer || isDistributedPostgres(p.driver) || postgresCached) {
+        if (p.driver == K::SQLServer || isDistributedPostgres(p.driver) || postgresCached || p.driver == K::MogDb) {
             if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
             connection.advanced.initialSql.clear();
         }
@@ -1265,8 +1273,19 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 check(*db, "SET LOCK_TIMEOUT 5000", {}, cancel);
             else if (p.driver == K::Db2)
                 check(*db, "SET CURRENT LOCK TIMEOUT = 5", {}, cancel);
-            driverEditTransaction(*db, TransactionAction::Begin, cancel);
+            if (p.driver==K::MogDb) mogDbTransaction(*db,TransactionAction::Begin,cancel);
+            else driverEditTransaction(*db, TransactionAction::Begin, cancel);
             transaction = true;
+            if (p.driver == K::MogDb) {
+                const auto connected = check(*db,"SELECT pg_catalog.current_database()",{},cancel);
+                if (queryEditIdentity.isEmpty())
+                    fail("缺少 MogDB 表身份，请重新加载后提交");
+                if (schema.node.database.isEmpty() || connected.rows.size()!=1 ||
+                    connected.rows.front().value(0).toString()!=schema.node.database)
+                    fail("MogDB JDBC 会话连接到了不同的数据库，无法提交修改");
+            }
+            if (p.driver == K::MogDb)
+                check(*db, "LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE NOWAIT", {}, cancel);
             const auto restriction = driverEditRestriction(*db, p.driver, schema.node, cancel);
             if (!restriction.isEmpty())
                 fail(restriction);
@@ -1329,7 +1348,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 QVector<QVariant> args;
                 auto where = keyWhere(schema,change.original,args,p.driver);
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
-                const QString rowLock = (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::OpenGauss)
+                const QString rowLock = (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || usesOpenGaussJdbc(p.driver))
                     ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
                     : (usesNativePostgres(p.driver) || (isMySqlFamily(p.driver) && p.driver != K::Dolt) ||
                         p.driver == K::H2) ? " FOR UPDATE" : "";

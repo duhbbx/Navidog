@@ -49,7 +49,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     out.driver = p.driver;
     out.profileId = p.id;
     out.identity = metadataIdentity(p);
-    out.database = p.database;
+    if (p.driver != K::MogDb) out.database = p.database;
     out.schema = schema;
     out.key = metadataKey(p, p.database, schema);
     out.serverVersion = db.serverVersion();
@@ -60,6 +60,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         out.definitionsComplete = true;
         out.routinesComplete = p.driver != K::DuckDb;
     }
+    if (p.driver == K::MogDb) out.definitionsComplete = out.routinesComplete;
     if (isDistributedPostgres(p.driver)) {
         const QString userRoutines = includeSystemObjects ? QString{} :
             " WHERE routine_schema NOT IN('pg_catalog','information_schema')";
@@ -75,14 +76,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             object.key=object.kind+":"+object.schema+":"+row.value(4).toString();out.objects<<std::move(object);
         }
     }
-    QString packageDatabase = p.database;
-    if (p.driver == K::MogDb && packageDatabase.isEmpty() && !cancel->load()) {
-        const auto current = db.jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {},
-                                             {1, 8192, 1024}, cancel);
-        if (current.error.isEmpty() && !current.cancelled && !current.truncated &&
-            !current.cellTruncated && current.rows.size() == 1)
-            packageDatabase = current.rows.front().value(0).toString();
-    }
+    const auto databaseForObjects=p.driver==K::MogDb ? out.database : p.database;
     const auto extraObjects = [&](const QString& sql) {
         if(cancel->load())return;
         try {
@@ -93,11 +87,10 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             QSet<QString> keys;for(const auto& object:out.objects)keys.insert(object.key);
             for(const auto& row:rows.rows) {
                 if(out.objects.size()>=20000){out.objectWarning="对象数量达到读取上限";break;}
-                MetadataObject object;object.database=p.database;object.schema=row.value(0).toString();
+                MetadataObject object;object.database=databaseForObjects;object.schema=row.value(0).toString();
                 object.name=row.value(1).toString();object.kind=row.value(2).toString();
                 if (object.kind == "package") {
                     if (p.driver == K::Inceptor || p.driver == K::ArgoDb) object.database = object.schema;
-                    else if (p.driver == K::MogDb) object.database = packageDatabase;
                 }
                 object.definition=row.value(3).toString();object.comments=row.value(4).toString();object.type=row.value(5).toString();
                 object.key="search:"+object.kind+":"+object.schema+":"+object.type+":"+object.name;
@@ -263,8 +256,37 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         relationComments("SELECT n.nspname,c.relname,a.attname,col_description(c.oid,a.attnum) FROM pg_class c "
             "JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid "
             "WHERE a.attnum>0 AND NOT a.attisdropped"+filter);
-        routineComments("SELECT n.nspname,p.proname,'',obj_description(p.oid,'pg_proc') FROM pg_proc p "
-            "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter);
+        if (p.driver==K::MogDb) {
+            try {
+                const auto routines=db.execute(
+                    "SELECT n.nspname,p.prokind::text,p.oid::text,p.prosrc,obj_description(p.oid,'pg_proc') "
+                    "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
+                    "WHERE p.propackageid=0 AND p.prokind IN ('f','p') "
+                    "AND n.nspname NOT IN('pg_catalog','information_schema')"+filter,
+                    {20000,8*1024*1024,65536},cancel);
+                out.commentsComplete &= routines.error.isEmpty() && !routines.truncated && !routines.cellTruncated;
+                out.definitionsComplete &= routines.error.isEmpty() && !routines.truncated && !routines.cellTruncated;
+                QHash<QString,int> identities;
+                for (int i=0;i<out.objects.size();++i)
+                    if (out.objects[i].kind=="function" || out.objects[i].kind=="procedure")
+                        identities.insert(out.objects[i].key,i);
+                for (const auto& row:routines.rows) {
+                    const QString kind=row.value(1).toString()=="p" ? "procedure" : "function";
+                    const auto key=metadataObjectFingerprint(kind,row.value(0).toString(),row.value(2).toString());
+                    const auto index=identities.value(key,-1);
+                    if (index<0) continue;
+                    out.objects[index].definition=row.value(3).toString();
+                    out.objects[index].comments=row.value(4).toString();
+                }
+            } catch (const std::exception&) {
+                if (cancel->load()) throw;
+                out.commentsComplete=false;
+                out.definitionsComplete=false;
+            }
+        } else {
+            routineComments("SELECT n.nspname,p.proname,'',obj_description(p.oid,'pg_proc') FROM pg_proc p "
+                "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter);
+        }
         enrich("SELECT n.nspname,c.relname,'',a.attname || ' DEFAULT ' || pg_get_expr(d.adbin,d.adrelid) "
             "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid "
             "JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE c.relkind IN('r','p')"+filter, true, true, {"table"});
@@ -276,7 +298,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         if (usesJdbcCatalog(p.driver) || isDistributedPostgres(p.driver)) {
             enrich("SELECT n.nspname,c.relname,'view',pg_get_viewdef(c.oid,false) FROM pg_class c "
                 "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('v','m')"+filter, true);
-            enrich("SELECT n.nspname,p.proname,'',pg_get_functiondef(p.oid) FROM pg_proc p "
+            if (p.driver!=K::MogDb)
+                enrich("SELECT n.nspname,p.proname,'',pg_get_functiondef(p.oid) FROM pg_proc p "
                 "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter, true, false, {"function","procedure"});
         }
     } else if (p.driver==K::SunDb) {

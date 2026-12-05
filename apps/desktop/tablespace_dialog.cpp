@@ -47,10 +47,10 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         return "只能删除空表空间。PostgreSQL 会移除目录中的表空间数据结构。";
     }
     if (action == Action::Create && family == Family::PostgreSql) {
-        if (kind == navidog::DatabaseKind::OpenGauss) {
+        if (navidog::usesOpenGaussJdbc(kind)) {
             return relative
                 ? "相对目录位于各节点数据目录的 pg_location 下，最多两级。"
-                : "请填写 openGauss 服务账户可读写的服务器目录。";
+                : "请填写数据库服务账户可读写的服务器目录。";
         }
         return "请填写 PostgreSQL 服务器上已存在的空目录，该目录应由数据库服务账户拥有。";
     }
@@ -190,7 +190,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         for (const auto& algorithm : algorithms) encryption->addItem(algorithm,algorithm);
         fields->addRow("加密算法", encryption);
     }
-    auto* relative = create && target->driver == navidog::DatabaseKind::OpenGauss
+    auto* relative = create && navidog::usesOpenGaussJdbc(target->driver)
         ? new ui::CheckBox("使用相对目录", form) : nullptr;
     if (relative) {
         relative->setObjectName("tablespaceRelativeLocation");
@@ -278,11 +278,14 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         comment->setMaximumHeight(105);
         fields->addRow("注释", comment);
     }
+    auto* maxSize = target->driver == navidog::DatabaseKind::MogDb && (create || action == Action::ResizeMaxSize)
+        ? input("容量上限", "tablespaceMaxSize", node.tableProperties.value("maxSize").toString()) : nullptr;
+    if (maxSize) maxSize->setPlaceholderText("例如 10GB，留空表示不限");
     auto* planner=action==Action::SetPlannerCost ? new ui::Select(form) : nullptr;
     auto* plannerValue=planner ? input("参数值","tablespacePlannerCost") : nullptr;
     if (planner) {
         planner->setObjectName("tablespacePlannerOption");
-        planner->addItems(navidog::tablespacePlannerOptions());
+        planner->addItems(navidog::tablespacePlannerOptions(target->driver));
         fields->insertRow(fields->rowCount()-1,"规划参数",planner);
         plannerValue->setPlaceholderText("留空恢复服务器默认值");
         const auto populate=[planner,plannerValue,options=node.tableProperties.value("options").toString()] {
@@ -346,6 +349,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         request.comment = comment ? comment->toPlainText() : QString{};
         request.plannerOption = planner ? planner->currentText() : QString{};
         request.plannerValue = plannerValue ? plannerValue->text() : QString{};
+        request.maxSize = maxSize ? maxSize->text() : QString{};
         request.replicaPlacement = placement ? placement->toPlainText() : QString{};
         request.readReplicaPlacement = readPlacement ? readPlacement->toPlainText() : QString{};
         request.encryption = encryption ? encryption->currentData().toString() : QString{};
@@ -410,7 +414,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             apply->setEnabled(false);
         }
     };
-    for (auto* control : {name, owner, location, newFilePath, confirmation, plannerValue}) {
+    for (auto* control : {name, owner, location, newFilePath, confirmation, plannerValue, maxSize}) {
         if (control) connect(control, &QLineEdit::textChanged, &dialog, rebuild);
     }
     if (destination) connect(destination, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
