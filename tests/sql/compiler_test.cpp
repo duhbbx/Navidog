@@ -659,18 +659,18 @@ void singleStoreSqlFrontend() {
 }
 void ydbTableAndParameterModel() {
   const auto result = compile(Dialect::Ydb,
-      "DECLARE $Id AS Uint64?; SELECT $Id; "
+      "DECLARE $Id AS Uint64?; DECLARE $Id AS Uint32; SELECT $Id; "
       "CREATE TABLE audit (Created Timestamp NOT NULL, Id Uint64 NOT NULL, PRIMARY KEY(Created,Id)) "
       "PARTITION BY HASH(Id) WITH (STORE=COLUMN, AUTO_PARTITIONING_MIN_PARTITIONS_COUNT=8, "
       "TTL=Interval('PT2H5.5S') ON Created);");
   success(*result);
   CHECK(result->model.at(0).ydbDeclaration->optional);
-  const auto &read = result->model.at(1);
+  const auto &read = result->model.at(2);
   const auto &bound = read.expressions.at(read.projections.front().expression);
   const auto &type = result->model.types.get(bound.sqlType);
   CHECK(type.family == TypeFamily::Integer && type.bits == 64 && type.unsignedInteger == true);
   CHECK(type.nullability == Nullability::Nullable);
-  const auto &layout = *result->model.at(2).ddl->ydbTable;
+  const auto &layout = *result->model.at(3).ddl->ydbTable;
   CHECK(layout.storage == YdbStorage::Column && layout.partitions == std::vector<std::string>{"Id"});
   CHECK(layout.settings.at(1).integer == 8 && layout.ttl->column == "Created");
   CHECK(layout.ttl->tiers.front().microseconds == 7205500000ULL);

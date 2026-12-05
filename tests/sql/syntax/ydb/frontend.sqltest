@@ -20,7 +20,7 @@ case native-column-storage valid <<SQL
 CREATE TABLE Events(ID Uint64 NOT NULL, Category Utf8 NOT NULL, PRIMARY KEY(ID,Category))
   PARTITION BY HASH(Category) WITH (STORE=COLUMN, AUTO_PARTITIONING_MIN_PARTITIONS_COUNT=6);
 SQL
-case inline-primary-key valid <<SQL
+case inline-primary-key syntax-error ExpectedToken <<SQL
 CREATE TABLE Events(ID Uint64 PRIMARY KEY, Name Utf8);
 SQL
 case missing-primary-key semantic-error InvalidQueryShape <<SQL
@@ -35,7 +35,7 @@ SQL
 case unsupported-json-primary-key-type semantic-error InvalidQueryShape <<SQL
 CREATE TABLE Events(Tag Json, PRIMARY KEY(Tag));
 SQL
-case hash-requires-column-storage semantic-error InvalidQueryShape <<SQL
+case row-hash-matching-primary-key valid <<SQL
 CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) PARTITION BY HASH(ID);
 SQL
 case hash-keys-must-belong-to-primary-key semantic-error InvalidQueryShape <<SQL
@@ -45,7 +45,7 @@ SQL
 case unknown-hash-column semantic-error UnknownColumn <<SQL
 CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) PARTITION BY HASH(id) WITH (STORE=COLUMN);
 SQL
-case repeated-hash-column semantic-error DuplicateAlias <<SQL
+case repeated-hash-column valid <<SQL
 CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) PARTITION BY HASH(ID,ID) WITH (STORE=COLUMN);
 SQL
 case duplicate-table-setting syntax-error ExpectedToken <<SQL
@@ -60,7 +60,7 @@ SQL
 case positive-partition-size syntax-error InvalidQueryShape <<SQL
 CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID)) WITH (AUTO_PARTITIONING_PARTITION_SIZE_MB=0);
 SQL
-case partition-count-order semantic-error InvalidQueryShape <<SQL
+case partition-count-order-accepted valid <<SQL
 CREATE TABLE Events(ID Uint64, PRIMARY KEY(ID))
   WITH (AUTO_PARTITIONING_MIN_PARTITIONS_COUNT=9, AUTO_PARTITIONING_MAX_PARTITIONS_COUNT=3);
 SQL
@@ -205,7 +205,7 @@ case forward-reference-is-undeclared semantic-error UnknownParameter <<SQL
 SELECT $age;
 DECLARE $age AS Int32;
 SQL
-case repeated-parameter-declaration semantic-error DuplicateAlias <<SQL
+case repeated-parameter-declaration-keeps-first valid <<SQL
 DECLARE $id AS Uint64;
 DECLARE $id AS Uint32;
 SQL
@@ -214,4 +214,68 @@ DECLARE $id AS ImaginaryType;
 SQL
 case declaration-requires-dollar-marker syntax-error ExpectedToken <<SQL
 DECLARE id AS Uint64;
+SQL
+case late-parameter-declaration semantic-error InvalidQueryShape <<SQL
+SELECT 1;
+DECLARE $age AS Int32;
+SQL
+case row-hash-nonprefix-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events (Id Uint64, Category Uint64, PRIMARY KEY (Id, Category)) PARTITION BY HASH(Category);
+SQL
+case row-hash-must-follow-primary-key-order semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Events (Id Uint64, Category Uint64, PRIMARY KEY (Id, Category)) PARTITION BY HASH(Category,Id);
+SQL
+case date32-ttl valid <<SQL
+CREATE TABLE Events (Id Uint64, LoggedAt Date32, PRIMARY KEY(Id)) WITH (TTL=Interval("P1D") ON LoggedAt);
+SQL
+case default-escaping-does-not-allow-doubled-quotes syntax-error LexicalError <<SQL
+SELECT 'foo''bar';
+SQL
+case non-ascii-identifier-needs-quotes syntax-error LexicalError <<SQL
+SELECT 1 AS 你好;
+SQL
+case quoted-non-ascii-identifier valid <<SQL
+SELECT 1 AS `你好`;
+SQL
+case ydb-string-can-carry-zero valid <<SQL
+SELECT '\x00';
+SQL
+case typed-base-integers-and-floats valid <<SQL
+SELECT 123l, 0b01u, 0xfful, 0o7ut, 456s, 1.2345f, 42f, 42e2f;
+SQL
+case signed-minimum-literal valid <<SQL
+SELECT -128t, -32768s, -9223372036854775808l;
+SQL
+case unsigned-negation-preserves-native-width valid <<SQL
+SELECT -1ut, -1us, -1u, -1ul;
+SQL
+case signed-positive-too-large semantic-error InvalidQueryShape <<SQL
+SELECT 128t;
+SQL
+case signed-negative-too-large semantic-error InvalidQueryShape <<SQL
+SELECT -129t;
+SQL
+case literal-width-cannot-ignore-binary-minus semantic-error InvalidQueryShape <<SQL
+SELECT 1 - 128t;
+SQL
+case uint8-too-large semantic-error InvalidQueryShape <<SQL
+SELECT 0x100ut;
+SQL
+case bad-suffix syntax-error LexicalError <<SQL
+SELECT 42BADF;
+SQL
+case bad-base-digits syntax-error LexicalError <<SQL
+SELECT 0b102;
+SQL
+case ydb-native-upsert valid catalog=events <<SQL
+UPSERT INTO Events(ID,Name) VALUES(1ul,"name"u);
+SQL
+case ydb-native-replace valid catalog=events <<SQL
+REPLACE INTO Events(ID,Name) VALUES(1ul,"name"u);
+SQL
+case ydb-replace-must-specify-key semantic-error InvalidQueryShape catalog=events <<SQL
+REPLACE INTO Events(Name) VALUES("name"u);
+SQL
+case ydb-upsert-must-specify-key semantic-error InvalidQueryShape catalog=events <<SQL
+UPSERT INTO Events(Name) VALUES("name"u);
 SQL

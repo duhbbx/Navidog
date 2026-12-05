@@ -85,11 +85,58 @@ std::optional<std::uint64_t> durationMicros(std::string_view text) {
   return component ? std::optional(total) : std::nullopt;
 }
 
+struct NumericLiteral {
+  std::string value;
+  std::string_view type;
+};
+
+std::optional<NumericLiteral> numericLiteral(std::string_view raw) {
+  const auto storage = asciiUpper(raw);
+  std::string_view text(storage);
+  int base = 10;
+  std::string_view allowed = "0123456789";
+  if (text.substr(0, 2) == "0X") {
+    base = 16;
+    allowed = "0123456789ABCDEF";
+  } else if (text.substr(0, 2) == "0O") {
+    base = 8;
+    allowed = "01234567";
+  } else if (text.substr(0, 2) == "0B") {
+    base = 2;
+    allowed = "01";
+  }
+  if (base != 10) text.remove_prefix(2);
+  if (base == 10 && !text.empty() && text.back() == 'F') {
+    text.remove_suffix(1);
+    if (!text.empty() && text.find_first_not_of("0123456789.E+-") == std::string_view::npos)
+      return NumericLiteral{std::string(text), "Float"};
+    return {};
+  }
+  const auto split = text.find_first_not_of(allowed);
+  const auto suffix = split == std::string_view::npos ? std::string_view{} : text.substr(split);
+  const auto digits = text.substr(0, split);
+  std::uint64_t value = 0;
+  const auto end = digits.data() + digits.size();
+  const auto parsed = std::from_chars(digits.data(), end, value, base);
+  if (parsed.ec != std::errc{} || parsed.ptr != end) return {};
+  std::string_view type;
+  if (suffix == "T") type = "Int8";
+  else if (suffix == "S") type = "Int16";
+  else if (suffix == "L") type = "Int64";
+  else if (suffix == "UT") type = "Uint8";
+  else if (suffix == "US") type = "Uint16";
+  else if (suffix == "U") type = "Uint32";
+  else if (suffix == "UL") type = "Uint64";
+  else if (suffix.empty()) {
+    type = value <= std::numeric_limits<std::int32_t>::max() ? "Int32" :
+           value <= std::numeric_limits<std::int64_t>::max() ? "Int64" : "Uint64";
+  } else return {};
+  return NumericLiteral{std::to_string(value), type};
+}
+
 bool comparableKey(const SqlType &type) {
   if (type.arrayDimensions || type.structured || type.family == TypeFamily::Floating ||
       type.family == TypeFamily::Decimal || type.family == TypeFamily::Numeric)
-    return false;
-  if (type.family == TypeFamily::Integer && type.bits && *type.bits < 32 && type.unsignedInteger == false)
     return false;
   if (!type.opaqueName.empty()) {
     const auto name = asciiUpper(type.opaqueName.front());
@@ -105,8 +152,7 @@ bool ttlType(const SqlType &type, bool explicitUnit) {
     return (type.family == TypeFamily::Integer && type.unsignedInteger == true &&
             (type.bits == 32 || type.bits == 64)) ||
            type.opaqueName == std::vector<std::string>{"DYNUMBER"};
-  return type.flavor == "DATE" || type.flavor == "DATETIME" || type.flavor == "TIMESTAMP" ||
-         ((type.family == TypeFamily::Date || type.family == TypeFamily::Timestamp) && type.flavor.empty());
+  return type.family == TypeFamily::Date || type.family == TypeFamily::Timestamp;
 }
 } // namespace
 
@@ -120,10 +166,18 @@ void YdbParser::pagination(SelectStatement &query) {
 }
 
 ExprId YdbParser::specializedValue() {
-  if (current().kind != TokenKind::String) return 0;
-  const auto token = take();
+  if (current().kind != TokenKind::String && current().kind != TokenKind::YdbNumber) return 0;
+  auto token = take();
   std::string_view typeName = "String";
-  if (current().kind == TokenKind::Word && token.range.end == current().range.begin) {
+  if (token.kind == TokenKind::YdbNumber) {
+    auto numeric = numericLiteral(token.value);
+    if (!numeric) {
+      context_.report(DiagnosticCode::LexicalError, token.range, "invalid YDB numeric literal or type suffix");
+      throw ParseFailure{};
+    }
+    typeName = numeric->type;
+    token.value = std::move(numeric->value);
+  } else if (current().kind == TokenKind::Word && token.range.end == current().range.begin) {
     const auto suffix = asciiUpper(current().value);
     if (suffix == "U") typeName = "Utf8";
     else if (suffix == "J") typeName = "Json";
@@ -136,9 +190,15 @@ ExprId YdbParser::specializedValue() {
   Expr expression;
   expression.kind = ExprKind::TypedLiteral;
   expression.range = {token.range.begin, previous().range.end};
-  expression.value = token.value;
+  expression.value = std::move(token.value);
   expression.castType = std::move(type);
   return node(std::move(expression));
+}
+
+std::optional<NativeUpsertMode> YdbParser::nativeUpsertMode() const {
+  if (at("UPSERT")) return NativeUpsertMode::YdbUpsert;
+  if (at("REPLACE")) return NativeUpsertMode::YdbReplace;
+  return {};
 }
 
 std::optional<Statement> YdbParser::dialectStatement() {
@@ -186,6 +246,16 @@ bool YdbParser::customTableOption(DdlSyntax &ddl) {
     return true;
   }
   return false;
+}
+
+void YdbParser::validateDialectStatement(const Statement &statement) {
+  if (statement.kind != StatementKind::Create || !statement.ddl ||
+      statement.ddl->object != ObjectKind::Table) return;
+  for (const auto &column : statement.ddl->definitions)
+    for (const auto &constraint : column.constraints)
+      if (constraint.kind == ConstraintKind::PrimaryKey)
+        context_.report(DiagnosticCode::ExpectedToken, constraint.origin,
+                        "YDB primary keys must be written as a table constraint");
 }
 
 bool YdbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
@@ -305,9 +375,11 @@ void validateYdbTable(Compilation &c, const ModelStatement &query, const TableDe
       creating ? std::optional<Storage>(Storage::Row) : std::nullopt;
   std::map<std::string_view, SqlType> columns;
   std::set<std::string_view> primary;
+  std::vector<std::string_view> primaryOrder;
   const auto addKey = [&](const auto &constraint) {
-    if (constraint.kind == ConstraintKind::PrimaryKey)
-      primary.insert(constraint.columns.begin(), constraint.columns.end());
+    if (constraint.kind != ConstraintKind::PrimaryKey) return;
+    primary.insert(constraint.columns.begin(), constraint.columns.end());
+    primaryOrder.insert(primaryOrder.end(), constraint.columns.begin(), constraint.columns.end());
   };
   if (creating) {
     for (const auto &column : ddl.definitions) {
@@ -328,20 +400,21 @@ void validateYdbTable(Compilation &c, const ModelStatement &query, const TableDe
   if (!layout) return;
   if (!creating && layout->storage)
     c.report(DiagnosticCode::InvalidQueryShape, *layout->settingsOrigin, "YDB STORE can only be specified during table creation");
-  if (!layout->partitions.empty() && storage == Storage::Row)
-    c.report(DiagnosticCode::InvalidQueryShape, layout->partitionOrigins.front(), "YDB PARTITION BY HASH requires column storage");
   std::set<std::string_view> seen;
+  std::vector<std::string_view> partitionOrder;
   for (std::size_t i = 0; i < layout->partitions.size(); ++i) {
     checkStop(c);
     const auto &column = layout->partitions[i];
     const auto origin = layout->partitionOrigins[i];
-    if (!seen.insert(column).second)
-      c.report(DiagnosticCode::DuplicateAlias, origin, "duplicate YDB partition column: " + column);
+    if (seen.insert(column).second) partitionOrder.push_back(column);
     if (!query.source && !columns.count(column))
       c.report(DiagnosticCode::UnknownColumn, origin, "unknown YDB partition column: " + column);
     else if (!primary.empty() && !primary.count(column))
       c.report(DiagnosticCode::InvalidQueryShape, origin, "YDB partition columns must form a subset of the primary key");
   }
+  if (!primaryOrder.empty() && !partitionOrder.empty() && storage == Storage::Row && partitionOrder != primaryOrder)
+    c.report(DiagnosticCode::InvalidQueryShape, layout->partitionOrigins.front(),
+             "YDB row table partition keys must match the primary key in order");
   if (layout->ttl) {
     const auto &ttl = *layout->ttl;
     std::optional<std::uint64_t> preceding;
@@ -362,13 +435,31 @@ void validateYdbTable(Compilation &c, const ModelStatement &query, const TableDe
         if (!tier.externalSource.empty())
           c.report(DiagnosticCode::InvalidQueryShape, tier.origin, "YDB eviction tiers require column storage");
   }
-  std::optional<std::uint64_t> minimum, maximum;
-  for (const auto &setting : layout->settings) {
-    if (setting.name == "AUTO_PARTITIONING_MIN_PARTITIONS_COUNT") minimum = setting.integer;
-    if (setting.name == "AUTO_PARTITIONING_MAX_PARTITIONS_COUNT") maximum = setting.integer;
+}
+
+void validateYdbNumericLiterals(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    std::set<ExprId> negated;
+    for (const auto &expression : query.expressions) {
+      checkStop(c);
+      if (expression.kind == ExprKind::Unary && expression.value == "-" && expression.operands.size() == 1)
+        negated.insert(expression.operands.front());
+    }
+    for (ExprId id = 1; id < query.expressions.size(); ++id) {
+      checkStop(c);
+      const auto &expression = query.expressions.at(id);
+      if (expression.kind != ExprKind::TypedLiteral) continue;
+      const auto &declared = c.model.types.get(expression.sqlType);
+      if (declared.family != TypeFamily::Integer || !declared.bits) continue;
+      const auto magnitude = integer(expression.value);
+      if (!magnitude) continue;
+      const auto precision = *declared.bits - (declared.unsignedInteger == true ? 0 : 1);
+      const bool allowMinimum = declared.unsignedInteger != true && negated.count(id);
+      if (precision < 64 && *magnitude > (std::uint64_t{1} << precision) - (allowMinimum ? 0 : 1))
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin, "YDB integer literal is outside its declared type range");
+    }
   }
-  if (minimum && maximum && *minimum > *maximum)
-    c.report(DiagnosticCode::InvalidQueryShape, *layout->settingsOrigin, "YDB minimum partition count exceeds the maximum");
 }
 
 } // namespace navidog::sql::compiler

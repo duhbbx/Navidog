@@ -109,7 +109,7 @@ std::optional<std::size_t> firebirdStringContinuation(std::string_view text, std
   return {};
 }
 
-std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view text) {
+std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view text, bool allowZero) {
   if (text.size() < 2 || text.front() != '\\') return {};
   const auto ch = text[1];
   if (ch == 'u' || ch == 'U') {
@@ -122,7 +122,7 @@ std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view 
       point = 0x10000 + ((point - 0xd800) << 10) + (second->first - 0xdc00);
       width += second->second;
     }
-    if (!point || point > 0x10ffff || (point >= 0xdc00 && point <= 0xdfff)) return {};
+    if ((!point && !allowZero) || point > 0x10ffff || (point >= 0xdc00 && point <= 0xdfff)) return {};
     return utf8Escape(point, width);
   }
   std::size_t width = 2;
@@ -147,7 +147,7 @@ std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view 
     default: break;
     }
   }
-  if (!byte) return {};
+  if (!byte && !allowZero) return {};
   return PostgresStringEscape{width, 1, {static_cast<char>(byte)}};
 }
 

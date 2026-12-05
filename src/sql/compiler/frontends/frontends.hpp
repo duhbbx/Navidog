@@ -168,7 +168,9 @@ private:
   ExprId specializedValue() override;
   void tableSettings(DdlSyntax &, SourceRange, bool reset);
   BasicYdbTtl<NamePart, QualifiedName> ttlPolicy();
+  std::optional<NativeUpsertMode> nativeUpsertMode() const override;
   std::optional<Statement> dialectStatement() override;
+  void validateDialectStatement(const Statement &) override;
 };
 class MonetDbParser final : public PostgreSQLParser {
 public:

@@ -2052,7 +2052,16 @@ class Inference {
       }
       break;
     case ExprKind::Number:
-      if (c.dialect == Dialect::Firebird) {
+      if (c.dialect == Dialect::Ydb) {
+        type = sqlServerNumericLiteral(e.value);
+        if (e.value.find('.') != std::string::npos) {
+          type = categoryType(ValueType::Decimal);
+          type.family = TypeFamily::Floating;
+          type.bits = 64;
+          type.nullability = Nullability::NotNull;
+        }
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::Firebird) {
         type = firebirdNumericLiteral(e.value, false,
             featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available);
         e.type = valueCategory(type);

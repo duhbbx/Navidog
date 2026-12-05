@@ -1110,6 +1110,7 @@ Statement Parser::insert(InsertVerb verb) {
   if (verb == InsertVerb::NativeUpsert) {
     const auto mode = *nativeUpsertMode();
     s.nativeUpsert = NativeUpsert{mode, take().range, {}};
+    if (mode == NativeUpsertMode::YdbReplace) s.replaceExisting = true;
   } else {
     expect(cockroachUpsert ? "UPSERT" : replaceExisting ? "REPLACE" : "INSERT");
   }

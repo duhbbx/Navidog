@@ -484,6 +484,8 @@ void nativeUpsertJson(std::ostream &out, const std::optional<NativeUpsert> &upse
   case NativeUpsertMode::HanaPrimaryKey: mode = "hana-primary-key"; break;
   case NativeUpsertMode::HanaPredicate: mode = "hana-predicate"; break;
   case NativeUpsertMode::Phoenix: mode = "phoenix"; break;
+  case NativeUpsertMode::YdbUpsert: mode = "ydb-upsert"; break;
+  case NativeUpsertMode::YdbReplace: mode = "ydb-replace"; break;
   }
   out << ",\"nativeUpsert\":{\"mode\":" << json(mode) << ",\"range\":";
   range(out, upsert->origin);

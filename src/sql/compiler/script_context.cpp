@@ -63,6 +63,7 @@ struct ScriptContext::Impl {
                                        std::optional<typename Map::mapped_type>>>;
   Relations relations;
   std::map<std::string, SqlType, std::less<>> ydbParameters;
+  bool ydbDeclarationsOpen = true;
   struct IoTDbMeasurement {
     ColumnDefinition column;
     std::optional<std::string> alias;
@@ -2251,11 +2252,15 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program,
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (d->dialect == Dialect::Ydb && !q.ydbDeclaration &&
+      q.kind != StatementKind::Pragma && q.kind != StatementKind::UseSchema)
+    d->ydbDeclarationsOpen = false;
   if (q.ydbDeclaration) {
     const auto &declaration = *q.ydbDeclaration;
-    if (ydbParameterType(declaration.name))
-      return Diagnostic{DiagnosticCode::DuplicateAlias, declaration.nameOrigin,
-                        "duplicate YDB parameter declaration: " + declaration.name};
+    if (!d->ydbDeclarationsOpen)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, declaration.origin,
+                        "YDB DECLARE belongs before query and DDL statements"};
+    if (ydbParameterType(declaration.name)) return {};
     auto resolved = resolveDeclaredType(declaration.type, program.sourceProfile(), TypeUse::Declaration);
     if (!resolved.error.empty())
       return Diagnostic{DiagnosticCode::InvalidQueryShape, declaration.type.origin, std::move(resolved.error)};

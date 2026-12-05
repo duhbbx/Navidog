@@ -19,7 +19,7 @@ struct PostgresStringEscape {
   std::size_t encodedWidth = 0, decodedWidth = 0;
   std::array<char, 4> bytes{};
 };
-std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view);
+std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view, bool allowZero = false);
 
 class SqlLiteralMap {
 public:

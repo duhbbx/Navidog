@@ -340,7 +340,8 @@ enum class TokenKind {
   Duration,
   AccessDateTime,
   IoTDbTreeDateTime,
-  CqlUuid
+  CqlUuid,
+  YdbNumber
 };
 struct Token {
   TokenKind kind;
@@ -2073,7 +2074,7 @@ template<class Name> struct ConflictTarget {
   Name operatorClass;
   std::vector<Option> operatorClassOptions;
 };
-enum class NativeUpsertMode { Hana, HanaPrimaryKey, HanaPredicate, Phoenix };
+enum class NativeUpsertMode { Hana, HanaPrimaryKey, HanaPredicate, Phoenix, YdbUpsert, YdbReplace };
 struct NativeUpsert {
   NativeUpsertMode mode;
   SourceRange origin;

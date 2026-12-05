@@ -540,7 +540,17 @@ public:
           continue;
         }
       }
-      if (digit(s[i]) || (s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]) && !mysqlBinaryName(i + 1))) {
+      if (ydb && s[i] == '0' && i + 1 < s.size() &&
+          std::string_view("bBoOxX").find(s[i + 1]) != std::string_view::npos) {
+        i += 2;
+        while (i < s.size() && (alpha(s[i]) || digit(s[i]))) {
+          if ((i & 4095u) == 0) checkStop(c);
+          ++i;
+        }
+        emit(TokenKind::YdbNumber, start);
+        continue;
+      }
+      if (digit(s[i]) || (!ydb && s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]) && !mysqlBinaryName(i + 1))) {
         while (i < s.size() && digit(s[i]))
           ++i;
         // Oracle treats a storage suffix as a following word. In expression
@@ -569,6 +579,14 @@ public:
           }
         }
         if (i < s.size() && alpha(s[i])) {
+          if (ydb) {
+            while (i < s.size() && (alpha(s[i]) || digit(s[i]))) {
+              if ((i & 4095u) == 0) checkStop(c);
+              ++i;
+            }
+            emit(TokenKind::YdbNumber, start);
+            continue;
+          }
           if ((c.dialect == Dialect::QuestDb || c.dialect == Dialect::Tdengine ||
                c.options.extension == SqlExtension::KwDb) && s.substr(start, i - start)
                                                   .find_first_not_of("0123456789") == std::string_view::npos) {
@@ -597,9 +615,15 @@ public:
         else emit(TokenKind::Word,start);
         continue;
       }
+      if (ydb && static_cast<unsigned char>(s[i]) >= 128) {
+        i += utf8CharacterBytes(std::string_view(s).substr(i), false);
+        error(start, "YDB names with non-ASCII characters must be quoted");
+        continue;
+      }
       if (alpha(s[i]) || (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
         ++i;
-        while (i < s.size() && word(s[i]))
+        while (i < s.size() && word(s[i]) && (!ydb || ((alpha(s[i]) || digit(s[i])) &&
+                                                       static_cast<unsigned char>(s[i]) < 128)))
           ++i;
         emit(TokenKind::Word, start);
         continue;
@@ -934,6 +958,11 @@ private:
       char ch = s[i++];
       if (ch == close) {
         if (i < s.size() && s[i] == close && !(sqlite && close == ']')) {
+          if (ydb && !c.options.ydbAnsiLexer) {
+            ++i;
+            error(start, "YDB C++ strings and identifiers use backslash to escape a quote");
+            return;
+          }
           value += close;
           ++i;
           continue;
@@ -984,7 +1013,8 @@ private:
         if (i == s.size())
           break;
         if (postgresString || monetDbString || ydb) {
-          const auto escape = decodePostgresStringEscape(std::string_view(s).substr(i - 1));
+          const auto escape = decodePostgresStringEscape(std::string_view(s).substr(i - 1),
+                                                         ydb && kind == TokenKind::String);
           if (!escape) {
             error(start, ydb ? "invalid Unicode or zero-byte escape in YDB token"
                              : monetDbString ? "invalid Unicode or zero-byte escape in MonetDB string"
