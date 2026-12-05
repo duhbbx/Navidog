@@ -1,14 +1,12 @@
 # Navidog
 
-[0.57.17 视图管理](docs/release-0.57.17.md) · [视图使用说明](docs/view-objects.md)
-
 <img src="resources/branding/navidog.png" alt="Navidog 应用图标" width="112" height="112">
 
 [English](README.md) · [路线图](ROADMAP.md#中文路线图) · [构建指南](BUILDING.md) · [Apache 2.0 许可证](LICENSE)
 
 Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以在一个桌面应用里管理数据库连接、编写和执行 SQL、查看执行计划，以及设计关系数据库结构。
 
-[0.57.16 程序包并排编辑](docs/release-0.57.16.md) · [0.57.15 IvorySQL 与 MogDB 程序包](docs/release-0.57.15.md)
+[0.57.18 触发器与包内例程](docs/release-0.57.18.md) · [0.57.17 视图管理](docs/release-0.57.17.md) · [0.57.16 程序包并排编辑](docs/release-0.57.16.md) · [0.57.15 IvorySQL 与 MogDB 程序包](docs/release-0.57.15.md)
 
 [0.57.14 程序包、包头与包体](docs/release-0.57.14.md) · [程序包功能说明](docs/package-objects.md)
 

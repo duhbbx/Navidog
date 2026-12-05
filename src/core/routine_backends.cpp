@@ -1,4 +1,5 @@
 #include "navidog/vendor_routines.hpp"
+#include "navidog/package_members.hpp"
 #include "navidog/iris_sources.hpp"
 #include "navidog/redshift_routines.hpp"
 #include "navidog/expression_routines.hpp"
@@ -146,18 +147,20 @@ QString firebirdType(const QVector<QVariant>& row) {
 QString firebirdParameterSql(const CatalogNode& n) {
     const bool procedure=n.kind=="procedure";
     const QString object=procedure?"PROCEDURE":"FUNCTION",member=procedure?"PARAMETER":"ARGUMENT";
-    return "SELECT TRIM(r.RDB$"+member+"_NAME),"+
+    const auto package=n.tableProperties.value("packageName").toString();
+    const auto scope=package.isEmpty()?QString(" IS NULL"):"="+lit(package);
+    return "SELECT TRIM(TRAILING FROM r.RDB$"+member+"_NAME),"+
         (procedure?QString("r.RDB$PARAMETER_TYPE"):"CASE WHEN r.RDB$ARGUMENT_POSITION=p.RDB$RETURN_ARGUMENT THEN 1 ELSE 0 END")+
         ",TRIM(r.RDB$FIELD_SOURCE),r.RDB$"+member+"_MECHANISM,TRIM(r.RDB$RELATION_NAME),TRIM(r.RDB$FIELD_NAME),"
         "r.RDB$NULL_FLAG,r.RDB$DEFAULT_SOURCE,f.RDB$FIELD_TYPE,f.RDB$FIELD_SUB_TYPE,f.RDB$FIELD_PRECISION,"
         "f.RDB$FIELD_SCALE,f.RDB$CHARACTER_LENGTH,f.RDB$FIELD_LENGTH,TRIM(cs.RDB$CHARACTER_SET_NAME),"
         "TRIM(co.RDB$COLLATION_NAME),f.RDB$DIMENSIONS FROM RDB$"+(procedure?"PROCEDURE_PARAMETERS":"FUNCTION_ARGUMENTS")+
-        " r JOIN RDB$"+object+"S p ON p.RDB$"+object+"_NAME=r.RDB$"+object+"_NAME AND p.RDB$PACKAGE_NAME IS NULL "
+        " r JOIN RDB$"+object+"S p ON p.RDB$"+object+"_NAME=r.RDB$"+object+"_NAME AND p.RDB$PACKAGE_NAME"+scope+" "
         "JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME=r.RDB$FIELD_SOURCE "
         "LEFT JOIN RDB$CHARACTER_SETS cs ON cs.RDB$CHARACTER_SET_ID=f.RDB$CHARACTER_SET_ID "
         "LEFT JOIN RDB$COLLATIONS co ON co.RDB$CHARACTER_SET_ID=f.RDB$CHARACTER_SET_ID AND "
         "co.RDB$COLLATION_ID=COALESCE(r.RDB$COLLATION_ID,f.RDB$COLLATION_ID) "
-        "WHERE r.RDB$PACKAGE_NAME IS NULL AND r.RDB$"+object+"_NAME="+lit(n.object)+
+        "WHERE r.RDB$PACKAGE_NAME"+scope+" AND r.RDB$"+object+"_NAME="+lit(n.object)+
         " ORDER BY 2,r.RDB$"+member+(procedure?"_NUMBER":"_POSITION");
 }
 QSet<QString> db2Identities(Database& db,const CatalogNode& n,const Cancellation& c) {
@@ -165,6 +168,16 @@ QSet<QString> db2Identities(Database& db,const CatalogNode& n,const Cancellation
     QSet<QString> result;for(const auto& row:r.rows)result.insert(row.value(0).toString());return result;
 }
 } // namespace
+
+QVector<CatalogNode> readFirebirdPackageParameters(Database& db,const CatalogNode& n,const Cancellation& c) {
+    const auto package=n.tableProperties.value("packageName").toString();if(package.isEmpty())fail("缺少所属包名称");
+    const QString kind=n.kind=="procedure"?"PROCEDURE":"FUNCTION";
+    const auto identity=run(db,"SELECT RDB$"+kind+"_NAME FROM RDB$"+kind+"S WHERE RDB$PACKAGE_NAME="+lit(package)+" AND RDB$"+kind+"_NAME="+lit(n.object)+" AND COALESCE(RDB$PRIVATE_FLAG,0)=0",c,2);
+    if(identity.rows.size()!=1)fail("包成员已不存在或身份已变化");
+    SourceDefinition d;d.node=n;const auto args=run(db,firebirdParameterSql(n),c);
+    for(const auto& row:args.rows){const bool output=row.value(1).toInt()!=0;parameter(d,n.kind=="function" && output?QString("RETURN"):row.value(0).toString(),output?(n.kind=="function"?"RETURN":"OUT"):"IN",firebirdType(row));}
+    return d.parameters;
+}
 
 QString preserveDb2SpecificName(const QString& input,const CatalogNode& before) {
     if(before.key.isEmpty())fail("缺少原例程的 SPECIFIC NAME，请重新读取");

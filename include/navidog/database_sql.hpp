@@ -29,7 +29,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
         kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 ||
         kind == DatabaseKind::H2Legacy || kind == DatabaseKind::Redshift || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;
-    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb || kind == DatabaseKind::YashanDb || kind == DatabaseKind::SunDb || kind == DatabaseKind::GBase8s || kind == DatabaseKind::Oscar)
+    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar || kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb || kind == DatabaseKind::YashanDb || kind == DatabaseKind::SunDb || kind == DatabaseKind::GBase8s || kind == DatabaseKind::Oscar)
         return sql::Dialect::Oracle;
     if (kind == DatabaseKind::SQLServer)
         return sql::Dialect::SQLServer;

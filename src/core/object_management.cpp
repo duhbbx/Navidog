@@ -1,3 +1,4 @@
+#include "navidog/package_members.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/vendor_routines.hpp"
 #include "navidog/iris_sources.hpp"
@@ -70,9 +71,9 @@ void addRow(CatalogObjectDetails& details, const QueryResult& rows) {
 
 QString oraclePredicate(const ConnectionProfile& profile, const CatalogNode& node, const QString& nameField,
                         const QString& typeField) {
-    const auto name = tableChild(node.kind) ? node.name : node.object;
+    const auto name = isPackageMember(node)?node.tableProperties.value("packageName").toString():tableChild(node.kind) ? node.name : node.object;
     return QString(profile.driver==K::Db2 && isPackageObject(node.kind) ? " object_schema=" : profile.driver==K::SunDb && isPackageObject(node.kind) ? " schema_name=" : " owner=") + literal(node.schema, profile.driver) + " AND " + nameField + "=" +
-           literal(name, profile.driver) + " AND " + typeField + "=" + literal(keyword(node.kind), profile.driver);
+           literal(name, profile.driver) + " AND " + typeField + "=" + literal(isPackageMember(node)?QString("PACKAGE BODY"):keyword(node.kind), profile.driver);
 }
 QString compileMessages(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                         const Cancellation& cancel) {
@@ -87,6 +88,7 @@ QString compileMessages(Database& db, const ConnectionProfile& profile, const Ca
 
 void verifyRoutineIdentity(Database& db, const ConnectionProfile& original, const CatalogNode& node,
                            const Cancellation& cancel) {
+    if(isPackageMember(node)){readPackageMember(db,original,node,cancel);return;}
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);
     if(original.driver==K::Iris && routine(node.kind) && node.key.contains("||")) {
         const auto row=read(db,"SELECT CLASSNAME,METHOD_OR_QUERY_NAME FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA="+
@@ -312,6 +314,8 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
+    if(driver==K::Oscar && kind=="trigger")return false;
+    if((driver==K::SunDb || driver==K::Oscar) && routine(kind))return true;
     if(isPackageObject(kind))return supportsPackageCompile(driver);
     if(driver==K::Iris && (routine(kind) || kind=="trigger"))return true;
     if(driver==K::SapHana && kind=="procedure")return true;
@@ -367,9 +371,10 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
     if (change == Change::Rename) {if(!supportsObjectRename(original.driver,node.kind))fail("此对象不支持重命名");return renameSql(profile,node,newName);}
     if (change == Change::Compile) {
+        if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
         if(original.driver==K::Iris)fail("IRIS 类编译通过官方源码接口执行，没有对应的 ALTER COMPILE SQL");
-        if(original.driver==K::SapHana)return vendorRoutineCompileSql(original,node);
+        if(routine(node.kind) && (original.driver==K::SapHana || original.driver==K::SunDb || original.driver==K::Oscar))return vendorRoutineCompileSql(original,node);
         if(routine(node.kind) && usesGaussRoutines(original.driver))
             return "ALTER "+node.kind.toUpper()+" "+tableQualifiedName(profile,node)+" COMPILE";
         if (!supportsObjectCompile(kind, node.kind) || node.schema.isEmpty()) fail("此对象不支持独立编译");
@@ -441,6 +446,11 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             add(props,"SQL 模式",d.sqlMode);
             return details;
         }
+        if(isPackageMember(node)){
+            const auto d=readPackageMember(db,original,node,cancel);details.sql=d.sql;add(props,"所属包",node.tableProperties.value("packageName").toString());
+            for(const auto& arg:d.parameters)add(props,arg.name,arg.detail);
+            details.warning="当前定义和编译操作作用于完整包体；成员增删通过完整包规范和包体完成。";return details;
+        }
         if(profile.driver==K::SQLite && node.kind=="builtin") {
             const auto values=node.tableProperties;
             if(!values.contains("argumentCount") || !values.contains("functionType") || !values.contains("encoding") || !values.contains("builtin"))fail("请刷新函数目录后查看具体签名");
@@ -499,6 +509,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             for(auto it=labels.cbegin();it!=labels.cend();++it)add(props,it.value(),d.creationContext[it.key()].toString());
             if(supportsTriggerState(profile.driver))add(props,"启用",d.creationContext["enabled"].toBool()?"是":"否");
             if(usesOracleTriggers(profile.driver))details.warning=compileMessages(db,profile,node,cancel);
+            if(d.creationContext["readOnlyDefinition"].toBool())details.warning=d.creationContext["readOnlyReason"].toString();
+            details.incompleteDefinition=d.creationContext.contains("whenInternal");
             return details;
         }
         if (supportsObjectCompile(profile.driver, node.kind)) {
@@ -632,7 +644,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if(d.creationContext["status"].toString().compare("TRUE",Qt::CaseInsensitive)!=0)result.error="服务器编译后例程仍处于无效状态";
             return result;
         }
-        if(change==Change::Compile && usesGaussRoutines(profile.driver))return result;
+        if(change==Change::Compile && (usesGaussRoutines(profile.driver) || profile.driver==K::SunDb))return result;
         if (change == Change::Compile) {
             // Oscar's explicit COMPILE reports member errors through JDBC;
             // ALL_OBJECTS has no independent PACKAGE BODY status row.
@@ -749,6 +761,7 @@ void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<Catalo
                                      : previewSql(profile,node);
         } else {
             const auto details = readCatalogObjectDetails(*db,profile,node,task.cancel);
+            if(details.incompleteDefinition)fail(node.name+" · "+details.warning);
             if (details.sql.isEmpty()) fail(node.name + " · " +
                 (details.warning.isEmpty() ? QString("无法读取 SQL 定义") : details.warning));
             sql = details.sql.trimmed();

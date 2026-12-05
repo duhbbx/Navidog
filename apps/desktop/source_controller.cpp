@@ -101,7 +101,7 @@ SourcePane *MainWindow::findSourceEditor(const QString &id, const navidog::Catal
             if (pane->profileId == id && (pane->baseline.exists || includeDraft) &&
                 pane->node.kind == node.kind && pane->node.database == node.database &&
                 pane->node.schema == node.schema && pane->node.object == node.object &&
-                (navidog::isPackageObject(node.kind) || pane->node.key == node.key))
+                (navidog::isPackageObject(node.kind) || pane->node.key == node.key) && pane->node.tableProperties.value("packageName")==node.tableProperties.value("packageName"))
                 return pane;
     return nullptr;
 }
@@ -150,6 +150,7 @@ void MainWindow::restoreSourceTab(const navidog::ConnectionProfile &profile, con
         node.schema = value["schema"].toString();
         node.key = value["key"].toString();
         node.detail = value["detail"].toString();
+        node.tableProperties=value["tableProperties"].toObject().toVariantMap();
         auto *pane = createSourcePane(profile, node, part["exists"].toBool(), asTab);
         pane->restoreState(part);
         return pane;
@@ -319,7 +320,7 @@ void MainWindow::saveSource(SourcePane* pane) {
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     if(pane->baseline.exists && node.kind=="trigger" &&
-       (pane->profile.driver==navidog::DatabaseKind::H2 || pane->profile.driver==navidog::DatabaseKind::Db2) &&
+       (pane->profile.driver==navidog::DatabaseKind::H2 || pane->profile.driver==navidog::DatabaseKind::H2Legacy || pane->profile.driver==navidog::DatabaseKind::Db2) &&
        navidog::ui::MessageDialog::question(this,"修改触发器",navidog::triggerDesignHint(pane->profile.driver)+"\n继续保存？",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
     if (!guarded) return;
     const auto target = databaseToolProfile(pane->profileId, node);

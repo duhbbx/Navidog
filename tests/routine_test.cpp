@@ -1,3 +1,4 @@
+#include "navidog/package_design.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/vendor_routines.hpp"
 #include "navidog/redshift_routines.hpp"
@@ -51,7 +52,7 @@ ConnectionProfile disposableProfile() {
     p.host="127.0.0.1";p.port=qEnvironmentVariableIntValue("NAVIDOG_ROUTINE_PORT");
     p.database=qEnvironmentVariable("NAVIDOG_ROUTINE_DATABASE");
     p.user=qEnvironmentVariable("NAVIDOG_ROUTINE_USER");p.password=qEnvironmentVariable("NAVIDOG_ROUTINE_PASSWORD");
-    p.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_ROUTINE_JAR");
+    p.jdbcDriverJar=qEnvironmentVariable("NAVIDOG_ROUTINE_JAR");p.jdbcDriverClass=qEnvironmentVariable("NAVIDOG_ROUTINE_CLASS");p.jdbcConnectionUrl=qEnvironmentVariable("NAVIDOG_ROUTINE_URL");
     if(p.driver==DatabaseKind::Spanner)p.credentialSource=CredentialSource::Passwordless;
     p.tls=p.driver==DatabaseKind::MySQL || p.driver==DatabaseKind::GreatSql;p.advanced.connectTimeout=5;
     return p;
@@ -59,14 +60,14 @@ ConnectionProfile disposableProfile() {
 QString namespaceFor(const ConnectionProfile& p) {
     const auto k=routineSqlKind(p.driver);
     if(k==DatabaseKind::MySQL || isMySqlFamily(k))return {};
-    if(k==DatabaseKind::Oracle || k==DatabaseKind::OceanBaseOracle)return p.user.toUpper();
+    if(k==DatabaseKind::Oracle || k==DatabaseKind::OceanBaseOracle || k==DatabaseKind::Oscar)return p.user.toUpper();
     if(k==DatabaseKind::Firebird || k==DatabaseKind::ClickHouse)return {};
     if(k==DatabaseKind::Iris)return "SQLUser";
     return "owned_routines";
 }
 QString ownedName(const ConnectionProfile& p,QString name) {
     const auto k=routineSqlKind(p.driver);
-    return usesOracleSql(k) || k==DatabaseKind::Firebird || k==DatabaseKind::Db2 ? name.toUpper():name;
+    return usesOracleSql(k) || k==DatabaseKind::Oscar || k==DatabaseKind::Firebird || k==DatabaseKind::Db2 ? name.toUpper():name;
 }
 QString target(const ConnectionProfile& p,QString schema,QString name) {
     const auto k=routineSqlKind(p.driver);
@@ -79,6 +80,83 @@ QString target(const ConnectionProfile& p,QString schema,QString name) {
 class RoutineTest final:public QObject {
     Q_OBJECT
 private slots:
+    void hanaTriggersExposeCompleteSourceAndScopedStateChanges() {
+        auto p=profile(DatabaseKind::SapHana);auto n=node("trigger");n.schema="OWNED";n.name=n.object="OWNED_TRIGGER";n.key="OWNED_TABLE";
+        QVERIFY(supportsSourceDesign(p.driver,"trigger"));QVERIFY(supportsTriggerState(p.driver));
+        const auto ddl=QString("CREATE TRIGGER \"OWNED\".\"OWNED_TRIGGER\" BEFORE INSERT ON \"DATA\".\"OWNED_TABLE\" REFERENCING NEW ROW nr FOR EACH ROW BEGIN DECLARE x INTEGER; x := :nr.n; END");
+        MetadataDatabase db;db.replies<<rows({{ddl,"DATA","OWNED_TABLE","42","TRUE","FALSE"}});
+        const auto definition=readSourceDefinition(db,p,n,cancellation());QCOMPARE(definition.sql,ddl);
+        QVERIFY_EXCEPTION_THROWN(sourceCallSql(p,definition),std::runtime_error);
+        QCOMPARE(definition.node.tableProperties.value("triggerOid").toString(),QString("42"));QVERIFY(!definition.creationContext.value("enabled").toBool());
+        QCOMPARE(triggerStateSql(p,definition,false),QString("ALTER TABLE \"DATA\".\"OWNED_TABLE\" DISABLE TRIGGER \"OWNED_TRIGGER\""));
+        QCOMPARE(triggerStateSql(p,definition,true),QString("ALTER TABLE \"DATA\".\"OWNED_TABLE\" ENABLE TRIGGER \"OWNED_TRIGGER\""));
+        QVERIFY(rewriteSourceTarget(ddl,p,n).contains(":nr.n"));
+        QVERIFY_EXCEPTION_THROWN(rewriteSourceTarget(ddl+"; DROP TABLE unrelated;",p,n),std::runtime_error);
+        db.replies<<rows({{ddl,"DATA","OWNED_TABLE","43","TRUE","TRUE"}});
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,definition.node,cancellation()),std::runtime_error);
+        auto folder=n;folder.kind="triggers";folder.object.clear();db.replies<<rows({{"OWNED_TRIGGER","OWNED_TABLE","OWNED","D"}});
+        const auto list=loadCatalog(db,p,folder,cancellation());QVERIFY2(list.error.isEmpty(),qPrintable(list.error));QCOMPARE(list.nodes.size(),1);
+        QCOMPARE(list.nodes[0].schema,QString("OWNED"));QCOMPARE(list.nodes[0].key,QString("OWNED_TABLE"));QVERIFY(list.nodes[0].detail.contains("已禁用"));
+        QVERIFY(nodeActions("trigger",true,p.driver).contains(NodeAction::EnableTrigger));QVERIFY(!supportsObjectCompile(p.driver,"trigger"));
+    }
+    void domesticRoutinesReadNativeSourcesAndPreserveOverloadIdentity() {
+        for(const auto k:{DatabaseKind::SunDb,DatabaseKind::Oscar,DatabaseKind::Inceptor,DatabaseKind::ArgoDb}) {
+            auto p=profile(k);auto n=node();n.name=n.object=k==DatabaseKind::SunDb || k==DatabaseKind::Oscar?"OWNED_FUNCTION":"owned_function";
+            const auto ddl=sourceTemplate(p,n);QVERIFY(supportsSourceDesign(k,"function"));QVERIFY(supportsSourceDesign(k,"procedure"));
+            MetadataDatabase db;const auto raw=k==DatabaseKind::SunDb?ddl.mid(7):ddl;
+            db.replies<< (k==DatabaseKind::Oscar?rows({{n.object,1,raw,42}}):rows({{raw}}));
+            const auto definition=readSourceDefinition(db,p,n,cancellation());QCOMPARE(definition.parameters.size(),2);
+            const auto call=sourceCallSql(p,definition);QVERIFY2(call.contains("CAST(NULL AS INTEGER)"),qPrintable(call));
+            const auto edit=vendorRoutineChangeSql(p,definition,definition.node,definition.sql,false);QVERIFY(edit.startsWith("CREATE OR REPLACE"));
+            QVERIFY_EXCEPTION_THROWN(vendorRoutineChangeSql(p,definition,definition.node,definition.sql+"\nDROP TABLE unrelated;",false),std::runtime_error);
+            auto folder=n;folder.kind="functions";db.replies<<(k==DatabaseKind::Oscar?rows({{n.object,42,5,0,"INTEGER",QVariant{},QVariant{},QVariant{}},{n.object,42,1,1,"INTEGER",QVariant{},QVariant{},QVariant{}}}):rows({{raw}}));
+            const auto catalog=loadCatalog(db,p,folder,cancellation());QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));QCOMPARE(catalog.nodes.size(),1);
+            if(k==DatabaseKind::Oscar)QVERIFY(db.queries[0].contains("s.oid=p.oid"));
+            if(k==DatabaseKind::SunDb){QVERIFY(db.queries[0].contains("INFORMATION_SCHEMA.ROUTINES"));QCOMPARE(catalogObjectChangeSql(p,n,CatalogObjectChange::Compile),QString("ALTER FUNCTION \"owned\".\"OWNED_FUNCTION\" COMPILE"));}
+            if(k==DatabaseKind::Inceptor || k==DatabaseKind::ArgoDb){QVERIFY(db.queries[0].contains("system.functions_v"));QCOMPARE(catalog.nodes[0].key,QString("(INTEGER)"));
+                auto mismatch=definition.node;mismatch.key="(VARCHAR(12))";db.replies<<rows({{ddl}});QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,mismatch,cancellation()),std::runtime_error);
+                auto changed=definition.sql;changed.replace("p_value IN INTEGER","p_value IN BIGINT");QVERIFY_EXCEPTION_THROWN(vendorRoutineChangeSql(p,definition,definition.node,changed,false),std::runtime_error);
+            }
+            QVERIFY(nodeActions("functions",true,k).contains(NodeAction::NewSource));
+        }
+    }
+    void oscarBodySourceUsesNativeParametersDefaultsAndAuthority() {
+        auto p=profile(DatabaseKind::Oscar);auto n=node();n.schema="SYSDBA";n.object=n.name="OWNED_FUNCTION";
+        MetadataDatabase db;db.replies<<rows({{n.object,1," BEGIN RETURN P_VALUE; END;",42}})
+            <<rows({{42,1,true,"v",false,false,0,1,1,"VALID"}})
+            <<rows({{"retval",5,0,"integer",QVariant{},true,QVariant{},QVariant{},QVariant{}},{"P_VALUE",1,1,"integer","7",true,QVariant{},QVariant{},QVariant{}}});
+        const auto d=readSourceDefinition(db,p,n,cancellation());QVERIFY(d.sql.contains("\"P_VALUE\" IN integer DEFAULT CAST('7' AS integer)"));QVERIFY(d.sql.contains("AUTHID DEFINER"));
+        QCOMPARE(d.creationContext["oscarOid"].toString(),QString("42"));QCOMPARE(d.parameters.size(),2);
+        QCOMPARE(sourceDropSql(p,d.node),QString("DROP FUNCTION \"SYSDBA\".\"OWNED_FUNCTION\"(integer)"));
+        auto changed=d.sql;changed.replace(" IN integer"," IN bigint");QVERIFY_EXCEPTION_THROWN(vendorRoutineChangeSql(p,d,d.node,changed,false),std::runtime_error);
+        changed=d.sql;changed.replace(" IN integer"," OUT integer");QVERIFY_EXCEPTION_THROWN(vendorRoutineChangeSql(p,d,d.node,changed,false),std::runtime_error);
+        QVERIFY(db.queries[1].contains("sys_proc"));QVERIFY(db.queries[2].contains("sys_proc_params"));
+        QVERIFY(supportsObjectCompile(p.driver,"function"));QVERIFY(!supportsObjectCompile(p.driver,"trigger"));
+    }
+    void oscarOverloadsKeepNativeIdentityAndSignature() {
+        auto p=profile(DatabaseKind::Oscar);auto n=node();n.schema="OWNED";n.object=n.name="OWNED_FUNCTION";n.key="(INTEGER)";
+        MetadataDatabase db;db.replies<<rows({{n.object,1,"BEGIN RETURN P_VALUE; END;",42},{n.object,1,"BEGIN RETURN P_VALUE+LENGTH(P_TEXT); END;",43}})
+            <<rows({{42,1,true,"v",false,false,0,1,1}})<<rows({{"retval",5,0,"integer",QVariant{},true,QVariant{},QVariant{},QVariant{}},{"P_VALUE",1,1,"integer",QVariant{},true,QVariant{},QVariant{},QVariant{}}})
+            <<rows({{43,1,true,"v",false,false,0,2,1}})<<rows({{"retval",5,0,"integer",QVariant{},true,QVariant{},QVariant{},QVariant{}},{"P_VALUE",1,1,"integer",QVariant{},true,QVariant{},QVariant{},QVariant{}},{"P_TEXT",1,2,"character varying(20)",QVariant{},true,QVariant{},QVariant{},QVariant{}}});
+        const auto replies=db.replies;const auto d=readSourceDefinition(db,p,n,cancellation());QCOMPARE(d.creationContext["oscarOid"].toString(),QString("42"));QCOMPARE(d.node.key,QString("(integer)"));
+        QCOMPARE(d.node.tableProperties.value("routineOverloads").toInt(),2);QVERIFY(!d.sql.contains("P_TEXT"));
+        QVERIFY(!nodeActions(d.node,true,p.driver).contains(NodeAction::CompileObject));
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(p,d.node,CatalogObjectChange::Compile),std::runtime_error);
+        db.replies=replies;n.key="(INTEGER,VARCHAR(20))";const auto other=readSourceDefinition(db,p,n,cancellation());QCOMPARE(other.creationContext["oscarOid"].toString(),QString("43"));QVERIFY(other.sql.contains("P_TEXT"));
+        QVERIFY(db.queries[0].contains("ns.nspname='OWNED'"));QVERIFY(db.queries[0].contains("s.oid=p.oid"));
+    }
+    void oscarTriggersRebuildFullSourceWithoutMetadataGetDdl() {
+        auto p=profile(DatabaseKind::Oscar);auto n=node("trigger");n.schema="OWNED";n.object=n.name="OWNED_TRIGGER";
+        MetadataDatabase db;db.replies<<rows({{"\"OWNED\".\"OWNED_TRIGGER\" BEFORE INSERT ON \"DATA\".\"OWNED_TABLE\" FOR EACH ROW","BEGIN :NEW.N := :NEW.N+1; END;","DATA","OWNED_TABLE","DISABLED","BEFORE EACH ROW","INSERT","REFERENCING NEW AS NEW OLD AS OLD","NEW.N IS NOT NULL"}});
+        const auto d=readSourceDefinition(db,p,n,cancellation());QVERIFY(d.sql.contains("WHEN (NEW.N IS NOT NULL)"));QVERIFY(d.sql.contains("REFERENCING NEW AS NEW OLD AS OLD\nFOR EACH ROW"));QVERIFY(d.sql.contains(":NEW.N+1"));QCOMPARE(d.node.key,QString("OWNED_TABLE"));QVERIFY(!d.creationContext["enabled"].toBool());
+        QVERIFY(!db.queries[0].contains("DBMS_METADATA"));QVERIFY(supportsSourceDesign(p.driver,"trigger"));QVERIFY(nodeActions("trigger",true,p.driver).contains(NodeAction::EnableTrigger));
+    }
+    void oscarOpaqueTriggerConditionsCannotOverwriteServerDefinition() {
+        auto p=profile(DatabaseKind::Oscar);auto n=node("trigger");n.schema="OWNED";n.object=n.name="OWNED_TRIGGER";MetadataDatabase db;
+        db.replies<<rows({{"OWNED_TRIGGER BEFORE INSERT ON OWNED_TABLE FOR EACH ROW","BEGIN NULL; END;","OWNED","OWNED_TABLE","ENABLED","BEFORE EACH ROW","INSERT","REFERENCING NEW AS NEW OLD AS OLD","{ EXPR :typeOid 16 }"}});
+        const auto d=readSourceDefinition(db,p,n,cancellation());QVERIFY(d.creationContext["readOnlyDefinition"].toBool());QVERIFY(!d.sql.startsWith("CREATE"));QVERIFY(d.sql.contains("BEGIN NULL; END;"));
+        const auto rejected=applySourceChanges(p,d,d.node,"CREATE TRIGGER incomplete",false,cancellation());QVERIFY(!rejected.applied);QVERIFY(!rejected.partial);QVERIFY(rejected.error.contains("WHEN"));
+    }
     void everyManagedRoutineAndTriggerHasMatchingNavigationActions() {
         for(int value=int(DatabaseKind::SQLite);value<=int(DatabaseKind::Doltgres);++value) {
             const auto k=static_cast<DatabaseKind>(value);
@@ -402,6 +480,23 @@ private slots:
             const auto called=db->execute("SELECT PUBLIC.OWNED_OVERLOAD(5),PUBLIC.OWNED_OVERLOAD(15,16)",{},token);
             QVERIFY2(called.error.isEmpty(),qPrintable(called.error));QCOMPARE(called.rows[0][0].toString(),QString("5"));QCOMPARE(called.rows[0][1].toString(),QString("f"));
             QVERIFY(changeCatalogObject(p,alias,CatalogObjectChange::Drop,token).applied);
+            QVERIFY2(supportsSourceDesign(p.driver,"trigger"),"Both H2 transports must expose trigger design");
+            auto table=db->execute("CREATE TABLE PUBLIC.OWNED_TRIGGER_TARGET(N INT)",{},token);QVERIFY2(table.error.isEmpty(),qPrintable(table.error));
+            auto trigger=n;trigger.kind="trigger";trigger.object=trigger.name="OWNED_TRIGGER";trigger.key="OWNED_TRIGGER_TARGET";
+            auto triggerSql=sourceTemplate(p,trigger);triggerSql.replace("throws java.sql.SQLException {","throws java.sql.SQLException { newRow[0]=((Number)newRow[0]).intValue()+1;");
+            auto saved=applySourceChanges(p,{},trigger,triggerSql,false,token);QVERIFY2(saved.applied,qPrintable(saved.error));QVERIFY2(saved.refreshError.isEmpty(),qPrintable(saved.refreshError));
+            auto insert=db->execute("INSERT INTO PUBLIC.OWNED_TRIGGER_TARGET VALUES(5)",{},token);QVERIFY2(insert.error.isEmpty(),qPrintable(insert.error));
+            QCOMPARE(db->execute("SELECT N FROM PUBLIC.OWNED_TRIGGER_TARGET",{},token).rows[0][0].toInt(),6);
+            auto triggerFolder=trigger;triggerFolder.kind="triggers";triggerFolder.object.clear();triggerFolder.key.clear();
+            const auto triggerList=loadCatalog(*db,p,triggerFolder,token);QVERIFY2(triggerList.error.isEmpty(),qPrintable(triggerList.error));QCOMPARE(triggerList.nodes.size(),1);
+            auto triggerEdit=saved.definition.sql;triggerEdit.replace("intValue()+1","intValue()+2");
+            saved=applySourceChanges(p,saved.definition,trigger,triggerEdit,false,token);QVERIFY2(saved.applied,qPrintable(saved.error));
+            auto broken=saved.definition.sql;broken.replace("intValue()+2","missingOwnedMethod()");
+            const auto rejected=applySourceChanges(p,saved.definition,trigger,broken,false,token);QVERIFY(!rejected.applied);QVERIFY2(rejected.restored,qPrintable(rejected.error+rejected.warning));
+            QCOMPARE(readSourceDefinition(*db,p,trigger,token).sql,saved.definition.sql);
+            QVERIFY(changeCatalogObject(p,trigger,CatalogObjectChange::Drop,token).applied);
+            QCOMPARE(loadCatalog(*db,p,triggerFolder,token).nodes.size(),0);
+
         } catch(const std::exception& e){QFAIL(e.what());}
 #endif
     }
@@ -464,6 +559,93 @@ private slots:
             const auto r=db->execute(query,{},cancellation());QVERIFY2(r.error.isEmpty(),qPrintable(r.error));
         }catch(const std::exception& e){QFAIL(e.what());}
     }
+    void disposableServerPackageLifecycle() {
+        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        const auto p=disposableProfile();if(!supportsPackages(p.driver))QSKIP("No native packages");
+        try {
+            const auto c=cancellation();auto db=connectDatabase(p);auto n=node("packageSpec");n.schema=namespaceFor(p);n.database=p.database;n.object=n.name="OWNED_PACKAGE";
+            const auto name=target(p,n.schema,n.object);const bool fb=p.driver==DatabaseKind::Firebird;
+            const auto header="CREATE PACKAGE "+name+(fb?" AS BEGIN FUNCTION owned_function(p_value INTEGER) RETURNS INTEGER; PROCEDURE owned_procedure(p_value INTEGER); END":" AS FUNCTION owned_function(p_value IN INTEGER) RETURN INTEGER; PROCEDURE owned_procedure(p_value IN INTEGER); END;");
+            const auto implementation="CREATE PACKAGE BODY "+name+(fb?" AS BEGIN FUNCTION owned_function(p_value INTEGER) RETURNS INTEGER AS BEGIN RETURN p_value; END PROCEDURE owned_procedure(p_value INTEGER) AS BEGIN END END":" AS FUNCTION owned_function(p_value IN INTEGER) RETURN INTEGER IS BEGIN RETURN p_value; END; PROCEDURE owned_procedure(p_value IN INTEGER) IS BEGIN NULL; END; END;");
+            auto result=applySourceChanges(p,{},n,header,false,c);
+            QVERIFY2(result.applied,qPrintable("Create package: "+result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+            auto spec=result.definition;
+            auto body=n;body.kind="packageBody";result=applySourceChanges(p,{},body,implementation,false,c);
+            QVERIFY2(result.applied,qPrintable("Create body: "+result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+            auto original=result.definition;SourceDefinition memberDefinition;
+            auto container=n;container.kind="package";const auto entries=loadCatalog(*db,p,container,c);QVERIFY2(entries.error.isEmpty(),qPrintable(entries.error));QCOMPARE(entries.nodes.size(),4);
+            for(const auto& entry:entries.nodes) {
+                if(!isPackageMember(entry))continue;
+                const auto actions=nodeActions(entry,true,p.driver);QVERIFY(!actions.contains(NodeAction::DropSource));QVERIFY(!actions.contains(NodeAction::NewSource));QVERIFY(!actions.contains(NodeAction::DebugSource));
+                const auto d=readSourceDefinition(*db,p,entry,c);if(entry.kind=="function")memberDefinition=d;QVERIFY(!d.parameters.isEmpty());QVERIFY(d.sql.contains("PACKAGE BODY",Qt::CaseInsensitive));
+                const auto call=sourceCallSql(p,d);QVERIFY2(call.contains("\"OWNED_PACKAGE\".\""+entry.object+"\""),qPrintable(call));
+                const auto details=readCatalogObjectDetails(*db,p,entry,c);QVERIFY2(!details.sql.isEmpty(),qPrintable(details.warning));
+                if(p.driver==DatabaseKind::Oracle){const auto compiled=changeCatalogObject(p,entry,CatalogObjectChange::Compile,c);QVERIFY2(compiled.applied && compiled.error.isEmpty(),qPrintable(compiled.error+compiled.diagnostics));}
+            }
+            QVERIFY(!memberDefinition.sql.isEmpty());auto changed=memberDefinition.sql;changed.replace("RETURN p_value;","RETURN p_value+7;");
+            result=applySourceChanges(p,memberDefinition,memberDefinition.node,changed,false,c);QVERIFY2(result.applied,qPrintable("Edit package body: "+result.error));
+            const auto edited=readSourceDefinition(*db,p,body,c);
+            auto query="SELECT "+target(p,n.schema,n.object)+".\"OWNED_FUNCTION\"(5)"+(p.driver==DatabaseKind::Oracle?" FROM dual":" FROM RDB$DATABASE");
+            auto execution=db->execute(query,{},c);QVERIFY2(execution.error.isEmpty(),qPrintable(execution.error));QCOMPARE(execution.rows[0][0].toInt(),12);
+            const auto stale=applySourceChanges(p,original,body,original.sql,false,c);QVERIFY(!stale.applied);QVERIFY(!stale.partial);
+            const auto editedMember=readSourceDefinition(*db,p,memberDefinition.node,c);auto invalid=editedMember.sql;invalid.replace("RETURN p_value+7;","RETURN missing_owned_identifier;");db.reset();
+            const auto bad=applySourceChanges(p,editedMember,editedMember.node,invalid,false,c);QVERIFY(!bad.applied);QVERIFY2(bad.rolledBack || bad.restored,qPrintable(bad.error+bad.warning));
+            db=connectDatabase(p);execution=db->execute(query,{},c);QVERIFY2(execution.error.isEmpty(),qPrintable(execution.error));QCOMPARE(execution.rows[0][0].toInt(),12);
+            const auto fresh=readSourceDefinition(*db,p,body,c);db.reset();result=applySourceChanges(p,fresh,body,{},true,c);QVERIFY2(result.deleted,qPrintable(result.error));
+            db=connectDatabase(p);spec=readSourceDefinition(*db,p,n,c);db.reset();result=applySourceChanges(p,spec,n,{},true,c);QVERIFY2(result.deleted,qPrintable(result.error));
+            auto folder=n;folder.kind="packages";folder.object.clear();db=connectDatabase(p);const auto final=loadCatalog(*db,p,folder,c);QVERIFY2(final.error.isEmpty(),qPrintable(final.error));QVERIFY(final.nodes.isEmpty());
+        }catch(const std::exception& e){QFAIL(e.what());}
+    }
+    void disposableOscarDefaultsAndOutputParameters() {
+        if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
+        const auto p=disposableProfile();if(p.driver!=DatabaseKind::Oscar)QSKIP("OSCAR fixture only");
+        try{
+            const auto c=cancellation();auto db=connectDatabase(p);auto n=node();n.database=p.database;n.schema=p.user.toUpper();n.object=n.name="OWNED_NATIVE_DEFAULTS";
+            const auto name=target(p,n.schema,n.object);
+            auto result=applySourceChanges(p,{},n,"CREATE FUNCTION "+name+"(p_value IN INTEGER DEFAULT 7,p_text IN VARCHAR(20) DEFAULT 'owned') RETURN INTEGER AUTHID CURRENT_USER AS BEGIN RETURN p_value+LENGTH(p_text); END;",false,c);
+            QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+            const auto before=result.definition;QVERIFY(before.sql.contains("AUTHID CURRENT_USER"));
+            auto grant=db->executeDefinition("GRANT EXECUTE ON FUNCTION "+name+"(INTEGER,VARCHAR) TO PUBLIC",{},c);QVERIFY2(grant.error.isEmpty(),qPrintable(grant.error));
+            const auto aclSql="SELECT p.proacl FROM sys_proc p JOIN sys_namespace ns ON ns.oid=p.pronamespace WHERE ns.nspname='SYSDBA' AND p.proname='OWNED_NATIVE_DEFAULTS'";
+            const auto acl=db->execute(aclSql,{},c);QVERIFY2(acl.error.isEmpty(),qPrintable(acl.error));QVERIFY(!acl.rows[0][0].toString().isEmpty());QVERIFY(before.sql.contains("CAST('owned' AS character varying(20))"));
+            auto r=db->execute("SELECT "+name+"() FROM dual",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.rows[0][0].toInt(),12);
+            auto changed=before.sql;changed.replace("RETURN p_value+LENGTH(p_text);","RETURN p_value+LENGTH(p_text)+1;");QVERIFY(changed!=before.sql);
+            result=applySourceChanges(p,before,n,changed,false,c);QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+            r=db->execute("SELECT "+name+"() FROM dual",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.rows[0][0].toInt(),13);QCOMPARE(db->execute(aclSql,{},c).rows[0][0].toString(),acl.rows[0][0].toString());
+            auto removed=applySourceChanges(p,result.definition,n,{},true,c);QVERIFY2(removed.deleted,qPrintable(removed.error));
+            n.object=n.name="OWNED_NATIVE_NULL_DEFAULT";const auto nullName=target(p,n.schema,n.object);
+            result=applySourceChanges(p,{},n,"CREATE FUNCTION "+nullName+"(p_value IN INTEGER DEFAULT NULL) RETURN INTEGER AS BEGIN RETURN COALESCE(p_value,7); END;",false,c);
+            QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));QVERIFY(result.definition.sql.contains("DEFAULT NULL"));
+            r=db->execute("SELECT "+nullName+"() FROM dual",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.rows[0][0].toInt(),7);
+            auto nullEdit=result.definition.sql;nullEdit.replace("COALESCE(p_value,7)","COALESCE(p_value,8)");
+            result=applySourceChanges(p,result.definition,n,nullEdit,false,c);QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+            r=db->execute("SELECT "+nullName+"() FROM dual",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.rows[0][0].toInt(),8);
+            removed=applySourceChanges(p,result.definition,n,{},true,c);QVERIFY2(removed.deleted,qPrintable(removed.error));
+            n.object=n.name="OWNED_NATIVE_OVERLOAD";const auto overloadName=target(p,n.schema,n.object);
+            result=applySourceChanges(p,{},n,"CREATE FUNCTION "+overloadName+"(p_value IN INTEGER) RETURN INTEGER AS BEGIN RETURN p_value+1; END;",false,c);
+            QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+            auto second=applySourceChanges(p,{},n,"CREATE FUNCTION "+overloadName+"(p_value IN INTEGER,p_other IN INTEGER) RETURN INTEGER AS BEGIN RETURN p_value+p_other+10; END;",false,c);
+            QVERIFY2(second.applied,qPrintable(second.error));QVERIFY2(second.refreshError.isEmpty(),qPrintable(second.refreshError));
+            auto folder=n;folder.kind="functions";folder.object.clear();const auto listed=loadCatalog(*db,p,folder,c);QVERIFY2(listed.error.isEmpty(),qPrintable(listed.error));int overloadCount=0;
+            for(const auto& entry:listed.nodes)if(entry.object==n.object){++overloadCount;QCOMPARE(entry.tableProperties.value("routineOverloads").toInt(),2);}
+            QCOMPARE(overloadCount,2);n.key="(INTEGER)";const auto selected=readSourceDefinition(*db,p,n,c);QVERIFY(!selected.sql.contains("P_OTHER"));
+            auto overloadEdit=selected.sql;overloadEdit.replace("p_value+1;","p_value+2;");QVERIFY(overloadEdit!=selected.sql);
+            result=applySourceChanges(p,selected,selected.node,overloadEdit,false,c);QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
+            r=db->execute("SELECT "+overloadName+"(5),"+overloadName+"(5,6) FROM dual",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(r.rows[0][0].toInt(),7);QCOMPARE(r.rows[0][1].toInt(),21);
+            removed=applySourceChanges(p,result.definition,result.definition.node,{},true,c);QVERIFY2(removed.deleted,qPrintable(removed.error));
+            n.key="(INTEGER,INTEGER)";const auto remaining=readSourceDefinition(*db,p,n,c);QVERIFY(remaining.sql.contains("P_OTHER"));
+            removed=applySourceChanges(p,remaining,remaining.node,{},true,c);QVERIFY2(removed.deleted,qPrintable(removed.error));n.key.clear();
+            n.kind="procedure";n.object=n.name="OWNED_NATIVE_OUTPUTS";const auto proc=target(p,n.schema,n.object);
+            result=applySourceChanges(p,{},n,"CREATE PROCEDURE "+proc+"(p_input IN INTEGER,p_output OUT INTEGER,p_both IN OUT INTEGER) AUTHID DEFINER AS BEGIN p_output:=p_input; p_both:=p_both+1; END;",false,c);
+            QVERIFY2(result.applied,qPrintable(result.error));QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));QCOMPARE(result.definition.parameters.size(),3);
+            QVERIFY(result.definition.sql.contains(" OUT integer"));QVERIFY(result.definition.sql.contains(" IN OUT integer"));
+            auto call=sourceCallSql(p,result.definition).trimmed();if(call.endsWith("\n/"))call.chop(2);
+            r=db->executeDefinition(call,{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error+"\n"+call));
+            auto edit=result.definition.sql;edit.replace("p_both+1;","p_both+2;");QVERIFY(edit!=result.definition.sql);
+            const auto edited=applySourceChanges(p,result.definition,n,edit,false,c);QVERIFY2(edited.applied,qPrintable(edited.error));QVERIFY2(edited.refreshError.isEmpty(),qPrintable(edited.refreshError));
+            removed=applySourceChanges(p,edited.definition,n,{},true,c);QVERIFY2(removed.deleted,qPrintable(removed.error));
+        }catch(const std::exception& e){QFAIL(e.what());}
+    }
     void disposableServerRoutineLifecycle() {
         if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE").isEmpty())QSKIP("No disposable server requested");
         try {
@@ -508,7 +690,7 @@ private slots:
                 QVERIFY2(result.refreshError.isEmpty(),qPrintable(result.refreshError));
                 if(kind=="function") {
                     auto sql="SELECT "+target(p,schema,n.object)+"(5)";
-                    if(usesOracleSql(k))sql+=" FROM dual";
+                    if(usesOracleSql(k) || k==DatabaseKind::Oscar)sql+=" FROM dual";
                     else if(k==DatabaseKind::Firebird)sql+=" FROM RDB$DATABASE";
                     else if(k==DatabaseKind::Db2)sql="VALUES "+target(p,schema,n.object)+"(5)";
                     auto r=db->execute(sql,{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));
@@ -524,7 +706,7 @@ private slots:
                     const auto compiled=changeCatalogObject(p,n,CatalogObjectChange::Compile,c);
                     QVERIFY2(compiled.applied && compiled.error.isEmpty(),qPrintable(compiled.error+"\n"+compiled.diagnostics));
                 }
-                if(kind=="function" && (p.driver==DatabaseKind::Oracle || p.driver==DatabaseKind::Dameng)) {
+                if(kind=="function" && (p.driver==DatabaseKind::Oracle || p.driver==DatabaseKind::Dameng || p.driver==DatabaseKind::Oscar)) {
                     auto invalidNode=n;invalidNode.object=invalidNode.name=ownedName(p,"owned_invalid_function");invalidNode.key.clear();
                     auto invalidSql=sourceTemplate(p,invalidNode);invalidSql.replace("RETURN p_value;","RETURN missing_owned_identifier;");
                     const auto bad=applySourceChanges(p,{},invalidNode,invalidSql,false,c);
@@ -663,9 +845,10 @@ private slots:
             r=db->execute("CREATE TABLE "+qualifiedLog+"(n INTEGER)",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));
             auto n=node("trigger");n.schema=schema;n.database=p.database;n.key=table;n.name=n.object=ownedName(p,"owned_trigger");
             auto sql=sourceTemplate(p,n);
+            if(p.driver==DatabaseKind::Oscar)sql.replace("FOR EACH ROW","REFERENCING NEW AS NEW OLD AS OLD\nFOR EACH ROW");
             if(usesPostgresTriggers(p.driver))sql.replace("RETURN NEW;","INSERT INTO "+qualifiedLog+" VALUES("+(p.driver==DatabaseKind::CockroachDb?QString("(NEW).n"):QString("NEW.n"))+"); RETURN NEW;");
             else if(k==DatabaseKind::MySQL || isMySqlFamily(k))sql.replace("SET @navidog_trigger_seen = 1;","INSERT INTO "+qualifiedLog+" VALUES(NEW.n);");
-            else if(usesOracleTriggers(p.driver))sql.replace("NULL;","INSERT INTO "+qualifiedLog+" VALUES(:NEW.n);");
+            else if(usesOracleTriggers(p.driver))sql.replace("NULL;","INSERT INTO "+qualifiedLog+" VALUES("+QString(":NEW.n")+");");
             else if(k==DatabaseKind::SQLServer)sql.replace("-- 使用 inserted / deleted 逻辑表处理所有受影响的行","INSERT INTO "+qualifiedLog+" SELECT n FROM inserted;");
             else if(k==DatabaseKind::Db2)sql.replace("SET v_value = v_value;","INSERT INTO "+qualifiedLog+" VALUES(new_row.n);");
             else if(k==DatabaseKind::Firebird)sql.replace("-- 在这里编写 NEW / OLD 触发逻辑","INSERT INTO "+qualifiedLog+" VALUES(NEW.n);");
@@ -691,6 +874,7 @@ private slots:
                 const auto enabled=changeCatalogObject(p,n,CatalogObjectChange::EnableTrigger,c);
                 if(!db)db=connectDatabase(p);
                 QVERIFY2(enabled.applied,qPrintable(enabled.error));
+
             }
             if(!supportsTriggerState(p.driver)) {
                 const auto before=readSourceDefinition(*db,p,n,c);
@@ -712,6 +896,24 @@ private slots:
                 const auto notCreated=applySourceChanges(p,{},draft,sourceTemplate(p,draft),false,c);
                 QVERIFY(!notCreated.applied);QVERIFY2(!notCreated.partial,qPrintable(notCreated.error+"\n"+notCreated.warning));
                 QCOMPARE(db->execute(countSql,{},c).rows[0][0].toInt(),countBefore);
+            }
+            if(p.driver==DatabaseKind::Oscar){
+                const auto scopedTable=target(p,schema,"OWNED_COLUMN_TARGET");auto scoped=n;scoped.object=scoped.name="OWNED_COLUMN_TRIGGER";scoped.key="OWNED_COLUMN_TARGET";
+                r=db->execute("CREATE TABLE "+scopedTable+"(n INTEGER,m INTEGER)",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));r=db->execute("INSERT INTO "+scopedTable+" VALUES(0,0)",{},c);QVERIFY(r.error.isEmpty());
+                auto ddl=sourceTemplate(p,scoped);ddl.replace("INSERT ON","UPDATE OF n ON");ddl.replace("NULL;","INSERT INTO "+qualifiedLog+" VALUES(:NEW.n);");
+                auto created=applySourceChanges(p,{},scoped,ddl,false,c);QVERIFY2(created.applied,qPrintable(created.error));QVERIFY2(created.refreshError.isEmpty(),qPrintable(created.refreshError));QVERIFY(created.definition.sql.contains("UPDATE OF \"N\""));
+                auto edited=applySourceChanges(p,created.definition,scoped,created.definition.sql+"\n-- scoped edit",false,c);QVERIFY2(edited.applied,qPrintable(edited.error));
+                const int count=db->execute("SELECT COUNT(*) FROM "+qualifiedLog,{},c).rows[0][0].toInt();r=db->execute("UPDATE "+scopedTable+" SET m=1",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(db->execute("SELECT COUNT(*) FROM "+qualifiedLog,{},c).rows[0][0].toInt(),count);
+                r=db->execute("UPDATE "+scopedTable+" SET n=1",{},c);QVERIFY2(r.error.isEmpty(),qPrintable(r.error));QCOMPARE(db->execute("SELECT COUNT(*) FROM "+qualifiedLog,{},c).rows[0][0].toInt(),count+1);
+                const auto deleted=applySourceChanges(p,edited.definition,scoped,{},true,c);QVERIFY2(deleted.deleted,qPrintable(deleted.error));
+            }
+            if(p.driver==DatabaseKind::Oscar){
+                auto conditional=n;conditional.object=conditional.name="OWNED_CONDITIONAL_TRIGGER";auto ddl=sourceTemplate(p,conditional);ddl.replace("FOR EACH ROW","FOR EACH ROW\nWHEN (NEW.n>0)");
+                const auto created=applySourceChanges(p,{},conditional,ddl,false,c);QVERIFY2(created.applied,qPrintable(created.error));QVERIFY2(created.refreshError.isEmpty(),qPrintable(created.refreshError));
+                QVERIFY(created.definition.creationContext["readOnlyDefinition"].toBool());QVERIFY(!created.warning.isEmpty());QVERIFY(!created.definition.sql.startsWith("CREATE"));
+                const auto rejected=applySourceChanges(p,created.definition,conditional,created.definition.sql+"\n-- edit",false,c);QVERIFY(!rejected.applied);QVERIFY(!rejected.partial);
+                QVERIFY2(changeCatalogObject(p,conditional,CatalogObjectChange::DisableTrigger,c).applied,"conditional trigger state remains available");
+                const auto latest=readSourceDefinition(*db,p,conditional,c);const auto deleted=applySourceChanges(p,latest,conditional,{},true,c);QVERIFY2(deleted.deleted,qPrintable(deleted.error));
             }
             auto folder=n;folder.kind="triggers";folder.object.clear();folder.key.clear();
             const auto list=loadCatalog(*db,p,folder,c);QVERIFY2(list.error.isEmpty(),qPrintable(list.error));

@@ -48,6 +48,7 @@ bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
            hasSpecializedRoutineDesign(driver);
 }
 QString routineDesignHint(DatabaseKind k) {
+    if(k==DatabaseKind::SunDb || k==DatabaseKind::Oscar || k==DatabaseKind::Inceptor || k==DatabaseKind::ArgoDb)return "完整源码来自当前数据库的系统目录。保存通过 CREATE OR REPLACE 编译，提交前核对原定义。星环模板使用 Oracle 方言，也可粘贴 Db2 方言的完整定义；重载按完整参数类型签名定位。手工 JDBC 地址和驱动保持原连接配置。";
     if(k==DatabaseKind::YugabyteDb)return "YugabyteDB 默认自动提交 DDL。已有例程保留参数名称、类型和模式，可编辑默认值、例程体和其他选项；修改签名请新建重载。保存前核对原定义，不将 DDL 失败标记为事务回滚。";
     if(k==DatabaseKind::Iris)return "IRIS 新建例程使用 SQL 和 ObjectScript；已有方法编辑原方法体（请保留命令缩进），类查询编辑 SQL 查询体，保留所属类、参数、成员属性和执行授权。保存会编译所属类，失败时恢复原源码并重新编译；部署类只读。";
     if(k==DatabaseKind::Spanner)return "Spanner GoogleSQL 函数放在命名 Schema 中，服务器须支持 SQL UDF 或远程函数。完整定义通过当前连接的官方数据库 DDL 接口读取；保存使用 CREATE OR REPLACE，保留定义中的远程选项。用户存储过程、触发器和 PostgreSQL 方言函数不提供设计入口。";

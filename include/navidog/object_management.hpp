@@ -13,6 +13,7 @@ struct CatalogObjectDetails {
     QVector<QPair<QString, QString>> properties;
     QString sql, warning, error;
     bool cancelled = false;
+    bool incompleteDefinition = false;
 };
 struct CatalogObjectChangeResult {
     QString error, diagnostics;

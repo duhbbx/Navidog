@@ -150,7 +150,7 @@ def main():
             env.update(NAVIDOG_ROUTINE_FIXTURE="disposable", NAVIDOG_ROUTINE_KIND=kind,
                        NAVIDOG_ROUTINE_PORT=port, NAVIDOG_ROUTINE_DATABASE=database,
                        NAVIDOG_ROUTINE_USER=user, NAVIDOG_ROUTINE_PASSWORD=password)
-            deadline = time.monotonic() + (600 if engine in ("db2", "oceanbase") else 300 if engine in ("oracle", "sqlserver", "greatsql", "dameng") else 150)
+            deadline = time.monotonic() + (600 if engine in ("db2", "oceanbase", "oracle") else 300 if engine in ("oracle", "sqlserver", "greatsql", "dameng") else 150)
             provisioned = engine not in ("opengauss", "vastbase", "iris", "spanner")
             spanner_instance = False
             last = ""
@@ -201,6 +201,8 @@ def main():
             else:
                 raise RuntimeError("Disposable server did not become ready:\n" + last[-3000:])
             tests = ["disposableServerRoutineLifecycle", "disposableServerTriggerLifecycle"]
+            if engine in ("oracle","firebird","firebird3"):
+                tests.append("disposableServerPackageLifecycle")
             if engine.startswith("firebird"):
                 tests.append("disposableFirebirdServicePreservesTransactionsAndReleasesIdleAttachments")
             if engine == "iris":
