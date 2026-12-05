@@ -447,6 +447,7 @@ private slots:
         ConnectionProfile profile;
         profile.driver = DatabaseKind::PolarDbX;
         profile.database = "sample";
+        QVERIFY(nodeActions("connection",true,profile.driver).contains(NodeAction::ServerAccounts));
         MySqlCatalog db;
         db.version = "5.7.25-PolarDB-X-5.4.20";
         const auto cancel = cancellation();

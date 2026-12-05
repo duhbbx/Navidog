@@ -152,7 +152,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         out += " TABLESPACE " + storageIdentifier(o.tablespace, k);
     }
     if(!o.predicate.trimmed().isEmpty()){if(k!=K::SQLite && k!=K::PostgreSQL && k!=K::OpenGauss && k!=K::Firebird && !usesPostgresTableDesignJdbc(k) && !isDistributedPostgres(k) && k!=K::SQLServer && k!=K::TiDB)fail("该引擎不支持筛选索引");out+=" WHERE "+o.predicate;}
-    if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard) && !o.enabled) out += " INVISIBLE";
+    if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard || k == K::GreatSql) && !o.enabled) out += " INVISIBLE";
     if (mysql(k) && !o.comment.isEmpty()) out += " COMMENT " + ddlLiteral(o.comment, k);
     if (k == K::TiDB) validateTiDbIndexSql(p, d, out);
     return out;
@@ -227,16 +227,17 @@ QStringList stageTiDbConstraint(const ConnectionProfile &profile, const TableDef
     return replace(old,temporary) + replace(temporary,replacement);
 }
 QString stateSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;auto table=tableQualifiedName(p,d.node),name=quoteIdentifier(o.name,k);if(o.kind==TableObjectKind::Trigger){if(navidog::usesNativePostgres(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE TRIGGER ":" DISABLE TRIGGER ")+name;if(usesOracleSql(k) || usesSchemaOnlyJdbc(k))return "ALTER TRIGGER "+qualifiedObject(p,d.node,o.name)+(o.enabled?" ENABLE":" DISABLE");if(k==K::SQLServer)return QString(o.enabled?"ENABLE":"DISABLE")+" TRIGGER "+qualifiedObject(p,d.node,o.name)+" ON "+table;
+        if(k==K::GreatSql)return "ALTER TRIGGER "+qualifiedObject(p,d.node,o.name)+(o.enabled?" ENABLE":" DISABLE");
         if(k==K::Firebird)return "ALTER TRIGGER "+name+(o.enabled?" ACTIVE":" INACTIVE");
     }
     if (k==K::Firebird && o.kind==TableObjectKind::Index && !o.constraint)
         return "ALTER INDEX " + name + (o.enabled ? " ACTIVE" : " INACTIVE");
-    if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard) && o.kind == TableObjectKind::Index &&
+    if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard || k == K::GreatSql) && o.kind == TableObjectKind::Index &&
         !o.constraint && o.protectedReason.isEmpty())
         return "ALTER TABLE " + table + " ALTER INDEX " + name + (o.enabled ? " VISIBLE" : " INVISIBLE");
     if((o.kind==TableObjectKind::Check || o.kind==TableObjectKind::ForeignKey) && !o.constraint){if(navidog::usesNativePostgres(k) && o.enabled)return "ALTER TABLE "+table+" VALIDATE CONSTRAINT "+name;if(usesSchemaOnlyJdbc(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(usesOracleSql(k))return "ALTER TABLE "+table+(o.enabled?" ENABLE VALIDATE CONSTRAINT ":" DISABLE CONSTRAINT ")+name;if(k==K::SQLServer)return "ALTER TABLE "+table+(o.enabled?" WITH CHECK CHECK CONSTRAINT ":" NOCHECK CONSTRAINT ")+name;if(mysql(k) && o.kind==TableObjectKind::Check){if(k==K::MariaDB)fail("MariaDB 不支持逐个启停 CHECK 约束。");return "ALTER TABLE "+table+(k==K::TiDB?" ALTER CONSTRAINT ":" ALTER CHECK ")+name+(o.enabled?" ENFORCED":" NOT ENFORCED");}}return {};}
 bool renamedOceanBaseIndex(const TableObject& old, const TableObject& current, K kind) {
-    if ((!isOceanBase(kind) && kind != K::PolarDbMySql && kind != K::PolarDbXStandard) || old.kind!=TableObjectKind::Index || old.constraint ||
+    if ((!isOceanBase(kind) && kind != K::PolarDbMySql && kind != K::PolarDbXStandard && kind != K::GreatSql) || old.kind!=TableObjectKind::Index || old.constraint ||
         !old.protectedReason.isEmpty() || !old.sql.isEmpty() || old.name==current.name)
         return false;
     auto comparison=current;
@@ -357,7 +358,7 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
             continue;
         }
         if (old!=before.objects.end() && renamedOceanBaseIndex(*old,o,k)) {
-            if (k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard)
+            if (isMySqlFamily(k))
                 out << "ALTER TABLE " + table + " RENAME INDEX " + quoteIdentifier(old->name,k) +
                     " TO " + quoteIdentifier(o.name,k);
             else
@@ -401,7 +402,7 @@ bool supportsTableTablespace(DatabaseKind kind, bool existing) {
     if (kind == K::Db2 || kind == K::YashanDb) return !existing;
     return (usesNativePostgres(kind) && kind != K::CockroachDb) || kind == K::OpenGauss ||
         usesOracleSql(kind) || kind == K::Dameng || kind == K::MySQL || kind == K::OceanBase ||
-        kind == K::PolarDbMySql || kind == K::PolarDbXStandard;
+        kind == K::PolarDbMySql || kind == K::PolarDbXStandard || kind == K::GreatSql;
 }
 
 namespace {
@@ -417,7 +418,7 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
     if(p.driver==K::SQLite){if(d.withoutRowid)out+=" WITHOUT ROWID";if(d.strict)out+=d.withoutRowid?", STRICT":" STRICT";}
     if (!d.tablespace.isEmpty() && supportsTableTablespace(p.driver)) {
         const auto space = storageIdentifier(d.tablespace, p.driver);
-        if (p.driver == K::MySQL || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard) {
+        if (mysql(p.driver) && p.driver != K::OceanBase) {
             if (!d.engine.isEmpty() && !isInnoDb(d.engine)) fail("此表空间设置需要 InnoDB 引擎");
             if (d.engine.isEmpty()) out += " ENGINE=InnoDB";
             out += " TABLESPACE=" + space;
@@ -443,7 +444,7 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
     if (before.exists && before.tablespace != after.tablespace) {
         if (!supportsTableTablespace(k, true)) fail("此数据库的表设计器不支持迁移已有表的表空间");
         const auto space = storageIdentifier(after.tablespace, k);
-        if (k == K::MySQL || k == K::PolarDbMySql || k == K::PolarDbXStandard) {
+        if (mysql(k) && k != K::OceanBase) {
             if (before.node.tableProperties.value("partitionedTable").toBool())
                 fail("分区表需要按分区管理表空间，请使用 SQL");
             if (!isInnoDb(before.engine) || !isInnoDb(after.engine))

@@ -1110,6 +1110,7 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
     case DatabaseKind::MariaDB:
     case DatabaseKind::PolarDbMySql:
     case DatabaseKind::PolarDbXStandard:
+    case DatabaseKind::GreatSql:
     case DatabaseKind::OceanBase:
         sql = "SELECT EVENT_SCHEMA, EVENT_NAME, STATUS, EVENT_TYPE, EXECUTE_AT, "
               "INTERVAL_VALUE, INTERVAL_FIELD, LAST_EXECUTED FROM information_schema.EVENTS "

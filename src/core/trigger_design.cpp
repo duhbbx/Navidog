@@ -299,9 +299,10 @@ bool supportsCrossDatabaseTriggers(K k) {
 }
 bool supportsTriggerState(K k) {
     return k==K::SapHana || (usesPostgresTriggers(k) && k != K::CockroachDb && k!=K::Doltgres) || usesOracleTriggers(k) ||
-           k == K::SQLServer || k==K::Firebird;
+           k == K::SQLServer || k==K::Firebird || k==K::GreatSql;
 }
 QString triggerDesignHint(K k) {
+    if(k==K::GreatSql)return "GreatSQL 新版可原位替换启用中的触发器，保留创建会话设置和执行顺序。已禁用的定义可查看，状态使用原生 ALTER TRIGGER 管理。";
     if(k==K::SapHana)return "SAP HANA SQLScript 触发器从 SYS.TRIGGERS 读取完整定义。保存使用 CREATE OR REPLACE，保留启用状态；失败时尝试恢复。启用和禁用只作用于当前表上的指定触发器。";
     if(k==K::YugabyteDb)return "YugabyteDB 默认自动提交 DDL。触发器编辑使用删除重建，失败时尝试恢复原定义和激活状态；新建失败会清理本次创建的辅助函数。删除触发器保留函数。";
     if(k==K::Iris)return "IRIS 触发器属于表的类。新建使用 SQL 和 ObjectScript；已有触发器编辑原代码，保留触发时机、事件、顺序和类属性，保存时编译所属类。";
@@ -695,6 +696,12 @@ QString triggerStateSql(const ConnectionProfile &p, const SourceDefinition &d, b
     if (!supportsTriggerState(p.driver))
         fail("此数据库不提供独立启用／禁用触发器操作");
     const auto &n = d.node;
+    if (p.driver == K::GreatSql) {
+        const auto database = n.database.isEmpty() ? p.database : n.database;
+        if (n.kind != "trigger" || database.isEmpty() || n.object.isEmpty())
+            fail("请选择数据库下的触发器。");
+        return "ALTER TRIGGER " + qualified(database,n.object,p.driver) + (enabled ? " ENABLE" : " DISABLE");
+    }
     const auto table =
         qualified(d.creationContext["tableSchema"].toString(n.schema), n.key, p.driver);
     if (usesPostgresTriggers(p.driver))

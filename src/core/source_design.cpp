@@ -16,6 +16,7 @@
 #include "navidog/database_sql.hpp"
 #include <QRegularExpression>
 #include <QSet>
+#include <QVersionNumber>
 #include <algorithm>
 #include <stdexcept>
 namespace navidog {
@@ -87,7 +88,7 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
             ? QString("materializedView") : w=="PROC" ? QString("procedure") : w.toLower();
         index=i+1;break;}}
     if(index<0 || index>=tokens.size())fail("未找到视图、函数、存储过程或触发器名称");if(index+2<tokens.size() && word(index).compare("IF",Qt::CaseInsensitive)==0 && word(index+1).compare("NOT",Qt::CaseInsensitive)==0 && word(index+2).compare("EXISTS",Qt::CaseInsensitive)==0){out.ifNotExists=true;index+=3;}
-    auto name=[&](int i){if(i>=tokens.size())fail("对象名称不完整");auto token=tokens[i];auto value=word(i);if(token.kind==sql::TokenKind::Identifier){auto quote=value.left(1);value=value.mid(1,value.size()-2);if (kind == K::ClickHouse && quote == "`") {
+    auto name=[&](int i){if(i>=tokens.size())fail("对象名称不完整");auto token=tokens[i];auto value=word(i);if(token.kind==sql::TokenKind::Identifier || (kind==K::GreatSql && token.kind==sql::TokenKind::String && value.startsWith('"'))){auto quote=value.left(1);value=value.mid(1,value.size()-2);if (kind == K::ClickHouse && quote == "`") {
         QString identifier;
         for (qsizetype j = 0; j < value.size(); ++j) {
             const auto ch = value[j];
@@ -176,9 +177,9 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isPackageObject(object))return supportsPackages(kind);
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
-    if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::OceanBase || supportsCrossDatabaseTriggers(kind);
+    if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::PostgreSQL || kind==K::PolarDbPostgres ||
-        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || kind==K::MySQL || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX;
+        kind==K::TimescaleDb || kind==K::OpenGauss || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || kind==K::MySQL || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -195,6 +196,9 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
         return "CREATE MATERIALIZED VIEW " + name +
             (p.driver != K::MySQL ? " REFRESH COMPLETE ON DEMAND" : "") +
             " AS\nSELECT id FROM source_table;";
+    if (n.kind == "materializedView" && p.driver == K::GreatSql)
+        return "CREATE MATERIALIZED VIEW " + name + "\nBUILD IMMEDIATE REFRESH COMPLETE ON DEMAND\nAS\nSELECT id FROM " +
+            quoteIdentifier(n.database.isEmpty() ? p.database : n.database,p.driver) + ".`table_name`;";
     if (n.kind == "materializedView" && p.driver == K::ClickHouse)
         return "CREATE MATERIALIZED VIEW " + name +
             "\nENGINE = MergeTree ORDER BY id\nAS\nSELECT 1 AS id;";
@@ -463,7 +467,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     }
     const auto result = checked(db, query, cancel, limits);
     if(result.truncated || result.cellTruncated)fail("对象定义超过完整读取上限，未载入不完整内容");if(result.rows.size()!=1)fail("对象不存在或无法唯一定位");int column=0;
-    if(mysql(p.driver) || (node.kind=="view" && (isAnalyticalMySql(p.driver) || p.driver==K::Databend))){column=-1;for(int i=0;i<result.columns.size();++i){auto name=result.columns[i].toLower();if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && (name=="character_set_client" || name=="collation_connection" || name=="database collation"))out.creationContext[name]=result.rows[0][i].toString();if(name=="create "+node.kind || (node.kind=="materializedView" && (((p.driver==K::MySQL || p.driver==K::PolarDbMySql) && name=="create view") || (p.driver==K::OceanBase && (name=="create view" || name=="create table")))) || (node.kind=="view" && p.driver==K::Databend && name=="create table") || (node.kind=="trigger" && name=="sql original statement"))column=i;if(name=="sql_mode")out.sqlMode=result.rows[0][i].toString();}if(column<0)fail("服务器未返回完整 CREATE 定义");}
+    if(mysql(p.driver) || (node.kind=="view" && (isAnalyticalMySql(p.driver) || p.driver==K::Databend))){column=-1;for(int i=0;i<result.columns.size();++i){auto name=result.columns[i].toLower();if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && (name=="character_set_client" || name=="collation_connection" || name=="database collation"))out.creationContext[name]=result.rows[0][i].toString();if(name=="create "+node.kind || (node.kind=="materializedView" && ((p.driver==K::GreatSql && name=="create materialized view") || ((p.driver==K::MySQL || p.driver==K::PolarDbMySql) && name=="create view") || (p.driver==K::OceanBase && (name=="create view" || name=="create table")))) || (node.kind=="view" && p.driver==K::Databend && name=="create table") || (node.kind=="trigger" && name=="sql original statement"))column=i;if(name=="sql_mode")out.sqlMode=result.rows[0][i].toString();}if(column<0)fail("服务器未返回完整 CREATE 定义");}
     if(p.driver==K::CockroachDb && node.kind=="view")column=1;
     if(column>=result.rows[0].size())fail("服务器未返回完整 CREATE 定义");
     out.sql=result.rows[0][column].toString();if(out.sql.trimmed().isEmpty())fail("无权读取完整对象定义，或对象定义已加密");out.exists=true;
@@ -471,6 +475,10 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         isSourceRelation(node.kind) &&
         isMySqlMaterializedViewDefinition(out.sql) != (node.kind == "materializedView"))
         fail("视图类型已变化，请刷新目录后重新选择。");
+    if (node.kind=="materializedView" && p.driver==K::GreatSql) {
+        out.creationContext["readOnlyDefinition"] = true;
+        out.creationContext["readOnlyReason"] = "查询定义可查看。物化视图结构由创建语句确定，注释可在属性中调整。";
+    }
     if(node.kind=="view" && p.driver==K::SQLServer){
         const auto context=checked(db,"SELECT uses_ansi_nulls,uses_quoted_identifier,CASE WHEN EXISTS(SELECT 1 "
             "FROM sys.indexes i WHERE i.object_id=m.object_id AND i.index_id>0) THEN 1 ELSE 0 END "
@@ -483,7 +491,22 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             out.creationContext["readOnlyReason"] = "ALTER VIEW 会删除已有索引。索引视图的定义可查看和复制。";
         }
     }
-    if(node.kind=="trigger"){out.creationContext=readMysqlTriggerContext(db,p,node,cancel);out.node.key=out.creationContext["table"].toString();}
+    if (node.kind=="trigger") {
+        out.creationContext = readMysqlTriggerContext(db,p,node,cancel);
+        out.node.key = out.creationContext["table"].toString();
+        if (p.driver==K::GreatSql) {
+            for (int i=0; i<result.columns.size(); ++i) {
+                if (result.columns[i].compare("Status",Qt::CaseInsensitive)!=0 &&
+                    result.columns[i].compare("Trigger_Status",Qt::CaseInsensitive)!=0) continue;
+                const auto state = result.rows.front().value(i).toString().toUpper();
+                if (state=="ENABLED" || state=="DISABLED") out.creationContext["enabled"] = state=="ENABLED";
+            }
+            if (out.creationContext["enabled"].isBool() && !out.creationContext["enabled"].toBool()) {
+                out.creationContext["readOnlyDefinition"] = true;
+                out.creationContext["readOnlyReason"] = "触发器已停用。定义可查看，启用状态可在对象菜单中管理。";
+            }
+        }
+    }
     if(navidog::usesPostgresCompatibleSql(p.driver) && p.driver!=K::CockroachDb && node.kind=="view"){auto options=checked(db,"SELECT option FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace CROSS JOIN unnest(c.reloptions) AS option WHERE s.nspname="+literal(node.schema,p.driver)+" AND c.relname="+literal(node.object,p.driver),cancel,{100,1048576,8192});if(options.truncated || options.cellTruncated)fail("视图选项超过完整读取上限");QStringList values;for(auto row:options.rows){auto option=row[0].toString();if(!QRegularExpression("^(security_barrier|security_invoker|check_option)=(true|false|local|cascaded)$").match(option).hasMatch())fail("视图含无法完整保留的选项");values<<option;}auto columns=checked(db,"SELECT a.attname FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace s ON s.oid=c.relnamespace WHERE s.nspname="+literal(node.schema,p.driver)+" AND c.relname="+literal(node.object,p.driver)+" AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",cancel,{4096,1048576,8192});if(columns.truncated || columns.cellTruncated || columns.rows.isEmpty())fail("未能完整读取视图字段");QStringList names;for(auto row:columns.rows)names<<quoteIdentifier(row[0].toString(),p.driver);out.sql="CREATE OR REPLACE VIEW "+qualified(p,node)+" ("+names.join(", ")+")"+(values.isEmpty()?QString{}:" WITH ("+values.join(", ")+")")+" AS\n"+out.sql;}
     if (p.driver == K::Firebird && node.kind == "view") {
         const auto relationId = result.rows.front().value(1).toString();
@@ -536,8 +559,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         auto parametersNode = node;
         parametersNode.kind = "parameters";
         const bool maria = original.driver == K::MariaDB;
-        if (original.driver == K::MySQL || original.driver == K::OceanBase || original.driver == K::PolarDbMySql ||
-            original.driver == K::PolarDbX || original.driver == K::PolarDbXStandard || maria)
+        if (isMySqlFamily(original.driver) && original.driver != K::TiDB)
             parametersNode.tableProperties["routineType"] = node.kind.toUpper();
         const auto parameters = loadCatalog(db,original,parametersNode,cancel);
         if (!parameters.error.isEmpty()) fail(parameters.error);
@@ -594,7 +616,11 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         const bool oceanBaseView = node.kind == "materializedView" && p.driver == K::OceanBase;
         const bool polarView = node.kind == "materializedView" && p.driver == K::PolarDbMySql;
         const bool polarXView = node.kind == "materializedView" && p.driver == K::PolarDbX;
-        if ((clickHouseMaterializedView || heatWaveView || oceanBaseView || polarView || polarXView || p.driver == K::YashanDb) && isSystemCatalogNode(p.driver, node)) fail("此菜单只操作用户对象");
+        const bool greatSqlView = node.kind == "materializedView" && p.driver == K::GreatSql;
+        const bool greatSqlRoutine = p.driver == K::GreatSql && (isRoutineObject(node.kind) || node.kind=="trigger");
+        if (greatSqlRoutine && !remove && before.exists && before.creationContext["readOnlyDefinition"].toBool())
+            fail(before.creationContext["readOnlyReason"].toString());
+        if ((clickHouseMaterializedView || heatWaveView || oceanBaseView || polarView || polarXView || greatSqlView || p.driver == K::YashanDb) && isSystemCatalogNode(p.driver, node)) fail("此菜单只操作用户对象");
         if (clickHouseMaterializedView && before.exists && !hasClickHouseMaterializedViewIdentity(before.node))
             fail("请刷新目录并选择具有 UUID 的物化视图");
         if(isSourceRelation(node.kind) && before.exists && (before.node.kind!=node.kind || before.node.object!=node.object ||
@@ -618,8 +644,16 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(node.kind=="view" && before.exists && !remove)statement=viewAlterStatement(original,statement,before.sql);
         if(original.driver==K::YugabyteDb && before.exists && !remove && isRoutineObject(node.kind) && pgParameterDeclarations(statement)!=pgParameterDeclarations(before.sql))
             fail("YugabyteDB 已有例程需保留参数名称、类型和模式；请新建重载后再迁移调用。定义未提交。此数据库默认不支持事务块内回滚 DDL。");
-        if (polarView || polarXView) connection.advanced.initialSql.clear();
+        if (polarView || polarXView || greatSqlView || (greatSqlRoutine && before.exists)) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
+        const bool replaceGreatSql = greatSqlRoutine && before.exists && !remove &&
+            QVersionNumber::fromString(db->serverVersion()) >= QVersionNumber(8,0,32);
+        if (replaceGreatSql) statement = createMode(statement,p.driver,true);
+        if (greatSqlView) {
+            if (!greatSqlMaterializedViewsAvailable(*db,cancel))
+                fail("当前 GreatSQL 版本或账号无法访问原生物化视图目录。");
+            checked(*db,"SET SESSION sql_mode='ORACLE'",cancel);
+        }
         if (polarXView && !before.exists) {
             const auto database = node.database.isEmpty() ? p.database : node.database;
             const auto relations = db->execute("SHOW FULL TABLES FROM " + quoteIdentifier(database,p.driver),
@@ -677,14 +711,14 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(mysql(p.driver) && before.exists && isRoutineObject(node.kind) && !remove){try{grants=mysqlGrants(*db,p,node,cancel);}catch(const std::exception& e){fail("无法完整读取例程授权，已取消重建以保留原授权："+QString::fromUtf8(e.what()));}checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancel);}
         if(node.kind=="trigger" && before.exists && !remove){restoreMysqlTriggerContext(*db,before,cancel);statement=mysqlTriggerRecreateSql(statement,p,before.creationContext);}
         ddlAttempted=true;
-        if(remove || (before.exists && (p.driver==K::SQLite || (mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger"))))){checked(*db,sourceDropSql(original,before.node),cancel);dropped=true;}
+        if(remove || (before.exists && (p.driver==K::SQLite || (mysql(p.driver) && !replaceGreatSql && (isRoutineObject(node.kind) || node.kind=="trigger"))))){checked(*db,sourceDropSql(original,before.node),cancel);dropped=true;}
         if(!remove){checked(*db,statement,cancel);created=true;for(auto trigger:triggers)checked(*db,trigger,cancel);for(auto grant:grants)checked(*db,grant,cancel);}
         auto actualNode=node;if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail("未能完整读取新建例程参数签名："+r.error);actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT pg_get_function_identity_arguments("+actualNode.key+")",cancel);actualNode.detail=r.rows[0][0].toString();}}}
         if(transaction){commitAttempted=true;transact(TransactionAction::Commit,cancel);transaction=false;}out.applied=true;out.deleted=remove;out.definition.node=actualNode;out.definition.exists=!remove;
         if(!remove){try{out.definition=readSourceDefinition(*db,original,actualNode,cancel);if(usesOracleSql(p.driver))out.warning=oracleCompilationNotice(*db,original,node,cancel);}catch(const std::exception& e){out.refreshError=QString::fromUtf8(e.what());out.definition.sql=statement;}}
     }catch(const std::exception& e){out.error=QString::fromUtf8(e.what());out.cancelled=cancel->load();if(transaction && db){try{auto rollback=db->transaction(TransactionAction::Rollback,cancellation());if(rollback.cancelled || !rollback.error.isEmpty())fail("回滚失败");out.rolledBack=!commitAttempted;out.partial=commitAttempted;}catch(...){db.reset();out.rolledBack=!commitAttempted;out.partial=commitAttempted;}}
         if(dropped && !transaction && !out.rolledBack && before.exists && !remove && mysql(p.driver)){try{if(!db || !db->healthy())db=connectDatabase(connection);checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancellation());if(created)checked(*db,sourceDropSql(p,node),cancellation());if(node.kind=="trigger")restoreMysqlTriggerContext(*db,before,cancellation());checked(*db,node.kind=="trigger"?mysqlTriggerRecreateSql(before.sql,p,before.creationContext):before.sql,cancellation());for(auto grant:grants)checked(*db,grant,cancellation());out.restored=true;}catch(const std::exception& restore){out.warning="恢复原对象失败："+QString::fromUtf8(restore.what());out.partial=true;}}
-        else out.partial=!out.rolledBack && (commitAttempted || dropped || (original.driver==K::YugabyteDb && created) || (ddlAttempted && !transaction && (cancel->load() || (db && !db->healthy()))));
+        else out.partial=!out.rolledBack && (commitAttempted || dropped || ((original.driver==K::YugabyteDb || original.driver==K::GreatSql) && created) || (ddlAttempted && !transaction && (cancel->load() || (db && !db->healthy()))));
         if(ddlAttempted && !transaction && isSourceRelation(node.kind) && before.exists && !remove && !out.rolledBack && !out.restored) {
             try {
                 if(!db || !db->healthy())db=connectDatabase(connection);

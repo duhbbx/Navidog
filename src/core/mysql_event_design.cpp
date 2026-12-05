@@ -192,7 +192,7 @@ MysqlEventDefinition readGaussEvent(Database &db, const ConnectionProfile &profi
 
 bool supportsMysqlEvents(DatabaseKind kind) {
     return kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB ||
-           kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbXStandard ||
+           kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GreatSql ||
            kind == DatabaseKind::OceanBase || usesGaussEvents(kind);
 }
 
@@ -302,7 +302,8 @@ MysqlEventDefinition readMysqlEvent(Database &db, const ConnectionProfile &profi
             fail("OceanBase MySQL 模式需要支持 EVENT 的 4.6.3 或以上版本。");
     }
     const auto version = QVersionNumber::fromString(serverVersion);
-    definition.replicaKeyword = (profile.driver == DatabaseKind::MySQL || profile.driver == DatabaseKind::PolarDbMySql) &&
+    definition.replicaKeyword = (profile.driver == DatabaseKind::MySQL || profile.driver == DatabaseKind::PolarDbMySql ||
+        profile.driver == DatabaseKind::GreatSql) &&
         version >= QVersionNumber(8, 2);
     if (name.isEmpty()) {
         const auto session = checked(db, "SELECT @@session.time_zone, @@session.sql_mode", cancel);

@@ -17,10 +17,11 @@ QueryResult read(Database &db, const QString &sql, const Cancellation &cancel) {
     if (result.truncated || result.cellTruncated) fail("触发器目录超过完整读取上限");
     return result;
 }
-QString identifier(QString value) {
-    if (value.startsWith('`')) {
+QString identifier(QString value, DatabaseKind kind) {
+    if (value.startsWith('`') || (kind == DatabaseKind::GreatSql && value.startsWith('"'))) {
+        const auto quote = value.left(1);
         value = value.mid(1, value.size() - 2);
-        value.replace("``", "`");
+        value.replace(quote + quote, quote);
     }
     return value;
 }
@@ -76,11 +77,11 @@ QString mysqlTriggerRecreateSql(const QString &sql, const ConnectionProfile &pro
         // this header so a table reference in the body cannot affect ordering.
         const auto timing = text(i - 2).toUpper(), event = text(i - 1).toUpper();
         int end = i + 1;
-        auto table = identifier(text(end++));
+        auto table = identifier(text(end++), profile.driver);
         auto database = profile.database;
         if (end + 1 < tokens.size() && text(end) == ".") {
             database = table;
-            table = identifier(text(++end));
+            table = identifier(text(++end), profile.driver);
             ++end;
         }
         if (!word(end, "FOR") || !word(end + 1, "EACH") || !word(end + 2, "ROW"))

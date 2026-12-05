@@ -130,7 +130,8 @@ InnoDbTransportState state(Database& db, const ConnectionProfile& profile, const
 }
 
 bool supportsInnoDbTablespaceTransport(DatabaseKind kind, const CatalogNode& node) {
-    return (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB || kind == DatabaseKind::PolarDbMySql) &&
+    return (kind == DatabaseKind::MySQL || kind == DatabaseKind::MariaDB || kind == DatabaseKind::PolarDbMySql ||
+            kind == DatabaseKind::GreatSql) &&
         node.kind == "table" &&
         !node.database.isEmpty() && !node.object.isEmpty() && !isSystemCatalogNode(kind,node);
 }

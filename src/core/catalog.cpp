@@ -886,6 +886,8 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SHOW CREATE TABLE " + viewQualifiedName(p,n);
   if (p.driver == DatabaseKind::PolarDbMySql && n.kind == "materializedView")
     return "SHOW CREATE VIEW " + viewQualifiedName(p,n);
+  if (p.driver == DatabaseKind::GreatSql && n.kind == "materializedView")
+    return "SHOW CREATE MATERIALIZED VIEW " + viewQualifiedName(p,n);
   if(n.kind=="sequence")return sequenceDetailsSql(p,n);
   if (isSearchService(p.driver) && (n.kind == "searchIndex" || n.kind == "searchAlias"))
     return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","mapping"},{"index",n.object}}).toJson(QJsonDocument::Compact));
@@ -1258,7 +1260,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         if (!isSystemCatalogNode(p.driver,n) &&
             (p.driver == DatabaseKind::PolarDbX || (p.driver == DatabaseKind::MySQL && mysqlHeatWaveAvailable(db,cancel)) ||
              (p.driver == DatabaseKind::OceanBase && oceanBaseMySqlMaterializedViewsAvailable(db,cancel)) ||
-             (p.driver == DatabaseKind::PolarDbMySql && polarDbMySqlMaterializedViewsAvailable(db,cancel))))
+             (p.driver == DatabaseKind::PolarDbMySql && polarDbMySqlMaterializedViewsAvailable(db,cancel)) ||
+             (p.driver == DatabaseKind::GreatSql && greatSqlMaterializedViewsAvailable(db,cancel))))
           folder("materializedViews", "物化视图");
         if(supportsSourceDesign(p.driver,"procedure"))folder("procedures", "存储过程");
         if (supportsSourceDesign(p.driver,"trigger")) folder("triggers", "触发器");
@@ -1361,6 +1364,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     auto filter = " WHERE table_schema = " + database;
     if (n.kind == "tables") {
       if (p.driver == DatabaseKind::PolarDbXStandard) filter += " AND COALESCE(engine, '') <> 'Sequence'";
+      if (p.driver == DatabaseKind::GreatSql && greatSqlMaterializedViewsAvailable(db,cancel))
+        filter += " AND NOT EXISTS (SELECT 1 FROM information_schema.MATERIALIZED_VIEWS mv WHERE mv.VIEW_SCHEMA=" +
+                  database + " AND BINARY mv.VIEW_NAME=BINARY information_schema.tables.table_name)";
       // Compatible servers differ in which statistics columns they expose.
       const auto rows = db.execute("SELECT * FROM information_schema.tables" + filter +
           " AND table_type = 'BASE TABLE' ORDER BY table_name", {1000, 8 * 1024 * 1024, 4096}, cancel);
@@ -1404,6 +1410,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       if (!out.cancelled && out.error.isEmpty())
         for (const auto& row : relations.rows)
           if (row.value(1).toString()==kind) out.nodes << child(n,kind,row.value(0).toString());
+    } else if (p.driver == DatabaseKind::GreatSql && n.kind == "materializedViews") {
+      query("SELECT VIEW_NAME, CASE FLUSH_MODE WHEN 1 THEN 'FAST' ELSE 'COMPLETE' END "
+            "FROM information_schema.MATERIALIZED_VIEWS WHERE VIEW_SCHEMA=" + database +
+            " ORDER BY VIEW_NAME", "materializedView");
     } else if (p.driver == DatabaseKind::OceanBase && n.kind == "materializedViews") {
       query("SELECT MVIEW_NAME, REFRESH_MODE FROM oceanbase.DBA_MVIEWS WHERE OWNER=" +
             database + " ORDER BY MVIEW_NAME","materializedView");

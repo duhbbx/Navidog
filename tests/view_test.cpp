@@ -333,6 +333,53 @@ private slots:
         node.object = "base";
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,node,cancel),std::runtime_error);
     }
+    void greatSqlUsesItsNativeMaterializedViewCatalog() {
+        using Change = CatalogObjectChange;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::GreatSql;
+        profile.database = "owned";
+        ViewCatalog db;
+        const QString ddl = "CREATE MATERIALIZED VIEW \"report\" BUILD DEFERRED REFRESH COMPLETE ON DEMAND AS SELECT id FROM items";
+        db.answer = [&](const QString& query) {
+            if (query.startsWith("SELECT VIEW_SCHEMA,VIEW_NAME"))
+                return rows({}, {"VIEW_SCHEMA","VIEW_NAME"});
+            if (query.startsWith("SELECT VIEW_NAME, CASE FLUSH_MODE"))
+                return rows({{"report","COMPLETE"}},{"VIEW_NAME","FLUSH_MODE"});
+            if (query.startsWith("SELECT * FROM information_schema.tables")) {
+                if (!query.contains("NOT EXISTS (SELECT 1 FROM information_schema.MATERIALIZED_VIEWS"))
+                    throw std::runtime_error("Ordinary table listing includes materialized storage");
+                return rows({{"items","InnoDB"}},{"TABLE_NAME","ENGINE"});
+            }
+            if (query.startsWith("SHOW CREATE MATERIALIZED VIEW "))
+                return rows({{"report",ddl}},{"Materialized View","Create Materialized View"});
+            throw std::runtime_error("Unexpected SQL in GreatSQL materialized view fixture");
+        };
+        auto node = viewNode({},"report");
+        node.database = profile.database;
+        node.kind = "materializedView";
+        const auto cancel = cancellation();
+        QVERIFY(greatSqlMaterializedViewsAvailable(db,cancel));
+        const auto definition = readSourceDefinition(db,profile,node,cancel);
+        QCOMPARE(definition.sql,ddl);
+        QVERIFY(definition.creationContext["readOnlyDefinition"].toBool());
+        QCOMPARE(rewriteSourceTarget(ddl,profile,node),QString("CREATE MATERIALIZED VIEW `owned`.`report` BUILD DEFERRED "
+                                                               "REFRESH COMPLETE ON DEMAND AS SELECT id FROM items"));
+        auto folder = node;
+        folder.kind = "materializedViews";
+        const auto views = loadCatalog(db,profile,folder,cancel);
+        QVERIFY2(views.error.isEmpty(),qPrintable(views.error));
+        QCOMPARE(views.nodes.size(),1);
+        QCOMPARE(views.nodes.front().kind,QString("materializedView"));
+        folder.kind = "tables";
+        const auto tables = loadCatalog(db,profile,folder,cancel);
+        QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+        QCOMPARE(tables.nodes.size(),1);
+        QCOMPARE(tables.nodes.front().object,QString("items"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::SetMaterializedViewComment,"owner's report"),
+                 QString("ALTER TABLE `owned`.`report` COMMENT='owner''s report'"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,Change::Drop),QString("DROP MATERIALIZED VIEW `owned`.`report`"));
+        QVERIFY(!supportsMaterializedViewRefresh(profile.driver));
+    }
     void oceanBasePrimaryKeyReplacementUsesOneNativeOperation() {
         ConnectionProfile profile;
         profile.driver = DatabaseKind::OceanBaseOracle;

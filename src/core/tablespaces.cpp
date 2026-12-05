@@ -514,6 +514,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     case DatabaseKind::MySQL:
     case DatabaseKind::PolarDbMySql:
     case DatabaseKind::PolarDbXStandard:
+    case DatabaseKind::GreatSql:
         return Family::MySql;
     case DatabaseKind::MariaDB:
         return Family::MariaDb;

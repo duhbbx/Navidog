@@ -37,7 +37,7 @@ bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(k
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
 bool typedMySqlTableFiles(K kind) {
     return kind == K::TiDB || kind == K::OceanBase || kind == K::PolarDbMySql || kind == K::PolarDbX ||
-           kind == K::PolarDbXStandard;
+           kind == K::PolarDbXStandard || kind == K::GreatSql;
 }
 bool csvBinaryField(const QString& type, K kind) {
     if (typedMySqlTableFiles(kind) && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
@@ -351,7 +351,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         const bool tiDb = p.driver == K::TiDB;
         const bool exactMySqlFiles = typedMySqlTableFiles(p.driver);
         const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
-            p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard;
+            p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard ||
+            p.driver == K::GreatSql;
         const bool damengCascade = p.driver == K::Dameng && a == A::Drop && task.cascade;
         if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || exactMySqlFiles)) ||
             (exactMySqlFiles && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
@@ -541,7 +542,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     for (const auto key : primaryKeyColumns(schema))
                         ordering << quoteIdentifier(schema.columns[key].name,p.driver);
                     if (ordering.isEmpty()) {
-                        if (p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard) {
+                        if (!tiDb && p.driver != K::OceanBase) {
                             for (const auto& field : schema.columns)
                                 ordering << "SHA2(CAST(" + quoteIdentifier(field.name,p.driver) + " AS BINARY),256)";
                         } else {
@@ -642,7 +643,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 run("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
             }
             if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
-            if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard)
+            if (exactMySqlFiles && !tiDb && p.driver != K::PolarDbX)
                 run("SET SESSION foreign_key_checks=1");
             if (bound) begin();
             if (p.driver == K::Oracle) run("LOCK TABLE " + tableQualifiedName(p, task.node) + " IN ROW EXCLUSIVE MODE NOWAIT");
@@ -715,7 +716,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             } catch(...) { db.reset();out.rolledBack=!committing; }
         }
         const bool guardedCopy = copiesCatalogTable(p.driver) || p.driver == K::OceanBase ||
-            p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard;
+            p.driver == K::PolarDbMySql || p.driver == K::PolarDbX || p.driver == K::PolarDbXStandard ||
+            p.driver == K::GreatSql;
         if (created && db && guardedCopy && !out.commitUnknown && !destinationIdentity.isEmpty()) {
             try {
                 if (queryEditTableIdentity(*db, destination, cancellation(), p.driver) == destinationIdentity) {

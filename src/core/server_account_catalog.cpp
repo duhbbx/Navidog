@@ -116,8 +116,8 @@ void catalogOracle(Database &db, const ConnectionProfile& profile, const Cancell
 void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &cancel, ServerAccountCatalog &out) {
     const auto engine = accountEngine(p.driver);
     if (engine == E::MySql) {
-        const bool standard = p.driver == DatabaseKind::PolarDbXStandard;
-        const auto version = standard ? QVersionNumber::fromString(db.serverVersion()) : QVersionNumber{};
+        const bool supportsRoleVersion = p.driver == DatabaseKind::PolarDbXStandard || p.driver == DatabaseKind::GreatSql;
+        const auto version = supportsRoleVersion ? QVersionNumber::fromString(db.serverVersion()) : QVersionNumber{};
         QSet<QPair<QString,QString>> memberships;
         if (version.isNull() || version >= QVersionNumber(8,0)) readSection(out.notice, cancel, "角色目录", [&] {
             try {
@@ -139,7 +139,7 @@ void catalogMySql(Database &db, const ConnectionProfile &p, const Cancellation &
                 try {
                     return read(db, "SELECT User,Host,plugin FROM mysql.user ORDER BY User,Host LIMIT 5001", cancel);
                 } catch (const std::exception&) {
-                    if (!standard || cancel->load()) throw;
+                    if (!supportsRoleVersion || cancel->load()) throw;
                     const auto self = read(db,"SELECT CURRENT_USER()",cancel).rows.value(0).value(0).toString();
                     const auto separator = self.lastIndexOf('@');
                     if (separator < 0) throw;

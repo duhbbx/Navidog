@@ -1200,9 +1200,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
-            p.driver == K::PolarDbXStandard) connection.advanced.initialSql.clear();
+            p.driver == K::PolarDbXStandard || p.driver == K::GreatSql) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
-        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard)
+        if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
             check(*db,"SET SESSION foreign_key_checks=1",{},cancel);
         if (p.driver == K::PolarDbX)
             check(*db,"SET SESSION TRANSACTION_POLICY='TSO'",{},cancel);

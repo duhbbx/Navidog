@@ -45,8 +45,8 @@ public:
     QStringList tables() override{return {};}
     QString serverVersion() override{return "LI-V5.0.4";}
 };
-QueryResult rows(std::initializer_list<QVector<QVariant>> values) {
-    QueryResult r;for(const auto& row:values)r.rows<<row;return r;
+QueryResult rows(std::initializer_list<QVector<QVariant>> values, const QStringList& columns = {}) {
+    QueryResult r;r.columns=columns;for(const auto& row:values)r.rows<<row;return r;
 }
 ConnectionProfile disposableProfile() {
     if(qEnvironmentVariable("NAVIDOG_ROUTINE_FIXTURE")!="disposable")
@@ -163,6 +163,27 @@ private slots:
         db.replies<<rows({{"OWNED_TRIGGER BEFORE INSERT ON OWNED_TABLE FOR EACH ROW","BEGIN NULL; END;","OWNED","OWNED_TABLE","ENABLED","BEFORE EACH ROW","INSERT","REFERENCING NEW AS NEW OLD AS OLD","{ EXPR :typeOid 16 }"}});
         const auto d=readSourceDefinition(db,p,n,cancellation());QVERIFY(d.creationContext["readOnlyDefinition"].toBool());QVERIFY(!d.sql.startsWith("CREATE"));QVERIFY(d.sql.contains("BEGIN NULL; END;"));
         const auto rejected=applySourceChanges(p,d,d.node,"CREATE TRIGGER incomplete",false,cancellation());QVERIFY(!rejected.applied);QVERIFY(!rejected.partial);QVERIFY(rejected.error.contains("WHEN"));
+    }
+    void greatSqlReadsTriggerStatusAndUsesItsDatabaseScope() {
+        auto p = profile(DatabaseKind::GreatSql);
+        p.database = "owned";
+        auto n = node("trigger");
+        n.database = p.database;
+        n.object = n.name = "report_log";
+        MetadataDatabase db;
+        const QString ddl = "CREATE TRIGGER \"report_log\" BEFORE INSERT ON \"reports\" FOR EACH ROW BEGIN SET @seen=1; END";
+        db.replies << rows({{"report_log","ORACLE",ddl,"DISABLED"}},
+                          {"Trigger","sql_mode","SQL Original Statement","Status"})
+                   << rows({{"ACTION_ORDER"}})
+                   << rows({{"reports","BEFORE","INSERT","utf8mb4_bin","utf8mb4","report_log",0}});
+        const auto d = readSourceDefinition(db,p,n,cancellation());
+        QCOMPARE(d.sql,ddl);
+        QCOMPARE(d.node.key,QString("reports"));
+        QVERIFY(d.creationContext["enabled"].isBool());
+        QVERIFY(!d.creationContext["enabled"].toBool());
+        QVERIFY(d.creationContext["readOnlyDefinition"].toBool());
+        QCOMPARE(triggerStateSql(p,d,true),QString("ALTER TRIGGER `owned`.`report_log` ENABLE"));
+        QVERIFY(nodeActions(n,true,p.driver).contains(NodeAction::DisableTrigger));
     }
     void newerProtocolPresetsHaveCompleteRoutineEntryPoints() {
         for(const auto k:{DatabaseKind::IvorySql,DatabaseKind::MogDb,DatabaseKind::PolarDbX,DatabaseKind::PolarDbXStandard}){

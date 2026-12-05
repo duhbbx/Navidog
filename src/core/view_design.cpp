@@ -40,7 +40,7 @@ QVector<Clause> preservedClauses(const QByteArray& bytes,K kind) {
 }
 DatabaseKind viewSqlKind(DatabaseKind k) {
     switch(k){
-    case K::CustomMySql:case K::Dolt:case K::GreatSql:case K::GoldenDb:
+    case K::CustomMySql:case K::Dolt:case K::GoldenDb:
     case K::TdSql:return K::MySQL;
     case K::CustomPostgres:case K::Doltgres:case K::Cloudberry:case K::OpenTenBase:
     case K::HighGo:case K::Vastbase:case K::GBase8c:case K::IvorySql:case K::MogDb:return K::PostgreSQL;
@@ -223,6 +223,17 @@ std::optional<bool> mysqlViewMaterialization(Database& db, const ConnectionProfi
     } catch (const std::exception&) {
         // Some users can browse and query views without access to their DDL.
         return std::nullopt;
+    }
+}
+
+bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel) {
+    try {
+        const auto result = db.execute("SELECT VIEW_SCHEMA,VIEW_NAME FROM information_schema.MATERIALIZED_VIEWS LIMIT 0",
+                                       {1,4096,1024},cancel);
+        return !result.cancelled && !cancel->load() && result.error.isEmpty() && result.columns.size()==2;
+    } catch (const std::exception&) {
+        if (cancel->load()) throw;
+        return false;
     }
 }
 

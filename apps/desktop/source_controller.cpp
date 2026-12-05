@@ -5,6 +5,7 @@
 #include "result_model.hpp"
 #include "database_job.hpp"
 #include "database_action_form.hpp"
+#include <QVersionNumber>
 #include <QRegularExpression>
 #include "navidog/trigger_design.hpp"
 #include "navidog/sequence_design.hpp"
@@ -323,7 +324,9 @@ void MainWindow::saveSource(SourcePane* pane) {
         return;
     }
     const QPointer<SourcePane> guarded(pane);
-    if (pane->baseline.exists && (navidog::isMySqlFamily(pane->profile.driver) || navidog::routineSqlKind(pane->profile.driver)==navidog::DatabaseKind::MySQL) && (navidog::isRoutineObject(node.kind) || node.kind=="trigger") &&
+    const bool replacesGreatSql = pane->profile.driver == navidog::DatabaseKind::GreatSql &&
+        QVersionNumber::fromString(pane->profile.serverVersion) >= QVersionNumber(8,0,32);
+    if (pane->baseline.exists && !replacesGreatSql && (navidog::isMySqlFamily(pane->profile.driver) || navidog::routineSqlKind(pane->profile.driver)==navidog::DatabaseKind::MySQL) && (navidog::isRoutineObject(node.kind) || node.kind=="trigger") &&
         navidog::ui::MessageDialog::question(this, node.kind=="trigger"?"重建触发器":"重建 MySQL 例程",
             node.kind=="trigger"?"保存会先核对原定义和执行顺序，再删除并重建触发器。重建期间触发器会短暂不可用；失败时会尝试恢复原定义和顺序。继续保存？":
             "保存会先核对原定义和授权，再删除并重建例程。失败时会尝试恢复，重建期间例程会短暂不可用。继续保存？",

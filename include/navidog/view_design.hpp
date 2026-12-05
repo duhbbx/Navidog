@@ -11,6 +11,7 @@ QString viewQualifiedName(const ConnectionProfile&, const CatalogNode&);
 // Doris / StarRocks use ALTER and preserve CREATE-only header options.
 QString viewAlterStatement(const ConnectionProfile&, const QString& definition, const QString& baseline);
 bool supportsMaterializedViewRefresh(DatabaseKind);
+bool greatSqlMaterializedViewsAvailable(Database&, const Cancellation&);
 bool mysqlHeatWaveAvailable(Database&, const Cancellation&);
 bool oceanBaseMySqlMaterializedViewsAvailable(Database&, const Cancellation&);
 bool polarDbMySqlMaterializedViewsAvailable(Database&, const Cancellation&);

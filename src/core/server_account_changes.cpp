@@ -12,13 +12,13 @@ using namespace accounts;
 
 namespace {
 
-void checkPolarDbXStandardRole(const ConnectionProfile& profile, const ServerAccountChange& change,
+void checkMySqlRoleVersion(const ConnectionProfile& profile, const ServerAccountChange& change,
                                const QString& serverVersion) {
     const auto version = QVersionNumber::fromString(serverVersion);
-    if (profile.driver == DatabaseKind::PolarDbXStandard && !version.isNull() && version < QVersionNumber(8,0) &&
+    if ((profile.driver == DatabaseKind::PolarDbXStandard || profile.driver == DatabaseKind::GreatSql) && !version.isNull() && version < QVersionNumber(8,0) &&
         (change.principal.kind == P::Role ||
          (change.scope == S::Membership && (change.action == A::Grant || change.action == A::Revoke))))
-        fail("PolarDB-X 标准版的角色管理需要 MySQL 8.0 或以上内核。");
+        fail("角色管理需要 MySQL 8.0 或以上兼容内核。");
 }
 
 QString passwordSql(DatabaseKind kind, QString password, bool preview) {
@@ -120,7 +120,7 @@ QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &ch
 }
 
 QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral) {
-    checkPolarDbXStandardRole(p, change, p.serverVersion);
+    checkMySqlRoleVersion(p, change, p.serverVersion);
     const auto engine=accountEngine(p.driver,change.realm);
     const auto role=change.principal.kind==P::Role;
     const auto action=change.action;
@@ -297,8 +297,8 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
     const bool secret=credentialChange(engine,change);
-    if (p.driver == DatabaseKind::PolarDbXStandard)
-        checkPolarDbXStandardRole(p,change,db.serverVersion());
+    if (p.driver == DatabaseKind::PolarDbXStandard || p.driver == DatabaseKind::GreatSql)
+        checkMySqlRoleVersion(p,change,db.serverVersion());
     bool mysqlLiteral=false;
     if (engine==E::MySql) {
         if (secret) {
