@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <set>
 
 namespace navidog::sql::compiler {
 namespace {
@@ -48,7 +49,7 @@ bool CouchbaseSqlParser::nameToken() const {
 
 Parser::DmlGrammar CouchbaseSqlParser::dmlGrammar() const {
   DmlGrammar grammar;
-  grammar.defaultValues = grammar.defaultExpression = grammar.naturalUsing = false;
+  grammar.defaultValues = grammar.defaultExpression = grammar.naturalUsing = grammar.leadingWith = false;
   return grammar;
 }
 
@@ -56,39 +57,50 @@ bool CouchbaseSqlParser::dialectRowSourceAhead() const {
   return !(at("(") && queryAhead(1));
 }
 
-TableSource CouchbaseSqlParser::dialectRowSource() {
+TableSource CouchbaseSqlParser::keyspace(NameCompletionKind completion) {
   TableSource source;
   const auto begin = current().range.begin;
   auto &detail = source.couchbaseSource.emplace();
+  if (at(":", 1)) {
+    if (at("DEFAULT") || at("SYSTEM")) {
+      const bool system = at("SYSTEM");
+      const auto token = take();
+      detail.nameSpace = NamePart{context_.ast.intern(system ? "system" : "default"), false, token.range};
+      context_.identifierRanges.push_back(token.range);
+    } else {
+      detail.nameSpace = namePart();
+      const auto &name = context_.ast.identifier(detail.nameSpace->identifier);
+      if (name != "default" && name != "system")
+        fail("Couchbase SQL++ namespace must be default or system");
+    }
+    expect(":");
+  }
+  source.name = referencedName(completion);
+  if (source.name.size() != 1 && source.name.size() != 3)
+    fail("Couchbase SQL++ keyspaces use a collection or bucket.scope.collection");
+  source.alias = alias(true);
+  source.range = detail.origin = {begin, previous().range.end};
+  return source;
+}
+
+TableSource CouchbaseSqlParser::dialectRowSource() {
+  TableSource source;
+  const auto begin = current().range.begin;
   const bool namespacePrefix = at(":", 1) && (nameToken() || at("DEFAULT") || at("SYSTEM"));
   const bool dotted = at(".", 1);
   const bool fullPath = dotted && at(".", 3) && !at("[", 5) && !at(".", 5);
   const bool expressionFollows = at("(", 1) || at("[", 1) || at("+", 1) || at("-", 1) ||
       at("*", 1) || at("/", 1) || at("%", 1) || at("||", 1);
   if (namespacePrefix || (nameToken() && !expressionFollows && (!dotted || fullPath))) {
-    if (namespacePrefix) {
-      if (at("DEFAULT") || at("SYSTEM")) {
-        const bool system = at("SYSTEM");
-        const auto token = take();
-        detail.nameSpace = NamePart{context_.ast.intern(system ? "system" : "default"), false, token.range};
-        context_.identifierRanges.push_back(token.range);
-      } else {
-        detail.nameSpace = namePart();
-        const auto &name = context_.ast.identifier(detail.nameSpace->identifier);
-        if (name != "default" && name != "system")
-          fail("Couchbase SQL++ namespace must be default or system");
-      }
-      expect(":");
-    }
-    source.name = referencedName(NameCompletionKind::RowSource);
-    if (source.name.size() != 1 && source.name.size() != 3)
-      fail("Couchbase SQL++ keyspaces use a collection or bucket.scope.collection");
+    source = keyspace(NameCompletionKind::RowSource);
   } else {
-    detail.kind = CouchbaseSourceKind::Expression;
-    detail.expression = expression();
-    requireScalar(detail.expression);
+    auto &expressionSource = source.couchbaseSource.emplace();
+    expressionSource.kind = CouchbaseSourceKind::Expression;
+    expressionSource.expression = expression();
+    requireScalar(expressionSource.expression);
+    source.alias = alias(true);
   }
-  source.alias = alias(true);
+  auto &detail = *source.couchbaseSource;
   if (eat("USE")) {
     if (detail.kind != CouchbaseSourceKind::Keyspace) fail("USE KEYS requires a named keyspace");
     expect("KEYS");
@@ -216,12 +228,17 @@ ExprId CouchbaseSqlParser::dialectPredicate(ExprId left, int minimum) {
   return node({ExprKind::Binary, {begin, previous().range.end}, operation, {}, {left, right}});
 }
 
-void CouchbaseSqlParser::selectPrefix(SelectStatement &query) {
+std::optional<CouchbaseProjectionMode> CouchbaseSqlParser::projectionMode() {
   if (completionNameAhead())
     nameCompletionProbe_->keywords = {"RAW", "VALUE", "ELEMENT"};
-  if (eat("RAW")) query.couchbaseProjection = CouchbaseProjectionMode::Raw;
-  else if (eat("VALUE")) query.couchbaseProjection = CouchbaseProjectionMode::Value;
-  else if (eat("ELEMENT")) query.couchbaseProjection = CouchbaseProjectionMode::Element;
+  if (eat("RAW")) return CouchbaseProjectionMode::Raw;
+  if (eat("VALUE")) return CouchbaseProjectionMode::Value;
+  if (eat("ELEMENT")) return CouchbaseProjectionMode::Element;
+  return {};
+}
+
+void CouchbaseSqlParser::selectPrefix(SelectStatement &query) {
+  query.couchbaseProjection = projectionMode();
 }
 
 void CouchbaseSqlParser::selectAfterProjections(SelectStatement &query, bool) {
@@ -294,7 +311,93 @@ void CouchbaseSqlParser::pagination(SelectStatement &query) {
   }
 }
 
+std::optional<Statement> CouchbaseSqlParser::dialectStatement() {
+  if (at("INSERT") || at("UPSERT")) return insertDocuments();
+  return {};
+}
+
+void CouchbaseSqlParser::returningDocuments(Statement &statement) {
+  if (!eat("RETURNING")) return;
+  statement.couchbaseReturning = projectionMode();
+  if (!statement.couchbaseReturning) {
+    projections(statement.returning);
+    return;
+  }
+  if (at("*")) fail("Couchbase SQL++ RETURNING RAW, VALUE or ELEMENT requires a scalar expression");
+  const auto value = expression();
+  requireScalar(value);
+  if (at(",") || at("AS"))
+    fail("Couchbase SQL++ RETURNING RAW, VALUE or ELEMENT requires one unnamed expression");
+  statement.returning.push_back({value, {}});
+}
+
+Statement CouchbaseSqlParser::insertDocuments() {
+  Statement statement;
+  statement.kind = StatementKind::Insert;
+  auto &insert = statement.couchbaseInsert.emplace();
+  insert.upsert = eat("UPSERT");
+  if (!insert.upsert) expect("INSERT");
+  const auto begin = previous().range.begin;
+  expect("INTO");
+  statement.target = keyspace(NameCompletionKind::Relation);
+  const auto scalar = [&] {
+    const auto id = expression();
+    requireScalar(id);
+    return id;
+  };
+  if (eat("(")) {
+    insert.primaryKeyword = eat("PRIMARY");
+    expect("KEY");
+    if (eat(",")) {
+      insert.valuesRolesWritten = true;
+      expect("VALUE");
+      if (eat(",")) {
+        insert.valuesOptionsWritten = true;
+        expect("OPTIONS");
+      }
+    } else {
+      insert.key = scalar();
+      if (at(",") && at("VALUE", 1)) {
+        take();
+        take();
+        insert.value = scalar();
+      }
+      if (eat(",")) {
+        expect("OPTIONS");
+        insert.options = scalar();
+      }
+    }
+    expect(")");
+  }
+  if (insert.key) {
+    if (!at("SELECT") && !at("WITH"))
+      fail("Couchbase SQL++ INSERT with a key expression requires SELECT");
+    statement.insertSource = InsertSource::Query;
+    statement.source = storeQuery(select(false, true));
+  } else {
+    expect("VALUES");
+    statement.insertSource = InsertSource::Values;
+    do {
+      expect("(");
+      const auto key = scalar();
+      expect(",");
+      const auto value = scalar();
+      std::vector<ExprId> document{key, value};
+      if (eat(",")) document.push_back(scalar());
+      expect(")");
+      syntaxNode();
+      statement.rows.push_back(std::move(document));
+      if (!eat(",")) break;
+      eat("VALUES");
+    } while (true);
+  }
+  insert.origin = {begin, previous().range.end};
+  returningDocuments(statement);
+  return statement;
+}
+
 void CouchbaseSqlParser::validateDialectStatement(const Statement &statement) {
+  if (statement.couchbaseInsert) return;
   if (statement.kind == StatementKind::Select && !statement.valuesQuery && statement.tableQuery == TableQuerySyntax::None) {
     for (const auto &relation : statement.relations)
       if (relation.join == JoinKind::Cross && !relation.comma) {
@@ -307,6 +410,47 @@ void CouchbaseSqlParser::validateDialectStatement(const Statement &statement) {
   context_.report(DiagnosticCode::UnsupportedSyntax, statement.range,
                   "this Couchbase SQL++ statement is outside the local frontend's current coverage");
   throw ParseFailure{};
+}
+
+void validateCouchbaseInserts(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (!query.couchbaseInsert) continue;
+    const auto &insert = *query.couchbaseInsert;
+    if (query.target && query.target->couchbaseSource && query.target->couchbaseSource->nameSpace == "system")
+      c.report(DiagnosticCode::InvalidQueryShape, query.target->sourceNameOrigin,
+               "Couchbase SQL++ cannot write documents to the system namespace");
+    const auto checkKey = [&](ExprId id) {
+      const auto &key = query.expressions.at(id);
+      const auto &type = c.model.types.get(key.sqlType);
+      const bool knownScalar = type.family != TypeFamily::Unknown;
+      if (type.arrayDimensions || type.structured || type.flavor == "json-object" ||
+          type.flavor == "missing" || (knownScalar && valueCategory(type) != ValueType::String) ||
+          (key.kind == ExprKind::String && key.value.empty()))
+        c.report(DiagnosticCode::InvalidQueryShape, key.origin, "a Couchbase document key must be a nonempty string");
+    };
+    const auto checkOptions = [&](ExprId id) {
+      if (!id) return;
+      const auto &options = query.expressions.at(id);
+      const auto &type = c.model.types.get(options.sqlType);
+      if (type.arrayDimensions || type.flavor == "missing" || type.family != TypeFamily::Unknown)
+        c.report(DiagnosticCode::InvalidQueryShape, options.origin, "Couchbase document OPTIONS must be a JSON object");
+    };
+    if (insert.key) {
+      checkKey(insert.key);
+      checkOptions(insert.options);
+    }
+    std::set<std::string_view> writtenKeys;
+    for (const auto &row : query.rows) {
+      checkStop(c);
+      checkKey(row.front());
+      const auto &key = query.expressions.at(row.front());
+      if (key.kind == ExprKind::String && !key.value.empty() && !writtenKeys.insert(key.value).second)
+        c.report(DiagnosticCode::InvalidQueryShape, key.origin,
+                 "a Couchbase statement cannot write the same document key more than once");
+      if (row.size() == 3) checkOptions(row[2]);
+    }
+  }
 }
 
 void validateCouchbaseSqlPagination(Compilation &c) {

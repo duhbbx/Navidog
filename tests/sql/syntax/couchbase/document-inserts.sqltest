@@ -1,0 +1,133 @@
+case couchbase-upsert-key-and-value valid <<SQL
+UPSERT INTO `probe`.`catalog`.products AS p (KEY,VALUE)
+VALUES ("fixture-ins-01",{"n":1}) RETURNING RAW p.n;
+SQL
+case couchbase-insert-primary-key-options-mixed-row-width valid <<SQL
+INSERT INTO `probe`.`catalog`.products (PRIMARY KEY,VALUE,OPTIONS)
+VALUES ("fixture-ins-02",{"n":2},{"expiration":0}), VALUES ("fixture-ins-03",{"n":3})
+RETURNING RAW n;
+SQL
+case couchbase-insert-scalar-document valid <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY,VALUE)
+VALUES ("fixture-ins-04",3) RETURNING RAW products;
+SQL
+case couchbase-insert-null-document valid <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-05",NULL) RETURNING RAW products;
+SQL
+case couchbase-insert-missing-document valid <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-06",MISSING);
+SQL
+case couchbase-insert-array-document valid <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-07",[1,"two",true]) RETURNING ELEMENT products;
+SQL
+case couchbase-insert-numeric-key semantic-error InvalidQueryShape <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES (99,{"n":1});
+SQL
+case couchbase-insert-array-key semantic-error InvalidQueryShape <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES (["fixture-ins-08"],{"n":1});
+SQL
+case couchbase-insert-missing-key semantic-error InvalidQueryShape <<SQL
+UPSERT INTO `probe`.`catalog`.products VALUES (MISSING,{});
+SQL
+case couchbase-insert-empty-identifier semantic-error InvalidQueryShape <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES ("",{"n":1});
+SQL
+case couchbase-insert-null-options semantic-error InvalidQueryShape <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-09",{"n":1},NULL);
+SQL
+case couchbase-insert-array-options semantic-error InvalidQueryShape <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-10",{"n":1},[]);
+SQL
+case couchbase-insert-missing-options semantic-error InvalidQueryShape <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-11",{"n":1},MISSING);
+SQL
+case couchbase-insert-select-with-projection-aliases valid <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY doc_id,VALUE content)
+SELECT "fixture-ins-12" AS doc_id, {"n":12} AS content RETURNING VALUE n;
+SQL
+case couchbase-insert-select-default-document-is-entire-projection valid <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY doc_id)
+SELECT "fixture-ins-13" AS doc_id, 13 AS n RETURNING VALUE n;
+SQL
+case couchbase-insert-select-numeric-alias-invalid-key semantic-error InvalidQueryShape <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY doc_id,VALUE content)
+SELECT 42 AS doc_id, {"n":14} AS content;
+SQL
+case couchbase-insert-select-raw-object-as-document valid <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY "fixture-ins-15")
+SELECT RAW {"n":15} RETURNING VALUE n;
+SQL
+case couchbase-insert-select-raw-object-fields-in-header valid <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY "fixture-ins-16", VALUE n)
+SELECT RAW {"n":16} RETURNING VALUE products;
+SQL
+case couchbase-insert-select-options-without-value valid <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY "fixture-ins-17", OPTIONS {"expiration":0}) SELECT 17 AS n;
+SQL
+case couchbase-insert-select-options-from-output-alias valid <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY "fixture-ins-18", OPTIONS opts)
+SELECT 18 AS n, {"expiration":0} AS opts;
+SQL
+case couchbase-insert-select-incompatible-options-from-output-alias semantic-error InvalidQueryShape <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY "fixture-ins-19", OPTIONS opts)
+SELECT 19 AS n, "no" AS opts;
+SQL
+case couchbase-returning-objects valid <<SQL
+UPSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-20",{"n":20}) RETURNING n AS a, n+1 AS b;
+SQL
+case couchbase-returning-raw-selects-one-expression syntax-error ExpectedToken <<SQL
+UPSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-21",{"n":21}) RETURNING VALUE n, n;
+SQL
+case couchbase-returning-raw-does-not-allow-an-alias syntax-error ExpectedToken <<SQL
+UPSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-22",{"n":22}) RETURNING RAW n AS alias_name;
+SQL
+case couchbase-returning-raw-does-not-expand-star syntax-error ExpectedToken <<SQL
+UPSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-23",{"n":23}) RETURNING RAW *;
+SQL
+case couchbase-insert-requires-key-and-value syntax-error ExpectedToken <<SQL
+UPSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-24");
+SQL
+case couchbase-insert-does-not-accept-relational-column-list syntax-error ExpectedToken <<SQL
+UPSERT INTO `probe`.`catalog`.products (VALUE,KEY) VALUES ("fixture-ins-25",{});
+SQL
+case couchbase-insert-options-role-does-not-require-options-value valid <<SQL
+UPSERT INTO `probe`.`catalog`.products (KEY,VALUE,OPTIONS) VALUES ("fixture-ins-26",{});
+SQL
+case couchbase-upsert-repeated-literal-document-key semantic-error InvalidQueryShape <<SQL
+UPSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-27",{}), ("fixture-ins-27",{"n":27});
+SQL
+case couchbase-insert-repeated-literal-document-key semantic-error InvalidQueryShape <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-28",{}), VALUES ("fixture-ins-28",{"n":28});
+SQL
+case couchbase-insert-with-explicit-namespace-and-bare-aliased-target valid <<SQL
+UPSERT INTO default:`probe`.`catalog`.products p (KEY "fixture-ins-29",VALUE x)
+SELECT {"n":29} AS x RETURNING p.*;
+SQL
+case couchbase-insert-system-keyspace-is-read-only semantic-error InvalidQueryShape <<SQL
+INSERT INTO system:keyspaces VALUES ("fixture-ins-30",{});
+SQL
+case couchbase-insert-values-cannot-read-target semantic-error AmbiguousColumn <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES (products.Name,{});
+SQL
+case couchbase-insert-values-can-contain-a-subquery valid <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES ((SELECT RAW "fixture-ins-31")[0],{});
+SQL
+case couchbase-insert-select-rejects-parenthesized-query syntax-error ExpectedToken <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY "fixture-ins-32") (SELECT 1 AS n);
+SQL
+case couchbase-insert-select-header-needs-a-key-expression syntax-error ExpectedToken <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY,VALUE) SELECT "fixture-ins-33" AS docid, {} AS doc;
+SQL
+case couchbase-insert-returning-key-by-meta valid <<SQL
+UPSERT INTO `probe`.`catalog`.products VALUES ("fixture-ins-34",{}) RETURNING META().id;
+SQL
+case couchbase-insert-values-cannot-repeat-first-values-keyword syntax-error ExpectedToken <<SQL
+INSERT INTO `probe`.`catalog`.products VALUES VALUES ("fixture-ins-35",{});
+SQL
+case couchbase-insert-unknown-runtime-key-type valid <<SQL
+UPSERT INTO `probe`.`catalog`.products VALUES ($document_key, $document) RETURNING RAW products;
+SQL
+case couchbase-insert-uuid-key valid <<SQL
+INSERT INTO `probe`.`catalog`.products (KEY UUID(), VALUE doc_body)
+SELECT {"n":40} AS doc_body RETURNING RAW META().id;
+SQL

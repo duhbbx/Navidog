@@ -2015,10 +2015,24 @@ void couchbaseBindingsJson(std::ostream &out, const std::vector<BasicCouchbaseBi
   out << ']';
 }
 
-void couchbaseProjectionJson(std::ostream &out, std::optional<CouchbaseProjectionMode> projection) {
+void couchbaseInsertJson(std::ostream &out, const CouchbaseInsert &insert) {
+  out << ",\"couchbaseInsert\":{\"upsert\":" << (insert.upsert ? "true" : "false");
+  if (insert.primaryKeyword) out << ",\"primaryKeyword\":true";
+  if (insert.valuesRolesWritten) out << ",\"valuesRolesWritten\":true";
+  if (insert.valuesOptionsWritten) out << ",\"valuesOptionsWritten\":true";
+  if (insert.key) out << ",\"key\":" << insert.key;
+  if (insert.value) out << ",\"value\":" << insert.value;
+  if (insert.options) out << ",\"options\":" << insert.options;
+  out << ",\"range\":";
+  range(out, insert.origin);
+  out << '}';
+}
+
+void couchbaseProjectionJson(std::ostream &out, std::optional<CouchbaseProjectionMode> projection,
+                             const char *field = "couchbaseProjection") {
   if (!projection) return;
   constexpr const char *modes[]{"raw", "value", "element"};
-  out << ",\"couchbaseProjection\":" << json(modes[static_cast<std::size_t>(*projection)]);
+  out << ',' << json(field) << ':' << json(modes[static_cast<std::size_t>(*projection)]);
 }
 
 template<class Spec, class WriteName, class WriteQualified>
@@ -3490,6 +3504,8 @@ void sqlAnywhereJson(std::ostream &out, const Compilation &c, const StatementTyp
   }
 }
 void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
+  if (s.couchbaseInsert) couchbaseInsertJson(out, *s.couchbaseInsert);
+  couchbaseProjectionJson(out, s.couchbaseReturning, "couchbaseReturning");
   if (s.firebirdUpsert) {
     out << ",\"firebirdUpsert\":{\"matching\":";
     names(out, c, s.firebirdUpsert->matching);
@@ -3517,6 +3533,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
     out << "{\"name\":";
     names(out, c, s.target->name);
     oracleDatabaseLinkReferenceJson(out, s.target->oracleDatabaseLink);
+    couchbaseSourceJson(out, s.target->couchbaseSource, [&](const auto &name) { namePartJson(out, c, name); });
     out << ",\"alias\":";
     alias(out, c, s.target->alias);
     out << ",\"inheritance\":" << int(s.target->inheritance);
@@ -3627,6 +3644,8 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   out << ']';
 }
 void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) {
+  if (m.couchbaseInsert) couchbaseInsertJson(out, *m.couchbaseInsert);
+  couchbaseProjectionJson(out, m.couchbaseReturning, "couchbaseReturning");
   if (m.firebirdUpsert) {
     out << ",\"firebirdUpsert\":{\"matching\":";
     strings(out, m.firebirdUpsert->matching);
@@ -3659,6 +3678,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
   if (m.target) {
     out << "{\"name\":";
     strings(out, m.target->name);
+    couchbaseSourceJson(out, m.target->couchbaseSource, [&](const auto &name) { out << json(name); });
     out << ",\"alias\":" << json(m.target->alias)
         << ",\"inheritance\":" << int(m.target->inheritance);
     indexHintsJson(out, m.target->indexHints, [&](const auto &entries) { strings(out, entries); });

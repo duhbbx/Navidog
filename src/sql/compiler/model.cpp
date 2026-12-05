@@ -906,6 +906,7 @@ public:
       m.context.environment = SemanticEnvironment::Sql;
     m.distinct = s.distinct;
     m.couchbaseProjection = s.couchbaseProjection;
+    m.couchbaseReturning = s.couchbaseReturning;
     m.catalogChecked = catalog && catalog->current() && !tiDbHistoricalRead(m.context.tiDbReadContext) &&
         !m.context.cockroachHistoricalRead;
     if (s.postgresPublication) {
@@ -3568,6 +3569,13 @@ public:
       lowerAssignments(in.assignments, out.assignments);
       m.mergeClauses.push_back(std::move(out));
     }
+    if (s.couchbaseInsert) {
+      m.couchbaseInsert = *s.couchbaseInsert;
+      auto &insert = *m.couchbaseInsert;
+      insert.key = ids.at(insert.key);
+      insert.value = ids.at(insert.value);
+      insert.options = ids.at(insert.options);
+    }
     for (const auto &row : s.rows) {
       std::vector<ExprId> values;
       for (auto e : row)
@@ -3909,7 +3917,7 @@ public:
                    "unknown LOAD DATA target column: " + m.columns[i]);
       }
     }
-    if ((m.kind == StatementKind::Insert && !m.druidIngestion) || m.h2MergeKeys) {
+    if ((m.kind == StatementKind::Insert && !m.druidIngestion && !m.couchbaseInsert) || m.h2MergeKeys) {
       const auto *definition = m.target ? m.target->definition.get() : nullptr;
       const auto label = m.h2MergeKeys ? "MERGE" : m.firebirdUpsert ? "UPDATE OR INSERT" : "INSERT";
       validateTargetColumns(m.columns, s.columns, definition, label);
@@ -4401,6 +4409,8 @@ public:
       for (auto e : row)
         bind(m, e, {}, false, ctes, outer, pendingQueries,
              std::make_shared<const Shape>());
+    if (m.couchbaseInsert && m.couchbaseInsert->key)
+      bindCouchbaseInsertSource(m, ctes, outer, pendingQueries);
     std::optional<std::size_t> excludedTable;
     for (std::size_t i = 0; i < m.conflicts.size(); ++i) {
       checkStop(c);
@@ -5683,6 +5693,13 @@ private:
       work.insert(work.end(), s.prepared->arguments.begin(), s.prepared->arguments.end());
     }
     for (const auto &binding : s.couchbaseBindings) work.push_back(binding.value);
+    if (s.couchbaseInsert) {
+      work.push_back(s.couchbaseInsert->key);
+      work.push_back(s.couchbaseInsert->value);
+      work.push_back(s.couchbaseInsert->options);
+    }
+    if (s.target && s.target->couchbaseSource)
+      work.push_back(s.target->couchbaseSource->keys);
     for (const auto &p : s.projections) {
       work.push_back(p.expression);
       for (const auto &replacement : p.replacements) work.push_back(replacement.expression);
@@ -9224,6 +9241,26 @@ private:
     if (result.bindings.empty()) result.bindings = std::move(hiddenRowids);
     return result;
   }
+  void bindCouchbaseInsertSource(ModelSelect &m, const Ctes &ctes, const Frames &outer,
+                                 PendingExpressions &pending) {
+    const auto &input = c.model.queries.at(m.source - 1);
+    ModelTable row;
+    row.query = m.source;
+    row.pseudo = true;
+    if (!input.couchbaseProjection) {
+      auto fields = output(input);
+      fields.complete = fields.arityKnown = false;
+      chargeColumns(fields.columns.size());
+      row.definition = std::make_shared<const TableDefinition>(std::move(fields));
+    }
+    const Visible visible{m.tables.size()};
+    m.tables.push_back(std::move(row));
+    const auto shape = shapeForTables(m, visible);
+    const auto &insert = *m.couchbaseInsert;
+    for (const auto value : {insert.key, insert.value, insert.options})
+      bind(m, value, visible, false, ctes, outer, pending, shape);
+  }
+
   static std::string_view couchbaseSourceAlias(const ModelTable &table) {
     return table.alias.empty() && !table.name.empty() ? table.name.back() : table.alias;
   }
@@ -10576,6 +10613,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   }
   validateModelSemantics(c, bindingOrder);
   inferSqlTypes(c, bindingOrder);
+  if (c.dialect == Dialect::CouchbaseSql) validateCouchbaseInserts(c);
   if (c.dialect == Dialect::Netezza) validateNetezzaTimeTravel(c);
   if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {
     std::size_t visited = 0;

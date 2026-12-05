@@ -1555,6 +1555,11 @@ public:
         walk(q, id, false, false);
       for (const auto &r : q.relations)
         walk(q, r.condition, false, false);
+      if (q.couchbaseInsert) {
+        const auto &insert = *q.couchbaseInsert;
+        for (const auto value : {insert.key, insert.value, insert.options})
+          walk(q, value, false, false);
+      }
       for (const auto &row : q.rows)
         for (auto id : row)
           walk(q, id, false, false);

@@ -77,6 +77,7 @@ TypeResolution resolveSapIqType(const BasicTypeSpec<std::vector<std::string>> &,
 void validateSapIqIndex(Compilation &, const ModelStatement &);
 void validateAuroraDsqlStorage(Compilation &);
 void validateCouchbaseSqlPagination(Compilation &);
+void validateCouchbaseInserts(Compilation &);
 std::optional<Diagnostic> declareAuroraDsqlConstraints(TableDefinition &, const ModelDdl &);
 std::optional<Diagnostic> applyAuroraDsqlTableChanges(TableDefinition &, const ModelDdl &);
 void validateYellowbrickLayout(Compilation &, ModelStatement &, TableDefinition);
@@ -717,6 +718,7 @@ protected:
   virtual void selectBeforeQuantifier(SelectStatement &) {}
   virtual void selectPrefix(SelectStatement &statement);
   virtual void selectAfterProjections(SelectStatement &, bool) {}
+  void projections(std::vector<Projection> &, bool selectList = false);
   virtual bool historicalReadAhead() const { return false; }
   virtual void historicalReadClause(SelectStatement &) {}
   RelationId relation(Statement &, Relation);
@@ -926,7 +928,6 @@ private:
   void dmlTail(Statement &, bool allowLimit);
   void clickHouseOrderFill(OrderItem &);
   void clickHouseInterpolate(Statement &);
-  void projections(std::vector<Projection> &, bool selectList = false);
   bool oracleBulkSelectAhead() const;
   void oracleOutputTargets(std::vector<ExprId> &, bool collect);
   void duckDbWildcardModifiers(Projection &, bool nested = false);

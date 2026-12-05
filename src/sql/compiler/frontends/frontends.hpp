@@ -149,6 +149,7 @@ private:
   DdlGrammar ddlGrammar() const override { return {}; }
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
+  TableSource keyspace(NameCompletionKind);
   std::optional<TableSource> dialectLateralJoin() override;
   bool fullJoin() const override { return false; }
   bool nullOrdering() const override { return true; }
@@ -163,6 +164,10 @@ private:
   bool dialectGroupingClause(SelectStatement &) override;
   void beforeSelectHaving(SelectStatement &) override;
   void bindings(SelectStatement &, CouchbaseBindingKind);
+  std::optional<Statement> dialectStatement() override;
+  Statement insertDocuments();
+  void returningDocuments(Statement &);
+  std::optional<CouchbaseProjectionMode> projectionMode();
   void pagination(SelectStatement &) override;
   void validateDialectStatement(const Statement &) override;
 };

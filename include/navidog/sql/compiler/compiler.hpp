@@ -1064,6 +1064,11 @@ struct GroupedRowLimit {
   SourceRange origin;
 };
 enum class CouchbaseProjectionMode { Raw, Value, Element };
+struct CouchbaseInsert {
+  ExprId key = 0, value = 0, options = 0;
+  bool upsert = false, primaryKeyword = false, valuesRolesWritten = false, valuesOptionsWritten = false;
+  SourceRange origin;
+};
 enum class CouchbaseBindingKind : std::uint8_t { Let, GroupKey, GroupRows, Letting };
 template<class Name>
 struct BasicCouchbaseBinding {
@@ -4917,6 +4922,8 @@ struct Statement {
   SourceRange range;
   std::optional<CouchbaseProjectionMode> couchbaseProjection;
   std::vector<BasicCouchbaseBinding<NamePart>> couchbaseBindings;
+  std::optional<CouchbaseInsert> couchbaseInsert;
+  std::optional<CouchbaseProjectionMode> couchbaseReturning;
   bool distinct = false;
   std::optional<GoogleSqlValueTableSyntax> googleSqlValueTable;
   bool accessDistinctRow = false;
@@ -5763,6 +5770,8 @@ struct ModelStatement {
   NameResolutionContext context;
   std::optional<CouchbaseProjectionMode> couchbaseProjection;
   std::vector<BasicCouchbaseBinding<std::string>> couchbaseBindings;
+  std::optional<CouchbaseInsert> couchbaseInsert;
+  std::optional<CouchbaseProjectionMode> couchbaseReturning;
   bool distinct = false;
   std::shared_ptr<const ModelGoogleSqlValueTable> googleSqlValueTable;
   bool accessDistinctRow = false;

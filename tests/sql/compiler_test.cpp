@@ -497,6 +497,30 @@ void couchbaseSqlGroupingScope() {
   CHECK(grouped->model.types.get(rows.sqlType).arrayDimensions == 1);
   CHECK(!query.expressions.at(query.orderBy.front().expression).outputColumn);
 }
+void couchbaseDocumentInserts() {
+  const auto compiled = compile(Dialect::CouchbaseSql, R"sql(
+    UPSERT INTO default:`bucket`.`scope`.documents d (PRIMARY KEY docid, VALUE payload, OPTIONS opt)
+    SELECT "s-1" AS docid, {"n":1} AS payload, {"expiration":0} AS opt
+    RETURNING RAW d.n;
+  )sql");
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(query.kind == StatementKind::Insert && query.insertSource == InsertSource::Query);
+  CHECK(query.couchbaseInsert && query.couchbaseInsert->upsert && query.couchbaseInsert->primaryKeyword);
+  CHECK(query.target && query.target->couchbaseSource &&
+        query.target->couchbaseSource->nameSpace == "default");
+  CHECK(query.returning.size() == 1 && query.couchbaseReturning == CouchbaseProjectionMode::Raw);
+  const auto &command = *query.couchbaseInsert;
+  CHECK(command.key && command.value && command.options);
+  const auto &key = query.expressions.at(command.key);
+  CHECK(key.binding && key.binding->scope == query.id);
+  CHECK(query.tables.at(key.binding->table).query == query.source);
+  CHECK(compiled->model.types.get(key.sqlType).family == TypeFamily::String);
+  const auto &readBack = query.expressions.at(query.returning.front().expression);
+  CHECK(readBack.couchbaseName && readBack.couchbaseName->index == query.targetTable);
+  CHECK(dumpAST(*compiled).find("\"couchbaseInsert\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"couchbaseReturning\":\"raw\"") != std::string::npos);
+}
 void babelfishQueryProfile() {
   const auto profile = parseDialectProfile("babelfish");
   CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
@@ -11684,6 +11708,7 @@ int main() {
       {"Couchbase SQL++ preserves JSON access, missing values and raw projections", couchbaseSqlJsonAndProjection},
       {"Couchbase SQL++ binds case-sensitive document paths and lateral inputs", couchbaseSqlDocumentScope},
       {"Couchbase SQL++ stages row and group variable scopes", couchbaseSqlGroupingScope},
+      {"Couchbase SQL++ binds document insert expressions to their source row", couchbaseDocumentInserts},
       {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
       {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
       {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
