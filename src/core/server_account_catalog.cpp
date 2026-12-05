@@ -338,7 +338,7 @@ void detailsDb2(Database &db, const QString &key, P kind, const Cancellation &ca
 QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
-    case E::Redis: return {};
+    case E::Redis: case E::Cassandra: return {};
     case E::Oracle: return p.database;
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
     case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
@@ -416,6 +416,21 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
                 "THEN 1 ELSE 0 END FROM RDB$ROLES ORDER BY RDB$ROLE_NAME ROWS 5001", cancel), P::Role);
         });
         break;
+    case E::Cassandra: {
+        const auto result = read(db, "LIST ROLES", cancel);
+        const int role = result.columns.indexOf("role");
+        const int login = result.columns.indexOf("login");
+        const int super = result.columns.indexOf("super");
+        if (role < 0 || login < 0 || super < 0) fail("未获取到 CQL 角色目录字段。");
+        for (const auto& row : result.rows) {
+            const auto name = row.value(role).toString();
+            auto status = row.value(login).toBool() ? QString("可登录") : QString("无登录权限");
+            if (row.value(super).toBool()) status += " · 超级用户";
+            out.principals << ServerPrincipal{name, {}, row.value(login).toBool() ? P::User : P::Role,
+                status, name == "cassandra" || name == p.user};
+        }
+        break;
+    }
     case E::Db2:
         appendPrincipals(out,read(db,"SELECT ROLENAME FROM SYSCAT.ROLES ORDER BY ROLENAME FETCH FIRST 5001 ROWS ONLY",cancel),P::Role);
         readSection(out.notice,cancel,"已有授权用户",[&] {
@@ -444,6 +459,17 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     case E::SqlServerInstance: detailsSqlServerInstance(db,key,principal.kind,cancel,details); break;
     case E::Oracle: detailsOracle(db,key,principal.kind,cancel,details); break;
     case E::Db2: detailsDb2(db,key,principal.kind,cancel,details); break;
+    case E::Cassandra:
+        readSection(details.notice, cancel, "角色", [&] {
+            const auto result = read(db, "LIST ROLES OF " + key + " NORECURSIVE", cancel);
+            for (const auto& role : firstColumn(result))
+                if (role != principal.name) details.permissions << "角色  ·  " + role;
+        });
+        readSection(details.notice, cancel, "直接授权", [&] {
+            const auto grants = read(db, "LIST ALL PERMISSIONS OF " + key + " NORECURSIVE", cancel);
+            appendRows(details, grants, "权限");
+        });
+        break;
     case E::Firebird: {
         const QString type = principal.kind == P::Role ? "13" : "8";
         const auto grants = read(db, "SELECT TRIM(RDB$RELATION_NAME), TRIM(RDB$PRIVILEGE), "
@@ -513,6 +539,8 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
     case E::Mongo: case E::Redis: case E::Firebird: return {};
+    case E::Cassandra:
+        return firstColumn(read(db, "SELECT keyspace_name FROM system_schema.keyspaces", cancel));
     case E::Oracle: return firstColumn(read(db,"SELECT username FROM all_users WHERE ROWNUM<=5001 ORDER BY username",cancel));
     case E::Db2: return firstColumn(read(db,"SELECT SCHEMANAME FROM SYSCAT.SCHEMATA ORDER BY SCHEMANAME FETCH FIRST 5001 ROWS ONLY",cancel));
     case E::MySql: case E::Doris: case E::StarRocks: case E::ClickHouse:
@@ -532,6 +560,11 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine == E::Cassandra) {
+        checkName(schema);
+        return firstColumn(read(db, "SELECT table_name FROM system_schema.tables WHERE keyspace_name=" +
+            literal(schema), cancel));
+    }
     if (engine == E::Firebird) {
         if (scope == S::Sequence)
             return firstColumn(read(db, "SELECT TRIM(RDB$GENERATOR_NAME) FROM RDB$GENERATORS "

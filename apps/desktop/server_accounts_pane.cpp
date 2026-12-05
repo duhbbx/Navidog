@@ -446,7 +446,7 @@ void ServerAccountsPane::selectPrincipal(bool read) {
         const auto current=role_->currentText();
         role_->clear();
         for (const auto &entry:catalog_.principals)
-            if (entry.kind==P::Role) role_->addItem(entry.name,entry.host);
+            if (entry.kind==P::Role || engine_==E::Cassandra) role_->addItem(entry.name,entry.host);
         role_->setCurrentIndex(-1);
         role_->setEditText(current);
     }

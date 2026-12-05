@@ -2058,6 +2058,124 @@ private slots:
         query(kind == "postgres" ? "DROP TABLE pg_temp." + name : "DROP TEMPORARY TABLE " + name);
     }
 
+    void ownedCqlRoleLifecycle() {
+        using Action = AccountAction;
+        using Scope = AccountScope;
+        const auto kind = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_KIND");
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_PORT");
+        if (qEnvironmentVariableIntValue("NAVIDOG_TEST_CQL_ACCOUNTS_OWNED") != 1 ||
+            port <= 0 || (kind != "cassandra" && kind != "scylla"))
+            QSKIP("需要单独创建且启用账号认证的 Cassandra 或 ScyllaDB 实例");
+        ConnectionProfile profile;
+        profile.driver = kind == "cassandra" ? DatabaseKind::Cassandra : DatabaseKind::ScyllaDb;
+        profile.id = "owned-cql-roles";
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "cassandra";
+        profile.password = qEnvironmentVariable("NAVIDOG_TEST_CQL_ACCOUNTS_PASSWORD");
+        profile.tls = false;
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        const auto suffix = QUuid::createUuid().toString(QUuid::Id128).left(10);
+        const auto keyspace = "ndg_acl_" + suffix, table = keyspace + ".example";
+        const ServerPrincipal group{"ndg_group_" + suffix, {}, PrincipalKind::Role};
+        const ServerPrincipal user{"ndg_user_" + suffix, {}, PrincipalKind::User};
+        const auto run = [&](const QString& sql) { return db->execute(sql, {}, token); };
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto& role : {user, group}) {
+                try { run("DROP ROLE IF EXISTS " + role.name); } catch (const std::exception&) {}
+            }
+            try { run("DROP KEYSPACE IF EXISTS " + keyspace); } catch (const std::exception&) {}
+        });
+        auto result = run("CREATE KEYSPACE " + keyspace +
+                          " WITH replication={'class':'SimpleStrategy','replication_factor':1}");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = run("CREATE TABLE " + table + " (id INT PRIMARY KEY, label TEXT)");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        result = run("INSERT INTO " + table + "(id,label) VALUES(1,'owned')");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QVERIFY(serverAccountSchemas(*db, profile, token).contains(keyspace));
+        QVERIFY(serverAccountObjects(*db, profile, Scope::Relation, keyspace, token).contains("example"));
+        QVERIFY(nodeActions("connection", true, profile.driver).contains(NodeAction::ServerAccounts));
+
+        const auto apply = [&](ServerAccountChange request) {
+            applyServerAccountChange(*db, profile, request, token);
+        };
+        ServerAccountChange request;
+        request.principal = group;
+        apply(request);
+        request.principal = user;
+        request.password = "Ndg_" + QUuid::createUuid().toString(QUuid::Id128);
+        QVERIFY(!previewServerAccountChange(profile, request).contains(request.password));
+        apply(request);
+        const auto initialPassword = request.password;
+        const auto accounts = readServerAccounts(*db, profile, token);
+        QVERIFY(std::any_of(accounts.principals.cbegin(), accounts.principals.cend(), [&](const auto& entry) {
+            return entry.name == user.name && entry.kind == PrincipalKind::User;
+        }));
+        QVERIFY(std::any_of(accounts.principals.cbegin(), accounts.principals.cend(), [&](const auto& entry) {
+            return entry.name == group.name && entry.kind == PrincipalKind::Role;
+        }));
+        request = {};
+        request.action = Action::Grant;
+        request.scope = Scope::Relation;
+        request.schema = keyspace;
+        request.object = "example";
+        request.privilege = "SELECT";
+        request.principal = group;
+        apply(request);
+        const auto grant = request;
+        request.scope = Scope::Membership;
+        request.principal = user;
+        request.object = group.name;
+        const auto membership = request;
+        apply(request);
+        const auto groupGrants = readServerAccountDetails(*db, profile, group, token).permissions.join('\n');
+        QVERIFY(groupGrants.contains(table));
+        QVERIFY(groupGrants.contains("SELECT"));
+        const auto userGrants = readServerAccountDetails(*db, profile, user, token).permissions.join('\n');
+        QVERIFY(userGrants.contains(group.name));
+        auto login = profile;
+        login.user = user.name;
+        login.password = initialPassword;
+        auto session = connectDatabase(login);
+        result = session->execute("SELECT label FROM " + table + " WHERE id=1", {}, token);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(result.rows.front().front().toString(), QString("owned"));
+        session.reset();
+
+        request = membership;
+        request.action = Action::Revoke;
+        apply(request);
+        request = grant;
+        request.action = Action::Revoke;
+        apply(request);
+        QVERIFY(!readServerAccountDetails(*db, profile, user, token).permissions.join('\n').contains(group.name));
+        request = {};
+        request.principal = user;
+        request.action = Action::Password;
+        request.password = "Next_" + QUuid::createUuid().toString(QUuid::Id128);
+        apply(request);
+        login.password = request.password;
+        request.action = Action::Disable;
+        apply(request);
+        const auto canConnect = [&] {
+            try { return bool(connectDatabase(login)); } catch (const std::exception&) { return false; }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(!canConnect(), 7500);
+        request.action = Action::Enable;
+        apply(request);
+        QTRY_VERIFY_WITH_TIMEOUT(canConnect(), 7500);
+        request.action = Action::Drop;
+        apply(request);
+        request.principal = group;
+        apply(request);
+        const auto remaining = readServerAccounts(*db, profile, token);
+        QVERIFY(std::none_of(remaining.principals.cbegin(), remaining.principals.cend(), [&](const auto& entry) {
+            return entry.name == user.name || entry.name == group.name;
+        }));
+    }
+
     void ownedAnalyticalDataBrowsing() {
         const auto kind = qEnvironmentVariable("NAVIDOG_TEST_ANALYTICAL_DATA_KIND");
         const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_ANALYTICAL_DATA_PORT");

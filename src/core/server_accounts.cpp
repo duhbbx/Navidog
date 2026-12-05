@@ -29,7 +29,8 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Firebird: return E::Firebird;
     case K::MongoDb: return E::Mongo;
     case K::Redis: case K::Valkey: return E::Redis;
-    case K::Nats: case K::ScyllaDb: case K::DocumentDb: case K::Ssh: return E::None;
+    case K::Cassandra: case K::ScyllaDb: return E::Cassandra;
+    case K::Nats: case K::DocumentDb: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
     default: return E::None;
     }
@@ -51,6 +52,8 @@ QString accountEngineDescription(E engine) {
         return "用户由 Firebird 安全数据库管理。密码和启用状态按认证插件修改。角色及对象权限作用于当前数据库。";
     case E::Db2:
         return "Db2 用户由操作系统或目录服务管理。这里管理数据库角色及其授权。";
+    case E::Cassandra:
+        return "CQL 使用角色管理登录和继承权限。表单支持配置登录、密码、所属角色及键空间和表权限。";
     case E::Mongo:
         return "当前数据库定义用户和角色。用户通过所属角色获得权限，自定义角色可直接授权。";
     case E::Redis:
@@ -72,9 +75,9 @@ QString principalLabel(const ServerPrincipal &principal) {
 QString accountScopeLabel(E engine, S scope) {
     switch (scope) {
     case S::Membership: return "所属角色";
-    case S::Server: return engine == E::Oracle ? "系统权限" : engine == E::SqlServerInstance ? "实例权限" : "全局";
+    case S::Server: return engine == E::Cassandra ? "全部键空间" : engine == E::Oracle ? "系统权限" : engine == E::SqlServerInstance ? "实例权限" : "全局";
     case S::Database: return "数据库";
-    case S::Schema: return engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
+    case S::Schema: return engine == E::Cassandra ? "键空间" : engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
     case S::Relation: return engine == E::Mongo ? "集合" : "表 / 视图";
     case S::Sequence: return "序列";
     case S::Routine: return engine == E::Firebird ? "存储过程" : "例程";
@@ -100,11 +103,11 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return engine == E::Postgres || engine == E::SqlServer || engine == E::SqlServerInstance ||
                engine == E::ClickHouse || (user && (engine == E::H2 || engine == E::MySql));
     case A::Password:
-        return user && engine != E::Db2 &&
+        return (user || engine == E::Cassandra) && engine != E::Db2 &&
                (engine != E::SqlServer || principal.status == "DATABASE") &&
                (engine != E::SqlServerInstance || principal.status.startsWith("SQL_LOGIN"));
     case A::Enable: case A::Disable:
-        return (engine == E::Postgres || engine == E::Cockroach) ||
+        return (engine == E::Postgres || engine == E::Cockroach || engine == E::Cassandra) ||
                (user && (engine == E::Oracle || engine == E::Redis || engine == E::SqlServerInstance ||
                          (engine == E::Firebird && principal.host.compare("Legacy_UserManager", Qt::CaseInsensitive) != 0)));
     default: return false;
@@ -125,6 +128,7 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::ClickHouse: return {S::Membership, S::Server, S::Schema, S::Relation};
     case E::H2: return {S::Membership, S::Schema, S::Relation};
     case E::Db2: return {S::Membership, S::Database, S::Schema, S::Relation};
+    case E::Cassandra: return {S::Membership, S::Server, S::Schema, S::Relation};
     case E::Firebird:
         return kind == P::Role ? QVector<S>{S::Relation, S::Sequence, S::Routine}
                                : QVector<S>{S::Membership, S::Relation, S::Sequence, S::Routine};
@@ -144,6 +148,12 @@ QStringList accountPrivileges(E engine, S scope) {
                 "listIndexes", "listCollections"};
     if (engine == E::Redis)
         return {};
+    if (engine == E::Cassandra) {
+        QStringList permissions{"SELECT", "MODIFY", "ALTER", "DROP", "AUTHORIZE"};
+        if (scope != S::Relation)
+            permissions << "CREATE";
+        return permissions;
+    }
     if (engine == E::SqlServerInstance && scope == S::Server)
         return {"CONNECT SQL","VIEW ANY DATABASE","VIEW SERVER STATE","VIEW ANY DEFINITION",
                 "ALTER ANY LOGIN","ALTER ANY SERVER ROLE","CREATE ANY DATABASE","CONTROL SERVER"};
@@ -195,7 +205,7 @@ QStringList accountPrivileges(E engine, S scope) {
 
 bool accountDelegationAvailable(E engine, S scope) {
     if (engine == E::Mongo || engine == E::Redis || engine == E::H2 ||
-        engine == E::Doris || engine == E::Db2)
+        engine == E::Doris || engine == E::Db2 || engine == E::Cassandra)
         return false;
     return scope != S::Membership || (engine != E::SqlServer && engine != E::SqlServerInstance && engine != E::StarRocks);
 }

@@ -26,12 +26,19 @@ using RetryPolicy = Handle<CassRetryPolicy,cass_retry_policy_free>;
 void check(CassError error) {
     if (error != CASS_OK) fail(QString::fromLatin1(cass_error_desc(error)));
 }
+struct CqlServerError : std::runtime_error {
+    CassError code;
+    CqlServerError(CassError error, const QString& message)
+        : std::runtime_error(message.toStdString()), code(error) {}
+};
+
 void check(CassFuture *future) {
-    if (cass_future_error_code(future) == CASS_OK) return;
+    const auto code = cass_future_error_code(future);
+    if (code == CASS_OK) return;
     const char *message = nullptr;
     size_t length = 0;
     cass_future_error_message(future,&message,&length);
-    fail(QString::fromUtf8(message,qsizetype(qMin(length,size_t(2048)))));
+    throw CqlServerError(code, QString::fromUtf8(message, qsizetype(qMin(length, size_t(2048)))));
 }
 bool wait(CassFuture *future,const Cancellation &token) {
     while (!token || !token->load()) {
@@ -302,11 +309,17 @@ public:
         check(connected.get());
         if (!p.database.isEmpty()) setQuerySchema(p.database,cancellation());
         const bool scylla = p.driver == DatabaseKind::ScyllaDb;
-        const auto version = execute(scylla ? "SELECT version FROM system.versions" :
-                                             "SELECT release_version FROM system.local",{1,4096,256},cancellation());
-        version_ = version.rows.value(0).value(0).toString();
+        try {
+            const auto version = execute(scylla ? "SELECT version FROM system.versions" :
+                                                 "SELECT release_version FROM system.local",{1,4096,256},cancellation());
+            version_ = version.rows.value(0).value(0).toString();
+        } catch (const CqlServerError& error) {
+            // ScyllaDB permits ordinary roles to connect without SELECT on system.versions.
+            if (scylla && error.code == CASS_ERROR_SERVER_UNAUTHORIZED) return;
+            throw;
+        }
         if (version_.isEmpty())
-            fail(scylla ? "无法确认 ScyllaDB 服务版本，请检查产品类型和系统表访问权限" : "Cassandra 未返回服务版本");
+            fail(scylla ? "ScyllaDB 未返回服务版本" : "Cassandra 未返回服务版本");
     }
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
     QString serverVersion() override { return version_; }

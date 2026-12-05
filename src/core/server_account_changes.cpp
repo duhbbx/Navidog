@@ -37,6 +37,10 @@ QString principalSql(DatabaseKind kind, const ServerPrincipal &principal) {
     const auto engine=accountEngine(kind);
     if (engine==E::MySql || engine==E::Doris || engine==E::StarRocks)
         return mysqlPrincipal(principal,engine);
+    if (engine == E::Cassandra) {
+        checkName(principal.name, 128);
+        return literal(principal.name);
+    }
     return identifier(engine==E::Cockroach ? principal.name.toLower() : principal.name,kind);
 }
 
@@ -61,8 +65,10 @@ QString roleStatement(const ConnectionProfile &p, const ServerAccountChange &cha
 QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &change, bool mysqlLiteral) {
     const auto engine=accountEngine(p.driver,change.realm);
     const auto scope=change.scope;
-    if (scope==S::Server)
+    if (scope==S::Server) {
+        if (engine == E::Cassandra) return " ON ALL KEYSPACES";
         return engine==E::MySql || engine==E::ClickHouse ? " ON *.*" : "";
+    }
     if (scope==S::Database) {
         if (engine==E::SqlServer) return {};
         if (engine==E::Db2) return " ON DATABASE";
@@ -76,6 +82,7 @@ QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &ch
     }
     const auto schema=identifier(change.schema,p.driver);
     if (scope==S::Schema) {
+        if (engine == E::Cassandra) return " ON KEYSPACE " + schema;
         if (engine==E::MySql) {
             auto exact=change.schema;
             if (exact.contains('\\'))
@@ -94,7 +101,7 @@ QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &ch
     }
     const auto name=schema+"."+identifier(change.object,p.driver);
     if (engine==E::SqlServer) return " ON OBJECT::"+name;
-    if (engine==E::StarRocks) return " ON TABLE "+name;
+    if (engine==E::StarRocks || engine==E::Cassandra) return " ON TABLE "+name;
     if (engine==E::Oracle || engine==E::MySql || engine==E::Doris || engine==E::ClickHouse ||
         engine==E::H2 || engine==E::Db2) return " ON "+name;
     return (scope==S::Sequence ? " ON SEQUENCE " : " ON TABLE ")+name;
@@ -123,6 +130,16 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     }
     const auto plugin = engine == E::Firebird && !role && !change.principal.host.isEmpty()
         ? " USING PLUGIN " + identifier(change.principal.host, p.driver) : QString{};
+    if (engine == E::Cassandra) {
+        if (action == A::Drop) return "DROP ROLE " + name;
+        if (action == A::Enable || action == A::Disable)
+            return "ALTER ROLE " + name + " WITH LOGIN = " + (action == A::Enable ? "true" : "false");
+        if (action == A::Create && role)
+            return "CREATE ROLE " + name + " WITH LOGIN = false";
+        const auto password = passwordSql(p.driver, change.password, preview);
+        return action == A::Create ? "CREATE ROLE " + name + " WITH LOGIN = true AND PASSWORD = " + password
+                                  : "ALTER ROLE " + name + " WITH PASSWORD = " + password;
+    }
     if (action==A::Drop)
         return QString("DROP ")+(engine==E::Postgres || engine==E::Cockroach ? "ROLE " : kind)+name+plugin;
     if (action==A::Rename) {
@@ -173,6 +190,9 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     const auto engine=accountEngine(p.driver,change.realm);
     if (!accountActionAvailable(engine,change.action,change.principal))
         fail("此账号或数据库类型不可执行该操作。");
+    if (engine == E::Cassandra && (change.principal.name == "cassandra" ||
+        (!p.user.isEmpty() && change.principal.name == p.user)))
+        fail("内置角色和当前连接角色不能通过此工作台修改。");
     if (!permissionAction(change.action))
         return;
     if (!accountScopes(engine,change.principal.kind).contains(change.scope))
