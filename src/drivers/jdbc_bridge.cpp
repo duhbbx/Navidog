@@ -311,7 +311,7 @@ public:
           supportsTransactions_(spec.supportsTransactions && !accessReadOnly_),
           cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"),
           dameng_(spec.driverClass=="dm.jdbc.driver.DmDriver"),
-          db2_(spec.driverClass=="com.ibm.db2.jcc.DB2Driver"), cancelGraceMs_(spec.cancelGraceMs) {
+          db2_(spec.driverClass=="com.ibm.db2.jcc.DB2Driver"), hsql_(spec.url.startsWith("jdbc:hsqldb:",Qt::CaseInsensitive)), cancelGraceMs_(spec.cancelGraceMs) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -430,7 +430,13 @@ private:
         configure(out);
         // Db2/JCC 4.33 can treat a leading newline in a PL/SQL body as an
         // empty statement (SQL0198N). Preserve all content inside the definition.
-        out << (db2_ && definitionMode_ ? query.trimmed() : query) << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, 48 * 1024 * 1024))
+        auto submitted=db2_ && definitionMode_?query.trimmed():query;
+        if(hsql_){
+            const auto lexed=sql::lex(source,dialect_);QVector<sql::Token> tokens;
+            for(auto token:lexed.tokens)if(token.kind!=sql::TokenKind::Comment)tokens<<token;
+            if(!tokens.isEmpty() && tokens[0].kind==sql::TokenKind::Word && bytes.mid(tokens[0].begin,tokens[0].end-tokens[0].begin).compare("DECLARE",Qt::CaseInsensitive)==0 && bytes.mid(tokens.last().begin,tokens.last().end-tokens.last().begin)!=";")submitted+="\n;";
+        }
+        out << submitted << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, 48 * 1024 * 1024))
             << qint32(limits.maxCellBytes) << qint32(readTimeout_) << quint32(parameters.size());
         for (const auto& param : parameters) {
             if (!param.isValid() || param.isNull()) {
@@ -604,7 +610,7 @@ private:
     int readTimeout_;
     qint32 session_ = 0;
     QString version_;
-    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_, db2_;
+    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_, db2_, hsql_;
     const int cancelGraceMs_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };

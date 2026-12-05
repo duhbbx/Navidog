@@ -1,4 +1,5 @@
 #include "navidog/vendor_routines.hpp"
+#include "navidog/standard_routines.hpp"
 #include "navidog/expression_routines.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/iris_sources.hpp"
@@ -15,7 +16,7 @@ QString routineInputTypeSignature(const QVector<CatalogNode>& parameters) {
     return types.join(", ");
 }
 bool usesGaussRoutines(DatabaseKind k) {
-    return k==DatabaseKind::OpenGauss || k==DatabaseKind::GaussDb || k==DatabaseKind::Vastbase || k==DatabaseKind::GBase8c;
+    return k==DatabaseKind::OpenGauss || k==DatabaseKind::GaussDb || k==DatabaseKind::Vastbase || k==DatabaseKind::GBase8c || k==DatabaseKind::MogDb;
 }
 DatabaseKind routineSqlKind(DatabaseKind k) {
     using K = DatabaseKind;
@@ -24,9 +25,10 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     case K::CustomPostgres: case K::Cloudberry: case K::OpenTenBase:
     case K::HighGo: case K::Kingbase: case K::UxDb:
     case K::OpenGauss: case K::GaussDb: case K::Vastbase: case K::GBase8c:
+    case K::MogDb: case K::IvorySql:
         return K::PostgreSQL;
     case K::CustomMySql: case K::Dolt: case K::GoldenDb: case K::TdSql:
-    case K::GreatSql: case K::PolarDbX:
+    case K::GreatSql: case K::PolarDbX: case K::PolarDbXStandard:
         return K::MySQL;
     case K::Dameng: case K::YashanDb:
         return K::Oracle;
@@ -34,7 +36,7 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     }
 }
 bool hasSpecializedRoutineDesign(DatabaseKind k) {
-    return k==DatabaseKind::Iris || k==DatabaseKind::Redshift || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
+    return k==DatabaseKind::Databend || usesStandardRoutines(k) || k==DatabaseKind::Iris || k==DatabaseKind::Redshift || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
 }
 bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
     if (!isRoutineObject(kind)) return false;
@@ -48,6 +50,11 @@ bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
            hasSpecializedRoutineDesign(driver);
 }
 QString routineDesignHint(DatabaseKind k) {
+    if(k==DatabaseKind::Databend)return "Databend 函数和过程属于租户。SQL lambda 通过 ALTER FUNCTION 原位更新；过程按 ID 和完整签名定位，替换时恢复访问授权和所有者。外部语言定义仅供查看。";
+    if(k==DatabaseKind::Informix || k==DatabaseKind::GBase8s)return "SPL / PL/SQL 例程按原生 ID 和完整参数签名定位。SPL 修改在日志事务内重建并保留执行授权；GBase Oracle 模式原位替换，失败尝试恢复原定义。模板沿用 JDBC URL 的 SQLMODE，带引号标识符需要 DELIMIDENT=y。外部例程和无法还原的修改器仅供查看。";
+    if(k==DatabaseKind::XuguDb)return "虚谷通过原生目录读取完整定义，保留对象 ID；保存通过 CREATE OR REPLACE 编译，支持独立 RECOMPILE。已有例程保留参数类型和模式。";
+    if(k==DatabaseKind::HsqlDb)return "HyperSQL 使用完整 SQL/PSM 或 Java 绑定定义，按 SPECIFIC NAME 区分重载。已有例程通过 ALTER SPECIFIC ROUTINE 修改主体，保留参数、声明属性、权限和依赖。";
+    if(k==DatabaseKind::Derby)return "Derby 例程绑定 Java 静态方法；定义页编辑数据库中的绑定声明，Java 实现由外部类或 JAR 维护。修改通过事务内重建保留执行权限，失败回滚。OUT / INOUT 参数须使用 JDBC CallableStatement 调用。";
     if(k==DatabaseKind::SunDb || k==DatabaseKind::Oscar || k==DatabaseKind::Inceptor || k==DatabaseKind::ArgoDb)return "完整源码来自当前数据库的系统目录。保存通过 CREATE OR REPLACE 编译，提交前核对原定义。星环模板使用 Oracle 方言，也可粘贴 Db2 方言的完整定义；重载按完整参数类型签名定位。手工 JDBC 地址和驱动保持原连接配置。";
     if(k==DatabaseKind::YugabyteDb)return "YugabyteDB 默认自动提交 DDL。已有例程保留参数名称、类型和模式，可编辑默认值、例程体和其他选项；修改签名请新建重载。保存前核对原定义，不将 DDL 失败标记为事务回滚。";
     if(k==DatabaseKind::Iris)return "IRIS 新建例程使用 SQL 和 ObjectScript；已有方法编辑原方法体（请保留命令缩进），类查询编辑 SQL 查询体，保留所属类、参数、成员属性和执行授权。保存会编译所属类，失败时恢复原源码并重新编译；部署类只读。";

@@ -2,6 +2,7 @@
 #include "navidog/database_sql.hpp"
 #include <QJsonArray>
 #include <QHash>
+#include <QMap>
 #include <QSet>
 #include <QRegularExpression>
 #include <stdexcept>
@@ -10,7 +11,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}
-bool domestic(K k){return k==K::SunDb || k==K::Oscar || k==K::Inceptor || k==K::ArgoDb;}
+bool domestic(K k){return k==K::XuguDb || k==K::Informix || k==K::GBase8s || k==K::SunDb || k==K::Oscar || k==K::Inceptor || k==K::ArgoDb;}
 bool transwarp(K k){return k==K::Inceptor || k==K::ArgoDb;}
 bool googleSql(K k){return k==K::BigQuery || k==K::Spanner;}
 sql::Dialect dialect(K k){return k==K::Trino?sql::Dialect::Trino:googleSql(k)?sql::Dialect::MySQL:(k==K::SapHana || domestic(k))?sql::Dialect::Oracle:sql::Dialect::PostgreSQL;}
@@ -18,6 +19,7 @@ QString lit(QString s){if(s.contains(QChar(0)))fail("标识符包含空字符");
 QString q(const QString& s,K k){if(s.isEmpty() || s.contains(QChar(0)) || s.size()>1024)fail("对象标识符无效");return quoteIdentifier(s,k);}
 QString database(const ConnectionProfile& p,const CatalogNode& n){return n.database.isEmpty()?p.database:n.database;}
 QString qualified(const ConnectionProfile& p,const CatalogNode& n) {
+    if(p.driver==K::GBase8s || p.driver==K::Informix)return q(n.object,p.driver);
     const auto scope=transwarp(p.driver) && n.schema.isEmpty()?database(p,n):n.schema;
     if(scope.isEmpty())fail("请选择带有 Schema 或数据集的例程");
     if(p.driver==K::BigQuery) {
@@ -92,7 +94,8 @@ struct Tokens {
         if(i<0 || i>=values.size())fail("例程名称不完整");
         if(values[i].kind==sql::TokenKind::Identifier){const auto ch=s.left(1);return s.mid(1,s.size()-2).replace(ch+ch,ch);}
         if(values[i].kind!=sql::TokenKind::Word)fail("例程名称无效");
-        return k==K::Snowflake || k==K::SapHana || k==K::SunDb || k==K::Oscar?s.toUpper():s;
+        if(k==K::Informix || k==K::GBase8s)return s.toLower();
+        return k==K::Snowflake || k==K::SapHana || k==K::SunDb || k==K::Oscar || k==K::XuguDb?s.toUpper():s;
     }
 };
 struct Header {
@@ -133,6 +136,7 @@ Header header(const Tokens& t,K k) {
     Header h;h.operationBegin=t.values[0].begin;int i=1;
     if(t.word(i,"OR") && t.word(i+1,"REPLACE"))i+=2;
     h.operationEnd=t.values.value(i-1).end;
+    if((k==K::Informix || k==K::GBase8s) && t.word(i,"DBA"))++i;
     if(t.word(i,"SECURE"))++i;
     if(t.word(i,"TEMP") || t.word(i,"TEMPORARY"))fail("临时例程请在其查询会话中管理");
     if(t.word(i,"TABLE")){h.table=true;++i;}
@@ -160,6 +164,11 @@ Header header(const Tokens& t,K k) {
     return h;
 }
 void singleDefinition(const Tokens& t,K k,const Header& h) {
+    if(k==K::Informix || k==K::GBase8s){
+        for(int i=1;i<t.values.size()-1;++i)if(t.word(i,"END") && t.word(i+1,h.kind=="function"?"FUNCTION":"PROCEDURE")){
+            for(int j=i+2;j<t.values.size();++j)if(t.text(j)!=";")fail("一次只保存一个 SPL 例程定义");return;
+        }
+    }
     if((domestic(k) && h.body>=0) || (k==K::BigQuery && h.kind=="procedure") || (k==K::Trino && h.body>=0 && t.word(h.body,"BEGIN"))) {
         QVector<QPair<QString,QString>> blocks;bool started=false,ended=false;
         for(int i=h.body;i<t.values.size();++i) {
@@ -299,14 +308,87 @@ void domesticParameters(SourceDefinition& d,const ConnectionProfile& p,const Hea
     int depth=0;bool parameters=false;
     for(int i=0;i<t.values.size();++i){if(int(t.values[i].begin)<h.end)continue;
         if(t.text(i)=="("){++depth;parameters=true;}else if(t.text(i)==")")--depth;
-        else if(depth==0 && (parameters || h.names.isEmpty()) && (t.word(i,"RETURN") || t.word(i,"RETURNS"))){
+        else if(depth==0 && (parameters || h.names.isEmpty()) && (t.word(i,"RETURN") || t.word(i,"RETURNS") || t.word(i,"RETURNING"))){
             const auto begin=i+1;int end=begin,typeDepth=0;
             for(;end<t.values.size();++end){if(t.text(end)=="(")++typeDepth;if(t.text(end)==")")--typeDepth;
-                if(typeDepth==0 && (t.word(end,"IS") || t.word(end,"AS") || t.word(end,"BEGIN") || t.word(end,"AUTHID") || t.word(end,"DETERMINISTIC") || t.word(end,"LANGUAGE") || t.text(end)==";"))break;}
+                if(typeDepth==0 && (t.word(end,"IS") || t.word(end,"AS") || t.word(end,"BEGIN") || t.word(end,"AUTHID") || t.word(end,"DETERMINISTIC") || t.word(end,"LANGUAGE") || t.word(end,"SPECIFIC") || t.word(end,"PIPELINED") || t.text(end)==";"))break;}
             if(end>begin)addParameter(d,"RETURN","RETURN",QString::fromUtf8(t.bytes.mid(t.values[begin].begin,t.values[end-1].end-t.values[begin].begin)));return;
         }
     }
     Q_UNUSED(p);
+}
+bool informix(K k){return k==K::Informix || k==K::GBase8s;}
+bool informixOracleUrl(const ConnectionProfile& p){return p.driver==K::GBase8s && QRegularExpression("(?:^|[;?&])sqlmode=oracle(?:[;&]|$)",QRegularExpression::CaseInsensitiveOption).match(p.jdbcConnectionUrl).hasMatch();}
+QString trimCatalogName(QString value){while(value.endsWith(' '))value.chop(1);return value;}
+QString informixText(Database& db,const QString& id,const QString& key,const Cancellation& c){
+    const auto rows=run(db,"SELECT seqno,data FROM sysprocbody WHERE procid="+id+" AND datakey="+lit(key)+" ORDER BY seqno",c,50000);QString text;int next=-1;
+    for(const auto& row:rows.rows){const int sequence=row[0].toInt();if(next<0){if(sequence!=0 && sequence!=1)fail("例程源码起始分片不完整");next=sequence;}if(sequence!=next++)fail("例程源码分片不完整");auto part=row[1].toString();while(part.endsWith(QChar(0)))part.chop(1);if(part.contains(QChar(0)))fail("例程源码含无效空字符");text+=part;if(text.toUtf8().size()>4*1024*1024)fail("例程源码超过 4 MB");}return text;
+}
+QueryResult informixMetadata(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c,bool folder=false){
+    if(n.schema.isEmpty())fail("请选择例程所属用户 / Schema");if(!folder && !n.key.isEmpty() && !QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())fail("例程 ID 无效，请刷新目录");
+    return run(db,"SELECT p.procid,p.procname,p.owner,p.specificname,p.langid,p.mode,p.numargs FROM sysprocedures p WHERE p.owner="+lit(n.schema)+" AND p.isproc="+lit(n.kind=="procedure" || n.kind=="procedures"?"t":"f")+" AND p.internal='f'"+(p.driver==K::GBase8s?" AND p.type=0 AND p.belongid=0":QString{})+(folder?QString{}:n.key.isEmpty()?" AND p.procname="+lit(n.object):" AND p.procid="+n.key)+" ORDER BY p.procname,p.procid",c);
+}
+SourceDefinition readInformixRoutine(Database& db,const ConnectionProfile& p,const CatalogNode& requested,const Cancellation& c){
+    const auto metadata=informixMetadata(db,p,requested,c);SourceDefinition selected;const auto session=run(db,"SELECT USER FROM systables WHERE tabid=1",c,1);if(session.rows.size()!=1)fail("无法确认当前例程用户");const auto currentUser=trimCatalogName(session.rows[0][0].toString());
+    for(const auto& row:metadata.rows){
+        if(row[1].toString()!=requested.object)fail("例程 ID 对应的名称已变化，请刷新目录");SourceDefinition d;d.exists=true;d.node=requested;d.node.key=row[0].toString();d.creationContext={{"informixProcid",d.node.key},{"owner",trimCatalogName(row[2].toString())},{"specificName",trimCatalogName(row[3].toString())},{"mode",row[5].toString()},{"sessionUser",currentUser}};d.node.tableProperties["informixSessionUser"]=currentUser;d.node.tableProperties["informixSpecificName"]=trimCatalogName(row[3].toString());d.creationContext["informixArgumentCount"]=row[6].toInt();
+        if(row[4].toInt()!=2){d.creationContext["language"]="外部例程";d.creationContext["readOnlyDefinition"]=true;d.creationContext["readOnlyReason"]="当前例程由外部语言实现；此页仅显示目录属性，不能用不完整源码重建。";d.sql="-- "+d.creationContext["readOnlyReason"].toString();}
+        else{
+            d.sql=informixText(db,d.node.key,"T",c);if(d.sql.trimmed().isEmpty())fail("无权读取完整 SPL / PL/SQL 源码");const Tokens t(d.sql,p.driver);const auto h=header(t,p.driver);
+            bool legacy=false;for(int i=0;i<t.values.size();++i)legacy|=t.word(i,"RETURNING");if((h.kind!=requested.kind && !(requested.kind=="function" && h.kind=="procedure" && legacy)) || h.parts.last()!=requested.object || (h.parts.size()>1 && h.parts[h.parts.size()-2]!=requested.schema))fail(QString("例程源码与目录身份不一致：目录 %1 %2.%3，源码 %4 %5").arg(requested.kind,requested.schema,requested.object,h.kind,h.parts.join('.')));if(h.types.size()!=row[6].toInt())fail("例程参数声明未完整读取");d.creationContext["informixSourceKind"]=h.kind;
+            const auto signature=signatureKey(h.types);if(requested.key.isEmpty() && !requested.tableProperties.value("routineIdentitySignature").toString().isEmpty() && normalizedType(signature)!=normalizedType(requested.tableProperties.value("routineIdentitySignature").toString()))continue;
+            d.node.detail=h.types.join(", ");d.node.tableProperties["informixSignature"]=signature;d.creationContext["informixSignature"]=signature;d.creationContext["informixModes"]=h.modes.join(',');
+            bool spl=false;for(int i=0;i<t.values.size();++i)if(t.word(i,"RETURNING") || (t.word(i,"END") && (t.word(i+1,"FUNCTION") || t.word(i+1,"PROCEDURE"))))spl=true;
+            d.creationContext["informixOracleSyntax"]=!spl;d.creationContext["language"]=spl?"SPL":"PL/SQL";domesticParameters(d,p,h,t);
+            if(!informixText(db,d.node.key,"A",c).trimmed().isEmpty()){d.creationContext["readOnlyDefinition"]=true;d.creationContext["readOnlyReason"]="此例程另有 ALTER ROUTINE 修改器；当前不能完整还原这些属性，源码仅供查看。";}
+        }
+        if(selected.exists)fail("此名称存在多个重载，请刷新目录并选择精确例程 ID");selected=std::move(d);
+    }
+    if(!selected.exists)fail("例程不存在或对象 ID 已变化，请刷新目录");return selected;
+}
+using RoutineGrants=QMap<QString,QString>;
+RoutineGrants informixGrants(Database& db,const SourceDefinition& d,const Cancellation& c){
+    const auto rows=run(db,"SELECT grantee,grantor,procauth FROM sysprocauth WHERE procid="+d.node.key+" ORDER BY grantee,grantor",c);RoutineGrants grants;
+    for(const auto& row:rows.rows){const auto grantor=trimCatalogName(row[1].toString()),grantee=trimCatalogName(row[0].toString()),auth=trimCatalogName(row[2].toString());if(grantor!=d.creationContext["owner"].toString() || (auth!="e" && auth!="E") || grants.contains(grantee))fail("此例程的授权链无法完整保留，已取消重建");grants[grantee]=auth;}return grants;
+}
+void restoreInformixGrants(Database& db,const ConnectionProfile& p,const SourceDefinition& d,const RoutineGrants& wanted,const Cancellation& c){
+    const auto current=informixGrants(db,d,c);const auto object=d.node.kind.toUpper()+" "+qualified(p,d.node)+d.creationContext["informixSignature"].toString();
+    const auto grantee=[&](const QString& name){return name.compare("public",Qt::CaseInsensitive)==0?QString("PUBLIC"):q(name,p.driver);};
+    for(auto i=current.cbegin();i!=current.cend();++i)if(!wanted.contains(i.key()) || wanted.value(i.key())!=i.value())run(db,"REVOKE EXECUTE ON "+object+" FROM "+grantee(i.key()),c);
+    for(auto i=wanted.cbegin();i!=wanted.cend();++i)if(!current.contains(i.key()) || current.value(i.key())!=i.value())run(db,"GRANT EXECUTE ON "+object+" TO "+grantee(i.key())+(i.value()=="E"?" WITH GRANT OPTION":""),c);
+}
+QString informixCreation(const QString& input,const ConnectionProfile& p,const CatalogNode& n,bool replace){const Tokens t(input,p.driver);const auto h=header(t,p.driver);auto bytes=t.bytes;bytes.replace(h.begin,h.end-h.begin,qualified(p,n).toUtf8());bytes.replace(h.operationBegin,h.operationEnd-h.operationBegin,replace?"CREATE OR REPLACE":"CREATE");return QString::fromUtf8(bytes);}
+SourceDesignResult applyInformixRoutine(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& requested,const QString& input,bool remove,const Cancellation& c){
+    SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool transaction=false,commitAttempted=false,attempted=false,changed=false;RoutineGrants grants;
+    const bool oracle=before.exists?before.creationContext["informixOracleSyntax"].toBool():informixOracleUrl(p);
+    try{
+        vendorRoutineChangeSql(p,before,requested,input,remove);
+        if(!remove && before.creationContext["readOnlyDefinition"].toBool())fail(before.creationContext["readOnlyReason"].toString());
+        db=connectDatabase(p);const auto scope=run(*db,"SELECT USER FROM systables WHERE tabid=1",c,1);if(scope.rows.size()!=1 || trimCatalogName(scope.rows[0][0].toString())!=requested.schema)fail("请以例程所属用户连接后修改，避免无 Schema 的 DDL 指向其他对象");if(!oracle){const auto r=db->transaction(TransactionAction::Begin,c);if(!r.error.isEmpty() || r.cancelled)fail(r.cancelled?QString("操作已停止"):r.error);transaction=true;}
+        if(before.exists){const auto fresh=readInformixRoutine(*db,p,before.node,c);if(fresh.sql!=before.sql || fresh.creationContext!=before.creationContext)fail("例程已被其他会话修改，请重新读取后核对");if(!remove)grants=informixGrants(*db,fresh,c);}
+        attempted=true;
+        if(remove || (before.exists && !oracle)){run(*db,vendorRoutineDropSql(p,before.node),c);changed=true;}
+        if(!remove){run(*db,informixCreation(input,p,requested,before.exists && oracle),c);changed=true;auto n=requested;n.key.clear();const Tokens t(input,p.driver);n.tableProperties["routineIdentitySignature"]=signatureKey(header(t,p.driver).types);out.definition=readInformixRoutine(*db,p,n,c);if(before.exists)restoreInformixGrants(*db,p,out.definition,grants,c);}
+        if(transaction){commitAttempted=true;const auto r=db->transaction(TransactionAction::Commit,c);if(!r.error.isEmpty() || r.cancelled)fail(r.cancelled?QString("操作已停止"):r.error);transaction=false;}
+        out.applied=true;out.deleted=remove;out.definition.exists=!remove;
+    }catch(const std::exception& e){out.error=QString::fromUtf8(e.what());out.cancelled=c->load();
+        if(transaction && db){try{const auto r=db->transaction(TransactionAction::Rollback,cancellation());out.rolledBack=r.error.isEmpty() && !r.cancelled && !commitAttempted;}catch(const std::exception& recovery){out.warning="回滚未能确认："+QString::fromUtf8(recovery.what());}out.partial=!out.rolledBack;}
+        else if(oracle && attempted && before.exists && !remove){
+            try{if(!db || !db->healthy()){out.partial=true;db=connectDatabase(p);}run(*db,informixCreation(before.sql,p,before.node,true),cancellation());auto n=before.node;n.key.clear();n.tableProperties["routineIdentitySignature"]=before.creationContext["informixSignature"].toString();const auto restored=readInformixRoutine(*db,p,n,cancellation());restoreInformixGrants(*db,p,restored,grants,cancellation());out.definition=restored;out.restored=true;if(restored.node.key!=before.node.key){out.partial=true;out.warning="原定义已恢复，服务器为例程分配了新 ID，请从导航树重新打开后继续编辑。";}}catch(const std::exception& recovery){out.partial=true;out.warning="恢复原例程失败："+QString::fromUtf8(recovery.what());}
+        }else out.partial=changed || (attempted && (out.cancelled || !db || !db->healthy()));
+    }return out;
+}
+QString xuguRoutinePredicate(const CatalogNode& n,bool folder){
+    return " FROM ALL_PROCEDURES p JOIN ALL_SCHEMAS s ON s.DB_ID=p.DB_ID AND s.SCHEMA_ID=p.SCHEMA_ID WHERE p.DB_ID=CURRENT_DB_ID AND s.SCHEMA_NAME="+lit(n.schema)+" AND p.RET_TYPE IS "+QString(n.kind=="procedure" || n.kind=="procedures"?"":"NOT ")+"NULL AND p.IS_SYS=FALSE"+(folder?QString{}:n.key.isEmpty()?" AND p.PROC_NAME="+lit(n.object):" AND p.PROC_ID="+lit(n.key));
+}
+SourceDefinition xuguDefinition(const ConnectionProfile& p,const CatalogNode& requested,const QVector<QVariant>& row){
+    SourceDefinition d;d.exists=true;d.node=requested;d.sql=row[0].toString();d.node.key=row[1].toString();
+    if(d.sql.trimmed().isEmpty())fail("无权读取完整虚谷例程源码");const Tokens t(d.sql,p.driver);const auto h=header(t,p.driver);
+    if(h.kind!=requested.kind || h.parts.last()!=requested.object || (h.parts.size()>1 && h.parts[h.parts.size()-2]!=requested.schema))fail("虚谷例程源码与目录身份不一致");
+    d.node.detail=h.types.join(", ");d.creationContext={{"xuguOid",d.node.key},{"status",row[2].toString()},{"language",row[3].toString()},{"tableFunction",row[4].toString().compare("T",Qt::CaseInsensitive)==0 || row[4].toString().compare("true",Qt::CaseInsensitive)==0 || row[4].toString()=="1"},{"comment",row[5].toString()},{"xuguSignature",signatureKey(h.types)},{"xuguModes",h.modes.join(',')}};domesticParameters(d,p,h,t);return d;
+}
+SourceDefinition readXuguRoutine(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
+    const auto rows=run(db,"SELECT TO_CHAR(p.DEFINE),p.PROC_ID,p.VALID,p.LANGUAGE,p.PIPELINED,p.COMMENTS"+xuguRoutinePredicate(n,false),c,2);if(rows.rows.size()!=1)fail("虚谷例程不存在或对象 ID 已变化，请刷新目录");return xuguDefinition(p,n,rows.rows[0]);
 }
 } // namespace
 
@@ -316,6 +398,17 @@ CatalogResult loadVendorRoutines(Database& db,const ConnectionProfile& p,const C
     if(isRoutineObject(folder.kind)){auto n=folder;n.kind="parameters";n.name="参数";n.tableProperties["routineKind"]=folder.kind;out.nodes<<n;return out;}
     if(folder.kind=="parameters"){auto n=folder;n.kind=n.tableProperties.value("routineKind",QString("function")).toString();out.nodes=readVendorRoutine(db,p,n,c).parameters;return out;}
     const bool procedure=folder.kind=="procedures";QString sql;
+    if(p.driver==K::XuguDb){
+        const auto rows=run(db,"SELECT TO_CHAR(p.DEFINE),p.PROC_ID,p.VALID,p.LANGUAGE,p.PIPELINED,p.COMMENTS,p.PROC_NAME"+xuguRoutinePredicate(folder,true)+" ORDER BY p.PROC_NAME,p.PROC_ID",c);
+        for(const auto& row:rows.rows){auto n=folder;n.kind=procedure?"procedure":"function";n.object=n.name=row[6].toString();n.key=row[1].toString();n.expandable=true;n.tableProperties["routineKind"]=n.kind;const auto d=xuguDefinition(p,n,row);n.detail=d.node.detail;out.nodes<<n;}return out;
+    }
+    if(informix(p.driver)){
+        for(const auto& row:informixMetadata(db,p,folder,c,true).rows){auto n=folder;n.kind=procedure?"procedure":"function";n.key=row[0].toString();n.object=n.name=row[1].toString();n.detail=QString("%1 个参数 · ID %2").arg(row[6].toInt()).arg(n.key);n.expandable=true;n.tableProperties["routineKind"]=n.kind;
+            if(row[4].toInt()==2){
+                try{auto d=readInformixRoutine(db,p,n,c);n.detail=d.node.detail;n.tableProperties=d.node.tableProperties;}
+                catch(const std::exception& e){if(c->load() || !db.healthy())throw;n.tableProperties["routineDefinitionWarning"]=QString::fromUtf8(e.what());n.detail+=" · 完整定义不可用";}
+            }out.nodes<<n;}return out;
+    }
     if(p.driver==K::Oscar){
         // Listing must remain usable even when an individual source cannot be reconstructed.
         const auto scope=domesticScope(p,folder);if(scope.isEmpty())fail("请选择对象所属的 Schema");
@@ -378,6 +471,7 @@ CatalogResult loadVendorRoutines(Database& db,const ConnectionProfile& p,const C
 }
 QString vendorRoutineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
     const auto name=qualified(p,n);
+    if(informix(p.driver) && !informixOracleUrl(p))return n.kind=="function"?"CREATE FUNCTION "+name+"(p_value INTEGER)\nRETURNING INTEGER;\n    RETURN p_value;\nEND FUNCTION;":"CREATE PROCEDURE "+name+"(p_value INTEGER);\n    DEFINE v_value INTEGER;\n    LET v_value=p_value;\nEND PROCEDURE;";
     if(domestic(p.driver))return n.kind=="function"?"CREATE FUNCTION "+name+"(p_value IN INTEGER) RETURN INTEGER\nAS\nBEGIN\n    RETURN p_value;\nEND;":"CREATE PROCEDURE "+name+"(p_value IN INTEGER)\nAS\nBEGIN\n    NULL;\nEND;";
     if(p.driver==K::Trino)return "CREATE FUNCTION "+name+"(p_value integer)\nRETURNS integer\nRETURN p_value;";
     if(googleSql(p.driver))return n.kind=="function"?"CREATE FUNCTION "+name+"(p_value INT64)\nRETURNS INT64 AS (p_value);":
@@ -388,11 +482,13 @@ QString vendorRoutineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
         "CREATE PROCEDURE "+name+"(IN p_value INTEGER)\nLANGUAGE SQLSCRIPT\nSQL SECURITY INVOKER\nAS\nBEGIN\n    SELECT :p_value AS result FROM DUMMY;\nEND;";
 }
 QString vendorRoutineDropSql(const ConnectionProfile& p,const CatalogNode& n) {
+    if(informix(p.driver)){const auto specific=n.tableProperties.value("informixSpecificName").toString();if(!n.key.isEmpty() && !specific.isEmpty())return "DROP SPECIFIC "+n.kind.toUpper()+" "+q(specific,p.driver);const auto signature=n.tableProperties.value("informixSignature").toString();if(n.key.isEmpty() || signature.isEmpty())fail("删除例程需要精确 ID 和参数签名，请重新读取");return "DROP "+n.kind.toUpper()+" "+qualified(p,n)+checkedSignature(signature,p.driver);}
     if((p.driver==K::Snowflake || (p.driver==K::Oscar && n.kind=="function")) && !n.key.startsWith('('))fail("删除例程需要完整参数类型签名，请刷新目录");
     return "DROP "+QString(transwarp(p.driver)?"PLSQL ":"")+objectKeyword(n)+" "+qualified(p,n)+((p.driver==K::Snowflake || p.driver==K::Trino || (p.driver==K::Oscar && n.kind=="function"))?checkedSignature(n.key,p.driver):QString{});
 }
 QString vendorRoutineCompileSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(p.driver==K::Oscar && n.tableProperties.value("routineOverloads").toInt()>1)fail("神通无法按参数签名单独编译重载；保存时由服务器编译，请核对服务器返回的诊断");
+    if(p.driver==K::XuguDb)return "ALTER "+n.kind.toUpper()+" "+qualified(p,n)+" RECOMPILE";
     if(p.driver==K::SunDb || p.driver==K::Oscar)return "ALTER "+n.kind.toUpper()+" "+qualified(p,n)+" COMPILE";
     if(p.driver!=K::SapHana || n.kind!="procedure")fail("此例程没有独立编译操作");
     return "ALTER PROCEDURE "+qualified(p,n)+" RECOMPILE";
@@ -403,6 +499,12 @@ QString rewriteVendorRoutine(const QString& sql,const ConnectionProfile& p,const
 }
 QString vendorRoutineCallSql(const ConnectionProfile& p,const SourceDefinition& d) {
     QStringList args;
+    if(informix(p.driver) && d.creationContext["owner"].toString()!=d.creationContext["sessionUser"].toString())fail("请以例程所属用户连接后生成调用 SQL");
+    if(informix(p.driver) && d.creationContext["informixArgumentCount"].toInt()>0 && d.parameters.isEmpty())fail("未读取到完整外部例程参数，请使用厂商调用接口");
+    if(informix(p.driver) && !d.creationContext["informixOracleSyntax"].toBool()){
+        for(const auto& arg:d.parameters){if(arg.detail.startsWith("RETURN "))continue;if(!arg.detail.startsWith("IN "))fail("SPL 的 OUT / INOUT 参数须使用 JDBC 参数绑定或语句局部变量调用");args<<"CAST(NULL AS "+arg.detail.mid(3)+")";}
+        return QString(d.node.kind=="function"?"EXECUTE FUNCTION ":"EXECUTE PROCEDURE ")+qualified(p,d.node)+"("+args.join(", ")+");";
+    }
     if(domestic(p.driver)){
         QStringList declarations;QString resultType;bool output=false;int index=0;
         for(const auto& arg:d.parameters){const auto split=arg.detail.indexOf(' ');const auto mode=arg.detail.left(split),type=arg.detail.mid(split+1);if(mode=="RETURN"){resultType=type;continue;}
@@ -410,6 +512,7 @@ QString vendorRoutineCallSql(const ConnectionProfile& p,const SourceDefinition& 
         if(output){if(d.node.kind=="function"){if(resultType.isEmpty())fail("未读取到完整返回类型");declarations<<"    v_result "+resultType+";";}
             return "DECLARE\n"+declarations.join('\n')+"\nBEGIN\n    "+QString(d.node.kind=="function"?"v_result := ":"")+qualified(p,d.node)+"("+args.join(", ")+");\nEND;\n/";}
         args.clear();for(const auto& arg:d.parameters)if(!arg.detail.startsWith("RETURN "))args<<"CAST(NULL AS "+arg.detail.mid(arg.detail.indexOf(' ')+1)+")";
+        if(d.node.kind=="function" && d.creationContext["tableFunction"].toBool())return "SELECT * FROM TABLE("+qualified(p,d.node)+"("+args.join(", ")+"));";
         return QString(d.node.kind=="function"?"SELECT ":"CALL ")+qualified(p,d.node)+"("+args.join(", ")+")"+(d.node.kind=="function" && !transwarp(p.driver)?" FROM dual":"")+";";
     }
     for(const auto& arg:d.parameters) {
@@ -422,6 +525,8 @@ QString vendorRoutineCallSql(const ConnectionProfile& p,const SourceDefinition& 
         qualified(p,d.node)+"("+args.join(", ")+")"+(p.driver==K::SapHana && d.node.kind=="function" && !d.creationContext["tableFunction"].toBool()?" FROM DUMMY":"")+";";
 }
 SourceDefinition readVendorRoutine(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c) {
+    if(p.driver==K::XuguDb)return readXuguRoutine(db,p,n,c);
+    if(informix(p.driver))return readInformixRoutine(db,p,n,c);
     SourceDefinition d;d.node=n;d.exists=true;const bool procedure=n.kind=="procedure";QueryResult metadata;
     if(domestic(p.driver)){
         QJsonObject context;const auto definitions=domesticSources(db,p,n,c,false,&context);
@@ -508,9 +613,12 @@ QString vendorRoutineChangeSql(const ConnectionProfile& p,const SourceDefinition
     auto source=input.trimmed();if(domestic(p.driver) && source.endsWith("\n/"))source.chop(2);
     const Tokens t(source,p.driver);const auto h=header(t,p.driver);
     if(p.driver==K::Trino && database(p,n).compare("system",Qt::CaseInsensitive)==0 && n.schema.compare("builtin",Qt::CaseInsensitive)==0)fail("内置函数不支持创建或替换");
-    if(h.kind!=n.kind || h.parts.isEmpty() || h.parts.last()!=n.object ||
+    bool returning=false;for(int i=0;i<t.values.size();++i)returning|=t.word(i,"RETURNING");const bool legacyInformix=informix(p.driver) && n.kind=="function" && h.kind=="procedure" && returning;
+    if((h.kind!=n.kind && !legacyInformix) || h.parts.isEmpty() || h.parts.last()!=n.object ||
        (h.parts.size()>1 && h.parts[h.parts.size()-2]!=n.schema) ||
        (h.parts.size()>2 && h.parts[0]!=database(p,n)))fail("定义中的名称、Schema 或数据库与当前例程不一致");
+    if(p.driver==K::XuguDb && before.exists && (normalizedType(signatureKey(h.types))!=normalizedType(before.creationContext["xuguSignature"].toString()) || h.modes.join(',')!=before.creationContext["xuguModes"].toString()))fail("已有虚谷例程的参数类型和模式不能改变，请新建例程后迁移调用");
+    if(informix(p.driver) && before.exists && !remove && (normalizedType(signatureKey(h.types))!=normalizedType(before.creationContext["informixSignature"].toString()) || h.modes.join(',')!=before.creationContext["informixModes"].toString()))fail("已有例程的参数类型和模式不能改变，请新建重载");
     if((transwarp(p.driver) || p.driver==K::Oscar) && before.exists && (p.driver==K::Oscar?oscarSignature(h.types)!=oscarSignature(before.node.key):normalizedType(signatureKey(h.types))!=normalizedType(before.node.key)))fail("已有例程参数签名不能改变，请新建重载");
     if(p.driver==K::Oscar && before.exists && before.creationContext["oscarModes"].toString()!=h.modes.join(","))fail("已有例程参数模式不能改变，请新建例程后迁移调用");
     if(p.driver==K::Trino && before.exists && normalizedType(trinoSignature(h.types))!=normalizedType(before.node.key))fail("已有函数参数签名不能改变，请新建重载");
@@ -531,6 +639,7 @@ QString vendorRoutineChangeSql(const ConnectionProfile& p,const SourceDefinition
 }
 SourceDesignResult applyVendorRoutine(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& requested,
                                      const QString& input,bool remove,const Cancellation& c) {
+    if(informix(p.driver))return applyInformixRoutine(p,before,requested,input,remove,c);
     SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool attempted=false;
     try {
         const auto sql=vendorRoutineChangeSql(p,before,requested,input,remove);
@@ -544,13 +653,23 @@ SourceDesignResult applyVendorRoutine(const ConnectionProfile& p,const SourceDef
         attempted=true;run(*db,sql,c);out.applied=true;out.deleted=remove;out.definition.node=requested;out.definition.exists=!remove;
         if(p.driver==K::Oscar && !remove){try{run(*db,vendorRoutineCompileSql(p,requested),c);}catch(const std::exception& e){out.warning="定义已保存；独立编译未能确认结果："+QString::fromUtf8(e.what());}}
         if(!remove) {
-            auto n=requested;
+            auto n=requested;if(p.driver==K::XuguDb)n.key.clear();
             if(transwarp(p.driver) || p.driver==K::Oscar){const Tokens t(input,p.driver);n.key=signatureKey(header(t,p.driver).types);}
             if(p.driver==K::Snowflake || p.driver==K::Trino){const Tokens t(input,p.driver);const auto h=header(t,p.driver);n.key=p.driver==K::Snowflake?snowflakeSignature(h.types):trinoSignature(h.types);n.detail=h.types.join(", ");}
-            try{out.definition=readVendorRoutine(*db,p,n,c);}
+            try{out.definition=readVendorRoutine(*db,p,n,c);if(p.driver==K::XuguDb && !out.definition.creationContext["status"].toString().startsWith('T',Qt::CaseInsensitive))out.warning="服务器已保存定义，但例程编译无效，请检查源码和依赖对象。";}
             catch(const std::exception& e){out.refreshError=QString::fromUtf8(e.what());out.definition.node=n;out.definition.sql=sql;}
         }
-    }catch(const std::exception& e){out.error=QString::fromUtf8(e.what());out.cancelled=c->load();out.partial=attempted && (out.cancelled || (db && !db->healthy()));}
+    }catch(const std::exception& e){out.error=QString::fromUtf8(e.what());out.cancelled=c->load();out.partial=attempted && (out.cancelled || (db && !db->healthy()));
+        if(p.driver==K::XuguDb && attempted && !remove && db && db->healthy()){
+            try{auto n=requested;n.key.clear();const auto actual=readXuguRoutine(*db,p,n,cancellation());
+                if(!before.exists){out.definition=actual;out.partial=true;out.warning="服务器已保存此定义，请重新读取并检查编译状态。";}
+                else if(actual.sql!=before.sql || actual.creationContext!=before.creationContext){
+                    run(*db,vendorRoutineChangeSql(p,before,before.node,before.sql,false),cancellation());out.definition=readXuguRoutine(*db,p,n,cancellation());out.restored=out.definition.sql==before.sql;
+                    if(!out.restored)out.partial=true;
+                }
+            }catch(const std::exception& recovery){if(before.exists){out.partial=true;out.warning="无法确认原例程是否完整保留："+QString::fromUtf8(recovery.what());}}
+        }
+    }
     return out;
 }
 } // namespace navidog

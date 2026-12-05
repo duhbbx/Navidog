@@ -35,6 +35,7 @@ def main():
     parser.add_argument("--mariadb-image", default="mariadb:11.4",
                         help="MariaDB image to provision for version-specific package checks")
     parser.add_argument("--routine-binary",type=Path,help="Also run routine and trigger lifecycles in this new fixture")
+    parser.add_argument("--routine-sqlmode",choices=["oracle","spl"],default="oracle",help="GBase 8s routine-only session mode; package checks retain Oracle mode")
     parser.add_argument("--ui", action="store_true",
                         help="Also exercise package recovery UI on owned MariaDB, openGauss and Db2 fixtures")
     parser.add_argument("--build", type=Path, default=ROOT / "build")
@@ -303,7 +304,12 @@ exec postgres --datanode -D /home/ndg/data'''
                 routine_env=dict(env,NAVIDOG_ROUTINE_FIXTURE="disposable")
                 for field in ("KIND","PORT","USER","PASSWORD","DATABASE","JAR","CLASS","URL"):
                     routine_env["NAVIDOG_ROUTINE_"+field]=env.get("NAVIDOG_PACKAGE_TEST_"+field,"")
+                if engine=="gbase8s" and args.routine_sqlmode=="spl":
+                    routine_env["NAVIDOG_ROUTINE_URL"]=routine_env["NAVIDOG_ROUTINE_URL"].replace(";sqlmode=oracle;",";")
                 routine_tests=["disposableServerRoutineLifecycle","disposableServerTriggerLifecycle"]
+                if engine=="gbase8s":routine_tests.append("disposableInformixRoutineFailures")
+                if engine=="ivorysql":routine_tests.append("disposableIvoryCaseModesCannotRetargetDeletion")
+                if engine=="xugudb":routine_tests.append("disposableXuguLargeDefinitionRoundTrip")
                 if engine=="oscar":routine_tests.append("disposableOscarDefaultsAndOutputParameters")
                 routine=subprocess.run([str(args.routine_binary.resolve()),*routine_tests],env=routine_env,capture_output=True,text=True,timeout=240)
                 print((routine.stdout+routine.stderr).replace(password,"[redacted]"),flush=True)

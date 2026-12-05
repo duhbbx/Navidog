@@ -1,3 +1,4 @@
+#include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/package_members.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/routine_design.hpp"
@@ -1532,6 +1533,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   };
   const bool routineScope=(n.kind=="schema" || (n.kind=="database" &&
       (isMySqlFamily(p.driver) || routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Firebird)));
+  if(p.driver==DatabaseKind::Databend && n.kind=="connection"){appendFolder("functions","函数（租户）");appendFolder("procedures","存储过程（租户）");}
   if(p.driver==DatabaseKind::ClickHouse && n.kind=="connection")appendFolder("functions","SQL 函数（服务器）");
   if(routineScope) {
     if(supportsSourceDesign(p.driver,"function") && !(p.driver==DatabaseKind::Spanner && n.schema.isEmpty()))appendFolder("functions","函数");
@@ -1554,6 +1556,9 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
       if(!mysql)node.database=p.database;
       result.nodes<<node;
     }
+  }
+  if(p.driver==DatabaseKind::IvorySql && (n.kind=="functions" || n.kind=="procedures") && !result.nodes.isEmpty()){
+    const bool interchange=ivorySqlInterchangesCase(db,cancel);for(auto& entry:result.nodes)entry.tableProperties["ivoryCaseSwitch"]=interchange;
   }
   if(supportsSequences(p.driver) && sequenceFolderParent(p,n) && std::none_of(result.nodes.cbegin(),result.nodes.cend(),[](const auto& item){return item.kind=="sequences";}))
     result.nodes<<child(n,"sequences","序列");

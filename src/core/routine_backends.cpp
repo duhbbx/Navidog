@@ -1,4 +1,6 @@
+#include "navidog/databend_routines.hpp"
 #include "navidog/vendor_routines.hpp"
+#include "navidog/standard_routines.hpp"
 #include "navidog/package_members.hpp"
 #include "navidog/iris_sources.hpp"
 #include "navidog/redshift_routines.hpp"
@@ -202,6 +204,8 @@ QString preserveDb2SpecificName(const QString& input,const CatalogNode& before) 
     auto out=bytes;out.insert(insert,("SPECIFIC "+q(before.schema)+"."+q(before.key)+"\n").toUtf8());return QString::fromUtf8(out);
 }
 CatalogResult loadRoutineCatalog(Database& db,const ConnectionProfile& p,const CatalogNode& folder,const Cancellation& c) {
+    if(p.driver==K::Databend)return loadDatabendRoutines(db,p,folder,c);
+    if(usesStandardRoutines(p.driver))return loadStandardRoutines(db,p,folder,c);
     if(p.driver==K::Iris)return loadIrisSources(db,p,folder,c);
     if(p.driver==K::Redshift)return loadRedshiftRoutines(db,p,folder,c);
     if(usesVendorRoutines(p.driver))return loadVendorRoutines(db,p,folder,c);
@@ -239,6 +243,8 @@ CatalogResult loadRoutineCatalog(Database& db,const ConnectionProfile& p,const C
 }
 
 QString routineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
+    if(p.driver==K::Databend)return databendRoutineTemplate(n);
+    if(usesStandardRoutines(p.driver))return standardRoutineTemplate(p,n);
     if(p.driver==K::Iris)return irisSourceTemplate(p,n);
     if(p.driver==K::Redshift)return redshiftRoutineTemplate(p,n);
     if(usesVendorRoutines(p.driver))return vendorRoutineTemplate(p,n);
@@ -253,6 +259,8 @@ QString routineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
         : "CREATE PROCEDURE "+name+"(p_value INTEGER)\nRETURNS (result_value INTEGER)\nAS\nBEGIN\n    result_value=p_value;\n    SUSPEND;\nEND";
 }
 QString routineDropSql(const ConnectionProfile& p,const CatalogNode& n) {
+    if(p.driver==K::Databend)return databendRoutineDropSql(n);
+    if(usesStandardRoutines(p.driver))return standardRoutineDropSql(p,n);
     if(p.driver==K::Iris)return irisSourceDropSql(p,n);
     if(p.driver==K::Redshift)return redshiftRoutineDropSql(p,n);
     if(usesVendorRoutines(p.driver))return vendorRoutineDropSql(p,n);
@@ -264,6 +272,8 @@ QString routineDropSql(const ConnectionProfile& p,const CatalogNode& n) {
     return "DROP "+(h2(p.driver)?QString("ALIAS"):n.kind.toUpper())+" "+qualified(p,n);
 }
 QString rewriteRoutineTarget(const QString& input,const ConnectionProfile& p,const CatalogNode& n) {
+    if(p.driver==K::Databend)return rewriteDatabendRoutine(input,n);
+    if(usesStandardRoutines(p.driver))return rewriteStandardRoutine(input,p,n);
     if(p.driver==K::Redshift)return rewriteRedshiftRoutine(input,p,n);
     if(usesVendorRoutines(p.driver))return rewriteVendorRoutine(input,p,n);
     if(usesExpressionRoutines(p.driver))return rewriteExpressionRoutine(input,p,n);
@@ -271,6 +281,8 @@ QString rewriteRoutineTarget(const QString& input,const ConnectionProfile& p,con
     bytes.replace(found.begin,found.end-found.begin,qualified(p,n).toUtf8());return QString::fromUtf8(bytes);
 }
 SourceDefinition readRoutineDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c) {
+    if(p.driver==K::Databend)return readDatabendRoutine(db,p,n,c);
+    if(usesStandardRoutines(p.driver))return readStandardRoutine(db,p,n,c);
     if(p.driver==K::Iris)return readIrisSource(db,p,n,c);
     if(p.driver==K::Redshift)return readRedshiftRoutine(db,p,n,c);
     if(usesVendorRoutines(p.driver))return readVendorRoutine(db,p,n,c);
@@ -365,6 +377,8 @@ SourceDefinition readRoutineDefinition(Database& db,const ConnectionProfile& p,c
 
 SourceDesignResult applyRoutineChanges(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& requested,
                                       const QString& input,bool remove,const Cancellation& c) {
+    if(p.driver==K::Databend)return applyDatabendRoutine(p,before,requested,input,remove,c);
+    if(usesStandardRoutines(p.driver))return applyStandardRoutine(p,before,requested,input,remove,c);
     if(p.driver==K::Iris)return applyIrisSource(p,before,requested,input,remove,c);
     if(p.driver==K::Redshift)return applyRedshiftRoutine(p,before,requested,input,remove,c);
     if(usesVendorRoutines(p.driver))return applyVendorRoutine(p,before,requested,input,remove,c);

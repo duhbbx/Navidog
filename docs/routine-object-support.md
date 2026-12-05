@@ -1,6 +1,6 @@
 # 函数、存储过程与触发器
 
-本页记录 0.57.18 的管理范围和 2026-12-05 的验证结果。服务端版本、连接器和账号权限仍决定对象能否创建或读取；界面只展示对应数据库具有的操作。
+本页记录 0.57.24 的管理范围和 2026-12-05 的验证结果。服务端版本、连接器和账号权限仍决定对象能否创建或读取；界面只展示对应数据库具有的操作。
 
 ## 操作入口
 
@@ -36,6 +36,14 @@
 | Trino 484 | 管理 | 不提供 | 不提供 | 需要支持存储 UDF 的连接器；按 Catalog、Schema 和签名读取 SHOW CREATE |
 | InterSystems IRIS 2026.3 | 管理、编译 | 管理、编译 | 管理、编译 | 官方 JDBC 与原生类 API；现有方法 / 查询 / 触发器仅编辑成员源码，保留参数、属性和授权；编译失败恢复 |
 | Spanner GoogleSQL / 官方模拟器 1.5.59 | 管理 | 不提供 | 不提供 | 使用当前 JDBC 连接的官方数据库 DDL API；函数置于命名 Schema；模拟器验证 SQL UDF，远程调用未实测 |
+| MogDB 5.0.0 | 管理 | 管理 | 管理 | 使用 Gauss 完整定义目录和 JDBC 事务；原手工驱动及 URL 保留 |
+| IvorySQL 5.6 / 内核 18.6 | 管理 | 管理 | 尚未开放 | 按原连接标识符模式转换 SQL 名称；保留物理 OID、签名、大小写和原事务行为 |
+| PolarDB-X 标准版 / X-Cluster 8.4.21 | 管理 | 管理 | 已接入兼容入口，本轮未单独复测 | 原生基础镜像 SQL 版本报告 8.0.42-X-Cluster-8.4.21-20260830；完整例程编辑、授权保留及失败恢复实测 |
+| GBase 8s 8.8 | SPL / Oracle 模式管理 | SPL / Oracle 模式管理 | 尚未开放 | 原生 PROCID 与类型签名定位；SPL 事务回滚；Oracle DDL 自动提交，失败补偿恢复；保留执行授权及授权选项 |
+| 虚谷 / 镜像 12.10.13 | 管理、重新编译 | 管理、重新编译 | 尚未开放 | 官方 JDBC 返回版本 11.0.0；按当前数据库、Schema 和 PROC_ID 读取 DEFINE，重新编译后检查 VALID |
+| HyperSQL 2.7.4 | SQL/PSM、Java 绑定管理 | SQL/PSM、Java 绑定管理 | 本轮未适配 | 完整定义及 SPECIFIC NAME；原位 ALTER SPECIFIC ROUTINE 保留声明、授权、依赖；OUT / INOUT 生成会话变量调用 |
+| Derby 10.17.1.0 | Java 绑定管理 | Java 绑定管理 | 本轮未适配 | ALIASID 定位；事务内重建并保留执行授权；Java 实现由原外部类或 JAR 维护 |
+| Databend 1.2.925-patch-15 | SQL lambda 管理 | SQL 过程管理（多返回列只读） | 不提供 | 租户全局目录；函数 ALTER 更新；过程替换保留签名、授权、所有者及标签；多返回列定义无法无损还原时只读 |
 | SQLite | 注册函数只读属性 | 不提供 | 管理 | 函数显示参数个数、编码、类型和标志；注册函数由宿主程序维护，无持久化 CREATE FUNCTION |
 
 Firebird 修改源码前会检查相关查询会话。只有所有会话均可释放时才清理缓存依赖；活动事务、会话设置、用户上下文和 PRESERVE ROWS 临时表会阻止自动释放。测试验证拒绝修改后事务、上下文和临时数据仍保留。
@@ -44,10 +52,17 @@ YugabyteDB 的事务块内 DDL 回滚是默认关闭的服务端功能，参见[
 
 OSCAR 7.0.8 的 `ALL_SOURCE` 不保留重载 OID，`ALL_TRIGGERS.WHEN_CLAUSE` 可能返回内部节点树。适配器使用原生目录区分函数重载；无法还原为 SQL 的条件触发器显示只读主体与原因，仍可查看属性、启用、禁用和删除。不会把内部节点树作为 DDL 回写。过程按名称删除，同名过程重载存在时禁止单独删除。
 
+GBase 8s / Informix 模板沿用原 JDBC URL 的 SQLMODE，不自动切换方言。带引号名称需要连接启用 `DELIMIDENT=y`。写操作限当前所属用户，避免无 Schema DDL 操作其他用户同名例程；目录中的不可还原系统源码不会阻止其他对象显示。外部 C / Java 实现或含无法还原的 ALTER 修改器时只读。SPL 的 OUT / INOUT 参数须使用 JDBC CallableStatement 或厂商支持的 SLV 调用。
+
+HyperSQL 已有例程只编辑主体或 Java 方法绑定；改变参数和声明属性需要新建例程。Derby 需要把相同官方版本的 `derby.jar`、`derbyshared.jar`、`derbytools.jar` 放在所选客户端 JAR 旁，供完整绑定目录反序列化；OUT / INOUT 必须通过 JDBC CallableStatement 注册参数，SQL 文本不能代替该调用接口。两者均未提供独立编译按钮，保存由数据库检查定义。
+
+Databend 使用支持 `$$`、反引号及双引号名称的专用词法方言。目录中的名称可能含引号本身，适配器保持原始身份。过程编辑需要可完整读取 `SHOW GRANTS ON PROCEDURE` 和 `TAG_REFERENCES`；缺少权限或旧服务端缺少接口时在修改前拒绝替换。服务端仅保存过程主体，执行时校验不等同于独立编译；不为验证源码自动调用过程。多返回列的完整列声明不在 DESC 中保留，相关定义只读。参见官方 [DESC PROCEDURE](https://docs.databend.com/sql/sql-commands/ddl/procedure/desc-procedure)、[SHOW GRANTS](https://docs.databend.com/sql/sql-commands/ddl/user/show-grants) 和 [TAG_REFERENCES](https://docs.databend.com/sql/sql-functions/table-functions/tag-references)。
+
 ## 已实现，尚无真实服务端验证
 
 | 数据库 | 实现范围 | 当前验证边界 |
 | --- | --- | --- |
+| IBM Informix | SPL 函数、过程完整源码、PROCID、签名、事务重建和授权保留 | 元数据契约验证；兼容 SPL 路径另经 GBase 8s 实测，尚无 IBM 原生服务验证 |
 | SUNDB | 函数、过程及独立编译；完整定义来自 INFORMATION_SCHEMA.ROUTINES | SQL 与元数据契约测试，未连接真实服务 |
 | Inceptor / ArgoDB | 函数、过程；完整源码来自 system.functions_v / procedures_v，重载按类型签名读取 | SQL 与元数据契约测试；按名称删除不支持单独删除当前重载，存在同名重载时隐藏删除入口 |
 | Snowflake | 函数、存储过程；精确签名 GET_DDL，替换时 COPY GRANTS | SQL 与元数据契约测试，未连接云端账号 |
@@ -59,6 +74,8 @@ OSCAR 7.0.8 的 `ALL_SOURCE` 不保留重载 OID，`ALL_TRIGGERS.WHEN_CLAUSE` �
 | YashanDB、OceanBase Oracle | Oracle 兼容源码和编译 | 能力与 SQL 契约验证，未逐一连接真实服务 |
 | PolarDB MySQL / PostgreSQL、GoldenDB、自定义 MySQL | 对应兼容家族的源码操作 | 能力与 SQL 契约验证，未逐一连接真实服务 |
 | PolarDB-X | MySQL 兼容例程 | 不提供触发器设计入口；未连接真实服务 |
+
+Databricks SQL、Dremio、Teradata、Vertica、Exasol、Cache 等连接仍使用通用例程元数据入口，尚未接入本页的专用完整定义编辑器。Hive / Spark、Impala、Phoenix、Doris / StarRocks 等外部函数绑定也不在本轮新增管理范围内。
 
 TiDB、分布式 MySQL 模式的 TDSQL、Spanner PostgreSQL 方言及旧 PrestoSQL 不提供尚未具备的持久化例程设计入口。其他仅接入 JDBC 通用元数据的引擎可查看服务器返回的例程属性和参数，不把通用元数据当作完整可编辑源码。NoSQL 连接不提供 SQL 例程菜单。
 
@@ -80,3 +97,19 @@ python3 scripts/test-routine-objects.py --build-dir build \
 ```
 
 其他引擎可通过 `--engines` 选择。JDBC 引擎需要显式传入官方驱动路径，例如 `--dameng-jar`、`--db2-jar`、`--trino-jar`、`--iris-jar`；Spanner 还需要 `--spanner-jar` 和官方 `--spanner-emulator-dir`。H2 临时文件测试通过 `NAVIDOG_ROUTINE_H2_JAR`、`NAVIDOG_ROUTINE_H2_LEGACY_JAR` 指定驱动。脚本生成一次性测试凭据，默认清理自己创建的容器和卷，不复用已有容器。
+
+本轮新增的隔离验证入口：
+
+```sh
+python3 scripts/test-standard-routines.py --build-dir build \
+  --java /path/to/jdk/bin/java --hsql-jar /path/to/hsqldb.jar \
+  --derby-dir /path/to/derby/lib
+python3 scripts/test-package-objects.py gbase8s --build build \
+  --gbase8s-jar /path/to/gbase8s-jdbc.jar --routine-binary build/navidog-routine-tests
+python3 scripts/test-package-objects.py gbase8s --build build --routine-sqlmode spl \
+  --gbase8s-jar /path/to/gbase8s-jdbc.jar --routine-binary build/navidog-routine-tests
+python3 scripts/test-sequence-objects.py --build-dir build \
+  --engines databend polardbx-standard --routine-binary build/navidog-routine-tests
+```
+
+MogDB、IvorySQL、虚谷使用 `test-package-objects.py` 对应引擎加 `--routine-binary`；MogDB 和虚谷须提供各自官方 JAR。全部连接均由脚本新建，不使用已保存连接。
