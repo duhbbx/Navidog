@@ -5695,6 +5695,7 @@ private slots:
         QTest::newRow("couchdb") << DatabaseKind::CouchDb << QString("COUCHDB");
         QTest::newRow("meilisearch") << DatabaseKind::Meilisearch << QString("MEILI");
         QTest::newRow("elasticsearch") << DatabaseKind::Elasticsearch << QString("ELASTIC");
+        QTest::newRow("opensearch") << DatabaseKind::OpenSearch << QString("OPENSEARCH");
         QTest::newRow("easysearch") << DatabaseKind::Easysearch << QString("EASYSEARCH");
         QTest::newRow("solr") << DatabaseKind::Solr << QString("SOLR");
         QTest::newRow("hbase") << DatabaseKind::HBase << QString("HBASE");
@@ -5731,8 +5732,11 @@ private slots:
             auto db = connectDatabase(profile);
             QVERIFY(!db->serverVersion().isEmpty());
             const auto catalog = loadCatalog(*db,profile,{},token);
-            QCOMPARE(catalog.nodes.size(),1);
-            const auto command = previewSql(profile,catalog.nodes[0]);
+            const auto serviceNode = std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),[](const auto& node) {
+                return node.kind=="httpServiceInfo";
+            });
+            QVERIFY(serviceNode!=catalog.nodes.cend());
+            const auto command = previewSql(profile,*serviceNode);
             const auto info = db->execute(command,{},token);
             QVERIFY2(info.error.isEmpty(),qPrintable(info.error));
             QCOMPARE(info.rows.value(0).value(0).toString(),databaseKindName(driver));

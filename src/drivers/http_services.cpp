@@ -666,6 +666,10 @@ public:
             headers_ << qMakePair(QByteArray("Authorization"), QUrl::toPercentEncoding("type=aad&ver=1.0&sig=" + profile.password));
         if (info_.auth == Auth::Basic && !user_.isEmpty())
             headers_ << qMakePair(QByteArray("Authorization"),native::HttpJsonTransport::basicAuth(user_,profile.password));
+        if (info_.auth == Auth::BasicOrApiKey) {
+            const auto authorization = searchServiceAuthorization(user_,profile.password);
+            if (!authorization.isEmpty()) headers_ << qMakePair(QByteArray("Authorization"),authorization);
+        }
         if (!profile.password.isEmpty()) {
             const auto password = profile.password.toUtf8();
             if (info_.auth == Auth::ApiKey) headers_ << qMakePair(QByteArray("api-key"),password);
@@ -945,7 +949,8 @@ void validateHttpService(const ConnectionProfile &profile) {
         fail(QString(info->name) + " 需要 HTTP(S) 服务主机和端口");
     if (profile.password.size() > 4096 || profile.password.contains(QRegularExpression("[\\r\\n\\x00]")))
         fail("登录凭据格式无效");
-    if (info->auth == Auth::Basic && ((!profile.password.isEmpty() && profile.user.isEmpty()) || profile.user.contains(':')))
+    if ((info->auth == Auth::Basic && ((!profile.password.isEmpty() && profile.user.isEmpty()) || profile.user.contains(':'))) ||
+        (info->auth == Auth::BasicOrApiKey && profile.user.contains(':')))
         fail("请填写有效的服务账号");
     if (info->auth == Auth::Nacos && !profile.password.isEmpty() && profile.user.isEmpty())
         fail("请填写 Nacos 账号");

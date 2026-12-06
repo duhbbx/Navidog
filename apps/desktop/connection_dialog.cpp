@@ -1,3 +1,4 @@
+#include "navidog/search_index.hpp"
 #include "connection_dialog.hpp"
 #include "connection_form.hpp"
 #include "navidog/http_services.hpp"
@@ -1032,7 +1033,8 @@ void ConnectionDialog::updateDriver() {
     extra_->updateKind(kind_);
     version_->clear();version_->addItem("自动检测",QVariant::fromValue(navidog::DatabaseVersion::Auto));for(const auto& v:navidog::versionsFor(kind_))version_->addItem(v.name,QVariant::fromValue(v.version));
     const auto httpService = navidog::httpServiceInfo(kind_);
-    const bool httpToken = httpService && httpService->auth != navidog::HttpServiceAuth::Basic &&
+    const bool searchAuthentication = httpService && httpService->auth == navidog::HttpServiceAuth::BasicOrApiKey;
+    const bool httpToken = httpService && !searchAuthentication && httpService->auth != navidog::HttpServiceAuth::Basic &&
         httpService->auth != navidog::HttpServiceAuth::Dynamo && httpService->auth != navidog::HttpServiceAuth::Nacos &&
         httpService->auth != navidog::HttpServiceAuth::Influx;
     const bool hasCredentials = !local && kind_ != K::RocketMq && kind_ != K::RavenDb && !navidog::isSpanner(kind_);
@@ -1050,14 +1052,15 @@ void ConnectionDialog::updateDriver() {
     if (auto* label = qobject_cast<QLabel*>(credentials_->labelForField(user_)))
         label->setText((kind_ == K::DynamoDb || kind_ == K::Sqs) ? "Access Key ID：" : "用户名：");
     showRow(credentials_, user_, kind_ != K::BigQuery && !httpToken);
+    user_->setToolTip(searchAuthentication ? "填写用户名可使用密码认证，留空时使用 API 密钥。" : QString{});
     if (auto* label = qobject_cast<QLabel*>(credentials_->labelForField(password_)))
         label->setText(kind_==K::BigQuery?"OAuth 访问令牌：":(kind_==K::DynamoDb || kind_==K::Sqs)?"Secret Access Key：":
-                       kind_==K::InfluxDb?"密码或令牌：":httpToken?"API 密钥或令牌：":"密码：");
+                       kind_==K::InfluxDb?"密码或令牌：":searchAuthentication?"密码或 API 密钥：":httpToken?"API 密钥或令牌：":"密码：");
     const bool initialPath=!dbTab && (!httpService || httpService->resourceLabel) && kind_!=K::Mqtt && kind_!=K::Nats && !navidog::isManualJdbc(kind_) && !(kind_==K::OceanBaseOracle || kind_==K::Dameng || kind_==K::RabbitMq || kind_==K::Kafka || kind_==K::RocketMq);
     port_->setToolTip(kind_==K::RocketMq ? "NameServer 端口，默认 9876。需要连通返回的 Broker 地址。" : kind_==K::RabbitMq ? "Management HTTP 端口，默认 15672。HTTPS 请填写管理端监听端口。" : QString{});
     showRow(general_, path_, initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText(httpService && httpService->resourceLabel?QString::fromUtf8(httpService->resourceLabel):(local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":navidog::isRedisFamily(kind_)?"数据库编号：":(kind_==K::Ignite2 || kind_==K::Ignite3 || navidog::isHiveThrift(kind_))?"初始 Schema：":kind_==K::NebulaGraph?"初始图空间：":kind_==K::BigQuery?"项目与数据集：":navidog::isSpanner(kind_)?"数据库资源：":navidog::isInterSystems(kind_)?"Namespace：":navidog::isCqlFamily(kind_)?"初始 Keyspace：":kind_==K::ZooKeeper?"起始节点：":navidog::isEtcd(kind_)?"起始键前缀：":navidog::isTrinoFamily(kind_)?"初始 Catalog：":"初始数据库：");database_->setPlaceholderText(h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":kind_==K::Access?"选择现有 MDB 或 ACCDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":navidog::isRedisFamily(kind_)?"默认 0":kind_==K::IoTDb?"可选，树模型使用完整路径":kind_==K::BigQuery?"项目，或项目.数据集":navidog::isSpanner(kind_)?"projects/项目/instances/实例/databases/数据库":navidog::isInterSystems(kind_)?"例如 USER 或 %SYS":navidog::isCqlFamily(kind_)?"可选，留空浏览所有 Keyspace":kind_==K::ZooKeeper?"默认 /，请输入绝对 znode 路径":navidog::isEtcd(kind_)?"留空浏览根，或输入前缀":navidog::isTrinoFamily(kind_)?"可选，例如 tpch":kind_==K::Firebird?"服务端数据库别名或文件路径":navidog::isHiveThrift(kind_)?"默认 default":navidog::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
     readOnly_->setText(kind_==K::Neo4j?"只读路由":"只读连接");
-    readOnly_->setEnabled(kind_ != K::Dolt && !navidog::usesPostgresDatabaseCatalogJdbc(kind_) && kind_ != K::TdSql && (navidog::isRedisFamily(kind_) || kind_==K::Neo4j || (!navidog::isManualJdbc(kind_) && (!navidog::nativeWireProfile(kind_) || navidog::isMySqlFamily(kind_) || navidog::usesPostgresCatalogDdl(kind_)) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !navidog::isTrinoFamily(kind_) && !navidog::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !navidog::isCommandDatabase(kind_) && kind_!=K::ClickHouse)));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
+    readOnly_->setEnabled(kind_ != K::Dolt && !navidog::usesPostgresDatabaseCatalogJdbc(kind_) && kind_ != K::TdSql && (navidog::isRedisFamily(kind_) || navidog::supportsSearchIndexManagement(kind_) || kind_==K::Neo4j || (!navidog::isManualJdbc(kind_) && (!navidog::nativeWireProfile(kind_) || navidog::isMySqlFamily(kind_) || navidog::usesPostgresCatalogDdl(kind_)) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !navidog::isTrinoFamily(kind_) && !navidog::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !navidog::isCommandDatabase(kind_) && kind_!=K::ClickHouse)));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
     if(kind_==K::Access || kind_==K::RocketMq)readOnly_->setChecked(true);
     const bool oracle = kind_ == K::Oracle;
     showRow(general_, extra_->oracleAddress, oracle);

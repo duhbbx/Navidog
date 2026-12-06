@@ -1,5 +1,6 @@
 #include "navidog/search_index.hpp"
 #include "collector.hpp"
+#include "http_json.hpp"
 
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -18,6 +19,14 @@ bool validUuid(const QString& uuid) {
     static const QRegularExpression pattern(R"(\A[A-Za-z0-9_-]{8,128}\z)");
     return pattern.match(uuid).hasMatch();
 }
+}
+
+QByteArray searchServiceAuthorization(const QString& user, const QString& password) {
+    if (!user.isEmpty()) {
+        if (user.contains(':')) fail("搜索服务用户名不能包含冒号。");
+        return native::HttpJsonTransport::basicAuth(user,password);
+    }
+    return password.isEmpty() ? QByteArray{} : "ApiKey " + password.toUtf8();
 }
 
 bool isSearchIndexChange(const QString& operation) {

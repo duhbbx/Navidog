@@ -708,6 +708,24 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void openSearchSupportsBasicApiKeyAndIndexSettings() {
+        QCOMPARE(searchServiceAuthorization("reader","sample"),QByteArray("Basic cmVhZGVyOnNhbXBsZQ=="));
+        QCOMPARE(searchServiceAuthorization({},"os_sample"),QByteArray("ApiKey os_sample"));
+        QVERIFY(searchServiceAuthorization({},{}).isEmpty());
+        QVERIFY_EXCEPTION_THROWN(searchServiceAuthorization("broken:name","sample"),std::runtime_error);
+        QJsonObject draft{{"operation","updateIndexMapping"},{"index","reports"},{"uuid","uuid_4Uk82js"},
+            {"body",QJsonObject{{"properties",QJsonObject{{"sequence",QJsonObject{{"type","long"}}}}}}}};
+        const auto request=searchIndexChange(DatabaseKind::OpenSearch,false,draft);
+        QCOMPARE(request.path,QByteArray("/reports/_mapping"));
+        QCOMPARE(request.method,QByteArray("PUT"));
+        const auto settings=QJsonDocument::fromJson(R"({"reports":{"settings":{"index":{"uuid":"uuid_4Uk82js"}}}})").object();
+        QCOMPARE(searchIndexUuid("reports",settings),request.expectedUuid);
+        QVERIFY_EXCEPTION_THROWN(searchIndexChange(DatabaseKind::OpenSearch,true,draft),std::runtime_error);
+        CatalogNode folder;
+        folder.kind="searchIndexes";
+        QVERIFY(nodeActions(folder,true,DatabaseKind::OpenSearch).contains(NodeAction::ManageSearchIndex));
+    }
+
     void elasticsearchIndexOperationsUseExactTargets() {
         constexpr auto driver = DatabaseKind::Elasticsearch;
         QJsonObject command{{"operation","createIndex"},{"index","orders-2026"},
