@@ -11348,6 +11348,13 @@ a
 
     void queryResultOpensFreshScopedTableDataWithItsFilter() {
         QTemporaryDir directory;
+        navidog::ConnectionProfile fixture;
+        fixture.database = navidog::ensureDemoDatabase(directory.path());
+        auto database = navidog::connectDatabase(fixture);
+        const auto cancel = navidog::cancellation();
+        QVERIFY(database->execute("CREATE TABLE orders_preview(id INTEGER)", {}, cancel).error.isEmpty());
+        QVERIFY(database->execute("INSERT INTO orders_preview VALUES (1), (2)", {}, cancel).error.isEmpty());
+        database.reset();
         MainWindow window(directory.path());
         window.resize(1100, 760);
         window.show();
@@ -11363,19 +11370,20 @@ a
             pane->editor->setPlainText(sql);
             pane->run->click();
         };
-        run("SELECT * FROM main.orders WHERE id IN (1, 2) AND (id > 1);");
+        run("SELECT * FROM main.orders_preview WHERE id IN (1, 2) AND (id > 1);");
         QTRY_COMPARE(finished.size(), 1);
         QCOMPARE(pane->model->rowCount(), 1);
         QVERIFY(source->isVisible());
         QVERIFY(source->isEnabled());
-        QVERIFY(source->toolTip().contains("orders"));
+        QCOMPARE(source->text(), QString("编辑源表"));
+        QVERIFY(source->toolTip().contains("orders_preview"));
 
         // Editing the SQL text after the run does not change the displayed result's target.
         pane->editor->setPlainText("SELECT * FROM customers;");
         source->click();
         auto* data = qobject_cast<DataPane*>(tabs->currentWidget());
         QVERIFY(data);
-        QCOMPARE(data->tableNode().object, QString("orders"));
+        QCOMPARE(data->tableNode().object, QString("orders_preview"));
         QCOMPARE(data->tableNode().schema, QString("main"));
         QTRY_VERIFY(data->isLoaded());
         QCOMPARE(data->cachedRows().rows.size(), 1);
@@ -11389,6 +11397,15 @@ a
         run("SELECT * FROM orders WHERE abs(id) = 1;");
         QTRY_COMPARE(finished.size(), 3);
         QVERIFY(source->isHidden());
+        QTimer confirmTemporaryTable;
+        connect(&confirmTemporaryTable, &QTimer::timeout, &window, [&] {
+            auto* dialog = window.findChild<navidog::ui::MessageDialog*>("confirmQuerySafety");
+            if (dialog && dialog->isVisible()) {
+                confirmTemporaryTable.stop();
+                dialog->findChild<QPushButton*>("executeRiskySql")->click();
+            }
+        });
+        confirmTemporaryTable.start(10);
         run("CREATE TEMP TABLE orders(id INTEGER PRIMARY KEY);");
         QTRY_COMPARE(finished.size(), 4);
         run("SELECT * FROM orders;");
