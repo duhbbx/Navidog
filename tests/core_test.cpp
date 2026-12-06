@@ -3091,7 +3091,10 @@ private slots:
         QCOMPARE(selected("MODE=STRICT;MODE=REGULAR")->extension, SqlExtension::None);
         QCOMPARE(selected(R"(INIT=SELECT 1\;MODE=ORACLE)")->extension, SqlExtension::None);
         QCOMPARE(selected(R"(INIT=SELECT 1\;SELECT 2;MODE=STRICT)")->extension, SqlExtension::H2Strict);
-        QCOMPARE(selected("MODE=LEGACY")->extension, SqlExtension::None);
+        QCOMPARE(selected("MODE=LEGACY")->extension, SqlExtension::H2LegacyMode);
+        QCOMPARE(selected("MODE=DB2")->extension, SqlExtension::H2Db2);
+        QCOMPARE(selected("MODE=Derby")->extension, SqlExtension::H2Derby);
+        QCOMPARE(selected("MODE=HSQLDB")->extension, SqlExtension::H2HsqlDb);
         QCOMPARE(selected("MODE=%4FRACLE")->extension, SqlExtension::None);
         const std::string source = "SELECT 1 LIMIT 1;";
         const auto spans = sql::splitStatements(source, scriptDialect(profile.driver));
