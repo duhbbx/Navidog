@@ -6134,6 +6134,8 @@ public:
       mySqlLoadData(q);
       break;
     case StatementKind::Copy: {
+      if (q.sqlServerBulkInsert)
+        fail("BULK INSERT SQL generation requires the original source location");
       if (!pg() || program.sourceDialect != dialect || !q.copy)
         fail("COPY requires PostgreSQL client stream semantics");
       const auto &copy = *q.copy;

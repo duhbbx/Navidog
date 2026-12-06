@@ -1,0 +1,56 @@
+catalog bulk_target <<SQL
+CREATE TABLE dbo.import_rows (id INT, label VARCHAR(30));
+SQL
+case blob-csv-with-wildcard valid catalog=bulk_target <<SQL
+BULK INSERT dbo.import_rows FROM 'https://demo.blob.core.windows.net/import/items/*.csv'
+WITH (FORMAT = 'CSV', FIRSTROW = 2, LASTROW = 100, CODEPAGE = '65001',
+      ROWTERMINATOR = '0x0a', FIELDTERMINATOR = ';', FIELDQUOTE = '"', MAXERRORS = 0);
+SQL
+case dfs-parquet valid catalog=bulk_target <<SQL
+BULK INSERT dbo.import_rows FROM 'abfss://import@demo.dfs.core.windows.net/items/current.parquet'
+WITH (FORMAT = 'PARQUET');
+SQL
+case relative-to-source valid catalog=bulk_target <<SQL
+BULK INSERT dbo.import_rows FROM '/curated/items/*.csv'
+WITH (DATA_SOURCE = 'import_blobs', FORMAT = 'CSV', FORMATFILE = 'maps/items.fmt', FORMATFILE_DATA_SOURCE = 'maps');
+SQL
+case onelake-https valid <<SQL
+BULK INSERT [Warehouse].[dbo].[Orders]
+FROM 'https://onelake.dfs.fabric.microsoft.com/workspace/lakehouse/Files/import/data.csv';
+SQL
+case accepted-but-ineffective-options valid catalog=bulk_target <<SQL
+BULK INSERT dbo.import_rows FROM 'path/data.csv' WITH (DATA_SOURCE = 'import_blobs', TABLOCK,
+    CHECK_CONSTRAINTS, FIRE_TRIGGERS, ORDER (id DESC), ROWS_PER_BATCH = 10, KILOBYTES_PER_BATCH = 20, BATCHSIZE = 10);
+SQL
+case known-identity-target-with-format-file script-valid <<SQL
+CREATE TABLE dbo.import_rows (id BIGINT IDENTITY, label VARCHAR(30));
+BULK INSERT dbo.import_rows FROM 'data.csv' WITH (DATA_SOURCE = 'input', FORMAT = 'CSV', FORMATFILE = 'map.fmt');
+SQL
+case fabric-target-lookup semantic-error UnknownTable catalog=bulk_target <<SQL
+BULK INSERT dbo.missing FROM 'https://demo.blob.core.windows.net/import/items/data.csv';
+SQL
+case fabric-keepidentity-unavailable unsupported <<SQL
+BULK INSERT dbo.import_rows FROM 'https://demo.blob.core.windows.net/import/items/data.csv' WITH (KEEPIDENTITY);
+SQL
+case fabric-native-datafile-unavailable syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM 'path/data.csv' WITH (DATA_SOURCE = 'ext', DATAFILETYPE = 'native');
+SQL
+case fabric-local-path-unavailable syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM 'C:\import\items.dat';
+SQL
+case fabric-absolute-with-data-source syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM 'https://demo.blob.core.windows.net/import/items/data.csv'
+WITH (DATA_SOURCE = 'ext');
+SQL
+case fabric-unqualified-path-needs-data-source syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM '/incoming/data.csv';
+SQL
+case fabric-local-auxiliary-file syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM 'incoming/data.csv' WITH (DATA_SOURCE = 'ext', FORMATFILE = 'C:\map.fmt');
+SQL
+case fabric-codepage-restricted syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM 'incoming/data.csv' WITH (DATA_SOURCE = 'ext', CODEPAGE = 'RAW');
+SQL
+case fabric-formatfile-data-source-requires-file syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM 'incoming/data.csv' WITH (DATA_SOURCE = 'ext', FORMATFILE_DATA_SOURCE = 'formats');
+SQL

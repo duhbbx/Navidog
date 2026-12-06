@@ -1,0 +1,63 @@
+catalog bulk_target <<SQL
+CREATE TABLE dbo.import_rows (id INT, label VARCHAR(30));
+SQL
+case bulk-native-file valid catalog=bulk_target version=10 <<SQL
+BULK INSERT dbo.import_rows FROM 'C:\import\native.bcp' WITH (DATAFILETYPE = 'native', KEEPIDENTITY);
+SQL
+case bulk-network-file valid catalog=bulk_target <<SQL
+BULK INSERT dbo.import_rows FROM '\\fileserver\data\items.dat'
+WITH (FORMATFILE = '\\fileserver\data\items.fmt', KEEPNULLS, TABLOCK);
+SQL
+case bulk-explicit-azure-source valid catalog=bulk_target version=14 <<SQL
+BULK INSERT dbo.import_rows FROM 'import/data.csv'
+WITH (DATA_SOURCE = 'incoming_blobs', FORMAT = 'CSV', CODEPAGE = '65001', ROWTERMINATOR = '0x0a',
+      ROWS_PER_BATCH = 200, MAXERRORS = 0, FIRSTROW = 2, LASTROW = 100,
+      FORMATFILE = 'schema/import.fmt', FORMATFILE_DATA_SOURCE = 'format_blobs',
+      ERRORFILE = 'errors/import.err', ERRORFILE_DATA_SOURCE = 'archive_blobs');
+SQL
+case bulk-ordered valid catalog=bulk_target <<SQL
+BULK INSERT dbo.import_rows FROM '/mnt/import/orders.tsv' WITH (ORDER (id DESC, label ASC), FIRE_TRIGGERS,
+     CHECK_CONSTRAINTS, BATCHSIZE = 50, KILOBYTES_PER_BATCH = 200, FIELDTERMINATOR = '\t');
+SQL
+case bulk-order-resolves-columns semantic-error UnknownColumn catalog=bulk_target <<SQL
+BULK INSERT dbo.import_rows FROM '/mnt/import/orders.tsv' WITH (ORDER (missing DESC));
+SQL
+case bulk-target-resolves semantic-error UnknownTable catalog=bulk_target <<SQL
+BULK INSERT dbo.absent FROM 'C:\import\test.tsv';
+SQL
+case csv-before-sqlserver-2017 syntax-error UnsupportedVersion version=13 <<SQL
+BULK INSERT dbo.import_rows FROM 'C:\import\test.csv' WITH (FORMAT = 'CSV');
+SQL
+case raw-codepage-before-csv valid version=12 <<SQL
+BULK INSERT dbo.import_rows FROM 'C:\import\test.tsv' WITH (CODEPAGE = 'RAW');
+SQL
+case utf8-before-sqlserver-2016 syntax-error UnsupportedVersion version=12 <<SQL
+BULK INSERT dbo.import_rows FROM 'C:\import\test.tsv' WITH (CODEPAGE = '65001');
+SQL
+case parquet-unavailable syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM '/mnt/import/items.parquet' WITH (FORMAT = 'PARQUET');
+SQL
+case absent-format-file syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM '/mnt/import/items.tsv' WITH (FORMATFILE_DATA_SOURCE = 'format_blobs');
+SQL
+case absent-error-file syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM '/mnt/import/items.tsv' WITH (ERRORFILE_DATA_SOURCE = 'errors');
+SQL
+case unknown-option syntax-error <<SQL
+BULK INSERT dbo.import_rows FROM '/mnt/import/items.tsv' WITH (CREDENTIAL = 'settings');
+SQL
+case wildcard-unavailable unsupported <<SQL
+BULK INSERT dbo.import_rows FROM '/mnt/import/*.tsv';
+SQL
+case row-bounds-reversed syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM '/mnt/import/items.tsv' WITH (FIRSTROW = 2, LASTROW = 1);
+SQL
+case rows-per-batch-invalid syntax-error InvalidQueryShape <<SQL
+BULK INSERT dbo.import_rows FROM '/mnt/import/items.tsv' WITH (ROWS_PER_BATCH = 0);
+SQL
+case duplicate-option syntax-error <<SQL
+BULK INSERT dbo.import_rows FROM '/mnt/import/items.tsv' WITH (TABLOCK, TABLOCK);
+SQL
+case string-required syntax-error <<SQL
+BULK INSERT dbo.import_rows FROM @file;
+SQL

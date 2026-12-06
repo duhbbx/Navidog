@@ -1455,6 +1455,7 @@ public:
   using Parser::Parser;
 
 protected:
+  std::optional<Statement> dialectStatement() override;
   bool nameToken() const override;
   bool sessionStatementAhead() const override;
   Statement sessionStatement() override;

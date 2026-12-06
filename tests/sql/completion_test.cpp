@@ -122,6 +122,19 @@ int main() {
              "ITEMS", CompletionKind::Column);
     }
     {
+      const auto bulk = "BULK INSERT dbo.target FROM 'file.csv' WITH (";
+      expect(complete(Dialect::SQLServer, bulk + std::string("FORM|)")), "FORMAT", CompletionKind::Keyword);
+      expect(complete(Dialect::SQLServer, bulk + std::string("KEEPID|)")), "KEEPIDENTITY", CompletionKind::Keyword);
+      CompletionOptions options;
+      options.language.extension = SqlExtension::FabricWarehouse;
+      const std::string fabric = bulk + std::string("KEEPID");
+      check(!find(completeSql(Dialect::SQLServer, fabric, fabric.size(), nullptr, {}, options),
+                  "KEEPIDENTITY", CompletionKind::Keyword), "Fabric suggested the SQL Server KEEPIDENTITY option");
+      const std::string hints = bulk + std::string("ROWS_P");
+      expect(completeSql(Dialect::SQLServer, hints, hints.size(), nullptr, {}, options),
+             "ROWS_PER_BATCH", CompletionKind::Keyword);
+    }
+    {
       constexpr auto mysql = Dialect::MySQL;
       const std::string header = "CREATE FUNCTION audit_change(seed_value INT) RETURNS INT "
           "DETERMINISTIC BEGIN ";

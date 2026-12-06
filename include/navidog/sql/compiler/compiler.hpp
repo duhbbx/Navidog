@@ -4310,6 +4310,35 @@ template<class Name> struct BasicFabricWarehouseTable {
   SourceRange options;
   std::optional<SourceRange> selectInto;
 };
+enum class SqlServerBulkSource { ServerPath, StorageUri, ExternalDataSource };
+enum class SqlServerBulkFormat { Text, Csv, Parquet };
+enum class SqlServerBulkOptionKind {
+  DataSource, CodePage, DataFileType, RowTerminator, FieldTerminator, Format, FieldQuote,
+  FirstRow, LastRow, FormatFile, FormatFileDataSource, MaxErrors, ErrorFile, ErrorFileDataSource,
+  KeepIdentity, KeepNulls, FireTriggers, CheckConstraints, TableLock, Order, RowsPerBatch,
+  KilobytesPerBatch, BatchSize
+};
+const char *sqlServerBulkOptionName(SqlServerBulkOptionKind);
+
+template<class Name> struct BasicSqlServerBulkOrder {
+  Name column;
+  bool descending = false;
+  SourceRange origin;
+};
+template<class Name> struct BasicSqlServerBulkOption {
+  SqlServerBulkOptionKind kind;
+  std::variant<bool, std::uint64_t, std::string, SqlServerBulkFormat, SourceRange,
+               std::vector<BasicSqlServerBulkOrder<Name>>> value;
+  bool ignored = false;
+  SourceRange origin;
+};
+template<class Name> struct BasicSqlServerBulkInsert {
+  SqlServerBulkSource sourceKind = SqlServerBulkSource::ServerPath;
+  SqlServerBulkFormat format = SqlServerBulkFormat::Text;
+  SourceRange sourceLocation;
+  std::vector<BasicSqlServerBulkOption<Name>> options;
+};
+
 enum class FabricCopyFormat { Csv, JsonLines, Parquet };
 enum class FabricCopySourceKind { AzureBlob, AzureDataLake, OneLake };
 enum class FabricCopyAuthentication { SharedAccessSignature, StorageAccountKey, WorkspaceIdentity };
@@ -5313,6 +5342,7 @@ struct Statement {
   std::shared_ptr<const PackageSyntax> package;
   std::shared_ptr<const CopySyntax> copy;
   std::shared_ptr<const BasicFabricCopy<NamePart>> fabricCopy;
+  std::shared_ptr<const BasicSqlServerBulkInsert<NamePart>> sqlServerBulkInsert;
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
@@ -6195,6 +6225,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelPackage> package;
   std::shared_ptr<const ModelCopy> copy;
   std::shared_ptr<const BasicFabricCopy<std::string>> fabricCopy;
+  std::shared_ptr<const BasicSqlServerBulkInsert<std::string>> sqlServerBulkInsert;
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;

@@ -107,7 +107,7 @@ const char *fabricCopyOptionName(FabricCopyOptionKind kind) {
 }
 
 std::optional<Statement> FabricWarehouseParser::dialectStatement() {
-  if (!eat("COPY")) return {};
+  if (!eat("COPY")) return SQLServerParser::dialectStatement();
   const auto begin = previous().range.begin;
   expect("INTO");
   Statement statement;

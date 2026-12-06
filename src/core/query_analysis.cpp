@@ -249,7 +249,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
         }
         item.kind = QString::fromLatin1(statement.sqliteMaintenance
             ? sql::compiler::sqliteMaintenanceName(statement.sqliteMaintenance->action)
-            : statement.sqlServerExecute ? "EXEC" : statement.tiDbRecovery
+            : statement.sqlServerExecute ? "EXEC" : statement.sqlServerBulkInsert ? "BULK INSERT" : statement.tiDbRecovery
                 ? sql::compiler::tiDbRecoveryName(statement.tiDbRecovery->action)
                 : sql::compiler::statementKindName(statement.kind));
         try {

@@ -3384,6 +3384,39 @@ public:
       for (auto &element : statistics.elements) element.expression = ids.at(element.expression);
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
+    if (s.sqlServerBulkInsert) {
+      const auto &syntax = *s.sqlServerBulkInsert;
+      auto bulk = std::make_shared<BasicSqlServerBulkInsert<std::string>>();
+      bulk->sourceKind = syntax.sourceKind;
+      bulk->format = syntax.format;
+      bulk->sourceLocation = syntax.sourceLocation;
+      const auto *definition = m.target ? m.target->definition.get() : nullptr;
+      for (const auto &item : syntax.options) {
+        BasicSqlServerBulkOption<std::string> option{item.kind, true, item.ignored, item.origin};
+        std::visit([&](const auto &value) {
+          using Value = std::decay_t<decltype(value)>;
+          if constexpr (std::is_same_v<Value, std::vector<BasicSqlServerBulkOrder<NamePart>>>) {
+            std::vector<BasicSqlServerBulkOrder<std::string>> columns;
+            columns.reserve(value.size());
+            for (const auto &column : value) {
+              checkStop(c);
+              auto name = identifier(c, column.column);
+              if (!item.ignored && definition && definition->complete &&
+                  std::none_of(definition->columns.begin(), definition->columns.end(), [&](const auto &candidate) {
+                    return columnEquals(candidate.name, name);
+                  }))
+                c.report(DiagnosticCode::UnknownColumn, column.column.range, "BULK INSERT ORDER column not found");
+              columns.push_back({std::move(name), column.descending, column.origin});
+            }
+            option.value = std::move(columns);
+          } else {
+            option.value = value;
+          }
+        }, item.value);
+        bulk->options.push_back(std::move(option));
+      }
+      m.sqlServerBulkInsert = std::move(bulk);
+    }
     if (s.fabricCopy) {
       const auto &source = *s.fabricCopy;
       auto copy = std::make_shared<BasicFabricCopy<std::string>>();

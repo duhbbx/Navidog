@@ -1753,6 +1753,52 @@ void copyJson(std::ostream &out, const std::shared_ptr<const Spec> &copy, WriteN
   out << '}';
 }
 template <class Name, class WriteName>
+void sqlServerBulkInsertJson(std::ostream &out, const std::shared_ptr<const BasicSqlServerBulkInsert<Name>> &bulk,
+                             WriteName writeName) {
+  if (!bulk) return;
+  constexpr const char *formats[] = {"text", "csv", "parquet"};
+  constexpr const char *locations[] = {"serverPath", "storageUri", "externalDataSource"};
+  out << ",\"sqlServerBulkInsert\":{\"format\":" << json(formats[static_cast<std::size_t>(bulk->format)])
+      << ",\"sourceKind\":" << json(locations[static_cast<std::size_t>(bulk->sourceKind)])
+      << ",\"sourceLocation\":\"[redacted]\",\"sourceRange\":";
+  range(out, bulk->sourceLocation);
+  out << ",\"options\":[";
+  bool comma = false;
+  for (const auto &option : bulk->options) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":" << json(sqlServerBulkOptionName(option.kind))
+        << ",\"ignored\":" << (option.ignored ? "true" : "false") << ",\"value\":";
+    std::visit([&](const auto &value) {
+      using Value = std::decay_t<decltype(value)>;
+      if constexpr (std::is_same_v<Value, bool>) out << (value ? "true" : "false");
+      else if constexpr (std::is_same_v<Value, std::uint64_t>) out << value;
+      else if constexpr (std::is_same_v<Value, std::string>) out << json(value);
+      else if constexpr (std::is_same_v<Value, SqlServerBulkFormat>) out << json(formats[static_cast<std::size_t>(value)]);
+      else if constexpr (std::is_same_v<Value, SourceRange>) {
+        out << "{\"location\":\"[redacted]\",\"range\":";
+        range(out, value);
+        out << '}';
+      } else {
+        out << '[';
+        bool next = false;
+        for (const auto &order : value) {
+          if (next) out << ',';
+          next = true;
+          out << "{\"column\":";
+          writeName(order.column);
+          out << ",\"descending\":" << (order.descending ? "true" : "false") << '}';
+        }
+        out << ']';
+      }
+    }, option.value);
+    out << ",\"range\":";
+    range(out, option.origin);
+    out << '}';
+  }
+  out << "]}";
+}
+template <class Name, class WriteName>
 void fabricCopyJson(std::ostream &out, const std::shared_ptr<const BasicFabricCopy<Name>> &copy, WriteName writeName) {
   if (!copy) return;
   constexpr const char *formats[] = {"csv", "jsonl", "parquet"};
@@ -4792,6 +4838,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   packageJson(out,c,s.package,[&](const auto &n){names(out,c,n);});
   copyJson(out, s.copy, [&](const auto &n) { names(out, c, n); });
   fabricCopyJson(out, s.fabricCopy, [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
+  sqlServerBulkInsertJson(out, s.sqlServerBulkInsert,
+                         [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
   out << ",\"ddl\":";
   if (s.ddl)
     dumpDdl(out, c, *s.ddl);
@@ -5218,6 +5266,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     packageJson(out,c,m.package,[&](const auto &n){strings(out,n);});
     copyJson(out, m.copy, [&](const auto &n) { strings(out, n); });
     fabricCopyJson(out, m.fabricCopy, [&](const std::string &name) { out << json(name); });
+    sqlServerBulkInsertJson(out, m.sqlServerBulkInsert, [&](const std::string &name) { out << json(name); });
     if (m.prepared && m.prepared->parameterCount)
       out << ",\"preparedParameterCount\":" << *m.prepared->parameterCount;
     setJson(out, m.setOperation);
