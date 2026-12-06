@@ -11,6 +11,8 @@
 #include "query_pane.hpp"
 #include "source_pane.hpp"
 #include "data_pane.hpp"
+#include "redis_browser_pane.hpp"
+#include "redis_tools_dialog.hpp"
 #include "components.hpp"
 #include <QAction>
 #include <QApplication>
@@ -487,6 +489,16 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::DumpDatabaseSql: {
+      if (navidog::isRedisFamily(driver)) {
+        added=menu.addAction("导出逻辑库",this,[this,id,node] {
+          if (auto* pane=openRedisBrowser(id,node.database,false)) {
+            tabs_->setCurrentWidget(pane);
+            pane->openTools(RedisToolsPage::DatabaseExport);
+          }
+        });
+        added->setObjectName("contextRedisExportDatabase");
+        break;
+      }
       const bool cql = navidog::isCqlFamily(driver);
       auto *dump = menu.addMenu(navidog::isMongoFamily(driver) ? "导出 BSON 归档"
                                 : cql ? "转储 CQL 文件" : "转储 SQL 文件");
@@ -502,6 +514,16 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::NamespaceProperties:
+      if (navidog::isRedisFamily(driver)) {
+        added=menu.addAction("逻辑库属性",this,[this,id,node] {
+          if (auto* pane=openRedisBrowser(id,node.database,false)) {
+            tabs_->setCurrentWidget(pane);
+            pane->openTools(RedisToolsPage::DatabaseProperties);
+          }
+        });
+        added->setObjectName("contextRedisDatabaseProperties");
+        break;
+      }
       added =
           menu.addAction(driver==navidog::DatabaseKind::Kylin && kind=="database" ? "项目属性"
                          : navidog::isCqlFamily(driver) ? "键空间属性"

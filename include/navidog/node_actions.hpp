@@ -269,7 +269,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return {};
     }
     if(isRedisFamily(driver)) {
-        if(kind=="redisDatabase")return {A::BrowseRedisKeys,A::NewQuery,A::CopyName};
+        if(kind=="redisDatabase")return {A::BrowseRedisKeys,A::NewQuery,A::SearchDatabase,
+            A::NamespaceProperties,A::DumpDatabaseSql,A::CopyName};
         if(kind=="redisQuery")return {A::NewQuery,A::CopyName};
         if(kind=="redisKeys")return {A::BrowseRedisKeys,A::NewQuery,A::Refresh};
         if(kind=="redisKey")return {A::Preview,A::CopyName};

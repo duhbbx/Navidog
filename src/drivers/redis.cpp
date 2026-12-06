@@ -544,29 +544,6 @@ class RedisDatabase final : public Database {
         return reply;
     }
 
-    static bool permittedRead(const QVector<QByteArray>& arguments) {
-        static const QSet<QByteArray> reads{
-            "PING", "ECHO", "INFO", "DBSIZE", "SCAN", "TYPE", "EXISTS", "TTL", "PTTL",
-            "GET", "MGET", "GETRANGE", "STRLEN", "HGET", "HMGET", "HEXISTS", "HLEN", "HSCAN",
-            "LINDEX", "LLEN", "LRANGE", "SCARD", "SISMEMBER", "SMISMEMBER", "SSCAN",
-            "ZCARD", "ZCOUNT", "ZLEXCOUNT", "ZRANGE", "ZREVRANGE", "ZRANGEBYSCORE",
-            "ZSCORE", "ZMSCORE", "ZRANK", "ZREVRANK", "ZSCAN", "XRANGE", "XREVRANGE", "XLEN",
-            "XPENDING", "SELECT"
-        };
-        const auto verb = arguments.first().toUpper();
-        if (reads.contains(verb)) return true;
-        if (arguments.size() < 2) return false;
-        const auto subcommand = arguments.at(1).toUpper();
-        if (verb == "CLIENT") return subcommand == "LIST" || subcommand == "INFO" || subcommand == "ID";
-        if (verb == "SLOWLOG") return subcommand == "GET" || subcommand == "LEN";
-        if (verb == "MEMORY") return subcommand == "USAGE" || subcommand == "STATS";
-        if (verb == "OBJECT") return subcommand == "ENCODING" || subcommand == "FREQ" ||
-                                     subcommand == "IDLETIME" || subcommand == "REFCOUNT";
-        if (verb == "XINFO") return subcommand == "STREAM" || subcommand == "GROUPS" ||
-                                    subcommand == "CONSUMERS";
-        return false;
-    }
-
     Reply checked(const QVector<QByteArray>& arguments) {
         auto reply = command(arguments);
         if (reply->type == REDIS_REPLY_ERROR) fail(QString::fromUtf8(replyBytes(*reply)));
@@ -576,25 +553,36 @@ class RedisDatabase final : public Database {
     static void append(QueryResult& result, const QueryLimits& limits,
                        const redisReply& reply, const QString& path = {}, int depth = 0) {
         if (result.rows.size() >= limits.maxRows || depth > 32) { result.truncated = true; return; }
-        if (reply.type == REDIS_REPLY_ARRAY && reply.elements) {
+        const bool collection=reply.type==REDIS_REPLY_ARRAY || reply.type==REDIS_REPLY_MAP ||
+            reply.type==REDIS_REPLY_SET || reply.type==REDIS_REPLY_PUSH;
+        if (collection && reply.elements) {
             for (size_t i = 0; i < reply.elements && !result.truncated; ++i)
                 append(result, limits, *reply.element[i], path + "/" + QString::number(i + 1), depth + 1);
             return;
         }
         QVariant value;
-        if (reply.type == REDIS_REPLY_INTEGER) value = qlonglong(reply.integer);
-        else if (reply.type == REDIS_REPLY_ARRAY) value = "[]";
+        QString type="null";
+        if (reply.type == REDIS_REPLY_INTEGER) { value = qlonglong(reply.integer); type="integer"; }
+        else if (reply.type == REDIS_REPLY_BOOL) { value = reply.integer!=0; type="boolean"; }
+        else if (reply.type == REDIS_REPLY_DOUBLE) { value = reply.dval; type="double"; }
+        else if (collection) {
+            value = reply.type==REDIS_REPLY_MAP ? "{}" : "[]";
+            type=reply.type==REDIS_REPLY_MAP ? "map" : reply.type==REDIS_REPLY_SET ? "set" : "array";
+        }
         else if (reply.type != REDIS_REPLY_NIL) {
             const auto limit = size_t(qMax(0, limits.maxCellBytes));
             result.cellTruncated |= reply.len > limit;
             const QByteArray bytes(reply.str ? reply.str : "", qsizetype(qMin(reply.len, limit)));
             const auto decoded = QString::fromUtf8(bytes);
             value = decoded.toUtf8() == bytes ? decoded : quoteRedisArgument(bytes);
+            type=reply.type==REDIS_REPLY_ERROR ? QString("error") :
+                reply.type==REDIS_REPLY_STATUS ? QString("status") :
+                decoded.toUtf8()==bytes ? QString("string") : QString("binary");
         }
         const auto bytes = qint64(path.size() + value.toString().size()) * 2 + 64;
         if (result.cachedBytes + bytes > limits.maxBytes) { result.truncated = true; return; }
         result.cachedBytes += bytes;
-        result.rows << QVector<QVariant>{path, value};
+        result.rows << QVector<QVariant>{path, value, type};
     }
 
 public:
@@ -646,7 +634,7 @@ public:
                                           : "Redis 工作台已禁用清库命令";
             return result;
         }
-        if (readOnly_ && !permittedRead(parsed.arguments)) {
+        if (readOnly_ && !isRedisReadCommand(parsed.arguments)) {
             result.error = "Redis 只读连接只允许受支持的读取命令";
             return result;
         }
@@ -675,7 +663,7 @@ public:
             database_ = parsed.arguments[1].toInt();
             result.redisSelectedDatabase = database_;
         }
-        result.columns = QStringList{"位置", "返回值"};
+        result.columns = QStringList{"位置", "返回值", "类型"};
         append(result, limits, *reply);
         return result;
     }
@@ -1052,6 +1040,7 @@ public:
         QueryResult result;
         if (cancel->load()) { result.cancelled = true; return result; }
         if (request.operation == Op::Info) return inspectInfo(false, limits, cancel);
+        if (request.operation == Op::DatabaseProperties) return databaseProperties(limits,cancel);
         if (request.operation == Op::Topology) return inspectInfo(true, limits, cancel);
         if (request.operation == Op::Analyze)
             return inspectKeys(request, limits, cancel);
@@ -1076,7 +1065,7 @@ public:
             const auto reply = command(arguments);
             if (reply->type == REDIS_REPLY_ERROR) result.error = QString::fromUtf8(replyBytes(*reply));
             else {
-                result.columns = QStringList{"位置", "返回值"};
+                result.columns = QStringList{"位置", "返回值", "类型"};
                 append(result, limits, *reply);
             }
             return result;
@@ -1085,6 +1074,34 @@ public:
     }
 
 private:
+    QueryResult databaseProperties(QueryLimits limits,const Cancellation& cancel) {
+        QueryResult result;
+        result.columns={"属性","值"};
+        const bool cluster=profile_.redis.mode==RedisMode::Cluster;
+        if (cluster) refreshSlots(bootstrap_);
+        else ensureSentinelPrimary();
+        const auto endpoints=cluster ? masters_ : QVector<RedisEndpoint>{primaryEndpoint_};
+        qint64 total=0;
+        for (const auto& endpoint:endpoints) {
+            if (cancel->load()) { result.cancelled=true; return result; }
+            auto& wire=cluster ? node(endpoint) : *primary_;
+            const auto reply=wire.command({"DBSIZE"});
+            if (reply->type==REDIS_REPLY_ERROR) fail(QString::fromUtf8(replyBytes(*reply)));
+            if (reply->type!=REDIS_REPLY_INTEGER || reply->integer<0 ||
+                reply->integer>std::numeric_limits<qint64>::max()-total)
+                fail("Redis 返回了无效的逻辑库键数。");
+            total+=reply->integer;
+        }
+        if (cancel->load()) { result.cancelled=true; return result; }
+        addRow(result,limits,{"逻辑库","db"+QString::number(database_)});
+        addRow(result,limits,{"连接模式",cluster ? "Cluster" :
+            profile_.redis.mode==RedisMode::Sentinel ? "Sentinel" : "单机"});
+        addRow(result,limits,{"主节点数",endpoints.size()});
+        addRow(result,limits,{"键数",total});
+        result.redisKeyCount=total;
+        return result;
+    }
+
     static QString displayKey(const QByteArray &key) {
         const auto text = QString::fromUtf8(key);
         return text.toUtf8() == key && !text.contains(QChar(0)) ? text : quoteRedisArgument(key);
@@ -1118,18 +1135,18 @@ private:
             for (int page = 0; page < 16 && !cancel->load(); ++page) {
                 const auto batch = redisScan(scan, QueryLimits{1024, 2 * 1024 * 1024, 4096}, cancel);
                 if (batch.cancelled) break;
-                if (batch.cellTruncated) fail("RDB 中的键名超过导入预算");
+                if (batch.cellTruncated || batch.truncated) fail("Redis 键扫描超过快照预算。");
                 for (const auto &row : batch.rows) {
                     const auto key = row.first().toByteArray();
                     if (unique.contains(key)) continue;
-                    if (keys.size() == 200) fail("RDB 超过 200 个键的恢复预算");
+                    if (keys.size() == 200) fail("当前范围超过 200 个键的快照预算。");
                     unique.insert(key);
                     keys.append(key);
                 }
                 scan.cursor = batch.redisNextCursor;
                 if (scan.cursor == "0") break;
             }
-            if (scan.cursor != "0" && !cancel->load()) fail("RDB 扫描未完成");
+            if (scan.cursor != "0" && !cancel->load()) fail("快照的键扫描未能完整返回。");
         }
         if (keys.size() > 200) fail("一次最多读取 200 个 Redis 键快照");
         qint64 bytes = 0;

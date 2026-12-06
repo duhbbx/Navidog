@@ -161,6 +161,19 @@ public:
         }
     }
 
+    void openPage(RedisToolsPage page) {
+        if (busy_) return;
+        wholeDatabase_=page==RedisToolsPage::DatabaseExport;
+        const bool canExport=wholeDatabase_ || (!keys_.isEmpty() && keys_.size()<=keyLimit);
+        exportJson_->setEnabled(canExport);
+        exportCsvButton_->setEnabled(canExport);
+        transferScope_->setText(wholeDatabase_
+            ? "扫描当前逻辑库以导出键、序列化值和过期时间。单次最多 200 个键、8 MiB。"
+            : QString("导出当前已加载的 %1 个键。单次最多 200 个键、8 MiB。").arg(keys_.size()));
+        tabs_->setCurrentIndex(wholeDatabase_ ? 1 : 0);
+        if (page==RedisToolsPage::DatabaseProperties) operation(Op::DatabaseProperties);
+    }
+
 private:
     QString target() const {
         return QString("%1 · db%2%3").arg(title_, database_, readOnly_ ? " · 只读" : "");
@@ -242,19 +255,17 @@ private:
         auto *layout = new QVBoxLayout(tab);
         auto *actions = new QHBoxLayout;
         navidog::ui::compactToolbarRow(actions, 0, 0, 0);
-        auto *json = button(actions, "导出 JSON", "redisExportJson", Icon::Export, [this] { exportBackup(false); });
-        auto *csv = button(actions, "导出 CSV", "redisExportCsv", Icon::Export, [this] { exportBackup(true); });
+        exportJson_ = button(actions, "导出 JSON", "redisExportJson", Icon::Export, [this] { exportBackup(false); });
+        exportCsvButton_ = button(actions, "导出 CSV", "redisExportCsv", Icon::Export, [this] { exportBackup(true); });
         auto *import = button(actions, "导入 JSON", "redisImportJson", Icon::Import, [this] { importBackup(); });
         button(actions, "分析 RDB", "redisInspectRdb", Icon::Search, [this] { inspectRdb(false); });
         auto *restore = button(actions, "恢复 RDB", "redisRestoreRdb", Icon::Import, [this] { inspectRdb(true); });
         restore->setEnabled(!readOnly_);
         actions->addStretch();
-        json->setEnabled(!keys_.isEmpty() && keys_.size() <= keyLimit);
-        csv->setEnabled(json->isEnabled());
         import->setEnabled(!readOnly_);
         layout->addLayout(actions);
-        layout->addWidget(label(QString("导出范围为打开工具时主视图中的 %1 个键。单次最多 200 个键、8 MiB。"
-                                       "JSON 可恢复，CSV 使用 Base64 保存键和值。").arg(keys_.size())));
+        transferScope_=label();
+        layout->addWidget(transferScope_);
         layout->addWidget(label("导入保留绝对过期时间，跳过已存在及已过期的键。离线分析使用本机 redis-check-rdb。恢复支持仅含 db0 的 RDB。"));
         tabs_->addTab(tab, "数据交换");
     }
@@ -344,7 +355,7 @@ private:
     }
 
     void exportBackup(bool csv) {
-        if (busy_ || keys_.isEmpty() || keys_.size() > keyLimit) return;
+        if (busy_ || (!wholeDatabase_ && (keys_.isEmpty() || keys_.size()>keyLimit))) return;
         live_->setChecked(false);
         const auto extension = csv ? QStringLiteral(".csv") : QStringLiteral(".json");
         auto path = QFileDialog::getSaveFileName(this, "导出 Redis 数据", "redis-backup" + extension,
@@ -353,7 +364,8 @@ private:
         if (!path.endsWith(extension, Qt::CaseInsensitive)) path += extension;
         RedisOperationRequest request;
         request.operation = Op::Snapshot;
-        request.keys = keys_;
+        if (wholeDatabase_) request.number=1;
+        else request.keys = keys_;
         if (run(request)) {
             exportPath_ = path;
             exportCsv_ = csv;
@@ -361,7 +373,7 @@ private:
     }
 
     QString writeBackup(const QString &path, const QueryResult &result) const {
-        if (result.truncated || result.redisSnapshots.isEmpty())
+        if (result.truncated || result.cellTruncated || (!wholeDatabase_ && result.redisSnapshots.isEmpty()))
             return "导出未写入。请缩小范围，并确认键仍然存在。";
         QByteArray bytes;
         if (exportCsv_) {
@@ -380,7 +392,7 @@ private:
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
             return "无法保存导出文件";
         return QString("已导出 %1 个键，%2 个已消失。").arg(result.redisSnapshots.size())
-                   .arg(keys_.size() - result.redisSnapshots.size());
+                   .arg((wholeDatabase_ ? result.rows.size() : keys_.size()) - result.redisSnapshots.size());
     }
 
     void importBackup() {
@@ -600,10 +612,10 @@ private:
     const std::function<std::optional<ConnectionProfile>()> resolve_;
     const QString session_;
     QTabWidget *tabs_;
-    QLabel *status_;
+    QLabel *status_, *transferScope_;
     ResultModel *model_;
     QVector<QLabel *> metrics_;
-    Button *stop_;
+    Button *stop_, *exportJson_, *exportCsvButton_;
     ui::CheckBox *live_;
     ui::TextInput *pattern_;
     QTimer refresh_;
@@ -616,20 +628,22 @@ private:
     int checkSequence_ = 0;
     std::optional<Op> activeOp_;
     QString exportPath_;
-    bool exportCsv_ = false, busy_ = false;
+    bool exportCsv_ = false, busy_ = false, wholeDatabase_ = false;
 };
 }
 
 void openRedisTools(QWidget *parent, navidog::QueryService &service, const QString &profileId, const QString &title,
                     const QString &database, bool readOnly, QVector<QByteArray> keys,
-                    std::function<std::optional<navidog::ConnectionProfile>()> resolve) {
-    if (auto *existing = parent->findChild<QDialog *>("redisTools", Qt::FindDirectChildrenOnly)) {
+                    std::function<std::optional<navidog::ConnectionProfile>()> resolve, RedisToolsPage page) {
+    if (auto *existing = dynamic_cast<RedisToolsDialog*>(parent->findChild<QDialog *>("redisTools", Qt::FindDirectChildrenOnly))) {
         existing->show();
         existing->raise();
         existing->activateWindow();
+        existing->openPage(page);
         return;
     }
     auto *dialog = new RedisToolsDialog(parent, service, profileId, title, database, readOnly, std::move(keys),
                                       std::move(resolve));
     dialog->show();
+    dialog->openPage(page);
 }

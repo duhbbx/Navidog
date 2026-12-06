@@ -713,24 +713,6 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
         auto connection = connectDatabase(profile);
         CatalogNode root;
         root.database = profile.database;
-        if (isRedisFamily(profile.driver)) {
-            const auto info = connection->execute("INFO KEYSPACE", {256, 1024 * 1024, 65536}, cancel);
-            if (!info.error.isEmpty()) throw std::runtime_error(info.error.toStdString());
-            auto& nodes = result.databases.emplace();
-            const QRegularExpression pattern("(?:^|\\n)db([0-9]+):");
-            auto add = [&](const QString& name) {
-                CatalogNode node;
-                node.kind = "database";
-                node.database = node.name = name;
-                nodes.append(node);
-            };
-            if (profile.database.isEmpty()) add("0");
-            for (const auto& row : info.rows) for (const auto& cell : row) {
-                auto names = pattern.globalMatch(cell.toString());
-                while (names.hasNext()) add(names.next().captured(1));
-            }
-            return result;
-        }
         auto catalog = loadCatalog(*connection, profile, root, cancel);
         if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
         if (controls.database) result.databases = catalog.nodes;
@@ -1207,7 +1189,7 @@ private:
         QStringList choices{QString{}};
         const auto nodes = liveDatabases_ ? *liveDatabases_ : namespaces_(profileId);
         for (const auto& node : nodes)
-            if (node.kind == "database" && !choices.contains(node.database))
+            if ((node.kind=="database" || node.kind=="redisDatabase") && !choices.contains(node.database))
                 choices.append(node.database);
         const auto initial = initialDatabases_.value(profileId);
         if (!choices.contains(initial)) choices.append(initial);
@@ -1530,6 +1512,10 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
         const auto target = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == profile; });
         if (target == profiles_.cend()) return;
         const auto& relation = hit.node;
+        if (relation.kind=="redisKey") {
+            openRedisKey(profile,relation);
+            return;
+        }
         const bool relationType = relation.kind == "table" || relation.kind == "view" || relation.kind == "materializedView" ||
                                   relation.kind == "mongoCollection" || relation.kind == "redisKey";
         if ((!hit.definition.isEmpty() || !relationType || !hit.excerpt.isEmpty()) && hit.previewSql.isEmpty()) {
@@ -1565,7 +1551,6 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
                      navidog::WorkspaceTabKind::Query, relation.schema);
         } else {
             newQuery(hit.previewSql, profile, relation.database, navidog::WorkspaceTabKind::Query, relation.schema);
-            if (relation.kind == "redisKey") currentPane()->setProperty("redisPreviewKey",relation.key);
             runCurrent();
         }
     };

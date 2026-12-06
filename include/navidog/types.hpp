@@ -81,7 +81,7 @@ struct RedisValuePage {
 enum class RedisOperation {
     Snapshot, Edit, Expire, Remove, Restore, Info, Topology, Analyze, Monitor,
     SlowLog, PubSubOpen, PubSubSubscribe, PubSubRead, PubSubPublish, Create, RemoveMember,
-    FlushDatabase, FlushInstance
+    FlushDatabase, FlushInstance, DatabaseProperties
 };
 enum class RedisEditKind { String, HashField, ListItem, SetMember, SortedMember, StreamEntry };
 struct RedisKeySnapshot {

@@ -147,8 +147,10 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
                            const ExportContext &context, const QString &purpose,
                            DatabaseKind kind, QString tableName, const TableDefinition *tableDefinition) {
   QString filter = "CSV (*.csv)";
+  const QString filters=isRedisFamily(kind) ? "CSV (*.csv);;JSON (*.json)"
+      : "CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)";
   const auto path = chooseExportFile(parent, "导出当前缓存结果", context, purpose,
-                                     "CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)", &filter);
+                                     filters, &filter);
   if (path.isEmpty())
     return {};
   const auto format = filter.startsWith("JSON") ? ResultExportFormat::Json

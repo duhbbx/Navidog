@@ -1007,6 +1007,10 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
     auto id = item->data(0, Qt::UserRole).toString();
     for (const auto &p : profiles_)
         if (p.id == id) {
+            if (node.kind=="redisKey" && navidog::isRedisFamily(p.driver)) {
+                openRedisKey(id,node);
+                return;
+            }
             if (p.driver == navidog::DatabaseKind::TimescaleDb && node.kind == "timescaleHypertable") {
                 node.kind="table";
                 node.tableProperties["timescaleHypertable"]=true;
@@ -1275,6 +1279,15 @@ RedisBrowserPane *MainWindow::openRedisBrowser(const QString &id, const QString 
         pane->startScan();
     }
     return pane;
+}
+
+void MainWindow::openRedisKey(const QString& id,const navidog::CatalogNode& node) {
+    const auto decoded=QByteArray::fromBase64Encoding(node.key.toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
+    if (!decoded) return;
+    if (auto* pane=openRedisBrowser(id,node.database,false)) {
+        tabs_->setCurrentWidget(pane);
+        pane->openKey(decoded.decoded);
+    }
 }
 
 RedisConsolePane *MainWindow::openRedisConsole(const QString &id, const QString &database, const QString &draft) {

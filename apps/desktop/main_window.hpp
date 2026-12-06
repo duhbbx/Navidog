@@ -256,6 +256,7 @@ class MainWindow final : public QMainWindow {
     void closeConnection(QTreeWidgetItem *);
     void openSshWorkspace(const QString &id);
     RedisBrowserPane *openRedisBrowser(const QString &id, const QString &database = {}, bool scan = true);
+    void openRedisKey(const QString&, const navidog::CatalogNode&);
     RedisConsolePane *openRedisConsole(const QString &id, const QString &database, const QString &draft = {});
     SshPane *createSshPane(const QString &id, bool split, bool connectNow = true);
     QList<SshPane*> sshPanes() const;

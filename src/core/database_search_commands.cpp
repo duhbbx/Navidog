@@ -91,16 +91,13 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
             auto db=connectDatabase(target);
             ++out.refreshedScopes;
             if (redis) {
-                const auto keys=db->redisKeys({20000,8*1024*1024,4096},cancel);
-                if(!keys.error.isEmpty())throw std::runtime_error(keys.error.toStdString());
-                if(keys.truncated||keys.cellTruncated)warn("Redis 键扫描达到上限，结果可能不完整");
-                for(const auto& row:keys.rows) {
-                    if(cancel->load())break;
+                const auto matchKey=[&](const QByteArray& key) {
                     ++out.scanned;
-                    const auto key=row.value(0).toByteArray();
                     QStringList matched;
                     qint64 count=0;
-                    const auto keyName = QString::fromUtf8(key);
+                    const auto decoded=QString::fromUtf8(key);
+                    const auto keyName=decoded.toUtf8()==key && !decoded.contains(QChar(0))
+                        ? decoded : quoteRedisArgument(key);
                     const auto nameHighlights = names ? matcher.ranges(keyName) : SearchHighlightRanges{};
                     DatabaseSearchSnippet matchPreview;
                     if (!nameHighlights.isEmpty()) { ++count; matched << "键名称"; }
@@ -126,16 +123,46 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                             }
                         }
                     }
-                    if(!count)continue;
+                    if(!count) return true;
                     CatalogNode node;node.kind="redisKey";node.database=database;
                     node.name=node.object=keyName;node.key=QString::fromLatin1(key.toBase64());
                     const auto preview="TYPE "+quoteRedisArgument(key);
                     bytes+=2LL*(preview.size()+node.name.size()+matchPreview.text.size()) +
                         qsizetype(sizeof(QPair<int, int>)) * (nameHighlights.size()+matchPreview.highlights.size());
-                    if(out.hits.size()>=2000||bytes>8*1024*1024){warn("搜索结果达到显示上限");return out;}
+                    if(out.hits.size()>=2000||bytes>8*1024*1024){warn("搜索结果达到显示上限");return false;}
                     out.hits.push_back({node,count,preview,{},matched.join("、"),{},{},nameHighlights,matchPreview});
                     if (onHit) onHit(out.hits.back());
+                    return true;
+                };
+                RedisScanRequest scan;
+                QSet<QByteArray> seen;
+                qint64 keyBytes=0;
+                bool complete=false;
+                bool ignoredKeys=false;
+                for (int index=0;index<256 && !cancel->load();++index) {
+                    const auto page=db->redisScan(scan,{4096,8*1024*1024,8192},cancel);
+                    if (page.cancelled || cancel->load()) break;
+                    if (!page.error.isEmpty()) throw std::runtime_error(page.error.toStdString());
+                    ignoredKeys|=page.truncated || page.cellTruncated;
+                    bool hitBudget=false;
+                    for (const auto& row:page.rows) {
+                        if (cancel->load()) break;
+                        const auto key=row.value(0).toByteArray();
+                        if (seen.contains(key)) continue;
+                        keyBytes+=key.size()+64;
+                        if (seen.size()>=20000 || keyBytes>8*1024*1024) {
+                            hitBudget=true;
+                            break;
+                        }
+                        seen.insert(key);
+                        if (!matchKey(key)) return out;
+                    }
+                    if (hitBudget) break;
+                    scan.cursor=page.redisNextCursor;
+                    if (scan.cursor.isEmpty() || scan.cursor=="0") { complete=true; break; }
                 }
+                if ((!complete || ignoredKeys) && !cancel->load())
+                    warn(database+" · Redis 键扫描达到上限，可缩小范围或在键浏览器中继续扫描。");
             } else {
                 for(const auto& row:query(*db,"{\"listCollections\":1,\"authorizedCollections\":true}").rows) {
                     if(cancel->load())break;

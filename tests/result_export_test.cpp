@@ -23,6 +23,7 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/debugger.hpp"
 #include "navidog/bulk_tables.hpp"
+#include "navidog/redis_commands.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/tdsql_table.hpp"
@@ -1531,6 +1532,28 @@ private slots:
         QCOMPARE(tableObjectCreates(profile,before,after),changes);
         after.columns[0].primaryKey=1;
         QVERIFY_EXCEPTION_THROWN(tableObjectCreates(profile,before,after),std::runtime_error);
+    }
+
+    void redisConsoleReplayPolicyKeepsWritesOutOfReadCommands() {
+        const auto read=[](const QString& command) {
+            const auto parsed=parseRedisCommand(command);
+            return parsed.error.isEmpty() && isRedisReadCommand(parsed.arguments);
+        };
+        QVERIFY(read("GET \"binary\\x00key\""));
+        QVERIFY(read("xinfo stream feed"));
+        QVERIFY(read("CLIENT INFO"));
+        QVERIFY(!read("CLIENT KILL ID 5"));
+        QVERIFY(!read("ACL SETUSER demo on"));
+        QVERIFY(!read("FLUSHDB"));
+        QVERIFY(!read("SLOWLOG RESET"));
+        QVERIFY(!read("# comment"));
+        for (const auto engine:{DatabaseKind::Redis,DatabaseKind::Valkey}) {
+            const auto actions=nodeActions("redisDatabase",true,engine);
+            QVERIFY(actions.contains(NodeAction::SearchDatabase));
+            QVERIFY(actions.contains(NodeAction::NamespaceProperties));
+            QVERIFY(actions.contains(NodeAction::DumpDatabaseSql));
+            QVERIFY(!actions.contains(NodeAction::DropNamespace));
+        }
     }
 
     void kylinCatalogReadsOnlySupportedJdbcMetadata() {
