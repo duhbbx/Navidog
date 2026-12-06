@@ -3,6 +3,7 @@
 #include "navidog/bigquery.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/result_export.hpp"
+#include "clickhouse_table.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
 #include "navidog/cql_values.hpp"
@@ -399,10 +400,11 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool access=kind==DatabaseKind::Access;
         const bool bigquery=kind==DatabaseKind::BigQuery;
         const bool spanner=kind==DatabaseKind::Spanner;
+        const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool typed=kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
-            usesPostgresResultValues(kind) || manticore || access || bigquery || spanner || kind==DatabaseKind::SapHana;
+            usesPostgresResultValues(kind) || manticore || access || bigquery || spanner || clickhouse || kind==DatabaseKind::SapHana;
         if (typed && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
@@ -411,7 +413,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (typed) {
                 const auto folded = manticore ? manticoreCreatedName(name) :
                     kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
-                    usesPostgresResultValues(kind) || isCqlFamily(kind) || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
+                    usesPostgresResultValues(kind) || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -442,7 +444,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const auto table = manticore ? manticoreName(tableName) : access ? accessIdentifier(tableName) :
             bigquery ? bigQueryTable : catalog+(schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
         prefix = "INSERT INTO " + table + " (" + columns.join(", ") + ")" +
-            (kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
+            (kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
         if (header && usesPostgresResultValues(kind) && !result.postgresOutputSettings.isEmpty()) {
             postgresSettings = true;
             write("BEGIN;\n");
@@ -523,6 +525,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << postgresInsertValue(value, result.columnTypes.value(column));
                 else if (kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind))
                     fields << sqliteInsertValue(value);
+                else if (kind==DatabaseKind::ClickHouse)
+                    fields << clickHouseCachedValue(value,result.columnTypes.value(column));
                 else if (kind==DatabaseKind::Db2)
                     fields << db2InsertValue(value,result.columnTypes.value(column));
                 else if (isCqlFamily(kind))
@@ -531,7 +535,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << literal(value, kind);
             }
             if (format == ResultExportFormat::Csv) write((fields.join(',') + "\r\n").toUtf8());
-            else write((prefix + fields.join(", ") + (kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? ";\n" : ");\n")).toUtf8());
+            else write((prefix + fields.join(", ") + (kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? ";\n" : ");\n")).toUtf8());
         }
         ++done;
         if (context.report && (done % 64 == 0 || done == result.rows.size()))
@@ -576,7 +580,7 @@ TableInsertProjection projectTableInsert(const QueryResult& original, const Tabl
         const auto c = std::find_if(table.columns.cbegin(), table.columns.cend(),
             [&](const auto& column) { return column.name == name; });
         if (c == table.columns.cend()) fail("表数据缓存与字段定义不一致，请刷新后导出。");
-        if (!c->autoIncrement && !c->protectedReason.isEmpty()) continue;
+        if (kind==DatabaseKind::ClickHouse ? !clickHouseStoredField(*c) : !c->autoIncrement && !c->protectedReason.isEmpty()) continue;
         projected << i;
         output.result.columns << name;
         output.result.columnTypes << (usesPostgresResultValues(kind) ? original.columnTypes.value(i) : c->type);

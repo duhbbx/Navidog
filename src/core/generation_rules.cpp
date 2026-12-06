@@ -66,7 +66,23 @@ QStringList enumValues(const QString& definition) {
 }
 }
 
-FieldType fieldType(const TableColumn& column) {
+FieldType fieldType(const TableColumn& column, DatabaseKind driver) {
+    if (driver==DatabaseKind::ClickHouse) {
+        auto mapped=column;
+        mapped.type=mapped.type.trimmed();
+        while (mapped.type.endsWith(')') && (mapped.type.startsWith("Nullable(") || mapped.type.startsWith("LowCardinality(")))
+            mapped.type=mapped.type.mid(mapped.type.indexOf('(')+1).chopped(1);
+        static const QRegularExpression integer(R"(^(U?)Int(8|16|32|64)$)");
+        const auto match=integer.match(mapped.type);
+        if (match.hasMatch()) {
+            const auto name=match.captured(2);
+            mapped.type=name=="8"?"tinyint":name=="16"?"smallint":name=="32"?"integer":"bigint";
+            if (!match.captured(1).isEmpty()) mapped.type+=" unsigned";
+        } else if (mapped.type.startsWith("FixedString(")) mapped.type="binary"+mapped.type.mid(11);
+        else if (mapped.type=="Float32") mapped.type="float";
+        else if (mapped.type=="Date32") mapped.type="date";
+        return fieldType(mapped);
+    }
     FieldType out;
     if (column.type.section('(', 0, 0).trimmed().compare("enum", Qt::CaseInsensitive) == 0) {
         out.family = Family::Enum;

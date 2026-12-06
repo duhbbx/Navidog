@@ -52,6 +52,7 @@ public:
         using K=navidog::DatabaseKind;QStringList options;
         if(kind==K::SQLite)options=QStringList{"INTEGER","TEXT","REAL","BLOB","NUMERIC"};
         else if(kind==K::Access)options=QStringList{"TEXT(255)","MEMO","LONG","SHORT","BYTE","COUNTER","YESNO","CURRENCY","DECIMAL(18,2)","SINGLE","DOUBLE","DATETIME","GUID","OLE"};
+        else if(kind==K::ClickHouse)options={"UInt64","Int64","String","Float64","Date","DateTime","Bool","UUID","Decimal(18,2)","Array(String)"};
         else if(kind==K::SapHana)options={"INTEGER","BIGINT","NVARCHAR(255)","DECIMAL(18,2)","DOUBLE","BOOLEAN","DATE","TIME","TIMESTAMP","VARBINARY(255)","CLOB","NCLOB","BLOB"};
         else if(kind==K::Spanner)options=QStringList{"INT64","STRING(MAX)","BYTES(MAX)","BOOL","NUMERIC","FLOAT64","FLOAT32","DATE","TIMESTAMP","UUID","JSON","ARRAY<STRING(MAX)>","ARRAY<FLOAT64>"};
         else if(kind==K::BigQuery)options=QStringList{"STRING","INT64","FLOAT64","NUMERIC","BIGNUMERIC","BOOL","BYTES","DATE","TIME","DATETIME","TIMESTAMP","JSON","GEOGRAPHY","ARRAY<STRING>","ARRAY<FLOAT64>"};
@@ -250,14 +251,14 @@ public:
         const auto column = index.column();
         if ((model->kind == O::ForeignKey && ((column >= 1 && column <= 4) ||
              ((model->driver==K::Snowflake || model->driver==K::DatabricksSql) && column==10))) ||
-            (model->kind == O::Index && (column == 1 || column == 4)) ||
+            (model->kind == O::Index && (column == 1 || (column == 4 && model->driver!=K::ClickHouse))) ||
             model->isTablespaceColumn(column) ||
             (model->kind == O::Check && column == 1)) {
             const auto mode = model->isTablespaceColumn(column) ? ReferenceSelect::Single
                 : model->kind == O::ForeignKey
                     ? (column == 1 || column == 4 ? ReferenceSelect::Fields : ReferenceSelect::Single)
                     : model->kind == O::Index && model->driver==K::Snowflake ? ReferenceSelect::Fields
-                    : model->kind == O::Index && column == 1 ? ReferenceSelect::IndexTerms : ReferenceSelect::Expression;
+                    : model->kind == O::Index && column == 1 && model->driver!=K::ClickHouse ? ReferenceSelect::IndexTerms : ReferenceSelect::Expression;
             auto* editor = new ReferenceSelect(mode, model->driver, parent);
             populate_(editor, index);
             connect(editor, QOverload<int>::of(&QComboBox::activated), this, [this, editor] {
@@ -674,6 +675,11 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
             ((p.driver==K::Spanner || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
+        if (p.driver==K::ClickHouse) {
+            if (type==O::ForeignKey || type==O::Trigger) sections->setTabVisible(tab,false);
+            if (type==O::Index) for (const auto column:{2,5,6}) view->setColumnHidden(column,true);
+            if (type==O::Check) view->setColumnHidden(2,true);
+        }
         if (p.driver==K::ManticoreSearch) sections->setTabVisible(tab,false);
         if (navidog::usesSparkObjectDialect(p.driver)) {
             if (type!=O::Check) sections->setTabVisible(tab,false);
@@ -743,7 +749,12 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     withoutRowid->setObjectName("tableWithoutRowid");
     strict = new navidog::ui::CheckBox("STRICT 类型检查", this);
     strict->setObjectName("tableStrict");
-    if (navidog::isMySqlFamily(p.driver)) {
+    if (p.driver==K::ClickHouse) {
+        auto* storage=formStyle::section(settingsColumn,"存储","server");
+        option(storage,"engine","引擎");
+        options.value("engine")->setPlaceholderText("MergeTree");
+        options.value("engine")->setReadOnly(existing);
+    } else if (navidog::isMySqlFamily(p.driver)) {
         auto* storage = formStyle::section(settingsColumn, "存储", "server");
         option(storage, "engine", "引擎");
         option(storage, "rowFormat", "行格式");
@@ -984,7 +995,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     }
     menu.execAt(fields->viewport()->mapToGlobal(at),fields);});
     if (p.driver == K::TdSql) baseline.tdSqlLayout = "single";
-    if(!existing){navidog::TableColumn c;c.name="id";c.type=(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
+    if(!existing){navidog::TableColumn c;c.name="id";c.type=(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
 }
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
     if (storageProvider_ && !d.exists) {
@@ -1120,7 +1131,7 @@ void TablePane::updateSql() {
         sql->setSourceSql(changes.join(";\n\n") + (changes.isEmpty() ? "" : ";"));
         if (!designInProgress_) {
             const bool autoCommit = navidog::isMySqlFamily(profile.driver) || navidog::isDistributedPostgres(profile.driver) ||
-                profile.driver==K::Snowflake || profile.driver==K::DatabricksSql ||
+                profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::ClickHouse ||
                                     navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver) || profile.driver == K::H2;
             if (needsReload)
                 setFeedback("需要重新读取完整表结构；重新读取前可复制 SQL 保留当前草稿。", Feedback::Warning);

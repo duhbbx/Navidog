@@ -728,6 +728,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     QToolButton* resultTools = nullptr;
     const bool toolsInResult = driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin ||
         driver_==navidog::DatabaseKind::Db2 || driver_==navidog::DatabaseKind::Access || driver_==navidog::DatabaseKind::ManticoreSearch ||
+        driver_==navidog::DatabaseKind::ClickHouse ||
         navidog::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||
         navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
         navidog::usesTypedPgwireValues(driver_);
@@ -1278,7 +1279,7 @@ void DataPane::updateSortIndicator() {
 
 void DataPane::exportData() {
     const bool inceptor=usesTranswarpWarehouse(driver_);
-    const bool hasAuthoritativeCache = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
+    const bool hasAuthoritativeCache = driver_==navidog::DatabaseKind::ClickHouse || navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
         inceptor || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesSparkObjectDialect(driver_) || driver_==navidog::DatabaseKind::Impala || navidog::usesTypedPgwireValues(driver_);
     auto result = hasAuthoritativeCache ? page.result : cachedRows();
     if (hasAuthoritativeCache)
@@ -1290,7 +1291,7 @@ void DataPane::exportData() {
     try {
         const auto path = navidog::ui::exportCachedResult(
             this, result, exportContext_, "表数据-" + node.object, driver_, node.object,
-            (inceptor || driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesSparkObjectDialect(driver_) || driver_==navidog::DatabaseKind::Impala ||
+            (inceptor || driver_ == navidog::DatabaseKind::ClickHouse || driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesSparkObjectDialect(driver_) || driver_==navidog::DatabaseKind::Impala ||
              navidog::usesTypedPgwireValues(driver_)) && node.kind == "table" ? &page.schema : nullptr);
         if (!path.isEmpty())
             emit statusChanged("已提交导出任务：" + path);

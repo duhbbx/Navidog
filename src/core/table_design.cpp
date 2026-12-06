@@ -1,3 +1,4 @@
+#include "clickhouse_table.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
 #include "navidog/bigquery.hpp"
@@ -177,6 +178,7 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (p.driver==K::ClickHouse) return clickHouseTableName(p,n);
     if (p.driver==K::BigQuery) return bigQueryRelationName(p,n);
     if (p.driver==K::Spanner) return spannerObjectName(p,n);
     if (p.driver==K::ManticoreSearch) return manticoreTableName(n);
@@ -197,6 +199,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (p.driver==K::ClickHouse) return readClickHouseTable(db,p,node,cancel,details);
     if (p.driver==K::SapHana) return readHanaTable(db,p,node,cancel,details);
     if (p.driver==K::Spanner) return readSpannerTable(db,p,node,cancel,details);
     if (p.driver==K::BigQuery) return readBigQueryTable(db,p,node,cancel,details);
@@ -381,6 +384,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     return out;
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
+    if (p.driver==K::ClickHouse) return clickHouseTableChanges(p,{},after).value(0);
     if (p.driver==K::BigQuery) return bigQueryTableChanges(p,{},after).value(0);
     if (p.driver==K::Spanner) return spannerTableChanges(p,{},after).value(0);
     if (p.driver==K::ManticoreSearch) return manticoreCreateTable(after);
@@ -420,6 +424,7 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
         accessMethod+tableOptionsSql(p,after)+suffix;
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
+    if (p.driver==K::ClickHouse) return clickHouseTableChanges(p,before,input);
     if (p.driver==K::BigQuery) return bigQueryTableChanges(p,before,input);
     if (p.driver==K::Spanner) return spannerTableChanges(p,before,input);
     if (p.driver==K::SapHana) {
@@ -1217,7 +1222,12 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (before.exists)
                 checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE",cancel);
         }
-        if(before.exists && (!before.detailsLoaded || !sameTableStructure(readTableDefinition(*db,p,before.node,cancel),before)))fail("表结构已被其他操作修改，请重新读取后再保存");
+        if (before.exists) {
+            if (!before.detailsLoaded) fail("请重新读取完整表结构后再保存。");
+            const auto current=readTableDefinition(*db,p,before.node,cancel);
+            if ((p.driver==K::ClickHouse && current.node.key!=before.node.key) || !sameTableStructure(current,before))
+                fail("表结构已被其他操作修改，请重新读取后再保存。");
+        }
         QString mysqlMode;
         if(mysql(p.driver)){auto mode=checked(*db,"SELECT @@SESSION.sql_mode",cancel);mysqlMode=mode.rows.isEmpty()?QString{}:mode.rows[0][0].toString();}
         for(auto sql:statements) {if(cancel->load())fail("保存已停止");

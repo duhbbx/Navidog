@@ -21,6 +21,7 @@ bool hasUniqueConstraintControl(K driver) {
 int TableObjectModel::columnCount(const QModelIndex& p)const {if(p.isValid())return 0;return kind==O::Index?(driver==K::Firebird || isTablespaceColumn(8)?9:(driver==K::TiDB || hasUniqueConstraintControl(driver)?8:7)):kind==O::ForeignKey?((driver==K::Snowflake || driver==K::DatabricksSql) ? 11 : 10):3;}
 QVariant TableObjectModel::headerData(int n,Qt::Orientation orientation,int role)const{if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return n+1;
     if(isTablespaceColumn(n))return "表空间";
+    if (kind==O::Index && driver==K::ClickHouse && n==4) return "粒度";
     if (kind==O::Index && driver==K::Snowflake && n==4) return "INCLUDE 列";
     if (kind==O::ForeignKey && (driver==K::Snowflake || driver==K::DatabricksSql)) {
         if (n==10) return driver==K::DatabricksSql ? "引用 Catalog" : "引用数据库";
@@ -42,6 +43,10 @@ QVariant TableObjectModel::data(const QModelIndex& i,int role)const{if(!i.isVali
     if(kind==O::Check && c==1)return o.expression;if(kind==O::Trigger && c==1)return o.sql.simplified();return {};
 }
 Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid() || i.row()>=objects.size())return f;auto& o=objects[i.row()];int c=i.column();if(!o.protectedReason.isEmpty())return f;
+    if (driver==K::ClickHouse) {
+        if (kind==O::Index) return (c==0 || c==1 || c==3 || c==4) ? f|Qt::ItemIsEditable : f;
+        if (kind==O::Check) return c<2 ? f|Qt::ItemIsEditable : f;
+    }
     if (driver==K::BigQuery) {
         if (kind==O::Index) {
             const bool editable=o.originalName.isEmpty() ? (c==0 || c==1 || c==3) : c==1 && o.method=="SEARCH";

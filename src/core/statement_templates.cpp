@@ -1,4 +1,5 @@
 #include "navidog/statement_templates.hpp"
+#include "clickhouse_table.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
@@ -8,6 +9,31 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
     const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
     if (p.driver==DatabaseKind::Access && kind==StatementTemplate::Select) return "SELECT TOP 100 * FROM "+table+";\n";
+    if (p.driver==DatabaseKind::ClickHouse) {
+        for (const auto& field:definition.columns) {
+            const auto name=quoteIdentifier(field.name,p.driver);
+            all<<name;
+            if (clickHouseStoredField(field)) {
+                writable<<name;
+                if (!field.primaryKey && field.protectedReason.isEmpty()) editable<<name;
+            }
+        }
+        if (kind==StatementTemplate::Select)
+            return "SELECT " + all.join(", ") + " FROM " + table + " LIMIT 100;\n";
+        const QString instructions="-- 请填写实际值和业务条件。ClickHouse 排序键不保证行唯一。\n";
+        if (kind==StatementTemplate::Delete)
+            return instructions+"ALTER TABLE "+table+" DELETE WHERE 0;\n";
+        if (kind==StatementTemplate::Update) {
+            if (editable.isEmpty()) throw std::runtime_error("没有可编辑的普通非键字段。");
+            QStringList assignments;
+            for (const auto& field:editable) assignments << field+" = "+field;
+            return instructions+"ALTER TABLE "+table+" UPDATE "+assignments.join(", ")+" WHERE 0;\n";
+        }
+        if (writable.isEmpty()) throw std::runtime_error("没有可写入字段。");
+        QStringList values;
+        for (qsizetype i=0;i<writable.size();++i) values<<"NULL";
+        return instructions+"INSERT INTO "+table+" ("+writable.join(", ")+") SELECT "+values.join(", ")+";\n";
+    }
     if (p.driver==DatabaseKind::ManticoreSearch) {
         if (kind==StatementTemplate::Select) return "SELECT * FROM "+table+" LIMIT 100;\n";
         if (kind==StatementTemplate::Delete) return "DELETE FROM "+table+" WHERE `id` = <document_id>;\n";

@@ -269,7 +269,9 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         auto* line=new QHBoxLayout(choices);
         line->setContentsMargins(0,0,0,0);
         auto* group=impala || cql || manticore ? new QButtonGroup(choices) : nullptr;
-        const auto available=bigquery ? QStringList{"roles/bigquery.dataViewer","roles/bigquery.dataEditor","roles/bigquery.dataOwner"} :
+        const bool clickhouse=p.driver==navidog::DatabaseKind::ClickHouse;
+        const auto available=clickhouse ? QStringList{"SELECT","INSERT","ALTER UPDATE","ALTER DELETE","ALTER TABLE","DROP TABLE","TRUNCATE","OPTIMIZE"} :
+            bigquery ? QStringList{"roles/bigquery.dataViewer","roles/bigquery.dataEditor","roles/bigquery.dataOwner"} :
             manticore ? QStringList{"read","write","schema"} :
             impala ? QStringList{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"} :
             cql ? QStringList{"SELECT","MODIFY","ALTER","DROP","AUTHORIZE"} :

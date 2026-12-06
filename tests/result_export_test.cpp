@@ -1,3 +1,4 @@
+#include "navidog/statement_templates.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
 #include "navidog/neo4j.hpp"
@@ -873,6 +874,71 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void clickHouseTableDesignProtectsKeysAndGeneratesNativeDdl() {
+        const auto kind=DatabaseKind::ClickHouse;
+        ConnectionProfile profile;
+        profile.driver=kind;
+        TableDefinition draft;
+        draft.node.kind="table";
+        draft.node.database="sales";
+        draft.node.object="events";
+        TableColumn key;
+        key.name="id";
+        key.type="UInt64";
+        key.primaryKey=1;
+        key.nullable=false;
+        TableColumn item;
+        item.name="label";
+        item.type="String";
+        TableObject index;
+        index.name="label_idx";
+        index.expression="`label`";
+        index.method="set(100)";
+        index.predicate="4";
+        TableObject check;
+        check.kind=TableObjectKind::Check;
+        check.name="id_positive";
+        check.expression="`id` > 0";
+        draft.columns={key,item};
+        draft.objects={index,check};
+        const auto create=tableChangeSql(profile,{},draft).front();
+        QVERIFY(create.contains("CREATE TABLE `sales`.`events`"));
+        QVERIFY(create.contains("INDEX `label_idx` (`label`) TYPE set(100) GRANULARITY 4"));
+        QVERIFY(create.contains("CONSTRAINT `id_positive` CHECK (`id` > 0)"));
+        QVERIFY(create.endsWith("ENGINE = MergeTree ORDER BY (`id`)"));
+        auto live=draft;
+        live.exists=true;
+        live.engine="MergeTree";
+        live.columns[0].protectedReason="storage key";
+        for (auto& field:live.columns) field.originalName=field.name;
+        for (auto& object:live.objects) object.originalName=object.name;
+        auto updated=live;
+        updated.objects[0].predicate="16";
+        updated.columns[1].defaultExpression="'new'";
+        const auto alter=tableChangeSql(profile,live,updated).front();
+        QVERIFY(alter.startsWith("ALTER TABLE `sales`.`events` DROP INDEX `label_idx`"));
+        QVERIFY(alter.contains("MODIFY COLUMN `label` Nullable(String) DEFAULT ('new')"));
+        QVERIFY(alter.contains("ADD INDEX `label_idx` (`label`) TYPE set(100) GRANULARITY 16"));
+        updated.columns[0].type="Int64";
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,live,updated),std::runtime_error);
+        QVERIFY(statementTemplate(profile,live,StatementTemplate::Update).contains(" UPDATE `label` = `label` WHERE 0"));
+        QVERIFY(statementTemplate(profile,live,StatementTemplate::Delete).contains(" DELETE WHERE 0"));
+        QVERIFY(nodeActions("table",false,kind).contains(NodeAction::AlterTable));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"sales",true),QString("DROP DATABASE `sales` SYNC;"));
+    }
+
+    void clickHouseCachedInsertPreservesNativeScalarValues() {
+        QueryResult data;
+        data.columns={"id","label","empty"};
+        data.columnTypes={"UInt64","String","Nullable(String)"};
+        data.rows={{QVariant::fromValue(std::numeric_limits<qulonglong>::max()),QByteArray::fromHex("00ff"),QVariant{}}};
+        const auto sql=exportInsertRows(data,DatabaseKind::ClickHouse,"sales","events",cancellation());
+        QCOMPARE(sql,QByteArray("INSERT INTO `sales`.`events` (`id`, `label`, `empty`) SELECT "
+            "CAST('18446744073709551615' AS UInt64), CAST(unhex('00ff') AS String), CAST(NULL AS Nullable(String));\n"));
+        data.columnTypes[1]="AggregateFunction(sum, UInt64)";
+        QVERIFY_EXCEPTION_THROWN(exportInsertRows(data,DatabaseKind::ClickHouse,"sales","events",cancellation()),std::runtime_error);
+    }
+
     void dynamoTableAndQueryPreserveNativeValuesAndCursors() {
         const auto metadata=QJsonDocument::fromJson(R"json({"TableName":"Orders","TableId":"id-orders","TableArn":"arn:aws:dynamodb:eu-west-1:123456789012:table/Orders","KeySchema":[{"AttributeName":"customer","KeyType":"HASH"},{"AttributeName":"order","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"customer","AttributeType":"S"},{"AttributeName":"order","AttributeType":"N"}]})json").object();
         const auto table=dynamoTable("Orders",metadata);

@@ -1,4 +1,5 @@
 #include "navidog/spanner.hpp"
+#include "clickhouse_table.hpp"
 #include "navidog/hana.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/view_design.hpp"
@@ -1693,7 +1694,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 source.object=source.name=manticoreMaterializedTarget(*db,node,cancel);
             }
             auto definition = isCqlFamily(k) ? readCqlDataTable(*db, p, node, cqlIdentity, cancel)
-                : analytical ? readAnalyticalDataTable(*db, p, node, cancel)
+                : k==K::Trino ? readAnalyticalDataTable(*db, p, node, cancel)
                 : readTableDefinition(*db, p, source, cancel, false);
             if (k == K::DuckDb && !node.database.isEmpty() &&
                 node.database != p.database && node.database != definition.node.database)

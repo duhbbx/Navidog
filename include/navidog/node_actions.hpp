@@ -360,7 +360,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         const bool tableDesigner = hasExtendedTableDesigner(driver);
         if(kind=="database" || kind=="schema") {
             QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,A::Separator};
-            if(tableDesigner && (kind=="schema" || driver==DatabaseKind::Firebird)) actions << A::NewTable;
+            if(tableDesigner && (kind=="schema" || driver==DatabaseKind::Firebird || driver==DatabaseKind::ClickHouse)) actions << A::NewTable;
+            if(driver==DatabaseKind::ClickHouse) actions << A::DatabaseConsole << A::NewSourceList;
             if(kind=="database" && supportsNamespace(driver,NamespaceKind::Database)) actions << A::NewDatabase;
             if(supportsNamespace(driver,NamespaceKind::Schema)) actions << A::NewSchema;
             if(supportsNamespaceDrop(driver,kind=="database"?NamespaceKind::Database:NamespaceKind::Schema)) actions << A::DropNamespace;
@@ -372,6 +373,12 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             QVector<A> actions{A::Preview,A::Definition,A::NewQuery};
             if(kind=="table" && tableDesigner)
                 actions << A::AlterTable;
+            if (driver==DatabaseKind::ClickHouse && kind=="table")
+                actions << A::GenerateSql << A::RenameTable << A::DropTable << A::TruncateTable
+                    << A::CopyTable << A::ImportTable << A::ExportTable << A::DumpTable << A::Dictionary
+                    << A::MaintainTable << A::TablePermissions << A::GenerateTableData << A::TableModel;
+            if (driver==DatabaseKind::ClickHouse && kind=="view")
+                actions << A::EditSource << A::RenameObject << A::DropSource;
             if (kind == "table" && (driver == DatabaseKind::DuckDb || driver == DatabaseKind::Firebird))
                 actions << A::ImportTable << A::ExportTable << A::Dictionary;
             if(supportsObjectCascade(driver,kind) && kind=="table") actions << A::DropTable << A::DropCascade;
@@ -379,6 +386,11 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         }
         if(kind=="tables" && tableDesigner)
             return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
+        if (driver==DatabaseKind::ClickHouse) {
+            if (kind=="columns" || kind=="checks") return {A::NewTableChild,A::Refresh,A::CopyName};
+            if (kind=="column" || kind=="check") return details({A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName});
+            if (kind=="primaryKey") return details({A::Definition,A::CopyName});
+        }
         if (tableDesigner && kind=="indexes")
             return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
         if (tableDesigner && kind=="index")

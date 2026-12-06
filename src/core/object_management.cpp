@@ -802,6 +802,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (driver==K::ClickHouse) return kind=="database";
     if (driver==K::SapHana) return kind=="schema" || kind=="table";
     if (driver==K::Neo4j) return kind=="database";
     if (driver==K::BigQuery) return kind=="schema";
@@ -930,6 +931,7 @@ bool supportsObjectBatchDrop(K driver, const QString& kind) {
         (tableMetadataSupported(driver) || isAnalyticalMySql(driver)));
 }
 bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<StatementTemplate> statement) {
+    if (driver==K::ClickHouse && kind=="table") return true;
     if (driver==K::ManticoreSearch || driver==K::Access)
         return kind=="table" && (!statement || *statement==StatementTemplate::Select);
     if (driver==K::Kylin) return statement==StatementTemplate::Select && (kind=="table" || kind=="view");

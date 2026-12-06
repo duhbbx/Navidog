@@ -1,3 +1,4 @@
+#include "clickhouse_table.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/warehouse_data_edit.hpp"
@@ -59,8 +60,8 @@ QStringList generationRuleKeys() {
     return out;
 }
 
-QString generationRuleExample(const QString& kind, const TableColumn& column) {
-    const auto type = fieldType(column);
+static QString generationRuleExampleFor(const QString& kind,const TableColumn& column,K driver) {
+    const auto type=fieldType(column,driver);
     if (kind == "enum" && !type.enumValues.isEmpty())
         return QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(type.enumValues)).toJson(QJsonDocument::Compact));
     if (kind == "sequence") return "auto";
@@ -95,6 +96,10 @@ QString generationRuleExample(const QString& kind, const TableColumn& column) {
     return {};
 }
 
+QString generationRuleExample(const QString& kind,const TableColumn& column) {
+    return generationRuleExampleFor(kind,column,K::Unknown);
+}
+
 QJsonObject suggestedGenerationRules(const TableDefinition& table, K kind) {
     QSet<QString> foreign;
     for (const auto& constraint : table.objects)
@@ -103,7 +108,7 @@ QJsonObject suggestedGenerationRules(const TableDefinition& table, K kind) {
             for (const auto& column : constraint.columns) foreign.insert(column.toCaseFolded());
     QJsonObject result;
     for (const auto& column : table.columns) {
-        const auto type = fieldType(column);
+        const auto type = fieldType(column,kind);
         const auto name = column.name.toLower();
         const bool defaultValue = generation::readOnlyColumn(column) ||
                                   sqliteRowId(table, column, kind) || !column.defaultExpression.isEmpty();
@@ -122,7 +127,7 @@ QJsonObject suggestedGenerationRules(const TableDefinition& table, K kind) {
                 else rule = "regex";
             } else if (column.nullable) rule = "null";
         }
-        auto value = rule == "enum" ? QString{} : generationRuleExample(rule, column);
+        auto value = rule == "enum" ? QString{} : generationRuleExampleFor(rule,column,kind);
         if (rule == "name" && isMySqlFamily(kind)) {
             const auto charset = column.collation.isEmpty() ? table.charset.toLower()
                 : column.collation.section('_', 0, 0).toLower();
@@ -646,6 +651,9 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const auto table = readTableDefinition(db, profile, task.node, cancel);
     if (driver==K::Access && !task.generation.preview && !accessLocalTable(table.node))
         fail("请选择本地 Access 表生成数据。");
+    if (driver==K::ClickHouse && !task.generation.preview && table.engine!="Memory" &&
+        (!table.engine.endsWith("MergeTree") || table.engine.startsWith("Replicated") || table.engine.startsWith("Shared")))
+        fail("ClickHouse 数据生成需要本地 MergeTree 或 Memory 表。");
     if (driver==K::ManticoreSearch && !task.generation.preview && !manticoreLocalRt(table.node))
         fail("数据生成适用于 Manticore 本地实时表。");
     const auto tableName = tableQualifiedName(profile, task.node);
@@ -658,7 +666,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         fail("写入整批数据需要 InnoDB 事务表");
     const auto charset = dbCharset(db, driver, table, cancel);
     const auto foreign = cql ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
-    const auto keys = uniqueKeys(table, driver);
+    const auto keys = driver==K::ClickHouse ? QVector<QVector<int>>{} : uniqueKeys(table, driver);
     QVector<Field> fields;
     QSet<QString> known;
     for (const auto& column : table.columns) known.insert(column.name);
@@ -672,7 +680,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     for (const auto& column : table.columns) {
         Field field;
         field.definition = &column;
-        field.type = fieldType(column);
+        field.type = fieldType(column,driver);
         field.bounds = field.type.family == Family::Integer ?
             checkBounds(table, column.name, integerBounds(field.type, driver)) : IntegerBounds{};
         field.charset = charset;
@@ -716,6 +724,9 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             fail(column.name + "：" + QString::fromUtf8(e.what()));
         }
         field.omitted = !field.rule.generate && field.rule.kind != "foreign";
+        if (driver==K::ClickHouse && !field.omitted &&
+            (!clickHouseCachedScalar(column.type) || !clickHouseStoredField(column)))
+            fail("当前 ClickHouse 字段需要使用原生 SQL 生成："+column.name);
         field.unique = containsUniqueKey(keys, {int(fields.size())});
         if (field.omitted && !task.generation.preview && !column.nullable && column.defaultExpression.isEmpty() &&
             !readOnlyColumn(column) && !sqliteRowId(table, column, driver))
@@ -820,7 +831,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
 
     if (driver==K::Spanner && (count>10000 || insertIndices.isEmpty() || count*insertIndices.size()>20000))
         fail("Spanner 单次生成最多 10000 行和 20000 个显式值。");
-    const bool warehouse=driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==K::Impala;
+    const bool warehouse=driver==K::ClickHouse || driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==K::Impala;
     if (warehouse && (count>1000 || insertColumns.isEmpty()))
         fail("单次生成最多 1000 行，至少需要一个显式写入字段。");
     if (beginWrite && !warehouse && driver!=K::BigQuery) beginWrite();
@@ -937,7 +948,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         QStringList markers;
         for (const int index : insertIndices) {
             auto value = std::move(values[index]);
-            if (warehouse) {
+            if (driver==K::ClickHouse) markers << clickHouseCachedValue(value,fields[index].definition->type);
+            else if (warehouse) {
                 markers << warehouseValueSql(value,*fields[index].definition);
             } else if (driver==K::ManticoreSearch) {
                 markers << manticoreValue(value,*fields[index].definition);

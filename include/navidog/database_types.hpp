@@ -133,7 +133,7 @@ constexpr bool hasJdbcTableObjects(DatabaseKind kind) {
            kind == DatabaseKind::H2 || usesGaussJdbc(kind);
 }
 constexpr bool hasExtendedTableDesigner(DatabaseKind kind) {
-    return kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird ||
+    return kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird || kind == DatabaseKind::ClickHouse ||
            usesGaussJdbc(kind) || isDistributedPostgres(kind);
 }
 constexpr bool isInterSystems(DatabaseKind kind) {

@@ -385,6 +385,13 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(!cascade || supportsObjectCascade(profile.driver, "schema"), "此数据库不支持级联删除 Schema。");
         return "DROP SCHEMA " + quoteIdentifier(name, profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
     }
+    if (profile.driver==DatabaseKind::ClickHouse && kind==NamespaceKind::Database) {
+        CatalogNode node;
+        node.kind="database";
+        node.database=name;
+        require(!isSystemCatalogNode(profile.driver,node),"系统数据库不能删除。");
+        return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + " SYNC;";
+    }
     if(cascade) {
         require(kind==NamespaceKind::Schema && supportsObjectCascade(profile.driver,"schema"),"此数据库不支持级联删除该类命名空间。");
         const auto system=name.toLower();

@@ -418,6 +418,31 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.database = profile.database;
     const auto kind = project.driver;
     if (!supportsReverse(kind)) design::fail("当前数据库没有 ER 逆向读取器");
+    if (kind==K::ClickHouse) {
+        auto scope=profile;
+        if (scope.database.isEmpty())
+            scope.database=design::read(db,"SELECT currentDatabase()",cancel).rows.value(0).value(0).toString();
+        design::name(scope.database);
+        project.database=scope.database;
+        project.title=scope.database+" · ER 图";
+        const QSet<QString> selected(options.exactNames.cbegin(),options.exactNames.cend());
+        for (const auto& name:options.includeViews?QStringList{"tables","views"}:QStringList{"tables"}) {
+            CatalogNode folder;
+            folder.kind=name;
+            folder.database=scope.database;
+            const auto entries=loadCatalog(db,scope,folder,cancel);
+            if (entries.cancelled || cancel->load()) design::fail("逆向读取已停止。");
+            if (!entries.error.isEmpty()) design::fail(entries.error);
+            if (entries.truncated) throw BatchLimit{};
+            for (const auto& node:entries.nodes) {
+                if ((!selected.isEmpty() && !selected.contains(node.object)) ||
+                    !node.object.contains(options.nameContains,Qt::CaseInsensitive)) continue;
+                project.add(readTableDefinition(db,scope,node,cancel,true));
+                if (progress) progress(project.entities.size());
+            }
+        }
+        return result;
+    }
     if (kind==K::Spanner || kind==K::SapHana) {
         project.schema=options.schema;
         project.title=(options.schema.isEmpty()?QString("默认 Schema"):options.schema)+" · ER 图";

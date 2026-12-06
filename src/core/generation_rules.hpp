@@ -32,7 +32,7 @@ struct IntegerBounds {
 };
 
 [[noreturn]] void fail(const QString&);
-FieldType fieldType(const TableColumn&);
+FieldType fieldType(const TableColumn&, DatabaseKind driver = DatabaseKind::Unknown);
 bool readOnlyColumn(const TableColumn&);
 bool requiresEnumRule(const TableColumn&, const FieldType&, DatabaseKind);
 QString numericRuleExample(const FieldType&);

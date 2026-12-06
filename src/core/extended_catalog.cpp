@@ -408,7 +408,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             add(views ? "view" : "table", row.value(0).toString(), row.value(1).toString(),
                 true, row.value(2).toString());
             const auto uuid = row.value(3).toString();
-            if (views && !QUuid(uuid).isNull()) result.nodes.last().key = uuid;
+            if (!QUuid(uuid).isNull()) result.nodes.last().key = uuid;
         }
     } else if (node == "tables" || node == "views") {
         const auto scope = scopeName(profile, parent);
@@ -424,11 +424,22 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             add("indexes", "索引");
             if (kind == DatabaseKind::DuckDb || usesPostgresCompatibleSql(kind))
                 add("constraints", "约束");
+            if (kind==DatabaseKind::ClickHouse) add("checks", "检查");
             if (isDistributedPostgres(kind)) {
                 add("foreignKeys", "外键");
                 add("checks", "检查");
             }
         }
+    } else if (kind==DatabaseKind::ClickHouse && (node=="indexes" || node=="checks")) {
+        auto relation=parent;
+        relation.kind="table";
+        const auto definition=readTableDefinition(db,profile,relation,cancel);
+        const auto category=node=="indexes"?TableObjectKind::Index:TableObjectKind::Check;
+        const auto key=definition.node.tableProperties.value("primaryKeyExpression").toString();
+        if (category==TableObjectKind::Index && !key.isEmpty())
+            add("primaryKey","PRIMARY KEY",key,false);
+        for (const auto& item:definition.objects)
+            if (item.kind==category) add(tableObjectKindKey(category),item.name,item.expression,false);
     } else if (isDistributedPostgres(kind) &&
                (node == "indexes" || node == "foreignKeys" || node == "checks")) {
         const auto definition = readTableDefinition(db, profile, parent, cancel);
