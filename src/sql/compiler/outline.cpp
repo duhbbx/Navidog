@@ -418,6 +418,8 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
   for (const auto &item : sql.returning) expressions.push_back(item.expression);
   for (const auto &table : sql.tables) {
     expressions.push_back(table.condition);
+    if (table.spannerChangeRead)
+      child(withName("READ CHANGE STREAM", table.spannerChangeRead->stream), table.spannerChangeRead->origin);
     if (table.postgresTableFunction)
       for (const auto &member : table.postgresTableFunction->members)
         expressions.push_back(member.call);

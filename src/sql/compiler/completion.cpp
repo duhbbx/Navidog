@@ -8324,6 +8324,24 @@ class Completer {
           add(word, word + " ", "Oracle RETURNING row version", CompletionKind::Keyword, 150);
       return;
     }
+    if (nameSite.spannerChangeReadFunction && catalog && !parameterPrefix) {
+      const bool postgres = options.language.extension == SqlExtension::SpannerPostgres;
+      if (qualifier.empty() || (postgres && qualifier.size() == 1 && qualifier.front() == "spanner")) {
+        auto scope = names;
+        if (postgres) scope.schema = "public";
+        for (const auto &stream : catalog->listObjects(scope, CatalogObjectKind::ChangeStream, options.maxCatalogEntries)) {
+          stop();
+          const auto name = (postgres ? "read_json_" : "READ_") + stream.name;
+          const bool quoted = quotedPrefix || (postgres && canonicalIdentifier(dialect, name, false) != name);
+          const std::string schema = postgres && qualifier.empty() ? "spanner." : "";
+          const auto label = schema + name;
+          const auto insertion = schema + spelling(name, quoted);
+          add(label, insertion + "()", "Spanner change stream", CompletionKind::Function, 152,
+              insertion.size() + 1, 0, {std::size_t(-1), std::size_t(-1)},
+              fold(prefix).rfind("READ", 0) == 0 ? name : label);
+        }
+      }
+    }
     if (nameSite.kind == NameCompletionKind::SpannerStreamRelation ||
         nameSite.kind == NameCompletionKind::SpannerChangeStream) {
       if (!quotedPrefix && !parameterPrefix && qualifier.empty())

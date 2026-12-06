@@ -152,6 +152,14 @@ int main() {
       expect(optionsList, "VALUE_CAPTURE_TYPE", CompletionKind::Keyword);
       const auto stream = completeStream("CREATE CHANGE STREAM change_log; ALTER CHANGE STREAM change_l");
       expect(stream, "change_log", CompletionKind::Keyword);
+      catalog.objects.push_back({CatalogObjectKind::ChangeStream, "app", "public", "change_log"});
+      const auto reader = completeStream("SELECT * FROM spanner.read_json_change");
+      const auto *readCall = find(reader, "read_json_change_log", CompletionKind::Function);
+      check(readCall && readCall->insertText == "read_json_change_log()", "missing Spanner PostgreSQL reader completion");
+      expect(completeStream("SELECT * FROM spanner.read_json_change_log(start_time"),
+             "start_timestamp =>", CompletionKind::Keyword);
+      expect(completeStream("SELECT * FROM spanner.read_json_change_log(start_timestamp => $1, heartbeat"),
+             "heartbeat_milliseconds =>", CompletionKind::Keyword);
       options.language.extension = SqlExtension::Spanner;
       const auto completeGoogleStream = [&](std::string text) {
         lastCompletionInput = text;
@@ -167,6 +175,9 @@ int main() {
              "VALUE_CAPTURE_TYPE", CompletionKind::Keyword);
       expect(completeGoogleStream("CREATE CHANGE STREAM change_log; ALTER CHANGE STREAM change_l"), "change_log",
              CompletionKind::Keyword);
+      expect(completeGoogleStream("SELECT * FROM READ_change"), "READ_change_log", CompletionKind::Function);
+      expect(completeGoogleStream("SELECT * FROM READ_change_log(start_timestamp => @first, heartbeat"),
+             "heartbeat_milliseconds =>", CompletionKind::Keyword);
     }
     {
       CompletionOptions options;

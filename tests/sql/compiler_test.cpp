@@ -86,6 +86,40 @@ void redshiftSuperSessionSettings() {
   CHECK(reset->model.at(2).projections.front().alias == "mixed");
 }
 
+void spannerChangeReadModel() {
+  using Slot = SpannerReadArgument;
+  LanguageOptions language;
+  language.extension = SqlExtension::SpannerPostgres;
+  const std::string source = "CREATE CHANGE STREAM \"Clicks\" FOR ALL; "
+      "SELECT * FROM spanner.\"read_json_Clicks\"(heartbeat_milliseconds => $2, start_timestamp => $1);";
+  const auto compiled = compile(Dialect::PostgreSQL, source, language);
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
+  const auto &table = query.tables.front();
+  const auto &read = *table.spannerChangeRead;
+  CHECK(read.stream == "Clicks" && read.streamKnown && read.arguments.size() == 2);
+  CHECK(read.arguments.front().slot == Slot::HeartbeatMilliseconds && read.arguments.front().association == "=>");
+  CHECK(compiled->source.slice(read.arguments.front().origin) == "heartbeat_milliseconds => $2");
+  CHECK(compiled->model.types.get(query.expressions.at(read.arguments.front().expression).sqlType).bits == 64);
+  const auto &timestamp = compiled->model.types.get(query.expressions.at(read.arguments.back().expression).sqlType);
+  CHECK(timestamp.family == TypeFamily::Timestamp && timestamp.timeZone == TimeZoneKind::With);
+  CHECK(table.definition->columns.front().name == "read_json_Clicks");
+  CHECK(table.definition->columns.front().sqlType->opaqueName == std::vector<std::string>{"jsonb"});
+  CHECK(dumpAST(*compiled).find("\"spannerChangeRead\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"streamKnown\":true") != std::string::npos);
+  CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+
+  language.extension = SqlExtension::Spanner;
+  const std::string google = "SELECT ChangeRecord FROM READ_tracking(@start, NULL, NULL, @interval);";
+  const auto googleModel = compile(Dialect::GoogleSql, google, language);
+  success(*googleModel);
+  const auto &googleTable = googleModel->model.at(0).tables.front();
+  const auto &type = *googleTable.definition->columns.front().sqlType;
+  CHECK(type.arrayDimensions == 1 && type.structured && type.structured->names.size() == 3);
+  CHECK(type.structured->fields[0].structured->names.front() == "commit_timestamp");
+  CHECK(type.structured->fields[0].structured->fields[5].structured->names.back() == "ordinal_position");
+  CHECK(type.structured->fields[2].arrayDimensions == 1);
+}
 void spannerChangeStreamModel() {
   LanguageOptions language;
   language.extension = SqlExtension::SpannerPostgres;
@@ -13373,6 +13407,7 @@ int main() {
       {"grouping sets and bounded expansion",groupingSetsAndBoundedExpansion},
       {"PostgreSQL grouping quantifiers normalize bound duplicates and support safe downgrade", postgresGroupingQuantifier},
       {"PostgreSQL 19 conflict selection binds incoming rows and preserves row locks", postgresConflictSelect},
+      {"Spanner change stream readers preserve parameter types and native row shapes", spannerChangeReadModel},
       {"Spanner PostgreSQL change streams preserve tracking modes and typed options", spannerChangeStreamModel},
       {"PostgreSQL 19 window NULL treatment preserves named frames and checks target versions", postgresWindowNullTreatments},
       {"PostgreSQL 19 COPY JSON retains stream options and gates target versions", postgresCopyJson},

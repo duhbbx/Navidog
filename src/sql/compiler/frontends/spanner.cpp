@@ -251,6 +251,313 @@ std::optional<Statement> SpannerGoogleSqlParser::dialectStatement() {
   return GoogleSqlParser::dialectStatement();
 }
 
+std::string_view spannerReadArgumentName(SpannerReadArgument slot) {
+  constexpr std::array<std::string_view, 5> names{
+      "start_timestamp", "end_timestamp", "partition_token", "heartbeat_milliseconds", "read_options"};
+  return names.at(static_cast<std::size_t>(slot));
+}
+
+bool Parser::spannerChangeReadAhead() const {
+  const bool postgres = context_.options.extension == SqlExtension::SpannerPostgres;
+  const auto identifier = [&](std::size_t index) -> std::string {
+    if (cursor_ + index >= tokens_.size()) return {};
+    const auto &token = tokens_[cursor_ + index];
+    if (token.kind != TokenKind::Word && token.kind != TokenKind::Identifier) return {};
+    return canonicalIdentifier(context_.dialect, token.value, token.kind == TokenKind::Identifier);
+  };
+  if (completionNameAhead()) nameCompletionProbe_->spannerChangeReadFunction = true;
+  if (postgres && (identifier(0) != "spanner" || !at(".", 1))) return false;
+  const auto value = identifier(postgres ? 2 : 0);
+  return at("(", postgres ? 3 : 1) &&
+      (postgres ? value.size() > 10 && value.rfind("read_json_", 0) == 0
+                : value.size() > 5 && asciiUpper(value).rfind("READ_", 0) == 0);
+}
+
+bool SpannerPostgresParser::dialectRowSourceAhead() const { return spannerChangeReadAhead(); }
+TableSource SpannerPostgresParser::dialectRowSource() { return spannerChangeReadSource(); }
+
+bool SpannerGoogleSqlParser::dialectRowSourceAhead() const {
+  return spannerChangeReadAhead() || GoogleSqlParser::dialectRowSourceAhead();
+}
+
+TableSource SpannerGoogleSqlParser::dialectRowSource() {
+  return spannerChangeReadAhead() ? spannerChangeReadSource() : GoogleSqlParser::dialectRowSource();
+}
+
+TableSource Parser::spannerChangeReadSource() {
+  const auto begin = current().range.begin;
+  const bool postgres = context_.options.extension == SqlExtension::SpannerPostgres;
+  TableSource source;
+  source.name = qualifiedName();
+  const auto &last = source.name.back();
+  const auto routine = canonicalIdentifier(context_.dialect, context_.ast.identifier(last.identifier), last.quoted);
+  auto read = std::make_shared<SpannerChangeRead>();
+  read->stream = routine.substr(postgres ? 10 : 5);
+  expect("(");
+  std::array<bool, 5> seen{};
+  bool named = false;
+  if (!at(")")) do {
+    if (read->arguments.size() >= seen.size()) fail("Spanner change stream functions accept at most five arguments");
+    const auto start = current().range.begin;
+    if (completionNameAhead()) {
+      for (std::size_t i = named ? 0 : read->arguments.size(); i < seen.size(); ++i) {
+        if (seen[i]) continue;
+        auto label = std::string(spannerReadArgumentName(static_cast<SpannerReadArgument>(i)));
+        nameCompletionProbe_->keywords.push_back(std::move(label) + " =>");
+      }
+      nameCompletionProbe_->keywords.emplace_back("NULL");
+    }
+    std::size_t slot = read->arguments.size();
+    std::string association;
+    if (nameToken() && (at("=>", 1) || (postgres && at(":=", 1)))) {
+      const auto part = namePart();
+      const auto raw = context_.ast.identifier(part.identifier);
+      const auto key = postgres && part.quoted ? std::string(raw) : asciiUpper(raw);
+      for (slot = 0; slot < seen.size(); ++slot) {
+        const auto label = spannerReadArgumentName(static_cast<SpannerReadArgument>(slot));
+        if (key == (postgres && part.quoted ? std::string(label) : asciiUpper(label))) break;
+      }
+      if (slot == seen.size()) {
+        context_.report(DiagnosticCode::ExpectedToken, part.range, "unknown Spanner change stream argument");
+        throw ParseFailure{};
+      }
+      association = take().value;
+      named = true;
+    } else if (named) {
+      fail("a positional Spanner change stream argument cannot follow a named argument");
+    }
+    if (seen[slot]) fail("duplicate Spanner change stream argument");
+    seen[slot] = true;
+    const auto value = expression();
+    requireScalar(value);
+    read->arguments.push_back({static_cast<SpannerReadArgument>(slot), value,
+                               {start, previous().range.end}, std::move(association)});
+  } while (eat(","));
+  expect(")");
+  read->origin = {begin, previous().range.end};
+  source.spannerChangeRead = std::move(read);
+  source.alias = alias(true);
+  source.range = {begin, previous().range.end};
+  return source;
+}
+
+SqlType spannerChangeReadArgumentType(Dialect dialect, SpannerReadArgument argument) {
+  SqlType type;
+  switch (argument) {
+  case SpannerReadArgument::StartTimestamp:
+  case SpannerReadArgument::EndTimestamp:
+    type.family = TypeFamily::Timestamp;
+    type.timeZone = TimeZoneKind::With;
+    break;
+  case SpannerReadArgument::PartitionToken:
+  case SpannerReadArgument::ReadOptions:
+    type.family = dialect == Dialect::PostgreSQL ? TypeFamily::String : TypeFamily::VarCharacter;
+    type.arrayDimensions = argument == SpannerReadArgument::ReadOptions ? 1 : 0;
+    break;
+  case SpannerReadArgument::HeartbeatMilliseconds:
+    type.family = TypeFamily::Integer;
+    type.bits = 64;
+    type.unsignedInteger = false;
+    break;
+  }
+  return type;
+}
+
+TableDefinition spannerChangeReadShape(const ModelTable &table, Dialect dialect) {
+  const bool postgres = dialect == Dialect::PostgreSQL;
+  static const auto jsonb = [] {
+    SqlType type;
+    type.opaqueName = {"jsonb"};
+    return std::make_shared<const SqlType>(std::move(type));
+  }();
+  static const auto changeRecord = [] {
+    const auto scalar = [](TypeFamily family) {
+      SqlType type;
+      type.family = family;
+      return type;
+    };
+    const auto array = [](SqlType type) {
+      ++type.arrayDimensions;
+      return type;
+    };
+    const auto record = [](std::initializer_list<std::pair<const char *, SqlType>> fields) {
+      auto structure = std::make_shared<StructuredSqlType>();
+      structure->kind = StructuredTypeKind::Row;
+      for (const auto &[name, type] : fields) {
+        structure->names.emplace_back(name);
+        structure->fields.push_back(type);
+      }
+      SqlType result;
+      result.structured = std::move(structure);
+      return result;
+    };
+    const auto text = scalar(TypeFamily::VarCharacter);
+    const auto boolean = scalar(TypeFamily::Boolean);
+    const auto integer = spannerChangeReadArgumentType(Dialect::GoogleSql, SpannerReadArgument::HeartbeatMilliseconds);
+    const auto timestamp = spannerChangeReadArgumentType(Dialect::GoogleSql, SpannerReadArgument::StartTimestamp);
+    SqlType json;
+    json.opaqueName = {"JSON"};
+    const auto columns = record({{"name", text}, {"type", json}, {"is_primary_key", boolean}, {"ordinal_position", integer}});
+    const auto mods = record({{"keys", json}, {"new_values", json}, {"old_values", json}});
+    const auto data = record({{"commit_timestamp", timestamp}, {"record_sequence", text},
+        {"server_transaction_id", text}, {"is_last_record_in_transaction_in_partition", boolean},
+        {"table_name", text}, {"column_types", array(columns)}, {"mods", array(mods)}, {"mod_type", text},
+        {"value_capture_type", text}, {"number_of_records_in_transaction", integer},
+        {"number_of_partitions_in_transaction", integer}, {"transaction_tag", text}, {"is_system_transaction", boolean}});
+    const auto heartbeat = record({{"timestamp", timestamp}});
+    const auto child = record({{"token", text}, {"parent_partition_tokens", array(text)}});
+    const auto partitions = record({{"start_timestamp", timestamp}, {"record_sequence", text}, {"child_partitions", array(child)}});
+    return std::make_shared<const SqlType>(array(record({{"data_change_record", array(data)},
+        {"heartbeat_record", array(heartbeat)}, {"child_partitions_record", array(partitions)}})));
+  }();
+  TableDefinition result;
+  result.name = table.name.back();
+  result.complete = result.arityKnown = true;
+  result.columns.push_back({postgres ? result.name : "ChangeRecord", ValueType::Unknown,
+                            postgres ? jsonb : changeRecord});
+  return result;
+}
+
+namespace {
+using StreamInstant = std::pair<std::int64_t, unsigned>;
+
+std::optional<StreamInstant> streamInstant(std::string_view value) {
+  if (value.size() < 20 || value[4] != '-' || value[7] != '-' ||
+      (value[10] != 'T' && value[10] != 't' && value[10] != ' ') ||
+      value[13] != ':' || value[16] != ':') return {};
+  const auto number = [&](std::size_t at, std::size_t count) -> std::optional<unsigned> {
+    if (at + count > value.size()) return {};
+    unsigned result = 0;
+    const auto *end = value.data() + at + count;
+    const auto parsed = std::from_chars(value.data() + at, end, result);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) return {};
+    return result;
+  };
+  const auto y = number(0, 4), m = number(5, 2), d = number(8, 2);
+  const auto h = number(11, 2), min = number(14, 2), sec = number(17, 2);
+  if (!y || !m || !d || !h || !min || !sec || !*y || !*m || *m > 12 || !*d ||
+      *h > 23 || *min > 59 || *sec > 59) return {};
+  constexpr std::array<unsigned, 12> monthLength{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  constexpr std::array<unsigned, 12> beforeMonth{0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+  const bool leap = *y % 4 == 0 && (*y % 100 != 0 || *y % 400 == 0);
+  if (*d > monthLength[*m - 1] + (*m == 2 && leap)) return {};
+  const std::int64_t years = *y - 1;
+  const auto days = years * 365 + years / 4 - years / 100 + years / 400 +
+      beforeMonth[*m - 1] + (*m > 2 && leap) + *d - 1;
+  std::size_t pos = 19;
+  unsigned fraction = 0;
+  if (value[pos] == '.') {
+    const auto first = ++pos;
+    while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') ++pos;
+    const auto count = pos - first;
+    if (!count || count > 9) return {};
+    fraction = *number(first, count);
+    for (auto digits = count; digits < 9; ++digits) fraction *= 10;
+  }
+  auto instant = days * 86400 + *h * 3600 + *min * 60 + *sec;
+  if (pos + 1 == value.size() && (value[pos] == 'Z' || value[pos] == 'z')) return StreamInstant{instant, fraction};
+  if (value.size() - pos != 6 || (value[pos] != '-' && value[pos] != '+') || value[pos + 3] != ':') return {};
+  const auto offsetHour = number(pos + 1, 2), offsetMinute = number(pos + 4, 2);
+  if (!offsetHour || !offsetMinute || *offsetHour > 23 || *offsetMinute > 59) return {};
+  const auto offset = static_cast<std::int64_t>(*offsetHour * 3600 + *offsetMinute * 60);
+  instant += value[pos] == '+' ? -offset : offset;
+  return StreamInstant{instant, fraction};
+}
+}
+
+void validateSpannerChangeReads(Compilation &c) {
+  const bool postgres = c.options.extension == SqlExtension::SpannerPostgres;
+  const std::set<QueryId> roots(c.model.roots.begin(), c.model.roots.end());
+  using Slot = SpannerReadArgument;
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    for (const auto &table : query.tables) {
+      if (!table.spannerChangeRead) continue;
+      const auto &read = *table.spannerChangeRead;
+      const auto &column = table.definition->columns.front().name;
+      const auto report = [&](SourceRange range, std::string message) {
+        c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
+      };
+      bool projection = false;
+      if (query.projections.size() == 1) {
+        const auto &projected = query.projections.front();
+        const auto &value = query.expressions.at(projected.expression);
+        const bool named = value.kind == ExprKind::Name && !value.name.empty() &&
+            (postgres ? value.name.back() == column : value.name.size() == 1 && asciiUpper(value.name.front()) == "CHANGERECORD");
+        projection = (named || (value.kind == ExprKind::Star && value.name.empty())) &&
+            (projected.alias.empty() || projected.implicitAlias) && projected.excludedColumns.empty() &&
+            projected.replacements.empty() && projected.renames.empty();
+      }
+      if (!roots.count(query.id) || query.kind != StatementKind::Select || query.tables.size() != 1 ||
+          query.relations.size() != 1 || !table.alias.empty() || !projection || query.distinct ||
+          query.where || query.having || query.qualify || query.limit || query.offset ||
+          !query.ctes.empty() || !query.groupBy.empty() || !query.groupingSets.empty() ||
+          !query.orderBy.empty() || !query.namedWindows.empty() || !query.distinctOn.empty())
+        report(read.origin, "Spanner change stream readers require a standalone SELECT of the record column");
+      std::array<const ModelExpression *, 5> arguments{};
+      std::array<std::optional<StreamInstant>, 2> bounds{};
+      for (const auto &argument : read.arguments) {
+        const auto slot = static_cast<std::size_t>(argument.slot);
+        const auto &input = query.expressions.at(argument.expression);
+        arguments[slot] = &input;
+        auto *value = &input;
+        while ((value->kind == ExprKind::Cast || value->kind == ExprKind::Unary) && value->operands.size() == 1) {
+          if (value->kind == ExprKind::Unary && value->value != "-" && value->value != "+") break;
+          value = &query.expressions.at(value->operands.front());
+        }
+        if (value->kind == ExprKind::Null &&
+            (argument.slot == Slot::StartTimestamp || argument.slot == Slot::HeartbeatMilliseconds)) {
+          report(input.origin, std::string(spannerReadArgumentName(argument.slot)) + " must not be NULL");
+          continue;
+        }
+        if (argument.slot == Slot::ReadOptions && value->kind != ExprKind::Null && value->kind != ExprKind::Parameter) {
+          report(input.origin, "Spanner change stream read_options must be NULL");
+          continue;
+        }
+        if (value->kind != ExprKind::String && value->kind != ExprKind::Number && value->kind != ExprKind::Null &&
+            value->kind != ExprKind::Parameter && value->kind != ExprKind::TypedLiteral) {
+          report(input.origin, "Spanner change stream arguments must be literals or parameters");
+          continue;
+        }
+        const auto type = c.model.types.get(input.sqlType);
+        const auto expected = spannerChangeReadArgumentType(c.dialect, argument.slot);
+        const bool known = type.family != TypeFamily::Unknown && type.family != TypeFamily::Null;
+        const bool text = type.family == TypeFamily::String || type.family == TypeFamily::VarCharacter ||
+            type.family == TypeFamily::Character;
+        const bool implicitString = input.kind == ExprKind::String &&
+            (slot < 2 || (postgres && argument.slot == Slot::HeartbeatMilliseconds));
+        const bool textExpected = argument.slot == Slot::PartitionToken || argument.slot == Slot::ReadOptions;
+        if (known && (type.arrayDimensions != expected.arrayDimensions ||
+            !(type.family == expected.family || (text && (implicitString || textExpected))))) {
+          report(input.origin, "invalid type for Spanner change stream argument " + std::string(spannerReadArgumentName(argument.slot)));
+          continue;
+        }
+        if (slot < bounds.size() && (value->kind == ExprKind::String || value->kind == ExprKind::TypedLiteral))
+          bounds[slot] = streamInstant(value->value);
+        if (argument.slot == Slot::HeartbeatMilliseconds &&
+            (value->kind == ExprKind::Number || value->kind == ExprKind::String)) {
+          const bool minus = input.kind == ExprKind::Unary && input.value == "-";
+          const auto count = googleSqlInteger(value->value, minus);
+          if (count && (*count < 100 || *count > 300000))
+            report(input.origin, "Spanner heartbeat_milliseconds must be between 100 and 300000");
+        }
+      }
+      for (const auto slot : {Slot::StartTimestamp, Slot::HeartbeatMilliseconds})
+        if (!arguments[static_cast<std::size_t>(slot)])
+          report(read.origin, "Spanner change stream readers require " + std::string(spannerReadArgumentName(slot)));
+      if (bounds[0] && bounds[1] && *bounds[1] < *bounds[0])
+        report(arguments[1]->origin, "Spanner stream end_timestamp must be on or after start_timestamp");
+    }
+    for (const auto &value : query.expressions) {
+      if (value.kind != ExprKind::Call) continue;
+      if (postgres && value.name.size() == 2 && value.name.front() == "spanner" &&
+          value.name.back().rfind("read_json_", 0) == 0)
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 "Spanner stream readers are available only as a standalone FROM source");
+    }
+  }
+}
+
 std::optional<Statement> Parser::spannerChangeStreamStatement() {
   if ((!at("CREATE") && !at("ALTER") && !at("DROP")) || !at("CHANGE", 1) || !at("STREAM", 2))
     return {};

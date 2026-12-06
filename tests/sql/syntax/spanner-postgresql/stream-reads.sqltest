@@ -1,0 +1,99 @@
+case documented-positional-reader valid <<SQL
+SELECT * FROM "spanner"."read_json_SingersNameStream"($1, $2, $3, $4, NULL);
+SQL
+case absent-option-is-null valid <<SQL
+SELECT * FROM spanner.read_json_tracking('2026-01-01T00:00:00Z', NULL, NULL, 100);
+SQL
+case native-result-name valid <<SQL
+SELECT read_json_tracking FROM spanner.read_json_tracking('2026-01-01T00:00:00Z', NULL, NULL, 300000);
+SQL
+case native-qualified-result-name valid <<SQL
+SELECT read_json_tracking.read_json_tracking FROM spanner.read_json_tracking('2026-01-01T00:00:00Z', NULL, NULL, 100);
+SQL
+case assignment-notation valid <<SQL
+SELECT * FROM spanner.read_json_tracking(heartbeat_milliseconds := 100, start_timestamp := '2026-01-01T00:00:00Z');
+SQL
+case mixed-positional-and-named valid <<SQL
+SELECT * FROM spanner.read_json_tracking('2026-01-01T00:00:00Z', heartbeat_milliseconds => 101, partition_token => $1);
+SQL
+case literal-time-with-zone valid <<SQL
+SELECT * FROM spanner.read_json_tracking(TIMESTAMPTZ '2026-01-01T00:00:00Z', NULL, NULL, '100', NULL::text[]);
+SQL
+case literal-with-cast valid <<SQL
+SELECT * FROM spanner.read_json_tracking($1::timestamptz, NULL, NULL, 100::bigint);
+SQL
+case timezone-normalized-range valid <<SQL
+SELECT * FROM spanner.read_json_tracking('2026-01-01T04:00:00+05:00', '2026-01-01T01:00:00Z', NULL, 500);
+SQL
+case identical-timestamps valid <<SQL
+SELECT * FROM spanner.read_json_tracking('2026-01-01T00:00:00.2Z', '2026-01-01T01:00:00.200000+01:00', NULL, 3000);
+SQL
+case stream-from-script-with-quoted-name script-valid <<SQL
+CREATE CHANGE STREAM "Tracking" FOR ALL;
+SELECT * FROM spanner."read_json_Tracking"('2026-01-01T00:00:00Z', NULL, NULL, 100);
+SQL
+case dropped-reader-is-diagnosed script-error UnknownRoutine <<SQL
+CREATE CHANGE STREAM tracking FOR ALL;
+DROP CHANGE STREAM tracking;
+SELECT * FROM spanner.read_json_tracking($1, NULL, NULL, 100);
+SQL
+case google-output-name-is-unavailable semantic-error UnknownColumn <<SQL
+SELECT ChangeRecord FROM spanner.read_json_tracking($1, NULL, NULL, 100);
+SQL
+case native-lowercase-name-cannot-use-extra-alias semantic-error InvalidQueryShape <<SQL
+SELECT read_json_tracking AS rec FROM spanner.read_json_tracking($1, NULL, NULL, 100);
+SQL
+case table-alias-changes-stream-request semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking($1, NULL, NULL, 100) AS audit;
+SQL
+case expression-is-not-stream-read semantic-error InvalidQueryShape <<SQL
+SELECT 1 FROM spanner.read_json_tracking($1, NULL, NULL, 100);
+SQL
+case reader-filter-is-unavailable semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking($1, NULL, NULL, 100) WHERE TRUE;
+SQL
+case reader-limit-is-unavailable semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking($1, NULL, NULL, 100) LIMIT 1;
+SQL
+case reader-must-be-top-level semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT * FROM spanner.read_json_tracking($1, NULL, NULL, 100)) r;
+SQL
+case native-reader-not-a-scalar-routine semantic-error InvalidQueryShape <<SQL
+SELECT spanner.read_json_tracking($1, NULL, NULL, 100);
+SQL
+case unused-option-must-stay-null semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking($1, NULL, NULL, 100, ARRAY[]::text[]);
+SQL
+case heartbeat-minimum semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking($1, NULL, NULL, 99);
+SQL
+case heartbeat-maximum semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking($1, NULL, NULL, 300001);
+SQL
+case reversed-timestamp semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking('2026-01-01T00:00:01Z', '2026-01-01T00:00:00.999Z', NULL, 100);
+SQL
+case numeric-token-is-unavailable semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking($1, NULL, 123, 100);
+SQL
+case heartbeat-is-required semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking($1, NULL, NULL);
+SQL
+case start-is-required semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking(heartbeat_milliseconds => 100);
+SQL
+case null-start-is-unavailable semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking(NULL::timestamptz, NULL, NULL, 100);
+SQL
+case calculated-heartbeat-is-unavailable semantic-error InvalidQueryShape <<SQL
+SELECT * FROM spanner.read_json_tracking($1, NULL, NULL, 100 + 1);
+SQL
+case unknown-formal-name syntax-error ExpectedToken <<SQL
+SELECT * FROM spanner.read_json_tracking(start => $1, heartbeat_milliseconds => 100);
+SQL
+case duplicate-name syntax-error <<SQL
+SELECT * FROM spanner.read_json_tracking(start_timestamp => $1, start_timestamp => $2);
+SQL
+case positional-after-named syntax-error <<SQL
+SELECT * FROM spanner.read_json_tracking(start_timestamp => $1, NULL, NULL, 100);
+SQL

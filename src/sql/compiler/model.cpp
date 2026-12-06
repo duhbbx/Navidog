@@ -2239,6 +2239,24 @@ public:
         m.catalogChecked = false;
       } else if (out.couchbaseSource && out.couchbaseSource->nameSpace == "system") {
         m.catalogChecked = false;
+      } else if (t.spannerChangeRead) {
+        auto read = std::make_shared<SpannerChangeRead>(*t.spannerChangeRead);
+        const auto postgres = c.options.extension == SqlExtension::SpannerPostgres;
+        const auto stream = postgres ? std::vector<std::string>{"public", read->stream}
+                                     : std::vector<std::string>{read->stream};
+        const auto present = catalog && catalog->current()
+            ? catalog->spannerChangeStreamPresence(names, stream) : std::nullopt;
+        read->streamKnown = present.value_or(false);
+        if (!present) m.catalogChecked = false;
+        if (present == false)
+          c.report(DiagnosticCode::UnknownRoutine, out.sourceNameOrigin,
+                   "Spanner change stream was dropped earlier: " + read->stream);
+        for (auto &argument : read->arguments)
+          argument.expression = ids.at(argument.expression);
+        out.spannerChangeRead = std::move(read);
+        auto definition = spannerChangeReadShape(out, c.dialect);
+        chargeColumns(definition.columns.size());
+        out.definition = std::make_shared<const TableDefinition>(std::move(definition));
       } else if (t.sqliteJsonWalk) {
         if (cte ||
             (catalog && catalog->tableLookupComplete(names, out.name) && catalog->findTable(names, out.name)))
@@ -6383,6 +6401,9 @@ private:
       if (t.h2RowFunction)
         for (const auto argument : t.h2RowFunction->arguments) work.push_back(argument);
       if (t.oracleRowSource) work.push_back(t.oracleRowSource->value);
+      if (t.spannerChangeRead)
+        for (const auto &argument : t.spannerChangeRead->arguments)
+          work.push_back(argument.expression);
       if (t.postgresTableFunction)
         for (const auto &member : t.postgresTableFunction->members)
           work.push_back(member.call);

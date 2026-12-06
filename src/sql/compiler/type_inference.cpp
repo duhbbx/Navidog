@@ -4744,6 +4744,14 @@ public:
     for(std::size_t i=0;i<c.model.queries.size();++i) {
       auto &q=c.model.queries[i];states[i].resize(q.expressions.size());
       declarations(q);outerNullable(i);
+      for (const auto &table : q.tables) {
+        if (!table.spannerChangeRead) continue;
+        for (const auto &argument : table.spannerChangeRead->arguments) {
+          auto &value = q.expressions.at(argument.expression);
+          if (value.kind == ExprKind::Parameter)
+            value.sqlType = intern(spannerChangeReadArgumentType(c.dialect, argument.slot));
+        }
+      }
       if (q.target && q.target->definition && q.target->definition->db2BusinessPeriod) {
         const auto &table = *q.target->definition;
         const auto column = std::find_if(table.columns.begin(), table.columns.end(), [&](const auto &entry) {

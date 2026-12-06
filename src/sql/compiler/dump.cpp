@@ -1116,6 +1116,25 @@ void firebirdProcedureSourceJson(std::ostream &out, const FirebirdProcedureSourc
   out << "]}";
 }
 
+void spannerChangeReadJson(std::ostream &out, const std::shared_ptr<const SpannerChangeRead> &read) {
+  if (!read) return;
+  out << ",\"spannerChangeRead\":{\"stream\":" << json(read->stream)
+      << ",\"streamKnown\":" << (read->streamKnown ? "true" : "false")
+      << ",\"range\":";
+  range(out, read->origin);
+  out << ",\"arguments\":[";
+  bool first = true;
+  for (const auto &argument : read->arguments) {
+    if (!first) out << ',';
+    first = false;
+    out << "{\"slot\":" << json(spannerReadArgumentName(argument.slot))
+        << ",\"expression\":" << argument.expression
+        << ",\"association\":" << json(argument.association) << ",\"range\":";
+    range(out, argument.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 void sqliteJsonWalkJson(std::ostream &out, const std::optional<SqliteJsonWalk> &walk) {
   if (!walk) return;
   out << ",\"sqliteJsonWalk\":{\"function\":" << json(sqliteJsonWalkName(walk->kind))
@@ -5138,6 +5157,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     h2RowFunctionJson(out, c, t.h2RowFunction, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
     if (t.snowflakeFlatten) snowflakeFlattenJson(out, *t.snowflakeFlatten);
     sqliteJsonWalkJson(out, t.sqliteJsonWalk);
+    spannerChangeReadJson(out, t.spannerChangeRead);
     if (t.oracleRowSource) oracleRowSourceJson(out, *t.oracleRowSource);
     if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
     if (t.googleSqlUnnest)
@@ -5717,6 +5737,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       h2RowFunctionJson(out, c, t.h2RowFunction, [](const std::string &name) { return name; });
       if (t.snowflakeFlatten) snowflakeFlattenJson(out, t.snowflakeFlatten->syntax);
       sqliteJsonWalkJson(out, t.sqliteJsonWalk);
+      spannerChangeReadJson(out, t.spannerChangeRead);
       if (t.oracleRowSource) oracleRowSourceJson(out, t.oracleRowSource->syntax);
       if (t.trinoUnnest) trinoUnnestJson(out, t.trinoUnnest->syntax);
       if (t.googleSqlUnnest)

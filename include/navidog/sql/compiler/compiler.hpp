@@ -1069,6 +1069,20 @@ struct ModelSnowflakeFlatten {
   std::vector<std::size_t> argumentTables;
 };
 
+enum class SpannerReadArgument { StartTimestamp, EndTimestamp, PartitionToken, HeartbeatMilliseconds, ReadOptions };
+std::string_view spannerReadArgumentName(SpannerReadArgument);
+struct SpannerChangeRead {
+  struct Argument {
+    SpannerReadArgument slot;
+    ExprId expression;
+    SourceRange origin;
+    std::string association;
+  };
+  std::string stream;
+  std::vector<Argument> arguments;
+  SourceRange origin;
+  bool streamKnown = false;
+};
 struct TableSource {
   QualifiedName name;
   bool xuguSubpartition = false;
@@ -1103,6 +1117,7 @@ struct TableSource {
   std::size_t functionColumnAliases = 0;
   std::shared_ptr<const SqlServerTableFunctionSyntax> sqlServerFunction;
   std::shared_ptr<const PostgresTableFunctionSyntax> postgresTableFunction;
+  std::shared_ptr<const SpannerChangeRead> spannerChangeRead;
   bool sourceLateralKeyword = false;
   std::optional<H2RowFunctionSyntax> h2RowFunction = {};
   std::shared_ptr<const SnowflakeFlattenSyntax> snowflakeFlatten;
@@ -6034,6 +6049,10 @@ public:
   virtual bool hasSpannerChangeStream(const NameResolutionContext &, const std::vector<std::string> &) const {
     return false;
   }
+  virtual std::optional<bool> spannerChangeStreamPresence(const NameResolutionContext &context,
+                                                          const std::vector<std::string> &name) const {
+    return hasSpannerChangeStream(context, name) ? std::optional<bool>{true} : std::nullopt;
+  }
   // Exact schema-qualified synonym lookup. The entry may omit an unknown target.
   virtual std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }
@@ -6303,6 +6322,7 @@ struct ModelTable {
   std::optional<std::size_t> sourceFunctionColumnAliases = {};
   std::shared_ptr<const ModelSqlServerTableFunction> sqlServerFunction;
   std::shared_ptr<const ModelPostgresTableFunction> postgresTableFunction;
+  std::shared_ptr<const SpannerChangeRead> spannerChangeRead;
   bool sourceLateralKeyword = false;
   std::optional<ModelH2RowFunction> h2RowFunction = {};
   std::shared_ptr<const ModelSnowflakeFlatten> snowflakeFlatten;

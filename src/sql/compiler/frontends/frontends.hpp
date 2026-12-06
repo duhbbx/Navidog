@@ -605,6 +605,8 @@ public:
 
 private:
   std::optional<Statement> dialectStatement() override;
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
   DmlGrammar dmlGrammar() const override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool customTableOption(DdlSyntax &) override;
@@ -840,6 +842,7 @@ private:
   void pagination(SelectStatement &) override;
   void tableRevision(TableSource &, bool) override;
   void selectPrefix(SelectStatement &) override;
+protected:
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;
   void implicitRowSource(TableSource &, const std::unordered_set<std::string> &) override;
@@ -851,6 +854,8 @@ public:
 
 private:
   std::optional<Statement> dialectStatement() override;
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool allowsCreateOrReplace(ObjectKind kind) const override { return kind == ObjectKind::View; }
   bool alterDialectDdl(Statement &, DdlSyntax &) override;

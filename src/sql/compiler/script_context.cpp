@@ -970,8 +970,13 @@ const std::optional<CatalogObjectDefinition> *ScriptContext::Impl::spannerStream
 
 bool ScriptContext::hasSpannerChangeStream(const NameResolutionContext &context,
                                           const std::vector<std::string> &name) const {
+  return spannerChangeStreamPresence(context, name).value_or(false);
+}
+
+std::optional<bool> ScriptContext::spannerChangeStreamPresence(
+    const NameResolutionContext &context, const std::vector<std::string> &name) const {
   if (const auto *known = d->spannerStreamEntry(d->spannerStreamKey(context, name))) return known->has_value();
-  return d->baseCurrent() && d->base->hasSpannerChangeStream(context, name);
+  return d->baseCurrent() ? d->base->spannerChangeStreamPresence(context, name) : std::nullopt;
 }
 
 std::optional<Diagnostic> ScriptContext::Impl::observeSpannerChangeStream(

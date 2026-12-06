@@ -2825,6 +2825,8 @@ class Printer {
     if (index >= q.tables.size())
       fail("invalid table reference", DiagnosticCode::InvalidQueryShape);
     const auto &t = q.tables[index];
+    if (t.spannerChangeRead)
+      fail("Spanner change streams require their native streaming request");
     if (t.mysqlDual) {
       if (!mysql() || dialect != program.sourceDialect) fail("DUAL requires MySQL event schedule semantics");
       put("DUAL");

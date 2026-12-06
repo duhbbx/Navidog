@@ -107,6 +107,9 @@ void validateYdbTable(Compilation &, const ModelStatement &, const TableDefiniti
 void validateYdbNumericLiterals(Compilation &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateSpannerViewQuery(Compilation &, ModelStatement &);
+void validateSpannerChangeReads(Compilation &);
+SqlType spannerChangeReadArgumentType(Dialect, SpannerReadArgument);
+TableDefinition spannerChangeReadShape(const ModelTable &, Dialect);
 void validateSpannerGoogleTable(Compilation &, const ModelDdl &, const DdlSyntax &);
 std::optional<TableDefinition> findSpannerGoogleRelation(const CatalogSnapshot &,
     const NameResolutionContext &, const std::vector<std::string> &, const std::function<void()> &check);
@@ -390,6 +393,7 @@ struct NameCompletionProbe {
   std::vector<std::string> ctes = {};
   std::optional<CallArgumentSite> callArgument = {};
   std::optional<RoutineIdentityCompletionSite> routineIdentity = {};
+  bool spannerChangeReadFunction = false;
   std::optional<PostgresTriggerWhenSite> postgresTriggerWhen = {};
   struct DerbyTriggerSite {
     std::vector<std::string> target, rows, tables;
@@ -446,6 +450,8 @@ protected:
   void seek(std::size_t byteOffset);
   TriggerSyntax mySqlTriggerHeader(bool drop);
   std::optional<Statement> spannerChangeStreamStatement();
+  bool spannerChangeReadAhead() const;
+  TableSource spannerChangeReadSource();
   const Token &previous() const;
   bool at(std::string_view spelling, std::size_t ahead = 0) const;
   std::size_t keywordPhraseLength(std::string_view words) const;

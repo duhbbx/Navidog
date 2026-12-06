@@ -1,0 +1,90 @@
+case exact-record valid <<SQL
+SELECT ChangeRecord FROM READ_tracking(@start, @end, @token, @beat, NULL);
+SQL
+case case-insensitive-record valid <<SQL
+SELECT changerecord FROM read_TRACKING(start_timestamp => @start, heartbeat_milliseconds => 100);
+SQL
+case star-record valid <<SQL
+SELECT ALL * FROM READ_tracking(@start, NULL, NULL, 100);
+SQL
+case named-arguments-may-be-reordered valid <<SQL
+SELECT ChangeRecord FROM READ_tracking(heartbeat_milliseconds => 100, start_timestamp => @start);
+SQL
+case mixed-positional-and-named valid <<SQL
+SELECT ChangeRecord FROM READ_tracking(@start, partition_token => NULL, heartbeat_milliseconds => 300000);
+SQL
+case quoted-reader-and-explicit-timestamp valid <<SQL
+SELECT `ChangeRecord` FROM `READ_Tracking`(TIMESTAMP '2026-01-01T00:00:00Z', NULL, NULL, 100);
+SQL
+case typed-null-options valid <<SQL
+SELECT * FROM READ_tracking(@start, NULL, CAST(NULL AS STRING), 100, CAST(NULL AS ARRAY<STRING>));
+SQL
+case hexadecimal-heartbeat valid <<SQL
+SELECT * FROM READ_tracking(@start, NULL, NULL, 0x64);
+SQL
+case timezone-normalized-range valid <<SQL
+SELECT * FROM READ_tracking('2026-01-01T01:00:00+02:00', '2026-01-01T00:00:00Z', NULL, 500);
+SQL
+case case-insensitive-stream-in-script script-valid <<SQL
+CREATE CHANGE STREAM Tracking FOR ALL;
+SELECT * FROM READ_TRACKING(@start, NULL, NULL, 100);
+SQL
+case dropped-reader-is-diagnosed script-error UnknownRoutine <<SQL
+CREATE CHANGE STREAM tracking FOR ALL;
+DROP CHANGE STREAM tracking;
+SELECT * FROM READ_tracking(@start, NULL, NULL, 100);
+SQL
+case unknown-result-name semantic-error UnknownColumn <<SQL
+SELECT read_tracking FROM READ_tracking(@start, NULL, NULL, 100);
+SQL
+case result-alias-is-unavailable semantic-error InvalidQueryShape <<SQL
+SELECT ChangeRecord AS record FROM READ_tracking(@start, NULL, NULL, 100);
+SQL
+case range-is-reversed semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking('2026-01-01T04:00:00+01:00', '2026-01-01T02:00:00Z', NULL, 100);
+SQL
+case heartbeat-must-be-int64 semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking(@start, NULL, NULL, '100');
+SQL
+case heartbeat-is-too-low semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking(@start, NULL, NULL, 99);
+SQL
+case heartbeat-is-too-high semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking(@start, NULL, NULL, 300001);
+SQL
+case null-heartbeat-invalid semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking(@start, NULL, NULL, NULL);
+SQL
+case start-is-required semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking(heartbeat_milliseconds => 100);
+SQL
+case heartbeat-is-required semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking(@start, NULL, NULL);
+SQL
+case token-must-be-string semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking(@start, NULL, 42, 100);
+SQL
+case current-timestamp-is-not-a-literal semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking(CURRENT_TIMESTAMP(), NULL, NULL, 100);
+SQL
+case options-must-be-null semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking(@start, NULL, NULL, 100, ARRAY<STRING>[]);
+SQL
+case cannot-filter-stream-rows semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking(@start, NULL, NULL, 100) WHERE TRUE;
+SQL
+case cannot-join-stream-rows semantic-error InvalidQueryShape <<SQL
+SELECT * FROM READ_tracking(@start, NULL, NULL, 100) CROSS JOIN other_table;
+SQL
+case cannot-wrap-stream-query semantic-error InvalidQueryShape <<SQL
+WITH t AS (SELECT * FROM READ_tracking(@start, NULL, NULL, 100)) SELECT * FROM t;
+SQL
+case unknown-formal-name syntax-error ExpectedToken <<SQL
+SELECT * FROM READ_tracking(@start, interval_ms => 100);
+SQL
+case cannot-mix-after-named syntax-error <<SQL
+SELECT * FROM READ_tracking(start_timestamp => @start, NULL, NULL, 100);
+SQL
+case duplicate-formal-name syntax-error <<SQL
+SELECT * FROM READ_tracking(@start, start_timestamp => @another, heartbeat_milliseconds => 100);
+SQL
