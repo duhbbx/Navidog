@@ -312,7 +312,7 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         }
         return identifier;
     }
-    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return navidog::usesPostgresCompatibleSql(kind)?value.toLower():(kind==K::SunDb || kind==K::Oscar || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
+    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return navidog::usesPostgresCompatibleSql(kind)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
     out.begin=tokens[index].begin;out.name=name(index);out.end=tokens[index].end;if(index+2<tokens.size() && word(index+1)=="."){out.schema=out.name;out.name=name(index+2);out.end=tokens[index+2].end;if(index+3<tokens.size() && word(index+3)=="."){if(!isTrinoFamily(kind) && kind!=K::BigQuery && kind!=K::DuckDb && kind!=K::Snowflake && kind!=K::DatabricksSql && !usesSparkObjectDialect(kind))fail("请使用当前数据库中的 Schema / 对象名称");if(index+4>=tokens.size())fail("对象名称不完整");out.database=out.schema;out.schema=out.name;out.name=name(index+4);out.end=tokens[index+4].end;if(index+5<tokens.size() && word(index+5)==".")fail("对象名称层级过多");}}
     if (kind==K::BigQuery && out.schema.isEmpty() && out.name.contains('.')) {
         const auto parts=out.name.split('.');
@@ -558,7 +558,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
             "\nENGINE = MergeTree ORDER BY id\nAS\nSELECT 1 AS id;";
     if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerTemplate(p,n);
     if(n.kind=="trigger"){auto table=n;table.object=n.key.isEmpty()?QString("table_name"):n.key;return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+qualified(p,table)+"\nFOR EACH ROW\nBEGIN\n    -- 在这里编写触发器逻辑，可使用 NEW.字段名 / OLD.字段名\n    SET @navidog_trigger_seen = 1;\nEND";}if(isSourceRelation(n.kind))return QString(n.kind=="view"?"CREATE VIEW ":"CREATE MATERIALIZED VIEW ")+
-        name+" AS\nSELECT 1 AS id"+(p.driver==K::SunDb || p.driver==K::Oscar || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver)?" FROM dual;":p.driver==K::Db2?" FROM SYSIBM.SYSDUMMY1;":p.driver==K::Firebird?" FROM RDB$DATABASE;":";");
+        name+" AS\nSELECT 1 AS id"+(p.driver==K::SunDb || p.driver==K::Oscar || p.driver==K::XuguDb || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver)?" FROM dual;":p.driver==K::Db2?" FROM SYSIBM.SYSDUMMY1;":p.driver==K::Firebird?" FROM RDB$DATABASE;":";");
     if (p.driver==K::Impala && n.kind=="function") {
         if (n.tableProperties.value("impalaAggregate").toBool())
             return "CREATE AGGREGATE FUNCTION "+name+"(BIGINT) RETURNS BIGINT\n"
@@ -811,6 +811,47 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         return readInformixSource(db,node,cancel);
     if (original.driver==K::Oscar && isSourceRelation(node.kind)) return readOscarView(db,original,node,cancel);
     if (original.driver==K::SunDb && node.kind=="view") return readSunDbView(db,original,node,cancel);
+    if (original.driver==K::XuguDb && node.kind=="view") {
+        if (node.schema.isEmpty() || node.object.isEmpty()) fail("请选择具有明确模式的虚谷视图。");
+        const auto native=db.executeBound(
+            "SELECT v.VIEW_ID,v.DEFINE,v.OPTION,CASE WHEN v.VALID THEN 1 ELSE 0 END,"
+            "CASE WHEN v.IS_SYS THEN 1 ELSE 0 END,v.COMMENTS,v.CREATE_TIME "
+            "FROM ALL_VIEWS v JOIN ALL_SCHEMAS s ON s.DB_ID=v.DB_ID AND s.SCHEMA_ID=v.SCHEMA_ID "
+            "WHERE v.DB_ID=CURRENT_DB_ID AND s.SCHEMA_NAME=? AND v.VIEW_NAME=?",
+            {node.schema,node.object},{2,4*1024*1024,2*1024*1024},cancel);
+        if (native.cancelled || cancel->load()) fail("操作已停止。");
+        if (!native.error.isEmpty()) fail(native.error);
+        if (native.truncated || native.cellTruncated || native.rows.size()!=1 ||
+            native.rows.front().size()!=7) fail("未能唯一读取虚谷视图。");
+        const auto& row=native.rows.front();
+        const auto id=row[0].toString();
+        if (id.isEmpty() || (!node.key.isEmpty() && node.key!=id)) fail("视图身份已变化，请刷新目录。");
+        auto source=row[1].toString().trimmed();
+        if (source.isEmpty()) fail("服务器没有返回可读取的视图定义。");
+        SourceDefinition definition;
+        definition.node=node;
+        definition.node.key=id;
+        definition.exists=true;
+        definition.creationContext["xuguViewCreated"]=row[6].toString();
+        definition.creationContext["xuguViewValid"]=row[3].toBool();
+        if (row[4].toBool()) {
+            definition.creationContext["readOnlyDefinition"]=true;
+            definition.creationContext["readOnlyReason"]="虚谷系统视图仅供查看。";
+        }
+        if (!source.startsWith("CREATE ",Qt::CaseInsensitive)) {
+            const auto columns=readJdbcTable(db,node,cancel,false,true);
+            QStringList names;
+            for (const auto& column:columns.columns) names<<quoteIdentifier(column.name,original.driver);
+            while (source.endsWith(';')) source.chop(1);
+            source="CREATE VIEW "+viewQualifiedName(original,node)+" ("+names.join(", ")+") AS\n"+source;
+            if (row[2].toInt()==1) source+=" WITH READ ONLY";
+            if (row[2].toInt()==2) source+=" WITH CHECK OPTION";
+            if (!row[5].isNull()) source+=" COMMENT "+literal(row[5].toString(),original.driver);
+            source+=";";
+        }
+        definition.sql=source;
+        return definition;
+    }
     if (original.driver==K::KwDb) return readKwDbSource(db,original,node,cancel);
     if (original.driver==K::QuestDb && isSourceRelation(node.kind)) return readQuestDbSource(db,node,cancel);
     if (original.driver==K::Tdengine) return readTdengineSource(db,node,cancel);
@@ -1414,9 +1455,14 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 fail("请选择 SUNDB 用户 Schema 中的视图。");
             connection.advanced.initialSql.clear();
         }
+        if (p.driver==K::XuguDb && node.kind=="view") {
+            if (node.schema.isEmpty() || before.creationContext["readOnlyDefinition"].toBool())
+                fail("请选择虚谷用户视图。");
+            connection.advanced.initialSql.clear();
+        }
         if (p.driver==K::Exasol) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
-        if (p.driver==K::SunDb || p.driver==K::Oscar) applyQuerySchema(*db,p,node.schema,cancel);
+        if (p.driver==K::SunDb || p.driver==K::Oscar || p.driver==K::XuguDb) applyQuerySchema(*db,p,node.schema,cancel);
         if (p.driver==K::Oscar && node.kind=="materializedView" && !oscarMaterializedCatalogAvailable(*db,cancel))
             fail("当前神通版本或账号未提供物化视图目录。");
         if (p.driver==K::Phoenix) {
@@ -1549,6 +1595,11 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             const auto live=readSunDbView(*db,p,before.node,cancel);
             if (live.sql!=before.sql || live.creationContext!=before.creationContext)
                 fail("SUNDB 视图已变化，请刷新后重新编辑。");
+        }
+        if (p.driver==K::XuguDb && node.kind=="view" && before.exists) {
+            const auto live=readSourceDefinition(*db,p,before.node,cancel);
+            if (live.sql!=before.sql || live.creationContext!=before.creationContext)
+                fail("虚谷视图已变化，请刷新后重试。");
         }
         ddlAttempted=true;
         if(remove || (before.exists && (replaceTdSqlView || replaceExternalFunction || p.driver==K::SQLite || (mysql(p.driver) && !replaceGreatSql && (isRoutineObject(node.kind) || node.kind=="trigger"))))){checked(*db,sourceDropSql(original,before.node),cancel);dropped=true;}

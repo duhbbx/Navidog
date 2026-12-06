@@ -6,7 +6,7 @@
 
 namespace navidog {
 constexpr bool usesVerifiedJdbcBaseTables(DatabaseKind kind) {
-    return kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar;
+    return kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb;
 }
 QString verifiedJdbcTableIdentity(Database&, DatabaseKind, const CatalogNode&, const Cancellation&);
 bool jdbcEditableScalarColumn(const TableColumn&);

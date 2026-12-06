@@ -626,7 +626,7 @@ bool supportsSequenceRename(K k) {
            k == K::Vertica || k == K::Dameng || f == Family::Snowflake;
 }
 bool supportsSequenceCascade(K k) {
-    return family(k) == Family::Postgres || k == K::DuckDb || k == K::HsqlDb || k == K::SQLServer || k==K::Oscar;
+    return family(k) == Family::Postgres || k == K::DuckDb || k == K::HsqlDb || k == K::SQLServer || k==K::Oscar || k==K::XuguDb;
 }
 bool sequenceFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
     if (!supportsSequences(p))

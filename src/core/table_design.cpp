@@ -1111,14 +1111,15 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                 fail("请通过 SQL 修改已有字段的生成表达式或排序规则");
             if(old.autoIncrement!=now->autoIncrement || old.generation!=now->generation)
                 fail("请通过 SQL 修改生成字段");
-            if (old.type!=now->type && k==K::Oscar)
+            if (old.type!=now->type && (k==K::Oscar || k==K::XuguDb))
                 statements<<"ALTER TABLE "+table+" MODIFY "+column+" "+now->type;
             else if(old.type!=now->type)
                 statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+
                     (usesPostgresCompatibleSql(k) ? " TYPE " : " SET DATA TYPE ")+now->type;
             if(old.defaultExpression!=now->defaultExpression)
                 statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+
-                    (now->defaultExpression.isEmpty() ? " DROP DEFAULT" : " SET DEFAULT "+now->defaultExpression);
+                    (now->defaultExpression.isEmpty() ? " DROP DEFAULT" :
+                        (k==K::XuguDb ? " DEFAULT " : " SET DEFAULT ")+now->defaultExpression);
             if(old.nullable!=now->nullable)
                 statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->nullable ? " DROP NOT NULL" : " SET NOT NULL");
         } else if(usesOracleSql(k) || usesSchemaOnlyJdbc(k)) {
@@ -1255,6 +1256,10 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         }
         if(!combined.isEmpty())remaining.insert(qMax(0,anchor),prefix+combined.join(",\n    "));return remaining;
     }
+    // XuguDB DDL commits separately from JDBC DML. Reject multi-statement
+    // saves so one failure cannot leave the table half migrated.
+    if (k==K::XuguDb && statements.size()>1)
+        fail("虚谷的表结构保存每次提交一条 DDL，请分次保存这些修改。");
     return statements;
 }
 TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefinition& original,
@@ -1264,7 +1269,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
     TableDesignResult result;result.definition=before;bool transaction=false,commitAttempted=false;std::unique_ptr<Database> db;
     QString gbaseRecoverKey;
     bool gbaseKeyDropped=false;
-    const bool driverTransaction = usesVerifiedJdbcBaseTables(p.driver) || usesInformixObjectCatalog(p.driver) || p.driver==K::Firebird || p.driver==K::Db2 ||
+    const bool driverTransaction = (usesVerifiedJdbcBaseTables(p.driver) && p.driver!=K::XuguDb) || usesInformixObjectCatalog(p.driver) || p.driver==K::Firebird || p.driver==K::Db2 ||
                                    usesPostgresTableDesignJdbc(p.driver) || hasGaussDatabaseNode(p.driver);
     auto transact = [&](TransactionAction action, const Cancellation& token) {
         if (hasGaussDatabaseNode(p.driver)) {
@@ -1418,7 +1423,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (supported.rows.value(0).value(0).toString()!="on")
                 fail("替换现有主键需要启用 YugabyteDB 的原生表重写。可单独添加或删除显式主键。");
         }
-        if (usesSchemaOnlyJdbc(p.driver) || p.driver == K::DuckDb)
+        if (usesSchemaOnlyJdbc(p.driver) || p.driver == K::DuckDb || p.driver==K::XuguDb)
             applyQuerySchema(*db, p, after.node.schema, cancel);
         if (usesInformixObjectCatalog(p.driver)) {
             if (!informixLoggedDatabase(*db,before.node.database,cancel))
@@ -1446,8 +1451,9 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (usesVerifiedJdbcBaseTables(p.driver) && before.exists) {
             if (before.node.key.isEmpty() || isSystemCatalogNode(p.driver,before.node))
                 fail("请选择身份已确认的用户表。");
-            checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE"+
-                (p.driver==K::Oscar ? QString{} : QString(" NOWAIT")),cancel);
+            if (p.driver!=K::XuguDb)
+                checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE"+
+                    (p.driver==K::Oscar ? QString{} : QString(" NOWAIT")),cancel);
         }
         if (p.driver==K::Db2) {
             checked(*db,"SET CURRENT LOCK TIMEOUT 5",cancel);

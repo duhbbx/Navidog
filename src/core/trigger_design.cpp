@@ -1,5 +1,6 @@
 #include "postgres_catalog_names.hpp"
 #include "navidog/routine_design.hpp"
+#include "navidog/query_context.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/iris_sources.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
@@ -195,6 +196,13 @@ QStringList statements(const QString &text, K k) {
         if(word(last).compare("END",Qt::CaseInsensitive)!=0 || sql::splitStatements(bytes.toStdString(),sql::Dialect::Oracle).size()!=1)fail("一次仅保存一个 HANA 触发器定义");
         return {source};
     }
+    if (k==K::XuguDb) {
+        const auto source=cleanOracle(text);
+        const auto bytes=source.toUtf8();
+        if (sql::splitStatements(bytes.toStdString(),sql::Dialect::Oracle).size()!=1)
+            fail("一次仅保存一个虚谷触发器定义。");
+        return {source};
+    }
     if (usesOracleTriggers(k))
         return {cleanOracle(text)};
     if (usesPostgresTriggers(k) || k==K::Firebird) {
@@ -272,8 +280,20 @@ void restoreState(Database &db, const ConnectionProfile &p, const SourceDefiniti
         }
     }
 }
+QString xuguTriggerScope(const QString& scope) {
+    return " FROM ALL_TRIGGERS t JOIN ALL_SCHEMAS s ON s.DB_ID=t.DB_ID AND s.SCHEMA_ID=t.SCHEMA_ID "
+           "JOIN ALL_OBJECTS o ON o.DB_ID=t.DB_ID AND o.OBJ_ID=t.OBJ_ID AND o.OBJ_TYPE IN(5,9) "
+           "JOIN ALL_SCHEMAS b ON b.DB_ID=o.DB_ID AND b.SCHEMA_ID=o.SCHEMA_ID "
+           "WHERE t.DB_ID=CURRENT_DB_ID AND t.IS_SYS=FALSE AND o.DROPED=FALSE AND s.SCHEMA_NAME="+lit(scope,K::XuguDb);
+}
 QString oracleErrors(Database &db, const ConnectionProfile &p, const CatalogNode &n,
                      const Cancellation &c) {
+    if (p.driver==K::XuguDb) {
+        const auto result=run(db,"SELECT CASE WHEN t.VALID THEN 1 ELSE 0 END"+xuguTriggerScope(n.schema)+
+            " AND t.TRIG_NAME="+lit(n.object,p.driver),c,2);
+        return result.rows.size()==1 && result.rows[0].value(0).toBool()
+            ? QString{} : QString("服务器报告虚谷触发器处于无效状态。");
+    }
     if(p.driver==K::Dameng || p.driver==K::Oscar) {
         const auto r=run(db,"SELECT status FROM all_objects WHERE owner="+lit(n.schema,p.driver)+" AND object_name="+lit(n.object,p.driver)+" AND object_type='TRIGGER'",c,2);
         return r.rows.size()==1 && r.rows[0][0].toString()=="VALID"?QString{}:QString("服务器报告触发器处于无效状态");
@@ -294,7 +314,7 @@ bool usesPostgresTriggers(K k) {
     return usesPostgresCompatibleSql(k) || routineSqlKind(k)==K::PostgreSQL;
 }
 bool usesOracleTriggers(K k) {
-    return usesOracleSql(k) || k == K::Dameng || k==K::YashanDb || k==K::Oscar;
+    return k==K::XuguDb || usesOracleSql(k) || k == K::Dameng || k==K::YashanDb || k==K::Oscar;
 }
 bool supportsCrossDatabaseTriggers(K k) {
     return k == K::SapHana || k == K::Iris || k == K::SQLite || k == K::SQLServer || k == K::Db2 || (k == K::H2 || k == K::H2Legacy) || k==K::Firebird ||
@@ -305,6 +325,7 @@ bool supportsTriggerState(K k) {
            k == K::SQLServer || k==K::Firebird || k==K::GreatSql || k==K::GoldenDb || k==K::Teradata;
 }
 QString triggerDesignHint(K k) {
+    if(k==K::XuguDb)return "虚谷 DML 触发器默认按语句执行。可用 FOR EACH ROW 逐行触发，并在代码中引用 NEW 和 OLD。";
     if(k==K::GreatSql)return "GreatSQL 新版可原位替换启用中的触发器，保留创建会话设置和执行顺序。已禁用的定义可查看，状态使用原生 ALTER TRIGGER 管理。";
     if(k==K::SapHana)return "SAP HANA SQLScript 触发器从 SYS.TRIGGERS 读取完整定义。保存使用 CREATE OR REPLACE，保留启用状态；失败时尝试恢复。启用和禁用只作用于当前表上的指定触发器。";
     if(k==K::YugabyteDb)return "YugabyteDB 默认自动提交 DDL。触发器编辑使用删除重建，失败时尝试恢复原定义和激活状态；新建失败会清理本次创建的辅助函数。删除触发器保留函数。";
@@ -430,6 +451,27 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
     const auto scope = schema(p, folder);
     const auto table = folder.object;
     QString sql;
+    if (k==K::XuguDb) {
+        const auto native=run(db,QString("SELECT t.TRIG_NAME,o.OBJ_NAME,s.SCHEMA_NAME,CASE WHEN t.ENABLE THEN 1 ELSE 0 END,")
+            +"CASE WHEN t.VALID THEN 1 ELSE 0 END,t.TRIG_ID,b.SCHEMA_NAME"+
+            xuguTriggerScope(scope)+(table.isEmpty()?QString{}:" AND o.OBJ_NAME="+lit(table,k)+
+                " AND b.SCHEMA_NAME="+lit(scope,k))+" ORDER BY o.OBJ_NAME,t.TRIG_NAME",c,10000);
+        CatalogResult out;
+        for (const auto& row:native.rows) {
+            auto node=folder;
+            node.kind="trigger";
+            node.name=node.object=row.value(0).toString();
+            node.key=row.value(1).toString();
+            node.schema=row.value(2).toString();
+            node.detail=node.key+(row.value(3).toBool() ?
+                (row.value(4).toBool()?" · 已启用":" · 无效"):" · 已禁用");
+            node.tableProperties["xuguTriggerId"]=row.value(5).toString();
+            node.tableProperties["xuguTriggerTableSchema"]=row.value(6).toString();
+            node.expandable=false;
+            out.nodes<<std::move(node);
+        }
+        return out;
+    }
     if(k==K::CockroachDb) {
         CatalogResult out;QStringList tables;
         if(!table.isEmpty())tables<<table;
@@ -528,6 +570,29 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
         d.sql=row[0].toString();d.node.key=row[2].toString();d.node.tableProperties["triggerOid"]=row[3].toString();
         d.creationContext={{"tableSchema",row[1].toString()},{"table",row[2].toString()},{"oid",row[3].toString()},{"valid",row[4].toString()},{"enabled",row[5].toString().compare("TRUE",Qt::CaseInsensitive)==0}};
         d.exists=true;return d;
+    }
+    if (k==K::XuguDb) {
+        const auto native=run(db,QString("SELECT t.DEFINE,t.TRIG_ID,o.OBJ_NAME,b.SCHEMA_NAME,CASE WHEN t.ENABLE THEN 1 ELSE 0 END,")
+            +"CASE WHEN t.VALID THEN 1 ELSE 0 END,t.CREATE_TIME"+
+            xuguTriggerScope(scope)+" AND t.TRIG_NAME="+lit(input.object,k),c,2);
+        if (native.rows.size()!=1 || native.rows.front().size()!=7) fail("未能唯一读取虚谷触发器。");
+        const auto& row=native.rows.front();
+        const auto id=row[1].toString();
+        const auto expected=input.tableProperties.value("xuguTriggerId").toString();
+        if (id.isEmpty() || (!expected.isEmpty() && expected!=id)) fail("触发器身份已变化，请刷新目录。");
+        d.sql=row[0].toString().trimmed();
+        if (d.sql.startsWith("TRIGGER ",Qt::CaseInsensitive)) d.sql.prepend("CREATE ");
+        if (d.sql.isEmpty()) fail("服务器未返回完整触发器定义。");
+        const auto parsed=header(d.sql,k);
+        if (parsed.name.name!=input.object || parsed.table.name!=row[2].toString() ||
+            (!parsed.table.scope.isEmpty() && parsed.table.scope!=row[3].toString()))
+            fail("目录中触发器定义与对象身份不一致。");
+        d.node.key=row[2].toString();
+        d.node.tableProperties["xuguTriggerId"]=id;
+        d.creationContext={{"tableSchema",row[3].toString()},{"table",d.node.key},{"id",id},
+            {"enabled",row[4].toBool()},{"valid",row[5].toBool()},{"created",row[6].toString()}};
+        d.exists=true;
+        return d;
     }
     if(k==K::Oscar){
         const auto r=run(db,"SELECT DESCRIPTION,TRIGGER_BODY,TABLE_OWNER,TABLE_NAME,STATUS,TRIGGER_TYPE,TRIGGERING_EVENT,REFERENCING_NAMES,WHEN_CLAUSE FROM ALL_TRIGGERS WHERE OWNER="+lit(scope,k)+" AND TRIGGER_NAME="+lit(input.object,k),c,2);
@@ -818,6 +883,14 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             if (!h.table.scope.isEmpty() && h.table.scope != n.schema &&
                 (usesPostgresTriggers(k) || k == K::SQLite || (k == K::H2 || k == K::H2Legacy)))
                 fail("触发器目标表必须位于当前 Schema");
+            if (k==K::XuguDb) {
+                if (n.schema.isEmpty() || isSystemCatalogNode(k,n) ||
+                    (!h.table.scope.isEmpty() && h.table.scope!=before.creationContext["tableSchema"].toString(n.schema)) ||
+                    (before.exists && h.table.name!=before.node.key))
+                    fail("请选择原模式中的虚谷触发器及所属表。");
+                if (QRegularExpression(R"(\bTRIGGER\s+IF\s+NOT\s+EXISTS\b)",QRegularExpression::CaseInsensitiveOption).match(sql.back()).hasMatch())
+                    fail("保存触发器时请移除 IF NOT EXISTS。");
+            }
             if (h.table.scope.isEmpty() && k != K::SQLite) {
                 auto bytes = sql.back().toUtf8();
                 const auto owner = before.exists
@@ -869,11 +942,15 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             if(k==K::SapHana && sql.back().trimmed().endsWith(';')){sql.back()=sql.back().trimmed();sql.back().chop(1);}
         }
         auto connection = p;
-        if (k==K::IvorySql || hasGaussDatabaseNode(k)) {
+        if (k==K::IvorySql || k==K::XuguDb || hasGaussDatabaseNode(k)) {
             if (!n.database.isEmpty()) connection.database=n.database;
             connection.advanced.initialSql.clear();
         }
         db = connectDatabase(connection);
+        if (k==K::XuguDb) {
+            if (n.schema.isEmpty() || isSystemCatalogNode(k,n)) fail("请选择虚谷用户触发器。");
+            applyQuerySchema(*db,p,n.schema,c);
+        }
         if (hasGaussDatabaseNode(k)) {
             if (isSystemCatalogNode(k,n)) fail("系统触发器仅供查看。");
             n.database=requirePostgresJdbcDatabase(*db,n.database,c);
@@ -940,6 +1017,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                     fail("触发器编译失败：\n" + errors);
             }
             restoreState(*db, p, before, n, c);
+            if (k==K::XuguDb) n.tableProperties.remove("xuguTriggerId");
             if(k==K::SapHana){n.tableProperties.remove("triggerOid");const auto checked=readTriggerDefinition(*db,p,n,c);if(checked.creationContext.value("valid").toString().compare("TRUE",Qt::CaseInsensitive)!=0)fail("服务器报告触发器处于无效状态");}
         }
         if (tx) {

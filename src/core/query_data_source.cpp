@@ -291,6 +291,12 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
             "JOIN SYS_NAMESPACE n ON n.oid=c.relnamespace WHERE c.relname=? AND c.relkind='r' "
             "AND n.nspname=")+(qualified ? "?" : "CURRENT_SCHEMA()"),
             bindings,limits,cancel);
+    } else if (kind==K::XuguDb) {
+        result=database.executeBound(QString("SELECT s.SCHEMA_NAME,t.TABLE_NAME FROM ALL_TABLES t "
+            "JOIN ALL_SCHEMAS s ON s.DB_ID=t.DB_ID AND s.SCHEMA_ID=t.SCHEMA_ID "
+            "WHERE t.DB_ID=CURRENT_DB_ID AND t.TABLE_NAME=? AND t.TABLE_TYPE IN(0,1) "
+            "AND t.TEMP_TYPE=0 AND t.IS_SYS=FALSE AND s.SCHEMA_NAME=")+(qualified ? "?" : "CURRENT_SCHEMA()"),
+            bindings,limits,cancel);
     } else if (kind == K::SunDb) {
         result=database.executeBound(QString("SELECT TABLE_SCHEMA,TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
             "WHERE TABLE_NAME=? AND TABLE_TYPE='BASE TABLE' AND TABLE_SCHEMA=")+

@@ -2117,7 +2117,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         } else if (k == K::Firebird) {
             const auto offset = out.keyset ? 0 : request.offset;
             sql += QString(" ROWS %1 TO %2").arg(offset + 1).arg(offset + request.pageSize + 1);
-        } else if (k == K::Tdengine) {
+        } else if (k == K::Tdengine || k==K::XuguDb) {
             sql += QString(" LIMIT %1 OFFSET %2").arg(request.pageSize+1).arg(request.offset);
         } else if (k == K::QuestDb) {
             sql += QString(" LIMIT %1,%2").arg(request.offset).arg(request.offset + request.pageSize + 1);
@@ -2470,7 +2470,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (usesInformixObjectCatalog(p.driver))
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
             if (usesVerifiedJdbcBaseTables(p.driver))
-                check(*db,"LOCK TABLE "+table+(p.driver==K::Oscar ? " IN EXCLUSIVE MODE" : " IN ROW EXCLUSIVE MODE NOWAIT"),{},cancel);
+                check(*db,"LOCK TABLE "+table+(p.driver==K::Oscar ? " IN EXCLUSIVE MODE" : p.driver==K::XuguDb ? " IN EXCLUSIVE MODE NOWAIT" : " IN ROW EXCLUSIVE MODE NOWAIT"),{},cancel);
             if (p.driver==K::Db2 && !queryEditIdentity.isEmpty())
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
             if (hasGaussDatabaseNode(p.driver)) {

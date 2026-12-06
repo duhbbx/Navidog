@@ -611,6 +611,10 @@ QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset,
             (ordering.isEmpty() ? QString("RID_BIT(NDG_SOURCE)") : ordering.join(", ")) +
             " OFFSET " + QString::number(offset) + " ROWS FETCH NEXT 250 ROWS ONLY";
     if(typedTableData(p.driver))return sql+" ORDER BY ROWID OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
+    if (p.driver==K::XuguDb) {
+        sql+=" ORDER BY "+(ordering.isEmpty()?QString("ROWID"):ordering.join(", "));
+        return sql+QString(" LIMIT 250 OFFSET %1").arg(offset);
+    }
     if (usesVerifiedJdbcBaseTables(p.driver)) {
         sql+=" ORDER BY "+(ordering.isEmpty()?QString("ROWID"):ordering.join(", "));
         return sql+QString(" OFFSET %1 ROWS FETCH NEXT 250 ROWS ONLY").arg(offset);

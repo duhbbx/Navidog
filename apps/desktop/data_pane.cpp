@@ -774,7 +774,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = navidog::hasAnalyticalJdbcWorkbench(driver_) || navidog::hasOlapWorkbench(driver_) || driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::SunDb || driver_==navidog::DatabaseKind::Oscar ||
+    const bool toolsInResult = navidog::hasAnalyticalJdbcWorkbench(driver_) || navidog::hasOlapWorkbench(driver_) || driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::SunDb || driver_==navidog::DatabaseKind::Oscar || driver_==navidog::DatabaseKind::XuguDb ||
         driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::Db2 || driver_==navidog::DatabaseKind::Access || driver_==navidog::DatabaseKind::ManticoreSearch ||
         driver_==navidog::DatabaseKind::ClickHouse || driver_==navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend ||
         navidog::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||

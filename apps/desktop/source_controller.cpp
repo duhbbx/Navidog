@@ -958,7 +958,7 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
         return;
     }
     if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SunDb ||
-        pane->profile.driver==navidog::DatabaseKind::Oscar ||
+        pane->profile.driver==navidog::DatabaseKind::Oscar || pane->profile.driver==navidog::DatabaseKind::XuguDb ||
         pane->profile.driver==navidog::DatabaseKind::Db2 ||
         (pane->profile.driver==navidog::DatabaseKind::Teradata && node.kind=="procedure") ||
         pane->profile.driver==navidog::DatabaseKind::SQLServer ||

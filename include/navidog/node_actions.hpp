@@ -348,7 +348,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             A::ImportTable,A::ExportTable,A::Refresh,A::CopyName};
         if (kind=="column") return {A::ObjectProperties,A::CopyName};
     }
-    if (driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar) {
+    if (driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb) {
         if (kind=="schema") return {A::NewQuery,A::ServerAccounts,A::Refresh,A::CopyName};
         if (kind=="table") {
             QVector<A> actions{A::Preview,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
@@ -359,6 +359,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="view") {
             QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
             actions << A::EditSource << A::DropSource;
+            if (driver==DatabaseKind::XuguDb) actions << A::CompileObject;
             return actions;
         }
         if (kind=="column") return {A::ObjectProperties,A::CopyName};
@@ -706,7 +707,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 }
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
-    if ((driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar) && isSystemCatalogNode(driver,n)) {
+    if ((driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb) && isSystemCatalogNode(driver,n)) {
         auto actions=nodeActions(n.kind,opened,driver);
         for (const auto action:{NodeAction::AlterTable,NodeAction::DeleteRows,NodeAction::ImportTable,
                 NodeAction::NewSource,NodeAction::EditSource,NodeAction::DropSource,NodeAction::CompileObject,

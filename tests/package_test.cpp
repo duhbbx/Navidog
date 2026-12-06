@@ -1442,7 +1442,8 @@ class PackageTest : public QObject {
         QVERIFY(spans[0].compound && spans[1].compound);
         QVERIFY(
             sql::isPackageDefinition(head.toStdString(), sql::Dialect::Oracle));
-        QCOMPARE(packageCompileSql(p, node("packageBody")),
+        QVERIFY(packageCompileSql(p, node("packageBody")).contains("重新应用现有包体"));
+        QCOMPARE(packageCompileSql(p, node()),
                  QString("ALTER PACKAGE \"APP\".\"API\" RECOMPILE"));
         QVERIFY(!supportsObjectBatchDrop(p.driver, "packageBody"));
         QVERIFY_EXCEPTION_THROWN(packageDropSql(p, node("packageBody")),

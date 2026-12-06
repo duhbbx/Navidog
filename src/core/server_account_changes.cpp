@@ -407,6 +407,15 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (p.driver == DatabaseKind::YashanDb && (protectedSchema(p.driver, change.principal.name) ||
         (change.action != A::Create && change.principal.kind == P::User && change.principal.name == p.user)))
         fail("内置账号和当前连接用户不能通过此工作台修改。");
+    if (engine==E::XuguDb) {
+        const auto name=change.principal.name.toUpper();
+        if (QStringList{"SYSDBA","SYSTEM","DBA","PUBLIC","RESOURCE","CONNECT","GUEST"}.contains(name) ||
+            change.principal.name.compare(p.user,Qt::CaseInsensitive)==0)
+            fail("请选择其他虚谷用户或自定义角色。");
+        if (permissionAction(change.action) && change.scope==S::Membership &&
+            change.object==change.principal.name)
+            fail("角色不能加入自身。");
+    }
     if (engine==E::Oscar) {
         const auto name=change.principal.name.toUpper();
         if (QStringList{"SYSDBA","SYSSECURE","SYSAUDIT","SYSFTSDBA","PUBLIC","DBA","RESOURCE","CONNECT",
@@ -445,6 +454,30 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::XuguDb) {
+        const auto name=principalSql(p.driver,change.principal);
+        const bool role=change.principal.kind==P::Role;
+        switch (change.action) {
+        case A::Create:
+            return role ? "CREATE ROLE "+name :
+                "CREATE USER "+name+" IDENTIFIED BY "+passwordSql(p.driver,change.password,preview);
+        case A::Drop: return role ? "DROP ROLE "+name : "DROP USER "+name+" RESTRICT";
+        case A::Password: return "ALTER USER "+name+" IDENTIFIED BY "+passwordSql(p.driver,change.password,preview);
+        case A::Rename: return "ALTER USER "+name+" RENAME TO "+identifier(change.extra,p.driver);
+        case A::Enable: return "ALTER USER "+name+" ACCOUNT UNLOCK";
+        case A::Disable: return "ALTER USER "+name+" ACCOUNT LOCK";
+        case A::Grant:
+        case A::Revoke: {
+            const auto action=change.action==A::Grant ? "GRANT " : "REVOKE ";
+            const auto recipient=(change.action==A::Grant ? " TO " : " FROM ")+name;
+            if (change.scope==S::Membership)
+                return action+QString("ROLE ")+identifier(change.object,p.driver)+recipient;
+            return action+change.privilege+" ON "+identifier(change.schema,p.driver)+"."+
+                identifier(change.object,p.driver)+recipient;
+        }
+        case A::Deny: fail("虚谷授权不支持 DENY。");
+        }
+    }
     if (engine==E::Oscar) {
         const auto action=change.action;
         const bool role=change.principal.kind==P::Role;
@@ -1015,6 +1048,17 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if (actual!=expected)
             fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
         scoped.database=actual;
+    }
+    if (engine==E::XuguDb && change.action!=A::Create) {
+        const bool role=change.principal.kind==P::Role;
+        const auto directory=role ? "DBA_ROLES" : "DBA_USERS";
+        const auto principal=read(db,"SELECT USER_NAME FROM "+QString(directory)+
+            " WHERE DB_ID=CURRENT_DB_ID AND IS_SYS=FALSE AND USER_NAME<>CURRENT_USER AND USER_NAME="+
+            literal(change.principal.name),cancel);
+        if (principal.rows.size()!=1) fail("所选虚谷用户或角色已变化，请刷新目录。");
+        if (permissionAction(change.action) && change.scope==S::Relation &&
+            !serverAccountObjects(db,p,S::Relation,change.schema,cancel).contains(change.object))
+            fail("所选虚谷对象已变化或为系统对象。");
     }
     if (engine==E::Oscar && change.action!=A::Create) {
         const auto target=change.principal.kind==P::Role

@@ -18,6 +18,27 @@ QString verifiedJdbcTableIdentity(Database& db, DatabaseKind kind, const Catalog
                                   const Cancellation& cancel) {
     if (kind==DatabaseKind::SunDb) return sunDbTableIdentity(db,node,cancel);
     if (kind==DatabaseKind::Oscar) return oscarTableIdentity(db,node,cancel);
+    if (kind==DatabaseKind::XuguDb && node.kind=="table" && !node.schema.isEmpty() &&
+        !node.object.isEmpty() && !isSystemCatalogNode(kind,node)) {
+        const auto result=db.executeBound(
+            "SELECT d.DB_NAME,t.DB_ID,t.SCHEMA_ID,t.TABLE_ID,t.CREATE_TIME FROM ALL_TABLES t "
+            "JOIN ALL_SCHEMAS s ON s.DB_ID=t.DB_ID AND s.SCHEMA_ID=t.SCHEMA_ID "
+            "JOIN ALL_DATABASES d ON d.DB_ID=t.DB_ID "
+            "WHERE t.DB_ID=CURRENT_DB_ID AND s.SCHEMA_NAME=? AND t.TABLE_NAME=? "
+            "AND t.TABLE_TYPE IN(0,1) AND t.TEMP_TYPE=0 AND t.IS_SYS=FALSE",
+            {node.schema,node.object},{2,8192,1024},cancel);
+        if (result.cancelled || cancel->load()) throw std::runtime_error("操作已停止");
+        if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+        if (result.truncated || result.cellTruncated || result.rows.size()!=1) return {};
+        const auto& row=result.rows.front();
+        if (row.size()!=5 || (!node.database.isEmpty() && row[0].toString()!=node.database)) return {};
+        QStringList identity;
+        for (const auto& value:row) {
+            if (value.isNull() || value.toString().isEmpty()) return {};
+            identity << value.toString();
+        }
+        return identity.mid(1).join(':');
+    }
     return {};
 }
 bool jdbcEditableScalarColumn(const TableColumn& column) {
@@ -242,7 +263,25 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             return unavailable;
         }
     };
-    if (parent.kind=="connection" && profile.driver==DatabaseKind::Teradata) {
+    if (profile.driver==DatabaseKind::XuguDb && (parent.kind=="connection" || parent.kind=="database")) {
+        const auto schemas=db.execute(
+            "SELECT s.SCHEMA_NAME,d.DB_NAME FROM ALL_SCHEMAS s JOIN ALL_DATABASES d ON d.DB_ID=s.DB_ID "
+            "WHERE s.DB_ID=CURRENT_DB_ID ORDER BY s.SCHEMA_NAME",{10000,4*1024*1024,4096},cancel);
+        out.error=schemas.error;
+        out.truncated=schemas.truncated || schemas.cellTruncated;
+        out.cancelled=schemas.cancelled || cancel->load();
+        if (!out.error.isEmpty() || out.cancelled) return out;
+        for (const auto& row:schemas.rows) {
+            if (row.value(0).toString().isEmpty() || row.value(1).toString().isEmpty()) continue;
+            if (parent.kind=="database" && !parent.database.isEmpty() && row.value(1).toString()!=parent.database) {
+                out.error="虚谷会话所在数据库与选择的数据库不一致。";
+                out.nodes.clear();
+                return out;
+            }
+            add("schema",row[0].toString());
+            out.nodes.last().database=row[1].toString();
+        }
+    } else if (parent.kind=="connection" && profile.driver==DatabaseKind::Teradata) {
         const auto rows=db.execute("SELECT TRIM(DatabaseName),CreateTimeStamp FROM DBC.DatabasesV WHERE DBKind='D' ORDER BY 1",
             {10000,4*1024*1024,1024},cancel);
         out.error=rows.error;
@@ -352,6 +391,27 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
     } else if (profile.driver==DatabaseKind::Oscar && parent.kind=="materializedViews") {
         return loadOscarMaterializedViews(db,parent,cancel);
+    } else if (profile.driver==DatabaseKind::XuguDb && (parent.kind=="tables" || parent.kind=="views")) {
+        const bool views=parent.kind=="views";
+        const auto result=db.executeBound(views ?
+            "SELECT o.VIEW_NAME,o.VIEW_ID,o.COMMENTS,CASE WHEN o.IS_SYS THEN 1 ELSE 0 END FROM ALL_VIEWS o "
+            "JOIN ALL_SCHEMAS s ON s.DB_ID=o.DB_ID AND s.SCHEMA_ID=o.SCHEMA_ID "
+            "WHERE o.DB_ID=CURRENT_DB_ID AND s.SCHEMA_NAME=? ORDER BY o.VIEW_NAME" :
+            "SELECT o.TABLE_NAME,o.TABLE_ID,o.COMMENTS,CASE WHEN o.IS_SYS THEN 1 ELSE 0 END FROM ALL_TABLES o "
+            "JOIN ALL_SCHEMAS s ON s.DB_ID=o.DB_ID AND s.SCHEMA_ID=o.SCHEMA_ID "
+            "WHERE o.DB_ID=CURRENT_DB_ID AND s.SCHEMA_NAME=? ORDER BY o.TABLE_NAME",
+            {parent.schema},{10000,4*1024*1024,4096},cancel);
+        out.error=result.error;
+        out.cancelled=result.cancelled || cancel->load();
+        out.truncated=result.truncated || result.cellTruncated;
+        if (!out.error.isEmpty() || out.cancelled) return out;
+        for (const auto& row:result.rows) {
+            const auto name=row.value(0).toString();
+            if (name.isEmpty()) continue;
+            add(views?"view":"table",name,views?"VIEW":"TABLE",true,row.value(2).toString());
+            if (views) out.nodes.last().key=row.value(1).toString();
+            out.nodes.last().tableProperties["xuguSystemObject"]=row.value(3).toBool();
+        }
     } else if (parent.kind == "tables" || parent.kind == "views") {
         QSet<QString> queryTables;
         QHash<QString, QVariantList> db2TableIdentities;

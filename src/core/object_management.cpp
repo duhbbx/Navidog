@@ -861,6 +861,7 @@ bool supportsObjectCompile(K driver, const QString& kind) {
     if (driver==K::Doltgres) return routine(kind) || kind=="trigger";
     if (driver==K::IvorySql && kind=="view") return true;
     if ((driver == K::SQLServer || driver==K::YugabyteDb || usesPostgresJdbcBindings(driver) || usesPostgresCatalogDdl(driver)) && (routine(kind) || kind=="trigger")) return true;
+    if (driver==K::XuguDb) return routine(kind) || kind=="trigger" || kind=="view" || isPackageObject(kind);
     if(driver==K::Oscar && kind=="trigger")return false;
     if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
     if((driver==K::SunDb || driver==K::Oscar || driver==K::XuguDb) && routine(kind))return true;
@@ -1245,6 +1246,9 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if (original.driver == K::OceanBase && node.kind == "view")
             return "ALTER VIEW " + viewQualifiedName(original,node) + " COMPILE";
         if(original.driver==K::Iris)fail("IRIS 类编译通过官方源码接口执行，没有对应的 ALTER COMPILE SQL");
+        if (original.driver==K::XuguDb && (node.kind=="trigger" || node.kind=="view"))
+            return "ALTER "+node.kind.toUpper()+" "+quoteIdentifier(node.schema,original.driver)+"."+
+                quoteIdentifier(node.object,original.driver)+" RECOMPILE";
         if(routine(node.kind) && (original.driver==K::SapHana || original.driver==K::SunDb || original.driver==K::Oscar || original.driver==K::XuguDb))return vendorRoutineCompileSql(original,node);
         if(routine(node.kind) && usesGaussRoutines(original.driver))
             return "ALTER "+node.kind.toUpper()+" "+tableQualifiedName(profile,node)+" COMPILE";
@@ -1753,7 +1757,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 add(props,"全部成员有效",d.creationContext["allOk"].toBool()?"是":"否");
                 add(props,"创建时间",d.creationContext["created"].toString());
                 add(props,"注释",d.creationContext["comments"].toString());
-                details.warning="独立编译作用于整个包；此数据库仅支持整包删除。";
+                details.warning="包体编译重新应用当前包体定义；虚谷仅支持整包删除。";
             }
             if(usesOraclePackages(profile.driver) && profile.driver!=K::Oscar && profile.driver!=K::PolarDbPostgres && profile.driver!=K::GoldenDb){
                 try {
@@ -2269,7 +2273,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             return result;
         }
         if (change==Change::Drop &&
-            ((profile.driver==K::SunDb && (node.kind=="view" || routine(node.kind))) ||
+            (((profile.driver==K::SunDb || profile.driver==K::XuguDb) && (node.kind=="view" || routine(node.kind))) ||
              (profile.driver==K::Oscar && isSourceRelation(node.kind)))) {
             if (profile.readOnly || profile.http.enabled || isSystemCatalogNode(profile.driver,node))
                 fail("请选择可写的用户对象。");
@@ -2663,10 +2667,30 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             verifyPackageWriteScope(*db,profile,node,cancel);
             read(*db,"SET ENVIRONMENT SQLMODE 'ORACLE'",cancel);
         }
+        if (profile.driver==K::XuguDb && change==Change::Compile && !isPackageObject(node.kind)) {
+            const auto source=readSourceDefinition(*db,profile,node,cancel);
+            if (source.creationContext["readOnlyDefinition"].toBool())
+                fail("此虚谷对象仅供查看。");
+        }
         if(isPackageObject(node.kind) && profile.driver==K::XuguDb){
-            readPackageDefinition(*db,profile,node,cancel);
+            const auto before=readPackageDefinition(*db,profile,node,cancel);
             if(change==Change::Compile){
-                read(*db,sql,cancel);result.applied=true;
+                if (node.kind=="packageBody") {
+                    auto specification=node;
+                    specification.kind="packageSpec";
+                    const auto header=readPackageDefinition(*db,profile,specification,cancel);
+                    const auto compiled=applyPackageChanges(*db,profile,before,before.node,before.sql,false,cancel);
+                    result.applied=compiled.applied;
+                    result.cancelled=compiled.cancelled;
+                    result.error=compiled.error;
+                    result.diagnostics=compiled.warning;
+                    if (!result.applied) return result;
+                    if (readPackageDefinition(*db,profile,specification,cancel).sql!=header.sql)
+                        fail("虚谷包体已重新编译，包规范在操作期间发生变化，请刷新。");
+                } else {
+                    read(*db,sql,cancel);
+                    result.applied=true;
+                }
                 const auto after=readPackageDefinition(*db,profile,node,cancel);
                 if(!after.creationContext["valid"].toBool() || !after.creationContext["allOk"].toBool())
                     result.error="服务器重新编译后包或包内成员仍处于无效状态";
@@ -2847,6 +2871,13 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             return result;
         }
         if(change==Change::Compile && (usesGaussRoutines(profile.driver) || profile.driver==K::SunDb))return result;
+        if (change==Change::Compile && profile.driver==K::XuguDb) {
+            const auto refreshed=readSourceDefinition(*db,profile,node,cancel);
+            const auto key=node.kind=="trigger" ? "valid" : "xuguViewValid";
+            if (!refreshed.creationContext.value(key).toBool())
+                result.error="服务器重新编译后对象仍无效。";
+            return result;
+        }
         if (change == Change::Compile) {
             if (profile.driver == K::OceanBase && node.kind == "view") return result;
             if (profile.driver == K::Dameng && node.kind == "materializedView") return result;

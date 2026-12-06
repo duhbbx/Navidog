@@ -133,6 +133,39 @@ private slots:
             QVERIFY(nodeActions("functions",true,k).contains(NodeAction::NewSource));
         }
     }
+    void xuguReadsExactNativeTriggerAndBuildsRoutineCall() {
+        auto p=profile(DatabaseKind::XuguDb);
+        auto n=node("trigger");
+        n.schema="OPS";
+        n.object=n.name="LOG_WRITE";
+        const auto ddl=QString("CREATE TRIGGER OPS.LOG_WRITE BEFORE INSERT ON OPS.EVENTS FOR EACH ROW BEGIN NULL; END;");
+        MetadataDatabase db;
+        db.replies << rows({{ddl,91,"EVENTS","OPS",0,1,"2026-12-06"}});
+        const auto trigger=readSourceDefinition(db,p,n,cancellation());
+        QCOMPARE(trigger.sql,ddl);
+        QCOMPARE(trigger.node.key,QString("EVENTS"));
+        QVERIFY(!trigger.creationContext.value("enabled").toBool());
+        QVERIFY(db.queries.first().contains("t.DB_ID=CURRENT_DB_ID"));
+        QCOMPARE(catalogObjectChangeSql(p,trigger.node,CatalogObjectChange::Compile),
+            QString(R"(ALTER TRIGGER "OPS"."LOG_WRITE" RECOMPILE)"));
+        QCOMPARE(triggerStateSql(p,trigger,true),QString(R"(ALTER TRIGGER "OPS"."LOG_WRITE" ENABLE)"));
+        db.replies << rows({{ddl,92,"EVENTS","OPS",0,1,"2026-12-06"}});
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,trigger.node,cancellation()),std::runtime_error);
+        auto proc=node("procedure");
+        proc.schema="OPS";
+        proc.object=proc.name="READ_EVENT";
+        proc.tableProperties["packageName"]="API";
+        SourceDefinition definition;
+        definition.node=proc;
+        definition.exists=true;
+        auto output=proc;
+        output.name="TOTAL";
+        output.detail="OUT INTEGER";
+        definition.parameters={output};
+        const auto call=jdbcRoutineCall(p.driver,definition,{});
+        QCOMPARE(call.sql,QString(R"(CALL "OPS"."API"."READ_EVENT"(?))"));
+        QVERIFY(call.parameters.front().output);
+    }
     void oscarBodySourceUsesNativeParametersDefaultsAndAuthority() {
         auto p=profile(DatabaseKind::Oscar);auto n=node();n.schema="SYSDBA";n.object=n.name="OWNED_FUNCTION";
         MetadataDatabase db;db.replies<<rows({{n.object,1," BEGIN RETURN P_VALUE; END;",42}})

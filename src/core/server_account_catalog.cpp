@@ -420,6 +420,8 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
     case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
     case E::Db2: return firstColumn(read(db, "VALUES CURRENT SERVER", cancel)).value(0);
+    case E::XuguDb: return firstColumn(read(db,
+        "SELECT DB_NAME FROM ALL_DATABASES WHERE DB_ID=CURRENT_DB_ID",cancel)).value(0);
     case E::Informix: return informixDatabase(db,cancel);
     case E::Firebird:
         return firstColumn(read(db, "SELECT RDB$GET_CONTEXT('SYSTEM','DB_NAME') FROM RDB$DATABASE", cancel)).value(0);
@@ -707,6 +709,18 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         }
         break;
     }
+    case E::XuguDb:
+        readSection(out.notice,cancel,"用户目录",[&] {
+            appendPrincipals(out,read(db,"SELECT USER_NAME,CASE WHEN LOCKED THEN '已锁定' "
+                "WHEN EXPIRED THEN '密码已过期' ELSE '有效' END,"
+                "CASE WHEN IS_SYS OR USER_NAME=CURRENT_USER THEN 1 ELSE 0 END "
+                "FROM DBA_USERS WHERE DB_ID=CURRENT_DB_ID AND IS_ROLE=FALSE ORDER BY USER_NAME LIMIT 5001",cancel),P::User);
+        });
+        readSection(out.notice,cancel,"角色目录",[&] {
+            appendPrincipals(out,read(db,"SELECT USER_NAME,NULL,CASE WHEN IS_SYS THEN 1 ELSE 0 END "
+                "FROM DBA_ROLES WHERE DB_ID=CURRENT_DB_ID ORDER BY USER_NAME LIMIT 5001",cancel),P::Role);
+        });
+        break;
     case E::Oscar:
         readSection(out.notice,cancel,"用户目录",[&] {
             const auto users=read(db,"SELECT USERNAME,ACCOUNT_STATUS,CASE WHEN USERNAME=CURRENT_USER OR UPPER(USERNAME) IN "
@@ -1005,6 +1019,24 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     }
     case E::SqlServer: detailsSqlServer(db,key,principal.kind,cancel,details); break;
     case E::SqlServerInstance: detailsSqlServerInstance(db,key,principal.kind,cancel,details); break;
+    case E::XuguDb:
+        readSection(details.notice,cancel,"角色成员",[&] {
+            appendRows(details,read(db,
+                "SELECT r.USER_NAME FROM DBA_ROLE_MEMBERS m JOIN DBA_ROLES r "
+                "ON r.DB_ID=m.DB_ID AND r.USER_ID=m.ROLE_ID JOIN DBA_USERS u "
+                "ON u.DB_ID=m.DB_ID AND u.USER_ID=m.USER_ID "
+                "WHERE m.DB_ID=CURRENT_DB_ID AND u.USER_NAME="+key+" ORDER BY r.USER_NAME LIMIT 5001",cancel),"所属角色");
+        });
+        readSection(details.notice,cancel,"对象授权",[&] {
+            appendRows(details,read(db,
+                "SELECT s.SCHEMA_NAME || '.' || o.OBJ_NAME,a.AUTHORITY,a.REGRANT "
+                "FROM DBA_ACLS a JOIN DBA_USERS u ON u.DB_ID=a.DB_ID AND u.USER_ID=a.GRANTEE_ID "
+                "JOIN ALL_OBJECTS o ON o.DB_ID=a.DB_ID AND o.OBJ_ID=a.OBJECT_ID AND o.OBJ_TYPE=a.OBJECT_TYPE "
+                "JOIN ALL_SCHEMAS s ON s.DB_ID=o.DB_ID AND s.SCHEMA_ID=o.SCHEMA_ID "
+                "WHERE a.DB_ID=CURRENT_DB_ID AND o.OBJ_TYPE IN(5,9) AND u.USER_NAME="+key+
+                " ORDER BY 1 LIMIT 5001",cancel),"直接授权 · 权限掩码");
+        });
+        break;
     case E::Oscar:
         readSection(details.notice,cancel,"角色成员",[&] {
             const bool role=principal.kind==P::Role;
@@ -1203,6 +1235,8 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
             if (!isSystemCatalogNode(p.driver,node)) names<<node.name;
         return names;
     }
+    case E::XuguDb:
+        return firstColumn(read(db,"SELECT SCHEMA_NAME FROM ALL_SCHEMAS WHERE DB_ID=CURRENT_DB_ID ORDER BY 1 LIMIT 5001",cancel));
     case E::Oscar:
         return firstColumn(read(db,"SELECT NSPNAME FROM INFO_SCHEM.V_SYS_NAMESPACE ORDER BY 1 LIMIT 5001",cancel));
     case E::Informix: return firstColumn(read(db,
@@ -1229,6 +1263,11 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::XuguDb && scope==S::Relation)
+        return firstColumn(read(db,"SELECT o.OBJ_NAME FROM ALL_OBJECTS o JOIN ALL_SCHEMAS s "
+            "ON s.DB_ID=o.DB_ID AND s.SCHEMA_ID=o.SCHEMA_ID WHERE o.DB_ID=CURRENT_DB_ID "
+            "AND o.OBJ_TYPE IN(5,9) AND o.IS_SYS=FALSE AND o.DROPED=FALSE AND s.SCHEMA_NAME="+
+            literal(schema)+" ORDER BY o.OBJ_NAME LIMIT 5001",cancel));
     if (engine==E::Oscar && scope==S::Relation)
         return firstColumn(read(db,"SELECT TABLE_NAME FROM INFO_SCHEM.V_SYS_TABLES WHERE TABLE_SCHEM="+
             literal(schema)+" AND TABLE_TYPE IN ('TABLE','BASE TABLE') ORDER BY 1 LIMIT 5001",cancel));

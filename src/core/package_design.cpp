@@ -1299,8 +1299,11 @@ QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase)
         return "ALTER PACKAGE "+qualified(p,n)+" COMPILE"+
             (n.kind=="packageBody" ? " BODY" : n.kind=="packageSpec" ? " SPECIFICATION" : "");
-    if (p.driver == K::XuguDb)
+    if (p.driver == K::XuguDb) {
+        if (n.kind=="packageBody")
+            return "-- 读取并重新应用现有包体定义以重新编译 "+qualified(p,n);
         return "ALTER PACKAGE " + qualified(p, n) + " RECOMPILE";
+    }
     if (p.driver == K::Vastbase || p.driver == K::OpenTenBase)
         return "ALTER PACKAGE " + qualified(p, n) + " COMPILE " +
                (n.kind == "packageBody"   ? "BODY"

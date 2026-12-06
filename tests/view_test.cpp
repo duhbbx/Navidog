@@ -49,6 +49,25 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void xuguViewDefinitionAndCompileUseNativeCatalog() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::XuguDb;
+        auto view=viewNode("OPS","REPORT");
+        ViewCatalog db;
+        const auto ddl=QString("CREATE VIEW OPS.REPORT AS SELECT ID FROM OPS.EVENTS WITH READ ONLY;");
+        db.answer=[&](const QString& sql) {
+            if (sql.contains("FROM ALL_VIEWS")) return rows({{42,ddl,1,1,0,"", "2026-12-06"}});
+            return QueryResult{};
+        };
+        const auto definition=readSourceDefinition(db,profile,view,cancellation());
+        QCOMPARE(definition.sql,ddl);
+        QCOMPARE(definition.node.key,QString("42"));
+        QCOMPARE(db.bindings,QVector<QVariant>({"OPS","REPORT"}));
+        QCOMPARE(catalogObjectChangeSql(profile,view,CatalogObjectChange::Compile),
+            QString(R"(ALTER VIEW "OPS"."REPORT" RECOMPILE)"));
+        view.key="43";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,view,cancellation()),std::runtime_error);
+    }
     void oscarMaterializedCatalogAndNativeRefreshUseExactIdentity() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Oscar;

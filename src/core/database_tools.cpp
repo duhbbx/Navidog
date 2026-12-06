@@ -251,6 +251,7 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
         if (name.startsWith("RDB$") || name.startsWith("MON$") || name.startsWith("SEC$")) return true;
     }
     if ((driver==K::Informix || driver==K::GBase8s) && node.tableProperties.value("informixSystemObject").toBool()) return true;
+    if (driver==K::XuguDb && node.tableProperties.value("xuguSystemObject").toBool()) return true;
     if (driver==K::Access) return accessSystemName(node.object.isEmpty() ? node.name : node.object);
     if (driver==K::ManticoreSearch)
         return node.object.startsWith("system.",Qt::CaseInsensitive);

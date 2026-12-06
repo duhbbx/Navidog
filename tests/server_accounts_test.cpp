@@ -14,6 +14,24 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void xuguUsesNativeUsersAndMembership() {
+        ConnectionProfile p;
+        p.driver=K::XuguDb;
+        QCOMPARE(accountEngine(p.driver),E::XuguDb);
+        ServerAccountChange change;
+        change.principal={"REPORTER",{},P::User,{},false};
+        change.password="secret password";
+        change.action=A::Create;
+        const auto create=previewServerAccountChange(p,change);
+        QVERIFY(create.startsWith(R"(CREATE USER "REPORTER" IDENTIFIED BY ')"));
+        QVERIFY(!create.contains(change.password));
+        change.action=A::Disable;
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(ALTER USER "REPORTER" ACCOUNT LOCK)"));
+        change.action=A::Grant;
+        change.scope=S::Membership;
+        change.object="READERS";
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(GRANT ROLE "READERS" TO "REPORTER")"));
+    }
     void oscarDistinguishesUsersAndRolesInGrantTargets() {
         ConnectionProfile p;
         p.driver=K::Oscar;

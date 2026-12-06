@@ -50,7 +50,7 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
     }else if(profile.driver==DatabaseKind::Vertica) {
         sql="SET SEARCH_PATH TO "+quoteIdentifier(schema,profile.driver);
     }else if(usesPostgresCompatibleSql(profile.driver) || profile.driver==DatabaseKind::Oscar)sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);
-    else if(usesJdbcCatalog(profile.driver) || profile.driver==DatabaseKind::Dameng || profile.driver==DatabaseKind::SunDb)sql="SET SCHEMA "+quoteIdentifier(schema,profile.driver);
+    else if(usesJdbcCatalog(profile.driver) || profile.driver==DatabaseKind::Dameng || profile.driver==DatabaseKind::SunDb || profile.driver==DatabaseKind::XuguDb)sql="SET SCHEMA "+quoteIdentifier(schema,profile.driver);
     else if(usesOracleSql(profile.driver) || profile.driver==DatabaseKind::YashanDb)sql="ALTER SESSION SET CURRENT_SCHEMA = "+quoteIdentifier(schema,profile.driver);
     else throw std::runtime_error("此数据库不支持独立的会话 Schema 切换");
     auto result=db.execute(sql,{},token);
