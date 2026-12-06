@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/access.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/db2_materialized_query.hpp"
@@ -129,6 +130,14 @@ void gaussTransaction(Database& db,TransactionAction action,const Cancellation& 
 
 CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, const CatalogNode& parent, const Cancellation& cancel) {
     if (profile.driver==DatabaseKind::Access) return loadAccessCatalog(db,parent,cancel);
+    if (profile.driver==DatabaseKind::Teradata && parent.kind!="connection" && parent.schema.isEmpty() && !parent.database.isEmpty()) {
+        auto scoped=parent;
+        scoped.schema=parent.database;
+        if (scoped.kind=="database") scoped.kind="schema";
+        auto catalog=loadJdbcCatalog(db,profile,scoped,cancel);
+        for (auto& node:catalog.nodes) node.schema.clear();
+        return catalog;
+    }
     if (profile.driver==DatabaseKind::Snowflake &&
         QStringList{"connection","database","schema","tables","views","materializedViews"}.contains(parent.kind))
         return loadSnowflakeCatalog(db,profile,parent,cancel);
@@ -146,6 +155,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         node.detail = detail;
         node.comment = comment;
         node.expandable = expandable;
+        if (kind == "database") {node.database=name;node.schema.clear();}
         if (kind == "schema")
             node.schema = name;
         else if (kind == "table" || kind == "view" || kind == "materializedView" || kind == "function" || kind == "procedure")
@@ -168,7 +178,14 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             return unavailable;
         }
     };
-    if (parent.kind == "connection" && usesPostgresDatabaseCatalogJdbc(profile.driver)) {
+    if (parent.kind=="connection" && profile.driver==DatabaseKind::Teradata) {
+        const auto rows=db.execute("SELECT TRIM(DatabaseName) FROM DBC.DatabasesV WHERE DBKind='D' ORDER BY 1",
+            {10000,4*1024*1024,1024},cancel);
+        out.error=rows.error;
+        out.cancelled=rows.cancelled;
+        out.truncated=rows.truncated || rows.cellTruncated;
+        for (const auto& row:rows.rows) add("database",row.value(0).toString());
+    } else if (parent.kind == "connection" && usesPostgresDatabaseCatalogJdbc(profile.driver)) {
         const PostgresCatalogNames names(profile.driver);
         const auto databases = db.execute("SELECT datname,oid::text FROM "+names.object("database")+
             " WHERE datallowconn AND NOT datistemplate AND "+names.builtin("has_database_privilege")+"(datname,'CONNECT') "
@@ -651,7 +668,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             if (cancel->load()) throw;
         }
     }
-    const auto scope = allSchemas ? QString{} : current;
+    const auto scope = p.driver==DatabaseKind::Teradata && !p.database.isEmpty()?p.database:allSchemas ? QString{} : current;
     auto tables = query(db, JdbcMetadata::Tables, scope, {}, 20000, cancel);
     auto columns = query(db, JdbcMetadata::Columns, scope, {}, 50000, cancel);
     out.tablesComplete = !tables.result.truncated && !tables.result.cancelled && !tables.result.cellTruncated;
@@ -765,6 +782,11 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             out.objectWarning = "JDBC 驱动未提供完整的例程目录";
         }
     }
+    if (p.driver==DatabaseKind::Teradata)
+        for (auto& object:out.objects) {
+            object.database=object.schema;
+            object.schema.clear();
+        }
     if (cancel->load()) throw std::runtime_error("JDBC metadata refresh cancelled");
     prepareMetadataTypeFacts(out, cancel);
     if (cancel->load()) throw std::runtime_error("JDBC metadata type enrichment cancelled");

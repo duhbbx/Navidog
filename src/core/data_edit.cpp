@@ -1945,6 +1945,13 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     if (!field.type.contains('<')) order<<quoteIdentifier(field.name,k);
             }
         }
+        if (k==K::Teradata && order.isEmpty()) {
+            for (const auto& column:out.schema.columns) {
+                const auto type=column.type.toUpper();
+                if (!type.contains("LOB") && !type.contains("JSON") && !type.contains("XML") && !type.contains("GEOMETRY"))
+                    order<<quoteIdentifier(column.name,k);
+            }
+        }
         auto from = " FROM " + (analytical ? analyticalDataName(out.schema.node, k)
                                            : tableQualifiedName(p, out.schema.node));
         if (!predicates.isEmpty())
@@ -1953,7 +1960,16 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if (!order.isEmpty())
             sql += " ORDER BY " + order.join(", ");
         bool oracleOffset=false;
-        if (k == K::SQLServer) {
+        if (k==K::Teradata) {
+            if (order.isEmpty()) {
+                if (request.offset) fail("Teradata 继续翻页需要可排序字段。");
+                sql="SELECT TOP "+QString::number(request.pageSize+1)+" "+select.join(", ")+from;
+            } else {
+                const auto first=request.offset+1, last=request.offset+request.pageSize+1;
+                sql="SELECT "+select.join(", ")+from+" QUALIFY ROW_NUMBER() OVER (ORDER BY "+
+                    order.join(", ")+") BETWEEN "+QString::number(first)+" AND "+QString::number(last)+" ORDER BY "+order.join(", ");
+            }
+        } else if (k == K::SQLServer) {
             sql = sqlServerPageSql(columns, from, order, out.keyset ? 0 : request.offset,
                                    request.pageSize + 1);
         } else if (k == K::Firebird) {

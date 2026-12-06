@@ -246,6 +246,8 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
 namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
+    if (driver==K::Teradata) return name=="dbc" || name=="sys_calendar" || name=="sysadmin" || name=="syslib" ||
+        name=="td_sysfnlib" || name=="td_sysxml" || name.startsWith("td_sys");
     if (driver == K::Dolt && name == "dolt_cluster") return true;
     if (driver == K::Snowflake) return name=="snowflake" || name=="snowflake_sample_data";
     if (driver==K::DatabricksSql) return name=="system" || name=="samples";
@@ -794,7 +796,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             const bool manticoreSystem=manticore &&
                 (object.name.startsWith("system.",Qt::CaseInsensitive) ||
                  object.packageName.startsWith("system.",Qt::CaseInsensitive));
-            if (request.excludeSystemObjects && (cdcLog || manticoreSystem || isSystemSchema(profile.driver, owner) ||
+            if (request.excludeSystemObjects && (cdcLog || manticoreSystem || search_detail::isSystemDatabase(profile.driver,object.database) || isSystemSchema(profile.driver, owner) ||
                 (profile.driver == K::SQLite && object.name.startsWith("sqlite_", Qt::CaseInsensitive)))) continue;
             CatalogNode node;
             node.kind = object.kind;

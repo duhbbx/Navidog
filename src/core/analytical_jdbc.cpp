@@ -41,7 +41,7 @@ QString fieldDefinition(const TableColumn& column,K kind) {
 }
 
 bool hasAnalyticalJdbcWorkbench(K kind) {
-    return kind==K::Vertica;
+    return kind==K::Vertica || kind==K::Teradata;
 }
 
 bool analyticalJdbcDatabaseScope(K kind) {
@@ -90,8 +90,11 @@ QString analyticalJdbcSchemaSql(K kind,const QString& schema) {
 QString analyticalJdbcDefinitionSql(const ConnectionProfile& p,const CatalogNode& node) {
     const auto kind=p.driver;
     if (node.kind=="schema") return analyticalJdbcSchemaSql(kind,node.schema);
+    if (kind==K::Teradata && node.kind=="database")
+        return "SELECT DatabaseName,OwnerName,PermSpace,SpoolSpace,TempSpace FROM DBC.DatabasesV WHERE DatabaseName="+design::lit(node.database,kind);
     if (node.kind!="table" && node.kind!="view") return {};
     const auto name=analyticalJdbcName(p,node);
+    if (kind==K::Teradata) return QString(node.kind=="view"?"SHOW VIEW ":"SHOW TABLE ")+name;
     if (kind==K::Vertica) {
         if (node.kind=="view")
             return "SELECT view_definition,inherit_privileges FROM v_catalog.views WHERE table_schema="+
@@ -105,7 +108,15 @@ TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,
                                         const Cancellation& cancel,bool details) {
     if (node.kind!="table" && node.kind!="view") fail("请选择表或视图。");
     analyticalJdbcName(p,node);
-    auto table=readJdbcTable(db,node,cancel,node.kind=="table");
+    auto lookup=node;
+    if (p.driver==K::Teradata) lookup.schema=node.database;
+    auto table=readJdbcTable(db,lookup,cancel,node.kind=="table");
+    table.node=node;
+    if (details && p.driver==K::Teradata && node.kind=="table") {
+        const auto raw=design::read(db,analyticalJdbcDefinitionSql(p,node),cancel);
+        for (const auto& row:raw.rows) table.rawSql+=row.value(0).toString();
+        if (table.rawSql.isEmpty()) fail("未读取到 Teradata 表定义。");
+    }
     if (details && p.driver==K::Vertica && node.kind=="table") {
         table.rawSql=design::read(db,analyticalJdbcDefinitionSql(p,node),cancel).rows.value(0).value(0).toString();
         if (table.rawSql.trimmed().isEmpty()) fail("服务器未返回表的定义。");
@@ -175,7 +186,7 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
         }
     }
     for (const auto& object:after.objects) {
-        if (object.kind==TableObjectKind::Trigger || object.kind==TableObjectKind::Index)
+        if (kind==K::Teradata || object.kind==TableObjectKind::Trigger || object.kind==TableObjectKind::Index)
             fail("请使用此引擎的原生投影或约束工具。");
         if (object.kind==TableObjectKind::ForeignKey && (object.onDelete!="NO ACTION" || object.onUpdate!="NO ACTION" ||
             object.deferrable || object.initiallyDeferred))
@@ -187,7 +198,7 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
         for (const auto& column:after.columns) fields<<fieldDefinition(column,kind);
         if (!keys.isEmpty()) fields<<"PRIMARY KEY ("+keys.values().join(", ")+")";
         fields+=tableConstraints(p,after);
-        out<<"CREATE TABLE "+name+" (\n    "+fields.join(",\n    ")+"\n)";
+        out<<QString(kind==K::Teradata?"CREATE MULTISET TABLE ":"CREATE TABLE ")+name+" (\n    "+fields.join(",\n    ")+"\n)";
         out+=tableObjectCreates(p,{},after);
     } else {
         if (name!=analyticalJdbcName(p,before.node)) fail("请在导航中重命名表。");
@@ -211,10 +222,15 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
             if (!column.protectedReason.isEmpty()) fail(column.protectedReason);
             const auto old=quoteIdentifier(column.name,kind);
             if (next==after.columns.cend()) {
-                out<<alter+"DROP COLUMN "+old;
+                out<<alter+(kind==K::Teradata?"DROP ":"DROP COLUMN ")+old;
                 continue;
             }
-            if (next->name!=column.name) out<<alter+"RENAME COLUMN "+old+" TO "+quoteIdentifier(next->name,kind);
+            if (next->name!=column.name) out<<alter+(kind==K::Teradata?"RENAME ":"RENAME COLUMN ")+old+" TO "+quoteIdentifier(next->name,kind);
+            if (kind==K::Teradata) {
+                if (next->type!=column.type || next->nullable!=column.nullable || next->defaultExpression!=column.defaultExpression)
+                    fail("Teradata 现有字段的类型和属性调整请使用符合转换规则的原生 SQL。");
+                continue;
+            }
             const auto prefix=alter+"ALTER COLUMN "+quoteIdentifier(next->name,kind);
             if (next->type!=column.type) {
                 fieldDefinition(*next,kind);
@@ -227,7 +243,7 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
             }
         }
         for (const auto& column:after.columns)
-            if (column.originalName.isEmpty()) out<<alter+"ADD COLUMN "+fieldDefinition(column,kind);
+            if (column.originalName.isEmpty()) out<<alter+(kind==K::Teradata?"ADD ":"ADD COLUMN ")+fieldDefinition(column,kind);
         if (previousKeys!=nextKeys && !keys.isEmpty()) out<<alter+"ADD PRIMARY KEY ("+keys.values().join(", ")+")";
         out+=tableObjectCreates(p,before,after);
     }

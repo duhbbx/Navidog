@@ -621,6 +621,8 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::Teradata && (a==A::Analyze || a==A::Truncate || a==A::GrantPrivileges || a==A::TablePrivileges))
+        return false;
     if (hasAnalyticalJdbcWorkbench(k))
         return a!=A::Optimize && a!=A::Check && a!=A::Repair && a!=A::BuildBI && a!=A::GenerateData;
     if (hasOlapWorkbench(k)) return a!=A::Check && a!=A::Optimize && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
@@ -700,6 +702,12 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
     if (hasAnalyticalJdbcWorkbench(k)) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统目录仅供查看。");
+        if (k==K::Teradata && task.action==A::Rename) {
+            validName(task.targetName,k);
+            auto target=task.node;
+            target.object=task.targetName;
+            return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);
+        }
         if (task.action==A::Analyze && k==K::Vertica) return "SELECT ANALYZE_STATISTICS("+literal(table,k)+")";
         if (task.action==A::TablePrivileges && k==K::Vertica)
             return "SELECT grantee,privileges_description,grantor FROM v_catalog.grants WHERE object_schema="+
@@ -718,7 +726,9 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             if (task.targetName.compare(task.node.object,Qt::CaseInsensitive)==0) fail("请输入与原表不同的名称。");
             auto target=task.node;
             target.object=task.targetName;
-            return "CREATE TABLE "+tableQualifiedName(p,target)+" LIKE "+table+" INCLUDING PROJECTIONS";
+            const auto name=tableQualifiedName(p,target);
+            if (k==K::Teradata) return "CREATE TABLE "+name+" AS "+table+(task.action==A::CopyData?" WITH DATA":" WITH NO DATA");
+            return "CREATE TABLE "+name+" LIKE "+table+" INCLUDING PROJECTIONS";
         }
     }
     if (k==K::DuckDb) {
@@ -1189,7 +1199,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 }
                 checked(*db,sql,cancel);
                 irreversibleStarted=true;
-                if (a==A::CopyData) {
+                if (a==A::CopyData && p.driver!=K::Teradata) {
                     destination.object=task.targetName;
                     const auto columns=fields.join(", ");
                     out.rows=checked(*db,"INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns+

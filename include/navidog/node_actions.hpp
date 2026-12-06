@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/package_design.hpp"
 #include "trigger_design.hpp"
@@ -201,8 +202,14 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "indexes") return {A::NewCqlIndex, A::Refresh, A::CopyName};
         if (kind == "index") return {A::ObjectProperties, A::DropCqlIndex, A::Refresh, A::CopyName};
     }
-    if (driver==DatabaseKind::Vertica) {
-        if (kind=="connection") return {A::NewSchema,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::Refresh};
+    if (hasAnalyticalJdbcWorkbench(driver)) {
+        if (kind=="database" && analyticalJdbcDatabaseScope(driver)) return {opened?A::CloseDatabase:A::OpenDatabase,
+            A::NamespaceProperties,A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
+        if (kind=="connection") {
+            QVector<A> actions{A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::Refresh};
+            if (supportsNamespace(driver,NamespaceKind::Schema)) actions.prepend(A::NewSchema);
+            return actions;
+        }
         if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
             A::NewTable,A::NewSourceList,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,A::SearchDatabase,A::Refresh,A::CopyName};
         if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};

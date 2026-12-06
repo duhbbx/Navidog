@@ -906,6 +906,20 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void teradataUsesDatabaseScopeAndNativeStructureCopy() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Teradata;
+        TableTask task;
+        task.action=TableAction::CopyStructure;
+        task.node.kind="table";
+        task.node.database="warehouse";
+        task.node.object="events";
+        task.targetName="copy_events";
+        QCOMPARE(tableTaskSql(profile,task),QString("CREATE TABLE \"warehouse\".\"copy_events\" AS \"warehouse\".\"events\" WITH NO DATA"));
+        QCOMPARE(previewSql(profile,task.node),QString("SELECT TOP 100 * FROM \"warehouse\".\"events\""));
+        QCOMPARE(analyticalJdbcDefinitionSql(profile,task.node),QString("SHOW TABLE \"warehouse\".\"events\""));
+    }
+
     void verticaUsesNativeDefinitionAndTableAlter() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Vertica;
