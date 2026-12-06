@@ -704,6 +704,13 @@ class Printer {
         else fail("MERGE action expression requires its native output clause", DiagnosticCode::InvalidQueryShape);
         break;
       case ExprKind::Name:
+        if (e.exasolLocalAlias) {
+          if (dialect != Dialect::Exasol || program.sourceDialect != dialect || e.name.size() != 1)
+            fail("Exasol LOCAL alias references require their query scope");
+          put("LOCAL.");
+          identifier(e.name.front());
+          break;
+        }
         if (e.trinoRowColumnParts && (!trino() || program.sourceDialect != dialect))
           fail("Trino ROW field access requires a compatible row type");
         if (e.redshiftSuperColumnParts && targetExtension != SqlExtension::Redshift)

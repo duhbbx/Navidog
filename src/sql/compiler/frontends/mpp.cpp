@@ -411,6 +411,17 @@ bool ExasolParser::nameToken() const {
 }
 
 ExprId ExasolParser::specializedValue() {
+  if (at("LOCAL") && at(".", 1)) {
+    const auto begin = take().range.begin;
+    expect(".");
+    const auto alias = namePart();
+    Expr result;
+    result.kind = ExprKind::Name;
+    result.range = {begin, alias.range.end};
+    result.name.push_back(alias);
+    result.exasolLocalAlias = alias.range;
+    return node(std::move(result));
+  }
   if (!at(".", 1) && !at("(", 1) &&
       (at("LEVEL") || at("CONNECT_BY_ISLEAF") || at("CONNECT_BY_ISCYCLE"))) {
     const auto token = take();
@@ -607,6 +618,108 @@ bool ExasolParser::customTableElement(DdlSyntax &ddl) {
   } while (true);
   layout.origin.end = previous().range.end;
   return true;
+}
+
+std::string_view exasolProjectionName(const ModelProjection &projection, const ModelExpression &expression) {
+  if (!projection.alias.empty()) return projection.alias;
+  if (expression.kind == ExprKind::Name && !expression.name.empty() && !expression.exasolLocalAlias)
+    return expression.name.back();
+  return {};
+}
+
+void bindExasolLocalAliases(Compilation &c, ModelStatement &query) {
+  std::vector<ExprId> references;
+  for (ExprId id = 1; id < query.expressions.size(); ++id) {
+    if ((id & 255u) == 0) checkStop(c);
+    if (query.expressions[id].exasolLocalAlias) references.push_back(id);
+  }
+  if (references.empty()) return;
+  if (query.kind != StatementKind::Select) {
+    for (const auto id : references)
+      c.report(DiagnosticCode::InvalidQueryShape, *query.expressions[id].exasolLocalAlias,
+               "Exasol LOCAL aliases belong to a SELECT query block");
+    return;
+  }
+
+  const auto count = query.projections.size();
+  std::unordered_map<std::string_view, std::size_t> aliases;
+  bool containsWildcard = false;
+  for (std::size_t i = 0; i < count; ++i) {
+    checkStop(c);
+    const auto &projection = query.projections[i];
+    const auto &value = query.expressions.at(projection.expression);
+    containsWildcard |= value.kind == ExprKind::Star;
+    const auto name = exasolProjectionName(projection, value);
+    if (name.empty()) continue;
+    const auto [position, inserted] = aliases.emplace(name, i);
+    if (!inserted) position->second = count;
+  }
+  for (const auto id : references) {
+    checkStop(c);
+    auto &expression = query.expressions.at(id);
+    const auto &name = expression.name.front();
+    const auto found = aliases.find(name);
+    if (found == aliases.end()) {
+      if (!containsWildcard)
+        c.report(DiagnosticCode::UnknownColumn, *expression.exasolLocalAlias,
+                 "unknown Exasol LOCAL alias in this SELECT: " + name);
+    } else if (found->second == count) {
+      c.report(DiagnosticCode::AmbiguousColumn, *expression.exasolLocalAlias,
+               "ambiguous Exasol LOCAL alias: " + name);
+    } else {
+      expression.outputColumn = found->second;
+    }
+  }
+
+  // The syntax tree is acyclic. Only edges introduced by binding a LOCAL
+  // reference can form a cycle, so collect those edges without expanding aliases.
+  std::vector<std::vector<ExprId>> dependencies(count);
+  std::vector<std::size_t> visited(query.expressions.size());
+  for (std::size_t i = 0; i < count; ++i) {
+    std::vector<ExprId> work{query.projections[i].expression};
+    while (!work.empty()) {
+      checkStop(c);
+      const auto id = work.back();
+      work.pop_back();
+      if (!id || visited[id] == i + 1) continue;
+      visited[id] = i + 1;
+      const auto &expression = query.expressions[id];
+      if (expression.exasolLocalAlias && expression.outputColumn)
+        dependencies[i].push_back(id);
+      work.insert(work.end(), expression.operands.begin(), expression.operands.end());
+    }
+  }
+  enum class State { New, Visiting, Done };
+  std::vector<State> states(count);
+  struct Frame {
+    std::size_t projection, next;
+  };
+  for (std::size_t i = 0; i < count; ++i) {
+    if (states[i] != State::New) continue;
+    std::vector<Frame> work{{i, 0}};
+    states[i] = State::Visiting;
+    while (!work.empty()) {
+      checkStop(c);
+      auto &step = work.back();
+      const auto &edges = dependencies[step.projection];
+      if (step.next == edges.size()) {
+        states[step.projection] = State::Done;
+        work.pop_back();
+        continue;
+      }
+      auto &reference = query.expressions.at(edges[step.next++]);
+      if (!reference.outputColumn) continue;
+      const auto target = *reference.outputColumn;
+      if (states[target] == State::Visiting) {
+        c.report(DiagnosticCode::InvalidQueryShape, *reference.exasolLocalAlias,
+                 "cyclic Exasol LOCAL alias: " + reference.name.front());
+        reference.outputColumn.reset();
+      } else if (states[target] == State::New) {
+        states[target] = State::Visiting;
+        work.push_back({target, 0});
+      }
+    }
+  }
 }
 
 } // namespace navidog::sql::compiler

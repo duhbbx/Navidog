@@ -119,6 +119,8 @@ void declareYdbIndexes(TableDefinition &, const ModelDdl &);
 std::optional<Diagnostic> applyYdbIndexChanges(TableDefinition &, const ModelDdl &);
 void validateYdbNumericLiterals(Compilation &);
 void validateQuestDbTimeJoins(Compilation &, const std::vector<QueryId> &);
+std::string_view exasolProjectionName(const ModelProjection &, const ModelExpression &);
+void bindExasolLocalAliases(Compilation &, ModelStatement &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateSpannerViewQuery(Compilation &, ModelStatement &);
 void validateSpannerChangeReads(Compilation &);

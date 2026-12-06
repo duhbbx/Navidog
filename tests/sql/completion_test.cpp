@@ -1970,6 +1970,13 @@ int main() {
         return complete(Dialect::Exasol, std::move(sql), &catalog, "SALES");
       };
       expect(exasol("SELECT * FROM funds PREF|"), "PREFERRING", CompletionKind::Keyword);
+      expect(exasol("SELECT score + fee AS total FROM funds WHERE LOCAL.to| > 10"), "TOTAL", CompletionKind::Alias);
+      expect(exasol("SELECT LOCAL.to| + 1 AS incremented, score + fee AS total FROM funds"),
+             "TOTAL", CompletionKind::Alias);
+      check(!find(exasol("SELECT score AS total FROM funds WHERE EXISTS (SELECT 1 FROM funds WHERE LOCAL.to| > 10)"),
+                  "TOTAL", CompletionKind::Alias), "Exasol LOCAL leaked an outer SELECT alias");
+      check(!find(exasol("SELECT score AS total FROM funds WHERE LOCAL.sco| > 10"),
+                  "SCORE", CompletionKind::Column), "Exasol LOCAL emitted an input-only column");
       expect(exasol("SELECT * FROM funds PREFERRING |"), "HIGH", CompletionKind::Keyword);
       expect(exasol("SELECT * FROM funds PREFERRING |"), "ACTIVE", CompletionKind::Column);
       expect(exasol("SELECT * FROM funds PREFERRING HIGH sco|"), "SCORE", CompletionKind::Column);

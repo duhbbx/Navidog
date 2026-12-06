@@ -5464,6 +5464,10 @@ std::string dumpAST(const Compilation &c) {
     range(out, e.range);
     out << ",\"value\":" << json(e.value) << ",\"name\":";
     names(out, c, e.name);
+    if (e.exasolLocalAlias) {
+      out << ",\"exasolLocalAlias\":";
+      range(out, *e.exasolLocalAlias);
+    }
     if (e.oracleSequenceDatabaseLink) {
       out << ",\"databaseLink\":";
       names(out, c, *e.oracleSequenceDatabaseLink);
@@ -5734,6 +5738,10 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ",\"localRecordField\":" << json(e.name.back());
       if (e.localRecordMembers > 1)
         out << ",\"localRecordMembers\":" << static_cast<unsigned>(e.localRecordMembers);
+      if (e.exasolLocalAlias) {
+        out << ",\"exasolLocalAlias\":";
+        range(out, *e.exasolLocalAlias);
+      }
       if (e.outputColumn)
         out << ",\"outputColumn\":" << *e.outputColumn;
       if (e.expandedOutputField)

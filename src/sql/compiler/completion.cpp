@@ -9024,6 +9024,28 @@ class Completer {
     }
     return true;
   }
+  void exasolLocalAliases() {
+    if (!cursorQuery || cursorQuery->kind != StatementKind::Select) return;
+    if (cursorQuery->projections.size() > options.maxCatalogEntries) {
+      result.truncated = true;
+      return;
+    }
+    std::map<std::string_view, const ModelExpression *> members;
+    for (const auto &projection : cursorQuery->projections) {
+      stop();
+      const auto &expression = cursorQuery->expressions.at(projection.expression);
+      const auto name = exasolProjectionName(projection, expression);
+      if (name.empty()) continue;
+      const auto [it, inserted] = members.emplace(name, &expression);
+      if (!inserted) it->second = nullptr;
+    }
+    for (const auto &[name, value] : members) {
+      stop();
+      if (!value) continue;
+      const std::string alias(name);
+      add(alias, spelling(alias, quotedPrefix), "SELECT alias in the current Exasol query", CompletionKind::Alias, 155);
+    }
+  }
   void outputAliases() {
     if (aliasClause == AliasClause::None) return;
     if (cursorQuery->mySqlQueryGroup) {
@@ -10908,7 +10930,10 @@ public:
           !(expect == Expect::Relation && nameSite.kind != NameCompletionKind::None))
         return result;
       result.metadataFresh = catalog && catalog->current();
-      if (expect == Expect::CursorUpdateColumn) columns();
+      const bool exasolLocal = dialect == Dialect::Exasol && qualifier.size() == 1 && before.size() >= 2 &&
+          wordAt(before, before.size() - 2, "LOCAL") && isSymbol(before.back(), ".");
+      if (exasolLocal) exasolLocalAliases();
+      else if (expect == Expect::CursorUpdateColumn) columns();
       else if (expect == Expect::JoinColumn) joinColumns();
       else if (expect == Expect::WriteColumn || expect == Expect::ReferenceColumn) targetColumns();
       else if (expect == Expect::ColumnList) {
@@ -10964,8 +10989,10 @@ public:
           if (expect == Expect::Expression) oracleSequenceValues();
         }
       }
-      keywords();
-      snippets();
+      if (!exasolLocal) {
+        keywords();
+        snippets();
+      }
       std::stable_sort(result.items.begin(), result.items.end(), betterCandidate);
       if (result.items.size() > options.maxItems) {
         result.truncated = true;

@@ -1,0 +1,104 @@
+catalog funds <<SQL
+CREATE TABLE funds (id BIGINT, fee DECIMAL(8,2), amount DECIMAL(8,2), total DECIMAL(8,2), region VARCHAR(40));
+SQL
+case select-local-back-reference valid catalog=funds <<SQL
+SELECT amount + fee AS net, LOCAL.net * 2 AS doubled FROM funds;
+SQL
+case select-local-forward-reference valid catalog=funds <<SQL
+SELECT LOCAL.net * 2 AS doubled, amount + fee AS net FROM funds;
+SQL
+case locals-without-from valid <<SQL
+SELECT LOCAL.base_amount + 1 AS total, CAST(5 AS INTEGER) AS base_amount;
+SQL
+case local-case-folding valid catalog=funds <<SQL
+SELECT amount AS NET, local.nEt + 1 FROM funds;
+SQL
+case local-quoted-mixed-case-exact valid catalog=funds <<SQL
+SELECT amount AS "Amount Col", LOCAL."Amount Col" FROM funds;
+SQL
+case local-quoted-case-mismatch semantic-error UnknownColumn catalog=funds <<SQL
+SELECT amount AS "Mixed", LOCAL."mixed" FROM funds;
+SQL
+case local-quoted-and-unquoted-distinct valid catalog=funds <<SQL
+SELECT amount AS "net", fee AS net, LOCAL."net" AS lowered, LOCAL.net AS upper_name FROM funds;
+SQL
+case input-column-with-same-name valid catalog=funds <<SQL
+SELECT ABS(amount) AS amount FROM funds WHERE amount < 0 AND LOCAL.amount > 2;
+SQL
+case table-named-local-is-quoted valid catalog=funds <<SQL
+SELECT "LOCAL".amount FROM funds "LOCAL";
+SQL
+case local-where-alias-valid valid catalog=funds <<SQL
+SELECT amount + fee AS net FROM funds WHERE LOCAL.net > 5;
+SQL
+case where-unqualified-alias-invalid semantic-error UnknownColumn catalog=funds <<SQL
+SELECT amount + fee AS net FROM funds WHERE net > 5;
+SQL
+case local-grouping-key-valid valid catalog=funds <<SQL
+SELECT region AS region_label, SUM(amount) AS subtotal FROM funds GROUP BY LOCAL.region_label;
+SQL
+case unqualified-grouping-reads-input semantic-error UnknownColumn catalog=funds <<SQL
+SELECT region AS region_label, SUM(amount) AS subtotal FROM funds GROUP BY region_label;
+SQL
+case qualified-grouping-expression-valid valid catalog=funds <<SQL
+SELECT id + 1 AS grp, COUNT(*) AS amount_count FROM funds GROUP BY LOCAL.grp;
+SQL
+case local-having-aggregate-valid valid catalog=funds <<SQL
+SELECT region, SUM(amount) AS subtotal FROM funds GROUP BY region HAVING LOCAL.subtotal > 5;
+SQL
+case unqualified-having-alias-invalid semantic-error UnknownColumn catalog=funds <<SQL
+SELECT region, SUM(amount) AS subtotal FROM funds GROUP BY region HAVING subtotal > 5;
+SQL
+case local-aggregate-not-valid-in-where semantic-error InvalidQueryShape catalog=funds <<SQL
+SELECT SUM(amount) AS subtotal FROM funds WHERE LOCAL.subtotal > 5;
+SQL
+case local-window-not-valid-in-where semantic-error InvalidQueryShape catalog=funds <<SQL
+SELECT ROW_NUMBER() OVER (ORDER BY id) AS rn FROM funds WHERE LOCAL.rn = 1;
+SQL
+case native-qualify-local valid catalog=funds <<SQL
+SELECT id, ROW_NUMBER() OVER (ORDER BY amount) AS rn FROM funds QUALIFY LOCAL.rn = 1;
+SQL
+case native-qualify-unqualified-alias valid catalog=funds <<SQL
+SELECT id, ROW_NUMBER() OVER (ORDER BY amount) AS rn FROM funds QUALIFY rn + 1 = 2;
+SQL
+case order-expression-reads-output-alias valid catalog=funds <<SQL
+SELECT amount + fee AS net FROM funds ORDER BY net + 1;
+SQL
+case local-order-expression-valid valid catalog=funds <<SQL
+SELECT amount + fee AS net FROM funds ORDER BY LOCAL.net + 1;
+SQL
+case cannot-read-outer-local-from-subquery semantic-error UnknownColumn catalog=funds <<SQL
+SELECT id AS outer_name FROM funds f WHERE EXISTS (SELECT 1 FROM funds q WHERE LOCAL.outer_name = q.id);
+SQL
+case nested-local-alias-shadows-outer valid catalog=funds <<SQL
+SELECT id AS tag FROM funds f WHERE EXISTS (
+  SELECT amount AS tag FROM funds q WHERE LOCAL.tag > f.id
+);
+SQL
+case local-unknown-even-without-catalog semantic-error UnknownColumn <<SQL
+SELECT amount AS net FROM uncached WHERE LOCAL.no_such_name > 5;
+SQL
+case local-duplicate-alias-reference semantic-error AmbiguousColumn catalog=funds <<SQL
+SELECT amount AS net, fee AS net FROM funds WHERE LOCAL.net > 5;
+SQL
+case local-self-reference semantic-error InvalidQueryShape catalog=funds <<SQL
+SELECT LOCAL.result_col + 1 AS result_col FROM funds;
+SQL
+case local-two-way-cycle semantic-error InvalidQueryShape catalog=funds <<SQL
+SELECT LOCAL.net + 1 AS alt, LOCAL.alt + 1 AS net FROM funds;
+SQL
+case local-three-way-cycle semantic-error InvalidQueryShape <<SQL
+SELECT LOCAL.b AS a, LOCAL.c AS b, LOCAL.a AS c;
+SQL
+case local-reference-to-simple-column-output valid catalog=funds <<SQL
+SELECT id, LOCAL.id + 1 AS plus_one FROM funds;
+SQL
+case local-source-alias-never-resolves-as-table semantic-error UnknownColumn catalog=funds <<SQL
+SELECT f.id FROM funds f WHERE LOCAL.amount > 1;
+SQL
+case local-namespace-not-dml-variable semantic-error InvalidQueryShape catalog=funds <<SQL
+UPDATE funds SET amount = LOCAL.amount;
+SQL
+case local-in-insert-source-valid valid catalog=funds <<SQL
+INSERT INTO funds (id, fee, amount) SELECT id AS rid, fee AS saved_fee, LOCAL.saved_fee + 1 FROM funds;
+SQL

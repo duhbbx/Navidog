@@ -1384,6 +1384,7 @@ public:
         checkStop(c);
       const auto &e = c.ast.expression(id);
       ModelExpression out;
+      out.exasolLocalAlias = e.exasolLocalAlias;
       out.kind = c.options.extension == SqlExtension::H2Oracle && e.kind == ExprKind::String && e.value.empty()
           ? ExprKind::Null : e.kind;
       if (e.kind == ExprKind::MySqlUserVariableAssignment) {
@@ -4794,7 +4795,8 @@ public:
     bind(m, m.qualify, visible, true, ctes, outer, pendingQueries, visibleShape,
          1, false, c.dialect == Dialect::H2 || isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) ||
              c.dialect == Dialect::Snowflake || c.dialect == Dialect::Teradata ||
-             c.dialect == Dialect::Pinot || c.options.extension == SqlExtension::Redshift ||
+             c.dialect == Dialect::Pinot || c.dialect == Dialect::Exasol ||
+             c.options.extension == SqlExtension::Redshift ||
              c.options.extension == SqlExtension::FabricWarehouse);
     if (m.qualify && c.options.extension == SqlExtension::FabricWarehouse) {
       std::vector<ExprId> pending{m.qualify};
@@ -4978,7 +4980,7 @@ public:
     } else {
       for (const auto &o : m.orderBy)
         bind(m, o.expression, visible, true, ctes, outer, pendingQueries,
-             visibleShape, 1, false, expressionAliases);
+             visibleShape, 1, false, expressionAliases || c.dialect == Dialect::Exasol);
     }
     bind(m, m.cubridOrderFilter, visible, false, ctes, outer, pendingQueries, visibleShape);
     bindFill(visible, outer, visibleShape);
@@ -5988,6 +5990,7 @@ public:
               (c.options.extension == SqlExtension::DuckDb && m.expressions.at(p.expression).kind == ExprKind::Star);
         }))
       (void)output(m, true);
+    if (c.dialect == Dialect::Exasol) bindExasolLocalAliases(c, m);
     validateMariaDbSequenceOptions(c, m);
     if (m.ddl && m.ddl->couchbaseNamespace) validateCouchbaseNamespace(c, m);
     if (m.ddl && m.ddl->couchbaseIndex) validateCouchbaseIndex(c, m);
@@ -11607,7 +11610,7 @@ private:
   bool bindAlias(ModelSelect &m, ModelExpression &expression,
                  const Visible &visible, std::shared_ptr<const Shape> shape,
                  bool inputFirst, bool groupInputOnly = false) {
-    if (expression.kind != ExprKind::Name || expression.name.size() != 1 ||
+    if (expression.kind != ExprKind::Name || expression.name.size() != 1 || expression.exasolLocalAlias ||
         (expression.localSymbol &&
          m.context.localPolicy == LocalNamePolicy::PreferLocals))
       return false;
@@ -12039,7 +12042,7 @@ private:
         checkStop(c);
       const auto [id, proceduralIndex, returningColumn] = work.back();
       work.pop_back();
-      if (m.expressions[id].oracleMacroOperand) continue;
+      if (m.expressions[id].oracleMacroOperand || m.expressions[id].exasolLocalAlias) continue;
       if (!proceduralIndex && outputAlias && nestedAliases &&
           bindAlias(m, m.expressions[id], visible, shape, inputFirst, groupInputOnly))
         continue;

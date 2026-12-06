@@ -763,6 +763,7 @@ struct Expr {
   std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
   std::uint32_t oracleIteratorSymbol = 0;
   std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
+  std::optional<SourceRange> exasolLocalAlias;
 };
 template<class Name> struct WildcardReplacement {
   ExprId expression = 0;
@@ -6433,6 +6434,7 @@ struct ModelExpression {
     return aggregateInputOrder ? aggregateInputOrder->arguments : operands.size();
   }
   std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
+  std::optional<SourceRange> exasolLocalAlias;
 };
 struct ModelSqlServerScalarAssignment : SqlServerScalarAssignment {
   std::uint32_t localSymbol = 0;

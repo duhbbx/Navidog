@@ -12913,6 +12913,39 @@ select sales_id from orders;)";
     CHECK(!parse(sql)->ok());
   CHECK(!parse("SET SCHEMA '" + std::string(129, 'x') + "';")->ok());
 }
+void exasolLocalAliasModel() {
+  constexpr auto dialect = Dialect::Exasol;
+  const std::string sql =
+      "SELECT LOCAL.base_amount * 2 AS net, CAST(3 AS DECIMAL(8,2)) AS base_amount, "
+      "LOCAL.net AS final_amount WHERE LOCAL.net > 1 ORDER BY final_amount + 1;";
+  const auto verify = [&](const std::string &text) {
+    const auto compiled = compile(dialect, text);
+    success(*compiled);
+    const auto &query = compiled->model.front();
+    const auto &first = query.expressions.at(query.projections.front().expression);
+    const auto &alias = query.expressions.at(first.operands.front());
+    CHECK(alias.exasolLocalAlias && alias.outputColumn == 1);
+    CHECK(compiled->source.slice(*alias.exasolLocalAlias) == "base_amount");
+    CHECK(!alias.binding);
+    const auto &type = compiled->model.types.get(alias.sqlType);
+    CHECK(type.family == TypeFamily::Decimal && type.precision == 8 && type.scale == 2);
+    const auto &final = query.expressions.at(query.projections.back().expression);
+    CHECK(final.outputColumn == 0);
+    CHECK(dumpAST(*compiled).find("\"exasolLocalAlias\":") != std::string::npos);
+  };
+  verify(sql);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  const auto roundtrip = compile(dialect, formatted.sql);
+  success(*roundtrip);
+  CHECK(dumpModel(*roundtrip).find("\"exasolLocalAlias\":") != std::string::npos);
+  std::string chain = "SELECT 1 AS a0";
+  for (int i = 1; i < 30; ++i) {
+    const auto prior = "LOCAL.a" + std::to_string(i - 1);
+    chain += ", " + prior + " + " + prior + " AS a" + std::to_string(i);
+  }
+  success(*compile(dialect, chain));
+}
 void exasolHierarchyModel() {
   constexpr auto dialect = Dialect::Exasol;
   const std::string source =
@@ -13869,6 +13902,7 @@ int main() {
       {"Informix database selection changes verified script scope", informixDatabaseSessions},
       {"Exasol preference terms bind to row sources and retain native order", exasolSkylineModel},
       {"Exasol hierarchy keeps native query ranges, cycle mode and bound output", exasolHierarchyModel},
+      {"Exasol LOCAL aliases stay scoped, keep types and resolve forward references", exasolLocalAliasModel},
       {"Trino and PrestoSQL preserve row field names, positions and type facets", trinoRowFields},
       {"HyperSQL period predicates preserve operand shape, types and origin", hsqlDbPeriodPredicates},
       {"Derby cursor read modes and isolation retain a typed source clause", derbyCursorClauses},
