@@ -965,7 +965,56 @@ class Inference {
     return type;
   }
 
+  SqlType crateDbArrayType(const std::vector<SqlType> &elements) {
+    std::map<std::string, SqlType> fields;
+    int dimensions = 0;
+    bool objects = false, exact = true, other = false;
+    for (const auto &element : elements) {
+      tick(0);
+      dimensions = std::max(dimensions, element.arrayDimensions);
+      if (element.family == TypeFamily::Null && !element.arrayDimensions) continue;
+      if (element.flavor != "crate-object" && element.flavor != "crate-object-literal") {
+        other = true;
+        continue;
+      }
+      objects = true;
+      exact = exact && element.flavor == "crate-object-literal" && element.structured;
+      if (!element.structured) continue;
+      const auto &row = *element.structured;
+      for (std::size_t index = 0; index < row.names.size(); ++index) {
+        tick(0);
+        const auto &type = row.fields[index];
+        const auto [entry, added] = fields.try_emplace(row.names[index], type);
+        if (!added && entry->second != type) entry->second = common({entry->second, type});
+        if (fields.size() > c.options.limits.columnsPerQuery) {
+          SqlType fallback;
+          fallback.flavor = "crate-object";
+          fallback.opaqueName = {"OBJECT"};
+          fallback.arrayDimensions = dimensions + 1;
+          return fallback;
+        }
+      }
+    }
+    auto type = common(elements);
+    if (objects && !other) {
+      auto row = std::make_shared<StructuredSqlType>();
+      row->kind = StructuredTypeKind::Row;
+      for (auto &[name, field] : fields) {
+        row->names.push_back(name);
+        field.nullability = Nullability::Nullable;
+        row->fields.push_back(std::move(field));
+      }
+      type.opaqueName = {"OBJECT"};
+      type.flavor = exact ? "crate-object-literal" : "crate-object";
+      type.structured = std::move(row);
+    }
+    type.arrayDimensions = dimensions + 1;
+    type.nullability = Nullability::NotNull;
+    return type;
+  }
+
   SqlType arrayType(QueryId query,ExprId id,const ModelExpression &e,std::vector<SqlType> elements) {
+    if (c.options.extension == SqlExtension::CrateDb) return crateDbArrayType(elements);
     if (c.options.extension == SqlExtension::DuckDb) {
       const auto type = common(elements);
       auto list = type;
@@ -3485,6 +3534,17 @@ class Inference {
       type = categoryType(ValueType::Boolean, combined(operands));
       e.type = ValueType::Boolean;
       break;
+    case ExprKind::CrateObject: {
+      auto fields = std::make_shared<StructuredSqlType>();
+      fields->kind = StructuredTypeKind::Row;
+      fields->names = e.name;
+      fields->fields = std::move(operands);
+      type.structured = std::move(fields);
+      type.opaqueName = {"OBJECT"};
+      type.flavor = "crate-object-literal";
+      type.nullability = Nullability::NotNull;
+      break;
+    }
     case ExprKind::ArrayConstructor:
       if (c.dialect == Dialect::Snowflake) {
         type = catalogTypeFromText(Dialect::Snowflake, "ARRAY").value_or(SqlType{});
@@ -3563,6 +3623,11 @@ class Inference {
     }
     case ExprKind::Subscript: {
       if (c.dialect == Dialect::CouchbaseSql) break;
+      if (c.options.extension == SqlExtension::CrateDb) {
+        type = inferCrateDbSubscript(c, q, e, operands);
+        e.type = valueCategory(type);
+        break;
+      }
       type=child(0);
       if (c.options.extension == SqlExtension::Redshift) {
         if (type.flavor != "redshift-super" &&

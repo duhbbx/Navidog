@@ -2084,6 +2084,20 @@ class Printer {
         text(" " + e.value + " ");
         child(e.operands.front());
         break;
+      case ExprKind::CrateObject:
+        if (targetExtension != SqlExtension::CrateDb || program.sourceExtension != targetExtension)
+          fail("CrateDB object literals require native emission");
+        if (e.name.size() != e.operands.size())
+          fail("invalid CrateDB object literal", DiagnosticCode::InvalidQueryShape);
+        put("{");
+        text("}");
+        for (std::size_t index = e.name.size(); index > 0; --index) {
+          child(e.operands[index - 1]);
+          text(" = ");
+          text(quotedIdentifier(e.name[index - 1]));
+          if (index > 1) text(", ");
+        }
+        break;
       case ExprKind::ArrayConstructor:
         if (!pg() && ((dialect != Dialect::H2 && !trino()) || program.sourceDialect != dialect))
           fail("array constructors require a target array-type mapping");

@@ -101,6 +101,8 @@ bool athenaManagedIcebergCatalog(std::string_view);
 bool athenaIcebergTransformType(std::string_view, const SqlType &);
 void validateAthenaUnload(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateCrateTable(Compilation &, const ModelStatement &);
+SqlType inferCrateDbSubscript(Compilation &, const ModelStatement &, const ModelExpression &,
+                             const std::vector<SqlType> &);
 void validateHologresDdl(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateMonetDbDdl(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateYdbTable(Compilation &, const ModelStatement &, const TableDefinition *);

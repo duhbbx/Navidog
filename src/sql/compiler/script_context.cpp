@@ -202,6 +202,7 @@ struct ScriptContext::Impl {
   IvorySqlMode ivoryEffectiveMode = IvorySqlMode::PostgreSQL;
   std::optional<EdbCompatibility> edbDefaults, edbSession, edbEffective;
   std::optional<RedshiftSuperSettings> redshiftDefaults, redshiftSession, redshiftEffective;
+  std::optional<bool> crateObjectKeyOverride;
   bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
     std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits, duckDbMacroEdits, packageEdits;
@@ -1200,6 +1201,8 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
     d->redshiftDefaults = d->names.redshiftSuperSettings;
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base)) {
       d->names.cockroachTransactionTimestamp = parent->namesAtStatement({}).cockroachTransactionTimestamp;
+      d->names.crateErrorOnUnknownObjectKey = parent->d->names.crateErrorOnUnknownObjectKey;
+      d->crateObjectKeyOverride = parent->d->crateObjectKeyOverride;
       d->pgDefaultRoutinePolicy = parent->d->pgDefaultRoutinePolicy;
       d->names.postgresRoutineNamePolicy = parent->d->pgEffectiveRoutinePolicy;
       d->names.polarSkipPartitionValidation = parent->d->polarEffectiveSkipPartitionValidation;
@@ -1262,6 +1265,7 @@ void ScriptContext::invalidate() {
   d->names.damengIdentityInsert.reset();
   d->names.firebirdDecFloat = {};
   d->names.firebirdTimeZone.reset();
+  d->crateObjectKeyOverride.reset();
   d->polarSessionSkipPartitionValidation.reset();
   d->polarEffectiveSkipPartitionValidation.reset();
   d->oracleGroupByPosition.reset();
@@ -1329,6 +1333,8 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
     result.ivorySqlMode = d->ivoryEffectiveMode;
     if (d->edbEffective) result.edbCompatibility = d->edbEffective;
     if (d->redshiftEffective) result.redshiftSuperSettings = d->redshiftEffective;
+    result.crateErrorOnUnknownObjectKey = d->crateObjectKeyOverride ?
+        d->crateObjectKeyOverride : d->names.crateErrorOnUnknownObjectKey;
     result.postgresSearchPath = d->pgEffectivePath.entries;
     result.postgresSearchPathUnknown = d->pgEffectivePath.unknown ||
         (d->pgEffectivePrincipalUnknown && !result.postgresSearchPath);
@@ -3719,6 +3725,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     return {};
   }
   if (const auto &setting = q.postgresRuntimeSetting) {
+    if (const auto &policy = setting->crateObjectKeyPolicy) {
+      // CrateDB accepts SET LOCAL without changing this session option.
+      if (setting->action == PgSettingAction::Set)
+        d->crateObjectKeyOverride = policy->errorOnUnknownKey;
+      return {};
+    }
     if (setting->system) {
       if (d->transactionStart)
         return Diagnostic{DiagnosticCode::InvalidQueryShape, setting->system->origin,

@@ -11,6 +11,7 @@ namespace {
 using Index = CrateColumnIndexKind;
 using ColumnPath = BasicCrateColumnPath<std::string>;
 using TypeSpec = BasicTypeSpec<std::vector<std::string>>;
+constexpr std::string_view objectKeyParameter = "error_on_unknown_object_key";
 constexpr auto maxShardCount = static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max());
 
 std::optional<std::uint64_t> unsignedValue(std::string_view text) {
@@ -58,6 +59,92 @@ ColumnIdentity identity(const ColumnPath &path) { return {path.column, path.fiel
 
 bool CrateDbParser::typeNameToken() const {
   return at("ARRAY") || PostgreSQLParser::typeNameToken();
+}
+
+bool CrateDbParser::objectKeySetting(std::size_t offset) const {
+  if (cursor_ + offset >= tokens_.size()) return false;
+  const auto &token = tokens_[cursor_ + offset];
+  return (token.kind == TokenKind::Word || token.kind == TokenKind::Identifier) &&
+      asciiUpper(token.value) == "ERROR_ON_UNKNOWN_OBJECT_KEY";
+}
+
+bool CrateDbParser::sessionStatementAhead() const {
+  if (at("SHOW")) return objectKeySetting(1);
+  if (!at("SET")) return false;
+  const auto offset = at("SESSION", 1) || at("LOCAL", 1) ? 2u : 1u;
+  return objectKeySetting(offset);
+}
+
+Statement CrateDbParser::sessionStatement() {
+  Statement result;
+  result.kind = StatementKind::PostgresRuntimeSetting;
+  auto setting = std::make_shared<PgRuntimeSetting>();
+  setting->crateObjectKeyPolicy.emplace();
+  result.postgresRuntimeSetting = setting;
+  if (eat("SHOW")) setting->action = PgSettingAction::Show;
+  else {
+    expect("SET");
+    if (eat("LOCAL")) setting->action = PgSettingAction::SetLocal;
+    else eat("SESSION");
+  }
+  setting->parameterOrigin = take().range;
+  setting->parameter.emplace_back(objectKeyParameter);
+  if (setting->action == PgSettingAction::Show) return result;
+  if (!eat("TO")) expect("=");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"TRUE", "FALSE", "DEFAULT"};
+  if (eat("DEFAULT")) {
+    setting->values.push_back({PgSettingValueKind::Default, {}, previous().range});
+    return result;
+  }
+  const auto &token = current();
+  if (token.kind != TokenKind::Word && token.kind != TokenKind::Number && token.kind != TokenKind::String)
+    fail("CrateDB expects a Boolean literal for error_on_unknown_object_key");
+  const auto word = asciiUpper(token.value);
+  if (token.kind == TokenKind::Number) {
+    std::int64_t number = 0;
+    const auto end = token.value.data() + token.value.size();
+    const auto parsed = std::from_chars(token.value.data(), end, number);
+    if (parsed.ec != std::errc{} || parsed.ptr != end)
+      fail("CrateDB expects an integer or Boolean value for error_on_unknown_object_key");
+    setting->crateObjectKeyPolicy->errorOnUnknownKey = number != 0;
+  } else if (word == "TRUE" || word == "T" || word == "ON" || word == "YES" || word == "1")
+    setting->crateObjectKeyPolicy->errorOnUnknownKey = true;
+  else if (word == "FALSE" || word == "F" || word == "OFF" || word == "NO" || word == "0")
+    setting->crateObjectKeyPolicy->errorOnUnknownKey = false;
+  else
+    fail("invalid Boolean value for CrateDB error_on_unknown_object_key", DiagnosticCode::InvalidQueryShape);
+  const auto value = take();
+  setting->values.push_back({value.kind == TokenKind::Number ? PgSettingValueKind::Number : PgSettingValueKind::Text,
+                             value.value, value.range});
+  return result;
+}
+
+ExprId CrateDbParser::specializedValue() {
+  if (at("[")) return arrayConstructor(false);
+  if (!eat("{")) return 0;
+  const auto begin = previous().range.begin;
+  Expr object{ExprKind::CrateObject, {begin, begin}, {}, {}, {}};
+  std::set<std::string> keys;
+  if (!at("}"))
+    do {
+      if (object.name.size() >= context_.options.limits.columnsPerQuery)
+        fail("CrateDB object literal exceeds the field limit", DiagnosticCode::ResourceLimit);
+      if (at("}")) fail("expected a CrateDB object key after ','");
+      const auto key = namePart();
+      const auto effective = canonicalIdentifier(Dialect::PostgreSQL, context_.ast.identifier(key.identifier), key.quoted);
+      if (!keys.insert(effective).second) {
+        context_.report(DiagnosticCode::DuplicateAlias, key.range, "duplicate CrateDB object key: " + effective);
+        throw ParseFailure{};
+      }
+      expect("=");
+      const auto value = expression();
+      requireScalar(value);
+      object.name.push_back(key);
+      object.operands.push_back(value);
+    } while (eat(","));
+  expect("}");
+  object.range.end = previous().range.end;
+  return node(std::move(object));
 }
 
 bool CrateDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
@@ -261,6 +348,104 @@ void CrateDbParser::settings(DdlSyntax &ddl, SourceRange start, bool reset) {
   } while (eat(","));
   expect(")");
   layout.settingsOrigin = {start.begin, previous().range.end};
+}
+
+SqlType inferCrateDbSubscript(Compilation &c, const ModelStatement &query, const ModelExpression &subscript,
+                             const std::vector<SqlType> &types) {
+  auto value = types.front();
+  std::size_t offset = 1;
+  const auto stringType = [](TypeFamily family) {
+    return family == TypeFamily::String || family == TypeFamily::Character || family == TypeFamily::VarCharacter;
+  };
+  const auto numberType = [](TypeFamily family) {
+    return family == TypeFamily::Integer || family == TypeFamily::Numeric ||
+           family == TypeFamily::Decimal || family == TypeFamily::Floating;
+  };
+  const auto hasParameter = [&](ExprId root) {
+    std::vector<ExprId> pending{root};
+    while (!pending.empty()) {
+      checkStop(c);
+      const auto id = pending.back();
+      pending.pop_back();
+      const auto &part = query.expressions.at(id);
+      if (part.kind == ExprKind::Parameter) return true;
+      pending.insert(pending.end(), part.operands.begin(), part.operands.end());
+    }
+    return false;
+  };
+  const auto unsupported = [&](SourceRange origin, const char *message) {
+    c.report(DiagnosticCode::InvalidQueryShape, origin, message);
+    return SqlType{};
+  };
+  for (const auto writtenAxis : subscript.value) {
+    const auto axis = static_cast<SubscriptKind>(writtenAxis);
+    const auto count = axis == SubscriptKind::Range ? 2u : axis == SubscriptKind::Full ? 0u : 1u;
+    for (std::size_t index = 0; index < count; ++index)
+      if (hasParameter(subscript.operands.at(offset + index)))
+        return unsupported(query.expressions.at(subscript.operands.at(offset + index)).origin,
+                           "CrateDB does not support parameters in a subscript index");
+
+    const bool object = value.flavor == "crate-object" || value.flavor == "crate-object-literal";
+    const bool known = object || value.arrayDimensions || !value.opaqueName.empty() ||
+                       (value.family != TypeFamily::Unknown && value.family != TypeFamily::Null);
+    if (axis != SubscriptKind::Index) {
+      if (known && !value.arrayDimensions)
+        return unsupported(subscript.origin, "a CrateDB slice requires an array");
+      for (std::size_t index = 0; index < count; ++index) {
+        const auto family = types[offset + index].family;
+        if (family != TypeFamily::Unknown && family != TypeFamily::Null && !numberType(family))
+          return unsupported(query.expressions.at(subscript.operands.at(offset + index)).origin,
+                             "CrateDB array slice bounds require a numeric index");
+      }
+      offset += count;
+      continue;
+    }
+    const auto &index = query.expressions.at(subscript.operands.at(offset));
+    const auto key = types[offset++];
+    if (index.kind == ExprKind::String || stringType(key.family)) {
+      if (known && !object) {
+        c.report(DiagnosticCode::UnknownColumn, index.origin, "CrateDB field access requires an object or array of objects");
+        return {};
+      }
+      if (index.kind != ExprKind::String || !object) {
+        value = {};
+        continue;
+      }
+      const auto row = value.structured;
+      if (row) {
+        const auto found = std::find(row->names.begin(), row->names.end(), index.value);
+        if (found != row->names.end()) {
+          const auto dimensions = value.arrayDimensions;
+          value = row->fields.at(static_cast<std::size_t>(found - row->names.begin()));
+          value.arrayDimensions += dimensions;
+          continue;
+        }
+      }
+      const bool strict = std::find(value.opaqueModifiers.begin(), value.opaqueModifiers.end(), "STRICT") !=
+                          value.opaqueModifiers.end();
+      if (strict || (value.flavor == "crate-object-literal" && query.context.crateErrorOnUnknownObjectKey.value_or(true))) {
+        c.report(DiagnosticCode::UnknownColumn, index.origin, "unknown CrateDB object field: " + index.value);
+        return {};
+      }
+      value = {};
+      continue;
+    }
+    if (key.family == TypeFamily::Null && value.arrayDimensions) {
+      --value.arrayDimensions;
+      continue;
+    }
+    if (!numberType(key.family)) {
+      if (key.family != TypeFamily::Unknown || !key.opaqueName.empty() || key.arrayDimensions || key.structured)
+        return unsupported(index.origin, "CrateDB requires a numeric array index or a text object key");
+      value = {};
+      continue;
+    }
+    if (known && !value.arrayDimensions)
+      return unsupported(index.origin, "a numeric CrateDB index requires an array");
+    if (value.arrayDimensions) --value.arrayDimensions;
+  }
+  value.nullability = Nullability::Nullable;
+  return value;
 }
 
 void validateCrateTable(Compilation &c, const ModelStatement &query) {

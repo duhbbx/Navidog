@@ -449,6 +449,10 @@ public:
 
 private:
   bool typeNameToken() const override;
+  ExprId specializedValue() override;
+  bool sessionStatementAhead() const override;
+  Statement sessionStatement() override;
+  bool objectKeySetting(std::size_t) const;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
   bool customAliasBoundary() const override;

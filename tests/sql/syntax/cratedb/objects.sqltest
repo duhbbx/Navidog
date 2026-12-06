@@ -1,0 +1,169 @@
+catalog inventory_objects <<SQL
+CREATE TABLE inventory (
+  id INT PRIMARY KEY,
+  item OBJECT(STRICT) AS ("Mixed" INT, nested OBJECT(STRICT) AS (sku TEXT)),
+  props OBJECT(DYNAMIC) AS (stock INT),
+  ignored OBJECT(IGNORED),
+  batches ARRAY(OBJECT(STRICT) AS (count INT)),
+  levels ARRAY(INT),
+  label TEXT
+);
+SQL
+case empty-object valid <<SQL
+SELECT {};
+SQL
+case nested-object-with-expression-values valid <<SQL
+SELECT {amount=1+2, active=true, label=lower('ABC'), info={team='data'}, empty=NULL};
+SQL
+case written-member-folding valid <<SQL
+SELECT {AMOUNT=3, "Amount"=5};
+SQL
+case duplicate-member-exact syntax-error DuplicateAlias <<SQL
+SELECT {a=1, a=2};
+SQL
+case duplicate-member-after-folding syntax-error DuplicateAlias <<SQL
+SELECT {A=1, a=2};
+SQL
+case duplicate-quoted-identifier-after-folding syntax-error DuplicateAlias <<SQL
+SELECT {a=1, "a"=2};
+SQL
+case object-field-is-not-a-string-key syntax-error ExpectedToken <<SQL
+SELECT {'a'=1};
+SQL
+case object-field-uses-equals syntax-error ExpectedToken <<SQL
+SELECT {"a":1};
+SQL
+case object-key-may-use-quoted-punctuation valid <<SQL
+SELECT {"x-y"=1, "catalog.table"=2};
+SQL
+case trailing-comma-in-literal-invalid syntax-error <<SQL
+SELECT {a=1,};
+SQL
+case column-in-object-literal valid catalog=inventory_objects <<SQL
+SELECT {item_id=id, product_label=label} FROM inventory;
+SQL
+case unknown-column-in-value semantic-error UnknownColumn catalog=inventory_objects <<SQL
+SELECT {sku=sku_missing} FROM inventory;
+SQL
+case object-parameter-value valid <<SQL
+SELECT {initial_stock=$1};
+SQL
+case insert-object-values valid catalog=inventory_objects <<SQL
+INSERT INTO inventory (id, item, props, batches) VALUES
+  (7, {"Mixed"=42, nested={sku='a'}}, {stock=2, more=true}, [{count=5},{count=6}]);
+SQL
+case ordinary-field-lookup-works valid catalog=inventory_objects <<SQL
+SELECT item['Mixed'], item['nested']['sku'], props['stock'] FROM inventory;
+SQL
+case strict-field-name-is-case-sensitive semantic-error UnknownColumn catalog=inventory_objects <<SQL
+SELECT item['mixed'] FROM inventory;
+SQL
+case unknown-nested-strict-field semantic-error UnknownColumn catalog=inventory_objects <<SQL
+SELECT item['nested']['missing'] FROM inventory;
+SQL
+case ignored-objects-can-look-up-unknown-keys valid catalog=inventory_objects <<SQL
+SELECT ignored['arbitrary-name'] FROM inventory;
+SQL
+case dynamic-objects-can-acquire-new-keys valid catalog=inventory_objects <<SQL
+INSERT INTO inventory (id,props) VALUES (1,{stock=1,restock_at=23});
+SELECT props['restock_at'] FROM inventory;
+SQL
+case field-subscript-on-string semantic-error UnknownColumn catalog=inventory_objects <<SQL
+SELECT label['k'] FROM inventory;
+SQL
+case normal-array-from-bare-brackets valid <<SQL
+SELECT [1,2], [[1,2],[3,4]], [];
+SQL
+case postgres-array-spelling-still-valid valid <<SQL
+SELECT ARRAY[1,2];
+SQL
+case object-literal-direct-subscript valid <<SQL
+SELECT {a=1}['a'];
+SQL
+case object-literal-nested-key valid <<SQL
+SELECT ({a={b=2}})['a']['b'];
+SQL
+case absent-object-literal-key semantic-error UnknownColumn <<SQL
+SELECT ({a=1})['absent'];
+SQL
+case numeric-index-on-object-is-rejected semantic-error InvalidQueryShape <<SQL
+SELECT ({a=1})[1];
+SQL
+case null-object-key-is-rejected semantic-error InvalidQueryShape <<SQL
+SELECT ({a=1})[NULL];
+SQL
+case array-numeric-index valid catalog=inventory_objects <<SQL
+SELECT levels[2], levels[1.2], levels[-1], levels[0], levels[100] FROM inventory;
+SQL
+case boolean-is-not-array-index semantic-error InvalidQueryShape catalog=inventory_objects <<SQL
+SELECT levels[true] FROM inventory;
+SQL
+case text-key-is-not-array-index semantic-error UnknownColumn catalog=inventory_objects <<SQL
+SELECT levels['2'] FROM inventory;
+SQL
+case array-of-objects-field-projection valid catalog=inventory_objects <<SQL
+SELECT batches['count'], batches['count'][2], batches[2]['count'] FROM inventory;
+SQL
+case strict-array-object-field-diagnostic semantic-error UnknownColumn catalog=inventory_objects <<SQL
+SELECT batches[2]['missing'] FROM inventory;
+SQL
+case object-array-literal-field-projection valid <<SQL
+SELECT [{a=1},{a=2}]['a'];
+SQL
+case object-array-literal-merges-field-domains valid <<SQL
+SELECT [{a=1},{b=2}]['a'];
+SQL
+case nonexistent-key-on-object-array-literal semantic-error UnknownColumn <<SQL
+SELECT [{a=1},{b=2}]['missing'];
+SQL
+case array-slice-preserves-element-type valid catalog=inventory_objects <<SQL
+SELECT levels[1:2][1], batches[1:2]['count'] FROM inventory;
+SQL
+case array-slice-rejects-objects-without-array semantic-error InvalidQueryShape catalog=inventory_objects <<SQL
+SELECT item[1:2] FROM inventory;
+SQL
+case bound-subscript-parameter-is-unsupported semantic-error InvalidQueryShape catalog=inventory_objects <<SQL
+SELECT props[$1] FROM inventory;
+SQL
+case embedded-subscript-parameter-is-unsupported semantic-error InvalidQueryShape catalog=inventory_objects <<SQL
+SELECT levels[$1 + 1] FROM inventory;
+SQL
+case session-object-policy-show valid <<SQL
+SHOW error_on_unknown_object_key;
+SQL
+case session-policy-lowercase-identifier valid <<SQL
+SET SESSION "error_on_unknown_object_key" TO false;
+SQL
+case session-default-can-be-restored semantic-error UnknownColumn <<SQL
+SET error_on_unknown_object_key TO false;
+SELECT ({a=1})['missing'];
+SET error_on_unknown_object_key TO DEFAULT;
+SELECT ({a=1})['missing'];
+SQL
+case session-setting-false-permits-lookup valid <<SQL
+SET error_on_unknown_object_key = false;
+SELECT ({a=1})['missing'];
+SQL
+case local-setting-leaves-session-policy semantic-error UnknownColumn <<SQL
+SET LOCAL error_on_unknown_object_key = 'off';
+SELECT ({a=1})['missing'];
+SQL
+case setting-aliases valid <<SQL
+SET error_on_unknown_object_key = 'off';
+SET error_on_unknown_object_key = 0;
+SET error_on_unknown_object_key = 'yes';
+SQL
+case setting-rejects-invalid-boolean syntax-error InvalidQueryShape <<SQL
+SET error_on_unknown_object_key = 'wrong';
+SQL
+case strict-field-is-checked-with-dynamic-key-policy-disabled semantic-error UnknownColumn catalog=inventory_objects <<SQL
+SET error_on_unknown_object_key = false;
+SELECT item['missing'] FROM inventory;
+SQL
+case nonzero-setting-values-are-true semantic-error UnknownColumn <<SQL
+SET error_on_unknown_object_key = 2;
+SELECT {a=1}['missing'];
+SQL
+case nullable-index-and-open-bounds valid <<SQL
+SELECT [1,2][NULL], [1,2][:1], [1,2][1:], [1,2][:];
+SQL

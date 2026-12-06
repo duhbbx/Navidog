@@ -509,6 +509,7 @@ enum class ExprKind {
   HsqlDbRowOverlaps, // SQL row form also permits an interval as the second value.
   CubridCollection, // Kind in value, plus scalar elements or a query whose cells become elements.
   CubridCollectionPredicate, // Native membership and set comparisons, with two operands.
+  CrateObject, // The written keys are names, in the same order as the value operands.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -1835,6 +1836,8 @@ struct PgRuntimeSetting {
     std::optional<bool> enabled;
   };
   std::optional<RedshiftAssignment> redshiftAssignment;
+  struct CrateObjectKeyPolicy { std::optional<bool> errorOnUnknownKey; };
+  std::optional<CrateObjectKeyPolicy> crateObjectKeyPolicy;
   std::optional<SystemOptions> system;
 };
 template <class Name> struct BasicPgNotification {
@@ -6071,6 +6074,7 @@ struct NameResolutionContext {
   // whose value depends on runtime evaluation.
   std::shared_ptr<const std::string> cockroachTransactionTimestamp = {};
   std::optional<bool> sqlServerQuotedIdentifier;
+  std::optional<bool> crateErrorOnUnknownObjectKey;
   // Immutable bindings shared by statements in the same lexical scope.
   std::shared_ptr<const LocalBindingScope> localScope = {};
   bool firebirdPsql = false;

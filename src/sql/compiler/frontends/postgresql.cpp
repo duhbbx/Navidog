@@ -938,7 +938,8 @@ ExprId PostgreSQLParser::postfix(ExprId base) {
       continue;
     }
     if (!at("[")) return base;
-    if (context_.options.extension != SqlExtension::DuckDb && input.kind!=ExprKind::Name &&
+    if (context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CrateDb &&
+        input.kind!=ExprKind::Name &&
         input.kind!=ExprKind::Parameter && input.kind!=ExprKind::Subquery &&
         input.kind!=ExprKind::PostgresCompositeField && previous().range.end<=input.range.end)
       fail("a PostgreSQL subscript on this expression requires parentheses");

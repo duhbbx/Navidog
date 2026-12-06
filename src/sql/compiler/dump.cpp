@@ -486,6 +486,8 @@ const char *kind(ExprKind k) {
     return "cubridCollection";
   case ExprKind::CubridCollectionPredicate:
     return "cubridCollectionPredicate";
+  case ExprKind::CrateObject:
+    return "crateObject";
   case ExprKind::ArrayConstructor:
     return "arrayConstructor";
   case ExprKind::Subscript:
@@ -2831,6 +2833,11 @@ void postgresRuntimeSettingJson(std::ostream &out, const PgRuntimeSetting *setti
   if (setting->edbAssignment && setting->edbAssignment->setting == EdbCompatibilitySetting::DefaultWithRowIds) {
     out << ",\"edbDefaultWithRowIds\":";
     if (const auto enabled = setting->edbAssignment->enabled) out << (*enabled ? "true" : "false");
+    else out << "null";
+  }
+  if (const auto &policy = setting->crateObjectKeyPolicy) {
+    out << ",\"crateErrorOnUnknownObjectKey\":";
+    if (policy->errorOnUnknownKey) out << (*policy->errorOnUnknownKey ? "true" : "false");
     else out << "null";
   }
   if (const auto &assignment = setting->redshiftAssignment) {

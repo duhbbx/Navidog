@@ -3004,6 +3004,45 @@ void crateDbTableModel() {
   CHECK(query.expressions.at(layout.settings.front().expression).value == "0-all");
   CHECK(dumpModel(*result).find("\"crateTable\":") != std::string::npos);
 }
+void crateDbObjectExpressionModel() {
+  const DialectProfile profile{Dialect::PostgreSQL, SqlExtension::CrateDb};
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const std::string sql =
+      "create table inventory (item object(strict) as (\"Mixed\" int), "
+      "batches array(object(strict) as (pieces bigint))); "
+      "select {qty=2, \"Label\"='bolt'}, item['Mixed'], batches['pieces'], batches[2]['pieces'], "
+      "[{x=1},{y=2}]['x'] from inventory; "
+      "set error_on_unknown_object_key = false; select {a=1}['missing'];";
+  const auto verify = [&](const std::string &source) {
+    const auto compiled = compile(profile.dialect, source, options);
+    success(*compiled);
+    const auto &query = compiled->model.at(compiled->model.roots.at(1) - 1);
+    const auto &object = query.expressions.at(query.projections.at(0).expression);
+    CHECK(object.kind == ExprKind::CrateObject);
+    CHECK(object.name == (std::vector<std::string>{"qty", "Label"}));
+    CHECK(compiled->source.slice(object.origin).find("qty") != std::string_view::npos);
+    const auto projected = [&](std::size_t ordinal) -> const SqlType & {
+      return compiled->model.types.get(query.expressions.at(query.projections.at(ordinal).expression).sqlType);
+    };
+    CHECK(projected(0).structured && projected(0).structured->names == object.name);
+    CHECK(projected(1).family == TypeFamily::Integer && projected(1).bits == 32);
+    CHECK(projected(2).family == TypeFamily::Integer && projected(2).bits == 64 && projected(2).arrayDimensions == 1);
+    CHECK(projected(3).family == TypeFamily::Integer && projected(3).bits == 64 && projected(3).arrayDimensions == 0);
+    CHECK(projected(4).family == TypeFamily::Integer && projected(4).arrayDimensions == 1);
+    CHECK(!compiled->model.at(compiled->model.roots.back() - 1).context.crateErrorOnUnknownObjectKey.value());
+    CHECK(dumpModel(*compiled).find("\"crateObject\"") != std::string::npos);
+    const auto emitted = generateExpression(compiled->model, query.id, query.projections.at(0).expression, profile);
+    CHECK(emitted.ok());
+    success(*compile(profile.dialect, "SELECT " + emitted.sql, options));
+  };
+  verify(sql);
+  FormatOptions format;
+  format.language = options;
+  const auto formatted = formatSql(profile.dialect, sql, {}, format);
+  CHECK(formatted.diagnostics.empty());
+  verify(formatted.sql);
+}
 void ydbTableAndParameterModel() {
   const auto result = compile(Dialect::Ydb,
       "DECLARE $Id AS Uint64?; DECLARE $Id AS Uint32; SELECT $Id; "
@@ -13625,6 +13664,7 @@ int main() {
       {"MySQL NDB binds engine options and distinguishes physical index prefixes", mysqlNdbStorageModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
+      {"CrateDB object fields, projected arrays and the effective key policy reach the model", crateDbObjectExpressionModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},
       {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
       {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},

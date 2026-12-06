@@ -889,7 +889,7 @@ public:
       if (combined)
         continue;
       if (((cql || couchbase) && std::string_view("{}[]").find(s[i]) != std::string_view::npos) ||
-          (cubrid && (s[i] == '{' || s[i] == '}')) ||
+          ((cubrid || crate) && (s[i] == '{' || s[i] == '}')) ||
           (couchbase && s[i] == '^') || ((oracle || c.dialect == Dialect::Informix) && s[i] == '@') || (c.dialect == Dialect::Access && s[i] == '&') ||
           (isInterSystemsSql(c.dialect) && s[i] == '[') || ((pg || google || spark || snowflake || isDataFusionSql(c.dialect) ||
           c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird ||
