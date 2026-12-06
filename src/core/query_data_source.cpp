@@ -3,6 +3,7 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/tdsql_table.hpp"
 #include "navidog/goldendb.hpp"
@@ -87,7 +88,8 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind) {
             name = identifier.mid(1, identifier.size() - 2);
             name.replace(QString(2, close), QString(close));
         }
-        if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') || relation.names.size() == 2)
+        if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') ||
+            relation.names.size() == (kind==DatabaseKind::Snowflake ? 3 : 2))
             return {};
         relation.names << name;
         relation.identifiers << identifier;
@@ -114,6 +116,23 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
                                             const Relation& relation, const Cancellation& cancel) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
+    if (kind==K::Snowflake) {
+        const auto assigned=database.execute("SELECT CURRENT_DATABASE(),CURRENT_SCHEMA()",{2,8192,1024},cancel);
+        if (assigned.cancelled || !assigned.error.isEmpty() || assigned.rows.size()!=1) return {};
+        const auto identifier=[&](int index) {
+            return relation.identifiers.value(index).startsWith('"') ? relation.names.value(index)
+                : relation.names.value(index).toUpper();
+        };
+        const auto count=relation.names.size();
+        CatalogNode node;
+        node.kind="table";
+        node.database=count==3 ? identifier(0) : assigned.rows.front().value(0).toString();
+        node.schema=count>=2 ? identifier(count-2) : assigned.rows.front().value(1).toString();
+        node.object=identifier(count-1);
+        const auto object=readSnowflakeObject(database,profile,node,cancel);
+        if (!snowflakeWritableTable(object)) return {};
+        return QueryDataSource{object.database,object.schema,object.object,relation.filter};
+    }
     if (profile.database.isEmpty() && kind != K::OceanBaseOracle && !usesSchemaOnlyJdbc(kind)) return {};
     const bool qualified = relation.names.size() == 2;
     constexpr QueryLimits limits{3, 16384, 4096};
@@ -205,10 +224,17 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver==DatabaseKind::Snowflake) {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        const auto exact=readSnowflakeObject(database,profile,node,cancel);
+        return snowflakeWritableTable(exact) ? exact.key : QString{};
+    }
     if (driver==DatabaseKind::Doltgres) {
         if (node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node)) return {};
         const auto branch=doltgresWorkingBranch(database,node.database,cancel);

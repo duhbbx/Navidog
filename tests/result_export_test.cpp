@@ -36,6 +36,7 @@
 #include "navidog/node_actions.hpp"
 #include "navidog/object_management.hpp"
 #include "navidog/view_design.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include <QBuffer>
 #include <QJsonArray>
 #include <QTest>
@@ -1159,6 +1160,82 @@ private slots:
         QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$oid":"507f1f77bcf86cd799439011"}})",cancel),QVector<int>{0});
         QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$exists":false}})",cancel),QVector<int>({1,2}));
         QVERIFY_EXCEPTION_THROWN(filterCachedDocuments(result,R"({"status":{"$regex":".*"}})",cancel),std::runtime_error);
+    }
+
+    void snowflakeSqlPreservesScopeAndNativeValueKinds() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Snowflake;
+        profile.database="Account.Data";
+        CatalogNode table;
+        table.kind="table";
+        table.database=profile.database;
+        table.schema="Sales";
+        table.name=table.object="Daily.Results";
+        QCOMPARE(tableQualifiedName(profile,table),QString(R"("Account.Data"."Sales"."Daily.Results")"));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Schema,table.schema),
+                 QString(R"(DROP SCHEMA "Account.Data"."Sales" RESTRICT;)"));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Schema,table.schema,true),
+                 QString(R"(DROP SCHEMA "Account.Data"."Sales" CASCADE;)"));
+        QVERIFY(nodeActions("schema",true,profile.driver).contains(NodeAction::DumpDatabaseSql));
+        QVERIFY(nodeActions("schema",true,profile.driver).contains(NodeAction::DatabaseConsole));
+        QVERIFY(snowflakeDefinitionSql(profile,table).startsWith("SELECT GET_DDL('TABLE',"));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"SNOWFLAKE"),std::runtime_error);
+        QueryResult rows;
+        rows.columns={"ID","META","BINARY_PAYLOAD"};
+        rows.columnTypes={"NUMBER(38,0)","VARIANT","BINARY"};
+        rows.rows={{"9007199254740995",R"({"path":"C:\\work"})",QByteArray::fromHex("00ff")}};
+        const auto sql=exportInsertRows(rows,profile.driver,table.schema,table.object,cancellation(),false,table.database);
+        QVERIFY(sql.startsWith(R"(INSERT INTO "Account.Data"."Sales"."Daily.Results" ("ID", "META", "BINARY_PAYLOAD") SELECT 9007199254740995,)"));
+        QVERIFY(sql.contains("PARSE_JSON("));
+        QVERIFY(sql.contains("TO_BINARY('00ff','HEX')"));
+        QVERIFY(!sql.contains(" VALUES "));
+    }
+
+    void snowflakeHybridIndexReplacementDoesNotDropTheOriginalFirst() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Snowflake;
+        TableDefinition before;
+        before.exists=before.detailsLoaded=true;
+        before.node.kind="table";
+        before.node.database="DB";
+        before.node.schema="S";
+        before.node.object="T";
+        before.node.tableProperties["snowflakeHybrid"]=true;
+        TableColumn first;
+        first.name=first.originalName="A";
+        first.type="NUMBER";
+        first.primaryKey=1;
+        first.nullable=false;
+        auto second=first;
+        second.name=second.originalName="B";
+        second.primaryKey=0;
+        before.columns={first,second};
+        TableObject index;
+        index.name=index.originalName="IDX";
+        index.expression=QString(R"("A")");
+        before.objects={index};
+        auto after=before;
+        after.objects.front().referenceColumns={"B"};
+        QCOMPARE(tableChangeSql(profile,before,after),
+                 QStringList{R"(CREATE OR REPLACE INDEX "IDX" ON "DB"."S"."T" ("A") INCLUDE ("B"))"});
+        after.columns.front().primaryKey=0;
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,before,after),std::runtime_error);
+        TableDefinition standard;
+        standard.node=before.node;
+        standard.node.tableProperties.clear();
+        standard.columns={first,second};
+        TableObject foreign;
+        foreign.kind=TableObjectKind::ForeignKey;
+        foreign.name="FK";
+        foreign.columns={"A"};
+        foreign.referenceDatabase="Another.DB";
+        foreign.referenceSchema="Schema.S";
+        foreign.referenceTable="P";
+        foreign.referenceColumns={"X"};
+        standard.objects={foreign};
+        QVERIFY(createTableSql(profile,standard).contains(R"(REFERENCES "Another.DB"."Schema.S"."P" ("X"))"));
+        const auto restored=tableDefinitionFromJson(tableDefinitionJson(standard));
+        QCOMPARE(restored.objects.front().referenceDatabase,foreign.referenceDatabase);
     }
 
     void documentDbUsesSupportedCatalogAndAdminCommands() {

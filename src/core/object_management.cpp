@@ -30,6 +30,7 @@
 #include "navidog/tablespaces.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/view_design.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
@@ -56,7 +57,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return kind == K::SQLite || kind == K::SQLServer || usesOracleSql(kind) ||
+    return kind == K::SQLite || kind == K::SQLServer || kind==K::Snowflake || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -774,6 +775,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (driver==K::Snowflake) return kind=="database" || kind=="schema" || kind=="table";
     if (driver==K::Doltgres) return kind=="sequence" && supportsSequenceCascade(driver);
     if(routine(kind))driver=routineSqlKind(driver);
     if(kind=="view")driver=viewSqlKind(driver);
@@ -896,6 +898,15 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
+    if (profile.driver==K::Snowflake && change==Change::DropCascade) {
+        if (node.kind=="database" || node.kind=="schema") {
+            if (node.kind=="schema") profile.database=node.database;
+            return dropNamespaceSql(profile,node.kind=="schema" ? NamespaceKind::Schema : NamespaceKind::Database,
+                                    node.kind=="schema" ? node.schema : node.database,true);
+        }
+        if (node.kind=="table" && !profile.readOnly && !isSystemCatalogNode(K::Snowflake,node))
+            return "DROP TABLE "+snowflakeQualifiedName(profile,node)+" CASCADE";
+    }
     if ((profile.driver==K::SQLServer || usesTypedPgwireValues(profile.driver)) && node.kind=="database" && change==Change::DropCascade)
         return dropNamespaceSql(profile,NamespaceKind::Database,node.database,true);
     if (profile.driver==K::SQLServer && change==Change::DropCascade)
@@ -1105,6 +1116,19 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if (profile.driver==K::Snowflake &&
+            QStringList{"database","schema","table","view","materializedView"}.contains(node.kind)) {
+            const auto exact=readSnowflakeObject(db,profile,node,cancel);
+            add(props,"类型",exact.detail);
+            add(props,"注释",exact.comment);
+            for (const auto& [field,label]:{std::pair{"owner","所有者"},{"created_on","创建时间"},
+                 {"retention_time","保留天数"},{"cluster_by","聚簇键"},{"rows","行数"},{"bytes","字节数"},
+                 {"is_secure","安全视图"},{"is_managed_access","集中授权"},{"origin","来源"}})
+                add(props,label,exact.tableProperties.value(field).toString());
+            if (node.kind!="database" && node.kind!="schema")
+                details.sql=read(db,snowflakeDefinitionSql(profile,exact),cancel,1).rows.value(0).value(0).toString();
+            return details;
+        }
         if (profile.driver == K::CockroachDb && node.kind == "materializedView") {
             const auto definition=readCockroachMaterializedView(db,profile,node,cancel);
             const auto& context=definition.creationContext;

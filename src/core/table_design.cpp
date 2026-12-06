@@ -2,6 +2,7 @@
 #include "navidog/timescale_design.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/view_design.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include "navidog/query_context.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
@@ -24,6 +25,7 @@ using K=DatabaseKind;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 bool mysql(K k) { return navidog::isMySqlFamily(k); }
 QString literal(QString s,K kind) {
+    if (kind==K::Snowflake) return snowflakeLiteral(s);
     if(mysql(kind)) return s.isEmpty() ? "''" : "CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";
     if(usesPostgresCompatibleSql(kind)) s.replace("\\","\\\\");
     s.replace("'","''"); return (usesPostgresCompatibleSql(kind) ? "E'" : kind==K::SQLServer ? "N'" : "'")+s+"'";
@@ -60,6 +62,7 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
         design::expression(c.generatedExpression,k);
         if(k==K::SQLServer)out=quoteIdentifier(c.name,k)+" AS ("+c.generatedExpression+")"+(c.generation=="STORED"?" PERSISTED":"");
         else if(usesOracleSql(k) || k==K::YashanDb || k==K::DuckDb)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
+        else if (k==K::Snowflake) out+=" AS ("+c.generatedExpression+")";
         else if(k==K::H2 || k==K::Firebird || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
         else out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") "+(c.generation=="VIRTUAL" && k!=K::PostgreSQL?"VIRTUAL":"STORED");
     }else {
@@ -67,6 +70,7 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
             if(mysql(k)) out+=" AUTO_INCREMENT";
             else if(k==K::SQLServer) out+=" IDENTITY(1,1)";
             else if(k==K::Dameng) out+=" IDENTITY";
+            else if(k==K::Snowflake) out+=" AUTOINCREMENT";
             else out+=" GENERATED "+QString(c.generation=="ALWAYS"?"ALWAYS":"BY DEFAULT")+" AS IDENTITY";
         }
         if(!c.defaultExpression.trimmed().isEmpty())out+=" DEFAULT "+c.defaultExpression.trimmed();
@@ -75,6 +79,7 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
     else if(k!=K::SQLite && k!=K::Firebird && k!=K::Db2 && c.generatedExpression.isEmpty())out+=" NULL";
     if(attributes && !c.attributes.isEmpty())out+=" "+c.attributes;
     if(mysql(k) && !c.comment.isEmpty())out+=" COMMENT "+design::ddlLiteral(c.comment,k);
+    if (k==K::Snowflake && !c.comment.isEmpty()) out+=" COMMENT "+snowflakeLiteral(c.comment);
     return out;
 }
 QString mariaDefault(QString text,bool noBackslash,QString& protectedReason){
@@ -137,6 +142,7 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
     if(n.kind=="view" || n.kind=="materializedView")return viewQualifiedName(p,n);
     QStringList parts;
     if(mysql(p.driver) && !n.database.isEmpty())parts<<n.database;
@@ -147,6 +153,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (p.driver==K::Snowflake) return readSnowflakeTable(db,p,node,cancel,details);
     if (usesOracleSql(p.driver) && node.schema.isEmpty()) {
         auto target = node;
         target.schema = checked(db, "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual", cancel)
@@ -334,7 +341,9 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
         if (after.exists && !after.engine.isEmpty()) accessMethod=" USING "+quoteIdentifier(after.engine,p.driver);
     }
     cols<<tableConstraints(p,after);
-    return "CREATE TABLE "+tableQualifiedName(p,after.node)+" (\n    "+cols.join(",\n    ")+"\n)"+
+    const bool hybrid=p.driver==K::Snowflake && after.node.tableProperties.value("snowflakeHybrid").toBool();
+    if (hybrid && keys.isEmpty()) fail("Snowflake 混合表需要主键。");
+    return QString(hybrid ? "CREATE HYBRID TABLE " : "CREATE TABLE ")+tableQualifiedName(p,after.node)+" (\n    "+cols.join(",\n    ")+"\n)"+
         accessMethod+tableOptionsSql(p,after)+suffix;
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
@@ -351,7 +360,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(after.node.object.trimmed().isEmpty() || after.node.object.contains(QChar::Null))fail("请填写表名");
     if(after.columns.isEmpty())fail("至少需要一个字段");
     if(after.columns.size()>512)fail("表设计最多支持 512 个字段");
-    const bool exactNames = usesPostgresTableDesignJdbc(k) || isDistributedPostgres(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle || k==K::YashanDb;
+    const bool exactNames = usesPostgresTableDesignJdbc(k) || isDistributedPostgres(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle || k==K::YashanDb || k==K::Snowflake;
     for(const auto& c:after.columns) {
         auto name=exactNames ? c.name : c.name.toCaseFolded();if(names.contains(name))fail("字段名重复："+c.name);names.insert(name);
         if(!c.originalName.isEmpty()){if(origins.contains(c.originalName))fail("字段来源重复");origins.insert(c.originalName);}
@@ -379,6 +388,8 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     const auto existingPrimary = primary(before);
     const auto requestedPrimary = primary(after);
     const bool keyChanged = existingPrimary != primary(after,true);
+    if (k==K::Snowflake && before.node.tableProperties.value("snowflakeHybrid").toBool() && keyChanged)
+        fail("Snowflake 混合表的主键只能在创建时定义。");
     const bool oceanBaseReplaceKey = k == K::OceanBaseOracle && keyChanged &&
         !existingPrimary.isEmpty() && !requestedPrimary.isEmpty();
     QStringList afterPrimaryChange;
@@ -472,14 +483,14 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         if(k==K::DuckDb)fail("DuckDB 支持添加主键。替换或删除已有主键需要重建表。");
         if (tiDbReplacePrimary) afterPrimaryChange << "ALTER TABLE " + table + " DROP PRIMARY KEY";
         else if (mysql(k) || k == K::OceanBaseOracle) statements << "ALTER TABLE " + table + " DROP PRIMARY KEY";
-        else {if(before.primaryKeyName.isEmpty())fail("请重新读取主键约束名称");statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(before.primaryKeyName,k);}
+        else {if(before.primaryKeyName.isEmpty())fail("请重新读取主键约束名称");statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(before.primaryKeyName,k)+(k==K::Snowflake ? " RESTRICT" : "");}
     }
     for(auto old:before.columns) {
         auto now=std::find_if(after.columns.begin(),after.columns.end(),[&](auto a){return a.originalName==old.name;});
         if(now==after.columns.end()) {
             if(!old.protectedReason.isEmpty())fail(old.protectedReason);
             const auto drop = "ALTER TABLE " + table + (k == K::Firebird ? " DROP " : " DROP COLUMN ") +
-                quoteIdentifier(old.name, k);
+                quoteIdentifier(old.name, k)+(k==K::Snowflake ? " RESTRICT" : "");
             if (oceanBaseReplaceKey && old.primaryKey) afterPrimaryChange << drop;
             else statements << drop;
             continue;
@@ -491,7 +502,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         if(!renamed && !changed)continue;
         auto withoutComment=properties;withoutComment.comment=old.comment;
         if(usesJdbcCatalog(k) && !hasJdbcTableObjects(k) && old.comment!=now->comment)fail("请通过 SQL 修改字段注释");
-        if(!renamed && sameProperties(old,withoutComment) && !mysql(k))continue;
+        if(!renamed && sameProperties(old,withoutComment) && !mysql(k) && k!=K::Snowflake)continue;
         if(!old.protectedReason.isEmpty())fail(old.protectedReason);
         auto column=quoteIdentifier(now->name,k);
         if(mysql(k)) {
@@ -523,6 +534,20 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if(old.type!=now->type)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" TYPE "+now->type;
             if(old.defaultExpression!=now->defaultExpression)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->defaultExpression.isEmpty()?" DROP DEFAULT":" SET DEFAULT "+now->defaultExpression);
             if(old.nullable!=now->nullable)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->nullable?" DROP NOT NULL":" SET NOT NULL");
+        } else if(k==K::Snowflake) {
+            if (old.autoIncrement!=now->autoIncrement || old.generation!=now->generation ||
+                old.generatedExpression!=now->generatedExpression || old.collation!=now->collation)
+                fail("标识、虚拟表达式或排序规则的修改请使用原生 SQL。");
+            const auto prefix="ALTER TABLE "+table+" ALTER COLUMN "+column;
+            if (old.type!=now->type) statements<<prefix+" SET DATA TYPE "+now->type;
+            if (old.defaultExpression!=now->defaultExpression) {
+                if (!now->defaultExpression.isEmpty())
+                    fail("已有字段的默认值只能移除。序列默认值变更请使用原生 SQL。");
+                statements<<prefix+" DROP DEFAULT";
+            }
+            if (old.nullable!=now->nullable) statements<<prefix+(now->nullable ? " DROP NOT NULL" : " SET NOT NULL");
+            if (old.comment!=now->comment)
+                statements<<"COMMENT ON COLUMN "+table+"."+column+" IS "+snowflakeLiteral(now->comment);
         } else if(usesJdbcCatalog(k)) {
             if ((usesPostgresTableDesignJdbc(k) || k==K::Db2) &&
                 (old.generatedExpression!=now->generatedExpression || old.collation!=now->collation))
@@ -667,7 +692,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             }
         }
         if ((p.driver == K::Dolt || p.driver==K::Doltgres || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-             hasGaussDatabaseNode(p.driver)) && isSystemCatalogNode(p.driver,after.node))
+             hasGaussDatabaseNode(p.driver) || p.driver==K::Snowflake) && isSystemCatalogNode(p.driver,after.node))
             fail("系统表仅供查看。");
         if (p.driver == K::TimescaleDb) {
             if (isSystemCatalogNode(p.driver,after.node)) fail("系统分块和目录仅供查看。");
@@ -682,6 +707,10 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
             auto connection = p;
+            if (p.driver==K::Snowflake) {
+                connection.database=after.node.database;
+                connection.advanced.initialSql.clear();
+            }
             if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();

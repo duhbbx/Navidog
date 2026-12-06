@@ -6,7 +6,7 @@ namespace navidog {
 
 enum class AccountEngine {
     None, File, Postgres, Cockroach, SqlServer, SqlServerInstance, Oracle, MySql, Doris, StarRocks,
-    ClickHouse, H2, Db2, Mongo, Redis, Firebird, Cassandra
+    ClickHouse, H2, Db2, Mongo, Redis, Firebird, Cassandra, Snowflake
 };
 enum class AccountRealm { Database, Instance };
 enum class PrincipalKind { User, Role };

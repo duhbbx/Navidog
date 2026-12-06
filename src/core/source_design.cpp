@@ -289,11 +289,49 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         }
         return identifier;
     }
-    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return navidog::usesPostgresCompatibleSql(kind)?value.toLower():(usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird)?value.toUpper():value;};
-    out.begin=tokens[index].begin;out.name=name(index);out.end=tokens[index].end;if(index+2<tokens.size() && word(index+1)=="."){out.schema=out.name;out.name=name(index+2);out.end=tokens[index+2].end;if(index+3<tokens.size() && word(index+3)=="."){if(!isTrinoFamily(kind) && kind!=K::DuckDb)fail("请使用当前数据库中的 Schema / 对象名称");if(index+4>=tokens.size())fail("对象名称不完整");out.database=out.schema;out.schema=out.name;out.name=name(index+4);out.end=tokens[index+4].end;if(index+5<tokens.size() && word(index+5)==".")fail("对象名称层级过多");}}return out;
+    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return navidog::usesPostgresCompatibleSql(kind)?value.toLower():(usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake)?value.toUpper():value;};
+    out.begin=tokens[index].begin;out.name=name(index);out.end=tokens[index].end;if(index+2<tokens.size() && word(index+1)=="."){out.schema=out.name;out.name=name(index+2);out.end=tokens[index+2].end;if(index+3<tokens.size() && word(index+3)=="."){if(!isTrinoFamily(kind) && kind!=K::DuckDb && kind!=K::Snowflake)fail("请使用当前数据库中的 Schema / 对象名称");if(index+4>=tokens.size())fail("对象名称不完整");out.database=out.schema;out.schema=out.name;out.name=name(index+4);out.end=tokens[index+4].end;if(index+5<tokens.size() && word(index+5)==".")fail("对象名称层级过多");}}return out;
 }
 QString createMode(QString sql,K k,bool replace,bool forceAlter=false){auto bytes=sql.toUtf8();auto parsed=sql::lex(bytes.toStdString(),dialect(k));QVector<sql::Token> tokens;for(auto t:parsed.tokens)if(t.kind!=sql::TokenKind::Comment)tokens<<t;if(tokens.size()<2)fail("对象定义不完整");auto word=[&](int i){return QString::fromUtf8(bytes.mid(tokens[i].begin,tokens[i].end-tokens[i].begin)).toUpper();};int end=tokens[0].end;if(word(0)=="ALTER")bytes.replace(tokens[0].begin,tokens[0].end-tokens[0].begin,"CREATE");else if(tokens.size()>2 && word(1)=="OR" && (word(2)=="REPLACE" || word(2)=="ALTER")){end=tokens[2].end;bytes.remove(tokens[0].end,end-tokens[0].end);}
     if(replace){if(k==K::SQLServer || k==K::Firebird || forceAlter)bytes.replace(tokens[0].begin,6,"ALTER");else bytes.insert(tokens[0].begin+6," OR REPLACE");}return QString::fromUtf8(bytes);
+}
+QString snowflakeReplaceView(const QString& statement,const QString& previous,K kind) {
+    if (previous.contains("#UNKNOWN_POLICY",Qt::CaseInsensitive) ||
+        previous.contains("#UNKNOWN_TAG",Qt::CaseInsensitive))
+        fail("当前角色看不到完整的策略或标签，无法安全保存。");
+    auto bytes=statement.toUtf8();
+    const auto identity=target(bytes,kind);
+    const auto lexed=sql::lex(bytes.toStdString(),dialect(kind));
+    QVector<sql::Token> tokens;
+    for (auto token:lexed.tokens)
+        if (token.begin>=size_t(identity.end) && token.kind!=sql::TokenKind::Comment) tokens<<token;
+    const auto word=[&](int position) {
+        if (position>=tokens.size()) return QByteArray{};
+        const auto token=tokens[position];
+        return bytes.mid(token.begin,token.end-token.begin).toUpper();
+    };
+    int offset=identity.kind=="materializedView" ? identity.end : -1;
+    int depth=0;
+    for (int i=0;i<tokens.size();++i) {
+        const auto current=word(i);
+        if (current=="(") ++depth;
+        if (current==")") --depth;
+        if (depth!=0 || tokens[i].kind!=sql::TokenKind::Word) continue;
+        if (current=="COPY" && word(i+1)=="GRANTS") return statement;
+        if (current=="COPY" && word(i+1)=="=") {
+            for (int j=i+3;j<tokens.size() && word(j)!=")";++j)
+                if (word(j)=="GRANTS") return statement;
+            fail("请在 COPY 选项中加入 GRANTS，以保留现有授权。");
+        }
+        if (offset<0 && (current=="COMMENT" || current=="AGGREGATION" || current=="JOIN" ||
+            current=="COPY" || current=="AS" || (current=="WITH" &&
+                 (word(i+1)=="CONTACT" || word(i+1)=="AGGREGATION" || word(i+1)=="JOIN"))))
+            offset=tokens[i].begin;
+        if (current=="AS") break;
+    }
+    if (offset<0) fail("未找到 Snowflake 视图查询正文。");
+    bytes.insert(offset," COPY GRANTS ");
+    return QString::fromUtf8(bytes);
 }
 QStringList pgOids(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& cancel) {
     const PostgresCatalogNames names(p.driver);
@@ -375,7 +413,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb;
+    if (object=="materializedView") return (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -398,6 +436,12 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
     if (n.kind == "materializedView" && p.driver == K::GreatSql)
         return "CREATE MATERIALIZED VIEW " + name + "\nBUILD IMMEDIATE REFRESH COMPLETE ON DEMAND\nAS\nSELECT id FROM " +
             quoteIdentifier(n.database.isEmpty() ? p.database : n.database,p.driver) + ".`table_name`;";
+    if (n.kind=="materializedView" && p.driver==K::Snowflake) {
+        auto source=n;
+        source.kind="table";
+        source.object="SOURCE_TABLE";
+        return "CREATE MATERIALIZED VIEW "+name+" AS\nSELECT * FROM "+qualified(p,source)+";";
+    }
     if (n.kind == "materializedView" && p.driver == K::ClickHouse)
         return "CREATE MATERIALIZED VIEW " + name +
             "\nENGINE = MergeTree ORDER BY id\nAS\nSELECT 1 AS id;";
@@ -925,7 +969,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(isSourceRelation(node.kind) && before.exists && (before.node.kind!=node.kind || before.node.object!=node.object ||
             before.node.database!=node.database || before.node.schema!=node.schema))
             fail("编辑目标与原对象不一致，请重新打开对象；重命名请使用导航菜单");
-        if(!remove && before.exists && node.kind=="materializedView" && !clickHouseMaterializedView && !heatWaveView && !postgresMaterializedView && !cockroachView)
+        if(!remove && before.exists && node.kind=="materializedView" && !clickHouseMaterializedView && !heatWaveView && !postgresMaterializedView && !cockroachView && p.driver!=K::Snowflake)
             fail("修改物化视图定义请先生成专用迁移 SQL");
         QString statement;if(!remove){if(sql.contains(QChar(0)))fail("对象定义包含空字符");const auto bytes=sql.toUtf8();if(bytes.size()>4*1024*1024)fail("定义超过 4 MB");
             const auto span=definitionSpan(bytes,p.driver);
@@ -939,6 +983,12 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 statement = clickHouseMaterializedViewAlterSql(p, node, QString::fromUtf8(definition), before.sql);
             else
                 statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView);
+        }
+        if (p.driver==K::Snowflake && isSourceRelation(node.kind)) {
+            if (isSystemCatalogNode(p.driver,node)) fail("系统对象仅供查看。");
+            connection.database=node.database.isEmpty() ? connection.database : node.database;
+            connection.advanced.initialSql.clear();
+            if (before.exists && !remove) statement=snowflakeReplaceView(statement,before.sql,p.driver);
         }
         if(node.kind=="view" && before.exists && !remove)statement=viewAlterStatement(original,statement,before.sql);
         if ((original.driver==K::YugabyteDb || original.driver==K::Doltgres || usesPostgresDatabaseCatalogJdbc(original.driver) || hasGaussDatabaseNode(original.driver) || usesGaussWireCatalog(original.driver) || usesPostgresCoordinator(original.driver)) && before.exists &&

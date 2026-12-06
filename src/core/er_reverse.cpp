@@ -1,4 +1,5 @@
 #include "navidog/er_model.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include "table_design_internal.hpp"
 #include <QRegularExpression>
 #include <QVersionNumber>
@@ -411,6 +412,39 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.schema = schema;
     project.title = schema + " · ER 图";
     if (isMySqlFamily(kind)) project.database = schema;
+    if (kind==K::Snowflake) {
+        if (project.database.isEmpty())
+            project.database=read(db,"SELECT CURRENT_DATABASE()",cancel,2).value(0).value(0).toString();
+        if (project.database.isEmpty()) design::fail("请选择 Snowflake 数据库与 Schema。");
+        const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
+        const auto folders=options.includeViews ? QStringList{"tables","views","materializedViews"} : QStringList{"tables"};
+        for (const auto& folder:folders) {
+            CatalogNode scope;
+            scope.kind=folder;
+            scope.database=project.database;
+            scope.schema=schema;
+            const auto catalog=loadSnowflakeCatalog(db,profile,scope,cancel);
+            if (!catalog.error.isEmpty()) design::fail(catalog.error);
+            if (catalog.truncated) throw BatchLimit{};
+            for (const auto& node:catalog.nodes) {
+                if (cancel->load()) design::fail("逆向导入已停止");
+                if ((!filter.isEmpty() && !filter.contains(node.name)) ||
+                    !node.name.contains(options.nameContains,Qt::CaseInsensitive)) continue;
+                auto table=readSnowflakeTable(db,profile,node,cancel,true);
+                if (node.kind!="table") {
+                    try {
+                        table.rawSql=read(db,snowflakeDefinitionSql(profile,node),cancel,2).value(0).value(0).toString();
+                    } catch (const std::exception&) {
+                        if (cancel->load()) throw;
+                        if (result.notices.isEmpty()) result.notices<<"当前 Snowflake 角色只返回部分视图定义。";
+                    }
+                }
+                project.add(std::move(table));
+                if (progress) progress(project.entities.size());
+            }
+        }
+        return result;
+    }
     const auto literal = [&](const QString& s) { return design::lit(s,kind); };
     const auto scope = literal(schema);
     const auto version = numericVersion(db.serverVersion(),kind);

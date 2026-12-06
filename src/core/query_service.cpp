@@ -302,6 +302,7 @@ public:
                 if (options.trackSessionDatabase) {
                     if (isMySqlFamily(profile.driver)) databaseLookup = "SELECT DATABASE()";
                     else if (profile.driver == DatabaseKind::SQLServer) databaseLookup = "SELECT DB_NAME()";
+                    else if (profile.driver==DatabaseKind::Snowflake) databaseLookup="SELECT CURRENT_DATABASE()";
                 }
                 bool usedDatabase = false;
                 std::size_t previousByte = 0;
@@ -773,8 +774,13 @@ bool QueryService::tableDefinition(const ConnectionProfile &profile, const Catal
         TableDesignResult result;
         if (!token->load()) {
             try {
-                auto db = connectDatabase(profile);
-                result.definition = readTableDefinition(*db, profile, node, token);
+                auto target=profile;
+                if (target.driver==DatabaseKind::Snowflake) {
+                    target.database=node.database;
+                    target.advanced.initialSql.clear();
+                }
+                auto db = connectDatabase(target);
+                result.definition = readTableDefinition(*db, target, node, token);
             } catch (const std::exception &error) {
                 result.error = QString::fromUtf8(error.what());
             }

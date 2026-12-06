@@ -1,5 +1,6 @@
 #include "navidog/vendor_routines.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include <QJsonArray>
 #include <QHash>
 #include <QMap>
@@ -393,6 +394,9 @@ SourceDefinition readXuguRoutine(Database& db,const ConnectionProfile& p,const C
 } // namespace
 
 bool usesVendorRoutines(K k){return domestic(k) || k==K::Trino || k==K::Snowflake || k==K::SapHana || k==K::BigQuery || k==K::Spanner;}
+QString snowflakeCatalogSignature(const QString& arguments) {
+    return snowflakeSignature(parameterTypes(arguments,K::Snowflake));
+}
 CatalogResult loadVendorRoutines(Database& db,const ConnectionProfile& p,const CatalogNode& folder,const Cancellation& c) {
     CatalogResult out;
     if(isRoutineObject(folder.kind)){auto n=folder;n.kind="parameters";n.name="参数";n.tableProperties["routineKind"]=folder.kind;out.nodes<<n;return out;}
@@ -453,7 +457,7 @@ CatalogResult loadVendorRoutines(Database& db,const ConnectionProfile& p,const C
         return out;
     } else if(p.driver==K::Snowflake)sql="SELECT "+QString(procedure?"PROCEDURE_NAME":"FUNCTION_NAME")+
         ",ARGUMENT_SIGNATURE,COMMENT FROM "+snowInfo(p,folder,procedure?"PROCEDURES":"FUNCTIONS")+" WHERE "+
-        (procedure?"PROCEDURE_SCHEMA":"FUNCTION_SCHEMA")+"="+lit(folder.schema)+" ORDER BY 1,2";
+        (procedure?"PROCEDURE_SCHEMA":"FUNCTION_SCHEMA")+"="+snowflakeLiteral(folder.schema)+" ORDER BY 1,2";
     else if(p.driver==K::SapHana)sql="SELECT "+QString(procedure?"PROCEDURE_NAME,PROCEDURE_OID":"FUNCTION_NAME,FUNCTION_OID")+
         ",IS_VALID FROM SYS."+QString(procedure?"PROCEDURES":"FUNCTIONS")+" WHERE SCHEMA_NAME="+lit(folder.schema)+" ORDER BY 1";
     else sql="SELECT routine_name,routine_type,routine_body FROM "+bigInfo(p,folder,"ROUTINES")+" WHERE "+
@@ -521,6 +525,8 @@ QString vendorRoutineCallSql(const ConnectionProfile& p,const SourceDefinition& 
         args<<((p.driver==K::Snowflake || p.driver==K::Trino)?"CAST(NULL AS "+type+")":QString("NULL"))+" /* "+
             QString(arg.name+" "+arg.detail).replace("*/","* /").replace('\n',' ').replace('\r',' ')+" */";
     }
+    if (p.driver==K::Snowflake && d.node.kind=="function" && d.creationContext["tableFunction"].toBool())
+        return "SELECT * FROM TABLE("+qualified(p,d.node)+"("+args.join(", ")+"));";
     return (d.node.kind=="procedure"?QString("CALL "):d.creationContext["tableFunction"].toBool()?QString("SELECT * FROM "):QString("SELECT "))+
         qualified(p,d.node)+"("+args.join(", ")+")"+(p.driver==K::SapHana && d.node.kind=="function" && !d.creationContext["tableFunction"].toBool()?" FROM DUMMY":"")+";";
 }
@@ -562,12 +568,14 @@ SourceDefinition readVendorRoutine(Database& db,const ConnectionProfile& p,const
         d.creationContext={{"language","服务器定义"},{"signature",n.key}};
     } else if(p.driver==K::Snowflake) {
         checkedSignature(n.key,p.driver);
-        const auto rows=run(db,"SELECT GET_DDL("+lit(n.kind.toUpper())+","+lit(qualified(p,n)+n.key)+",TRUE)",c,2);
+        const auto rows=run(db,"SELECT GET_DDL("+lit(n.kind.toUpper())+","+snowflakeLiteral(qualified(p,n)+n.key)+",TRUE)",c,2);
         if(rows.rows.size()!=1)fail("未能完整读取例程定义");
         d.sql=rows.rows[0][0].toString();
         d.creationContext={{"language","服务器定义"},{"signature",n.key}};
         const Tokens t(d.sql,p.driver);const auto h=header(t,p.driver);
         if(normalizedType(snowflakeSignature(h.types))!=normalizedType(n.key))fail("服务器返回了不同参数签名的例程定义");
+        for (int i=0;i+1<h.body;++i)
+            if (t.word(i,"RETURNS") && t.word(i+1,"TABLE")) d.creationContext["tableFunction"]=true;
         for(int i=0;i<h.names.size();++i)addParameter(d,h.names[i],h.modes.value(i,"IN"),h.types.value(i));
     } else if(p.driver==K::SapHana) {
         const QString object=procedure?"PROCEDURE":"FUNCTION";

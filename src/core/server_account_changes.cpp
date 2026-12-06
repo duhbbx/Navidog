@@ -1,6 +1,7 @@
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include "navidog/tablespaces.hpp"
 #include <QVersionNumber>
 
@@ -243,12 +244,50 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     return statement;
 }
 
+QString snowflakeChange(const ConnectionProfile& profile,const ServerAccountChange& change,bool preview) {
+    const auto kind=profile.driver;
+    const bool role=change.principal.kind==P::Role;
+    const auto principal=QString(role ? "ROLE " : "USER ")+identifier(change.principal.name,kind);
+    const auto action=change.action;
+    if (action==A::Drop) return "DROP "+principal;
+    if (action==A::Rename) return "ALTER "+principal+" RENAME TO "+identifier(change.extra,kind);
+    if (action==A::Enable || action==A::Disable)
+        return "ALTER "+principal+" SET DISABLED="+QString(action==A::Disable ? "TRUE" : "FALSE");
+    if (action==A::Create && role) return "CREATE "+principal;
+    if (action==A::Create || action==A::Password) {
+        const auto password=preview ? QString("[密码已隐藏]") : change.password;
+        checkName(password,1024);
+        return QString(action==A::Create ? "CREATE " : "ALTER ")+principal+
+            (action==A::Create ? " PASSWORD=" : " SET PASSWORD=")+snowflakeLiteral(password);
+    }
+    const bool grant=action==A::Grant;
+    const auto verb=QString(grant ? "GRANT " : "REVOKE ");
+    const auto recipient=QString(grant ? " TO " : " FROM ")+principal;
+    if (change.scope==S::Membership) {
+        if (role && change.object==change.principal.name) fail("角色不能加入自身。");
+        return verb+"ROLE "+identifier(change.object,kind)+recipient;
+    }
+    CatalogNode scope;
+    scope.database=profile.database;
+    scope.schema=change.schema;
+    scope.object=change.object;
+    scope.kind=change.scope==S::Database ? "database" : change.scope==S::Schema ? "schema" :
+        change.scope==S::Sequence ? "sequence" : "table";
+    if (isSystemCatalogNode(kind,scope)) fail("只能通过此入口授权用户对象。");
+    return verb+change.privilege+" ON "+scope.kind.toUpper()+" "+snowflakeQualifiedName(profile,scope)+
+        recipient+(change.option ? " WITH GRANT OPTION" : "");
+}
+
 void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (change.realm==AccountRealm::Instance && p.driver!=DatabaseKind::SQLServer)
         fail("此数据库没有独立的实例级账号工作台。");
     const auto engine=accountEngine(p.driver,change.realm);
     if (!accountActionAvailable(engine,change.action,change.principal,p.driver))
         fail("此账号或数据库类型不可执行该操作。");
+    if (engine==E::Snowflake && ((change.principal.kind==P::Role && snowflakeSystemRole(change.principal.name)) ||
+        (change.principal.kind==P::User && change.action!=A::Create &&
+         change.principal.name.compare(p.user,Qt::CaseInsensitive)==0)))
+        fail("此入口只操作其他用户和自定义账号角色。");
     if (engine == E::Cassandra && (change.principal.name == "cassandra" ||
         (!p.user.isEmpty() && change.principal.name == p.user)))
         fail("内置角色和当前连接角色不能通过此工作台修改。");
@@ -269,6 +308,7 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Snowflake) return snowflakeChange(p,change,preview);
     return engine==E::Redis || engine==E::Mongo ? commandChange(p,change,preview) :
                                                  sqlChange(p,change,preview,mysqlLiteral);
 }

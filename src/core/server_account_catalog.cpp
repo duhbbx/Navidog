@@ -1,5 +1,6 @@
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include <QRegularExpression>
 #include <QJsonDocument>
 #include <QSet>
@@ -13,6 +14,12 @@ using S = AccountScope;
 using namespace accounts;
 
 namespace {
+QVariant showField(const QueryResult& result,const QVector<QVariant>& row,const QString& name) {
+    const auto column=std::find_if(result.columns.cbegin(),result.columns.cend(),[&](const auto& label) {
+        return label.compare(name,Qt::CaseInsensitive)==0;
+    });
+    return column==result.columns.cend() ? QVariant{} : row.value(column-result.columns.cbegin());
+}
 
 template<class Load>
 void readSection(QString &notice, const Cancellation &cancel, const QString &label, Load load) {
@@ -396,6 +403,24 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Snowflake: {
+        const auto current=firstColumn(read(db,"SELECT CURRENT_USER()",cancel)).value(0);
+        for (const auto kind : {P::User,P::Role}) {
+            const bool role=kind==P::Role;
+            readSection(out.notice,cancel,role ? "角色目录" : "用户目录",[&] {
+                const auto result=read(db,role ? "SHOW ROLES LIMIT 5001" : "SHOW USERS LIMIT 5001",cancel);
+                for (const auto& row:result.rows) {
+                    const auto name=showField(result,row,"name").toString();
+                    if (name.isEmpty()) continue;
+                    const bool fixed=role ? snowflakeSystemRole(name) : name==current;
+                    auto status=showField(result,row,role ? "owner" : "type").toString();
+                    if (!role && showField(result,row,"disabled").toBool()) status+=" · 已禁用";
+                    out.principals<<ServerPrincipal{name,{},kind,status,fixed};
+                }
+            });
+        }
+        break;
+    }
     case E::Oracle: catalogOracle(db,p,cancel,out); break;
     case E::MySql: case E::Doris: case E::StarRocks: catalogMySql(db,p,cancel,out); break;
     case E::SqlServer:
@@ -491,6 +516,21 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Snowflake: {
+        const bool role=principal.kind==P::Role;
+        const auto result=read(db,QString(role ? "SHOW GRANTS TO ROLE " : "SHOW GRANTS TO USER ")+
+            quoteIdentifier(principal.name,p.driver),cancel);
+        for (const auto& row:result.rows) {
+            const auto privilege=showField(result,row,"privilege").toString();
+            const auto target=showField(result,row,"name").toString();
+            const auto type=showField(result,row,"granted_on").toString();
+            const auto membership=showField(result,row,"role").toString();
+            if (!membership.isEmpty()) details.permissions<<"角色 · "+membership;
+            if (!privilege.isEmpty()) details.permissions<<privilege+" · "+type+" · "+target+
+                (showField(result,row,"grant_option").toBool() ? " · 可转授" : "");
+        }
+        break;
+    }
     case E::SqlServer: detailsSqlServer(db,key,principal.kind,cancel,details); break;
     case E::SqlServerInstance: detailsSqlServerInstance(db,key,principal.kind,cancel,details); break;
     case E::Oracle: detailsOracle(db,key,principal.kind,cancel,details,p.driver==DatabaseKind::YashanDb); break;
@@ -574,6 +614,18 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
+    case E::Snowflake: {
+        CatalogNode root;
+        root.kind="database";
+        root.database=activeDatabase(db,p,cancel);
+        if (root.database.isEmpty()) return {};
+        const auto result=loadSnowflakeCatalog(db,p,root,cancel);
+        if (!result.error.isEmpty()) fail(result.error);
+        QStringList names;
+        for (const auto& node:result.nodes)
+            if (!isSystemCatalogNode(p.driver,node)) names<<node.name;
+        return names;
+    }
     case E::Mongo: case E::Redis: case E::Firebird: return {};
     case E::Cassandra:
         return firstColumn(read(db, "SELECT keyspace_name FROM system_schema.keyspaces", cancel));
@@ -596,6 +648,16 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Snowflake) {
+        const auto database=activeDatabase(db,p,cancel);
+        if (database.isEmpty() || schema.isEmpty()) return {};
+        const auto prefix=quoteIdentifier(database,p.driver)+"."+quoteIdentifier(schema,p.driver);
+        const auto result=read(db,QString(scope==S::Sequence ? "SHOW SEQUENCES IN SCHEMA " : "SHOW TABLES IN SCHEMA ")+prefix,cancel);
+        QStringList names;
+        for (const auto& row:result.rows) names<<showField(result,row,"name").toString();
+        names.removeAll(QString{});
+        return names;
+    }
     if (engine == E::Cassandra) {
         checkName(schema);
         return firstColumn(read(db, "SELECT table_name FROM system_schema.tables WHERE keyspace_name=" +

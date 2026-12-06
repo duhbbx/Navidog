@@ -1,5 +1,6 @@
 #include "navidog/view_design.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include <QUuid>
 #include <QVersionNumber>
 #include <QSet>
@@ -50,9 +51,10 @@ bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
     return k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
         k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || usesSchemaOnlyJdbc(k) || k==K::Firebird ||
-        k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend;
+        k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
     const auto k=viewSqlKind(p.driver);QStringList parts;
     if(isMySqlFamily(k) || isAnalyticalMySql(k) || k==K::ClickHouse || k==K::Databend)
         parts<< (n.database.isEmpty()?p.database:n.database);

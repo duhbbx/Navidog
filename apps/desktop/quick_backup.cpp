@@ -17,6 +17,7 @@
 #include "navidog/dolt_database_export.hpp"
 #include "navidog/cql_schema_export.hpp"
 #include "navidog/clickhouse_database_export.hpp"
+#include "navidog/snowflake_catalog.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -343,7 +344,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         target->driver == DatabaseKind::Oracle ||
         target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird ||
         target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::Dameng ||
-        target->driver == DatabaseKind::ClickHouse || target->driver == DatabaseKind::Dolt || cql) {
+        target->driver == DatabaseKind::ClickHouse || target->driver == DatabaseKind::Dolt ||
+        target->driver == DatabaseKind::Snowflake || cql) {
         if (target->http.enabled) return;
         if (target->driver == DatabaseKind::Db2 && target->readOnly) {
             showError("无法导出 Db2 Schema", "Db2 使用服务端临时目录结果，需要允许生成和清理结构导出记录的连接。");
@@ -356,6 +358,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::Db2 ? "Db2 Schema 结构"
             : target->driver == DatabaseKind::Dameng ? "达梦 Schema 结构"
             : target->driver == DatabaseKind::ClickHouse ? "ClickHouse 数据库结构"
+            : target->driver == DatabaseKind::Snowflake ? "Snowflake 结构"
             : target->driver == DatabaseKind::Dolt ? (withData ? "Dolt 数据库结构和数据" : "Dolt 数据库结构")
             : target->driver == DatabaseKind::TimescaleDb ? (withData ? "TimescaleDB 结构和数据" : "TimescaleDB 结构")
             : target->driver == DatabaseKind::CockroachDb ? (withData ? "CockroachDB 结构和数据" : "CockroachDB 结构")
@@ -388,6 +391,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                     return navidog::exportDoltDatabaseSql(profile,node,destination,withData,task);
                 if (profile.driver == DatabaseKind::ClickHouse)
                     return navidog::exportClickHouseDatabaseSql(profile, node, destination, task);
+                if (profile.driver == DatabaseKind::Snowflake)
+                    return navidog::exportSnowflakeNamespace(profile,node,destination,task);
                 if (navidog::isCqlFamily(profile.driver)) return navidog::exportCqlSchema(profile, node, destination, task);
                 return navidog::exportSqlServerSchemaSql(profile, node, destination, task, withData);
             }, title, destination, false, target->id + "/" + target->database);

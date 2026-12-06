@@ -3,6 +3,7 @@
 #include "navidog/tdsql_table.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/document_commands.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include "table_design_internal.hpp"
 
 #include <QJsonArray>
@@ -42,6 +43,7 @@ bool systemScope(const QString& scope, K driver) {
     if (driver == K::SQLServer && QStringList{"master","model","msdb","tempdb"}.contains(name)) return true;
     if (oracle(driver) && QStringList{"sysaux","xdb","outln","mdsys","ordsys","dbsnmp","dvsys","ctxsys","wmsys"}.contains(name)) return true;
     if (driver == K::Db2 && name.startsWith("sys")) return true;
+    if (driver==K::Snowflake && (name=="snowflake" || name=="snowflake_sample_data")) return true;
     if (isCqlFamily(driver) && name.startsWith("system")) return true;
     return isMongoFamily(driver) && QStringList{"admin","local","config"}.contains(name);
 }
@@ -54,6 +56,7 @@ ConnectionProfile targetProfile(const ConnectionProfile& profile, const CatalogN
     return target;
 }
 QString quote(const CatalogNode& node, K k) {
+    if (k==K::Snowflake) return snowflakeQualifiedName({},node);
     QStringList parts;
     if (mysql(k) || k == K::ClickHouse || isCqlFamily(k) || k == K::Tdengine) {
         if (!node.database.isEmpty()) parts << node.database;
@@ -64,6 +67,7 @@ QString quote(const CatalogNode& node, K k) {
     return parts.join('.');
 }
 QString tableKey(const CatalogNode& node, K k) {
+    if (k==K::Snowflake) return node.database+QChar(0x1f)+node.schema+QChar(0x1f)+node.object;
     if (mysql(k) || k==K::ClickHouse || isCqlFamily(k))
         return (node.database.isEmpty()?node.schema:node.database) + QChar(0x1f) + node.object;
     if (k==K::SQLite || k==K::Rqlite || k==K::CloudflareD1 || k==K::Turso)
@@ -236,6 +240,7 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
             };
             for (const auto& row:res.rows) {
                 auto child=table(value(row,"FKTABLE_SCHEM"),value(row,"FKTABLE_NAME"),k);
+                if (k==K::Snowflake) child.database=value(row,"FKTABLE_CAT");
                 const auto name=value(row,"FK_NAME");
                 if (child.object.isEmpty()) design::fail("驱动未返回外键所属表");
                 const auto key=tableKey(child,k)+QChar(0x1f)+tableKey(target,k)+QChar(0x1f)+name;
@@ -495,7 +500,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     }
     for (int i:order) {
         QString sql;
-        if (action==A::Drop) sql="DROP TABLE "+qualified[i];
+        if (action==A::Drop) sql="DROP TABLE "+qualified[i]+(k==K::Snowflake ? " RESTRICT" : "");
         else if (action==A::Truncate) sql="TRUNCATE TABLE "+qualified[i]+(k==K::Db2?" IMMEDIATE":"");
         else {
             sql="DELETE FROM "+QString(nativePg?"ONLY ":"")+qualified[i];

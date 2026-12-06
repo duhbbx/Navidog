@@ -1,5 +1,6 @@
 #include "postgres_catalog_names.hpp"
 #include "navidog/package_design.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include "database_search_internal.hpp"
 #include "table_design_internal.hpp"
 #include <QHash>
@@ -16,6 +17,7 @@ QString lit(const QString& value, K kind) {
 }
 MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema,
                          const Cancellation& cancel, bool includeSystemObjects) {
+    if (p.driver==K::Snowflake) return collectSnowflakeMetadata(db,p,schema,cancel,true);
     MetadataSnapshot out;
     const bool scopedPostgres = hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver);
     const PostgresCatalogNames names(p.driver);

@@ -22,6 +22,7 @@
 #include "navidog/query_context.hpp"
 #include "navidog/query_data_source.hpp"
 #include "navidog/result_export.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include "navidog/sql.hpp"
 #include <QFile>
 #include <QSaveFile>
@@ -48,9 +49,10 @@ bool copiesCatalogTable(K kind) { return kind == K::OceanBaseOracle || usesSchem
 bool verifiesCopyIdentity(K kind) {
     return copiesCatalogTable(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX ||
         kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::Dolt || kind==K::TdSql ||
-        kind==K::GoldenDb || kind==K::CustomMySql || kind==K::YugabyteDb;
+        kind==K::GoldenDb || kind==K::CustomMySql || kind==K::YugabyteDb || kind==K::Snowflake;
 }
-bool usesTableTransaction(K kind) { return kind == K::Firebird || usesPostgresJdbcBindings(kind) || copiesCatalogTable(kind); }
+bool usesTableTransaction(K kind) { return kind == K::Firebird || kind==K::Snowflake ||
+    usesPostgresJdbcBindings(kind) || copiesCatalogTable(kind); }
 bool typedTableData(K kind) { return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
 bool typedMySqlTableFiles(K kind) {
@@ -107,7 +109,8 @@ void validName(const QString& name,K k) {
     if(name.trimmed().isEmpty() || name.contains(QChar::Null))fail("请填写有效表名");
     const bool postgres = usesNativePostgres(k);
     const auto length = postgres || typedTableData(k) ? name.toUtf8().size() : name.size();
-    const int limit = k == K::YashanDb ? 64 : postgres ? 63 : (k == K::SQLServer || typedTableData(k)) ? 128 : 64;
+    const int limit = k==K::Snowflake ? 255 : k == K::YashanDb ? 64 : postgres ? 63 :
+        (k == K::SQLServer || typedTableData(k)) ? 128 : 64;
     if (length > limit) fail("对象名称超过该数据库长度限制");
     if(mysql(k) && (name.contains('.') || name.contains('/') || name.contains('\\') || name.endsWith(' ')))fail("表名包含不支持的字符");
 }
@@ -246,6 +249,14 @@ QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,c
 
 QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,const QString& destination={}) {
     auto target=node;if(!destination.isEmpty())target.object=target.name=destination;
+    if (p.driver==K::Snowflake) {
+        if (!destination.isEmpty()) fail("Snowflake 复制应使用原生 CLONE 或 LIKE。");
+        const auto result=checked(db,snowflakeDefinitionSql(p,node),cancel,{2,4*1024*1024,1024*1024});
+        const auto ddl=result.rows.value(0).value(0).toString();
+        if (ddl.isEmpty() || result.rows.size()!=1 || result.truncated || result.cellTruncated)
+            fail("Snowflake 未返回完整的表定义。");
+        return {ddl};
+    }
     if(p.driver==K::SQLite) {
         const auto schema=quoteIdentifier(node.schema.isEmpty()?"main":node.schema,p.driver);
         auto r=checked(db,"SELECT sql FROM "+schema+".sqlite_schema WHERE type='table' AND name="+literal(node.object,p.driver),cancel);
@@ -423,6 +434,7 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::Snowflake) return a!=A::Check && a!=A::Repair && a!=A::Optimize;
     if (isCqlFamily(k)) return a == A::ExportCsv || a == A::Dictionary;
     if(a==A::GenerateData)
         return k==K::SQLite || usesPostgresJdbcBindings(k) || usesNativePostgres(k) || mysql(k) || typedTableData(k) || k==K::SQLServer;
@@ -451,7 +463,8 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
     if((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && p.http.enabled)
         fail("此数据库的表工具需要直连或 SSH 会话。");
-    if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver) || usesTypedPgwireValues(p.driver) || hasGaussDatabaseNode(p.driver) || usesRenamedPostgresCatalog(p.driver)) &&
+    if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver) || usesTypedPgwireValues(p.driver) ||
+         hasGaussDatabaseNode(p.driver) || usesRenamedPostgresCatalog(p.driver) || p.driver==K::Snowflake) &&
         tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
         fail("不能通过此菜单修改系统表。");
@@ -463,10 +476,12 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::GrantPrivileges:{
         validName(task.grantee,k);static const QSet<QString> allowed={"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};if(task.privileges.isEmpty())fail("请选择权限");for(auto priv:task.privileges)if(!allowed.contains(priv) || (k==K::PolarDbX && priv=="REFERENCES"))fail("权限类型无效");
         auto principal=mysql(k)?quoteIdentifier(task.grantee,k)+"@"+quoteIdentifier(task.granteeHost,k):quoteIdentifier(task.grantee,k);
-        return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+(usesPostgresCompatibleSql(k)?" ON TABLE ":" ON ")+table+(task.revoke?" FROM ":" TO ")+principal;
+        return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+
+            (usesPostgresCompatibleSql(k) || k==K::Snowflake ?" ON TABLE ":" ON ")+table+
+            (task.revoke?" FROM ":" TO ")+(k==K::Snowflake ? "ROLE " : "")+principal;
     }
     case A::TablePrivileges:
-        if(k==K::CockroachDb)return "SHOW GRANTS ON TABLE " + table;
+        if(k==K::CockroachDb || k==K::Snowflake)return "SHOW GRANTS ON TABLE " + table;
         if(usesPostgresCompatibleSql(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.role_table_grants WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
         if(mysql(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.table_privileges WHERE table_schema="+literal(task.node.database,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
         if(k==K::SQLServer)return "SELECT USER_NAME(grantee_principal_id) AS grantee,permission_name,state_desc FROM sys.database_permissions WHERE class=1 AND major_id=OBJECT_ID("+literal(table,k)+") ORDER BY grantee,permission_name";
@@ -476,14 +491,15 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         return "SELECT grantee, privilege, grantable FROM all_tab_privs WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege";
     case A::BuildBI:{validName(task.dimension,k);auto q=quoteIdentifier(task.dimension,k);auto sql=QString(k==K::SQLServer?"SELECT TOP (20) ":"SELECT ")+q+" AS category, COUNT(*) AS value FROM "+table+" GROUP BY "+q+" ORDER BY value DESC";return sql+(typedTableData(k)?" FETCH FIRST 20 ROWS ONLY":k==K::SQLServer?"":" LIMIT 20");}
     case A::GenerateData:case A::ReverseModel:return {};
-    case A::Rename:{validName(task.targetName,k);auto target=task.node;target.object=task.targetName;if(mysql(k))return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);if(k==K::SQLServer)return "EXEC sp_rename "+literal(table,k)+", "+literal(task.targetName,k)+", 'OBJECT'";return "ALTER TABLE "+table+" RENAME TO "+quoteIdentifier(task.targetName,k);}
+    case A::Rename:{validName(task.targetName,k);auto target=task.node;target.object=task.targetName;if(mysql(k))return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);if(k==K::SQLServer)return "EXEC sp_rename "+literal(table,k)+", "+literal(task.targetName,k)+", 'OBJECT'";return "ALTER TABLE "+table+" RENAME TO "+(k==K::Snowflake ? tableQualifiedName(p,target) : quoteIdentifier(task.targetName,k));}
     case A::Drop:
         return task.cascade ? catalogObjectChangeSql(p, task.node, CatalogObjectChange::DropCascade)
-                            : "DROP TABLE "+table+(isDistributedPostgres(k) ? " RESTRICT" : "");
+                            : "DROP TABLE "+table+((isDistributedPostgres(k) || k==K::Snowflake) ? " RESTRICT" : "");
     case A::DeleteRows:return "DELETE FROM "+table+(k==K::TdSql || k==K::CockroachDb ? " WHERE 1=1" : "");
     case A::Truncate:if(k==K::Doltgres)return "TRUNCATE TABLE "+table;return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(isDistributedPostgres(k) ? " RESTRICT" : navidog::usesNativePostgres(k) ? " RESTART IDENTITY" : "");
     case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table;
     case A::Analyze:
+        if (k==K::Snowflake) return "SELECT SYSTEM$CLUSTERING_INFORMATION("+snowflakeLiteral(table)+")";
         if (k==K::CockroachDb) return "ANALYZE " + table;
         if (usesSchemaOnlyJdbc(k))
             return "CALL SYS.DBMS_STATS.GATHER_TABLE_STATS(" + literal(task.node.schema,k) + ", " +
@@ -537,6 +553,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
         auto connection = p;
+        if (p.driver==K::Snowflake) {
+            connection.database=task.node.database;
+            connection.advanced.initialSql.clear();
+        }
         // Generation opens an isolated session. Profile startup SQL must not
         // run outside its transaction or introduce writes while estimating.
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
@@ -578,6 +598,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
+        if (p.driver==K::Snowflake && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
+            const auto exact=readSnowflakeObject(*db,connection,task.node,cancel);
+            if (!snowflakeWritableTable(exact) || (!task.node.key.isEmpty() && exact.key!=task.node.key))
+                fail("该表不可写或目录身份已变化，请刷新后重试。");
+        }
         if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) ||
             usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver))
             requirePostgresJdbcDatabase(*db,task.node.database,cancel,p.driver);
@@ -662,7 +687,48 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 fail("CSV 批量导入适用于 Firebird 的普通持久表。");
             return definition;
         };
-        if(a==A::ReverseModel) {
+        if (a==A::ReverseModel && p.driver==K::Snowflake) {
+            const auto schema=readTableDefinition(*db,connection,task.node,cancel);
+            QJsonArray columns,references,indexes;
+            for (const auto& column:schema.columns)
+                columns<<QJsonObject{{"name",column.name},{"type",column.type},{"pk",column.primaryKey},{"nullable",column.nullable}};
+            for (const auto& object:schema.objects) {
+                if (object.kind==TableObjectKind::ForeignKey)
+                    references<<QJsonObject{{"table",(object.referenceDatabase.isEmpty() ? QString{} :
+                        object.referenceDatabase+".")+object.referenceSchema+"."+object.referenceTable},
+                        {"detail",object.columns.join(", ")+" → "+object.referenceColumns.join(", ")}};
+                else if (object.kind==TableObjectKind::Index) indexes<<object.name;
+            }
+            out.document={{"table",tableQualifiedName(p,task.node)},{"columns",columns},{"references",references},{"indexes",indexes}};
+            out.applied=true;
+            out.report="已读取 Snowflake 表的关系模型。";
+        } else if ((a==A::CopyStructure || a==A::CopyData) && p.driver==K::Snowflake) {
+            const auto source=readSnowflakeObject(*db,connection,task.node,cancel);
+            const bool hybrid=source.tableProperties.value("snowflakeHybrid").toBool();
+            const auto target=tableQualifiedName(connection,destination);
+            QStringList fields;
+            if (hybrid && a==A::CopyData) {
+                const auto schema=readTableDefinition(*db,connection,source,cancel,false);
+                for (const auto& column:schema.columns)
+                    if (column.generatedExpression.isEmpty()) fields<<quoteIdentifier(column.name,p.driver);
+                if (fields.isEmpty()) fail("没有可复制的 Snowflake 字段。");
+            }
+            irreversibleStarted=true;
+            run(QString(hybrid ? "CREATE HYBRID TABLE " : "CREATE TABLE ")+target+
+                (hybrid || a==A::CopyStructure ? " LIKE " : " CLONE ")+tableQualifiedName(connection,source));
+            if (hybrid && a==A::CopyData) {
+                created=true;
+                destinationIdentity=queryEditTableIdentity(*db,destination,cancel,p.driver);
+                if (destinationIdentity.isEmpty()) fail("无法确认刚创建的混合表身份。");
+                begin();
+                const auto list=fields.join(", ");
+                out.rows=run("INSERT INTO "+target+" ("+list+") SELECT "+list+
+                    " FROM "+tableQualifiedName(connection,source)).affectedRows;
+                commit();
+            }
+            out.applied=true;
+            out.report="已复制为 "+task.targetName+"。";
+        } else if(a==A::ReverseModel) {
             auto schema=readTableDefinition(*db,p,task.node,cancel,false);QJsonArray columns,refs,indexes;
             for(auto c:schema.columns)columns<<QJsonObject{{"name",c.name},{"type",c.type},{"pk",c.primaryKey},{"nullable",c.nullable}};
             QString refSql;
@@ -792,7 +858,69 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             for (const auto& statement:foreignKeys) run(statement);
             commit();
             out.applied=true;out.report="已复制为 "+task.targetName+QString("，复制 %1 行。").arg(out.rows);
-        }else if(a==A::ExportCsv || a==A::ExportSql || a==A::Dictionary) {
+        } else if (p.driver==K::Snowflake && (a==A::ExportCsv || a==A::ExportSql)) {
+            if (task.path.isEmpty()) fail("请选择输出文件。");
+            const auto table=readTableDefinition(*db,connection,task.node,cancel,false);
+            QSaveFile output(task.path);
+            if (!output.open(QIODevice::WriteOnly)) fail(output.errorString());
+            const auto write=[&](const QByteArray& bytes) {
+                if (cancel->load()) fail("操作已停止");
+                if (output.write(bytes)!=bytes.size()) fail(output.errorString());
+            };
+            if (a==A::ExportSql) {
+                auto ddl=definition(*db,connection,table.node,cancel).front().trimmed();
+                if (!ddl.endsWith(';')) ddl+=';';
+                write((ddl+'\n').toUtf8());
+            }
+            if (a==A::ExportCsv || task.withData) {
+                QStringList names,fields;
+                for (const auto& column:table.columns) {
+                    if (a==A::ExportSql && !column.generatedExpression.isEmpty()) continue;
+                    names<<column.name;
+                    fields<<quoteIdentifier(column.name,p.driver);
+                }
+                if (fields.isEmpty()) fail("没有可导出的字段。");
+                const auto list=fields.join(", ");
+                auto ordinal=QString("__NAVIDOG_EXPORT_ROW");
+                while (names.contains(ordinal,Qt::CaseInsensitive)) ordinal+='_';
+                ordinal=quoteIdentifier(ordinal,p.driver);
+                const auto snapshot=checked(*db,"SELECT "+list+",ROW_NUMBER() OVER (ORDER BY 1) AS "+ordinal+
+                    " FROM "+tableQualifiedName(connection,table.node),cancel,{1,4*1024*1024,1024*1024});
+                if (snapshot.columns.size()!=names.size()+1) fail("Snowflake 快照字段已变化。");
+                const auto queryId=run("SELECT LAST_QUERY_ID()").rows.value(0).value(0).toString();
+                if (queryId.isEmpty()) fail("未取得 Snowflake 完整结果的查询 ID。");
+                const auto scan="SELECT "+list+" FROM TABLE(RESULT_SCAN("+snowflakeLiteral(queryId)+
+                    ")) WHERE "+ordinal+">";
+                if (a==A::ExportCsv) {
+                    QByteArray header;
+                    for (const auto& name:names) { if (!header.isEmpty()) header+=','; header+=csvValue(name); }
+                    write(header+"\r\n");
+                }
+                constexpr int chunkSize=250;
+                for (;;) {
+                    auto chunk=checked(*db,scan+QString::number(out.rows)+" ORDER BY "+ordinal+" LIMIT "+
+                        QString::number(chunkSize),cancel,{chunkSize,16*1024*1024,1024*1024});
+                    if (chunk.columns!=names || chunk.truncated || chunk.cellTruncated)
+                        fail("Snowflake 导出结果不完整。");
+                    if (chunk.rows.isEmpty()) break;
+                    if (a==A::ExportCsv) {
+                        for (const auto& row:chunk.rows) {
+                            QByteArray line;
+                            for (int i=0;i<row.size();++i) { if (i>0) line+=','; line+=csvValue(row[i]); }
+                            write(line+"\r\n");
+                        }
+                    } else {
+                        write(exportInsertRows(chunk,p.driver,table.node.schema,table.node.object,cancel,false,table.node.database));
+                    }
+                    out.rows+=chunk.rows.size();
+                    if (backgroundProgress) backgroundProgress({out.rows,0,TaskUnit::Rows,"正在导出快照"});
+                    if (chunk.rows.size()<chunkSize) break;
+                }
+            }
+            if (cancel->load() || !output.commit()) fail(cancel->load() ? QString("操作已停止") : output.errorString());
+            out.applied=true;
+            out.report=QString("已保存 Snowflake 导出文件，包含 %1 行。").arg(out.rows);
+        } else if(a==A::ExportCsv || a==A::ExportSql || a==A::Dictionary) {
             if(task.path.isEmpty())fail("请选择输出文件");
             protectSourceFile(p, task.path);
             if (backgroundProgress) backgroundProgress({0, 0, TaskUnit::Rows, "正在读取表定义"});
@@ -954,7 +1082,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if(file.peek(3)==QByteArray::fromHex("efbbbf"))file.read(3);QVector<CsvField> row;if(!csvRow(file,row,cancel))fail("CSV 文件为空");
             const bool sqlServerImport = p.driver == K::SQLServer;
             const bool typedPgwireImport=(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql);
-            const bool typed = typedTableData(p.driver) || sqlServerImport || typedPgwireImport || usesPostgresJdbcBindings(p.driver);
+            const bool snowflakeImport=p.driver==K::Snowflake;
+            const bool typed = typedTableData(p.driver) || sqlServerImport || typedPgwireImport ||
+                usesPostgresJdbcBindings(p.driver) || snowflakeImport;
             const bool bound = nativeCsv(p.driver) || typed || exactMySqlFiles;
             if (p.driver == K::Oracle) {
                 run("ALTER SESSION SET NLS_CALENDAR='GREGORIAN'");
@@ -985,7 +1115,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 auto found=std::find_if(schema.columns.begin(),schema.columns.end(),[&](const auto& c){return c.name==name;});
                 if(found==schema.columns.end())fail("CSV 字段不在目标表中："+name);
                 if (bound && (!found->generatedExpression.isEmpty() ||
-                    (found->autoIncrement && found->generation=="ALWAYS") || found->type=="ARRAY" ||
+                    (found->autoIncrement && found->generation=="ALWAYS") || (!snowflakeImport && found->type=="ARRAY") ||
                     (typed && !found->protectedReason.isEmpty())))
                     fail("CSV 包含不可直接导入的字段：" + name);
                 columns<<*found;names<<quoteIdentifier(name,p.driver);
@@ -997,7 +1127,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if(mysql(p.driver) && p.driver != K::Dolt) {auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));if(engine.rows.isEmpty() || engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive))fail("CSV 整批导入目前要求 InnoDB 事务表");}
             if(task.maxRows<1 || task.maxRows>1000000)fail("导入行数上限无效");if (!transaction) begin();
             const auto header = "INSERT INTO "+tableQualifiedName(p,schema.node)+" ("+names.join(", ")+")"+
-                (navidog::usesNativePostgres(p.driver) && !usesGaussWireCatalog(p.driver) && p.driver!=K::Doltgres?" OVERRIDING SYSTEM VALUE":"")+" VALUES (";
+                (navidog::usesNativePostgres(p.driver) && !usesGaussWireCatalog(p.driver) && p.driver!=K::Doltgres?" OVERRIDING SYSTEM VALUE":"")+
+                (snowflakeImport ? " SELECT " : " VALUES (");
             QStringList markers;
             if (bound && !typed)
                 for (qsizetype i=0; i<names.size(); ++i) markers << "?";
@@ -1023,7 +1154,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     else values << literal(value,p.driver);
                 }
                 if (bound) {
-                    const auto inserted = db->executeBound(typed ? header + typedMarkers.join(", ") + ")" : statement, bindings, {}, cancel);
+                    const auto inserted = db->executeBound(typed ? header + typedMarkers.join(", ") +
+                        (snowflakeImport ? "" : ")") : statement, bindings, {}, cancel);
                     if (inserted.cancelled || cancel->load()) fail("操作已停止");
                     if (!inserted.error.isEmpty()) fail(inserted.error);
                 } else run(header + values.join(", ") + ")");

@@ -2,6 +2,7 @@
 #include "source_design.hpp"
 namespace navidog {
 bool usesVendorRoutines(DatabaseKind);
+QString snowflakeCatalogSignature(const QString&);
 CatalogResult loadVendorRoutines(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
 SourceDefinition readVendorRoutine(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
 QString vendorRoutineTemplate(const ConnectionProfile&,const CatalogNode&);

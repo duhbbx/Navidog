@@ -1,5 +1,6 @@
 #include "navidog/driver_packages.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/catalog.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "jdbc_bridge.hpp"
 #include <QFileInfo>
@@ -64,7 +65,20 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         spec.connectTimeout = p.advanced.connectTimeout;
         spec.readTimeout = p.advanced.readTimeout;
         spec.supportsTransactions = p.driver==DatabaseKind::Redshift || p.driver==DatabaseKind::MogDb ||
-            p.driver==DatabaseKind::Informix || p.driver==DatabaseKind::GBase8s || p.driver==DatabaseKind::HsqlDb || p.driver==DatabaseKind::Derby;
+            p.driver==DatabaseKind::Informix || p.driver==DatabaseKind::GBase8s || p.driver==DatabaseKind::HsqlDb ||
+            p.driver==DatabaseKind::Derby || p.driver==DatabaseKind::Snowflake;
+        if (p.driver==DatabaseKind::Snowflake && !p.database.isEmpty()) {
+            if (p.database.size()>255 || p.database.contains(QChar(0)))
+                throw std::runtime_error("Snowflake 数据库名称无效。");
+            auto db=connectJdbc(spec);
+            const auto token=cancellation();
+            const auto selected=db->execute("USE DATABASE "+quoteIdentifier(p.database,p.driver),{},token);
+            if (!selected.error.isEmpty()) throw std::runtime_error(selected.error.toStdString());
+            const auto actual=db->execute("SELECT CURRENT_DATABASE()",{2,8192,2048},token);
+            if (actual.rows.size()!=1 || actual.rows.value(0).value(0).toString()!=p.database)
+                throw std::runtime_error("Snowflake 会话连接到了不同数据库。");
+            return db;
+        }
         return connectJdbc(spec);
     }
     const VendorDriver* vendor = nullptr;

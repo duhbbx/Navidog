@@ -30,6 +30,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::MongoDb: case K::DocumentDb: return E::Mongo;
     case K::Redis: case K::Valkey: return E::Redis;
     case K::Cassandra: case K::ScyllaDb: return E::Cassandra;
+    case K::Snowflake: return E::Snowflake;
     case K::Nats: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
     default: return E::None;
@@ -54,6 +55,8 @@ QString accountEngineDescription(E engine) {
         return "Db2 用户由操作系统或目录服务管理。这里管理数据库角色及其授权。";
     case E::Cassandra:
         return "CQL 使用角色管理登录和继承权限。表单支持配置登录、密码、所属角色及键空间和表权限。";
+    case E::Snowflake:
+        return "用户和账号角色在实例级管理。数据库、Schema 和表权限授予账号角色。";
     case E::Mongo:
         return "当前数据库定义用户和角色。用户通过所属角色获得权限，自定义角色可直接授权。";
     case E::Redis:
@@ -108,14 +111,14 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
     case A::Drop: return !(user && engine == E::Db2);
     case A::Rename:
         return engine == E::Postgres || engine == E::SqlServer || engine == E::SqlServerInstance ||
-               engine == E::ClickHouse || (user && (engine == E::H2 || engine == E::MySql));
+               engine == E::ClickHouse || engine==E::Snowflake || (user && (engine == E::H2 || engine == E::MySql));
     case A::Password:
         return (user || engine == E::Cassandra) && engine != E::Db2 &&
                (engine != E::SqlServer || principal.status == "DATABASE") &&
                (engine != E::SqlServerInstance || principal.status.startsWith("SQL_LOGIN"));
     case A::Enable: case A::Disable:
         return (engine == E::Postgres || engine == E::Cockroach || engine == E::Cassandra) ||
-               (user && (engine == E::Oracle || engine == E::Redis || engine == E::SqlServerInstance ||
+               (user && (engine == E::Oracle || engine == E::Redis || engine == E::SqlServerInstance || engine==E::Snowflake ||
                          (engine == E::Firebird && principal.host.compare("Legacy_UserManager", Qt::CaseInsensitive) != 0)));
     default: return false;
     }
@@ -142,6 +145,9 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::Mongo:
         return kind == P::Role ? QVector<S>{S::Membership, S::Database, S::Relation}
                                : QVector<S>{S::Membership};
+    case E::Snowflake:
+        return kind==P::Role ? QVector<S>{S::Membership,S::Database,S::Schema,S::Relation,S::Sequence}
+                             : QVector<S>{S::Membership};
     case E::Redis: return {S::RedisCommand, S::RedisKeys, S::RedisChannels};
     default: return {};
     }
@@ -150,6 +156,12 @@ QVector<S> accountScopes(E engine, P kind) {
 QStringList accountPrivileges(E engine, S scope) {
     if (scope == S::Membership)
         return {};
+    if (engine==E::Snowflake) {
+        if (scope==S::Database) return {"USAGE","CREATE SCHEMA","MONITOR"};
+        if (scope==S::Schema) return {"USAGE","CREATE TABLE","CREATE VIEW","CREATE SEQUENCE","MONITOR"};
+        if (scope==S::Sequence) return {"USAGE"};
+        return {"SELECT","INSERT","UPDATE","DELETE","TRUNCATE","REFERENCES"};
+    }
     if (engine == E::Mongo)
         return {"find", "insert", "update", "remove", "createIndex", "dropIndex",
                 "listIndexes", "listCollections"};
@@ -211,6 +223,7 @@ QStringList accountPrivileges(E engine, S scope) {
 }
 
 bool accountDelegationAvailable(E engine, S scope) {
+    if (engine==E::Snowflake) return scope!=S::Membership;
     if (engine == E::Mongo || engine == E::Redis || engine == E::H2 ||
         engine == E::Doris || engine == E::Db2 || engine == E::Cassandra)
         return false;

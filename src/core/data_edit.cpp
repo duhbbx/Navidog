@@ -3,6 +3,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/query_data_source.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include "dolt_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
@@ -21,7 +22,8 @@ namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
     return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) ||
-        usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) || usesPostgresCoordinator(kind);
+        usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
+        usesPostgresCoordinator(kind) || kind==K::Snowflake;
 }
 bool explicitNullsLast(K kind) {
     return kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || usesPostgresJdbcBindings(kind);
@@ -38,6 +40,17 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
 }
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
     auto marker=bind(args,value,k);
+    if (k==K::Snowflake && !isNull(value)) {
+        const auto type=column.type.section('(',0,0).trimmed().toUpper();
+        if (type=="VARIANT") return "PARSE_JSON("+marker+")";
+        if (type=="OBJECT" || type=="ARRAY") return "CAST(PARSE_JSON("+marker+") AS "+type+")";
+        if (QStringList{"NUMBER","DECIMAL","NUMERIC","DOUBLE","FLOAT","REAL","BOOLEAN",
+            "DATE","TIME","TIMESTAMP_NTZ","TIMESTAMP_LTZ","TIMESTAMP_TZ"}.contains(type)) {
+            static const QRegularExpression typed(R"(^[A-Z_]+(?:\([0-9]{1,2}(?:,\s*[0-9]{1,2})?\))?$)");
+            if (!typed.match(column.type.toUpper()).hasMatch()) fail("无法验证 Snowflake 字段类型。");
+            return "CAST("+marker+" AS "+column.type+")";
+        }
+    }
     if (k == K::ClickHouse) {
         // ClickHouse accepts a constant type name as a separate argument.
         const auto type = bind(args, column.type, k);
@@ -736,6 +749,12 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 }
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (kind==K::Snowflake) {
+        const auto identity=queryEditTableIdentity(db,table,cancel,kind);
+        if (identity.isEmpty()) return "仅普通用户表和混合表支持编辑。";
+        if (!table.key.isEmpty() && table.key!=identity) return "表目录已变化，请刷新后继续。";
+        return {};
+    }
     if (kind == K::Firebird)
         return firebirdEditRestriction(db, table.object, cancel);
     if (kind == K::H2)
@@ -1041,6 +1060,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             } else if (usesDriverEditTransaction(k) && node.kind == "table") {
                 restriction = driverEditRestriction(*db, k, definition.node, cancel);
+                if (k==K::Snowflake && restriction.isEmpty())
+                    definition.node.tableProperties["queryEditIdentity"]=definition.node.key;
                 if ((hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || usesGaussWireCatalog(k) || usesPostgresCoordinator(k)) && restriction.isEmpty()) {
                     const auto identity = queryEditTableIdentity(*db,definition.node,cancel,k);
                     if (identity.isEmpty()) restriction = "无法确认当前表的目录身份";
@@ -1205,6 +1226,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 oracleOffset = true;
             }
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
+        } else if (k==K::Snowflake) {
+            sql+=QString(" LIMIT %1").arg(request.pageSize+1);
+            if (!out.keyset && request.offset) sql+=QString(" OFFSET %1").arg(request.offset);
         } else {
             sql += " LIMIT " + bind(args, request.pageSize + 1, k);
             if (!out.keyset && request.offset)
@@ -1250,7 +1274,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         const bool postgresCached = usesPostgresCatalogDdl(p.driver) && !queryEditIdentity.isEmpty();
         if (p.driver == K::SQLServer || isDistributedPostgres(p.driver) || postgresCached ||
             hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) ||
-            usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver)) {
+            usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver) || p.driver==K::Snowflake) {
             if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
             connection.advanced.initialSql.clear();
         }
@@ -1289,12 +1313,14 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 check(*db,"SELECT TOP (1) 1 FROM " + table + " WITH (TABLOCKX,HOLDLOCK)",{},cancel,{1,4096,512});
             check(*db, "CREATE TABLE #navidog_edit_rows (operation_no INT NOT NULL PRIMARY KEY)", {}, cancel);
         } else if (usesDriverEditTransaction(p.driver)) {
-            if ((usesPostgresCoordinator(p.driver) || usesGaussWireCatalog(p.driver)) && queryEditIdentity.isEmpty())
+            if ((usesPostgresCoordinator(p.driver) || usesGaussWireCatalog(p.driver) || p.driver==K::Snowflake) && queryEditIdentity.isEmpty())
                 fail("缺少表目录身份，请重新加载后提交。");
             if (p.driver == K::H2)
                 check(*db, "SET LOCK_TIMEOUT 5000", {}, cancel);
             else if (p.driver == K::Db2)
                 check(*db, "SET CURRENT LOCK TIMEOUT = 5", {}, cancel);
+            else if (p.driver==K::Snowflake)
+                check(*db,"ALTER SESSION SET LOCK_TIMEOUT=5 HYBRID_TABLE_LOCK_TIMEOUT=5",{},cancel);
             if (hasGaussDatabaseNode(p.driver)) gaussTransaction(*db,TransactionAction::Begin,cancel);
             else driverEditTransaction(*db, TransactionAction::Begin, cancel);
             transaction = true;
@@ -1374,7 +1400,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 QVector<QVariant> args;
                 auto where = keyWhere(schema,change.original,args,p.driver);
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
-                const QString rowLock = (p.driver==K::Cloudberry || p.driver==K::Doltgres) ? "" :
+                const QString rowLock = p.driver==K::Snowflake
+                    ? (schema.node.tableProperties.value("snowflakeHybrid").toBool() ? " FOR UPDATE NOWAIT" : "")
+                    : (p.driver==K::Cloudberry || p.driver==K::Doltgres) ? "" :
                     (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || usesPostgresJdbcBindings(p.driver))
                     ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
                     : (usesNativePostgres(p.driver) || (isMySqlFamily(p.driver) && p.driver != K::Dolt) ||
@@ -1415,7 +1443,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     fields << cols[key];
                     values << "DEFAULT";
                 }
-                if (fields.isEmpty() && (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2)) {
+                if (fields.isEmpty() && (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2 ||
+                    p.driver==K::Snowflake)) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];
                         if (column.protectedReason.isEmpty() && column.generatedExpression.isEmpty()) {
@@ -1430,6 +1459,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 sql = "INSERT INTO " + table;
                 if (fields.isEmpty())
                     sql += output + (isMySqlFamily(p.driver) ? " () VALUES ()" : " DEFAULT VALUES");
+                else if (p.driver==K::Snowflake && !touched.isEmpty())
+                    sql += " ("+fields.join(", ")+") SELECT "+values.join(", ");
                 else
                     sql += " (" + fields.join(", ") + ")" + output + " VALUES (" + values.join(", ") + ")";
             } else if(change.state==DataRowState::Modified) {
@@ -1453,6 +1484,14 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 if (change.version.isEmpty())
                     fail("缺少行版本；请重新加载后核对");
                 sql += " AND xmin::text = " + bind(args, change.version, p.driver);
+            }
+            if (p.driver==K::Snowflake && change.state!=DataRowState::Inserted &&
+                !schema.node.tableProperties.value("snowflakeHybrid").toBool()) {
+                for (int field=0;field<schema.columns.size();++field) {
+                    const auto& value=change.original[field];
+                    if (isNull(value)) sql+=" AND "+cols[field]+" IS NULL";
+                    else sql+=" AND "+cols[field]+" IS NOT DISTINCT FROM "+bindColumn(args,value,p.driver,schema.columns[field]);
+                }
             }
             if (sqlServer) {
                 const auto result = db->executeDefinition(sql, {}, cancel, args);

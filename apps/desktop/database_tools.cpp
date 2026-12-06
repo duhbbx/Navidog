@@ -661,7 +661,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
-    if (usesPostgresDatabaseCatalogJdbc(kind)) return {true, true};
+    if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake) return {true, true};
     if (kind == K::DuckDb || kind == K::YashanDb || kind == K::MogDb) return {false, true};
     if (isFileDatabase(kind)) return {};
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || isRedisFamily(kind) || isMongoFamily(kind))
@@ -735,6 +735,8 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
                     [](const auto& node) { return node.kind == "database"; });
                 if (current!=catalog.nodes.cend())
                     catalog=loadCatalog(*connection,profile,*current,cancel);
+            } else if (profile.driver==K::Snowflake && database.isEmpty()) {
+                catalog.nodes.clear();
             } else if (controls.database && !cancel->load()) {
                 root.kind = "database";
                 if (!database.isEmpty() && profile.database != database) {
@@ -762,7 +764,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (scope.database) kinds << "database";
     if (scope.schema || driver == K::SQLite) kinds << "schema";
     if (isMySqlFamily(driver) || driver == K::SQLite || driver == K::DuckDb || driver == K::Firebird ||
-        driver == K::SQLServer || usesNativePostgres(driver) || usesSchemaAtConnection(driver) || usesPostgresDatabaseCatalogJdbc(driver))
+        driver == K::SQLServer || driver==K::Snowflake || usesNativePostgres(driver) || usesSchemaAtConnection(driver) || usesPostgresDatabaseCatalogJdbc(driver))
         kinds << "index";
     if (driver != K::SQLite && (supportsSourceDesign(driver, "function") || usesJdbcCatalog(driver) ||
         usesExtendedCatalog(driver) || driver == K::SQLServer))
@@ -773,7 +775,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == K::DuckDb ||
         driver == K::Firebird || driver == K::SQLServer)
         kinds << "sequence" << "type";
-    if (driver == K::MariaDB || usesPostgresDatabaseCatalogJdbc(driver)) kinds << "sequence";
+    if (driver == K::MariaDB || driver==K::Snowflake || usesPostgresDatabaseCatalogJdbc(driver)) kinds << "sequence";
     if (driver == K::DuckDb || driver == K::Firebird || driver == K::SQLServer) kinds << "constraint";
     if (usesOracleSql(driver)) kinds << "synonym";
     if (supportsPackages(driver)) kinds << "package";
@@ -1437,9 +1439,9 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
         navidog::QueryExecutionOptions options;
         options.sessionId = session;
         options.trackSessionDatabase = !target->http.enabled &&
-            (isMySqlFamily(target->driver) || target->driver == K::SQLServer);
+            (isMySqlFamily(target->driver) || target->driver == K::SQLServer || target->driver==K::Snowflake);
         if (node.kind == "schema" && !target->http.enabled &&
-            (target->driver == K::PostgreSQL || usesSchemaAtConnection(target->driver)))
+            (target->driver == K::PostgreSQL || target->driver==K::Snowflake || usesSchemaAtConnection(target->driver)))
             options.schema = node.schema;
         navidog::QueryLimits limit;
         limit.maxRows = guard->resultRowLimit();
@@ -1579,17 +1581,19 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
                                           [&](const auto& p) { return p.id == id; });
         if (profile == profiles_.cend()) return;
         auto target = hit.node;
-        const bool overloaded = (usesNativePostgres(profile->driver) || hasGaussDatabaseNode(profile->driver) || usesPostgresDatabaseCatalogJdbc(profile->driver)) &&
+        const bool snowflake=profile->driver==K::Snowflake;
+        const bool overloaded = (usesNativePostgres(profile->driver) || hasGaussDatabaseNode(profile->driver) || usesPostgresDatabaseCatalogJdbc(profile->driver) || snowflake) &&
             isRoutineObject(target.kind);
-        const auto matches = [target, overloaded, file = isFileDatabase(profile->driver),
+        const auto matches = [target, overloaded,snowflake, file = isFileDatabase(profile->driver),
                               fingerprint = hit.objectFingerprint](const CatalogNode& candidate) {
             if (candidate.kind != target.kind || candidate.name != target.name ||
                 (!file && candidate.database != target.database) ||
                 (!file && candidate.schema != target.schema))
                 return false;
-            if (overloaded)
+            if (overloaded && !snowflake)
                 return !candidate.key.isEmpty() &&
                     metadataObjectFingerprint(candidate.kind, candidate.schema, candidate.key) == fingerprint;
+            if (overloaded && target.key.isEmpty()) return false;
             if (!target.key.isEmpty())
                 return candidate.key == target.key;
             if (!target.detail.isEmpty() && (target.kind == "index" || target.kind == "trigger"))
@@ -1606,7 +1610,8 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             auto scoped = databaseToolProfile(id, target);
             if (!scoped || !pane) return;
             scoped->advanced.initialSql.clear();
-            if (!hasGaussDatabaseNode(scoped->driver) && !usesPostgresDatabaseCatalogJdbc(scoped->driver)) scoped->readOnly = true;
+            if (!hasGaussDatabaseNode(scoped->driver) && !usesPostgresDatabaseCatalogJdbc(scoped->driver) &&
+                scoped->driver!=K::Snowflake) scoped->readOnly = true;
             auto folder = target;
             folder.kind = target.kind == "procedure" ? "procedures" : "functions";
             folder.name.clear();

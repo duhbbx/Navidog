@@ -332,6 +332,7 @@ QVector<ForeignPool> foreignPools(Database& db, const ConnectionProfile& p, cons
         auto reference = table.node;
         reference.kind = "table";
         reference.object = constraint.referenceTable;
+        if (!constraint.referenceDatabase.isEmpty()) reference.database=constraint.referenceDatabase;
         if (!constraint.referenceSchema.isEmpty()) {
             if (isMySqlFamily(driver)) reference.database = constraint.referenceSchema;
             else reference.schema = constraint.referenceSchema;
@@ -803,8 +804,9 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const QString prefix = "INSERT INTO " + tableName;
     if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver)))
         fail("此引擎至少需要一列显式值才能使用本工具写入");
-    const auto header = prefix + " (" + insertColumns.join(", ") + ") VALUES ";
-    const int batchSize = usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || insertIndices.isEmpty() ? 1 :
+    const bool snowflake=driver==K::Snowflake;
+    const auto header = prefix + " (" + insertColumns.join(", ") + (snowflake ? ") SELECT " : ") VALUES ");
+    const int batchSize = usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || insertIndices.isEmpty() ? 1 :
         std::max(1, std::min(250, 900 / int(insertIndices.size())));
     QVector<QVariant> arguments;
     QStringList tuples;
@@ -813,7 +815,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     elapsed.start();
     const auto flush = [&] {
         if (tuples.isEmpty()) return;
-        if (insertIndices.isEmpty() && driver == K::TdSql) {
+        if (insertIndices.isEmpty() && (driver == K::TdSql || snowflake)) {
             const auto column = std::find_if(table.columns.cbegin(),table.columns.cend(),[](const auto& candidate) {
                 return candidate.generatedExpression.isEmpty() && candidate.generation.isEmpty();
             });
@@ -848,7 +850,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             auto value = std::move(values[index]);
             if (driver == K::SQLServer) {
                 markers << literal(value, driver);
-            } else if ((driver == K::OceanBaseOracle && fields[index].type.family == Family::Decimal) ||
+            } else if (snowflake || (driver == K::OceanBaseOracle && fields[index].type.family == Family::Decimal) ||
                        (usesSchemaOnlyJdbc(driver) && fields[index].type.family != Family::Date &&
                         fields[index].type.family != Family::DateTime)) {
                 markers << bindDataColumn(arguments, value, driver, *fields[index].definition);
@@ -858,7 +860,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             }
         }
         batchBytes += bytes;
-        tuples << "(" + markers.join(",") + ")";
+        tuples << (snowflake ? markers.join(",") : "("+markers.join(",")+")");
     }
     flush();
 }

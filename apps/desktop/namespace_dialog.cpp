@@ -95,7 +95,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   charset_ = select("namespaceCharset", "默认 · 输入以筛选字符集");
   collation_ = select("namespaceCollation", "默认 · 输入以筛选排序规则");
   const bool owner =
-      (schema && !oracle && !cql && p.driver != navidog::DatabaseKind::DuckDb) ||
+      (schema && !oracle && !cql && p.driver != navidog::DatabaseKind::DuckDb && p.driver!=navidog::DatabaseKind::Snowflake) ||
       (!schema && (navidog::usesNativePostgres(p.driver) || navidog::usesPostgresDatabaseCatalogJdbc(p.driver)));
   const bool mysql = navidog::isMySqlFamily(p.driver);
   if (owner)
@@ -454,6 +454,9 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
       : navidog::isMongoFamily(driver) ? "将永久删除此数据库及其中的集合、索引和数据。目标数据库会话会关闭，本地标签和草稿会保留。"
       : driver == navidog::DatabaseKind::Dolt ? "将删除整个 Dolt 仓库，影响所有分支、提交历史和数据。目标会话会关闭，本地标签和草稿会保留。"
       : driver == navidog::DatabaseKind::Firebird ? "将永久删除服务器上的数据库文件及关联文件。Firebird 会拒绝删除仍有其他活动连接的数据库。"
+      : driver == navidog::DatabaseKind::Snowflake
+          ? (cascade ? "将删除此命名空间及其中对象，并级联删除引用其主键或唯一键的外键。"
+                     : "将删除此命名空间及其中对象。存在引用其主键或唯一键的外键时，Snowflake 会拒绝删除。")
       : force ? "将永久删除数据库及其内容。服务器会尝试终止连接到目标数据库的其他会话，未提交事务会回滚。"
       : database
           ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"

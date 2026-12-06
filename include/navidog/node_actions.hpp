@@ -95,7 +95,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         a<<A::NewQuery;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb) && !isTrinoFamily(driver) && !isHiveThrift(driver) && !isCqlFamily(driver) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake) && !isTrinoFamily(driver) && !isHiveThrift(driver) && !isCqlFamily(driver) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
     if(driver==DatabaseKind::SQLite && kind=="builtin")return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
@@ -141,7 +141,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
-        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || usesNativePostgres(driver) ||
+        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || driver==DatabaseKind::Snowflake || usesNativePostgres(driver) ||
             hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
@@ -185,7 +185,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (driver == DatabaseKind::TimescaleDb && kind.startsWith("timescale"))
         return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
     if (kind == "nativeWireInfo") return {A::Preview,A::CopyName};
-    if (isManualJdbc(driver) && !usesSchemaOnlyJdbc(driver) && driver != DatabaseKind::MogDb) {
+    if (isManualJdbc(driver) && !usesSchemaOnlyJdbc(driver) && driver!=DatabaseKind::MogDb && driver!=DatabaseKind::Snowflake) {
         if (kind == "database" || kind == "schema") return {A::NewQuery,A::Refresh,A::CopyName};
         if (kind == "table" || kind == "view") return {A::Preview,A::Refresh,A::CopyName};
         if (kind == "tables" || kind == "views" || kind == "columns") return {A::Refresh,A::CopyName};
@@ -537,6 +537,16 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         if (system || n.name=="_id_" || n.tableProperties.value("mongoPrimaryIndex").toBool()) {
             actions.removeAll(NodeAction::MongoEditIndex);
             actions.removeAll(NodeAction::MongoDropIndex);
+        }
+    }
+    if (driver==DatabaseKind::Snowflake) {
+        const bool hybrid=n.tableProperties.value("snowflakeHybrid").toBool();
+        if (n.kind=="indexes" && !hybrid) actions.removeAll(NodeAction::NewTableChild);
+        if (n.kind=="checks" && hybrid) actions.removeAll(NodeAction::NewTableChild);
+        if ((n.kind=="primaryKey" && hybrid) ||
+            n.tableProperties.contains("snowflakeProtectedReason")) {
+            for (auto action:{NodeAction::EditTableChild,NodeAction::DeleteTableChild,NodeAction::NewTableChild})
+                actions.removeAll(action);
         }
     }
     if (n.kind == "schema" && protectedSchema(driver, n.schema)) {

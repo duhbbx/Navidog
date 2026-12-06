@@ -29,6 +29,7 @@ QString fold(QString value, DatabaseKind kind) {
 CatalogNode target(const CatalogNode& origin, const TableObject& object, DatabaseKind kind) {
     auto n = origin;
     n.object = object.referenceTable;
+    if (!object.referenceDatabase.isEmpty()) n.database=object.referenceDatabase;
     if (!object.referenceSchema.isEmpty()) {
         if (isMySqlFamily(kind)) n.database = object.referenceSchema;
         else n.schema = object.referenceSchema;

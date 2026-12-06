@@ -1,5 +1,6 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/db2_materialized_query.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include <QHash>
@@ -124,6 +125,9 @@ void gaussTransaction(Database& db,TransactionAction action,const Cancellation& 
 }
 
 CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, const CatalogNode& parent, const Cancellation& cancel) {
+    if (profile.driver==DatabaseKind::Snowflake &&
+        QStringList{"connection","database","schema","tables","views","materializedViews"}.contains(parent.kind))
+        return loadSnowflakeCatalog(db,profile,parent,cancel);
     CatalogResult out;
     auto add = [&](const QString& kind, const QString& name, const QString& detail = {},
                    bool expandable = true, const QString& comment = {}) {
@@ -195,7 +199,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
                 add("schema",name);
                 if (scoped) out.nodes.last().database=database;
             }
-            if((profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::XuguDb || profile.driver==DatabaseKind::Inceptor || profile.driver==DatabaseKind::ArgoDb) && !out.nodes.isEmpty() && out.nodes.last().schema==name) {
+            if((profile.driver==DatabaseKind::XuguDb || profile.driver==DatabaseKind::Inceptor || profile.driver==DatabaseKind::ArgoDb) && !out.nodes.isEmpty() && out.nodes.last().schema==name) {
                 const auto catalog=rows.get(row,"TABLE_CATALOG").toString();
                 if(!catalog.isEmpty())out.nodes.last().database=catalog;
             }
@@ -292,21 +296,25 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             }
         }
     } else if (parent.kind == "materializedView" &&
-               (usesPostgresJdbcBindings(profile.driver) || profile.driver == DatabaseKind::Db2)) {
+               (usesPostgresJdbcBindings(profile.driver) || profile.driver == DatabaseKind::Db2 ||
+                profile.driver==DatabaseKind::Snowflake)) {
         add("columns", "字段");
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
         if (usesGaussJdbc(profile.driver) && parent.kind == "table")
             add("constraints", "约束");
-        if (hasJdbcTableObjects(profile.driver) && parent.kind == "table") {
+        if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::Snowflake) && parent.kind == "table") {
             add("indexes", "索引");
             add("foreignKeys", "外键");
             add("checks", "检查");
         }
-    } else if (hasJdbcTableObjects(profile.driver) &&
+    } else if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::Snowflake) &&
                (parent.kind == "indexes" || parent.kind == "foreignKeys" || parent.kind == "checks")) {
-        const auto table = readTableDefinition(db, profile, parent, cancel);
+        auto relation=parent;
+        relation.kind="table";
+        const auto table = readTableDefinition(db, profile,
+            profile.driver==DatabaseKind::Snowflake ? relation : parent, cancel);
         const auto kind = parent.kind == "indexes" ? TableObjectKind::Index :
                           parent.kind == "foreignKeys" ? TableObjectKind::ForeignKey : TableObjectKind::Check;
         if (kind == TableObjectKind::Index && !table.primaryKeyName.isEmpty())
@@ -326,6 +334,8 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         for (const auto& object : table.objects) {
             if (object.kind != kind || object.name.isEmpty()) continue;
             add(tableObjectKindKey(kind), object.name, object.expression, false);
+            if (profile.driver==DatabaseKind::Snowflake && !object.protectedReason.isEmpty())
+                out.nodes.last().tableProperties["snowflakeProtectedReason"]=object.protectedReason;
             const auto matching = db2Indexes.value(object.name);
             if (matching.size() != 1 || matching.front().value(5).isNull() ||
                 matching.front().value(5).toInt() != 0) continue;
@@ -337,6 +347,17 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             out.nodes.last().tableProperties["db2IndexRenameIdentity"] = QVariantList{index[2],index[3],index[4]};
         }
     } else if (parent.kind == "columns") {
+        if (profile.driver==DatabaseKind::Snowflake) {
+            const auto description=db.execute("DESCRIBE TABLE "+snowflakeQualifiedName(profile,parent),
+                {4096,8*1024*1024,8192},cancel);
+            const Rows rows(description);
+            out.cancelled=description.cancelled;
+            out.truncated=description.truncated || description.cellTruncated;
+            for (const auto& row:description.rows)
+                add("column",rows.get(row,"NAME").toString(),rows.get(row,"TYPE").toString(),false,
+                    rows.get(row,"COMMENT").toString());
+            return out;
+        }
         const auto rows = load(JdbcMetadata::Columns);
         for (const auto& row : rows.result.rows)
             add("column", rows.get(row, "COLUMN_NAME").toString(), columnType(rows, row), false,

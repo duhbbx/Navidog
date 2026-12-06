@@ -1,5 +1,6 @@
 #include "table_design_internal.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QSet>
@@ -31,7 +32,14 @@ QString storageIdentifier(const QString& name, K kind) {
 QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail("外键操作不支持："+s);return value;}
 QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(!o.tablespace.isEmpty())fail("唯一约束的索引表空间请通过专用 SQL 指定");if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+quoteIdentifier(o.name,k)+" ";
     if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
-        if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle))
+        if (k==K::Snowflake) {
+            n.database=o.referenceDatabase.isEmpty() ? table.database : o.referenceDatabase;
+            if (n.database!=table.database && n.schema.isEmpty())
+                fail("跨数据库外键需要选择引用 Schema。");
+            if (table.tableProperties.value("snowflakeHybrid").toBool() && n.database!=table.database)
+                fail("混合表外键必须引用同一数据库的表。");
+        }
+        if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle || k==K::Snowflake))
             n.schema=table.schema;
         if (k==K::DuckDb) {
             if (!n.schema.isEmpty() && n.schema.compare(table.schema, Qt::CaseInsensitive)!=0)
@@ -46,7 +54,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
         if(k==K::SQLServer && (del=="RESTRICT" || upd=="RESTRICT"))fail("SQL Server 请使用 NO ACTION 代替 RESTRICT");out+=" ON DELETE "+del+" ON UPDATE "+upd;}
     }else if(o.kind==TableObjectKind::Check){if(o.expression.trimmed().isEmpty())fail("请填写检查表达式");expression(o.expression,k);out+="CHECK ("+o.expression+")";
     }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out+="UNIQUE ("+o.expression+")";}else fail("无效的约束类型");
-    if ((k==K::Firebird || k==K::Db2 || usesPostgresTableDesignJdbc(k)) && !o.enabled)
+    if ((k==K::Firebird || k==K::Db2 || k==K::Snowflake || usesPostgresTableDesignJdbc(k)) && !o.enabled)
         fail("请通过 SQL 管理该数据库约束的验证或启用状态");
     if (k==K::H2 && !o.enabled) fail("H2 通过表级引用完整性开关控制外键状态");
     if (k==K::DuckDb && o.kind==TableObjectKind::ForeignKey &&
@@ -110,7 +118,29 @@ void validateTiDbIndexSql(const ConnectionProfile &profile, const TableDefinitio
     if (!checked->ok()) fail(QString::fromStdString(checked->diagnostics.front().message));
     if (checked->model.roots.size() != 1) fail("请填写单个 TiDB 索引定义。");
 }
-QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;name(o.name);if(!o.sql.trimmed().isEmpty()){
+QString snowflakeIndexSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o,bool replace=false) {
+    const auto kind=p.driver;
+    if (!d.node.tableProperties.value("snowflakeHybrid").toBool())
+        fail("此索引编辑器适用于 Snowflake 混合表。");
+    if (o.unique || !o.enabled || !o.method.isEmpty() || !o.predicate.isEmpty() || !o.sql.isEmpty() ||
+        !o.comment.isEmpty() || !o.tablespace.isEmpty())
+        fail("Snowflake 混合表的次级索引支持字段和 INCLUDE 列。");
+    const auto fields=parseIdentifierList(o.expression);
+    if (fields.isEmpty()) fail("请选择索引字段。");
+    QSet<QString> seen;
+    for (const auto& field:fields+o.referenceColumns) {
+        if (seen.contains(field) || std::none_of(d.columns.cbegin(),d.columns.cend(),[&](const auto& column) {
+            return column.name==field;
+        })) fail("索引与 INCLUDE 列必须是不同的现有字段。");
+        seen.insert(field);
+    }
+    return QString(replace ? "CREATE OR REPLACE INDEX " : "CREATE INDEX ")+quoteIdentifier(o.name,kind)+
+        " ON "+tableQualifiedName(p,d.node)+" ("+formatIdentifierList(fields,kind)+")"+
+        (o.referenceColumns.isEmpty() ? QString{} : " INCLUDE ("+formatIdentifierList(o.referenceColumns,kind)+")");
+}
+QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;name(o.name);
+    if (k==K::Snowflake) return snowflakeIndexSql(p,d,o);
+    if(!o.sql.trimmed().isEmpty()){
         if (o.originalName.isEmpty() && !o.tablespace.isEmpty())
             fail("使用完整索引定义时，请在 SQL 中指定表空间");
         validateObjectSql(p,d,o);return o.sql.trimmed();
@@ -169,6 +199,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
 }
 QString dropObject(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;auto table=tableQualifiedName(p,d.node);auto n=quoteIdentifier(o.name,k);
     if(o.kind==TableObjectKind::Index && !o.constraint){
+        if (k==K::Snowflake) return "DROP INDEX "+table+"."+n;
         if (k == K::Dameng && o.method == "FULLTEXT")
             return "DROP CONTEXT INDEX " + qualifiedObject(p,d.node,o.name) + " ON " + table;
         if(k==K::CockroachDb)return "DROP INDEX "+table+"@"+n;
@@ -176,7 +207,8 @@ QString dropObject(const ConnectionProfile& p,const TableDefinition& d,const Tab
     if(k==K::CockroachDb && o.kind==TableObjectKind::Index && o.constraint)
         return "DROP INDEX "+table+"@"+n+" CASCADE";
     if(o.kind==TableObjectKind::Trigger){if(navidog::usesNativePostgres(k))return "DROP TRIGGER "+n+" ON "+table;return "DROP TRIGGER "+qualifiedObject(p,d.node,o.name);}
-    return "ALTER TABLE "+table+" DROP "+QString(mysql(k)?o.kind==TableObjectKind::ForeignKey?"FOREIGN KEY ":o.kind==TableObjectKind::Check?(k==K::MariaDB || k==K::TiDB?"CONSTRAINT ":"CHECK "):"INDEX ":"CONSTRAINT ")+n;
+    return "ALTER TABLE "+table+" DROP "+QString(mysql(k)?o.kind==TableObjectKind::ForeignKey?"FOREIGN KEY ":o.kind==TableObjectKind::Check?(k==K::MariaDB || k==K::TiDB?"CONSTRAINT ":"CHECK "):"INDEX ":"CONSTRAINT ")+n+
+        (k==K::Snowflake ? " RESTRICT" : "");
 }
 bool stateOnly(const TableObject& old,const TableObject& current){if(old.enabled==current.enabled)return false;auto compare=current;compare.enabled=old.enabled;return compare==old;}
 bool canStageTiDbIndex(const TableObject &old, const TableObject &replacement) {
@@ -324,6 +356,12 @@ bool changingIndexTablespace(const TableObject& previous, const TableObject& req
     return true;
 }
 bool changed(const TableObject& old,const TableDefinition& after){auto it=std::find_if(after.objects.begin(),after.objects.end(),[&](const auto& o){return o.kind==old.kind && o.originalName==old.name;});return it==after.objects.end() || *it!=old;}
+bool snowflakeReplacesObject(const TableObject& old,const TableObject& replacement) {
+    if (old.kind==TableObjectKind::Index && !old.constraint) return old.name==replacement.name;
+    auto renamed=replacement;
+    renamed.name=old.name;
+    return old==renamed;
+}
 }
 QStringList tableConstraints(const ConnectionProfile& p,const TableDefinition& d){QStringList out;QSet<QString> names;for(const auto& o:d.objects){auto key=o.name.toCaseFolded();if(o.kind==TableObjectKind::ForeignKey || o.kind==TableObjectKind::Check || o.constraint){if(!o.enabled && (navidog::usesNativePostgres(p.driver) || p.driver==K::SQLServer))continue;if(names.contains(key))fail("表约束名称重复："+o.name);names.insert(key);out<<constraintSql(p,d.node,o);}}return out;}
 QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){
@@ -345,6 +383,7 @@ QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& b
              commentOnly(object, *current, p.driver) ||
              renamedOceanBaseIndex(object, *current, p.driver) ||
              (stageDistributed && canStageDistributedObject(object,*current)) ||
+             (p.driver==K::Snowflake && object.protectedReason.isEmpty() && snowflakeReplacesObject(object,*current)) ||
              (stageIndexes && (canStageTiDbIndex(object,*current) ||
                                canStageTiDbConstraint(object,*current))))) continue;
         if (!object.protectedReason.isEmpty()) fail(object.protectedReason);
@@ -382,6 +421,14 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
             continue;
         }
         if(old!=before.objects.end() && stateOnly(*old,o)){auto statement=stateSql(p,after,o);if(!statement.isEmpty()){out<<statement;continue;}}if(!o.protectedReason.isEmpty())fail(o.protectedReason);
+        if (k==K::Snowflake && old!=before.objects.end() && snowflakeReplacesObject(*old,o)) {
+            if (o.kind==TableObjectKind::Index && !o.constraint) out<<snowflakeIndexSql(p,after,o,true);
+            else out<<"ALTER TABLE "+table+" RENAME CONSTRAINT "+quoteIdentifier(old->name,k)+" TO "+quoteIdentifier(o.name,k);
+            continue;
+        }
+        if (k==K::Snowflake && o.kind==TableObjectKind::Check && before.exists &&
+            before.node.tableProperties.value("snowflakeHybrid").toBool())
+            fail("已有混合表上的 CHECK 约束只能重命名或删除。");
         if (isDistributedPostgres(k) && old!=before.objects.end() && before.columns==after.columns &&
             canStageDistributedObject(*old,o)) {
             out<<stageDistributedObject(p,after,*old,o);
@@ -403,7 +450,9 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
             if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);
         }
         else if(o.kind==TableObjectKind::Trigger){if(k==K::DuckDb)fail("DuckDB 无表触发器");if(o.sql.trimmed().isEmpty())fail("请填写完整 CREATE TRIGGER 定义");validateObjectSql(p,after,o);auto ts=tokens(o.sql,k);int i=0;while(i<ts.size() && ts[i].kind==sql::TokenKind::Comment)++i;QString prefix;for(int j=i;j<qMin(int(ts.size()),i+40);++j)prefix+=ts[j].text.toUpper()+" ";if(!prefix.startsWith("CREATE ") || !prefix.contains("TRIGGER "))fail("触发器需要完整的 CREATE TRIGGER 定义");out<<o.sql;if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);if(!o.enabled && (navidog::usesNativePostgres(k) || k==K::SQLServer || usesOracleSql(k) || usesSchemaOnlyJdbc(k)))out<<(navidog::usesNativePostgres(k)?"ALTER TABLE "+table+" DISABLE TRIGGER "+quoteIdentifier(o.name,k):k==K::SQLServer?"DISABLE TRIGGER "+qualifiedObject(p,after.node,o.name)+" ON "+table:"ALTER TRIGGER "+qualifiedObject(p,after.node,o.name)+" DISABLE");}
-        else if((before.exists || (!o.enabled && k!=K::Dameng)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+quoteIdentifier(o.name,k);}
+        else if((before.exists || (!o.enabled && k!=K::Dameng)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";
+            if (k==K::Snowflake && o.kind==TableObjectKind::Check) definition+=" ENABLE NOVALIDATE";
+            out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+quoteIdentifier(o.name,k);}
     }return out;}
 bool supportsIndexTablespace(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || kind == K::YugabyteDb ||
@@ -427,6 +476,7 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
         fail("请通过序列设计器新建 Sequence Engine 序列。");
     if(mysql(p.driver)){if(!d.engine.isEmpty())out+=" ENGINE="+ident(d.engine);if(!d.charset.isEmpty())out+=" DEFAULT CHARACTER SET="+ident(d.charset);if(!d.collation.isEmpty())out+=" COLLATE="+ident(d.collation);if(!d.rowFormat.isEmpty())out+=" ROW_FORMAT="+ident(d.rowFormat);if(!d.comment.isEmpty())out+=" COMMENT="+ddlLiteral(d.comment,p.driver);}
     if(p.driver==K::SQLite){if(d.withoutRowid)out+=" WITHOUT ROWID";if(d.strict)out+=d.withoutRowid?", STRICT":" STRICT";}
+    if (p.driver==K::Snowflake && !d.comment.isEmpty()) out+=" COMMENT="+snowflakeLiteral(d.comment);
     if (!d.tablespace.isEmpty() && supportsTableTablespace(p.driver)) {
         const auto space = storageIdentifier(d.tablespace, p.driver);
         if (mysql(p.driver) && p.driver != K::OceanBase) {
@@ -462,6 +512,7 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
         if (after.comment.isEmpty() && before.comment != after.comment) options += " COMMENT=''";
         if (!options.isEmpty()) out << "ALTER TABLE " + table + options;
     }
+    if (k==K::Snowflake && before.exists && before.comment!=after.comment) out<<"COMMENT ON TABLE "+table+" IS "+snowflakeLiteral(after.comment);
     if((navidog::usesNativePostgres(k) || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::DuckDb || k==K::Firebird || hasJdbcTableObjects(k)) && before.comment!=after.comment)out<<"COMMENT ON TABLE "+table+" IS "+lit(after.comment,k);
     if (before.exists && before.tablespace != after.tablespace) {
         if (k==K::TimescaleDb && before.node.tableProperties.value("timescaleAttachedSpaces").toStringList().size()>1)
@@ -486,6 +537,6 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
     if(k==K::SQLServer){auto property=[&](QString old,QString value,QString column){if(old==value)return;auto prefix="EXEC sys."+QString(old.isEmpty()?"sp_addextendedproperty":"sp_updateextendedproperty")+" @name=N'MS_Description', @value="+lit(value,k)+", @level0type=N'SCHEMA', @level0name="+lit(after.node.schema,k)+", @level1type=N'TABLE', @level1name="+lit(after.node.object,k);if(!column.isEmpty())prefix+=", @level2type=N'COLUMN', @level2name="+lit(column,k);out<<prefix;};property(before.comment,after.comment,{});for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});property(old==before.columns.end()?QString{}:old->comment,c.comment,c.name);}}
     return out;
 }
-QJsonObject tableDefinitionJson(const TableDefinition& d){QJsonArray cols,objects;for(const auto& c:d.columns)cols.append(QJsonObject{{"originalName",c.originalName},{"name",c.name},{"type",c.type},{"default",c.defaultExpression},{"attributes",c.attributes},{"protected",c.protectedReason},{"nullable",c.nullable},{"primaryKey",c.primaryKey},{"comment",c.comment},{"generated",c.generatedExpression},{"generation",c.generation},{"collation",c.collation},{"defaultConstraint",c.defaultConstraint},{"autoIncrement",c.autoIncrement}});for(const auto& o:d.objects)objects.append(QJsonObject{{"kind",int(o.kind)},{"originalName",o.originalName},{"name",o.name},{"expression",o.expression},{"method",o.method},{"predicate",o.predicate},{"comment",o.comment},{"columns",QJsonArray::fromStringList(o.columns)},{"referenceColumns",QJsonArray::fromStringList(o.referenceColumns)},{"referenceSchema",o.referenceSchema},{"referenceTable",o.referenceTable},{"onDelete",o.onDelete},{"onUpdate",o.onUpdate},{"sql",o.sql},{"sqlMode",o.sqlMode},{"protected",o.protectedReason},{"unique",o.unique},{"constraint",o.constraint},{"deferrable",o.deferrable},{"initiallyDeferred",o.initiallyDeferred},{"enabled",o.enabled},{"tablespace",o.tablespace},{"tablespaceMovable",o.tablespaceMovable}});return {{"columns",cols},{"objects",objects},{"comment",d.comment},{"primaryKeyName",d.primaryKeyName},{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace},{"rawSql",d.rawSql},{"sqlMode",d.sqlMode},{"timescaleTimeColumn",d.timescaleTimeColumn},{"timescaleChunkInterval",d.timescaleChunkInterval},{"cloudberryDistribution",d.cloudberryDistribution},{"goldenDbPlacement",d.goldenDbPlacement},{"goldenDbShardKeys",QJsonArray::fromStringList(d.goldenDbShardKeys)},{"goldenDbGroups",QJsonArray::fromStringList(d.goldenDbGroups)},{"tdSqlLayout",d.tdSqlLayout},{"tdSqlShardKey",d.tdSqlShardKey},{"withoutRowid",d.withoutRowid},{"strict",d.strict},{"detailsLoaded",d.detailsLoaded}};}
-TableDefinition tableDefinitionFromJson(const QJsonObject& value){TableDefinition d;for(auto v:value["columns"].toArray()){auto a=v.toObject();TableColumn c;c.originalName=a["originalName"].toString();c.name=a["name"].toString();c.type=a["type"].toString();c.defaultExpression=a["default"].toString();c.attributes=a["attributes"].toString();c.protectedReason=a["protected"].toString();c.nullable=a["nullable"].toBool(true);c.primaryKey=a["primaryKey"].toInt();c.comment=a["comment"].toString();c.generatedExpression=a["generated"].toString();c.generation=a["generation"].toString();c.collation=a["collation"].toString();c.defaultConstraint=a["defaultConstraint"].toString();c.autoIncrement=a["autoIncrement"].toBool();d.columns<<c;}for(auto v:value["objects"].toArray()){auto a=v.toObject();TableObject o;o.kind=TableObjectKind(a["kind"].toInt());o.originalName=a["originalName"].toString();o.name=a["name"].toString();o.expression=a["expression"].toString();o.method=a["method"].toString();o.predicate=a["predicate"].toString();o.comment=a["comment"].toString();for(auto c:a["columns"].toArray())o.columns<<c.toString();for(auto c:a["referenceColumns"].toArray())o.referenceColumns<<c.toString();o.referenceSchema=a["referenceSchema"].toString();o.referenceTable=a["referenceTable"].toString();o.onDelete=a["onDelete"].toString("NO ACTION");o.onUpdate=a["onUpdate"].toString("NO ACTION");o.sql=a["sql"].toString();o.sqlMode=a["sqlMode"].toString();o.protectedReason=a["protected"].toString();o.unique=a["unique"].toBool();o.constraint=a["constraint"].toBool();o.deferrable=a["deferrable"].toBool();o.initiallyDeferred=a["initiallyDeferred"].toBool();o.enabled=a["enabled"].toBool(true);o.tablespace=a["tablespace"].toString();o.tablespaceMovable=a["tablespaceMovable"].toBool(true);d.objects<<o;}d.comment=value["comment"].toString();d.primaryKeyName=value["primaryKeyName"].toString();d.engine=value["engine"].toString();d.charset=value["charset"].toString();d.collation=value["collation"].toString();d.rowFormat=value["rowFormat"].toString();d.tablespace=value["tablespace"].toString();d.rawSql=value["rawSql"].toString();d.sqlMode=value["sqlMode"].toString();d.timescaleTimeColumn=value["timescaleTimeColumn"].toString();d.timescaleChunkInterval=value["timescaleChunkInterval"].toString();d.cloudberryDistribution=value["cloudberryDistribution"].toString();d.goldenDbPlacement=value["goldenDbPlacement"].toString();for(auto v:value["goldenDbShardKeys"].toArray())d.goldenDbShardKeys<<v.toString();for(auto v:value["goldenDbGroups"].toArray())d.goldenDbGroups<<v.toString();d.tdSqlLayout=value["tdSqlLayout"].toString();d.tdSqlShardKey=value["tdSqlShardKey"].toString();d.withoutRowid=value["withoutRowid"].toBool();d.strict=value["strict"].toBool();d.detailsLoaded=value["detailsLoaded"].toBool();return d;}
+QJsonObject tableDefinitionJson(const TableDefinition& d){QJsonArray cols,objects;for(const auto& c:d.columns)cols.append(QJsonObject{{"originalName",c.originalName},{"name",c.name},{"type",c.type},{"default",c.defaultExpression},{"attributes",c.attributes},{"protected",c.protectedReason},{"nullable",c.nullable},{"primaryKey",c.primaryKey},{"comment",c.comment},{"generated",c.generatedExpression},{"generation",c.generation},{"collation",c.collation},{"defaultConstraint",c.defaultConstraint},{"autoIncrement",c.autoIncrement}});for(const auto& o:d.objects)objects.append(QJsonObject{{"kind",int(o.kind)},{"originalName",o.originalName},{"name",o.name},{"expression",o.expression},{"method",o.method},{"predicate",o.predicate},{"comment",o.comment},{"columns",QJsonArray::fromStringList(o.columns)},{"referenceColumns",QJsonArray::fromStringList(o.referenceColumns)},{"referenceDatabase",o.referenceDatabase},{"referenceSchema",o.referenceSchema},{"referenceTable",o.referenceTable},{"onDelete",o.onDelete},{"onUpdate",o.onUpdate},{"sql",o.sql},{"sqlMode",o.sqlMode},{"protected",o.protectedReason},{"unique",o.unique},{"constraint",o.constraint},{"deferrable",o.deferrable},{"initiallyDeferred",o.initiallyDeferred},{"enabled",o.enabled},{"tablespace",o.tablespace},{"tablespaceMovable",o.tablespaceMovable}});return {{"columns",cols},{"objects",objects},{"comment",d.comment},{"primaryKeyName",d.primaryKeyName},{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace},{"rawSql",d.rawSql},{"sqlMode",d.sqlMode},{"timescaleTimeColumn",d.timescaleTimeColumn},{"timescaleChunkInterval",d.timescaleChunkInterval},{"cloudberryDistribution",d.cloudberryDistribution},{"goldenDbPlacement",d.goldenDbPlacement},{"goldenDbShardKeys",QJsonArray::fromStringList(d.goldenDbShardKeys)},{"goldenDbGroups",QJsonArray::fromStringList(d.goldenDbGroups)},{"tdSqlLayout",d.tdSqlLayout},{"tdSqlShardKey",d.tdSqlShardKey},{"withoutRowid",d.withoutRowid},{"strict",d.strict},{"detailsLoaded",d.detailsLoaded}};}
+TableDefinition tableDefinitionFromJson(const QJsonObject& value){TableDefinition d;for(auto v:value["columns"].toArray()){auto a=v.toObject();TableColumn c;c.originalName=a["originalName"].toString();c.name=a["name"].toString();c.type=a["type"].toString();c.defaultExpression=a["default"].toString();c.attributes=a["attributes"].toString();c.protectedReason=a["protected"].toString();c.nullable=a["nullable"].toBool(true);c.primaryKey=a["primaryKey"].toInt();c.comment=a["comment"].toString();c.generatedExpression=a["generated"].toString();c.generation=a["generation"].toString();c.collation=a["collation"].toString();c.defaultConstraint=a["defaultConstraint"].toString();c.autoIncrement=a["autoIncrement"].toBool();d.columns<<c;}for(auto v:value["objects"].toArray()){auto a=v.toObject();TableObject o;o.kind=TableObjectKind(a["kind"].toInt());o.originalName=a["originalName"].toString();o.name=a["name"].toString();o.expression=a["expression"].toString();o.method=a["method"].toString();o.predicate=a["predicate"].toString();o.comment=a["comment"].toString();for(auto c:a["columns"].toArray())o.columns<<c.toString();for(auto c:a["referenceColumns"].toArray())o.referenceColumns<<c.toString();o.referenceDatabase=a["referenceDatabase"].toString();o.referenceSchema=a["referenceSchema"].toString();o.referenceTable=a["referenceTable"].toString();o.onDelete=a["onDelete"].toString("NO ACTION");o.onUpdate=a["onUpdate"].toString("NO ACTION");o.sql=a["sql"].toString();o.sqlMode=a["sqlMode"].toString();o.protectedReason=a["protected"].toString();o.unique=a["unique"].toBool();o.constraint=a["constraint"].toBool();o.deferrable=a["deferrable"].toBool();o.initiallyDeferred=a["initiallyDeferred"].toBool();o.enabled=a["enabled"].toBool(true);o.tablespace=a["tablespace"].toString();o.tablespaceMovable=a["tablespaceMovable"].toBool(true);d.objects<<o;}d.comment=value["comment"].toString();d.primaryKeyName=value["primaryKeyName"].toString();d.engine=value["engine"].toString();d.charset=value["charset"].toString();d.collation=value["collation"].toString();d.rowFormat=value["rowFormat"].toString();d.tablespace=value["tablespace"].toString();d.rawSql=value["rawSql"].toString();d.sqlMode=value["sqlMode"].toString();d.timescaleTimeColumn=value["timescaleTimeColumn"].toString();d.timescaleChunkInterval=value["timescaleChunkInterval"].toString();d.cloudberryDistribution=value["cloudberryDistribution"].toString();d.goldenDbPlacement=value["goldenDbPlacement"].toString();for(auto v:value["goldenDbShardKeys"].toArray())d.goldenDbShardKeys<<v.toString();for(auto v:value["goldenDbGroups"].toArray())d.goldenDbGroups<<v.toString();d.tdSqlLayout=value["tdSqlLayout"].toString();d.tdSqlShardKey=value["tdSqlShardKey"].toString();d.withoutRowid=value["withoutRowid"].toBool();d.strict=value["strict"].toBool();d.detailsLoaded=value["detailsLoaded"].toBool();return d;}
 }

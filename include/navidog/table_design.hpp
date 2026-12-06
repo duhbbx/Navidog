@@ -17,13 +17,13 @@ struct TableObject {
     TableObjectKind kind=TableObjectKind::Index;
     QString originalName,name,expression,method,predicate,comment;
     QStringList columns,referenceColumns;
-    QString referenceSchema,referenceTable,onDelete="NO ACTION",onUpdate="NO ACTION";
+    QString referenceDatabase,referenceSchema,referenceTable,onDelete="NO ACTION",onUpdate="NO ACTION";
     QString sql,sqlMode,protectedReason;
     bool unique=false,constraint=false,deferrable=false,initiallyDeferred=false,enabled=true;
     QString tablespace;
     bool tablespaceMovable=true;
     bool operator==(const TableObject& o)const {
-        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable);
+        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceDatabase,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceDatabase,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable);
     }
     bool operator!=(const TableObject& o)const{return !(*this==o);}
 };

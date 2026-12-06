@@ -1246,7 +1246,7 @@ void DataPane::updateSortIndicator() {
 
 void DataPane::exportData() {
     const bool hasAuthoritativeCache = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
-        navidog::usesTypedPgwireValues(driver_);
+        driver_==navidog::DatabaseKind::Snowflake || navidog::usesTypedPgwireValues(driver_);
     auto result = hasAuthoritativeCache ? page.result : cachedRows();
     if (hasAuthoritativeCache)
         result.truncated |= page.hasMore || page.request.offset > 0 || !history_.isEmpty();
@@ -1257,7 +1257,8 @@ void DataPane::exportData() {
     try {
         const auto path = navidog::ui::exportCachedResult(
             this, result, exportContext_, "表数据-" + node.object, driver_, node.object,
-            (driver_ == navidog::DatabaseKind::SQLServer || navidog::usesTypedPgwireValues(driver_)) && node.kind == "table" ? &page.schema : nullptr);
+            (driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake ||
+             navidog::usesTypedPgwireValues(driver_)) && node.kind == "table" ? &page.schema : nullptr);
         if (!path.isEmpty())
             emit statusChanged("已提交导出任务：" + path);
     } catch (const std::exception &error) {

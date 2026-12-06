@@ -1,5 +1,6 @@
 #include "navidog/result_export.hpp"
 #include "navidog/table_design.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include <algorithm>
 #include <QBuffer>
 #include <QSaveFile>
@@ -143,6 +144,40 @@ QString sqlServerInsertValue(const QVariant& value, const QString& spelling) {
     return literal(value, kind);
 }
 
+QString snowflakeInsertValue(const QVariant& value,const QString& spelling) {
+    if (!value.isValid() || value.isNull()) return "NULL";
+    const auto type=spelling.trimmed().section('(',0,0).trimmed().toUpper();
+    if (value.userType()==QMetaType::QByteArray)
+        return "TO_BINARY('"+QString::fromLatin1(value.toByteArray().toHex())+"','HEX')";
+    const auto data=value.toString();
+    if (data.contains(QChar(0))) fail("Snowflake 文本含空字符，请使用 JSON 导出。");
+    const auto quoted=snowflakeLiteral(data);
+    if (type=="VARIANT") return "PARSE_JSON("+quoted+")";
+    if (type=="OBJECT" || type=="ARRAY") return "CAST(PARSE_JSON("+quoted+") AS "+type+")";
+    if (type=="GEOGRAPHY" || type=="GEOMETRY") return "TO_"+type+"("+quoted+")";
+    if (type=="BINARY" || type=="VARBINARY") {
+        static const QRegularExpression hex(R"(\A(?:[0-9A-Fa-f]{2})*\z)");
+        if (!hex.match(data).hasMatch()) fail("Snowflake 二进制缓存需要完整的十六进制值。");
+        return "TO_BINARY("+quoted+",'HEX')";
+    }
+    if (type=="BOOLEAN") {
+        if (data=="1" || data.compare("true",Qt::CaseInsensitive)==0) return "TRUE";
+        if (data=="0" || data.compare("false",Qt::CaseInsensitive)==0) return "FALSE";
+        fail("Snowflake 布尔缓存格式无效。");
+    }
+    if (QStringList{"NUMBER","INTEGER","BIGINT","DECIMAL","NUMERIC","DOUBLE","DOUBLE PRECISION","FLOAT","REAL"}.contains(type)) {
+        static const QRegularExpression number(R"(\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z)");
+        if (number.match(data).hasMatch()) return data;
+        if (QStringList{"nan","inf","-inf","infinity","-infinity"}.contains(data.toLower()))
+            return "CAST("+quoted+" AS FLOAT)";
+        fail("Snowflake 数字缓存格式无效。");
+    }
+    if (QStringList{"DATE","TIME","TIMESTAMP_NTZ","TIMESTAMP_LTZ","TIMESTAMP_TZ"}.contains(type))
+        return "TO_"+type+"("+quoted+")";
+    if (type=="VECTOR") fail("请将向量转换为可重建的表达式后导出 SQL。");
+    return quoted;
+}
+
 QString oracleLobText(const QString& text, bool national) {
     if (text.isEmpty()) return national ? "TO_NCLOB(EMPTY_CLOB())" : "EMPTY_CLOB()";
     QStringList parts;
@@ -240,7 +275,8 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
 
 void writeResult(QIODevice& target, const QueryResult& result, ResultExportFormat format,
                  DatabaseKind kind, const QString& tableName, const TaskContext& context,
-                 const QString& schema = {}, bool header = true, bool postgresIdentity = false) {
+                 const QString& schema = {}, bool header = true, bool postgresIdentity = false,
+                 const QString& database = {}) {
     if (result.columns.isEmpty()) fail("结果没有可导出的列");
     const auto check = [&] { if (context.cancel->load()) fail("导出已停止"); };
     const auto write = [&](const QByteArray& bytes) {
@@ -262,13 +298,15 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
-        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || usesPostgresResultValues(kind)) && result.cellTruncated)
+        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake ||
+             usesPostgresResultValues(kind)) && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
-            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || usesPostgresResultValues(kind)) {
-                const auto folded = usesPostgresResultValues(kind) ? name : name.toCaseFolded();
+            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake ||
+                usesPostgresResultValues(kind)) {
+                const auto folded = usesPostgresResultValues(kind) || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -282,9 +320,11 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (result.truncated || result.cellTruncated)
                 write("-- WARNING: result/cells are truncated; this is not a full data backup.\n");
         }
-        const auto table = (schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
+        const auto catalog=kind==DatabaseKind::Snowflake && !database.isEmpty() && !schema.isEmpty()
+            ? quoteIdentifier(database,kind)+'.' : QString{};
+        const auto table = catalog+(schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
         prefix = "INSERT INTO " + table + " (" + columns.join(", ") + ")" +
-            (postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
+            (kind==DatabaseKind::Snowflake ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
         if (header && usesPostgresResultValues(kind) && !result.postgresOutputSettings.isEmpty()) {
             postgresSettings = true;
             write("BEGIN;\n");
@@ -326,13 +366,15 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << mysqlInsertValue(value, result.columnTypes.value(column), kind);
                 else if (kind == DatabaseKind::SQLServer)
                     fields << sqlServerInsertValue(value, result.columnTypes.value(column));
+                else if (kind==DatabaseKind::Snowflake)
+                    fields<<snowflakeInsertValue(value,result.columnTypes.value(column));
                 else if (usesPostgresResultValues(kind))
                     fields << postgresInsertValue(value, result.columnTypes.value(column));
                 else
                     fields << literal(value, kind);
             }
             if (format == ResultExportFormat::Csv) write((fields.join(',') + "\r\n").toUtf8());
-            else write((prefix + fields.join(", ") + ");\n").toUtf8());
+            else write((prefix + fields.join(", ") + (kind==DatabaseKind::Snowflake ? ";\n" : ");\n")).toUtf8());
         }
         ++done;
         if (context.report && (done % 64 == 0 || done == result.rows.size()))
@@ -356,12 +398,13 @@ QByteArray exportResult(const QueryResult& result, ResultExportFormat format, Da
 }
 
 QByteArray exportInsertRows(const QueryResult& result, DatabaseKind kind, const QString& schema,
-                            const QString& tableName, const Cancellation& cancel, bool postgresIdentity) {
+                            const QString& tableName, const Cancellation& cancel, bool postgresIdentity,
+                            const QString& database) {
     if (result.truncated || result.cellTruncated) fail("不能将截断的数据写入 SQL 转储");
     QByteArray bytes;
     QBuffer buffer(&bytes);
     buffer.open(QIODevice::WriteOnly);
-    writeResult(buffer, result, ResultExportFormat::Sql, kind, tableName, {cancel, {}}, schema, false, postgresIdentity);
+    writeResult(buffer, result, ResultExportFormat::Sql, kind, tableName, {cancel, {}}, schema, false, postgresIdentity,database);
     return bytes;
 }
 
@@ -398,7 +441,7 @@ TableInsertProjection projectTableInsert(const QueryResult& original, const Tabl
 
 TaskResult exportResultFile(const QString& path, const QueryResult& result, ResultExportFormat format,
                             DatabaseKind kind, const QString& tableName, const TaskContext& context,
-                            const QString& schema, bool identityInsert) {
+                            const QString& schema, bool identityInsert,const QString& database) {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
     if (identityInsert && kind == DatabaseKind::SQLServer) {
@@ -415,7 +458,7 @@ TaskResult exportResultFile(const QString& path, const QueryResult& result, Resu
         writeSetting("OFF");
     } else {
         const bool postgresIdentity = identityInsert && usesTypedPgwireValues(kind) && kind!=DatabaseKind::Doltgres;
-        writeResult(file, result, format, kind, tableName, context, schema, true, postgresIdentity);
+        writeResult(file, result, format, kind, tableName, context, schema, true, postgresIdentity,database);
     }
     if (context.cancel->load()) fail("导出已停止");
     if (!file.commit()) fail(file.errorString());

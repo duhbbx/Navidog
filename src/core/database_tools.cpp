@@ -2,6 +2,7 @@
 #include "navidog/er_model.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/operation_timing.hpp"
+#include "navidog/snowflake_catalog.hpp"
 #include "table_design_internal.hpp"
 #include "database_search_internal.hpp"
 
@@ -38,6 +39,18 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& cancel, i
 QStringList databaseSchemas(Database& db, const ConnectionProfile& profile, QString schema,
                             const Cancellation& cancel) {
     if (!schema.isEmpty()) return {schema};
+    if (profile.driver==K::Snowflake) {
+        CatalogNode scope;
+        scope.kind="database";
+        scope.database=profile.database;
+        const auto result=loadSnowflakeCatalog(db,profile,scope,cancel);
+        require(result.error.isEmpty(),result.error);
+        require(!result.truncated,"请选择一个 Snowflake Schema。");
+        QStringList schemas;
+        for (const auto& node:result.nodes)
+            if (!isSystemCatalogNode(profile.driver,node)) schemas<<node.name;
+        return schemas;
+    }
     if (!usesNativePostgres(profile.driver) && profile.driver != K::SQLServer)
         return {QString{}};
 
@@ -69,6 +82,7 @@ QVector<TableDefinition> inventory(Database& db, const ConnectionProfile& profil
 }
 
 QString qualified(const CatalogNode& node, K driver) {
+    if (driver==K::Snowflake) return snowflakeQualifiedName({},node);
     const auto prefix = isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == K::ClickHouse ? node.database : node.schema;
     return (prefix.isEmpty() ? QString{} : quoteIdentifier(prefix, driver) + ".") +
            quoteIdentifier(node.object, driver);
@@ -76,6 +90,7 @@ QString qualified(const CatalogNode& node, K driver) {
 
 bool searchable(const QString& declaredType, K driver) {
     const auto type = declaredType.toUpper();
+    if (driver==K::Snowflake) return !QStringList{"BINARY","VARBINARY","VECTOR"}.contains(type.section('(',0,0));
     if (driver == K::SQLite) return !type.contains("BLOB");
     if (driver == K::ClickHouse) return !type.contains("AGGREGATEFUNCTION");
     if (driver == K::DuckDb) return !type.contains("BLOB") && !type.contains("BITSTRING");
@@ -95,7 +110,8 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
     const auto value = lob ? "LOWER(" + name + ")" : "LOWER(CAST(" + name + " AS " + type + "))";
-    const auto needle = "LOWER(" + search_detail::literal(request.text, driver) + ")";
+    const auto needle = "LOWER(" + (driver==K::Snowflake ? snowflakeLiteral(request.text) :
+        search_detail::literal(request.text, driver)) + ")";
     QString predicate;
     if (request.mode == DatabaseSearchMode::Exact) {
         predicate = lob ? "DBMS_LOB.COMPARE(" + value + ", TO_CLOB(" + needle + ")) = 0"
@@ -105,6 +121,7 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
             : driver == K::SQLServer ? "CHARINDEX(" + needle + "," + value
             : usesPostgresCompatibleSql(driver) ? "STRPOS(" + value + "," + needle
             : driver == K::ClickHouse ? "position(" + value + "," + needle
+            : driver==K::Snowflake ? "POSITION("+needle+","+value
             : "INSTR(" + value + "," + needle) + ")";
         predicate = position + (request.mode == DatabaseSearchMode::StartsWith ? " = 1" : " > 0");
     }
@@ -151,6 +168,7 @@ bool isSystemSchema(K driver, const QString& schema) {
     }
     const auto name = schema.toCaseFolded();
     if (driver == K::SQLServer) return name == "sys" || name == "information_schema";
+    if (driver==K::Snowflake) return name=="information_schema";
     if (driver == K::YashanDb) return name == "sys" || name == "sysauditor" || name == "syssso";
     if (driver == K::Dameng) return name == "sys" || name == "sysdba" || name == "sysauditor" || name == "syssso";
     if (driver == K::Db2) {
@@ -184,6 +202,7 @@ namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
     if (driver == K::Dolt && name == "dolt_cluster") return true;
+    if (driver == K::Snowflake) return name=="snowflake" || name=="snowflake_sample_data";
     if (driver == K::GoldenDb && QStringList{"sys","system","outln","xdb","dbsnmp","audsys"}.contains(name))
         return true;
     if (driver == K::TdSql && (name == "sysdb" || name == "__tencentdb__" || name == "__recyclebin")) return true;
@@ -292,6 +311,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
+    if (kind==K::Snowflake) return !withData;
     if (isMongoFamily(kind)) return !schema && withData;
     if (usesPostgresDatabaseCatalogJdbc(kind)) return true;
     if (usesGaussJdbc(kind)) return schema;
@@ -610,6 +630,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             node.name = node.object = object.name;
             node.database = sqlite || service ? QString{} : object.database;
             node.schema = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) ? QString{} : owner;
+            if (profile.driver==K::Snowflake && routine) node.key=object.type;
             if (!relation && !routine) node.detail = object.type;
             if (fieldsSearch && relation) {
                 for (const auto& field : object.columns) {

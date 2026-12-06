@@ -89,6 +89,7 @@ private:
     navidog::TableDefinition baseline;
     navidog::ui::ContextSelect *createSchema_ = nullptr, *tablespacePicker_ = nullptr;
     navidog::ui::ContextSelect *placementMode_ = nullptr, *placementKey_ = nullptr;
+    navidog::ui::ContextSelect *snowflakeTableType_ = nullptr;
     QLineEdit *goldenDbGroups_ = nullptr, *timescaleInterval_ = nullptr;
     navidog::ui::ContextSelect *timescaleTimeColumn_ = nullptr;
     ReferenceLoader referenceLoader_;

@@ -154,7 +154,8 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
   const auto format = filter.startsWith("JSON") ? ResultExportFormat::Json
                     : filter.startsWith("SQL") ? ResultExportFormat::Sql
                                                 : ResultExportFormat::Csv;
-  QString schema;
+  QString schema=kind==DatabaseKind::Snowflake ? context.schema : QString{};
+  const auto database=kind==DatabaseKind::Snowflake ? context.database : QString{};
   bool identityInsert = false;
   QueryResult exported = result;
   if (format == ResultExportFormat::Sql) {
@@ -176,12 +177,12 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
     QString rejection;
     const auto output = QFileInfo(path).absoluteFilePath();
     const auto id = tasks->submit({purpose, output, {}, output},
-        [exported = std::move(exported), format, kind, tableName, output, schema, identityInsert](const TaskContext& task) {
-          return exportResultFile(output, exported, format, kind, tableName, task, schema, identityInsert);
+        [exported = std::move(exported), format, kind, tableName, output, schema, identityInsert,database](const TaskContext& task) {
+          return exportResultFile(output, exported, format, kind, tableName, task, schema, identityInsert,database);
         }, &rejection);
     if (id.isEmpty()) throw std::runtime_error(rejection.toStdString());
   } else {
-    exportResultFile(path, exported, format, kind, tableName, {cancellation(), {}}, schema, identityInsert);
+    exportResultFile(path, exported, format, kind, tableName, {cancellation(), {}}, schema, identityInsert,database);
   }
   return path;
 }
