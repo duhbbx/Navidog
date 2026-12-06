@@ -40,7 +40,7 @@ ConnectionProfile connectionProfileFromJson(const QJsonObject& o) {
     p.database = o["database"].toString();
     p.user = o["user"].toString();
     p.port = o["port"].toInt();
-    p.readOnly = o["readOnly"].toBool();
+    p.readOnly = o["readOnly"].toBool(p.driver==DatabaseKind::Access);
     p.tls = o["tls"].toBool(true);
     readConnectionOptions(p, o["options"].toObject());
     return p;

@@ -1,5 +1,14 @@
+#include "navidog/analytical_jdbc.hpp"
+#include "navidog/olap_workbench.hpp"
+#include "navidog/spanner.hpp"
+#include "navidog/bigquery.hpp"
+#include "navidog/transwarp_catalog.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include <QUuid>
 #include <QVersionNumber>
 #include <QSet>
@@ -40,19 +49,28 @@ QVector<Clause> preservedClauses(const QByteArray& bytes,K kind) {
 }
 DatabaseKind viewSqlKind(DatabaseKind k) {
     switch(k){
-    case K::CustomPostgres:case K::Doltgres:case K::Cloudberry:case K::OpenTenBase:
-    case K::HighGo:case K::Vastbase:case K::GBase8c:case K::MogDb:return K::PostgreSQL;
+    case K::CustomPostgres:case K::Doltgres:
+    case K::HighGo:case K::Vastbase:case K::MogDb:return K::PostgreSQL;
     case K::SelectDb:return K::Doris;
+    case K::GBase8a:return K::MySQL;
     default:return k;
     }
 }
 bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
-    return k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
+    return hasAnalyticalJdbcWorkbench(k) || k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
         k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || usesSchemaOnlyJdbc(k) || k==K::Firebird ||
-        k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend;
+        k==K::BigQuery || k==K::Spanner || k==K::SapHana || k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k) || usesSparkObjectDialect(k) || k==K::Impala;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcName(p,n);
+    if (p.driver==K::BigQuery) return bigQueryRelationName(p,n);
+    if (p.driver==K::Spanner) return spannerObjectName(p,n);
+    if (usesTranswarpWarehouse(p.driver)) return transwarpQualifiedName(p,n);
+    if (usesSparkObjectDialect(p.driver)) return sparkQualifiedName(p,n);
+    if (p.driver==K::Impala) return impalaQualifiedName(p,n);
+    if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
+    if (p.driver==K::DatabricksSql) return databricksQualifiedName(p,n);
     const auto k=viewSqlKind(p.driver);QStringList parts;
     if(isMySqlFamily(k) || isAnalyticalMySql(k) || k==K::ClickHouse || k==K::Databend)
         parts<< (n.database.isEmpty()?p.database:n.database);
@@ -237,8 +255,9 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    return usesNativePostgres(k) || usesOracleSql(k) ||
-        k==K::Trino || k==K::OpenGauss || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
+    if (hasOlapWorkbench(k) || k==K::BigQuery || k==K::Databend || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k)) return true;
+    return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||
+        k==K::Trino || k==K::OpenGauss || k==K::GaussDb || usesRenamedPostgresCatalog(k) || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
@@ -309,12 +328,27 @@ QString clickHouseMaterializedViewAlterSql(const ConnectionProfile& p, const Cat
 }
 QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
+    if (p.driver==K::BigQuery) {
+        if (p.readOnly) fail("只读连接不能刷新物化视图。");
+        bigQueryRelationName(p,n);
+        return "CALL BQ.REFRESH_MATERIALIZED_VIEW("+bigQueryString(p.database.section('.',0,0)+"."+n.schema+"."+n.object)+")";
+    }
     if (p.driver==K::TimescaleDb && n.tableProperties.value("timescaleContinuous").toBool()) {
         if (p.readOnly || p.http.enabled || isSystemCatalogNode(p.driver,n))
             fail("请选择可操作的用户连续聚合。");
         auto target=viewQualifiedName(p,n);
         target.replace("\\","\\\\").replace("'","''");
         return "CALL refresh_continuous_aggregate(E'" + target + "'::regclass, NULL, NULL)";
+    }
+    if (hasOlapWorkbench(p.driver)) {
+        if (p.readOnly || isSystemCatalogNode(p.driver,n) || n.database.isEmpty())
+            fail("请选择可写数据库中的物化视图。");
+        return "REFRESH MATERIALIZED VIEW "+olapName(p,n)+(p.driver==K::StarRocks ? "":" COMPLETE");
+    }
+    if (p.driver==K::Databend) {
+        if (p.readOnly || isSystemCatalogNode(p.driver,n) || n.object.isEmpty() || n.database.isEmpty())
+            fail("请选择可写 Databend 数据库中的物化视图。");
+        return "REFRESH MATERIALIZED VIEW "+viewQualifiedName(p,n);
     }
     const bool clickhouse = p.driver == K::ClickHouse;
     const bool mysql = usesStandardMySqlDialect(p.driver);
@@ -328,7 +362,9 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
     if (isSystemCatalogNode(p.driver, n)) fail("此菜单只操作用户对象");
     const auto name=viewQualifiedName(p,n);
     if (mysql) return "SELECT COUNT(*) FROM " + name;
-    if (polar) return "REFRESH MATERIALIZED VIEW " + name;
+    if (p.driver==K::ArgoDb && n.tableProperties.value("argoMaterializedV2").toBool()) return "ALTER VIEW "+name+" REBUILD";
+    if (p.driver==K::Hive || usesTranswarpWarehouse(p.driver)) return "ALTER MATERIALIZED VIEW "+name+" REBUILD";
+    if (polar || p.driver==K::DatabricksSql) return "REFRESH MATERIALIZED VIEW " + name;
     if (golden) {
         const auto owner = n.database.isEmpty() ? p.database : n.database;
         static const QRegularExpression simple("^[A-Za-z_][A-Za-z0-9_$#]*$");
@@ -360,7 +396,7 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
         return "DECLARE targets DBMS_UTILITY.UNCL_ARRAY; BEGIN targets(1) := '" + value +
             "'; DBMS_MVIEW.REFRESH(tab => targets); END;";
     }
-    const bool incremental = p.driver == K::OpenGauss && n.tableProperties["incremental"].toBool();
+    const bool incremental = usesGaussCatalog(p.driver) && n.tableProperties["incremental"].toBool();
     return QString(incremental ? "REFRESH INCREMENTAL MATERIALIZED VIEW " : "REFRESH MATERIALIZED VIEW ") + name;
 }
 }

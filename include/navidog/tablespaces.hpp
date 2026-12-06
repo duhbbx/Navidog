@@ -3,20 +3,23 @@
 #include "navidog/object_management.hpp"
 
 namespace navidog {
-enum class TablespaceFamily { Unsupported, PostgreSql, Yugabyte, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle, YashanDb, OceanBaseMySql, GoldenDb };
+enum class TablespaceFamily { Unsupported, PostgreSql, Yugabyte, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle, YashanDb, OceanBaseMySql, GoldenDb, GBase8a };
 enum class Db2TablespaceType { Regular, Large, UserTemporary };
 enum class IndexStorageKind { Index, Partition, Subpartition };
 enum class TablespaceAction {
     Create, Rename, SetOwner, SetComment, Drop, Online, Offline, ReadOnly, ReadWrite,
     AddFile, Encrypt, Decrypt, DropWithContents, ConfigureFileGrowth, SetDatabaseDefault,
     SetLogging, SetForceLogging, ResizeFile, DropFile, SetDatabaseTemporaryDefault, MoveIndex, RenameFile, SetFileLimit, Shrink,
-    SetAutoExtendSize, SetReplicaPlacement, SetReadReplicaPlacement, SetPlannerCost
+    SetAutoExtendSize, SetReplicaPlacement, SetReadReplicaPlacement, SetPlannerCost, ResizeMaxSize,
+    ConfigureDb2Growth, SetDb2Prefetch
 };
 struct TablespaceRequest {
     TablespaceAction action = TablespaceAction::Create;
     QString name, location, owner, comment, encryption;
     QString replicaPlacement, readReplicaPlacement;
-    QString plannerOption, plannerValue;
+    QString plannerOption, plannerValue, maxSize;
+    QString db2IncreaseSize;
+    QString segmentLocations;
     int sizeMiB = 64;
     bool temporary = false, bigfile = false, relative = false;
     Db2TablespaceType db2Type = Db2TablespaceType::Regular;
@@ -50,8 +53,8 @@ struct Db2TableMoveResult {
 };
 
 constexpr bool supportsDatabaseTablespaceMove(DatabaseKind kind) {
-    return usesPostgresCatalogDdl(kind) || kind == DatabaseKind::YugabyteDb || kind == DatabaseKind::OpenGauss ||
-           kind == DatabaseKind::OceanBase;
+    return usesPostgresCatalogDdl(kind) || kind == DatabaseKind::YugabyteDb || usesPostgresJdbcBindings(kind) ||
+           kind == DatabaseKind::OceanBase || kind==DatabaseKind::GBase8a;
 }
 bool supportsOceanBaseMySqlDefaultTablespace(const QString& serverVersion);
 ConnectionProfile databaseTablespaceAdmin(ConnectionProfile, const CatalogNode&);
@@ -59,7 +62,7 @@ CatalogObjectDetails readDatabaseTablespaceSettings(Database&, const ConnectionP
 TablespaceFamily tablespaceFamily(DatabaseKind);
 QVector<TablespaceAction> tablespaceActions(const ConnectionProfile&, const CatalogNode&);
 QString tablespaceActionName(TablespaceAction);
-QStringList tablespacePlannerOptions();
+QStringList tablespacePlannerOptions(DatabaseKind);
 QString tablespaceSql(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&);
 CatalogResult loadTablespaces(Database&, const ConnectionProfile&, const Cancellation&);
 QString readMariaDbTableTablespace(Database&, const CatalogNode&, const Cancellation&);

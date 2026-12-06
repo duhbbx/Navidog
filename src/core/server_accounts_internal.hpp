@@ -6,6 +6,11 @@
 
 namespace navidog::accounts {
 
+inline bool snowflakeSystemRole(const QString& role) {
+    return QStringList{"ACCOUNTADMIN","ORGADMIN","GLOBALORGADMIN","SECURITYADMIN",
+                       "SYSADMIN","USERADMIN","PUBLIC"}.contains(role.toUpper());
+}
+
 [[noreturn]] void fail(const QString &message);
 QString identifier(const QString &value, DatabaseKind kind);
 void checkName(const QString &name, int max = 128, bool empty = false);

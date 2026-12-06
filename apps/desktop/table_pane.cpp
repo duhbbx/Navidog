@@ -1,3 +1,5 @@
+#include "navidog/analytical_jdbc.hpp"
+#include "navidog/olap_workbench.hpp"
 #include "navidog/tablespaces.hpp"
 #include "table_pane.hpp"
 #include "navidog/database_sql.hpp"
@@ -31,24 +33,56 @@ public:
     navidog::DatabaseKind kind;
     explicit FieldDelegate(navidog::DatabaseKind k,QObject* p):QStyledItemDelegate(p),kind(k){}
     QWidget* createEditor(QWidget* p,const QStyleOptionViewItem&,const QModelIndex& index)const override {
+        if (index.column()==5 && kind==navidog::DatabaseKind::ManticoreSearch) {
+            auto* properties=new navidog::ui::Select(p);
+            properties->addItem("默认",QString{});
+            const auto type=index.siblingAtColumn(1).data(Qt::EditRole).toString().toUpper();
+            if (type=="TEXT" || type=="STRING") {
+                properties->addItem("全文索引","indexed");
+                properties->addItem("仅存储原文","stored");
+                properties->addItem("全文索引与原文","indexed stored");
+                properties->addItem("全文索引与字符串属性","indexed attribute");
+            } else if (type=="JSON") {
+                properties->addItem("开启二级索引","secondary_index='1'");
+            }
+            if (type!="UUID") properties->addItem("列式存储","engine='columnar'");
+            return properties;
+        }
         if(index.column()==10){auto* modes=new navidog::ui::Select(p);modes->setEditable(true);modes->addItems({"","VIRTUAL","STORED","ALWAYS","BY DEFAULT"});return modes;}
         if(index.column()!=1)return new navidog::ui::TextInput(p);
         auto* types=new navidog::ui::Select(p);types->setEditable(true);
         using K=navidog::DatabaseKind;QStringList options;
         if(kind==K::SQLite)options=QStringList{"INTEGER","TEXT","REAL","BLOB","NUMERIC"};
+        else if(kind==K::Access)options=QStringList{"TEXT(255)","MEMO","LONG","SHORT","BYTE","COUNTER","YESNO","CURRENCY","DECIMAL(18,2)","SINGLE","DOUBLE","DATETIME","GUID","OLE"};
+        else if(navidog::hasOlapWorkbench(kind))options={"BIGINT","INT","LARGEINT","VARCHAR(255)","STRING","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","DATETIME"};
+        else if(kind==K::Databend)options={"BIGINT","STRING","INT","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","TIMESTAMP","VARIANT","BINARY"};
+        else if(kind==K::ClickHouse)options={"UInt64","Int64","String","Float64","Date","DateTime","Bool","UUID","Decimal(18,2)","Array(String)"};
+        else if(kind==K::SapHana)options={"INTEGER","BIGINT","NVARCHAR(255)","DECIMAL(18,2)","DOUBLE","BOOLEAN","DATE","TIME","TIMESTAMP","VARBINARY(255)","CLOB","NCLOB","BLOB"};
+        else if(kind==K::Spanner)options=QStringList{"INT64","STRING(MAX)","BYTES(MAX)","BOOL","NUMERIC","FLOAT64","FLOAT32","DATE","TIMESTAMP","UUID","JSON","ARRAY<STRING(MAX)>","ARRAY<FLOAT64>"};
+        else if(kind==K::BigQuery)options=QStringList{"STRING","INT64","FLOAT64","NUMERIC","BIGNUMERIC","BOOL","BYTES","DATE","TIME","DATETIME","TIMESTAMP","JSON","GEOGRAPHY","ARRAY<STRING>","ARRAY<FLOAT64>"};
+        else if(kind==K::ManticoreSearch)options=QStringList{"TEXT","STRING","INT","BIGINT","FLOAT","BOOL","JSON","MULTI","MULTI64","TIMESTAMP","UUID"};
         else if(navidog::usesOracleSql(kind) || kind==K::YashanDb)options=QStringList{"NUMBER","NUMBER(18,2)","VARCHAR2(255)","DATE","TIMESTAMP","CLOB","BLOB"};
         else if(kind==K::Dameng)options=QStringList{"INT","BIGINT","SMALLINT","TINYINT","BIT","DECIMAL(18,2)","NUMBER","FLOAT","DOUBLE","VARCHAR(255)","CHAR(1)","DATE","TIME","TIMESTAMP","DATETIME","VARBINARY(255)","CLOB","BLOB"};
         else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"};
+        else if(usesTranswarpWarehouse(kind))options=QStringList{"INT","BIGINT","STRING","VARCHAR(255)","DECIMAL(18,2)","BOOLEAN","DATE","TIMESTAMP","BINARY"};
         else if(navidog::usesNativePostgres(kind))options=QStringList{"integer","bigint","varchar(255)","text","numeric(18,2)","boolean","timestamp","date","jsonb","uuid","bytea"};
         else options=QStringList{"INT","BIGINT","VARCHAR(255)","TEXT","DECIMAL(18,2)","TINYINT","DATETIME","TIMESTAMP","DATE","JSON","BLOB"};
         types->addItems(options);return types;
     }
     void setEditorData(QWidget* editor,const QModelIndex& index)const override {
-        if(auto* combo=qobject_cast<QComboBox*>(editor))combo->setCurrentText(index.data(Qt::EditRole).toString());
+        if(auto* combo=qobject_cast<QComboBox*>(editor)) {
+            if (index.column()==5 && kind==navidog::DatabaseKind::ManticoreSearch)
+                combo->setCurrentIndex(qMax(0,combo->findData(index.data(Qt::EditRole).toString())));
+            else combo->setCurrentText(index.data(Qt::EditRole).toString());
+        }
         else QStyledItemDelegate::setEditorData(editor,index);
     }
     void setModelData(QWidget* editor,QAbstractItemModel* model,const QModelIndex& index)const override {
-        if(auto* combo=qobject_cast<QComboBox*>(editor))model->setData(index,combo->currentText(),Qt::EditRole);
+        if(auto* combo=qobject_cast<QComboBox*>(editor)) {
+            const auto value=index.column()==5 && kind==navidog::DatabaseKind::ManticoreSearch
+                ? combo->currentData() : QVariant(combo->currentText());
+            model->setData(index,value,Qt::EditRole);
+        }
         else QStyledItemDelegate::setModelData(editor,model,index);
     }
 };
@@ -66,9 +100,29 @@ QVariant TableColumnModel::data(const QModelIndex& i,int role)const {
     switch(i.column()){case 0:return c.name;case 1:{if(role==Qt::EditRole)return c.type;auto type=c.type;type.remove(QRegularExpression("\\(\\s*(?:[0-9]+|MAX)(?:\\s*,\\s*[0-9]+)?\\s*\\)",QRegularExpression::CaseInsensitiveOption));return type;}case 3:return c.primaryKey>0?QVariant(c.primaryKey):QVariant{};case 4:return c.defaultExpression;case 5:return c.protectedReason.isEmpty()?c.attributes:c.protectedReason;case 6:return c.comment;case 8:return c.generatedExpression;case 9:return c.collation;case 10:return c.generation;case 11:case 12:{auto match=QRegularExpression("\\(\\s*([0-9]+|MAX)(?:\\s*,\\s*([0-9]+))?\\s*\\)",QRegularExpression::CaseInsensitiveOption).match(c.type);return match.hasMatch()?match.captured(i.column()==11?1:2):QString{};}default:return {};}
 }
 QVariant TableColumnModel::headerData(int s,Qt::Orientation orientation,int role)const {if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return s+1;return QStringList{"名称","类型","不是 Null","主键","默认值表达式","其他属性","注释","自增 / 标识","生成表达式","排序规则","生成模式","长度","小数点"}.value(s);}
-Qt::ItemFlags TableColumnModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid())return f;if(!columns[i.row()].protectedReason.isEmpty())return i.column()==6?f|Qt::ItemIsEditable:f;if(i.column()==2 || i.column()==3 || i.column()==7)return f|Qt::ItemIsUserCheckable;return i.column()==5?f:f|Qt::ItemIsEditable;}
+Qt::ItemFlags TableColumnModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid())return f;if (driver_==navidog::DatabaseKind::Access && !columns[i.row()].originalName.isEmpty()) {
+    const bool existingKey=std::any_of(columns.cbegin(),columns.cend(),[](const auto& column) {
+        return column.primaryKey && column.attributes.contains("accessExistingPrimary");
+    });
+    return !existingKey && i.column()==3 ? f|Qt::ItemIsUserCheckable : f;
+}if(driver_==navidog::DatabaseKind::ManticoreSearch) {
+    const auto& column=columns[i.row()];
+    if (!column.originalName.isEmpty())
+        return column.protectedReason.isEmpty() && column.type=="INT" && i.column()==1 ? f|Qt::ItemIsEditable : f;
+    const bool edit=i.column()==1 || (column.name!="id" && (i.column()==0 || i.column()==5));
+    return edit ? f|Qt::ItemIsEditable : f;
+}
+    if (driver_==navidog::DatabaseKind::GBase8a && (i.column()==3 || i.column()==7 || i.column()==8 || i.column()==9))
+        return f;
+    if (driver_==navidog::DatabaseKind::Phoenix && (!columns[i.row()].originalName.isEmpty() ||
+        i.column()==6 || i.column()==7 || i.column()==8 || i.column()==9)) return f;
+    if(!columns[i.row()].protectedReason.isEmpty())return i.column()==6?f|Qt::ItemIsEditable:f;if(i.column()==2 || i.column()==3 || i.column()==7)return f|Qt::ItemIsUserCheckable;return i.column()==5?f:f|Qt::ItemIsEditable;}
 bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int role) {
-    if(!i.isValid() || i.row()>=columns.size() || (!columns[i.row()].protectedReason.isEmpty() && i.column()!=6))return false;auto& c=columns[i.row()];
+    if(!i.isValid() || i.row()>=columns.size())return false;
+    if (driver_==navidog::DatabaseKind::GBase8a && (i.column()==3 || i.column()==7 || i.column()==8 || i.column()==9)) return false;
+    const bool accessPrimary=driver_==navidog::DatabaseKind::Access && i.column()==3 && (flags(i)&Qt::ItemIsUserCheckable);
+    if (!columns[i.row()].protectedReason.isEmpty() && i.column()!=6 && !accessPrimary) return false;
+    auto& c=columns[i.row()];
     if(role==Qt::CheckStateRole){bool yes=value.toInt()==Qt::Checked;if(i.column()==2){if(c.primaryKey && !yes)return false;c.nullable=!yes;}else if(i.column()==3){
         if(yes && !c.primaryKey) {
             int last = 0;
@@ -82,14 +136,20 @@ bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int ro
             emit dataChanged(index(0, 3), index(columns.size() - 1, 3));
         }
     }else if(i.column()==7){c.autoIncrement=yes;if(yes)c.nullable=false;}else return false;}
-    else if(role==Qt::EditRole){if(i.column()==0)c.name=value.toString().trimmed();else if(i.column()==1)c.type=value.toString().trimmed();else if(i.column()==4)c.defaultExpression=value.toString().trimmed();else if(i.column()==6)c.comment=value.toString();else if(i.column()==8)c.generatedExpression=value.toString().trimmed();else if(i.column()==9)c.collation=value.toString().trimmed();else if(i.column()==10)c.generation=value.toString().trimmed();else if(i.column()==11 || i.column()==12){if(c.type.startsWith("ENUM",Qt::CaseInsensitive) || c.type.startsWith("SET(",Qt::CaseInsensitive))return false;auto re=QRegularExpression("\\(\\s*([0-9]+|MAX)(?:\\s*,\\s*([0-9]+))?\\s*\\)",QRegularExpression::CaseInsensitiveOption);auto match=re.match(c.type);auto length=i.column()==11?value.toString().trimmed():match.captured(1);auto scale=i.column()==12?value.toString().trimmed():match.captured(2);if(!length.isEmpty() && !QRegularExpression("^(?:[1-9][0-9]*|MAX)$",QRegularExpression::CaseInsensitiveOption).match(length).hasMatch())return false;if(!scale.isEmpty() && !QRegularExpression("^[0-9]+$").match(scale).hasMatch())return false;auto suffix=length.isEmpty()?QString{}:"("+length+(scale.isEmpty()?QString{}:","+scale)+")";if(match.hasMatch())c.type.replace(match.capturedStart(),match.capturedLength(),suffix);else c.type+=suffix;}else return false;}else return false;
+    else if(role==Qt::EditRole){if(i.column()==0)c.name=value.toString().trimmed();else if(i.column()==1){
+        const auto type=value.toString().trimmed();
+        if (driver_==navidog::DatabaseKind::ManticoreSearch && c.originalName.isEmpty() && c.type!=type) c.attributes.clear();
+        c.type=type;
+    }else if(i.column()==5 && driver_==navidog::DatabaseKind::ManticoreSearch && c.originalName.isEmpty())c.attributes=value.toString();
+    else if(i.column()==4)c.defaultExpression=value.toString().trimmed();else if(i.column()==6)c.comment=value.toString();else if(i.column()==8)c.generatedExpression=value.toString().trimmed();else if(i.column()==9)c.collation=value.toString().trimmed();else if(i.column()==10)c.generation=value.toString().trimmed();else if(i.column()==11 || i.column()==12){if(c.type.startsWith("ENUM",Qt::CaseInsensitive) || c.type.startsWith("SET(",Qt::CaseInsensitive))return false;auto re=QRegularExpression("\\(\\s*([0-9]+|MAX)(?:\\s*,\\s*([0-9]+))?\\s*\\)",QRegularExpression::CaseInsensitiveOption);auto match=re.match(c.type);auto length=i.column()==11?value.toString().trimmed():match.captured(1);auto scale=i.column()==12?value.toString().trimmed():match.captured(2);if(!length.isEmpty() && !QRegularExpression("^(?:[1-9][0-9]*|MAX)$",QRegularExpression::CaseInsensitiveOption).match(length).hasMatch())return false;if(!scale.isEmpty() && !QRegularExpression("^[0-9]+$").match(scale).hasMatch())return false;auto suffix=length.isEmpty()?QString{}:"("+length+(scale.isEmpty()?QString{}:","+scale)+")";if(match.hasMatch())c.type.replace(match.capturedStart(),match.capturedLength(),suffix);else c.type+=suffix;}else return false;}else return false;
     emit dataChanged(index(i.row(),0),index(i.row(),12));return true;
 }
 void TableColumnModel::resetColumns(QVector<navidog::TableColumn> values){beginResetModel();columns=std::move(values);endResetModel();}
 void TableColumnModel::addColumn(navidog::DatabaseKind k){insertColumn(columns.size(),k);}
-void TableColumnModel::insertColumn(int r,navidog::DatabaseKind k){if(columns.size()>=512)return;r=qBound(0,r,int(columns.size()));navidog::TableColumn c;int n=columns.size()+1;do{c.name="column_"+QString::number(n++);}while(std::any_of(columns.begin(),columns.end(),[&](auto a){return a.name==c.name;}));c.type=navidog::usesOracleSql(k)?"VARCHAR2(255)":k==navidog::DatabaseKind::SQLite?"TEXT":"VARCHAR(255)";beginInsertRows({},r,r);columns.insert(r,c);endInsertRows();}
+void TableColumnModel::insertColumn(int r,navidog::DatabaseKind k){if(columns.size()>=512)return;r=qBound(0,r,int(columns.size()));navidog::TableColumn c;int n=columns.size()+1;do{c.name="column_"+QString::number(n++);}while(std::any_of(columns.begin(),columns.end(),[&](auto a){return a.name==c.name;}));c.type=k==navidog::DatabaseKind::Spanner?"STRING(MAX)":k==navidog::DatabaseKind::BigQuery?"STRING":k==navidog::DatabaseKind::Access?"TEXT(255)":navidog::usesOracleSql(k)?"VARCHAR2(255)":(k==navidog::DatabaseKind::SQLite || k==navidog::DatabaseKind::ManticoreSearch)?"TEXT":"VARCHAR(255)";beginInsertRows({},r,r);columns.insert(r,c);endInsertRows();}
 void TableColumnModel::removeColumn(int row) {
-    if (row<0 || row>=columns.size() || !columns[row].protectedReason.isEmpty()) return;
+    if (row<0 || row>=columns.size() || !columns[row].protectedReason.isEmpty() ||
+        (driver_==navidog::DatabaseKind::Access && !columns[row].originalName.isEmpty())) return;
     const int keyPosition = columns[row].primaryKey;
     beginRemoveRows({}, row, row);
     columns.removeAt(row);
@@ -145,6 +205,10 @@ public:
                 return;
             }
             if (mode_ == Fields || mode_ == IndexTerms) {
+                if (mode_==IndexTerms && driver_==K::ArgoDb) {
+                    setValue(navidog::quoteIdentifier(choice,driver_));
+                    return;
+                }
                 try {
                     auto fields = navidog::parseIdentifierList(value_);
                     if (!fields.removeOne(choice)) fields << choice;
@@ -195,14 +259,16 @@ public:
     QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem&, const QModelIndex& index) const override {
         const auto* model = static_cast<const TableObjectModel*>(index.model());
         const auto column = index.column();
-        if ((model->kind == O::ForeignKey && column >= 1 && column <= 4) ||
-            (model->kind == O::Index && (column == 1 || column == 4)) ||
+        if ((model->kind == O::ForeignKey && ((column >= 1 && column <= 4) ||
+             ((model->driver==K::Snowflake || model->driver==K::DatabricksSql) && column==10))) ||
+            (model->kind == O::Index && (column == 1 || (column == 4 && model->driver!=K::ClickHouse))) ||
             model->isTablespaceColumn(column) ||
             (model->kind == O::Check && column == 1)) {
             const auto mode = model->isTablespaceColumn(column) ? ReferenceSelect::Single
                 : model->kind == O::ForeignKey
                     ? (column == 1 || column == 4 ? ReferenceSelect::Fields : ReferenceSelect::Single)
-                    : model->kind == O::Index && column == 1 ? ReferenceSelect::IndexTerms : ReferenceSelect::Expression;
+                    : model->kind == O::Index && model->driver==K::Snowflake ? ReferenceSelect::Fields
+                    : model->kind == O::Index && column == 1 && model->driver!=K::ClickHouse ? ReferenceSelect::IndexTerms : ReferenceSelect::Expression;
             auto* editor = new ReferenceSelect(mode, model->driver, parent);
             populate_(editor, index);
             connect(editor, QOverload<int>::of(&QComboBox::activated), this, [this, editor] {
@@ -341,7 +407,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     sections->setUsesScrollButtons(true);
     sections->setIconSize(QSize(16, 16));
     layout->addWidget(sections, 1);
-    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);model=new TableColumnModel(fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite);fields->setColumnHidden(9,navidog::usesOracleSql(p.driver) || p.driver==K::YashanDb || p.driver==K::Firebird || p.driver==K::Db2);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);fieldLayout->addWidget(fields,1);
+    fields=grid(this,"tableFields");fields->setSelectionBehavior(QAbstractItemView::SelectItems);model=new TableColumnModel(p.driver,fields);fields->setModel(model);fields->setItemDelegate(new FieldDelegate(p.driver,fields));fields->setColumnWidth(0,170);fields->setColumnWidth(1,180);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(4,180);fields->setColumnWidth(5,180);fields->setColumnWidth(6,220);fields->setColumnWidth(7,95);fields->setColumnWidth(8,230);fields->setColumnWidth(9,140);fields->setColumnHidden(6,p.driver==K::SQLite);fields->setColumnHidden(9,navidog::usesOracleSql(p.driver) || p.driver==K::YashanDb || p.driver==K::Firebird || p.driver==K::Db2);fieldPage_=new QWidget;auto* fieldLayout=new QVBoxLayout(fieldPage_);fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);fieldLayout->addWidget(fields,1);
     auto* properties=new QWidget;properties->setObjectName("fieldProperties");auto* propertyGrid=new QGridLayout(properties);propertyGrid->setContentsMargins(14,12,14,12);propertyGrid->setHorizontalSpacing(12);propertyGrid->setVerticalSpacing(8);
     auto* defaultEdit=new navidog::ui::TextInput;defaultEdit->setObjectName("columnDefault");auto* collationEdit=new navidog::ui::TextInput;collationEdit->setObjectName("columnCollation");auto* generatedEdit = new ReferenceSelect(ReferenceSelect::Expression, p.driver, properties);
     generatedEdit->setObjectName("columnExpression");auto* identity=new navidog::ui::CheckBox("自增 / 标识");identity->setObjectName("columnIdentity");auto* generation=new navidog::ui::Select;generation->setObjectName("columnGenerationMode");generation->addItems({"","VIRTUAL","STORED","ALWAYS","BY DEFAULT"});
@@ -352,6 +418,16 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     if (p.driver == K::H2) {
         generation->clear();
         generation->addItems({"", "ALWAYS", "BY DEFAULT"});
+    }
+    if (p.driver==K::Spanner) {
+        identity->hide();
+        fields->setColumnHidden(6,true);
+    }
+    if (p.driver==K::BigQuery) {
+        identity->hide();
+        generation->hide();
+        generatedEdit->hide();
+        propertyGrid->itemAtPosition(1,0)->widget()->hide();
     }
     if (p.driver == K::DuckDb) {
         identity->hide();
@@ -366,6 +442,19 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         generation->hide();
     }
     for(int c=0;c<model->columnCount();++c)fields->setColumnHidden(c,!QVector<int>{0,1,2,3,6,11,12}.contains(c));fields->setColumnHidden(6,p.driver==K::SQLite);auto order=QVector<int>{0,1,11,12,2,3,6};for(int pos=0;pos<order.size();++pos)fields->horizontalHeader()->moveSection(fields->horizontalHeader()->visualIndex(order[pos]),pos);fields->setColumnWidth(0,180);fields->setColumnWidth(1,170);fields->setColumnWidth(11,90);fields->setColumnWidth(12,70);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(6,250);fields->horizontalHeader()->setStretchLastSection(false);
+    if (navidog::usesSparkObjectDialect(p.driver) || p.driver==K::Databend) fields->setColumnHidden(3,true);
+    if (p.driver==K::Access) {
+        fields->setColumnHidden(6,true);
+        fields->setColumnHidden(11,true);
+        fields->setColumnHidden(12,true);
+        fields->setColumnHidden(4,false);
+        properties->hide();
+    }
+    if (p.driver==K::ManticoreSearch) {
+        for (const auto column : {2,3,6,11,12}) fields->setColumnHidden(column,true);
+        fields->setColumnHidden(5,false);
+        properties->hide();
+    }
     auto sync=[this,properties,defaultEdit,collationEdit,generatedEdit,identity,generation]{int r=fields->currentIndex().row();bool valid=r>=0 && r<model->columns.size();properties->setEnabled(valid);if(!valid)return;auto c=model->columns[r];QSignalBlocker b1(defaultEdit),b2(collationEdit),b3(generatedEdit),b4(identity),b5(generation);defaultEdit->setText(c.defaultExpression);collationEdit->setText(c.collation);generatedEdit->setValue(c.generatedExpression);identity->setChecked(c.autoIncrement);generation->setCurrentText(c.generation);bool editable=c.protectedReason.isEmpty();defaultEdit->setEnabled(editable);collationEdit->setEnabled(editable);generatedEdit->setEnabled(editable);identity->setEnabled(editable);generation->setEnabled(editable);};
     connect(fields->selectionModel(),&QItemSelectionModel::currentRowChanged,this,sync);connect(model,&QAbstractItemModel::dataChanged,this,sync);connect(model,&QAbstractItemModel::modelReset,this,sync);
     auto editProperty=[this](int column,const QVariant& value,int role=Qt::EditRole){auto r=fields->currentIndex().row();if(r>=0)model->setData(model->index(r,column),value,role);};connect(defaultEdit,&QLineEdit::editingFinished,this,[=]{editProperty(4,defaultEdit->text());});connect(collationEdit,&QLineEdit::editingFinished,this,[=]{editProperty(9,collationEdit->text());});connect(generatedEdit->lineEdit(), &QLineEdit::editingFinished, this, [=] {
@@ -414,19 +503,26 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
 
         const auto& object = objectModel->objects[index.row()];
         auto request = baseline.node;
-        const bool mysql = navidog::isMySqlFamily(profile.driver);
+        const bool mysql = navidog::isMySqlFamily(profile.driver) || navidog::hasOlapWorkbench(profile.driver);
         const bool sqlite = profile.driver == K::SQLite;
         const auto localScope = mysql ? request.database : request.schema;
-        const auto targetScope = object.referenceSchema.isEmpty() ? localScope : object.referenceSchema;
+        const bool catalogScoped=profile.driver==K::Snowflake || profile.driver==K::DatabricksSql;
+        const auto database=request.database;
+        if (catalogScoped && !object.referenceDatabase.isEmpty()) request.database=object.referenceDatabase;
+        const bool sameDatabase=request.database==database;
+        const auto targetScope = object.referenceSchema.isEmpty() && sameDatabase ? localScope : object.referenceSchema;
         const auto tableName = name->text().trimmed();
-        const bool sameScope = targetScope == localScope || sqlite;
+        const bool sameScope = (sameDatabase && targetScope == localScope) || sqlite;
         QStringList draftChoices;
-        if (column == 2) {
+        if (column==10 && catalogScoped) {
+            request.kind="connection";
+            draftChoices<<database;
+        } else if (column == 2) {
             if (sqlite) {
                 editor->addChoices({}, true);
                 return;
             }
-            request.kind = mysql || navidog::usesSchemaAtConnection(profile.driver) || profile.driver == K::DuckDb
+            request.kind = mysql || navidog::usesSchemaAtConnection(profile.driver) || profile.driver == K::DuckDb || usesTranswarpWarehouse(profile.driver)
                 ? "connection" : "database";
             draftChoices << targetScope;
         } else if (column == 3) {
@@ -443,12 +539,20 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             }
             request.kind = "columns";
             request.object = object.referenceTable;
+            if (profile.driver==K::Access) {
+                request.key.clear();
+                request.tableProperties.clear();
+            }
         }
-        if (column >= 3) {
+        if (column==3 || column==4) {
+            if (catalogScoped && targetScope.isEmpty()) {
+                editor->lineEdit()->setPlaceholderText("请先选择引用 Schema");
+                return;
+            }
             if (mysql) request.database = targetScope;
             else request.schema = targetScope;
         }
-        editor->addChoices(draftChoices, column == 2);
+        editor->addChoices(draftChoices, column==2 || column==10);
         if (!referenceLoader_) return;
         editor->lineEdit()->setPlaceholderText("正在读取候选项…");
         referenceLoader_(editor, request, [editor](const QStringList& choices, const QString& error) {
@@ -473,9 +577,65 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             view->setColumnHidden(7, true);
             view->setColumnHidden(8, true);
         }
+        if (p.driver==K::BigQuery) {
+            if (type==O::ForeignKey)
+                for (const auto column : {5,6,7,8,9}) view->setColumnHidden(column,true);
+            if (type==O::Index)
+                for (const auto column : {2,4,5}) view->setColumnHidden(column,true);
+        }
+        if (p.driver==K::Hive) {
+            if (type==O::ForeignKey) {
+                for (int column:{5,6,7,8,9}) view->setColumnHidden(column,true);
+                auto* hint=new QLabel("Hive 使用外键描述引用关系。行数据由服务器的原生规则处理。",page);
+                hint->setWordWrap(true);
+                hint->setContentsMargins(12,6,12,6);
+                pageLayout->insertWidget(0,hint);
+            }
+            if (type==O::Index)
+                for (int column:{2,3,4,5,6,7,8}) view->setColumnHidden(column,true);
+        }
+        if (p.driver==K::DatabricksSql) {
+            if (type==O::ForeignKey) {
+                for (int column:{5,6,7,8,9}) view->setColumnHidden(column,true);
+                view->horizontalHeader()->moveSection(view->horizontalHeader()->visualIndex(10),2);
+                auto* hint=new QLabel("外键用于描述关系，Databricks 不会强制执行。",page);
+                hint->setContentsMargins(12,6,12,6);
+                pageLayout->insertWidget(0,hint);
+            }
+            if (type==O::Check) view->setColumnHidden(2,true);
+        }
+        if (usesTranswarpWarehouse(p.driver)) {
+            if (type==O::ForeignKey)
+                for (int column:{5,6,7,8,9}) view->setColumnHidden(column,true);
+            if (type==O::Index) {
+                for (int column:{2,3,4,5,6,7,8}) view->setColumnHidden(column,true);
+                auto* hint=new QLabel(p.driver==K::ArgoDb
+                    ? "非 Rowkey 的 Holodesk 表可为单个字段创建细粒度索引。"
+                    : "Hyperbase 和 Hyperdrive 支持全局索引。字符串索引键可写为 字段名(段长度)。",page);
+                hint->setWordWrap(true);
+                hint->setContentsMargins(12,6,12,6);
+                pageLayout->insertWidget(0,hint);
+            }
+        }
+        if (p.driver==K::Snowflake) {
+            if (type==O::Index)
+                for (int column:{2,3,5,6}) view->setColumnHidden(column,true);
+            if (type==O::ForeignKey)
+                for (int column:{7,8,9}) view->setColumnHidden(column,true);
+            if (type==O::ForeignKey)
+                view->horizontalHeader()->moveSection(view->horizontalHeader()->visualIndex(10),2);
+            if (type==O::Check) view->setColumnHidden(2,true);
+        }
         if (type == O::ForeignKey) {
+            if (p.driver==K::Cloudberry) {
+                auto* hint=new QLabel("Cloudberry 将外键保存在系统目录中，仅作为关系声明。",page);
+                hint->setWordWrap(true);
+                hint->setContentsMargins(12,6,12,6);
+                pageLayout->insertWidget(0,hint);
+            }
             if (navidog::usesOracleSql(p.driver)) view->setColumnHidden(6, true);
-            if (p.driver == K::Firebird) view->setColumnHidden(2, true);
+            if (p.driver == K::Firebird || p.driver==K::Access) view->setColumnHidden(2, true);
+            if (p.driver==K::Access) for (const auto column : {7,8,9}) view->setColumnHidden(column,true);
             if (p.driver == K::Firebird || p.driver == K::Db2) {
                 view->setColumnHidden(7, true);
                 view->setColumnHidden(8, true);
@@ -518,8 +678,49 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         }
         const auto icon = type == O::Index ? Icon::Key : type == O::ForeignKey ? Icon::Link
                           : type == O::Trigger ? Icon::Automation : Icon::Protection;
-        const int tab = sections->addTab(page, quickActionIcon(icon, false), navidog::tableObjectKindName(type));
-        if ((p.driver == K::DuckDb || navidog::hasJdbcTableObjects(p.driver) || navidog::isDistributedPostgres(p.driver)) && type == O::Trigger) sections->setTabVisible(tab, false);
+        const int tab = sections->addTab(page, quickActionIcon(icon, false),
+            p.driver==K::Hive && type==O::Index ? QString("唯一约束") : navidog::tableObjectKindName(type));
+        if ((p.driver==K::Hive || usesTranswarpWarehouse(p.driver)) && type==O::Trigger) sections->setTabVisible(tab,false);
+        if (usesTranswarpWarehouse(p.driver) && type==O::Check) sections->setTabVisible(tab,false);
+        if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
+            ((p.driver==K::Spanner || p.driver==K::SapHana) && type==O::Trigger))
+            sections->setTabVisible(tab,false);
+        if (p.driver==K::GBase8a && type!=O::Index) sections->setTabVisible(tab,false);
+        if (p.driver==K::GBase8a && type==O::Index) for (const auto column:{2,4,5,6}) view->setColumnHidden(column,true);
+        if (p.driver==K::Teradata || (p.driver==K::Exasol && type!=O::ForeignKey) ||
+            (p.driver==K::Phoenix && type!=O::Index)) sections->setTabVisible(tab,false);
+        if (p.driver==K::Phoenix && type==O::Index)
+            for (const auto field:{2,4,6}) view->hideColumn(field);
+        if (p.driver==K::Exasol && type==O::ForeignKey)
+            for (const auto column:{5,6,7,8}) view->setColumnHidden(column,true);
+        if (p.driver==K::Vertica) {
+            if (type==O::Index || type==O::Trigger) sections->setTabVisible(tab,false);
+            if (type==O::ForeignKey) for (const auto column:{5,6,7,8}) view->setColumnHidden(column,true);
+        }
+        if (navidog::hasOlapWorkbench(p.driver)) {
+            if (type==O::Index) for (const auto column:{2,4,6}) view->setColumnHidden(column,true);
+            else if (type==O::ForeignKey && navidog::isAnalyticalMySql(p.driver)) {
+                for (const auto column:{5,6,7,8}) view->setColumnHidden(column,true);
+                page->setToolTip("此约束供优化器使用，数据库不会检查外键数据。");
+            } else sections->setTabVisible(tab,false);
+        }
+        if (p.driver==K::Databend) {
+            if (type!=O::Index) sections->setTabVisible(tab,false);
+            else for (const auto column:{2,3,4,5,6}) view->setColumnHidden(column,true);
+        }
+        if (p.driver==K::ClickHouse) {
+            if (type==O::ForeignKey || type==O::Trigger) sections->setTabVisible(tab,false);
+            if (type==O::Index) for (const auto column:{2,5,6}) view->setColumnHidden(column,true);
+            if (type==O::Check) view->setColumnHidden(2,true);
+        }
+        if (p.driver==K::ManticoreSearch) sections->setTabVisible(tab,false);
+        if (navidog::usesSparkObjectDialect(p.driver)) {
+            if (type!=O::Check) sections->setTabVisible(tab,false);
+            else view->setColumnHidden(2,true);
+        }
+        if (p.driver==K::DatabricksSql && (type==O::Index || type==O::Trigger ||
+            (n.database=="hive_metastore" && type==O::ForeignKey))) sections->setTabVisible(tab,false);
+        if ((p.driver == K::DuckDb || p.driver==K::Snowflake || navidog::hasJdbcTableObjects(p.driver) || navidog::isDistributedPostgres(p.driver)) && type == O::Trigger) sections->setTabVisible(tab, false);
         if (p.driver == K::TdSql && (type == O::Trigger || type == O::ForeignKey))
             sections->setTabVisible(tab,false);
         connect(view,&QWidget::customContextMenuRequested,this,[this,view](QPoint at){navidog::ui::ContextMenu menu;navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Add, add->text(),this,[this]{addItem();});navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Remove, remove->text(),this,[this]{removeItem();})->setEnabled(view->currentIndex().isValid());menu.execAt(view->viewport()->mapToGlobal(at),view);});
@@ -581,7 +782,19 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     withoutRowid->setObjectName("tableWithoutRowid");
     strict = new navidog::ui::CheckBox("STRICT 类型检查", this);
     strict->setObjectName("tableStrict");
-    if (navidog::isMySqlFamily(p.driver)) {
+    if (p.driver==K::GBase8a) {
+        tablespaceOption(formStyle::section(settingsColumn,"存储","server"));
+    } else if (p.driver==K::SelectDb) {
+        auto* storage=formStyle::section(settingsColumn,"存储","server");
+        option(storage,"tablespace","Storage Vault");
+        options.value("tablespace")->setReadOnly(existing);
+        options.value("tablespace")->setPlaceholderText("使用数据库默认 Storage Vault");
+    } else if (p.driver==K::ClickHouse) {
+        auto* storage=formStyle::section(settingsColumn,"存储","server");
+        option(storage,"engine","引擎");
+        options.value("engine")->setPlaceholderText("MergeTree");
+        options.value("engine")->setReadOnly(existing);
+    } else if (navidog::isMySqlFamily(p.driver)) {
         auto* storage = formStyle::section(settingsColumn, "存储", "server");
         option(storage, "engine", "引擎");
         option(storage, "rowFormat", "行格式");
@@ -640,6 +853,89 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 emit draftChanged();
             });
         }
+    } else if (p.driver==K::ArgoDb) {
+        auto* form=formStyle::section(settingsColumn,"ArgoDB 表存储","database");
+        storageProvider_=new navidog::ui::ContextSelect;
+        storageProvider_->setObjectName("argoTableStorage");
+        storageProvider_->addItems({"HOLODESK","ORC","PARQUET","TEXTFILE"});
+        form->addRow("存储格式",storageProvider_);
+        auto* hint=new QLabel("Holodesk 使用选中的主键字段定义 Rowkey。新增记录的 Rowkey 冲突将报错。");
+        hint->setWordWrap(true);
+        form->addRow(hint);
+        connect(storageProvider_,&QComboBox::currentTextChanged,this,[this] {
+            setBusy(workspaceBusy_);
+            updateSql();
+            emit draftChanged();
+        });
+    } else if (p.driver==K::Inceptor) {
+        auto* form=formStyle::section(settingsColumn,"Inceptor 表存储","database");
+        storageProvider_=new navidog::ui::ContextSelect;
+        storageProvider_->setObjectName("inceptorTableStorage");
+        storageProvider_->addItems({"ORC","TORC","PARQUET","TEXTFILE","CSV"});
+        form->addRow("存储格式",storageProvider_);
+        inceptorBuckets_=new QSpinBox;
+        inceptorBuckets_->setObjectName("inceptorTableBuckets");
+        inceptorBuckets_->setRange(1,4096);
+        inceptorBuckets_->setValue(4);
+        inceptorBuckets_->setToolTip("TORC 使用选中的主键字段作为分桶键。");
+        inceptorBuckets_->setEnabled(false);
+        form->addRow("TORC 分桶数",inceptorBuckets_);
+        connect(storageProvider_,&QComboBox::currentTextChanged,this,[this] {
+            setBusy(workspaceBusy_);
+            updateSql();
+            emit draftChanged();
+        });
+        connect(inceptorBuckets_,&QSpinBox::valueChanged,this,[this] { updateSql(); emit draftChanged(); });
+    } else if (p.driver==K::Hive || navidog::usesSparkObjectDialect(p.driver) || p.driver==K::Impala) {
+        const bool spark=navidog::usesSparkObjectDialect(p.driver);
+        const bool impala=p.driver==K::Impala;
+        auto* form=formStyle::section(settingsColumn,spark ? "Spark 存储提供方" : impala ? "Impala 表存储" : "Hive 表存储","database");
+        storageProvider_=new navidog::ui::ContextSelect;
+        storageProvider_->setObjectName(spark ? "sparkStorageProvider" : impala ? "impalaTableStorage" : "hiveTableStorage");
+        storageProvider_->addItems(spark ? QStringList{"PARQUET","ORC","CSV","JSON","AVRO","DELTA","ICEBERG"} :
+            impala ? QStringList{"PARQUET","ORC","TEXTFILE","AVRO","KUDU","ICEBERG"} : QStringList{"ORC","PARQUET","TEXTFILE","AVRO"});
+        storageWriteMode_=new navidog::ui::CheckBox(spark ? "启用 Delta 行跟踪" : impala ? "Iceberg 格式版本 2" : "完整 ACID 事务");
+        storageWriteMode_->setToolTip(spark ? "Delta 3.2 或以上版本可以跟踪行标识和提交版本，用于数据页编辑。" :
+            impala ? "Iceberg V2 表支持原生原子 MERGE。" : "托管 ORC 表支持在数据页一次提交多行修改。");
+        form->addRow("存储格式",storageProvider_);
+        form->addRow(storageWriteMode_);
+        connect(storageProvider_,&QComboBox::currentTextChanged,this,[this,spark,impala] {
+            const bool writable=storageProvider_->currentText()==(spark ? "DELTA" : impala ? "ICEBERG" : "ORC");
+            if (!writable) storageWriteMode_->setChecked(false);
+            storageWriteMode_->setEnabled(writable && !baseline.exists && !profile.readOnly);
+            setBusy(workspaceBusy_);
+            updateSql();
+            emit draftChanged();
+        });
+        connect(storageWriteMode_,&QCheckBox::toggled,this,[this] {
+            updateSql();
+            emit draftChanged();
+        });
+    } else if (p.driver==K::DatabricksSql && n.database!="hive_metastore") {
+        auto* form=formStyle::section(settingsColumn,"Delta 表事务","database");
+        databricksCatalogCommits_=new QCheckBox("启用 Catalog commits");
+        databricksCatalogCommits_->setToolTip("数据页编辑、批量导入和测试数据生成需要此表功能。");
+        form->addRow(databricksCatalogCommits_);
+        connect(databricksCatalogCommits_,&QCheckBox::toggled,this,[this] {
+            updateSql();
+            emit draftChanged();
+        });
+    } else if (p.driver==K::Snowflake) {
+        auto* form=formStyle::section(settingsColumn,"表类型","database");
+        snowflakeTableType_=new navidog::ui::ContextSelect;
+        snowflakeTableType_->setObjectName("snowflakeTableType");
+        snowflakeTableType_->addItem("普通表");
+        snowflakeTableType_->addItem("混合表");
+        snowflakeTableType_->setEnabled(!existing);
+        form->addRow("类型",snowflakeTableType_);
+        connect(snowflakeTableType_,&QComboBox::currentIndexChanged,this,[this] {
+            updateTools();
+            updateSql();
+            emit draftChanged();
+        });
+    } else if (p.driver==K::ManticoreSearch && !existing) {
+        auto* storage=formStyle::section(settingsColumn,"实时表存储","server");
+        option(storage,"engine","存储方式（rowwise / columnar）");
     } else if (navidog::supportsTableTablespace(p.driver)) {
         tablespaceOption(formStyle::section(settingsColumn, "存储", "server"));
     } else if (p.driver == K::SQLite) {
@@ -739,9 +1035,25 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     }
     menu.execAt(fields->viewport()->mapToGlobal(at),fields);});
     if (p.driver == K::TdSql) baseline.tdSqlLayout = "single";
-    if(!existing){navidog::TableColumn c;c.name="id";c.type=navidog::usesOracleSql(p.driver)?"NUMBER":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
+    if(!existing){navidog::TableColumn c;c.name="id";c.type=(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=(p.driver==K::Databend || p.driver==K::GBase8a)?0:1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
 }
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
+    if (storageProvider_ && !d.exists) {
+        d.engine=storageProvider_->currentText();
+        if (inceptorBuckets_) {
+            if (d.engine=="TORC") d.node.tableProperties["inceptorBuckets"]=inceptorBuckets_->value();
+        } else {
+            d.node.tableProperties[navidog::usesSparkObjectDialect(profile.driver) ? "sparkDeltaRowTracking" :
+                profile.driver==K::Impala ? "impalaIcebergV2" : "hiveCreateTransactional"]=storageWriteMode_->isChecked();
+        }
+    }
+    if (databricksCatalogCommits_ && !d.exists)
+        d.node.tableProperties["databricksCatalogCommits"]=databricksCatalogCommits_->isChecked();
+    if (snowflakeTableType_ && !d.exists) {
+        const bool hybrid=snowflakeTableType_->currentIndex()==1;
+        d.node.tableProperties["snowflakeHybrid"]=hybrid;
+        d.engine=hybrid ? "HYBRID" : "";
+    }
     if (timescaleTimeColumn_) {
         d.timescaleTimeColumn=timescaleTimeColumn_->currentText().trimmed();
         d.timescaleChunkInterval=timescaleInterval_->text().trimmed();
@@ -859,6 +1171,7 @@ void TablePane::updateSql() {
         sql->setSourceSql(changes.join(";\n\n") + (changes.isEmpty() ? "" : ";"));
         if (!designInProgress_) {
             const bool autoCommit = navidog::isMySqlFamily(profile.driver) || navidog::isDistributedPostgres(profile.driver) ||
+                profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::ClickHouse || profile.driver==K::Databend ||
                                     navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver) || profile.driver == K::H2;
             if (needsReload)
                 setFeedback("需要重新读取完整表结构；重新读取前可复制 SQL 保留当前草稿。", Feedback::Warning);
@@ -897,6 +1210,24 @@ void TablePane::setBusy(bool busy) {
     sections->setEnabled(interactive && loaded);
     name->setEnabled(interactive);
     if (createSchema_) createSchema_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
+    if (storageProvider_) {
+        storageProvider_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
+        const bool spark=navidog::usesSparkObjectDialect(profile.driver);
+        const bool impala=profile.driver==K::Impala;
+        if (inceptorBuckets_) inceptorBuckets_->setEnabled(storageProvider_->isEnabled() && storageProvider_->currentText()=="TORC");
+        if (storageWriteMode_) storageWriteMode_->setEnabled(storageProvider_->isEnabled() &&
+            storageProvider_->currentText()==(spark ? "DELTA" : impala ? "ICEBERG" : "ORC"));
+        if (impala) fields->setColumnHidden(3,(baseline.exists ? baseline.engine : storageProvider_->currentText())!="KUDU");
+        if (spark) {
+            for (int i=0;i<sections->count();++i) {
+                const auto value=sections->widget(i)->property("objectKind");
+                if (value.isValid() && value.toInt()==int(O::Check))
+                    sections->setTabVisible(i,(baseline.exists ? baseline.engine : storageProvider_->currentText())=="DELTA");
+            }
+        }
+    }
+    if (databricksCatalogCommits_) databricksCatalogCommits_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
+    if (snowflakeTableType_) snowflakeTableType_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
     if (timescaleTimeColumn_) {
         const bool writable=interactive && loaded && !baseline.exists && !profile.readOnly;
         timescaleTimeColumn_->setEnabled(writable);
@@ -910,6 +1241,9 @@ void TablePane::setBusy(bool busy) {
         if (!supported) tablespacePicker_->setToolTip("已有 Db2 表的表空间通过专用迁移 SQL 调整");
         else if (partitioned) tablespacePicker_->setToolTip("分区表需要针对各分区管理表空间");
     }
+    if (profile.driver==K::Db2 && objectViews.contains(int(O::Index)))
+        objectViews.value(int(O::Index))->setColumnHidden(8,
+            !baseline.node.tableProperties.value("db2PartitionedTable").toBool());
     if (placementMode_) {
         const auto choosePlacement = interactive && loaded && !baseline.exists && !profile.readOnly;
         placementMode_->setEnabled(choosePlacement);
@@ -954,6 +1288,30 @@ QString TablePane::applyDesignResult(const navidog::TableDesignResult &result, b
     return detail;
 }
 void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;if(createSchema_){const QSignalBlocker blocker(createSchema_);createSchema_->setEditText(d.node.schema);createSchema_->refreshDisplay();}loaded=true;needsReload=d.exists && !d.detailsLoaded;kind=navidog::WorkspaceTabKind::AlterTable;name->setText(d.node.object);name->setReadOnly(true);model->resetColumns(d.columns);if(model->rowCount())fields->setCurrentIndex(model->index(0,0));for(auto* m:objectModels)m->resetObjects(d.objects);{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}
+    if (storageProvider_) {
+        const QSignalBlocker storageBlock(storageProvider_);
+        const QSignalBlocker transactionalBlock(storageWriteMode_);
+        if (!d.engine.isEmpty() && storageProvider_->findText(d.engine)<0) storageProvider_->addItem(d.engine);
+        const bool spark=navidog::usesSparkObjectDialect(profile.driver);
+        const bool impala=profile.driver==K::Impala;
+        storageProvider_->setCurrentText(d.engine.isEmpty() ?
+            QString(profile.driver==K::ArgoDb ? "HOLODESK" : spark || impala ? "PARQUET" : "ORC") : d.engine);
+        if (inceptorBuckets_) {
+            const QSignalBlocker bucketBlock(inceptorBuckets_);
+            inceptorBuckets_->setValue(d.node.tableProperties.value("inceptorBuckets",4).toInt());
+        }
+        if (storageWriteMode_) storageWriteMode_->setChecked(impala ? d.node.tableProperties.value("impalaIcebergV2").toBool() :
+            spark ? d.node.tableProperties.value("sparkDeltaRowTracking").toBool() : d.exists ? d.node.tableProperties.value("transactional").toString().toLower()=="true" :
+            d.node.tableProperties.value("hiveCreateTransactional").toBool());
+    }
+    if (databricksCatalogCommits_) {
+        const QSignalBlocker blocker(databricksCatalogCommits_);
+        databricksCatalogCommits_->setChecked(d.node.tableProperties.value("databricksCatalogCommits").toBool());
+    }
+    if (snowflakeTableType_) {
+        const QSignalBlocker blocker(snowflakeTableType_);
+        snowflakeTableType_->setCurrentIndex(d.engine=="HYBRID" ? 1 : 0);
+    }
     if (timescaleTimeColumn_) {
         const QSignalBlocker timeGuard(timescaleTimeColumn_);
         const QSignalBlocker intervalGuard(timescaleInterval_);
@@ -994,17 +1352,29 @@ void TablePane::updateTools() {
     const auto value = sections->currentWidget()->property("objectKind");
     const bool object = value.isValid();
     const auto type = O(value.toInt());
-    const auto label = column ? QString("字段") : object ? navidog::tableObjectKindName(type) : QString{};
+    const auto label = column ? QString("字段") : object ?
+        (profile.driver==K::Hive && type==O::Index ? QString("唯一约束") : navidog::tableObjectKindName(type)) : QString{};
     const bool editable = !workspaceBusy_ && !designInProgress_ && loaded && !profile.readOnly;
     const bool immutableConstraint = profile.driver == K::DuckDb && baseline.exists && object && type != O::Index;
+    const bool hybrid=snowflakeTableType_ && snowflakeTableType_->currentIndex()==1;
+    const bool unusedIndex=snowflakeTableType_ && object && type==O::Index && !hybrid;
+    const bool inceptorIndex=usesTranswarpWarehouse(profile.driver) && object && type==O::Index;
+    const bool globalIndexTable=baseline.exists && (profile.driver==K::ArgoDb ?
+        baseline.engine=="HOLODESK" && baseline.node.tableProperties.value("holodesk.rowkey").toString().isEmpty() :
+        QStringList{"HYPERBASE","HYPERDRIVE"}.contains(baseline.engine));
+    const bool existingHybridCheck=hybrid && baseline.exists && object && type==O::Check;
     add->setVisible(column || object);
     remove->setVisible(column || object);
     add->setText("添加" + label);
     remove->setText("删除" + label);
-    add->setEnabled(editable && !immutableConstraint);
-    remove->setEnabled(editable && !immutableConstraint);
+    const bool accessRule=profile.driver==K::Access && object && type==O::Check;
+    add->setEnabled(editable && !accessRule && !immutableConstraint && !unusedIndex && !existingHybridCheck &&
+        (!inceptorIndex || globalIndexTable));
+    remove->setEnabled(editable && !accessRule && !immutableConstraint && !unusedIndex);
     add->setToolTip(immutableConstraint ? "DuckDB 请在新建表时定义此约束" : QString{});
-    const bool ordered = column && (!baseline.exists || profile.driver == K::SQLite || navidog::isMySqlFamily(profile.driver));
+    const bool ordered = column && (!baseline.exists || profile.driver == K::SQLite || navidog::isMySqlFamily(profile.driver) ||
+        (usesTranswarpWarehouse(profile.driver) && baseline.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty()) ||
+        (navidog::usesSparkObjectDialect(profile.driver) && QStringList{"DELTA","ICEBERG"}.contains(baseline.engine)));
     insert->setVisible(ordered);
     up->setVisible(ordered);
     down->setVisible(ordered);
@@ -1012,7 +1382,12 @@ void TablePane::updateTools() {
 void TablePane::addItem(bool insertAtCurrent){
     if (!add->isEnabled()) return;
     if(sections->currentWidget()==fieldPage_){int r=insertAtCurrent?qMax(0,fields->currentIndex().row()):model->rowCount();model->insertColumn(r,profile.driver);fields->setCurrentIndex(model->index(r,0));fields->edit(model->index(r,0));return;}auto v=sections->currentWidget()->property("objectKind");if(!v.isValid())return;auto type=O(v.toInt());auto* m=objectModels[int(type)];navidog::TableObject o;o.kind=type;auto base=navidog::tableObjectKindKey(type)+"_";int n=m->rowCount()+1;do{o.name=base+QString::number(n++);}while(std::any_of(m->objects.begin(),m->objects.end(),[&](auto a){return a.name==o.name;}));if (type == O::ForeignKey && profile.driver != K::SQLite)
-    o.referenceSchema = navidog::isMySqlFamily(profile.driver) ? baseline.node.database : baseline.node.schema;
+    o.referenceSchema = (navidog::isMySqlFamily(profile.driver) || navidog::hasOlapWorkbench(profile.driver))
+        ? baseline.node.database : baseline.node.schema;
+    if (type==O::Index && profile.driver==K::BigQuery) o.method="SEARCH";
+    if (type==O::Index && profile.driver==K::GBase8a) o.method="HASH";
+    if (type==O::Index && profile.driver==K::Phoenix) o.method="GLOBAL";
+    if (type==O::Index && profile.driver==K::Hive) { o.constraint=true; o.unique=true; }
     if(type==O::Trigger){auto d=definition();if(profile.driver==K::Dameng && !baseline.exists)d.node.schema.clear();auto table=navidog::tableQualifiedName(profile,d.node);auto trigger=d.node;trigger.object=o.name;auto id=navidog::tableQualifiedName(profile,trigger);if(profile.driver==K::SQLite)o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+navidog::quoteIdentifier(d.node.object,profile.driver)+" BEGIN\n    SELECT 1;\nEND";else if(navidog::usesNativePostgres(profile.driver))o.sql="CREATE TRIGGER "+navidog::quoteIdentifier(o.name,profile.driver)+" AFTER INSERT ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+navidog::quoteIdentifier(d.node.schema,profile.driver)+".trigger_function()";else if(profile.driver==K::SQLServer)o.sql="CREATE TRIGGER "+id+" ON "+table+" AFTER INSERT AS\nBEGIN\n    SET NOCOUNT ON;\nEND";else if(profile.driver==K::Firebird)o.sql="CREATE TRIGGER "+id+" FOR "+table+" ACTIVE AFTER INSERT POSITION 0 AS\nBEGIN\nEND";else if(navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver))o.sql="CREATE OR REPLACE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    NULL;\nEND;";else o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    SET @navidog_trigger_seen = 1;\nEND";}
     m->append(o);auto* view=objectViews[int(type)];view->setCurrentIndex(m->index(m->rowCount()-1,0));view->edit(view->currentIndex());}
 void TablePane::removeItem(){

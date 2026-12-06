@@ -1,3 +1,4 @@
+#include "navidog/search_index.hpp"
 #include "connection_dialog.hpp"
 #include "connection_form.hpp"
 #include "navidog/http_services.hpp"
@@ -573,7 +574,7 @@ void ConnectionDialog::buildSettings() {
     redisSentinelPassword_->setObjectName("redisSentinelPassword");
     redisSentinelAuth_ = new CheckBox("Sentinel 需要认证");
     redisSentinelAuth_->setObjectName("redisSentinelAuth");
-    general_->addRow("Redis 模式", redisMode_);
+    general_->addRow("连接模式", redisMode_);
     general_->addRow("备用节点", redisSeeds_);
     general_->addRow("Sentinel 主节点名", redisMaster_);
     general_->addRow(redisSentinelAuth_);
@@ -581,7 +582,7 @@ void ConnectionDialog::buildSettings() {
     general_->addRow("Sentinel 密码", redisSentinelPassword_);
     redisSentinelPassword_->setToolTip("仅在本次会话中使用");
     const auto updateRedisMode = [this] {
-        const bool redis = kind_ == K::Redis;
+        const bool redis = navidog::isRedisFamily(kind_);
         const bool sentinel = redis && redisMode_->currentIndex() == int(navidog::RedisMode::Sentinel);
         showRow(general_, redisMode_, redis);
         showRow(general_, redisSeeds_, redis && redisMode_->currentIndex() != int(navidog::RedisMode::Standalone));
@@ -615,8 +616,9 @@ void ConnectionDialog::buildSettings() {
     endpointLayout->addWidget(redisUri_);
     connect(redisUri_, &QToolButton::clicked, this, [this] {
         bool accepted = false;
-        const auto input = QInputDialog::getText(this, "导入 Redis URI",
-            "输入 redis:// 或 rediss:// 地址。URI 可以包含凭据。",
+        const bool valkey=kind_==K::Valkey;
+        const auto input = QInputDialog::getText(this, valkey ? "导入 Valkey URI" : "导入 Redis URI",
+            valkey ? "输入 valkey:// 或 valkeys:// 地址。也支持 Redis URI。" : "输入 redis:// 或 rediss:// 地址。URI 可以包含凭据。",
             QLineEdit::Password, {}, &accepted);
         if (!accepted) return;
         const QUrl url(input.trimmed(), QUrl::StrictMode);
@@ -624,11 +626,14 @@ void ConnectionDialog::buildSettings() {
         const auto index = path.mid(1);
         bool numeric = false;
         const auto db = index.toInt(&numeric);
-        if (!url.isValid() || (url.scheme() != "redis" && url.scheme() != "rediss") ||
+        const auto scheme=url.scheme();
+        const bool acceptedScheme=scheme=="redis" || scheme=="rediss" ||
+            (valkey && (scheme=="valkey" || scheme=="valkeys"));
+        if (!url.isValid() || !acceptedScheme ||
             url.host().isEmpty() || url.port(6379) < 1 || url.port(6379) > 65535 ||
             url.hasQuery() || url.hasFragment() ||
             (!path.isEmpty() && path != "/" && (!path.startsWith('/') || !numeric || db < 0))) {
-            setResult("Redis URI 无效。请检查主机、端口和可选的数据库编号。");
+            setResult("URI 无效。请检查主机、端口和可选的数据库编号。");
             return;
         }
         host_->setText(url.host());
@@ -638,8 +643,9 @@ void ConnectionDialog::buildSettings() {
         password_->setText(url.password(QUrl::FullyDecoded));
         passwordless_->setChecked(false);
         extra_->savePassword->setChecked(false);
-        tls_->setChecked(url.scheme() == "rediss");
-        setResult(url.scheme() == "rediss" ? "已填入地址。TLS 将校验服务器身份。" : "已填入 Redis 地址。");
+        const bool tls=scheme=="rediss" || scheme=="valkeys";
+        tls_->setChecked(tls);
+        setResult(tls ? "已填入地址。TLS 将校验服务器身份。" : "已填入连接地址。");
     });
     database_ = new TextInput;
     database_->setObjectName("databasePath");
@@ -1027,12 +1033,13 @@ void ConnectionDialog::updateDriver() {
     extra_->updateKind(kind_);
     version_->clear();version_->addItem("自动检测",QVariant::fromValue(navidog::DatabaseVersion::Auto));for(const auto& v:navidog::versionsFor(kind_))version_->addItem(v.name,QVariant::fromValue(v.version));
     const auto httpService = navidog::httpServiceInfo(kind_);
-    const bool httpToken = httpService && httpService->auth != navidog::HttpServiceAuth::Basic &&
+    const bool searchAuthentication = httpService && httpService->auth == navidog::HttpServiceAuth::BasicOrApiKey;
+    const bool httpToken = httpService && !searchAuthentication && httpService->auth != navidog::HttpServiceAuth::Basic &&
         httpService->auth != navidog::HttpServiceAuth::Dynamo && httpService->auth != navidog::HttpServiceAuth::Nacos &&
         httpService->auth != navidog::HttpServiceAuth::Influx;
     const bool hasCredentials = !local && kind_ != K::RocketMq && kind_ != K::RavenDb && !navidog::isSpanner(kind_);
     redisUri_->setVisible(navidog::isRedisFamily(kind_));
-    const bool redis = kind_ == K::Redis;
+    const bool redis = navidog::isRedisFamily(kind_);
     const bool sentinel = redis && redisMode_->currentIndex() == int(navidog::RedisMode::Sentinel);
     showRow(general_, redisMode_, redis);
     showRow(general_, redisSeeds_, redis && redisMode_->currentIndex() != int(navidog::RedisMode::Standalone));
@@ -1045,15 +1052,16 @@ void ConnectionDialog::updateDriver() {
     if (auto* label = qobject_cast<QLabel*>(credentials_->labelForField(user_)))
         label->setText((kind_ == K::DynamoDb || kind_ == K::Sqs) ? "Access Key ID：" : "用户名：");
     showRow(credentials_, user_, kind_ != K::BigQuery && !httpToken);
+    user_->setToolTip(searchAuthentication ? "填写用户名可使用密码认证，留空时使用 API 密钥。" : QString{});
     if (auto* label = qobject_cast<QLabel*>(credentials_->labelForField(password_)))
         label->setText(kind_==K::BigQuery?"OAuth 访问令牌：":(kind_==K::DynamoDb || kind_==K::Sqs)?"Secret Access Key：":
-                       kind_==K::InfluxDb?"密码或令牌：":httpToken?"API 密钥或令牌：":"密码：");
-    const bool initialPath=!dbTab && (!httpService || httpService->resourceLabel) && kind_!=K::Mqtt && kind_!=K::Nats && !navidog::isManualJdbc(kind_) && !(kind_==K::OceanBaseOracle || kind_==K::Dameng || kind_==K::RabbitMq || kind_==K::Kafka || kind_==K::RocketMq);
+                       kind_==K::InfluxDb?"密码或令牌：":searchAuthentication?"密码或 API 密钥：":httpToken?"API 密钥或令牌：":"密码：");
+    const bool initialPath=kind_!=K::ManticoreSearch && !dbTab && (!httpService || httpService->resourceLabel) && kind_!=K::Mqtt && kind_!=K::Nats && !navidog::isManualJdbc(kind_) && !(kind_==K::OceanBaseOracle || kind_==K::Dameng || kind_==K::RabbitMq || kind_==K::Kafka || kind_==K::RocketMq);
     port_->setToolTip(kind_==K::RocketMq ? "NameServer 端口，默认 9876。需要连通返回的 Broker 地址。" : kind_==K::RabbitMq ? "Management HTTP 端口，默认 15672。HTTPS 请填写管理端监听端口。" : QString{});
     showRow(general_, path_, initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText(httpService && httpService->resourceLabel?QString::fromUtf8(httpService->resourceLabel):(local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":navidog::isRedisFamily(kind_)?"数据库编号：":(kind_==K::Ignite2 || kind_==K::Ignite3 || navidog::isHiveThrift(kind_))?"初始 Schema：":kind_==K::NebulaGraph?"初始图空间：":kind_==K::BigQuery?"项目与数据集：":navidog::isSpanner(kind_)?"数据库资源：":navidog::isInterSystems(kind_)?"Namespace：":navidog::isCqlFamily(kind_)?"初始 Keyspace：":kind_==K::ZooKeeper?"起始节点：":navidog::isEtcd(kind_)?"起始键前缀：":navidog::isTrinoFamily(kind_)?"初始 Catalog：":"初始数据库：");database_->setPlaceholderText(h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":kind_==K::Access?"选择现有 MDB 或 ACCDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":navidog::isRedisFamily(kind_)?"默认 0":kind_==K::IoTDb?"可选，树模型使用完整路径":kind_==K::BigQuery?"项目，或项目.数据集":navidog::isSpanner(kind_)?"projects/项目/instances/实例/databases/数据库":navidog::isInterSystems(kind_)?"例如 USER 或 %SYS":navidog::isCqlFamily(kind_)?"可选，留空浏览所有 Keyspace":kind_==K::ZooKeeper?"默认 /，请输入绝对 znode 路径":navidog::isEtcd(kind_)?"留空浏览根，或输入前缀":navidog::isTrinoFamily(kind_)?"可选，例如 tpch":kind_==K::Firebird?"服务端数据库别名或文件路径":navidog::isHiveThrift(kind_)?"默认 default":navidog::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
     readOnly_->setText(kind_==K::Neo4j?"只读路由":"只读连接");
-    readOnly_->setEnabled(kind_ != K::Dolt && kind_ != K::TdSql && (navidog::isRedisFamily(kind_) || kind_==K::Neo4j || (!navidog::isManualJdbc(kind_) && (!navidog::nativeWireProfile(kind_) || navidog::isMySqlFamily(kind_) || navidog::usesPostgresCatalogDdl(kind_)) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !navidog::isTrinoFamily(kind_) && !navidog::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !navidog::isCommandDatabase(kind_) && kind_!=K::ClickHouse)));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
-    if(kind_==K::Access || kind_==K::RocketMq)readOnly_->setChecked(true);
+    readOnly_->setEnabled(kind_==K::ManticoreSearch || kind_==K::Access || kind_==K::DynamoDb || (kind_ != K::Dolt && !navidog::usesPostgresDatabaseCatalogJdbc(kind_) && kind_ != K::TdSql && (navidog::isRedisFamily(kind_) || navidog::supportsSearchIndexManagement(kind_) || kind_==K::Neo4j || (!navidog::isManualJdbc(kind_) && (!navidog::nativeWireProfile(kind_) || navidog::isMySqlFamily(kind_) || navidog::usesPostgresCatalogDdl(kind_)) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !navidog::isTrinoFamily(kind_) && !navidog::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !navidog::isCommandDatabase(kind_) && kind_!=K::ClickHouse))));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
+    if(kind_==K::RocketMq)readOnly_->setChecked(true);
     const bool oracle = kind_ == K::Oracle;
     showRow(general_, extra_->oracleAddress, oracle);
     showRow(general_, oracleIdentity_, oracle);
@@ -1127,7 +1135,7 @@ navidog::ConnectionProfile ConnectionDialog::profile() const {
     }
     auto p=original_;
     p.redis = {};
-    if (kind_ == K::Redis) {
+    if (navidog::isRedisFamily(kind_)) {
         p.redis.mode = navidog::RedisMode(redisMode_->currentIndex());
         if (p.redis.mode != navidog::RedisMode::Standalone) {
             for (const auto &seed : redisSeeds_->text().split(','))
@@ -1140,7 +1148,7 @@ navidog::ConnectionProfile ConnectionDialog::profile() const {
             if (p.redis.sentinelAuthentication) p.redis.sentinelPassword = redisSentinelPassword_->text();
         }
     }
-    extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<navidog::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(navidog::isMySqlFamily(kind_) || navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=navidog::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=kind_==K::Access || kind_==K::RocketMq || (readOnly_->isEnabled() && readOnly_->isChecked());p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?navidog::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?navidog::CredentialSource::LocalEncrypted:navidog::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || navidog::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=navidog::DatabaseVersion::Unknown;p.serverVersion.clear();}if(navidog::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((navidog::usesJdbcCatalog(p.driver) && !navidog::isSpanner(p.driver)) || p.driver==K::Firebird)p.tls=false;if(navidog::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
+    extra_->apply(p);p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<navidog::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(navidog::isMySqlFamily(kind_) || navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=navidog::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.tls=tls_->isChecked();p.readOnly=kind_==K::RocketMq || (readOnly_->isEnabled() && readOnly_->isChecked());p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication);p.credentialSource=passwordless_->isChecked()?navidog::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.ssl.saveDamengKeystorePassword)?navidog::CredentialSource::LocalEncrypted:navidog::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || p.driver==K::ManticoreSearch || navidog::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=navidog::DatabaseVersion::Unknown;p.serverVersion.clear();}if(navidog::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((navidog::usesJdbcCatalog(p.driver) && !navidog::isSpanner(p.driver)) || p.driver==K::Firebird)p.tls=false;if(navidog::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
 }
 
 void ConnectionDialog::configureSshRoutes(const QVector<navidog::ConnectionProfile> &profiles, const QString &id,

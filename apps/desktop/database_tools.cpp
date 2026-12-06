@@ -1,3 +1,4 @@
+#include "navidog/kyuubi_backend.hpp"
 #include "namespace_dialog.hpp"
 #include "navidog/package_design.hpp"
 #include "main_window.hpp"
@@ -657,10 +658,16 @@ struct SearchNamespaces {
 
 SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     const auto kind = profile.driver;
-    if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird ||
+    if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird || kind == K::ManticoreSearch ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
-    if (kind == K::DuckDb || kind == K::YashanDb) return {false, true};
+    if (kind==K::Kylin) return {true,true};
+    if (kind==K::Spanner) return {false,true};
+    if (usesTranswarpWarehouse(kind)) return {false,true};
+    if (kind==K::Impala) return {true,false};
+    if (kind==K::Kyuubi && !navidog::canUseSparkObjectDialect(profile)) return {};
+    if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake || kind==K::DatabricksSql || navidog::usesSparkObjectDialect(kind)) return {true, true};
+    if (kind == K::DuckDb || kind == K::YashanDb || kind == K::MogDb) return {false, true};
     if (isFileDatabase(kind)) return {};
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || isRedisFamily(kind) || isMongoFamily(kind))
         return {true, false};
@@ -696,7 +703,9 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
                 profile.http.password.isEmpty();
             const bool missingKeystore = profile.driver == K::Dameng && profile.tls &&
                 profile.ssl.damengKeystorePassword.isEmpty();
-            if (missingDatabase || missingSsh || missingHttp || missingKeystore ||
+            const bool missingSentinel=isRedisFamily(profile.driver) && profile.redis.mode==navidog::RedisMode::Sentinel &&
+                profile.redis.sentinelAuthentication && profile.redis.sentinelPassword.isEmpty();
+            if (missingDatabase || missingSsh || missingHttp || missingKeystore || missingSentinel ||
                 profile.credentialSource == CredentialSource::LocalDocker) {
                 result.needsCredentials = true;
                 return result;
@@ -706,30 +715,22 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
         auto connection = connectDatabase(profile);
         CatalogNode root;
         root.database = profile.database;
-        if (isRedisFamily(profile.driver)) {
-            const auto info = connection->execute("INFO KEYSPACE", {256, 1024 * 1024, 65536}, cancel);
-            if (!info.error.isEmpty()) throw std::runtime_error(info.error.toStdString());
-            auto& nodes = result.databases.emplace();
-            const QRegularExpression pattern("(?:^|\\n)db([0-9]+):");
-            auto add = [&](const QString& name) {
-                CatalogNode node;
-                node.kind = "database";
-                node.database = node.name = name;
-                nodes.append(node);
-            };
-            if (profile.database.isEmpty()) add("0");
-            for (const auto& row : info.rows) for (const auto& cell : row) {
-                auto names = pattern.globalMatch(cell.toString());
-                while (names.hasNext()) add(names.next().captured(1));
-            }
-            return result;
-        }
         auto catalog = loadCatalog(*connection, profile, root, cancel);
         if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
         if (controls.database) result.databases = catalog.nodes;
         if (controls.schema) {
-            if (controls.database && !cancel->load()) {
+            if (profile.driver==K::MogDb && !cancel->load()) {
+                const auto current = std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),
+                    [](const auto& node) { return node.kind == "database"; });
+                if (current!=catalog.nodes.cend())
+                    catalog=loadCatalog(*connection,profile,*current,cancel);
+            } else if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || navidog::usesSparkObjectDialect(profile.driver)) && database.isEmpty()) {
+                catalog.nodes.clear();
+            } else if (controls.database && !cancel->load()) {
                 root.kind = "database";
+                const auto selected=std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),
+                    [&](const auto& item){return item.kind=="database" && item.database==database;});
+                if (selected!=catalog.nodes.cend()) root=*selected;
                 if (!database.isEmpty() && profile.database != database) {
                     root.database = database;
                     profile = scopeDatabase(std::move(profile), root);
@@ -738,6 +739,7 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
                 catalog = loadCatalog(*connection, profile, root, cancel);
                 if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
             }
+            if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
             result.schemas = std::move(catalog.nodes);
         }
     } catch (const std::exception& e) {
@@ -748,13 +750,18 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
 
 QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (isRedisFamily(driver)) return {"redisKey"};
-    if (isMongoFamily(driver)) return {"mongoCollection"};
+    if (isMongoFamily(driver)) return {"mongoCollection","index"};
+    if (isCqlFamily(driver)) return {"table","view","column","schema","index"};
+    if (driver==K::ManticoreSearch) return {"table","column","index","function","materializedView"};
+    if (driver==K::Access) return {"table","view","accessSavedQuery","column","index"};
+    if (driver==K::Spanner) return {"table","view","column","schema","index","function"};
+    if (driver==K::BigQuery) return {"table","view","materializedView","column","schema","index","function","procedure"};
     if (isCommandDatabase(driver) || driver == K::Unknown || driver == K::Ssh) return {};
     QStringList kinds{"table", "view", "column"};
     if (scope.database) kinds << "database";
     if (scope.schema || driver == K::SQLite) kinds << "schema";
     if (isMySqlFamily(driver) || driver == K::SQLite || driver == K::DuckDb || driver == K::Firebird ||
-        driver == K::SQLServer || usesNativePostgres(driver) || usesSchemaAtConnection(driver))
+        driver == K::SQLServer || driver==K::Snowflake || usesTranswarpWarehouse(driver) || usesNativePostgres(driver) || usesSchemaAtConnection(driver) || usesPostgresDatabaseCatalogJdbc(driver))
         kinds << "index";
     if (driver != K::SQLite && (supportsSourceDesign(driver, "function") || usesJdbcCatalog(driver) ||
         usesExtendedCatalog(driver) || driver == K::SQLServer))
@@ -765,7 +772,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == K::DuckDb ||
         driver == K::Firebird || driver == K::SQLServer)
         kinds << "sequence" << "type";
-    if (driver == K::MariaDB) kinds << "sequence";
+    if (driver == K::MariaDB || driver==K::Snowflake || usesTranswarpWarehouse(driver) || usesPostgresDatabaseCatalogJdbc(driver)) kinds << "sequence";
     if (driver == K::DuckDb || driver == K::Firebird || driver == K::SQLServer) kinds << "constraint";
     if (usesOracleSql(driver)) kinds << "synonym";
     if (supportsPackages(driver)) kinds << "package";
@@ -1189,7 +1196,7 @@ private:
         QStringList choices{QString{}};
         const auto nodes = liveDatabases_ ? *liveDatabases_ : namespaces_(profileId);
         for (const auto& node : nodes)
-            if (node.kind == "database" && !choices.contains(node.database))
+            if ((node.kind=="database" || node.kind=="redisDatabase") && !choices.contains(node.database))
                 choices.append(node.database);
         const auto initial = initialDatabases_.value(profileId);
         if (!choices.contains(initial)) choices.append(initial);
@@ -1220,12 +1227,13 @@ private:
         for (const auto& kind : supported) types.append({kind, searchObjectKind(kind)});
         auto defaultKinds = supported;
         defaultKinds.removeAll("column");
+        if (isMongoFamily(driver)) defaultKinds.removeAll("index");
         kinds_->setChoices(types, defaultKinds);
         if (isRedisFamily(driver)) {
             scope_->setChoices({{"names", "名称"}, {"data", "数据"}}, {"names"});
         } else {
             QList<QPair<QString, QString>> scopes{{"names", "名称"}, {"comments", "注释"}};
-            if (std::any_of(supported.cbegin(), supported.cend(), databaseSearchKindHasCode))
+            if (driver==K::ManticoreSearch || driver==K::Access || std::any_of(supported.cbegin(), supported.cend(), databaseSearchKindHasCode))
                 scopes << QPair<QString, QString>{"definitions", "代码"};
             scopes << QPair<QString, QString>{"data", "数据"};
             scope_->setChoices(scopes, {"names", "comments"});
@@ -1254,6 +1262,12 @@ private:
         excludeSystem_->setVisible(!isRedisFamily(drivers_.value(profileId)));
         excludeSystem_->setEnabled(!active);
         const auto [hasDatabase, hasSchema] = namespaceControls_.value(profileId);
+        const bool databricks=drivers_.value(profileId)==K::DatabricksSql;
+        const QString databaseTitle=databricks ? "Catalog" : "数据库";
+        if (auto* label=qobject_cast<QLabel*>(databaseLabel_); label && label->text()!=databaseTitle)
+            label->setText(databaseTitle);
+        if (auto* header=model_->horizontalHeaderItem(3); header && header->text()!=databaseTitle)
+            header->setText(databaseTitle);
         refreshNamespaces_->setVisible(hasDatabase || hasSchema);
         refreshNamespaces_->setEnabled(!active && !namespaceCancel_);
         namespaceStatus_->setVisible(hasDatabase || hasSchema);
@@ -1261,6 +1275,8 @@ private:
         databaseLabel_->setVisible(hasDatabase);
         schema_->setVisible(hasSchema);
         schemaLabel_->setVisible(hasSchema);
+        if (auto* label=qobject_cast<QLabel*>(schemaLabel_))
+            label->setText(drivers_.value(profileId)==K::Inceptor ? QString("数据库") : QString("Schema"));
         database_->setEnabled(!active && hasDatabase);
         schema_->setEnabled(!active && hasSchema);
         const auto term = term_->text();
@@ -1271,7 +1287,8 @@ private:
         if (!regexError.isEmpty()) hint = "正则表达式无效";
         else if (slowSearch) hint = "搜索可能较慢，可缩小搜索范围。";
         else if (hasDatabase && database_->currentText().trimmed().isEmpty())
-            hint = "将搜索连接下的数据库，可选择单个数据库缩小范围。";
+            hint = databricks ? "将搜索连接下的 Catalog，可选择单个 Catalog 缩小范围。" :
+                "将搜索连接下的数据库，可选择单个数据库缩小范围。";
         else if (hasSchema && schema_->currentText().trimmed().isEmpty())
             hint = "将搜索所有 Schema，可选择单个 Schema 缩小范围。";
         if (criteriaHint_->text() != hint) criteriaHint_->setText(hint);
@@ -1428,9 +1445,11 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
         navidog::QueryExecutionOptions options;
         options.sessionId = session;
         options.trackSessionDatabase = !target->http.enabled &&
-            (isMySqlFamily(target->driver) || target->driver == K::SQLServer);
+            (isMySqlFamily(target->driver) || target->driver == K::SQLServer || (target->driver==K::Snowflake || target->driver==K::DatabricksSql));
         if (node.kind == "schema" && !target->http.enabled &&
-            (target->driver == K::PostgreSQL || usesSchemaAtConnection(target->driver)))
+            (target->driver == K::PostgreSQL || target->driver==K::Snowflake || target->driver==K::DatabricksSql ||
+             target->driver==K::SparkSql || (target->driver==K::Kyuubi && !target->sparkJdbcSchema.isNull()) ||
+             usesSchemaAtConnection(target->driver)))
             options.schema = node.schema;
         navidog::QueryLimits limit;
         limit.maxRows = guard->resultRowLimit();
@@ -1500,6 +1519,10 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
         const auto target = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == profile; });
         if (target == profiles_.cend()) return;
         const auto& relation = hit.node;
+        if (relation.kind=="redisKey") {
+            openRedisKey(profile,relation);
+            return;
+        }
         const bool relationType = relation.kind == "table" || relation.kind == "view" || relation.kind == "materializedView" ||
                                   relation.kind == "mongoCollection" || relation.kind == "redisKey";
         if ((!hit.definition.isEmpty() || !relationType || !hit.excerpt.isEmpty()) && hit.previewSql.isEmpty()) {
@@ -1535,7 +1558,6 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
                      navidog::WorkspaceTabKind::Query, relation.schema);
         } else {
             newQuery(hit.previewSql, profile, relation.database, navidog::WorkspaceTabKind::Query, relation.schema);
-            if (relation.kind == "redisKey") currentPane()->setProperty("redisPreviewKey",relation.key);
             runCurrent();
         }
     };
@@ -1570,16 +1592,19 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
                                           [&](const auto& p) { return p.id == id; });
         if (profile == profiles_.cend()) return;
         auto target = hit.node;
-        const bool overloaded = usesNativePostgres(profile->driver) && isRoutineObject(target.kind);
-        const auto matches = [target, overloaded, file = isFileDatabase(profile->driver),
+        const bool nativeKey=profile->driver==K::Snowflake || profile->driver==K::DatabricksSql;
+        const bool overloaded = (usesNativePostgres(profile->driver) || hasGaussDatabaseNode(profile->driver) || usesPostgresDatabaseCatalogJdbc(profile->driver) || nativeKey) &&
+            isRoutineObject(target.kind);
+        const auto matches = [target, overloaded,nativeKey, file = isFileDatabase(profile->driver),
                               fingerprint = hit.objectFingerprint](const CatalogNode& candidate) {
             if (candidate.kind != target.kind || candidate.name != target.name ||
                 (!file && candidate.database != target.database) ||
                 (!file && candidate.schema != target.schema))
                 return false;
-            if (overloaded)
+            if (overloaded && !nativeKey)
                 return !candidate.key.isEmpty() &&
                     metadataObjectFingerprint(candidate.kind, candidate.schema, candidate.key) == fingerprint;
+            if (overloaded && target.key.isEmpty()) return false;
             if (!target.key.isEmpty())
                 return candidate.key == target.key;
             if (!target.detail.isEmpty() && (target.kind == "index" || target.kind == "trigger"))
@@ -1596,7 +1621,8 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             auto scoped = databaseToolProfile(id, target);
             if (!scoped || !pane) return;
             scoped->advanced.initialSql.clear();
-            scoped->readOnly = true;
+            if (!hasGaussDatabaseNode(scoped->driver) && !usesPostgresDatabaseCatalogJdbc(scoped->driver) &&
+                scoped->driver!=K::Snowflake && scoped->driver!=K::DatabricksSql) scoped->readOnly = true;
             auto folder = target;
             folder.kind = target.kind == "procedure" ? "procedures" : "functions";
             folder.name.clear();
@@ -1616,7 +1642,7 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             });
             return;
         }
-        if (target.kind == "index" && !target.detail.isEmpty() && !isMongoFamily(profile->driver))
+        if (target.kind == "index" && !target.detail.isEmpty() && !isMongoFamily(profile->driver) && !isCqlFamily(profile->driver))
             target.object = target.detail;
         if (target.kind == "trigger" && target.key.isEmpty())
             target.key = target.detail;
@@ -1651,18 +1677,20 @@ void MainWindow::editDatabaseProperties(const QString& id, const navidog::Catalo
         return;
     }
     if (!navidog::supportsDatabaseEdit(driver)) return;
+    if (driver==K::DatabricksSql && node.kind!="schema") return;
     using namespace navidog::ui;
     namespace appearance = databaseActionForm;
     auto *dialog = new Dialog(this);
     const auto name = siteName(*profile, node);
     dialog->setObjectName("databasePropertiesEditor");
     dialog->setProperty("databaseAction", true);
-    dialog->setWindowTitle("编辑数据库 · " + name);
+    const QString title=driver==K::DatabricksSql ? "编辑 Schema" : "编辑数据库";
+    dialog->setWindowTitle(title+" · "+name);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setMinimumSize(545, 420);
     dialog->resize(690, 510);
-    auto* layout = appearance::layout(*dialog, "编辑数据库", name);
-    auto* form = connectionForm::section(layout, "数据库设置", "sliders-horizontal");
+    auto* layout = appearance::layout(*dialog,title,name);
+    auto* form = connectionForm::section(layout,driver==K::DatabricksSql ? "Schema 设置" : "数据库设置","sliders-horizontal");
     const auto selector = [dialog](const char* name, const QString& label) {
         auto* select = new Select(dialog);
         select->setObjectName(name);
@@ -1684,12 +1712,12 @@ void MainWindow::editDatabaseProperties(const QString& id, const navidog::Catalo
         primary->hide();
         secondary->hide();
     } else {
-        if (navidog::isMySqlFamily(driver)) form->addRow("默认字符集", secondary);
+        if (navidog::isMySqlFamily(driver) || driver==K::GBase8a) form->addRow("默认字符集", secondary);
         else secondary->hide();
         form->addRow(primaryLabel, primary);
         version->hide();
     }
-    if (navidog::isMySqlFamily(driver))
+    if (navidog::isMySqlFamily(driver) || driver==K::GBase8a)
         form->addRow(appearance::message("修改数据库默认设置，现有表保留各自的字符集和排序规则。"));
     auto* preview = appearance::sqlPreview(layout, driver, "databasePropertiesSql");
     preview->setPlaceholderText("修改属性后显示将执行的 SQL。");

@@ -13,24 +13,32 @@ using P = PrincipalKind;
 AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     using K = DatabaseKind;
     switch (kind) {
-    case K::PostgreSQL: case K::PolarDbPostgres: case K::IvorySql: case K::YugabyteDb: case K::TimescaleDb:
-    case K::Kingbase: case K::UxDb: case K::OpenGauss: case K::GaussDb:
+    case K::PostgreSQL: case K::CustomPostgres: case K::PolarDbPostgres: case K::IvorySql: case K::YugabyteDb: case K::TimescaleDb:
+    case K::HighGo: case K::Vastbase: case K::GBase8c: case K::Doltgres: case K::OpenTenBase: case K::Cloudberry: case K::Kingbase: case K::UxDb: case K::OpenGauss: case K::GaussDb: case K::MogDb:
         return E::Postgres;
     case K::CockroachDb: return E::Cockroach;
     case K::SQLServer: return realm==AccountRealm::Instance ? E::SqlServerInstance : E::SqlServer;
     case K::Oracle: case K::OceanBaseOracle: case K::Dameng: case K::YashanDb: return E::Oracle;
     case K::MySQL: case K::CustomMySql: case K::MariaDB: case K::OceanBase: case K::TiDB:
     case K::PolarDbMySql: case K::PolarDbX: case K::PolarDbXStandard: case K::GreatSql: case K::Dolt: case K::TdSql: case K::GoldenDb: return E::MySql;
-    case K::Doris: return E::Doris;
+    case K::Doris: case K::SelectDb: return E::Doris;
     case K::StarRocks: return E::StarRocks;
     case K::ClickHouse: return E::ClickHouse;
     case K::H2: return E::H2;
     case K::Db2: return E::Db2;
     case K::Firebird: return E::Firebird;
-    case K::MongoDb: return E::Mongo;
+    case K::MongoDb: case K::DocumentDb: return E::Mongo;
     case K::Redis: case K::Valkey: return E::Redis;
     case K::Cassandra: case K::ScyllaDb: return E::Cassandra;
-    case K::Nats: case K::DocumentDb: case K::Ssh: return E::None;
+    case K::Snowflake: return E::Snowflake;
+    case K::DatabricksSql: return E::Databricks;
+    case K::Hive: case K::Inceptor: case K::ArgoDb: return E::Hive;
+    case K::Impala: return E::Impala;
+    case K::ManticoreSearch: return E::Manticore;
+    case K::Spanner: return E::Spanner;
+    case K::SapHana: return E::Hana;
+    case K::Databend: return E::Databend;
+    case K::Nats: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
     default: return E::None;
     }
@@ -54,6 +62,21 @@ QString accountEngineDescription(E engine) {
         return "Db2 用户由操作系统或目录服务管理。这里管理数据库角色及其授权。";
     case E::Cassandra:
         return "CQL 使用角色管理登录和继承权限。表单支持配置登录、密码、所属角色及键空间和表权限。";
+    case E::Impala:
+        return "通过 Ranger 管理 Impala 角色、用户和角色的授权，以及外部组的角色成员资格。";
+    case E::Databend: return "管理当前 Databend 租户的 SQL 用户、角色及对象授权。";
+    case E::Hana:
+        return "管理 SAP HANA 用户、数据库角色及对象授权。";
+    case E::Spanner:
+        return "管理当前 Spanner 数据库内的角色、成员关系及对象权限。云账号由 IAM 管理。";
+    case E::Manticore:
+        return "在启用认证的 Manticore 服务上管理用户及服务器和搜索表权限。";
+    case E::Hive:
+        return "管理 Hive 角色、成员及表授权。用户身份由 HiveServer2 的认证系统管理。";
+    case E::Databricks:
+        return "管理 Unity Catalog 授权和工作区本地组。账号身份由 Databricks 账号或身份提供方管理。";
+    case E::Snowflake:
+        return "用户和账号角色在实例级管理。数据库、Schema 和表权限授予账号角色。";
     case E::Mongo:
         return "当前数据库定义用户和角色。用户通过所属角色获得权限，自定义角色可直接授权。";
     case E::Redis:
@@ -74,11 +97,11 @@ QString principalLabel(const ServerPrincipal &principal) {
 
 QString accountScopeLabel(E engine, S scope) {
     switch (scope) {
-    case S::Membership: return "所属角色";
+    case S::Membership: return engine==E::Impala ? "外部组成员资格" : "所属角色";
     case S::Server: return engine == E::Cassandra ? "全部键空间" : engine == E::Oracle ? "系统权限" : engine == E::SqlServerInstance ? "实例权限" : "全局";
-    case S::Database: return "数据库";
+    case S::Database: return engine==E::Databricks ? "Catalog" : "数据库";
     case S::Schema: return engine == E::Cassandra ? "键空间" : engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
-    case S::Relation: return engine == E::Mongo ? "集合" : "表 / 视图";
+    case S::Relation: return engine == E::Mongo ? "集合" : engine==E::Spanner ? "表" : "表 / 视图";
     case S::Sequence: return "序列";
     case S::Routine: return engine == E::Firebird ? "存储过程" : "例程";
     case S::RedisCommand: return "命令 / 命令类别";
@@ -98,6 +121,18 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
+    if (engine==E::Hana || engine==E::Databend)
+        return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
+            (principal.kind==P::User && (action==A::Password || action==A::Enable || action==A::Disable)));
+    if (engine==E::Spanner)
+        return !principal.fixed && principal.kind==P::Role &&
+            (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke);
+    if (engine==E::Manticore)
+        return !principal.fixed && principal.kind==P::User && (action==A::Create || action==A::Drop ||
+            action==A::Password || action==A::Grant || action==A::Revoke || action==A::Deny);
+    if (engine==E::Databricks || engine==E::Hive || engine==E::Impala)
+        return !principal.fixed && (action==A::Grant || action==A::Revoke ||
+            (principal.kind==P::Role && (action==A::Create || action==A::Drop)));
     if (action == A::Grant || action == A::Revoke || action == A::Deny)
         return !principal.fixed && (action != A::Deny || engine == E::SqlServer || engine == E::SqlServerInstance);
     if (principal.fixed)
@@ -108,14 +143,14 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
     case A::Drop: return !(user && engine == E::Db2);
     case A::Rename:
         return engine == E::Postgres || engine == E::SqlServer || engine == E::SqlServerInstance ||
-               engine == E::ClickHouse || (user && (engine == E::H2 || engine == E::MySql));
+               engine == E::ClickHouse || engine==E::Snowflake || (user && (engine == E::H2 || engine == E::MySql));
     case A::Password:
         return (user || engine == E::Cassandra) && engine != E::Db2 &&
                (engine != E::SqlServer || principal.status == "DATABASE") &&
                (engine != E::SqlServerInstance || principal.status.startsWith("SQL_LOGIN"));
     case A::Enable: case A::Disable:
         return (engine == E::Postgres || engine == E::Cockroach || engine == E::Cassandra) ||
-               (user && (engine == E::Oracle || engine == E::Redis || engine == E::SqlServerInstance ||
+               (user && (engine == E::Oracle || engine == E::Redis || engine == E::SqlServerInstance || engine==E::Snowflake ||
                          (engine == E::Firebird && principal.host.compare("Legacy_UserManager", Qt::CaseInsensitive) != 0)));
     default: return false;
     }
@@ -142,6 +177,18 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::Mongo:
         return kind == P::Role ? QVector<S>{S::Membership, S::Database, S::Relation}
                                : QVector<S>{S::Membership};
+    case E::Databricks: return {S::Membership,S::Database,S::Schema,S::Relation};
+    case E::Hive: return {S::Membership,S::Relation};
+    case E::Databend: return kind==P::Role ? QVector<S>{S::Membership,S::Server,S::Schema,S::Relation} : QVector<S>{S::Membership};
+    case E::Hana: return {S::Membership,S::Server,S::Schema,S::Relation,S::Sequence,S::Routine};
+    case E::Spanner: return kind==P::Role ? QVector<S>{S::Membership,S::Schema,S::Relation,S::Sequence} : QVector<S>{};
+    case E::Manticore: return kind==P::User ? QVector<S>{S::Server,S::Relation} : QVector<S>{};
+    case E::Impala:
+        return kind==P::Role ? QVector<S>{S::Membership,S::Server,S::Database,S::Relation} :
+            QVector<S>{S::Server,S::Database,S::Relation};
+    case E::Snowflake:
+        return kind==P::Role ? QVector<S>{S::Membership,S::Database,S::Schema,S::Relation,S::Sequence}
+                             : QVector<S>{S::Membership};
     case E::Redis: return {S::RedisCommand, S::RedisKeys, S::RedisChannels};
     default: return {};
     }
@@ -150,6 +197,39 @@ QVector<S> accountScopes(E engine, P kind) {
 QStringList accountPrivileges(E engine, S scope) {
     if (scope == S::Membership)
         return {};
+    if (engine==E::Hive) return {"SELECT","INSERT","UPDATE","DELETE","ALL"};
+    if (engine==E::Databend) {
+        if (scope==S::Server) return {"CREATE USER","CREATE ROLE","CREATE DATABASE","SELECT"};
+        if (scope==S::Schema) return {"SELECT","INSERT","CREATE","ALTER","DROP"};
+        return {"SELECT","INSERT"};
+    }
+    if (engine==E::Hana) {
+        if (scope==S::Server) return {"CATALOG READ","CREATE SCHEMA","USER ADMIN","ROLE ADMIN"};
+        if (scope==S::Schema) return {"SELECT","INSERT","UPDATE","DELETE","CREATE ANY","ALTER","DROP","EXECUTE"};
+        if (scope==S::Routine) return {"EXECUTE"};
+        if (scope==S::Sequence) return {"SELECT","ALTER","DROP"};
+        return {"SELECT","INSERT","UPDATE","DELETE","REFERENCES","ALTER","DROP"};
+    }
+    if (engine==E::Spanner) {
+        if (scope==S::Schema) return {"USAGE"};
+        if (scope==S::Sequence) return {"SELECT","UPDATE"};
+        return {"SELECT","INSERT","UPDATE","DELETE"};
+    }
+    if (engine==E::Manticore) return scope==S::Server ? QStringList{"read","write","schema","admin","backup","replication"} :
+        scope==S::Relation ? QStringList{"read","write","schema"} : QStringList{};
+    if (engine==E::Impala) return scope==S::Relation ? QStringList{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"} :
+        QStringList{"SELECT","INSERT","REFRESH","CREATE","ALTER","DROP","ALL"};
+    if (engine==E::Databricks) {
+        if (scope==S::Database) return {"USE CATALOG","CREATE SCHEMA","BROWSE","MANAGE"};
+        if (scope==S::Schema) return {"USE SCHEMA","CREATE TABLE","CREATE FUNCTION","MANAGE"};
+        return {"SELECT","MODIFY","REFERENCES","MANAGE"};
+    }
+    if (engine==E::Snowflake) {
+        if (scope==S::Database) return {"USAGE","CREATE SCHEMA","MONITOR"};
+        if (scope==S::Schema) return {"USAGE","CREATE TABLE","CREATE VIEW","CREATE SEQUENCE","MONITOR"};
+        if (scope==S::Sequence) return {"USAGE"};
+        return {"SELECT","INSERT","UPDATE","DELETE","TRUNCATE","REFERENCES"};
+    }
     if (engine == E::Mongo)
         return {"find", "insert", "update", "remove", "createIndex", "dropIndex",
                 "listIndexes", "listCollections"};
@@ -211,6 +291,10 @@ QStringList accountPrivileges(E engine, S scope) {
 }
 
 bool accountDelegationAvailable(E engine, S scope) {
+    if (engine==E::Manticore || engine==E::Spanner || engine==E::Databend) return false;
+    if (engine==E::Databricks) return false;
+    if (engine==E::Impala) return scope!=S::Membership;
+    if (engine==E::Snowflake) return scope!=S::Membership;
     if (engine == E::Mongo || engine == E::Redis || engine == E::H2 ||
         engine == E::Doris || engine == E::Db2 || engine == E::Cassandra)
         return false;
@@ -218,7 +302,8 @@ bool accountDelegationAvailable(E engine, S scope) {
 }
 
 bool accountScopeUsesSchema(E engine, S scope) {
-    return scope == S::Schema || (accountScopeUsesObject(scope) && engine != E::Mongo && engine != E::Firebird);
+    return scope == S::Schema || (engine==E::Impala && scope==S::Database) ||
+        (accountScopeUsesObject(scope) && engine!=E::Mongo && engine!=E::Firebird && engine!=E::Manticore);
 }
 
 bool accountScopeUsesObject(S scope) {

@@ -1,11 +1,16 @@
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <limits>
 #include "navidog/result_filter.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/sql/optimizer/interpreter.hpp"
+#include <QElapsedTimer>
 #include <QHash>
 #include <QSet>
 #include <algorithm>
 #include <stdexcept>
+#include <sqlite3.h>
 
 namespace navidog {
 namespace {
@@ -18,21 +23,137 @@ constexpr auto cacheSchema = "result";
 
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 
+QString sqliteAffinity(const QString& declaration) {
+    const auto type = declaration.toUpper();
+    if (type.contains("INT")) return "INTEGER";
+    if (type.contains("CHAR") || type.contains("CLOB") || type.contains("TEXT")) return "TEXT";
+    if (type.isEmpty() || type.contains("BLOB") || type == "ANY") return "BLOB";
+    if (type.contains("REAL") || type.contains("FLOA") || type.contains("DOUB")) return "REAL";
+    return "NUMERIC";
+}
+
+QVector<int> filterSQLiteRows(const QueryResult& result, const QString& condition, const Cancellation& cancel) {
+    if (result.columns.size() > 512) fail("离线 WHERE 最多支持 512 个结果列。");
+    if (cancel->load()) fail("筛选已停止。");
+    auto rowId = QString("__navidog_cached_row");
+    while (result.columns.contains(rowId, Qt::CaseInsensitive)) rowId += '_';
+    const auto quote = [](const QString& name) { return quoteIdentifier(name, DatabaseKind::SQLite); };
+    QStringList fields{quote(rowId) + " INTEGER PRIMARY KEY"};
+    QStringList bindings{"?"};
+    QSet<QByteArray> used;
+    for (qsizetype column = 0; column < result.columns.size(); ++column) {
+        auto name = result.columns[column];
+        if (name.isEmpty() || name.contains(QChar(0)) || name.toUtf8().size() > 4096)
+            fail("请为结果中的空列名或无效列名设置别名。");
+        const auto folded = name.toUtf8().toLower();
+        if (used.contains(folded)) fail("结果中有重复列名，请先设置不同的别名。");
+        used.insert(folded);
+        fields << quote(name) + ' ' + sqliteAffinity(result.columnTypes.value(column));
+        bindings << "?";
+    }
+
+    // Filter the already bounded result in a private, temporary memory database.
+    sqlite3* raw = nullptr;
+    const auto opened = sqlite3_open_v2(":memory:", &raw,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_NOMUTEX, nullptr);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    if (opened != SQLITE_OK) fail("无法初始化 SQLite 离线筛选。");
+    const auto check = [&](int rc, int expected = SQLITE_OK) {
+        if (cancel->load()) fail("筛选已停止。");
+        if (rc == SQLITE_INTERRUPT) fail("筛选超过离线时间上限，请缩小结果范围。");
+        if (rc != expected) fail(QString::fromUtf8(sqlite3_errmsg(db.get())));
+    };
+    struct Budget {
+        const Cancellation& cancel;
+        QElapsedTimer elapsed;
+    } budget{cancel, {}};
+    budget.elapsed.start();
+    sqlite3_progress_handler(db.get(), 700, [](void* opaque) {
+        const auto& current = *static_cast<Budget*>(opaque);
+        return int(current.cancel->load() || current.elapsed.elapsed() > 1500);
+    }, &budget);
+    sqlite3_limit(db.get(), SQLITE_LIMIT_LENGTH, 8 * 1024 * 1024);
+    check(sqlite3_exec(db.get(), "PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;", nullptr, nullptr, nullptr));
+    const auto create = ("CREATE TABLE " + QString(relation) + " (" + fields.join(", ") + ") WITHOUT ROWID").toUtf8();
+    check(sqlite3_exec(db.get(), create.constData(), nullptr, nullptr, nullptr));
+    const auto prepare = [&](const QByteArray& sql) {
+        sqlite3_stmt* parsed = nullptr;
+        const char* tail = nullptr;
+        const auto rc = sqlite3_prepare_v2(db.get(), sql.constData(), int(sql.size()), &parsed, &tail);
+        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement(parsed, sqlite3_finalize);
+        check(rc);
+        if (!statement || !tail || tail != sql.constData() + sql.size()) fail("离线筛选需要一条完整的语句。");
+        return statement;
+    };
+    {
+        const auto load = prepare(("INSERT INTO " + QString(relation) + " VALUES (" + bindings.join(", ") + ")").toUtf8());
+        for (qsizetype index = 0; index < result.rows.size(); ++index) {
+            if (budget.elapsed.elapsed() > 1500) fail("筛选超过离线时间上限，请缩小结果范围。");
+            const auto& values = result.rows[index];
+            if (values.size() != result.columns.size()) fail("缓存行的字段不完整。");
+            check(sqlite3_bind_int64(load.get(), 1, index));
+            for (int column = 0; column < values.size(); ++column) {
+                const auto& value = values[column];
+                const int slot = column + 2;
+                const int type = value.userType();
+                int rc;
+                if (!value.isValid() || (type != QMetaType::QByteArray && value.isNull()))
+                    rc = sqlite3_bind_null(load.get(), slot);
+                else if (type == QMetaType::QByteArray) {
+                    const auto bytes = value.toByteArray();
+                    rc = bytes.isEmpty() ? sqlite3_bind_zeroblob(load.get(), slot, 0) :
+                        sqlite3_bind_blob64(load.get(), slot, bytes.constData(), bytes.size(), SQLITE_TRANSIENT);
+                } else if (type == QMetaType::Double || type == QMetaType::Float)
+                    rc = sqlite3_bind_double(load.get(), slot, value.toDouble());
+                else if (type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Bool)
+                    rc = sqlite3_bind_int64(load.get(), slot, value.toLongLong());
+                else {
+                    const auto bytes = value.toString().toUtf8();
+                    rc = sqlite3_bind_text64(load.get(), slot, bytes.constData(), bytes.size(), SQLITE_TRANSIENT, SQLITE_UTF8);
+                }
+                check(rc);
+            }
+            check(sqlite3_step(load.get()), SQLITE_DONE);
+            check(sqlite3_reset(load.get()));
+        }
+    }
+    check(sqlite3_set_authorizer(db.get(), [](void*, int action, const char* first,
+                                              const char* second, const char*, const char*) {
+        if (action == SQLITE_SELECT) return SQLITE_OK;
+        if (action == SQLITE_READ && first && QByteArray(first) == relation) return SQLITE_OK;
+        if (action == SQLITE_FUNCTION) {
+            static const QSet<QByteArray> functions{"abs","coalesce","glob","hex","ifnull","instr","length","like",
+                "lower","ltrim","nullif","replace","round","rtrim","substr","substring","trim","typeof","unicode","upper"};
+            if (second && functions.contains(QByteArray(second).toLower())) return SQLITE_OK;
+        }
+        return SQLITE_DENY;
+    }, nullptr));
+    const auto id = quote(rowId);
+    const auto statement = prepare(("SELECT " + id + " FROM " + relation + " WHERE (" + condition + ") ORDER BY " + id).toUtf8());
+    QVector<int> matched;
+    int rc;
+    while ((rc = sqlite3_step(statement.get())) == SQLITE_ROW)
+        matched << sqlite3_column_int(statement.get(), 0);
+    check(rc, SQLITE_DONE);
+    return matched;
+}
+
 enum class CachedType { RowId, Number, Text, LobText, Boolean, Opaque };
 
-CachedType cachedType(const QString& spelling, bool mysql, bool sqlServer, bool postgres) {
+CachedType cachedType(const QString& spelling, bool mysql, bool sqlServer, bool postgres, bool cql) {
     const auto type = spelling.trimmed().toUpper();
     auto base = type.section('(', 0, 0).trimmed();
     if (mysql && base.endsWith(" UNSIGNED")) base.chop(9);
     static const QSet<QString> numericTypes{"NUMBER", "NUMERIC", "DECIMAL", "DEC", "TINYINT",
         "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT",
-        "BINARY_FLOAT", "BINARY_DOUBLE"};
-    if (numericTypes.contains(base) || (mysql && base == "YEAR") ||
+        "BINARY_FLOAT", "BINARY_DOUBLE", "DECFLOAT"};
+    if (numericTypes.contains(base) || (cql && (base=="COUNTER" || base=="VARINT")) || (mysql && base == "YEAR") ||
         (sqlServer && (base == "MONEY" || base == "SMALLMONEY")))
         return CachedType::Number;
     if (type == "BOOLEAN" || (!mysql && !postgres && base == "BIT")) return CachedType::Boolean;
-    if (type == "CLOB" || type == "NCLOB" || type == "TEXT") return CachedType::LobText;
+    if (type == "CLOB" || type == "NCLOB" || type == "TEXT" || type == "DBCLOB") return CachedType::LobText;
     if (type == "BLOB" || type == "IMAGE" || base == "BINARY" || base == "VARBINARY" ||
+        (cql && QStringList{"LIST","SET","MAP","TUPLE","UDT","CUSTOM","DURATION","VECTOR"}.contains(base.section('<',0,0))) ||
         type.startsWith("RAW") || type == "LONG RAW" || type == "BFILE" ||
         type.startsWith("ORACLE TYPE") || type == "VECTOR" || type == "REF CURSOR" ||
         (sqlServer && QSet<QString>{"GEOMETRY","GEOGRAPHY","HIERARCHYID","ROWVERSION","TIMESTAMP","SQL_VARIANT"}.contains(base)) ||
@@ -112,23 +233,33 @@ public:
 };
 
 QString localPredicate(const QString& expression, const QHash<QString,QString>& names,
-                       bool mysql, bool sqlServer) {
+                       bool mysql, bool sqlServer, bool spark, bool emptyStringIsNull,bool bigquery) {
     static const QSet<QString> operators{"AND", "OR", "NOT", "IS", "NULL", "IN", "BETWEEN", "LIKE", "ESCAPE", "TRUE", "FALSE",
         "CASE", "WHEN", "THEN", "ELSE", "END", "CAST", "AS", "DISTINCT", "FROM"};
     auto bytes = expression.toUtf8();
-    const auto lexed = sql::lex(bytes.toStdString(), mysql ? sql::Dialect::MySQL : sqlServer ? sql::Dialect::SQLServer : sql::Dialect::Oracle);
+    const auto lexed = sql::lex(bytes.toStdString(), mysql ? sql::Dialect::MySQL : sqlServer ? sql::Dialect::SQLServer :
+        bigquery ? sql::Dialect::GoogleSql : spark ? sql::Dialect::SparkSql : sql::Dialect::Oracle);
     const auto original = bytes;
     for (auto token = lexed.tokens.crbegin(); token != lexed.tokens.crend(); ++token) {
         const auto part = original.mid(token->begin, token->end - token->begin);
         if (mysql && token->kind == sql::TokenKind::Symbol &&
             (part == "||" || part == "&&" || part == "|"))
             fail("离线 WHERE 请使用 AND 或 OR");
-        if (!mysql && !sqlServer && token->kind == sql::TokenKind::String && part == "''") {
+        if ((spark || bigquery) && token->kind==sql::TokenKind::String) {
+            if (part.startsWith("$$") || part.contains(char(92)) || (bigquery && part.left(3)==QByteArray(3,part.front())))
+                fail("缓存 WHERE 支持普通字符串。请在查询中使用带转义或美元引号的字符串。");
+            if (part.startsWith(char(34))) {
+                auto text=part.mid(1,part.size()-2);
+                text.replace(QByteArray(2,char(34)),QByteArray(1,char(34)));
+                text.replace("'","''");
+                bytes.replace(token->begin,token->end-token->begin,"'"+text+"'");
+            }
+        } else if (emptyStringIsNull && token->kind == sql::TokenKind::String && part == "''") {
             bytes.replace(token->begin, token->end - token->begin, "NULL");
         } else if (mysql && part.startsWith('"')) {
             fail("离线 WHERE 中请用反引号引用列名，用单引号引用字符串");
         } else if (token->kind == sql::TokenKind::Identifier &&
-                   ((mysql && part.startsWith('`')) || (sqlServer && (part.startsWith('[') || part.startsWith('"'))))) {
+                   (((mysql || spark || bigquery) && part.startsWith('`')) || (sqlServer && (part.startsWith('[') || part.startsWith('"'))))) {
             auto name = QString::fromUtf8(part.mid(1, part.size() - 2));
             if (part.startsWith('`')) name.replace("``", "`");
             else if (part.startsWith('[')) name.replace("]]", "]");
@@ -153,8 +284,88 @@ QString localPredicate(const QString& expression, const QHash<QString,QString>& 
 }
 }
 
+QVector<int> filterCachedDocuments(const QueryResult& result, const QString& filter,
+                                  const Cancellation& cancel, int column) {
+    if (column<0 || column>=result.columns.size() || result.cellTruncated || result.rows.size()>50000)
+        fail("请读取完整的文档结果后筛选。");
+    if (filter.toUtf8().size()>8192) fail("文档筛选条件超过 8 KiB。");
+    QJsonParseError error;
+    const auto query=QJsonDocument::fromJson(filter.toUtf8(),&error);
+    if (error.error!=QJsonParseError::NoError || !query.isObject())
+        fail("请输入 JSON 对象作为文档筛选条件。");
+    const auto criteria=query.object();
+    if (criteria.size()>24) fail("文档筛选最多支持 24 个路径。");
+    struct Condition {
+        QStringList path;
+        QString operation;
+        QJsonValue value;
+    };
+    QVector<Condition> conditions;
+    static const QStringList operators{"$eq","$ne","$exists","$gt","$gte","$lt","$lte"};
+    for (auto it=criteria.begin();it!=criteria.end();++it) {
+        const auto path=it.key().split('.');
+        if (path.size()>20 || std::any_of(path.cbegin(),path.cend(),[](const QString& field) {
+                return field.isEmpty() || field.startsWith('$') || field.contains(QChar::Null);
+            })) fail("请输入点分隔的文档字段路径。");
+        const auto ops=it.value().toObject();
+        const auto keys=ops.keys();
+        const bool usesOperator=std::any_of(keys.cbegin(),keys.cend(),[&](const QString& key) {
+            return operators.contains(key);
+        });
+        if (!usesOperator) {
+            static const QStringList extendedJson{"$oid","$date","$numberInt","$numberLong","$numberDouble",
+                "$numberDecimal","$binary","$timestamp","$regularExpression","$minKey","$maxKey"};
+            if (std::any_of(keys.cbegin(),keys.cend(),[&](const QString& key) {
+                    return key.startsWith('$') && !extendedJson.contains(key);
+                })) fail("文档筛选支持 eq、ne、exists 和数值或文本比较。");
+            conditions<<Condition{path,"$eq",it.value()};
+            continue;
+        }
+        for (auto entry=ops.begin();entry!=ops.end();++entry) {
+            if (!operators.contains(entry.key()) || (entry.key()=="$exists" && !entry.value().isBool()))
+                fail("文档筛选支持 eq、ne、exists 和数值或文本比较。");
+            conditions<<Condition{path,entry.key(),entry.value()};
+        }
+    }
+    const auto matches=[](const Condition& condition,const QJsonObject& document) {
+        QJsonValue value(document);
+        for (const auto& field:condition.path) value=value.toObject().value(field);
+        const auto& expected=condition.value;
+        const auto& operation=condition.operation;
+        if (operation=="$exists") return (!value.isUndefined())==expected.toBool();
+        const bool equal=value==expected || (value.isUndefined() && expected.isNull());
+        if (operation=="$eq") return equal;
+        if (operation=="$ne") return !equal;
+        int comparison=0;
+        if (value.isString() && expected.isString())
+            comparison=value.toString().compare(expected.toString());
+        else if (value.isDouble() && expected.isDouble()) {
+            const auto fallback=std::numeric_limits<qint64>::min();
+            const auto actualInteger=value.toInteger(fallback), expectedInteger=expected.toInteger(fallback);
+            if (actualInteger!=fallback && expectedInteger!=fallback)
+                comparison=int(actualInteger>expectedInteger)-int(actualInteger<expectedInteger);
+            else comparison=int(value.toDouble()>expected.toDouble())-int(value.toDouble()<expected.toDouble());
+        } else return false;
+        if (operation=="$gt") return comparison>0;
+        if (operation=="$gte") return comparison>=0;
+        if (operation=="$lt") return comparison<0;
+        return comparison<=0;
+    };
+    QVector<int> rows;
+    for (int i=0;i<result.rows.size() && !cancel->load();++i) {
+        const auto document=QJsonDocument::fromJson(result.rows[i].value(column).toString().toUtf8(),&error);
+        if (error.error!=QJsonParseError::NoError || !document.isObject())
+            fail("缓存结果含不完整的 Extended JSON 文档。");
+        const auto object=document.object();
+        if (std::all_of(conditions.cbegin(),conditions.cend(),[&](const auto& condition) {
+                return matches(condition,object);
+            })) rows<<i;
+    }
+    return rows;
+}
+
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -162,9 +373,16 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     if (!supportsCachedSqlWhere(driver) || result.columns.isEmpty()) fail("此结果无法使用离线 WHERE 筛选");
     if (result.cellTruncated) fail("结果中有截断的单元格，请重新读取完整字段后筛选");
     if (result.rows.size() > 50000) fail("离线 WHERE 最多筛选 50,000 个缓存行");
-    const bool mysql = isMySqlFamily(driver);
+    if (driver == DatabaseKind::SQLite || usesRemoteSqliteDialect(driver))
+        return filterSQLiteRows(result, dataWhereExpression(driver, where), cancel);
+    const bool mysql = isMySqlFamily(driver) || driver==DatabaseKind::ManticoreSearch;
     const bool sqlServer = driver == DatabaseKind::SQLServer;
+    const bool spark=driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
     const bool postgres = usesPostgresResultValues(driver);
+    const bool cql = isCqlFamily(driver);
+    const bool bigquery=driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner;
+    const bool graph=isGraphDatabase(driver);
+    const bool emptyStringIsNull = !mysql && !sqlServer && !postgres && !cql && !bigquery && !graph && driver!=DatabaseKind::SapHana;
     const auto expression = dataWhereExpression(driver, where);
     const auto dialectType = [](Compiler::Dialect dialect, const char* type) {
         const auto parsed = Compiler::catalogTypeFromText(dialect, type);
@@ -186,7 +404,14 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     QSet<QString> aliases;
     QHash<QString,QString> identifiers;
     for (int i = 0; i < result.columns.size(); ++i) {
-        const auto type = cachedType(result.columnTypes.value(i), mysql, sqlServer, postgres);
+        auto declared=result.columnTypes.value(i);
+        if (bigquery) {
+            const auto base=declared.section('(',0,0).toUpper();
+            if (base=="INT64" || base=="FLOAT64" || base=="FLOAT32" || base=="BIGNUMERIC") declared="NUMERIC";
+            else if (base=="BOOL") declared="BOOLEAN";
+            else if (base=="BYTES" || base.startsWith("ARRAY<") || base.startsWith("STRUCT<")) declared="BLOB";
+        }
+        const auto type = cachedType(declared, mysql, sqlServer, postgres, cql);
         auto name = result.columns.at(i);
         if (aliases.contains(name) || name.isEmpty()) {
             name = "COLUMN_" + QString::number(i + 1);
@@ -194,8 +419,8 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
         }
         aliases.insert(name);
         const auto folded = name.toUpper();
-        if ((mysql || sqlServer) && identifiers.contains(folded)) identifiers[folded].clear();
-        else if (mysql || sqlServer || name == folded) identifiers.insert(folded, name);
+        if ((mysql || sqlServer || spark || bigquery || graph) && identifiers.contains(folded)) identifiers[folded].clear();
+        else if (mysql || sqlServer || spark || bigquery || graph || (cql ? name == name.toLower() : name == folded)) identifiers.insert(folded, name);
         types << type;
         const auto valueType = type == CachedType::Number ? Compiler::ValueType::Decimal :
             type == CachedType::Boolean ? Compiler::ValueType::Boolean : Compiler::ValueType::String;
@@ -206,7 +431,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     catalog.tables.push_back(std::move(table));
     const auto quote = [](const QString& name) { return quoteIdentifier(name, DatabaseKind::PostgreSQL); };
     const auto statement = "SELECT " + quote(rowId) + " FROM " + quote(relation) + " WHERE (" +
-        (postgres ? expression : localPredicate(expression, identifiers, mysql, sqlServer)) + ')';
+        (postgres ? expression : localPredicate(expression, identifiers, mysql, sqlServer, spark,emptyStringIsNull,bigquery)) + ')';
     const auto query = Compiler::compile(localDialect, statement.toStdString(), {}, &catalog,
         {cacheDatabase, cacheSchema, localDialect});
     if (!query->ok())
@@ -216,7 +441,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     limits.maxTimeMs = 1500;
     limits.shouldStop = [&] { return cancel->load(); };
     limits.binaryTextComparison = true;
-    CachedRelation provider(result, types, !mysql && !sqlServer && !postgres);
+    CachedRelation provider(result, types, emptyStringIsNull);
     const auto filtered = Local::interpretWithRelations(query->model, provider, limits);
     if (!filtered.ok()) fail(QString::fromStdString(filtered.diagnostics.front().message));
     QVector<int> rows;

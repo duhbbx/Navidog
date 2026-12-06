@@ -1,4 +1,5 @@
 #include "navidog/query_safety.hpp"
+#include "navidog/remote_sqlite.hpp"
 #include "navidog/database.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/document_commands.hpp"
@@ -456,6 +457,7 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         std::optional<sql::Dialect> lexicalDialect) {
     QVector<QuerySafetyFinding> out;
     if (!policy.enabled || !mightNeedQuerySafety(kind, text)) return out;
+    if (usesRemoteSqliteDialect(kind) && isSqliteHttpInfoCommand(text)) return {};
     if (isCommandDatabase(kind)) return inspectCommands(kind, text, policy);
     const auto bytes = text.toUtf8();
     const std::string_view source(bytes.constData(), std::size_t(bytes.size()));

@@ -66,7 +66,23 @@ QStringList enumValues(const QString& definition) {
 }
 }
 
-FieldType fieldType(const TableColumn& column) {
+FieldType fieldType(const TableColumn& column, DatabaseKind driver) {
+    if (driver==DatabaseKind::ClickHouse) {
+        auto mapped=column;
+        mapped.type=mapped.type.trimmed();
+        while (mapped.type.endsWith(')') && (mapped.type.startsWith("Nullable(") || mapped.type.startsWith("LowCardinality(")))
+            mapped.type=mapped.type.mid(mapped.type.indexOf('(')+1).chopped(1);
+        static const QRegularExpression integer(R"(^(U?)Int(8|16|32|64)$)");
+        const auto match=integer.match(mapped.type);
+        if (match.hasMatch()) {
+            const auto name=match.captured(2);
+            mapped.type=name=="8"?"tinyint":name=="16"?"smallint":name=="32"?"integer":"bigint";
+            if (!match.captured(1).isEmpty()) mapped.type+=" unsigned";
+        } else if (mapped.type.startsWith("FixedString(")) mapped.type="binary"+mapped.type.mid(11);
+        else if (mapped.type=="Float32") mapped.type="float";
+        else if (mapped.type=="Date32") mapped.type="date";
+        return fieldType(mapped);
+    }
     FieldType out;
     if (column.type.section('(', 0, 0).trimmed().compare("enum", Qt::CaseInsensitive) == 0) {
         out.family = Family::Enum;
@@ -89,14 +105,14 @@ FieldType fieldType(const TableColumn& column) {
     out.timeZone = type.contains("with time zone") || out.name == "timestamptz";
     const auto base = out.name.section(' ', 0, 0);
     if (QStringList{"tinyint", "smallint", "mediumint", "int", "integer", "bigint", "int2",
-                    "int4", "int8", "serial", "smallserial", "bigserial"}.contains(base))
+                    "int4", "int8", "int64", "serial", "smallserial", "bigserial"}.contains(base))
         out.family = Family::Integer;
     else if (QStringList{"decimal", "numeric", "number", "real", "float", "double",
-                         "binary_float", "binary_double", "money", "smallmoney"}.contains(base))
+                         "binary_float", "binary_double", "float64", "bignumeric", "money", "smallmoney"}.contains(base))
         out.family = Family::Decimal;
     else if (QStringList{"char", "character", "varchar", "varchar2", "nvarchar", "nvarchar2",
                          "nchar", "text", "tinytext", "mediumtext", "longtext", "ntext",
-                         "clob", "nclob", "citext", "name"}.contains(base))
+                         "clob", "nclob", "citext", "name", "string"}.contains(base))
         out.family = Family::Text;
     else if (base == "date") out.family = Family::Date;
     else if (base == "time") out.family = Family::Time;
@@ -127,6 +143,8 @@ bool requiresEnumRule(const TableColumn& column, const FieldType& type, Database
 IntegerBounds integerBounds(const FieldType& type, DatabaseKind driver) {
     if (driver == DatabaseKind::SQLite) return {};
     const auto name = type.name.section(' ', 0, 0);
+    if (driver==DatabaseKind::ManticoreSearch && (name=="int" || name=="integer"))
+        return {0,std::numeric_limits<quint32>::max()};
     int bits = 64;
     if (name == "tinyint") bits = 8;
     else if (name == "smallint" || name == "int2" || name == "smallserial") bits = 16;

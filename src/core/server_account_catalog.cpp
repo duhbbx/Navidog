@@ -1,4 +1,12 @@
+#include "databend_table.hpp"
+#include "navidog/hive_catalog.hpp"
+#include "navidog/bigquery.hpp"
+#include "navidog/impala_catalog.hpp"
+#include "navidog/manticore.hpp"
+#include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include <QRegularExpression>
 #include <QJsonDocument>
 #include <QSet>
@@ -12,6 +20,12 @@ using S = AccountScope;
 using namespace accounts;
 
 namespace {
+QVariant showField(const QueryResult& result,const QVector<QVariant>& row,const QString& name) {
+    const auto column=std::find_if(result.columns.cbegin(),result.columns.cend(),[&](const auto& label) {
+        return label.compare(name,Qt::CaseInsensitive)==0;
+    });
+    return column==result.columns.cend() ? QVariant{} : row.value(column-result.columns.cbegin());
+}
 
 template<class Load>
 void readSection(QString &notice, const Cancellation &cancel, const QString &label, Load load) {
@@ -56,10 +70,11 @@ void catalogPg(Database &db, const ConnectionProfile &p, const Cancellation &can
         }
         return;
     }
+    const PostgresCatalogNames names(p.driver);
     const auto result = read(db,
         "SELECT rolname,CASE WHEN rolcanlogin THEN 1 ELSE 0 END,CASE WHEN rolsuper THEN 1 ELSE 0 END,"
         "CASE WHEN rolcreaterole THEN 1 ELSE 0 END,CASE WHEN rolcreatedb THEN 1 ELSE 0 END,CASE WHEN rolname=current_user THEN 1 ELSE 0 END "
-        "FROM pg_catalog.pg_roles ORDER BY rolname LIMIT 5001", cancel);
+        "FROM " + names.object("roles") + " ORDER BY rolname LIMIT 5001", cancel);
     for (const auto &row : result.rows) {
         const auto name = row.value(0).toString();
         QStringList status;
@@ -69,7 +84,7 @@ void catalogPg(Database &db, const ConnectionProfile &p, const Cancellation &can
         if (row.value(3).toBool()) status << "CREATEROLE";
         if (row.value(4).toBool()) status << "CREATEDB";
         out.principals << ServerPrincipal{name, {}, canLogin ? P::User : P::Role, status.join(" · "),
-                                          name.startsWith("pg_") || row.value(5).toBool()};
+                                          name.startsWith(names.prefix) || row.value(5).toBool()};
     }
 }
 
@@ -204,22 +219,23 @@ void detailsPg(Database &db, const ConnectionProfile &p, const ServerPrincipal &
             });
         return;
     }
-    const auto grantee = "=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=" + pgLiteral(principal.name) + ")";
+    const PostgresCatalogNames names(p.driver);
+    const auto grantee = "=(SELECT oid FROM " + names.object("roles") + " WHERE rolname=" + pgLiteral(principal.name) + ")";
     readSection(details.notice, cancel, "角色成员", [&] {
-        appendRows(details, read(db, "SELECT r.rolname,CASE WHEN m.admin_option THEN 'ADMIN OPTION' END,g.rolname "
+        appendRows(details, read(db, names.qualifyCatalogSql("SELECT r.rolname,CASE WHEN m.admin_option THEN 'ADMIN OPTION' END,g.rolname "
             "FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid=m.roleid "
-            "LEFT JOIN pg_catalog.pg_roles g ON g.oid=m.grantor WHERE m.member" + grantee +
+            "LEFT JOIN pg_catalog.pg_roles g ON g.oid=m.grantor WHERE m.member") + grantee +
             " ORDER BY r.rolname,g.rolname LIMIT 5001", cancel), "角色");
     });
     if (principal.kind==P::Role)
         readSection(details.notice,cancel,"角色成员列表",[&] {
-            appendRows(details,read(db,"SELECT member.rolname,CASE WHEN m.admin_option THEN 'ADMIN OPTION' END "
+            appendRows(details,read(db,names.qualifyCatalogSql("SELECT member.rolname,CASE WHEN m.admin_option THEN 'ADMIN OPTION' END "
                 "FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles member ON member.oid=m.member "
-                "WHERE m.roleid"+grantee+" ORDER BY member.rolname LIMIT 5001",cancel),"成员");
+                "WHERE m.roleid")+grantee+" ORDER BY member.rolname LIMIT 5001",cancel),"成员");
         });
     readSection(details.notice, cancel, "直接权限", [&] {
         try {
-            const auto result = read(db,
+            const auto result = read(db, names.qualifyCatalogSql(
                 "SELECT source, target,privilege_type,CASE WHEN is_grantable THEN 'GRANT OPTION' END, "
                 "pg_catalog.pg_get_userbyid(grantor) FROM ("
                 "SELECT '数据库' AS source, quote_ident(d.datname) AS target,a.* FROM pg_catalog.pg_database d "
@@ -231,7 +247,7 @@ void detailsPg(Database &db, const ConnectionProfile &p, const ServerPrincipal &
                 "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a "
                 "UNION ALL SELECT '例程',p.oid::regprocedure::text,a.* FROM pg_catalog.pg_proc p "
                 "CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a"
-                ") grants WHERE grantee" + grantee + " ORDER BY source,target,privilege_type LIMIT 5001", cancel);
+                ") grants WHERE grantee") + grantee + " ORDER BY source,target,privilege_type LIMIT 5001", cancel);
             appendRows(details,result);
         } catch (const std::exception &) {
             if (cancel->load()) throw;
@@ -371,14 +387,16 @@ void detailsDb2(Database &db, const QString &key, P kind, const Cancellation &ca
 QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
-    case E::Redis: case E::Cassandra: return {};
-    case E::Oracle: return p.database;
+    case E::Redis: case E::Cassandra: case E::Manticore: return {};
+    case E::Oracle: case E::Spanner: case E::Hana: return p.database;
+    case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
     case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
     case E::Db2: return firstColumn(read(db, "VALUES CURRENT SERVER", cancel)).value(0);
     case E::Firebird:
         return firstColumn(read(db, "SELECT RDB$GET_CONTEXT('SYSTEM','DB_NAME') FROM RDB$DATABASE", cancel)).value(0);
     case E::ClickHouse: return firstColumn(read(db, "SELECT currentDatabase()", cancel)).value(0);
+    case E::Databend: return firstColumn(read(db,"SELECT current_database()",cancel)).value(0);
     case E::MySql: case E::Doris: case E::StarRocks:
         return firstColumn(read(db, "SELECT DATABASE()", cancel)).value(0);
     default: return firstColumn(read(db, "SELECT current_database()", cancel)).value(0);
@@ -393,6 +411,128 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Databend: {
+        readSection(out.notice,cancel,"租户用户",[&] {
+            const auto result=read(db,"SHOW USERS",cancel);
+            for (const auto& row:result.rows) {
+                const auto name=row.value(0).toString();
+                const auto host=row.value(1).toString();
+                const auto configured=row.value(3).toString().toLower();
+                const bool fixed=QStringList{"yes","true","1"}.contains(configured) || name.compare(p.user,Qt::CaseInsensitive)==0;
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,host,P::User,row.value(2).toString(),fixed};
+            }
+        });
+        readSection(out.notice,cancel,"租户角色",[&] {
+            for (const auto& name:firstColumn(read(db,"SHOW ROLES",cancel)))
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,{},name=="account_admin" || name=="public"};
+        });
+        break;
+    }
+    case E::Hana: {
+        const auto fixed=[&](const QString& name) {
+            return name=="SYSTEM" || name=="SYS" || name=="PUBLIC" || name.startsWith("_SYS_") ||
+                name.compare(p.user,Qt::CaseInsensitive)==0;
+        };
+        for (const auto& row : read(db,"SELECT USER_NAME,USER_DEACTIVATED FROM SYS.USERS ORDER BY USER_NAME",cancel).rows) {
+            const auto name=row.value(0).toString();
+            if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,
+                row.value(1).toString()=="TRUE"?"已停用":"启用",fixed(name)};
+        }
+        for (const auto& name : firstColumn(read(db,"SELECT ROLE_NAME FROM SYS.ROLES ORDER BY ROLE_NAME",cancel)))
+            if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,"角色",fixed(name)};
+        break;
+    }
+    case E::Spanner:
+        for (const auto& row : read(db,"SELECT ROLE_NAME,IS_SYSTEM FROM INFORMATION_SCHEMA.ROLES ORDER BY ROLE_NAME",cancel).rows)
+            if (!row.value(0).toString().isEmpty())
+                out.principals<<ServerPrincipal{row[0].toString(),{},P::Role,
+                    row.value(1).toBool()?"系统角色":"数据库角色",row.value(1).toBool()};
+        break;
+    case E::Manticore:
+        for (const auto& name : firstColumn(read(db,"SHOW USERS",cancel)))
+            if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,"用户",name==p.user};
+        break;
+    case E::Impala: {
+        readSection(out.notice,cancel,"当前 Impala 用户",[&] {
+            const auto user=firstColumn(read(db,"SELECT user()",cancel)).value(0);
+            if (!user.isEmpty()) out.principals<<ServerPrincipal{user,{},P::User,"USER",false};
+        });
+        QSet<QString> roles;
+        readSection(out.notice,cancel,"Impala 角色",[&] {
+            for (const auto& name:firstColumn(read(db,"SHOW ROLES",cancel)))
+                if (!name.isEmpty()) roles.insert(name);
+        });
+        if (roles.isEmpty()) readSection(out.notice,cancel,"当前 Impala 角色",[&] {
+            for (const auto& name:firstColumn(read(db,"SHOW CURRENT ROLES",cancel)))
+                if (!name.isEmpty()) roles.insert(name);
+        });
+        auto sorted=QStringList(roles.values());
+        sorted.sort(Qt::CaseInsensitive);
+        for (const auto& role:sorted) out.principals<<ServerPrincipal{role,{},P::Role,"ROLE",false};
+        break;
+    }
+    case E::Hive: {
+        const auto current=firstColumn(read(db,"SELECT current_user()",cancel)).value(0);
+        QSet<QString> roles,users;
+        if (!current.isEmpty()) users.insert(current);
+        readSection(out.notice,cancel,"当前 Hive 角色",[&] {
+            for (const auto& role:firstColumn(read(db,"SHOW CURRENT ROLES",cancel)))
+                if (!role.isEmpty()) roles.insert(role);
+        });
+        readSection(out.notice,cancel,"Hive 角色目录",[&] {
+            for (const auto& role:firstColumn(read(db,"SHOW ROLES",cancel)))
+                if (!role.isEmpty()) roles.insert(role);
+        });
+        for (const auto& role:roles) {
+            if (role.compare("public",Qt::CaseInsensitive)==0) continue;
+            readSection(out.notice,cancel,"Hive 角色成员",[&] {
+                const auto members=read(db,"SHOW PRINCIPALS "+quoteIdentifier(role,p.driver),cancel);
+                for (const auto& row:members.rows) {
+                    if (row.value(1).toString().compare("USER",Qt::CaseInsensitive)!=0) continue;
+                    const auto user=row.value(0).toString();
+                    if (!user.isEmpty()) users.insert(user);
+                }
+            });
+        }
+        auto roleNames=QStringList(roles.values()),userNames=QStringList(users.values());
+        roleNames.sort(Qt::CaseInsensitive);
+        userNames.sort(Qt::CaseInsensitive);
+        for (const auto& user:userNames) out.principals<<ServerPrincipal{user,{},P::User,"USER",false};
+        for (const auto& role:roleNames)
+            out.principals<<ServerPrincipal{role,{},P::Role,"ROLE",QStringList{"public","admin"}.contains(role.toLower())};
+        break;
+    }
+    case E::Databricks:
+        for (const auto type:{P::User,P::Role}) {
+            const bool role=type==P::Role;
+            readSection(out.notice,cancel,role ? "工作区组" : "用户",[&] {
+                const auto result=read(db,role ? "SHOW GROUPS" : "SHOW USERS",cancel);
+                for (const auto& row:result.rows) {
+                    const auto name=row.value(0).toString();
+                    if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},type,role ? "GROUP" : "USER",
+                        role && QStringList{"admins","users","account users"}.contains(name.toLower())};
+                }
+            });
+        }
+        break;
+    case E::Snowflake: {
+        const auto current=firstColumn(read(db,"SELECT CURRENT_USER()",cancel)).value(0);
+        for (const auto kind : {P::User,P::Role}) {
+            const bool role=kind==P::Role;
+            readSection(out.notice,cancel,role ? "角色目录" : "用户目录",[&] {
+                const auto result=read(db,role ? "SHOW ROLES LIMIT 5001" : "SHOW USERS LIMIT 5001",cancel);
+                for (const auto& row:result.rows) {
+                    const auto name=showField(result,row,"name").toString();
+                    if (name.isEmpty()) continue;
+                    const bool fixed=role ? snowflakeSystemRole(name) : name==current;
+                    auto status=showField(result,row,role ? "owner" : "type").toString();
+                    if (!role && showField(result,row,"disabled").toBool()) status+=" · 已禁用";
+                    out.principals<<ServerPrincipal{name,{},kind,status,fixed};
+                }
+            });
+        }
+        break;
+    }
     case E::Oracle: catalogOracle(db,p,cancel,out); break;
     case E::MySql: case E::Doris: case E::StarRocks: catalogMySql(db,p,cancel,out); break;
     case E::SqlServer:
@@ -488,6 +628,96 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Databend: {
+        const bool role=principal.kind==P::Role;
+        auto name=databendString(principal.name);
+        if (!role && !principal.host.isEmpty()) name+="@"+databendString(principal.host);
+        appendRows(details,read(db,QString(role?"SHOW GRANTS FOR ROLE ":"SHOW GRANTS FOR ")+name,cancel),"直接授权");
+        break;
+    }
+    case E::Hana:
+        appendRows(details,read(db,"SELECT ROLE_NAME,IS_GRANTABLE FROM SYS.GRANTED_ROLES WHERE GRANTEE="+key,cancel),"所属角色");
+        appendRows(details,read(db,"SELECT PRIVILEGE,SCHEMA_NAME,OBJECT_NAME,IS_GRANTABLE FROM SYS.GRANTED_PRIVILEGES WHERE GRANTEE="+key,cancel),"直接授权");
+        break;
+    case E::Spanner: {
+        const auto grantee=bigQueryString(principal.name);
+        appendRows(details,read(db,"SELECT ROLE_NAME FROM INFORMATION_SCHEMA.ROLE_GRANTEES WHERE GRANTEE="+grantee,cancel),"所属角色");
+        appendRows(details,read(db,"SELECT GRANTEE FROM INFORMATION_SCHEMA.ROLE_GRANTEES WHERE ROLE_NAME="+grantee,cancel),"成员");
+        appendRows(details,read(db,"SELECT PRIVILEGE_TYPE,TABLE_SCHEMA,TABLE_NAME FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE GRANTEE="+grantee,cancel),"表权限");
+        break;
+    }
+    case E::Manticore:
+        appendRows(details,read(db,"SHOW PERMISSIONS FOR "+manticoreText(principal.name),cancel));
+        break;
+    case E::Impala: {
+        const auto principalType=principal.kind==P::Role ? "ROLE " : "USER ";
+        const auto identifier=quoteIdentifier(principal.name,p.driver);
+        readSection(details.notice,cancel,"Impala Ranger 授权",[&] {
+            appendRows(details,read(db,QString("SHOW GRANT ")+principalType+identifier,cancel),"授权");
+        });
+        break;
+    }
+    case E::Hive: {
+        const bool role=principal.kind==P::Role;
+        const auto name=quoteIdentifier(principal.name,p.driver);
+        const auto specification=QString(role ? "ROLE " : "USER ")+name;
+        readSection(details.notice,cancel,"所属 Hive 角色",[&] {
+            appendRows(details,read(db,"SHOW ROLE GRANT "+specification,cancel),"角色");
+        });
+        readSection(details.notice,cancel,"Hive 表授权",[&] {
+            appendRows(details,read(db,"SHOW GRANT "+specification+
+                (usesTranswarpWarehouse(p.driver) ? QString{} : QString(" ON ALL")),cancel),"表授权");
+        });
+        if (role) readSection(details.notice,cancel,"Hive 角色成员",[&] {
+            appendRows(details,read(db,"SHOW PRINCIPALS "+name,cancel),"成员");
+        });
+        break;
+    }
+    case E::Databricks: {
+        const auto grantee=quoteIdentifier(principal.name,p.driver);
+        readSection(details.notice,cancel,"所属组",[&] {
+            const auto groups=read(db,QString(principal.kind==P::Role ? "SHOW GROUPS WITH GROUP " :
+                "SHOW GROUPS WITH USER ")+grantee,cancel);
+            for (const auto& row:groups.rows)
+                details.permissions<<row.value(0).toString()+(row.value(1).toBool() ? " · 直接成员" : " · 间接成员");
+        });
+        const auto catalog=activeDatabase(db,p,cancel);
+        if (catalog.isEmpty() || catalog=="hive_metastore") break;
+        readSection(details.notice,cancel,"Catalog 授权",[&] {
+            const auto grants=read(db,"SHOW GRANTS "+grantee+" ON CATALOG "+quoteIdentifier(catalog,p.driver),cancel);
+            for (const auto& row:grants.rows)
+                details.permissions<<row.value(1).toString()+" · "+row.value(2).toString()+" · "+row.value(3).toString();
+        });
+        const auto prefix=quoteIdentifier(catalog,p.driver)+".information_schema.";
+        readSection(details.notice,cancel,"可见的 Schema 和表授权",[&] {
+            for (const auto& [relation,columns]:{std::pair{"schema_privileges","schema_name"},
+                {"table_privileges","table_schema,table_name"}}) {
+                const auto privileges=read(db,"SELECT privilege_type,"+QString(columns)+" FROM "+prefix+
+                    relation+" WHERE grantee="+databricksLiteral(principal.name),cancel);
+                for (const auto& row:privileges.rows) {
+                    auto object=row.value(1).toString();
+                    if (row.size()>2) object+='.'+row.value(2).toString();
+                    details.permissions<<row.value(0).toString()+" · "+catalog+'.'+object;
+                }
+            }
+        });
+        break;
+    }
+    case E::Snowflake: {
+        const bool role=principal.kind==P::Role;
+        const auto result=read(db,QString(role ? "SHOW GRANTS TO ROLE " : "SHOW GRANTS TO USER ")+
+            quoteIdentifier(principal.name,p.driver),cancel);
+        for (const auto& row:result.rows) {
+            const auto privilege=showField(result,row,"privilege").toString();
+            const auto target=showField(result,row,"name").toString();
+            const auto type=showField(result,row,"granted_on").toString();
+            const auto membership=showField(result,row,"role").toString();
+            if (!membership.isEmpty()) details.permissions<<"角色 · "+membership;
+            if (!privilege.isEmpty()) details.permissions<<privilege+" · "+type+" · "+target+
+                (showField(result,row,"grant_option").toBool() ? " · 可转授" : "");
+        }
+        break;
+    }
     case E::SqlServer: detailsSqlServer(db,key,principal.kind,cancel,details); break;
     case E::SqlServerInstance: detailsSqlServerInstance(db,key,principal.kind,cancel,details); break;
     case E::Oracle: detailsOracle(db,key,principal.kind,cancel,details,p.driver==DatabaseKind::YashanDb); break;
@@ -571,6 +801,31 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
+    case E::Hana: return firstColumn(read(db,"SELECT SCHEMA_NAME FROM SYS.SCHEMAS ORDER BY SCHEMA_NAME",cancel));
+    case E::Spanner: {
+        QStringList names;
+        const auto result=read(db,"SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY SCHEMA_NAME",cancel);
+        for (const auto& row : result.rows) {
+            CatalogNode node;
+            node.kind="schema";
+            node.schema=row.value(0).toString();
+            if (!node.schema.isEmpty() && !isSystemCatalogNode(p.driver,node)) names<<node.schema;
+        }
+        return names;
+    }
+    case E::Hive: case E::Impala: case E::Databend: return firstColumn(read(db,"SHOW DATABASES",cancel));
+    case E::Databricks: case E::Snowflake: {
+        CatalogNode root;
+        root.kind="database";
+        root.database=activeDatabase(db,p,cancel);
+        if (root.database.isEmpty()) return {};
+        const auto result=loadCatalog(db,p,root,cancel);
+        if (!result.error.isEmpty()) fail(result.error);
+        QStringList names;
+        for (const auto& node:result.nodes)
+            if (!isSystemCatalogNode(p.driver,node)) names<<node.name;
+        return names;
+    }
     case E::Mongo: case E::Redis: case E::Firebird: return {};
     case E::Cassandra:
         return firstColumn(read(db, "SELECT keyspace_name FROM system_schema.keyspaces", cancel));
@@ -593,6 +848,82 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Databend) return firstColumn(read(db,"SELECT name FROM system.tables WHERE catalog=current_catalog() AND database="+
+        databendString(schema)+" AND table_type='BASE TABLE' ORDER BY name",cancel));
+    if (engine==E::Hana) {
+        const auto filter=" WHERE SCHEMA_NAME="+literal(schema);
+        if (scope==S::Routine)
+            return firstColumn(read(db,"SELECT PROCEDURE_NAME FROM SYS.PROCEDURES"+filter+
+                " UNION SELECT FUNCTION_NAME FROM SYS.FUNCTIONS"+filter,cancel));
+        if (scope==S::Sequence) return firstColumn(read(db,"SELECT SEQUENCE_NAME FROM SYS.SEQUENCES"+filter,cancel));
+        return firstColumn(read(db,"SELECT TABLE_NAME FROM SYS.TABLES"+filter+
+            " UNION SELECT VIEW_NAME FROM SYS.VIEWS"+filter,cancel));
+    }
+    if (engine==E::Spanner)
+        return firstColumn(read(db,scope==S::Sequence ?
+            "SELECT SEQUENCE_NAME FROM INFORMATION_SCHEMA.SEQUENCES WHERE SEQUENCE_SCHEMA="+bigQueryString(schema)+" ORDER BY SEQUENCE_NAME" :
+            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE='BASE TABLE' AND TABLE_SCHEMA="+
+                bigQueryString(schema)+" ORDER BY TABLE_NAME",cancel));
+    if (engine==E::Manticore) {
+        QStringList names;
+        for (const auto& name : firstColumn(read(db,"SHOW TABLES",cancel)))
+            if (!name.isEmpty() && !name.startsWith("system.")) names<<name;
+        return names;
+    }
+    if (engine==E::Impala) {
+        if (schema.isEmpty()) return {};
+        QStringList names;
+        for (const auto& item:QStringList{"tables","views"}) {
+            CatalogNode folder;
+            folder.kind=item;
+            folder.database=schema;
+            const auto result=loadImpalaCatalog(db,p,folder,cancel);
+            if (!result.error.isEmpty() || result.truncated || result.cancelled)
+                fail("Impala 没有返回完整关系目录。"+result.error);
+            for (const auto& node:result.nodes)
+                if (!isSystemCatalogNode(p.driver,node)) names<<node.object;
+        }
+        names.removeDuplicates();
+        return names;
+    }
+    if (engine==E::Hive) {
+        if (schema.isEmpty()) return {};
+        QStringList names;
+        for (const auto& kind:QStringList{"tables","views","materializedViews"}) {
+            CatalogNode folder;
+            folder.kind=kind;
+            folder.schema=schema;
+            const auto result=loadCatalog(db,p,folder,cancel);
+            if (!result.error.isEmpty() || result.truncated || result.cancelled)
+                fail("Hive 关系目录未完整读取。"+result.error);
+            for (const auto& node:result.nodes)
+                if (!isSystemCatalogNode(p.driver,node)) names<<node.name;
+        }
+        names.removeDuplicates();
+        return names;
+    }
+    if (engine==E::Databricks) {
+        CatalogNode folder;
+        folder.kind="tables";
+        folder.database=activeDatabase(db,p,cancel);
+        folder.schema=schema;
+        if (folder.database.isEmpty() || schema.isEmpty()) return {};
+        const auto result=loadDatabricksCatalog(db,p,folder,cancel);
+        if (!result.error.isEmpty()) fail(result.error);
+        QStringList names;
+        for (const auto& node:result.nodes) names<<node.name;
+        return names;
+    }
+    if (engine==E::Snowflake) {
+        const auto database=activeDatabase(db,p,cancel);
+        if (database.isEmpty() || schema.isEmpty()) return {};
+        const auto prefix=quoteIdentifier(database,p.driver)+"."+quoteIdentifier(schema,p.driver);
+        const auto result=read(db,QString(scope==S::Sequence ? "SHOW SEQUENCES IN SCHEMA " : "SHOW TABLES IN SCHEMA ")+prefix,cancel);
+        QStringList names;
+        for (const auto& row:result.rows) names<<showField(result,row,"name").toString();
+        names.removeAll(QString{});
+        return names;
+    }
     if (engine == E::Cassandra) {
         checkName(schema);
         return firstColumn(read(db, "SELECT table_name FROM system_schema.tables WHERE keyspace_name=" +

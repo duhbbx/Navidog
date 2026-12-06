@@ -21,6 +21,8 @@ struct CqlViewRequest {
 };
 
 QJsonObject readCqlRelationMetadata(Database&, const CatalogNode&, const Cancellation&);
+bool isScyllaCdcLog(DatabaseKind, const QString&, const QVector<CatalogNode>& columns);
+void requireWritableCqlTable(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 void verifyCqlViewStorage(Database&, DatabaseKind, const CatalogNode&, const QString& baseTable, const Cancellation&);
 QString cqlViewSql(const ConnectionProfile&, const CatalogNode&, const CqlViewRequest&);
 CatalogObjectChangeResult applyCqlView(const ConnectionProfile&, const CatalogNode&, const CqlViewRequest&, const Cancellation&);

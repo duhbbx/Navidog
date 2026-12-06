@@ -27,6 +27,7 @@ private:
   QWidget *form_;
   navidog::ui::TextInput *name_, *path_;
   navidog::ui::Select *owner_, *charset_, *collation_;
+  navidog::ui::Select *sqlCompatibility_ = nullptr;
   navidog::ui::TextInput *password_, *confirmPassword_;
   navidog::ui::Select *tablespace_, *temporaryTablespace_;
   navidog::ui::NumberInput *quota_;

@@ -1,14 +1,26 @@
+#include "navidog/analytical_jdbc.hpp"
+#include "navidog/spanner.hpp"
+#include "navidog/bigquery.hpp"
+#include "navidog/kylin_catalog.hpp"
+#include "navidog/access.hpp"
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/metadata_cache.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/view_design.hpp"
 #include "metadata_relation_proofs.hpp"
+#include "database_search_internal.hpp"
 #include "postgres_type_metadata.hpp"
 #include "sqlserver_type_metadata.hpp"
 #include <QCryptographicHash>
@@ -121,12 +133,39 @@ void metadata_detail::appendPostgresTypeMetadata(
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
-  if (usesExtendedCatalog(p.driver))
+  if (p.driver==DatabaseKind::Spanner) return collectSpannerMetadata(db,p,schema,cancel,searchOnly);
+  if (p.driver==DatabaseKind::BigQuery)
+    return collectBigQueryMetadata(db,p,schema,cancel,true,searchOnly,false);
+  if (p.driver==DatabaseKind::Access)
+    return collectAccessMetadata(db,p,cancel,true,false);
+  if (p.driver==DatabaseKind::ManticoreSearch)
+    return search_detail::collectManticore(db,p,cancel,true,false,false,false);
+  if (p.driver==DatabaseKind::Kylin) return collectKylinMetadata(db,p,schema,cancel);
+  if (p.driver==DatabaseKind::Hive) return collectHiveMetadata(db,p,schema,cancel,searchOnly);
+  if (p.driver==DatabaseKind::Impala) return collectImpalaMetadata(db,p,cancel,searchOnly);
+  if (usesSparkObjectDialect(p.driver) && kyuubiSparkSession(db,p,cancel)) {
+    auto result=collectSparkMetadata(db,p,p.sparkJdbcSchema.isNull() ? QString("spark_catalog") : p.database,schema,cancel,searchOnly);
+    if (p.driver==DatabaseKind::Kyuubi && p.sparkJdbcSchema.isNull()) {
+      result.database.clear();
+      result.key=metadataKey(p,{},schema);
+    }
+    return result;
+  }
+  if (p.driver==DatabaseKind::DatabricksSql)
+    return collectDatabricksMetadata(db,p,schema,cancel,searchOnly);
+  if (p.driver==DatabaseKind::Snowflake)
+    return collectSnowflakeMetadata(db,p,schema,cancel,searchOnly);
+  if (p.driver==DatabaseKind::GBase8a || usesExtendedCatalog(p.driver))
     return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
   if (isTrinoFamily(p.driver))
     return collectTrinoMetadata(db, p, schema, cancel, searchOnly);
-  if (p.driver == DatabaseKind::HsqlDb || p.driver == DatabaseKind::Derby || usesJdbcCatalog(p.driver) ||
-      (isManualJdbc(p.driver) && p.driver != DatabaseKind::YashanDb && supportsPackages(p.driver)))
+  if (p.driver==DatabaseKind::Kyuubi) {
+    auto result=collectJdbcMetadata(db,p,schema,cancel,searchOnly);
+    result.database.clear();
+    result.key=metadataKey(p,{},schema);
+    return result;
+  }
+  if (p.driver==DatabaseKind::HsqlDb || p.driver==DatabaseKind::Derby || hasAnalyticalJdbcWorkbench(p.driver) || p.driver==DatabaseKind::SapHana || usesTranswarpWarehouse(p.driver) || usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver != DatabaseKind::YashanDb && supportsPackages(p.driver)))
     return collectJdbcMetadata(db, p, schema, cancel, searchOnly);
   MetadataSnapshot out;
   out.profileId = p.id;
@@ -209,8 +248,12 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     }
     const QString filter=QString("n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%' AND "
         "has_schema_privilege(n.oid,'USAGE')")+
-        (p.driver==DatabaseKind::PolarDbPostgres ? " AND COALESCE(pg_catalog.to_jsonb(n)->>'nsppkgns','0')='0'" : "");
-    const QString generated=p.driver==DatabaseKind::PolarDbPostgres
+        (p.driver==DatabaseKind::PolarDbPostgres ? " AND COALESCE(pg_catalog.to_jsonb(n)->>'nsppkgns','0')='0'" :
+         p.driver==DatabaseKind::OpenTenBase ? " AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_package k WHERE k.pkgcrrspndingns=n.oid)" : "");
+    const auto relationFilter=filter+(p.driver==DatabaseKind::Cloudberry
+        ? " AND NOT COALESCE((pg_catalog.to_jsonb(c)->>'relisdynamic')::bool,false)" : "");
+    const auto routineFilter = filter + (usesGaussWireCatalog(p.driver) ? " AND p.propackageid=0" : "");
+    const QString generated=p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::OpenTenBase || usesGaussWireCatalog(p.driver)
         ? "COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','')" : "a.attgenerated";
     tables = "SELECT n.nspname,c.relname,CASE WHEN c.relkind='m' THEN 'materializedView' WHEN c.relkind='v' THEN "
              "'view' ELSE 'table' END,c.oid::text,"
@@ -225,7 +268,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              "CASE WHEN c.relkind='f' THEN 1 ELSE 0 END "
              "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind "
              "IN('r','p','v','m','f') AND " +
-             filter +
+             relationFilter +
              " AND "
              "has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,"
              "REFERENCES') ORDER BY n.nspname,c.relname";
@@ -238,7 +281,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "JOIN pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
         "WHERE a.attnum>0 AND NOT "
         "a.attisdropped AND c.relkind IN('r','p','v','m','f') AND " +
-        filter +
+        relationFilter +
         " AND "
         "has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,REFERENCES') "
         "ORDER BY n.nspname,c.relname,a.attnum";
@@ -253,7 +296,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         count +
         ",CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END,p.prokind,p.provolatile,CASE WHEN p.proretset THEN 1 ELSE 0 END FROM pg_proc p JOIN "
         "pg_namespace n ON n.oid=p.pronamespace WHERE " +
-        filter +
+        routineFilter +
         " AND has_function_privilege(p.oid,'EXECUTE') ORDER BY "
         "n.nspname,p.proname,p.oid";
     parameters =
@@ -268,13 +311,13 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "n.oid=p.pronamespace CROSS JOIN LATERAL "
         "unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH "
         "ORDINALITY a(type,ordinality) WHERE " +
-        filter +
+        routineFilter +
         " AND has_function_privilege(p.oid,'EXECUTE') ORDER BY "
         "p.oid,a.ordinality";
     postgresRoutineColumns =
         "WITH visible AS (SELECT n.nspname,p.oid,p.prorettype,p.proallargtypes,"
         "p.proargmodes,p.proargnames FROM pg_catalog.pg_proc p JOIN "
-        "pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE " + filter +
+        "pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE " + routineFilter +
         " AND p.prokind='f' AND pg_catalog.has_function_privilege(p.oid,'EXECUTE')) "
         "SELECT v.nspname,v.oid::text,a.attnum::bigint,a.attname::text,"
         "pg_catalog.format_type(a.atttypid,a.atttypmod) FROM visible v "
@@ -1022,8 +1065,12 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "HAVING pg_catalog.count(*)=i.indnkeyatts ORDER BY n.nspname,c.relname,i.indexrelid";
     try {
       auto proofSql=QString::fromLatin1(uniqueIndexes);
-      if (p.driver==DatabaseKind::PolarDbPostgres)
+      if (p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::OpenTenBase || usesGaussWireCatalog(p.driver))
         proofSql.replace("a.attgenerated","COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','')");
+      if (p.driver==DatabaseKind::OpenTenBase)
+        proofSql.replace("i.indnkeyatts","i.indnatts");
+      if (usesGaussWireCatalog(p.driver))
+        proofSql.replace("i.indnkeyatts","COALESCE((pg_catalog.to_jsonb(i)->>'indnkeyatts')::int,i.indnatts)");
       const auto proofs=query(proofSql,20000);
       for (const auto &row:proofs.rows) {
         if (row.size()!=3) continue;

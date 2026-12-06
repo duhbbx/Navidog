@@ -332,10 +332,10 @@ bool ConnectionController::promptPassword(navidog::ConnectionProfile &p) {
             return false;
         p.ssl.damengKeystorePassword = password.isEmpty() ? QStringLiteral("changeit") : password;
     }
-    if (p.driver == navidog::DatabaseKind::Redis && p.redis.mode == navidog::RedisMode::Sentinel &&
+    if (navidog::isRedisFamily(p.driver) && p.redis.mode == navidog::RedisMode::Sentinel &&
         p.redis.sentinelAuthentication && p.redis.sentinelPassword.isEmpty()) {
         bool accepted = false;
-        const auto password = QInputDialog::getText(owner_, "Redis Sentinel 密码",
+        const auto password = QInputDialog::getText(owner_, "Sentinel 密码",
             p.name, QLineEdit::Password, {}, &accepted);
         if (!accepted || password.isEmpty()) return false;
         p.redis.sentinelPassword = password;

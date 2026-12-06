@@ -19,7 +19,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   namespace appearance = databaseActionForm;
   const bool schema = kind == navidog::NamespaceKind::Schema,
              local = p.driver == navidog::DatabaseKind::SQLite,
-             mongo = p.driver == navidog::DatabaseKind::MongoDb,
+             mongo = navidog::isMongoFamily(p.driver),
              firebird = p.driver == navidog::DatabaseKind::Firebird,
              oracle = navidog::usesOracleSql(p.driver),
              oceanBase = p.driver == navidog::DatabaseKind::OceanBaseOracle,
@@ -95,8 +95,8 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   charset_ = select("namespaceCharset", "默认 · 输入以筛选字符集");
   collation_ = select("namespaceCollation", "默认 · 输入以筛选排序规则");
   const bool owner =
-      (schema && !oracle && !cql && p.driver != navidog::DatabaseKind::DuckDb) ||
-      (!schema && navidog::usesNativePostgres(p.driver));
+      (schema && !oracle && !cql && p.driver!=navidog::DatabaseKind::BigQuery && p.driver!=navidog::DatabaseKind::Spanner && p.driver != navidog::DatabaseKind::DuckDb && p.driver!=navidog::DatabaseKind::Snowflake && p.driver!=navidog::DatabaseKind::DatabricksSql && p.driver!=navidog::DatabaseKind::Hive && !usesTranswarpWarehouse(p.driver) && !navidog::usesSparkObjectDialect(p.driver)) ||
+      (!schema && (navidog::usesNativePostgres(p.driver) || navidog::usesPostgresDatabaseCatalogJdbc(p.driver)));
   const bool mysql = navidog::isMySqlFamily(p.driver);
   if (owner)
     fields->addRow("所有者", owner_);
@@ -114,6 +114,20 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     fields->addRow("排序规则", collation_);
   else
     collation_->hide();
+  if (!schema && (p.driver==navidog::DatabaseKind::OpenTenBase || p.driver==navidog::DatabaseKind::GBase8c)) {
+    sqlCompatibility_=new navidog::ui::Select(form_);
+    sqlCompatibility_->setObjectName("namespaceSqlCompatibility");
+    sqlCompatibility_->addItem("服务器默认",QString{});
+    const bool gbase = p.driver==navidog::DatabaseKind::GBase8c;
+    sqlCompatibility_->addItem("PostgreSQL",gbase ? "PG" : "postgresql");
+    sqlCompatibility_->addItem("Oracle 兼容",gbase ? "A" : "opentenbase_ora");
+    if (gbase) {
+      sqlCompatibility_->addItem("MySQL 兼容","B");
+      sqlCompatibility_->addItem("Teradata 兼容","C");
+    }
+    fields->addRow("SQL 兼容模式",sqlCompatibility_);
+    connect(sqlCompatibility_,&QComboBox::currentIndexChanged,this,[this] { updatePreview(); });
+  }
   password_ = textInput("namespacePassword");
   password_->setEchoMode(QLineEdit::Password);
   confirmPassword_ = textInput("namespaceConfirmPassword");
@@ -299,6 +313,7 @@ navidog::NamespaceDraft NamespaceDialog::draft() const {
   d.owner = owner_->currentText();
   d.charset = charset_->currentText();
   d.collation = collation_->currentText();
+  if (sqlCompatibility_) d.sqlCompatibility=sqlCompatibility_->currentData().toString();
   d.filePath = path_->text().trimmed();
   d.password = password_->text();
   d.defaultTablespace = tablespace_->currentText();
@@ -424,7 +439,8 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
                           ? QString("用户 / Schema") : QString("Schema");
   using namespace navidog::ui;
   namespace appearance = databaseActionForm;
-  const auto command = (cascade ? "级联删除" : "删除") + object;
+  const bool force=database && cascade && driver==navidog::DatabaseKind::CustomPostgres;
+  const auto command = (force ? "强制删除" : cascade ? "级联删除" : "删除") + object;
   setObjectName("namespaceDropDialog");
   setProperty("databaseAction", true);
   setWindowTitle(command);
@@ -438,6 +454,10 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
       : navidog::isMongoFamily(driver) ? "将永久删除此数据库及其中的集合、索引和数据。目标数据库会话会关闭，本地标签和草稿会保留。"
       : driver == navidog::DatabaseKind::Dolt ? "将删除整个 Dolt 仓库，影响所有分支、提交历史和数据。目标会话会关闭，本地标签和草稿会保留。"
       : driver == navidog::DatabaseKind::Firebird ? "将永久删除服务器上的数据库文件及关联文件。Firebird 会拒绝删除仍有其他活动连接的数据库。"
+      : driver == navidog::DatabaseKind::Snowflake
+          ? (cascade ? "将删除此命名空间及其中对象，并级联删除引用其主键或唯一键的外键。"
+                     : "将删除此命名空间及其中对象。存在引用其主键或唯一键的外键时，Snowflake 会拒绝删除。")
+      : force ? "将永久删除数据库及其内容。服务器会尝试终止连接到目标数据库的其他会话，未提交事务会回滚。"
       : database
           ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"
           : cascade && driver == navidog::DatabaseKind::Db2

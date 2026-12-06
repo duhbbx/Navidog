@@ -1,12 +1,27 @@
+#include "navidog/analytical_jdbc.hpp"
+#include "navidog/olap_workbench.hpp"
+#include "navidog/spanner.hpp"
+#include "navidog/bigquery.hpp"
+#include "navidog/kylin_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/er_model.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/operation_timing.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
+#include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
 #include "table_design_internal.hpp"
 #include "database_search_internal.hpp"
 
 #include <QRegularExpression>
 #include <QMap>
+#include <QJsonDocument>
 #include <QSet>
 #include <algorithm>
 
@@ -38,6 +53,19 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& cancel, i
 QStringList databaseSchemas(Database& db, const ConnectionProfile& profile, QString schema,
                             const Cancellation& cancel) {
     if (!schema.isEmpty()) return {schema};
+    if (profile.driver==K::Hive) return {profile.database.isEmpty() ? QString("default") : profile.database};
+    if (profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || usesSparkObjectDialect(profile.driver)) {
+        CatalogNode scope;
+        scope.kind="database";
+        scope.database=usesSparkObjectDialect(profile.driver) && profile.sparkJdbcSchema.isNull() ? QString("spark_catalog") : profile.database;
+        const auto result=loadCatalog(db,profile,scope,cancel);
+        require(result.error.isEmpty(),result.error);
+        require(!result.truncated,"请选择一个 Schema。");
+        QStringList schemas;
+        for (const auto& node:result.nodes)
+            if (!isSystemCatalogNode(profile.driver,node)) schemas<<node.name;
+        return schemas;
+    }
     if (!usesNativePostgres(profile.driver) && profile.driver != K::SQLServer)
         return {QString{}};
 
@@ -69,6 +97,19 @@ QVector<TableDefinition> inventory(Database& db, const ConnectionProfile& profil
 }
 
 QString qualified(const CatalogNode& node, K driver) {
+    if (driver==K::ManticoreSearch) return manticoreTableName(node);
+    if (driver==K::Access) return accessTableName(node);
+    if (driver==K::BigQuery) {
+        ConnectionProfile profile;
+        profile.database=node.database;
+        return bigQueryRelationName(profile,node);
+    }
+    if (driver==K::Kylin) return kylinQualifiedName(node);
+    if (usesTranswarpWarehouse(driver)) return transwarpQualifiedName({},node);
+    if (driver==K::Snowflake) return snowflakeQualifiedName({},node);
+    if (driver==K::DatabricksSql) return databricksQualifiedName({},node);
+    if (usesSparkObjectDialect(driver)) return sparkQualifiedName({},node);
+    if (driver==K::Impala) return impalaQualifiedName({},node);
     const auto prefix = isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == K::ClickHouse ? node.database : node.schema;
     return (prefix.isEmpty() ? QString{} : quoteIdentifier(prefix, driver) + ".") +
            quoteIdentifier(node.object, driver);
@@ -76,6 +117,16 @@ QString qualified(const CatalogNode& node, K driver) {
 
 bool searchable(const QString& declaredType, K driver) {
     const auto type = declaredType.toUpper();
+    if (driver==K::Spanner) {
+        TableColumn column;
+        column.type=declaredType;
+        return spannerScalarColumn(column) && !type.startsWith("BYTES");
+    }
+    if (driver==K::BigQuery) return !type.startsWith("ARRAY<") && !type.startsWith("STRUCT<") && type!="BYTES";
+    if (driver==K::Access) return !QStringList{"OLE","BLOB","COMPLEX_TYPE","ATTACHMENT","OTHER"}.contains(type.section('(',0,0));
+    if (driver==K::ManticoreSearch) return !QStringList{"MULTI","MULTI64","FLOAT_VECTOR"}.contains(type);
+    if (driver==K::Snowflake) return !QStringList{"BINARY","VARBINARY","VECTOR"}.contains(type.section('(',0,0));
+    if (isCqlFamily(driver) && QStringList{"ASCII","COUNTER","VARINT","TIMEUUID","DURATION"}.contains(type)) return true;
     if (driver == K::SQLite) return !type.contains("BLOB");
     if (driver == K::ClickHouse) return !type.contains("AGGREGATEFUNCTION");
     if (driver == K::DuckDb) return !type.contains("BLOB") && !type.contains("BITSTRING");
@@ -88,14 +139,15 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
     const auto name = quoteIdentifier(column.name, driver);
     const auto type = driver == K::SQLServer ? "NVARCHAR(MAX)" :
                       isMySqlFamily(driver) ? "CHAR CHARACTER SET utf8mb4" :
-                      isAnalyticalMySql(driver) ? "STRING" : driver == K::ClickHouse ? "String" :
+                      (isAnalyticalMySql(driver) || driver==K::DatabricksSql || driver==K::Hive || usesSparkObjectDialect(driver) || driver==K::Impala) ? "STRING" : driver == K::ClickHouse ? "String" :
                       usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ? "VARCHAR2(4000)" :
                       driver == K::Db2 ? "VARCHAR(32672)" : driver == K::H2 ? "VARCHAR" : "TEXT";
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
     const auto value = lob ? "LOWER(" + name + ")" : "LOWER(CAST(" + name + " AS " + type + "))";
-    const auto needle = "LOWER(" + search_detail::literal(request.text, driver) + ")";
+    const auto needle = "LOWER(" + ((driver==K::Hive || usesSparkObjectDialect(driver) || driver==K::Impala) ? hiveSqlLiteral(request.text) : driver==K::DatabricksSql ? databricksLiteral(request.text) : driver==K::Snowflake ? snowflakeLiteral(request.text) :
+        search_detail::literal(request.text, driver)) + ")";
     QString predicate;
     if (request.mode == DatabaseSearchMode::Exact) {
         predicate = lob ? "DBMS_LOB.COMPARE(" + value + ", TO_CLOB(" + needle + ")) = 0"
@@ -105,6 +157,7 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
             : driver == K::SQLServer ? "CHARINDEX(" + needle + "," + value
             : usesPostgresCompatibleSql(driver) ? "STRPOS(" + value + "," + needle
             : driver == K::ClickHouse ? "position(" + value + "," + needle
+            : driver==K::Snowflake ? "POSITION("+needle+","+value
             : "INSTR(" + value + "," + needle) + ")";
         predicate = position + (request.mode == DatabaseSearchMode::StartsWith ? " = 1" : " > 0");
     }
@@ -120,11 +173,25 @@ QString optionName(const QString& value) {
 }
 
 bool isSystemSchema(K driver, const QString& schema) {
+    if (isCqlFamily(driver)) return schema=="system" || schema.startsWith("system_");
+    if (driver==K::UxDb) {
+        const auto name=schema.toLower();
+        if (name=="information_schema" || name=="sys" || name=="ux_catalog" || name=="uxaudit" ||
+            name.startsWith("ux_toast") || name.startsWith("ux_temp_") || name.startsWith("plsql_debug"))
+            return true;
+    }
     if (usesPostgresCompatibleSql(driver)) {
         return schema == "information_schema" || schema == "pg_catalog" || schema == "pg_toast" ||
             schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||
             (driver == K::CockroachDb && schema == "crdb_internal") ||
-            (driver == K::IvorySql && schema == "sys") ||
+            (driver == K::Cloudberry && (schema=="gp_toolkit" || schema=="gp_internal" || schema.startsWith("pg_aoseg"))) ||
+            (driver == K::IvorySql && schema == "sys") || (driver==K::Doltgres && schema=="dolt") ||
+            (driver == K::HighGo && QStringList{"sys","hg_catalog","hg_security","hg_audit"}.contains(schema.toLower())) ||
+            (driver == K::Kingbase && (schema == "sys" || schema == "sys_catalog" ||
+                schema == "plsql_debug" || schema.startsWith("sys_temp_") || schema.startsWith("sys_toast"))) ||
+            ((hasGaussDatabaseNode(driver) || usesGaussWireCatalog(driver)) && (schema == "db4ai" || schema == "snapshot" || schema == "sys" ||
+                schema == "sqladvisor" || schema == "blockchain" || schema.startsWith("dbe_") ||
+                schema.startsWith("pg_") || schema.startsWith("gs_"))) ||
             (driver == K::PolarDbPostgres && QStringList{"sys","polar_catalog","polar_ivm",
                 "polar_matview","polar_matview_monitor","polar_autonest_dimv","polar_feature_utils","wmsys"}.contains(schema.toLower())) ||
             (driver == K::TimescaleDb && (schema.startsWith("_timescaledb_") ||
@@ -137,7 +204,15 @@ bool isSystemSchema(K driver, const QString& schema) {
             schema.compare("OCEANBASE", Qt::CaseInsensitive) == 0);
     }
     const auto name = schema.toCaseFolded();
+    if (driver==K::BigQuery) return name=="information_schema" || name.startsWith("_script") || name.startsWith("_session");
+    if (isSpanner(driver)) return name=="information_schema" || name=="spanner_sys";
+    if (driver==K::Phoenix) return name=="system" || name=="hbase" || name=="information_schema";
+    if (driver==K::Exasol) return name=="sys" || name=="exa_statistics" || name=="information_schema";
+    if (driver==K::Vertica) return name=="v_catalog" || name=="v_monitor" || name=="v_internal" || name=="information_schema";
+    if (driver==K::SapHana) return name=="sys" || name=="information_schema" || name.startsWith("_sys_");
+    if (usesTranswarpWarehouse(driver)) return name=="system" || name=="information_schema";
     if (driver == K::SQLServer) return name == "sys" || name == "information_schema";
+    if (driver==K::Snowflake || driver==K::DatabricksSql || driver==K::Hive) return name=="information_schema";
     if (driver == K::YashanDb) return name == "sys" || name == "sysauditor" || name == "syssso";
     if (driver == K::Dameng) return name == "sys" || name == "sysdba" || name == "sysauditor" || name == "syssso";
     if (driver == K::Db2) {
@@ -150,9 +225,12 @@ bool isSystemSchema(K driver, const QString& schema) {
 }
 
 bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
+    if (driver==K::Access) return accessSystemName(node.object.isEmpty() ? node.name : node.object);
+    if (driver==K::ManticoreSearch)
+        return node.object.startsWith("system.",Qt::CaseInsensitive);
     if (search_detail::isSystemDatabase(driver, node.database) || isSystemSchema(driver, node.schema))
         return true;
-    if (driver == K::Dolt && node.kind != "database" &&
+    if ((driver == K::Dolt || driver==K::Doltgres) && node.kind != "database" &&
         node.object.startsWith("dolt_", Qt::CaseInsensitive))
         return true;
     if (driver == K::SQLite) {
@@ -170,7 +248,13 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
 namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
+    if (driver==K::GBase8a) return name=="gbase" || name=="gclusterdb" || name=="gctmpdb" || name=="performance_schema" || name=="information_schema" || name=="sys";
+    if (driver==K::Teradata) return name=="dbc" || name=="sys_calendar" || name=="sysadmin" || name=="syslib" ||
+        name=="td_sysfnlib" || name=="td_sysxml" || name.startsWith("td_sys");
     if (driver == K::Dolt && name == "dolt_cluster") return true;
+    if (driver == K::Snowflake) return name=="snowflake" || name=="snowflake_sample_data";
+    if (driver==K::DatabricksSql) return name=="system" || name=="samples";
+    if (driver==K::Impala) return name=="_impala_builtins" || name=="information_schema";
     if (driver == K::GoldenDb && QStringList{"sys","system","outln","xdb","dbsnmp","audsys"}.contains(name))
         return true;
     if (driver == K::TdSql && (name == "sysdb" || name == "__tencentdb__" || name == "__recyclebin")) return true;
@@ -184,9 +268,9 @@ bool isSystemDatabase(K driver, const QString& database) {
         return name == "mysql" || name == "sys" || name == "information_schema" || name == "performance_schema";
     if (driver == K::SQLServer)
         return name == "master" || name == "model" || name == "msdb" || name == "tempdb";
-    if (usesNativePostgres(driver))
+    if (usesNativePostgres(driver) || usesGaussJdbc(driver))
         return database == "template0" || database == "template1" || (driver == K::CockroachDb && database == "system");
-    if (driver == K::ClickHouse) return name == "system" || name == "information_schema";
+    if (driver == K::ClickHouse || driver==K::Databend) return name == "system" || name == "information_schema";
     if (isTrinoFamily(driver)) return name == "system";
     if (isMongoFamily(driver)) return name == "admin" || name == "config" || name == "local";
     return false;
@@ -274,12 +358,19 @@ QString literal(QString text, DatabaseKind kind) {
 }
 
 bool supportsDatabaseEdit(DatabaseKind kind) {
-    return (isMySqlFamily(kind) && kind != K::Dolt) || kind==K::PostgreSQL || kind==K::PolarDbPostgres || kind==K::IvorySql ||
-        kind==K::SQLServer || kind==K::SQLite;
+    return (isMySqlFamily(kind) && kind != K::Dolt) || kind==K::GBase8a || kind==K::PostgreSQL || kind==K::CustomPostgres || kind==K::PolarDbPostgres || kind==K::IvorySql ||
+        kind==K::SQLServer || kind==K::SQLite || kind==K::DatabricksSql;
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (kind==K::OpenGauss) return schema;
+    if (kind==K::Neo4j || hasOlapWorkbench(kind)) return !schema && !withData;
+    if (kind==K::Vertica || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
+    if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
+    if (kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind)) return schema && !withData;
+    if (kind==K::Impala) return !schema && !withData;
+    if (isMongoFamily(kind)) return !schema && withData;
+    if (usesPostgresDatabaseCatalogJdbc(kind)) return true;
+    if (usesGaussJdbc(kind)) return schema;
     if (withData)
         return kind == K::SQLServer || usesTypedPgwireValues(kind) || (schema ? kind == K::Oracle : kind == K::SQLite || isMySqlFamily(kind));
     return kind == K::SQLServer || usesTypedPgwireValues(kind) ||
@@ -288,6 +379,29 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
 }
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {
+    if (isSpanner(profile.driver) || profile.driver==K::SapHana) return profile;
+    if (profile.driver==K::BigQuery) {
+        if (!node.schema.isEmpty()) {
+            const auto project=profile.database.section('.',0,0);
+            if (!node.database.isEmpty() && node.database!=project)
+                throw std::runtime_error("请选择此连接项目下的 BigQuery 数据集。");
+            profile.database=project+"."+node.schema;
+        }
+        return profile;
+    }
+    if (profile.driver==K::Kylin) return scopeKylinProject(std::move(profile),node.database);
+    if (usesTranswarpWarehouse(profile.driver)) {
+        if (!node.schema.isEmpty()) profile.database=node.schema;
+        else if (!node.database.isEmpty()) profile.database=node.database;
+        return profile;
+    }
+    if (profile.driver==K::SparkSql || (canUseSparkObjectDialect(profile) &&
+        (node.tableProperties.value("kyuubiSparkCatalog").toBool() || !profile.sparkJdbcSchema.isNull())))
+        return scopeSparkCatalog(std::move(profile),node.database);
+    if (profile.driver==K::Kyuubi) return profile;
+    if (profile.driver==K::Doltgres && profile.database.contains('/') &&
+        profile.database.section('/',0,0)==node.database)
+        return profile;
     if (profile.driver != K::SQLite && profile.driver != K::DuckDb &&
         !usesSchemaOnlyJdbc(profile.driver) && !usesOracleSql(profile.driver) && !node.database.isEmpty())
         profile.database = node.database;
@@ -306,13 +420,23 @@ DatabaseProperties loadDatabaseProperties(const ConnectionProfile& profile, cons
         return properties;
     }
 
+    if (target.driver==K::DatabricksSql) {
+        const auto schema=readDatabricksObject(*db,target,node,cancel);
+        properties.charset="UTF-8";
+        properties.collation=schema.tableProperties.value("default collation","UTF8_BINARY").toString();
+        const auto choices=db->execute("SELECT NAME FROM collations() ORDER BY NAME",{10000,4*1024*1024,1024},cancel);
+        if (choices.error.isEmpty() && !choices.truncated && !choices.cellTruncated && !choices.cancelled)
+            for (const auto& row:choices.rows) properties.options.collations<<row.value(0).toString();
+        else properties.options.error=choices.error;
+        return properties;
+    }
     const auto rows = read(*db, definitionSql(target, node), cancel).rows;
     require(!rows.isEmpty(), "未找到所选数据库的属性");
     const auto& row = rows.front();
-    if (isMySqlFamily(target.driver)) {
+    if (isMySqlFamily(target.driver) || target.driver==K::GBase8a) {
         properties.charset = row.value(1).toString();
         properties.collation = row.value(2).toString();
-    } else if (usesPostgresCatalogDdl(target.driver)) {
+    } else if (usesPostgresCatalogDdl(target.driver) || target.driver==K::Doltgres) {
         properties.owner = row.value(1).toString();
         properties.charset = row.value(2).toString();
         properties.collation = row.value(3).toString();
@@ -327,8 +451,13 @@ DatabaseProperties loadDatabaseProperties(const ConnectionProfile& profile, cons
 QString alterDatabaseSql(const ConnectionProfile& profile, const CatalogNode& node,
                          const DatabaseProperties& properties) {
     require(!profile.readOnly && supportsDatabaseEdit(profile.driver), "此连接不能修改数据库属性");
+    if (profile.driver==K::DatabricksSql) {
+        require(node.kind=="schema" && node.database!="hive_metastore" && !isSystemCatalogNode(profile.driver,node),
+            "请选择 Unity Catalog 下的用户 Schema。");
+        return "ALTER SCHEMA "+databricksQualifiedName(profile,node)+" DEFAULT COLLATION "+optionName(properties.collation)+";";
+    }
     require(node.kind == "database", "请选择数据库节点");
-    if (profile.driver == K::TdSql)
+    if (profile.driver==K::TdSql || profile.driver==K::GBase8a)
         require(!isSystemCatalogNode(profile.driver,node), "此入口只修改用户数据库。");
     if (profile.driver == K::SQLite) {
         require(properties.userVersion >= 0, "用户版本必须是非负整数");
@@ -336,7 +465,7 @@ QString alterDatabaseSql(const ConnectionProfile& profile, const CatalogNode& no
     }
     require(!node.database.isEmpty() && !node.database.contains(QChar::Null), "数据库名称无效");
     const auto root = "ALTER DATABASE " + quoteIdentifier(node.database, profile.driver);
-    if (isMySqlFamily(profile.driver))
+    if (isMySqlFamily(profile.driver) || profile.driver==K::GBase8a)
         return root + " DEFAULT CHARACTER SET " + optionName(properties.charset) +
                " COLLATE " + optionName(properties.collation) + ";";
     if (profile.driver == K::SQLServer)
@@ -402,8 +531,17 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool codeSearch = request.scope.testFlag(DatabaseSearchScope::ObjectDefinitions);
     const bool commentsSearch = request.scope.testFlag(DatabaseSearchScope::Comments);
     const bool codeOnly = codeSearch && !namesSearch && !commentsSearch && !dataSearch;
+    const bool manticore=profile.driver==K::ManticoreSearch;
+    const bool access=profile.driver==K::Access;
+    const bool bigquery=profile.driver==K::BigQuery;
+    const bool spanner=profile.driver==K::Spanner;
+    const auto project=bigquery ? profile.database.section('.',0,0) : QString{};
+    const auto kindHasCode=[&](const QString& kind) {
+        if (access) return kind=="view" || kind=="accessSavedQuery";
+        return manticore ? kind=="materializedView" : databaseSearchKindHasCode(kind);
+    };
     if (codeOnly && !request.objectKinds.isEmpty() &&
-        std::none_of(request.objectKinds.cbegin(), request.objectKinds.cend(), databaseSearchKindHasCode))
+        std::none_of(request.objectKinds.cbegin(), request.objectKinds.cend(), kindHasCode))
         return {};
     const bool fieldsSearch = request.separateFields && request.objectKinds.contains("column") &&
         (namesSearch || commentsSearch);
@@ -427,9 +565,37 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     target.advanced.initialSql.clear();
     target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
     const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
+    const bool hiveSchema=profile.driver==K::Hive || usesTranswarpWarehouse(profile.driver);
+    const bool cql=isCqlFamily(profile.driver);
+    const bool manticoreFields=manticore && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
+    const bool manticoreIndexes=manticore && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
+    const bool accessIndexes=access && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
+    const QString accessSuffix=QString("-access-search")+(accessIndexes ? "-indexes" : "")+(codeSearch ? "-code" : "");
+    const bool bigQueryFields=bigquery && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
+    const bool bigQueryIndexes=bigquery && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
+    const auto spannerSuffix=QString("-spanner-search")+(codeSearch?"-code":"");
+    const auto bigQuerySuffix=QString("-bigquery-search")+(bigQueryFields?"-fields":"")+
+        (bigQueryIndexes?"-indexes":"")+(codeSearch?"-code":"");
+    if (bigquery) {
+        target.database=project;
+        target.readOnly=true;
+    }
+    const auto manticoreSearchSuffix=QString("-manticore-search") +
+        (manticoreFields ? "-columns" : "") + (manticoreIndexes ? "-indexes" : "") +
+        (codeSearch ? "-code" : "") + (dataSearch ? "-data" : "");
+    if (manticore) {
+        target.database.clear();
+        target.readOnly=true;
+    }
+    const bool spark=canUseSparkObjectDialect(profile);
+    if (profile.driver==K::Kyuubi && !spark) {
+        warn("对象搜索适用于 Kyuubi 的 Spark SQL 引擎。");
+        return out;
+    }
+    const bool scopedCatalog=ownerCatalog || hiveSchema || spark || cql || bigquery || spanner;
     const bool sqlite = isFileDatabase(profile.driver);
-    const bool service = usesSchemaAtConnection(profile.driver);
-    const auto schemaFilter = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
+    const bool service = usesSchemaAtConnection(profile.driver) && !spark;
+    const auto schemaFilter = manticore || isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
     if (request.excludeSystemObjects &&
         (search_detail::isSystemDatabase(profile.driver, database) || isSystemSchema(profile.driver, schemaFilter)))
         return out;
@@ -440,26 +606,27 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     using Scope = QPair<QString, QString>;
     QMap<Scope, QStringList> candidates;
     const auto addScope = [&](const QString& db, const QString& schema) {
-        auto& variants = candidates[{db, ownerCatalog ? schema : QString{}}];
+        auto& variants = candidates[{db, scopedCatalog ? schema : QString{}}];
         if (!variants.contains(schema)) variants << schema;
     };
-    if (cache) try {
+    if (manticore) addScope({},{});
+    else if (cache) try {
         for (const auto& scope : cache->searchScopes(profile)) {
-            if ((service || sqlite) && scope.first != profile.database) continue;
+            if ((service || sqlite) && scope.first != (bigquery ? project : profile.database)) continue;
             if (!service && !sqlite && !database.isEmpty() && scope.first != database) continue;
-            if (ownerCatalog && !schemaFilter.isEmpty() && scope.second != schemaFilter) continue;
+            if (scopedCatalog && !schemaFilter.isEmpty() && scope.second != schemaFilter) continue;
             // The default Oracle snapshot represents one implicit owner, not the whole service.
             addScope(scope.first, ownerCatalog && scope.second.isEmpty() ? profile.user.toUpper() : scope.second);
             if (ownerCatalog && scope.second.isEmpty()) candidates[{scope.first, profile.user.toUpper()}] << QString{};
         }
     } catch (const std::exception&) { warn("无法读取本地对象索引"); }
-    const bool wholeConnection = ownerCatalog ? schemaFilter.isEmpty() : !service && !sqlite && database.isEmpty();
+    const bool wholeConnection = scopedCatalog ? schemaFilter.isEmpty() : !service && !sqlite && database.isEmpty();
     std::unique_ptr<Database> discovery;
-    if (!wholeConnection) {
-        const auto db = service || sqlite ? profile.database : database;
-        auto& variants = candidates[{db, ownerCatalog ? schemaFilter : QString{}}];
-        if (variants.isEmpty()) variants << (ownerCatalog ? schemaFilter : QString{});
-    } else if (canRefresh && !cancel->load()) {
+    if (!manticore && !wholeConnection) {
+        const auto db = bigquery ? project : usesTranswarpWarehouse(profile.driver) ? schemaFilter : service || sqlite ? profile.database : database;
+        auto& variants = candidates[{db, scopedCatalog ? schemaFilter : QString{}}];
+        if (variants.isEmpty()) variants << (scopedCatalog ? schemaFilter : QString{});
+    } else if (!manticore && canRefresh && !cancel->load()) {
         try {
             discovery = connectDatabase(target);
             if (ownerCatalog) {
@@ -471,17 +638,34 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 }
             } else {
                 CatalogNode root; root.kind = "connection";
-                const auto namespaces = loadCatalog(*discovery, target, root, cancel);
+                if (spark && !kyuubiSparkSession(*discovery,target,cancel)) {
+                    warn("当前 Kyuubi 后端不支持 Spark 对象搜索。");
+                    return out;
+                }
+                const auto namespaces = spark ? loadSparkCatalog(*discovery,target,root,cancel)
+                    : loadCatalog(*discovery,target,root,cancel);
                 require(namespaces.error.isEmpty(), namespaces.error);
                 if (namespaces.truncated) warn("连接目录已达到读取上限");
                 for (const auto& node : namespaces.nodes) {
+                    if ((hiveSchema || cql || bigquery || spanner) && node.kind=="schema") {
+                        addScope(bigquery ? project : usesTranswarpWarehouse(profile.driver) ? node.schema : profile.database,node.schema);
+                        continue;
+                    }
                     if (node.kind != "database") continue;
+                    if (spark) {
+                        if (!database.isEmpty() && node.database!=database) continue;
+                        const auto scopes=loadSparkCatalog(*discovery,target,node,cancel);
+                        if (!scopes.error.isEmpty()) { warn(scopes.error); continue; }
+                        if (scopes.nodes.isEmpty()) addScope(node.database,{});
+                        for (const auto& item:scopes.nodes) addScope(node.database,item.schema);
+                        continue;
+                    }
                     if (!candidates.contains({node.database, {}})) addScope(node.database, {});
                 }
             }
         } catch (const std::exception& e) { warn("无法读取连接目录：" + QString::fromUtf8(e.what())); }
     }
-    if (candidates.isEmpty() && canRefresh && !cancel->load()) addScope(profile.database, ownerCatalog ? profile.user.toUpper() : QString{});
+    if (candidates.isEmpty() && canRefresh && !cancel->load() && !cql && !bigquery) addScope(profile.database, ownerCatalog ? profile.user.toUpper() : QString{});
     discovery.reset();
     auto scopes = candidates.keys();
     const Scope preferred{profile.database, ownerCatalog ? profile.user.toUpper() : QString{}};
@@ -518,10 +702,15 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         if (request.excludeSystemObjects &&
             (search_detail::isSystemDatabase(profile.driver, scope.first) || isSystemSchema(profile.driver, scope.second)))
             continue;
-        const auto name = ownerCatalog ? scope.second : sqlite ? profile.name : scope.first;
+        const auto name = manticore ? profile.name : scopedCatalog && !scope.second.isEmpty() ? scope.second : sqlite ? profile.name : scope.first;
         MetadataSnapshotPtr snapshot;
         MetadataSnapshotPtr namesOnlySnapshot;
-        target.database = scope.first;
+        if (spark) target=scopeSparkCatalog(std::move(target),scope.first);
+        else if (profile.driver==K::Kylin) {
+            target.jdbcConnectionUrl=profile.jdbcConnectionUrl;
+            target=scopeKylinProject(std::move(target),scope.first);
+        }
+        else target.database = usesTranswarpWarehouse(profile.driver) && !scope.second.isEmpty() ? scope.second : scope.first;
         if (cache) try {
             for (const auto& variant : candidates.value(scope)) {
                 const auto key = metadataKey(target, target.database, variant);
@@ -529,12 +718,22 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 if (!includeSystemCatalog) keys << key + "-search-fields";
                 keys << key + "-search-system";
                 if (!includeSystemCatalog) keys << key << key + "-search";
+                if (access) {
+                    keys={key+accessSuffix};
+                    if (!accessIndexes && !codeSearch) keys<<key;
+                }
+                if (bigquery) keys={key+bigQuerySuffix};
+                if (spanner) keys={key+spannerSuffix};
+                if (manticore) {
+                    keys={key+manticoreSearchSuffix};
+                    if (!manticoreIndexes && !codeSearch && !dataSearch) keys<<key;
+                }
                 for (const auto& candidate : keys) {
                     auto read = cache->load(candidate);
                     const auto now = QDateTime::currentMSecsSinceEpoch();
-                    if (!read || !read->definitionsRead || read->invalidated || read->refreshedMs > now ||
+                    if (!read || ((!access || codeSearch) && !read->definitionsRead) || read->invalidated || read->refreshedMs > now ||
                         now - read->refreshedMs >= MetadataSnapshot::ttlMs) continue;
-                    if (needsSeparateComments && !candidate.endsWith("-fields")) {
+                    if (!manticore && !access && !bigquery && !spanner && needsSeparateComments && !candidate.endsWith("-fields")) {
                         if (namesSearch && (!namesOnlySnapshot || read->refreshedMs > namesOnlySnapshot->refreshedMs))
                             namesOnlySnapshot = std::move(read);
                         continue;
@@ -549,9 +748,20 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             try {
                 const auto generation = cache ? cache->generation(profile.id) : -1;
                 auto db = connectDatabase(target);
-                auto fresh = search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
-                fresh.key += includeSystemCatalog ? "-search-system" : "-search";
-                if (request.separateFields) fresh.key += "-fields";
+                auto fresh = spark ? collectSparkMetadata(*db,target,scope.first,scope.second,cancel,true) :
+                    manticore ? search_detail::collectManticore(*db,target,cancel,manticoreFields,manticoreIndexes,codeSearch,dataSearch) :
+                    access ? collectAccessMetadata(*db,target,cancel,true,codeSearch,accessIndexes) :
+                    bigquery ? collectBigQueryMetadata(*db,target,scope.second,cancel,bigQueryFields,codeSearch,bigQueryIndexes) :
+                    spanner ? collectSpannerMetadata(*db,target,scope.second,cancel,codeSearch) :
+                    search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
+                if (manticore) fresh.key += manticoreSearchSuffix;
+                else if (access) fresh.key += accessSuffix;
+                else if (bigquery) fresh.key += bigQuerySuffix;
+                else if (spanner) fresh.key += spannerSuffix;
+                else {
+                    fresh.key += includeSystemCatalog ? "-search-system" : "-search";
+                    if (request.separateFields) fresh.key += "-fields";
+                }
                 snapshot = std::make_shared<const MetadataSnapshot>(std::move(fresh));
                 ++out.refreshedScopes;
                 if (cache) try { cache->replace(*snapshot, generation); }
@@ -565,7 +775,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             warn(name + " · 本地缓存需要更新注释，当前按名称查找");
         }
         if (!snapshot) continue;
-        if (!snapshot->tablesComplete || !snapshot->routinesComplete || !snapshot->columnsComplete ||
+        if (!snapshot->tablesComplete || !snapshot->routinesComplete || ((!manticore || manticoreFields) && !snapshot->columnsComplete) ||
             (codeSearch && !snapshot->definitionsComplete) || (commentsSearch && !snapshot->commentsComplete) ||
             (namesSearch && !snapshot->objectWarning.isEmpty()))
             warn(name + " · 部分元数据超过读取限制或服务器未返回定义");
@@ -573,26 +783,65 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         bool dataUnavailable = !canRefresh;
         for (const auto& object : snapshot->objects) {
             if (cancel->load()) break;
-            const bool hasCode = codeSearch && databaseSearchKindHasCode(object.kind);
+            const bool hasCode = codeSearch && kindHasCode(object.kind);
             if (codeOnly && !hasCode) continue;
             const bool relation = object.kind == "table" || object.kind == "view" || object.kind == "materializedView";
             const bool routine = object.kind == "function" || object.kind == "procedure";
             if (request.scope == DatabaseSearchScopes{DatabaseSearchScope::Data} && !relation) continue;
             const bool matchObject = request.objectKinds.isEmpty() || request.objectKinds.contains(object.kind);
             if (!matchObject && !(fieldsSearch && relation)) continue;
-            if (object.kind == "database" && object.name != scope.first) continue;
+            if (!spark && object.kind == "database" && object.name != scope.first) continue;
             const auto owner = object.kind == "schema" ? object.name : object.schema;
             if (!schemaFilter.isEmpty() && owner != schemaFilter) continue;
-            if (ownerCatalog && owner != scope.second) continue;
+            if (scopedCatalog && !scope.second.isEmpty() && owner != scope.second) continue;
             if (profile.driver == K::SQLite && routine) continue; // Built-in SQLite functions have no database object identity.
-            if (request.excludeSystemObjects && (isSystemSchema(profile.driver, owner) ||
+            const bool cdcLog = profile.driver==K::ScyllaDb && relation && object.definition=="-- ScyllaDB CDC log";
+            const bool manticoreSystem=manticore &&
+                (object.name.startsWith("system.",Qt::CaseInsensitive) ||
+                 object.packageName.startsWith("system.",Qt::CaseInsensitive));
+            if (request.excludeSystemObjects && (cdcLog || manticoreSystem || search_detail::isSystemDatabase(profile.driver,object.database) || isSystemSchema(profile.driver, owner) ||
                 (profile.driver == K::SQLite && object.name.startsWith("sqlite_", Qt::CaseInsensitive)))) continue;
             CatalogNode node;
             node.kind = object.kind;
             node.name = node.object = object.name;
-            node.database = sqlite || service ? QString{} : object.database;
+            node.database = (sqlite || service) && !bigquery ? QString{} : object.database;
+            if (bigquery && relation) node.detail=object.type;
+            if (bigquery && routine) node.tableProperties["routineType"]=object.type;
+            if ((bigquery || spanner) && object.kind=="index") node.object=object.packageName;
+            if (spanner && relation) node.detail=object.type;
             node.schema = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) ? QString{} : owner;
+            if (spark && profile.driver==K::Kyuubi) node.tableProperties["kyuubiSparkCatalog"]=true;
+            if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql) && routine) node.key=object.type;
+            if (usesTranswarpWarehouse(profile.driver) && routine) node.key=object.type;
+            if (profile.driver==K::ArgoDb && object.type=="argoMaterializedV2")
+                node.tableProperties["argoMaterializedV2"]=true;
+            if (profile.driver==K::Impala && routine) {
+                node.key=object.type.section(':',1);
+                node.tableProperties["impalaAggregate"]=object.type.startsWith("aggregate:");
+                if (node.key=="java") node.tableProperties["impalaBinary"]="JAVA";
+            }
             if (!relation && !routine) node.detail = object.type;
+            if (cql && relation) node.key=object.type;
+            if (cdcLog) node.tableProperties["scyllaCdcLog"]=true;
+            if (manticore && object.kind=="table") node.tableProperties["manticoreType"]=object.type.toLower();
+            if (manticore && object.kind=="function") node.tableProperties["library"]=object.packageName;
+            if (access) {
+                node.key=object.packageName;
+                if (object.kind=="table") node.tableProperties["accessLinked"]=object.type=="链接表";
+                if (object.kind=="index") {
+                    node.object=object.packageName;
+                    node.key.clear();
+                }
+            }
+            if (manticore && object.kind=="index") {
+                node.key=object.name;
+                node.object=object.packageName;
+            }
+            if (cql && object.kind=="index") {
+                node.key=object.name;
+                node.object=object.packageName;
+                node.tableProperties["options"]=QJsonDocument::fromJson(object.definition.toUtf8()).toVariant();
+            }
             if (fieldsSearch && relation) {
                 for (const auto& field : object.columns) {
                     if (cancel->load()) break;
@@ -657,14 +906,24 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             QString preview;
             if (dataSearch && relation && !dataUnavailable && !cancel->load()) {
                 try {
-                    if (!dataDb) dataDb = connectDatabase(target);
+                    if (!dataDb) {
+                        dataDb = connectDatabase(target);
+                        if (bigquery) dataDb->setQuerySchema(scope.second,cancel);
+                    }
                     QStringList predicates, fields;
-                    const bool matchLocally = request.mode == DatabaseSearchMode::WholeWord ||
+                    const bool matchLocally = manticore || access || cql || bigquery || spanner || request.mode == DatabaseSearchMode::WholeWord ||
                                               request.mode == DatabaseSearchMode::Regex;
-                    for (const auto& column : object.columns) {
-                        if (!searchable(column.type, target.driver)) continue;
+                    const auto viewTarget=manticore && object.kind=="materializedView";
+                    auto source=node;
+                    if (viewTarget) source.object=object.packageName;
+                    const auto viewTable=viewTarget ? std::find_if(snapshot->objects.cbegin(),snapshot->objects.cend(),
+                        [&](const auto& entry){return entry.kind=="table" && entry.name==source.object;}) : snapshot->objects.cend();
+                    const auto& columns=viewTable==snapshot->objects.cend() ? object.columns : viewTable->columns;
+                    for (const auto& column : columns) {
+                        if (!searchable(column.type, target.driver) || (manticore && column.hidden)) continue;
                         if (matchLocally) {
-                            fields << quoteIdentifier(column.name, target.driver);
+                            fields << (manticore ? manticoreName(column.name,true) :
+                                bigquery ? bigQueryIdentifier(column.name) : quoteIdentifier(column.name,target.driver));
                         } else {
                             TableColumn field;
                             field.name = column.name;
@@ -673,8 +932,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         }
                     }
                     if (!fields.isEmpty()) {
-                        const auto rows = dataDb->execute("SELECT " + fields.join(", ") + " FROM " +
-                            qualified(node, target.driver), {10000, 8 * 1024 * 1024, 65536}, cancel);
+                        const auto rows = dataDb->execute(QString(access ? "SELECT TOP 10001 " : "SELECT ") + fields.join(", ") + " FROM " +
+                            qualified(source, target.driver) + (manticore ? " LIMIT 10001 OPTION max_matches=10001" :
+                            (bigquery || spanner) ? " LIMIT 10001" : target.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),
+                            {10000, 8 * 1024 * 1024, 65536}, cancel);
                         if (!rows.error.isEmpty()) warn(name + " / " + object.name + " · " + rows.error);
                         if (rows.truncated || rows.cellTruncated)
                             warn(name + " / " + object.name + " · 数据搜索达到读取上限，请缩小范围");

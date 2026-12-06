@@ -294,11 +294,44 @@ class RedisDatabase final : public Database {
         return target;
     }
 
+    void selectDatabase(RedisWire& wire) const {
+        if (database_==0) return;
+        const auto reply=wire.command({"SELECT",QByteArray::number(database_)});
+        if (reply->type!=REDIS_REPLY_STATUS || replyBytes(*reply)!="OK")
+            fail(QString("无法选择逻辑库 db%1：").arg(database_)+QString::fromUtf8(replyBytes(*reply)));
+    }
+
+    QString identifyServer(RedisWire& wire,bool cluster) const {
+        const auto info=wire.command({"INFO","SERVER"});
+        QString redisVersion,valkeyVersion;
+        QByteArray mode;
+        if (info->type==REDIS_REPLY_STRING) {
+            for (const auto& line:replyBytes(*info).split('\n')) {
+                if (line.startsWith("redis_version:")) redisVersion=QString::fromLatin1(line.mid(14).trimmed());
+                else if (line.startsWith("valkey_version:")) valkeyVersion=QString::fromLatin1(line.mid(15).trimmed());
+                else if (line.startsWith("redis_mode:")) mode=line.mid(11).trimmed();
+                else if (line.startsWith("server_mode:")) mode=line.mid(12).trimmed();
+            }
+        }
+        if (profile_.driver==DatabaseKind::Valkey) {
+            if (valkeyVersion.isEmpty()) fail("未识别到 Valkey，请确认服务类型及 INFO SERVER 权限");
+            if (mode!=(cluster ? "cluster" : "standalone"))
+                fail("Valkey 服务模式与连接配置不一致："+QString::fromLatin1(mode));
+            if (cluster && database_!=0 && !supportsClusterLogicalDatabases(profile_.driver,valkeyVersion))
+                fail("Valkey Cluster 的非零逻辑库需要 Valkey 9.0 或更高版本。");
+            return valkeyVersion;
+        }
+        if (profile_.redis.mode==RedisMode::Standalone && (mode=="cluster" || mode=="sentinel"))
+            fail("当前 Redis 连接类型要求单机实例，发现了 "+QString::fromLatin1(mode)+" 模式");
+        return redisVersion;
+    }
+
     RedisWire &node(const RedisEndpoint &endpoint) {
         auto it = nodes_.find(endpoint);
         if (it != nodes_.end() && it->second->healthy()) return *it->second;
         if (it == nodes_.end() && nodes_.size() >= 64) fail("Redis 节点会话达到 64 个上限");
         auto wire = std::make_unique<RedisWire>(at(endpoint));
+        selectDatabase(*wire);
         auto &result = *wire;
         nodes_[endpoint] = std::move(wire);
         return result;
@@ -313,9 +346,11 @@ class RedisDatabase final : public Database {
     }
 
     void openPrimary() {
+        std::unique_ptr<RedisWire> selectedPrimary;
+        RedisEndpoint selectedEndpoint;
         if (profile_.redis.mode == RedisMode::Standalone) {
-            primaryEndpoint_ = seeds_.first();
-            primary_ = std::make_unique<RedisWire>(profile_);
+            selectedEndpoint=seeds_.first();
+            selectedPrimary=std::make_unique<RedisWire>(profile_);
         } else {
             if (profile_.redis.sentinelAuthentication && profile_.redis.sentinelPassword.isEmpty())
                 fail("请先输入 Sentinel 密码");
@@ -338,23 +373,24 @@ class RedisDatabase final : public Database {
                     discovered = true;
                     auto candidate = std::make_unique<RedisWire>(at(*endpoint));
                     if (!primaryRole(*candidate)) { last = "发现的节点不是主节点"; continue; }
-                    primaryEndpoint_ = *endpoint;
-                    primary_ = std::move(candidate);
+                    selectedEndpoint=*endpoint;
+                    selectedPrimary=std::move(candidate);
                     break;
                 } catch (const std::exception &e) {
                     last = QString::fromUtf8(e.what());
                 }
             }
-            if (!primary_) {
+            if (!selectedPrimary) {
                 if (responded && !discovered && last.isEmpty()) fail("Sentinel 未找到配置的主节点名称");
                 fail((discovered ? QStringLiteral("Sentinel 主节点不可用") : QStringLiteral("Redis Sentinel 不可用")) +
                      (last.isEmpty() ? QString{} : " · " + last));
             }
         }
-        if (database_ != 0) {
-            const auto selected = primary_->command({"SELECT", QByteArray::number(database_)});
-            if (selected->type == REDIS_REPLY_ERROR) fail(QString::fromUtf8(replyBytes(*selected)));
-        }
+        const auto detected=identifyServer(*selectedPrimary,false);
+        selectDatabase(*selectedPrimary);
+        version_=detected;
+        primaryEndpoint_=std::move(selectedEndpoint);
+        primary_=std::move(selectedPrimary);
         primaryCheck_.start();
     }
 
@@ -411,17 +447,23 @@ class RedisDatabase final : public Database {
         std::sort(masters.begin(), masters.end());
         slots_ = std::move(ranges);
         masters_ = std::move(masters);
-        topologyId_ = QCryptographicHash::hash(topology, QCryptographicHash::Sha256).toHex().left(24);
+        topologyId_ = QCryptographicHash::hash(topology+"db="+QByteArray::number(database_), QCryptographicHash::Sha256).toHex().left(24);
     }
 
     void openCluster() {
         QString last;
         for (const auto &seed : seeds_) {
             try {
+                auto wire=std::make_unique<RedisWire>(at(seed));
+                const auto detected=identifyServer(*wire,true);
+                selectDatabase(*wire);
+                nodes_[seed]=std::move(wire);
                 refreshSlots(seed);
                 bootstrap_ = seed;
+                version_=detected;
                 return;
             } catch (const std::exception &e) {
+                nodes_.erase(seed);
                 last = QString::fromUtf8(e.what());
             }
         }
@@ -431,9 +473,10 @@ class RedisDatabase final : public Database {
     static constexpr int databaseListLimit = 1000;
 
     int databaseCount(const Cancellation &cancel) {
-        const auto config = command({"CONFIG", "GET", "databases"});
+        const QByteArray setting=profile_.redis.mode==RedisMode::Cluster ? "cluster-databases" : "databases";
+        const auto config = command({"CONFIG","GET",setting});
         if (config->type == REDIS_REPLY_ARRAY && config->elements == 2 &&
-            replyBytes(*config->element[0]) == "databases") {
+            replyBytes(*config->element[0])==setting) {
             bool ok = false;
             const auto count = replyBytes(*config->element[1]).toInt(&ok);
             if (ok && count > 0) return count;
@@ -443,7 +486,7 @@ class RedisDatabase final : public Database {
         // ACLs and proxies may hide CONFIG. Probe only on a separate connection
         // so the catalog session keeps its selected database.
         try {
-            RedisWire probe(at(primaryEndpoint_));
+            RedisWire probe(at(profile_.redis.mode==RedisMode::Cluster ? bootstrap_ : primaryEndpoint_));
             int firstOutOfRange = databaseListLimit, firstUntested = 0;
             while (firstUntested <= firstOutOfRange && !cancel->load()) {
                 const int index = firstUntested + (firstOutOfRange - firstUntested) / 2;
@@ -462,10 +505,10 @@ class RedisDatabase final : public Database {
         }
     }
 
-    QHash<int, qint64> databaseKeyCounts() {
+    std::optional<QHash<int,qint64>> databaseKeyCounts(RedisWire& wire) {
         QHash<int, qint64> counts;
-        const auto reply = command({"INFO", "KEYSPACE"});
-        if (reply->type != REDIS_REPLY_STRING) return counts;
+        const auto reply=wire.command({"INFO","KEYSPACE"});
+        if (reply->type!=REDIS_REPLY_STRING) return std::nullopt;
         for (const auto &line : replyBytes(*reply).split('\n')) {
             if (!line.startsWith("db")) continue;
             const int separator = line.indexOf(":keys=");
@@ -475,6 +518,25 @@ class RedisDatabase final : public Database {
             const int index = line.mid(2, separator - 2).toInt(&indexOk);
             const auto count = line.mid(separator + 6, comma - separator - 6).toLongLong(&countOk);
             if (indexOk && index >= 0 && countOk && count > 0) counts.insert(index, count);
+        }
+        return counts;
+    }
+
+    std::optional<QHash<int,qint64>> databaseKeyCounts(const Cancellation& cancel) {
+        if (profile_.redis.mode!=RedisMode::Cluster) {
+            ensureSentinelPrimary();
+            return databaseKeyCounts(*primary_);
+        }
+        QHash<int,qint64> counts;
+        for (const auto& endpoint:masters_) {
+            if (cancel->load()) return std::nullopt;
+            const auto shard=databaseKeyCounts(node(endpoint));
+            if (!shard) return std::nullopt;
+            for (auto it=shard->cbegin();it!=shard->cend();++it) {
+                auto& count=counts[it.key()];
+                if (it.value()>std::numeric_limits<qint64>::max()-count) return std::nullopt;
+                count+=it.value();
+            }
         }
         return counts;
     }
@@ -544,29 +606,6 @@ class RedisDatabase final : public Database {
         return reply;
     }
 
-    static bool permittedRead(const QVector<QByteArray>& arguments) {
-        static const QSet<QByteArray> reads{
-            "PING", "ECHO", "INFO", "DBSIZE", "SCAN", "TYPE", "EXISTS", "TTL", "PTTL",
-            "GET", "MGET", "GETRANGE", "STRLEN", "HGET", "HMGET", "HEXISTS", "HLEN", "HSCAN",
-            "LINDEX", "LLEN", "LRANGE", "SCARD", "SISMEMBER", "SMISMEMBER", "SSCAN",
-            "ZCARD", "ZCOUNT", "ZLEXCOUNT", "ZRANGE", "ZREVRANGE", "ZRANGEBYSCORE",
-            "ZSCORE", "ZMSCORE", "ZRANK", "ZREVRANK", "ZSCAN", "XRANGE", "XREVRANGE", "XLEN",
-            "XPENDING", "SELECT"
-        };
-        const auto verb = arguments.first().toUpper();
-        if (reads.contains(verb)) return true;
-        if (arguments.size() < 2) return false;
-        const auto subcommand = arguments.at(1).toUpper();
-        if (verb == "CLIENT") return subcommand == "LIST" || subcommand == "INFO" || subcommand == "ID";
-        if (verb == "SLOWLOG") return subcommand == "GET" || subcommand == "LEN";
-        if (verb == "MEMORY") return subcommand == "USAGE" || subcommand == "STATS";
-        if (verb == "OBJECT") return subcommand == "ENCODING" || subcommand == "FREQ" ||
-                                     subcommand == "IDLETIME" || subcommand == "REFCOUNT";
-        if (verb == "XINFO") return subcommand == "STREAM" || subcommand == "GROUPS" ||
-                                    subcommand == "CONSUMERS";
-        return false;
-    }
-
     Reply checked(const QVector<QByteArray>& arguments) {
         auto reply = command(arguments);
         if (reply->type == REDIS_REPLY_ERROR) fail(QString::fromUtf8(replyBytes(*reply)));
@@ -576,25 +615,36 @@ class RedisDatabase final : public Database {
     static void append(QueryResult& result, const QueryLimits& limits,
                        const redisReply& reply, const QString& path = {}, int depth = 0) {
         if (result.rows.size() >= limits.maxRows || depth > 32) { result.truncated = true; return; }
-        if (reply.type == REDIS_REPLY_ARRAY && reply.elements) {
+        const bool collection=reply.type==REDIS_REPLY_ARRAY || reply.type==REDIS_REPLY_MAP ||
+            reply.type==REDIS_REPLY_SET || reply.type==REDIS_REPLY_PUSH;
+        if (collection && reply.elements) {
             for (size_t i = 0; i < reply.elements && !result.truncated; ++i)
                 append(result, limits, *reply.element[i], path + "/" + QString::number(i + 1), depth + 1);
             return;
         }
         QVariant value;
-        if (reply.type == REDIS_REPLY_INTEGER) value = qlonglong(reply.integer);
-        else if (reply.type == REDIS_REPLY_ARRAY) value = "[]";
+        QString type="null";
+        if (reply.type == REDIS_REPLY_INTEGER) { value = qlonglong(reply.integer); type="integer"; }
+        else if (reply.type == REDIS_REPLY_BOOL) { value = reply.integer!=0; type="boolean"; }
+        else if (reply.type == REDIS_REPLY_DOUBLE) { value = reply.dval; type="double"; }
+        else if (collection) {
+            value = reply.type==REDIS_REPLY_MAP ? "{}" : "[]";
+            type=reply.type==REDIS_REPLY_MAP ? "map" : reply.type==REDIS_REPLY_SET ? "set" : "array";
+        }
         else if (reply.type != REDIS_REPLY_NIL) {
             const auto limit = size_t(qMax(0, limits.maxCellBytes));
             result.cellTruncated |= reply.len > limit;
             const QByteArray bytes(reply.str ? reply.str : "", qsizetype(qMin(reply.len, limit)));
             const auto decoded = QString::fromUtf8(bytes);
             value = decoded.toUtf8() == bytes ? decoded : quoteRedisArgument(bytes);
+            type=reply.type==REDIS_REPLY_ERROR ? QString("error") :
+                reply.type==REDIS_REPLY_STATUS ? QString("status") :
+                decoded.toUtf8()==bytes ? QString("string") : QString("binary");
         }
         const auto bytes = qint64(path.size() + value.toString().size()) * 2 + 64;
         if (result.cachedBytes + bytes > limits.maxBytes) { result.truncated = true; return; }
         result.cachedBytes += bytes;
-        result.rows << QVector<QVariant>{path, value};
+        result.rows << QVector<QVariant>{path, value, type};
     }
 
 public:
@@ -609,29 +659,12 @@ public:
             if (!seeds_.contains(*seed)) seeds_ << *seed;
         }
         if (profile.redis.mode == RedisMode::Cluster) {
-            if (database_ != 0) fail("Redis Cluster 仅支持 db0");
+            if (profile.driver==DatabaseKind::Redis && database_!=0) fail("Redis Cluster 仅支持 db0");
             openCluster();
         } else {
             openPrimary();
         }
-        auto info = command({"INFO", "SERVER"});
-        QString valkeyVersion;
-        QByteArray mode;
-        if (info->type == REDIS_REPLY_STRING) {
-            for (const auto& line : replyBytes(*info).split('\n')) {
-                if (line.startsWith("redis_version:")) version_ = QString::fromLatin1(line.mid(14).trimmed());
-                else if (line.startsWith("valkey_version:")) valkeyVersion = QString::fromLatin1(line.mid(15).trimmed());
-                else if (line.startsWith("redis_mode:")) mode = line.mid(11).trimmed();
-                else if (line.startsWith("server_mode:")) mode = line.mid(12).trimmed();
-            }
-        }
-        if (profile.driver == DatabaseKind::Valkey) {
-            if (valkeyVersion.isEmpty()) fail("未识别到 Valkey，请确认服务类型及 INFO SERVER 权限");
-            if (mode != "standalone") fail("此 Valkey 适配器支持单节点服务");
-            version_ = valkeyVersion;
-        } else if (profile.redis.mode == RedisMode::Standalone && (mode == "cluster" || mode == "sentinel")) {
-            fail("当前 Redis 连接类型要求单机实例，发现了 " + QString::fromLatin1(mode) + " 模式");
-        }
+
     }
 
     QueryResult execute(const QString& text, QueryLimits limits, const Cancellation& cancel) override {
@@ -646,19 +679,23 @@ public:
                                           : "Redis 工作台已禁用清库命令";
             return result;
         }
-        if (readOnly_ && !permittedRead(parsed.arguments)) {
+        if (readOnly_ && !isRedisReadCommand(parsed.arguments)) {
             result.error = "Redis 只读连接只允许受支持的读取命令";
             return result;
         }
         static const QSet<QByteArray> streaming{"MONITOR", "SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE",
                                                  "HELLO", "SYNC", "PSYNC", "AUTH"};
+        if (verb=="RESET") {
+            result.error="请重新打开命令台以重建会话。RESET 会重置认证和所选逻辑库。";
+            return result;
+        }
         if (streaming.contains(verb)) {
             result.error = verb == "AUTH" ? "请在连接设置中提供 Redis 凭据" : "命令控制台仅支持普通 Redis 请求和响应";
             return result;
         }
         if (profile_.redis.mode == RedisMode::Cluster &&
             (verb == "SELECT" || verb == "MULTI" || verb == "EXEC" || verb == "WATCH" || verb == "UNWATCH" || verb == "DISCARD")) {
-            result.error = "Cluster 使用 db0，此命令台没有固定节点事务";
+            result.error = "Cluster 命令台固定在当前逻辑库，事务命令需要单节点会话。";
             return result;
         }
         if (inMulti_ && verb == "SELECT") {
@@ -675,7 +712,7 @@ public:
             database_ = parsed.arguments[1].toInt();
             result.redisSelectedDatabase = database_;
         }
-        result.columns = QStringList{"位置", "返回值"};
+        result.columns = QStringList{"位置", "返回值", "类型"};
         append(result, limits, *reply);
         return result;
     }
@@ -797,9 +834,16 @@ public:
         if (cancel->load()) { result.cancelled = true; return result; }
 
         const bool cluster = profile_.redis.mode == RedisMode::Cluster;
-        const int total = cluster ? 1 : databaseCount(cancel);
+        const bool multiple=!cluster || supportsClusterLogicalDatabases(profile_.driver,version_);
+        const int total=multiple ? databaseCount(cancel) : 1;
         if (cancel->load()) { result.cancelled = true; return result; }
-        const auto counts = cluster ? QHash<int, qint64>{} : databaseKeyCounts();
+        std::optional<QHash<int,qint64>> counts;
+        if (multiple) {
+            try { counts=databaseKeyCounts(cancel); }
+            catch (const std::exception&) {
+                // Keep the namespace inventory usable if any primary cannot report counts.
+            }
+        }
         if (cancel->load()) { result.cancelled = true; return result; }
 
         const auto appendDatabase = [&](int index) {
@@ -808,8 +852,7 @@ public:
             database.database = QString::number(index);
             database.name = "db" + database.database;
             if (total == 0) database.detail = "当前连接无法枚举其他 Redis 逻辑库";
-            if (const auto count = counts.value(index); count > 0)
-                database.tableProperties.insert("REDIS_KEY_COUNT", count);
+            if (counts) database.tableProperties.insert("REDIS_KEY_COUNT",counts->value(index));
             result.nodes.append(std::move(database));
         };
         if (total == 0) {
@@ -1052,6 +1095,7 @@ public:
         QueryResult result;
         if (cancel->load()) { result.cancelled = true; return result; }
         if (request.operation == Op::Info) return inspectInfo(false, limits, cancel);
+        if (request.operation == Op::DatabaseProperties) return databaseProperties(limits,cancel);
         if (request.operation == Op::Topology) return inspectInfo(true, limits, cancel);
         if (request.operation == Op::Analyze)
             return inspectKeys(request, limits, cancel);
@@ -1076,7 +1120,7 @@ public:
             const auto reply = command(arguments);
             if (reply->type == REDIS_REPLY_ERROR) result.error = QString::fromUtf8(replyBytes(*reply));
             else {
-                result.columns = QStringList{"位置", "返回值"};
+                result.columns = QStringList{"位置", "返回值", "类型"};
                 append(result, limits, *reply);
             }
             return result;
@@ -1085,6 +1129,34 @@ public:
     }
 
 private:
+    QueryResult databaseProperties(QueryLimits limits,const Cancellation& cancel) {
+        QueryResult result;
+        result.columns={"属性","值"};
+        const bool cluster=profile_.redis.mode==RedisMode::Cluster;
+        if (cluster) refreshSlots(bootstrap_);
+        else ensureSentinelPrimary();
+        const auto endpoints=cluster ? masters_ : QVector<RedisEndpoint>{primaryEndpoint_};
+        qint64 total=0;
+        for (const auto& endpoint:endpoints) {
+            if (cancel->load()) { result.cancelled=true; return result; }
+            auto& wire=cluster ? node(endpoint) : *primary_;
+            const auto reply=wire.command({"DBSIZE"});
+            if (reply->type==REDIS_REPLY_ERROR) fail(QString::fromUtf8(replyBytes(*reply)));
+            if (reply->type!=REDIS_REPLY_INTEGER || reply->integer<0 ||
+                reply->integer>std::numeric_limits<qint64>::max()-total)
+                fail("Redis 返回了无效的逻辑库键数。");
+            total+=reply->integer;
+        }
+        if (cancel->load()) { result.cancelled=true; return result; }
+        addRow(result,limits,{"逻辑库","db"+QString::number(database_)});
+        addRow(result,limits,{"连接模式",cluster ? "Cluster" :
+            profile_.redis.mode==RedisMode::Sentinel ? "Sentinel" : "单机"});
+        addRow(result,limits,{"主节点数",endpoints.size()});
+        addRow(result,limits,{"键数",total});
+        result.redisKeyCount=total;
+        return result;
+    }
+
     static QString displayKey(const QByteArray &key) {
         const auto text = QString::fromUtf8(key);
         return text.toUtf8() == key && !text.contains(QChar(0)) ? text : quoteRedisArgument(key);
@@ -1118,18 +1190,18 @@ private:
             for (int page = 0; page < 16 && !cancel->load(); ++page) {
                 const auto batch = redisScan(scan, QueryLimits{1024, 2 * 1024 * 1024, 4096}, cancel);
                 if (batch.cancelled) break;
-                if (batch.cellTruncated) fail("RDB 中的键名超过导入预算");
+                if (batch.cellTruncated || batch.truncated) fail("Redis 键扫描超过快照预算。");
                 for (const auto &row : batch.rows) {
                     const auto key = row.first().toByteArray();
                     if (unique.contains(key)) continue;
-                    if (keys.size() == 200) fail("RDB 超过 200 个键的恢复预算");
+                    if (keys.size() == 200) fail("当前范围超过 200 个键的快照预算。");
                     unique.insert(key);
                     keys.append(key);
                 }
                 scan.cursor = batch.redisNextCursor;
                 if (scan.cursor == "0") break;
             }
-            if (scan.cursor != "0" && !cancel->load()) fail("RDB 扫描未完成");
+            if (scan.cursor != "0" && !cancel->load()) fail("快照的键扫描未能完整返回。");
         }
         if (keys.size() > 200) fail("一次最多读取 200 个 Redis 键快照");
         qint64 bytes = 0;

@@ -1,4 +1,7 @@
 #include "navidog/database_sql.hpp"
+#include "navidog/kylin_catalog.hpp"
+#include "navidog/kyuubi_backend.hpp"
+#include "navidog/spark_catalog.hpp"
 #include "query_session_controller.hpp"
 #include "connection_controller.hpp"
 #include "query_pane.hpp"
@@ -247,7 +250,16 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
             return;
         }
     }
-    if (!pane.database.isEmpty() && !navidog::isFileDatabase(target.driver) &&
+    if (target.driver==navidog::DatabaseKind::SparkSql ||
+        (navidog::canUseSparkObjectDialect(target) && !pane.database.isEmpty()))
+        target=navidog::scopeSparkCatalog(std::move(target),pane.database);
+    else if (target.driver==navidog::DatabaseKind::Kylin) {
+        try { target=navidog::scopeKylinProject(target,pane.database); }
+        catch (const std::exception& error) {
+            emit statusChanged(QString::fromUtf8(error.what()));
+            return;
+        }
+    } else if (target.driver!=navidog::DatabaseKind::Kyuubi && target.driver!=navidog::DatabaseKind::BigQuery && !pane.database.isEmpty() && !navidog::isFileDatabase(target.driver) &&
         !navidog::usesOracleSql(target.driver))
         target.database = pane.database;
     navidog::QueryLimits limits;

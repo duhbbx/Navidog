@@ -1,4 +1,5 @@
 #include "navidog/postgres_materialized_view.hpp"
+#include "postgres_catalog_names.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/sql.hpp"
 #include <QJsonArray>
@@ -251,15 +252,34 @@ SourceDesignResult replaceYsqlMaterializedView(Database& db,const ConnectionProf
 SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProfile& profile,
                                               const CatalogNode& node, const Cancellation& cancel) {
     const bool yugabyte=profile.driver==DatabaseKind::YugabyteDb;
-    if ((!usesPostgresCatalogDdl(profile.driver) && !yugabyte) || node.kind != "materializedView")
+    const bool jdbc=usesRenamedPostgresCatalog(profile.driver);
+    const bool cloudberry=profile.driver==DatabaseKind::Cloudberry;
+    if ((!usesPostgresCatalogDdl(profile.driver) && !yugabyte && !jdbc) || node.kind != "materializedView")
         fail("请选择 PostgreSQL 兼容的物化视图。");
-    const auto identity = read(db, "SELECT pg_catalog.current_database(),n.nspname,c.relname,c.oid::text,"
+    const PostgresCatalogNames catalog(profile.driver);
+    const auto inspect = [&](QString sql,const Cancellation& token,const QVector<QVariant>& args={},int limit=2) {
+        if (!jdbc) return read(db,sql,token,args,limit);
+        static const QRegularExpression markers(R"(\$([1-9][0-9]*))");
+        auto matched=markers.globalMatch(sql);
+        QVector<QVariant> bindings;
+        while (matched.hasNext()) {
+            const int index=matched.next().captured(1).toInt()-1;
+            if (index<0 || index>=args.size()) fail("无法绑定物化视图目录参数。");
+            bindings<<args[index];
+        }
+        sql.replace(markers,"?");
+        return read(db,catalog.qualifyCatalogSql(sql),token,bindings,limit);
+    };
+    const auto identity = inspect( "SELECT pg_catalog.current_database(),n.nspname,c.relname,c.oid::text,"
         "pg_catalog.pg_get_viewdef(c.oid,false),pg_catalog.pg_get_userbyid(c.relowner),c.relispopulated,"
         "COALESCE(am.amname,''),COALESCE(s.spcname,''),pg_catalog.obj_description(c.oid,'pg_class'),"
         "EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_class'::regclass "
         "AND d.objid=c.oid AND d.deptype IN ('e','x')) OR EXISTS(SELECT 1 FROM pg_catalog.pg_seclabel l "
         "WHERE l.classoid='pg_catalog.pg_class'::regclass AND l.objoid=c.oid) OR EXISTS("
-        "SELECT 1 FROM pg_catalog.pg_statistic_ext e WHERE e.stxrelid=c.oid),c.relowner::text "
+        "SELECT 1 FROM pg_catalog.pg_statistic_ext e WHERE e.stxrelid=c.oid),c.relowner::text " +
+        QString(cloudberry ? ",pg_catalog.pg_get_table_distributedby(c.oid),"
+            "COALESCE((pg_catalog.to_jsonb(c)->>'relisivm')::bool,false),"
+            "COALESCE((pg_catalog.to_jsonb(c)->>'relisdynamic')::bool,false),c.relpersistence::text " : "") +
         "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
         "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
         "LEFT JOIN pg_catalog.pg_am am ON am.oid=c.relam "
@@ -284,6 +304,8 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     const auto ownerId = row.value(11).toString();
     if (ownerId.toUInt() == 0 || owner.isEmpty() || tablespace.isEmpty())
         fail("未能读取物化视图所有者或表空间。");
+    if (cloudberry && truth(row.value(14)))
+        fail("动态表通过 Cloudberry 的 DYNAMIC TABLE 语句维护。");
 
     SourceDefinition result;
     result.exists = true;
@@ -294,7 +316,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     context = {{"pgMatOid",id},{"pgMatOwner",owner},{"pgMatOwnerId",ownerId},
                {"pgMatPopulated",populated},{"pgMatTablespace",tablespace}};
     if (!row.value(9).isNull()) context["pgMatComment"] = row.value(9).toString();
-    const auto columns = read(db,"SELECT a.attname,pg_catalog.col_description(a.attrelid,a.attnum),"
+    const auto columns = inspect("SELECT a.attname,pg_catalog.col_description(a.attrelid,a.attnum),"
         "a.attstattarget>=0 OR a.attoptions IS NOT NULL OR a.attacl IS NOT NULL OR a.attstorage<>t.typstorage "
         "OR COALESCE(pg_catalog.to_jsonb(a)->>'attcompression','') NOT IN ('','\\000') "
         "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid=a.atttypid "
@@ -313,7 +335,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     context["pgMatColumns"] = columnSettings;
 
     QStringList options;
-    const auto storage = read(db, "SELECT opt.option_name,opt.option_value FROM pg_catalog.pg_class c "
+    const auto storage = inspect( "SELECT opt.option_name,opt.option_value FROM pg_catalog.pg_class c "
         "CROSS JOIN LATERAL pg_catalog.pg_options_to_table(c.reloptions) opt WHERE c.oid=$1::oid "
         "UNION ALL SELECT 'toast.'||opt.option_name,opt.option_value FROM pg_catalog.pg_class c "
         "JOIN pg_catalog.pg_class toast ON toast.oid=c.reltoastrelid "
@@ -323,12 +345,12 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
         options << optionName(opt.value(0).toString()) + " = " + literal(opt.value(1).toString());
     QString refreshClause, advancedReason;
     if (profile.driver==DatabaseKind::PolarDbPostgres) {
-        const auto ivm=read(db,"SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_extension WHERE extname='polar_ivm'),"
+        const auto ivm=inspect("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_extension WHERE extname='polar_ivm'),"
             "pg_catalog.to_regclass('polar_matview_monitor.dimv_stat_refresh') IS NOT NULL",cancel).rows.value(0);
         if (truth(ivm.value(0))) {
             if (truth(ivm.value(1))) {
                 try {
-                    const auto stats=read(db,"SELECT valid FROM polar_matview_monitor.dimv_stat_refresh "
+                    const auto stats=inspect("SELECT valid FROM polar_matview_monitor.dimv_stat_refresh "
                         "WHERE dimv_oid=$1::oid",cancel,{id});
                     if (!stats.rows.isEmpty()) {
                         context["polarRefreshMode"]="incremental";
@@ -347,7 +369,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     }
     auto spaceClause=" TABLESPACE "+ident(tablespace);
     if (yugabyte) {
-        const auto layout=read(db,"SELECT is_colocated,pg_catalog.yb_is_database_colocated(false) "
+        const auto layout=inspect("SELECT is_colocated,pg_catalog.yb_is_database_colocated(false) "
             "FROM pg_catalog.yb_table_properties($1::oid)",cancel,{id});
         if (layout.rows.size()!=1) fail("未能确认 YSQL 物化视图的放置方式。");
         const bool colocated=truth(layout.rows.front().value(0));
@@ -359,12 +381,25 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
             })) options << (colocated ? "COLOCATION = true" : "COLOCATION = false");
         if (colocated && tablespace=="pg_default") spaceClause.clear();
     }
-    result.sql = "CREATE MATERIALIZED VIEW " + objectName(node) + " (" + names.join(", ") + ")" +
+    QString materializedPrefix="CREATE MATERIALIZED VIEW ";
+    QString distribution;
+    if (cloudberry) {
+        const auto placement=row.value(12).toString();
+        const bool incremental=truth(row.value(13));
+        const bool unlogged=row.value(15).toString()=="u";
+        context["cloudberryDistribution"]=placement;
+        context["cloudberryIncremental"]=incremental;
+        context["cloudberryUnlogged"]=unlogged;
+        materializedPrefix=QString("CREATE ")+(unlogged ? "UNLOGGED " : "")+
+            (incremental ? "INCREMENTAL " : "")+"MATERIALIZED VIEW ";
+        if (!placement.isEmpty()) distribution="\n"+placement;
+    }
+    result.sql = materializedPrefix + objectName(node) + " (" + names.join(", ") + ")" +
         (method.isEmpty() || yugabyte ? QString{} : " USING " + ident(method)) +
         (options.isEmpty() ? QString{} : " WITH (" + options.join(", ") + ")") +
-        spaceClause+refreshClause+" AS\n"+query+(populated ? "\nWITH DATA;" : "\nWITH NO DATA;");
+        spaceClause+refreshClause+" AS\n"+query+(populated ? "\nWITH DATA" : "\nWITH NO DATA")+distribution+';';
 
-    const auto indexRows = read(db,"SELECT i.relname,pg_catalog.pg_get_indexdef(i.oid),x.indisvalid,"
+    const auto indexRows = inspect("SELECT i.relname,pg_catalog.pg_get_indexdef(i.oid),x.indisvalid,"
         "x.indisready,x.indisclustered,pg_catalog.obj_description(i.oid,'pg_class'),"
         "EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_class'::regclass "
         "AND d.objid=i.oid AND d.deptype IN ('e','x')),sp.spcname "
@@ -387,7 +422,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     context["pgMatIndexes"] = indexEntries;
     if (yugabyte) protectedView|=context.contains("pgMatClusterIndex");
 
-    const auto acl = read(db,"SELECT a.grantee::text,CASE WHEN a.grantee=0 THEN '' ELSE pg_catalog.pg_get_userbyid(a.grantee) END,"
+    const auto acl = inspect("SELECT a.grantee::text,CASE WHEN a.grantee=0 THEN '' ELSE pg_catalog.pg_get_userbyid(a.grantee) END,"
         "a.privilege_type,a.is_grantable,a.grantor::text FROM pg_catalog.pg_class c "
         "CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(c.relacl,pg_catalog.acldefault('r',c.relowner))) a "
         "WHERE c.oid=$1::oid ORDER BY a.grantee,a.privilege_type,a.grantor",cancel,{id},4096);
@@ -432,7 +467,8 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
     result.definition = before;
     bool transaction = false, committing = false;
     try {
-        if (!usesPostgresCatalogDdl(profile.driver) || profile.readOnly || profile.http.enabled || !before.exists ||
+        if ((!usesPostgresCatalogDdl(profile.driver) && !(usesRenamedPostgresCatalog(profile.driver))) ||
+            profile.readOnly || profile.http.enabled || !before.exists ||
             node.kind != "materializedView" || node.schema != before.node.schema ||
             node.object != before.node.object || node.database != before.node.database)
             fail("物化视图编辑的目标已变化。");
@@ -477,6 +513,11 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
                     " IS " + literal(index.value("comment").toString()));
         }
         const auto rebuilt = readPostgresMaterializedView(db,profile,newNode,cancel);
+        if (profile.driver==DatabaseKind::Cloudberry &&
+            (rebuilt.creationContext["cloudberryDistribution"]!=before.creationContext["cloudberryDistribution"] ||
+             rebuilt.creationContext["cloudberryIncremental"]!=before.creationContext["cloudberryIncremental"] ||
+             rebuilt.creationContext["cloudberryUnlogged"]!=before.creationContext["cloudberryUnlogged"]))
+            fail("请保留 Cloudberry 物化视图的刷新模式、分布策略和日志选项。");
         if (rebuilt.creationContext.value("pgMatOwner").toString() != owner ||
             rebuilt.creationContext.value("pgMatIndexes") != before.creationContext.value("pgMatIndexes") ||
             grants(rebuilt) != desired)

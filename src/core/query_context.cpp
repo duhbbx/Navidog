@@ -1,9 +1,15 @@
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/catalog.hpp"
+#include "navidog/spark_catalog.hpp"
 namespace navidog {
 void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QString& schema,const Cancellation& token){
     if(schema.isEmpty())return;
-    if (isInterSystems(profile.driver) || isSpanner(profile.driver) || profile.driver==DatabaseKind::BigQuery)
+    if (profile.driver==DatabaseKind::BigQuery) {
+        db.setQuerySchema(schema,token);
+        return;
+    }
+    if (isInterSystems(profile.driver) || isSpanner(profile.driver))
         throw std::runtime_error("请在 SQL 中使用 Schema 限定名称");
     if(schema.size()>512 || schema.contains(QChar(0)))throw std::runtime_error("Schema 名称无效");
     if(profile.http.enabled)throw std::runtime_error("HTTP 隧道不保留会话，不能切换默认 Schema；请使用 Schema 限定名称");
@@ -27,8 +33,22 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
     }else if(isTrinoFamily(profile.driver)) {
         if(profile.database.isEmpty())throw std::runtime_error("请先选择 Catalog，再切换 Schema");
         sql="USE "+quoteIdentifier(profile.database,profile.driver)+'.'+quoteIdentifier(schema,profile.driver);
-    }else if(isHiveThrift(profile.driver)) {
+    }else if(profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) {
+        if (profile.database.isEmpty()) throw std::runtime_error("请先选择数据库或 Catalog。");
+        sql="USE SCHEMA "+quoteIdentifier(profile.database,profile.driver)+'.'+quoteIdentifier(schema,profile.driver);
+    }else if(usesSparkObjectDialect(profile.driver)) {
+        if (!kyuubiSparkSession(db,profile,token))
+            throw std::runtime_error("当前 Kyuubi 后端不支持 Spark Schema 切换。");
+        CatalogNode context;
+        context.kind="schema";
+        context.schema=schema;
+        sql="USE "+sparkNamespaceSql(profile,context);
+    }else if(isHiveThrift(profile.driver) || usesTranswarpWarehouse(profile.driver) || profile.driver==DatabaseKind::Impala || profile.driver==DatabaseKind::Phoenix) {
         sql="USE "+quoteIdentifier(schema,profile.driver);
+    }else if(profile.driver==DatabaseKind::Exasol) {
+        sql="OPEN SCHEMA "+quoteIdentifier(schema,profile.driver);
+    }else if(profile.driver==DatabaseKind::Vertica) {
+        sql="SET SEARCH_PATH TO "+quoteIdentifier(schema,profile.driver);
     }else if(usesPostgresCompatibleSql(profile.driver))sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);
     else if(usesJdbcCatalog(profile.driver) || profile.driver==DatabaseKind::Dameng)sql="SET SCHEMA "+quoteIdentifier(schema,profile.driver);
     else if(usesOracleSql(profile.driver) || profile.driver==DatabaseKind::YashanDb)sql="ALTER SESSION SET CURRENT_SCHEMA = "+quoteIdentifier(schema,profile.driver);

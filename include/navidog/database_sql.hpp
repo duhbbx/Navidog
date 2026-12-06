@@ -32,7 +32,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
         return sql::Dialect::MySQL;
     if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby)
         return sql::Dialect::PostgreSQL;
-    if (isHiveThrift(kind) || kind == DatabaseKind::DatabricksSql)
+    if (isHiveThrift(kind) || usesSparkObjectDialect(kind) || kind == DatabaseKind::DatabricksSql)
         return sql::Dialect::SparkSql;
     if (kind == DatabaseKind::BigQuery || kind == DatabaseKind::Spanner)
         return sql::Dialect::GoogleSql;
@@ -53,7 +53,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
         return sql::Dialect::PostgreSQL;
     if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb || kind == DatabaseKind::YashanDb)
         return sql::Dialect::Oracle;
-    if (kind == DatabaseKind::SQLServer)
+    if (kind == DatabaseKind::SQLServer || kind==DatabaseKind::Access)
         return sql::Dialect::SQLServer;
     return sql::Dialect::SQLite;
 }

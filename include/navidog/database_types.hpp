@@ -15,9 +15,15 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
 constexpr bool usesStandardMySqlDialect(DatabaseKind kind) {
     return kind == DatabaseKind::MySQL || kind == DatabaseKind::CustomMySql;
 }
+constexpr bool usesTranswarpWarehouse(DatabaseKind kind) {
+    return kind==DatabaseKind::Inceptor || kind==DatabaseKind::ArgoDb;
+}
 constexpr bool isMySqlFamily(DatabaseKind kind){return usesStandardMySqlDialect(kind) || kind==DatabaseKind::OceanBase || kind==DatabaseKind::MariaDB || kind==DatabaseKind::TiDB || kind==DatabaseKind::PolarDbMySql || kind==DatabaseKind::PolarDbX || kind==DatabaseKind::PolarDbXStandard || kind==DatabaseKind::GreatSql || kind==DatabaseKind::Dolt || kind==DatabaseKind::TdSql || kind==DatabaseKind::GoldenDb;}
+constexpr bool usesDorisOlapSql(DatabaseKind kind) {
+    return kind==DatabaseKind::Doris || kind==DatabaseKind::SelectDb;
+}
 constexpr bool isAnalyticalMySql(DatabaseKind kind) {
-    return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;
+    return usesDorisOlapSql(kind) || kind == DatabaseKind::StarRocks;
 }
 constexpr bool isDistributedPostgres(DatabaseKind kind) {
     return kind == DatabaseKind::CockroachDb || kind == DatabaseKind::YugabyteDb;
@@ -57,9 +63,12 @@ constexpr bool isMongoFamily(DatabaseKind kind) {
 constexpr bool isCqlFamily(DatabaseKind kind) {
     return kind == DatabaseKind::Cassandra || kind == DatabaseKind::ScyllaDb;
 }
+constexpr bool usesRemoteSqliteDialect(DatabaseKind kind) {
+    return kind == DatabaseKind::Rqlite || kind == DatabaseKind::Turso || kind == DatabaseKind::CloudflareD1;
+}
 constexpr bool isCommandDatabase(DatabaseKind kind) {
     return isRedisFamily(kind) || isMongoFamily(kind) || kind == DatabaseKind::RabbitMq || kind == DatabaseKind::Kafka || kind == DatabaseKind::Nats ||
-        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind) || isHttpMetadataService(kind) || kind == DatabaseKind::Mqtt;
+        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind) || (isHttpMetadataService(kind) && !usesRemoteSqliteDialect(kind)) || kind == DatabaseKind::Mqtt;
 }
 constexpr bool usesExtendedCatalog(DatabaseKind kind) {
     return isAnalyticalMySql(kind) || isDistributedPostgres(kind) ||
@@ -75,34 +84,60 @@ constexpr bool isStreamingSql(DatabaseKind kind) {
     return kind == DatabaseKind::RisingWave || kind == DatabaseKind::Materialize;
 }
 constexpr bool usesUpstreamPostgres(DatabaseKind kind) {
-    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb;
+    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::CustomPostgres || kind == DatabaseKind::TimescaleDb;
+}
+// These wire drivers expose cluster metadata through a PostgreSQL coordinator.
+constexpr bool usesPostgresCoordinator(DatabaseKind kind) {
+    return kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::Cloudberry;
+}
+constexpr bool usesGaussWireCatalog(DatabaseKind kind) {
+    return kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c;
 }
 constexpr bool usesPostgresCatalogDdl(DatabaseKind kind) {
-    return usesUpstreamPostgres(kind) || kind == DatabaseKind::PolarDbPostgres || kind == DatabaseKind::IvorySql;
+    return usesUpstreamPostgres(kind) || kind == DatabaseKind::PolarDbPostgres || kind == DatabaseKind::IvorySql ||
+           kind == DatabaseKind::HighGo || usesGaussWireCatalog(kind) || usesPostgresCoordinator(kind);
 }
 constexpr bool usesTypedPgwireValues(DatabaseKind kind) {
-    return usesPostgresCatalogDdl(kind) || isDistributedPostgres(kind);
+    return usesPostgresCatalogDdl(kind) || isDistributedPostgres(kind) || kind == DatabaseKind::Doltgres;
+}
+constexpr bool usesGaussJdbc(DatabaseKind kind) {
+    return kind == DatabaseKind::OpenGauss || kind == DatabaseKind::MogDb || kind == DatabaseKind::GaussDb;
+}
+constexpr bool usesGaussCatalog(DatabaseKind kind) {
+    return usesGaussJdbc(kind) || usesGaussWireCatalog(kind);
+}
+constexpr bool hasGaussDatabaseNode(DatabaseKind kind) {
+    return kind == DatabaseKind::MogDb || kind == DatabaseKind::GaussDb;
+}
+constexpr bool usesRenamedPostgresCatalog(DatabaseKind kind) {
+    return kind == DatabaseKind::Kingbase || kind == DatabaseKind::UxDb;
+}
+constexpr bool usesPostgresDatabaseCatalogJdbc(DatabaseKind kind) {
+    return kind == DatabaseKind::GaussDb || usesRenamedPostgresCatalog(kind);
+}
+constexpr bool usesPostgresJdbcBindings(DatabaseKind kind) {
+    return usesGaussJdbc(kind) || usesRenamedPostgresCatalog(kind);
 }
 constexpr bool usesPostgresResultValues(DatabaseKind kind) {
-    return usesTypedPgwireValues(kind) || kind == DatabaseKind::OpenGauss;
+    return usesTypedPgwireValues(kind) || usesPostgresJdbcBindings(kind);
 }
 constexpr bool usesNativePostgres(DatabaseKind kind) {
     return usesTypedPgwireValues(kind);
 }
 constexpr bool usesPostgresCompatibleSql(DatabaseKind kind) {
     return usesNativePostgres(kind) || kind == DatabaseKind::Kingbase ||
-           kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb || kind == DatabaseKind::OpenGauss;
+           kind == DatabaseKind::UxDb || usesGaussJdbc(kind);
 }
 constexpr bool usesPostgresTableDesignJdbc(DatabaseKind kind) {
     return kind == DatabaseKind::Kingbase || kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb;
 }
 constexpr bool hasJdbcTableObjects(DatabaseKind kind) {
     return usesPostgresTableDesignJdbc(kind) || kind == DatabaseKind::Db2 ||
-           kind == DatabaseKind::H2 || kind == DatabaseKind::OpenGauss;
+           kind == DatabaseKind::H2 || usesGaussJdbc(kind);
 }
 constexpr bool hasExtendedTableDesigner(DatabaseKind kind) {
-    return kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird ||
-           kind == DatabaseKind::OpenGauss || isDistributedPostgres(kind);
+    return kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird || kind == DatabaseKind::ClickHouse ||
+           usesGaussJdbc(kind) || isDistributedPostgres(kind);
 }
 constexpr bool isInterSystems(DatabaseKind kind) {
     return kind == DatabaseKind::Iris || kind == DatabaseKind::Cache;
@@ -112,11 +147,16 @@ constexpr bool isSpanner(DatabaseKind kind) {
 }
 constexpr bool usesJdbcCatalog(DatabaseKind kind) {
     return kind == DatabaseKind::H2 || kind == DatabaseKind::Kingbase ||
-           kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb || kind == DatabaseKind::Db2 || kind == DatabaseKind::OpenGauss || kind == DatabaseKind::Ignite2 || isInterSystems(kind) || isSpanner(kind);
+           kind == DatabaseKind::UxDb || kind == DatabaseKind::Db2 || usesGaussJdbc(kind) ||
+           kind == DatabaseKind::Ignite2 || isInterSystems(kind) || isSpanner(kind);
 }
 constexpr bool isTrinoFamily(DatabaseKind kind) {
     return kind == DatabaseKind::Trino || kind == DatabaseKind::PrestoSql;
 }
+constexpr bool usesSparkObjectDialect(DatabaseKind kind) {
+    return kind==DatabaseKind::SparkSql || kind==DatabaseKind::Kyuubi;
+}
+
 constexpr bool isHiveThrift(DatabaseKind kind) {
     return kind == DatabaseKind::Hive || kind == DatabaseKind::SparkSql;
 }
@@ -161,7 +201,8 @@ constexpr bool usesSchemaOnlyJdbc(DatabaseKind kind) {
     return kind == DatabaseKind::Dameng || kind == DatabaseKind::YashanDb;
 }
 constexpr bool usesSchemaAtConnection(DatabaseKind kind) {
-    return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || usesJdbcCatalog(kind) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind) || isCqlFamily(kind) || kind == DatabaseKind::BigQuery;
+    return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==DatabaseKind::SapHana ||
+           (usesJdbcCatalog(kind) && !usesPostgresDatabaseCatalogJdbc(kind)) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind) || isCqlFamily(kind) || kind == DatabaseKind::BigQuery;
 }
 // Version families are stable identifiers. Exact patch/build stays in serverVersion.
 enum class DatabaseVersion {

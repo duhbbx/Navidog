@@ -6,6 +6,7 @@
 #include "editor_sql_tools.hpp"
 #include "navidog/operation_timing.hpp"
 #include "navidog/result_filter.hpp"
+#include "navidog/search_index.hpp"
 #include <algorithm>
 #include <QDateTime>
 #include "message_dialog.hpp"
@@ -276,7 +277,7 @@ void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
         const auto kind = profile.driver;
         editor->setPlaceholderText(kind == navidog::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") :
             kind == navidog::DatabaseKind::NebulaGraph ? QString("输入 nGQL 查询") :
-            (navidog::isHttpMetadataService(kind) || kind==navidog::DatabaseKind::Mqtt || kind==navidog::DatabaseKind::Nats) ? QString(R"({"operation":"info"})") : QString{});
+            ((navidog::isHttpMetadataService(kind) && !navidog::usesRemoteSqliteDialect(kind)) || kind==navidog::DatabaseKind::Mqtt || kind==navidog::DatabaseKind::Nats) ? QString(R"({"operation":"info"})") : QString{});
     }
     if (kind == navidog::WorkspaceTabKind::Query)
         editor->setDatabaseContext(profile, database, schema);
@@ -550,14 +551,28 @@ void QueryPane::editResultFilter(QTableView& grid) {
     dialog.setWindowTitle("筛选查询结果");
     dialog.setMinimumWidth(430);
     auto* layout = new QVBoxLayout(&dialog);
-    auto* mode = navidog::supportsCachedSqlWhere(resultExportDriver) ? new navidog::ui::Select(&dialog) : nullptr;
+    const bool searchHits = navidog::supportsSearchIndexManagement(resultExportDriver) &&
+        source->result().columns == QStringList{"文档 ID","结果"};
+    const bool dynamoDocuments=resultExportDriver==navidog::DatabaseKind::DynamoDb &&
+        source->result().columns==QStringList{"主键","文档","DynamoDB 属性值"};
+    const auto& resultColumns=source->result().columns;
+    const bool httpDocuments=(resultExportDriver==navidog::DatabaseKind::CosmosDb && resultColumns.value(1)=="资源") ||
+        ((resultExportDriver==navidog::DatabaseKind::Couchbase || resultExportDriver==navidog::DatabaseKind::CouchDb ||
+          resultExportDriver==navidog::DatabaseKind::RavenDb) && resultColumns.value(1)=="文档") ||
+        (resultExportDriver==navidog::DatabaseKind::Firestore && resultColumns.value(1)=="字段") ||
+        (resultExportDriver==navidog::DatabaseKind::HBase && resultColumns.value(1)=="单元格（JSON，值为 Base64）");
+    const int documentColumn = searchHits || dynamoDocuments || httpDocuments ? 1 : navidog::isMongoFamily(resultExportDriver) ? 0 : -1;
+    const bool documentFilter = documentColumn>=0;
+    auto* mode = (documentFilter || navidog::supportsCachedSqlWhere(resultExportDriver)) ? new navidog::ui::Select(&dialog) : nullptr;
     auto* where = mode ? new navidog::ui::MultiLineInput(&dialog) : nullptr;
     if (mode) {
         mode->setObjectName("queryResultFilterMode");
-        mode->addItems({"按字段筛选", "WHERE 条件"});
+        mode->addItems({"按字段筛选", documentFilter ? "文档条件" : "WHERE 条件"});
         layout->addWidget(mode);
         where->setObjectName("queryResultWhereCondition");
-        where->setPlaceholderText("例如 AMOUNT >= 100 AND STATUS IS NOT NULL");
+        where->setPlaceholderText(searchHits && navidog::isSearchService(resultExportDriver) ? R"(例如 {"_source.status":"active","_id":{"$exists":true}})" :
+            documentFilter ? R"(例如 {"status":"active","total":{"$gte":100}})" :
+            "例如 AMOUNT >= 100 AND STATUS IS NOT NULL");
         where->setMaximumHeight(110);
         layout->addWidget(where);
     }
@@ -647,10 +662,13 @@ void QueryPane::editResultFilter(QTableView& grid) {
         const auto driver = resultExportDriver;
         const QPointer<QueryPane> pane(this);
         emit statusRequested("正在筛选已缓存结果…");
-        QThreadPool::globalInstance()->start([pane, source, snapshot = std::move(snapshot), expression, driver, token] {
+        QThreadPool::globalInstance()->start([pane, source, snapshot = std::move(snapshot), expression, driver, token, documentColumn] {
             QVector<int> rows;
             QString error;
-            try { rows = navidog::filterCachedResult(snapshot, driver, expression, token); }
+            try {
+                rows = documentColumn>=0 ? navidog::filterCachedDocuments(snapshot,expression,token,documentColumn)
+                                      : navidog::filterCachedResult(snapshot,driver,expression,token);
+            }
             catch (const std::exception& failure) { error = QString::fromUtf8(failure.what()); }
             QMetaObject::invokeMethod(QCoreApplication::instance(),
                 [pane, source, snapshot, expression, token, rows = std::move(rows), error] {

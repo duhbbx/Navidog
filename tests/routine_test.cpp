@@ -4,6 +4,7 @@
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/routine_design.hpp"
+#include "navidog/jdbc_routine_call.hpp"
 #include "navidog/vendor_routines.hpp"
 #include "navidog/redshift_routines.hpp"
 #include "navidog/iris_sources.hpp"
@@ -351,6 +352,59 @@ private slots:
         QCOMPARE(d.parameters[1].detail,QString("RETURN DECIMAL(20,4)"));
         QVERIFY(db.queries[0].contains("SPECIFICNAME='specific_1'"));
     }
+    void db2RevalidationKeepsExactRoutineIdentityAndReturnsCatalogErrors() {
+        const auto p = profile(DatabaseKind::Db2);
+        auto n = node();
+        n.key = "OVERLOAD'2";
+        const auto sql = catalogObjectChangeSql(p,n,CatalogObjectChange::Compile);
+        QCOMPARE(sql,QString("CALL SYSPROC.ADMIN_REVALIDATE_DB_OBJECTS('SPECIFIC', 'owned', 'OVERLOAD''2')"));
+        MetadataDatabase db;
+        db.replies << rows({{"N","original"}}) << QueryResult{} << rows({{"Y","original"}}) << QueryResult{};
+        const auto good = revalidateDb2Object(db,p,n,cancellation());
+        QVERIFY2(good.applied,qPrintable(good.error));
+        QCOMPARE(db.queries[1],sql);
+        QVERIFY(db.queries[0].contains("ROUTINEMODULEID IS NULL"));
+        QVERIFY(db.queries[3].contains("OBJECTNAME='OVERLOAD''2' AND OBJECTTYPE='F'"));
+        db.queries.clear();
+        db.replies << rows({{"N","original"}}) << QueryResult{} << rows({{"N","original"}})
+                   << rows({{n.key,"42704",3,"dependency is missing"}});
+        const auto bad = revalidateDb2Object(db,p,n,cancellation());
+        QVERIFY(!bad.applied && bad.diagnostics.contains("dependency is missing"));
+        db.queries.clear();
+        db.replies << rows({{"X","original"}});
+        QVERIFY(!revalidateDb2Object(db,p,n,cancellation()).applied);
+        QCOMPARE(db.queries.size(),1);
+    }
+    void db2CallsTypedFunctionsAndPublicModuleProcedures() {
+        auto n = node();
+        n.key = "FN_TEXT";
+        n.tableProperties["packageName"] = "Api";
+        SourceDefinition routine;
+        routine.node = n;
+        routine.exists = true;
+        routine.creationContext["db2FunctionType"] = "T";
+        routine.creationContext["db2ParameterCount"] = 1;
+        auto input = n;
+        input.name = "value";
+        input.detail = "IN VARCHAR(30)";
+        auto column = n;
+        column.name = "result_col";
+        column.detail = "RETURN INTEGER";
+        routine.parameters = {input,column};
+        const QHash<int,JdbcRoutineArgument> args{{0,{JdbcRoutineArgumentMode::Value,"quoted ' payload"}}};
+        const auto function = jdbcRoutineCall(DatabaseKind::Db2,routine,args);
+        QCOMPARE(function.sql,QString(R"(SELECT * FROM TABLE("owned"."Api"."owned_routine"(CAST(? AS VARCHAR(30)))) AS NDG_ROUTINE_RESULT)"));
+        QCOMPARE(function.parameters.size(),1);
+        QCOMPARE(function.parameters.front().value.toString(),QString("quoted ' payload"));
+        routine.node.kind = "procedure";
+        routine.parameters[1].detail = "OUT INTEGER";
+        routine.creationContext["db2ParameterCount"] = 2;
+        const auto procedure = jdbcRoutineCall(DatabaseKind::Db2,routine,args);
+        QCOMPARE(procedure.sql,QString(R"(CALL "owned"."Api"."owned_routine"(?, ?))"));
+        QVERIFY(procedure.parameters[1].output && !procedure.parameters[1].input);
+        routine.creationContext["db2MemberUnimplemented"] = true;
+        QVERIFY_EXCEPTION_THROWN(jdbcRoutineCall(DatabaseKind::Db2,routine,args),std::runtime_error);
+    }
     void db2EditsRetainGeneratedSpecificName() {
         auto p=profile(DatabaseKind::Db2);auto n=node();n.key="SQL_GENERATED_123";
         const auto sql=sourceTemplate(p,n);const auto edit=preserveDb2SpecificName(sql,n);
@@ -453,7 +507,7 @@ private slots:
     }
     void spannerFunctionsUseOfficialDatabaseDdlAndKeepRemoteOptions() {
         auto p=profile(DatabaseKind::Spanner);p.database="projects/owned/instances/owned/databases/owned";
-        auto n=node();n.schema="owned";
+        auto n=node();n.schema="owned";n.database=p.database;
         QVERIFY(supportsSourceDesign(p.driver,"function"));QVERIFY(!supportsSourceDesign(p.driver,"procedure"));QVERIFY(!supportsSourceDesign(p.driver,"trigger"));
         QVERIFY(!supportsSourceDesign(DatabaseKind::SpannerPostgres,"function"));
         const QString sql="CREATE FUNCTION `owned.owned_routine`(value INT64) RETURNS INT64 NOT DETERMINISTIC LANGUAGE REMOTE OPTIONS(endpoint='https://owned.invalid/function', max_batching_rows=20)";
@@ -461,7 +515,7 @@ private slots:
         const auto d=readSourceDefinition(db,p,n,cancellation());QCOMPARE(d.sql,sql);QCOMPARE(d.parameters.size(),1);
         QCOMPARE(db.metadataRequests,QVector<JdbcMetadata>{JdbcMetadata::SpannerDatabaseDdl});
         const auto changed=vendorRoutineChangeSql(p,d,n,d.sql,false);
-        QVERIFY(changed.startsWith("CREATE OR REPLACE FUNCTION"));QVERIFY(changed.contains("max_batching_rows=20"));QVERIFY(changed.contains("NOT DETERMINISTIC"));
+        QVERIFY(changed.startsWith("CREATE OR REPLACE FUNCTION `owned`.`owned_routine`"));QVERIFY(changed.contains("max_batching_rows=20"));QVERIFY(changed.contains("NOT DETERMINISTIC"));
         QVERIFY_EXCEPTION_THROWN(vendorRoutineChangeSql(p,d,n,sql+"; DROP TABLE unrelated",false),std::runtime_error);
         db.replies<<rows({{sql}});db.replies[0].truncated=true;
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,n,cancellation()),std::runtime_error);

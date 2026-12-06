@@ -1,4 +1,17 @@
+#include "navidog/analytical_jdbc.hpp"
+#include "navidog/olap_workbench.hpp"
+#include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
+#include "navidog/bigquery.hpp"
+#include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
+#include "navidog/spark_catalog.hpp"
+#include "navidog/kylin_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "navidog/er_model.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "table_design_internal.hpp"
 #include <QRegularExpression>
 #include <QVersionNumber>
@@ -381,10 +394,11 @@ QString resolveSchema(Database& db,const ConnectionProfile& profile,const Import
                       const Cancellation& cancel) {
     const auto kind = profile.driver;
     if (kind == K::SQLite) return "main";
-    if (isMySqlFamily(kind)) return options.schema.isEmpty() ? profile.database : options.schema;
+    if (isMySqlFamily(kind) || kind==K::Impala || isCqlFamily(kind)) return options.schema.isEmpty() ? profile.database : options.schema;
     if (!options.schema.isEmpty()) return options.schema;
     const auto sql = usesOracleSql(kind) ? "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual"
                   : kind == K::SQLServer ? "SELECT SCHEMA_NAME()"
+                  : kind == K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) ? "SELECT current_database()"
                   : "SELECT current_schema()";
     const auto rows = read(db,sql,cancel,2);
     return rows.value(0).value(0).toString();
@@ -406,11 +420,150 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.database = profile.database;
     const auto kind = project.driver;
     if (!supportsReverse(kind)) design::fail("当前数据库没有 ER 逆向读取器");
-    const auto schema = resolveSchema(db,profile,options,cancel);
+    if (kind==K::ClickHouse || kind==K::Databend || kind==K::DuckDb || hasOlapWorkbench(kind)) {
+        const bool duckdb=kind==K::DuckDb;
+        const auto context=duckdb ? design::read(db,"SELECT current_database(), current_schema()",cancel).rows.value(0)
+            : profile.database.isEmpty() ? design::read(db,hasOlapWorkbench(kind)?"SELECT DATABASE()":kind==K::Databend?"SELECT current_database()":"SELECT currentDatabase()",cancel).rows.value(0)
+                                         : QVector<QVariant>{profile.database};
+        const auto database=context.value(0).toString();
+        const auto schema=duckdb ? (options.schema.isEmpty()?context.value(1).toString():options.schema) : QString{};
+        design::name(database);
+        if (duckdb) design::name(schema);
+        project.database=database;
+        project.schema=schema;
+        project.title=(duckdb?schema:database)+" · ER 图";
+        const QSet<QString> selected(options.exactNames.cbegin(),options.exactNames.cend());
+        for (const auto& name:options.includeViews?QStringList{"tables","views"}:QStringList{"tables"}) {
+            CatalogNode folder;
+            folder.kind=name;
+            folder.database=database;
+            folder.schema=schema;
+            const auto entries=loadCatalog(db,profile,folder,cancel);
+            if (entries.cancelled || cancel->load()) design::fail("逆向读取已停止。");
+            if (!entries.error.isEmpty()) design::fail(entries.error);
+            if (entries.truncated) throw BatchLimit{};
+            for (const auto& node:entries.nodes) {
+                if ((!selected.isEmpty() && !selected.contains(node.object)) ||
+                    !node.object.contains(options.nameContains,Qt::CaseInsensitive)) continue;
+                project.add(readTableDefinition(db,profile,node,cancel,true));
+                if (progress) progress(project.entities.size());
+            }
+        }
+        return result;
+    }
+    if (hasAnalyticalJdbcWorkbench(kind) || kind==K::Spanner || kind==K::SapHana) {
+        project.schema=options.schema;
+        project.title=(options.schema.isEmpty()?QString("默认 Schema"):options.schema)+" · ER 图";
+        const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
+        for (const auto& name : options.includeViews ? QStringList{"tables","views"} : QStringList{"tables"}) {
+            CatalogNode folder;
+            folder.kind=name;
+            folder.schema=options.schema;
+            folder.database=profile.database;
+            const auto entries=loadCatalog(db,profile,folder,cancel);
+            if (entries.cancelled || cancel->load()) design::fail("逆向读取已停止。");
+            if (!entries.error.isEmpty()) design::fail(entries.error);
+            if (entries.truncated) throw BatchLimit{};
+            for (const auto& node : entries.nodes) {
+                if ((!filter.isEmpty() && !filter.contains(node.object)) ||
+                    !node.object.contains(options.nameContains,Qt::CaseInsensitive)) continue;
+                project.add(kind==K::Spanner ? readSpannerTable(db,profile,node,cancel,true) : readHanaTable(db,profile,node,cancel,true));
+                if (progress) progress(project.entities.size());
+            }
+        }
+        return result;
+    }
+    if (kind==K::Access) {
+        project.title=profile.name+" · ER 图";
+        const QSet<QString> selected(options.exactNames.cbegin(),options.exactNames.cend());
+        for (const auto& folder : options.includeViews ? QStringList{"tables","views"} : QStringList{"tables"}) {
+            CatalogNode scope;
+            scope.kind=folder;
+            const auto entries=loadAccessCatalog(db,scope,cancel);
+            if (entries.cancelled || cancel->load()) design::fail("逆向导入已停止。");
+            if (!entries.error.isEmpty()) design::fail(entries.error);
+            if (entries.truncated) throw BatchLimit{};
+            for (const auto& node : entries.nodes) {
+                if ((node.kind!="view" && !accessLocalTable(node)) ||
+                    (!selected.isEmpty() && !selected.contains(node.object)) ||
+                    !node.object.contains(options.nameContains,Qt::CaseInsensitive)) continue;
+                project.add(readAccessTable(db,node,cancel,true));
+                if (progress) progress(project.entities.size());
+            }
+        }
+        return result;
+    }
+    if (kind==K::ManticoreSearch) {
+        project.database.clear();
+        project.title=profile.name+" · ER 图";
+        CatalogNode folder;
+        folder.kind="tables";
+        const auto catalog=loadManticoreCatalog(db,folder,cancel);
+        if (catalog.cancelled || cancel->load()) design::fail("逆向导入已停止。");
+        if (!catalog.error.isEmpty()) design::fail(catalog.error);
+        if (catalog.truncated) throw BatchLimit{};
+        const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
+        for (const auto& node : catalog.nodes) {
+            if (cancel->load()) design::fail("逆向导入已停止。");
+            if (node.object.startsWith("system.") || (!filter.isEmpty() && !filter.contains(node.object)) ||
+                !node.object.contains(options.nameContains,Qt::CaseInsensitive)) continue;
+            project.add(readManticoreTable(db,node,cancel,manticoreLocalRt(node)));
+            if (progress) progress(project.entities.size());
+        }
+        result.notices<<"Manticore 模型展示搜索表、文档键及可读取的二级索引。";
+        return result;
+    }
+    const auto schema = kind==K::BigQuery && options.schema.isEmpty() ? profile.database.section('.',1,1) :
+        resolveSchema(db,profile,options,cancel);
     if (schema.isEmpty()) design::fail("请选择具体的数据库或 Schema");
     project.schema = schema;
     project.title = schema + " · ER 图";
-    if (isMySqlFamily(kind)) project.database = schema;
+    if (isMySqlFamily(kind) || kind==K::Impala) project.database = schema;
+    if (kind==K::BigQuery || kind==K::Kylin || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || isCqlFamily(kind)) {
+        if (kind==K::Kylin) project.database=kylinEndpoint(profile).project;
+        if (kind==K::BigQuery) {
+            project.database=profile.database.section('.',0,0);
+            result.notices<<"BigQuery 模型中的主键和外键是服务器声明的关系。";
+        }
+        if (usesTranswarpWarehouse(kind)) project.database=schema;
+        if (isCqlFamily(kind)) {
+            project.database=schema;
+            result.notices << "CQL 模型展示分区键、聚簇键和物化视图结构。";
+        }
+        if (project.database.isEmpty() && kind!=K::Hive)
+            project.database=read(db,kind==K::DatabricksSql || usesSparkObjectDialect(kind) ? "SELECT current_catalog()" : "SELECT CURRENT_DATABASE()",
+                cancel,2).value(0).value(0).toString();
+        if (project.database.isEmpty() && kind!=K::Hive) design::fail("请选择数据库或 Catalog 与 Schema。");
+        const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
+        const auto folders=options.includeViews && (!usesSparkObjectDialect(kind) || project.database=="spark_catalog")
+            ? (usesSparkObjectDialect(kind) || kind==K::Impala || kind==K::Kylin || isCqlFamily(kind) ? QStringList{"tables","views"} : QStringList{"tables","views","materializedViews"}) : QStringList{"tables"};
+        for (const auto& folder:folders) {
+            CatalogNode scope;
+            scope.kind=folder;
+            scope.database=project.database;
+            scope.schema=schema;
+            const auto catalog=loadCatalog(db,profile,scope,cancel);
+            if (!catalog.error.isEmpty()) design::fail(catalog.error);
+            if (catalog.truncated) throw BatchLimit{};
+            for (const auto& node:catalog.nodes) {
+                if (cancel->load()) design::fail("逆向导入已停止");
+                if ((!filter.isEmpty() && !filter.contains(node.name)) ||
+                    !node.name.contains(options.nameContains,Qt::CaseInsensitive)) continue;
+                auto table=readTableDefinition(db,profile,node,cancel,true);
+                if (kind==K::Snowflake && node.kind!="table") {
+                    try {
+                        table.rawSql=read(db,snowflakeDefinitionSql(profile,node),cancel,2).value(0).value(0).toString();
+                    } catch (const std::exception&) {
+                        if (cancel->load()) throw;
+                        if (result.notices.isEmpty()) result.notices<<"当前 Snowflake 角色只返回部分视图定义。";
+                    }
+                }
+                project.add(std::move(table));
+                if (progress) progress(project.entities.size());
+            }
+        }
+        return result;
+    }
     const auto literal = [&](const QString& s) { return design::lit(s,kind); };
     const auto scope = literal(schema);
     const auto version = numericVersion(db.serverVersion(),kind);

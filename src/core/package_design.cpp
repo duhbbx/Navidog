@@ -1,3 +1,4 @@
+#include "jdbc_catalog.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sql.hpp"
@@ -10,7 +11,7 @@
 namespace navidog {
 namespace {
 using K = DatabaseKind;
-bool transwarp(K k) { return k == K::Inceptor || k == K::ArgoDb; }
+bool transwarp(K k) { return usesTranswarpWarehouse(k); }
 [[noreturn]] void fail(const QString &s) {
     throw std::runtime_error(s.toStdString());
 }
@@ -708,7 +709,7 @@ void openTenBasePackageSource(const QueryResult &r, const ConnectionProfile &p,
         truth(value(r, row, "pkgsecdef"));
     d.creationContext["readOnlyDefinition"] =
         truth(value(r, row, "pkgissystem"));
-    auto payload = row[sourceColumn].toString().toUtf8();
+    auto payload = row[sourceColumn].toString().trimmed().toUtf8();
     if (payload.contains('\0'))
         fail("服务器返回了无效的包源码编码");
     const auto lexed =
@@ -1078,14 +1079,11 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
-    return (oracle(k) && k != K::Db2) ||
-           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss;
+    return oracle(k) ||
+           usesTranswarpWarehouse(k) || k == K::XuguDb || usesGaussWireCatalog(k) || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
 }
 bool supportsPackageBodyDrop(K k) {
-    // OpenTenBase 5.21's DROP PACKAGE BODY corrupts package collation metadata.
-    // Retain safe whole-package deletion until that server behavior is fixed.
-    return supportsPackages(k) && k != K::XuguDb && k != K::GBase8c &&
-           k != K::OpenTenBase && !transwarp(k);
+    return supportsPackages(k) && k != K::XuguDb && k != K::GBase8c && !transwarp(k);
 }
 bool supportsPackages(K k) {
     return oracle(k) || k == K::MariaDB || k == K::Firebird || gauss(k) ||
@@ -1106,6 +1104,8 @@ void verifyPackageWriteScope(Database &db, const ConnectionProfile &p,
                              const CatalogNode &n, const Cancellation &cancel) {
     identity(p, n);
     verifyOpenTenBaseMode(db, p, cancel);
+    if (usesRenamedPostgresCatalog(p.driver))
+        requirePostgresJdbcDatabase(db, n.database.isEmpty() ? p.database : n.database, cancel, p.driver);
     if (p.driver == K::IvorySql && !ivorySqlPackageMode(db, cancel))
         fail("IvorySQL 包管理需要 UTF8、Oracle 模式和默认标识符大小写互换设置");
     if (p.driver == K::MogDb && !mogDbPackageMode(db, cancel))
@@ -1276,14 +1276,22 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
     if (n.kind == "packageBody" && !supportsPackageBodyDrop(p.driver))
         fail("此数据库仅支持删除整个包，不能单独删除包体");
+    if (n.kind=="packageBody" && p.driver==K::OpenTenBase)
+        return "-- 在事务中用现有包规范重新创建 " + qualified(p,n) +
+               "\n-- 核对包 OID、所有者、授权与包规范，再提交包体移除。";
     return (transwarp(p.driver) ? QString("DROP PLSQL ") : QString("DROP ")) +
            packageKeyword(n.kind) + " " + qualified(p, n);
 }
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
-    if (p.driver == K::IvorySql)
+    if (p.driver == K::Db2)
+        return "CALL SYSPROC.ADMIN_REVALIDATE_DB_OBJECTS('MODULE', " +
+            lit(n.schema, p.driver) + ", " + lit(n.object, p.driver) + ")";
+    if (usesTranswarpWarehouse(p.driver))
+        return "-- 读取并重新应用当前定义以编译 " + packageKeyword(n.kind) + " " + qualified(p,n);
+    if (p.driver == K::IvorySql || p.driver == K::UxDb || p.driver == K::GBase8c)
         return "-- 通过事务内验证并回滚 " + packageKeyword(n.kind) + " " + qualified(p,n);
-    if (p.driver==K::OpenGauss)
+    if (p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase)
         return "ALTER PACKAGE "+qualified(p,n)+" COMPILE"+
             (n.kind=="packageBody" ? " BODY" : n.kind=="packageSpec" ? " SPECIFICATION" : "");
     if (p.driver == K::XuguDb)
@@ -1909,14 +1917,17 @@ QString packageScript(Database &db, const ConnectionProfile &p,
 
 void validateStoredPgPackage(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                             const Cancellation& cancel) {
-    if ((profile.driver!=K::IvorySql && profile.driver!=K::OpenGauss) || profile.readOnly || profile.http.enabled)
+    if ((profile.driver!=K::IvorySql && profile.driver!=K::OpenGauss && profile.driver!=K::GaussDb && profile.driver!=K::UxDb && profile.driver!=K::GBase8c) ||
+        profile.readOnly || profile.http.enabled)
         fail("验证程序包需要可写的直连或 SSH 会话。");
     identity(profile,node);
     verifyPackageWriteScope(db,profile,node,cancel);
-    const auto database=read(db,"SELECT pg_catalog.current_database()",cancel,{1,8192,2048});
-    if (database.rows.size()!=1 || (!node.database.isEmpty() && database.rows.front().value(0).toString()!=node.database))
-        fail("程序包所在数据库已变化，请刷新目录。");
-    if (profile.driver==K::OpenGauss) {
+    if (profile.driver!=K::UxDb) {
+        const auto database=read(db,"SELECT pg_catalog.current_database()",cancel,{1,8192,2048});
+        if (database.rows.size()!=1 || (!node.database.isEmpty() && database.rows.front().value(0).toString()!=node.database))
+            fail("程序包所在数据库已变化，请刷新目录。");
+    }
+    if (profile.driver==K::OpenGauss || profile.driver==K::GaussDb) {
         const auto options=read(db,"SHOW behavior_compat_options",cancel,{1,8192,2048});
         auto flags=options.rows.value(0).value(0).toString().split(',');
         for (auto& flag:flags) flag=flag.trimmed();
@@ -1925,10 +1936,12 @@ void validateStoredPgPackage(Database& db, const ConnectionProfile& profile, con
             execute(db,packageCompileSql(profile,node),cancel);
             return;
         }
+        if (profile.driver==K::GaussDb)
+            fail("GaussDB 独立编译程序包需要当前会话启用 plpgsql_dependency。也可保存包定义以重新编译。");
     }
     transactionAction(db,TransactionAction::Begin,cancel);
     try {
-        if (profile.driver==K::OpenGauss)
+        if (usesGaussCatalog(profile.driver))
             execute(db,"SET LOCAL lockwait_timeout = 5000",cancel);
         else execute(db,"SET LOCAL lock_timeout = '5s'",cancel);
         execute(db,"SET LOCAL check_function_bodies = on",cancel);
@@ -1980,7 +1993,7 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
              before.node.database != n.database ||
              (before.node.kind == "packageBody") != (n.kind == "packageBody")))
             fail("已有包的名称或类型不能更改，请新建对象");
-        const auto statement =
+        auto statement =
             remove ? packageDropSql(p, n)
                    : preparePackageSql(source, p, n, before.exists);
         if (p.driver == K::Firebird || p.driver == K::Db2 ||
@@ -2065,14 +2078,31 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
         }
         if (p.driver == K::GBase8s)
             execute(db, "SET ENVIRONMENT SQLMODE 'ORACLE'", cancel);
-        const bool polarBodyDrop=p.driver==K::PolarDbPostgres && remove && n.kind=="packageBody";
-        const auto specification=polarBodyDrop ? readPackageDefinition(db,p,part(n,false),cancel) : SourceDefinition{};
+        const bool tenBaseBodyDrop=p.driver==K::OpenTenBase && remove && n.kind=="packageBody";
+        const bool guardedBodyDrop=(p.driver==K::PolarDbPostgres || tenBaseBodyDrop) && remove && n.kind=="packageBody";
+        const auto specification=guardedBodyDrop ? readPackageDefinition(db,p,part(n,false),cancel) : SourceDefinition{};
+        const auto readAcl=[&] {
+            const auto sql="SELECT p.pkgacl::text FROM pg_catalog.pg_package p JOIN pg_catalog.pg_namespace n "
+                "ON n.oid=p.pkgnamespace WHERE n.nspname="+lit(n.schema,p.driver)+" AND p.pkgname="+lit(n.object,p.driver);
+            const auto result=read(db,sql,cancel,{2,65536,32768});
+            if (result.rows.size()!=1 || result.truncated || result.cellTruncated)
+                fail("无法核对 OpenTenBase 包授权。");
+            return result.rows.front().value(0);
+        };
+        QVariant beforeAcl;
+        if (tenBaseBodyDrop) {
+            // DROP PACKAGE BODY in OpenTenBase 5.21 passes an invalid collation name to its catalog writer.
+            // Replacing the specification clears the implementation while preserving the package row.
+            beforeAcl=readAcl();
+            statement=preparePackageSql(specification.sql,p,specification.node,true);
+        }
         attempted = true;
         execute(db, statement, cancel);
-        if (polarBodyDrop) {
+        if (guardedBodyDrop) {
             const auto current=readPackageDefinition(db,p,specification.node,cancel);
             if (!current.exists || current.sql!=specification.sql ||
-                current.creationContext!=specification.creationContext)
+                current.creationContext!=specification.creationContext ||
+                (tenBaseBodyDrop && readAcl()!=beforeAcl))
                 fail("服务器修改了包规范，已取消删除包体。");
             auto root=n;
             root.kind="package";

@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/sql_file_task.hpp"
 
 #include "navidog/database.hpp"
@@ -92,7 +93,9 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
             const auto document = readScriptDocument(path, maxSqlTaskFileBytes, request.encoding);
             const auto bytes = (request.expandReferences ? request.expandReferences(document.text) : document.text).toUtf8();
             const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
-            const auto statements = sql::splitStatements(source, dialect, fileLimits);
+            auto statements = sql::splitStatements(source, dialect, fileLimits);
+            if (profile.driver==DatabaseKind::BigQuery && bigQueryTransactionScript(QString::fromUtf8(bytes)))
+                statements={{0,std::size_t(bytes.size()),true}};
             for (const auto& statement : statements) {
                 if (task.cancel->load()) break;
                 checkStatement(sql::statementSource(source, statement, dialect),

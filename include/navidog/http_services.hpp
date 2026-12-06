@@ -2,7 +2,7 @@
 #include "navidog/database.hpp"
 
 namespace navidog {
-enum class HttpServiceAuth { Basic, ApiKey, Bearer, ChromaToken, ConsulToken, Influx, Nacos, Dynamo };
+enum class HttpServiceAuth { Basic, BasicOrApiKey, ApiKey, Bearer, ChromaToken, ConsulToken, Influx, Nacos, Dynamo };
 struct HttpServiceInfo {
     DatabaseKind kind;
     const char *key;

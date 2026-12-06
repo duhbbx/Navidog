@@ -31,6 +31,7 @@
 #include <QTableView>
 #include <QTimer>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <algorithm>
 #include <utility>
 
@@ -233,7 +234,7 @@ RedisBrowserPane::RedisBrowserPane(const navidog::ConnectionProfile &profile,
     bar->addWidget(maintenance_);
     auto *tools = new Button("Redis 工具", "redisOpenTools", Icon::Settings);
     connect(tools, &Button::clicked, this, [this] {
-        openRedisTools(this, service_, profileId, targetTitle_, database, readOnly_, keys_, resolveProfile_);
+        openTools(RedisToolsPage::Diagnostics);
     });
     bar->addWidget(tools);
     layout->addLayout(bar);
@@ -915,7 +916,7 @@ void RedisBrowserPane::rebuildTree() {
         if (auto *group = groups_.value(prefix)) group->setExpanded(true);
 }
 
-void RedisBrowserPane::addKey(const QByteArray &key) {
+QTreeWidgetItem* RedisBrowserPane::addKey(const QByteArray &key) {
     QTreeWidgetItem *parent = nullptr;
     int position = 0;
     if (treeMode_->isChecked() && QString::fromUtf8(key).toUtf8() == key && !key.contains('\0')) {
@@ -957,6 +958,31 @@ void RedisBrowserPane::addKey(const QByteArray &key) {
     const auto metadata = keyMetadata_.value(key);
     showKeyMetadata(item, metadata.first, metadata.second);
     if (selected_ && *selected_ == key) tree_->setCurrentItem(item);
+    return item;
+}
+
+void RedisBrowserPane::openKey(const QByteArray& key) {
+    if (seen_.contains(key)) {
+        for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
+            const auto value=(*it)->data(0,keyRole);
+            if (value.isValid() && value.toByteArray()==key) {
+                tree_->setCurrentItem(*it);
+                return;
+            }
+        }
+        return;
+    }
+    keys_.append(key);
+    seen_.insert(key);
+    auto* item=addKey(key);
+    tree_->setCurrentItem(item);
+    tree_->scrollToItem(item);
+    workspaceTools_->setKeys(keys_);
+    updateControls();
+}
+
+void RedisBrowserPane::openTools(RedisToolsPage page) {
+    openRedisTools(this,service_,profileId,targetTitle_,database,readOnly_,keys_,resolveProfile_,page);
 }
 
 void RedisBrowserPane::showKeyMetadata(QTreeWidgetItem *item, const QString &type, const QVariant &ttl) {

@@ -85,7 +85,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
             if (depth) out.diagnostics.push_back({start, "注释缺少结束符 */"});
             emit(TokenKind::Comment, start);
         } else if (s[i] == '$' && (dialect == Dialect::PostgreSQL || dialect == Dialect::Trino ||
-                   ((snowflake || databend || h2) && s.substr(i, 2) == "$$"))) {
+                   ((snowflake || databend || h2 || dialect == Dialect::SparkSql) && s.substr(i, 2) == "$$"))) {
             auto end = i + 1;
             while (end < s.size() && (wordStart(s[end]) || (end > i + 1 && std::isdigit(static_cast<unsigned char>(s[end]))))) ++end;
             if (end < s.size() && s[end] == '$') {
@@ -158,6 +158,15 @@ bool isCreateTrigger(std::string_view source,Dialect dialect) {
     }return false;
 }
 bool isSingleStatement(std::string_view s, Dialect d, std::string& error) {
+    if (d==Dialect::SparkSql && isCompoundDefinition(s,d)) {
+        try {
+            if (splitStatements(s,d).size()==1) return true;
+            error="每次运行一个 SQL 脚本块。";
+        } catch (const std::exception& e) {
+            error=e.what();
+        }
+        return false;
+    }
     auto result = lex(s, d);
     if (!result.diagnostics.empty()) { error = result.diagnostics.front().message; return false; }
     bool content = false, ended = false;

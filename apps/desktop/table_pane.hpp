@@ -14,12 +14,15 @@ class SqlEditor;
 class QLabel;
 class QToolButton;
 class QCheckBox;
+class QSpinBox;
 class QFrame;
 class TableColumnModel final : public QAbstractTableModel {
     Q_OBJECT
+    navidog::DatabaseKind driver_;
 public:
     QVector<navidog::TableColumn> columns;
-    explicit TableColumnModel(QObject* parent=nullptr):QAbstractTableModel(parent){}
+    explicit TableColumnModel(navidog::DatabaseKind driver,QObject* parent=nullptr)
+        :QAbstractTableModel(parent),driver_(driver){}
     int rowCount(const QModelIndex& parent={})const override {return parent.isValid()?0:columns.size();}
     int columnCount(const QModelIndex& parent={})const override {return parent.isValid()?0:13;}
     QVariant data(const QModelIndex&,int role)const override;
@@ -89,6 +92,10 @@ private:
     navidog::TableDefinition baseline;
     navidog::ui::ContextSelect *createSchema_ = nullptr, *tablespacePicker_ = nullptr;
     navidog::ui::ContextSelect *placementMode_ = nullptr, *placementKey_ = nullptr;
+    navidog::ui::ContextSelect *snowflakeTableType_ = nullptr;
+    QCheckBox *databricksCatalogCommits_ = nullptr, *storageWriteMode_ = nullptr;
+    navidog::ui::ContextSelect *storageProvider_ = nullptr;
+    QSpinBox *inceptorBuckets_ = nullptr;
     QLineEdit *goldenDbGroups_ = nullptr, *timescaleInterval_ = nullptr;
     navidog::ui::ContextSelect *timescaleTimeColumn_ = nullptr;
     ReferenceLoader referenceLoader_;

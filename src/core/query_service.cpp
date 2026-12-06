@@ -1,9 +1,17 @@
+#include "navidog/bigquery.hpp"
+#include "navidog/kylin_catalog.hpp"
+#include "navidog/kyuubi_backend.hpp"
+#include "navidog/spark_catalog.hpp"
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/cql_table_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/operation_timing.hpp"
 #include "navidog/query_service.hpp"
+#include "navidog/remote_sqlite.hpp"
+#include "navidog/search_index.hpp"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include "navidog/db2_materialized_query.hpp"
 #include "navidog/database.hpp"
 #include "navidog/ssh_session.hpp"
@@ -103,7 +111,8 @@ public:
             : options.explain ? TimedOperation::Explain : TimedOperation::QueryExecute);
         QElapsedTimer timer;timer.start();QueryOutcome outcome;outcome.profileId=profile.id;outcome.database=profile.database;outcome.sessionId=options.sessionId;outcome.transactionAction=options.transaction;const auto key=profile.id+QChar(0x1f)+profile.database+(options.sessionId.isEmpty()?QString{}:QChar(0x1f)+options.sessionId);
         auto cancelledBeforeExecution=[&]{outcome.result.cancelled=true;outcome.result.elapsedMs=timer.elapsed();auto existing=sessions.find(key);if(existing!=sessions.end() && existing->second.db)outcome.transactionState=existing->second.db->transactionState();return outcome;};
-        if(isCommandDatabase(profile.driver) && !isRedisFamily(profile.driver)) {
+        if ((isCommandDatabase(profile.driver) && !isRedisFamily(profile.driver)) ||
+            (usesRemoteSqliteDialect(profile.driver) && isSqliteHttpInfoCommand(script))) {
             const bool mongo = isMongoFamily(profile.driver);
             outcome.transactionState=TransactionState::Unavailable;
             try {
@@ -131,13 +140,27 @@ public:
                     outcome.statementTrace << QueryStatementTrace{0, 0, int(script.size()), queryTraceText(script)};
                 outcome.result=preview ? active.db->executeWithPreview(script,nullptr,limits,cancel,preview)
                                        : active.db->execute(script,limits,cancel);
+                const auto moreResults = std::move(outcome.result.moreResults);
+                outcome.result.moreResults.clear();
                 outcome.results << outcome.result;
+                outcome.results += moreResults;
                 outcome.executedStatements=1;
                 const auto command = mongo ? parseDocumentCommand(script).name : QString{};
                 const bool mongoCatalog = mongo &&
-                    QStringList{"create","drop","dropDatabase","renameCollection","createIndexes","dropIndexes"}.contains(command);
+                    QStringList{"create","drop","dropDatabase","renameCollection","createIndexes","dropIndexes","collMod"}.contains(command);
                 const bool neo4jCatalog = profile.driver == DatabaseKind::Neo4j && outcome.result.affectedRows > 0;
-                outcome.catalogChanged = (mongoCatalog || neo4jCatalog) && outcome.result.error.isEmpty() && !outcome.result.cancelled;
+                bool searchCatalog=false;
+                if (supportsSearchIndexManagement(profile.driver)) {
+                    const auto operation=QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString();
+                    searchCatalog=profile.driver==DatabaseKind::Meilisearch
+                        ? outcome.result.affectedRows>0 && (isSearchIndexChange(operation) || operation=="task")
+                        : isSearchIndexChange(operation);
+                }
+                const bool dynamoCatalog=profile.driver==DatabaseKind::DynamoDb && outcome.result.affectedRows>0 &&
+                    QStringList{"createTable","updateTable","deleteTable"}.contains(
+                        QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
+                outcome.catalogChanged = (mongoCatalog || neo4jCatalog || searchCatalog || dynamoCatalog) &&
+                    outcome.result.error.isEmpty() && !outcome.result.cancelled;
                 if(outcome.catalogChanged && structureChanged)structureChanged();
             } catch(const std::exception& error) {
                 outcome.result.error=QString::fromUtf8(error.what());
@@ -262,6 +285,13 @@ public:
             const auto dialect=connectionScriptDialect(profile);
             auto bytes=script.toUtf8();std::vector<sql::StatementSpan> statements;if(options.transaction==TransactionAction::None)statements=sql::splitStatements(bytes.toStdString(),dialect);
             if(options.transaction==TransactionAction::None)outcome.analysis=analyzeQueryScript(profile,options.schema,std::string_view(bytes.constData(),bytes.size()),statements,cancel);
+            const bool bigQueryScript=profile.driver==DatabaseKind::BigQuery &&
+                options.transaction==TransactionAction::None && bigQueryTransactionScript(script);
+            if (bigQueryScript) {
+                if (!options.bindings.isEmpty())
+                    throw std::runtime_error("BigQuery 事务脚本请在脚本中声明和使用变量。");
+                statements={{0,std::size_t(bytes.size()),true}};
+            }
             QHash<int, const BoundQueryStatement*> bindings;
             for (const auto& bound : options.bindings) {
                 if (bound.index < 0 || std::size_t(bound.index) >= statements.size() ||
@@ -303,6 +333,8 @@ public:
                 if (options.trackSessionDatabase) {
                     if (isMySqlFamily(profile.driver)) databaseLookup = "SELECT DATABASE()";
                     else if (profile.driver == DatabaseKind::SQLServer) databaseLookup = "SELECT DB_NAME()";
+                    else if (profile.driver==DatabaseKind::Snowflake) databaseLookup="SELECT CURRENT_DATABASE()";
+                    else if (profile.driver==DatabaseKind::DatabricksSql) databaseLookup="SELECT current_catalog()";
                 }
                 bool usedDatabase = false;
                 std::size_t previousByte = 0;
@@ -379,13 +411,18 @@ public:
                 }
             }
             outcome.transactionState=active.db->transactionState();
-            if (options.trackResultSource && options.autoCommit && options.bindings.isEmpty() &&
-                outcome.transactionState == TransactionState::Idle && !outcome.sessionContextChanged &&
+            const bool bigquery=profile.driver==DatabaseKind::BigQuery;
+            if (options.trackResultSource && (options.autoCommit || bigquery) && options.bindings.isEmpty() &&
+                (outcome.transactionState == TransactionState::Idle || bigquery) && !outcome.sessionContextChanged &&
                 !outcome.explained && !outcome.analyzedOnly && outcome.result.error.isEmpty() &&
                 !outcome.result.cancelled && outcome.executedStatements == 1 &&
                 outcome.statements.size() == 1 && outcome.results.size() == 1 &&
-                !outcome.result.columns.isEmpty())
-                outcome.dataSource = queryDataSource(*active.db, profile, outcome.statements.front(), cancel, &outcome.result);
+                !outcome.result.columns.isEmpty()) {
+                auto sourceProfile=profile;
+                if (bigquery && !options.schema.isEmpty())
+                    sourceProfile.database=profile.database.section('.',0,0)+"."+options.schema;
+                outcome.dataSource = queryDataSource(*active.db, sourceProfile, outcome.statements.front(), cancel, &outcome.result);
+            }
             if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
         }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(!it->second.db->healthy()){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}
         if(cancel->load()){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}
@@ -628,22 +665,31 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
     if(metadataPath_.isEmpty() || metadataLoads_>=8 || (refresh && (busy() || metadataRefreshing_)))return false;
     if(refresh){metadataRefreshing_=true;metadataCancellation_=cancellation();}
     auto token=refresh?metadataCancellation_:cancellation();auto profile=original;
-    profile.database=metadataDatabase(profile,database);
-    if(refresh){metadataProfileId_=profile.id;metadataDatabase_=profile.database;}
-    if(refresh)invalidateMetadata(profile.id,profile.database,false);
+    if (profile.driver==DatabaseKind::SparkSql || (canUseSparkObjectDialect(profile) && !database.isEmpty()))
+        profile=scopeSparkCatalog(std::move(profile),database);
+    else if (profile.driver==DatabaseKind::Kylin) {
+        try { profile=scopeKylinProject(profile,database); }
+        catch (const std::exception&) {
+            if (refresh) metadataRefreshing_=false;
+            return false;
+        }
+    } else if (profile.driver!=DatabaseKind::Kyuubi) profile.database=metadataDatabase(profile,database);
+    const auto scope=profile.driver==DatabaseKind::Kyuubi ? database : profile.database;
+    if(refresh){metadataProfileId_=profile.id;metadataDatabase_=scope;}
+    if(refresh)invalidateMetadata(profile.id,scope,false);
     const auto epoch = metadataEpochs_.value(profile.id);
     const auto path = metadataPath_;
     const auto pending = pendingMetadataInvalidations_.constFind(profile.id);
     const bool invalidationPending = !refresh && pending != pendingMetadataInvalidations_.cend() &&
-        (pending->contains(QString{}) || pending->contains(profile.database));
+        (pending->contains(QString{}) || pending->contains(scope));
     ++metadataLoads_;
     // Catalog navigation must never queue behind a slow automatic metadata scan.
     // Each refresh owns a short-lived driver connection on this dedicated thread.
-    QMetaObject::invokeMethod(refresh ? metadataWorker_ : metadataDiskWorker_,[this,profile,schema,requestId,refresh,token,epoch,path,invalidationPending]{
+    QMetaObject::invokeMethod(refresh ? metadataWorker_ : metadataDiskWorker_,[this,profile,scope,schema=profile.driver==DatabaseKind::BigQuery && schema.isEmpty() ? original.database.section('.',1,1) : schema,requestId,refresh,token,epoch,path,invalidationPending]{
         const OperationTimer timing(refresh ? TimedOperation::RefreshMetadata : TimedOperation::LoadMetadataCache);
         MetadataResult result;result.fromDisk=!refresh;
-        try {MetadataStore store(path);if(refresh){if(token->load())throw std::runtime_error("metadata refresh cancelled");auto db=connectDatabase(profile);auto collected=collectMetadata(*db,profile,schema,token);if(token->load())throw std::runtime_error("metadata refresh cancelled");store.replace(collected);result.snapshot=std::make_shared<const MetadataSnapshot>(std::move(collected));}else result.snapshot=store.load(metadataKey(profile,profile.database,schema), invalidationPending);}
-        catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}result.cancelled=token->load();if(result.cancelled){result.snapshot.reset();if(refresh)try{MetadataStore(path).invalidate(profile.id,profile.database);}catch(...){}}
+        try {MetadataStore store(path);if(refresh){if(token->load())throw std::runtime_error("metadata refresh cancelled");auto db=connectDatabase(profile);auto collected=collectMetadata(*db,profile,schema,token);if(token->load())throw std::runtime_error("metadata refresh cancelled");store.replace(collected);result.snapshot=std::make_shared<const MetadataSnapshot>(std::move(collected));}else result.snapshot=store.load(metadataKey(profile,scope,schema), invalidationPending);}
+        catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}result.cancelled=token->load();if(result.cancelled){result.snapshot.reset();if(refresh)try{MetadataStore(path).invalidate(profile.id,scope);}catch(...){}}
         QMetaObject::invokeMethod(this,[this,profile,requestId,refresh,epoch,path,result]()mutable{
             --metadataLoads_;if(refresh){metadataRefreshing_=false;metadataProfileId_.clear();metadataDatabase_.clear();}
             if (metadataPath_ != path || metadataEpochs_.value(profile.id) != epoch) {
@@ -697,11 +743,13 @@ void QueryService::removeMetadata(const QString& id) {
 }
 namespace {
 ConnectionProfile catalogProfile(ConnectionProfile profile, const CatalogNode &node) {
+    if (profile.driver==DatabaseKind::Kylin) return scopeKylinProject(std::move(profile),node.database);
+    if (usesTranswarpWarehouse(profile.driver) && !node.schema.isEmpty()) profile.database=node.schema;
     if (!node.database.isEmpty() && !isFileDatabase(profile.driver) && !usesSchemaAtConnection(profile.driver))
         profile.database = node.database;
     if (isRedisFamily(profile.driver)) {
         profile.advanced.initialSql.clear();
-        if (node.kind == "connection") profile.database = "0";
+        if (node.kind=="connection" && profile.driver==DatabaseKind::Redis) profile.database="0";
     }
     return profile;
 }
@@ -714,8 +762,9 @@ bool QueryService::catalog(const ConnectionProfile& original, const CatalogNode&
     QMetaObject::invokeMethod(worker_, [this, original, node, requestId, token,isolated] {
         const OperationTimer timing(node.kind == "connection" ? TimedOperation::OpenConnection : TimedOperation::LoadCatalog);
         CatalogResult result;
-        const auto profile = catalogProfile(original, node);
+        auto profile=original;
         try {
+            profile=catalogProfile(original,node);
             if (token->load()) result.cancelled = true;
             else {
                 auto fresh=isolated?connectDatabase(profile):std::unique_ptr<Database>{};
@@ -736,8 +785,10 @@ bool QueryService::catalogCounts(const ConnectionProfile &original, const QVecto
                                  bool showSystemObjects, QString requestId, const Cancellation &token) {
     if (busy_ || catalogCountCancellation_ || folders.isEmpty() || !isConnected(original.id))
         return false;
+    ConnectionProfile profile;
+    try { profile=catalogProfile(original,folders.first()); }
+    catch (const std::exception&) { return false; }
     catalogCountCancellation_ = token;
-    auto profile = catalogProfile(original, folders.first());
     QMetaObject::invokeMethod(worker_, [this, profile = std::move(profile), folders,
                                      showSystemObjects, requestId = std::move(requestId), token] {
         QVector<CatalogChildCount> counts;
@@ -773,8 +824,13 @@ bool QueryService::tableDefinition(const ConnectionProfile &profile, const Catal
         TableDesignResult result;
         if (!token->load()) {
             try {
-                auto db = connectDatabase(profile);
-                result.definition = readTableDefinition(*db, profile, node, token);
+                auto target=profile;
+                if (target.driver==DatabaseKind::Snowflake || target.driver==DatabaseKind::DatabricksSql) {
+                    target.database=node.database;
+                    target.advanced.initialSql.clear();
+                }
+                auto db = connectDatabase(target);
+                result.definition = readTableDefinition(*db, target, node, token);
             } catch (const std::exception &error) {
                 result.error = QString::fromUtf8(error.what());
             }
@@ -879,11 +935,15 @@ bool QueryService::objectDetails(const ConnectionProfile& profile, const Catalog
         const OperationTimer timing(TimedOperation::ReadSourceDefinition);
         CatalogObjectDetails result;
         try {
-            auto connection = profile;
+            auto connection = profile.driver==DatabaseKind::Kylin ? scopeKylinProject(profile,node.database) : profile;
             if (indexTablespace) connection.advanced.initialSql.clear();
+            if (profile.driver==DatabaseKind::Neo4j && node.kind=="database") {
+                connection.database="system";
+                connection.advanced.initialSql.clear();
+            }
             auto db = connectDatabase(connection);
             result = indexTablespace ? readIndexTablespaceSettings(*db, profile, node, token)
-                                    : readCatalogObjectDetails(*db, profile, node, token);
+                                    : readCatalogObjectDetails(*db, connection, node, token);
         } catch (const std::exception& error) {
             result.error = QString::fromUtf8(error.what());
         }
@@ -1079,7 +1139,7 @@ bool QueryService::namespaceOptions(const ConnectionProfile& p, NamespaceKind ki
 }
 bool QueryService::createNamespace(const ConnectionProfile& p,const NamespaceDraft& draft,QString id) {
     if(busy())return false;
-    invalidateMetadata(p.id,isCqlFamily(p.driver) || p.driver == DatabaseKind::MongoDb ? QString{} : p.database);
+    invalidateMetadata(p.id,isCqlFamily(p.driver) || isMongoFamily(p.driver) ? QString{} : p.database);
     busy_=true;cancellation_=cancellation();auto token=cancellation_;
     QMetaObject::invokeMethod(worker_,[this,p,draft,id,token]{
         auto result=navidog::createNamespace(p,draft,token);
@@ -1255,14 +1315,15 @@ bool QueryService::changeDb2Mqt(const ConnectionProfile& profile, const CatalogN
     return true;
 }
 
-bool QueryService::dropNamespace(const ConnectionProfile& p,NamespaceKind kind,const QString& name,QString id,bool cascade) {
+bool QueryService::dropNamespace(const ConnectionProfile& p,NamespaceKind kind,const QString& name,
+                                 QString id,bool cascade,const QString& expectedIdentity) {
     if(busy())return false;
     invalidateMetadata(p.id,isCqlFamily(p.driver) ? QString{} : kind==NamespaceKind::Database?name:p.database);
     busy_=true;
     cancellation_=cancellation();
     auto token=cancellation_;
-    QMetaObject::invokeMethod(worker_,[this,p,kind,name,id,token,cascade]{
-        auto result=navidog::dropNamespace(p,kind,name,token,cascade);
+    QMetaObject::invokeMethod(worker_,[this,p,kind,name,id,token,cascade,expectedIdentity]{
+        auto result=navidog::dropNamespace(p,kind,name,token,cascade,expectedIdentity);
         QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit namespaceCompleted(id,result);},Qt::QueuedConnection);
     },Qt::QueuedConnection);
     return true;

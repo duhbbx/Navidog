@@ -1,4 +1,5 @@
 #include "navidog/debugger.hpp"
+#include "postgres_catalog_names.hpp"
 #include "mysql_routine_debugger.hpp"
 #include "dameng_debugger.hpp"
 #include "yashan_debugger.hpp"
@@ -182,12 +183,19 @@ QString debugStateName(DebugState s) {
 }
 DebugCapabilities debugCapabilities(K k, const QString &version) {
     DebugCapabilities c;
-    if (usesPostgresCatalogDdl(k) || k==K::YugabyteDb) {
+    if ((usesPostgresCatalogDdl(k) && !usesGaussCatalog(k)) || k==K::YugabyteDb || usesRenamedPostgresCatalog(k)) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::Postgres;
         c.context = true;
-        c.summary =
-            "需安装 pldbgapi 并加载 plugin_debugger；环境检查通过后启用 L1。";
+        c.summary = k==K::UxDb
+            ? "根据例程语言使用 UXDB 随附的 pldbgapi 或 plsqlpldbgapi。"
+            : k==K::Kingbase
+            ? "根据例程语言使用 pldbgapi 或 plsql_pldbgapi，需安装对应扩展。"
+            : k==K::OpenTenBase
+            ? "调试 PL/pgSQL 需要在同一协调节点部署与 OpenTenBase 匹配的 pldbgapi 和 plugin_debugger。"
+            : k==K::Cloudberry
+            ? "调试在协调节点执行的 PL/pgSQL，需要部署与 Cloudberry 匹配的 pldbgapi 和 plugin_debugger。"
+            : "需安装 pldbgapi 并加载 plugin_debugger；环境检查通过后启用 L1。";
     } else if (usesOracleSql(k)) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::Oracle;
@@ -196,12 +204,13 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
             ? "使用 DBMS_DEBUG。交互调试需要支持 DBMS_SQL.RETURN_RESULT 的 OceanBase 版本和目标对象调试权限。"
             : "需 DEBUG CONNECT SESSION、目标对象 DEBUG 权限及 COMPILE "
               "DEBUG；使用 DBMS_DEBUG。Oracle 12c 以上支持结果传回。";
-    } else if (k == K::OpenGauss || k == K::GaussDb) {
+    } else if (usesGaussCatalog(k)) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::OpenGauss;
         c.context = true;
-        c.summary = "需 DBE_PLDEBUGGER 和 "
-                    "gs_role_pldebugger；受服务器版本和部署模式限制。";
+        c.summary = k==K::GBase8c
+            ? "需服务端提供 DBE_PLDEBUGGER 及调试权限，受部署模式限制。"
+            : "需 DBE_PLDEBUGGER 和 gs_role_pldebugger；受服务器版本和部署模式限制。";
     } else if (k == K::YashanDb) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::YashanDb;
@@ -265,56 +274,58 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
             return c;
         }
         if (c.backend == DebugBackend::Postgres) {
-            auto ext = checked(
-                db,
-                "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON "
-                "n.oid=e.extnamespace WHERE e.extname='pldbgapi'",
-                cancel);
-            const bool installed = !ext.rows.isEmpty();
-            add("pldbgapi 扩展", installed,
-                "请 DBA 安装 pldebugger，在目标数据库执行 CREATE EXTENSION "
-                "pldbgapi。",
-                "https://github.com/EnterpriseDB/pldebugger");
-            if (!installed)
-                return c;
-            c.apiSchema = ext.rows[0][0].toString();
-            const auto preload =
-                scalar(db, "SHOW shared_preload_libraries", cancel);
-            add("plugin_debugger 预加载", preload.contains("plugin_debugger"),
-                "在 shared_preload_libraries 加入 plugin_debugger 并重启 "
-                "PostgreSQL。不要覆盖已有模块。",
-                "https://github.com/EnterpriseDB/pldebugger");
-            auto priv = checked(
-                db,
-                "SELECT "
-                "l.lanname,has_function_privilege(p.oid,'EXECUTE'),r.rolsuper "
-                "FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang CROSS "
-                "JOIN pg_roles r WHERE r.rolname=current_user AND p.oid=" +
-                    oid(n.key),
-                cancel);
-            add("PL/pgSQL 例程",
-                !priv.rows.isEmpty() && priv.rows[0][0].toString() == "plpgsql",
-                "当前适配器支持 PL/pgSQL；请从目录重新读取精确签名。");
+            const PostgresCatalogNames names(p.driver);
+            const auto priv = checked(db,
+                "SELECT l.lanname,has_function_privilege(p.oid,'EXECUTE'),r.rolsuper "
+                "FROM " + names.object("proc") + " p JOIN " + names.object("language") +
+                " l ON l.oid=p.prolang CROSS JOIN " + names.object("roles") +
+                " r WHERE r.rolname=current_user AND p.oid=" + oid(n.key), cancel);
+            const auto language = priv.rows.isEmpty() ? QString{} : priv.rows.front().value(0).toString().toLower();
+            const bool uxdb=p.driver==K::UxDb;
+            const bool plsql = usesRenamedPostgresCatalog(p.driver) && language=="plsql";
+            const bool supported = language=="plpgsql" || (uxdb && language=="pluxsql") || plsql;
+            add("可调试例程语言", supported,
+                uxdb ? "请选择 PL/uxSQL 或 PL/SQL 例程。" :
+                p.driver==K::Kingbase ? "请选择 PL/pgSQL 或 PL/SQL 例程。" :
+                "请选择 PL/pgSQL 例程，并从目录重新读取精确签名。");
+            if (!supported) return c;
             add("例程执行 / 调试权限",
-                !priv.rows.isEmpty() && truth(priv.rows[0][1]) &&
-                    truth(priv.rows[0][2]),
-                "需要目标例程 EXECUTE 权限；上游 pldbgapi 全局监听接口要求 "
-                "superuser。请由 DBA 在隔离调试环境配置，勿自动提权。");
-            const auto api = quoteIdentifier(c.apiSchema, p.driver) + ".";
+                truth(priv.rows.front().value(1)) && truth(priv.rows.front().value(2)),
+                "需要目标例程 EXECUTE 权限和全局监听所需的管理员权限。");
+            const QString extension = plsql ? (uxdb ? "plsqlpldbgapi" : "plsql_pldbgapi") : "pldbgapi";
+            const auto ext = checked(db,
+                "SELECT n.nspname FROM " + names.object("extension") + " e JOIN " +
+                names.object("namespace") + " n ON n.oid=e.extnamespace WHERE LOWER(e.extname)=" +
+                lit(extension), cancel);
+            const bool installed = !ext.rows.isEmpty();
+            const QString docs = p.driver==K::HighGo ? "https://www.highgo.com/document/zh-cn/way/windows_client_tools.html" :
+                uxdb ? "https://www.uxdb.net.cn/download" : plsql
+                ? "https://help.kingbase.com.cn/v8.6.7.12/development/sql-plsql/ref-extended-plug-in/plsql_pldbgapi.html"
+                : "https://github.com/EnterpriseDB/pldebugger";
+            add(extension + " 扩展", installed,
+                "请由 DBA 在目标数据库安装 " + extension + "。", docs);
+            if (!installed) return c;
+            c.apiSchema = plsql && !uxdb ? QString("plsql_debug") : ext.rows.front().value(0).toString();
+            c.apiFunctionPrefix = plsql ? (uxdb ? "plsql" : "plsql_") : "";
+            if (!plsql || uxdb) {
+                const QString module=plsql ? "plsqlplugin_debugger" : "plugin_debugger";
+                const auto preload = scalar(db, "SHOW shared_preload_libraries", cancel);
+                auto modules=preload.split(',');
+                for (auto& name:modules) name=name.trimmed().section('/',-1).remove('"');
+                add(module + " 预加载", modules.contains(module),
+                    "请由 DBA 将 " + module + " 加入 shared_preload_libraries 并重启服务。", docs);
+            }
+            const auto api = quoteIdentifier(c.apiSchema, p.driver) + "." + c.apiFunctionPrefix;
             try {
-                checked(db, "SELECT * FROM " + api + "pldbg_get_proxy_info()",
-                        cancel);
+                checked(db, "SELECT * FROM " + api + "pldbg_get_proxy_info()", cancel);
                 add("调试 API 可加载", true);
             } catch (const std::exception &e) {
-                add("调试 API 可加载", false, QString::fromUtf8(e.what()));
+                add("调试 API 可加载", false, QString::fromUtf8(e.what()), docs);
             }
-            auto connectionSlots =
-                checked(db,
-                        "SELECT "
-                        "count(*),current_setting('max_connections')::integer-"
-                        "current_setting('superuser_reserved_connections')::"
-                        "integer FROM pg_stat_activity",
-                        cancel);
+            const auto connectionSlots = checked(db,
+                "SELECT count(*),current_setting('max_connections')::integer-"
+                "current_setting('superuser_reserved_connections')::integer FROM " +
+                names.object("stat_activity"), cancel);
             add("至少两个可用连接",
                 !connectionSlots.rows.isEmpty() &&
                     connectionSlots.rows[0][1].toInt() -
@@ -424,13 +435,13 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
                 api &= names.contains(name);
             add("DBE_PLDEBUGGER API", api,
                 "需要支持 DBE_PLDEBUGGER 的单机版本，并启用调试组件。",
-                "https://docs.opengauss.org/en/docs/latest/sql_reference/"
-                "dbe_pldebugger_schema.html");
+                p.driver==K::MogDb ? "https://docs.mogdb.io/en/mogdb/v5.0/DBE_PLDEBUGGER.attach/" :
+                "https://docs.opengauss.org/en/docs/latest/sql_reference/dbe_pldebugger_schema.html");
             auto allowed =
                 scalar(db,
-                       "SELECT rolsuper OR "
-                       "pg_has_role(current_user,'gs_role_pldebugger','MEMBER')"
-                       " FROM pg_roles WHERE rolname=current_user",
+                       "SELECT rolsuper OR EXISTS(SELECT 1 FROM pg_catalog.pg_roles d "
+                       "WHERE d.rolname='gs_role_pldebugger' AND pg_has_role(current_user,d.oid,'MEMBER'))"
+                       " FROM pg_catalog.pg_roles WHERE rolname=current_user",
                        cancel);
             add("调试角色",
                 allowed == "t" || allowed == "true" || allowed == "1",
@@ -789,7 +800,7 @@ struct DebugSession::Impl {
     bool attached = false, global = false;
     QMap<QString, QString> sourceCache;
     QString api() const {
-        return quoteIdentifier(capabilities.apiSchema, profile.driver) + ".";
+        return quoteIdentifier(capabilities.apiSchema, profile.driver) + "." + capabilities.apiFunctionPrefix;
     }
     QString pg(const QString &function, const QString &args) const {
         return "SELECT * FROM " + api() + function + "(" + args + ")";
@@ -1258,8 +1269,9 @@ struct DebugSession::Impl {
             for (auto &f : snapshot.frames) {
                 auto identity = checked(
                     *control,
-                    "SELECT n.nspname,p.proname FROM pg_proc p JOIN "
-                    "pg_namespace n ON n.oid=p.pronamespace WHERE p.oid=" +
+                    "SELECT n.nspname,p.proname FROM " + PostgresCatalogNames(profile.driver).object("proc") +
+                    " p JOIN " + PostgresCatalogNames(profile.driver).object("namespace") +
+                    " n ON n.oid=p.pronamespace WHERE p.oid=" +
                         oid(f.key),
                     cancel);
                 if (!identity.rows.isEmpty()) {
@@ -1615,7 +1627,7 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
                         auto db = factory(profile);
                         checked(*db, "BEGIN", targetCancel);
                         const auto pid =
-                            scalar(*db, "SELECT pg_backend_pid()", targetCancel)
+                            scalar(*db, "SELECT " + PostgresCatalogNames(profile.driver).object("backend_pid") + "()", targetCancel)
                                 .toInt();
                         initialized->set_value(pid);
                         prepared = true;

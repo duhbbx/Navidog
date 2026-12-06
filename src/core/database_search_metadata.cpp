@@ -1,7 +1,18 @@
+#include "navidog/kylin_catalog.hpp"
+#include "postgres_catalog_names.hpp"
 #include "navidog/package_design.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
+#include "navidog/sequence_design.hpp"
+#include "navidog/cql_indexes.hpp"
+#include "navidog/vendor_routines.hpp"
+#include "navidog/manticore.hpp"
 #include "database_search_internal.hpp"
 #include "table_design_internal.hpp"
 #include <QHash>
+#include <QJsonDocument>
 #include <QSet>
 #include <algorithm>
 
@@ -9,17 +20,179 @@ namespace navidog::search_detail {
 namespace {
 using K = DatabaseKind;
 QString lit(const QString& value, K kind) {
-    if(kind==K::Inceptor || kind==K::ArgoDb){auto text=value;text.replace("\\","\\\\");text.replace("'","\\'");return "'"+text+"'";}
+    if(usesTranswarpWarehouse(kind)){auto text=value;text.replace("\\","\\\\");text.replace("'","\\'");return "'"+text+"'";}
     return literal(value, kind);
 }
 }
+MetadataSnapshot collectManticore(Database& db,const ConnectionProfile& p,const Cancellation& cancel,bool fields,bool indexes,bool code,bool data) {
+    MetadataSnapshot result;
+    result.driver=p.driver;
+    result.profileId=p.id;
+    result.identity=metadataIdentity(p);
+    result.key=metadataKey(p,{},{});
+    result.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    result.serverVersion=db.serverVersion();
+    result.verified=true;
+    result.tablesComplete=result.routinesComplete=result.commentsRead=result.commentsComplete=result.definitionsRead=result.definitionsComplete=true;
+    result.columnsComplete=fields;
+    const auto append=[&](const CatalogNode& entry) {
+        MetadataObject object;
+        object.kind=entry.kind;
+        object.name=entry.name;
+        object.type=entry.detail;
+        object.key=entry.kind+":"+entry.object+":"+entry.name;
+        return object;
+    };
+    const auto list=[&](CatalogNode folder) {
+        auto catalog=loadManticoreCatalog(db,folder,cancel);
+        if (catalog.cancelled || cancel->load()) throw std::runtime_error("Manticore 对象搜索已停止。");
+        return catalog;
+    };
+    CatalogNode folder;
+    folder.kind="tables";
+    const auto tables=list(folder);
+    if (!tables.error.isEmpty()) throw std::runtime_error(tables.error.toStdString());
+    for (const auto& table : tables.nodes) {
+        auto object=append(table);
+        auto scoped=table;
+        if (fields) {
+            scoped.kind="columns";
+            const auto columns=list(scoped);
+            if (!columns.error.isEmpty()) result.columnsComplete=false;
+            for (const auto& column : columns.nodes) {
+                MetadataColumn field;
+                field.name=column.name;
+                field.type=column.detail;
+                field.hidden=column.tableProperties.value("manticoreUnstored").toBool();
+                field.ordinal=int(object.columns.size());
+                object.columns<<std::move(field);
+            }
+        }
+        result.objects<<std::move(object);
+        if (indexes && manticoreLocalRt(table)) {
+            scoped.kind="indexes";
+            const auto secondary=list(scoped);
+            if (!secondary.error.isEmpty()) result.objectWarning="部分搜索表未返回二级索引。";
+            for (const auto& index : secondary.nodes) {
+                auto record=append(index);
+                record.packageName=table.object;
+                result.objects<<std::move(record);
+            }
+        }
+    }
+    for (const auto& kind : {"functions","materializedViews"}) {
+        folder.kind=kind;
+        const auto sources=list(folder);
+        if (!sources.error.isEmpty()) {
+            if (folder.kind=="functions") result.routinesComplete=false;
+            continue;
+        }
+        for (const auto& node : sources.nodes) {
+            auto object=append(node);
+            if (node.kind=="function") object.packageName=node.tableProperties.value("library").toString();
+            if (node.kind=="materializedView" && (code || data)) {
+                try {
+                    const auto view=readManticoreIngestionView(db,node,cancel);
+                    if (code) object.definition=view.selectSql;
+                    if (data) object.packageName=view.target;
+                } catch(const std::exception&) {
+                    if (cancel->load()) throw;
+                    if (code) result.definitionsComplete=false;
+                }
+            }
+            result.objects<<std::move(object);
+        }
+    }
+    return result;
+}
+
 MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema,
                          const Cancellation& cancel, bool includeSystemObjects) {
+    if (isCqlFamily(p.driver)) {
+        MetadataSnapshot out;
+        out.driver=p.driver;
+        out.database=p.database;
+        out.schema=schema;
+        out.profileId=p.id;
+        out.identity=metadataIdentity(p);
+        out.key=metadataKey(p,p.database,schema);
+        out.serverVersion=db.serverVersion();
+        out.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+        out.tablesComplete=out.columnsComplete=out.routinesComplete=true;
+        out.commentsComplete=out.commentsRead=out.definitionsRead=out.definitionsComplete=true;
+        MetadataObject keyspace;
+        keyspace.kind="schema";
+        keyspace.name=keyspace.schema=schema;
+        keyspace.key="schema:"+schema;
+        keyspace.database=p.database;
+        out.objects << keyspace;
+        for (const auto& collection:QStringList{"tables","views"}) {
+            CatalogNode folder;
+            folder.kind=collection;
+            folder.schema=schema;
+            const auto relations=loadCatalog(db,p,folder,cancel);
+            if (cancel->load() || relations.cancelled) throw std::runtime_error("对象搜索已停止");
+            if (!relations.error.isEmpty()) throw std::runtime_error(relations.error.toStdString());
+            out.tablesComplete &= !relations.truncated;
+            for (const auto& relation:relations.nodes) {
+                MetadataObject object;
+                object.kind=relation.kind;
+                object.database=p.database;
+                object.schema=schema;
+                object.key=relation.kind+":"+schema+":"+relation.name;
+                object.name=relation.name;
+                object.type=relation.key;
+                object.comments=relation.comment;
+                if (relation.tableProperties.value("scyllaCdcLog").toBool())
+                    object.definition="-- ScyllaDB CDC log";
+                auto columns=relation;
+                columns.kind="columns";
+                const auto fields=loadCatalog(db,p,columns,cancel);
+                if (fields.cancelled) throw std::runtime_error("对象搜索已停止");
+                out.columnsComplete &= fields.error.isEmpty() && !fields.truncated;
+                for (const auto& field:fields.nodes) {
+                    MetadataColumn item;
+                    item.name=field.name;
+                    item.type=field.tableProperties.value("cqlColumnType").toString();
+                    item.ordinal=int(object.columns.size());
+                    object.columns << item;
+                }
+                out.objects << std::move(object);
+                if (relation.kind!="table") continue;
+                const auto indexes=loadCqlIndexes(db,relation,cancel);
+                if (indexes.cancelled) throw std::runtime_error("对象搜索已停止");
+                if (indexes.truncated || !indexes.error.isEmpty()) out.objectWarning="CQL 索引目录未完整返回。";
+                for (const auto& index:indexes.nodes) {
+                    MetadataObject item;
+                    item.kind="index";
+                    item.schema=schema;
+                    item.database=p.database;
+                    item.name=index.name;
+                    item.type=index.detail;
+                    item.packageName=relation.object;
+                    item.key="index:"+schema+":"+index.name;
+                    item.definition=QString::fromUtf8(QJsonDocument::fromVariant(index.tableProperties.value("options")).toJson(QJsonDocument::Compact));
+                    out.objects << item;
+                }
+                if (out.objects.size()>20000) throw std::runtime_error("CQL 搜索目录过大，请缩小键空间。");
+            }
+        }
+        return out;
+    }
+    if (p.driver==K::Kylin) return collectKylinMetadata(db,p,schema,cancel);
+    if (p.driver==K::Hive) return collectHiveMetadata(db,p,schema,cancel,true);
+    if (p.driver==K::Impala) return collectImpalaMetadata(db,p,cancel,true);
+    if (p.driver==K::DatabricksSql) return collectDatabricksMetadata(db,p,schema,cancel,true);
+    if (p.driver==K::Snowflake) return collectSnowflakeMetadata(db,p,schema,cancel,true);
     MetadataSnapshot out;
-    bool polarPackages=false;
-    if (p.driver==K::PolarDbPostgres) {
+    const bool scopedPostgres = hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver);
+    const PostgresCatalogNames names(p.driver);
+    bool polarPackages=false, highGoPackages=false;
+    if (p.driver==K::PolarDbPostgres || p.driver==K::HighGo) {
         const auto capability=db.execute("SELECT to_regclass('all_source') IS NOT NULL",{1,8192,1024},cancel);
-        polarPackages=capability.error.isEmpty() && !capability.cancelled && capability.rows.value(0).value(0).toBool();
+        const bool available=capability.error.isEmpty() && !capability.cancelled && capability.rows.value(0).value(0).toBool();
+        polarPackages=p.driver==K::PolarDbPostgres && available;
+        highGoPackages=p.driver==K::HighGo && available;
     }
     if(p.driver==K::GoldenDb && (schema.contains('\\') || p.database.contains('\\')))
         throw std::runtime_error("GoldenDB 程序包搜索暂不接受包含反斜杠的 Schema");
@@ -41,7 +214,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             if (out.objects.size() > 20000) throw std::runtime_error("搜索对象超过 20000 个，请缩小 Schema 范围");
         }
         out.tablesComplete &= !schemas.truncated && !schemas.cellTruncated;
-    } else if(p.driver==K::HighGo || p.driver==K::Vastbase || p.driver==K::GBase8c || p.driver==K::OpenTenBase || p.driver==K::GoldenDb) {
+    } else if(p.driver==K::GoldenDb) {
         // These wire profiles do not yet provide general metadata collection.
         // Their package catalogs below are independent and remain searchable.
         out.objectWarning="此连接当前仅收集程序包搜索目录，其他对象目录尚不完整";
@@ -49,7 +222,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     out.driver = p.driver;
     out.profileId = p.id;
     out.identity = metadataIdentity(p);
-    out.database = p.database;
+    if (!scopedPostgres) out.database = p.database;
     out.schema = schema;
     out.key = metadataKey(p, p.database, schema);
     out.serverVersion = db.serverVersion();
@@ -60,6 +233,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         out.definitionsComplete = true;
         out.routinesComplete = p.driver != K::DuckDb;
     }
+    if (scopedPostgres) out.definitionsComplete = out.routinesComplete;
     if (isDistributedPostgres(p.driver)) {
         const QString userRoutines = includeSystemObjects ? QString{} :
             " WHERE routine_schema NOT IN('pg_catalog','information_schema')";
@@ -71,18 +245,11 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         for(const auto& row:routines.rows) {
             MetadataObject object;object.database=p.database;object.schema=row.value(0).toString();
             object.name=row.value(1).toString();object.kind=row.value(2).toString();
-                if((p.driver==K::Inceptor || p.driver==K::ArgoDb) && object.kind=="package")object.database=object.schema;object.definition=row.value(3).toString();
+            object.definition=row.value(3).toString();
             object.key=object.kind+":"+object.schema+":"+row.value(4).toString();out.objects<<std::move(object);
         }
     }
-    QString packageDatabase = p.database;
-    if (p.driver == K::MogDb && packageDatabase.isEmpty() && !cancel->load()) {
-        const auto current = db.jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {},
-                                             {1, 8192, 1024}, cancel);
-        if (current.error.isEmpty() && !current.cancelled && !current.truncated &&
-            !current.cellTruncated && current.rows.size() == 1)
-            packageDatabase = current.rows.front().value(0).toString();
-    }
+    const auto databaseForObjects=scopedPostgres ? out.database : p.database;
     const auto extraObjects = [&](const QString& sql) {
         if(cancel->load())return;
         try {
@@ -93,11 +260,10 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             QSet<QString> keys;for(const auto& object:out.objects)keys.insert(object.key);
             for(const auto& row:rows.rows) {
                 if(out.objects.size()>=20000){out.objectWarning="对象数量达到读取上限";break;}
-                MetadataObject object;object.database=p.database;object.schema=row.value(0).toString();
+                MetadataObject object;object.database=databaseForObjects;object.schema=row.value(0).toString();
                 object.name=row.value(1).toString();object.kind=row.value(2).toString();
                 if (object.kind == "package") {
-                    if (p.driver == K::Inceptor || p.driver == K::ArgoDb) object.database = object.schema;
-                    else if (p.driver == K::MogDb) object.database = packageDatabase;
+                    if (usesTranswarpWarehouse(p.driver)) object.database = object.schema;
                 }
                 object.definition=row.value(3).toString();object.comments=row.value(4).toString();object.type=row.value(5).toString();
                 object.key="search:"+object.kind+":"+object.schema+":"+object.type+":"+object.name;
@@ -115,9 +281,19 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         extraObjects("SELECT table_schema,index_name,'index',GROUP_CONCAT(column_name),'',table_name FROM information_schema.statistics WHERE table_schema="+
             lit(p.database,p.driver)+" GROUP BY table_schema,table_name,index_name");
     } else if(usesPostgresCompatibleSql(p.driver)&&(usesJdbcCatalog(p.driver)||isDistributedPostgres(p.driver))) {
-        extraObjects("SELECT schemaname,indexname,'index',indexdef,'',tablename FROM pg_indexes WHERE schemaname NOT IN('pg_catalog','information_schema')");
+        extraObjects("SELECT schemaname,indexname,'index',indexdef,'',tablename FROM " + names.object("indexes") +
+            " WHERE LOWER(schemaname) NOT IN('" + names.schema + "','information_schema')" +
+            (schema.isEmpty()?QString{}:" AND schemaname="+lit(schema,p.driver)));
         extraObjects("SELECT sequence_schema,sequence_name,'sequence','','','' FROM information_schema.sequences");
-        extraObjects("SELECT trigger_schema,trigger_name,'trigger',action_statement,'',event_object_table FROM information_schema.triggers");
+        if (scopedPostgres) {
+            extraObjects(names.qualifyCatalogSql("SELECT n.nspname,t.tgname,'trigger',pg_catalog.pg_get_triggerdef(t.oid),"
+                "pg_catalog.obj_description(t.oid,'pg_trigger'),c.relname FROM pg_catalog.pg_trigger t "
+                "JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid JOIN pg_catalog.pg_namespace n "
+                "ON n.oid=c.relnamespace WHERE NOT t.tgisinternal") +
+                (schema.isEmpty() ? QString{} : " AND n.nspname="+lit(schema,p.driver)));
+        } else {
+            extraObjects("SELECT trigger_schema,trigger_name,'trigger',action_statement,'',event_object_table FROM information_schema.triggers");
+        }
     } else if(p.driver==K::H2) {
         extraObjects("SELECT INDEX_SCHEMA,INDEX_NAME,'index','','',TABLE_NAME FROM INFORMATION_SCHEMA.INDEXES");
         extraObjects("SELECT SEQUENCE_SCHEMA,SEQUENCE_NAME,'sequence','','','' FROM INFORMATION_SCHEMA.SEQUENCES");
@@ -130,7 +306,68 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     } else if(p.driver==K::Dameng) {
         extraObjects("SELECT owner,object_name,LOWER(object_type),'','','' FROM all_objects WHERE object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE')");
     }
-    if(p.driver==K::Inceptor || p.driver==K::ArgoDb)
+    if (usesTranswarpWarehouse(p.driver)) {
+        CatalogNode folder;
+        folder.schema=folder.database=schema.isEmpty() ? p.database : schema;
+        const auto addNode=[&](const CatalogNode& node,const QString& source={}) {
+            auto existing=std::find_if(out.objects.begin(),out.objects.end(),[&](const auto& object) {
+                return object.kind==node.kind && object.schema==node.schema &&
+                    object.name==node.name && object.type==node.key;
+            });
+            if (existing!=out.objects.end()) {
+                if (!source.isEmpty()) existing->definition=source;
+                return;
+            }
+            MetadataObject entry;
+            entry.kind=node.kind;
+            entry.name=node.name;
+            entry.schema=entry.database=node.schema;
+            entry.type=node.key;
+            if (node.tableProperties.value("argoMaterializedV2").toBool()) entry.type="argoMaterializedV2";
+            entry.definition=source;
+            entry.key=metadataObjectFingerprint(entry.kind,entry.schema,entry.name+'\n'+entry.type);
+            out.objects<<std::move(entry);
+        };
+        out.routinesComplete=out.definitionsComplete=true;
+        for (const auto& group:{QString("functions"),QString("procedures"),QString("sequences"),QString("materializedViews")}) {
+            if (cancel->load()) break;
+            folder.kind=group;
+            try {
+                const auto catalog=loadCatalog(db,p,folder,cancel);
+                if (!catalog.error.isEmpty() || catalog.truncated || catalog.cancelled)
+                    throw std::runtime_error(catalog.error.toStdString());
+                const auto routine=group=="functions" || group=="procedures";
+                if (routine) {
+                    const auto kind=group=="functions" ? "function" : "procedure";
+                    out.objects.erase(std::remove_if(out.objects.begin(),out.objects.end(),[&](const auto& entry) {
+                        return entry.kind==kind && (entry.schema==folder.schema || entry.schema.isEmpty());
+                    }),out.objects.end());
+                }
+                for (auto node:catalog.nodes) {
+                    if (out.objects.size()>=20000) throw std::runtime_error("目录达到读取上限");
+                    if (node.kind=="materializedView")
+                        out.objects.erase(std::remove_if(out.objects.begin(),out.objects.end(),[&](const auto& entry) {
+                            return entry.kind=="view" && entry.schema==node.schema && entry.name==node.name;
+                        }),out.objects.end());
+                    if (routine) {
+                        try { addNode(node,readVendorRoutine(db,p,node,cancel).sql); }
+                        catch (const std::exception&) {
+                            addNode(node);
+                            out.definitionsComplete=false;
+                        }
+                    } else addNode(node);
+                }
+            } catch (const std::exception&) {
+                out.objectWarning="原生对象目录未完整返回。";
+                if (group=="functions" || group=="procedures")
+                    out.routinesComplete=out.definitionsComplete=false;
+            }
+        }
+        folder.kind="schema";
+        folder.name=folder.schema;
+        if (!folder.name.isEmpty()) addNode(folder);
+    }
+    if(usesTranswarpWarehouse(p.driver))
         extraObjects("SELECT database_name,package_name,'package',CONCAT(COALESCE(full_text,''),'\\n',COALESCE(package_body,'')),'','' FROM system.packages_v"+(schema.isEmpty()?QString{}:" WHERE LOWER(database_name)=LOWER("+lit(schema,p.driver)+")"));
     if(polarPackages || p.driver==K::GoldenDb) {
         const auto field=p.driver==K::PolarDbPostgres ? QString("schema_name") : QString("owner");
@@ -155,7 +392,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         extraObjects("SELECT n.nspname,p.pkgname,'package',COALESCE(p.pkgspecsrc,'') || chr(10) || COALESCE(p."+QString(kingbase?"pkgbodysrc":"pkgbodydeclsrc")+",'') || chr(10) || COALESCE(p."+QString(kingbase?"pkginitsrc":"pkgbodyinitsrc")+",''),'','' FROM "+QString(kingbase?"sys_catalog.sys_package":"pg_catalog.gs_package")+" p JOIN "+QString(kingbase?"sys_catalog.sys_namespace":"pg_catalog.pg_namespace")+" n ON n.oid=p.pkgnamespace WHERE n.nspname NOT IN('pg_catalog','information_schema','sys_catalog')"+(schema.isEmpty()?QString{}:" AND n.nspname="+lit(schema,p.driver)));
     } else if(p.driver==K::SunDb) {
         extraObjects("SELECT schema_name,object_name,'package','','','' FROM DICTIONARY_SCHEMA.ALL_OBJECTS WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND schema_name="+lit(schema,p.driver)));
-    } else if(p.driver==K::HighGo || p.driver==K::Oscar) {
+    } else if(highGoPackages || p.driver==K::Oscar) {
         extraObjects("SELECT owner,object_name,'package','','','' FROM all_objects WHERE object_type='PACKAGE'"+(schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)));
     } else if(p.driver==K::XuguDb) {
         extraObjects("SELECT s.SCHEMA_NAME,p.PACK_NAME,'package',COALESCE(TO_CHAR(p.SPEC),'') || CHR(10) || COALESCE(TO_CHAR(p.BODY),''),p.COMMENTS,'' FROM ALL_PACKAGES p JOIN ALL_SCHEMAS s ON s.DB_ID=p.DB_ID AND s.SCHEMA_ID=p.SCHEMA_ID WHERE p.DB_ID=CURRENT_DB_ID"+(schema.isEmpty()?QString{}:" AND s.SCHEMA_NAME="+lit(schema,p.driver)));
@@ -232,6 +469,9 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         const auto selected=schema.isEmpty() && p.driver==K::GoldenDb ? p.database : schema;
         enrich("SELECT " + field + ",name,'package',text FROM all_source WHERE type IN('PACKAGE','PACKAGE BODY')"+(selected.isEmpty()?QString{}:" AND " + field + "="+lit(selected,p.driver))+" ORDER BY " + field + ",name,type,line",true,true,{"package"});
     }
+    if (highGoPackages)
+        enrich("SELECT owner,name,'package',text FROM all_source WHERE type IN('PACKAGE','PACKAGE BODY')" +
+            (schema.isEmpty()?QString{}:" AND owner="+lit(schema,p.driver)) + " ORDER BY owner,name,type,line",true,true,{"package"});
     const auto relationComments = [&](const QString& sql) { enrich(sql,false,false,{"table","view","materializedView"}); };
     const auto routineComments = [&](const QString& sql) { enrich(sql,false,false,{"function","procedure"}); };
     const auto database = lit(p.database, p.driver);
@@ -258,25 +498,62 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             enrich("SELECT table_schema,table_name,'view',view_definition FROM information_schema.views WHERE table_schema="+database, true);
     } else if (usesPostgresCompatibleSql(p.driver)) {
         const auto filter = schema.isEmpty() ? QString{} : " AND n.nspname="+lit(schema,p.driver);
-        relationComments("SELECT n.nspname,c.relname,'',obj_description(c.oid,'pg_class') FROM pg_class c "
-            "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('r','p','v','m')"+filter);
-        relationComments("SELECT n.nspname,c.relname,a.attname,col_description(c.oid,a.attnum) FROM pg_class c "
-            "JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid "
-            "WHERE a.attnum>0 AND NOT a.attisdropped"+filter);
-        routineComments("SELECT n.nspname,p.proname,'',obj_description(p.oid,'pg_proc') FROM pg_proc p "
-            "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter);
-        enrich("SELECT n.nspname,c.relname,'',a.attname || ' DEFAULT ' || pg_get_expr(d.adbin,d.adrelid) "
-            "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid "
-            "JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE c.relkind IN('r','p')"+filter, true, true, {"table"});
-        enrich("SELECT n.nspname,c.relname,'',obj_description(c.oid,'pg_class') FROM pg_class c "
-            "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('i','I','S')"+filter,false,false,{"index","sequence"});
-        enrich("SELECT schemaname,indexname,'index',indexdef FROM pg_indexes WHERE schemaname NOT IN('pg_catalog','information_schema')",true);
-        enrich("SELECT n.nspname,t.tgname,'trigger',pg_get_triggerdef(t.oid) FROM pg_trigger t "
+        relationComments(names.qualifyCatalogSql(
+            "SELECT n.nspname,c.relname,'',pg_catalog.obj_description(c.oid,'pg_class') FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('r','p','v','m')")+filter);
+        relationComments(names.qualifyCatalogSql(
+            "SELECT n.nspname,c.relname,a.attname,pg_catalog.col_description(c.oid,a.attnum) FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid "
+            "WHERE a.attnum>0 AND NOT a.attisdropped")+filter);
+        if (scopedPostgres) {
+            try {
+                const auto routines=db.execute(
+                    names.qualifyCatalogSql(
+                        "SELECT n.nspname,p.prokind::text,p.oid::text,p.prosrc,pg_catalog.obj_description(p.oid,'pg_proc') "
+                        "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+                        "WHERE p.prokind IN ('f','p')") +
+                    " AND LOWER(n.nspname) NOT IN('" + names.schema + "','information_schema')" + filter,
+                    {20000,8*1024*1024,65536},cancel);
+                out.commentsComplete &= routines.error.isEmpty() && !routines.truncated && !routines.cellTruncated;
+                out.definitionsComplete &= routines.error.isEmpty() && !routines.truncated && !routines.cellTruncated;
+                QHash<QString,int> identities;
+                for (int i=0;i<out.objects.size();++i)
+                    if (out.objects[i].kind=="function" || out.objects[i].kind=="procedure")
+                        identities.insert(out.objects[i].key,i);
+                for (const auto& row:routines.rows) {
+                    const QString kind=row.value(1).toString()=="p" ? "procedure" : "function";
+                    const auto key=metadataObjectFingerprint(kind,row.value(0).toString(),row.value(2).toString());
+                    const auto index=identities.value(key,-1);
+                    if (index<0) continue;
+                    out.objects[index].definition=row.value(3).toString();
+                    out.objects[index].comments=row.value(4).toString();
+                }
+            } catch (const std::exception&) {
+                if (cancel->load()) throw;
+                out.commentsComplete=false;
+                out.definitionsComplete=false;
+            }
+        } else {
+            routineComments("SELECT n.nspname,p.proname,'',obj_description(p.oid,'pg_proc') FROM pg_proc p "
+                "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter);
+        }
+        enrich(names.qualifyCatalogSql("SELECT n.nspname,c.relname,'',a.attname || ' DEFAULT ' || pg_catalog.pg_get_expr(d.adbin,d.adrelid) "
+            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid "
+            "JOIN pg_catalog.pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE c.relkind IN('r','p')")+filter,true,true,{"table"});
+        enrich(names.qualifyCatalogSql("SELECT n.nspname,c.relname,'',pg_catalog.obj_description(c.oid,'pg_class') FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('i','I','S')")+filter,false,false,{"index","sequence"});
+        if (!scopedPostgres)
+            enrich("SELECT schemaname,indexname,'index',indexdef FROM " + names.object("indexes") +
+                " WHERE LOWER(schemaname) NOT IN('" + names.schema + "','information_schema')",true);
+        if (!scopedPostgres)
+            enrich("SELECT n.nspname,t.tgname,'trigger',pg_get_triggerdef(t.oid) FROM pg_trigger t "
             "JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal"+filter,true);
         if (usesJdbcCatalog(p.driver) || isDistributedPostgres(p.driver)) {
-            enrich("SELECT n.nspname,c.relname,'view',pg_get_viewdef(c.oid,false) FROM pg_class c "
-                "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('v','m')"+filter, true);
-            enrich("SELECT n.nspname,p.proname,'',pg_get_functiondef(p.oid) FROM pg_proc p "
+            enrich(names.qualifyCatalogSql("SELECT n.nspname,c.relname,CASE WHEN c.relkind='m' THEN 'materializedView' ELSE 'view' END,"
+                "pg_catalog.pg_get_viewdef(c.oid,false) FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('v','m')")+filter,true);
+            if (!scopedPostgres)
+                enrich("SELECT n.nspname,p.proname,'',pg_get_functiondef(p.oid) FROM pg_proc p "
                 "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema')"+filter, true, false, {"function","procedure"});
         }
     } else if (p.driver==K::SunDb) {

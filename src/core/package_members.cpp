@@ -1,4 +1,6 @@
 #include "navidog/package_members.hpp"
+#include "navidog/routine_design.hpp"
+#include "postgres_catalog_names.hpp"
 #include "navidog/postgres_routine.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/sql.hpp"
@@ -21,6 +23,67 @@ QueryResult run(Database& db,const QString& s,const Cancellation& c,int limit=10
     auto r=args.isEmpty() ? db.executeDefinition(s,limits,c) : db.executeBound(s,args,limits,c);
     if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);
     if(r.truncated || r.cellTruncated)fail("包成员或参数超过完整读取上限");return r;
+}
+QString db2PublicMemberSql(const CatalogNode& package) {
+    return "SELECT r.ROUTINENAME,r.SPECIFICNAME,r.ROUTINETYPE,r.ROUTINEID,m.MODULEID,"
+        "r.FUNCTIONTYPE,r.PARM_COUNT,r.MODULEROUTINEIMPLEMENTED "
+        "FROM SYSCAT.ROUTINES r JOIN SYSCAT.MODULES m ON r.ROUTINEMODULEID=m.MODULEID "
+        "WHERE m.MODULETYPE='P' AND m.MODULESCHEMA=" + lit(package.schema) +
+        " AND m.MODULENAME=" + lit(packageName(package)) +
+        " AND r.ROUTINETYPE IN ('F','P') AND r.PUBLISHED='Y'";
+}
+
+CatalogResult db2PackageMembers(Database& db, const CatalogNode& package, const Cancellation& cancel) {
+    const auto rows = run(db,db2PublicMemberSql(package) + " ORDER BY r.ROUTINENAME,r.SPECIFICNAME",cancel,4096);
+    CatalogResult result;
+    for (const auto& row : rows.rows) {
+        auto member = package;
+        member.name = member.object = row.value(0).toString();
+        member.key = row.value(1).toString();
+        member.kind = row.value(2).toString() == "F" ? "function" : "procedure";
+        member.tableProperties["packageName"] = packageName(package);
+        member.tableProperties["routineKind"] = member.kind;
+        member.tableProperties["db2RoutineId"] = row.value(3);
+        member.tableProperties["db2ModuleId"] = row.value(4);
+        member.detail = member.key;
+        member.expandable = true;
+        result.nodes << member;
+    }
+    return result;
+}
+
+SourceDefinition readDb2PackageMember(Database& db, const ConnectionProfile& profile, const CatalogNode& member,
+                                      const Cancellation& cancel) {
+    if (member.schema.isEmpty() || packageName(member).isEmpty() || member.key.isEmpty()) fail("请选择具体的 Db2 包成员。");
+    const auto rows = run(db,db2PublicMemberSql(member) + " AND r.ROUTINENAME=" + lit(member.object) +
+        " AND r.SPECIFICNAME=" + lit(member.key) + " AND r.ROUTINETYPE=" +
+        lit(member.kind == "function" ? "F" : "P"),cancel,2);
+    if (rows.rows.size() != 1) fail("Db2 公开包成员已变化，请刷新目录。");
+    const auto& row = rows.rows.front();
+    if ((member.tableProperties.contains("db2RoutineId") &&
+         row.value(3) != member.tableProperties.value("db2RoutineId")) ||
+        (member.tableProperties.contains("db2ModuleId") &&
+         row.value(4) != member.tableProperties.value("db2ModuleId")))
+        fail("Db2 包或成员已被替换，请刷新目录。");
+    SourceDefinition definition;
+    try {
+        definition = readPackageDefinition(db,profile,packageMemberBody(member),cancel);
+    } catch (const std::exception&) {
+        if (cancel->load()) throw;
+        auto spec = packageMemberBody(member);
+        spec.kind = "packageSpec";
+        definition = readPackageDefinition(db,profile,spec,cancel);
+        definition.creationContext["readOnlyDefinition"] = true;
+        definition.creationContext["readOnlyReason"] = "包体不可见，当前显示包规范和公开成员签名。";
+    }
+    definition.node = member;
+    definition.parameters = readDb2RoutineParameters(db,member,cancel);
+    definition.creationContext["db2RoutineId"] = QJsonValue::fromVariant(row.value(3));
+    definition.creationContext["db2ModuleId"] = QJsonValue::fromVariant(row.value(4));
+    definition.creationContext["db2FunctionType"] = row.value(5).toString().trimmed();
+    definition.creationContext["db2ParameterCount"] = row.value(6).toInt();
+    definition.creationContext["db2MemberUnimplemented"] = row.value(7).toString() == "N";
+    return definition;
 }
 QString specHash(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     auto spec=n;spec.kind="packageSpec";spec.object=spec.name=packageName(n);spec.key.clear();
@@ -279,6 +342,38 @@ SourceDefinition publicPackageSpecification(Database& db, const ConnectionProfil
     return readPackageDefinition(db, profile, scope, cancel);
 }
 
+void readPackageMemberCallTypes(Database& db, K driver, SourceDefinition& definition, bool overloaded,
+                      const Cancellation& cancel) {
+    definition.creationContext["pgCallOverloaded"]=overloaded;
+    definition.creationContext["pgCallDriver"]=int(driver);
+    const PostgresCatalogNames names(driver);
+    for (auto& argument:definition.parameters) {
+        if (argument.detail.startsWith("RETURN ")) {
+            argument.tableProperties["pgArgMode"]="t";
+            continue;
+        }
+        const auto mode=argument.detail.startsWith("IN OUT ") || argument.detail.startsWith("INOUT ") ? QString("b") :
+            argument.detail.startsWith("OUT ") ? QString("o") : QString("i");
+        const auto type=argument.detail.mid(argument.detail.startsWith("IN OUT ") ? 7 :
+            argument.detail.startsWith("INOUT ") ? 6 : mode=="o" ? 4 : 3);
+        const auto rows=run(db,
+            "SELECT COALESCE(en.nspname,n.nspname),COALESCE(e.typname,t.typname),"
+            "e.oid IS NOT NULL,t.typtype::text FROM "+names.object("type")+" t "
+            "JOIN "+names.object("namespace")+" n ON n.oid=t.typnamespace "
+            "LEFT JOIN "+names.object("type")+" e ON e.oid=t.typelem AND e.typarray=t.oid "
+            "LEFT JOIN "+names.object("namespace")+" en ON en.oid=e.typnamespace "
+            "WHERE t.oid="+names.builtin("to_regtype")+(usesPostgresJdbcBindings(driver) ? "(?)::oid" : "($1)::oid"),cancel,2,{type});
+        const auto row=rows.rows.value(0);
+        if (rows.rows.size()!=1 || row.value(0).toString().isEmpty() || row.value(1).toString().isEmpty())
+            fail("无法确认包成员参数类型 "+type+"，请用原生 SQL 指定参数。");
+        argument.tableProperties["pgArgMode"]=mode;
+        argument.tableProperties["pgArgTypeSchema"]=row.value(0);
+        argument.tableProperties["pgArgTypeName"]=row.value(1);
+        argument.tableProperties["pgArgArray"]=row.value(2).toBool();
+        argument.tableProperties["pgPseudoType"]=row.value(3).toString()=="p";
+    }
+}
+
 void readPolarMemberCall(Database& db,const ConnectionProfile& profile,SourceDefinition& definition,
                          const Cancellation& cancel) {
     const auto& node=definition.node;
@@ -450,14 +545,32 @@ SourceDefinition readIvorySqlMember(Database& db, const ConnectionProfile& profi
     return definition;
 }
 
-CatalogResult openGaussMembers(Database& db,const CatalogNode& node,const Cancellation& cancel) {
+CatalogResult postgresCatalogMembers(Database& db,const ConnectionProfile& profile,const CatalogNode& node,
+                               const Cancellation& cancel) {
+    if (profile.driver==K::MogDb && !mogDbPackageMode(db,cancel))
+        fail("公开包成员仅在 MogDB 的 A 兼容模式中可用。");
     CatalogResult result;
-    const auto members=run(db,"SELECT p.oid::text,p.proname,p.prokind::text,pg_get_function_identity_arguments(p.oid),"
+    const bool kingbase=profile.driver==K::Kingbase;
+    const bool openTenBase=profile.driver==K::OpenTenBase;
+    QString sql=openTenBase ?
+        "SELECT p.oid::text,p.proname,p.prokind::text,pg_catalog.pg_get_function_identity_arguments(p.oid),"
+        "pg_catalog.current_database(),k.oid::text FROM pg_catalog.pg_package k "
+        "JOIN pg_catalog.pg_namespace n ON n.oid=k.pkgnamespace "
+        "JOIN pg_catalog.pg_proc p ON p.oid=ANY(k.pkgfunc) AND p.pronamespace=k.pkgcrrspndingns "
+        "WHERE n.nspname=? AND k.pkgname=? AND p.prokind IN ('f','p') ORDER BY p.proname,p.oid" : kingbase ?
+        "SELECT p.oid::text,p.proname,p.prokind::text,sys_catalog.sys_get_function_identity_arguments(p.oid),"
+        "sys_catalog.current_database(),k.oid::text FROM sys_catalog.sys_package k "
+        "JOIN sys_catalog.sys_namespace n ON n.oid=k.pkgnamespace "
+        "JOIN sys_catalog.sys_proc p ON p.oid=ANY(k.pkgspecfuncs) AND p.pronamespace=k.pkgnamespace "
+        "WHERE n.nspname=? AND k.pkgname=? AND p.prokind IN ('f','p') ORDER BY p.proname,p.oid" :
+        "SELECT p.oid::text,p.proname,p.prokind::text,pg_get_function_identity_arguments(p.oid),"
         "pg_catalog.current_database(),k.oid::text FROM pg_catalog.gs_package k "
         "JOIN pg_catalog.pg_namespace n ON n.oid=k.pkgnamespace "
         "JOIN pg_catalog.pg_proc p ON p.propackageid=k.oid AND p.pronamespace=k.pkgnamespace "
-        "WHERE n.nspname=? AND k.pkgname=? AND NOT p.proisprivate AND p.prokind IN ('f','p') ORDER BY p.proname,p.oid",
-        cancel,1000,{node.schema,packageName(node)});
+        "WHERE n.nspname=? AND k.pkgname=? AND NOT p.proisprivate AND p.prokind IN ('f','p') ORDER BY p.proname,p.oid";
+    if (!usesPostgresJdbcBindings(profile.driver))
+        sql.replace("n.nspname=? AND k.pkgname=?","n.nspname=$1 AND k.pkgname=$2");
+    const auto members=run(db,sql,cancel,1000,{node.schema,packageName(node)});
     for (const auto& row:members.rows) {
         auto member=node;
         member.database=row.value(4).toString();
@@ -475,9 +588,9 @@ CatalogResult openGaussMembers(Database& db,const CatalogNode& node,const Cancel
     return result;
 }
 
-SourceDefinition readOpenGaussMember(Database& db,const ConnectionProfile& profile,const CatalogNode& node,
+SourceDefinition readPostgresCatalogMember(Database& db,const ConnectionProfile& profile,const CatalogNode& node,
                                      const Cancellation& cancel) {
-    const auto members=openGaussMembers(db,node,cancel);
+    const auto members=postgresCatalogMembers(db,profile,node,cancel);
     const auto selected=std::find_if(members.nodes.cbegin(),members.nodes.cend(),[&](const auto& item) {
         return node.key==item.key && node.kind==item.kind && node.object==item.object &&
             node.detail==item.detail && node.tableProperties.value("openGaussPackageOid")==item.tableProperties.value("openGaussPackageOid");
@@ -498,24 +611,28 @@ SourceDefinition readOpenGaussMember(Database& db,const ConnectionProfile& profi
     definition.creationContext["memberSpecHash"]=QString::fromLatin1(
         QCryptographicHash::hash(specification.sql.toUtf8(),QCryptographicHash::Sha256).toHex());
     readPostgresRoutineCall(db,profile,definition,cancel);
+    if (profile.driver==K::OpenTenBase && definition.creationContext.value("readOnlyDefinition").toBool())
+        definition.creationContext["pgCallUnavailable"]="包体不可见或尚未创建，请先加载完整包体。";
     return definition;
 }
 
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || k==K::OpenGauss || usesSchemaOnlyJdbc(k);}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Db2 || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || k==K::HighGo || k==K::OpenTenBase || usesGaussCatalog(k) || usesPostgresJdbcBindings(k) || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
         if(!supportsPackageMembers(p.driver))return out;
         if(n.kind=="parameters"){auto member=n;member.kind=n.tableProperties.value("routineKind").toString();out.nodes=readPackageMember(db,p,member,c).parameters;return out;}
         if(isPackageMember(n)){auto folder=n;folder.kind="parameters";folder.name="参数";folder.tableProperties["routineKind"]=n.kind;out.nodes<<folder;return out;}
-        if (p.driver==K::OpenGauss) return openGaussMembers(db,n,c);
+        if (p.driver == K::Db2) return db2PackageMembers(db,n,c);
+        if ((usesPostgresJdbcBindings(p.driver) || usesGaussCatalog(p.driver) || p.driver==K::OpenTenBase) && p.driver!=K::UxDb)
+            return postgresCatalogMembers(db,p,n,c);
         if (p.driver==K::IvorySql) {
             for (const auto& member:ivorySqlMembers(db,n,c)) out.nodes << member.node;
             return out;
         }
         if (p.driver == K::Dameng) return damengMembers(db, n, c);
-        if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres) {
+        if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo) {
             const auto members = publicPackageMembers(publicPackageSpecification(db,p,n,c),p.driver);
             for (const auto& member : members) out.nodes << member.node;
             return out;
@@ -532,9 +649,11 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
 }
 SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     if(!supportsPackageMembers(p.driver) || !isPackageMember(n))fail("此数据库未提供独立包成员目录");
+    if (p.driver == K::Db2) return readDb2PackageMember(db,p,n,c);
     if (p.driver==K::IvorySql) return readIvorySqlMember(db,p,n,c);
-    if (p.driver==K::OpenGauss) return readOpenGaussMember(db,p,n,c);
-    if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres) {
+    if ((usesPostgresJdbcBindings(p.driver) || usesGaussCatalog(p.driver) || p.driver==K::OpenTenBase) && p.driver!=K::UxDb)
+        return readPostgresCatalogMember(db,p,n,c);
+    if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo) {
         const auto specification = publicPackageSpecification(db, p, n, c);
         const auto declarations = publicPackageMembers(specification,p.driver);
         QVector<PublicPackageMember> matches;
@@ -564,6 +683,16 @@ SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const
             definition.creationContext["packageSpecSqlMode"] = specification.sqlMode;
         definition.creationContext["memberSpecHash"] = QString::fromLatin1(
             QCryptographicHash::hash(specification.sql.toUtf8(), QCryptographicHash::Sha256).toHex());
+        if (p.driver==K::UxDb || p.driver==K::HighGo) {
+            const auto count=std::count_if(declarations.cbegin(),declarations.cend(),[&](const auto& member) {
+                return member.node.kind==n.kind && member.node.object==n.object;
+            });
+            try { readPackageMemberCallTypes(db,p.driver,definition,count>1,c); }
+            catch (const std::exception& error) {
+                if (c->load()) throw;
+                definition.creationContext["pgCallUnavailable"]=QString::fromUtf8(error.what());
+            }
+        }
         if (p.driver==K::PolarDbPostgres) {
             try { readPolarMemberCall(db,p,definition,c); }
             catch (const std::exception& error) {
@@ -611,7 +740,7 @@ SourceDesignResult applyPackageMember(const ConnectionProfile& p,const SourceDef
         if(!supportsPackageMembers(p.driver) || !isPackageMember(n) || n.kind!=before.node.kind || n.object!=before.node.object || n.schema!=before.node.schema || n.database!=before.node.database || n.key!=before.node.key || packageName(n)!=packageName(before.node))fail("不能改变包成员身份，请重新读取");
         if(p.readOnly || p.http.enabled)fail("保存包成员需要可写直连或 SSH 会话");
         auto connection=scopeDatabase(p,n);
-        if (p.driver==K::PolarDbPostgres || p.driver==K::OpenGauss) connection.advanced.initialSql.clear();
+        if (p.driver==K::PolarDbPostgres || usesGaussJdbc(p.driver)) connection.advanced.initialSql.clear();
         auto db=connectDatabase(connection);const auto fresh=readPackageMember(*db,connection,n,c);
         if(fresh.creationContext["memberSpecHash"]!=before.creationContext["memberSpecHash"])fail("包规范已变化，请重新读取后保存包体");
         auto baseline=before;baseline.node=packageMemberBody(n);baseline.creationContext.remove("memberSpecHash");baseline.creationContext.remove("selectable");baseline.creationContext.remove("goldenDbMemberOverloaded");

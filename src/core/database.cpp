@@ -1,3 +1,4 @@
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/driver_packages.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/database.hpp"
@@ -5,6 +6,7 @@
 #include "navidog/http_services.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "navidog/native_wire_profiles.hpp"
+#include "navidog/manticore.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/credentials.hpp"
 #include "navidog/ssh_tunnel.hpp"
@@ -386,12 +388,14 @@ class MySqlDatabase final : public Database {
     MYSQL* db_ = nullptr;
     ClientCodec codec_;
     DatabaseKind kind_;
+    bool manticoreReadOnly_;
     QString version_;
     bool broken_=false;
     int readTimeout_=0;
     void interrupted(){broken_=true;abortSocket(db_->net.fd);}
 public:
-    explicit MySqlDatabase(const ConnectionProfile& p):codec_(connectionCharset(p)),kind_(p.driver),readTimeout_(p.advanced.readTimeout) {
+    explicit MySqlDatabase(const ConnectionProfile& p):codec_(connectionCharset(p)),kind_(p.driver),
+        manticoreReadOnly_(p.driver==DatabaseKind::ManticoreSearch && p.readOnly),readTimeout_(p.advanced.readTimeout) {
         static std::once_flag init;
         std::call_once(init, [] { if (mysql_library_init(0, nullptr, nullptr)) fail("MySQL 客户端初始化失败"); });
         struct ThreadRuntime {ThreadRuntime(){if(mysql_thread_init())fail("MySQL 线程初始化失败");}~ThreadRuntime(){mysql_thread_end();}};
@@ -412,7 +416,7 @@ public:
                 fail("当前 MySQL 客户端不支持设置 TLS 服务器名称");
 #endif
             if(p.advanced.compression){bool compressed=true;option(MYSQL_OPT_COMPRESS,&compressed);}
-            auto host=(p.transportHost.isEmpty()?p.host:p.transportHost).toUtf8(),name=p.database.toUtf8(),user=p.user.toUtf8(),password=p.password.toUtf8(),socket=QFile::encodeName(p.advanced.socketFile);
+            auto host=(p.transportHost.isEmpty()?p.host:p.transportHost).toUtf8(),name=p.driver==DatabaseKind::ManticoreSearch?QByteArray{}:p.database.toUtf8(),user=p.user.toUtf8(),password=p.password.toUtf8(),socket=QFile::encodeName(p.advanced.socketFile);
             if(!mysql_real_connect(db_,host.constData(),user.constData(),password.constData(),name.isEmpty()?nullptr:name.constData(),p.transportPort?p.transportPort:p.port,socket.isEmpty()?nullptr:socket.constData(),CLIENT_FOUND_ROWS))fail(codec_.decode(mysql_error(db_)));
             if(p.advanced.keepAlive && p.advanced.socketFile.isEmpty())configureKeepAlive(db_->net.fd,p.advanced.keepAliveSeconds);
             if(p.tls && p.ssl.verification==SslVerification::Identity && (!p.ssl.serverName.isEmpty() || !p.transportHost.isEmpty())){
@@ -426,7 +430,7 @@ public:
 #endif
             }
         }catch(...){mysql_close(db_);db_=nullptr;throw;}
-        if (p.readOnly && mysql_query(db_, "SET SESSION TRANSACTION READ ONLY")) {
+        if (p.readOnly && !manticoreReadOnly_ && mysql_query(db_, "SET SESSION TRANSACTION READ ONLY")) {
             auto error = codec_.decode(mysql_error(db_)); mysql_close(db_); db_ = nullptr; fail(error);
         }
         if(p.driver==DatabaseKind::OceanBase) {
@@ -453,6 +457,7 @@ public:
     TransactionState transactionState()const override{return (db_->server_status & SERVER_STATUS_IN_TRANS)?TransactionState::Active:TransactionState::Idle;}
     ~MySqlDatabase() override { if (db_) mysql_close(db_); }
     QueryResult execute(const QString& query,QueryLimits limits,const Cancellation& cancel)override{
+        if (manticoreReadOnly_ && !manticoreReadOnlySql(query)) fail("Manticore 只读连接仅允许读取语句。");
         validate(query,sql::Dialect::MySQL,definitionMode_);Collector guard(limits,&codec_);auto bytes=codec_.encode(query);if(cancel->load()){guard.result.cancelled=true;return guard.result;}
 #if MYSQL_VERSION_ID >= 80016
         QElapsedTimer waiting;waiting.start();net_async_status status;
@@ -472,7 +477,7 @@ public:
                     row=mysql_fetch_row(raw);
 #endif
                     if(!row)break;if(cancel->load()){interrupted();c.result.cancelled=true;break;}if(!c.wantsRow() || set>=32 || remaining<128){c.result.truncated=true;continue;}auto* lengths=mysql_fetch_lengths(raw);QVector<QVariant> values;
-                    for(unsigned i=0;i<count;++i){if(!row[i])values<<QVariant{};else if(mysqlBinaryResult(fields[i])){auto take=std::min<unsigned long>(lengths[i],limits.maxCellBytes);values<<QByteArray(row[i],take);c.result.cellTruncated|=take<lengths[i];}else values<<c.text(row[i],lengths[i]);}c.add(std::move(values));
+                    for(unsigned i=0;i<count;++i){if(!row[i])values<<QVariant{};else if(kind_!=DatabaseKind::ManticoreSearch && mysqlBinaryResult(fields[i])){auto take=std::min<unsigned long>(lengths[i],limits.maxCellBytes);values<<QByteArray(row[i],take);c.result.cellTruncated|=take<lengths[i];}else values<<c.text(row[i],lengths[i]);}c.add(std::move(values));
                 }if(!c.result.cancelled && mysql_errno(db_))fail(codec_.decode(mysql_error(db_)));
             }
             remaining-=c.result.cachedBytes;if(set==0)first=std::move(c.result);else if(set<32)first.moreResults<<std::move(c.result);else first.truncated=true;++set;
@@ -486,6 +491,7 @@ public:
         }return first;
     }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel)override{
+        if (manticoreReadOnly_ && !manticoreReadOnlySql(query)) fail("Manticore 只读连接仅允许读取语句。");
         if(parameters.isEmpty())return execute(query,limits,cancel);
         validate(query,sql::Dialect::MySQL);Collector c(limits,&codec_);c.preview=&preview_;auto rewritten=mysqlParameters(query,parameters);auto bytes=codec_.encode(QString::fromUtf8(rewritten.sql));auto* statement=mysql_stmt_init(db_);if(!statement)fail("无法创建 MySQL 参数语句");struct Release{MYSQL_STMT* statement;~Release(){mysql_stmt_close(statement);}}release{statement};auto check=[&](int status){if(status){auto code=mysql_stmt_errno(statement);if(code==2006 || code==2013 || code==2014 || code==2055)broken_=true;throw MySqlServerError(code,codec_.decode(mysql_stmt_error(statement)));}};check(mysql_stmt_prepare(statement,bytes.constData(),bytes.size()));if(mysql_stmt_param_count(statement)!=static_cast<unsigned long>(rewritten.values.size()))fail("绑定参数数量不匹配");
         struct Value{QByteArray bytes;long long integer=0;double real=0;};std::vector<Value> storage(rewritten.values.size());std::vector<MYSQL_BIND> bindings(rewritten.values.size());std::vector<unsigned long> lengths(rewritten.values.size());
@@ -493,11 +499,12 @@ public:
         if(!bindings.empty())check(mysql_stmt_bind_param(statement,bindings.data()));if(cancel->load()){c.result.cancelled=true;return c.result;}check(mysql_stmt_execute(statement));auto* raw=mysql_stmt_result_metadata(statement);if(!raw){if(mysql_stmt_field_count(statement))check(1);c.result.affectedRows=mysql_stmt_affected_rows(statement);return c.result;}std::unique_ptr<MYSQL_RES,decltype(&mysql_free_result)> metadata(raw,mysql_free_result);auto count=mysql_num_fields(raw);auto* fields=mysql_fetch_fields(raw);if(count>4096)fail("结果列数超出上限");std::vector<QByteArray> buffers(count);std::vector<MYSQL_BIND> outputs(count);std::vector<unsigned long> sizes(count);auto nulls=std::make_unique<bool[]>(count);auto errors=std::make_unique<bool[]>(count);
         for(unsigned i=0;i<count;++i){c.result.columns<<codec_.decode(fields[i].name);c.result.columnTypes<<mysqlResultType(fields[i]);buffers[i].resize(qMin(256,limits.maxCellBytes));auto& output=outputs[i];output.buffer_type=MYSQL_TYPE_STRING;output.buffer=buffers[i].data();output.buffer_length=buffers[i].size();output.length=&sizes[i];output.is_null=&nulls[i];output.error=&errors[i];}check(mysql_stmt_bind_result(statement,outputs.data()));
         for(;;){if(cancel->load()){interrupted();c.result.cancelled=true;c.result.rows.clear();break;}auto status=mysql_stmt_fetch(statement);if(status==MYSQL_NO_DATA)break;if(status!=0 && status!=MYSQL_DATA_TRUNCATED)check(status);if(!c.wantsRow())continue;QVector<QVariant> values;
-            for(unsigned i=0;i<count;++i){if(nulls[i]){values<<QVariant{};continue;}auto take=std::min<unsigned long>(sizes[i],limits.maxCellBytes);QByteArray value;if(take<=static_cast<unsigned long>(buffers[i].size()))value=QByteArray(buffers[i].constData(),take);else{value.resize(take);auto column=outputs[i];column.buffer=value.data();column.buffer_length=take;check(mysql_stmt_fetch_column(statement,&column,i,0));}c.result.cellTruncated|=take<sizes[i];if(mysqlBinaryResult(fields[i]))values<<value;else values<<codec_.decode(value.constData(),value.size());}c.add(std::move(values));
+            for(unsigned i=0;i<count;++i){if(nulls[i]){values<<QVariant{};continue;}auto take=std::min<unsigned long>(sizes[i],limits.maxCellBytes);QByteArray value;if(take<=static_cast<unsigned long>(buffers[i].size()))value=QByteArray(buffers[i].constData(),take);else{value.resize(take);auto column=outputs[i];column.buffer=value.data();column.buffer_length=take;check(mysql_stmt_fetch_column(statement,&column,i,0));}c.result.cellTruncated|=take<sizes[i];if(kind_!=DatabaseKind::ManticoreSearch && mysqlBinaryResult(fields[i]))values<<value;else values<<codec_.decode(value.constData(),value.size());}c.add(std::move(values));
         }mysql_stmt_free_result(statement);return c.result;
     }
     QStringList tables() override {
-        auto result = execute("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name LIMIT 1000", {}, cancellation());
+        auto result = execute(kind_==DatabaseKind::ManticoreSearch ? "SHOW TABLES" :
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name LIMIT 1000", {}, cancellation());
         QStringList out; for (const auto& row : result.rows) out << row[0].toString(); return out;
     }
 };
@@ -650,7 +657,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::SparkSql, "Apache Spark SQL", "Spark Thrift Server · HiveServer2 JDBC", {}, false, 10000},
         {DatabaseKind::Ignite2, "Apache Ignite 2", "Ignite 2 JDBC Thin", {}, false, 10800},
         {DatabaseKind::Tdengine, "TDengine", "官方 WebSocket C 客户端", {}, false, 6041},
-        {DatabaseKind::Access, "Microsoft Access", "UCanAccess JDBC · 只读", {}, false, 0},
+        {DatabaseKind::Access, "Microsoft Access", "UCanAccess JDBC", {}, false, 0},
         {DatabaseKind::CnosDb, "CnosDB", "CnosDB HTTP SQL API", {}, false, 8902},
         {DatabaseKind::Databend, "Databend", "Databend HTTP Query API", {}, false, 8000},
         {DatabaseKind::Trino, "Trino", "Trino 官方 JDBC", {}, false, 8080},
@@ -662,7 +669,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::DuckDb, "DuckDB", "DuckDB 官方 C API", {}, false, 0},
         {DatabaseKind::ClickHouse, "ClickHouse", "ClickHouse 官方 C++", {}, false, 9000},
         {DatabaseKind::OpenGauss, "openGauss", "openGauss 官方 JDBC", {}, false, 5432},
-        {DatabaseKind::DocumentDb, "Amazon DocumentDB", "libmongoc · 只读文档", {}, false, 27017},
+        {DatabaseKind::DocumentDb, "Amazon DocumentDB", "libmongoc · MongoDB 兼容协议", {}, false, 27017},
         {DatabaseKind::MongoDb, "MongoDB", "MongoDB 官方 libmongoc", {}, false, 27017},
         {DatabaseKind::Doris, "Apache Doris", "MySQL 官方 C API · Doris MySQL 协议", {}, false, 9030},
         {DatabaseKind::StarRocks, "StarRocks", "MySQL 官方 C API · StarRocks MySQL 协议", {}, false, 9030},
@@ -870,6 +877,9 @@ public:
     QString readDb2SchemaDdl(const QString& schema, const Cancellation& cancel) override {
         return database_->readDb2SchemaDdl(schema, cancel);
     }
+    QString readDb2TableDdl(const QString& schema, const QString& table, const Cancellation& cancel) override {
+        return database_->readDb2TableDdl(schema, table, cancel);
+    }
     QueryResult irisSource(const IrisSourceRequest& request,const Cancellation& cancel)override{return database_->irisSource(request,cancel);}
     QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{
         return database_->redisKeys(limits,cancel);
@@ -932,6 +942,9 @@ public:
     QString readDb2SchemaDdl(const QString& schema, const Cancellation& cancel) override {
         return database_->readDb2SchemaDdl(schema, cancel);
     }
+    QString readDb2TableDdl(const QString& schema, const QString& table, const Cancellation& cancel) override {
+        return database_->readDb2TableDdl(schema, table, cancel);
+    }
     QueryResult irisSource(const IrisSourceRequest& request,const Cancellation& cancel)override{return database_->irisSource(request,cancel);}
     QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{
         return database_->redisKeys(limits,cancel);
@@ -971,6 +984,16 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
         const auto dialect=connectionScriptDialect(p);
         const auto bytes=p.advanced.initialSql.toUtf8();const auto spans=sql::splitStatements(std::string_view(bytes.constData(),bytes.size()),dialect);
         int index=0;for(const auto& span:spans){++index;const auto original=sql::statementSource(std::string_view(bytes.constData(),bytes.size()),span,dialect);const auto statement=QString::fromUtf8(original.data(),int(original.size()));auto result=span.compound?database->executeDefinition(statement,{},cancellation()):database->execute(statement,{},cancellation());if(!result.error.isEmpty() || result.cancelled)fail(QString("初始查询第 %1 条失败：").arg(index)+result.error);}
+    }
+    if (usesSparkObjectDialect(p.driver) && !p.sparkJdbcSchema.isNull() && !p.database.isEmpty()) {
+        if (!kyuubiSparkSession(*database,p,cancellation()))
+            fail("当前 Kyuubi 后端不支持 Spark Catalog。");
+        const auto scope=database->execute("USE "+quoteIdentifier(p.database,p.driver),{},cancellation());
+        if (scope.cancelled || !scope.error.isEmpty()) fail("Spark Catalog 切换失败："+scope.error);
+    }
+    if ((p.driver==DatabaseKind::Impala || usesTranswarpWarehouse(p.driver)) && !p.database.isEmpty()) {
+        const auto scope=database->execute("USE "+quoteIdentifier(p.database,p.driver),{},cancellation());
+        if (scope.cancelled || !scope.error.isEmpty()) fail(databaseKindName(p.driver)+" 数据库切换失败："+scope.error);
     }
     if(tunnel)database=std::make_unique<TunnelDatabase>(std::move(tunnel),std::move(database));
     return std::make_unique<LeasedDatabase>(std::move(lease),std::move(database));

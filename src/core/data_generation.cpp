@@ -1,6 +1,15 @@
+#include "navidog/olap_workbench.hpp"
+#include "clickhouse_table.hpp"
+#include "databend_table.hpp"
+#include "navidog/spanner.hpp"
+#include "navidog/bigquery.hpp"
+#include "navidog/warehouse_data_edit.hpp"
 #include "data_generation_internal.hpp"
 #include "generation_rules.hpp"
 #include "navidog/data_edit.hpp"
+#include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
+#include <QUuid>
 #include <QDate>
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -53,8 +62,8 @@ QStringList generationRuleKeys() {
     return out;
 }
 
-QString generationRuleExample(const QString& kind, const TableColumn& column) {
-    const auto type = fieldType(column);
+static QString generationRuleExampleFor(const QString& kind,const TableColumn& column,K driver) {
+    const auto type=fieldType(column,driver);
     if (kind == "enum" && !type.enumValues.isEmpty())
         return QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(type.enumValues)).toJson(QJsonDocument::Compact));
     if (kind == "sequence") return "auto";
@@ -89,6 +98,10 @@ QString generationRuleExample(const QString& kind, const TableColumn& column) {
     return {};
 }
 
+QString generationRuleExample(const QString& kind,const TableColumn& column) {
+    return generationRuleExampleFor(kind,column,K::Unknown);
+}
+
 QJsonObject suggestedGenerationRules(const TableDefinition& table, K kind) {
     QSet<QString> foreign;
     for (const auto& constraint : table.objects)
@@ -97,7 +110,7 @@ QJsonObject suggestedGenerationRules(const TableDefinition& table, K kind) {
             for (const auto& column : constraint.columns) foreign.insert(column.toCaseFolded());
     QJsonObject result;
     for (const auto& column : table.columns) {
-        const auto type = fieldType(column);
+        const auto type = fieldType(column,kind);
         const auto name = column.name.toLower();
         const bool defaultValue = generation::readOnlyColumn(column) ||
                                   sqliteRowId(table, column, kind) || !column.defaultExpression.isEmpty();
@@ -116,7 +129,7 @@ QJsonObject suggestedGenerationRules(const TableDefinition& table, K kind) {
                 else rule = "regex";
             } else if (column.nullable) rule = "null";
         }
-        auto value = rule == "enum" ? QString{} : generationRuleExample(rule, column);
+        auto value = rule == "enum" ? QString{} : generationRuleExampleFor(rule,column,kind);
         if (rule == "name" && isMySqlFamily(kind)) {
             const auto charset = column.collation.isEmpty() ? table.charset.toLower()
                 : column.collation.section('_', 0, 0).toLower();
@@ -162,6 +175,7 @@ QueryResult execute(Database& db, const QString& sql, const Cancellation& cancel
 
 QString dbCharset(Database& db, K driver, const TableDefinition& table, const Cancellation& cancel) {
     if (!table.charset.isEmpty()) return table.charset.toLower();
+    if (driver==K::ManticoreSearch || driver==K::BigQuery || driver==K::Spanner) return "utf8";
     QString sql;
     if (driver == K::SQLite) sql = "PRAGMA encoding";
     else if (usesNativePostgres(driver)) sql = "SHOW server_encoding";
@@ -332,6 +346,7 @@ QVector<ForeignPool> foreignPools(Database& db, const ConnectionProfile& p, cons
         auto reference = table.node;
         reference.kind = "table";
         reference.object = constraint.referenceTable;
+        if (!constraint.referenceDatabase.isEmpty()) reference.database=constraint.referenceDatabase;
         if (!constraint.referenceSchema.isEmpty()) {
             if (isMySqlFamily(driver)) reference.database = constraint.referenceSchema;
             else reference.schema = constraint.referenceSchema;
@@ -632,9 +647,20 @@ QString parameter(int ordinal, K driver, const FieldType& type, bool notNull) {
 
 void generateTable(Database& db, const ConnectionProfile& profile, const TableTask& task,
                    const Cancellation& cancel, TableTaskResult& outcome, const GenerationProgress& progress,
-                   const std::function<QString(const QVariant&, K)>& literal) {
+                   const std::function<QString(const QVariant&, K)>& literal,const std::function<void()>& beginWrite) {
     const auto driver = profile.driver;
+    const bool cql=isCqlFamily(driver);
     const auto table = readTableDefinition(db, profile, task.node, cancel);
+    if (driver==K::Access && !task.generation.preview && !accessLocalTable(table.node))
+        fail("请选择本地 Access 表生成数据。");
+    if (hasOlapWorkbench(driver) && !task.generation.preview && table.engine!="OLAP") fail("数据生成需要内部 OLAP 表。");
+    if (driver==K::Databend && !task.generation.preview && table.engine!="FUSE")
+        fail("Databend 数据生成需要普通 FUSE 表。");
+    if (driver==K::ClickHouse && !task.generation.preview && table.engine!="Memory" &&
+        (!table.engine.endsWith("MergeTree") || table.engine.startsWith("Replicated") || table.engine.startsWith("Shared")))
+        fail("ClickHouse 数据生成需要本地 MergeTree 或 Memory 表。");
+    if (driver==K::ManticoreSearch && !task.generation.preview && !manticoreLocalRt(table.node))
+        fail("数据生成适用于 Manticore 本地实时表。");
     const auto tableName = tableQualifiedName(profile, task.node);
     const auto format = task.generation.size;
     const auto storage = task.generation.sizeMode == GenerationSizeMode::Capacity;
@@ -644,8 +670,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         table.engine.compare("InnoDB", Qt::CaseInsensitive) != 0)
         fail("写入整批数据需要 InnoDB 事务表");
     const auto charset = dbCharset(db, driver, table, cancel);
-    const auto foreign = readForeignKeys(db, profile, table, cancel, literal);
-    const auto keys = uniqueKeys(table, driver);
+    const auto foreign = cql ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
+    const auto keys = driver==K::ClickHouse ? QVector<QVector<int>>{} : uniqueKeys(table, driver);
     QVector<Field> fields;
     QSet<QString> known;
     for (const auto& column : table.columns) known.insert(column.name);
@@ -659,7 +685,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     for (const auto& column : table.columns) {
         Field field;
         field.definition = &column;
-        field.type = fieldType(column);
+        field.type = fieldType(column,driver);
         field.bounds = field.type.family == Family::Integer ?
             checkBounds(table, column.name, integerBounds(field.type, driver)) : IntegerBounds{};
         field.charset = charset;
@@ -688,11 +714,24 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                     start = std::max(last + 1, field.bounds.min);
                 }
             }
-            field.rule = prepareRule(column, field.type, driver, field.bounds, config, start);
+            if (cql && column.type=="uuid" && config.value("kind").toString("default")=="default") {
+                field.rule = {"cqlUuid",[](qint64,Random& random) {
+                    QByteArray bytes(16,Qt::Uninitialized);
+                    for (auto& byte:bytes) byte=char(random()&0xff);
+                    bytes[6]=char((quint8(bytes[6])&0x0f)|0x40);
+                    bytes[8]=char((quint8(bytes[8])&0x3f)|0x80);
+                    return QUuid::fromRfc4122(bytes).toString(QUuid::WithoutBraces);
+                },{}};
+            } else field.rule = prepareRule(column, field.type, driver, field.bounds, config, start);
+            if (cql && !column.protectedReason.isEmpty() && field.rule.generate)
+                fail("该 CQL 类型需要使用数据库原生 INSERT。");
         } catch (const std::exception& e) {
             fail(column.name + "：" + QString::fromUtf8(e.what()));
         }
         field.omitted = !field.rule.generate && field.rule.kind != "foreign";
+        if (driver==K::ClickHouse && !field.omitted &&
+            (!clickHouseCachedScalar(column.type) || !clickHouseStoredField(column)))
+            fail("当前 ClickHouse 字段需要使用原生 SQL 生成："+column.name);
         field.unique = containsUniqueKey(keys, {int(fields.size())});
         if (field.omitted && !task.generation.preview && !column.nullable && column.defaultExpression.isEmpty() &&
             !readOnlyColumn(column) && !sqliteRowId(table, column, driver))
@@ -795,16 +834,78 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             fail("枚举候选值数量不足，无法满足字段唯一约束：" + field.definition->name);
     }
 
+    if (driver==K::Spanner && (count>10000 || insertIndices.isEmpty() || count*insertIndices.size()>20000))
+        fail("Spanner 单次生成最多 10000 行和 20000 个显式值。");
+    const bool warehouse=hasOlapWorkbench(driver) || driver==K::ClickHouse || driver==K::Databend || driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==K::Impala;
+    if (warehouse && (count>1000 || insertColumns.isEmpty()))
+        fail("单次生成最多 1000 行，至少需要一个显式写入字段。");
+    if (beginWrite && !warehouse && driver!=K::BigQuery) beginWrite();
     Random random(task.generation.seed);
     for (auto& pool : pools) {
         if (pool.unique && count > pool.rows.size()) fail("自动外键的可用唯一键数量不足：" + pool.name);
         std::shuffle(pool.rows.begin(), pool.rows.end(), random);
     }
+    if (driver==K::BigQuery) {
+        if (count>1000 || insertIndices.isEmpty() || count*insertIndices.size()>10000)
+            fail("BigQuery 单次生成最多 1000 行或 10000 个显式值。");
+        QVector<QVector<QVariant>> rows;
+        for (qint64 row=0;row<count;++row) {
+            if (cancel->load()) fail("BigQuery 数据生成已停止。");
+            const auto generated=makeRow(fields,pools,driver,row,random,true,uniqueBytes);
+            QVector<QVariant> values;
+            for (const auto field : insertIndices) values<<generated[field];
+            rows<<std::move(values);
+        }
+        const auto committed=appendBigQueryRows(db,profile,table,insertIndices,rows,cancel);
+        outcome.rows=committed.inserted;
+        outcome.error=committed.error;
+        outcome.cancelled=committed.cancelled;
+        outcome.commitUnknown=committed.commitUnknown;
+        outcome.rolledBack=committed.rolledBack;
+        outcome.applied=outcome.rows==count && outcome.error.isEmpty() && !outcome.cancelled;
+        outcome.report=QString("已确认写入 BigQuery %1 行。").arg(outcome.rows);
+        if (progress) progress(outcome.rows,count);
+        return;
+    }
+    if (cql) {
+        try {
+            for (qint64 first=0; first<count; first+=64) {
+                QVector<DataRowChange> pending;
+                for (qint64 row=first; row<std::min(first+64,count); ++row) {
+                    if (cancel->load()) { outcome.cancelled=true; break; }
+                    DataRowChange change;
+                    change.state=DataRowState::Inserted;
+                    change.values=makeRow(fields,pools,driver,row,random,true,uniqueBytes);
+                    for (const auto index:insertIndices) change.touched.insert(index);
+                    pending << std::move(change);
+                }
+                if (outcome.cancelled) break;
+                const auto inserted=appendCqlRows(db,profile,table,pending,cancel);
+                outcome.rows+=inserted.inserted;
+                outcome.cancelled=inserted.cancelled;
+                outcome.commitUnknown=inserted.commitUnknown;
+                if (progress) progress(outcome.rows,count);
+                if (!inserted.error.isEmpty() || outcome.cancelled) {
+                    outcome.error=inserted.error;
+                    break;
+                }
+            }
+        } catch (const std::exception& error) {
+            outcome.cancelled = cancel->load();
+            if (!outcome.cancelled) outcome.error = QString::fromUtf8(error.what());
+        }
+        outcome.applied=!outcome.cancelled && outcome.error.isEmpty();
+        outcome.partial=!outcome.applied && (outcome.rows>0 || outcome.commitUnknown);
+        outcome.report=QString("已确认生成并写入 %1 行。").arg(outcome.rows);
+        if (outcome.partial) outcome.error=outcome.report+"\n"+outcome.error;
+        return;
+    }
     const QString prefix = "INSERT INTO " + tableName;
-    if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver)))
+    if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==K::ManticoreSearch))
         fail("此引擎至少需要一列显式值才能使用本工具写入");
-    const auto header = prefix + " (" + insertColumns.join(", ") + ") VALUES ";
-    const int batchSize = usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || insertIndices.isEmpty() ? 1 :
+    const bool snowflake=driver==K::Snowflake;
+    const auto header = prefix + " (" + insertColumns.join(", ") + (snowflake ? ") SELECT " : ") VALUES ");
+    const int batchSize = warehouse ? 1000 : driver==K::Access || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || insertIndices.isEmpty() ? 1 :
         std::max(1, std::min(250, 900 / int(insertIndices.size())));
     QVector<QVariant> arguments;
     QStringList tuples;
@@ -813,7 +914,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     elapsed.start();
     const auto flush = [&] {
         if (tuples.isEmpty()) return;
-        if (insertIndices.isEmpty() && driver == K::TdSql) {
+        if (warehouse) {
+            if (beginWrite) beginWrite();
+            execute(db,prefix+" ("+insertColumns.join(", ")+") "+tuples.join(" UNION ALL "),cancel);
+        } else if (insertIndices.isEmpty() && (driver == K::TdSql || driver==K::DatabricksSql || snowflake)) {
             const auto column = std::find_if(table.columns.cbegin(),table.columns.cend(),[](const auto& candidate) {
                 return candidate.generatedExpression.isEmpty() && candidate.generation.isEmpty();
             });
@@ -842,13 +946,25 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                       value.toString().size() * 2) + 24;
         }
         if (bytes > batchBytesLimit) fail("生成的单行数据超过写入内存上限");
-        if (tuples.size() >= batchSize || batchBytes + bytes > batchBytesLimit) flush();
+        if (tuples.size() >= batchSize || batchBytes + bytes > batchBytesLimit) {
+            if (warehouse) fail("生成数据超出单条写入上限。");
+            flush();
+        }
         QStringList markers;
         for (const int index : insertIndices) {
             auto value = std::move(values[index]);
-            if (driver == K::SQLServer) {
+            if (hasOlapWorkbench(driver)) markers << olapValue(value,fields[index].definition->type);
+            else if (driver==K::Databend) markers << databendScalar(value,fields[index].definition->type);
+            else if (driver==K::ClickHouse) markers << clickHouseCachedValue(value,fields[index].definition->type);
+            else if (warehouse) {
+                markers << warehouseValueSql(value,*fields[index].definition);
+            } else if (driver==K::ManticoreSearch) {
+                markers << manticoreValue(value,*fields[index].definition);
+            } else if (driver==K::Access || driver==K::Spanner) {
+                markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
+            } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);
-            } else if ((driver == K::OceanBaseOracle && fields[index].type.family == Family::Decimal) ||
+            } else if (snowflake || (driver == K::OceanBaseOracle && fields[index].type.family == Family::Decimal) ||
                        (usesSchemaOnlyJdbc(driver) && fields[index].type.family != Family::Date &&
                         fields[index].type.family != Family::DateTime)) {
                 markers << bindDataColumn(arguments, value, driver, *fields[index].definition);
@@ -858,7 +974,11 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             }
         }
         batchBytes += bytes;
-        tuples << "(" + markers.join(",") + ")";
+        tuples << (warehouse ? "SELECT "+markers.join(", ") : snowflake ? markers.join(",") : "("+markers.join(",")+")");
+        if (warehouse) {
+            batchBytes+=tuples.back().toUtf8().size()-bytes;
+            if (batchBytes>(driver==K::Databend?384*1024:8*1024*1024)) fail("生成数据超出单条写入上限。");
+        }
     }
     flush();
 }

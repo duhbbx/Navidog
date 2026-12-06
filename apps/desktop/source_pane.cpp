@@ -33,7 +33,11 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     setObjectName("sourceDesigner");profileId=p.id;database=n.database;requestId=QUuid::createUuid().toString(QUuid::Id128);baseline.node=n;baseline.exists=existing;loaded=!existing;kind=navidog::WorkspaceTabKind::Definition;
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);auto* tools=new QWidget;auto* toolbar=toolbar_=new QHBoxLayout(tools);navidog::ui::compactToolbarRow(toolbar,6,6);save=new navidog::ui::Button("保存","saveSource",navidog::ui::QuickActionIcon::Save);reload=new navidog::ui::Button("重新读取","reloadSource",navidog::ui::QuickActionIcon::Refresh);run=new navidog::ui::Button(navidog::isSourceRelation(n.kind)?"查看数据":(navidog::usesSchemaOnlyJdbc(p.driver) || navidog::supportsNativeMySqlRoutineCall(p.driver))?"调用例程":"生成调用 SQL","callSource");stop=new navidog::ui::Button("停止","stopSource",navidog::ui::QuickActionIcon::Stop);copy=new navidog::ui::Button("复制定义","copySource",navidog::ui::QuickActionIcon::Copy);toolbar->addWidget(save);toolbar->addWidget(reload);
     compile=new navidog::ui::Button("编译","compileSource");
-    compile->setVisible(navidog::supportsObjectCompile(p.driver,n.kind));
+    if (p.driver==navidog::DatabaseKind::Db2) compile->setText(
+        n.kind=="packageBody" ? "重新编译包体" :
+        navidog::isPackageObject(n.kind) || navidog::isPackageMember(n) ? "重新验证整个包" : "重新验证");
+    compile->setVisible(navidog::supportsObjectCompile(p.driver,n.kind) &&
+        !(p.driver == navidog::DatabaseKind::MogDb && navidog::isPackageMember(n)));
     compile->setToolTip(p.driver==navidog::DatabaseKind::SQLServer ? "标记服务器上的例程，在下次运行时重新编译" : "编译服务器上的已保存定义；请先保存本地修改");
     toolbar->addWidget(compile);
     properties=new navidog::ui::Button("属性","sourceProperties",navidog::ui::QuickActionIcon::Info);
@@ -83,7 +87,10 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     if(navidog::isPackageObject(n.kind))message->setText(n.kind=="packageBody"?"包体需实现包头中声明的子程序。保存包体保留包头。":"先保存包头，再通过包菜单新建 / 打开包体。修改包头后请检查包体；删除包头会同时删除包体。");
     if(p.driver==navidog::DatabaseKind::MariaDB && navidog::isPackageObject(n.kind) && n.kind!="packageBody")message->setText("MariaDB 替换已有包头时会删除包体。保存前会完整读取包体并保留为草稿；保存包头后，请核对并重新保存包体。");
     if(p.driver==navidog::DatabaseKind::GBase8s && navidog::isPackageObject(n.kind))message->setText("GBase 8s 包 DDL 需要以所属用户连接，JDBC URL 需启用 DELIMIDENT=y。替换包头会删除包体，原包体将保留为恢复草稿。");
-    if(navidog::isPackageMember(n))message->setText("当前定义页编辑所属包的完整包体；保存和编译会作用于整个包体。参数页仅显示当前成员。成员增删请同时维护包规范和包体。");
+    if (navidog::isPackageMember(n))
+        message->setText(p.driver == navidog::DatabaseKind::MogDb
+            ? "当前定义页保存所属包的完整包体。参数页仅显示当前成员。成员增删请同时维护包规范和包体。"
+            : "当前定义页编辑所属包的完整包体；保存和编译会作用于整个包体。参数页仅显示当前成员。成员增删请同时维护包规范和包体。");
     if(n.kind=="view")message->setText(existing?"编辑完整视图定义后保存；查看数据和查询使用服务器上已保存的视图。":"填写视图名称并编辑 CREATE VIEW 定义，保存后可查看数据和查询。");
     if(p.http.enabled)message->setText("HTTP 连接可读取定义。保存对象请使用直连或 SSH 连接。");
     if(!existing){try{editor->setPlainText(navidog::sourceTemplate(p,n));}catch(const std::exception& error){message->setText(QString::fromUtf8(error.what()));}}
@@ -122,8 +129,11 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     const bool editableSequence=node.kind!="sequence" || (navidog::supportsSequences(profile) &&
         (!baseline.exists || (navidog::supportsSequenceAlter(profile.driver) && baseline.creationContext.value("alterSupported").toBool(true))));
     const bool writable=editableSequence && navidog::supportsSourceDesign(profile.driver,node.kind) && !readOnly && !profile.readOnly && !profile.http.enabled;
-    compile->setVisible(navidog::supportsObjectCompile(profile.driver,node.kind) && !(profile.driver==navidog::DatabaseKind::Oscar && node.tableProperties.value("routineOverloads").toInt()>1));
-    compile->setEnabled(navidog::supportsObjectCompile(profile.driver,node.kind) && writable && ready && baseline.exists && !dirty());
+    const bool canCompile = navidog::supportsObjectCompile(profile.driver,node.kind) &&
+        !(profile.driver == navidog::DatabaseKind::MogDb && navidog::isPackageMember(node)) &&
+        !(profile.driver == navidog::DatabaseKind::Oscar && node.tableProperties.value("routineOverloads").toInt()>1);
+    compile->setVisible(canCompile);
+    compile->setEnabled(canCompile && writable && ready && baseline.exists && !dirty());
     properties->setEnabled(!busy && loaded && baseline.exists && navidog::supportsObjectProperties(profile.driver,node.kind));
     const bool debugSupported=!navidog::isPackageMember(node) && navidog::isRoutineObject(node.kind) && (navidog::debugCapabilities(profile.driver,profile.serverVersion).backend!=navidog::DebugBackend::None ||
         navidog::supportsAssistedRoutineDebug(profile.driver));

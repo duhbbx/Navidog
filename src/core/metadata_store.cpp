@@ -1,3 +1,5 @@
+#include "navidog/kylin_catalog.hpp"
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "metadata_relation_proofs.hpp"
 #include <QCryptographicHash>
@@ -59,7 +61,7 @@ QString hash(const QJsonArray &parts) {
 } // namespace
 QString metadataIdentity(const ConnectionProfile &p) {
   // Deliberately excludes all secrets, SQL text and transient tunnel ports.
-  return hash({databaseKindKey(p.driver), p.host, p.port, p.user,
+  QJsonArray parts{databaseKindKey(p.driver), p.host, p.port, p.user,
                p.advanced.socketFile, p.ssh.enabled, p.ssh.host, p.ssh.port,
                p.ssh.user, p.http.enabled,
                QUrl(p.http.url)
@@ -67,9 +69,29 @@ QString metadataIdentity(const ConnectionProfile &p) {
                              QUrl::RemoveFragment)
                    .toString(),
                int(p.oracle.addressKind), int(p.oracle.role),
-               p.oracle.configDirectory, p.oracle.externalAuthentication});
+               p.oracle.configDirectory, p.oracle.externalAuthentication};
+  if (p.driver==DatabaseKind::Kyuubi) parts.append(configuredKyuubiEngine(p));
+  if (p.driver==DatabaseKind::BigQuery) parts.append(p.database.section('.',0,0));
+  if (p.driver==DatabaseKind::Kylin) {
+    try {
+      const auto endpoint=kylinEndpoint(p);
+      parts.append(endpoint.host);
+      parts.append(endpoint.port);
+      parts.append(endpoint.tls);
+    } catch (const std::exception&) {}
+  }
+  return hash(parts);
 }
 QString metadataDatabase(const ConnectionProfile &profile, const QString &selected) {
+  if (profile.driver==DatabaseKind::ManticoreSearch) return {};
+  if (profile.driver==DatabaseKind::BigQuery) return profile.database.section('.',0,0);
+  if (profile.driver==DatabaseKind::Kylin && selected.isEmpty()) {
+    try { return kylinEndpoint(profile).project; }
+    catch (const std::exception&) { return profile.database; }
+  }
+  if (profile.driver==DatabaseKind::Kyuubi) return selected;
+  if (profile.driver==DatabaseKind::SparkSql && selected.isEmpty() && profile.sparkJdbcSchema.isNull())
+    return "spark_catalog";
   if (selected.isEmpty() || isFileDatabase(profile.driver) ||
       usesSchemaAtConnection(profile.driver))
     return profile.database;

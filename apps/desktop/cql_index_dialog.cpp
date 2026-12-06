@@ -3,6 +3,7 @@
 #include "navigation_pane.hpp"
 #include "navidog/cql_indexes.hpp"
 #include <QDialogButtonBox>
+#include <QMap>
 #include <QUuid>
 
 void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::CatalogNode& node, bool drop) {
@@ -39,6 +40,18 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
     } else {
         name->setPlaceholderText(node.name);
     }
+    using IndexKind = navidog::CqlIndexKind;
+    auto* indexType = drop ? nullptr : new ui::Select(form);
+    if (indexType) {
+        indexType->setObjectName("cqlIndexType");
+        const bool scylla = profile->driver == navidog::DatabaseKind::ScyllaDb;
+        indexType->addItem(scylla ? "全局二级索引" : "二级索引", int(IndexKind::Secondary));
+        if (scylla)
+            indexType->addItem("本地二级索引", int(IndexKind::LocalSecondary));
+        else
+            indexType->addItem("存储附加索引（Cassandra 5.0+）", int(IndexKind::StorageAttached));
+        fields->addRow("索引类型", indexType);
+    }
     auto* preview = appearance::sqlPreview(layout, profile->driver, "cqlIndexPreview");
     auto* message = appearance::message({});
     message->setObjectName("cqlIndexStatus");
@@ -52,9 +65,12 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
 
     navidog::CqlIndexRequest request;
     request.drop = drop;
+    QMap<int, QString> partitionFields;
     const auto rebuild = [&] {
         request.name = name->text().trimmed();
         request.column = column ? column->currentData().toString() : QString{};
+        request.kind = indexType ? IndexKind(indexType->currentData().toInt()) : IndexKind::Secondary;
+        request.partitionFields = partitionFields.values();
         try {
             preview->setSourceSql(navidog::cqlIndexSql(*profile, node, request));
             apply->setEnabled(!dialog.saving && (!drop || name->text() == node.name));
@@ -65,6 +81,7 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
         }
     };
     connect(name, &QLineEdit::textChanged, &dialog, rebuild);
+    if (indexType) connect(indexType, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (column) {
         connect(column, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
         auto fieldsNode = node;
@@ -76,8 +93,13 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
             column->clear();
             column->addItem("选择字段");
             if (result.error.isEmpty() && !result.cancelled && !result.truncated) {
-                for (const auto& field : result.nodes)
+                partitionFields.clear();
+                for (const auto& field : result.nodes) {
+                    const auto role = field.tableProperties.value("cqlColumnKind").toString();
+                    if (role == "partition_key")
+                        partitionFields.insert(field.tableProperties.value("cqlColumnPosition").toInt(), field.name);
                     column->addItem(field.name + "  ·  " + field.detail, field.name);
+                }
                 column->setEnabled(column->count() > 1);
             } else {
                 message->setText(result.error.isEmpty() ? "未能完整读取表字段。" : result.error);

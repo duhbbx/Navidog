@@ -1,8 +1,17 @@
+#include "navidog/bigquery.hpp"
+#include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
+#include "navidog/hive_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "navidog/bulk_tables.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/document_commands.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "table_design_internal.hpp"
 
 #include <QJsonArray>
@@ -20,13 +29,13 @@ bool pg(K k) { return usesPostgresCompatibleSql(k) && k != K::CockroachDb; }
 bool oracle(K k) { return usesOracleSql(k) || k == K::Dameng; }
 bool jdbc(K k) { return usesJdbcCatalog(k) || isManualJdbc(k) || k == K::Access; }
 bool noForeignKeys(K k) {
-    return isCqlFamily(k) || k == K::ClickHouse || k == K::Ignite3 || k == K::Tdengine ||
-           k == K::Databend || k == K::CnosDb || k == K::BigQuery || isHiveThrift(k) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
+    return isCqlFamily(k) || k==K::Phoenix || k == K::ClickHouse || k == K::Ignite3 || k == K::Tdengine ||
+           k == K::Databend || k == K::CnosDb || k == K::BigQuery || k==K::Impala || (isHiveThrift(k) && k!=K::Hive) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
 }
 bool sqlTableEngine(K k) {
     return k == K::SQLite || mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || jdbc(k) ||
            k == K::SQLServer || k == K::DuckDb || k == K::Firebird || k == K::Rqlite ||
-           k == K::CloudflareD1 || k == K::Turso || noForeignKeys(k);
+           k == K::CloudflareD1 || k == K::Turso || k==K::Hive || noForeignKeys(k);
 }
 QString label(const CatalogNode& node) {
     const auto scope = node.schema.isEmpty() ? node.database : node.schema;
@@ -37,25 +46,38 @@ bool systemScope(const QString& scope, K driver) {
     if (name == "information_schema" || name == "sys" || name == "system" || name == "system_schema") return true;
     if (usesPostgresCompatibleSql(driver) && (name.startsWith("pg_") || name.startsWith("_timescaledb") || name == "crdb_internal")) return true;
     if (mysql(driver) && QStringList{"mysql","performance_schema","oceanbase","internal"}.contains(name)) return true;
+    if (driver==K::GBase8a && QStringList{"gbase","gclusterdb","gctmpdb","performance_schema"}.contains(name)) return true;
     if (driver == K::TiDB && (name == "metrics_schema" || name == "inspection_schema")) return true;
     if (driver == K::PolarDbX && (name == "__cdc__" || name == "__meta_db__")) return true;
     if (driver == K::SQLServer && QStringList{"master","model","msdb","tempdb"}.contains(name)) return true;
     if (oracle(driver) && QStringList{"sysaux","xdb","outln","mdsys","ordsys","dbsnmp","dvsys","ctxsys","wmsys"}.contains(name)) return true;
     if (driver == K::Db2 && name.startsWith("sys")) return true;
+    if (driver==K::Snowflake && (name=="snowflake" || name=="snowflake_sample_data")) return true;
+    if (driver==K::DatabricksSql && name=="samples") return true;
+    if (driver==K::Impala && name=="_impala_builtins") return true;
     if (isCqlFamily(driver) && name.startsWith("system")) return true;
     return isMongoFamily(driver) && QStringList{"admin","local","config"}.contains(name);
 }
 ConnectionProfile targetProfile(const ConnectionProfile& profile, const CatalogNode& scope) {
-    auto target = scopeDatabase(profile,scope);
-    if (profile.driver==K::BigQuery || isTrinoFamily(profile.driver)) target.database=profile.database;
-    if (isFileDatabase(profile.driver) || usesSchemaAtConnection(profile.driver) ||
+    auto target = usesSparkObjectDialect(profile.driver) ? scopeSparkCatalog(profile,scope.database)
+        : scopeDatabase(profile,scope);
+    if (profile.driver==K::Hive) target.database=scope.schema.isEmpty() ? profile.database : scope.schema;
+    if (isTrinoFamily(profile.driver)) target.database=profile.database;
+    if (isFileDatabase(profile.driver) || (usesSchemaAtConnection(profile.driver) && profile.driver!=K::BigQuery) ||
         profile.driver==K::Rqlite || profile.driver==K::CloudflareD1 || profile.driver==K::Turso) target.database=profile.database;
+    if (profile.driver==K::ManticoreSearch) target.database.clear();
     target.advanced.initialSql.clear();
     return target;
 }
 QString quote(const CatalogNode& node, K k) {
+    if (k==K::ManticoreSearch) return manticoreTableName(node);
+    if (k==K::Access) return accessTableName(node);
+    if (k==K::Snowflake) return snowflakeQualifiedName({},node);
+    if (k==K::DatabricksSql) return databricksQualifiedName({},node);
+    if (usesSparkObjectDialect(k)) return sparkQualifiedName({},node);
+    if (k==K::Impala) return impalaQualifiedName({},node);
     QStringList parts;
-    if (mysql(k) || k == K::ClickHouse || isCqlFamily(k) || k == K::Tdengine) {
+    if (mysql(k) || k==K::GBase8a || k == K::ClickHouse || isCqlFamily(k) || k == K::Tdengine) {
         if (!node.database.isEmpty()) parts << node.database;
         else if (!node.schema.isEmpty()) parts << node.schema;
     } else if (!node.schema.isEmpty()) parts << node.schema;
@@ -64,7 +86,10 @@ QString quote(const CatalogNode& node, K k) {
     return parts.join('.');
 }
 QString tableKey(const CatalogNode& node, K k) {
-    if (mysql(k) || k==K::ClickHouse || isCqlFamily(k))
+    if (k==K::Access) return node.object.toCaseFolded();
+    if (k==K::Impala) return (node.database+QChar(0x1f)+node.object).toCaseFolded();
+    if (k==K::Snowflake || k==K::DatabricksSql || usesSparkObjectDialect(k)) return node.database+QChar(0x1f)+node.schema+QChar(0x1f)+node.object;
+    if (mysql(k) || k==K::GBase8a || k==K::ClickHouse || isCqlFamily(k))
         return (node.database.isEmpty()?node.schema:node.database) + QChar(0x1f) + node.object;
     if (k==K::SQLite || k==K::Rqlite || k==K::CloudflareD1 || k==K::Turso)
         return node.object.toCaseFolded();
@@ -100,6 +125,34 @@ bool truth(const QVariant& value) {
 QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, CatalogNode scope, const Cancellation& cancel) {
     QVector<CatalogNode> out;
     const auto k=p.driver;
+    if (k==K::BigQuery) {
+        auto folder=scope;
+        folder.kind="tables";
+        if (folder.schema.isEmpty()) folder.schema=p.database.section('.',1,1);
+        if (folder.schema.isEmpty()) design::fail("请先选择要维护的 BigQuery 数据集。");
+        const auto listed=loadCatalog(db,p,folder,cancel);
+        if (cancel->load() || listed.cancelled) design::fail("操作已停止");
+        if (!listed.error.isEmpty()) design::fail(listed.error);
+        if (listed.truncated) design::fail("BigQuery 未返回完整的表目录。");
+        for (const auto& node : listed.nodes)
+            if (node.detail=="TABLE" && (scope.kind!="table" || node.object==scope.object))
+                out<<node;
+        return out;
+    }
+    if (k==K::Access || k==K::ManticoreSearch) {
+        const auto single=scope.kind=="table";
+        auto folder=scope;
+        folder.kind="tables";
+        const auto catalog=k==K::Access ? loadAccessCatalog(db,folder,cancel) : loadManticoreCatalog(db,folder,cancel);
+        if (cancel->load() || catalog.cancelled) design::fail("操作已停止");
+        if (!catalog.error.isEmpty()) design::fail(catalog.error);
+        if (catalog.truncated) design::fail("表目录未完整返回。");
+        for (const auto& node : catalog.nodes)
+            if ((k==K::Access ? accessLocalTable(node) : manticoreLocalRt(node)) &&
+                (!single || (node.object==scope.object && (scope.key.isEmpty() || scope.key==node.key)))) out<<node;
+        std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.object<b.object;});
+        return out;
+    }
     const bool single=scope.kind=="table" || scope.kind=="mongoCollection" || scope.kind=="cassandraTable";
     if (single) {
         const auto key=tableKey(scope,k);
@@ -166,7 +219,7 @@ QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, Catalog
         if (node.kind!="table" && node.kind!="cassandraTable" && node.kind!="streamTable") continue;
         if (node.database.isEmpty()) node.database=scope.database;
         if (node.object.isEmpty() || systemScope(node.schema,k) || systemScope(node.database,k) ||
-            ((k == K::Dolt || k == K::TdSql || k == K::GoldenDb || k == K::CustomMySql) && isSystemCatalogNode(k,node))) continue;
+            ((k == K::Dolt || k==K::Doltgres || k == K::TdSql || k == K::GoldenDb || k == K::CustomMySql) && isSystemCatalogNode(k,node))) continue;
         auto key=tableKey(node,k);
         if (seen.contains(key)) continue;
         seen.insert(key);
@@ -209,7 +262,29 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
     QVector<BulkReference> out;
     if (noForeignKeys(k) || k == K::TdSql || targets.isEmpty()) return out;
     const auto sql=foreignKeySql(k);
-    if (!sql.isEmpty()) {
+    if (usesHiveFieldDdl(k)) {
+        QSet<QString> selectedSchemas,keys;
+        for (const auto& node:targets) {
+            keys.insert(tableKey(node,k));
+            selectedSchemas.insert(node.schema);
+        }
+        for (const auto& name:selectedSchemas) {
+            CatalogNode folder;
+            folder.kind="tables";
+            folder.schema=name;
+            for (const auto& child:inventory(db,p,folder,cancel)) {
+                const auto structure=usesTranswarpWarehouse(k) ? readTranswarpTable(db,p,child,cancel,true)
+                                                    : readHiveTable(db,p,child,cancel,true);
+                for (const auto& constraint:structure.objects) {
+                    if (constraint.kind!=TableObjectKind::ForeignKey) continue;
+                    if (!constraint.protectedReason.isEmpty()) design::fail(constraint.protectedReason);
+                    auto parent=table(constraint.referenceSchema,constraint.referenceTable,k);
+                    if (keys.contains(tableKey(parent,k)))
+                        out<<BulkReference{child,parent,constraint.name,{},false,false,false};
+                }
+            }
+        }
+    } else if (!sql.isEmpty()) {
         QSet<QString> names;
         for (const auto& node:targets) names.insert(tableKey(node,k));
         for (const auto& row:run(db,sql,cancel).rows) {
@@ -236,6 +311,10 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
             };
             for (const auto& row:res.rows) {
                 auto child=table(value(row,"FKTABLE_SCHEM"),value(row,"FKTABLE_NAME"),k);
+                if (k==K::Snowflake || k==K::DatabricksSql || k==K::GBase8a)
+                    child.database=value(row,"FKTABLE_CAT");
+                if (k==K::GBase8a && child.database.isEmpty())
+                    design::fail("驱动未返回外键所属数据库");
                 const auto name=value(row,"FK_NAME");
                 if (child.object.isEmpty()) design::fail("驱动未返回外键所属表");
                 const auto key=tableKey(child,k)+QChar(0x1f)+tableKey(target,k)+QChar(0x1f)+name;
@@ -254,6 +333,34 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
 BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const CatalogNode& scope,const Cancellation& cancel) {
     BulkTableInventory out;
     out.tables=inventory(db,profile,scope,cancel);
+    if (profile.driver==K::ManticoreSearch) {
+        for (auto& node : out.tables) {
+            const auto table=readManticoreTable(db,node,cancel,false);
+            node=table.node;
+            node.tableProperties["manticoreDefinition"]=table.rawSql;
+            if (table.rawSql.isEmpty() || !manticoreLocalRt(node))
+                out.blockers<<label(node)+" 缺少可核对的本地实时表定义。";
+        }
+        return out;
+    }
+    if (usesTranswarpWarehouse(profile.driver)) {
+        for (auto& node:out.tables) {
+            const auto definition=readTranswarpTable(db,profile,node,cancel,false);
+            node=definition.node;
+            node.tableProperties["transwarpTransactionType"]=transwarpTransactionType(profile.driver,definition);
+            if (node.key.isEmpty()) out.blockers<<label(node)+" 缺少可核对的目录身份。";
+        }
+    } else if (profile.driver==K::Hive) {
+        for (auto& node:out.tables) node=readHiveTable(db,profile,node,cancel,false).node;
+    } else if (usesSparkObjectDialect(profile.driver)) {
+        for (auto& node:out.tables) node=readSparkTable(db,profile,node,cancel,false).node;
+    } else if (profile.driver==K::Impala) {
+        for (auto& node:out.tables) {
+            const auto table=readImpalaTable(db,profile,node,cancel,false);
+            node=table.node;
+            node.tableProperties["impalaStorageEngine"]=table.engine;
+        }
+    }
     out.references=references(db,profile,out.tables,cancel);
     if (pg(profile.driver) && !out.tables.isEmpty()) {
         QSet<QString> targets;
@@ -273,6 +380,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
+    if (k==K::ManticoreSearch || k==K::Access) return node=="tables" || node=="table";
     if (isRedisFamily(k)) return false;
     if (isMongoFamily(k)) return node=="database" || node=="mongoCollection";
     if (!sqlTableEngine(k) || (isCommandDatabase(k) && k!=K::Rqlite && k!=K::CloudflareD1 && k!=K::Turso)) return false;
@@ -280,9 +388,10 @@ bool supportsBulkTables(DatabaseKind k,const QString& node) {
            node=="cassandraTables" || node=="cassandraTable";
 }
 bool supportsBulkTruncate(DatabaseKind k) {
-    return mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || isCqlFamily(k) ||
+    return k==K::ManticoreSearch || mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || isCqlFamily(k) ||
         k==K::Db2 || k==K::H2 || k==K::H2Legacy || k==K::SQLServer || k==K::ClickHouse ||
-        k==K::DuckDb || k==K::BigQuery || k==K::Databend || isHiveThrift(k) || k==K::Exasol || k==K::Snowflake || k==K::Redshift;
+        k==K::DuckDb || k==K::BigQuery || k==K::Databend || isHiveThrift(k) || usesTranswarpWarehouse(k) ||
+        k==K::Impala || k==K::Exasol || k==K::GBase8a || k==K::Snowflake || k==K::DatabricksSql || k==K::Redshift;
 }
 
 BulkTableInventory inspectBulkTables(const ConnectionProfile& p,const CatalogNode& scope,const Cancellation& cancel) {
@@ -309,8 +418,9 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         const auto& node=in.tables[i];
         positions.insert(tableKey(node,k),i);
         if (k==K::BigQuery) {
-            const auto identifier=p.database.section('.',0,0)+"."+node.schema+"."+node.object;
-            qualified<<quoteIdentifier(identifier,k);
+            qualified<<bigQueryRelationName(p,node);
+            if (node.key.isEmpty()) out.blockers<<label(node)+" 缺少可核对的 BigQuery 创建标识。";
+            out.dependencyProof<<QStringList{label(node),node.key};
         } else qualified<<quote(node,k);
         out.tables<<label(node);
     }
@@ -332,12 +442,34 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         return out;
     }
 
+    if (k==K::ManticoreSearch) {
+        for (int i=0;i<in.tables.size();++i) {
+            const auto& table=in.tables[i];
+            const auto definition=table.tableProperties.value("manticoreDefinition").toString();
+            if (definition.isEmpty() || !manticoreLocalRt(table)) {
+                out.blockers<<label(table)+" 缺少可核对的本地实时表定义。";
+                continue;
+            }
+            out.dependencyProof<<QStringList{table.object,definition};
+            add(QString(action==A::Drop ? "DROP TABLE " : "TRUNCATE TABLE ")+qualified[i],{out.tables[i]});
+        }
+        out.notes<<"按表逐项执行，已完成的表不能由下一项失败自动回滚。";
+        return out;
+    }
+
     const int count=in.tables.size();
     QVector<QVector<int>> edges(count);
     QVector<int> incoming(count,0);
     QVector<const BulkReference*> internal;
     for (const auto& fk:in.references)
         out.dependencyProof<<QStringList{tableKey(fk.child,k),tableKey(fk.parent,k),fk.name,fk.definition,QString::number(fk.deferrable),QString::number(fk.enabled),QString::number(fk.validated)};
+    if (k==K::Access) for (const auto& node : in.tables) {
+        if (!accessLocalTable(node)) out.blockers<<"请选择可核对的 Access 本地表。";
+        out.dependencyProof<<QStringList{node.object,node.key};
+    }
+    if (usesTranswarpWarehouse(k))
+        for (const auto& node:in.tables)
+            out.dependencyProof<<QStringList{tableKey(node,k),node.key,node.detail,node.tableProperties.value("transwarpTransactionType").toString()};
     for (const auto& fk:in.references) {
         const int parent=positions.value(tableKey(fk.parent,k),-1);
         if (parent<0) continue;
@@ -358,7 +490,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
 
     const bool cyclic=order.size()!=count;
     const bool sqlite=k==K::SQLite;
-    const bool nativePg=pg(k);
+    const bool nativePg=pg(k) && k!=K::Doltgres;
     const bool sqlServer=k==K::SQLServer;
     const bool h2=k==K::H2 || k==K::H2Legacy;
     if (!internal.isEmpty()) {
@@ -373,13 +505,22 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         for (int i=0;i<count;++i) if (incoming[i]>0) order<<i;
     }
 
-    if (h2 && action==A::DeleteRows) out.transaction="JDBC_TX";
+    if ((h2 || k==K::Access) && action==A::DeleteRows) out.transaction="JDBC_TX";
     else if (sqlite) out.transaction="BEGIN IMMEDIATE";
     else if (sqlServer) out.transaction="BEGIN TRANSACTION";
-    else if (nativePg || (k==K::DuckDb && internal.isEmpty())) out.transaction="BEGIN";
+    else if (nativePg || k==K::Doltgres || (k==K::DuckDb && internal.isEmpty())) out.transaction="BEGIN";
     else if (oracle(k) && action==A::DeleteRows) out.transaction="JDBC_TX";
     else if ((k==K::Dolt || k==K::GoldenDb) && action==A::DeleteRows) out.transaction="START TRANSACTION";
     else if (k==K::TdSql && action==A::DeleteRows) out.transaction="BEGIN";
+    else if (usesTranswarpWarehouse(k) && action==A::DeleteRows) {
+        out.transaction="BEGIN TRANSACTION";
+        const auto mode=in.tables.front().tableProperties.value("transwarpTransactionType").toString();
+        if (mode=="inceptor" || mode=="holodesk")
+            out.beforeTransaction<<"SET transaction.type="+mode;
+        if (std::any_of(in.tables.cbegin(),in.tables.cend(),[&](const auto& node) {
+            return mode!=node.tableProperties.value("transwarpTransactionType").toString();
+        })) out.blockers<<"批量 DELETE 需要同一种事务存储。请按 TORC 或 Holodesk 分开选择。";
+    }
     else if (isMySqlFamily(k) && action==A::DeleteRows && k!=K::TiDB) {
         const bool innodb=std::all_of(in.tables.cbegin(),in.tables.cend(),[](const auto& node) {
             return node.tableProperties.value("ENGINE").toString().compare("InnoDB",Qt::CaseInsensitive)==0;
@@ -395,6 +536,42 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         out.blockers<<"Dolt 批量操作需要直连或 SSH 会话。";
     if (k==K::DuckDb && !internal.isEmpty())
         out.notes<<"按依赖顺序逐表提交，以便 DuckDB 在处理父表时识别子表已清空。";
+    if (k==K::Impala && action!=A::Drop) {
+        for (const auto& node:in.tables) {
+            const auto storage=node.tableProperties.value("impalaStorageEngine").toString();
+            if (action==A::DeleteRows && !QStringList{"KUDU","ICEBERG"}.contains(storage))
+                out.blockers<<label(node)+" 不支持 Impala 行级 DELETE。";
+            if (action==A::Truncate && (storage=="KUDU" || node.detail=="EXTERNAL_TABLE"))
+                out.blockers<<label(node)+" 不支持 Impala TRUNCATE。";
+        }
+    }
+    if (usesSparkObjectDialect(k) && action!=A::Drop) {
+        for (const auto& node:in.tables) {
+            const auto provider=node.tableProperties.value("provider").toString().toUpper();
+            if (action==A::DeleteRows && !QStringList{"DELTA","ICEBERG"}.contains(provider))
+                out.blockers<<label(node)+" 需要支持行级删除的 Spark 存储提供方。";
+            if (action==A::Truncate && node.detail.compare("MANAGED",Qt::CaseInsensitive)!=0 && provider!="DELTA")
+                out.blockers<<label(node)+" 需要支持 TRUNCATE 的 Spark 托管表。";
+        }
+    }
+    if (k==K::Hive && action!=A::Drop) {
+        for (const auto& node:in.tables) {
+            const auto& options=node.tableProperties;
+            const bool acid=truth(options.value("transactional")) &&
+                options.value("transactional_properties","default").toString()=="default";
+            if (node.detail!="MANAGED_TABLE" || (action==A::DeleteRows && !acid))
+                out.blockers<<label(node)+(action==A::DeleteRows ?
+                    " 需要 Hive 托管完整 ACID 表才能使用 DELETE。" : " 需要 Hive 托管表才能使用 TRUNCATE。");
+        }
+    }
+    if (usesTranswarpWarehouse(k) && action!=A::Drop) {
+        for (const auto& node:in.tables) {
+            if (action==A::DeleteRows && node.tableProperties.value("transwarpTransactionType").toString().isEmpty())
+                out.blockers<<label(node)+" 需要托管事务表才能使用 DELETE。";
+            if (action==A::Truncate && node.detail.compare("MANAGED_TABLE",Qt::CaseInsensitive)!=0)
+                out.blockers<<label(node)+" 需要托管表才能使用 TRUNCATE。";
+        }
+    }
     if (out.transaction.isEmpty() && count>1)
         out.notes<<"数据库可能逐条提交，失败时将报告已执行的操作。";
 
@@ -423,7 +600,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     } else if (sqlite && action==A::DeleteRows && cyclic) {
         add("PRAGMA defer_foreign_keys=ON");
         out.notes<<"将外键检查延迟到提交。";
-    } else if ((k == K::PolarDbX || k == K::Dolt) && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
+    } else if ((k == K::PolarDbX || k == K::Dolt || k==K::Doltgres) && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
         out.blockers << "此操作保留外键校验。请先处理循环外键，或使用按依赖排序的删除。";
     } else if (isMySqlFamily(k) && k!=K::TiDB && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
         if (p.http.enabled) out.blockers<<"循环引用需要独立会话设置，请使用直连或 SSH。";
@@ -495,10 +672,10 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     }
     for (int i:order) {
         QString sql;
-        if (action==A::Drop) sql="DROP TABLE "+qualified[i];
+        if (action==A::Drop) sql="DROP TABLE "+qualified[i]+(k==K::Snowflake ? " RESTRICT" : "");
         else if (action==A::Truncate) sql="TRUNCATE TABLE "+qualified[i]+(k==K::Db2?" IMMEDIATE":"");
         else {
-            sql="DELETE FROM "+QString(nativePg?"ONLY ":"")+qualified[i];
+            sql="DELETE FROM "+QString(nativePg?"ONLY ":k==K::ArgoDb?"TABLE ":"")+qualified[i];
             if (k==K::BigQuery || isSpanner(k)) sql+=" WHERE TRUE";
             if (k==K::TdSql) sql+=" WHERE 1=1";
         }
@@ -519,6 +696,7 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
         const auto target=targetProfile(p,scope);
         db=connectDatabase(target);
         if (p.driver == K::Dolt) prepareDoltWrite(*db,target.database,task.cancel);
+        if (p.driver==K::Doltgres) prepareDoltgresWrite(*db,target.database,task.cancel);
         if (p.driver == K::TdSql && approved.action == A::DeleteRows && !tdSqlSupportsDistributedTransactions(*db))
             design::fail("批量清空需要提供分布式事务的 TDSQL MySQL 5.7 或以上版本。");
         auto verify=[&] {

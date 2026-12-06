@@ -1,5 +1,6 @@
 #include "navidog/driver_packages.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/catalog.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "jdbc_bridge.hpp"
 #include <QFileInfo>
@@ -63,8 +64,47 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         spec.scriptDialect = scriptDialect(p.driver);
         spec.connectTimeout = p.advanced.connectTimeout;
         spec.readTimeout = p.advanced.readTimeout;
-        spec.supportsTransactions = p.driver==DatabaseKind::Redshift || p.driver==DatabaseKind::MogDb ||
-            p.driver==DatabaseKind::Informix || p.driver==DatabaseKind::GBase8s || p.driver==DatabaseKind::HsqlDb || p.driver==DatabaseKind::Derby;
+        spec.supportsTransactions = p.driver==DatabaseKind::SapHana || p.driver==DatabaseKind::Redshift || p.driver==DatabaseKind::MogDb ||
+            p.driver==DatabaseKind::Informix || p.driver==DatabaseKind::GBase8s || p.driver==DatabaseKind::HsqlDb ||
+            p.driver==DatabaseKind::Derby || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql ||
+            p.driver==DatabaseKind::Exasol || p.driver==DatabaseKind::Teradata || p.driver==DatabaseKind::Vertica;
+        if (p.driver==DatabaseKind::GBase8a && !p.database.isEmpty()) {
+            const QRegularExpression address(R"(^(jdbc:gbase://[^/?]+)(?:/[^?]*)?(\?.*)?$)",
+                QRegularExpression::CaseInsensitiveOption);
+            const auto match=address.match(spec.url);
+            if (!match.hasMatch() || p.database.contains(QChar::Null) || p.database.size()>128)
+                throw std::runtime_error("无法在 GBase 8a JDBC 地址中安全切换数据库。");
+            spec.url=match.captured(1)+"/"+QString::fromLatin1(QUrl::toPercentEncoding(p.database))+match.captured(2);
+            auto db=connectJdbc(spec);
+            const auto actual=db->execute("SELECT DATABASE()",{2,8192,2048},cancellation());
+            if (!actual.error.isEmpty()) throw std::runtime_error(actual.error.toStdString());
+            if (actual.rows.size()!=1 || actual.rows.front().value(0).toString()!=p.database)
+                throw std::runtime_error("GBase 8a JDBC 会话未进入所选数据库。");
+            return db;
+        }
+        if (p.driver==DatabaseKind::Teradata && !p.database.isEmpty()) {
+            if (p.database.size()>128 || p.database.contains(QChar::Null))
+                throw std::runtime_error("数据库名称无效。");
+            auto db=connectJdbc(spec);
+            const auto selected=db->execute("DATABASE "+quoteIdentifier(p.database,p.driver),{},cancellation());
+            if (!selected.error.isEmpty()) throw std::runtime_error(selected.error.toStdString());
+            return db;
+        }
+        if ((p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql) && !p.database.isEmpty()) {
+            const bool databricks=p.driver==DatabaseKind::DatabricksSql;
+            if (p.database.size()>255 || p.database.contains(QChar(0)))
+                throw std::runtime_error("数据库或 Catalog 名称无效。");
+            auto db=connectJdbc(spec);
+            const auto token=cancellation();
+            const auto selected=db->execute(QString(databricks ? "USE CATALOG " : "USE DATABASE ")+quoteIdentifier(p.database,p.driver),{},token);
+            if (!selected.error.isEmpty()) throw std::runtime_error(selected.error.toStdString());
+            const auto actual=db->execute(databricks ? "SELECT current_catalog()" : "SELECT CURRENT_DATABASE()",{2,8192,2048},token);
+            if (!actual.error.isEmpty()) throw std::runtime_error(actual.error.toStdString());
+            if (actual.rows.size()!=1 || actual.rows.value(0).value(0).toString().compare(
+                    p.database,databricks ? Qt::CaseInsensitive : Qt::CaseSensitive)!=0)
+                throw std::runtime_error("当前会话连接到了不同的数据库或 Catalog。");
+            return db;
+        }
         return connectJdbc(spec);
     }
     const VendorDriver* vendor = nullptr;
@@ -113,7 +153,8 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         // Hive JDBC dispatches cancellation after the active Thrift status poll returns.
         spec.cancelGraceMs = 8000;
         spec.expectedProduct = p.driver == DatabaseKind::Hive ? "Apache Hive" : "Spark SQL";
-        spec.url = "jdbc:hive2://" + serverEndpoint(p) + '/' + (p.database.isEmpty() ? QString("default") : p.database);
+        const auto schema=p.driver==DatabaseKind::SparkSql && !p.sparkJdbcSchema.isNull() ? p.sparkJdbcSchema : p.database;
+        spec.url = "jdbc:hive2://" + serverEndpoint(p) + '/' + (schema.isEmpty() ? QString("default") : schema);
         if (!p.hiveHttpPath.isEmpty()) spec.url += ";transportMode=http;httpPath=" + p.hiveHttpPath;
         if (!p.hivePrincipal.isEmpty()) {
             spec.url += ";principal=" + p.hivePrincipal;
@@ -130,9 +171,12 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         if (p.password.isEmpty()) spec.properties.remove("password");
         spec.properties.insert("connectionTimeout",QString::number(1000*p.advanced.connectTimeout));
     } else if (p.driver == DatabaseKind::Access) {
-        spec.url = "jdbc:ucanaccess://" + QFileInfo(p.database).absoluteFilePath();
+        const auto path=QFileInfo(p.database).canonicalFilePath();
+        if (path.isEmpty() || path.contains(';') || path.contains(QChar(0)) || path.startsWith("//"))
+            throw std::runtime_error("需选择有效的本地 Access 文件路径。");
+        spec.url = "jdbc:ucanaccess://" + path;
         spec.isolatedProcess = true;
-        spec.verification = JdbcTransportVerification::AccessReadOnly;
+        spec.verification = p.readOnly ? JdbcTransportVerification::AccessReadOnly : JdbcTransportVerification::AccessWritable;
         spec.properties = {{"immediatelyRelease","true"},{"allowRemoteLinks","false"}};
     } else if (isTrinoFamily(p.driver)) {
         spec.url = QString("jdbc:%1://%2").arg(QString::fromLatin1(vendor->protocol),serverEndpoint(p));

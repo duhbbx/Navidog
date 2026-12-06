@@ -195,6 +195,8 @@ void validateConnectionOptions(const ConnectionProfile& p){
             file.absoluteFilePath().contains(';') || file.absoluteFilePath().contains(QChar(0)))
             fail("Access 连接需要本地数据库文件路径");
         if (p.ssh.enabled || p.http.enabled || p.tls) fail("Access 文件连接使用本地 JDBC");
+        if (!p.readOnly && (!file.isWritable() || !QFileInfo(file.absolutePath()).isWritable()))
+            fail("请为 Access 文件及其所在目录提供写入权限，或使用只读连接。");
     }
     if (p.driver == DatabaseKind::BigQuery) {
         const QHostAddress address(p.host);
@@ -211,7 +213,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
             if (!ok || budget < 1 || QString::number(budget) != p.bigQueryMaxBilled)
                 fail("扫描预算须为正整数字节数");
         }
-        if (p.ssh.enabled || p.http.enabled || p.readOnly || !p.user.isEmpty())
+        if (p.ssh.enabled || p.http.enabled || !p.user.isEmpty())
             fail("请使用 BigQuery REST 端点与 Google IAM 授权");
         if (p.tls && !p.password.isEmpty() && !token.match(p.password).hasMatch())
             fail("BigQuery OAuth 访问令牌格式无效");
@@ -297,9 +299,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
                       !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
             fail(name + " TLS 使用系统或指定 CA 和服务器身份校验");
         if(!p.advanced.socketFile.isEmpty())fail(name + " 使用 TCP 主机与端口");
-        if (p.driver == DatabaseKind::Valkey && p.redis.mode != RedisMode::Standalone)
-            fail("此 Valkey 连接仍使用单机模式");
-        if (p.redis.mode == RedisMode::Cluster && index != 0)
+        if (p.driver==DatabaseKind::Redis && p.redis.mode==RedisMode::Cluster && index!=0)
             fail("Redis Cluster 仅支持 db0");
         if (p.redis.mode == RedisMode::Sentinel &&
             (p.redis.sentinelMaster.trimmed().isEmpty() || p.redis.sentinelMaster.size() > 255))
@@ -395,7 +395,8 @@ void validateConnectionOptions(const ConnectionProfile& p){
         static const QRegularExpression httpPath("^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$");
         static const QRegularExpression principal("^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$");
         if (p.host.isEmpty() || p.port < 1 || p.port > 65535) fail("请填写 Thrift Server 主机和端口");
-        if (!p.database.isEmpty() && !schema.match(p.database).hasMatch()) fail("初始 Schema 仅支持字母、数字和下划线");
+        const auto jdbcSchema=p.driver==DatabaseKind::SparkSql && !p.sparkJdbcSchema.isNull() ? p.sparkJdbcSchema : p.database;
+        if (!jdbcSchema.isEmpty() && !schema.match(jdbcSchema).hasMatch()) fail("初始 Schema 仅支持字母、数字和下划线");
         if (!p.hiveHttpPath.isEmpty() && !httpPath.match(p.hiveHttpPath).hasMatch()) fail("请输入有效的 Thrift HTTP 路径，如 cliservice");
         if (!p.hivePrincipal.isEmpty()) {
             if (!principal.match(p.hivePrincipal).hasMatch()) fail("Kerberos 服务主体格式应为 service/host@REALM");

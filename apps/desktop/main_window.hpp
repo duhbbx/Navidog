@@ -96,6 +96,7 @@ class MainWindow final : public QMainWindow {
         QString name, request;
         bool started = false;
         bool cascade = false;
+        QString expectedIdentity;
     };
     std::optional<NamespaceDeletion> namespaceDeletion_;
     void dropNamespaceDialog(QTreeWidgetItem *, bool cascade = false);
@@ -106,6 +107,8 @@ class MainWindow final : public QMainWindow {
     void editDatabaseProperties(const QString &, const navidog::CatalogNode &);
     void chooseMySqlDebugCopy(SourcePane *);
     void openDatabaseConsole(const QString &, const navidog::CatalogNode &);
+    void openDocumentEditor(const QString&,const navidog::CatalogNode&,const QString&);
+    void openDynamoActions(const QString &, const navidog::CatalogNode &, const QString &operation);
     void applyDatabaseConsoleSettings();
     bool databaseConsoleHasTransaction(QWidget *) const;
     void openDriverManager(navidog::DatabaseKind selected = navidog::DatabaseKind::Unknown,
@@ -188,6 +191,9 @@ class MainWindow final : public QMainWindow {
                           navidog::DatabaseVersion);
     void closeDatabase(QTreeWidgetItem *);
     void populateNavigationMenu(QMenu *, QTreeWidgetItem *);
+    void appendKylinActions(QMenu&,const QString&,const navidog::CatalogNode&,bool,
+                            const std::function<void()>& refreshSearch);
+    void startKylinInternalBulk(const QString&,const navidog::CatalogNode&,bool drop);
     void populateCatalogMenu(QMenu *, QTreeWidgetItem *, const std::function<void()> &refreshSearch);
     ObjectsPane *createObjectsPane(const navidog::ConnectionProfile &,
                                    const navidog::CatalogNode &);
@@ -252,6 +258,7 @@ class MainWindow final : public QMainWindow {
     void closeConnection(QTreeWidgetItem *);
     void openSshWorkspace(const QString &id);
     RedisBrowserPane *openRedisBrowser(const QString &id, const QString &database = {}, bool scan = true);
+    void openRedisKey(const QString&, const navidog::CatalogNode&);
     RedisConsolePane *openRedisConsole(const QString &id, const QString &database, const QString &draft = {});
     SshPane *createSshPane(const QString &id, bool split, bool connectNow = true);
     QList<SshPane*> sshPanes() const;

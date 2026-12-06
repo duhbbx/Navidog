@@ -42,8 +42,9 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
     const bool comments = request.scope.testFlag(DatabaseSearchScope::Comments);
     const bool inferFields = names && request.inferDocumentFields;
     const bool redis = isRedisFamily(profile.driver);
-    if (!request.objectKinds.isEmpty() &&
-        !request.objectKinds.contains(redis ? "redisKey" : "mongoCollection"))
+    const bool collections=!redis && (request.objectKinds.isEmpty() || request.objectKinds.contains("mongoCollection"));
+    const bool indexes=isMongoFamily(profile.driver) && request.objectKinds.contains("index") && names;
+    if (!(redis ? request.objectKinds.isEmpty() || request.objectKinds.contains("redisKey") : collections || indexes))
         return out;
     if (!names && !data && (redis || !comments)) {
         if (redis) out.warnings << "Redis 没有 SQL 对象定义或注释，可搜索键名称和数据";
@@ -67,6 +68,15 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
             for(const auto& row:query(*discovery,mongoCatalogCommand("listDatabases")).rows)
                 databases<<QJsonDocument::fromJson(row.value(0).toString().toUtf8()).object()["name"].toString();
         } catch(const std::exception& e) { warn(QString::fromUtf8(e.what())); }
+    } else if (profile.driver==DatabaseKind::Valkey) {
+        const auto catalog=discovery->nativeCatalog({},cancel);
+        if (!catalog.error.isEmpty()) warn(catalog.error);
+        if (catalog.truncated) warn("Valkey 逻辑库目录达到读取上限。");
+        for (const auto& node:catalog.nodes) {
+            if (node.kind!="redisDatabase") continue;
+            const auto count=node.tableProperties.value("REDIS_KEY_COUNT");
+            if (!count.isValid() || count.toLongLong()>0) databases<<node.database;
+        }
     } else {
         databases<<(profile.database.isEmpty()?QString("0"):profile.database);
         try {
@@ -90,16 +100,13 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
             auto db=connectDatabase(target);
             ++out.refreshedScopes;
             if (redis) {
-                const auto keys=db->redisKeys({20000,8*1024*1024,4096},cancel);
-                if(!keys.error.isEmpty())throw std::runtime_error(keys.error.toStdString());
-                if(keys.truncated||keys.cellTruncated)warn("Redis 键扫描达到上限，结果可能不完整");
-                for(const auto& row:keys.rows) {
-                    if(cancel->load())break;
+                const auto matchKey=[&](const QByteArray& key) {
                     ++out.scanned;
-                    const auto key=row.value(0).toByteArray();
                     QStringList matched;
                     qint64 count=0;
-                    const auto keyName = QString::fromUtf8(key);
+                    const auto decoded=QString::fromUtf8(key);
+                    const auto keyName=decoded.toUtf8()==key && !decoded.contains(QChar(0))
+                        ? decoded : quoteRedisArgument(key);
                     const auto nameHighlights = names ? matcher.ranges(keyName) : SearchHighlightRanges{};
                     DatabaseSearchSnippet matchPreview;
                     if (!nameHighlights.isEmpty()) { ++count; matched << "键名称"; }
@@ -125,22 +132,78 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                             }
                         }
                     }
-                    if(!count)continue;
+                    if(!count) return true;
                     CatalogNode node;node.kind="redisKey";node.database=database;
                     node.name=node.object=keyName;node.key=QString::fromLatin1(key.toBase64());
                     const auto preview="TYPE "+quoteRedisArgument(key);
                     bytes+=2LL*(preview.size()+node.name.size()+matchPreview.text.size()) +
                         qsizetype(sizeof(QPair<int, int>)) * (nameHighlights.size()+matchPreview.highlights.size());
-                    if(out.hits.size()>=2000||bytes>8*1024*1024){warn("搜索结果达到显示上限");return out;}
+                    if(out.hits.size()>=2000||bytes>8*1024*1024){warn("搜索结果达到显示上限");return false;}
                     out.hits.push_back({node,count,preview,{},matched.join("、"),{},{},nameHighlights,matchPreview});
                     if (onHit) onHit(out.hits.back());
+                    return true;
+                };
+                RedisScanRequest scan;
+                QSet<QByteArray> seen;
+                qint64 keyBytes=0;
+                bool complete=false;
+                bool ignoredKeys=false;
+                for (int index=0;index<256 && !cancel->load();++index) {
+                    const auto page=db->redisScan(scan,{4096,8*1024*1024,8192},cancel);
+                    if (page.cancelled || cancel->load()) break;
+                    if (!page.error.isEmpty()) throw std::runtime_error(page.error.toStdString());
+                    ignoredKeys|=page.truncated || page.cellTruncated;
+                    bool hitBudget=false;
+                    for (const auto& row:page.rows) {
+                        if (cancel->load()) break;
+                        const auto key=row.value(0).toByteArray();
+                        if (seen.contains(key)) continue;
+                        keyBytes+=key.size()+64;
+                        if (seen.size()>=20000 || keyBytes>8*1024*1024) {
+                            hitBudget=true;
+                            break;
+                        }
+                        seen.insert(key);
+                        if (!matchKey(key)) return out;
+                    }
+                    if (hitBudget) break;
+                    scan.cursor=page.redisNextCursor;
+                    if (scan.cursor.isEmpty() || scan.cursor=="0") { complete=true; break; }
                 }
+                if ((!complete || ignoredKeys) && !cancel->load())
+                    warn(database+" · Redis 键扫描达到上限，可缩小范围或在键浏览器中继续扫描。");
             } else {
                 for(const auto& row:query(*db,"{\"listCollections\":1,\"authorizedCollections\":true}").rows) {
                     if(cancel->load())break;
                     const auto info=QJsonDocument::fromJson(row.value(0).toString().toUtf8()).object();
                     const auto name=info["name"].toString();if(name.isEmpty())continue;
                     if (request.excludeSystemObjects && name.startsWith("system.")) continue;
+                    CatalogNode node;node.kind="mongoCollection";node.database=database;node.name=node.object=name;
+                    node.detail=info.value("type").toString();
+                    if (indexes && node.detail!="view") {
+                        try {
+                            for (const auto& indexRow:query(*db,mongoCatalogCommand("listIndexes",name),1000).rows) {
+                                if (cancel->load()) break;
+                                const auto spec=QJsonDocument::fromJson(indexRow.value(0).toString().toUtf8()).object();
+                                const auto index=mongoIndexNode(node,spec);
+                                if (index.name.isEmpty()) continue;
+                                ++out.scanned;
+                                const auto highlights=matcher.ranges(index.name);
+                                if (highlights.isEmpty()) continue;
+                                const auto command=mongoCatalogCommand("listIndexes",name);
+                                bytes+=2LL*(index.name.size()+name.size()+command.size());
+                                if (out.hits.size()>=2000 || bytes>8*1024*1024) {
+                                    warn("搜索结果达到显示上限");
+                                    return out;
+                                }
+                                out.hits.push_back({index,1,command,{},"索引名称",{},{},highlights,{}});
+                                if (onHit) onHit(out.hits.back());
+                            }
+                        } catch (const std::exception& error) {
+                            if (!cancel->load()) warn(database+"."+name+" · "+QString::fromUtf8(error.what()));
+                        }
+                    }
+                    if (!collections) continue;
                     ++out.scanned;
                     qint64 count=0;QStringList matched;
                     const auto nameHighlights = names ? matcher.ranges(name) : SearchHighlightRanges{};
@@ -180,7 +243,6 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                         }
                     }
                     if(!count)continue;
-                    CatalogNode node;node.kind="mongoCollection";node.database=database;node.name=node.object=name;
                     const auto preview=ids.isEmpty()?QString{}:"{\"find\":"+jsonString(name)+",\"filter\":"+
                         json(QJsonObject{{"_id",QJsonObject{{"$in",ids}}}})+",\"limit\":100}";
                     bytes+=2LL*(source.size()+preview.size()+name.size()+matchPreview.text.size()) +

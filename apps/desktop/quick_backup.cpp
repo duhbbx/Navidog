@@ -1,3 +1,9 @@
+#include "navidog/analytical_jdbc.hpp"
+#include "navidog/olap_workbench.hpp"
+#include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
+#include "navidog/neo4j.hpp"
+#include "navidog/bigquery.hpp"
 #include "navidog/pgwire_export.hpp"
 #include "navidog/cockroach_schema_export.hpp"
 #include "navidog/operation_timing.hpp"
@@ -6,6 +12,7 @@
 #include "components.hpp"
 #include "navidog/database.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/document_commands.hpp"
 #include "navidog/local_store.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
@@ -16,6 +23,11 @@
 #include "navidog/dolt_database_export.hpp"
 #include "navidog/cql_schema_export.hpp"
 #include "navidog/clickhouse_database_export.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -24,6 +36,9 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QJsonDocument>
+#include <QHostAddress>
+#include <QRegularExpression>
+#include <QUrl>
 #include "message_dialog.hpp"
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -36,6 +51,10 @@
 namespace {
 using navidog::DatabaseKind;
 constexpr auto scheduleKey = "quick-backup-schedule";
+
+bool usesPostgresBackup(DatabaseKind driver) {
+    return driver==DatabaseKind::PostgreSQL || driver==DatabaseKind::CustomPostgres;
+}
 
 QString copySqliteDatabase(const QString& source, const QString& destination, const navidog::TaskContext& task) {
     if (!QFileInfo(source).isFile()) return "源 SQLite 数据库文件不存在";
@@ -124,6 +143,61 @@ QString runBackupClient(const QString& executable, const QStringList& arguments,
     return {};
 }
 
+QString exportMongoArchive(const navidog::ConnectionProfile& profile, const QString& destination,
+                           const navidog::TaskContext& task) {
+    if (task.cancel->load()) return "任务已停止";
+    if (profile.database.isEmpty() || navidog::isSystemMongoDatabase(profile.database) || QFileInfo::exists(destination))
+        return "请选择用户数据库及尚未存在的归档文件。";
+    if (profile.ssh.enabled || profile.http.enabled || !profile.ssl.serverName.isEmpty() ||
+        !profile.ssl.certificateFile.isEmpty() || !profile.ssl.keyFile.isEmpty())
+        return "BSON 转储需要 mongodump 能使用的直接连接。";
+    auto host=profile.host;
+    if (host.startsWith('[') && host.endsWith(']')) host=host.mid(1,host.size()-2);
+    if (QHostAddress(host).protocol()==QAbstractSocket::IPv6Protocol && !host.contains('%'))
+        host='['+host+']';
+    else if (!QRegularExpression(R"(\A[A-Za-z0-9_.-]+\z)").match(host).hasMatch())
+        return "MongoDB 主机名或地址无效。";
+
+    const auto program=backupClient("mongodump");
+    if (program.isEmpty()) return "未找到 MongoDB Database Tools 的 mongodump。";
+    const auto encode=[](const QString& text) { return QString::fromLatin1(QUrl::toPercentEncoding(text)); };
+    auto uri=QString("mongodb://");
+    if (!profile.user.isEmpty())
+        uri+=encode(profile.user)+':'+encode(profile.password)+'@';
+    uri+=host+':'+QString::number(profile.port)+"/?tls="+(profile.tls?"true":"false");
+    if (profile.driver==DatabaseKind::DocumentDb) uri+="&retryWrites=false";
+    if (!profile.user.isEmpty())
+        uri+="&authSource="+encode(profile.mongoAuthDatabase.isEmpty()?"admin":profile.mongoAuthDatabase);
+
+    QTemporaryFile secrets(QDir::tempPath()+"/navidog-mongodump-XXXXXX");
+    if (!secrets.open() || !secrets.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner))
+        return "无法为 mongodump 创建私有配置。";
+    const auto config=QJsonDocument(QJsonObject{{"uri",uri}}).toJson(QJsonDocument::Compact);
+    if (secrets.write(config)!=config.size() || !secrets.flush())
+        return "无法写入 mongodump 的私有配置。";
+    secrets.close();
+
+    QTemporaryFile output(QFileInfo(destination).absolutePath()+"/.navidog-bson-export-XXXXXX");
+    if (!output.open()) return output.errorString();
+    QStringList args{"--config="+secrets.fileName(),"--db="+profile.database,"--archive","--gzip"};
+    if (profile.tls && !profile.ssl.caFile.isEmpty()) args<<"--sslCAFile="+profile.ssl.caFile;
+    auto error=runBackupClient(program,args,QProcessEnvironment::systemEnvironment(),&output,task);
+    if (!error.isEmpty()) {
+        error.replace(uri,"mongodb://[已隐藏]");
+        if (!profile.password.isEmpty()) {
+            error.replace(encode(profile.password),"[已隐藏]");
+            error.replace(profile.password,"[已隐藏]");
+        }
+        return error;
+    }
+    if (task.cancel->load()) return "任务已停止";
+    if (output.pos()<2 || !output.flush()) return "MongoDB 归档为空或无法写入。";
+    output.close();
+    if (!output.rename(destination)) return output.errorString();
+    output.setAutoRemove(false);
+    return {};
+}
+
 QString pgConnectionArgument(QString database) {
     database.replace("\\", "\\\\").replace("'", "\\'");
     return "dbname='" + database + "'";
@@ -167,7 +241,7 @@ QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QS
             {"-batch", "-bail", "-readonly", "-init", QProcess::nullDevice(),
              QFileInfo(profile.database).absoluteFilePath(), withData ? ".dump" : ".schema --nosys"},
             QProcessEnvironment::systemEnvironment(), &output, task);
-    } else if (profile.driver == DatabaseKind::PostgreSQL) {
+    } else if (usesPostgresBackup(profile.driver)) {
         QStringList args{plain ? "--format=plain" : "--format=custom", "--no-password",
                          "--dbname", pgConnectionArgument(profile.database)};
         if (plain) {
@@ -261,14 +335,38 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     if (!quickBackup_.isEmpty()) { status_->setText("已有一项备份或转储正在运行"); return; }
     auto target = databaseToolProfile(id, node);
     if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema", withData)) return;
+    if (navidog::isMongoFamily(target->driver)) {
+        if (navidog::isSystemMongoDatabase(target->database)) return;
+        const auto destination=navidog::ui::chooseExportFile(this,"导出 MongoDB BSON 归档",
+            navidog::ui::exportContext(*target,node.database), "MongoDB 归档",
+            "MongoDB BSON 归档 (*.archive.gz)",nullptr,QFileDialog::DontConfirmOverwrite);
+        if (!destination.isEmpty())
+            startBackupOperation([profile=*target,destination](const navidog::TaskContext& task) {
+                return exportMongoArchive(profile,destination,task);
+            },"导出 MongoDB BSON 归档",destination,false,target->id+"/"+target->database);
+        return;
+    }
+    if (target->driver==DatabaseKind::Neo4j) {
+        if (node.database=="system") return;
+        const auto destination=navidog::ui::chooseExportFile(this,"导出 Neo4j 图结构",
+            navidog::ui::exportContext(*target,node.database),"Cypher 文件 (*.cypher)",
+            "Cypher 文件 (*.cypher)",nullptr,QFileDialog::DontConfirmOverwrite);
+        if (!destination.isEmpty())
+            startBackupOperation([profile=*target,node,destination](const navidog::TaskContext& task) {
+                return navidog::exportNeo4jStructure(profile,node,destination,task);
+            },"导出 Neo4j 图结构",destination,false,target->id+"/"+target->database);
+        return;
+    }
     const bool cql = navidog::isCqlFamily(target->driver);
     if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
         target->driver == DatabaseKind::CockroachDb || target->driver==DatabaseKind::YugabyteDb ||
-        target->driver==DatabaseKind::PolarDbPostgres || target->driver==DatabaseKind::IvorySql || target->driver==DatabaseKind::OpenGauss ||
+        target->driver==DatabaseKind::PolarDbPostgres || target->driver==DatabaseKind::IvorySql || target->driver==DatabaseKind::HighGo || usesGaussWireCatalog(target->driver) ||
+        usesPostgresCoordinator(target->driver) || target->driver==DatabaseKind::Doltgres || usesPostgresJdbcBindings(target->driver) ||
         target->driver == DatabaseKind::Oracle ||
         target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird ||
         target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::Dameng ||
-        target->driver == DatabaseKind::ClickHouse || target->driver == DatabaseKind::Dolt || cql) {
+        target->driver == DatabaseKind::ClickHouse || target->driver == DatabaseKind::Dolt ||
+        target->driver == DatabaseKind::Snowflake || target->driver==DatabaseKind::DatabricksSql || target->driver==DatabaseKind::Hive || usesTranswarpWarehouse(target->driver) || navidog::usesSparkObjectDialect(target->driver) || target->driver==DatabaseKind::Impala || target->driver==DatabaseKind::BigQuery || target->driver==DatabaseKind::Spanner || target->driver==DatabaseKind::SapHana || cql) {
         if (target->http.enabled) return;
         if (target->driver == DatabaseKind::Db2 && target->readOnly) {
             showError("无法导出 Db2 Schema", "Db2 使用服务端临时目录结果，需要允许生成和清理结构导出记录的连接。");
@@ -281,11 +379,21 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::Db2 ? "Db2 Schema 结构"
             : target->driver == DatabaseKind::Dameng ? "达梦 Schema 结构"
             : target->driver == DatabaseKind::ClickHouse ? "ClickHouse 数据库结构"
+            : target->driver == DatabaseKind::Snowflake ? "Snowflake 结构"
+            : target->driver==DatabaseKind::DatabricksSql ? "Databricks 结构"
+            : target->driver==DatabaseKind::Hive ? "Hive Schema 结构"
+            : target->driver==DatabaseKind::Inceptor ? "Inceptor 数据库结构"
+            : navidog::usesSparkObjectDialect(target->driver) ? "Spark Schema 结构"
+            : target->driver==DatabaseKind::Impala ? "Impala 数据库结构"
+            : target->driver==DatabaseKind::BigQuery ? "BigQuery 数据集结构"
+            : target->driver==DatabaseKind::SapHana ? "SAP HANA Schema 结构"
+            : target->driver==DatabaseKind::Spanner ? "Spanner Schema 结构"
             : target->driver == DatabaseKind::Dolt ? (withData ? "Dolt 数据库结构和数据" : "Dolt 数据库结构")
             : target->driver == DatabaseKind::TimescaleDb ? (withData ? "TimescaleDB 结构和数据" : "TimescaleDB 结构")
             : target->driver == DatabaseKind::CockroachDb ? (withData ? "CockroachDB 结构和数据" : "CockroachDB 结构")
             : target->driver == DatabaseKind::YugabyteDb ? (withData ? "YSQL 结构和数据" : "YSQL 结构")
-            : target->driver == DatabaseKind::OpenGauss ? (withData ? "openGauss 结构和数据" : "openGauss 结构")
+            : (usesPostgresJdbcBindings(target->driver) || target->driver==DatabaseKind::HighGo || usesGaussWireCatalog(target->driver) ||
+               usesPostgresCoordinator(target->driver) || target->driver==DatabaseKind::Doltgres) ? databaseKindName(target->driver)+(withData ? " 结构和数据" : " 结构")
             : target->driver == DatabaseKind::IvorySql ? (withData ? "IvorySQL 结构和数据" : "IvorySQL 结构")
             : target->driver == DatabaseKind::PolarDbPostgres ? (withData ? "PolarDB 结构和数据" : "PolarDB 结构")
             : (withData ? "SQL Server 结构和数据" : "SQL Server 结构");
@@ -296,7 +404,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         if (!destination.isEmpty())
             startBackupOperation([profile = *target, node, destination, withData](const navidog::TaskContext& task) {
                 if (profile.driver==DatabaseKind::YugabyteDb || profile.driver==DatabaseKind::PolarDbPostgres ||
-                    profile.driver==DatabaseKind::IvorySql || profile.driver==DatabaseKind::OpenGauss)
+                    profile.driver==DatabaseKind::IvorySql || profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
+                    usesPostgresCoordinator(profile.driver) || profile.driver==DatabaseKind::Doltgres || usesPostgresJdbcBindings(profile.driver))
                     return navidog::exportPgwireSql(profile,node,destination,task,withData);
                 if (profile.driver == DatabaseKind::CockroachDb)
                     return navidog::exportCockroachSchemaSql(profile,node,destination,task,withData);
@@ -311,6 +420,24 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                     return navidog::exportDoltDatabaseSql(profile,node,destination,withData,task);
                 if (profile.driver == DatabaseKind::ClickHouse)
                     return navidog::exportClickHouseDatabaseSql(profile, node, destination, task);
+                if (profile.driver==navidog::DatabaseKind::Vertica) return navidog::exportVerticaSchema(profile,node,destination,task);
+                if (navidog::hasOlapWorkbench(profile.driver)) return navidog::exportOlapDatabase(profile,node,destination,task);
+                if (profile.driver == DatabaseKind::Snowflake)
+                    return navidog::exportSnowflakeNamespace(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::DatabricksSql)
+                    return navidog::exportDatabricksNamespace(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::Hive || usesTranswarpWarehouse(profile.driver))
+                    return navidog::exportHiveSchema(profile,node,destination,task);
+                if (navidog::usesSparkObjectDialect(profile.driver))
+                    return navidog::exportSparkSchema(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::SapHana)
+                    return navidog::exportHanaSchema(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::Spanner)
+                    return navidog::exportSpannerSchema(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::BigQuery)
+                    return navidog::exportBigQueryDataset(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::Impala)
+                    return navidog::exportImpalaDatabase(profile,node,destination,task);
                 if (navidog::isCqlFamily(profile.driver)) return navidog::exportCqlSchema(profile, node, destination, task);
                 return navidog::exportSqlServerSchemaSql(profile, node, destination, task, withData);
             }, title, destination, false, target->id + "/" + target->database);
@@ -318,13 +445,13 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     }
     if (target->ssh.enabled || target->http.enabled || !target->ssl.serverName.isEmpty() ||
         !target->advanced.initialSql.isEmpty() ||
-        (target->driver == DatabaseKind::PostgreSQL &&
+        (usesPostgresBackup(target->driver) &&
          (!target->ssl.tlsVersions.isEmpty() || !target->ssl.ciphers.isEmpty()))) {
         showError("此连接暂不能使用 SQL 转储", "SQL 转储使用数据库客户端工具，需要直接连接及可由该工具应用的连接设置。");
         return;
     }
     const QString tool = target->driver == DatabaseKind::SQLite ? "sqlite3" :
-                         target->driver == DatabaseKind::PostgreSQL ? "pg_dump" :
+                         usesPostgresBackup(target->driver) ? "pg_dump" :
                          target->driver == DatabaseKind::MariaDB ? "mariadb-dump" : "mysqldump";
     if (backupClient(tool).isEmpty()) {
         showError("缺少数据库客户端", "请在 PATH 中提供 " + tool);
@@ -355,7 +482,7 @@ void MainWindow::showQuickBackup() {
     auto* connection = new navidog::ui::Select;
     connection->setObjectName("backupConnection");
     for (const auto& p : profiles_)
-        if (p.driver == DatabaseKind::SQLite || navidog::usesStandardMySqlDialect(p.driver) || p.driver == DatabaseKind::PostgreSQL)
+        if (p.driver == DatabaseKind::SQLite || navidog::usesStandardMySqlDialect(p.driver) || usesPostgresBackup(p.driver))
             connection->addItem(navidog::ui::connectionListIcon(p.driver),
                                 p.name + " · " + navidog::databaseKindName(p.driver), p.id);
     connection->setCurrentIndex(connection->findData(id));
@@ -389,12 +516,12 @@ void MainWindow::showQuickBackup() {
             return p.id == connection->currentData().toString();
         });
         const auto kind = profile != profiles_.cend() ? profile->driver : DatabaseKind::Unknown;
-        database->setEnabled(kind == DatabaseKind::PostgreSQL || navidog::usesStandardMySqlDialect(kind));
+        database->setEnabled(usesPostgresBackup(kind) || navidog::usesStandardMySqlDialect(kind));
         database->setText(profile == profiles_.cend() || kind == DatabaseKind::SQLite ? QString{} :
                           profile->id == id && !context.database.isEmpty() ? context.database : profile->database);
         backup->setEnabled(kind != DatabaseKind::Unknown && quickBackup_.isEmpty());
-        restore->setEnabled((kind == DatabaseKind::SQLite || kind == DatabaseKind::PostgreSQL) && quickBackup_.isEmpty());
-        description->setText(kind == DatabaseKind::PostgreSQL ? "用 pg_dump 创建数据库归档。恢复需要一个空数据库。"
+        restore->setEnabled((kind == DatabaseKind::SQLite || usesPostgresBackup(kind)) && quickBackup_.isEmpty());
+        description->setText(usesPostgresBackup(kind) ? "用 pg_dump 创建数据库归档。恢复需要一个空数据库。"
             : navidog::usesStandardMySqlDialect(kind) ? "用 mysqldump 导出结构、数据、例程和事件。事务表使用一致性快照。"
             : kind == DatabaseKind::SQLite ? "创建 SQLite 快照，或将备份恢复为新的数据库文件。"
             : "请选择 SQLite、MySQL 或 PostgreSQL 连接。");
@@ -416,10 +543,10 @@ void MainWindow::showQuickBackup() {
             showError("请选择数据库", "填写要备份或恢复的数据库名称。"); return;
         }
         if (profile.ssh.enabled || profile.http.enabled || !profile.ssl.serverName.isEmpty() || !profile.advanced.initialSql.isEmpty() ||
-            (profile.driver == DatabaseKind::PostgreSQL && (!profile.ssl.tlsVersions.isEmpty() || !profile.ssl.ciphers.isEmpty()))) {
+            (usesPostgresBackup(profile.driver) && (!profile.ssl.tlsVersions.isEmpty() || !profile.ssl.ciphers.isEmpty()))) {
             showError("连接不支持此备份工具", "请使用直接连接，并保留数据库需要的证书验证设置。"); return;
         }
-        const bool pg = profile.driver == DatabaseKind::PostgreSQL;
+        const bool pg = usesPostgresBackup(profile.driver);
         const bool restoring = action == 3;
         if (restoring && (!pg || profile.readOnly)) {
             showError("无法恢复", "请选择可写的 PostgreSQL 连接。"); return;

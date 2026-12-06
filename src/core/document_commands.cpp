@@ -1,4 +1,5 @@
 #include "navidog/document_commands.hpp"
+#include "navidog/catalog.hpp"
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -37,7 +38,7 @@ DocumentCommand parseDocumentCommand(const QString& text) {
     out.options = document.object();
     const auto command = out.options.value(out.name);
     const auto collectionCommands = QStringList{"find", "insert", "update", "delete", "count", "distinct",
-                                               "listIndexes", "create", "drop", "createIndexes", "dropIndexes"};
+                                               "listIndexes", "create", "drop", "createIndexes", "dropIndexes", "collMod"};
     if (out.name.isEmpty()) out.error = "MongoDB 命令名不能为空";
     else if (collectionCommands.contains(out.name) && (!command.isString() || command.toString().isEmpty()))
         out.error = out.name + " 需要集合名";
@@ -53,17 +54,33 @@ DocumentCommand parseDocumentCommand(const QString& text) {
         out.error = "delete 的 deletes 需要 JSON 数组";
     else if (out.name == "createIndexes" && !out.options.value("indexes").isArray())
         out.error = "createIndexes 的 indexes 需要 JSON 数组";
+    else if (out.name == "collMod" && out.options.contains("index") && !out.options.value("index").isObject())
+        out.error = "collMod 的 index 需要 JSON 对象";
     return out;
 }
 bool isSystemMongoDatabase(const QString& name) {
     const auto lower = name.toCaseFolded();
     return lower == "admin" || lower == "config" || lower == "local";
 }
+bool isMongoAccountCommand(const QString& command) {
+    static const QStringList commands{"usersInfo","rolesInfo","createUser","updateUser","dropUser","createRole","dropRole",
+        "grantRolesToUser","revokeRolesFromUser","grantRolesToRole","revokeRolesFromRole",
+        "grantPrivilegesToRole","revokePrivilegesFromRole"};
+    return commands.contains(command);
+}
+
+bool supportsDocumentDbCommand(const QString& command) {
+    static const QStringList commands{"ping","buildInfo","dbStats","collStats","find","aggregate","count","distinct","explain",
+        "listDatabases","listCollections","listIndexes","create","drop","dropDatabase","createIndexes","dropIndexes",
+        "collMod","insert","update","delete","renameCollection"};
+    return commands.contains(command) || isMongoAccountCommand(command);
+}
+
 QString mongoDatabaseLookupCommand(const QString& name) {
     return QString("{\"listDatabases\":1,\"nameOnly\":true,\"filter\":{\"name\":%1}}").arg(jsonValue(name));
 }
 QStringList mongoCommandNames() {
-    return {"aggregate", "count", "create", "createIndexes", "dbStats", "delete", "distinct", "drop",
+    return {"aggregate", "collMod", "count", "create", "createIndexes", "dbStats", "delete", "distinct", "drop",
             "dropDatabase", "dropIndexes", "explain", "find", "insert", "listCollections", "listDatabases",
             "listIndexes", "ping", "update"};
 }
@@ -74,11 +91,29 @@ QStringList mongoCommandOptions(const QString& command) {
     if (command == "update") return {"updates", "ordered", "writeConcern"};
     if (command == "delete") return {"deletes", "ordered", "writeConcern"};
     if (command == "createIndexes") return {"indexes", "commitQuorum", "writeConcern"};
-    if (command == "dropIndexes") return {"index", "writeConcern"};
+    if (command == "dropIndexes" || command == "collMod") return {"index", "writeConcern"};
     if (command == "listCollections") return {"filter", "nameOnly", "authorizedCollections", "cursor"};
     if (command == "explain") return {"verbosity", "comment"};
     return {};
 }
+CatalogNode mongoIndexNode(const CatalogNode& collection, const QJsonObject& definition) {
+    CatalogNode index;
+    index.kind="index";
+    index.expandable=false;
+    index.name=definition.value("name").toString();
+    index.database=collection.database;
+    index.object=collection.object;
+    const auto key=definition.value("key").toObject();
+    const bool primary=index.name=="_id_" || (key.size()==1 && key.value("_id").toInt()==1) ||
+                       definition.value("clustered").toBool();
+    index.detail=primary ? QString("主键") : definition.value("unique").toBool() ? QString("唯一") : QString{};
+    index.tableProperties["mongoPrimaryIndex"]=primary;
+    index.tableProperties["mongoIndexHidden"]=definition.value("hidden").toBool();
+    if (definition.contains("expireAfterSeconds"))
+        index.tableProperties["mongoIndexTtl"]=definition.value("expireAfterSeconds").toVariant();
+    return index;
+}
+
 QString mongoCatalogCommand(const QString& command, const QString& collection) {
     // MongoDB takes the first field as the command name. Encode the value separately.
     const auto quoted = jsonValue(collection);
@@ -89,12 +124,17 @@ QString mongoCatalogCommand(const QString& command, const QString& collection) {
     if (command == "collectionInfo") return QString("{\"listCollections\":1,\"filter\":{\"name\":%1}}").arg(quoted);
     return "{\"ping\":1}";
 }
-QString mongoCommandDraft(const QString& command, const QString& collection, const QString& index) {
+QString mongoCommandDraft(const QString& command, const QString& collection, const QString& index, const QJsonObject& indexOptions) {
     const auto target = jsonValue(collection);
     if (command == "create") return QString("{\"create\": %1}").arg(target);
     if (command == "insert") return QString("{\n  \"insert\": %1,\n  \"documents\": [{}]\n}").arg(target);
     if (command == "createIndexes")
         return QString("{\n  \"createIndexes\": %1,\n  \"indexes\": [{\"key\": {\"field\": 1}, \"name\": \"field_1\"}]\n}").arg(target);
+    if (command == "collMod") {
+        auto options=indexOptions;
+        options["name"]=index;
+        return QString("{\n  \"collMod\": %1,\n  \"index\": %2\n}").arg(target,jsonValue(options));
+    }
     if (command == "dropIndexes")
         return QString("{\"dropIndexes\": %1, \"index\": %2}").arg(target, jsonValue(index));
     if (command == "drop") return QString("{\"drop\": %1}").arg(target);

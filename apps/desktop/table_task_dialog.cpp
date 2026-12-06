@@ -1,3 +1,4 @@
+#include <QButtonGroup>
 #include "export_paths.hpp"
 #include "table_task_dialog.hpp"
 #include "task_center.hpp"
@@ -229,7 +230,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
       configurationStorePath_(std::move(configurationStorePath)) {
     if (task.action == A::GenerateData) profile_.advanced.initialSql.clear();
     if (navidog::tableActionRunsInBackground(task.action)) tasks_ = navidog::ui::backgroundTasksFor(parent);
-    setObjectName("tableTaskDialog");setWindowTitle(navidog::tableActionName(task.action));resize(680,580);auto* layout=new QVBoxLayout(this);layout->setContentsMargins(20,20,20,16);layout->setSpacing(12);
+    setObjectName("tableTaskDialog");setWindowTitle(p.driver==navidog::DatabaseKind::ScyllaDb && task.action==A::Check ? "检查表目录" : navidog::tableActionName(task.action));resize(680,580);auto* layout=new QVBoxLayout(this);layout->setContentsMargins(20,20,20,16);layout->setSpacing(12);
     auto* context=new QLabel(p.name+" / "+task.node.database+(task.node.schema.isEmpty()?QString{}:" / "+task.node.schema));context->setWordWrap(true);context->setTextFormat(Qt::PlainText);context->setObjectName("muted");layout->addWidget(context);
     fields_=new QWidget;auto* form=new QFormLayout(fields_);form->setContentsMargins(0,0,0,0);form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);layout->addWidget(fields_);
     table_=new navidog::ui::Select;table_->setObjectName("taskTable");table_->setEditable(true);table_->addItem(task.node.object);table_->setEnabled(task.node.kind!="table");form->addRow("表：",table_);
@@ -253,7 +254,44 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     }else file_->hide();
     dimension_=new navidog::ui::Select(fields_);dimension_->setObjectName("taskDimension");dimension_->setEditable(true);if(task.action==A::BuildBI)form->addRow("分组字段：",dimension_);else dimension_->hide();
     grantee_=new navidog::ui::TextInput(fields_);grantee_->setObjectName("taskGrantee");granteeHost_=new navidog::ui::TextInput("%",fields_);granteeHost_->setObjectName("taskGranteeHost");revoke_=new navidog::ui::CheckBox("撤销所选权限",fields_);
-    if(task.action==A::GrantPrivileges){form->addRow("用户 / 角色：",grantee_);if(navidog::isMySqlFamily(p.driver))form->addRow("账号主机：",granteeHost_);else granteeHost_->hide();auto* choices=new QWidget;auto* line=new QHBoxLayout(choices);line->setContentsMargins(0,0,0,0);for(const auto& priv:{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"}){if(p.driver==navidog::DatabaseKind::PolarDbX && QString::fromLatin1(priv)=="REFERENCES")continue;auto* check=new navidog::ui::CheckBox(priv);privileges_<<check;line->addWidget(check);connect(check,&QCheckBox::toggled,this,&TableTaskDialog::updatePreview);}form->addRow("权限：",choices);form->addRow({},revoke_);}else {grantee_->hide();granteeHost_->hide();revoke_->hide();}
+    if (task.action==A::GrantPrivileges) {
+        const bool impala=p.driver==navidog::DatabaseKind::Impala;
+        const bool manticore=p.driver==navidog::DatabaseKind::ManticoreSearch;
+        const bool bigquery=p.driver==navidog::DatabaseKind::BigQuery;
+        const bool spanner=p.driver==navidog::DatabaseKind::Spanner;
+        const bool cql=navidog::isCqlFamily(p.driver);
+        const bool hive=p.driver==navidog::DatabaseKind::Hive || usesTranswarpWarehouse(p.driver);
+        if (bigquery) grantee_->setPlaceholderText("user:name@example.com");
+        form->addRow(bigquery ? "IAM 主体：" : spanner ? "数据库角色：" : hive || impala || manticore ? "用户：" : "用户 / 角色：",grantee_);
+        if (navidog::isMySqlFamily(p.driver)) form->addRow("账号主机：",granteeHost_);
+        else granteeHost_->hide();
+        auto* choices=new QWidget;
+        auto* line=new QHBoxLayout(choices);
+        line->setContentsMargins(0,0,0,0);
+        auto* group=impala || cql || manticore ? new QButtonGroup(choices) : nullptr;
+        const bool clickhouse=p.driver==navidog::DatabaseKind::ClickHouse;
+        const auto available=p.driver==navidog::DatabaseKind::Databend ? QStringList{"SELECT","INSERT"} :
+            clickhouse ? QStringList{"SELECT","INSERT","ALTER UPDATE","ALTER DELETE","ALTER TABLE","DROP TABLE","TRUNCATE","OPTIMIZE"} :
+            bigquery ? QStringList{"roles/bigquery.dataViewer","roles/bigquery.dataEditor","roles/bigquery.dataOwner"} :
+            manticore ? QStringList{"read","write","schema"} :
+            impala ? QStringList{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"} :
+            cql ? QStringList{"SELECT","MODIFY","ALTER","DROP","AUTHORIZE"} :
+            QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
+        for (const auto& privilege:available) {
+            if ((p.driver==navidog::DatabaseKind::PolarDbX || hive || spanner) && privilege=="REFERENCES") continue;
+            auto* check=new navidog::ui::CheckBox(privilege);
+            privileges_<<check;
+            if (group) group->addButton(check);
+            line->addWidget(check);
+            connect(check,&QCheckBox::toggled,this,&TableTaskDialog::updatePreview);
+        }
+        form->addRow("权限：",choices);
+        form->addRow({},revoke_);
+    } else {
+        grantee_->hide();
+        granteeHost_->hide();
+        revoke_->hide();
+    }
     rowLimit_=new navidog::ui::NumberInput(fields_);rowLimit_->setObjectName("taskRowLimit");rowLimit_->setRange(1,1000000);rowLimit_->setValue(task.maxRows);if(task.action==A::ImportCsv)form->addRow("最大导入行数：",rowLimit_);else rowLimit_->hide();
     if (task.action == A::GenerateData) {
         resize(940, 690);
@@ -302,6 +340,14 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     if ((task.action == A::CopyData || task.action == A::CopyStructure) && p.driver == navidog::DatabaseKind::SQLServer)
         note = "在同一 Schema 复制表定义、索引和约束。选择复制数据时保留标识值。触发器和权限可单独管理。";
     if(task.action==A::ImportCsv)note="UTF-8 CSV，首行为目标字段名，按名称匹配并追加导入；移除生成字段等不可写列。未加引号的 \\N 表示 NULL，二进制字段使用 base64: 编码。重复键或格式错误时回滚整批；MySQL 要求 InnoDB。";
+    if (navidog::isCqlFamily(p.driver)) {
+        if (task.action==A::ImportCsv)
+            note="UTF-8 CSV 首行使用字段名，需包含完整主键。支持标量和 base64: 二进制值。每个分区批次检查主键冲突，发生冲突时保留此前已确认的批次。";
+        if (task.action==A::CopyData || task.action==A::CopyStructure)
+            note="在同一键空间使用原始建表定义创建新表。数据按页读取，目标写入逐行确认。索引、物化视图和授权可单独管理。";
+        if (task.action==A::Truncate)
+            note="清除表的数据并保留结构。此操作立即提交。";
+    }
     if(task.action==A::ExportCsv)note="导出整张表，UTF-8 CSV；NULL 为未加引号的 \\N，二进制为 base64: 编码。超过单元格或页内存上限时停止，保留原输出文件。";
     if (task.action==A::ExportCsv && navidog::isCqlFamily(p.driver))
         note += " Cassandra 和 ScyllaDB 逐页读取整表，并发写入期间文件可能包含不同时间读取的数据。";
@@ -315,6 +361,10 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     if(task.action==A::GrantPrivileges)note="显示账号可见的显式表权限；角色或数据库级继承权限可能不在列表中。仅对已存在的用户 / 角色授予或撤销所选权限。";
     if (task.action == A::GenerateData)
         note = "双击单元格配置规则。外键从已有父键采样，复合外键使用同一组值。可先预览样本和容量，写入时由数据库校验完整约束。";
+    if (p.driver==navidog::DatabaseKind::Phoenix && task.action==A::ImportCsv)
+        note="UTF-8 CSV，首行为字段名，必须包含完整行键。逐行执行 UPSERT，已有行键会更新；失败前已提交的行会保留。支持常用标量类型，最多 10000 行。";
+    if (p.driver==navidog::DatabaseKind::BigQuery && (task.action==A::GenerateData || task.action==A::ImportCsv))
+        note+=" BigQuery 单次写入上限为 1000 行和 10000 个显式值。主键和外键由服务器作为元数据记录。";
     if(task.action==A::BuildBI)note="按选定字段统计记录数，显示最多 20 个分组；此版提供本地分布图与数据表。";
     if(!note.isEmpty()){auto* label=new QLabel(note);label->setWordWrap(true);label->setTextFormat(Qt::PlainText);layout->addWidget(label);}
     if (task.action == A::GenerateData) {

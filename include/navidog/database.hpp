@@ -14,7 +14,9 @@ struct OracleInput {
 };
 enum class JdbcMetadata : quint8 {
     Schemas, Tables, Columns, PrimaryKeys, Functions, Procedures,
-    CurrentSchema = 6, ExportedKeys = 7, CurrentCatalog = 8, FunctionColumns = 9, ProcedureColumns = 10, SpannerDatabaseDdl = 11
+    CurrentSchema = 6, ExportedKeys = 7, CurrentCatalog = 8, FunctionColumns = 9, ProcedureColumns = 10,
+    SpannerDatabaseDdl = 11, ImportedKeys = 12, Indexes = 13,
+    AccessTables = 14, AccessQueries = 15, AccessProperties = 16
 };
 enum class IrisSourceAction : quint8 { ReadMethod, SaveMethod, CompileMethod, ReadTrigger, SaveTrigger, CompileTrigger, ReadQuery, SaveQuery, CompileQuery };
 struct IrisSourceRequest {
@@ -92,6 +94,9 @@ public:
     virtual NamespaceResult dropDb2Schema(const QString&, const Cancellation&);
     virtual QString readDb2SchemaDdl(const QString&, const Cancellation&) {
         throw std::runtime_error("此驱动未提供 Db2 结构导出");
+    }
+    virtual QString readDb2TableDdl(const QString&, const QString&, const Cancellation&) {
+        throw std::runtime_error("此驱动未提供 Db2 表结构导出");
     }
     virtual QueryResult irisSource(const IrisSourceRequest&,const Cancellation&) {
         throw std::runtime_error("此驱动未提供 IRIS 源码访问");

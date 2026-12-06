@@ -1,10 +1,12 @@
 #include "redis_workspace_tools.hpp"
 #include "components.hpp"
 #include "editor_completion.hpp"
+#include "export_paths.hpp"
 #include "navidog/redis_commands.hpp"
 #include "message_dialog.hpp"
 #include "query_session_controller.hpp"
 #include "result_model.hpp"
+#include "result_grid.hpp"
 
 #include <QDialogButtonBox>
 #include <QFontDatabase>
@@ -262,7 +264,7 @@ bool RedisWorkspaceTools::submitResolved(Lane lane, navidog::ConnectionProfile p
     options.confirmedRedisFlush = confirmedFlush;
     options.redisOperation = std::move(request);
     navidog::QueryLimits limits;
-    limits.maxRows = lane == SlowLog ? 500 : 128;
+    limits.maxRows = lane==Console ? consoleLimit_->value() : lane==SlowLog ? 500 : 128;
     limits.maxBytes = 2 * 1024 * 1024;
     limits.maxCellBytes = 8192;
     if (!service_->run(profile, command, limits, options)) return false;
@@ -278,6 +280,18 @@ void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profil
     auto *actions = new QHBoxLayout;
     navidog::ui::compactToolbarRow(actions, 0, 0, 0);
     if (readOnly_) actions->addWidget(plainLabel("只读"));
+    consoleReplay_=new Button("重新运行", "redisConsoleReplay", Icon::Refresh);
+    consoleReplay_->setEnabled(false);
+    consoleReplay_->setToolTip("重新运行最近一次可重复的读取命令");
+    actions->addWidget(consoleReplay_);
+    connect(consoleReplay_,&Button::clicked,this,[this] { executeCommands(replayCommand_); });
+    consoleLimit_=new navidog::ui::NumberInput;
+    consoleLimit_->setObjectName("redisConsoleRowLimit");
+    consoleLimit_->setAccessibleName("每条命令的返回行数上限");
+    consoleLimit_->setRange(1,5000);
+    consoleLimit_->setValue(128);
+    actions->addWidget(plainLabel("行数上限"));
+    actions->addWidget(consoleLimit_);
     actions->addStretch();
     if (openExternal) {
         auto *external = new Button("独立标签", "redisExternalConsole", Icon::NewQuery);
@@ -315,8 +329,65 @@ void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profil
     console_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     console_->setMaximumBlockCount(1000);
     console_->setStyleSheet("#redisInlineConsole { background: #152534; color: #deedf6; border: 1px solid #40576a; padding: 6px; }");
-    layout->addWidget(console_, 1);
-    connect(clear, &Button::clicked, console_, &QPlainTextEdit::clear);
+    outputTabs_=new QTabWidget;
+    outputTabs_->setObjectName("redisConsoleOutputTabs");
+    outputTabs_->addTab(console_,"输出");
+    auto* resultPage=new QWidget;
+    auto* resultLayout=new QVBoxLayout(resultPage);
+    resultLayout->setContentsMargins(4,4,4,4);
+    auto* resultToolbar=new QHBoxLayout;
+    consoleResults_=new navidog::ui::Select;
+    consoleResults_->setObjectName("redisConsoleResultPicker");
+    consoleResults_->setAccessibleName("Redis 结果集");
+    resultToolbar->addWidget(consoleResults_);
+    consoleResultStatus_=plainLabel();
+    resultToolbar->addWidget(consoleResultStatus_,1);
+    resultLayout->addLayout(resultToolbar);
+    auto* resultGrid=new navidog::ui::ObjectGrid;
+    resultGrid->setObjectName("redisConsoleResultGrid");
+    consoleResultModel_=new ResultModel(resultGrid);
+    resultGrid->setModel(consoleResultModel_);
+    navidog::ui::configureResultGrid(resultGrid);
+    resultGrid->setColumnWidth(1,360);
+    resultLayout->addWidget(resultGrid,1);
+    auto* columns=new Button("字段筛选","redisResultColumns",Icon::Filter);
+    connect(columns,&Button::clicked,this,[resultGrid] { navidog::ui::editResultColumns(*resultGrid); });
+    resultToolbar->addWidget(columns);
+    auto* jump=new Button("跳转列","redisResultJumpColumn",Icon::Search);
+    connect(jump,&Button::clicked,this,[resultGrid] { navidog::ui::jumpToResultColumn(*resultGrid); });
+    resultToolbar->addWidget(jump);
+    auto* exportResult=new Button("导出","redisResultExport",Icon::Export);
+    connect(exportResult,&Button::clicked,this,[this, context=navidog::ui::exportContext(profile,database_), driver=profile.driver] {
+        const auto index=consoleResults_->currentIndex();
+        if (index<0 || index>=resultPages_.size()) return;
+        try {
+            const auto path=navidog::ui::exportCachedResult(this,resultPages_[index],context,"Redis 命令结果",driver,{});
+            if (!path.isEmpty()) consoleResultStatus_->setText("已提交导出任务");
+        } catch (const std::exception& error) {
+            consoleResultStatus_->setText(QString::fromUtf8(error.what()));
+        }
+    });
+    resultToolbar->addWidget(exportResult);
+    outputTabs_->addTab(resultPage,"表格");
+    outputTabs_->setTabEnabled(1,false);
+    layout->addWidget(outputTabs_,1);
+    connect(consoleResults_, &QComboBox::currentIndexChanged,this,[this](int index) {
+        if (index<0 || index>=resultPages_.size()) {
+            consoleResultModel_->setResult({});
+            consoleResultStatus_->clear();
+            return;
+        }
+        const auto& result=resultPages_[index];
+        consoleResultModel_->setResult(result);
+        consoleResultStatus_->setText(QString("%1 行%2").arg(result.rows.size()).arg(
+            result.truncated || result.cellTruncated ? " · 已达到输出上限" : ""));
+    });
+    connect(clear,&Button::clicked,this,[this] {
+        console_->clear();
+        resultPages_.clear();
+        consoleResults_->clear();
+        outputTabs_->setTabEnabled(1,false);
+    });
 
     auto *entry = new QHBoxLayout;
     auto *prompt = plainLabel(QString("db%1>").arg(database_));
@@ -363,12 +434,16 @@ void RedisWorkspaceTools::executeCommands(const QString &command) {
     const auto lines = command.split('\n');
     bool flushDatabase = false;
     bool flushInstance = false;
+    bool canReplay=true;
     for (const auto &line : lines) {
         const auto parsed = navidog::parseRedisCommand(line);
         if (!parsed.error.isEmpty()) {
             appendConsole(parsed.error, QColor("#ffc0a9"));
             return;
         }
+        if (!parsed.arguments.isEmpty())
+            canReplay &= navidog::isRedisReadCommand(parsed.arguments) &&
+                navidog::classifyRedisConsoleCommand(parsed)==Command::Ordinary;
         switch (navidog::classifyRedisConsoleCommand(parsed)) {
         case Command::FlushDatabase: flushDatabase = true; break;
         case Command::FlushInstance: flushInstance = true; break;
@@ -404,6 +479,8 @@ void RedisWorkspaceTools::executeCommands(const QString &command) {
         appendConsole("连接暂不可用，请稍后重试", QColor("#ffc0a9"));
         return;
     }
+    replayCommand_=canReplay ? command : QString{};
+    consoleReplay_->setEnabled(false);
     QStringList transcript;
     for (const auto &line : lines) {
         if (line.trimmed().isEmpty()) continue;
@@ -592,16 +669,27 @@ void RedisWorkspaceTools::completed(const navidog::QueryOutcome &outcome) {
         input_->setReadOnly(false);
         consoleRun_->setEnabled(true);
         consoleStop_->setEnabled(false);
+        consoleReplay_->setEnabled(!replayCommand_.isEmpty());
+        resultPages_.clear();
+        consoleResults_->clear();
+        bool limited=false;
         for (const auto &part : outcome.results) {
             if (!part.error.isEmpty()) continue;
+            limited|=part.truncated || part.cellTruncated;
+            if (!part.columns.isEmpty()) resultPages_<<part;
             for (const auto &row : part.rows) {
                 const auto value = row.value(1);
-                appendConsole(value.isNull() ? QStringLiteral("(nil)") : value.toString());
+                appendConsole(value.isNull() ? QStringLiteral("(nil)") : value.toString(),
+                    row.value(2).toString()=="error" ? QColor("#ff9b91") : QColor{});
             }
         }
+        for (qsizetype index=0;index<resultPages_.size();++index)
+            consoleResults_->addItem(QString("结果 %1").arg(index+1));
+        consoleResults_->setVisible(resultPages_.size()>1);
+        outputTabs_->setTabEnabled(1,!resultPages_.isEmpty());
         if (result.cancelled || !result.error.isEmpty())
-            appendConsole(result.cancelled ? QStringLiteral("已停止") : result.error, QColor("#ffc0a9"));
-        else if (result.truncated)
+            appendConsole(result.cancelled ? QStringLiteral("已停止") : result.error, QColor("#ff9b91"));
+        else if (limited || result.truncated || result.cellTruncated)
             appendConsole("已达到输出上限");
         if (currentIndex() == (standalone_ ? 0 : 1)) input_->setFocus();
         return;

@@ -130,6 +130,18 @@ sql::compiler::ServerVersionOptions compilerServerVersions(const ConnectionProfi
     return versions;
 }
 
+QUrl mogDbJdbcAddress(const ConnectionProfile &profile) {
+    const auto raw=profile.jdbcConnectionUrl.trimmed();
+    const auto url=QUrl::fromEncoded(raw.mid(5).toUtf8(),QUrl::StrictMode);
+    if (profile.driver!=K::MogDb || !raw.startsWith("jdbc:") || !url.isValid() ||
+        !QStringList{"opengauss","postgresql","mogdb"}.contains(url.scheme()) ||
+        url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasFragment() ||
+        url.path().size()<2 || url.path().count('/')!=1 ||
+        url.port(5432)<1 || url.port(5432)>65535)
+        throw std::runtime_error("此操作需要包含单个主机与数据库名的 MogDB JDBC URL。");
+    return url;
+}
+
 void validateManualJdbc(const ConnectionProfile &profile) {
     const auto url = profile.jdbcConnectionUrl.trimmed();
     const auto decoded = QUrl::fromPercentEncoding(url.toUtf8());

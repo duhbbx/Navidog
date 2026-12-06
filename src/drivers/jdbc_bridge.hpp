@@ -6,7 +6,7 @@
 
 namespace navidog {
 
-enum class JdbcTransportVerification : quint8 { None, DamengTls, AccessReadOnly, Neo4jReadOnly, SpannerGoogleSql, SpannerPostgres };
+enum class JdbcTransportVerification : quint8 { None, DamengTls, AccessReadOnly, Neo4jReadOnly, SpannerGoogleSql, SpannerPostgres, AccessWritable };
 
 struct JdbcConnectionSpec {
     QString driverJar;

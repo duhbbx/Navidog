@@ -1,6 +1,8 @@
 #include "navidog/pgwire_export.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/result_export.hpp"
+#include "navidog/manual_jdbc_profiles.hpp"
+#include "jdbc_catalog.hpp"
 #include "navidog/timescale_design.hpp"
 
 #include <QFileInfo>
@@ -10,6 +12,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryFile>
+#include <QUrlQuery>
 
 namespace navidog {
 namespace {
@@ -42,6 +45,7 @@ struct DumpProgram {
     QString executable;
     QStringList arguments;
     QProcessEnvironment environment;
+    std::shared_ptr<QTemporaryFile> passwordFile;
 };
 
 DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContext& task) {
@@ -51,19 +55,51 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     const bool yugabyte=p.driver==DatabaseKind::YugabyteDb;
     const bool polar=p.driver==DatabaseKind::PolarDbPostgres;
     const bool ivory=p.driver==DatabaseKind::IvorySql;
-    const bool openGauss=p.driver==DatabaseKind::OpenGauss;
-    const auto tool=yugabyte ? QString("ysql_dump") : openGauss ? QString("gs_dump") : QString("pg_dump");
+    const bool gbase=p.driver==DatabaseKind::GBase8c;
+    const bool gsDump=usesGaussJdbc(p.driver) || gbase;
+    const bool mogDb=p.driver==DatabaseKind::MogDb;
+    const bool kingbase=p.driver==DatabaseKind::Kingbase;
+    const bool uxdb=p.driver==DatabaseKind::UxDb;
+    const bool highgo=p.driver==DatabaseKind::HighGo;
+    const bool vastbase=p.driver==DatabaseKind::Vastbase;
+    const bool coordinator=usesPostgresCoordinator(p.driver);
+    const auto tool=yugabyte ? QString("ysql_dump") : gsDump ? QString("gs_dump") :
+        kingbase ? QString("sys_dump") : uxdb ? QString("ux_dump") : vastbase ? QString("vb_dump") : QString("pg_dump");
     const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
     if (rawVersion<=0) fail("无法识别底层 PostgreSQL 版本。");
     auto executable=QStandardPaths::findExecutable(tool);
-    if (openGauss) {
-        const auto configured=qEnvironmentVariable("NAVIDOG_OPENGAUSS_GS_DUMP");
+    if (gsDump) {
+        const auto variable=mogDb ? "NAVIDOG_MOGDB_GS_DUMP" :
+            gbase ? "NAVIDOG_GBASE8C_GS_DUMP" :
+            p.driver==DatabaseKind::GaussDb ? "NAVIDOG_GAUSSDB_GS_DUMP" : "NAVIDOG_OPENGAUSS_GS_DUMP";
+        const auto configured=qEnvironmentVariable(variable);
+        if ((hasGaussDatabaseNode(p.driver) || gbase) && configured.isEmpty())
+            fail("请为 "+databaseKindName(p.driver)+" 配置官方 gs_dump 的绝对路径 "+QString::fromLatin1(variable)+"。");
         if (!configured.isEmpty()) {
             if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
                 !QFileInfo(configured).isExecutable())
-                fail("NAVIDOG_OPENGAUSS_GS_DUMP 必须指向可执行的 gs_dump 绝对路径。");
+                fail(QString::fromLatin1(variable)+" 必须指向可执行的 gs_dump 绝对路径。");
             executable=configured;
         }
+    }
+    if (kingbase || uxdb) {
+        const auto variable=kingbase ? "NAVIDOG_KINGBASE_SYS_DUMP" : "NAVIDOG_UXDB_UX_DUMP";
+        const auto configured=qEnvironmentVariable(variable);
+        if (!configured.isEmpty()) {
+            if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() || !QFileInfo(configured).isExecutable())
+                fail(QString::fromLatin1(variable)+" 必须是厂商 "+tool+" 的可执行绝对路径。");
+            executable=configured;
+        }
+    }
+    if (highgo || vastbase || coordinator) {
+        const auto variable=highgo ? "NAVIDOG_HIGHGO_PG_DUMP" :
+            vastbase ? "NAVIDOG_VASTBASE_VB_DUMP" :
+            p.driver==DatabaseKind::Cloudberry ? "NAVIDOG_CLOUDBERRY_PG_DUMP" : "NAVIDOG_OPENTENBASE_PG_DUMP";
+        const auto configured=qEnvironmentVariable(variable);
+        if (configured.isEmpty() || !QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
+            !QFileInfo(configured).isExecutable())
+            fail(QString::fromLatin1(variable)+" 必须指向匹配版本的厂商 "+tool+" 的可执行绝对路径。");
+        executable=configured;
     }
     if (ivory) {
         const auto configured=qEnvironmentVariable("NAVIDOG_IVORYSQL_PG_DUMP");
@@ -86,7 +122,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     }
 #ifdef Q_OS_MACOS
     const auto installed=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(rawVersion/10000);
-    if (!yugabyte && !polar && !ivory && !openGauss && QFileInfo(installed).isExecutable()) executable=installed;
+    if (!yugabyte && !polar && !ivory && !gsDump && !kingbase && !uxdb && !highgo && !vastbase && !coordinator && QFileInfo(installed).isExecutable()) executable=installed;
 #endif
     if (executable.isEmpty()) fail("请在 PATH 中提供与服务器版本兼容的 "+tool+"。");
     auto environment=QProcessEnvironment::systemEnvironment();
@@ -108,7 +144,65 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         if (value.isEmpty()) environment.remove(key);
         else environment.insert(key,value);
     }
-    return {executable,{"--format=plain","--no-password","--no-owner","--no-privileges","--encoding=UTF8"},environment};
+    if (mogDb) {
+        const auto url=mogDbJdbcAddress(p);
+        if (QUrl::fromPercentEncoding(url.path(QUrl::FullyEncoded).mid(1).toUtf8())!=p.database)
+            fail("MogDB JDBC URL 与待转储数据库不一致。");
+        const auto options=QUrlQuery(url);
+        if (options.hasQueryItem("options") || options.hasQueryItem("sslfactory") ||
+            options.hasQueryItem("sslhostnameverifier") || options.hasQueryItem("socketFactory"))
+            fail("原生转储无法复用此 JDBC URL 的连接初始化或自定义网络设置。");
+        const auto ssl=options.queryItemValue("ssl",QUrl::FullyDecoded);
+        const auto sslMode=options.queryItemValue("sslmode",QUrl::FullyDecoded);
+        static const QStringList modes{"disable","allow","prefer","require","verify-ca","verify-full"};
+        if (!sslMode.isEmpty() && !modes.contains(sslMode))
+            fail("MogDB JDBC URL 的 SSL 模式无法用于原生转储。");
+        environment.insert("PGHOST",url.host());
+        environment.insert("PGPORT",QString::number(url.port(5432)));
+        environment.insert("PGSSLMODE",sslMode.isEmpty() ? (ssl=="true" ? "verify-full" : "prefer") : sslMode);
+        for (const auto& [option,key] : QVector<QPair<QString,QString>>{
+                {"sslrootcert","PGSSLROOTCERT"},{"sslcert","PGSSLCERT"},{"sslkey","PGSSLKEY"}}) {
+            const auto value=options.queryItemValue(option,QUrl::FullyDecoded);
+            if (!value.isEmpty()) environment.insert(key,value);
+        }
+    }
+    std::shared_ptr<QTemporaryFile> passwordFile;
+    if (kingbase || uxdb) {
+        const QString prefix=kingbase ? "KINGBASE_" : "UX";
+        for (auto name:{"SERVICE","SERVICEFILE","OPTIONS","HOSTADDR","PASSWORD",
+                        "SSLCERT","SSLKEY","SSLROOTCERT","SSLCRL"})
+            environment.remove(prefix+name);
+        environment.remove("KCIREQUIRESSL");
+        environment.remove("PGPASSWORD");
+        environment.insert(prefix+"HOST",p.host);
+        environment.insert(prefix+"PORT",QString::number(p.port));
+        environment.insert(prefix+"USER",p.user);
+        environment.insert(prefix+"DATABASE",p.database);
+        environment.insert(prefix+"SSLMODE",environment.value("PGSSLMODE"));
+        if (uxdb) environment.insert("UXCONNECT_TIMEOUT",QString::number(p.advanced.connectTimeout));
+        for (const auto& [key,value] : QVector<QPair<QString,QString>>{{"SSLROOTCERT",p.ssl.caFile},
+             {"SSLCERT",p.ssl.certificateFile},{"SSLKEY",p.ssl.keyFile}})
+            if (!value.isEmpty()) environment.insert(prefix+key,value);
+        passwordFile=std::make_shared<QTemporaryFile>();
+        if (!passwordFile->open() || !passwordFile->setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner))
+            fail("无法创建临时口令文件。");
+        if (!p.password.isEmpty()) {
+            QStringList fields{p.host,QString::number(p.port),p.database,p.user,p.password};
+            for (auto& field:fields) {
+                if (field.contains('\n') || field.contains('\r') || field.contains(QChar(0)))
+                    fail("连接名称或口令不能包含换行或空字符。");
+                field.replace("\\","\\\\").replace(":","\\:");
+            }
+            const auto credential=(fields.join(':')+'\n').toUtf8();
+            if (passwordFile->write(credential)!=credential.size() || !passwordFile->flush())
+                fail("临时口令文件写入失败。");
+        }
+        passwordFile->close();
+        environment.insert(prefix+"PASSFILE",passwordFile->fileName());
+        environment.insert("PGPASSFILE",passwordFile->fileName());
+    }
+    const auto aclOption = p.driver==DatabaseKind::GaussDb ? "--no-acl" : "--no-privileges";
+    return {executable,{"--format=plain","--no-password","--no-owner",aclOption,"--encoding=UTF8"},environment,passwordFile};
 }
 
 using Write=std::function<void(const QByteArray&)>;
@@ -294,15 +388,16 @@ void scopedDump(Database& db,const DumpProgram& program,const CatalogNode& scope
 QStringList pgwireDumpArguments(DatabaseKind driver,const CatalogNode& scope,bool withData) {
     if (isSystemCatalogNode(driver,scope)) fail("请选择用户对象。");
     QStringList options;
-    if ((scope.kind=="schema" || scope.kind=="table") && driver!=DatabaseKind::OpenGauss)
+    if (driver==DatabaseKind::Cloudberry) options << "--gp-syntax";
+    if ((scope.kind=="schema" || scope.kind=="table") && !usesGaussCatalog(driver))
         options << "--strict-names";
     if (scope.kind=="schema" && !scope.schema.isEmpty())
         options << "--schema" << quoteIdentifier(scope.schema,DatabaseKind::PostgreSQL);
     else if (scope.kind=="table" && !scope.schema.isEmpty() && !scope.object.isEmpty())
         options << "--table" << name(scope);
-    else if (scope.kind=="database")
-        options << "--create";
-    else fail("请选择数据库、Schema 或表。");
+    else if (scope.kind=="database") {
+        if (driver!=DatabaseKind::GaussDb && driver!=DatabaseKind::Doltgres) options << "--create";
+    } else fail("请选择数据库、Schema 或表。");
     if (!withData) options << "--schema-only";
     return options;
 }
@@ -312,21 +407,30 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
     try {
         const bool ysql=profile.driver==DatabaseKind::YugabyteDb;
         const bool ivory=profile.driver==DatabaseKind::IvorySql;
-        const bool openGauss=profile.driver==DatabaseKind::OpenGauss;
-        if ((!ysql && !ivory && !openGauss && profile.driver!=DatabaseKind::PolarDbPostgres) ||
+        const bool gsDump=usesGaussJdbc(profile.driver) || profile.driver==DatabaseKind::GBase8c;
+        const bool renamedCatalog=usesRenamedPostgresCatalog(profile.driver);
+        const bool vastbase=profile.driver==DatabaseKind::Vastbase;
+        const bool doltgres=profile.driver==DatabaseKind::Doltgres;
+        const bool coordinator=usesPostgresCoordinator(profile.driver);
+        if ((!ysql && !ivory && !gsDump && !renamedCatalog && !vastbase && !doltgres && !coordinator && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::PolarDbPostgres) ||
             destination.isEmpty() || QFileInfo::exists(destination))
             fail("请选择用户对象及尚未存在的输出文件。");
         auto args=pgwireDumpArguments(profile.driver,scope,withData);
-        if (!ysql) args << "--column-inserts";
+        if (!ysql && profile.driver!=DatabaseKind::GaussDb) args << "--column-inserts";
         auto target=scopeDatabase(profile,scope);
+        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || usesGaussWireCatalog(target.driver) || coordinator || doltgres) target.advanced.initialSql.clear();
         auto db=connectDatabase(target);
-        if (openGauss) {
+        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || usesGaussWireCatalog(target.driver) || coordinator)
+            target.database=requirePostgresJdbcDatabase(*db,scope.database,task.cancel,target.driver);
+        if (usesGaussCatalog(profile.driver) && scope.kind!="database") {
+            const QString schemaFilter=usesPostgresJdbcBindings(profile.driver) ? "?" : "$1";
+            const QString tableFilter=usesPostgresJdbcBindings(profile.driver) ? "?" : "$2";
             const auto found=scope.kind=="schema" ?
-                read(*db,"SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname=?",task,{scope.schema},2) :
+                read(*db,"SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname="+schemaFilter,task,{scope.schema},2) :
                 read(*db,"SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
-                    "ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relname=? AND c.relkind='r'",
+                    "ON n.oid=c.relnamespace WHERE n.nspname="+schemaFilter+" AND c.relname="+tableFilter+" AND c.relkind='r'",
                     task,{scope.schema,scope.object},2);
-            if (found.rows.size()!=1) fail("转储对象已变化，请刷新 openGauss 目录。");
+            if (found.rows.size()!=1) fail("转储对象已变化，请刷新目录。");
         }
         const auto program=dumpProgram(*db,target,task);
         db.reset();
@@ -339,17 +443,28 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
             if (file.write(data)!=data.size()) fail(file.errorString());
             if (task.report) task.report({file.pos(),0,TaskUnit::Bytes,"正在读取原生 SQL 转储"});
         };
-        write(ysql
-            ? "-- Navidog YSQL logical export. Create referenced tablespaces before restoring.\n"
-              "-- Restore through the matching ysqlsh client with ON_ERROR_STOP enabled.\n\n"
-            : openGauss
-            ? "-- Navidog openGauss logical export. Restore with the matching gsql client.\n"
-              "-- Review cross-schema dependencies before restoring.\n\n"
-            : ivory
-            ? "-- Navidog IvorySQL logical export. Restore with the matching IvorySQL psql client.\n"
-              "-- Review cross-schema dependencies and enable ON_ERROR_STOP before restoring.\n\n"
-            : "-- Navidog PolarDB logical export. Review cross-schema dependencies before restoring.\n"
-              "-- Restore using a compatible psql client with ON_ERROR_STOP enabled.\n\n");
+        if (doltgres) {
+            write("-- Navidog DoltgreSQL logical export of the selected database revision. Create the target database before restoring with psql.\n\n");
+        } else if (renamedCatalog || profile.driver==DatabaseKind::HighGo || vastbase || coordinator) {
+            const auto client=profile.driver==DatabaseKind::Kingbase ? QString("ksql") :
+                profile.driver==DatabaseKind::UxDb ? QString("uxsql") : vastbase ? QString("vsql") : QString("psql");
+            write(("-- Navidog "+databaseKindName(profile.driver)+" logical export. Restore with the matching "+client+
+                " client.\n-- Review cross-schema dependencies before restoring.\n\n").toUtf8());
+        } else if (gsDump) {
+            const auto header = "-- Navidog " + databaseKindName(profile.driver) +
+                " logical export. Restore with the matching gsql client.\n"
+                "-- Review cross-schema dependencies before restoring.\n\n";
+            write(header.toUtf8());
+        } else {
+            write(ysql
+                ? "-- Navidog YSQL logical export. Create referenced tablespaces before restoring.\n"
+                  "-- Restore through the matching ysqlsh client with ON_ERROR_STOP enabled.\n\n"
+                : ivory
+                ? "-- Navidog IvorySQL logical export. Restore with the matching IvorySQL psql client.\n"
+                  "-- Review cross-schema dependencies and enable ON_ERROR_STOP before restoring.\n\n"
+                : "-- Navidog PolarDB logical export. Review cross-schema dependencies before restoring.\n"
+                  "-- Restore using a compatible psql client with ON_ERROR_STOP enabled.\n\n");
+        }
         run(program,args,task,write);
         if (!file.flush()) fail(file.errorString());
         file.close();

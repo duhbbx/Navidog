@@ -13,6 +13,40 @@ Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以�
 
 [0.57.43 TiDB 对象操作和表约束](docs/release-0.57.43.md)
 
+- [0.57.95 Easysearch 索引操作](docs/release-0.57.95.md)
+- [0.57.94 OpenSearch 索引操作](docs/release-0.57.94.md)
+- [0.57.93 Elasticsearch 索引操作](docs/release-0.57.93.md)
+- [0.57.92 Cloudflare D1 REST SQL 与对象目录](docs/release-0.57.92.md)
+- [0.57.91 Turso HTTP SQL 与对象目录](docs/release-0.57.91.md)
+- [0.57.90 rqlite HTTP SQL 与对象目录](docs/release-0.57.90.md)
+- [0.57.89 SQLite 结果集和视图操作](docs/release-0.57.89.md)
+- [0.57.88 ScyllaDB 对象操作](docs/release-0.57.88.md)
+- [0.57.87 Apache Cassandra 对象操作](docs/release-0.57.87.md)
+- [0.57.86 IBM Db2 对象操作](docs/release-0.57.86.md)
+- [0.57.85 Valkey 连接与逻辑库操作](docs/release-0.57.85.md)
+- [0.57.84 Redis 逻辑库与命令结果](docs/release-0.57.84.md)
+- [0.57.83 星环 ArgoDB 对象操作](docs/release-0.57.83.md)
+- [0.57.82 星环 Inceptor 对象操作](docs/release-0.57.82.md)
+- [0.57.81 Apache Kylin 对象操作](docs/release-0.57.81.md)
+- [0.57.80 Apache Kyuubi 对象操作](docs/release-0.57.80.md)
+- [0.57.79 Apache Impala 对象操作](docs/release-0.57.79.md)
+- [0.57.78 Apache Spark SQL 对象操作](docs/release-0.57.78.md)
+- [0.57.77 Apache Hive 对象操作](docs/release-0.57.77.md)
+- [0.57.76 Databricks SQL 对象操作](docs/release-0.57.76.md)
+- [0.57.75 Snowflake 对象操作](docs/release-0.57.75.md)
+- [0.57.74 Amazon DocumentDB 对象操作](docs/release-0.57.74.md)
+- [0.57.73 MongoDB 对象操作](docs/release-0.57.73.md)
+- [0.57.72 自定义 PostgreSQL 对象操作](docs/release-0.57.72.md)
+- [0.57.71 DoltgreSQL 对象操作](docs/release-0.57.71.md)
+- [0.57.70 南大通用 GBase 8c 对象操作](docs/release-0.57.70.md)
+- [0.57.69 Apache Cloudberry 对象操作](docs/release-0.57.69.md)
+- [0.57.68 OpenTenBase 对象操作](docs/release-0.57.68.md)
+- [0.57.67 海量 Vastbase 对象操作](docs/release-0.57.67.md)
+- [0.57.66 瀚高 HighGo 对象操作](docs/release-0.57.66.md)
+- [0.57.65 优炫 UXDB 对象操作](docs/release-0.57.65.md)
+- [0.57.64 金仓 KingbaseES 对象操作](docs/release-0.57.64.md)
+- [0.57.63 华为 GaussDB 对象操作](docs/release-0.57.63.md)
+- [0.57.62 MogDB 对象操作](docs/release-0.57.62.md)
 - [0.57.61 恢复工作区时跳过自动连接](docs/release-0.57.61.md)
 - [0.57.60 openGauss 对象操作](docs/release-0.57.60.md)
 - [0.57.59 IvorySQL 对象操作](docs/release-0.57.59.md)
@@ -113,7 +147,7 @@ Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以�
 
 Windows、macOS 和受支持的 Linux 桌面目标提供绿色版和安装版，可在 [GitHub Releases](https://github.com/duhbbx/Navidog/releases) 下载。构建记录见 [GitHub Actions](https://github.com/duhbbx/Navidog/actions/workflows/build.yml)，各平台依赖和统信 UOS、麒麟、鸿蒙的构建入口见 [构建指南](BUILDING.md)。
 
-最新版本说明见 [0.57.90 MonetDB 模式切换](docs/release-0.57.90.md)。
+最新版本说明见 [0.57.95](docs/release-0.57.95.md)。
 
 桌面版需要 CMake 3.24+、C++20 编译器、Qt 6.4+（含 Core5Compat）和 SQLite 开发库。
 

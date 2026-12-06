@@ -1,6 +1,12 @@
+#include "navidog/analytical_jdbc.hpp"
+#include "navidog/access.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/db2_materialized_query.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
+#include "navidog/source_design.hpp"
 #include "jdbc_catalog.hpp"
+#include "postgres_catalog_names.hpp"
 #include <QHash>
 #include <QSet>
 #include <algorithm>
@@ -141,7 +147,44 @@ Rows query(Database& db, JdbcMetadata kind, const QString& schema, const QString
 }
 }
 
+QString requirePostgresJdbcDatabase(Database& db,const QString& expected,const Cancellation& cancel,DatabaseKind kind) {
+    const PostgresCatalogNames names(kind);
+    const auto result=db.execute("SELECT "+names.builtin("current_database")+"()",{2,8192,1024},cancel);
+    if (cancel->load() || result.cancelled) throw std::runtime_error("操作已停止");
+    if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+    const auto database=result.rows.value(0).value(0).toString();
+    if (result.truncated || result.cellTruncated || result.rows.size()!=1 || database.isEmpty() ||
+        (!expected.isEmpty() && database!=expected))
+        throw std::runtime_error("JDBC 会话连接到了不同的数据库，请刷新目录。");
+    return database;
+}
+
+void gaussTransaction(Database& db,TransactionAction action,const Cancellation& cancel) {
+    // Oracle transaction compatibility may omit BEGIN when JDBC autocommit is disabled.
+    if (cancel->load()) throw std::runtime_error("操作已停止");
+    const auto sql=action==TransactionAction::Begin ? "BEGIN" :
+        action==TransactionAction::Commit ? "COMMIT" : "ROLLBACK";
+    const auto result=db.execute(sql,{},cancel);
+    if (result.cancelled) throw std::runtime_error("操作已停止");
+    if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+}
+
 CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, const CatalogNode& parent, const Cancellation& cancel) {
+    if (profile.driver==DatabaseKind::Access) return loadAccessCatalog(db,parent,cancel);
+    if (profile.driver==DatabaseKind::Teradata && parent.kind!="connection" && parent.schema.isEmpty() && !parent.database.isEmpty()) {
+        auto scoped=parent;
+        scoped.schema=parent.database;
+        if (scoped.kind=="database") scoped.kind="schema";
+        auto catalog=loadJdbcCatalog(db,profile,scoped,cancel);
+        for (auto& node:catalog.nodes) node.schema.clear();
+        return catalog;
+    }
+    if (profile.driver==DatabaseKind::Snowflake &&
+        QStringList{"connection","database","schema","tables","views","materializedViews"}.contains(parent.kind))
+        return loadSnowflakeCatalog(db,profile,parent,cancel);
+    if (profile.driver==DatabaseKind::DatabricksSql &&
+        QStringList{"connection","database","schema","tables","views","materializedViews","functions","procedures"}.contains(parent.kind))
+        return loadDatabricksCatalog(db,profile,parent,cancel);
     CatalogResult out;
     auto add = [&](const QString& kind, const QString& name, const QString& detail = {},
                    bool expandable = true, const QString& comment = {}) {
@@ -153,6 +196,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         node.detail = detail;
         node.comment = comment;
         node.expandable = expandable;
+        if (kind == "database") {node.database=name;node.schema.clear();}
         if (kind == "schema")
             node.schema = name;
         else if (kind == "table" || kind == "view" || kind == "materializedView" || kind == "function" || kind == "procedure")
@@ -175,35 +219,55 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             return unavailable;
         }
     };
-    if (parent.kind == "connection" && profile.driver == DatabaseKind::Access) {
-        add("tables","表");
-        add("views","视图");
-    } else if (parent.kind == "connection") {
-        QString mogDatabase;
-        if (profile.driver == DatabaseKind::MogDb) {
-            const auto current = db.jdbcMetadata(JdbcMetadata::CurrentCatalog, {}, {},
-                                                 {1, 8192, 1024}, cancel);
-            if (!current.error.isEmpty() || current.cancelled || current.truncated ||
-                current.cellTruncated || current.rows.size() != 1 ||
-                current.rows.front().value(0).toString().isEmpty()) {
-                out.cancelled = current.cancelled || cancel->load();
-                if (!out.cancelled) out.error = "无法确认当前 MogDB 数据库";
-                return out;
-            }
-            mogDatabase = current.rows.front().value(0).toString();
+    if (parent.kind=="connection" && profile.driver==DatabaseKind::Teradata) {
+        const auto rows=db.execute("SELECT TRIM(DatabaseName) FROM DBC.DatabasesV WHERE DBKind='D' ORDER BY 1",
+            {10000,4*1024*1024,1024},cancel);
+        out.error=rows.error;
+        out.cancelled=rows.cancelled;
+        out.truncated=rows.truncated || rows.cellTruncated;
+        for (const auto& row:rows.rows) add("database",row.value(0).toString());
+    } else if (parent.kind == "connection" && usesPostgresDatabaseCatalogJdbc(profile.driver)) {
+        const PostgresCatalogNames names(profile.driver);
+        const auto databases = db.execute("SELECT datname,oid::text FROM "+names.object("database")+
+            " WHERE datallowconn AND NOT datistemplate AND "+names.builtin("has_database_privilege")+"(datname,'CONNECT') "
+            "ORDER BY datname", {1000,1048576,2048}, cancel);
+        out.error=databases.error;
+        out.cancelled=databases.cancelled;
+        out.truncated=databases.truncated || databases.cellTruncated;
+        for (const auto& row:databases.rows) {
+            const auto name=row.value(0).toString();
+            if (name.isEmpty()) continue;
+            add("database",name);
+            out.nodes.last().database=name;
+            out.nodes.last().key=row.value(1).toString();
         }
+    } else if (parent.kind == "connection" && profile.driver == DatabaseKind::MogDb) {
+        const auto database=requirePostgresJdbcDatabase(db,{},cancel);
+        add("database",database);
+        out.nodes.last().database=database;
+    } else if (parent.kind == "connection" ||
+               (parent.kind == "database" && (hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver)))) {
+        const bool scoped = hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver);
+        const auto database = scoped
+            ? requirePostgresJdbcDatabase(db,parent.database,cancel,profile.driver) : parent.database;
         const auto rows = load(JdbcMetadata::Schemas);
+        if (profile.driver==DatabaseKind::Phoenix) {
+            add("functions","函数");
+            add("schema","默认 Schema");
+            out.nodes.last().schema.clear();
+        }
         for (const auto& row : rows.result.rows) {
             const auto name = rows.get(row, "TABLE_SCHEM").toString();
-            if ((isSpanner(profile.driver) || profile.driver==DatabaseKind::Phoenix) && name.isEmpty()) {
+            if (scoped && name.isEmpty()) continue;
+            if (profile.driver==DatabaseKind::Phoenix && name.isEmpty()) continue;
+            if (isSpanner(profile.driver) && name.isEmpty()) {
                 add("schema","默认 Schema");
                 out.nodes.last().schema.clear();
             } else {
                 add("schema",name);
+                if (scoped) out.nodes.last().database=database;
             }
-            if (!mogDatabase.isEmpty() && !name.isEmpty() && !out.nodes.isEmpty())
-                out.nodes.last().database = mogDatabase;
-            if((profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::XuguDb || profile.driver==DatabaseKind::Inceptor || profile.driver==DatabaseKind::ArgoDb) && !out.nodes.isEmpty() && out.nodes.last().schema==name) {
+            if((profile.driver==DatabaseKind::XuguDb || profile.driver==DatabaseKind::Inceptor || profile.driver==DatabaseKind::ArgoDb) && !out.nodes.isEmpty() && out.nodes.last().schema==name) {
                 const auto catalog=rows.get(row,"TABLE_CATALOG").toString();
                 if(!catalog.isEmpty())out.nodes.last().database=catalog;
             }
@@ -211,19 +275,32 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     } else if (parent.kind == "schema") {
         add("tables", "表");
         add("views", "视图");
-        if (!isSpanner(profile.driver)) {
+        if (!isSpanner(profile.driver) && profile.driver!=DatabaseKind::Phoenix) {
             add("functions", "函数");
             if(profile.driver!=DatabaseKind::H2 && profile.driver!=DatabaseKind::H2Legacy)add("procedures", "存储过程");
         }
         if(profile.driver==DatabaseKind::Spanner && !parent.schema.isEmpty())add("functions","函数");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
-        if (profile.driver == DatabaseKind::OpenGauss)
+        if (usesPostgresJdbcBindings(profile.driver))
             add("materializedViews", "物化视图");
         else if (profile.driver == DatabaseKind::Db2)
             add("materializedViews", "物化查询表");
     } else if (parent.kind == "materializedViews" && profile.driver == DatabaseKind::Db2) {
         return loadDb2Mqts(db, parent, cancel);
-    } else if (parent.kind == "materializedViews" && profile.driver == DatabaseKind::OpenGauss) {
+    } else if (parent.kind == "materializedViews" && usesRenamedPostgresCatalog(profile.driver)) {
+        const auto sql=PostgresCatalogNames(profile.driver).qualifyCatalogSql(
+            "SELECT c.relname,c.oid::text,pg_catalog.obj_description(c.oid,'pg_class') "
+            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=? AND c.relkind='m' ORDER BY c.relname");
+        const auto views=db.executeBound(sql,{parent.schema},
+            {1000,2097152,8192},cancel);
+        out.error=views.error;out.cancelled=views.cancelled;out.truncated=views.truncated||views.cellTruncated;
+        for (const auto& row:views.rows) {
+            if (row.value(0).toString().isEmpty() || !row.value(1).toUInt()) continue;
+            add("materializedView",row.value(0).toString(),{},true,row.value(2).toString());
+            out.nodes.last().key=row.value(1).toString();
+        }
+    } else if (parent.kind == "materializedViews" && usesGaussJdbc(profile.driver)) {
         const auto objects = db.executeBound(
             "SELECT c.relname, c.oid::text, CASE WHEN m.ivm THEN 1 ELSE 0 END, CASE WHEN m.needrefresh THEN 1 ELSE 0 END, obj_description(c.oid,'pg_class') "
             "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
@@ -271,11 +348,12 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
         const auto rows = load(JdbcMetadata::Tables);
         for (const auto& row : rows.result.rows) {
-            if (isSpanner(profile.driver) && parent.schema.isEmpty() && !rows.get(row,"TABLE_SCHEM").toString().isEmpty())
+            if ((profile.driver==DatabaseKind::Phoenix && rows.get(row,"TABLE_SCHEM").toString()!=parent.schema) ||
+                (isSpanner(profile.driver) && parent.schema.isEmpty() && !rows.get(row,"TABLE_SCHEM").toString().isEmpty()))
                 continue;
             const auto nativeType = rows.get(row, "TABLE_TYPE").toString();
             if (queryTables.contains(rows.get(row, "TABLE_NAME").toString()) ||
-                (profile.driver == DatabaseKind::OpenGauss && nativeType.contains("MATERIALIZED", Qt::CaseInsensitive)))
+                (usesPostgresJdbcBindings(profile.driver) && nativeType.contains("MATERIALIZED", Qt::CaseInsensitive)))
                 continue;
             const auto type = tableType(nativeType);
             if ((type == "table" && parent.kind == "tables") || (type == "view" && parent.kind == "views")) {
@@ -287,21 +365,54 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             }
         }
     } else if (parent.kind == "materializedView" &&
-               (profile.driver == DatabaseKind::OpenGauss || profile.driver == DatabaseKind::Db2)) {
+               (usesPostgresJdbcBindings(profile.driver) || profile.driver == DatabaseKind::Db2 ||
+                profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql)) {
         add("columns", "字段");
+        if (profile.driver==DatabaseKind::DatabricksSql) out.nodes.last().tableProperties["databricksRelationKind"]=parent.kind;
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
-        if (profile.driver == DatabaseKind::OpenGauss && parent.kind == "table")
+        if (usesGaussJdbc(profile.driver) && parent.kind == "table")
             add("constraints", "约束");
-        if (hasJdbcTableObjects(profile.driver) && parent.kind == "table") {
+        if (profile.driver==DatabaseKind::DatabricksSql) {
+            out.nodes.last().tableProperties["databricksRelationKind"]=parent.kind;
+            if (parent.kind=="table" && parent.database!="hive_metastore") {
+                add("indexes","主键");
+                add("foreignKeys","外键");
+                add("checks","检查");
+            }
+        }
+        if (profile.driver==DatabaseKind::Phoenix && parent.kind=="table") add("indexes","索引");
+        if ((profile.driver==DatabaseKind::Vertica || profile.driver==DatabaseKind::Exasol) && parent.kind=="table") {
+            add("foreignKeys","外键");
+            if (profile.driver==DatabaseKind::Vertica) add("checks","检查");
+        }
+        if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::SapHana || profile.driver==DatabaseKind::Spanner || profile.driver==DatabaseKind::Snowflake) && parent.kind == "table") {
             add("indexes", "索引");
             add("foreignKeys", "外键");
             add("checks", "检查");
         }
-    } else if (hasJdbcTableObjects(profile.driver) &&
+    } else if (profile.driver==DatabaseKind::Phoenix && parent.kind=="indexes") {
+        auto relation=parent;
+        relation.kind="table";
+        const auto table=readTableDefinition(db,profile,relation,cancel);
+        if (!table.primaryKeyName.isEmpty()) add("primaryKey",table.primaryKeyName,"PRIMARY KEY",false);
+        for (const auto& index:table.objects)
+            add("index",index.name,index.method+" "+index.comment,false);
+    } else if ((profile.driver==DatabaseKind::Vertica || profile.driver==DatabaseKind::Exasol) &&
+               (parent.kind=="foreignKeys" || parent.kind=="checks")) {
+        auto relation=parent;
+        relation.kind="table";
+        const auto definition=readTableDefinition(db,profile,relation,cancel);
+        const auto kind=parent.kind=="foreignKeys"?TableObjectKind::ForeignKey:TableObjectKind::Check;
+        for (const auto& object:definition.objects)
+            if (object.kind==kind) add(tableObjectKindKey(kind),object.name,object.expression,false);
+    } else if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::SapHana || profile.driver==DatabaseKind::Spanner || profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) &&
                (parent.kind == "indexes" || parent.kind == "foreignKeys" || parent.kind == "checks")) {
-        const auto table = readTableDefinition(db, profile, parent, cancel);
+        auto relation=parent;
+        relation.kind="table";
+        const auto table = readTableDefinition(db, profile,
+            (profile.driver==DatabaseKind::SapHana || profile.driver==DatabaseKind::Spanner || profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) ? relation : parent, cancel);
         const auto kind = parent.kind == "indexes" ? TableObjectKind::Index :
                           parent.kind == "foreignKeys" ? TableObjectKind::ForeignKey : TableObjectKind::Check;
         if (kind == TableObjectKind::Index && !table.primaryKeyName.isEmpty())
@@ -321,6 +432,8 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         for (const auto& object : table.objects) {
             if (object.kind != kind || object.name.isEmpty()) continue;
             add(tableObjectKindKey(kind), object.name, object.expression, false);
+            if (profile.driver==DatabaseKind::Snowflake && !object.protectedReason.isEmpty())
+                out.nodes.last().tableProperties["snowflakeProtectedReason"]=object.protectedReason;
             const auto matching = db2Indexes.value(object.name);
             if (matching.size() != 1 || matching.front().value(5).isNull() ||
                 matching.front().value(5).toInt() != 0) continue;
@@ -332,6 +445,24 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             out.nodes.last().tableProperties["db2IndexRenameIdentity"] = QVariantList{index[2],index[3],index[4]};
         }
     } else if (parent.kind == "columns") {
+        if (profile.driver==DatabaseKind::DatabricksSql) {
+            auto relation=parent;
+            relation.kind=parent.tableProperties.value("databricksRelationKind","table").toString();
+            const auto table=readDatabricksTable(db,profile,relation,cancel,false);
+            for (const auto& column:table.columns) add("column",column.name,column.type,false,column.comment);
+            return out;
+        }
+        if (profile.driver==DatabaseKind::Snowflake) {
+            const auto description=db.execute("DESCRIBE TABLE "+snowflakeQualifiedName(profile,parent),
+                {4096,8*1024*1024,8192},cancel);
+            const Rows rows(description);
+            out.cancelled=description.cancelled;
+            out.truncated=description.truncated || description.cellTruncated;
+            for (const auto& row:description.rows)
+                add("column",rows.get(row,"NAME").toString(),rows.get(row,"TYPE").toString(),false,
+                    rows.get(row,"COMMENT").toString());
+            return out;
+        }
         const auto rows = load(JdbcMetadata::Columns);
         for (const auto& row : rows.result.rows)
             add("column", rows.get(row, "COLUMN_NAME").toString(), columnType(rows, row), false,
@@ -340,6 +471,12 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         add("parameters","参数");
         out.nodes.last().tableProperties["routineKind"]=parent.kind;
     } else if(parent.kind=="parameters") {
+        if (profile.driver==DatabaseKind::DatabricksSql) {
+            auto routine=parent;
+            routine.kind=routine.tableProperties.value("routineKind","function").toString();
+            out.nodes=readDatabricksSource(db,profile,routine,cancel).parameters;
+            return out;
+        }
         const bool function=parent.tableProperties.value("routineKind").toString()=="function";
         const auto rows=load(function?JdbcMetadata::FunctionColumns:JdbcMetadata::ProcedureColumns);
         for(const auto& row:rows.result.rows) {
@@ -351,6 +488,19 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             auto name=rows.get(row,"COLUMN_NAME").toString();
             if(name.isEmpty())name=mode=="RETURN"?QString("RETURN"):"arg_"+rows.get(row,"ORDINAL_POSITION").toString();
             add("parameter",name,mode+" "+rows.get(row,"TYPE_NAME").toString(),false,rows.get(row,"REMARKS").toString());
+        }
+    } else if (profile.driver==DatabaseKind::Phoenix && parent.kind=="functions") {
+        const auto result=db.execute(
+            "SELECT FUNCTION_NAME,RETURN_TYPE FROM SYSTEM.\"FUNCTION\" WHERE TENANT_ID IS NULL AND TYPE IS NULL AND ARG_POSITION IS NULL ORDER BY FUNCTION_NAME",
+            {10000,8*1024*1024,8192},cancel);
+        out.error=result.error;
+        out.cancelled=result.cancelled;
+        out.truncated=result.truncated || result.cellTruncated;
+        for (const auto& row:result.rows) {
+            const auto name=row.value(0).toString();
+            if (name.isEmpty()) continue;
+            add("function",name,row.value(1).toString(),false);
+            out.nodes.last().object=name;
         }
     } else if (parent.kind == "functions" || parent.kind == "procedures") {
         const bool functions = parent.kind == "functions";
@@ -370,12 +520,12 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     return out;
 }
 
-TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cancellation& cancel, bool readPrimaryKeys, bool exactScope) {
     TableDefinition out;
     out.node = node;
     out.exists = true;
     const auto columns = query(db, JdbcMetadata::Columns, node.schema, node.object, 512, cancel);
-    const auto keys = query(db, JdbcMetadata::PrimaryKeys, node.schema, node.object, 512, cancel);
+    const auto keys = readPrimaryKeys ? query(db, JdbcMetadata::PrimaryKeys, node.schema, node.object, 512, cancel) : Rows(QueryResult{});
     for (auto result : {&columns.result, &keys.result})
         if (result->truncated || result->cellTruncated || result->cancelled)
             throw std::runtime_error("JDBC 表结构读取不完整");
@@ -383,10 +533,12 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
         throw std::runtime_error("未读取到表字段");
     QHash<QString, int> primary;
     for (const auto& row : keys.result.rows) {
+        if (exactScope && keys.get(row,"TABLE_SCHEM").toString()!=node.schema) continue;
         primary.insert(keys.get(row, "COLUMN_NAME").toString(), keys.get(row, "KEY_SEQ").toInt());
         out.primaryKeyName = keys.get(row, "PK_NAME").toString();
     }
     for (const auto& row : columns.result.rows) {
+        if (exactScope && columns.get(row,"TABLE_SCHEM").toString()!=node.schema) continue;
         TableColumn field;
         field.originalName = field.name = columns.get(row, "COLUMN_NAME").toString();
         field.type = columnType(columns, row);
@@ -399,6 +551,7 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
             field.protectedReason = "已有标识或生成字段请通过 SQL 编辑";
         out.columns << std::move(field);
     }
+    if (out.columns.isEmpty()) throw std::runtime_error("未读取到所选 Schema 的字段");
     out.detailsLoaded = true;
     return out;
 }
@@ -538,12 +691,14 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     MetadataSnapshot out;
     out.profileId = p.id;
     out.identity = metadataIdentity(p);
-    out.database = p.database;
+    const bool scopedPostgres=hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver);
+    const PostgresCatalogNames names(p.driver);
+    out.database = scopedPostgres ? requirePostgresJdbcDatabase(db,p.database,cancel,p.driver) : p.database;
     out.schema = schema;
     out.driver = p.driver;
     out.key = metadataKey(p, p.database, schema);
     out.serverVersion = db.serverVersion();
-    const bool manualSearch=allSchemas && isManualJdbc(p.driver);
+    const bool manualSearch=allSchemas && (isManualJdbc(p.driver) || scopedPostgres);
     const auto current = schema.isEmpty() && !manualSearch ? activeSchema(db, p.driver, cancel) : schema;
     if ((current.isEmpty() && !manualSearch && !isSpanner(p.driver)) || cancel->load())
         return out;
@@ -564,18 +719,18 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             if (cancel->load()) throw;
         }
     }
-    if (p.driver == DatabaseKind::Db2) {
+    if (p.driver == DatabaseKind::Db2 || scopedPostgres) {
         const auto addSchema = [&](const QString& name) {
             MetadataObject object;
-            object.database = p.database;
+            object.database = out.database;
             object.schema = object.name = name;
             object.kind = "schema";
             object.key = "schema:" + name;
             out.objects << std::move(object);
         };
-        addSchema(current);
+        if (!current.isEmpty()) addSchema(current);
         try {
-            out.db2Aggregates = db2AggregateOptions(db, cancel);
+            if (!scopedPostgres) out.db2Aggregates = db2AggregateOptions(db, cancel);
             const auto schemas = query(db, JdbcMetadata::Schemas, {}, {}, 5000, cancel);
             for (const auto& row : schemas.result.rows) {
                 const auto name = schemas.get(row, "TABLE_SCHEM").toString();
@@ -586,7 +741,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             if (cancel->load()) throw;
         }
     }
-    const auto scope = allSchemas ? QString{} : current;
+    const auto scope = p.driver==DatabaseKind::Teradata && !p.database.isEmpty()?p.database:allSchemas ? QString{} : current;
     auto tables = query(db, JdbcMetadata::Tables, scope, {}, 20000, cancel);
     auto columns = query(db, JdbcMetadata::Columns, scope, {}, 50000, cancel);
     out.tablesComplete = !tables.result.truncated && !tables.result.cancelled && !tables.result.cellTruncated;
@@ -594,17 +749,49 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     QHash<QPair<QString, QString>, int> relations;
     for (const auto& row : tables.result.rows) {
         MetadataObject object;
-        object.database = p.database;
+        object.database = out.database;
         object.schema = tables.get(row, "TABLE_SCHEM").toString();
         const auto upperSchema = object.schema.toUpper();
         if (allSchemas && (systemSchema(upperSchema) || (isInterSystems(p.driver) && upperSchema.startsWith('%'))) &&
             upperSchema != current.toUpper())
             continue;
         object.name = tables.get(row, "TABLE_NAME").toString();
-        object.kind = tableType(tables.get(row, "TABLE_TYPE").toString());
+        const auto nativeType=tables.get(row,"TABLE_TYPE").toString();
+        object.kind = scopedPostgres && nativeType.contains("MATERIALIZED",Qt::CaseInsensitive)
+            ? QString("materializedView") : tableType(nativeType);
         object.key = object.kind + ":" + object.schema + ":" + object.name;
+        object.comments = tables.get(row,"REMARKS").toString();
         relations.insert({object.schema, object.name}, out.objects.size());
         out.objects << std::move(object);
+    }
+    if (scopedPostgres) {
+        const auto views=db.executeBound(
+            "SELECT n.nspname,c.relname FROM " +
+            (hasGaussDatabaseNode(p.driver) ? "pg_catalog.gs_matview m JOIN pg_catalog.pg_class c ON c.oid=m.matviewid" : names.object("class") + " c") +
+            " JOIN " + names.object("namespace") + " n ON n.oid=c.relnamespace WHERE c.relkind='m'" +
+            QString(scope.isEmpty() ? "" : " AND n.nspname=?")+" ORDER BY n.nspname,c.relname",
+            scope.isEmpty() ? QVector<QVariant>{} : QVector<QVariant>{scope},{2000,2097152,2048},cancel);
+        if (!views.error.isEmpty() || views.truncated || views.cellTruncated) out.tablesComplete=false;
+        for (const auto& row:views.rows) {
+            const auto owner=row.value(0).toString();
+            const auto name=row.value(1).toString();
+            if (owner.isEmpty() || name.isEmpty()) continue;
+            const auto existing=relations.constFind({owner,name});
+            if (existing!=relations.cend()) {
+                auto& object=out.objects[*existing];
+                object.kind="materializedView";
+                object.key=metadataObjectFingerprint(object.kind,owner,name);
+                continue;
+            }
+            MetadataObject object;
+            object.database=out.database;
+            object.kind="materializedView";
+            object.schema=owner;
+            object.name=name;
+            object.key=metadataObjectFingerprint(object.kind,owner,name);
+            relations.insert({owner,name},out.objects.size());
+            out.objects<<std::move(object);
+        }
     }
     for (const auto& row : columns.result.rows) {
         const auto location = relations.constFind({columns.get(row, "TABLE_SCHEM").toString(),
@@ -626,6 +813,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
                         field.derbyGeneration = DerbyColumnGeneration::IdentityByDefault;
                 }
             }
+            field.comments=columns.get(row,"REMARKS").toString();
             object.columns.push_back(std::move(field));
         }
     }
@@ -639,13 +827,40 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     // Driver support for routine metadata varies. Include positive results without
     // making missing-routine claims in an incomplete catalog.
     QSet<QString> routineKeys;
-    for (auto kind : {JdbcMetadata::Functions, JdbcMetadata::Procedures}) {
+    if (scopedPostgres) {
+        const auto routines=db.executeBound(
+            "SELECT n.nspname,p.proname,p.prokind::text,p.oid::text,p.pronargs,p.pronargdefaults,"
+            "CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END FROM " + names.object("proc") + " p "
+            "JOIN " + names.object("namespace") + " n ON n.oid=p.pronamespace "
+            "WHERE p.prokind IN ('f','p') AND " +
+            (p.driver==DatabaseKind::Kingbase
+                ? "NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k WHERE k.pkgnamespace=n.oid "
+                  "AND (p.oid=ANY(k.pkgspecfuncs) OR p.oid=ANY(k.pkgbodyfuncs)))"
+                : p.driver==DatabaseKind::UxDb ? "TRUE" : "p.propackageid=0") +
+            " AND LOWER(n.nspname) NOT IN ('" + names.schema + "','information_schema')" +
+            QString(scope.isEmpty() ? "" : " AND n.nspname=?")+" ORDER BY n.nspname,p.proname,p.oid",
+            scope.isEmpty() ? QVector<QVariant>{} : QVector<QVariant>{scope},{5000,4194304,2048},cancel);
+        out.routinesComplete=routines.error.isEmpty() && !routines.truncated && !routines.cellTruncated && !routines.cancelled;
+        for (const auto& row:routines.rows) {
+            if (!row.value(3).toUInt()) continue;
+            MetadataObject object;
+            object.database=out.database;
+            object.schema=row.value(0).toString();
+            object.name=row.value(1).toString();
+            object.kind=row.value(2).toString()=="p" ? "procedure" : "function";
+            object.key=metadataObjectFingerprint(object.kind,object.schema,row.value(3).toString());
+            object.maxArgs=row.value(4).toInt();
+            object.minArgs=qMax(0,object.maxArgs-row.value(5).toInt());
+            object.variadic=row.value(6).toBool();
+            out.objects<<std::move(object);
+        }
+    } else if (p.driver!=DatabaseKind::Kylin) for (auto kind : {JdbcMetadata::Functions, JdbcMetadata::Procedures}) {
         try {
             const auto rows = query(db, kind, scope, {}, 5000, cancel);
             const bool function = kind == JdbcMetadata::Functions;
             for (const auto& row : rows.result.rows) {
                 MetadataObject object;
-                object.database = p.database;
+                object.database = out.database;
                 object.kind = function ? "function" : "procedure";
                 object.schema = rows.get(row, function ? "FUNCTION_SCHEM" : "PROCEDURE_SCHEM").toString();
                 object.name = rows.get(row, function ? "FUNCTION_NAME" : "PROCEDURE_NAME").toString();
@@ -661,6 +876,11 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             out.objectWarning = "JDBC 驱动未提供完整的例程目录";
         }
     }
+    if (p.driver==DatabaseKind::Teradata)
+        for (auto& object:out.objects) {
+            object.database=object.schema;
+            object.schema.clear();
+        }
     if (cancel->load()) throw std::runtime_error("JDBC metadata refresh cancelled");
     prepareMetadataTypeFacts(out, cancel);
     if (cancel->load()) throw std::runtime_error("JDBC metadata type enrichment cancelled");

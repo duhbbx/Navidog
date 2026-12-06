@@ -1,5 +1,11 @@
 #include "navidog/catalog.hpp"
 #include "navidog/http_services.hpp"
+#include "navidog/http_documents.hpp"
+#include "navidog/meilisearch.hpp"
+#include "navidog/dynamodb.hpp"
+#include "navidog/remote_sqlite.hpp"
+#include "navidog/search_index.hpp"
+#include "navidog/solr.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include "http_service_probes.hpp"
@@ -7,12 +13,14 @@
 
 #include <QHostAddress>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QLocale>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
+#include <QThread>
 
 namespace navidog {
 namespace {
@@ -34,10 +42,10 @@ const QVector<HttpServiceInfo> services{
     {K::Couchbase,"couchbase","Couchbase",8093,Auth::Basic,"https://docs.couchbase.com/server/current/n1ql/n1ql-rest-api/index.html"},
     {K::CouchDb,"couchdb","Apache CouchDB",5984,Auth::Basic,"https://docs.couchdb.org/en/stable/api/server/common.html"},
     {K::Meilisearch,"meilisearch","Meilisearch",7700,Auth::Bearer,"https://www.meilisearch.com/docs/reference/api/version"},
-    {K::Elasticsearch,"elasticsearch","Elasticsearch",9200,Auth::Basic,"https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-info"},
-    {K::OpenSearch,"opensearch","OpenSearch",9200,Auth::Basic,"https://docs.opensearch.org/latest/api-reference/"},
-    {K::Easysearch,"easysearch","Easysearch",9200,Auth::Basic,"https://docs.easysearch.cc/"},
-    {K::Solr,"solr","Apache Solr",8983,Auth::Basic,"https://solr.apache.org/guide/solr/latest/deployment-guide/system-info-handler.html"},
+    {K::Elasticsearch,"elasticsearch","Elasticsearch",9200,Auth::BasicOrApiKey,"https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-info"},
+    {K::OpenSearch,"opensearch","OpenSearch",9200,Auth::BasicOrApiKey,"https://docs.opensearch.org/latest/api-reference/"},
+    {K::Easysearch,"easysearch","Easysearch",9200,Auth::Basic,"https://docs.infinilabs.com/easysearch/"},
+    {K::Solr,"solr","Apache Solr",8983,Auth::Basic,"https://solr.apache.org/guide/solr/latest/configuration-guide/system-info-handler.html"},
     {K::HBase,"hbase","Apache HBase REST",8080,Auth::Basic,"https://hbase.apache.org/book.html#_rest"},
     {K::Milvus,"milvus","Milvus",19530,Auth::Bearer,"https://milvus.io/api-reference/restful/","数据库："},
     {K::Pulsar,"pulsar","Apache Pulsar",8080,Auth::Bearer,"https://pulsar.apache.org/admin-rest-api/"},
@@ -72,6 +80,7 @@ class HttpServiceDatabase final : public Database {
     const QString user_;
     const int timeout_;
     QString version_;
+    SolrMode solrMode_ = SolrMode::Unknown;
 
     QByteArray get(const QByteArray &target,const Cancellation &cancel) {
         const auto response = transport_.request("GET",target,{},headers_,cancel,timeout_);
@@ -106,6 +115,24 @@ class HttpServiceDatabase final : public Database {
         const auto doc = QJsonDocument::fromJson(bytes);
         if (doc.isNull()) fail("服务返回了无效的 JSON");
         return doc;
+    }
+
+    QJsonObject searchApiObject(const QByteArray& method, const QByteArray& path, const Cancellation& cancel,
+                                const std::optional<QJsonObject>& body = {}, int deadlineMs = 0) {
+        auto headers=headers_;
+        headers << qMakePair(QByteArray("Cache-Control"),QByteArray("no-store"));
+        if (body) headers << qMakePair(QByteArray("Content-Type"),QByteArray("application/json"));
+        const auto response=transport_.request(method,path,body ? QJsonDocument(*body).toJson(QJsonDocument::Compact) : QByteArray{},
+                                               headers,cancel,deadlineMs>0 ? qMin(timeout_,deadlineMs) : timeout_);
+        if (response.cancelled || cancel->load()) throw Interrupted{};
+        const auto document=QJsonDocument::fromJson(response.body);
+        if (response.status<200 || response.status>=300) {
+            const auto error=document.object().value("error").toObject().value("msg").toString();
+            const auto message=document.object().value("message").toString(error);
+            fail(message.isEmpty() ? QString("%1 返回 HTTP %2。").arg(info_.name).arg(response.status) : message);
+        }
+        if (!document.isObject()) fail(QString(info_.name)+" 返回无效的 JSON 响应。");
+        return document.object();
     }
 
     static QString documentText(native::Collector &out, const QJsonObject &value) {
@@ -269,6 +296,97 @@ class HttpServiceDatabase final : public Database {
         out.result.truncated |= !next.isEmpty();
     }
 
+    QueryResult documentOperation(QJsonObject command,QueryLimits limits,const Cancellation& cancel) {
+        const auto issue=[&](const QJsonObject& input) {
+            const auto request=httpDocumentRequest(profile_,input);
+            auto headers=headers_;
+            headers.append(QPair<QByteArray,QByteArray>{"Cache-Control","no-store"});
+            if (!request.body.isEmpty()) headers.append(QPair<QByteArray,QByteArray>{"Content-Type","application/json"});
+            if (info_.kind==K::CosmosDb) {
+                headers.append(QPair<QByteArray,QByteArray>{"x-ms-version","2018-12-31"});
+                headers.append(QPair<QByteArray,QByteArray>{"x-ms-date",QLocale::c().toString(QDateTime::currentDateTimeUtc(),
+                    "ddd, dd MMM yyyy HH:mm:ss 'GMT'").toLatin1()});
+            }
+            headers+=request.headers;
+            const auto response=transport_.request(request.method,request.path,
+                request.body.isEmpty()?QByteArray{}:QJsonDocument(request.body).toJson(QJsonDocument::Compact),
+                headers,cancel,timeout_);
+            if (response.cancelled || cancel->load()) throw Interrupted{};
+            return decodeHttpDocumentResult(info_.kind,input,response.status,response.body,limits);
+        };
+        const auto operation=command.value("operation").toString();
+        if (profile_.readOnly && operation!="readDocument") fail("只读连接不能修改文档。");
+        if ((info_.kind==K::RavenDb || info_.kind==K::Couchbase) &&
+            (operation=="deleteDocument" || operation=="replaceDocument")) {
+            auto lookup=command;
+            lookup["operation"]="readDocument";
+            const auto version=issue(lookup).rows.value(0);
+            if (version.value(2).toString()!=command.value("revision").toString())
+                fail("文档已变化，请重新读取后编辑。");
+            command["original"]=QJsonDocument::fromJson(version.value(1).toString().toUtf8()).object();
+        }
+        return issue(command);
+    }
+
+    void couchDbOperation(const QJsonObject& command,native::Collector& out,const Cancellation& cancel) {
+        const auto operation=command.value("operation").toString();
+        if (operation=="databases") {
+            const auto databases=readJson("/_all_dbs",cancel);
+            if (!databases.isArray()) fail("CouchDB 未返回数据库列表。");
+            out.result.columns=QStringList{"数据库"};
+            for (const auto& entry:databases.array())
+                if (entry.isString() && !out.add({entry.toString()})) break;
+            return;
+        }
+        if (operation!="documents") fail("支持 info、databases 和 documents。");
+        const auto count=qMin(200,out.limits.maxRows);
+        const auto offset=command.value("offset").toInt(-1);
+        if (command.contains("offset") && offset<0) fail("分页偏移量不可为负数。");
+        const auto records=readJson("/"+resourceId(command.value("database").toString())+
+            "/_all_docs?include_docs=true&limit="+QByteArray::number(count+1)+
+            "&skip="+QByteArray::number(qMax(0,offset)),cancel).object().value("rows");
+        if (!records.isArray()) fail("CouchDB 未返回文档列表。");
+        out.result.columns=QStringList{"文档 ID","文档"};
+        for (const auto& entry:records.toArray()) {
+            if (out.result.rows.size()>=count) {out.result.truncated=true;break;}
+            const auto row=entry.toObject();
+            if (!addDocument(out,row.value("id").toString(),row.value("doc").toObject())) break;
+        }
+    }
+
+    void hbaseOperation(const QJsonObject& command,native::Collector& out,const Cancellation& cancel) {
+        const auto operation=command.value("operation").toString();
+        if (operation=="tables") {
+            const auto tables=readJson("/",cancel).object().value("table");
+            if (!tables.isArray() && !tables.isUndefined()) fail("HBase REST 未返回表目录。");
+            out.result.columns=QStringList{"表"};
+            for (const auto& table:tables.toArray())
+                if (!out.add({table.toObject().value("name").toString()})) break;
+            return;
+        }
+        const auto table=resourceId(command.value("table").toString());
+        if (operation=="schema") {
+            const auto schema=readJson("/"+table+"/schema",cancel).object();
+            if (schema.value("name").toString().isEmpty()) fail("HBase REST 未返回表定义。");
+            out.result.columns=QStringList{"表","结构"};
+            addDocument(out,schema.value("name").toString(),schema);
+            return;
+        }
+        if (operation!="rows") fail("支持 info、tables、schema 和 rows。");
+        const auto rows=qMin(100,out.limits.maxRows);
+        auto path="/"+table+"/*?limit="+QByteArray::number(rows);
+        const auto start=command.value("startRow").toString();
+        if (!start.isEmpty()) path+="&startrow="+QUrl::toPercentEncoding(start);
+        const auto result=readJson(path,cancel).object().value("Row");
+        if (!result.isArray() && !result.isUndefined()) fail("HBase REST 返回的行格式无效。");
+        out.result.columns=QStringList{"行键（Base64）","单元格（JSON，值为 Base64）"};
+        for (const auto& row:result.toArray()) {
+            const auto entry=row.toObject();
+            if (!addDocument(out,entry.value("key").toString(),entry)) break;
+        }
+        out.result.truncated|=result.toArray().size()>=rows;
+    }
+
     QJsonObject ravenCollections(const Cancellation &cancel) {
         const auto data = readJson("/databases/" + resourceId(profile_.database) + "/collections/stats", cancel).object();
         if (!data.value("Collections").isObject()) fail("RavenDB 集合目录响应无效");
@@ -413,12 +531,364 @@ class HttpServiceDatabase final : public Database {
         }
     }
 
+    QJsonObject dynamoCall(const DynamoRequest& request,const Cancellation& cancel) {
+        const auto payload=QJsonDocument(request.body).toJson(QJsonDocument::Compact);
+        if (payload.size()>2*1024*1024) fail("DynamoDB 请求超过编辑器的提交上限。");
+        const auto headers=native::awsJsonHeaders(profile_,payload,"dynamodb","DynamoDB_20120810."+request.action);
+        const auto reply=transport_.request("POST","/",payload,headers,cancel,timeout_);
+        if (reply.cancelled || cancel->load()) throw Interrupted{};
+        const auto document=QJsonDocument::fromJson(reply.body);
+        if (reply.status<200 || reply.status>=300) {
+            auto error=document.object().value("__type").toString().section('#',-1);
+            if (error=="ConditionalCheckFailedException") fail("DynamoDB 条件检查失败，项目已存在或其属性已变化。");
+            if (error=="ResourceNotFoundException") fail("DynamoDB 表不存在或处于创建过程中。");
+            if (!QRegularExpression(R"(\A[A-Za-z0-9_]{1,96}\z)").match(error).hasMatch()) error.clear();
+            fail(QString("DynamoDB %1 返回 HTTP %2。%3").arg(QString::fromLatin1(request.action)).arg(reply.status).arg(error));
+        }
+        if (!document.isObject()) fail("DynamoDB 返回无效 JSON 响应。");
+        return document.object();
+    }
+
+    QueryResult dynamoContinuation(const QString& table,const QString& field,const QJsonValue& cursor) {
+        QueryResult result;
+        result.columns={"表","续读参数"};
+        result.columnTypes={"TEXT","JSON"};
+        result.rows={{table,QString::fromUtf8(QJsonDocument(QJsonObject{{field,cursor}}).toJson(QJsonDocument::Compact))}};
+        return result;
+    }
+
+    void dynamoOperation(const QJsonObject& command,native::Collector& out,const Cancellation& cancel) {
+        const auto operation=command.value("operation").toString();
+        if (profile_.readOnly && dynamoWrites(operation)) fail("只读 DynamoDB 连接不能写入。");
+        const auto limit=qBound(1,out.limits.maxRows,5000);
+        if (operation=="tables") {
+            out.result.columns={"表"};
+            out.result.columnTypes={"TEXT"};
+            QSet<QString> cursors, names;
+            auto next=command;
+            const bool onePage=command.contains("limit") || command.contains("after");
+            for (int page=0;page<50;++page) {
+                const auto response=dynamoCall(dynamoRequest(next,limit,profile_.readOnly),cancel);
+                if (!response.value("TableNames").isArray()) fail("DynamoDB 返回无效表目录。");
+                for (const auto& item : response.value("TableNames").toArray()) {
+                    const auto name=dynamoTableName(item.toString());
+                    if (names.contains(name)) continue;
+                    names.insert(name);
+                    if (!out.add({name})) return;
+                }
+                const auto cursor=response.value("LastEvaluatedTableName").toString();
+                if (cursor.isEmpty()) return;
+                if (cursors.contains(cursor) || !response.value("LastEvaluatedTableName").isString())
+                    fail("DynamoDB 返回了重复或无效的表目录游标。");
+                cursors.insert(cursor);
+                if (onePage || page==49 || out.result.rows.size()>=limit) {
+                    out.result.moreResults<<dynamoContinuation({},"after",cursor);
+                    out.result.truncated=!onePage;
+                    return;
+                }
+                next["after"]=dynamoTableName(cursor);
+                next["limit"]=qMin(100,limit-int(out.result.rows.size()));
+            }
+            return;
+        }
+        const auto name=command.value("table").toString();
+        DynamoTable table;
+        if (QStringList{"scan","query","getItem","insertItem","updateItem","deleteItem","updateTable","deleteTable"}.contains(operation)) {
+            const auto description=dynamoCall({"DescribeTable",{{"TableName",dynamoTableName(name)}}},cancel);
+            table=dynamoTable(name,description.value("Table").toObject());
+        }
+        const auto request=dynamoRequest(command,limit,profile_.readOnly,table);
+        const auto response=dynamoCall(request,cancel);
+        if (operation=="describe") {
+            const auto definition=response.value("Table").toObject();
+            const auto current=dynamoTable(name,definition);
+            out.result.columns={"表","标识","定义"};
+            out.result.columnTypes={"TEXT","TEXT","JSON"};
+            out.add({current.name,current.identity,documentText(out,definition)});
+            return;
+        }
+        if (operation=="createTable" || operation=="updateTable" || operation=="deleteTable") {
+            const auto description=response.value("TableDescription").toObject();
+            const auto status=description.value("TableStatus").toString();
+            const auto arn=description.value("TableArn").toString();
+            const auto identity=description.value("TableId").toString();
+            if (description.value("TableName").toString()!=name || status.isEmpty() ||
+                (!table.arn.isEmpty() && !arn.isEmpty() && table.arn!=arn) ||
+                (!table.identity.isEmpty() && !identity.isEmpty() && table.identity.size()!=64 && table.identity!=identity))
+                fail("DynamoDB 提交响应来自不同表或缺少状态，请重新读取目录。");
+            out.result.columns={"表","状态","标识"};
+            out.result.columnTypes={"TEXT","TEXT","TEXT"};
+            out.add({name,status,identity.isEmpty() ? table.identity : identity});
+            out.result.affectedRows=1;
+            return;
+        }
+        if (operation=="insertItem" || operation=="deleteItem") {
+            out.result.columns={"表","状态"};
+            out.result.columnTypes={"TEXT","TEXT"};
+            out.add({name,"已提交"});
+            out.result.affectedRows=1;
+            return;
+        }
+        out.result.columns={"主键","文档","DynamoDB 属性值"};
+        out.result.columnTypes={"JSON","JSON","JSON"};
+        const auto append=[&](const QJsonObject& document) {
+            const auto key=table.keys.isEmpty() ? QJsonObject{} : dynamoKey(table,document,false);
+            return out.add({documentText(out,key),documentText(out,dynamoDocument(document)),documentText(out,document)});
+        };
+        if (operation=="getItem" || operation=="updateItem") {
+            const auto item=response.value(operation=="getItem" ? "Item" : "Attributes");
+            if (item.isObject()) append(item.toObject());
+            if (operation=="updateItem") {
+                if (!item.isObject()) fail("更新请求已返回，DynamoDB 未提供变更后的项目。");
+                out.result.affectedRows=1;
+            }
+            return;
+        }
+        if (!response.value("Items").isArray()) fail("DynamoDB 未返回项目数组。");
+        for (const auto& item : response.value("Items").toArray()) {
+            if (!item.isObject()) fail("DynamoDB 返回无效项目。");
+            if (!append(item.toObject())) break;
+        }
+        const auto next=response.value("NextToken"), cursor=response.value("LastEvaluatedKey");
+        if (next.isString() && !next.toString().isEmpty())
+            out.result.moreResults<<dynamoContinuation(name,"next",next);
+        if (operation!="partiql" && cursor.isObject() && !cursor.toObject().isEmpty())
+            out.result.moreResults<<dynamoContinuation(name,"cursor",cursor);
+    }
+
+    MeiliTask readMeiliTask(quint32 uid, const Cancellation& cancel, int deadlineMs = 0) {
+        const auto response=searchApiObject("GET","/tasks/"+QByteArray::number(uid),cancel,{},deadlineMs);
+        const auto task=meiliTask(response,false);
+        if (task.uid!=uid) fail("Meilisearch 返回其他任务的结果。");
+        return task;
+    }
+
+    static void presentMeiliTask(native::Collector& out, const MeiliTask& task, const QString& note = {}) {
+        const QString status=task.status=="succeeded" ? "已完成" : task.status=="failed" ? "失败" :
+            task.status=="canceled" ? "已取消" : task.status=="processing" ? "处理中" : "已排队";
+        out.result.columns=QStringList{"任务 UID","索引","状态","详情"};
+        out.result.columnTypes=QStringList{"INTEGER","TEXT","TEXT","TEXT"};
+        out.add({task.uid,task.index,status,note.isEmpty() ? task.reason : note});
+        if (task.status=="succeeded" && task.changesIndex()) out.result.affectedRows=1;
+    }
+
+    void meiliOperation(const QJsonObject& command, native::Collector& out, const Cancellation& cancel) {
+        const auto operation=command.value("operation").toString();
+        const auto uid=command.value("index").toString();
+        if (operation=="task") {
+            presentMeiliTask(out,readMeiliTask(meiliTaskUid(command.value("taskUid")),cancel));
+            return;
+        }
+        if (isSearchIndexChange(operation)) {
+            const auto change=meiliIndexChange(profile_.readOnly,command);
+            if (!change.identity.isEmpty()) {
+                const auto definition=searchApiObject("GET",meiliIndexPath(uid),cancel);
+                if (meiliIndexIdentity(uid,definition)!=change.identity) fail("索引身份已变化，请刷新目录后重新选择。");
+            }
+            auto task=meiliTask(searchApiObject(change.method,change.path,cancel,change.body),true);
+            if (task.index!=uid || !task.changesIndex()) fail("Meilisearch 返回其他索引操作的任务。");
+            QDeadlineTimer deadline(3500,Qt::PreciseTimer);
+            QString note;
+            while (task.pending() && !deadline.hasExpired() && !cancel->load()) {
+                QThread::msleep(175);
+                if (deadline.hasExpired()) break;
+                try {
+                    const auto current=readMeiliTask(task.uid,cancel,int(deadline.remainingTime()));
+                    if (current.type!=task.type || current.index!=task.index) fail("Meilisearch 返回其他索引操作的任务。");
+                    task=current;
+                } catch (const std::exception& error) {
+                    note=QString::fromUtf8(error.what());
+                    break;
+                }
+            }
+            if (task.pending()) {
+                const auto follow=QString("使用 {\"operation\":\"task\",\"taskUid\":%1} 查询最终状态。").arg(task.uid);
+                note=note.isEmpty() ? follow : note+" "+follow;
+            } else if (task.status!="succeeded") {
+                fail(QString("索引操作任务 %1 %2。%3").arg(task.uid).arg(task.status=="failed" ? "失败" : "已取消",task.reason));
+            }
+            presentMeiliTask(out,task,note);
+            return;
+        }
+        if (operation=="indices") {
+            int offset=command.value("offset").toInt(command.contains("offset") ? -1 : 0);
+            if (offset<0 || offset>1000000) fail("索引列表分页偏移量无效。");
+            out.result.columns=QStringList{"索引","属性"};
+            for (;;) {
+                const int count=qMin(200,out.limits.maxRows-int(out.result.rows.size()));
+                const auto response=searchApiObject("GET","/indexes?offset="+QByteArray::number(offset)+
+                    "&limit="+QByteArray::number(count),cancel);
+                if (!response.value("results").isArray()) fail("Meilisearch 返回无效索引目录。");
+                const auto indexes=response.value("results").toArray();
+                for (const auto& item : indexes) {
+                    auto definition=item.toObject();
+                    const auto name=definition.value("uid").toString();
+                    if (name.isEmpty()) fail("Meilisearch 索引目录缺少 UID。");
+                    definition["uuid"]=meiliIndexIdentity(name,definition);
+                    if (!addDocument(out,name,definition)) return;
+                }
+                offset+=indexes.size();
+                const bool more=!indexes.isEmpty() && offset<response.value("total").toDouble(offset);
+                if (!more) break;
+                if (out.result.rows.size()>=out.limits.maxRows) { out.result.truncated=true; break; }
+            }
+            return;
+        }
+        const auto path=meiliIndexPath(uid);
+        if (operation=="mapping") {
+            const auto definition=searchApiObject("GET",path,cancel);
+            if (definition.value("uid").toString()!=uid) fail("Meilisearch 返回其他索引的定义。");
+            const auto settings=searchApiObject("GET",path+"/settings",cancel);
+            out.result.columns=QStringList{"索引","定义"};
+            addDocument(out,uid,{{"index",definition},{"settings",settings}});
+            return;
+        }
+        if (operation!="search") fail("支持 info、indices、mapping、search 和 task。");
+        int visibleRows=0;
+        const auto body=meiliSearchBody(command,qMin(200,out.limits.maxRows),visibleRows);
+        const auto response=searchApiObject("POST",path+"/search",cancel,body);
+        if (!response.value("hits").isArray()) fail("Meilisearch 返回无效的文档数组。");
+        const auto documents=response.value("hits").toArray();
+        out.result.columns=QStringList{"文档 ID","结果"};
+        out.result.columnTypes=QStringList{"TEXT","JSON"};
+        out.result.truncated=visibleRows>0 && (documents.size()>visibleRows ||
+            response.value("estimatedTotalHits").toDouble()>body.value("offset").toInt()+visibleRows);
+        const auto idField=command.value("idField").toString("id");
+        for (int i=0;i<documents.size() && i<visibleRows;++i) {
+            const auto document=documents.at(i).toObject();
+            if (!addDocument(out,document.value(idField).toVariant(),document)) break;
+        }
+        if (response.value("facetDistribution").isObject()) {
+            native::Collector facets(out.limits);
+            facets.result.columns=QStringList{"分面","结果"};
+            facets.result.columnTypes=QStringList{"TEXT","JSON"};
+            addDocument(facets,"facetDistribution",response.value("facetDistribution").toObject());
+            if (response.value("facetStats").isObject()) addDocument(facets,"facetStats",response.value("facetStats").toObject());
+            out.result.moreResults<<std::move(facets.result);
+        }
+    }
+
+    void solrOperation(const QJsonObject& command, native::Collector& out, const Cancellation& cancel) {
+        const auto operation=command.value("operation").toString();
+        const auto name=command.value("index").toString();
+        if (isSearchIndexChange(operation)) {
+            const auto change=solrIndexChange(solrMode_,profile_.readOnly,command);
+            if (!change.identity.isEmpty()) {
+                const auto entries=solrIndexCatalog(solrMode_,searchApiObject("GET",solrIndexCatalogPath(solrMode_,name),cancel));
+                if (solrIndexIdentity(solrMode_,name,entries.value(name).toObject())!=change.identity)
+                    fail("Solr 对象身份已变化，请刷新目录后重新选择。");
+            }
+            if (!change.vacantCore.isEmpty()) {
+                const auto state=searchApiObject("GET",solrIndexCatalogPath(solrMode_,change.vacantCore),cancel);
+                const auto entries=solrIndexCatalog(solrMode_,state);
+                if (!entries.value(change.vacantCore).toObject().isEmpty() ||
+                    state.value("initFailures").toObject().contains(change.vacantCore))
+                    fail("同名 Solr 核心已存在。");
+            }
+            verifySolrResponse(searchApiObject("GET",change.path,cancel));
+            out.result.columns=QStringList{"索引","结果"};
+            out.result.columnTypes=QStringList{"TEXT","TEXT"};
+            out.add({name,"已确认"});
+            return;
+        }
+        if (operation=="indices") {
+            const auto entries=solrIndexCatalog(solrMode_,searchApiObject("GET",solrIndexCatalogPath(solrMode_),cancel));
+            out.result.columns=QStringList{"名称","属性"};
+            for (auto it=entries.constBegin();it!=entries.constEnd();++it) {
+                const auto state=it.value().toObject();
+                QJsonObject properties{{"uuid",solrIndexIdentity(solrMode_,it.key(),state)}};
+                for (const auto& key : {"configName","health","replicationFactor","readOnly","schema","startTime","isLoaded"})
+                    if (state.contains(key)) properties[key]=state.value(key);
+                if (state.value("shards").isObject()) properties["shards"]=state.value("shards").toObject().size();
+                if (!addDocument(out,it.key(),properties)) break;
+            }
+            return;
+        }
+        if (operation=="aliases" || (operation=="mapping" && command.value("alias").toBool())) {
+            if (solrMode_!=SolrMode::Cloud) fail("仅 SolrCloud 支持集合别名。");
+            const auto response=searchApiObject("GET","/solr/admin/collections?action=LISTALIASES&wt=json",cancel);
+            verifySolrResponse(response);
+            const auto aliases=response.value("aliases").toObject();
+            const auto properties=response.value("properties").toObject();
+            if (operation=="mapping" && !aliases.contains(name)) fail("集合别名已不存在，请刷新目录。");
+            out.result.columns=QStringList{"别名","定义"};
+            for (auto it=aliases.constBegin();it!=aliases.constEnd();++it) {
+                if (operation=="mapping" && it.key()!=name) continue;
+                if (!addDocument(out,it.key(),{{"collections",it.value()},{"properties",properties.value(it.key())}})) break;
+            }
+            return;
+        }
+        const auto path=solrResourcePath(name);
+        if (operation=="mapping") {
+            const auto response=searchApiObject("GET",path+"/schema?wt=json",cancel);
+            verifySolrResponse(response);
+            if (!response.value("schema").isObject()) fail("Solr 未返回 schema 对象。");
+            out.result.columns=QStringList{"名称","Schema"};
+            addDocument(out,name,response.value("schema").toObject());
+            return;
+        }
+        if (operation!="search") fail("支持 info、indices、aliases、mapping 和 search。");
+        int visibleRows=0;
+        const auto body=solrSearchBody(command,qMin(200,out.limits.maxRows),visibleRows);
+        const auto response=searchApiObject("POST",path+"/query?wt=json",cancel,body);
+        verifySolrResponse(response);
+        const auto result=response.value("response").toObject();
+        if (!result.value("docs").isArray()) fail("Solr 未返回文档数组。");
+        const auto documents=result.value("docs").toArray();
+        out.result.columns=QStringList{"文档 ID","结果"};
+        out.result.columnTypes=QStringList{"TEXT","JSON"};
+        if (visibleRows>0 && result.value("numFound").toDouble()>body.value("offset").toInt()+visibleRows)
+            out.result.truncated=true;
+        const auto idField=command.value("idField").toString("id");
+        for (int i=0;i<documents.size() && i<visibleRows;++i) {
+            const auto document=documents.at(i).toObject();
+            if (!addDocument(out,document.value(idField).toVariant(),document)) break;
+        }
+        if (response.value("facets").isObject()) {
+            native::Collector facets(out.limits);
+            facets.result.columns=QStringList{"分面","结果"};
+            facets.result.columnTypes=QStringList{"TEXT","JSON"};
+            addDocument(facets,"facets",response.value("facets").toObject());
+            out.result.moreResults<<std::move(facets.result);
+        }
+    }
+
+    void changeSearchIndex(const QJsonObject& command, native::Collector& out, const Cancellation& cancel) {
+        const auto request = searchIndexChange(info_.kind, profile_.readOnly, command);
+        if (!request.expectedUuid.isEmpty()) {
+            const auto settings = readJson('/' + QUrl::toPercentEncoding(request.name) +
+                "/_settings/index.uuid?flat_settings=true", cancel);
+            if (searchIndexUuid(request.name, settings.object()) != request.expectedUuid)
+                fail("索引身份已变化，请刷新目录后重新选择。");
+        }
+        auto headers = headers_;
+        if (!request.body.isEmpty()) headers << qMakePair(QByteArray("Content-Type"),QByteArray("application/json"));
+        const auto response = transport_.request(request.method, request.path, request.body, headers, cancel, timeout_);
+        if (response.cancelled || cancel->load()) throw Interrupted{};
+        const auto payload = QJsonDocument::fromJson(response.body).object();
+        if (response.status < 200 || response.status >= 300) {
+            const auto error = payload.value("error");
+            auto reason = error.isObject() ? error.toObject().value("reason").toString() : error.toString();
+            if (reason.isEmpty()) reason = QString("%1 返回 HTTP %2。").arg(info_.name).arg(response.status);
+            fail(reason);
+        }
+        if (!payload.value("acknowledged").toBool())
+            fail("服务端尚未确认索引变更，请刷新目录核对。");
+        out.result.columns = {"索引","结果"};
+        out.result.columnTypes = {"TEXT","TEXT"};
+        out.add({request.name,"已确认"});
+    }
+
     void searchOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
         const auto operation = command.value("operation").toString();
+        if (isSearchIndexChange(operation)) {
+            changeSearchIndex(command, out, cancel);
+            return;
+        }
         if (operation == "indices" || operation == "aliases") {
             const bool aliases = operation == "aliases";
             const auto result = readJson(aliases ? "/_cat/aliases?format=json&h=alias,index"
-                                                    : "/_cat/indices?format=json&h=index,health,status,docs.count",
+                                                    : "/_cat/indices?format=json&h=index,uuid,health,status,docs.count",
                                            cancel);
             if (!result.isArray()) fail("目录响应格式无效");
             out.result.columns = QStringList{aliases ? "别名" : "索引", "属性"};
@@ -452,9 +922,21 @@ class HttpServiceDatabase final : public Database {
             if (input.contains(key)) query.insert(key, input.value(key));
         if (input.contains("search_after") && (!input.value("search_after").isArray() || !input.contains("sort")))
             fail("search_after 需要排序及上一页的排序值");
-        const auto count = qMin(200, out.limits.maxRows);
-        query["size"] = count + 1;
-        query["track_total_hits"] = false;
+        const auto maximum = qMin(200, out.limits.maxRows);
+        const auto size = input.value("size").toInt(maximum);
+        const auto offset = input.value("from").toInt(0);
+        if ((input.contains("size") && input.value("size").toInt(-1)<0) ||
+            (input.contains("from") && input.value("from").toInt(-1)<0) || offset>10000 ||
+            (offset>0 && input.contains("search_after")))
+            fail("搜索分页参数无效。");
+        const auto count = qMin(maximum,size);
+        if (offset+count>10000) fail("深度分页请结合排序和 search_after。");
+        if (offset>0) query["from"] = offset;
+        query["size"] = count+(size>maximum && offset+count<10000 ? 1 : 0);
+        if (!input.contains("size") && offset+count<10000) query["size"] = count+1;
+        for (const auto& key : {"fields","highlight","aggs","aggregations","track_total_hits"})
+            if (input.contains(key)) query.insert(key,input.value(key));
+        if (!query.contains("track_total_hits")) query["track_total_hits"] = false;
         const auto result = readJson(path + "/_search", cancel, query);
         const auto payload = result.object();
         if (!payload.value("hits").toObject().value("hits").isArray()) fail("搜索响应格式无效");
@@ -470,6 +952,88 @@ class HttpServiceDatabase final : public Database {
         }
         out.result.truncated |= payload.value("timed_out").toBool() ||
                                 payload.value("_shards").toObject().value("failed").toInt() > 0;
+        const auto aggregations = payload.value("aggregations").toObject();
+        if (!aggregations.isEmpty()) {
+            auto remaining = out.limits;
+            remaining.maxBytes -= out.result.cachedBytes;
+            if (remaining.maxBytes<128) { out.result.truncated = true; return; }
+            native::Collector aggregate(remaining);
+            aggregate.result.columns = {"聚合","结果"};
+            for (auto it=aggregations.constBegin(); it!=aggregations.constEnd(); ++it)
+                if (!addDocument(aggregate,it.key(),it.value().toObject())) break;
+            out.result.moreResults << std::move(aggregate.result);
+        }
+    }
+
+    CatalogResult remoteSqliteCatalog(const CatalogNode& parent, const Cancellation& cancel) {
+        CatalogResult out;
+        if (cancel->load()) { out.cancelled = true; return out; }
+        const auto folder = [&](const QString& kind, const QString& label) {
+            auto node = parent;
+            node.schema = "main";
+            node.kind = kind;
+            node.name = label;
+            node.expandable = true;
+            out.nodes << std::move(node);
+        };
+        if (parent.kind == "table" || parent.kind == "view") {
+            folder("columns", "字段与主键");
+            if (parent.kind == "table") folder("indexes", "索引");
+            folder("triggers", "触发器");
+            return out;
+        }
+        QString statement, kind;
+        QVector<QVariant> parameters;
+        const bool d1 = info_.kind == K::CloudflareD1;
+        if (parent.kind == "tables" || parent.kind == "views") {
+            kind = parent.kind == "tables" ? "table" : "view";
+            statement = "SELECT name, CAST(rowid AS TEXT), '' FROM main.sqlite_schema "
+                        "WHERE type=? AND name NOT GLOB 'sqlite_*' ORDER BY name";
+            parameters << kind;
+        } else if (parent.kind == "columns") {
+            kind = "column";
+            if (d1) statement = "PRAGMA main.table_xinfo("+quoteIdentifier(parent.object,info_.kind)+")";
+            else {
+                statement = "SELECT name, CAST(cid AS TEXT), type || CASE WHEN pk THEN ' · PRIMARY KEY' ELSE '' END "
+                            "FROM pragma_table_xinfo(?, 'main') ORDER BY cid";
+                parameters << parent.object;
+            }
+        } else if (parent.kind == "indexes") {
+            kind = "index";
+            if (d1) statement = "PRAGMA main.index_list("+quoteIdentifier(parent.object,info_.kind)+")";
+            else {
+                statement = "SELECT name, '', CASE WHEN [unique] THEN 'UNIQUE' ELSE '' END "
+                            "FROM pragma_index_list(?, 'main') ORDER BY name";
+                parameters << parent.object;
+            }
+        } else if (parent.kind == "triggers") {
+            kind = "trigger";
+            statement = "SELECT name, CAST(rowid AS TEXT), '' FROM main.sqlite_schema "
+                        "WHERE type='trigger' AND tbl_name=? ORDER BY name";
+            parameters << parent.object;
+        } else return out;
+        const auto result = executeBound(statement, parameters, {2000, 8*1024*1024, 16384}, cancel);
+        out.error = result.error;
+        out.cancelled = result.cancelled;
+        out.truncated = result.truncated || result.cellTruncated;
+        if (out.cancelled || !out.error.isEmpty()) return out;
+        for (auto row : result.rows) {
+            if (d1 && kind=="column" && row.size()>=6)
+                row = {row[1],row[0].toString(),row[2].toString() + (row[5].toInt() ? " · PRIMARY KEY" : "")};
+            if (d1 && kind=="index" && row.size()>=3)
+                row = {row[1],QString{},row[2].toBool() ? QString("UNIQUE") : QString{}};
+            if (row.size()!=3 || row[0].toString().isEmpty()) { out.truncated = true; continue; }
+            auto node = parent;
+            node.kind = kind;
+            node.schema = "main";
+            node.name = row[0].toString();
+            node.key = row[1].toString();
+            node.detail = row[2].toString();
+            node.expandable = kind == "table" || kind == "view";
+            if (node.expandable) node.object = node.name;
+            out.nodes << std::move(node);
+        }
+        return out;
     }
 
     QString detect(const Cancellation &cancel) {
@@ -540,6 +1104,10 @@ public:
             headers_ << qMakePair(QByteArray("Authorization"), QUrl::toPercentEncoding("type=aad&ver=1.0&sig=" + profile.password));
         if (info_.auth == Auth::Basic && !user_.isEmpty())
             headers_ << qMakePair(QByteArray("Authorization"),native::HttpJsonTransport::basicAuth(user_,profile.password));
+        if (info_.auth == Auth::BasicOrApiKey) {
+            const auto authorization = searchServiceAuthorization(user_,profile.password);
+            if (!authorization.isEmpty()) headers_ << qMakePair(QByteArray("Authorization"),authorization);
+        }
         if (!profile.password.isEmpty()) {
             const auto password = profile.password.toUtf8();
             if (info_.auth == Auth::ApiKey) headers_ << qMakePair(QByteArray("api-key"),password);
@@ -548,7 +1116,11 @@ public:
             if (info_.auth == Auth::ChromaToken) headers_ << qMakePair(QByteArray("X-Chroma-Token"),password);
             if (info_.auth == Auth::ConsulToken) headers_ << qMakePair(QByteArray("X-Consul-Token"),password);
         }
-        version_ = detect(cancellation());
+        if (info_.kind==K::Solr) {
+            const auto system=json("/solr/admin/info/system?wt=json",cancellation());
+            solrMode_=navidog::solrMode(system);
+            version_=system.value("lucene").toObject().value("solr-spec-version").toString();
+        } else version_ = detect(cancellation());
         static const QRegularExpression release(R"(^[A-Za-z0-9][A-Za-z0-9._+\-]{0,127}$)");
         if (!release.match(version_).hasMatch()) fail(QString(info_.name) + " 未返回可识别的服务版本");
     }
@@ -556,13 +1128,72 @@ public:
     QStringList tables() override { return {}; }
     QString serverVersion() override { return version_; }
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
+    QueryResult executeBound(const QString& sql, const QVector<QVariant>& parameters, QueryLimits limits,
+                             const Cancellation& cancel) override {
+        if (!usesRemoteSqliteDialect(info_.kind)) return Database::executeBound(sql, parameters, limits, cancel);
+        QueryResult result;
+        try {
+            if (cancel->load()) throw Interrupted{};
+            const auto seconds = qBound(1, profile_.advanced.readTimeout > 0 ?
+                profile_.advanced.readTimeout : profile_.advanced.writeTimeout, 300);
+            SqliteHttpRequest request;
+            QueryResult (*decode)(const QByteArray&, QueryLimits, const Cancellation&);
+            switch (info_.kind) {
+            case K::Turso:
+                request = tursoSqlRequest(sql, parameters, profile_.readOnly, definitionMode_);
+                decode = decodeTursoResult;
+                break;
+            case K::CloudflareD1:
+                request = cloudflareD1SqlRequest(profile_.database, sql, parameters, profile_.readOnly, definitionMode_);
+                decode = decodeCloudflareD1Result;
+                break;
+            default:
+                request = rqliteSqlRequest(sql, parameters, profile_.readOnly, seconds, definitionMode_);
+                decode = decodeRqliteResult;
+                break;
+            }
+            auto headers = headers_;
+            headers << qMakePair(QByteArray("Content-Type"), QByteArray("application/json"));
+            const auto body = transport_.request("POST", request.path, request.body, headers, cancel, 1000*seconds+2000);
+            if (body.cancelled || cancel->load()) throw Interrupted{};
+            if (body.status != 200) {
+                const auto payload = QJsonDocument::fromJson(body.body).object();
+                if (info_.kind == K::CloudflareD1 && payload.value("success")==false)
+                    return decode(body.body, limits, cancel);
+                fail(QString("%1 SQL 请求返回 HTTP %2").arg(info_.name).arg(body.status));
+            }
+            result = decode(body.body, limits, cancel);
+        } catch (const Interrupted&) {
+            result.cancelled = true;
+        } catch (const std::exception& e) {
+            result.error = QString::fromUtf8(e.what());
+        }
+        return result;
+    }
+
     QueryResult execute(const QString &script,QueryLimits limits,const Cancellation &cancel) override {
+        if (usesRemoteSqliteDialect(info_.kind) && !isSqliteHttpInfoCommand(script))
+            return executeBound(script, {}, limits, cancel);
         native::Collector out(limits);
         try {
             if (cancel->load()) throw Interrupted{};
             const auto command = QJsonDocument::fromJson(script.toUtf8()).object();
+            const auto operation=command.value("operation").toString();
+            if (isHttpDocumentOperation(operation)) return documentOperation(command,limits,cancel);
+            if (info_.kind==K::CouchDb && operation!="info") {
+                couchDbOperation(command,out,cancel);
+                return std::move(out.result);
+            }
+            if (info_.kind==K::HBase && operation!="info") {
+                hbaseOperation(command,out,cancel);
+                return std::move(out.result);
+            }
             if (isHttpMessageBrowser(info_.kind) && command.value("operation").toString() != "info") {
                 messageOperation(command, out, cancel);
+                return std::move(out.result);
+            }
+            if (info_.kind == K::DynamoDb && command.value("operation").toString() != "info") {
+                dynamoOperation(command,out,cancel);
                 return std::move(out.result);
             }
             if (info_.kind == K::CosmosDb && command.value("operation").toString() != "info") {
@@ -579,6 +1210,14 @@ public:
             }
             if (info_.kind == K::Couchbase && command.value("operation").toString() != "info") {
                 couchbaseOperation(command, out, cancel);
+                return std::move(out.result);
+            }
+            if (info_.kind == K::Solr && command.value("operation").toString() != "info") {
+                solrOperation(command, out, cancel);
+                return std::move(out.result);
+            }
+            if (info_.kind == K::Meilisearch && command.value("operation").toString() != "info") {
+                meiliOperation(command, out, cancel);
                 return std::move(out.result);
             }
             if (isSearchService(info_.kind) && command.value("operation").toString() != "info") {
@@ -602,6 +1241,8 @@ public:
     CatalogResult nativeCatalog(const CatalogNode &parent,const Cancellation &cancel) override {
         CatalogResult out;
         out.cancelled = cancel->load();
+        if (usesRemoteSqliteDialect(info_.kind) && parent.kind != "connection")
+            return remoteSqliteCatalog(parent, cancel);
         if (!out.cancelled && parent.kind == "connection") {
             auto node = parent;
             node.kind = "httpServiceInfo";
@@ -609,6 +1250,17 @@ public:
             node.detail = version_;
             node.expandable = false;
             out.nodes << node;
+            if (usesRemoteSqliteDialect(info_.kind)) {
+                node.schema = "main";
+                node.detail.clear();
+                node.expandable = true;
+                node.kind = "tables";
+                node.name = "表";
+                out.nodes << node;
+                node.kind = "views";
+                node.name = "视图";
+                out.nodes << node;
+            }
             if (isHttpMessageBrowser(info_.kind)) {
                 for (const auto &group : messageGroups()) {
                     node.kind = "messageGroup";
@@ -618,6 +1270,13 @@ public:
                     node.expandable = true;
                     out.nodes << node;
                 }
+            }
+            if (info_.kind==K::DynamoDb) {
+                node.kind="dynamoTables";
+                node.name="表";
+                node.detail.clear();
+                node.expandable=true;
+                out.nodes<<node;
             }
             if (info_.kind == K::CosmosDb || info_.kind == K::RavenDb) {
                 node.kind = info_.kind == K::CosmosDb ? "cosmosDatabases" : "ravenCollections";
@@ -633,6 +1292,13 @@ public:
                 node.expandable = true;
                 out.nodes << node;
             }
+            if (info_.kind==K::CouchDb || info_.kind==K::HBase) {
+                node.kind=info_.kind==K::CouchDb?"couchdbDatabases":"hbaseTables";
+                node.name=info_.kind==K::CouchDb?"数据库":"表";
+                node.detail.clear();
+                node.expandable=true;
+                out.nodes<<node;
+            }
             if (info_.kind == K::Couchbase) {
                 node.kind = "couchbaseBuckets";
                 node.name = "Buckets";
@@ -640,14 +1306,16 @@ public:
                 node.expandable = true;
                 out.nodes << node;
             }
-            if (isSearchService(info_.kind)) {
-                for (const auto &entry : {qMakePair(QString("searchIndexes"),QString("索引")),
-                                          qMakePair(QString("searchAliases"),QString("别名"))}) {
-                    node.kind = entry.first;
-                    node.name = entry.second;
-                    node.detail.clear();
-                    node.expandable = true;
-                    out.nodes << node;
+            if (supportsSearchIndexManagement(info_.kind) && (info_.kind != K::Solr || solrMode_!=SolrMode::Unknown)) {
+                node.kind="searchIndexes";
+                node.name=info_.kind==K::Solr ? (solrMode_==SolrMode::Cloud ? "集合" : "核心") : "索引";
+                node.detail=info_.kind==K::Solr ? (solrMode_==SolrMode::Cloud ? QString("solrcloud") : QString("std")) : QString{};
+                node.expandable=true;
+                out.nodes<<node;
+                if (isSearchService(info_.kind) || solrMode_==SolrMode::Cloud) {
+                    node.kind="searchAliases";
+                    node.name="别名";
+                    out.nodes<<node;
                 }
             }
         }
@@ -694,6 +1362,19 @@ public:
                 out.nodes << std::move(node);
             }
         }
+        if (!out.cancelled && (parent.kind=="couchdbDatabases" || parent.kind=="hbaseTables")) {
+            const auto entries=execute(previewSql(profile_,parent),{10000,4*1024*1024,4096},cancel);
+            out.cancelled=entries.cancelled;
+            out.error=entries.error;
+            out.truncated=entries.truncated || entries.cellTruncated;
+            for (const auto& row:entries.rows) {
+                auto node=parent;
+                node.kind=parent.kind=="couchdbDatabases"?"couchdbDatabase":"hbaseTable";
+                node.object=node.name=row.value(0).toString();
+                node.expandable=false;
+                if (!node.name.isEmpty()) out.nodes<<std::move(node);
+            }
+        }
         if (info_.kind == K::Couchbase && !out.cancelled &&
             (parent.kind == "couchbaseBuckets" || parent.kind == "couchbaseBucket" || parent.kind == "couchbaseScope")) {
             const auto entries = execute(previewSql(profile_, parent), {}, cancel);
@@ -718,7 +1399,20 @@ public:
                 out.nodes << std::move(node);
             }
         }
-        if (isSearchService(info_.kind) && !out.cancelled &&
+        if (info_.kind==K::DynamoDb && parent.kind=="dynamoTables" && !out.cancelled) {
+            const auto entries=execute(R"({"operation":"tables"})",{5000,8*1024*1024,4096},cancel);
+            out.cancelled=entries.cancelled;
+            out.error=entries.error;
+            out.truncated=entries.truncated || entries.cellTruncated;
+            for (const auto& row : entries.rows) {
+                auto node=parent;
+                node.kind="dynamoTable";
+                node.object=node.name=row.value(0).toString();
+                node.expandable=false;
+                out.nodes<<std::move(node);
+            }
+        }
+        if (supportsSearchIndexManagement(info_.kind) && !out.cancelled &&
             (parent.kind == "searchIndexes" || parent.kind == "searchAliases")) {
             const bool aliases = parent.kind == "searchAliases";
             const auto command = aliases ? R"({"operation":"aliases"})" : R"({"operation":"indices"})";
@@ -735,6 +1429,11 @@ public:
                 node.kind = aliases ? "searchAlias" : "searchIndex";
                 node.name = node.object = name;
                 node.expandable = false;
+                if (!aliases) {
+                    const auto definition=QJsonDocument::fromJson(row.value(1).toString().toUtf8()).object();
+                    node.key=definition.value("uuid").toString();
+                    if (info_.kind==K::Meilisearch) node.tableProperties["primaryKey"]=definition.value("primaryKey").toString();
+                }
                 out.nodes << std::move(node);
             }
         }
@@ -759,12 +1458,12 @@ void validateHttpService(const ConnectionProfile &profile) {
         fail(QString(info->name) + " 需要 HTTP(S) 服务主机和端口");
     if (profile.password.size() > 4096 || profile.password.contains(QRegularExpression("[\\r\\n\\x00]")))
         fail("登录凭据格式无效");
-    if (info->auth == Auth::Basic && ((!profile.password.isEmpty() && profile.user.isEmpty()) || profile.user.contains(':')))
+    if ((info->auth == Auth::Basic && ((!profile.password.isEmpty() && profile.user.isEmpty()) || profile.user.contains(':'))) ||
+        (info->auth == Auth::BasicOrApiKey && profile.user.contains(':')))
         fail("请填写有效的服务账号");
     if (info->auth == Auth::Nacos && !profile.password.isEmpty() && profile.user.isEmpty())
         fail("请填写 Nacos 账号");
-    if (profile.driver == K::CloudflareD1 && !QRegularExpression(R"(^[0-9a-fA-F]{32}/[0-9a-fA-F-]{36}$)").match(profile.database).hasMatch())
-        fail("请填写账户 ID / 数据库 ID");
+    if (profile.driver == K::CloudflareD1) cloudflareD1DatabasePath(profile.database);
     if ((profile.driver == K::CloudflareD1 || profile.driver == K::Salesforce) && profile.password.isEmpty())
         fail("请填写服务 API 访问令牌");
     if (profile.driver == K::DynamoDb || profile.driver == K::Sqs) {

@@ -101,7 +101,9 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     heading->addWidget(connectionLabel_);
     heading->addStretch();
     layout->addLayout(heading);
-    description_=label(accountEngineDescription(engine_),"muted");
+    description_=label(profile.driver==DatabaseKind::DocumentDb
+        ? QString("用户和角色在 admin 管理。集合和数据库授权使用所选的资源范围。")
+        : accountEngineDescription(engine_),"muted");
     description_->setWordWrap(true);
     layout->addWidget(description_);
     if (engine_==E::File || engine_==E::None) {
@@ -253,7 +255,8 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     connect(schema_,qOverload<int>(&QComboBox::activated),this,[this]{ loadObjects(); });
     connect(schema_->lineEdit(),&QLineEdit::editingFinished,this,[this]{ loadObjects(); });
     connect(role_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int row) {
-        if (row>=0 && engine_==E::MySql) qualifier_->setText(role_->itemData(row).toString());
+        if (row>=0 && (engine_==E::MySql || previewProfile_.driver==DatabaseKind::DocumentDb))
+            qualifier_->setText(role_->itemData(row).toString());
     });
     connect(newUser_,&QToolButton::clicked,this,[this]{ principalAction(A::Create,P::User); });
     connect(newRole_,&QToolButton::clicked,this,[this]{ principalAction(A::Create,P::Role); });
@@ -323,7 +326,9 @@ void ServerAccountsPane::setRealm(AccountRealm realm, bool load) {
     role_->clear();
     newUser_->setText(instance ? "新建登录" : "新建用户");
     type_->setItemText(1,instance ? "登录" : "用户");
-    description_->setText(accountEngineDescription(engine_));
+    description_->setText(previewProfile_.driver==DatabaseKind::DocumentDb
+        ? QString("用户和角色在 admin 管理。集合和数据库授权使用所选的资源范围。")
+        : accountEngineDescription(engine_));
     connectionLabel_->setText(previewProfile_.name+"  /  SQL Server");
     status_->setText("点击刷新，读取服务器账号目录。");
     rebuild();
@@ -502,6 +507,8 @@ void ServerAccountsPane::updateScope() {
     const bool redis=engine_==E::Redis;
     const auto *p=selected();
     role_->setVisible(membership);
+    if (engine_==E::Impala && role_->lineEdit())
+        role_->lineEdit()->setPlaceholderText("输入外部组名称");
     qualifier_->setVisible(membership && (engine_==E::Mongo || engine_==E::MySql));
     schema_->setVisible(accountScopeUsesSchema(engine_,choice));
     object_->setVisible(redis || accountScopeUsesObject(choice));
@@ -543,7 +550,7 @@ void ServerAccountsPane::scopeChanged() {
 void ServerAccountsPane::loadObjects() {
     const auto choice=S(scope_->currentData().toInt());
     const auto schema=schema_->currentText();
-    if (!accountScopeUsesObject(choice) || (schema.isEmpty() && engine_!=E::Mongo))
+    if (!accountScopeUsesObject(choice) || (schema.isEmpty() && engine_!=E::Mongo && engine_!=E::Spanner))
         return;
     const auto directory=QString::number(int(choice))+QChar(0)+schema;
     if (objectDirectory_==directory) return;
@@ -587,7 +594,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         if (action!=A::Password)
             form->addRow(action==A::Rename ? "新名称" : "名称",name);
         const bool user=change.principal.kind==P::User;
-        const bool mysql=engine_==E::MySql || engine_==E::Doris || engine_==E::StarRocks;
+        const bool mysql=engine_==E::MySql || engine_==E::Doris || engine_==E::StarRocks || engine_==E::Databend;
         if (action==A::Create && user && mysql) {
             extra->setText("%");
             form->addRow("Host",extra);
@@ -605,8 +612,11 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         QComboBox *dataSpace=nullptr, *indexSpace=nullptr, *quotaMode=nullptr;
         QSpinBox *quotaValue=nullptr;
         const bool yashan = previewProfile_.driver == DatabaseKind::YashanDb;
+        const bool hasPermanentQuota=hasGaussDatabaseNode(previewProfile_.driver) || usesGaussWireCatalog(previewProfile_.driver);
         const bool roleTablespaces=previewProfile_.driver==DatabaseKind::PolarDbPostgres ||
-            previewProfile_.driver==DatabaseKind::IvorySql;
+            previewProfile_.driver==DatabaseKind::IvorySql || previewProfile_.driver==DatabaseKind::HighGo ||
+            previewProfile_.driver==DatabaseKind::CustomPostgres ||
+            usesPostgresCoordinator(previewProfile_.driver) || hasPermanentQuota || usesPostgresJdbcBindings(previewProfile_.driver);
         if (action==A::Create && user && (usesSchemaOnlyJdbc(previewProfile_.driver) || roleTablespaces)) {
             dataSpace=new Select(&dialog);
             indexSpace=new Select(&dialog);
@@ -618,11 +628,16 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             }
             form->addRow("默认数据表空间",dataSpace);
             form->addRow(yashan || roleTablespaces ? "默认临时表空间" : "默认索引表空间",indexSpace);
-            if (!roleTablespaces) {
+            if (!roleTablespaces || hasPermanentQuota) {
                 quotaMode=new Select(&dialog);
                 quotaMode->setObjectName("damengAccountQuotaMode");
-                quotaMode->addItems(QStringList{"服务器默认","禁止分配","不限","固定配额"});
-                form->addRow("表空间配额",quotaMode);
+                quotaMode->addItem("服务器默认",0);
+                if (!hasPermanentQuota) {
+                    quotaMode->addItem("禁止分配",1);
+                    quotaMode->addItem("不限",2);
+                }
+                quotaMode->addItem("固定配额",3);
+                form->addRow(hasPermanentQuota ? "用户持久空间配额" : "表空间配额",quotaMode);
                 quotaValue=new QSpinBox(&dialog);
                 quotaValue->setObjectName("damengAccountQuotaSize");
                 quotaValue->setRange(1,1048576);
@@ -631,7 +646,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
                 quotaValue->setEnabled(false);
                 form->addRow("配额大小",quotaValue);
                 connect(quotaMode,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,
-                        [quotaValue](int index){ quotaValue->setEnabled(index==3); });
+                        [quotaValue,quotaMode](int){ quotaValue->setEnabled(quotaMode->currentData().toInt()==3); });
             }
             message->setText("正在读取表空间…");
             dispatch([](Database& db,const Profile& profile,const Cancellation& token) {
@@ -678,11 +693,11 @@ void ServerAccountsPane::principalAction(A action, P kind) {
                     message->setText("设置配额前请选择默认数据表空间。");
                     return;
                 }
-                switch (quotaMode ? quotaMode->currentIndex() : 0) {
+                switch (quotaMode ? quotaMode->currentData().toInt() : 0) {
                 case 1: change.tablespaceQuotaMiB=0; break;
                 case 2: change.tablespaceQuotaMiB=-1; break;
                 case 3:
-                    if (change.defaultTablespace.isEmpty()) {
+                    if (!hasPermanentQuota && change.defaultTablespace.isEmpty()) {
                         message->setText("固定配额需要选择默认数据表空间。");
                         return;
                     }

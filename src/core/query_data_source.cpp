@@ -1,13 +1,29 @@
+#include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
+#include "navidog/bigquery.hpp"
+#include "navidog/access.hpp"
+#include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
+#include "navidog/warehouse_data_edit.hpp"
+#include <QDataStream>
+#include <QIODevice>
 #include "navidog/view_design.hpp"
 #include "navidog/query_data_source.hpp"
+#include "navidog/manticore.hpp"
+#include "navidog/transwarp_catalog.hpp"
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/tdsql_table.hpp"
 #include "navidog/goldendb.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "dolt_catalog.hpp"
+#include "postgres_catalog_names.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QSet>
@@ -86,13 +102,19 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind) {
             name = identifier.mid(1, identifier.size() - 2);
             name.replace(QString(2, close), QString(close));
         }
-        if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') || relation.names.size() == 2)
+        if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') ||
+            relation.names.size() == ((kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb) ? 3 : 2))
             return {};
         relation.names << name;
         relation.identifiers << identifier;
         ++i;
         if (i == end || raw(i) != ".") break;
         if (++i == end) return {};
+    }
+    if (kind==DatabaseKind::BigQuery && relation.names.size()==1 && relation.names.front().contains('.')) {
+        const auto parts=relation.names.front().split('.');
+        if (parts.size()>3 || parts.contains(QString{})) return {};
+        relation.names=parts;
     }
     if (i == end)
         return relation;
@@ -113,6 +135,112 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
                                             const Relation& relation, const Cancellation& cancel) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
+    if (kind==K::DuckDb) {
+        const auto count=relation.names.size();
+        if (count<1 || count>3) return {};
+        const auto context=database.execute("SELECT current_database(), current_schema()",{1,4096,1024},cancel);
+        if (context.cancelled || !context.error.isEmpty() || context.rows.size()!=1) return {};
+        const auto actual= context.rows.front().value(0).toString();
+        if (actual.isEmpty() || (count==3 && actual.compare(relation.names.front(),Qt::CaseInsensitive)!=0)) return {};
+        const auto schema=count>=2 ? relation.names.value(count-2) : context.rows.front().value(1).toString();
+        if (schema.isEmpty()) return {};
+        QVector<QVariant> args{relation.names.back()};
+        auto filter=QString(" WHERE lower(name)=lower($1)");
+        if (count>=2) {
+            args<<schema;
+            filter+=" AND lower(schema_name)=lower($2)";
+        }
+        if (count==3) {
+            args<<actual;
+            filter+=" AND database_name=$3";
+        } else if (count==2) {
+            // DuckDB accepts catalog.table and schema.table, so reject ambiguous prefixes.
+            filter+=" AND NOT EXISTS (SELECT 1 FROM duckdb_databases() WHERE lower(database_name)=lower($2))";
+        }
+        const auto result=database.executeBound("SELECT database_name,schema_name,name,editable "
+            "FROM (SELECT database_name,schema_name,table_name AS name,NOT internal AND NOT temporary AS editable FROM duckdb_tables() "
+            "UNION ALL SELECT database_name,schema_name,view_name AS name,false FROM duckdb_views()) relations"+filter,
+            args,{2,8192,1024},cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated || result.rows.size()!=1)
+            return {};
+        const auto& candidate=result.rows.front();
+        if (candidate.value(0).toString()!=actual || candidate.value(1).toString().compare(schema,Qt::CaseInsensitive)!=0 ||
+            !candidate.value(3).toBool()) return {};
+        return QueryDataSource{actual,candidate.value(1).toString(),candidate.value(2).toString(),relation.filter};
+    }
+    if (kind==K::Impala) {
+        if (relation.names.size()>2) return {};
+        CatalogNode node;
+        node.kind="table";
+        node.database=relation.names.size()==2 ? relation.names.front() :
+            database.execute("SELECT current_database()",{1,8192,1024},cancel).rows.value(0).value(0).toString();
+        node.object=relation.names.last();
+        if (node.database.isEmpty()) return {};
+        const auto table=readImpalaTable(database,profile,node,cancel,false);
+        if (!impalaWritableTable(table)) return {};
+        return QueryDataSource{node.database,{},node.object,relation.filter};
+    }
+    if (usesSparkObjectDialect(kind)) {
+        if (!kyuubiSparkSession(database,profile,cancel)) return {};
+        const auto current=database.execute("SELECT current_catalog(), current_database()",{1,8192,1024},cancel);
+        if (!current.error.isEmpty() || current.rows.size()!=1) return {};
+        const auto row=current.rows.front();
+        CatalogNode node;
+        node.kind="table";
+        node.database=relation.names.size()==3 ? relation.names.front() : row.value(0).toString();
+        node.schema=relation.names.size()>=2 ? relation.names[relation.names.size()-2] : row.value(1).toString();
+        node.object=relation.names.last();
+        if (node.database.isEmpty() || node.schema.isEmpty()) return {};
+        const auto table=readSparkTable(database,profile,node,cancel,false);
+        if (!sparkWritableTable(table)) return {};
+        return QueryDataSource{node.database,node.schema,node.object,relation.filter};
+    }
+    if (usesTranswarpWarehouse(kind)) {
+        if (relation.names.size()>2) return {};
+        const auto schema=relation.names.size()==2 ? relation.names.front() :
+            database.execute("SELECT current_database()",{1,8192,1024},cancel).rows.value(0).value(0).toString();
+        if (schema.isEmpty()) return {};
+        CatalogNode node;
+        node.kind="table";
+        node.database=node.schema=schema;
+        node.object=relation.names.last();
+        const auto table=readTranswarpTable(database,profile,node,cancel,false);
+        if (transwarpTransactionType(kind,table).isEmpty() || table.node.key.isEmpty() || primaryKeyColumns(table).isEmpty()) return {};
+        return QueryDataSource{schema,schema,node.object,relation.filter};
+    }
+    if (kind==K::Hive) {
+        const auto schema=relation.names.size()==2 ? relation.names.front() :
+            database.execute("SELECT current_database()",{1,8192,1024},cancel).rows.value(0).value(0).toString();
+        if (schema.isEmpty()) return {};
+        CatalogNode node;
+        node.kind="table";
+        node.schema=schema;
+        node.object=relation.names.last();
+        const auto table=readHiveTable(database,profile,node,cancel,false);
+        if (!hiveWritableTable(table)) return {};
+        return QueryDataSource{profile.database,table.node.schema,table.node.object,relation.filter};
+    }
+    if (kind==K::Snowflake || kind==K::DatabricksSql) {
+        const bool databricks=kind==K::DatabricksSql;
+        const auto assigned=database.execute(databricks ? "SELECT current_catalog(),current_schema()" :
+            "SELECT CURRENT_DATABASE(),CURRENT_SCHEMA()",{2,8192,1024},cancel);
+        if (assigned.cancelled || !assigned.error.isEmpty() || assigned.rows.size()!=1) return {};
+        const auto identifier=[&](int index) {
+            if (databricks) return relation.names.value(index).toLower();
+            return relation.identifiers.value(index).startsWith('"') ? relation.names.value(index)
+                : relation.names.value(index).toUpper();
+        };
+        const auto count=relation.names.size();
+        CatalogNode node;
+        node.kind="table";
+        node.database=count==3 ? identifier(0) : assigned.rows.front().value(0).toString();
+        node.schema=count>=2 ? identifier(count-2) : assigned.rows.front().value(1).toString();
+        node.object=identifier(count-1);
+        const auto object=databricks ? readDatabricksObject(database,profile,node,cancel) :
+            readSnowflakeObject(database,profile,node,cancel);
+        if (databricks ? !databricksManagedTable(object) : !snowflakeWritableTable(object)) return {};
+        return QueryDataSource{object.database,object.schema,object.object,relation.filter};
+    }
     if (profile.database.isEmpty() && kind != K::OceanBaseOracle && !usesSchemaOnlyJdbc(kind)) return {};
     const bool qualified = relation.names.size() == 2;
     constexpr QueryLimits limits{3, 16384, 4096};
@@ -204,10 +332,118 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana ||
+        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver==DatabaseKind::SapHana) return hanaTableIdentity(database,node,cancel);
+    if (driver==DatabaseKind::DuckDb) {
+        if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty()) return {};
+        const auto rows=database.executeBound(
+            "SELECT database_oid,schema_oid,table_oid,sql FROM duckdb_tables() WHERE database_name=current_database() "
+            "AND database_name=$1 AND schema_name=$2 AND table_name=$3 AND NOT temporary AND NOT internal",
+            {node.database,node.schema,node.object},{2,524288,262144},cancel);
+        if (!rows.error.isEmpty() || rows.cancelled || rows.truncated || rows.cellTruncated || rows.rows.size()!=1 ||
+            rows.rows.front().size()!=4 || rows.rows.front().value(3).toString().isEmpty()) return {};
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        QByteArray serialized;
+        QDataStream stream(&serialized,QIODevice::WriteOnly);
+        stream<<rows.rows.front();
+        hash.addData(serialized);
+        return QString::fromLatin1(hash.result().toHex());
+    }
+    if (driver == DatabaseKind::SQLite) {
+        if (node.schema != "main" || node.object.isEmpty() || node.object.startsWith("sqlite_", Qt::CaseInsensitive))
+            return {};
+        const auto version = database.execute("PRAGMA main.schema_version", {2, 4096, 256}, cancel);
+        if (!version.error.isEmpty() || version.cancelled || version.rows.size() != 1 ||
+            version.rows.front().size() != 1 || version.rows.front().front().isNull()) return {};
+        const auto result = database.executeBound(
+            "SELECT d.file,s.rootpage,s.sql FROM pragma_database_list() AS d "
+            "JOIN main.sqlite_schema AS s ON s.type='table' AND s.name=? COLLATE NOCASE "
+            "WHERE d.name='main' AND s.rootpage>0",
+            {node.object}, {2, 512*1024, 256*1024}, cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
+            result.rows.size() != 1 || result.rows.front().size() != 3) return {};
+        const auto& row = result.rows.front();
+        if (row[0].toString().isEmpty() || row[2].toString().isEmpty()) return {};
+        QByteArray data;
+        QDataStream identity(&data, QIODevice::WriteOnly);
+        identity << row[0].toString() << row[1].toLongLong() << row[2].toString() <<
+            version.rows.front().front().toLongLong();
+        return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+    }
+    if (driver==DatabaseKind::Db2) {
+        if (node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node)) return {};
+        const auto result = database.executeBound(
+            "SELECT CURRENT SERVER,TABLEID,TBSPACEID,CHAR(CREATE_TIME) FROM SYSCAT.TABLES "
+            "WHERE TABSCHEMA=? AND TABNAME=? AND TYPE='T' AND OWNERTYPE<>'S'",
+            {node.schema,node.object},{2,8192,1024},cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
+            result.rows.size()!=1 || result.rows.front().size()!=4) return {};
+        const auto& row=result.rows.front();
+        if (row.value(0).toString().trimmed().isEmpty() || row.value(1).isNull() ||
+            row.value(2).isNull() || row.value(3).toString().isEmpty()) return {};
+        return row.value(0).toString().trimmed()+'/'+row.value(1).toString()+'/'+
+            row.value(2).toString()+'/'+row.value(3).toString();
+    }
+    if (driver==DatabaseKind::Impala) {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        const auto table=readImpalaTable(database,profile,node,cancel,false);
+        return impalaWritableTable(table) ? table.node.key : QString{};
+    }
+    if (usesSparkObjectDialect(driver)) {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        const auto table=readSparkTable(database,profile,node,cancel,false);
+        return sparkWritableTable(table) ? table.node.key : QString{};
+    }
+    if (usesTranswarpWarehouse(driver)) {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        profile.database=node.schema;
+        const auto table=readTranswarpTable(database,profile,node,cancel,false);
+        return !transwarpTransactionType(driver,table).isEmpty() && !primaryKeyColumns(table).isEmpty() ? table.node.key : QString{};
+    }
+    if (driver==DatabaseKind::Hive) {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        profile.database=node.schema;
+        const auto table=readHiveTable(database,profile,node,cancel,false);
+        return hiveWritableTable(table) ? table.node.key : QString{};
+    }
+    if (driver==DatabaseKind::DatabricksSql) {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        const auto exact=readDatabricksObject(database,profile,node,cancel);
+        return databricksManagedTable(exact) ? exact.key : QString{};
+    }
+    if (driver==DatabaseKind::Snowflake) {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        const auto exact=readSnowflakeObject(database,profile,node,cancel);
+        return snowflakeWritableTable(exact) ? exact.key : QString{};
+    }
+    if (driver==DatabaseKind::Doltgres) {
+        if (node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node)) return {};
+        const auto branch=doltgresWorkingBranch(database,node.database,cancel);
+        if (branch.isEmpty()) return {};
+        const auto result=database.executeBound(
+            "SELECT c.oid::text,dolt_hashof_db() FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r'",
+            {node.schema,node.object},{2,8192,1024},cancel);
+        if (result.cancelled || result.truncated || result.cellTruncated || !result.error.isEmpty() ||
+            result.rows.size()!=1 || result.rows.front().size()!=2) return {};
+        bool valid=false;
+        const auto oid=result.rows.front().value(0).toUInt(&valid);
+        const auto hash=result.rows.front().value(1).toString();
+        static const QRegularExpression version(R"(\A[0-9a-v]{32}\z)");
+        return valid && oid && version.match(hash).hasMatch() ? branch+'/'+QString::number(oid)+'/'+hash : QString{};
+    }
     if (isDistributedPostgres(driver)) {
         if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
             isSystemCatalogNode(driver,node)) return {};
@@ -228,18 +464,26 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         }
         return verified.join('/');
     }
-    if (driver==DatabaseKind::OpenGauss || usesPostgresCatalogDdl(driver)) {
+    if (usesPostgresJdbcBindings(driver) || usesPostgresCatalogDdl(driver)) {
         if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
             isSystemCatalogNode(driver,node)) return {};
+        const PostgresCatalogNames names(driver);
         const auto result = database.executeBound(
-            "SELECT d.oid::text,n.oid::text,c.oid::text,pg_catalog.pg_relation_filenode(c.oid)::text,c.reltype::text "
-            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
-            "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() " +
-            QString(driver==DatabaseKind::OpenGauss
+            "SELECT d.oid::text,n.oid::text,c.oid::text,"+names.object("relation_filenode")+"(c.oid)::text,c.reltype::text "
+            "FROM "+names.object("class")+" c JOIN "+names.object("namespace")+" n ON n.oid=c.relnamespace "
+            "JOIN "+names.object("database")+" d ON d.datname="+names.builtin("current_database")+"() " +
+            QString(usesPostgresJdbcBindings(driver)
                 ? "WHERE d.datname=? AND n.nspname=? AND c.relname=? AND c.relkind='r' "
                 : "WHERE d.datname=$1 AND n.nspname=$2 AND c.relname=$3 AND c.relkind='r' ") +
-            "AND c.relpersistence IN ('p','u') AND (NOT EXISTS "
-            "(SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)" +
+            "AND c.relpersistence IN ('p','u') " +
+            QString(driver==DatabaseKind::Cloudberry
+                ? "AND c.relam=(SELECT oid FROM pg_catalog.pg_am WHERE amname='heap' AND amtype='t') " : "") +
+            QString((hasGaussDatabaseNode(driver) || usesGaussWireCatalog(driver))
+                ? "AND c.parttype='n' AND NOT c.relisshared "
+                  "AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(c.reloptions) AS setting(value) "
+                  "WHERE setting.value LIKE 'orientation=%' AND setting.value<>'orientation=row') "
+                : (usesPostgresDatabaseCatalogJdbc(driver) || driver==DatabaseKind::HighGo || usesPostgresCoordinator(driver)) ? "AND NOT c.relisshared AND NOT c.relispartition " : "") +
+            "AND (NOT EXISTS (SELECT 1 FROM "+names.object("inherits")+" i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)" +
             QString(driver == DatabaseKind::TimescaleDb ? " OR EXISTS (SELECT 1 FROM timescaledb_information.hypertables h "
                 "WHERE h.hypertable_schema=n.nspname AND h.hypertable_name=c.relname)" : "") + ")",
             {node.database,node.schema,node.object}, {2,8192,1024}, cancel);
@@ -478,10 +722,14 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
         const auto branch = doltWorkingBranch(db,node.database,cancel);
         if (branch.isEmpty()) return {};
         node.tableProperties["doltWorkingBranch"] = branch;
+    } else if (profile.driver==DatabaseKind::Doltgres) {
+        const auto branch=doltgresWorkingBranch(db,node.database,cancel);
+        if (branch.isEmpty()) return {};
+        node.database=branch;
     }
     const auto identity = queryEditTableIdentity(db, node, cancel, profile.driver);
     if (identity.isEmpty()) return {};
-    if (usesTypedPgwireValues(profile.driver)) {
+    if (usesTypedPgwireValues(profile.driver) && profile.driver!=DatabaseKind::Doltgres) {
         const auto oid = identity.section('/', 2, 2).toUInt();
         if (snapshot.columnTableOids.size() != snapshot.columns.size() || snapshot.columnTableOids.isEmpty() ||
             std::any_of(snapshot.columnTableOids.cbegin(), snapshot.columnTableOids.cend(),
@@ -489,16 +737,61 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     }
     node.tableProperties["queryEditIdentity"] = identity;
     auto schema = readTableDefinition(db, profile, node, cancel, false);
+    if (profile.driver==DatabaseKind::DatabricksSql && !schema.node.tableProperties.value("databricksCatalogCommits").toBool())
+        return {};
     QStringList columns;
     for (const auto& column : schema.columns) columns << column.name;
+    if (!schema.exists || columns!=snapshot.columns) return {};
+    if (profile.driver==DatabaseKind::DuckDb) {
+        if (snapshot.truncated || schema.node.database!=node.database ||
+            snapshot.columnTypes.size()!=columns.size() || snapshot.columnTypes.contains(QString{})) return {};
+        if (queryEditTableIdentity(db,node,cancel,profile.driver)!=identity) return {};
+    }
+    if (profile.driver == DatabaseKind::SQLite &&
+        queryEditTableIdentity(db, node, cancel, profile.driver) != identity) return {};
+    if (profile.driver==DatabaseKind::Hive || usesSparkObjectDialect(profile.driver) || profile.driver==DatabaseKind::Impala) {
+        const bool spark=usesSparkObjectDialect(profile.driver);
+        const bool impala=profile.driver==DatabaseKind::Impala;
+        if (snapshot.rows.isEmpty() || snapshot.rows.size()>250 || snapshot.truncated ||
+            !(spark ? sparkWritableTable(schema) : impala ? impalaWritableTable(schema) : hiveWritableTable(schema))) return {};
+        QStringList quoted;
+        for (const auto& column:columns) quoted<<quoteIdentifier(column,profile.driver);
+        const auto statement="SELECT "+quoted.join(", ")+", "+(spark ? sparkRowIdentitySql() : impala ? impalaRowIdentitySql() : hiveRowIdentitySql())+" FROM "+
+            tableQualifiedName(profile,schema.node)+(source.filter.isEmpty() ? QString{} : " WHERE "+source.filter)+
+            " LIMIT "+QString::number(snapshot.rows.size()+1);
+        const auto current=db.execute(statement,{int(snapshot.rows.size())+1,12*1024*1024,65536},cancel);
+        if (!current.error.isEmpty() || current.cancelled || current.truncated || current.cellTruncated ||
+            current.rows.size()!=snapshot.rows.size() || current.columns.mid(0,columns.size())!=columns) return {};
+        const auto key=[](const QVector<QVariant>& values) {
+            QByteArray bytes;
+            QDataStream stream(&bytes,QIODevice::WriteOnly);
+            stream<<values;
+            return bytes;
+        };
+        QHash<QByteArray,QString> versionsByValue;
+        for (auto row:current.rows) {
+            if (row.size()!=columns.size()+1) return {};
+            const auto version=row.takeLast().toString();
+            const auto values=key(row);
+            if (version.isEmpty() || versionsByValue.contains(values)) return {};
+            versionsByValue.insert(values,version);
+        }
+        QVector<QString> versions;
+        for (const auto& row:snapshot.rows) {
+            const auto version=versionsByValue.take(key(row));
+            if (version.isEmpty()) return {};
+            versions<<version;
+        }
+        return std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(schema),std::move(versions)});
+    }
     const auto keys = primaryKeyColumns(schema);
-    if (!schema.exists || columns != snapshot.columns || keys.isEmpty()) return {};
+    if (keys.isEmpty()) return {};
     for (const auto& row : snapshot.rows) {
         if (row.size() != columns.size()) return {};
         for (const auto key : keys)
             if (!row[key].isValid() || row[key].isNull()) return {};
     }
-    return std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(schema)});
+    return std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(schema),{}});
 }
 
 std::optional<QueryDataSource> queryDataSource(Database& database, const ConnectionProfile& profile,
@@ -507,15 +800,113 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
     using K = DatabaseKind;
     const auto kind = profile.driver;
     const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 ||
-        (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind) && kind != K::SQLServer && !usesPostgresResultValues(kind));
+        (supportsCachedQueryEditing(kind) && kind != K::SQLite && !isMySqlFamily(kind) &&
+         kind != K::SQLServer && !usesPostgresResultValues(kind));
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && !isMySqlFamily(kind) &&
-         kind != K::OpenGauss && !directCatalog && !usesNativePostgres(kind)))
+         !usesPostgresJdbcBindings(kind) && !directCatalog && !usesNativePostgres(kind)))
         return {};
     try {
         const auto relation = simpleSelect(text, kind);
         if (!relation)
             return {};
+        if (kind==K::SapHana) {
+            if (relation->names.size()>2) return {};
+            CatalogNode node;
+            node.kind="table";
+            node.database=profile.database;
+            const auto name=[&](int index) {
+                return relation->identifiers.at(index).startsWith('"') ?
+                    relation->names.at(index) : relation->names.at(index).toUpper();
+            };
+            node.object=node.name=name(relation->names.size()-1);
+            if (relation->names.size()==2) node.schema=name(0);
+            auto table=readHanaTable(database,profile,node,cancel,false);
+            QueryDataSource source{table.node.database,table.node.schema,table.node.object,relation->filter};
+            if (!snapshot || table.node.key.isEmpty() || primaryKeyColumns(table).isEmpty() ||
+                snapshot->truncated || snapshot->cellTruncated || snapshot->cancelled || !snapshot->error.isEmpty() ||
+                !std::all_of(table.columns.cbegin(),table.columns.cend(),hanaScalarColumn)) return source;
+            QStringList fields;
+            for (const auto& column : table.columns) fields<<column.name;
+            if (fields!=snapshot->columns) return source;
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(table),{}});
+            return source;
+        }
+        if (kind==K::BigQuery || kind==K::Spanner) {
+            const bool bigquery=kind==K::BigQuery;
+            CatalogNode node;
+            node.kind="table";
+            node.database=bigquery ? profile.database.section('.',0,0) : profile.database;
+            if (relation->names.size()==3 && relation->names.front()!=node.database) return {};
+            node.schema=relation->names.size()>=2 ? relation->names[relation->names.size()-2] :
+                bigquery ? profile.database.section('.',1,1) : QString{};
+            node.name=node.object=relation->names.last();
+            if (bigquery && node.schema.isEmpty()) return {};
+            auto table=bigquery ? readBigQueryTable(database,profile,node,cancel,false) :
+                readSpannerTable(database,profile,node,cancel,false);
+            QueryDataSource source{node.database,node.schema,node.object,relation->filter};
+            const auto keys=primaryKeyColumns(table);
+            if (!snapshot || table.node.kind!="table" ||
+                (bigquery && (table.node.detail!="TABLE" || table.node.key.isEmpty())) ||
+                (!bigquery && table.node.detail!="BASE TABLE") ||
+                keys.isEmpty() || snapshot->truncated || snapshot->cellTruncated || snapshot->cancelled ||
+                !snapshot->error.isEmpty() || !std::all_of(table.columns.cbegin(),table.columns.cend(),
+                    bigquery ? bigQueryScalarColumn : spannerScalarColumn))
+                return source;
+            QStringList fields;
+            for (const auto& column : table.columns) fields<<column.name;
+            if (fields!=snapshot->columns) return source;
+            for (const auto& row : snapshot->rows) {
+                if (row.size()!=fields.size()) return source;
+                for (const auto field : keys) if (row[field].isNull()) return source;
+            }
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(table),{}});
+            return source;
+        }
+        if (kind==K::Access) {
+            if (relation->names.size()!=1) return {};
+            CatalogNode node;
+            node.kind="table";
+            node.name=node.object=relation->names.front();
+            auto table=readAccessTable(database,node,cancel,false);
+            QueryDataSource source{{},{},node.object,relation->filter};
+            if (!snapshot || !accessLocalTable(table.node) || primaryKeyColumns(table).isEmpty() ||
+                snapshot->truncated || snapshot->cellTruncated || snapshot->cancelled || !snapshot->error.isEmpty() ||
+                !std::all_of(table.columns.cbegin(),table.columns.cend(),accessWritableColumn)) return source;
+            QStringList names;
+            for (const auto& column : table.columns) names<<column.name;
+            if (names!=snapshot->columns) return source;
+            for (const auto& row : snapshot->rows) {
+                if (row.size()!=names.size()) return source;
+                for (const auto key : primaryKeyColumns(table))
+                    if (row[key].isNull()) return source;
+            }
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(table),{}});
+            return source;
+        }
+        if (kind==K::ManticoreSearch) {
+            if (relation->names.size()!=1) return {};
+            CatalogNode node;
+            node.kind="table";
+            node.name=node.object=relation->names.front();
+            auto schema=readManticoreTable(database,node,cancel,false);
+            QueryDataSource source{{},{},schema.node.object,relation->filter};
+            if (!snapshot || snapshot->cancelled || snapshot->cellTruncated || snapshot->truncated || !snapshot->error.isEmpty() ||
+                !manticoreLocalRt(schema.node) || schema.rawSql.isEmpty() ||
+                !std::all_of(schema.columns.cbegin(),schema.columns.cend(),manticoreWritableColumn)) return source;
+            QStringList names;
+            for (const auto& field : schema.columns) names<<field.name;
+            const auto id=names.indexOf("id");
+            if (names!=snapshot->columns || id<0) return source;
+            QSet<QString> unique;
+            for (const auto& row : snapshot->rows) {
+                const auto value=row.value(id).toString();
+                if (row.size()!=names.size() || value.isEmpty() || unique.contains(value)) return source;
+                unique.insert(value);
+            }
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(schema),{}});
+            return source;
+        }
         if (directCatalog) {
             auto source = catalogTable(database, profile, *relation, cancel);
             if (source && supportsCachedQueryEditing(kind) && snapshot)
@@ -540,7 +931,9 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             const auto& row = match.rows.front();
             if (row.value(0).toString() != "main" || row.value(2).toString() != "table")
                 return {};
-            return QueryDataSource{"main", "main", row.value(1).toString(), relation->filter};
+            QueryDataSource source{"main", "main", row.value(1).toString(), relation->filter};
+            if (snapshot) source.editableSnapshot = editSnapshot(database, profile, source, *snapshot, cancel);
+            return source;
         }
         if (isMySqlFamily(kind)) {
             QString sessionDatabase;
@@ -593,12 +986,16 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 "WHERE t.object_id = OBJECT_ID(CAST(? AS nvarchar(776)), 'U') AND t.is_ms_shipped = 0",
                 {target}, limits, cancel);
         } else {
-            const QString catalog =
-                "SELECT pg_catalog.current_database(), n.nspname, c.relname FROM pg_catalog.pg_class c "
-                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            const PostgresCatalogNames names(kind);
+            const auto catalog =
+                "SELECT "+names.builtin("current_database")+"(), n.nspname, c.relname FROM "+names.object("class")+" c "
+                "JOIN "+names.object("namespace")+" n ON n.oid = c.relnamespace "
                 "WHERE c.relkind IN ('r','p') AND c.relpersistence IN ('p','u') "
-                "AND n.nspname NOT IN ('pg_catalog','information_schema')";
-            if (kind == K::OpenGauss) {
+                "AND n.nspname NOT IN ('pg_catalog','sys_catalog','ux_catalog','information_schema')";
+            if (usesRenamedPostgresCatalog(kind)) {
+                match = database.executeBound(catalog+" AND c.oid = CAST(? AS regclass)",
+                                              {target},limits,cancel);
+            } else if (usesGaussJdbc(kind)) {
                 const auto identifier = [&](int index) {
                     const auto name = relation->names[index];
                     return relation->identifiers[index].startsWith('"') ? name
@@ -653,7 +1050,10 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         if (source.database.isEmpty() || source.schema.isEmpty() || source.object.isEmpty() ||
             (kind==K::IvorySql && source.schema=="sys"))
             return {};
-        if ((kind==K::SQLServer || usesPostgresResultValues(kind)) && snapshot) {
+        // DoltgreSQL reports zero table OIDs in the wire result; an explicit
+        // schema is required to rule out search-path or temporary shadows.
+        if ((kind==K::SQLServer || usesPostgresResultValues(kind)) && snapshot &&
+            (kind!=K::Doltgres || owned)) {
             try {
                 source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
             } catch (const std::exception&) {

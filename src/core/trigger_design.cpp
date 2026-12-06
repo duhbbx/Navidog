@@ -1,8 +1,10 @@
+#include "postgres_catalog_names.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/iris_sources.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/database_sql.hpp"
+#include "jdbc_catalog.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/table_design.hpp"
 #include <QCryptographicHash>
@@ -309,6 +311,10 @@ QString triggerDesignHint(K k) {
     if(k==K::Iris)return "IRIS 触发器属于表的类。新建使用 SQL 和 ObjectScript；已有触发器编辑原代码，保留触发时机、事件、顺序和类属性，保存时编译所属类。";
     if(k==K::CockroachDb)return "CockroachDB 触发器关联独立触发函数。此版本的触发器 DDL 使用自动提交；编辑会删除重建，失败时尝试恢复原定义。新建失败会清理本次创建的辅助函数；删除触发器保留函数。";
     if(k==K::Firebird)return "Firebird DML 触发器使用 PSQL 和 NEW / OLD。保存使用 CREATE OR ALTER 原位更新，保留权限、执行顺序及激活状态；启用和禁用使用 ACTIVE / INACTIVE。";
+    if(k==K::Cloudberry)
+        return "Cloudberry 的表触发器受存储方式和分布式执行限制。选择普通堆表，触发函数应声明为 IMMUTABLE 并仅处理当前记录。";
+    if (hasGaussDatabaseNode(k))
+        return "触发器通过 EXECUTE PROCEDURE 引用现有触发函数。先在函数编辑器保存触发函数，再创建触发器。修改在事务内重建并保留激活模式。";
     if (usesPostgresTriggers(k))
         return "触发器关联独立的触发函数。新建模板会在同一事务内创建函数和触发器；删除触发器保留函"
                "数。相同名称可用于不同表。保存会保留原有激活模式。服务端会核对其版本支持的事件与语"
@@ -341,8 +347,12 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
     const auto name = usesPostgresTriggers(k) ? q(n.object, k) : qualified(scope, n.object, k);
     if (usesPostgresTriggers(k)) {
         const auto fn = qualified(scope, functionName(n.object, n.key), k);
+        if (hasGaussDatabaseNode(k))
+            return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+table+
+                "\nFOR EACH ROW EXECUTE PROCEDURE "+fn+"();";
         return "CREATE FUNCTION " + fn +
-               "() RETURNS trigger\nLANGUAGE plpgsql AS $navidog$\nBEGIN\n    RETURN "
+               "() RETURNS trigger\nLANGUAGE plpgsql" + (k==K::Cloudberry ? " IMMUTABLE" : "") +
+               " AS $navidog$\nBEGIN\n    RETURN "
                "NEW;\nEND;\n$navidog$;\n\nCREATE TRIGGER " +
                name + "\nBEFORE INSERT ON " + table + "\nFOR EACH ROW EXECUTE PROCEDURE " + fn +
                "();";
@@ -390,9 +400,10 @@ QString triggerDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (usesPostgresTriggers(k)) {
         if (n.key.isEmpty())
             fail("请选择带有所属表的触发器");
-        return "SELECT pg_get_triggerdef(t.oid,false) FROM pg_trigger t JOIN pg_class c ON "
-               "c.oid=t.tgrelid JOIN pg_namespace s ON s.oid=c.relnamespace WHERE NOT "
-               "t.tgisinternal AND s.nspname=" +
+        return PostgresCatalogNames(k).qualifyCatalogSql(
+               "SELECT pg_catalog.pg_get_triggerdef(t.oid,false) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON "
+               "c.oid=t.tgrelid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE NOT "
+               "t.tgisinternal AND s.nspname=") +
                lit(scope, k) + " AND c.relname=" + lit(n.key, k) +
                " AND t.tgname=" + lit(n.object, k);
     }
@@ -443,9 +454,10 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
     if(k==K::SapHana)
         sql="SELECT TRIGGER_NAME,SUBJECT_TABLE_NAME,SCHEMA_NAME,CASE WHEN IS_ENABLED='FALSE' THEN 'D' ELSE 'O' END FROM SYS.TRIGGERS WHERE SCHEMA_NAME="+lit(scope,k)+(table.isEmpty()?QString{}:" AND SUBJECT_TABLE_NAME="+lit(table,k))+" ORDER BY SUBJECT_TABLE_NAME,TRIGGER_NAME";
     else if (usesPostgresTriggers(k))
-        sql = "SELECT t.tgname,c.relname,s.nspname,t.tgenabled FROM pg_trigger t JOIN pg_class c "
-              "ON c.oid=t.tgrelid JOIN pg_namespace s ON s.oid=c.relnamespace WHERE NOT "
-              "t.tgisinternal AND s.nspname=" +
+        sql = PostgresCatalogNames(k).qualifyCatalogSql(
+              "SELECT t.tgname,c.relname,s.nspname,t.tgenabled FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c "
+              "ON c.oid=t.tgrelid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE NOT "
+              "t.tgisinternal AND s.nspname=") +
               lit(scope, k) + (table.isEmpty() ? QString{} : " AND c.relname=" + lit(table, k)) +
               " ORDER BY c.relname,t.tgname";
     else if(k==K::Firebird)
@@ -624,13 +636,13 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
     }
     if (usesPostgresTriggers(k)) {
         const auto result =
-            run(db,
+            run(db, PostgresCatalogNames(k).qualifyCatalogSql(
                 "SELECT "
                 "c.relname,t.tgenabled,t.oid::text,t.tgfoid::text,ns.nspname,pr.proname,COALESCE("
-                "obj_description(t.oid,'pg_trigger'),'') FROM pg_trigger t JOIN pg_class c ON "
-                "c.oid=t.tgrelid JOIN pg_namespace s ON s.oid=c.relnamespace JOIN pg_proc pr ON "
-                "pr.oid=t.tgfoid JOIN pg_namespace ns ON ns.oid=pr.pronamespace WHERE NOT "
-                "t.tgisinternal AND s.nspname=" +
+                "pg_catalog.obj_description(t.oid,'pg_trigger'),'') FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON "
+                "c.oid=t.tgrelid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace JOIN pg_catalog.pg_proc pr ON "
+                "pr.oid=t.tgfoid JOIN pg_catalog.pg_namespace ns ON ns.oid=pr.pronamespace WHERE NOT "
+                "t.tgisinternal AND s.nspname=") +
                     lit(scope, k) + " AND c.relname=" + lit(input.key, k) +
                     " AND t.tgname=" + lit(input.object, k),
                 c, 2);
@@ -815,6 +827,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 fail("已有触发器不能更换所属表，请新建触发器");
             n.key = h.table.name;
             if (sql.size() == 2) {
+                if (hasGaussDatabaseNode(k)) fail("请先单独保存触发函数，再保存引用它的触发器。");
                 auto f = header(sql.front(), k, "FUNCTION");
                 if (f.replace || (!f.name.scope.isEmpty() && f.name.scope != n.schema))
                     fail("附带函数必须是同 Schema 的新函数，不能替换共享函数");
@@ -851,11 +864,15 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             if(k==K::SapHana && sql.back().trimmed().endsWith(';')){sql.back()=sql.back().trimmed();sql.back().chop(1);}
         }
         auto connection = p;
-        if (k==K::IvorySql) {
+        if (k==K::IvorySql || hasGaussDatabaseNode(k)) {
             if (!n.database.isEmpty()) connection.database=n.database;
             connection.advanced.initialSql.clear();
         }
         db = connectDatabase(connection);
+        if (hasGaussDatabaseNode(k)) {
+            if (isSystemCatalogNode(k,n)) fail("系统触发器仅供查看。");
+            n.database=requirePostgresJdbcDatabase(*db,n.database,c);
+        }
         // CockroachDB trigger DDL requires autocommit; YugabyteDB DDL is
         // independently committed unless its optional server feature is enabled.
         // Failed rebuilds restore the old trigger below instead of claiming rollback.
@@ -863,7 +880,8 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             k == K::SQLite || (usesPostgresTriggers(k) && k!=K::CockroachDb && k!=K::YugabyteDb) || k == K::SQLServer || k == K::Db2 || k==K::Firebird;
         if (transactional) {
             if(k==K::Firebird)db->setAutoCommit(false);
-            transaction(*db, TransactionAction::Begin, c);
+            if (hasGaussDatabaseNode(k)) gaussTransaction(*db,TransactionAction::Begin,c);
+            else transaction(*db, TransactionAction::Begin, c);
             tx = true;
             if (k==K::IvorySql) {
                 run(*db, "SET LOCAL ivorysql.identifier_case_switch = normal", c);
@@ -921,7 +939,8 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         }
         if (tx) {
             commitAttempted = true;
-            transaction(*db, TransactionAction::Commit, c);
+            if (hasGaussDatabaseNode(k)) gaussTransaction(*db,TransactionAction::Commit,c);
+            else transaction(*db, TransactionAction::Commit, c);
             tx = false;
         }
         out.applied = true;
@@ -949,7 +968,8 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         }
         if (tx && db) {
             try {
-                transaction(*db, TransactionAction::Rollback, cancellation());
+                if (hasGaussDatabaseNode(k)) gaussTransaction(*db,TransactionAction::Rollback,cancellation());
+                else transaction(*db, TransactionAction::Rollback, cancellation());
                 out.rolledBack = !commitAttempted;
                 out.partial = commitAttempted;
             } catch (...) {

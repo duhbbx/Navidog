@@ -47,7 +47,7 @@ struct DebugCheck {
 struct DebugCapabilities {
     DebugLevel level = DebugLevel::Assisted;
     DebugBackend backend = DebugBackend::None;
-    QString summary, apiSchema;
+    QString summary, apiSchema, apiFunctionPrefix;
     QVector<DebugCheck> checks;
     bool ready = false, context = false;
 };

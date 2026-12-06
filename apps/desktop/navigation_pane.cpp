@@ -61,9 +61,9 @@ bool isCountableCatalogFolder(const QString &kind) {
     static const QSet<QString> folders{
         "tables", "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "sequences", "packages",
-        "tdStables", "tdChildren", "iotdbDevices", "iotdbMeasurements", "hivePartitions",
+        "tdStables", "tdChildren", "iotdbDevices", "iotdbMeasurements", "hivePartitions", "impalaPartitions",
         "timescaleHypertables", "timescaleAggregates", "streamTables", "streamViews",
-        "streamSources", "streamSinks", "neoLabels", "neoTypes", "nebulaTags", "nebulaEdges",
+        "streamSources", "streamSinks", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaTags", "nebulaEdges",
         "rabbitVhosts", "rabbitQueues", "rabbitExchanges", "kafkaTopics", "kafkaGroups",
         "rocketTopics", "rocketGroups"
     };
@@ -75,7 +75,8 @@ bool isCatalogObjectCollection(const QString &kind) {
         "tableGroup", "users", "events", "jobs", "synonyms", "packages", "keys",
         "mongoCollections", "redisKeys", "timescaleChunks", "etcdKeys", "natsStreams",
         "messageGroup", "firestoreCollections", "couchbaseBuckets", "cosmosDatabases",
-        "ravenCollections", "searchIndexes", "searchAliases"
+        "ravenCollections", "couchdbDatabases", "hbaseTables", "searchIndexes", "searchAliases", "dynamoTables", "kylinLogicalViews", "kylinInternalTables",
+        "kylinProjectAccess", "kylinUsers", "kylinGroups"
     };
     return isCountableCatalogFolder(kind) || folders.contains(kind);
 }
@@ -118,18 +119,19 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
         add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory"});
-        add("table", {"table", "tables", "mongoCollection", "mongoCollections", "tdChildren", "tdStables"});
-        add("view", {"view", "views"});
-        add("materialized-view", {"materializedView", "materializedViews"});
+        add("table", {"table", "tables", "dynamoTable", "dynamoTables", "hbaseTable", "hbaseTables", "couchdbDatabase", "mongoCollection", "mongoCollections", "tdChildren", "tdStables"});
+        add("view", {"view", "views", "kylinLogicalViews", "kylinLogicalView"});
+        add("materialized-view", {"materializedView", "materializedViews", "kylinInternalTables", "kylinInternalTable"});
         add("procedure", {"procedure", "procedures"});
         add("function", {"function", "functions"});
         add("trigger", {"trigger", "triggers"});
         add("event", {"event", "events", "job", "jobs"});
-        add("users", {"user", "users", "kafkaGroup", "kafkaGroups", "rocketGroup", "rocketGroups"});
+        add("users", {"user", "users", "kafkaGroup", "kafkaGroups", "rocketGroup", "rocketGroups",
+            "kylinProjectAccess", "kylinAccess", "kylinUser", "kylinUsers", "kylinGroup", "kylinGroups"});
         add("column", {"column", "parameter", "parameters"});
         add("columns", {"columns"});
         add("key", {"index", "indexes", "keys", "primaryKey", "uniqueKey", "constraints", "check", "checks",
-                    "redisKey", "redisKeys"});
+                    "redisKey", "redisKeys", "neoIndex", "neoIndexes", "neoConstraint", "neoConstraints"});
         add("link", {"foreignKey", "foreignKeys", "synonym", "synonyms", "nebulaEdge", "nebulaEdges",
                      "neoType", "neoTypes", "rabbitBindings"});
         add("sequence", {"sequence", "sequences", "rocketQueues", "rocketOffsets"});
@@ -815,7 +817,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
         QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "kafkaBrokers", "kafkaGroup",
                     "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup", "searchIndex", "searchAlias",
-                    "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "natsConsumer",
+                    "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "couchdbDatabase", "hbaseTable", "dynamoTable", "natsConsumer",
                     "timescaleAggregate", "timescaleChunk", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",
                     "serviceBusSubscription"}.contains(node.kind))
         emit previewRequested(item);
@@ -1762,11 +1764,11 @@ void NavigationPane::queueRefresh(const QString &profileId) {
     const bool schemaList =
         navidog::usesNativePostgres(profile->driver) ||
         profile->driver == navidog::DatabaseKind::SQLServer ||
-        profile->driver == navidog::DatabaseKind::MongoDb;
+        navidog::isMongoFamily(profile->driver);
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection", "tablespaces",
-        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "hivePartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "neoLabels", "neoTypes", "nebulaSpace", "nebulaTags", "nebulaEdges"};
+        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "hivePartitions", "impalaPartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaSpace", "nebulaTags", "nebulaEdges"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
         if (item->data(0, ProfileRole).toString() != profileId ||
@@ -2405,13 +2407,19 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
                                              const QJsonObject &tableSettings) {
     using navidog::DatabaseKind;
     const auto driver = profile.driver;
-    const bool schemaAtRoot = navidog::usesSchemaAtConnection(driver) ||
+    const bool sparkCatalog = navidog::usesSparkObjectDialect(driver) &&
+        (driver==DatabaseKind::SparkSql || !match.database.isEmpty());
+    const bool schemaAtRoot = driver!=DatabaseKind::Kylin && !sparkCatalog && (navidog::usesSchemaAtConnection(driver) ||
                               navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb ||
-                              driver == DatabaseKind::IvorySql;
+                              driver == DatabaseKind::IvorySql) && !navidog::hasGaussDatabaseNode(driver) &&
+                              driver!=DatabaseKind::Snowflake && driver!=DatabaseKind::DatabricksSql;
     const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
-    const bool hasSchema = schemaAtRoot || navidog::usesNativePostgres(driver) ||
-                           navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer;
+    const bool hasSchema = schemaAtRoot || driver==DatabaseKind::Kylin || sparkCatalog || navidog::usesNativePostgres(driver) ||
+                           navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer ||
+                           navidog::hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) ||
+                           driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql;
     navidog::CatalogNode scope;
+    if (sparkCatalog && driver==DatabaseKind::Kyuubi) scope.tableProperties["kyuubiSparkCatalog"]=true;
     if (driver == DatabaseKind::SQLite) {
         scope.database = scope.schema = "main";
     } else if (driver == DatabaseKind::DuckDb) {

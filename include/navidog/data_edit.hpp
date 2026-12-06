@@ -36,6 +36,7 @@ struct DataRowChange {
     QVector<QVariant> original,values;
     QSet<int> touched;
     QString version;
+    QSet<int> defaulted;
 };
 struct DataPageResult {
     TableDefinition schema;
@@ -57,10 +58,19 @@ bool supportsDataEditing(DatabaseKind);
 bool supportsDataBrowsing(DatabaseKind);
 QString bindDataColumn(QVector<QVariant>&, const QVariant&, DatabaseKind, const TableColumn&);
 TableDefinition readCqlDataSchema(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
+DataCommitResult appendCqlRows(Database&, const ConnectionProfile&, const TableDefinition&,
+                               const QVector<DataRowChange>&, const Cancellation&);
 bool cqlDataFilterColumn(const TableDefinition&, const QString&);
 bool cqlDataSortColumn(const TableDefinition&, const QString&);
 bool canModifyCqlDataRow(const TableDefinition&, const QVector<QVariant>&);
 bool cqlDataRowsSharePartition(const TableDefinition&, const QVector<QVector<QVariant>>&);
+DataCommitResult appendBigQueryRows(Database&,const ConnectionProfile&,const TableDefinition&,const QVector<int>&,const QVector<QVector<QVariant>>&,const Cancellation&);
+QString bigQueryDataPageSql(const ConnectionProfile&,const TableDefinition&,const DataPageRequest&,QVector<QVariant>&);
+DataCommitResult writeBigQueryRows(Database&,const ConnectionProfile&,const TableDefinition&,const QVector<DataRowChange>&,const Cancellation&);
+QString accessDataPageSql(const TableDefinition&, const DataPageRequest&, QVector<QVariant>&);
+DataCommitResult writeAccessRows(Database&, const TableDefinition&, const QVector<DataRowChange>&, const Cancellation&);
+QString manticoreDataPageSql(const TableDefinition&, const DataPageRequest&);
+DataCommitResult writeManticoreRows(Database&, const TableDefinition&, const QVector<DataRowChange>&, const Cancellation&);
 QString dataWhereExpression(DatabaseKind, const QString&);
 QVector<int> primaryKeyColumns(const TableDefinition&);
 class DataPageReader {

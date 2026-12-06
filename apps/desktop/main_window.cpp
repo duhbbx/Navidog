@@ -468,13 +468,13 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (profile == profiles_.cend()) return;
                 const bool duckDbChild = profile->driver == navidog::DatabaseKind::DuckDb &&
                     (node.kind == "column" || node.kind == "index");
-                const bool designerChild = (profile->driver == navidog::DatabaseKind::OpenGauss ||
+                const bool designerChild = (navidog::usesGaussJdbc(profile->driver) ||
                     profile->driver == navidog::DatabaseKind::Firebird || navidog::isDistributedPostgres(profile->driver)) &&
                     QStringList{"column","index","primaryKey","foreignKey","check"}.contains(node.kind);
                 if (duckDbChild || designerChild) {
                     editTableChild(item);
                 } else if (navidog::usesExtendedCatalog(profile->driver) ||
-                           profile->driver == navidog::DatabaseKind::OpenGauss ||
+                           navidog::usesGaussJdbc(profile->driver) ||
                            navidog::isMongoFamily(profile->driver)) {
                     if (node.kind != "column") openObject(item, true);
                 } else {
@@ -874,7 +874,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                         return;
                     const auto& table = source.editableSnapshot->table;
                     const auto target = navidog::scopeDatabase(std::move(*authenticated), table.node);
-                    if (editCachedQueryRows(pane, service_, target, table, pane->primaryCachedResult()))
+                    if (editCachedQueryRows(pane, service_, target, table, pane->primaryCachedResult(),source.editableSnapshot->versions))
                         pane->invalidateResultEditing();
                     return;
                 }
@@ -1007,6 +1007,10 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
     auto id = item->data(0, Qt::UserRole).toString();
     for (const auto &p : profiles_)
         if (p.id == id) {
+            if (node.kind=="redisKey" && navidog::isRedisFamily(p.driver)) {
+                openRedisKey(id,node);
+                return;
+            }
             if (p.driver == navidog::DatabaseKind::TimescaleDb && node.kind == "timescaleHypertable") {
                 node.kind="table";
                 node.tableProperties["timescaleHypertable"]=true;
@@ -1027,11 +1031,19 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 else sequenceDialog(id,node,true);
                 return;
             }
-            const bool opensData = !definition &&
+            const bool sparkObjects = p.driver != navidog::DatabaseKind::Kyuubi ||
+                node.tableProperties.value("kyuubiSparkCatalog").toBool();
+            const bool opensData = !definition && sparkObjects &&
                 (node.kind == "table" || node.kind == "view" || node.kind == "materializedView") &&
                 navidog::supportsDataBrowsing(p.driver);
             if (opensData ? service_.operationBusy() : service_.busy()) {
                 status_->setText("请等待当前操作完成");
+                return;
+            }
+            if ((definition || node.kind=="accessSavedQuery") &&
+                (p.driver==navidog::DatabaseKind::Access || p.driver==navidog::DatabaseKind::Kylin || navidog::usesRemoteSqliteDialect(p.driver)) &&
+                navidog::supportsObjectProperties(p.driver,node.kind)) {
+                showObjectProperties(id,node);
                 return;
             }
             if (definition && (node.kind == "materializedView" ||
@@ -1041,7 +1053,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 return;
             }
             const bool specialView=p.driver==navidog::DatabaseKind::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View";
-            if (definition && !specialView && navidog::supportsSourceDesign(p.driver, node.kind)) {
+            if (definition && sparkObjects && !specialView && navidog::supportsSourceDesign(p.driver, node.kind)) {
                 openSource(item, true);
                 return;
             }
@@ -1057,7 +1069,8 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
             if (navidog::isRedisFamily(p.driver))
                 currentPane()->setProperty("redisPreviewKey", node.key);
             tabs_->setTabText(tabs_->currentIndex(),
-                              node.name + (navidog::isHttpMetadataService(p.driver) ? " · 连接" : p.driver == navidog::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
+                              node.name + ((navidog::isHttpMetadataService(p.driver) &&
+                                  (!navidog::usesRemoteSqliteDialect(p.driver) || node.kind=="httpServiceInfo")) ? " · 连接" : p.driver == navidog::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
             tabs_->setTabToolTip(tabs_->currentIndex(),
                                  p.name + " · " + node.database + " · " +
                                      node.schema);
@@ -1268,6 +1281,15 @@ RedisBrowserPane *MainWindow::openRedisBrowser(const QString &id, const QString 
         pane->startScan();
     }
     return pane;
+}
+
+void MainWindow::openRedisKey(const QString& id,const navidog::CatalogNode& node) {
+    const auto decoded=QByteArray::fromBase64Encoding(node.key.toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
+    if (!decoded) return;
+    if (auto* pane=openRedisBrowser(id,node.database,false)) {
+        tabs_->setCurrentWidget(pane);
+        pane->openKey(decoded.decoded);
+    }
 }
 
 RedisConsolePane *MainWindow::openRedisConsole(const QString &id, const QString &database, const QString &draft) {
@@ -1583,14 +1605,14 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
     if (kind == navidog::NamespaceKind::Schema && node.kind != "database" &&
         node.kind != "schema" &&
         !(node.kind == "connection" && (navidog::usesSchemaAtConnection(it->driver) ||
-          it->driver == navidog::DatabaseKind::DuckDb)))
+          it->driver == navidog::DatabaseKind::DuckDb || it->driver==navidog::DatabaseKind::Spanner)))
         return;
     if (!promptPassword(*it))
         return;
     auto target = *it;
     if (kind == navidog::NamespaceKind::Schema &&
         target.driver != navidog::DatabaseKind::Oracle && target.driver != navidog::DatabaseKind::DuckDb &&
-        !node.database.isEmpty())
+        !navidog::isSpanner(target.driver) && !node.database.isEmpty())
         target.database = node.database;
     NamespaceDialog dialog(target, kind, service_, this);
     const bool accepted = dialog.exec() == QDialog::Accepted;
@@ -1706,7 +1728,7 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
         profile.driver != navidog::DatabaseKind::DuckDb && !node.database.isEmpty())
         profile.database = node.database;
     namespaceDeletion_ =
-        NamespaceDeletion{profile, kind, name, QUuid::createUuid().toString(), false, cascade};
+        NamespaceDeletion{profile, kind, name, QUuid::createUuid().toString(), false, cascade, node.key};
     if (database)
         querySessions_->disconnectDatabase(id, name);
     startPendingNamespaceDrop();
@@ -1716,7 +1738,7 @@ void MainWindow::startPendingNamespaceDrop() {
         return;
     auto &deletion = *namespaceDeletion_;
     if (service_.dropNamespace(deletion.profile, deletion.kind, deletion.name,
-                               deletion.request, deletion.cascade)) {
+                               deletion.request, deletion.cascade, deletion.expectedIdentity)) {
         deletion.started = true;
         refreshWorkspaceActivity();
         status_->setText(QString("正在删除 %1…").arg(deletion.name));

@@ -1,9 +1,12 @@
 #include "navidog/cql_schema_export.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/database_sql.hpp"
+#include "navidog/sql.hpp"
 
 #include <QFileInfo>
 #include <QTemporaryFile>
 #include <QUuid>
+#include <algorithm>
 
 namespace navidog {
 namespace {
@@ -24,6 +27,42 @@ QUuid schemaVersion(Database& database, const Cancellation& cancel) {
     if (version.isNull()) fail("未能确认 CQL 目录版本。");
     return version;
 }
+}
+
+QString cqlCopyDefinition(const ConnectionProfile& profile, const CatalogNode& node, const QString& ddl,
+                          const QString& target) {
+    if (!isCqlFamily(profile.driver) || target.toUtf8().size()>48 ||
+        target.contains(QChar(0)) || node.schema.isEmpty() || isSystemKeyspace(node.schema))
+        fail("请选择有效的 CQL 复制目标。");
+    const auto bytes=ddl.toUtf8();
+    auto parsed=sql::lex(bytes.toStdString(),scriptDialect(profile.driver));
+    if (!parsed.diagnostics.empty()) fail("原建表定义无法解析。");
+    auto& tokens=parsed.tokens;
+    tokens.erase(std::remove_if(tokens.begin(),tokens.end(),[](const auto& token) {
+        return token.kind==sql::TokenKind::Comment;
+    }),tokens.end());
+    const auto value=[&](size_t index) {
+        return index<tokens.size() ? QString::fromUtf8(bytes.mid(tokens[index].begin,tokens[index].end-tokens[index].begin)) : QString{};
+    };
+    const auto identifierText=[](QString word) {
+        return word.startsWith('"') ? word.mid(1,word.size()-2).replace("\"\"","\"") : word.toLower();
+    };
+    if (value(0).toUpper()!="CREATE" || value(1).toUpper()!="TABLE") fail("源对象没有可复制的 CREATE TABLE 定义。");
+    size_t index=2;
+    if (value(index).toUpper()=="IF" && value(index+1).toUpper()=="NOT" && value(index+2).toUpper()=="EXISTS")
+        index+=3;
+    auto source=identifierText(value(index++));
+    if (value(index)==".") {
+        if (source!=node.schema) fail("CQL 建表定义的键空间已改变。");
+        ++index;
+        source=identifierText(value(index++));
+    }
+    if (source!=node.object || value(index)!="(") fail("CQL 建表定义与源表不符。");
+    for (size_t i=index; i+1<tokens.size(); ++i)
+        if (value(i)==";") fail("CQL 建表定义包含额外语句。");
+    return "CREATE TABLE "+quoteIdentifier(node.schema,profile.driver)+"."+
+        quoteIdentifier(target.isEmpty() ? node.object : target,profile.driver)+
+        " "+QString::fromUtf8(bytes.mid(tokens[index].begin)).trimmed();
 }
 
 QString exportCqlSchema(const ConnectionProfile& profile, const CatalogNode& node, const QString& destination,

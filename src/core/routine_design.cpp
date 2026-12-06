@@ -1,3 +1,4 @@
+#include "olap_routines.hpp"
 #include "navidog/vendor_routines.hpp"
 #include "navidog/standard_routines.hpp"
 #include "navidog/expression_routines.hpp"
@@ -22,12 +23,12 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     using K = DatabaseKind;
     switch (k) {
     case K::TimescaleDb: case K::YugabyteDb: case K::CockroachDb: case K::Doltgres:
-    case K::CustomPostgres: case K::Cloudberry: case K::OpenTenBase:
+    case K::CustomPostgres:
     case K::HighGo: case K::Kingbase: case K::UxDb:
     case K::OpenGauss: case K::GaussDb: case K::Vastbase: case K::GBase8c:
     case K::MogDb: case K::IvorySql:
         return K::PostgreSQL;
-    case K::CustomMySql: case K::GoldenDb:
+    case K::CustomMySql: case K::GoldenDb: case K::GBase8a:
         return K::MySQL;
     case K::Dameng: case K::YashanDb:
         return K::Oracle;
@@ -35,17 +36,19 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     }
 }
 bool hasSpecializedRoutineDesign(DatabaseKind k) {
-    return k==DatabaseKind::Databend || usesStandardRoutines(k) || k==DatabaseKind::Iris || k==DatabaseKind::Redshift || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
+    return k==DatabaseKind::Databend || usesOlapRoutines(k) || usesStandardRoutines(k) || k==DatabaseKind::Iris || k==DatabaseKind::Redshift || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
 }
 bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
     if (!isRoutineObject(kind)) return false;
+    if (usesOlapRoutines(driver)) return kind=="function";
+    if (driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) return kind=="function";
     // TDSQL distributed MySQL has no routine support; Dolt implements procedures only.
     if(driver==DatabaseKind::TdSql || (driver==DatabaseKind::Dolt && kind=="function"))return false;
     using K = DatabaseKind;
     if((driver==K::Spanner || driver==K::Trino || driver==K::H2 || driver==K::H2Legacy || usesExpressionRoutines(driver)) && kind=="procedure")return false;
     const auto k = routineSqlKind(driver);
     return (isMySqlFamily(k) && k != K::TiDB) ||
-           k == K::PostgreSQL || k == K::PolarDbPostgres || usesOracleSql(k) || k == K::SQLServer ||
+           k == K::PostgreSQL || k == K::PolarDbPostgres || usesOracleSql(k) || k == K::SQLServer || k==K::DatabricksSql ||
            hasSpecializedRoutineDesign(driver);
 }
 QString routineDesignHint(DatabaseKind k) {
@@ -60,6 +63,7 @@ QString routineDesignHint(DatabaseKind k) {
     if(k==DatabaseKind::Spanner)return "Spanner GoogleSQL 函数放在命名 Schema 中，服务器须支持 SQL UDF 或远程函数。完整定义通过当前连接的官方数据库 DDL 接口读取；保存使用 CREATE OR REPLACE，保留定义中的远程选项。用户存储过程、触发器和 PostgreSQL 方言函数不提供设计入口。";
     if(k==DatabaseKind::Trino)return "Trino 目录函数按 Catalog、Schema 和完整参数类型签名定位。所在连接器必须支持 UDF 存储；保存使用 CREATE OR REPLACE，修改参数类型请新建重载。";
     if(k==DatabaseKind::Redshift)return "Redshift SQL UDF 使用位置参数 $1、$2；存储过程使用 PL/pgSQL。完整定义保留参数签名、易变性和过程选项；已有例程通过事务内 CREATE OR REPLACE 更新，签名变化会回滚。Python UDF 定义仅供查看。";
+    if(k==DatabaseKind::DatabricksSql)return "例程使用 Unity Catalog 和完整 SQL 定义。过程使用 BEGIN / END，执行 OUT 参数时由 SQL 会话变量接收。";
     if(k==DatabaseKind::Snowflake)return "Snowflake 例程按完整参数类型签名定位。保存使用 CREATE OR REPLACE 和 COPY GRANTS 保留执行授权；修改参数签名请新建重载。";
     if(k==DatabaseKind::BigQuery)return "BigQuery 例程使用 GoogleSQL，定义来自数据集 INFORMATION_SCHEMA。读取和保存的作业位置必须与数据集位置一致。";
     if(k==DatabaseKind::SapHana)return "SAP HANA 使用 SQLScript。已有例程通过 ALTER 原位修改；完整定义保留 SQL SECURITY 和 DEFAULT SCHEMA。";

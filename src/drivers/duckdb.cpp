@@ -65,6 +65,37 @@ struct Column {
     duckdb_type kind;
     Column(duckdb_result &result, idx_t index)
         : type(duckdb_column_logical_type(&result, index)), kind(duckdb_column_type(&result, index)) {}
+    QString scalarTypeName() const {
+        switch (kind) {
+        case DUCKDB_TYPE_BOOLEAN: return "BOOLEAN";
+        case DUCKDB_TYPE_TINYINT: return "TINYINT";
+        case DUCKDB_TYPE_SMALLINT: return "SMALLINT";
+        case DUCKDB_TYPE_INTEGER: return "INTEGER";
+        case DUCKDB_TYPE_BIGINT: return "BIGINT";
+        case DUCKDB_TYPE_UTINYINT: return "UTINYINT";
+        case DUCKDB_TYPE_USMALLINT: return "USMALLINT";
+        case DUCKDB_TYPE_UINTEGER: return "UINTEGER";
+        case DUCKDB_TYPE_UBIGINT: return "UBIGINT";
+        case DUCKDB_TYPE_HUGEINT: return "HUGEINT";
+        case DUCKDB_TYPE_UHUGEINT: return "UHUGEINT";
+        case DUCKDB_TYPE_FLOAT: return "FLOAT";
+        case DUCKDB_TYPE_DOUBLE: return "DOUBLE";
+        case DUCKDB_TYPE_DATE: return "DATE";
+        case DUCKDB_TYPE_TIME: return "TIME";
+        case DUCKDB_TYPE_TIME_TZ: return "TIME WITH TIME ZONE";
+        case DUCKDB_TYPE_TIMESTAMP: return "TIMESTAMP";
+        case DUCKDB_TYPE_TIMESTAMP_TZ: return "TIMESTAMP WITH TIME ZONE";
+        case DUCKDB_TYPE_TIMESTAMP_S: return "TIMESTAMP_S";
+        case DUCKDB_TYPE_TIMESTAMP_MS: return "TIMESTAMP_MS";
+        case DUCKDB_TYPE_TIMESTAMP_NS: return "TIMESTAMP_NS";
+        case DUCKDB_TYPE_INTERVAL: return "INTERVAL";
+        case DUCKDB_TYPE_VARCHAR: return "VARCHAR";
+        case DUCKDB_TYPE_BLOB: return "BLOB";
+        case DUCKDB_TYPE_DECIMAL:
+            return QString("DECIMAL(%1,%2)").arg(duckdb_decimal_width(type)).arg(duckdb_decimal_scale(type));
+        default: return {};
+        }
+    }
     ~Column() { duckdb_destroy_logical_type(&type); }
     Column(const Column &) = delete;
     Column(Column &&other) noexcept : type(std::exchange(other.type, nullptr)), kind(other.kind) {}
@@ -209,7 +240,10 @@ public:
         }
         std::vector<Column> metadata;
         metadata.reserve(columns);
-        for (idx_t c = 0; c < columns; ++c) metadata.emplace_back(result.value, c);
+        for (idx_t c = 0; c < columns; ++c) {
+            const auto& column=metadata.emplace_back(result.value,c);
+            out.columnTypes<<column.scalarTypeName();
+        }
         while (!cancel->load() && !out.truncated) {
             Chunk chunk{duckdb_fetch_chunk(result.value)};
             if (!chunk.value) break;

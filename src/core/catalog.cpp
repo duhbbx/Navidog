@@ -1,21 +1,40 @@
+#include "navidog/analytical_jdbc.hpp"
+#include "navidog/bigquery.hpp"
+#include "navidog/neo4j.hpp"
+#include "navidog/transwarp_catalog.hpp"
+#include "navidog/kylin_catalog.hpp"
+#include "navidog/kyuubi_backend.hpp"
+#include <QUrl>
 #include "navidog/cql_indexes.hpp"
+#include "navidog/cql_views.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/package_members.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "navidog/catalog.hpp"
+#include "databend_table.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/goldendb.hpp"
 #include "navidog/native_wire_profiles.hpp"
+#include "navidog/manticore.hpp"
 #include "jdbc_catalog.hpp"
+#include "navidog/postgres_routine.hpp"
+#include "postgres_catalog_names.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/redis_commands.hpp"
+#include "navidog/search_index.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/timescale_design.hpp"
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
@@ -84,11 +103,12 @@ QString sqlLiteral(QString s, const ConnectionProfile &p) {
                ? QString("''")
                : "CONVERT(0x" + QString::fromLatin1(s.toUtf8().toHex()) +
                      " USING utf8mb4)";
-  if (usesNativePostgres(p.driver))
+  const bool pgLiteral = usesNativePostgres(p.driver) || hasGaussDatabaseNode(p.driver);
+  if (pgLiteral)
     s.replace("\\", "\\\\");
   s.replace('\'', "''");
   return (p.driver == navidog::DatabaseKind::SQLServer    ? "N'"
-          : usesNativePostgres(p.driver) ? "E'"
+          : pgLiteral ? "E'"
                                                          : "'") +
          s + "'";
 }
@@ -112,7 +132,7 @@ CatalogNode child(const CatalogNode &parent, QString kind, QString name,
     node.schema = name;
     node.object.clear();
   } else if (kind == "table" || kind == "materializedView" || kind == "view" || kind == "function" ||
-             kind == "procedure" || kind == "sequence" || kind == "iotdbDevice" || kind == "neoLabel" || kind == "neoType" ||
+             kind == "procedure" || kind == "sequence" || kind == "iotdbDevice" || kind == "neoLabel" || kind == "neoType" || kind == "neoIndex" || kind == "neoConstraint" ||
              kind == "timescaleHypertable" || kind == "timescaleAggregate")
     node.object = name;
   return node;
@@ -134,11 +154,20 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   if (parent.kind == "schema" || ((databend || cnos) && parent.kind == "database")) {
     out.nodes << child(parent,"tables","表");
     if (!cnos) out.nodes << child(parent,"views","视图");
-    if (trino) out.nodes << child(parent, "materializedViews", "物化视图");
+    if (trino || databend) out.nodes << child(parent, "materializedViews", "物化视图");
     return out;
   }
   if (parent.kind == "table" || parent.kind == "view" || parent.kind == "materializedView") {
     out.nodes << child(parent,"columns","字段");
+    if (databend && parent.kind=="table") out.nodes << child(parent,"indexes","索引");
+    return out;
+  }
+  if (databend && parent.kind=="indexes") {
+    auto table=parent;
+    table.kind="table";
+    const auto definition=readDatabendTable(db,p,table,cancel,true);
+    for (const auto& index:definition.objects)
+      out.nodes << child(parent,"index",index.name,false,index.method);
     return out;
   }
   QSet<QString> materialized;
@@ -164,13 +193,16 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   } else if (parent.kind == "database") {
     sql = "SHOW SCHEMAS FROM " + quoteIdentifier(parent.database,p.driver);
     kind = "schema";
+  } else if (databend && parent.kind=="materializedViews") {
+    kind="materializedView";
+    sql="SHOW MATERIALIZED VIEWS FROM "+quoteIdentifier(parent.database,p.driver);
   } else if (parent.kind == "tables" || parent.kind == "views") {
     kind = parent.kind == "tables" ? "table" : "view";
     if (cnos)
       sql = "SHOW TABLES";
     else if (databend)
-      sql = "SELECT name, engine FROM system.tables WHERE database=" + sqlLiteral(parent.database,p) +
-            (kind == "table" ? " AND engine<>'VIEW'" : " AND engine='VIEW'") + " ORDER BY name";
+      sql = "SELECT name, engine FROM system.tables WHERE catalog=current_catalog() AND database=" + databendString(parent.database) +
+            (kind == "table" ? " AND engine NOT IN ('VIEW','MATERIALIZED VIEW') AND table_type<>'MATERIALIZED VIEW'" : " AND engine='VIEW'") + " ORDER BY name";
     else
       sql = "SELECT table_name, table_type FROM " + quoteIdentifier(parent.database,p.driver) +
             ".information_schema.tables WHERE table_schema=" + sqlLiteral(parent.schema,p) +
@@ -199,12 +231,13 @@ CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Canc
   if (cancel->load()) { out.cancelled = true; return out; }
   if (parent.kind == "database") {
     if (parent.database != "system")
-      out.nodes << child(parent,"neoLabels","节点标签") << child(parent,"neoTypes","关系类型");
+      out.nodes << child(parent,"neoLabels","节点标签") << child(parent,"neoTypes","关系类型")
+                << child(parent,"neoIndexes","索引") << child(parent,"neoConstraints","约束");
     return out;
   }
   QString statement,kind;
   if (parent.kind == "connection") {
-    statement = "SHOW DATABASES YIELD name, access RETURN name, access ORDER BY name";
+    statement = "SHOW DATABASES YIELD name, access, type, databaseID, currentStatus ORDER BY name";
     kind = "database";
   } else if (parent.kind == "neoLabels") {
     statement = "CALL db.labels() YIELD label RETURN label ORDER BY label";
@@ -212,6 +245,12 @@ CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Canc
   } else if (parent.kind == "neoTypes") {
     statement = "CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType ORDER BY relationshipType";
     kind = "neoType";
+  } else if (parent.kind == "neoIndexes") {
+    statement = "SHOW INDEXES YIELD name, type, owningConstraint ORDER BY name";
+    kind = "neoIndex";
+  } else if (parent.kind == "neoConstraints") {
+    statement = "SHOW CONSTRAINTS YIELD name, type ORDER BY name";
+    kind = "neoConstraint";
   } else {
     return out;
   }
@@ -220,9 +259,20 @@ CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Canc
   out.cancelled = rows.cancelled;
   out.truncated = rows.truncated || rows.cellTruncated;
   if (out.cancelled || !out.error.isEmpty()) return out;
-  for (const auto &row : rows.rows)
-    if (!row.value(0).toString().isEmpty())
-      out.nodes << child(parent,kind,row.value(0).toString(),kind=="database",row.value(1).toString());
+  QSet<QString> known;
+  for (const auto &row : rows.rows) {
+    const auto name=row.value(0).toString();
+    if (name.isEmpty() || known.contains(name)) continue;
+    known.insert(name);
+    auto node=child(parent,kind,name,kind=="database",row.value(1).toString());
+    if (kind=="database") {
+      node.key=row.value(3).toString();
+      node.tableProperties["neoType"]=row.value(2);
+      node.tableProperties["neoStatus"]=row.value(4);
+    }
+    if (kind=="neoIndex") node.tableProperties["neoOwner"]=row.value(2);
+    out.nodes<<node;
+  }
   return out;
 }
 
@@ -355,6 +405,17 @@ CatalogResult loadCassandraCatalog(Database &db, DatabaseKind driver, const Cata
       node.tableProperties.insert("cqlColumnPosition", row.value(3));
       node.tableProperties.insert("cqlColumnType", row.value(1));
       node.tableProperties.insert("cqlColumnOrder", row.value(4));
+    }
+    if (kind == "table" && driver == DatabaseKind::ScyllaDb && node.object.endsWith("_scylla_cdc_log")) {
+      auto folder = node;
+      folder.kind = "columns";
+      const auto fields = loadCassandraCatalog(db, driver, folder, cancel);
+      if (fields.cancelled || cancel->load()) { out.cancelled = true; return out; }
+      if (fields.truncated || !fields.error.isEmpty() || fields.nodes.isEmpty() ||
+          isScyllaCdcLog(driver, node.object, fields.nodes)) {
+        node.tableProperties.insert("scyllaCdcLog", true);
+        node.detail = "CDC";
+      }
     }
     if (kind == "view" && (indexViews.contains(node.name) ||
         (!indexViewsComplete && node.name.endsWith("_index")))) {
@@ -739,6 +800,7 @@ CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const
 }
 } // namespace
 QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
+  if (driver==DatabaseKind::BigQuery) return bigQueryIdentifier(std::move(name));
   if (driver == DatabaseKind::IvorySql) {
     // The Oracle parser applies its session case rules only to ordinary quoted identifiers.
     name.replace("\\", "\\\\").replace("\"", "\"\"");
@@ -752,11 +814,19 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver)) ? QString("`") : QString("\"");
+  auto q = (driver==DatabaseKind::GBase8a || navidog::isMySqlFamily(driver) || driver == DatabaseKind::ManticoreSearch || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
 static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
+  if (p.driver==DatabaseKind::Kylin && !node.object.isEmpty()) return kylinQualifiedName(node);
+  if (usesTranswarpWarehouse(p.driver) && !node.object.isEmpty()) return transwarpQualifiedName(p,node);
+  if (p.driver==DatabaseKind::Snowflake) return snowflakeQualifiedName(p,node);
+  if (p.driver==DatabaseKind::DatabricksSql) return databricksQualifiedName(p,node);
+  if (p.driver==DatabaseKind::SparkSql || (p.driver==DatabaseKind::Kyuubi &&
+      node.tableProperties.value("kyuubiSparkCatalog").toBool())) return sparkQualifiedName(p,node);
+  const auto quoteKind=p.driver==DatabaseKind::Kyuubi && configuredKyuubiEngine(p)!="HIVE_SQL" &&
+      configuredKyuubiEngine(p)!="FLINK_SQL" && configuredKyuubiEngine(p)!="JDBC" ? DatabaseKind::Unknown : p.driver;
   QStringList parts;
   if (mysql(p))
     parts << node.database;
@@ -766,10 +836,15 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   QStringList quoted;
   for (const auto &part : parts)
     if (!part.isEmpty())
-      quoted << quoteIdentifier(part, p.driver);
+      quoted << quoteIdentifier(part, quoteKind);
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
+  if (p.driver==DatabaseKind::Teradata && (node.kind=="table" || node.kind=="view"))
+    return "SELECT TOP 100 * FROM "+analyticalJdbcName(p,node);
+  if ((p.driver==DatabaseKind::GBase8a || p.driver==DatabaseKind::Phoenix) && (node.kind=="table" || node.kind=="view"))
+    return "SELECT * FROM "+analyticalJdbcName(p,node)+" LIMIT 100";
+  if (p.driver==DatabaseKind::ManticoreSearch) return manticorePreview(node);
   if(node.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return previewSql(sqlProfile,node);}
   if(node.kind=="sequence")return sequenceDetailsSql(p,node);
   if(node.kind=="sequences")return sequenceListSql(p,node);
@@ -799,8 +874,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
              "FROM timescaledb_information.chunks WHERE hypertable_schema = " +
              sqlLiteral(node.schema, p) + " AND hypertable_name = " + sqlLiteral(node.object, p) + " ORDER BY chunk_name";
   }
-  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver)) {
-    if (p.driver==DatabaseKind::ManticoreSearch) return "SHOW STATUS LIKE 'version'";
+  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver)) {
     return p.driver==DatabaseKind::QuestDb ? "SELECT build()" : "SELECT version()";
   }
   if (isHttpMessageBrowser(p.driver) && !node.key.isEmpty()) {
@@ -815,6 +889,20 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
     if (node.kind == "natsStream" || node.kind == "natsConsumer")
       return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","consumers"},{"stream",node.object}}).toJson(QJsonDocument::Compact));
     return R"({"operation":"info"})";
+  }
+  if (p.driver==DatabaseKind::DynamoDb) {
+    if (node.kind=="dynamoTables") return R"({"operation":"tables"})";
+    if (node.kind=="dynamoTable")
+      return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","scan"},{"table",node.object}}).toJson(QJsonDocument::Compact));
+    return R"({"operation":"info"})";
+  }
+  if (p.driver==DatabaseKind::CouchDb || p.driver==DatabaseKind::HBase) {
+    QJsonObject command{{"operation","info"}};
+    if (node.kind=="couchdbDatabases") command["operation"]="databases";
+    else if (node.kind=="couchdbDatabase") command={{"operation","documents"},{"database",node.object}};
+    else if (node.kind=="hbaseTables") command["operation"]="tables";
+    else if (node.kind=="hbaseTable") command={{"operation","rows"},{"table",node.object}};
+    return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact));
   }
   if (p.driver == DatabaseKind::CosmosDb || p.driver == DatabaseKind::RavenDb) {
     QJsonObject request{{"operation","info"}};
@@ -841,18 +929,23 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
     else command["operation"] = "info";
     return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact));
   }
-  if (isSearchService(p.driver)) {
+  if (supportsSearchIndexManagement(p.driver)) {
     if (node.kind == "searchIndexes") return R"({"operation":"indices"})";
     if (node.kind == "searchAliases") return R"({"operation":"aliases"})";
-    if (node.kind == "searchIndex" || node.kind == "searchAlias")
-      return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","search"},{"index",node.object}}).toJson(QJsonDocument::Compact));
+    if (node.kind == "searchIndex" || node.kind == "searchAlias") {
+      QJsonObject command{{"operation","search"},{"index",node.object}};
+      const auto idField=node.tableProperties.value("primaryKey").toString();
+      if (p.driver==DatabaseKind::Meilisearch && !idField.isEmpty()) command["idField"]=idField;
+      return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact));
+    }
   }
+  if (usesRemoteSqliteDialect(p.driver) && (node.kind=="table" || node.kind=="view"))
+    return "SELECT * FROM main." + quoteIdentifier(node.object, p.driver) + " LIMIT 200";
   if (isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return R"({"operation":"info"})";
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
   if (isEtcd(p.driver)) return etcdCommand(node);
   if (p.driver == DatabaseKind::BigQuery) {
-    const auto qualified = p.database.section('.',0,0)+'.'+node.schema+'.'+node.object;
-    return "SELECT * FROM " + quoteIdentifier(qualified,p.driver) + " LIMIT 100";
+    return "SELECT * FROM " + bigQueryRelationName(p,node) + " LIMIT 100";
   }
   if (p.driver == DatabaseKind::RocketMq) return rocketMqCommand(node);
   if (p.driver == DatabaseKind::Kafka) return kafkaCommand(node);
@@ -879,6 +972,34 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (isRedisFamily(p.driver))
     return "TYPE " + quoteRedisArgument(QByteArray::fromBase64(node.key.toLatin1()));
   auto name = qualified(p, node);
+  if (p.driver==DatabaseKind::Impala && node.kind=="impalaPartition") {
+    const auto values=node.tableProperties.value("impalaPartitionValues").toMap();
+    if (values.isEmpty()) return {};
+    QStringList predicates;
+    for (auto it=values.cbegin();it!=values.cend();++it) {
+      const auto field=quoteIdentifier(it.key(),p.driver);
+      const auto value=it.value().toString();
+      if (it.value().isNull() || value=="NULL" || value=="__HIVE_DEFAULT_PARTITION__") predicates<<field+" IS NULL";
+      else predicates<<"CAST("+field+" AS STRING)="+hiveSqlLiteral(value);
+    }
+    return "SELECT * FROM "+impalaQualifiedName(p,node)+" WHERE "+predicates.join(" AND ")+" LIMIT 100";
+  }
+  if ((p.driver==DatabaseKind::Hive || usesTranswarpWarehouse(p.driver) || usesSparkObjectDialect(p.driver)) && node.kind=="hivePartition") {
+    QStringList predicates;
+    QSet<QString> names;
+    for (const auto& component:node.name.split('/')) {
+      const auto equal=component.indexOf('=');
+      if (equal<=0) return {};
+      const auto field=QUrl::fromPercentEncoding(component.left(equal).toUtf8());
+      const auto value=QUrl::fromPercentEncoding(component.mid(equal+1).toUtf8());
+      if (field.isEmpty() || field.contains(QChar(0)) || value.contains(QChar(0)) || names.contains(field)) return {};
+      names.insert(field);
+      const auto column=quoteIdentifier(field,p.driver);
+      if (value=="__HIVE_DEFAULT_PARTITION__") predicates<<column+" IS NULL";
+      else predicates<<"CAST("+column+" AS STRING)="+hiveSqlLiteral(value);
+    }
+    return predicates.isEmpty() ? QString{} : "SELECT * FROM "+name+" WHERE "+predicates.join(" AND ")+" LIMIT 100";
+  }
   if (p.driver == DatabaseKind::Ignite2 || isCqlFamily(p.driver) || isHiveThrift(p.driver))
     return "SELECT * FROM " + name + " LIMIT 100";
   if (isSpanner(p.driver)) return "SELECT * FROM " + name + " LIMIT 100";
@@ -891,8 +1012,62 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver==DatabaseKind::Phoenix && n.kind=="function") {
+    auto name=n.object;
+    name.replace("'","''");
+    return "SELECT TYPE,CLASS_NAME,JAR_PATH,RETURN_TYPE,NUM_ARGS,IS_ARRAY,IS_CONSTANT,DEFAULT_VALUE,MIN_VALUE,MAX_VALUE "
+        "FROM SYSTEM.\"FUNCTION\" WHERE TENANT_ID IS NULL AND FUNCTION_NAME='"+name+"' ORDER BY ARG_POSITION";
+  }
+  if (p.driver==DatabaseKind::HBase && n.kind=="hbaseTable")
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","schema"},{"table",n.object}}).toJson(QJsonDocument::Compact));
+  if (hasAnalyticalJdbcWorkbench(p.driver)) {
+    const auto definition=analyticalJdbcDefinitionSql(p,n);
+    if (!definition.isEmpty()) return definition;
+  }
+  if (p.driver==DatabaseKind::SapHana) {
+    if (n.kind=="schema") return "SELECT SCHEMA_NAME,SCHEMA_OWNER FROM SYS.SCHEMAS WHERE SCHEMA_NAME="+sqlLiteral(n.schema,p);
+    if (n.kind=="table") return "SELECT COLUMN_NAME,DATA_TYPE_NAME,LENGTH,SCALE,IS_NULLABLE,DEFAULT_VALUE "
+      "FROM SYS.TABLE_COLUMNS WHERE SCHEMA_NAME="+sqlLiteral(n.schema,p)+" AND TABLE_NAME="+sqlLiteral(n.object,p)+" ORDER BY POSITION";
+    if (n.kind=="view") return "SELECT DEFINITION FROM SYS.VIEWS WHERE SCHEMA_NAME="+sqlLiteral(n.schema,p)+
+      " AND VIEW_NAME="+sqlLiteral(n.object,p);
+  }
+  if (p.driver==DatabaseKind::NebulaGraph) {
+    if (n.database.contains('`') || n.object.contains('`')) return {};
+    if (n.kind=="nebulaSpace") return "SHOW CREATE SPACE "+quoteIdentifier(n.database,p.driver);
+    if (n.kind=="nebulaTag" || n.kind=="nebulaEdge")
+      return "USE "+quoteIdentifier(n.database,p.driver)+"; SHOW CREATE "+
+        QString(n.kind=="nebulaTag"?"TAG ":"EDGE ")+quoteIdentifier(n.object,p.driver);
+  }
+  if (p.driver==DatabaseKind::Neo4j) {
+    if (n.kind=="database") return "SHOW DATABASE "+neo4jIdentifier(n.database)+" YIELD *";
+    if (n.kind=="neoIndex" || n.kind=="neoConstraint") {
+      const auto encoded=QJsonDocument(QJsonArray{n.object}).toJson(QJsonDocument::Compact);
+      return QString(n.kind=="neoIndex"?"SHOW INDEXES":"SHOW CONSTRAINTS")+
+        " YIELD name,createStatement WHERE name="+QString::fromUtf8(encoded.mid(1,encoded.size()-2))+
+        " RETURN createStatement";
+    }
+  }
+  if (p.driver==DatabaseKind::BigQuery) {
+    if (QStringList{"table","view","materializedView"}.contains(n.kind))
+      return "SELECT ddl FROM "+bigQueryInfo(p,n,"TABLES")+" WHERE table_name = "+bigQueryString(n.object);
+    if (isRoutineObject(n.kind))
+      return "SELECT ddl FROM "+bigQueryInfo(p,n,"ROUTINES")+" WHERE routine_name = "+bigQueryString(n.object);
+  }
+  if (p.driver==DatabaseKind::DynamoDb && n.kind=="dynamoTable")
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","describe"},{"table",n.object}}).toJson(QJsonDocument::Compact));
+  if (p.driver==DatabaseKind::ManticoreSearch) return manticorePreview(n,true);
+  if (p.driver==DatabaseKind::Snowflake &&
+      QStringList{"database","schema","table","view","materializedView"}.contains(n.kind))
+    return snowflakeDefinitionSql(p,n);
+  if (p.driver==DatabaseKind::DatabricksSql &&
+      QStringList{"database","schema","table","view","materializedView","function","procedure"}.contains(n.kind))
+    return databricksDefinitionSql(p,n);
   if(n.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return definitionSql(sqlProfile,n);}
   if(isPackageObject(n.kind))return packageDefinitionSql(p,n);
+  if (p.driver==DatabaseKind::Doltgres && n.kind=="table")
+    return "SHOW CREATE TABLE "+qualified(p,n);
+  if (p.driver==DatabaseKind::OpenTenBase && n.kind=="table")
+    return "SELECT pg_catalog.pg_get_tabledef("+sqlLiteral(qualified(p,n),p)+"::regclass) AS definition";
   if (p.driver == DatabaseKind::OceanBase && n.kind == "materializedView")
     return "SHOW CREATE TABLE " + viewQualifiedName(p,n);
   if (p.driver == DatabaseKind::PolarDbMySql && n.kind == "materializedView")
@@ -902,8 +1077,11 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver == DatabaseKind::GreatSql && n.kind == "materializedView")
     return "SHOW CREATE MATERIALIZED VIEW " + viewQualifiedName(p,n);
   if(n.kind=="sequence")return sequenceDetailsSql(p,n);
-  if (isSearchService(p.driver) && (n.kind == "searchIndex" || n.kind == "searchAlias"))
-    return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","mapping"},{"index",n.object}}).toJson(QJsonDocument::Compact));
+  if (supportsSearchIndexManagement(p.driver) && (n.kind == "searchIndex" || n.kind == "searchAlias")) {
+    QJsonObject command{{"operation","mapping"},{"index",n.object}};
+    if (p.driver==DatabaseKind::Solr && n.kind=="searchAlias") command["alias"]=true;
+    return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact));
+  }
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
   if (p.driver == DatabaseKind::IoTDb)
     return p.iotdbTable ? "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver) : "SHOW TIMESERIES " + iotdbTreePath(n.object) + ".*";
@@ -912,9 +1090,25 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (isCqlFamily(p.driver))
     return "SELECT column_name, type, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name=" +
            sqlLiteral(n.schema,p) + " AND table_name=" + sqlLiteral(n.object,p);
+  if (p.driver==DatabaseKind::Impala) {
+    if (n.kind=="database" || n.kind=="schema") return "DESCRIBE DATABASE EXTENDED "+impalaQualifiedName(p,n);
+    if (n.kind=="function")
+      return QString(n.tableProperties.value("impalaAggregate").toBool() ? "SHOW CREATE AGGREGATE FUNCTION " : "SHOW CREATE FUNCTION ")+impalaQualifiedName(p,n);
+    return QString(n.kind=="view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ")+impalaQualifiedName(p,n);
+  }
+  if (p.driver==DatabaseKind::SparkSql || (p.driver==DatabaseKind::Kyuubi &&
+      n.tableProperties.value("kyuubiSparkCatalog").toBool())) {
+    if (n.kind=="schema") return "DESCRIBE NAMESPACE EXTENDED "+sparkNamespaceSql(p,n);
+    if (n.kind=="function") return "DESCRIBE FUNCTION EXTENDED "+sparkQualifiedName(p,n);
+    return "SHOW CREATE TABLE "+sparkQualifiedName(p,n);
+  }
   if (isHiveThrift(p.driver)) return "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver);
   if (isTrinoFamily(p.driver) && n.kind == "materializedView")
     return "SHOW CREATE MATERIALIZED VIEW " + analyticalObjectName(n, p.driver);
+  if (p.driver==DatabaseKind::Databend && n.kind=="database")
+    return "SELECT name, database_id, engine, owner, comment FROM system.databases WHERE name="+databendString(n.database);
+  if (p.driver==DatabaseKind::Databend && n.kind=="materializedView")
+    return "SHOW CREATE MATERIALIZED VIEW "+databendTableName(p,n);
   if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
     return QString(n.kind == "view" && p.driver != DatabaseKind::Databend ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
   if(p.driver==DatabaseKind::CockroachDb && isRoutineObject(n.kind)) {
@@ -924,6 +1118,15 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     // pg_get_functiondef(procedure) returns only the body, unlike PostgreSQL.
     return "SELECT c.create_statement FROM crdb_internal.create_"+type+"_statements c JOIN pg_proc p ON p.oid::INT8=c."+type+"_id+100000 WHERE p.oid="+n.key+
         " AND c.database_name=current_database() AND c.schema_name="+sqlLiteral(n.schema,p)+" AND c."+type+"_name="+sqlLiteral(n.object,p);
+  }
+  if (usesRenamedPostgresCatalog(p.driver) && isRoutineObject(n.kind)) {
+    if (!QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())
+      throw std::runtime_error("请从目录重新选择带精确签名的例程");
+    const PostgresCatalogNames names(p.driver);
+    return "SELECT "+names.object("get_functiondef")+"(p.oid) FROM "+names.object("proc")+" p "
+      "JOIN "+names.object("namespace")+" s ON s.oid=p.pronamespace WHERE p.oid="+n.key+
+      " AND s.nspname="+sqlLiteral(n.schema,p)+" AND p.proname="+sqlLiteral(n.object,p)+
+      " AND p.prokind="+QString(n.kind=="procedure"?"'p'":"'f'");
   }
   if(usesGaussRoutines(p.driver) && isRoutineObject(n.kind)) {
     if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())throw std::runtime_error("请刷新目录并选择带精确 OID 的例程");
@@ -946,6 +1149,9 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
       return "SELECT DBMS_METADATA.GET_DDL('VIEW',"+name+","+schema+") FROM dual";
     if(p.driver==DatabaseKind::CockroachDb)
       return "SHOW CREATE VIEW "+qualified(p,n);
+    if (usesRenamedPostgresCatalog(p.driver))
+      return "SELECT "+PostgresCatalogNames(p.driver).object("get_viewdef")+
+        '('+sqlLiteral(qualified(p,n),p)+"::regclass,true) AS definition";
     if(usesPostgresCompatibleSql(p.driver) && !usesNativePostgres(p.driver))
       return "SELECT pg_get_viewdef("+sqlLiteral(qualified(p,n),p)+"::regclass, true) AS definition";
   }
@@ -972,11 +1178,15 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
              "DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE "
              "SCHEMA_NAME = " +
              name + ";";
-    if (usesNativePostgres(p.driver))
-      return "SELECT datname, pg_get_userbyid(datdba) AS owner, "
-             "pg_encoding_to_char(encoding) AS encoding, datcollate, datctype, "
-             "datconnlimit FROM pg_database WHERE datname = " +
-             name + ";";
+    if (usesNativePostgres(p.driver) || usesPostgresJdbcBindings(p.driver)) {
+      const PostgresCatalogNames names(p.driver);
+      return "SELECT datname, " + names.object("get_userbyid") + "(datdba) AS owner, " +
+             names.object("encoding_to_char") + "(encoding) AS encoding, datcollate, datctype, "
+             "datconnlimit" + QString(p.driver==DatabaseKind::OpenTenBase
+                 ? ", CASE datsqlmode WHEN 'o' THEN 'Oracle' WHEN 'p' THEN 'PostgreSQL' END AS \"SQL 模式\""
+                 : p.driver==DatabaseKind::GBase8c ? ", pg_catalog.to_jsonb(d)->>'datcompatibility' AS \"SQL 兼容模式\"" : "") +
+             " FROM " + names.object("database") + " d WHERE datname = " + name + ";";
+    }
     if (p.driver == DatabaseKind::SQLServer)
       return "SELECT name, state_desc, collation_name, recovery_model_desc, "
              "compatibility_level, is_read_only FROM sys.databases WHERE name "
@@ -985,10 +1195,11 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   }
   if (n.kind == "schema") {
     const auto name = literal(n.schema);
-    if (usesNativePostgres(p.driver))
-      return "SELECT nspname, pg_get_userbyid(nspowner) AS owner FROM "
-             "pg_namespace WHERE nspname = " +
-             name + ";";
+    if (usesNativePostgres(p.driver) || usesPostgresJdbcBindings(p.driver)) {
+      const PostgresCatalogNames names(p.driver);
+      return "SELECT nspname, " + names.object("get_userbyid") + "(nspowner) AS owner FROM " +
+             names.object("namespace") + " WHERE nspname = " + name + ";";
+    }
     if (p.driver == DatabaseKind::SQLServer)
       return "SELECT name, USER_NAME(principal_id) AS owner FROM sys.schemas "
              "WHERE name = " +
@@ -1070,7 +1281,8 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
 static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                                       const CatalogNode &n, const Cancellation &cancel,
                                       std::optional<TableDefinition> &definition) {
-  if(viewSqlKind(p.driver)!=p.driver && (n.kind=="views" || n.kind=="view" || n.kind=="columns")){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return loadBaseCatalog(db,sqlProfile,n,cancel,definition);}
+  if (p.driver==DatabaseKind::ManticoreSearch) return loadManticoreCatalog(db,n,cancel);
+  if(!usesJdbcCatalog(p.driver) && viewSqlKind(p.driver)!=p.driver && (n.kind=="views" || n.kind=="view" || n.kind=="columns")){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return loadBaseCatalog(db,sqlProfile,n,cancel,definition);}
   if(p.driver==DatabaseKind::Doltgres && (n.kind=="functions" || n.kind=="procedures")) {
     CatalogResult out;const auto c=sqlLiteral(n.schema,p);
     const auto rows=db.execute("SELECT p.proname,p.oid::text,p.pronargs FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+c+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
@@ -1087,6 +1299,42 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
     return out;
   }
+  if (usesRenamedPostgresCatalog(p.driver) && (n.kind=="functions" || n.kind=="procedures")) {
+    const bool procedure=n.kind=="procedures";
+    const PostgresCatalogNames names(p.driver);
+    const auto packageFilter=p.driver==DatabaseKind::Kingbase ?
+      " AND NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k WHERE k.pkgnamespace=s.oid "
+      "AND (p.oid=ANY(k.pkgspecfuncs) OR p.oid=ANY(k.pkgbodyfuncs)))" : "";
+    const auto rows=db.executeBound("SELECT p.proname,p.oid::text,"+names.object("get_function_identity_arguments")+
+      "(p.oid) FROM "+names.object("proc")+" p JOIN "+names.object("namespace")+" s ON s.oid=p.pronamespace "
+      "WHERE s.nspname=? AND p.prokind=?"+packageFilter+" ORDER BY p.proname,p.oid",
+      {n.schema,procedure?"p":"f"},{1000,4*1024*1024,32768},cancel);
+    CatalogResult result;
+    result.error=rows.error; result.cancelled=rows.cancelled; result.truncated=rows.truncated||rows.cellTruncated;
+    for (const auto& row:rows.rows) {
+      auto node=child(n,procedure?"procedure":"function",row.value(0).toString(),true,row.value(2).toString());
+      node.key=row.value(1).toString();
+      result.nodes<<node;
+    }
+    return result;
+  }
+  if (usesRenamedPostgresCatalog(p.driver) && n.kind=="parameters") {
+    auto routine=n;
+    routine.kind=n.tableProperties.value("routineKind").toString();
+    if (routine.kind.isEmpty()) {
+      const auto type=db.executeBound("SELECT prokind::text FROM "+PostgresCatalogNames(p.driver).object("proc")+" WHERE oid=CAST(? AS oid)",
+                                      {n.key},{2,8192,1024},cancel);
+      if (!type.error.isEmpty() || type.cancelled || type.rows.size()!=1)
+        throw std::runtime_error("未能定位例程参数目录");
+      routine.kind=type.rows.front().value(0).toString()=="p" ? "procedure" : "function";
+    }
+    SourceDefinition source;
+    source.node=routine;
+    readPostgresRoutineCall(db,p,source,cancel);
+    CatalogResult result;
+    result.nodes=source.parameters;
+    return result;
+  }
   if (usesGaussRoutines(p.driver) &&
       (n.kind=="functions" || n.kind=="procedures")) {
     // JDBC names alone lose overloaded routine identity. Preserve the exact OID.
@@ -1095,7 +1343,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     auto result=db.execute("SELECT p.proname,p.oid::text,pg_get_function_identity_arguments(p.oid) "
       "FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+
       literal+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+
-      (p.driver==DatabaseKind::OpenGauss ? " AND p.propackageid=0" : "")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
+      (usesGaussCatalog(p.driver) ? " AND p.propackageid=0" : "")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
     out.error=result.error;out.cancelled=result.cancelled;out.truncated=result.truncated || result.cellTruncated;
     for(const auto& row:result.rows){auto routine=n;routine.kind=n.kind=="procedures"?"procedure":"function";
       routine.object=row[0].toString();routine.name=routine.object;
@@ -1155,11 +1403,28 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
     return out;
   }
-  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver)) {
+  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver)) {
     CatalogResult result;
     result.cancelled = cancel->load();
     if (!result.cancelled && n.kind == "connection")
       result.nodes << child(n,"nativeWireInfo","服务信息",false,db.serverVersion());
+    return result;
+  }
+  if (p.driver==DatabaseKind::BigQuery && n.kind=="indexes") {
+    CatalogResult result;
+    try {
+      for (const auto& index : readBigQueryIndexes(db,p,n,cancel)) {
+        auto child=n;
+        child.kind="index";
+        child.name=index.name;
+        child.detail=index.method;
+        child.expandable=false;
+        result.nodes<<std::move(child);
+      }
+    } catch (const std::exception& error) {
+      result.error=QString::fromUtf8(error.what());
+      result.cancelled=cancel->load();
+    }
     return result;
   }
   if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || p.driver == DatabaseKind::Nats || isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return db.nativeCatalog(n,cancel);
@@ -1167,6 +1432,19 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
   if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p.driver,n,cancel);
+  if (p.driver==DatabaseKind::Kylin) return loadKylinCatalog(db,p,n,cancel);
+  if (usesTranswarpWarehouse(p.driver)) return loadTranswarpCatalog(db,p,n,cancel);
+  if (p.driver==DatabaseKind::Hive) return loadHiveObjectCatalog(db,p,n,cancel);
+  if (usesSparkObjectDialect(p.driver)) {
+    if (kyuubiSparkSession(db,p,cancel)) return loadSparkCatalog(db,p,n,cancel);
+    if (n.tableProperties.value("kyuubiSparkCatalog").toBool()) {
+      CatalogResult result;
+      result.cancelled=cancel->load();
+      if (!result.cancelled) result.error="Kyuubi 后端已变化，请刷新连接目录。";
+      return result;
+    }
+  }
+  if (p.driver==DatabaseKind::Impala) return loadImpalaCatalog(db,p,n,cancel);
   if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);
@@ -1196,8 +1474,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   }
   const bool distributedRoutine=isDistributedPostgres(p.driver) &&
       (isRoutineObject(n.kind) || n.kind=="functions" || n.kind=="procedures" || n.kind=="parameters");
-  if ((usesExtendedCatalog(p.driver) && !distributedRoutine) || isMongoFamily(p.driver) ||
-      (p.driver == DatabaseKind::OpenGauss && n.kind == "constraints"))
+  if (p.driver==DatabaseKind::GBase8a || (usesExtendedCatalog(p.driver) && !distributedRoutine) || isMongoFamily(p.driver) ||
+      (usesGaussJdbc(p.driver) && n.kind == "constraints"))
     return loadExtendedCatalog(db,p,n,cancel);
   if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)
     return loadJdbcCatalog(db, p, n, cancel);
@@ -1276,6 +1554,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
             "database");
+    else if (p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::CustomPostgres || usesGaussWireCatalog(p.driver) ||
+             usesPostgresCoordinator(p.driver) || p.driver==DatabaseKind::Doltgres)
+      query("SELECT datname, '' AS detail, oid::text FROM pg_catalog.pg_database WHERE datallowconn "
+            "AND NOT datistemplate AND pg_catalog.has_database_privilege(datname,'CONNECT') ORDER BY datname", "database");
     else if (usesNativePostgres(p.driver))
       query("SELECT datname FROM pg_database WHERE datallowconn AND "
             "has_database_privilege(datname, 'CONNECT') ORDER BY datname",
@@ -1313,6 +1595,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT s.schema_name FROM information_schema.schemata s JOIN pg_catalog.pg_namespace n "
             "ON n.nspname=s.schema_name WHERE COALESCE(pg_catalog.to_jsonb(n)->>'nsppkgns','0')='0' "
             "ORDER BY s.schema_name","schema");
+    else if (p.driver==DatabaseKind::OpenTenBase)
+      query("SELECT s.schema_name FROM information_schema.schemata s JOIN pg_catalog.pg_namespace n "
+            "ON n.nspname=s.schema_name WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_package k "
+            "WHERE k.pkgcrrspndingns=n.oid) ORDER BY s.schema_name","schema");
     else if (usesNativePostgres(p.driver))
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
@@ -1335,7 +1621,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     else if (supportsSourceDesign(p.driver, "materializedView")) folder("materializedViews", "物化视图");
   } else if (n.kind == "table" || isSourceRelation(n.kind)) {
     folder("columns", "字段");
-    if(n.kind=="view" && supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
+    if(n.kind=="view" && p.driver!=DatabaseKind::Cloudberry && supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
     if (n.kind == "table") {
       folder("indexes", "索引");
       if (p.driver != DatabaseKind::TdSql) folder("foreignKeys", "外键");
@@ -1383,12 +1669,31 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     note.detail = "数据库目录通常不记录例程内部局部变量。右键查看定义。";
     out.nodes << note;
   } else if (p.driver == navidog::DatabaseKind::SQLite) {
-    if (n.kind == "tables" || n.kind == "views")
-      query("SELECT name FROM sqlite_schema WHERE type = " +
-                literal(n.kind == "tables" ? "table" : "view") +
-                " AND name NOT LIKE 'sqlite_%' AND name <> 'harbor_meta' ORDER "
-                "BY name",
-            n.kind == "tables" ? "table" : "view");
+    if (n.kind == "tables")
+      query("SELECT name FROM main.sqlite_schema WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%' AND name <> 'harbor_meta' ORDER BY name", "table");
+    else if (n.kind == "views") {
+      const auto definitions = db.execute(
+          "SELECT name,sql,rowid FROM main.sqlite_schema WHERE type='view' "
+          "AND name NOT LIKE 'sqlite_%' ORDER BY name", {1000,16*1024*1024,256*1024},cancel);
+      if (!definitions.error.isEmpty()) throw std::runtime_error(definitions.error.toStdString());
+      out.cancelled = definitions.cancelled || cancel->load();
+      out.truncated = definitions.truncated || definitions.cellTruncated;
+      if (out.cancelled) return out;
+      const auto version = db.execute("PRAGMA main.schema_version", {2,4096,256}, cancel);
+      const auto verified = version.error.isEmpty() && !version.cancelled &&
+          !version.truncated && version.rows.size() == 1 && !version.rows.front().value(0).isNull();
+      for (const auto& row : definitions.rows) {
+        auto view = child(n, "view", row.value(0).toString());
+        view.schema = "main";
+        if (verified && !definitions.cellTruncated && !row.value(1).toString().isEmpty()) {
+          view.key = row.value(2).toString();
+          view.tableProperties["sqliteViewDefinition"] = row.value(1);
+          view.tableProperties["sqliteViewSchemaVersion"] = version.rows.front().value(0);
+        }
+        out.nodes << std::move(view);
+      }
+    }
     else if (n.kind == "columns")
       query("SELECT name, type || CASE WHEN pk THEN ' · PRIMARY KEY' ELSE '' "
             "END FROM pragma_table_xinfo(" +
@@ -1400,7 +1705,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                 obj + ")",
             "index", false);
     else if (n.kind == "functions") {
-      const auto rows=db.execute("SELECT name,narg,builtin,type,enc,flags FROM pragma_function_list ORDER BY name,narg,type,enc",{1000,4*1024*1024,8192},cancel);
+      const auto rows=db.execute("SELECT name,narg,builtin,type,enc,flags FROM pragma_function_list ORDER BY name,narg,builtin DESC,type,enc",{4096,8*1024*1024,8192},cancel);
       if(!rows.error.isEmpty())throw std::runtime_error(rows.error.toStdString());
       out.cancelled=rows.cancelled;out.truncated=rows.truncated || rows.cellTruncated;
       for(const auto& row:rows.rows) {
@@ -1572,7 +1877,21 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       }
     }
   } else if (usesNativePostgres(p.driver)) {
-    if (n.kind == "materializedViews")
+    if (usesGaussWireCatalog(p.driver) && n.kind=="materializedViews") {
+      query("SELECT c.relname,CASE WHEN m.ivm THEN '增量刷新' ELSE '全量刷新' END,c.oid::text,"
+            "obj_description(c.oid,'pg_class') AS navidog_comment FROM pg_catalog.gs_matview m "
+            "JOIN pg_catalog.pg_class c ON c.oid=m.matviewid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace "
+            "WHERE s.nspname="+sch+" AND c.relkind='m' ORDER BY c.relname", "materializedView");
+      for (auto& view:out.nodes) view.tableProperties["incremental"]=view.detail=="增量刷新";
+    } else if (p.driver==DatabaseKind::Cloudberry && n.kind=="materializedViews") {
+      query("SELECT c.relname,CASE WHEN COALESCE((pg_catalog.to_jsonb(c)->>'relisivm')::bool,false) "
+            "THEN '增量刷新' WHEN c.relispopulated THEN '已填充' ELSE '未填充' END,c.oid::text,"
+            "pg_catalog.obj_description(c.oid,'pg_class') AS navidog_comment "
+            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname="+sch+" AND c.relkind='m' "
+            "AND NOT COALESCE((pg_catalog.to_jsonb(c)->>'relisdynamic')::bool,false) ORDER BY c.relname",
+            "materializedView");
+    } else if (n.kind == "materializedViews")
       query("SELECT matviewname, CASE WHEN ispopulated THEN '已填充' ELSE '未填充' END, c.oid::text, "
             "obj_description(c.oid, 'pg_class') AS navidog_comment FROM pg_matviews v "
             "JOIN pg_namespace s ON s.nspname=v.schemaname "
@@ -1787,10 +2106,14 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   }
   if (n.kind == "sequences") return loadSequenceCatalog(db,p,n,cancel);
   if (n.kind == "sequence") return {};
-  if (n.kind == "tablespaces") return loadTablespaces(db,p,cancel);
+  if (n.kind == "tablespaces") {
+    auto scoped=p;
+    if (p.driver==DatabaseKind::GBase8a) scoped.database=n.database;
+    return loadTablespaces(db,scoped,cancel);
+  }
   if (n.kind == "tablespace") return {};
   CatalogResult result;
-  if((p.driver==DatabaseKind::Inceptor || p.driver==DatabaseKind::ArgoDb) && n.kind=="connection") {
+  if(usesTranswarpWarehouse(p.driver) && n.kind=="connection") {
     const auto databases=db.execute("SELECT database_name FROM system.databases_v ORDER BY database_name",{1000,1024*1024,8192},cancel);
     result.error=databases.error;result.cancelled=databases.cancelled;result.truncated=databases.truncated||databases.cellTruncated;
     for(const auto &row:databases.rows){auto namespaceNode=child(n,"schema",row.value(0).toString());namespaceNode.schema=namespaceNode.database=namespaceNode.name;result.nodes<<namespaceNode;}
@@ -1804,6 +2127,10 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
     packageFolder=ivorySqlPackageMode(db,cancel);
   } else if(packageFolder && p.driver==DatabaseKind::MogDb) {
     packageFolder=mogDbPackageMode(db,cancel);
+  } else if(packageFolder && p.driver==DatabaseKind::OpenTenBase) {
+    const auto mode=db.execute("SHOW sql_mode",{1,8192,1024},cancel);
+    packageFolder=mode.error.isEmpty() && !mode.cancelled &&
+      mode.rows.value(0).value(0).toString().compare("opentenbase_ora",Qt::CaseInsensitive)==0;
   } else if(packageFolder && p.driver==DatabaseKind::GoldenDb) {
     try {
       const auto available=db.execute("SELECT owner FROM all_source WHERE 1=0",{1,8192,1024},cancel);
@@ -1818,7 +2145,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   };
   const bool routineScope=(n.kind=="schema" || (n.kind=="database" &&
       (isMySqlFamily(p.driver) || routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Firebird)));
-  if (n.kind == "connection" && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported &&
+  if (n.kind == "connection" && p.driver!=DatabaseKind::GBase8a && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported &&
       (p.driver != DatabaseKind::GoldenDb || goldenDbTablespacesAvailable(db,cancel))) {
     auto folder = child(n, "tablespaces", "表空间");
     folder.database.clear();
@@ -1836,7 +2163,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if(n.kind=="table" && supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
   // Protocol presets formerly exposed only service information. Add namespaces
   // for sequence browsing without pretending every preset supports PG tables.
-  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && n.kind == "connection" &&
+  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver) && n.kind == "connection" &&
       (supportsPackages(p.driver) || supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure") || supportsSourceDesign(p.driver,"view"))) {
     const auto protocol=nativeWireProfile(p.driver)->protocol;
     const bool mysql=protocol==DatabaseKind::MySQL;

@@ -1,9 +1,21 @@
+#include "navidog/analytical_jdbc.hpp"
+#include "navidog/olap_workbench.hpp"
+#include "navidog/spanner.hpp"
+#include "navidog/neo4j.hpp"
+#include "navidog/bigquery.hpp"
+#include "navidog/kyuubi_backend.hpp"
+#include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
+#include "postgres_catalog_names.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/sqlserver_dependency_drop.hpp"
 #include "navidog/database.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/document_commands.hpp"
 #include "navidog/object_management.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
+#include "jdbc_catalog.hpp"
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -20,8 +32,9 @@ namespace {
 void require(bool condition,const QString& message) { if(!condition)throw std::runtime_error(message.toStdString()); }
 void identifier(const QString& name,DatabaseKind kind) {
     require(!name.trimmed().isEmpty() && !name.contains(QChar(0)),"请填写有效名称。");
-    const bool bytes = usesNativePostgres(kind) || kind == DatabaseKind::Db2 || kind == DatabaseKind::Dameng;
-    const int max = usesNativePostgres(kind) ? 63 : kind == DatabaseKind::H2 ? 256
+    const bool pgNames = usesNativePostgres(kind) || usesPostgresDatabaseCatalogJdbc(kind);
+    const bool bytes = pgNames || kind == DatabaseKind::Db2 || kind == DatabaseKind::Dameng;
+    const int max = pgNames ? 63 : kind == DatabaseKind::H2 ? 256 : (kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql) ? 255
         : kind == DatabaseKind::SQLServer || bytes ? 128 : 64;
     require((bytes ? name.toUtf8().size() : name.size()) <= max,
         QString("名称过长；此数据库允许最多 %1 %2。").arg(max).arg(bytes ? "字节" : "字符"));
@@ -155,6 +168,7 @@ bool protectedSchema(DatabaseKind kind, const QString& name) {
     const auto upper = name.toUpper();
     if (isCqlFamily(kind)) return isSystemKeyspace(name);
     if (kind == DatabaseKind::Db2) return upper.startsWith("SYS") || upper == "NULLID" || upper == "SQLJ";
+    if (kind==DatabaseKind::Doltgres) return upper.startsWith("PG_") || upper=="INFORMATION_SCHEMA" || upper=="DOLT";
     if (kind == DatabaseKind::H2) return upper == "INFORMATION_SCHEMA" || upper == "PUBLIC";
     if (kind == DatabaseKind::DuckDb)
         return upper == "MAIN" || upper == "INFORMATION_SCHEMA" || upper == "PG_CATALOG";
@@ -187,12 +201,17 @@ static QString firebirdDatabaseCharset(QString input) {
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
-    if(kind==NamespaceKind::Schema)return usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
+    if (driver==DatabaseKind::GBase8a || driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend) return kind==NamespaceKind::Database;
+    if (driver==DatabaseKind::Phoenix) return kind==NamespaceKind::Schema;
+    if (driver==DatabaseKind::Exasol || driver==DatabaseKind::Vertica || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) return kind==NamespaceKind::Schema;
+    if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
+    if(kind==NamespaceKind::Schema)return usesTranswarpWarehouse(driver) || driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
+        usesPostgresDatabaseCatalogJdbc(driver) ||
         driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || usesOracleSql(driver) ||
         supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver);
-    return driver==DatabaseKind::SQLite || isMySqlFamily(driver) || isAnalyticalMySql(driver) ||
-        usesNativePostgres(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer ||
-        driver==DatabaseKind::MongoDb || driver==DatabaseKind::Firebird;
+    return driver==DatabaseKind::SQLite || driver==DatabaseKind::Impala || isMySqlFamily(driver) || isAnalyticalMySql(driver) ||
+        usesNativePostgres(driver) || usesPostgresDatabaseCatalogJdbc(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer ||
+        isMongoFamily(driver) || driver==DatabaseKind::Firebird;
 }
 bool supportsDb2SchemaCascade(const QString& name) {
     return !name.trimmed().isEmpty() && name.toUtf8().size() <= 128 &&
@@ -204,13 +223,48 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (profile.driver==DatabaseKind::Phoenix) {
+        CatalogNode node;
+        node.kind="schema";
+        node.schema=name;
+        require(!cascade && !name.isEmpty() && !name.contains(QChar::Null) && !isSystemCatalogNode(profile.driver,node),
+            "Phoenix 仅支持删除用户范围内的空 Schema。");
+        return "DROP SCHEMA "+quoteIdentifier(name,profile.driver)+";";
+    }
+    if (profile.driver==DatabaseKind::GBase8a) {
+        CatalogNode node;
+        node.kind="database";
+        node.database=name;
+        require(!isSystemCatalogNode(profile.driver,node) && !name.isEmpty() && !name.contains(QChar(0)),"请选择用户数据库。");
+        return "DROP DATABASE "+quoteIdentifier(name,profile.driver)+";";
+    }
+    if (profile.driver==DatabaseKind::Neo4j) return neo4jDatabaseDdl(name,true,cascade);
+    if (profile.driver==DatabaseKind::Exasol || profile.driver==DatabaseKind::Vertica || profile.driver==DatabaseKind::SapHana) {
+        CatalogNode schema;
+        schema.kind="schema";
+        schema.schema=name;
+        require(!name.trimmed().isEmpty() && !name.contains(QChar(0)) &&
+            !isSystemCatalogNode(profile.driver,schema),"请选择用户 Schema。");
+        return "DROP SCHEMA "+quoteIdentifier(name,profile.driver)+(cascade?" CASCADE":" RESTRICT");
+    }
+    if (profile.driver==DatabaseKind::Spanner) {
+        require(!cascade,"Spanner 删除 Schema 前需要移除其中的对象。");
+        CatalogNode node;
+        node.schema=name;
+        node.object=name;
+        require(!isSystemCatalogNode(profile.driver,node),"请选择 Spanner 用户 Schema。");
+        node.schema.clear();
+        return "DROP SCHEMA "+spannerObjectName(profile,node)+";";
+    }
+    if (profile.driver==DatabaseKind::BigQuery)
+        return "DROP SCHEMA "+bigQueryDatasetName(profile.database.section('.',0,0),name)+(cascade?" CASCADE;":" RESTRICT;");
     if (profile.driver == DatabaseKind::Firebird) {
         const auto target = firebirdDatabaseLocation(name);
         require(!cascade && !profile.http.enabled && target == profile.database,
                 "请从当前 Firebird 数据库的菜单删除。");
         return "DROP DATABASE;";
     }
-    if (profile.driver == DatabaseKind::MongoDb) {
+    if (isMongoFamily(profile.driver)) {
         userMongoDatabase(name);
         require(!cascade, "MongoDB 原生数据库删除包含其集合及数据。");
         return "{\"dropDatabase\": 1}";
@@ -221,7 +275,45 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         return "DROP KEYSPACE " + quoteIdentifier(name, profile.driver) + ";";
     }
     identifier(name,profile.driver);
-    if ((profile.driver==DatabaseKind::TimescaleDb || profile.driver==DatabaseKind::OpenGauss) && kind==NamespaceKind::Schema) {
+    if (profile.driver==DatabaseKind::Impala) {
+        require(name.compare("default",Qt::CaseInsensitive)!=0 && !name.startsWith("_impala",Qt::CaseInsensitive),
+            "Impala 系统数据库不能删除。");
+        require(!name.isEmpty() && !name.contains(QChar(0)),"Impala 数据库名无效。");
+        return "DROP DATABASE "+quoteIdentifier(name,profile.driver)+(cascade ? " CASCADE;" : " RESTRICT;");
+    }
+    if (usesSparkObjectDialect(profile.driver)) {
+        CatalogNode node;
+        node.kind="schema";
+        node.schema=name;
+        require(!(profile.sparkJdbcSchema.isNull() || profile.database=="spark_catalog") ||
+            name.compare("default",Qt::CaseInsensitive)!=0,"Spark 内置 default Schema 不能删除。");
+        return "DROP NAMESPACE "+sparkNamespaceSql(profile,node)+(cascade ? " CASCADE;" : " RESTRICT;");
+    }
+    if (profile.driver==DatabaseKind::Hive || usesTranswarpWarehouse(profile.driver)) {
+        require(name.compare("default",Qt::CaseInsensitive)!=0,"默认 Schema 由 Hive 管理。");
+        return "DROP DATABASE "+quoteIdentifier(name,profile.driver)+(cascade ? " CASCADE;" : " RESTRICT;");
+    }
+    if (profile.driver==DatabaseKind::DatabricksSql) {
+        const bool catalog=kind==NamespaceKind::Database;
+        CatalogNode node{catalog ? "database" : "schema",name,
+            catalog ? name : profile.database,catalog ? QString{} : name,{},{},{},true,{},{}};
+        require(!isSystemCatalogNode(profile.driver,node) &&
+            !(catalog && name.compare("hive_metastore",Qt::CaseInsensitive)==0),"系统命名空间由 Databricks 管理。");
+        return "DROP "+QString(catalog ? "CATALOG " : "SCHEMA ")+databricksQualifiedName(profile,node)+
+            (cascade ? " CASCADE;" : " RESTRICT;");
+    }
+    if (profile.driver==DatabaseKind::Snowflake) {
+        CatalogNode node;
+        const bool database=kind==NamespaceKind::Database;
+        node.kind=database ? "database" : "schema";
+        node.database=database ? name : profile.database;
+        if (!database) node.schema=name;
+        require(!isSystemCatalogNode(profile.driver,node),"系统数据库与 Schema 不能通过此入口删除。");
+        return "DROP "+QString(database ? "DATABASE " : "SCHEMA ")+snowflakeQualifiedName(profile,node)+
+            (cascade ? " CASCADE;" : " RESTRICT;");
+    }
+    if ((profile.driver==DatabaseKind::TimescaleDb || profile.driver==DatabaseKind::OpenGauss ||
+        usesPostgresDatabaseCatalogJdbc(profile.driver)) && kind==NamespaceKind::Schema) {
         CatalogNode target;
         target.kind="schema";
         target.schema=name;
@@ -235,8 +327,22 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(!isSystemCatalogNode(profile.driver,node),"不能删除系统数据库。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
     }
+    if (usesPostgresDatabaseCatalogJdbc(profile.driver) && kind == NamespaceKind::Database) {
+        CatalogNode node;
+        node.kind = "database";
+        node.database = name;
+        const auto maintenance=profile.driver==DatabaseKind::UxDb ? "uxdb" : "postgres";
+        require(!cascade && !isSystemCatalogNode(profile.driver,node) && name.compare(maintenance,Qt::CaseInsensitive)!=0,
+                "请选择用户数据库并使用普通 DROP DATABASE。");
+        return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
+    }
     if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==DatabaseKind::YugabyteDb) && kind == NamespaceKind::Database) {
         require(name != "template0" && name != "template1", "内置模板数据库不能通过此入口删除。");
+        if (profile.driver==DatabaseKind::CustomPostgres)
+            return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + (cascade ? " WITH (FORCE);" : ";");
+        if (profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
+            usesPostgresCoordinator(profile.driver))
+            require(!cascade && name.compare(profile.driver==DatabaseKind::HighGo ? "highgo" : "postgres",Qt::CaseInsensitive)!=0,"请选择用户数据库并使用普通 DROP DATABASE。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
     }
     if (profile.driver == DatabaseKind::SQLServer) {
@@ -248,6 +354,16 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         if (kind==NamespaceKind::Database)
             return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
         if (cascade) return sqlServerCascadePreview(profile,node);
+    }
+    if (profile.driver==DatabaseKind::Doltgres) {
+        require(!cascade,"DoltgreSQL 不支持在此处级联删除。");
+        if (kind==NamespaceKind::Schema)
+            require(!protectedSchema(profile.driver,name),"请选择用户 Schema。");
+        if (kind==NamespaceKind::Database) {
+            require(!name.contains('/') && !name.contains('\\') && name.compare("postgres",Qt::CaseInsensitive)!=0,
+                    "只能删除完整的 DoltgreSQL 用户库。分支和历史版本通过版本控制管理。");
+            return "DROP DATABASE "+quoteIdentifier(name,profile.driver)+";";
+        }
     }
     if (kind == NamespaceKind::Database && profile.driver == DatabaseKind::Dolt) {
         require(!cascade && !name.contains('/') && !name.contains('\\') && !name.contains('.') &&
@@ -287,6 +403,13 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(!cascade || supportsObjectCascade(profile.driver, "schema"), "此数据库不支持级联删除 Schema。");
         return "DROP SCHEMA " + quoteIdentifier(name, profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
     }
+    if ((profile.driver==DatabaseKind::ClickHouse || profile.driver==DatabaseKind::Databend || hasOlapWorkbench(profile.driver)) && kind==NamespaceKind::Database) {
+        CatalogNode node;
+        node.kind="database";
+        node.database=name;
+        require(!isSystemCatalogNode(profile.driver,node),"系统数据库不能删除。");
+        return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + (profile.driver==DatabaseKind::ClickHouse?" SYNC;":";");
+    }
     if(cascade) {
         require(kind==NamespaceKind::Schema && supportsObjectCascade(profile.driver,"schema"),"此数据库不支持级联删除该类命名空间。");
         const auto system=name.toLower();
@@ -300,7 +423,19 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         profile.driver==DatabaseKind::Oracle?"USER":"SCHEMA";
     return QString("DROP %1 %2%3;").arg(object,quoteIdentifier(name,profile.driver),cascade?" CASCADE":"");
 }
-NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,const Cancellation& cancel,bool cascade) {
+static QString neo4jWaitError(const QueryResult& result) {
+    if (!result.error.isEmpty() || result.cancelled) return result.error;
+    const auto success=result.columns.indexOf("success");
+    if (success<0 || result.rows.isEmpty() || result.truncated || result.cellTruncated)
+        return "Neo4j 没有返回完整的数据库操作状态，请刷新后核对。";
+    const auto message=result.columns.indexOf("message");
+    for (const auto& row : result.rows)
+        if (!row.value(success).toBool())
+            return "Neo4j 数据库操作未在所有服务器完成。"+row.value(message).toString();
+    return {};
+}
+NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,
+                              const Cancellation& cancel,bool cascade,const QString& expectedIdentity) {
     NamespaceResult result;
     try {
         const auto sql=dropNamespaceSql(profile,kind,name,cascade);
@@ -313,6 +448,24 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 #endif
         }
         auto administration=profile;
+        if (profile.driver==DatabaseKind::Neo4j) {
+            administration.database="system";
+            administration.advanced.initialSql.clear();
+        }
+        if (profile.driver==DatabaseKind::BigQuery) {
+            administration.database=profile.database.section('.',0,0)+"."+name;
+            administration.advanced.initialSql.clear();
+        }
+        if (profile.driver==DatabaseKind::Impala) {
+            administration.database="default";
+            administration.advanced.initialSql.clear();
+        }
+        if (profile.driver==DatabaseKind::Hive || usesTranswarpWarehouse(profile.driver)) {
+            administration.database="default";
+            administration.advanced.initialSql.clear();
+        }
+        if (profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) administration.advanced.initialSql.clear();
+        if (profile.driver==DatabaseKind::DatabricksSql && kind==NamespaceKind::Database) administration.database.clear();
         if (profile.driver == DatabaseKind::SQLServer && kind == NamespaceKind::Schema && cascade) {
             administration.advanced.initialSql.clear();
             auto db=connectDatabase(administration);
@@ -330,6 +483,8 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             return db->dropDb2Schema(name, cancel);
         }
         if (isCqlFamily(profile.driver)) administration.database.clear();
+        if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::CustomPostgres)
+            administration.advanced.initialSql.clear();
         if (usesTypedPgwireValues(profile.driver) && kind == NamespaceKind::Database) {
             administration.advanced.initialSql.clear();
             if (profile.driver == DatabaseKind::TimescaleDb) administration.driver = DatabaseKind::PostgreSQL;
@@ -338,32 +493,97 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             profile.driver == DatabaseKind::PolarDbMySql || profile.driver == DatabaseKind::PolarDbX ||
             profile.driver == DatabaseKind::PolarDbXStandard || profile.driver == DatabaseKind::GreatSql ||
             profile.driver == DatabaseKind::Dolt || profile.driver == DatabaseKind::TdSql || profile.driver == DatabaseKind::GoldenDb ||
-            profile.driver == DatabaseKind::CustomMySql)
+            profile.driver == DatabaseKind::CustomMySql || profile.driver==DatabaseKind::Doltgres)
             administration.advanced.initialSql.clear();
         if(kind==NamespaceKind::Database) {
             if(profile.driver==DatabaseKind::SQLServer) {
                 administration.database="master";
                 administration.advanced.initialSql.clear();
             }
-            else if(profile.driver==DatabaseKind::MongoDb)administration.database=name;
-            else if(usesNativePostgres(profile.driver) && (profile.database==name || profile.database.isEmpty())) {
+            else if(isMongoFamily(profile.driver))administration.database=name;
+            else if(profile.driver==DatabaseKind::Doltgres) administration.database="postgres";
+            else if((usesNativePostgres(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver)) &&
+                    (profile.database==name || profile.database.isEmpty())) {
                 const auto maintenance = profile.driver==DatabaseKind::CockroachDb ? QString("defaultdb") :
-                    profile.driver==DatabaseKind::YugabyteDb ? QString("yugabyte") : QString("postgres");
+                    profile.driver==DatabaseKind::YugabyteDb ? QString("yugabyte") :
+                    profile.driver==DatabaseKind::Kingbase ? QString("test") :
+                    profile.driver==DatabaseKind::UxDb ? QString("uxdb") :
+                    profile.driver==DatabaseKind::HighGo ? QString("highgo") : QString("postgres");
                 administration.database = name==maintenance ?
                     (isDistributedPostgres(profile.driver) ? QString("postgres") : QString("template1")) : maintenance;
             } else if(isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver)) administration.database.clear();
-            else if(profile.driver==DatabaseKind::ClickHouse && (profile.database==name || profile.database.isEmpty()))
+            else if((profile.driver==DatabaseKind::ClickHouse || profile.driver==DatabaseKind::Databend) && (profile.database==name || profile.database.isEmpty()))
                 administration.database = name=="default" ? "system" : "default";
         }
         auto db=connectDatabase(administration);
+        if (administration.driver==DatabaseKind::Kyuubi)
+            require(kyuubiSparkSession(*db,administration,cancel),"当前 Kyuubi 后端不支持 Spark Schema。");
         if(cancel->load()){result.cancelled=true;return result;}
-        if (profile.driver == DatabaseKind::MongoDb) {
+        if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
+            usesPostgresCoordinator(profile.driver) || profile.driver==DatabaseKind::Doltgres ||
+            profile.driver==DatabaseKind::CustomPostgres) {
+            const auto current = requirePostgresJdbcDatabase(*db,kind==NamespaceKind::Schema ? profile.database : QString{},cancel,profile.driver);
+            if (kind==NamespaceKind::Database) {
+                require(current!=name,"请从另一数据库连接执行删除。");
+                if (profile.driver==DatabaseKind::CustomPostgres && cascade) {
+                    const auto version=db->execute("SELECT current_setting('server_version_num')::int",{1,4096,1024},cancel);
+                    require(version.error.isEmpty(),version.error);
+                    if (version.cancelled || cancel->load()) {result.cancelled=true;return result;}
+                    require(!version.truncated && !version.cellTruncated && version.rows.size()==1 &&
+                        version.rows.front().value(0).toInt()>=130000,
+                        "使用 FORCE 删除数据库需要 PostgreSQL 13 或以上的相应能力。");
+                }
+                const auto identity=db->executeBound(
+                    "SELECT oid::text FROM " + PostgresCatalogNames(profile.driver).object("database") +
+                    (usesPostgresJdbcBindings(profile.driver) ? " WHERE datname=?" : " WHERE datname=$1") + " AND NOT datistemplate",
+                    {name},{2,8192,1024},cancel);
+                require(identity.error.isEmpty(),identity.error);
+                if (identity.cancelled || cancel->load()) {result.cancelled=true;return result;}
+                require(!identity.truncated && !identity.cellTruncated && identity.rows.size()==1 &&
+                    !expectedIdentity.isEmpty() && identity.rows.front().value(0).toString()==expectedIdentity,
+                    "数据库已变化，请刷新目录并重新确认删除。");
+            }
+        }
+        if (profile.driver==DatabaseKind::DatabricksSql) {
+            const bool catalog=kind==NamespaceKind::Database;
+            const CatalogNode selected{catalog ? "database" : "schema",name,
+                catalog ? name : profile.database,catalog ? QString{} : name,{},{},{},true,{},{}};
+            readDatabricksObject(*db,administration,selected,cancel);
+        }
+        if (profile.driver==DatabaseKind::Snowflake) {
+            CatalogNode parent;
+            if (kind==NamespaceKind::Schema) {
+                parent.kind="database";
+                parent.database=profile.database;
+            }
+            const auto catalog=loadSnowflakeCatalog(*db,administration,parent,cancel);
+            if (catalog.cancelled || cancel->load()) { result.cancelled=true; return result; }
+            require(catalog.error.isEmpty(),catalog.error);
+            const auto found=std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),[&](const auto& node) {
+                return node.name==name && !expectedIdentity.isEmpty() && node.key==expectedIdentity;
+            });
+            require(found!=catalog.nodes.cend(),"命名空间已变化，请刷新目录并重新确认删除。");
+            require(found->detail.compare("IMPORTED DATABASE",Qt::CaseInsensitive)!=0,
+                    "共享数据库请通过 Snowflake 的共享管理操作。");
+        }
+        if (isMongoFamily(profile.driver)) {
             const auto listed = db->execute(mongoDatabaseLookupCommand(name), {2, 8192, 4096}, cancel);
             if (listed.cancelled || cancel->load()) { result.cancelled = true; return result; }
             require(listed.error.isEmpty(), listed.error);
             require(!listed.truncated && !listed.cellTruncated && listed.rows.size() == 1 &&
                 QJsonDocument::fromJson(listed.rows.front().value(0).toString().toUtf8()).object().value("name").toString() == name,
                 "无法确认目标数据库，请刷新目录后重试。");
+        }
+        if (profile.driver==DatabaseKind::Neo4j) {
+            const auto selected=db->execute("SHOW DATABASE "+neo4jIdentifier(name)+" YIELD name,type,databaseID",
+                                            {64,65536,2048},cancel);
+            require(selected.error.isEmpty(),selected.error);
+            if (selected.cancelled || cancel->load()) { result.cancelled=true;return result; }
+            require(!selected.rows.isEmpty() && !selected.truncated && !selected.cellTruncated &&
+                std::all_of(selected.rows.cbegin(),selected.rows.cend(),[&](const auto& row) {
+                    return row.value(0).toString()==name && row.value(1).toString()=="standard" &&
+                        (expectedIdentity.isEmpty() || row.value(2).toString()==expectedIdentity);
+                }),"数据库已变化或不是标准用户库，请刷新后重新确认删除。");
         }
         if (profile.driver == DatabaseKind::Dameng && kind == NamespaceKind::Schema) {
             const auto owner = db->executeBound("SELECT USERNAME FROM SYS.ALL_USERS WHERE USERNAME=?", {name},
@@ -374,7 +594,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 "与数据库用户同名的默认 Schema 需要通过用户管理处理。");
         }
         const auto executed=db->execute(sql,{},cancel);
-        result.error=executed.error;
+        result.error=profile.driver==DatabaseKind::Neo4j ? neo4jWaitError(executed) : executed.error;
         result.cancelled=executed.cancelled;
         result.applied=result.error.isEmpty() && !result.cancelled;
     } catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}
@@ -383,8 +603,27 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
+    if (p.driver==DatabaseKind::Neo4j) return neo4jDatabaseDdl(d.name.trimmed(),false);
+    if (p.driver==DatabaseKind::SapHana) {
+        const auto name=d.name.trimmed();
+        require(!name.isEmpty() && !name.contains(QChar(0)),"请输入 Schema 名称。");
+        require(d.owner.isEmpty() || !d.owner.contains(QChar(0)),"请输入有效的 Schema 所有者。");
+        return "CREATE SCHEMA "+quoteIdentifier(name,p.driver)+
+            (d.owner.isEmpty()?QString{}:" OWNED BY "+quoteIdentifier(d.owner,p.driver));
+    }
+    if (p.driver==DatabaseKind::Spanner) {
+        require(d.owner.isEmpty(),"Spanner 使用数据库角色管理 Schema 权限。");
+        CatalogNode node;
+        node.object=d.name;
+        return "CREATE SCHEMA "+spannerObjectName(p,node)+";";
+    }
+    if (p.driver==DatabaseKind::BigQuery) {
+        require(d.owner.isEmpty(),"BigQuery 数据集访问权限由 IAM 管理。");
+        return "CREATE SCHEMA "+bigQueryDatasetName(p.database.section('.',0,0),d.name)+
+            (p.bigQueryLocation.isEmpty()?QString{}:" OPTIONS(location="+bigQueryString(p.bigQueryLocation)+")")+";";
+    }
     if (isCqlFamily(p.driver)) return keyspaceSql(p, d);
-    if (p.driver == DatabaseKind::MongoDb) return mongoCreateDatabaseCommand(d);
+    if (isMongoFamily(p.driver)) return mongoCreateDatabaseCommand(d);
     if (p.driver == DatabaseKind::Firebird) {
         require(!p.http.enabled, "Firebird 数据库创建需要直连或 SSH 连接。");
         auto address = firebirdDatabaseLocation(d.name);
@@ -402,16 +641,71 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     }
     identifier(d.name,p.driver);if(!d.owner.isEmpty())identifier(d.owner,p.driver);
     auto q=[&](const QString& name){return quoteIdentifier(name,p.driver);};
+    if (p.driver==DatabaseKind::Impala)
+        return "CREATE DATABASE "+q(d.name)+";";
+    if (usesSparkObjectDialect(p.driver)) {
+        require(d.owner.isEmpty(),"Spark Schema 初始所有者由 Catalog 决定。");
+        CatalogNode node;
+        node.kind="schema";
+        node.schema=d.name;
+        return "CREATE NAMESPACE "+sparkNamespaceSql(p,node)+";";
+    }
+    if (p.driver==DatabaseKind::Hive || usesTranswarpWarehouse(p.driver)) {
+        require(d.owner.isEmpty(),"创建者将成为 Hive Schema 的初始所有者。");
+        return "CREATE DATABASE "+q(d.name)+";";
+    }
+    if (p.driver==DatabaseKind::DatabricksSql) {
+        const bool catalog=d.kind==NamespaceKind::Database;
+        const CatalogNode node{catalog ? "database" : "schema",d.name,
+            catalog ? d.name : p.database,catalog ? QString{} : d.name,{},{},{},true,{},{}};
+        require(!isSystemCatalogNode(p.driver,node) &&
+            !(catalog && d.name.compare("hive_metastore",Qt::CaseInsensitive)==0),"此名称由 Databricks 保留。");
+        require(d.owner.isEmpty(),"创建者将成为初始所有者。");
+        return "CREATE "+QString(catalog ? "CATALOG " : "SCHEMA ")+databricksQualifiedName(p,node)+";";
+    }
+    if (p.driver==DatabaseKind::Snowflake) {
+        CatalogNode node;
+        const bool database=d.kind==NamespaceKind::Database;
+        node.kind=database ? "database" : "schema";
+        node.database=database ? d.name : p.database;
+        if (!database) node.schema=d.name;
+        require(!isSystemCatalogNode(p.driver,node),"此名称由 Snowflake 保留。");
+        require(d.owner.isEmpty(),"创建者的当前角色将成为所有者。");
+        return "CREATE "+QString(database ? "DATABASE " : "SCHEMA ")+snowflakeQualifiedName(p,node)+";";
+    }
+    if (p.driver==DatabaseKind::Phoenix) {
+        CatalogNode node;
+        node.kind="schema";
+        node.schema=d.name;
+        require(!isSystemCatalogNode(p.driver,node) && d.owner.isEmpty(),"请选择用户 Schema 名称。");
+        return "CREATE SCHEMA "+q(d.name)+";";
+    }
     if(d.kind==NamespaceKind::Schema) {
-        require(!p.database.isEmpty() || supportsRestrictedSchemaDdl(p.driver), "请先选择数据库。");
+        require(!p.database.isEmpty() || p.driver==DatabaseKind::Exasol || p.driver==DatabaseKind::Vertica || supportsRestrictedSchemaDdl(p.driver), "请先选择数据库。");
         require(!protectedSchema(p.driver, d.name), "此名称由数据库保留。");
-        if(navidog::usesNativePostgres(p.driver))require(!d.name.startsWith("pg_",Qt::CaseInsensitive),"pg_ 是 PostgreSQL 保留的 Schema 前缀。");
+        if (navidog::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
+            require(!d.name.startsWith(PostgresCatalogNames(p.driver).prefix,Qt::CaseInsensitive),"此 Schema 前缀由系统保留。");
         require(p.driver!=DatabaseKind::DuckDb || d.owner.isEmpty(),"DuckDB Schema 没有所有者选项。");
         return "CREATE SCHEMA "+q(d.name)+(d.owner.isEmpty()?QString{}:" AUTHORIZATION "+q(d.owner))+";";
     }
     QString sql="CREATE DATABASE "+q(d.name);
-    if(navidog::usesNativePostgres(p.driver)) {
+    if(navidog::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) {
+        if (usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==DatabaseKind::Doltgres) {
+            const auto name=d.name.toCaseFolded();
+            const auto maintenance=p.driver==DatabaseKind::UxDb ? "uxdb" : "postgres";
+            require(!QStringList{maintenance,"template0","template1"}.contains(name), "此数据库名称由系统保留。");
+        }
+        if (p.driver==DatabaseKind::Doltgres)
+            require(!d.name.contains('/') && !d.name.contains('\\'),"数据库名称不能包含分支分隔符。");
         if(!d.owner.isEmpty())sql+=" OWNER "+q(d.owner);
+        if (p.driver==DatabaseKind::OpenTenBase && !d.sqlCompatibility.isEmpty()) {
+            require(QStringList{"postgresql","opentenbase_ora"}.contains(d.sqlCompatibility),
+                    "请选择 PostgreSQL 或 Oracle 兼容模式。");
+            sql+=" SQL MODE "+d.sqlCompatibility;
+        } else if (p.driver==DatabaseKind::GBase8c && !d.sqlCompatibility.isEmpty()) {
+            require(QStringList{"A","B","C","PG"}.contains(d.sqlCompatibility), "请选择 GBase 8c 的库级兼容模式。");
+            sql+=" DBCOMPATIBILITY '"+d.sqlCompatibility+"'";
+        }
     }else if(navidog::isMySqlFamily(p.driver)) {
         require(!d.name.contains('/') && !d.name.contains('\\') && !d.name.contains('.') && !d.name.endsWith(' '),"数据库名称不能包含 /、\\、. 或以空格结尾。");
         if(!d.charset.isEmpty())sql+=" CHARACTER SET "+option(d.charset);
@@ -421,12 +715,16 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
-    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::MongoDb)return options;
+    if (p.driver==DatabaseKind::Neo4j || p.driver==DatabaseKind::SapHana || p.driver==DatabaseKind::Phoenix) return options;
+    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::BigQuery || p.driver==DatabaseKind::Spanner || p.driver==DatabaseKind::Hive || usesTranswarpWarehouse(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
     try {
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
         auto administration = p;
         if (isCqlFamily(p.driver)) administration.database.clear();
+        if (usesPostgresDatabaseCatalogJdbc(p.driver)) administration.advanced.initialSql.clear();
         auto db=connectDatabase(administration);
+        if (usesPostgresDatabaseCatalogJdbc(p.driver))
+            requirePostgresJdbcDatabase(*db,administration.database,cancel,p.driver);
         auto read=[&](const QString& sql){QueryLimits limits;limits.maxRows=4096;limits.maxBytes=2*1024*1024;auto r=db->execute(sql,limits,cancel);require(r.error.isEmpty(),r.error);require(!r.cancelled,"选项加载已停止");require(!r.truncated,"选项过多，请直接输入名称");return r;};
         if (isCqlFamily(p.driver)) {
             if (!keyspace.isEmpty()) options.keyspace = readKeyspaceSettings(*db, keyspace, cancel);
@@ -434,11 +732,11 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind k
                 const auto rows = read("SELECT data_center FROM system.local").rows;
                 if (!rows.isEmpty()) options.keyspaceDatacenter = rows.front().value(0).toString();
             }
-        } else if(navidog::isMySqlFamily(p.driver)) {
+        } else if(navidog::isMySqlFamily(p.driver) || p.driver==DatabaseKind::GBase8a) {
             for(const auto& row:read("SHOW CHARACTER SET").rows)options.charsets<<row[0].toString();
             for(const auto& row:read("SHOW COLLATION").rows){options.collations<<row[0].toString();options.collationCharsets<<row[1].toString();}
-        }else if(navidog::usesNativePostgres(p.driver) || p.driver==DatabaseKind::OpenGauss) {
-            for(const auto& row:read("SELECT rolname FROM pg_roles ORDER BY rolname").rows)options.owners<<row[0].toString();
+        }else if(navidog::usesNativePostgres(p.driver) || usesPostgresJdbcBindings(p.driver)) {
+            for(const auto& row:read("SELECT rolname FROM " + PostgresCatalogNames(p.driver).object("roles") + " ORDER BY rolname").rows)options.owners<<row[0].toString();
         } else if (supportsRestrictedSchemaDdl(p.driver)) {
             const auto owners = p.driver == DatabaseKind::Db2
                 ? "SELECT OWNER FROM SYSCAT.SCHEMATA WHERE OWNERTYPE='U' UNION SELECT RTRIM(CURRENT USER) FROM SYSIBM.SYSDUMMY1"
@@ -495,10 +793,25 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
             result.applied=true;
         }else {
             auto administration = p;
+            if (p.driver==DatabaseKind::Neo4j) {
+                administration.database="system";
+                administration.advanced.initialSql.clear();
+            }
+            if (p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql) administration.advanced.initialSql.clear();
+            if (p.driver==DatabaseKind::DatabricksSql && d.kind==NamespaceKind::Database) administration.database.clear();
             if (isCqlFamily(p.driver)) administration.database.clear();
-            if (p.driver == DatabaseKind::MongoDb) administration.database = d.name;
+            if (isMongoFamily(p.driver)) administration.database = d.name;
+            if (p.driver==DatabaseKind::BigQuery) {
+                administration.database=p.database.section('.',0,0);
+                administration.advanced.initialSql.clear();
+            }
+            if (usesPostgresDatabaseCatalogJdbc(p.driver)) administration.advanced.initialSql.clear();
             auto db=connectDatabase(administration);
-            if (p.driver == DatabaseKind::MongoDb) {
+            if (p.driver==DatabaseKind::Kyuubi)
+                require(kyuubiSparkSession(*db,administration,cancel),"当前 Kyuubi 后端不支持 Spark Schema。");
+            if (usesPostgresDatabaseCatalogJdbc(p.driver))
+                requirePostgresJdbcDatabase(*db,administration.database,cancel,p.driver);
+            if (isMongoFamily(p.driver)) {
                 const auto listed = db->execute(mongoDatabaseLookupCommand(d.name), {2, 8192, 4096}, cancel);
                 if (listed.cancelled || cancel->load()) { result.cancelled = true; return result; }
                 require(listed.error.isEmpty(), listed.error);
@@ -526,7 +839,10 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
                 }
                 result.partial=false;result.applied=true;
             }else {
-                const auto executed=db->execute(sql,{},cancel);result.error=executed.error;result.cancelled=executed.cancelled;result.applied=result.error.isEmpty() && !result.cancelled;
+                const auto executed=db->execute(sql,{},cancel);
+                result.error=p.driver==DatabaseKind::Neo4j ? neo4jWaitError(executed) : executed.error;
+                result.cancelled=executed.cancelled;
+                result.applied=result.error.isEmpty() && !result.cancelled;
             }
         }
     }catch(const std::exception& e){result.error=QString::fromUtf8(e.what());if(result.partial)result.error="用户已创建，后续操作未完成。请刷新核对，不要重复创建。\n"+result.error;}

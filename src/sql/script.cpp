@@ -91,6 +91,8 @@ bool isCompoundDefinition(std::string_view source,Dialect dialect) {
     if (words.empty()) return false;
     const auto& operation = words.front();
     if (dialect == Dialect::PostgreSQL && operation == "DO") return true;
+    if (dialect==Dialect::SparkSql && operation=="BEGIN" &&
+        (words.size()<2 || (words[1]!="TRANSACTION" && words[1]!="WORK"))) return true;
     if(dialect==Dialect::PostgreSQL && operation=="ALTER" && words.size()>2 && words[1]=="SPECIFIC" && words[2]=="ROUTINE")return true;
     if (dialect == Dialect::Firebird)
         return firebirdModulePrefix([&](std::size_t i) -> std::string_view { return i < words.size() ? words[i] : std::string_view{}; });
@@ -149,6 +151,15 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                                                               : std::vector<std::size_t>{};
     const auto controlBatch = [&] { return std::binary_search(controlBatches.begin(), controlBatches.end(), start); };
     std::size_t postgresAtomicDepth = 0;
+    std::size_t sparkDepth=0;
+    bool sparkProcedure=false, sparkCommandStart=true, sparkEndSuffix=false;
+    std::string sparkPrevious;
+    const auto sparkWord=[&](std::size_t next) {
+        while (next<parsed.tokens.size() && parsed.tokens[next].kind==TokenKind::Comment) ++next;
+        if (next==parsed.tokens.size() || parsed.tokens[next].kind!=TokenKind::Word) return std::string{};
+        const auto token=parsed.tokens[next];
+        return upper(source.substr(token.begin,token.end-token.begin));
+    };
     bool plsqlUseSlash = false;
     bool firebirdAtStatementStart = dialect == Dialect::Firebird;
     bool firebirdModule = false, firebirdModuleBody = false, firebirdModuleEnded = false, firebirdLocalRoutine = false;
@@ -240,6 +251,33 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 postgresAtomicDepth = 1;
             }
         }
+        if (dialect==Dialect::SparkSql && index<parsed.tokens.size() &&
+            parsed.tokens[index].begin==i && parsed.tokens[index].kind==TokenKind::Word) {
+            const auto word=sparkWord(index);
+            if (!sparkDepth && word=="PROCEDURE") {
+                const auto beginning=prefix(source.substr(start,parsed.tokens[index].end-start),dialect);
+                sparkProcedure=beginning.size()>=2 && beginning.front()=="CREATE" &&
+                    (beginning[1]=="PROCEDURE" || (beginning.size()==4 && beginning[1]=="OR" && beginning[2]=="REPLACE"));
+            }
+            if (word=="BEGIN" && (sparkDepth || (sparkProcedure && sparkPrevious=="AS") ||
+                (sparkPrevious.empty() && sparkWord(index+1)!="TRANSACTION" && sparkWord(index+1)!="WORK"))) {
+                ++sparkDepth;
+                sparkCommandStart=true;
+            } else if (sparkEndSuffix) {
+                sparkEndSuffix=false;
+            } else if (sparkDepth && word=="END") {
+                --sparkDepth;
+                const auto next=sparkWord(index+1);
+                sparkEndSuffix=next=="CASE" || next=="IF" || next=="LOOP" || next=="WHILE" ||
+                    next=="REPEAT" || next=="FOR";
+            } else if (sparkDepth) {
+                if (word=="CASE" || (sparkCommandStart &&
+                    (word=="IF" || word=="LOOP" || word=="WHILE" || word=="REPEAT" || word=="FOR")))
+                    ++sparkDepth;
+                sparkCommandStart=word=="THEN" || word=="ELSE" || word=="DO" || word=="ATOMIC";
+            }
+            sparkPrevious=word;
+        }
         if (firebirdModule && delimiter == ";" && index < parsed.tokens.size() &&
             parsed.tokens[index].begin == i && parsed.tokens[index].kind == TokenKind::Word) {
             const auto &token = parsed.tokens[index];
@@ -259,6 +297,12 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
         }
         if(source.substr(i,delimiter.size())==delimiter){
             if (postgresAtomicDepth) { i += delimiter.size(); continue; }
+            if (sparkDepth) {
+                sparkCommandStart=true;
+                sparkEndSuffix=false;
+                i+=delimiter.size();
+                continue;
+            }
             if (controlBatch()) { i += delimiter.size(); continue; }
             if (firebirdModuleBody && !firebirdModuleEnded) {
                 if (!firebirdBlocks) firebirdLocalRoutine = false;
@@ -272,11 +316,16 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             append(i);i+=delimiter.size();start=i;firebirdAtStatementStart=dialect==Dialect::Firebird;
             firebirdModule=firebirdModuleBody=firebirdModuleEnded=firebirdLocalRoutine=false;
             firebirdBlocks=0;
+            sparkPrevious.clear();
+            sparkProcedure=sparkEndSuffix=false;
+            sparkCommandStart=true;
             continue;
         }
         if (firebirdAtStatementStart && !std::isspace(static_cast<unsigned char>(source[i])))
             firebirdAtStatementStart = false;
         ++i;
-    }append(source.size());if(result.empty())throw std::runtime_error("请先输入 SQL");return result;
+    }
+    if (sparkDepth) throw std::runtime_error("Databricks / Spark SQL 脚本缺少对应的 END");
+    append(source.size());if(result.empty())throw std::runtime_error("请先输入 SQL");return result;
 }
 }

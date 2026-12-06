@@ -15,6 +15,7 @@ class QPlainTextEdit;
 class QTableView;
 class QTimer;
 class RedisWorkspaceTools;
+enum class RedisToolsPage;
 namespace navidog { class QueryService; }
 namespace navidog::ui { class Button; class CheckBox; class Select; class TextInput; }
 
@@ -26,6 +27,8 @@ public:
     QJsonObject sessionState() const override;
     void restoreView(const QJsonObject &);
     void startScan();
+    void openKey(const QByteArray&);
+    void openTools(RedisToolsPage);
     void disconnect();
 
 private:
@@ -57,7 +60,7 @@ private:
     void finishPrefixPage(const navidog::QueryResult &);
     void clearDetails();
     void rebuildTree();
-    void addKey(const QByteArray &);
+    QTreeWidgetItem* addKey(const QByteArray &);
     void showKeyMetadata(QTreeWidgetItem *, const QString &, const QVariant &);
     void showKey(QTreeWidgetItem *);
     bool readKey(navidog::RedisValuePage);

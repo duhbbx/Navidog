@@ -1,5 +1,11 @@
+#include "databend_table.hpp"
+#include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
+#include "navidog/manticore.hpp"
+#include "navidog/spanner.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "navidog/tablespaces.hpp"
 #include <QVersionNumber>
 
@@ -181,15 +187,25 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
             return "ALTER USER " + name + (enable ? " ACTIVE" : " INACTIVE") + plugin;
         return "ALTER USER "+name+(enable ? " ACCOUNT UNLOCK" : " ACCOUNT LOCK");
     }
-    if (action==A::Create && role)
+    if (action==A::Create && role) {
+        if (p.driver == DatabaseKind::GaussDb || usesGaussWireCatalog(p.driver))
+            return "CREATE ROLE " + name + " NOLOGIN PASSWORD DISABLE";
         return QString("CREATE ")+kind+name+(engine==E::Postgres || engine==E::Cockroach ? " NOLOGIN" : "");
+    }
     if (action==A::Create && engine==E::SqlServer && change.password.isEmpty()) {
         if (change.extra.isEmpty()) return "CREATE USER "+name+" WITHOUT LOGIN";
         return "CREATE USER "+name+" FOR LOGIN "+identifier(change.extra,p.driver);
     }
     const auto password=passwordSql(p.driver,change.password,preview);
-    if (engine==E::Postgres || engine==E::Cockroach)
-        return (action==A::Create ? "CREATE ROLE "+name+" LOGIN" : "ALTER ROLE "+name)+" PASSWORD "+password;
+    if (engine==E::Postgres || engine==E::Cockroach) {
+        auto statement=action==A::Create ? "CREATE ROLE "+name+" LOGIN" : "ALTER ROLE "+name;
+        if ((hasGaussDatabaseNode(p.driver) || usesGaussWireCatalog(p.driver)) && action==A::Create && change.tablespaceQuotaMiB) {
+            const auto quota=*change.tablespaceQuotaMiB;
+            if (quota<1 || quota>1048576) fail("用户持久空间配额范围为 1 到 1048576 MiB。");
+            statement+=" PERM SPACE '"+QString::number(quota)+"M'";
+        }
+        return statement + " PASSWORD " + password;
+    }
     if (engine==E::SqlServer || engine==E::SqlServerInstance)
         return QString(action==A::Create ? "CREATE " : "ALTER ")+kind+name+" WITH PASSWORD = "+password;
     if (engine == E::Firebird)
@@ -232,15 +248,131 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     return statement;
 }
 
+QString impalaChange(const ConnectionProfile& profile,const ServerAccountChange& change) {
+    const auto kind=profile.driver;
+    const auto name=identifier(change.principal.name,kind);
+    if (change.action==A::Create) return "CREATE ROLE "+name;
+    if (change.action==A::Drop) return "DROP ROLE "+name;
+    const bool grant=change.action==A::Grant;
+    const auto command=QString(grant ? "GRANT " : "REVOKE ");
+    const auto direction=QString(grant ? " TO " : " FROM ");
+    if (change.scope==S::Membership)
+        return command+"ROLE "+name+direction+"GROUP "+identifier(change.object,kind);
+    QString target;
+    if (change.scope==S::Server) target="SERVER";
+    else {
+        if (change.schema.startsWith("_impala",Qt::CaseInsensitive))
+            fail("Impala 系统数据库授权由服务端管理。");
+        target=change.scope==S::Database ? "DATABASE "+identifier(change.schema,kind) :
+            "TABLE "+identifier(change.schema,kind)+"."+identifier(change.object,kind);
+    }
+    return command+change.privilege+" ON "+target+direction+(change.principal.kind==P::Role ? "ROLE " : "USER ")+name+
+        (change.option ? " WITH GRANT OPTION" : "");
+}
+
+QString hiveChange(const ConnectionProfile& profile,const ServerAccountChange& change) {
+    const auto kind=profile.driver;
+    const bool role=change.principal.kind==P::Role;
+    const auto principal=identifier(change.principal.name,kind);
+    const bool protectedRole=role && QStringList{"public","admin"}.contains(change.principal.name.toLower());
+    if (protectedRole) fail("Hive 内置角色由服务器管理。");
+    if (change.action==A::Create) return "CREATE ROLE "+principal;
+    if (change.action==A::Drop) return "DROP ROLE "+principal;
+    const bool grant=change.action==A::Grant;
+    const auto grantee=QString(grant?" TO ":" FROM ")+(role?"ROLE ":"USER ")+principal;
+    const auto command=QString(grant?"GRANT ":"REVOKE ");
+    if (change.scope==S::Membership) {
+        if (role && change.object.compare(change.principal.name,Qt::CaseInsensitive)==0)
+            fail("Hive 角色不能包含自身。");
+        if (QStringList{"public","admin"}.contains(change.object.toLower()))
+            fail("Hive 内置角色成员由服务器配置管理。");
+        return command+identifier(change.object,kind)+grantee+(change.option ? " WITH ADMIN OPTION" : "");
+    }
+    CatalogNode node;
+    node.kind="table";
+    node.schema=change.schema;
+    node.object=change.object;
+    if (isSystemCatalogNode(kind,node)) fail("系统关系由 Hive 管理。");
+    return command+change.privilege+" ON TABLE "+identifier(node.schema,kind)+"."+identifier(node.object,kind)+
+        grantee+(change.option ? " WITH GRANT OPTION" : "");
+}
+
+QString databricksChange(const ConnectionProfile& profile,const ServerAccountChange& change) {
+    const auto driver=profile.driver;
+    const auto principal=identifier(change.principal.name,driver);
+    const bool group=change.principal.kind==P::Role;
+    if (group && QStringList{"users","admins","account users"}.contains(change.principal.name.toLower()))
+        fail("系统组由 Databricks 管理。");
+    if (change.action==A::Create) return "CREATE GROUP "+principal;
+    if (change.action==A::Drop) return "DROP GROUP "+principal;
+    const bool grant=change.action==A::Grant;
+    if (change.scope==S::Membership) {
+        if (group && change.object.compare(change.principal.name,Qt::CaseInsensitive)==0)
+            fail("不能将组设为自身的成员。");
+        return "ALTER GROUP "+identifier(change.object,driver)+(grant ? " ADD " : " DROP ")+
+            (group ? "GROUP " : "USER ")+principal;
+    }
+    CatalogNode node;
+    node.database=profile.database;
+    node.schema=change.schema;
+    node.object=change.object;
+    node.kind=change.scope==S::Database ? "database" : change.scope==S::Schema ? "schema" : "table";
+    if (node.database=="hive_metastore" || isSystemCatalogNode(driver,node))
+        fail("此授权表单适用于 Unity Catalog 用户对象。");
+    return QString(grant ? "GRANT " : "REVOKE ")+change.privilege+" ON "+
+        (node.kind=="database" ? QString("CATALOG") : node.kind.toUpper())+" "+
+        databricksQualifiedName(profile,node)+(grant ? " TO " : " FROM ")+principal;
+}
+
+QString snowflakeChange(const ConnectionProfile& profile,const ServerAccountChange& change,bool preview) {
+    const auto kind=profile.driver;
+    const bool role=change.principal.kind==P::Role;
+    const auto principal=QString(role ? "ROLE " : "USER ")+identifier(change.principal.name,kind);
+    const auto action=change.action;
+    if (action==A::Drop) return "DROP "+principal;
+    if (action==A::Rename) return "ALTER "+principal+" RENAME TO "+identifier(change.extra,kind);
+    if (action==A::Enable || action==A::Disable)
+        return "ALTER "+principal+" SET DISABLED="+QString(action==A::Disable ? "TRUE" : "FALSE");
+    if (action==A::Create && role) return "CREATE "+principal;
+    if (action==A::Create || action==A::Password) {
+        const auto password=preview ? QString("[密码已隐藏]") : change.password;
+        checkName(password,1024);
+        return QString(action==A::Create ? "CREATE " : "ALTER ")+principal+
+            (action==A::Create ? " PASSWORD=" : " SET PASSWORD=")+snowflakeLiteral(password);
+    }
+    const bool grant=action==A::Grant;
+    const auto verb=QString(grant ? "GRANT " : "REVOKE ");
+    const auto recipient=QString(grant ? " TO " : " FROM ")+principal;
+    if (change.scope==S::Membership) {
+        if (role && change.object==change.principal.name) fail("角色不能加入自身。");
+        return verb+"ROLE "+identifier(change.object,kind)+recipient;
+    }
+    CatalogNode scope;
+    scope.database=profile.database;
+    scope.schema=change.schema;
+    scope.object=change.object;
+    scope.kind=change.scope==S::Database ? "database" : change.scope==S::Schema ? "schema" :
+        change.scope==S::Sequence ? "sequence" : "table";
+    if (isSystemCatalogNode(kind,scope)) fail("只能通过此入口授权用户对象。");
+    return verb+change.privilege+" ON "+scope.kind.toUpper()+" "+snowflakeQualifiedName(profile,scope)+
+        recipient+(change.option ? " WITH GRANT OPTION" : "");
+}
+
 void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (change.realm==AccountRealm::Instance && p.driver!=DatabaseKind::SQLServer)
         fail("此数据库没有独立的实例级账号工作台。");
     const auto engine=accountEngine(p.driver,change.realm);
     if (!accountActionAvailable(engine,change.action,change.principal,p.driver))
         fail("此账号或数据库类型不可执行该操作。");
+    if (engine==E::Snowflake && ((change.principal.kind==P::Role && snowflakeSystemRole(change.principal.name)) ||
+        (change.principal.kind==P::User && change.action!=A::Create &&
+         change.principal.name.compare(p.user,Qt::CaseInsensitive)==0)))
+        fail("此入口只操作其他用户和自定义账号角色。");
     if (engine == E::Cassandra && (change.principal.name == "cassandra" ||
         (!p.user.isEmpty() && change.principal.name == p.user)))
         fail("内置角色和当前连接角色不能通过此工作台修改。");
+    if (engine==E::Manticore && change.action!=A::Create && !p.user.isEmpty() && change.principal.name==p.user)
+        fail("请在其他账号的管理会话中变更当前用户。");
     if (p.driver == DatabaseKind::YashanDb && (protectedSchema(p.driver, change.principal.name) ||
         (change.action != A::Create && change.principal.kind == P::User && change.principal.name == p.user)))
         fail("内置账号和当前连接用户不能通过此工作台修改。");
@@ -258,6 +390,142 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Snowflake) return snowflakeChange(p,change,preview);
+    if (engine==E::Databricks) return databricksChange(p,change);
+    if (engine==E::Hive) return hiveChange(p,change);
+    if (engine==E::Impala) return impalaChange(p,change);
+    if (engine==E::Databend) {
+        const auto name=change.principal.name;
+        checkName(name,128,false);
+        const bool role=change.principal.kind==P::Role;
+        if ((role && (name=="account_admin" || name=="public")) ||
+            (!role && change.action!=A::Create && name.compare(p.user,Qt::CaseInsensitive)==0))
+            fail("请在另一个管理会话中修改自定义账号。");
+        auto target=databendString(name);
+        if (!role) {
+            const auto host=change.principal.host.isEmpty()?QString("%"):change.principal.host;
+            checkName(host,128,false);
+            target+="@"+databendString(host);
+        }
+        const auto keyword=QString(role?"ROLE ":"USER ");
+        if (change.action==A::Drop) return "DROP "+keyword+target;
+        if (change.action==A::Enable || change.action==A::Disable)
+            return "ALTER USER "+target+" WITH DISABLED = "+(change.action==A::Enable?"false":"true");
+        if (change.action==A::Create || change.action==A::Password) {
+            if (role) return "CREATE ROLE "+target;
+            if (change.password.isEmpty()) fail("请输入 Databend 用户密码。");
+            return QString(change.action==A::Create?"CREATE USER ":"ALTER USER ")+target+" IDENTIFIED BY "+
+                (preview?QString("[密码已隐藏]"):databendString(change.password));
+        }
+        const bool grant=change.action==A::Grant;
+        const auto direction=grant?" TO ":" FROM ";
+        if (change.scope==S::Membership) {
+            checkName(change.object,128,false);
+            if (role && change.object.compare(name,Qt::CaseInsensitive)==0) fail("角色不能加入自身。");
+            return QString(grant?"GRANT ROLE ":"REVOKE ROLE ")+databendString(change.object)+direction+
+                (role?"ROLE ":"")+target;
+        }
+        auto object=QString("*.*");
+        if (change.scope==S::Schema || change.scope==S::Relation) {
+            checkName(change.schema,128,false);
+            if (QStringList{"system","information_schema"}.contains(change.schema,Qt::CaseInsensitive))
+                fail("请选择用户数据库。");
+            object=quoteIdentifier(change.schema,p.driver)+".*";
+        }
+        if (change.scope==S::Relation) {
+            checkName(change.object,128,false);
+            object=quoteIdentifier(change.schema,p.driver)+"."+quoteIdentifier(change.object,p.driver);
+        }
+        return QString(grant?"GRANT ":"REVOKE ")+change.privilege+" ON "+object+direction+"ROLE "+target;
+    }
+    if (engine==E::Hana) {
+        const auto name=change.principal.name;
+        checkName(name,128,false);
+        const auto upper=name.toUpper();
+        if (upper=="SYSTEM" || upper=="SYS" || upper=="PUBLIC" || upper.startsWith("_SYS_") ||
+            (change.action!=A::Create && name.compare(p.user,Qt::CaseInsensitive)==0))
+            fail("请在另一个管理会话中修改自定义账号。");
+        const auto account=quoteIdentifier(name,p.driver);
+        const auto kind=QString(change.principal.kind==P::Role?"ROLE ":"USER ");
+        if (change.action==A::Drop) return "DROP "+kind+account+(change.principal.kind==P::User?" RESTRICT":"");
+        if (change.action==A::Enable || change.action==A::Disable)
+            return "ALTER USER "+account+(change.action==A::Enable?" ACTIVATE USER NOW":" DEACTIVATE USER NOW");
+        if (change.action==A::Create || change.action==A::Password) {
+            if (change.principal.kind==P::Role) return "CREATE ROLE "+account;
+            if (change.password.isEmpty()) fail("请输入 SAP HANA 用户密码。");
+            return QString(change.action==A::Create?"CREATE USER ":"ALTER USER ")+account+" PASSWORD "+
+                (preview?QString("[密码已隐藏]"):quoteIdentifier(change.password,p.driver));
+        }
+        const bool revoke=change.action==A::Revoke;
+        const auto verb=QString(revoke?"REVOKE ":"GRANT ");
+        const auto recipient=(revoke?" FROM ":" TO ")+account;
+        if (change.scope==S::Membership) {
+            checkName(change.object,128,false);
+            return verb+quoteIdentifier(change.object,p.driver)+recipient+(change.option?" WITH ADMIN OPTION":"");
+        }
+        if (change.scope==S::Server)
+            return verb+change.privilege+recipient+(change.option?" WITH ADMIN OPTION":"");
+        checkName(change.schema,128,false);
+        CatalogNode node;
+        node.kind="schema";
+        node.schema=change.schema;
+        if (isSystemCatalogNode(p.driver,node)) fail("请选择 SAP HANA 用户 Schema。");
+        const auto schema=quoteIdentifier(change.schema,p.driver);
+        if (change.scope==S::Schema)
+            return verb+change.privilege+" ON SCHEMA "+schema+recipient+(change.option?" WITH GRANT OPTION":"");
+        checkName(change.object,128,false);
+        return verb+change.privilege+" ON "+schema+"."+quoteIdentifier(change.object,p.driver)+recipient+
+            (change.option?" WITH GRANT OPTION":"");
+    }
+    if (engine==E::Spanner) {
+        CatalogNode target;
+        target.object=change.principal.name;
+        const auto role=spannerObjectName(p,target);
+        if (target.object.compare("public",Qt::CaseInsensitive)==0 ||
+            target.object.startsWith("spanner_",Qt::CaseInsensitive))
+            fail("请选择用户定义的 Spanner 数据库角色。");
+        if (change.action==A::Create) return "CREATE ROLE "+role;
+        if (change.action==A::Drop) return "DROP ROLE "+role;
+        const bool revoke=change.action==A::Revoke;
+        const auto verb=QString(revoke?"REVOKE ":"GRANT ");
+        const auto recipient=(revoke?" FROM ROLE ":" TO ROLE ")+role;
+        if (change.scope==S::Membership) {
+            target.object=change.object;
+            if (target.object.compare(change.principal.name,Qt::CaseInsensitive)==0)
+                fail("角色不能加入自身。");
+            return verb+"ROLE "+spannerObjectName(p,target)+recipient;
+        }
+        target.kind="schema";
+        target.schema=change.schema;
+        if (isSystemCatalogNode(p.driver,target)) fail("请选择 Spanner 用户 Schema。");
+        if (change.scope==S::Schema) {
+            target.object=change.schema;
+            target.schema.clear();
+            return verb+"USAGE ON SCHEMA "+(target.object.isEmpty()?"DEFAULT":spannerObjectName(p,target))+recipient;
+        }
+        target.object=change.object;
+        return verb+change.privilege+(change.scope==S::Sequence?" ON SEQUENCE ":" ON TABLE ")+
+            spannerObjectName(p,target)+recipient;
+    }
+    if (engine==E::Manticore) {
+        checkName(change.principal.name,128,false);
+        const auto user=manticoreText(change.principal.name);
+        if (change.action==A::Drop) return "DROP USER "+user;
+        if (change.action==A::Create || change.action==A::Password) {
+            if (change.password.isEmpty()) fail("请输入 Manticore 用户密码。");
+            const auto password=manticoreText(preview ? "<password>" : change.password);
+            return change.action==A::Create ? "CREATE USER "+user+" IDENTIFIED BY "+password :
+                "SET PASSWORD "+password+" FOR "+user;
+        }
+        auto target=QString("*");
+        if (change.scope==S::Relation) {
+            manticoreName(change.object);
+            target=manticoreText(change.object);
+        }
+        const bool revoke=change.action==A::Revoke;
+        return QString(revoke ? "REVOKE " : "GRANT ")+change.privilege+" ON "+target+
+            (revoke ? " FROM " : " TO ")+user+(change.action==A::Deny ? " WITH ALLOW 0" : "");
+    }
     return engine==E::Redis || engine==E::Mongo ? commandChange(p,change,preview) :
                                                  sqlChange(p,change,preview,mysqlLiteral);
 }
@@ -268,9 +536,10 @@ bool credentialChange(E engine, const ServerAccountChange &change) {
 }
 
 QStringList pgwireRoleTablespaces(const ConnectionProfile& profile,const ServerAccountChange& change) {
-    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql) || change.action!=A::Create || change.principal.kind!=P::User)
+    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::CustomPostgres && !usesGaussWireCatalog(profile.driver) &&
+         !usesPostgresCoordinator(profile.driver) && !usesPostgresJdbcBindings(profile.driver)) || change.action!=A::Create || change.principal.kind!=P::User)
         return {};
-    if (change.tablespaceQuotaMiB || !change.defaultIndexTablespace.isEmpty())
+    if ((!hasGaussDatabaseNode(profile.driver) && !usesGaussWireCatalog(profile.driver) && change.tablespaceQuotaMiB) || !change.defaultIndexTablespace.isEmpty())
         fail("此连接的角色支持默认和临时表空间设置。");
     const auto role=principalSql(profile.driver,change.principal);
     QStringList spaces{change.defaultTablespace,change.temporaryTablespace};
@@ -278,7 +547,8 @@ QStringList pgwireRoleTablespaces(const ConnectionProfile& profile,const ServerA
     spaces.removeDuplicates();
     QStringList statements;
     for (const auto& space:spaces) {
-        if (space=="pg_global") fail("角色不能使用 pg_global 作为默认表空间。");
+        if (space.compare(PostgresCatalogNames(profile.driver).prefix+"global",Qt::CaseInsensitive)==0)
+            fail("角色不能使用全局系统表空间作为默认表空间。");
         statements << "GRANT CREATE ON TABLESPACE "+identifier(space,profile.driver)+" TO "+role;
     }
     if (!change.defaultTablespace.isEmpty())
@@ -299,9 +569,13 @@ QString previewServerAccountChange(const ConnectionProfile &p, const ServerAccou
 }
 
 AccountTablespaces accountTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
-    if ((profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql)) {
-        const auto choices=read(db,"SELECT spcname FROM pg_catalog.pg_tablespace WHERE spcname<>'pg_global' "
-            "AND pg_catalog.has_tablespace_privilege(oid,'CREATE WITH GRANT OPTION') ORDER BY spcname",cancel);
+    if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
+        profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::CustomPostgres || usesGaussWireCatalog(profile.driver) ||
+        usesPostgresCoordinator(profile.driver) || usesPostgresJdbcBindings(profile.driver)) {
+        const PostgresCatalogNames catalog(profile.driver);
+        const auto choices=read(db,"SELECT spcname FROM " + catalog.object("tablespace") +
+            " WHERE LOWER(spcname)<>'" + catalog.prefix + "global' AND " + catalog.builtin("has_tablespace_privilege") +
+            "(oid,'CREATE WITH GRANT OPTION') ORDER BY spcname",cancel);
         const auto names=firstColumn(choices);
         return {names,{},names};
     }
@@ -365,7 +639,9 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if ((change.action==A::Create)==exists)
             fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
     }
-    if ((usesSchemaOnlyJdbc(p.driver) || p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::IvorySql) &&
+    if ((usesSchemaOnlyJdbc(p.driver) || p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::IvorySql ||
+         p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::CustomPostgres || usesGaussWireCatalog(p.driver) ||
+         usesPostgresCoordinator(p.driver) || usesPostgresJdbcBindings(p.driver)) &&
         change.action == A::Create && change.principal.kind == P::User &&
         (!change.defaultTablespace.isEmpty() || !change.defaultIndexTablespace.isEmpty() || !change.temporaryTablespace.isEmpty())) {
         const auto spaces = accountTablespaces(db, p, cancel);

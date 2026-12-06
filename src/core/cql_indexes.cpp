@@ -1,7 +1,10 @@
 #include "navidog/cql_indexes.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/data_edit.hpp"
+#include "navidog/cql_views.hpp"
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QVersionNumber>
 #include <algorithm>
 
 namespace navidog {
@@ -85,8 +88,23 @@ QString cqlIndexSql(const ConnectionProfile& profile, const CatalogNode& node, c
     static const QRegularExpression validName("^[A-Za-z0-9_]{1,48}$");
     if (!validName.match(request.name).hasMatch()) fail("索引名称须为 1–48 个英文字母、数字或下划线。");
     if (request.column.isEmpty() || request.column.contains(QChar(0))) fail("请从表字段中选择索引目标。");
+    if (request.kind == CqlIndexKind::StorageAttached && profile.driver != DatabaseKind::Cassandra)
+        fail("此连接不支持 Cassandra SAI 索引。");
+    QString target = quote(request.column);
+    if (request.kind == CqlIndexKind::LocalSecondary) {
+        if (profile.driver != DatabaseKind::ScyllaDb || request.partitionFields.isEmpty() ||
+            request.partitionFields.contains(request.column))
+            fail("请选择 ScyllaDB 分区键之外的本地索引字段。");
+        QStringList partition;
+        for (const auto& name : request.partitionFields) {
+            if (name.isEmpty() || name.contains(QChar(0))) fail("未能完整读取分区键。");
+            partition << quote(name);
+        }
+        target = '(' + partition.join(", ") + "), " + target;
+    }
+    const auto storage = request.kind == CqlIndexKind::StorageAttached ? QString(" USING 'sai'") : QString{};
     return "CREATE INDEX " + quote(request.name) + " ON " + quote(node.schema) + "." + quote(node.object) +
-        " (" + quote(request.column) + ");";
+        " (" + target + ")" + storage + ";";
 }
 
 CatalogObjectChangeResult applyCqlIndex(const ConnectionProfile& profile, const CatalogNode& node,
@@ -98,17 +116,25 @@ CatalogObjectChangeResult applyCqlIndex(const ConnectionProfile& profile, const 
         auto target = profile;
         target.database.clear();
         const auto db = connectDatabase(target);
+        requireWritableCqlTable(*db, target, node, cancel);
         if (request.drop) {
             currentIndex(*db, node, cancel);
         } else {
-            auto parent = node;
-            parent.kind = "columns";
-            const auto columns = loadCatalog(*db, target, parent, cancel);
-            if (!columns.error.isEmpty()) fail(columns.error);
-            if (columns.cancelled || cancel->load()) { result.cancelled = true; return result; }
-            if (columns.truncated || std::none_of(columns.nodes.cbegin(), columns.nodes.cend(), [&](const auto& column) {
-                    return column.name == request.column;
-                })) fail("目标字段已变化，请重新读取表结构。");
+            if (request.kind == CqlIndexKind::StorageAttached && QVersionNumber::fromString(db->serverVersion()).majorVersion() < 5)
+                fail("SAI 需要 Cassandra 5.0 或更高版本。");
+            auto relation = node;
+            relation.kind = "table";
+            const auto table = readCqlDataSchema(*db, target, relation, cancel);
+            if (cancel->load()) { result.cancelled = true; return result; }
+            const auto column = std::find_if(table.columns.cbegin(), table.columns.cend(), [&](const auto& field) {
+                return field.name == request.column;
+            });
+            if (column == table.columns.cend()) fail("目标字段已变化，请重新读取表结构。");
+            if (request.kind == CqlIndexKind::LocalSecondary &&
+                (table.node.tableProperties.value("cqlPartitionFields").toStringList() != request.partitionFields ||
+                 table.node.tableProperties.value("cqlStaticColumns").toStringList().contains(request.column) ||
+                 column->type == "counter" || column->type == "duration"))
+                fail("分区键或索引字段不符合本地索引要求，请重新读取表结构。");
         }
         const auto executed = db->executeDefinition(sql, {}, cancel);
         result.error = executed.error;

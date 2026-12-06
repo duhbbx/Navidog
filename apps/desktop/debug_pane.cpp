@@ -716,8 +716,7 @@ void DebugPane::start() {
     };
     QString templateSql;
     try {
-        if (profile_.driver == navidog::DatabaseKind::OpenGauss ||
-            profile_.driver == navidog::DatabaseKind::GaussDb) {
+        if (navidog::usesGaussJdbc(profile_.driver)) {
             const auto quote = [this](QString name) {
                 return navidog::quoteIdentifier(name, profile_.driver);
             };
@@ -742,8 +741,7 @@ void DebugPane::start() {
         else
             templateSql = navidog::sourceCallSql(profile_, definition_);
     } catch (...) {
-        templateSql = profile_.driver == navidog::DatabaseKind::OpenGauss ||
-                              profile_.driver == navidog::DatabaseKind::GaussDb
+        templateSql = navidog::usesGaussJdbc(profile_.driver)
                           ? "CALL " + definition_.node.object + "();"
                           : "";
     }

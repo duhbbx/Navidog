@@ -1,4 +1,6 @@
 #include "navidog/redis_commands.hpp"
+#include <QSet>
+#include <QVersionNumber>
 
 namespace navidog {
 RedisCommand parseRedisCommand(const QString& line) {
@@ -78,6 +80,34 @@ RedisConsoleCommand classifyRedisConsoleCommand(const RedisCommand &command) {
     if (verb == "FLUSHDB") return RedisConsoleCommand::FlushDatabase;
     if (verb == "FLUSHALL") return RedisConsoleCommand::FlushInstance;
     return RedisConsoleCommand::Ordinary;
+}
+
+bool isRedisReadCommand(const QVector<QByteArray>& arguments) {
+    static const QSet<QByteArray> reads{
+        "PING", "ECHO", "INFO", "DBSIZE", "SCAN", "TYPE", "EXISTS", "TTL", "PTTL",
+        "GET", "MGET", "GETRANGE", "STRLEN", "HGET", "HMGET", "HEXISTS", "HLEN", "HSCAN",
+        "LINDEX", "LLEN", "LRANGE", "SCARD", "SISMEMBER", "SMISMEMBER", "SSCAN",
+        "ZCARD", "ZCOUNT", "ZLEXCOUNT", "ZRANGE", "ZREVRANGE", "ZRANGEBYSCORE",
+        "ZSCORE", "ZMSCORE", "ZRANK", "ZREVRANK", "ZSCAN", "XRANGE", "XREVRANGE", "XLEN",
+        "XPENDING", "SELECT"
+    };
+    if (arguments.isEmpty()) return false;
+    const auto verb = arguments.front().toUpper();
+    if (reads.contains(verb)) return true;
+    if (arguments.size() < 2) return false;
+    const auto subcommand = arguments.at(1).toUpper();
+    if (verb == "CLIENT") return subcommand == "LIST" || subcommand == "INFO" || subcommand == "ID";
+    if (verb == "SLOWLOG") return subcommand == "GET" || subcommand == "LEN";
+    if (verb == "MEMORY") return subcommand == "USAGE" || subcommand == "STATS";
+    if (verb == "OBJECT") return subcommand == "ENCODING" || subcommand == "FREQ" ||
+                                 subcommand == "IDLETIME" || subcommand == "REFCOUNT";
+    if (verb == "XINFO") return subcommand == "STREAM" || subcommand == "GROUPS" ||
+                                subcommand == "CONSUMERS";
+    return false;
+}
+
+bool supportsClusterLogicalDatabases(DatabaseKind kind,const QString& version) {
+    return kind==DatabaseKind::Valkey && QVersionNumber::fromString(version)>=QVersionNumber(9,0);
 }
 
 QStringList redisCommandNames() {

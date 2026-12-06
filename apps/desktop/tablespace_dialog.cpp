@@ -47,10 +47,10 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         return "只能删除空表空间。PostgreSQL 会移除目录中的表空间数据结构。";
     }
     if (action == Action::Create && family == Family::PostgreSql) {
-        if (kind == navidog::DatabaseKind::OpenGauss) {
+        if (navidog::usesGaussJdbc(kind) || kind==navidog::DatabaseKind::GBase8c) {
             return relative
                 ? "相对目录位于各节点数据目录的 pg_location 下，最多两级。"
-                : "请填写 openGauss 服务账户可读写的服务器目录。";
+                : "请填写数据库服务账户可读写的服务器目录。";
         }
         return "请填写 PostgreSQL 服务器上已存在的空目录，该目录应由数据库服务账户拥有。";
     }
@@ -89,6 +89,10 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         return "缩小文件时，Oracle 会检查新大小是否覆盖已分配的区。";
     if (action == Action::SetAutoExtendSize)
         return "步长按 4 MiB 调整。填 0 使用服务器默认步长。";
+    if (action == Action::ConfigureDb2Growth)
+        return "增长量和上限按成员生效，留空使用当前设置或数据库默认值。关闭自动增长会清除原有增长量和上限。";
+    if (action == Action::SetDb2Prefetch)
+        return "Db2 会在读取前预取所选页数。输入 AUTOMATIC 由数据库计算预取大小。";
     if (action == Action::MoveIndex && family == Family::PostgreSql)
         return "迁移期间 PostgreSQL 会锁定索引。提交前将复核索引身份和目标表空间。";
     if (action == Action::MoveIndex && family == Family::Dameng)
@@ -125,12 +129,13 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     const bool oceanBaseDefault = moveDatabase && family == Family::OceanBaseMySql;
     const bool yugabyteDefault = moveDatabase && family==Family::Yugabyte;
     const bool moveIndex = action == Action::MoveIndex;
-    const auto title = oceanBaseDefault || yugabyteDefault ? QString("设置数据库默认表空间") :
+    const auto title = oceanBaseDefault || yugabyteDefault || (moveDatabase && family==Family::GBase8a) ? QString("设置数据库默认表空间") :
         moveDatabase ? QString("迁移数据库表空间") : navidog::tablespaceActionName(action);
     const auto targetName = moveDatabase ? node.database : moveIndex ? node.name : node.object;
     const auto context = targetName.isEmpty() ? target->name : target->name + " / " + targetName;
     const bool create = action == Action::Create;
     const bool configureGrowth = action == Action::ConfigureFileGrowth;
+    const bool db2Growth = action == Action::ConfigureDb2Growth;
     const bool resizeFile = action == Action::ResizeFile;
     const bool dropFile = action == Action::DropFile;
     const bool renameFile = action == Action::RenameFile;
@@ -176,9 +181,17 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     }
     auto* location = (create && family != Family::Db2 && family != Family::OceanBaseOracle &&
         family != Family::OceanBaseMySql && family!=Family::Yugabyte) || action == Action::AddFile
-        ? input(family == Family::PostgreSql ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
+        ? input((family == Family::PostgreSql || family==Family::GBase8a) ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
     auto* newFilePath = renameFile ? input("新服务器路径", "tablespaceNewFilePath") : nullptr;
     if (location && family == Family::Oracle) location->setPlaceholderText("可由 Oracle 管理");
+    auto* segmentLocations=create && target->driver==navidog::DatabaseKind::Cloudberry
+        ? new ui::MultiLineInput(form) : nullptr;
+    if (segmentLocations) {
+        segmentLocations->setObjectName("tablespaceSegmentLocations");
+        segmentLocations->setPlaceholderText("可选，每行填写一个内容 ID 和路径，例如 0=/data/ts0");
+        segmentLocations->setMaximumHeight(84);
+        fields->addRow("分段目录",segmentLocations);
+    }
     auto* encryption = (family == Family::OceanBaseOracle || family == Family::OceanBaseMySql) &&
         (create || action == Action::Encrypt)
         ? new ui::Select(form) : nullptr;
@@ -190,7 +203,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         for (const auto& algorithm : algorithms) encryption->addItem(algorithm,algorithm);
         fields->addRow("加密算法", encryption);
     }
-    auto* relative = create && target->driver == navidog::DatabaseKind::OpenGauss
+    auto* relative = create && (navidog::usesGaussJdbc(target->driver) || target->driver==navidog::DatabaseKind::GBase8c)
         ? new ui::CheckBox("使用相对目录", form) : nullptr;
     if (relative) {
         relative->setObjectName("tablespaceRelativeLocation");
@@ -278,11 +291,33 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         comment->setMaximumHeight(105);
         fields->addRow("注释", comment);
     }
+    auto* maxSize = (action == Action::ResizeMaxSize || (create && (family==Family::GBase8a || navidog::hasGaussDatabaseNode(target->driver) || navidog::usesGaussWireCatalog(target->driver))))
+        ? input("容量上限", "tablespaceMaxSize", node.tableProperties.value("maxSize").toString()) : nullptr;
+    if (maxSize) maxSize->setPlaceholderText(family==Family::GBase8a?"例如 10G":"例如 10GB，留空表示不限");
+    if (target->driver==navidog::DatabaseKind::Kingbase && maxSize)
+        maxSize->setToolTip("使用 sys_spacequota。由数据库配置决定超限时警告或终止操作。");
+    if (target->driver==navidog::DatabaseKind::UxDb && maxSize)
+        maxSize->setToolTip("由服务器的 enable_resource_limit 决定是否启用限额检查。");
+    auto* db2GrowthEnabled = db2Growth ? new ui::Select(form) : nullptr;
+    ui::TextInput* db2Increase = nullptr;
+    if (db2GrowthEnabled) {
+        db2GrowthEnabled->setObjectName("db2TablespaceAutoResize");
+        db2GrowthEnabled->addItems({"请选择", "开启", "关闭"});
+        fields->addRow("自动增长", db2GrowthEnabled);
+        db2Increase = input("每次增长", "db2TablespaceIncrease");
+        db2Increase->setPlaceholderText("例如 64 M 或 20%，留空沿用设置");
+        maxSize = input("容量上限", "db2TablespaceMaxSize");
+        maxSize->setPlaceholderText("例如 10 G 或 NONE，留空沿用设置");
+    }
     auto* planner=action==Action::SetPlannerCost ? new ui::Select(form) : nullptr;
     auto* plannerValue=planner ? input("参数值","tablespacePlannerCost") : nullptr;
+    if (action==Action::SetDb2Prefetch) {
+        const auto pages = node.tableProperties.value("db2Prefetch").toInt();
+        plannerValue = input("预取页数","db2TablespacePrefetch",pages<0 ? QString("AUTOMATIC") : QString::number(pages));
+    }
     if (planner) {
         planner->setObjectName("tablespacePlannerOption");
-        planner->addItems(navidog::tablespacePlannerOptions());
+        planner->addItems(navidog::tablespacePlannerOptions(target->driver));
         fields->insertRow(fields->rowCount()-1,"规划参数",planner);
         plannerValue->setPlaceholderText("留空恢复服务器默认值");
         const auto populate=[planner,plannerValue,options=node.tableProperties.value("options").toString()] {
@@ -340,12 +375,27 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         feedback->hide();
         request.name = destination ? destination->currentData().toString() : name ? name->text().trimmed() : QString{};
         request.location = location ? location->text().trimmed() : QString{};
+        request.segmentLocations = segmentLocations ? segmentLocations->toPlainText() : QString{};
         request.newFilePath = newFilePath ? newFilePath->text().trimmed() : QString{};
         request.fileLimit = fileLimit ? fileLimit->value() : 0;
         request.owner = owner ? owner->text().trimmed() : QString{};
         request.comment = comment ? comment->toPlainText() : QString{};
         request.plannerOption = planner ? planner->currentText() : QString{};
         request.plannerValue = plannerValue ? plannerValue->text() : QString{};
+        request.maxSize = maxSize ? maxSize->text() : QString{};
+        if (db2GrowthEnabled) {
+            request.autoExtend = db2GrowthEnabled->currentIndex() == 1;
+            request.db2IncreaseSize = request.autoExtend ? db2Increase->text() : QString{};
+            if (!request.autoExtend) request.maxSize.clear();
+            db2Increase->setEnabled(request.autoExtend);
+            maxSize->setEnabled(request.autoExtend);
+            if (db2GrowthEnabled->currentIndex() == 0) {
+                preview->clear();
+                preview->setPlaceholderText("请选择开启或关闭。");
+                apply->setEnabled(false);
+                return;
+            }
+        }
         request.replicaPlacement = placement ? placement->toPlainText() : QString{};
         request.readReplicaPlacement = readPlacement ? readPlacement->toPlainText() : QString{};
         request.encryption = encryption ? encryption->currentData().toString() : QString{};
@@ -410,13 +460,15 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             apply->setEnabled(false);
         }
     };
-    for (auto* control : {name, owner, location, newFilePath, confirmation, plannerValue}) {
+    for (auto* control : {name, owner, location, newFilePath, confirmation, plannerValue, maxSize, db2Increase}) {
         if (control) connect(control, &QLineEdit::textChanged, &dialog, rebuild);
     }
     if (destination) connect(destination, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (planner) connect(planner,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,rebuild);
+    if (db2GrowthEnabled) connect(db2GrowthEnabled,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,rebuild);
     if (encryption) connect(encryption, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (comment) connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
+    if (segmentLocations) connect(segmentLocations,&QPlainTextEdit::textChanged,&dialog,rebuild);
     if (placement) connect(placement,&QPlainTextEdit::textChanged,&dialog,rebuild);
     if (readPlacement) connect(readPlacement,&QPlainTextEdit::textChanged,&dialog,rebuild);
     if (relative) connect(relative, &QCheckBox::toggled, &dialog, rebuild);

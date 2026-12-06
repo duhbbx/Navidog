@@ -1,5 +1,18 @@
+#include "navidog/olap_workbench.hpp"
+#include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
+#include "navidog/bigquery.hpp"
+#include "navidog/warehouse_data_edit.hpp"
 #include "navidog/result_export.hpp"
+#include "navidog/analytical_jdbc.hpp"
+#include "clickhouse_table.hpp"
+#include "databend_table.hpp"
+#include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
+#include "navidog/cql_values.hpp"
 #include "navidog/table_design.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include <algorithm>
 #include <QBuffer>
 #include <QSaveFile>
@@ -17,10 +30,59 @@ namespace {
 QString text(const QVariant& value){return value.userType()==QMetaType::QByteArray?QString::fromLatin1(value.toByteArray().toHex()):value.toString();}
 QString literal(const QVariant& value,DatabaseKind kind){if(!value.isValid() || value.isNull())return "NULL";if(value.userType()==QMetaType::QByteArray){auto bytes=value.toByteArray();auto hex=QString::fromLatin1(bytes.toHex());if(usesPostgresResultValues(kind))return "decode('"+hex+"','hex')";if(kind==DatabaseKind::SQLServer || kind==DatabaseKind::Dameng)return "0x"+hex;if(usesOracleSql(kind) || kind==DatabaseKind::YashanDb){if(bytes.size()>2000)fail("Oracle SQL 导出二进制单元格超过 2000 字节，请使用 JSON / CSV 或数据库原生导出");return "HEXTORAW('"+hex+"')";}return "X'"+hex+"'";}
     if(value.userType()==QMetaType::Bool)return usesPostgresResultValues(kind)?(value.toBool()?"TRUE":"FALSE"):(value.toBool()?"1":"0");if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::UInt || value.userType()==QMetaType::ULongLong)return value.toString();if(value.userType()==QMetaType::Double){if(!std::isfinite(value.toDouble()))fail("SQL 导出不支持非有限浮点数");return QString::number(value.toDouble(),'g',17);}auto s=value.toString();if(s.contains(QChar(0)))fail("SQL 文本中含空字符，请使用二进制 / JSON 导出");if(navidog::isMySqlFamily(kind))return "CONVERT(X'"+QString::fromLatin1(s.toUtf8().toHex())+"' USING utf8mb4)";if((usesOracleSql(kind) || kind==DatabaseKind::YashanDb) && s.toUtf8().size()>4000)fail("Oracle SQL 导出文本单元格超过 4000 字节，请使用 JSON / CSV 或数据库原生导出");if(usesPostgresResultValues(kind))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresResultValues(kind)?"E'":kind==DatabaseKind::SQLServer?"N'":"'")+s+"'";}
+QString sqliteInsertValue(const QVariant& value) {
+    constexpr auto driver = DatabaseKind::SQLite;
+    if (value.userType() == QMetaType::QByteArray)
+        return "X'" + QString::fromLatin1(value.toByteArray().toHex()) + "'";
+    if (!value.isValid() || value.isNull()) return "NULL";
+    if (value.userType() == QMetaType::Float || value.userType() == QMetaType::Double) {
+        const auto numeric = value.toDouble();
+        if (std::isinf(numeric)) return numeric < 0 ? "-9.0e999" : "9.0e999";
+        if (std::isnan(numeric)) return "NULL";
+        auto spelling = QString::number(numeric, 'g', 17);
+        if (!spelling.contains('.') && !spelling.contains('e')) spelling += ".0";
+        return spelling;
+    }
+    const auto text = value.toString();
+    if (text.contains(QChar(0)))
+        return "CAST(X'" + QString::fromLatin1(text.toUtf8().toHex()) + "' AS TEXT)";
+    return literal(value, driver);
+}
 QString oracleString(QString value) {
     if (value.contains(QChar(0))) fail("Oracle SQL 文本含空字符，请使用 JSON 导出");
     value.replace("'", "''");
     return "'" + value + "'";
+}
+
+QString db2InsertValue(const QVariant& value, const QString& spelling) {
+    constexpr auto driver = DatabaseKind::Db2;
+    if (!value.isValid() || value.isNull()) return "NULL";
+    const auto type = spelling.trimmed().toUpper();
+    const auto base = type.section('(',0,0).trimmed();
+    if (value.userType() == QMetaType::QByteArray) {
+        const auto bytes = value.toByteArray();
+        if (bytes.size() > 16336) fail("Db2 二进制字面量超过 16,336 字节，请使用 CSV 或 JSON。");
+        const auto expression = QString(type.endsWith("FOR BIT DATA") ? "X'" : "BX'") +
+            QString::fromLatin1(bytes.toHex()) + "'";
+        return base == "BLOB" ? "BLOB("+expression+")" : expression;
+    }
+    const auto text = value.toString();
+    if (text.toUtf8().size() > 32672) fail("Db2 文本字面量超过 32,672 字节，请使用 CSV 或 JSON。");
+    if (base == "BOOLEAN" || value.userType()==QMetaType::Bool) {
+        const auto boolean = text.toUpper();
+        if (boolean=="TRUE" || boolean=="1") return "TRUE";
+        if (boolean=="FALSE" || boolean=="0") return "FALSE";
+        fail("Db2 BOOLEAN 缓存格式无效。");
+    }
+    if (base == "DECFLOAT") return "DECFLOAT("+literal(text,driver)+", 34)";
+    if (base == "XML") return "XMLPARSE(DOCUMENT "+literal(text,driver)+" PRESERVE WHITESPACE)";
+    static const QSet<QString> numeric{"SMALLINT","INTEGER","INT","BIGINT","DECIMAL","DEC","NUMERIC","DOUBLE","REAL","FLOAT"};
+    if (numeric.contains(base)) {
+        static const QRegularExpression number(R"(\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z)");
+        if (!number.match(text).hasMatch()) fail("Db2 数字缓存无法生成精确 SQL。");
+        return text;
+    }
+    return literal(value,driver);
 }
 
 QString mysqlInsertValue(const QVariant& value, const QString& spelling, DatabaseKind kind) {
@@ -82,6 +144,23 @@ QString postgresInsertValue(const QVariant& value, const QString& spelling) {
     return literal(value, kind);
 }
 
+QString duckDbInsertValue(const QVariant& value,const QString& spelling) {
+    if (!value.isValid() || value.isNull()) return "NULL";
+    const auto type=spelling.simplified().toUpper();
+    if (type=="BLOB" && value.metaType().id()==QMetaType::QByteArray)
+        return "from_hex('"+QString::fromLatin1(value.toByteArray().toHex())+"')";
+    const auto content=value.toString();
+    if (type=="VARCHAR")
+        return "decode(from_hex('"+QString::fromLatin1(content.toUtf8().toHex())+"'))";
+    static const QSet<QString> scalars{"BOOLEAN","TINYINT","SMALLINT","INTEGER","BIGINT","UTINYINT","USMALLINT","UINTEGER","UBIGINT",
+        "HUGEINT","UHUGEINT","FLOAT","DOUBLE","DATE","TIME","TIME WITH TIME ZONE","TIMESTAMP","TIMESTAMP_S",
+        "TIMESTAMP_MS","TIMESTAMP_NS","TIMESTAMP WITH TIME ZONE","INTERVAL"};
+    static const QRegularExpression decimal(R"(^DECIMAL\([0-9]{1,2},[0-9]{1,2}\)$)");
+    if ((!scalars.contains(type) && !decimal.match(type).hasMatch()) || value.metaType().id()==QMetaType::QByteArray ||
+        content.contains(QChar::Null)) fail("此 DuckDB 缓存字段需要显式转换为可导出类型。");
+    return "CAST("+literal(content,DatabaseKind::DuckDb)+" AS "+type+")";
+}
+
 QString sqlServerInsertValue(const QVariant& value, const QString& spelling) {
     constexpr auto kind = DatabaseKind::SQLServer;
     const auto type = spelling.trimmed().section('(', 0, 0).trimmed().toUpper();
@@ -141,6 +220,80 @@ QString sqlServerInsertValue(const QVariant& value, const QString& spelling) {
         return "CONVERT(nvarchar(max), 0x" + QString::fromLatin1(utf16.toHex()) + ")";
     }
     return literal(value, kind);
+}
+
+QString databricksInsertValue(const QVariant& value,const QString& spelling) {
+    if (!value.isValid() || value.isNull()) return "NULL";
+    if (value.userType()==QMetaType::QByteArray)
+        return "UNHEX('"+QString::fromLatin1(value.toByteArray().toHex())+"')";
+    const auto type=spelling.trimmed().toUpper();
+    const auto base=type.section('(',0,0).trimmed();
+    const auto text=value.toString();
+    if (base=="BOOLEAN" || value.userType()==QMetaType::Bool) {
+        if (text.compare("true",Qt::CaseInsensitive)==0 || text=="1") return "TRUE";
+        if (text.compare("false",Qt::CaseInsensitive)==0 || text=="0") return "FALSE";
+        fail("Databricks 布尔缓存格式无效。");
+    }
+    if (base=="BINARY" || base=="VARBINARY") {
+        static const QRegularExpression hex(R"(\A(?:[0-9a-fA-F]{2})*\z)");
+        if (!hex.match(text).hasMatch()) fail("Databricks 二进制缓存需要十六进制值。");
+        return "UNHEX("+databricksLiteral(text)+")";
+    }
+    const auto str=[&] {return "DECODE(UNHEX('"+QString::fromLatin1(text.toUtf8().toHex())+"'),'UTF-8')";};
+    if (QStringList{"BYTE","SHORT","INT","INTEGER","LONG","BIGINT","TINYINT","SMALLINT","REAL","FLOAT","DOUBLE","DECIMAL","NUMERIC"}.contains(base)) {
+        static const QRegularExpression number(R"(\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z)");
+        if (number.match(text).hasMatch()) return text;
+        if ((base=="DOUBLE" || base=="FLOAT" || base=="REAL") &&
+            QStringList{"NAN","INFINITY","-INFINITY"}.contains(text.toUpper()))
+            return "CAST("+databricksLiteral(text)+" AS DOUBLE)";
+        fail("Databricks 数值缓存格式无效。");
+    }
+    if (base=="DATE" || base=="TIMESTAMP" || base=="TIMESTAMP_NTZ" || base=="TIMESTAMP_LTZ")
+        return "CAST("+str()+" AS "+base+")";
+    if (base=="VARIANT") return "PARSE_JSON("+str()+")";
+    if (base.startsWith("ARRAY") || base.startsWith("MAP") || base.startsWith("STRUCT")) {
+        if (!type.contains('<') || QJsonDocument::fromJson(text.toUtf8()).isNull())
+            fail("复合字段需要完整的 JSON 值和类型，请使用表导出。");
+        return "FROM_JSON("+str()+","+databricksLiteral(spelling)+")";
+    }
+    if (value.userType()==QMetaType::Double || value.userType()==QMetaType::LongLong ||
+        value.userType()==QMetaType::Int || value.userType()==QMetaType::ULongLong || value.userType()==QMetaType::UInt)
+        return literal(value,DatabaseKind::DatabricksSql);
+    return str();
+}
+
+QString snowflakeInsertValue(const QVariant& value,const QString& spelling) {
+    if (!value.isValid() || value.isNull()) return "NULL";
+    const auto type=spelling.trimmed().section('(',0,0).trimmed().toUpper();
+    if (value.userType()==QMetaType::QByteArray)
+        return "TO_BINARY('"+QString::fromLatin1(value.toByteArray().toHex())+"','HEX')";
+    const auto data=value.toString();
+    if (data.contains(QChar(0))) fail("Snowflake 文本含空字符，请使用 JSON 导出。");
+    const auto quoted=snowflakeLiteral(data);
+    if (type=="VARIANT") return "PARSE_JSON("+quoted+")";
+    if (type=="OBJECT" || type=="ARRAY") return "CAST(PARSE_JSON("+quoted+") AS "+type+")";
+    if (type=="GEOGRAPHY" || type=="GEOMETRY") return "TO_"+type+"("+quoted+")";
+    if (type=="BINARY" || type=="VARBINARY") {
+        static const QRegularExpression hex(R"(\A(?:[0-9A-Fa-f]{2})*\z)");
+        if (!hex.match(data).hasMatch()) fail("Snowflake 二进制缓存需要完整的十六进制值。");
+        return "TO_BINARY("+quoted+",'HEX')";
+    }
+    if (type=="BOOLEAN") {
+        if (data=="1" || data.compare("true",Qt::CaseInsensitive)==0) return "TRUE";
+        if (data=="0" || data.compare("false",Qt::CaseInsensitive)==0) return "FALSE";
+        fail("Snowflake 布尔缓存格式无效。");
+    }
+    if (QStringList{"NUMBER","INTEGER","BIGINT","DECIMAL","NUMERIC","DOUBLE","DOUBLE PRECISION","FLOAT","REAL"}.contains(type)) {
+        static const QRegularExpression number(R"(\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z)");
+        if (number.match(data).hasMatch()) return data;
+        if (QStringList{"nan","inf","-inf","infinity","-infinity"}.contains(data.toLower()))
+            return "CAST("+quoted+" AS FLOAT)";
+        fail("Snowflake 数字缓存格式无效。");
+    }
+    if (QStringList{"DATE","TIME","TIMESTAMP_NTZ","TIMESTAMP_LTZ","TIMESTAMP_TZ"}.contains(type))
+        return "TO_"+type+"("+quoted+")";
+    if (type=="VECTOR") fail("请将向量转换为可重建的表达式后导出 SQL。");
+    return quoted;
 }
 
 QString oracleLobText(const QString& text, bool national) {
@@ -240,7 +393,8 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
 
 void writeResult(QIODevice& target, const QueryResult& result, ResultExportFormat format,
                  DatabaseKind kind, const QString& tableName, const TaskContext& context,
-                 const QString& schema = {}, bool header = true, bool postgresIdentity = false) {
+                 const QString& schema = {}, bool header = true, bool postgresIdentity = false,
+                 const QString& database = {}) {
     if (result.columns.isEmpty()) fail("结果没有可导出的列");
     const auto check = [&] { if (context.cancel->load()) fail("导出已停止"); };
     const auto write = [&](const QByteArray& bytes) {
@@ -262,18 +416,31 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
-        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || usesPostgresResultValues(kind)) && result.cellTruncated)
+        const bool manticore=kind==DatabaseKind::ManticoreSearch;
+        const bool access=kind==DatabaseKind::Access;
+        const bool bigquery=kind==DatabaseKind::BigQuery;
+        const bool spanner=kind==DatabaseKind::Spanner;
+        const bool clickhouse=kind==DatabaseKind::ClickHouse;
+        const bool databend=kind==DatabaseKind::Databend;
+        const bool olap=hasOlapWorkbench(kind);
+        const bool typed=kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+            kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
+            kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
+            usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
+        if (typed && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
-            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || usesPostgresResultValues(kind)) {
-                const auto folded = usesPostgresResultValues(kind) ? name : name.toCaseFolded();
+            if (typed) {
+                const auto folded = manticore ? manticoreCreatedName(name) :
+                    kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
+                    usesPostgresResultValues(kind) || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
             }
-            columns << quoteIdentifier(name, kind);
+            columns << (manticore ? manticoreName(name,true) : access ? accessIdentifier(name) : bigquery ? bigQueryIdentifier(name) : quoteIdentifier(name, kind));
         }
         if (header) {
             write("-- Navidog: cached result only; binary values preserved.\n");
@@ -282,9 +449,25 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (result.truncated || result.cellTruncated)
                 write("-- WARNING: result/cells are truncated; this is not a full data backup.\n");
         }
-        const auto table = (schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
-        prefix = "INSERT INTO " + table + " (" + columns.join(", ") + ")" +
-            (postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
+        const auto catalog=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || usesSparkObjectDialect(kind)) && !database.isEmpty() && !schema.isEmpty()
+            ? quoteIdentifier(database,kind)+'.' : QString{};
+        if (manticore && (!schema.isEmpty() || !database.isEmpty())) fail("Manticore 目标表没有数据库或 Schema 限定。");
+        if (access && !schema.isEmpty()) fail("Access 文件内没有独立 Schema。");
+        QString bigQueryTable;
+        if (bigquery) {
+            if (!database.isEmpty() && !schema.isEmpty()) bigQueryDatasetName(database,schema);
+            QStringList parts;
+            if (!database.isEmpty() && !schema.isEmpty()) parts<<database;
+            if (!schema.isEmpty()) parts<<schema;
+            parts<<tableName;
+            if (tableName.contains('.') || tableName.contains('*')) fail("请输入单个 BigQuery 目标表名。");
+            bigQueryTable=bigQueryIdentifier(parts.join('.'));
+        }
+        const auto table = manticore ? manticoreName(tableName) : access ? accessIdentifier(tableName) :
+            bigquery ? bigQueryTable : catalog+(schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
+        if (header && kind==DatabaseKind::Phoenix) write("-- Phoenix UPSERT changes rows with an existing key.\n");
+        prefix = QString(kind==DatabaseKind::Phoenix?"UPSERT INTO ":"INSERT INTO ") + table + " (" + columns.join(", ") + ")" +
+            (kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
         if (header && usesPostgresResultValues(kind) && !result.postgresOutputSettings.isEmpty()) {
             postgresSettings = true;
             write("BEGIN;\n");
@@ -322,17 +505,68 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                 const auto& value = row[column];
                 if (format == ResultExportFormat::Csv)
                     fields << (!value.isValid() || value.isNull() ? QString{} : csv(text(value)));
-                else if (isMySqlFamily(kind))
+                else if (kind==DatabaseKind::ManticoreSearch) {
+                    TableColumn field;
+                    field.name=result.columns[column];
+                    field.type=result.columnTypes.value(column);
+                    fields<<manticoreValue(value,field);
+                } else if (kind==DatabaseKind::Phoenix) {
+                    fields<<phoenixScalarSql(value,result.columnTypes.value(column));
+                } else if (kind==DatabaseKind::SapHana) {
+                    fields<<hanaValueSql(value,result.columnTypes.value(column));
+                } else if (kind==DatabaseKind::Spanner) {
+                    auto type=result.columnTypes.value(column).section('(',0,0).trimmed().toUpper();
+                    if (type=="FLOAT32" || type=="REAL")
+                        fields<<(value.isNull()?QString("NULL"):"CAST("+bigQueryString(value.toString())+" AS FLOAT32)");
+                    else {
+                        if (type=="BIGINT") type="INT64";
+                        else if (type=="DECIMAL") type="NUMERIC";
+                        else if (type=="VARCHAR") type="STRING";
+                        else if (type=="VARBINARY") type="BYTES";
+                        else if (type=="BOOLEAN") type="BOOL";
+                        else if (type=="DOUBLE") type="FLOAT64";
+                        fields<<bigQueryValueSql(value,type);
+                    }
+                } else if (kind==DatabaseKind::BigQuery) {
+                    fields<<bigQueryValueSql(value,result.columnTypes.value(column));
+                } else if (kind==DatabaseKind::Access) {
+                    fields<<accessValueSql(value,result.columnTypes.value(column));
+                } else if (isMySqlFamily(kind))
                     fields << mysqlInsertValue(value, result.columnTypes.value(column), kind);
                 else if (kind == DatabaseKind::SQLServer)
                     fields << sqlServerInsertValue(value, result.columnTypes.value(column));
+                else if (kind==DatabaseKind::Snowflake)
+                    fields<<snowflakeInsertValue(value,result.columnTypes.value(column));
+                else if (kind==DatabaseKind::DatabricksSql ||
+                         (usesSparkObjectDialect(kind) && result.columnTypes.value(column).contains('<')))
+                    fields<<databricksInsertValue(value,result.columnTypes.value(column));
+                else if (kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala) {
+                    TableColumn field;
+                    field.name=result.columns[column];
+                    field.type=result.columnTypes.value(column);
+                    fields<<warehouseValueSql(value,field);
+                }
                 else if (usesPostgresResultValues(kind))
                     fields << postgresInsertValue(value, result.columnTypes.value(column));
+                else if (kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind))
+                    fields << sqliteInsertValue(value);
+                else if (kind==DatabaseKind::DuckDb)
+                    fields << duckDbInsertValue(value,result.columnTypes.value(column));
+                else if (hasOlapWorkbench(kind) || kind==DatabaseKind::GBase8a)
+                    fields << olapValue(value,result.columnTypes.value(column));
+                else if (kind==DatabaseKind::Databend)
+                    fields << databendScalar(value,result.columnTypes.value(column));
+                else if (kind==DatabaseKind::ClickHouse)
+                    fields << clickHouseCachedValue(value,result.columnTypes.value(column));
+                else if (kind==DatabaseKind::Db2)
+                    fields << db2InsertValue(value,result.columnTypes.value(column));
+                else if (isCqlFamily(kind))
+                    fields << cqlValueSql(value,result.columnTypes.value(column));
                 else
                     fields << literal(value, kind);
             }
             if (format == ResultExportFormat::Csv) write((fields.join(',') + "\r\n").toUtf8());
-            else write((prefix + fields.join(", ") + ");\n").toUtf8());
+            else write((prefix + fields.join(", ") + (kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? ";\n" : ");\n")).toUtf8());
         }
         ++done;
         if (context.report && (done % 64 == 0 || done == result.rows.size()))
@@ -356,12 +590,13 @@ QByteArray exportResult(const QueryResult& result, ResultExportFormat format, Da
 }
 
 QByteArray exportInsertRows(const QueryResult& result, DatabaseKind kind, const QString& schema,
-                            const QString& tableName, const Cancellation& cancel, bool postgresIdentity) {
+                            const QString& tableName, const Cancellation& cancel, bool postgresIdentity,
+                            const QString& database) {
     if (result.truncated || result.cellTruncated) fail("不能将截断的数据写入 SQL 转储");
     QByteArray bytes;
     QBuffer buffer(&bytes);
     buffer.open(QIODevice::WriteOnly);
-    writeResult(buffer, result, ResultExportFormat::Sql, kind, tableName, {cancel, {}}, schema, false, postgresIdentity);
+    writeResult(buffer, result, ResultExportFormat::Sql, kind, tableName, {cancel, {}}, schema, false, postgresIdentity,database);
     return bytes;
 }
 
@@ -376,10 +611,10 @@ TableInsertProjection projectTableInsert(const QueryResult& original, const Tabl
         const auto c = std::find_if(table.columns.cbegin(), table.columns.cend(),
             [&](const auto& column) { return column.name == name; });
         if (c == table.columns.cend()) fail("表数据缓存与字段定义不一致，请刷新后导出。");
-        if (!c->autoIncrement && !c->protectedReason.isEmpty()) continue;
+        if (kind==DatabaseKind::ClickHouse ? !clickHouseStoredField(*c) : !c->autoIncrement && !c->protectedReason.isEmpty()) continue;
         projected << i;
         output.result.columns << name;
-        output.result.columnTypes << (usesPostgresResultValues(kind) ? original.columnTypes.value(i) : c->type);
+        output.result.columnTypes << ((usesPostgresResultValues(kind) || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Databend) ? original.columnTypes.value(i) : c->type);
         output.identityInsert |= c->autoIncrement &&
             (kind == DatabaseKind::SQLServer || c->generation == "ALWAYS");
     }
@@ -398,7 +633,7 @@ TableInsertProjection projectTableInsert(const QueryResult& original, const Tabl
 
 TaskResult exportResultFile(const QString& path, const QueryResult& result, ResultExportFormat format,
                             DatabaseKind kind, const QString& tableName, const TaskContext& context,
-                            const QString& schema, bool identityInsert) {
+                            const QString& schema, bool identityInsert,const QString& database) {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
     if (identityInsert && kind == DatabaseKind::SQLServer) {
@@ -414,8 +649,8 @@ TaskResult exportResultFile(const QString& path, const QueryResult& result, Resu
         writeResult(file, result, format, kind, tableName, context, schema);
         writeSetting("OFF");
     } else {
-        const bool postgresIdentity = identityInsert && usesTypedPgwireValues(kind);
-        writeResult(file, result, format, kind, tableName, context, schema, true, postgresIdentity);
+        const bool postgresIdentity = identityInsert && usesTypedPgwireValues(kind) && kind!=DatabaseKind::Doltgres;
+        writeResult(file, result, format, kind, tableName, context, schema, true, postgresIdentity,database);
     }
     if (context.cancel->load()) fail("导出已停止");
     if (!file.commit()) fail(file.errorString());

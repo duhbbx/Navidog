@@ -1,5 +1,6 @@
 #pragma once
 #include "navidog/database_types.hpp"
+#include <QUrl>
 
 namespace navidog {
 struct ConnectionProfile;
@@ -14,4 +15,5 @@ struct ManualJdbcProfile {
 const QVector<ManualJdbcProfile> &manualJdbcProfiles();
 const ManualJdbcProfile *manualJdbcProfile(DatabaseKind kind);
 void validateManualJdbc(const ConnectionProfile &profile);
+QUrl mogDbJdbcAddress(const ConnectionProfile &profile);
 }

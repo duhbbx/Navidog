@@ -100,9 +100,8 @@ public:
         const auto parsed = parseDocumentCommand(source);
         if (!parsed.error.isEmpty()) { result.error = parsed.error; return result; }
         if (parsed.name.isEmpty()) return result;
-        if (documentDb_ && !QStringList{"ping","buildInfo","find","count","distinct","listDatabases",
-                                         "listCollections","listIndexes"}.contains(parsed.name)) {
-            result.error = "DocumentDB 当前支持目录和只读文档查询";
+        if (documentDb_ && !supportsDocumentDbCommand(parsed.name)) {
+            result.error = "此命令暂未接入 Amazon DocumentDB 兼容层。";
             return result;
         }
         if (parsed.options.contains("$db") || parsed.options.contains("lsid")) {
@@ -113,9 +112,12 @@ public:
         const auto bytes = source.toUtf8();
         Bson command(bson_new_from_json(reinterpret_cast<const uint8_t*>(bytes.constData()), bytes.size(), &error), &bson_destroy);
         if (!command) { result.error = QString::fromUtf8(error.message); return result; }
-        const auto database = parsed.name == "listDatabases" ? QByteArray("admin") : current_;
+        const bool admin=parsed.name=="listDatabases" || (documentDb_ && isMongoAccountCommand(parsed.name));
+        const auto database=admin ? QByteArray("admin") : current_;
         Bson reply(bson_new(), &bson_destroy);
-        const bool read = QStringList{"find","aggregate","listDatabases","listCollections","listIndexes","count","distinct","explain","dbStats"}.contains(parsed.name);
+        static const QStringList readCommands{"find","aggregate","listDatabases","listCollections","listIndexes",
+            "count","distinct","explain","dbStats","collStats","ping","buildInfo","usersInfo","rolesInfo"};
+        const bool read=readCommands.contains(parsed.name);
         std::unique_ptr<mongoc_server_description_t,decltype(&mongoc_server_description_destroy)> server(
             mongoc_client_select_server(client_.get(), !read, nullptr, &error), &mongoc_server_description_destroy);
         if (!server) { result.error = QString::fromUtf8(error.message); return result; }

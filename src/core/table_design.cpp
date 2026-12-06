@@ -1,15 +1,34 @@
+#include "navidog/analytical_jdbc.hpp"
+#include "navidog/olap_workbench.hpp"
+#include "clickhouse_table.hpp"
+#include "databend_table.hpp"
+#include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
+#include "navidog/bigquery.hpp"
+#include "navidog/transwarp_catalog.hpp"
+#include "navidog/kylin_catalog.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/timescale_design.hpp"
 #include "navidog/table_design.hpp"
+#include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
 #include "navidog/view_design.hpp"
+#include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "navidog/query_context.hpp"
 #include "jdbc_catalog.hpp"
+#include "postgres_catalog_names.hpp"
 #include "navidog/sql.hpp"
 #include "table_design_internal.hpp"
 #include "dolt_catalog.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/tdsql_table.hpp"
 #include "navidog/goldendb.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/data_edit.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QVersionNumber>
@@ -22,15 +41,35 @@ using K=DatabaseKind;
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 bool mysql(K k) { return navidog::isMySqlFamily(k); }
 QString literal(QString s,K kind) {
+    if (kind==K::Snowflake) return snowflakeLiteral(s);
+    if (kind==K::DatabricksSql) return databricksLiteral(s);
+    if (usesHiveFieldDdl(kind) || usesSparkObjectDialect(kind) || kind==K::Impala) return hiveSqlLiteral(s);
     if(mysql(kind)) return s.isEmpty() ? "''" : "CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";
-    if(kind==K::PostgreSQL) s.replace("\\","\\\\");
-    s.replace("'","''"); return (kind==K::PostgreSQL ? "E'" : kind==K::SQLServer ? "N'" : "'")+s+"'";
+    if(usesPostgresCompatibleSql(kind)) s.replace("\\","\\\\");
+    s.replace("'","''"); return (usesPostgresCompatibleSql(kind) ? "E'" : kind==K::SQLServer ? "N'" : "'")+s+"'";
 }
 void validate(const TableColumn& c,K k) {
     if(c.name.trimmed().isEmpty() || c.name.contains(QChar::Null))fail("字段名不能为空或包含空字符");
     const auto typeTokens=design::tokens(c.type,k);if(typeTokens.isEmpty())fail("请填写字段类型");int typeDepth=0;const auto first=typeTokens.first().text.toUpper();
     const QStringList forbidden{"DEFAULT","NOT","NULL","PRIMARY","UNIQUE","REFERENCES","CHECK","CONSTRAINT","COMMENT","COLLATE","AUTO_INCREMENT","GENERATED","IDENTITY","DROP","CREATE","ALTER","SELECT","INSERT","UPDATE","DELETE"};
-    for(const auto& t:typeTokens){if(t.kind==sql::TokenKind::Comment)fail("类型不能包含注释");if(t.kind==sql::TokenKind::Word && forbidden.contains(t.text.toUpper()))fail("类型栏请仅填写类型，属性使用对应控件");if(t.kind==sql::TokenKind::String && first!="ENUM" && first!="SET")fail("类型字符串仅用于 ENUM / SET");if(t.kind==sql::TokenKind::Symbol){if(t.text=="(")++typeDepth;else if(t.text==")"){if(--typeDepth<0)fail("类型括号不匹配");}else if(t.text!="," && t.text!="[" && t.text!="]" && t.text!=".")fail("字段类型格式不支持："+c.type);else if(t.text=="," && typeDepth==0)fail("字段类型必须为单个类型");}}
+    if (k==K::DatabricksSql || usesHiveFieldDdl(k) || usesSparkObjectDialect(k) || k==K::Impala) {
+        int angles=0;
+        for (const auto& token:typeTokens) {
+            if (token.kind==sql::TokenKind::Comment || token.kind==sql::TokenKind::String)
+                fail("字段类型不能包含字符串或注释。");
+            if (token.kind==sql::TokenKind::Word && forbidden.contains(token.text.toUpper()))
+                fail("字段类型栏请仅填写数据类型。");
+            if (token.kind!=sql::TokenKind::Symbol) continue;
+            if (token.text=="<") ++angles;
+            else if (token.text==">" || token.text==">>") angles-=token.text.size();
+            else if (token.text=="(") ++typeDepth;
+            else if (token.text==")") --typeDepth;
+            else if ((token.text!="," || (!angles && !typeDepth)) && (token.text!=":" || !angles))
+                fail("字段类型格式无效。");
+            if (angles<0 || typeDepth<0) fail("字段类型括号不匹配。");
+        }
+        if (angles || typeDepth) fail("字段类型括号不匹配。");
+    } else for(const auto& t:typeTokens){if(t.kind==sql::TokenKind::Comment)fail("类型不能包含注释");if(t.kind==sql::TokenKind::Word && forbidden.contains(t.text.toUpper()))fail("类型栏请仅填写类型，属性使用对应控件");if(t.kind==sql::TokenKind::String && first!="ENUM" && first!="SET")fail("类型字符串仅用于 ENUM / SET");if(t.kind==sql::TokenKind::Symbol){if(t.text=="(")++typeDepth;else if(t.text==")"){if(--typeDepth<0)fail("类型括号不匹配");}else if(t.text!="," && t.text!="[" && t.text!="]" && t.text!=".")fail("字段类型格式不支持："+c.type);else if(t.text=="," && typeDepth==0)fail("字段类型必须为单个类型");}}
     if(typeDepth)fail("类型括号不匹配");
     if(!c.generatedExpression.isEmpty()){design::expression(c.generatedExpression,k);if(!c.defaultExpression.isEmpty() || c.autoIncrement)fail("生成字段不能同时设置默认值或自增");}
     if(c.autoIncrement && !c.defaultExpression.isEmpty())fail("自增 / 标识字段不能同时设置默认值");
@@ -52,12 +91,16 @@ void validate(const TableColumn& c,K k) {
 }
 QString columnSql(const TableColumn& c,K k,bool attributes=true) {
     auto out=quoteIdentifier(c.name,k)+" "+c.type.trimmed();
+    if((usesHiveFieldDdl(k) || usesSparkObjectDialect(k) || k==K::Impala) && (c.autoIncrement || !c.generatedExpression.isEmpty() || !c.collation.isEmpty()))
+        fail("此存储引擎的通用表设计不支持标识、生成列或列排序规则。");
     if(k==K::SQLite && c.autoIncrement){if(c.type.compare("INTEGER",Qt::CaseInsensitive)!=0 || !c.primaryKey)fail("SQLite 自增字段必须为 INTEGER 主键");out+=" PRIMARY KEY AUTOINCREMENT";}
     if(!c.collation.isEmpty())out+=" COLLATE "+quoteIdentifier(c.collation,k);
     if(!c.generatedExpression.isEmpty()) {
         design::expression(c.generatedExpression,k);
         if(k==K::SQLServer)out=quoteIdentifier(c.name,k)+" AS ("+c.generatedExpression+")"+(c.generation=="STORED"?" PERSISTED":"");
         else if(usesOracleSql(k) || k==K::YashanDb || k==K::DuckDb)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
+        else if (k==K::Snowflake) out+=" AS ("+c.generatedExpression+")";
+        else if (k==K::DatabricksSql) out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
         else if(k==K::H2 || k==K::Firebird || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
         else out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") "+(c.generation=="VIRTUAL" && k!=K::PostgreSQL?"VIRTUAL":"STORED");
     }else {
@@ -65,14 +108,17 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
             if(mysql(k)) out+=" AUTO_INCREMENT";
             else if(k==K::SQLServer) out+=" IDENTITY(1,1)";
             else if(k==K::Dameng) out+=" IDENTITY";
+            else if(k==K::Snowflake) out+=" AUTOINCREMENT";
             else out+=" GENERATED "+QString(c.generation=="ALWAYS"?"ALWAYS":"BY DEFAULT")+" AS IDENTITY";
         }
         if(!c.defaultExpression.trimmed().isEmpty())out+=" DEFAULT "+c.defaultExpression.trimmed();
     }
-    if(!c.nullable || c.primaryKey || ((k==K::Dameng || k==K::Firebird) && c.autoIncrement))out+=" NOT NULL";
-    else if(k!=K::SQLite && k!=K::Firebird && k!=K::Db2 && c.generatedExpression.isEmpty())out+=" NULL";
+    if(!c.nullable || c.primaryKey || ((k==K::Dameng || k==K::Firebird) && c.autoIncrement))
+        out+=k==K::Hive ? " NOT NULL ENABLE" : " NOT NULL";
+    else if(!usesHiveFieldDdl(k) && !usesSparkObjectDialect(k) && k!=K::Impala && k!=K::SQLite && k!=K::Firebird && k!=K::Db2 && k!=K::DatabricksSql && c.generatedExpression.isEmpty())out+=" NULL";
     if(attributes && !c.attributes.isEmpty())out+=" "+c.attributes;
     if(mysql(k) && !c.comment.isEmpty())out+=" COMMENT "+design::ddlLiteral(c.comment,k);
+    if ((k==K::Snowflake || k==K::DatabricksSql || usesHiveFieldDdl(k) || usesSparkObjectDialect(k) || k==K::Impala) && !c.comment.isEmpty()) out+=" COMMENT "+literal(c.comment,k);
     return out;
 }
 QString mariaDefault(QString text,bool noBackslash,QString& protectedReason){
@@ -135,6 +181,20 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcName(p,n);
+    if (hasOlapWorkbench(p.driver)) return olapName(p,n);
+    if (p.driver==K::Databend) return databendTableName(p,n);
+    if (p.driver==K::ClickHouse) return clickHouseTableName(p,n);
+    if (p.driver==K::BigQuery) return bigQueryRelationName(p,n);
+    if (p.driver==K::Spanner) return spannerObjectName(p,n);
+    if (p.driver==K::ManticoreSearch) return manticoreTableName(n);
+    if (p.driver==K::Access) return accessTableName(n);
+    if (p.driver==K::Kylin) return kylinQualifiedName(n);
+    if (usesTranswarpWarehouse(p.driver)) return transwarpQualifiedName(p,n);
+    if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
+    if (p.driver==K::DatabricksSql) return databricksQualifiedName(p,n);
+    if (usesSparkObjectDialect(p.driver)) return sparkQualifiedName(p,n);
+    if (p.driver==K::Impala) return impalaQualifiedName(p,n);
     if(n.kind=="view" || n.kind=="materializedView")return viewQualifiedName(p,n);
     QStringList parts;
     if(mysql(p.driver) && !n.database.isEmpty())parts<<n.database;
@@ -145,6 +205,23 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (hasAnalyticalJdbcWorkbench(p.driver)) return readAnalyticalJdbcTable(db,p,node,cancel,details);
+    if (hasOlapWorkbench(p.driver)) return readOlapTable(db,p,node,cancel,details);
+    if (p.driver==K::Databend) return readDatabendTable(db,p,node,cancel,details);
+    if (p.driver==K::ClickHouse) return readClickHouseTable(db,p,node,cancel,details);
+    if (p.driver==K::SapHana) return readHanaTable(db,p,node,cancel,details);
+    if (p.driver==K::Spanner) return readSpannerTable(db,p,node,cancel,details);
+    if (p.driver==K::BigQuery) return readBigQueryTable(db,p,node,cancel,details);
+    if (p.driver==K::ManticoreSearch) return readManticoreTable(db,node,cancel,details);
+    if (p.driver==K::Access) return readAccessTable(db,node,cancel,details);
+    if (isCqlFamily(p.driver)) return readCqlDataSchema(db,p,node,cancel);
+    if (p.driver==K::Kylin) return readKylinTable(db,p,node,cancel);
+    if (usesTranswarpWarehouse(p.driver)) return readTranswarpTable(db,p,node,cancel,details);
+    if (p.driver==K::Snowflake) return readSnowflakeTable(db,p,node,cancel,details);
+    if (p.driver==K::DatabricksSql) return readDatabricksTable(db,p,node,cancel,details);
+    if (p.driver==K::Hive) return readHiveTable(db,p,node,cancel,details);
+    if (usesSparkObjectDialect(p.driver)) return readSparkTable(db,p,node,cancel,details);
+    if (p.driver==K::Impala) return readImpalaTable(db,p,node,cancel,details);
     if (usesOracleSql(p.driver) && node.schema.isEmpty()) {
         auto target = node;
         target.schema = checked(db, "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual", cancel)
@@ -152,7 +229,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         return readTableDefinition(db, p, target, cancel, details);
     }
-    if (isDistributedPostgres(p.driver) && node.schema.isEmpty()) {
+    if ((isDistributedPostgres(p.driver) || p.driver==K::Doltgres) && node.schema.isEmpty()) {
         auto target=node;
         target.schema=checked(db,"SELECT current_schema()",cancel).rows.value(0).value(0).toString();
         if (target.schema.isEmpty()) fail("无法读取当前 Schema");
@@ -192,12 +269,15 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     }
     if(usesJdbcCatalog(p.driver)){
         auto target = node;
-        if ((usesPostgresTableDesignJdbc(p.driver) || p.driver == K::Db2 || p.driver == K::H2) && target.schema.isEmpty()) {
+        if ((usesPostgresTableDesignJdbc(p.driver) || p.driver == K::Db2 || p.driver == K::H2 ||
+             hasGaussDatabaseNode(p.driver)) && target.schema.isEmpty()) {
             const auto sql = p.driver == K::Db2 ? "VALUES CURRENT SCHEMA"
                 : p.driver == K::H2 ? "SELECT CURRENT_SCHEMA" : "SELECT current_schema()";
             target.schema = checked(db, sql, cancel).rows.value(0).value(0).toString();
             if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         }
+        if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
+            target.database=requirePostgresJdbcDatabase(db,target.database,cancel,p.driver);
         auto table = readJdbcTable(db,target,cancel);
         if (hasJdbcTableObjects(p.driver) && node.kind!="view") table.detailsLoaded=false;
         if (details && hasJdbcTableObjects(p.driver) && node.kind!="view")
@@ -208,8 +288,17 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     auto lit=[&](QString x){return literal(x,k);};
     auto filter=" WHERE table_schema="+lit(node.schema)+" AND table_name="+lit(node.object);
     QueryResult r;
-    if(k==K::SQLite) {
-        r=checked(db,"SELECT name,type,[notnull],dflt_value,pk,hidden FROM pragma_table_xinfo("+lit(node.object)+","+lit(node.schema.isEmpty()?"main":node.schema)+") ORDER BY cid",cancel);
+    if(k==K::SQLite || usesRemoteSqliteDialect(k)) {
+        if (k==K::CloudflareD1) {
+            r=checked(db,"PRAGMA main.table_xinfo("+quoteIdentifier(node.object,k)+")",cancel);
+            if (r.truncated || r.cellTruncated) fail("D1 字段目录读取不完整。");
+            for (auto& row : r.rows) {
+                if (row.size()!=7) fail("D1 字段目录格式无效。");
+                row.removeFirst();
+            }
+        } else {
+            r=checked(db,"SELECT name,type,[notnull],dflt_value,pk,hidden FROM pragma_table_xinfo("+lit(node.object)+","+lit(node.schema.isEmpty()?"main":node.schema)+") ORDER BY cid",cancel);
+        }
         for(auto row:r.rows) {TableColumn c;c.originalName=c.name=row[0].toString();c.type=row[1].toString();if(c.type.isEmpty())c.type="BLOB";c.nullable=!row[2].toBool();c.defaultExpression=row[3].toString();c.primaryKey=row[4].toInt();if(c.primaryKey)c.nullable=false;if(row[5].toInt())c.protectedReason="生成字段请使用 SQL 修改";out.columns<<c;}
     } else if(mysql(k)) {
         if(k==K::MariaDB){auto mode=checked(db,"SELECT @@SESSION.sql_mode",cancel);if(!mode.rows.isEmpty())out.sqlMode=mode.rows[0][0].toString();}
@@ -244,9 +333,10 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
                     "AND c.table_name=t.relname AND c.column_name=a.attname AND c.is_hidden='YES')") : QString{};
         r=checked(db,"SELECT a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull::int,"
             "pg_get_expr(d.adbin,d.adrelid),"
-            "COALESCE(array_position(i.indkey::smallint[],a.attnum)-array_lower(i.indkey::smallint[],1)+1,0),"
-            "a.attidentity::text,"+
-            QString(k==K::PolarDbPostgres || k==K::YugabyteDb ?
+            "COALESCE(array_position(i.indkey::smallint[],a.attnum)-array_lower(i.indkey::smallint[],1)+1,0)," +
+            QString(usesGaussWireCatalog(k) ? "COALESCE(pg_catalog.to_jsonb(a)->>'attidentity',''),"
+                                            : "a.attidentity::text,")+
+            QString(k==K::PolarDbPostgres || k==K::YugabyteDb || k==K::OpenTenBase || usesGaussWireCatalog(k) ?
                 "COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','') " : "a.attgenerated::text ")+
             "FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace s ON s.oid=t.relnamespace "
             "LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum "
@@ -303,17 +393,121 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     return out;
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
+    if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcTableChanges(p,{},after).value(0);
+    if (hasOlapWorkbench(p.driver)) return olapTableChanges(p,{},after).value(0);
+    if (p.driver==K::Databend) return databendTableChanges(p,{},after).value(0);
+    if (p.driver==K::ClickHouse) return clickHouseTableChanges(p,{},after).value(0);
+    if (p.driver==K::BigQuery) return bigQueryTableChanges(p,{},after).value(0);
+    if (p.driver==K::Spanner) return spannerTableChanges(p,{},after).value(0);
+    if (p.driver==K::ManticoreSearch) return manticoreCreateTable(after);
+    if (p.driver==K::Access) return accessTableDdl(after).value(0);
     if (p.driver == K::TdSql) validateTdSqlTableDesign({},after);
     if (p.driver == K::GoldenDb) validateGoldenDbTableDesign({},after);
     int autoCount=0,keyCount=0;for(const auto& c:after.columns){autoCount+=c.autoIncrement;keyCount+=c.primaryKey>0;}if(autoCount>1 && (mysql(p.driver) || p.driver==K::SQLite || p.driver==K::SQLServer || p.driver==K::Dameng))fail("此引擎一张表最多一个自增 / 标识字段");if(p.driver==K::SQLite && autoCount && after.withoutRowid)fail("WITHOUT ROWID 表不能使用 AUTOINCREMENT");if(p.driver==K::SQLite && autoCount && keyCount!=1)fail("SQLite 自增字段必须是唯一的 INTEGER 主键");
     QStringList cols;bool inlineKey=false;for(const auto& c:after.columns){cols<<columnSql(c,p.driver);inlineKey|=p.driver==K::SQLite && c.autoIncrement;}
     auto keys=primary(after);for(auto& key:keys)key=quoteIdentifier(key,p.driver);
-    if(!keys.isEmpty() && !inlineKey)cols<<(after.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(after.primaryKeyName,p.driver)+" ")+(p.driver==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")";
-    cols<<tableConstraints(p,after);return "CREATE TABLE "+tableQualifiedName(p,after.node)+" (\n    "+cols.join(",\n    ")+"\n)"+tableOptionsSql(p,after)+
-        (p.driver == K::TdSql ? tdSqlTableSuffix(after) :
-         p.driver == K::GoldenDb ? goldenDbTableSuffix(after) : QString{});
+    const bool argoRowKey=p.driver==K::ArgoDb && (after.engine.isEmpty() || after.engine=="HOLODESK");
+    if(!keys.isEmpty() && !inlineKey && !argoRowKey)cols<<(after.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(after.primaryKeyName,p.driver)+" ")+(p.driver==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")"+
+        (usesHiveFieldDdl(p.driver) ? " DISABLE NOVALIDATE" : "");
+    QString suffix;
+    QString accessMethod;
+    if (p.driver==K::TdSql) suffix=tdSqlTableSuffix(after);
+    else if (p.driver==K::GoldenDb) suffix=goldenDbTableSuffix(after);
+    else if (p.driver==K::Cloudberry) {
+        if (after.exists && !after.cloudberryDistribution.isEmpty()) {
+            const auto placement=design::tokens(after.cloudberryDistribution,K::Cloudberry);
+            if (placement.size()<2 || placement.front().text!="DISTRIBUTED" ||
+                std::any_of(placement.cbegin(),placement.cend(),[](const auto& token){
+                    return token.text==";" || token.kind==sql::TokenKind::Comment;
+                }))
+                fail("Cloudberry 表分布定义不完整。");
+            suffix=" "+after.cloudberryDistribution;
+        } else if (!keys.isEmpty()) {
+            suffix=" DISTRIBUTED BY ("+keys.join(", ")+")";
+        }
+        if (after.exists && !after.engine.isEmpty()) accessMethod=" USING "+quoteIdentifier(after.engine,p.driver);
+    }
+    cols<<tableConstraints(p,after);
+    const bool hybrid=p.driver==K::Snowflake && after.node.tableProperties.value("snowflakeHybrid").toBool();
+    if (hybrid && keys.isEmpty()) fail("Snowflake 混合表需要主键。");
+    const auto prefix=hybrid ? "CREATE HYBRID TABLE " : p.driver==K::SapHana && after.engine=="ROW"
+        ? "CREATE ROW TABLE " : "CREATE TABLE ";
+    return QString(prefix)+tableQualifiedName(p,after.node)+" (\n    "+cols.join(",\n    ")+"\n)"+
+        accessMethod+tableOptionsSql(p,after)+suffix;
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
+    if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcTableChanges(p,before,input);
+    if (hasOlapWorkbench(p.driver)) return olapTableChanges(p,before,input);
+    if (p.driver==K::Databend) return databendTableChanges(p,before,input);
+    if (p.driver==K::ClickHouse) return clickHouseTableChanges(p,before,input);
+    if (p.driver==K::BigQuery) return bigQueryTableChanges(p,before,input);
+    if (p.driver==K::Spanner) return spannerTableChanges(p,before,input);
+    if (p.driver==K::SapHana) {
+        const auto kind=p.driver;
+        if (input.node.schema.isEmpty() || input.node.object.trimmed().isEmpty() || input.columns.isEmpty() ||
+            isSystemCatalogNode(kind,input.node)) fail("请选择用户 Schema 并填写表名和字段。");
+        const auto table=tableQualifiedName(p,input.node);
+        const auto alter="ALTER TABLE "+table+" ";
+        QSet<QString> uniqueNames,sourceNames;
+        for (const auto& field : input.columns) {
+            if (uniqueNames.contains(field.name)) fail("字段名重复："+field.name);
+            uniqueNames.insert(field.name);
+            if (!field.originalName.isEmpty()) {
+                if (sourceNames.contains(field.originalName) || std::none_of(before.columns.cbegin(),before.columns.cend(),
+                     [&](const auto& original) { return original.name==field.originalName; }))
+                    fail("字段来源已变化，请重新读取表。");
+                sourceNames.insert(field.originalName);
+            }
+            if (!before.exists || field.originalName.isEmpty()) validate(field,kind);
+        }
+        if (!before.exists) return QStringList{createTableSql(p,input)}+
+            tableObjectCreates(p,{},input)+tablePropertySql(p,{},input);
+        if (table!=tableQualifiedName(p,before.node) || before.engine!=input.engine)
+            fail("表名或存储布局需要单独修改。");
+        auto commands=tableObjectDrops(p,before,input);
+        const auto previousKeys=primary(before);
+        const auto nextKeys=primary(input);
+        const bool keysChanged=primary(input,true)!=previousKeys || before.primaryKeyName!=input.primaryKeyName;
+        if (keysChanged && !previousKeys.isEmpty()) commands<<alter+"DROP PRIMARY KEY";
+        for (const auto& old : before.columns) {
+            const auto field=std::find_if(input.columns.cbegin(),input.columns.cend(),[&](const auto& candidate) {
+                return candidate.originalName==old.name;
+            });
+            const auto column=quoteIdentifier(old.name,kind);
+            if (field==input.columns.cend()) {
+                if (!old.protectedReason.isEmpty()) fail(old.protectedReason);
+                commands<<alter+"DROP ("+column+")";
+            } else if (old!=*field) {
+                auto modified=*field;
+                modified.comment=old.comment;
+                modified.primaryKey=old.primaryKey;
+                if (modified==old) continue;
+                if (!old.protectedReason.isEmpty()) fail(old.protectedReason);
+                if (old.autoIncrement!=field->autoIncrement || old.generatedExpression!=field->generatedExpression ||
+                    old.collation!=field->collation || old.attributes!=field->attributes)
+                    fail("已有生成、标识及排序规则需要通过原生 SQL 修改。");
+                validate(*field,kind);
+                if (old.name!=field->name)
+                    commands<<"RENAME COLUMN "+table+"."+column+" TO "+quoteIdentifier(field->name,kind);
+                if (old.type!=field->type || old.nullable!=field->nullable || old.defaultExpression!=field->defaultExpression) {
+                    auto definition=*field;
+                    if (definition.defaultExpression.isEmpty() && !old.defaultExpression.isEmpty()) definition.defaultExpression="NULL";
+                    commands<<alter+"ALTER ("+columnSql(definition,kind,false)+")";
+                }
+            }
+        }
+        for (const auto& field : input.columns)
+            if (field.originalName.isEmpty()) commands<<alter+"ADD ("+columnSql(field,kind,false)+")";
+        if (keysChanged && !nextKeys.isEmpty()) {
+            QStringList keys;
+            for (const auto& key : nextKeys) keys<<quoteIdentifier(key,kind);
+            commands<<alter+"ADD "+(input.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+
+                quoteIdentifier(input.primaryKeyName,kind)+" ")+"PRIMARY KEY ("+keys.join(", ")+")";
+        }
+        return commands+tableObjectCreates(p,before,input)+tablePropertySql(p,before,input);
+    }
+    if (p.driver==K::ManticoreSearch) return manticoreTableChanges(before,input);
+    if (p.driver==K::Access) return accessTableChanges(before,input);
     auto after=input;
     if(mysql(p.driver) && before.exists){QMap<QString,QString> names;for(const auto& c:after.columns)if(!c.originalName.isEmpty() && c.name!=c.originalName)names[c.originalName]=c.name;
         for(auto& o:after.objects){auto old=std::find_if(before.objects.begin(),before.objects.end(),[&](const auto& a){return a.kind==o.kind && a.name==o.originalName;});if(old==before.objects.end())continue;
@@ -327,13 +521,31 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(after.node.object.trimmed().isEmpty() || after.node.object.contains(QChar::Null))fail("请填写表名");
     if(after.columns.isEmpty())fail("至少需要一个字段");
     if(after.columns.size()>512)fail("表设计最多支持 512 个字段");
-    const bool exactNames = usesPostgresTableDesignJdbc(k) || isDistributedPostgres(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle || k==K::YashanDb;
+    const bool exactNames = usesPostgresTableDesignJdbc(k) || isDistributedPostgres(k) || k==K::Db2 || k==K::Firebird || k==K::OceanBaseOracle || k==K::YashanDb || k==K::Snowflake;
     for(const auto& c:after.columns) {
         auto name=exactNames ? c.name : c.name.toCaseFolded();if(names.contains(name))fail("字段名重复："+c.name);names.insert(name);
         if(!c.originalName.isEmpty()){if(origins.contains(c.originalName))fail("字段来源重复");origins.insert(c.originalName);}
         auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](auto a){return a.name==c.originalName;});
         if(!c.originalName.isEmpty() && old==before.columns.end())fail("字段来源不在原始表结构中，请重新读取");
         if(old==before.columns.end() || old->name!=c.name || !sameProperties(*old,c))validate(c,k);
+    }
+    if (k==K::Impala) {
+        const bool kudu=after.engine=="KUDU";
+        if (!after.objects.isEmpty()) fail("此 Impala 表设计仅支持 Kudu 主键和存储属性。");
+        if (kudu==primary(after).isEmpty()) fail(kudu ? "请为 Kudu 表选择主键字段。" : "Impala 此存储格式不支持主键。");
+        if (!kudu) {
+            for (const auto& column:after.columns)
+                if (!column.defaultExpression.isEmpty() || (!column.nullable && after.engine!="ICEBERG"))
+                    fail("Impala 的字段默认值适用于 Kudu 表。NOT NULL 需要受支持的存储格式。");
+        }
+    }
+    if (usesSparkObjectDialect(k)) {
+        if (!primary(after).isEmpty()) fail("Spark 的当前表设计不支持声明关系主键。");
+        const auto format=after.engine.isEmpty() ? QString("PARQUET") : after.engine;
+        for (const auto& object:after.objects) {
+            if (object.kind!=TableObjectKind::Check || format!="DELTA")
+                fail("Spark 表设计支持 Delta 的 CHECK 约束。");
+        }
     }
     if(usesJdbcCatalog(k) && !hasJdbcTableObjects(k) && (before.objects!=after.objects || before.comment!=after.comment))
         fail("此 JDBC 驱动的表设计支持字段和主键。其他表对象请用 SQL 修改。");
@@ -347,14 +559,150 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(k==K::SQLite && requiresSqliteRebuild(before,after))return sqliteRebuildSql(p,before,after);
     statements=tableObjectDrops(p,before,after);
     if(before.node.object!=after.node.object || before.node.schema!=after.node.schema || before.node.database!=after.node.database)fail("修改页的表与数据库不可更改");
-    if(!mysql(k) && k!=K::SQLite && design::existingColumnOrder(before,after)!=design::columnOrder(after))fail("该引擎不支持原地修改字段顺序");
+    if (k==K::Impala) {
+        const bool kudu=before.engine=="KUDU";
+        const auto alter="ALTER TABLE "+table;
+        if (before.engine!=after.engine || primary(before)!=primary(after))
+            fail("Impala 不支持在现有表上更换存储提供方或 Kudu 主键。");
+        if (design::existingColumnOrder(before,after)!=design::columnOrder(after))
+            fail("请使用 Impala 的原生迁移 SQL 调整列顺序。");
+        const auto partitions=before.node.tableProperties.value("impalaPartitionColumns").toStringList();
+        for (const auto& old:before.columns) {
+            const auto found=std::find_if(after.columns.cbegin(),after.columns.cend(),[&](const auto& field) {
+                return field.originalName==old.name;
+            });
+            const auto identifier=quoteIdentifier(old.name,k);
+            if (found==after.columns.cend()) {
+                if (old.primaryKey || partitions.contains(old.name,Qt::CaseInsensitive))
+                    fail("Impala 主键和分区字段需要使用原生迁移。");
+                statements<<alter+" DROP COLUMN "+identifier;
+                continue;
+            }
+            if (found->name==old.name && sameProperties(*found,old)) continue;
+            if (partitions.contains(old.name,Qt::CaseInsensitive)) fail("Impala 分区字段需要使用原生迁移。");
+            if (kudu && (found->type.compare(old.type,Qt::CaseInsensitive)!=0 || found->nullable!=old.nullable))
+                fail("Kudu 现有字段不能改变类型或可空性。");
+            if (found->name!=old.name && std::any_of(before.columns.cbegin(),before.columns.cend(),[&](const auto& other){
+                return other.name.compare(found->name,Qt::CaseInsensitive)==0 && other.name!=old.name;
+            })) fail("Impala 目标字段名已经存在。");
+            const auto current=quoteIdentifier(found->name,k);
+            if (found->name!=old.name || found->type.compare(old.type,Qt::CaseInsensitive)!=0 ||
+                found->comment!=old.comment || found->nullable!=old.nullable) {
+                auto structural=*found;
+                structural.defaultExpression=old.defaultExpression;
+                statements<<alter+" CHANGE "+identifier+' '+columnSql(structural,k);
+            }
+            if (kudu && found->defaultExpression!=old.defaultExpression)
+                statements<<alter+" ALTER COLUMN "+current+(found->defaultExpression.isEmpty()
+                    ? " DROP DEFAULT" : " SET DEFAULT "+found->defaultExpression);
+        }
+        for (const auto& field:after.columns)
+            if (field.originalName.isEmpty()) statements<<alter+" ADD COLUMNS ("+columnSql(field,k)+")";
+        return statements+tablePropertySql(p,before,after);
+    }
+    if (usesSparkObjectDialect(k)) {
+        const auto alter="ALTER TABLE "+table;
+        const auto desired=design::columnOrder(after);
+        auto existing=design::existingColumnOrder(before,after);
+        const auto partitions=before.node.tableProperties.value("sparkPartitionColumns").toStringList();
+        for (const auto& old:before.columns) {
+            const auto found=std::find_if(after.columns.cbegin(),after.columns.cend(),[&](const auto& field) {
+                return field.originalName==old.name;
+            });
+            const auto name=quoteIdentifier(old.name,k);
+            if (found==after.columns.cend()) {
+                if (!old.protectedReason.isEmpty()) fail(old.protectedReason);
+                if (partitions.contains(old.name)) fail("请使用 Spark 原生迁移 SQL 移除分区字段。");
+                statements<<alter+" DROP COLUMN "+name;
+                continue;
+            }
+            if (found->name==old.name && sameProperties(*found,old)) continue;
+            if (!old.protectedReason.isEmpty()) fail(old.protectedReason);
+            if (partitions.contains(old.name) && (old.name!=found->name || old.type!=found->type))
+                fail("请使用 Spark 原生迁移 SQL 变更分区字段。");
+            const auto target=quoteIdentifier(found->name,k);
+            if (found->name!=old.name) {
+                if (std::any_of(before.columns.cbegin(),before.columns.cend(),[&](const auto& other) {
+                    return other.name.compare(found->name,Qt::CaseInsensitive)==0 && other.name!=old.name;
+                })) fail("Spark 重命名目标字段已存在。");
+                statements<<alter+" RENAME COLUMN "+name+" TO "+target;
+            }
+            const auto change=alter+" ALTER COLUMN "+target;
+            if (old.type.compare(found->type,Qt::CaseInsensitive)!=0)
+                statements<<change+" TYPE "+found->type;
+            if (old.nullable!=found->nullable)
+                statements<<change+(found->nullable ? " DROP NOT NULL" : " SET NOT NULL");
+            if (old.defaultExpression!=found->defaultExpression)
+                statements<<change+(found->defaultExpression.isEmpty() ? " DROP DEFAULT" : " SET DEFAULT "+found->defaultExpression);
+            if (old.comment!=found->comment)
+                statements<<change+" COMMENT "+hiveSqlLiteral(found->comment);
+        }
+        for (const auto& field:after.columns)
+            if (field.originalName.isEmpty()) statements<<alter+" ADD COLUMNS ("+columnSql(field,k)+")";
+        for (int i=0;i<desired.size();++i) {
+            const auto position=existing.indexOf(desired[i]);
+            if (i==position) continue;
+            statements<<alter+" ALTER COLUMN "+quoteIdentifier(desired[i],k)+
+                (i ? " AFTER "+quoteIdentifier(desired[i-1],k) : " FIRST");
+            existing.move(position,i);
+        }
+        return statements+tableObjectCreates(p,before,after)+tablePropertySql(p,before,after);
+    }
+    if(!mysql(k) && k!=K::SQLite && k!=K::DatabricksSql && !usesHiveFieldDdl(k) && design::existingColumnOrder(before,after)!=design::columnOrder(after))fail("该引擎不支持原地修改字段顺序");
     // Renames must not collide with a still-existing column in the operation order.
     for(auto c:after.columns)if(!c.originalName.isEmpty() && c.originalName!=c.name)
         for(auto old:before.columns)if(old.name.compare(c.name,exactNames ? Qt::CaseSensitive : Qt::CaseInsensitive)==0)fail("重命名的目标字段名已存在，请分次修改");
     // Existing primary keys, identity, generated fields and dependencies need richer editors.
     const auto existingPrimary = primary(before);
+    QSet<QString> hiveRemoved;
+    if (usesHiveFieldDdl(k)) {
+        for (const auto& field:before.columns)
+            if (!origins.contains(field.name)) hiveRemoved.insert(field.name);
+        if (!hiveRemoved.isEmpty()) {
+            const auto partitions=before.node.tableProperties.value("hivePartitionColumns").toStringList();
+            const auto buckets=before.node.tableProperties.value("hiveBucketColumns").toStringList();
+            const bool nativeDelete=usesTranswarpWarehouse(k) &&
+                QStringList{"HOLODESK","HYPERDRIVE","ESDRIVE","SEARCH"}.contains(before.engine);
+            if (nativeDelete) {
+                for (const auto& field:before.columns) {
+                    if (!hiveRemoved.contains(field.name)) continue;
+                    const bool indexed=std::any_of(before.objects.cbegin(),before.objects.cend(),[&](const auto& object) {
+                        return object.kind==TableObjectKind::Index && object.columns.contains(field.name,Qt::CaseInsensitive);
+                    });
+                    if (field.primaryKey || indexed || partitions.contains(field.name,Qt::CaseInsensitive) ||
+                        buckets.contains(field.name,Qt::CaseInsensitive)) fail("Inceptor 键字段需保留，请先迁移相关约束或索引。");
+                    statements<<"ALTER TABLE "+table+" DELETE COLUMNS ("+quoteIdentifier(field.name,k)+")";
+                }
+            } else {
+                const auto serde=before.node.tableProperties.value("serde library").toString().section('.',-1);
+                const bool replaceable=usesTranswarpWarehouse(k) ?
+                    QStringList{"TEXTFILE","ORC","TORC","PARQUET","SEQUENCEFILE"}.contains(before.engine) :
+                    QStringList{"DynamicSerDe","MetadataTypedColumnsetSerDe","LazySimpleSerDe","ColumnarSerDe"}.contains(serde);
+                if (!replaceable || !partitions.isEmpty())
+                    fail("此 Hive 存储格式的字段删除需要通过原生迁移 SQL 处理。");
+                QStringList definitions;
+                bool removed=false;
+                for (const auto& field:before.columns) {
+                    if (hiveRemoved.contains(field.name)) { removed=true; continue; }
+                    if (removed) fail("Hive 按文件列位置读取此表。只允许直接删除末尾字段。");
+                    definitions<<quoteIdentifier(field.name,k)+" "+field.type+
+                        (field.comment.isEmpty() ? QString{} : " COMMENT "+hiveSqlLiteral(field.comment));
+                }
+                if (definitions.isEmpty()) fail("请至少保留一个 Hive 原有字段。");
+                if (!before.objects.isEmpty() || !before.primaryKeyName.isEmpty() ||
+                    std::any_of(before.columns.cbegin(),before.columns.cend(),[](const auto& field) {
+                        return !field.nullable || !field.defaultExpression.isEmpty();
+                    })) fail("已有约束的 Hive 表请通过迁移 SQL 调整字段列表。");
+                statements<<"ALTER TABLE "+table+" REPLACE COLUMNS ("+definitions.join(", ")+")"+(k==K::Hive?" RESTRICT":"");
+            }
+        }
+    }
     const auto requestedPrimary = primary(after);
     const bool keyChanged = existingPrimary != primary(after,true);
+    if (k==K::ArgoDb && before.engine=="HOLODESK" && keyChanged)
+        fail("Holodesk Rowkey 在建表时确定。改变已有 Rowkey 需要迁移到新表。");
+    if (k==K::Snowflake && before.node.tableProperties.value("snowflakeHybrid").toBool() && keyChanged)
+        fail("Snowflake 混合表的主键只能在创建时定义。");
     const bool oceanBaseReplaceKey = k == K::OceanBaseOracle && keyChanged &&
         !existingPrimary.isEmpty() && !requestedPrimary.isEmpty();
     QStringList afterPrimaryChange;
@@ -447,15 +795,17 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(keyChanged && !existingPrimary.isEmpty() && k!=K::CockroachDb && !oceanBaseReplaceKey){
         if(k==K::DuckDb)fail("DuckDB 支持添加主键。替换或删除已有主键需要重建表。");
         if (tiDbReplacePrimary) afterPrimaryChange << "ALTER TABLE " + table + " DROP PRIMARY KEY";
-        else if (mysql(k) || k == K::OceanBaseOracle) statements << "ALTER TABLE " + table + " DROP PRIMARY KEY";
-        else {if(before.primaryKeyName.isEmpty())fail("请重新读取主键约束名称");statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(before.primaryKeyName,k);}
+        else if (mysql(k) || k == K::OceanBaseOracle || k==K::DatabricksSql)
+            statements << "ALTER TABLE " + table + " DROP PRIMARY KEY"+(k==K::DatabricksSql ? " RESTRICT" : "");
+        else {if(before.primaryKeyName.isEmpty())fail("请重新读取主键约束名称");statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(before.primaryKeyName,k)+(k==K::Snowflake ? " RESTRICT" : "");}
     }
     for(auto old:before.columns) {
         auto now=std::find_if(after.columns.begin(),after.columns.end(),[&](auto a){return a.originalName==old.name;});
         if(now==after.columns.end()) {
+            if (usesHiveFieldDdl(k) && hiveRemoved.contains(old.name)) continue;
             if(!old.protectedReason.isEmpty())fail(old.protectedReason);
             const auto drop = "ALTER TABLE " + table + (k == K::Firebird ? " DROP " : " DROP COLUMN ") +
-                quoteIdentifier(old.name, k);
+                quoteIdentifier(old.name, k)+(k==K::Snowflake ? " RESTRICT" : "");
             if (oceanBaseReplaceKey && old.primaryKey) afterPrimaryChange << drop;
             else statements << drop;
             continue;
@@ -467,12 +817,66 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         if(!renamed && !changed)continue;
         auto withoutComment=properties;withoutComment.comment=old.comment;
         if(usesJdbcCatalog(k) && !hasJdbcTableObjects(k) && old.comment!=now->comment)fail("请通过 SQL 修改字段注释");
-        if(!renamed && sameProperties(old,withoutComment) && !mysql(k))continue;
+        if(!renamed && sameProperties(old,withoutComment) && !mysql(k) && k!=K::Snowflake && k!=K::DatabricksSql && !usesHiveFieldDdl(k))continue;
         if(!old.protectedReason.isEmpty())fail(old.protectedReason);
         auto column=quoteIdentifier(now->name,k);
         if(mysql(k)) {
             auto c=*now;c.attributes=old.attributes;
             statements<<"ALTER TABLE "+table+" CHANGE COLUMN "+quoteIdentifier(old.name,k)+" "+columnSql(c,k);continue;
+        }
+        if (usesTranswarpWarehouse(k)) {
+            const auto field=quoteIdentifier(old.name,k);
+            const auto buckets=before.node.tableProperties.value("hiveBucketColumns").toStringList();
+            if ((renamed || old.type!=now->type) && buckets.contains(old.name,Qt::CaseInsensitive))
+                fail("Inceptor 分桶键的名称和类型需在存储迁移中调整。");
+            if (old.type.compare(now->type,Qt::CaseInsensitive)!=0 &&
+                !QStringList{"TEXTFILE","CSV","SEQUENCEFILE","RCFILE"}.contains(before.engine)) {
+                static const QRegularExpression sized(R"(^\s*(CHAR|VARCHAR|DECIMAL)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)\s*$)",
+                    QRegularExpression::CaseInsensitiveOption);
+                const auto a=sized.match(old.type),b=sized.match(now->type);
+                const auto oldScale=a.captured(3).toInt(),newScale=b.captured(3).toInt();
+                if (!a.hasMatch() || !b.hasMatch() || a.captured(1).compare(b.captured(1),Qt::CaseInsensitive)!=0 ||
+                    newScale<oldScale || b.captured(2).toInt()-newScale < a.captured(2).toInt()-oldScale)
+                    fail("该 Inceptor 存储格式仅允许扩大同类字段的长度或精度。");
+            }
+            if (old.nullable!=now->nullable && now->nullable) {
+                const auto constraint=before.node.tableProperties.value("hiveNotNullConstraints").toMap().value(old.name).toString();
+                if (constraint.isEmpty()) fail("Inceptor 未返回非空约束名，请重新读取。");
+                statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(constraint,k);
+            }
+            if (!old.defaultExpression.isEmpty() && now->defaultExpression.isEmpty()) {
+                if (old.defaultConstraint.isEmpty()) fail("Inceptor 未返回默认值约束名，请重新读取。");
+                statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(old.defaultConstraint,k);
+            }
+            if (renamed || old.type!=now->type || old.comment!=now->comment ||
+                (!now->nullable && old.nullable) || (!now->defaultExpression.isEmpty() && old.defaultExpression!=now->defaultExpression))
+                statements<<"ALTER TABLE "+table+" CHANGE COLUMN "+field+" "+columnSql(*now,k,false);
+            continue;
+        }
+        if (k==K::Hive) {
+            const auto prefix="ALTER TABLE "+table+" CHANGE COLUMN "+quoteIdentifier(old.name,k)+" "+column+" "+now->type;
+            if (old.autoIncrement!=now->autoIncrement || old.generatedExpression!=now->generatedExpression ||
+                old.collation!=now->collation || old.attributes!=now->attributes)
+                fail("Hive 此字段属性需要通过原生 SQL 修改。");
+            if (!before.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty() &&
+                (renamed || old.type!=now->type))
+                fail("Hive 分区表的字段变更需要明确分区迁移策略。");
+            if (renamed || old.type!=now->type || old.comment!=now->comment)
+                statements<<prefix+" COMMENT "+hiveSqlLiteral(now->comment)+" RESTRICT";
+            const auto currentPrefix="ALTER TABLE "+table+" CHANGE COLUMN "+column+" "+column+" "+now->type;
+            if (old.nullable!=now->nullable) {
+                const auto constraint=before.node.tableProperties.value("hiveNotNullConstraints").toMap().value(old.name).toString();
+                if (now->nullable) {
+                    if (constraint.isEmpty()) fail("Hive 未返回非空约束名，请重新读取。");
+                    statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(constraint,k);
+                } else statements<<currentPrefix+" NOT NULL ENABLE";
+            }
+            if (old.defaultExpression!=now->defaultExpression) {
+                if (!old.defaultConstraint.isEmpty())
+                    statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+quoteIdentifier(old.defaultConstraint,k);
+                if (!now->defaultExpression.isEmpty()) statements<<currentPrefix+" DEFAULT "+now->defaultExpression+" ENABLE";
+            }
+            continue;
         }
         if(renamed) {
             if(k==K::SQLServer)statements<<"EXEC sys.sp_rename @objname="+literal(table+"."+quoteIdentifier(old.name,k),k)+", @newname="+literal(now->name,k)+", @objtype=N'COLUMN'";
@@ -499,6 +903,30 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if(old.type!=now->type)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" TYPE "+now->type;
             if(old.defaultExpression!=now->defaultExpression)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->defaultExpression.isEmpty()?" DROP DEFAULT":" SET DEFAULT "+now->defaultExpression);
             if(old.nullable!=now->nullable)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->nullable?" DROP NOT NULL":" SET NOT NULL");
+        } else if(k==K::DatabricksSql) {
+            if (old.autoIncrement!=now->autoIncrement || old.generation!=now->generation ||
+                old.generatedExpression!=now->generatedExpression || old.collation!=now->collation)
+                fail("请使用原生 SQL 修改标识、生成表达式或字段排序规则。");
+            const auto prefix="ALTER TABLE "+table+" ALTER COLUMN "+column;
+            if (old.type!=now->type) statements<<prefix+" TYPE "+now->type;
+            if (old.defaultExpression!=now->defaultExpression)
+                statements<<prefix+(now->defaultExpression.isEmpty()?" DROP DEFAULT":" SET DEFAULT "+now->defaultExpression);
+            if (old.nullable!=now->nullable) statements<<prefix+(now->nullable?" DROP NOT NULL":" SET NOT NULL");
+            if (old.comment!=now->comment) statements<<prefix+" COMMENT "+databricksLiteral(now->comment);
+        } else if(k==K::Snowflake) {
+            if (old.autoIncrement!=now->autoIncrement || old.generation!=now->generation ||
+                old.generatedExpression!=now->generatedExpression || old.collation!=now->collation)
+                fail("标识、虚拟表达式或排序规则的修改请使用原生 SQL。");
+            const auto prefix="ALTER TABLE "+table+" ALTER COLUMN "+column;
+            if (old.type!=now->type) statements<<prefix+" SET DATA TYPE "+now->type;
+            if (old.defaultExpression!=now->defaultExpression) {
+                if (!now->defaultExpression.isEmpty())
+                    fail("已有字段的默认值只能移除。序列默认值变更请使用原生 SQL。");
+                statements<<prefix+" DROP DEFAULT";
+            }
+            if (old.nullable!=now->nullable) statements<<prefix+(now->nullable ? " DROP NOT NULL" : " SET NOT NULL");
+            if (old.comment!=now->comment)
+                statements<<"COMMENT ON COLUMN "+table+"."+column+" IS "+snowflakeLiteral(now->comment);
         } else if(usesJdbcCatalog(k)) {
             if ((usesPostgresTableDesignJdbc(k) || k==K::Db2) &&
                 (old.generatedExpression!=now->generatedExpression || old.collation!=now->collation))
@@ -541,7 +969,23 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     }
     for(auto c:after.columns)if(c.originalName.isEmpty()) {
 
-        statements<<"ALTER TABLE "+table+(usesOracleSql(k)?" ADD (":" ADD ")+columnSql(c,k,false)+(usesOracleSql(k)?")":"");
+        if (usesTranswarpWarehouse(k)) {
+            statements<<"ALTER TABLE "+table+" ADD COLUMNS ("+columnSql(c,k,false)+")";
+        } else if (k==K::Hive) {
+            statements<<"ALTER TABLE "+table+" ADD COLUMNS ("+quoteIdentifier(c.name,k)+" "+c.type+
+                (c.comment.isEmpty() ? QString{} : " COMMENT "+hiveSqlLiteral(c.comment))+") RESTRICT";
+            const auto field=quoteIdentifier(c.name,k);
+            const auto prefix="ALTER TABLE "+table+" CHANGE COLUMN "+field+" "+field+" "+c.type;
+            if (!c.defaultExpression.isEmpty()) statements<<prefix+" DEFAULT "+c.defaultExpression+" ENABLE";
+            if (!c.nullable) statements<<prefix+" NOT NULL ENABLE";
+        } else if (k==K::DatabricksSql) {
+            auto added=c;
+            added.defaultExpression.clear();
+            statements<<"ALTER TABLE "+table+" ADD COLUMNS ("+columnSql(added,k,false)+")";
+            if (!c.defaultExpression.isEmpty())
+                statements<<"ALTER TABLE "+table+" ALTER COLUMN "+quoteIdentifier(c.name,k)+" SET DEFAULT "+c.defaultExpression;
+        }
+        else statements<<"ALTER TABLE "+table+(usesOracleSql(k)?" ADD (":" ADD ")+columnSql(c,k,false)+(usesOracleSql(k)?")":"");
     }
     if (cockroachImplicitKey) {
         const auto keyName=quoteIdentifier(before.primaryKeyName,k);
@@ -570,7 +1014,32 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             auto& targetStatements = tiDbReplacePrimary ? afterPrimaryChange : statements;
             targetStatements<<"ALTER TABLE "+table+" ADD "+(keyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(keyName,k)+" ")+
                 (k==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")" +
-                (k==K::TiDB?" NONCLUSTERED":"");
+                (k==K::TiDB?" NONCLUSTERED":usesHiveFieldDdl(k)?" DISABLE NOVALIDATE":"");
+        }
+    }
+    if (usesHiveFieldDdl(k) && design::existingColumnOrder(before,after)!=design::columnOrder(after)) {
+        auto current=design::existingColumnOrder(before,after);
+        const auto desired=design::columnOrder(after);
+        if (!before.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty())
+            fail("Hive 分区表调整字段顺序需通过原生迁移 SQL。");
+        for (int i=0;i<desired.size();++i) {
+            const auto position=current.indexOf(desired[i]);
+            if (position==i) continue;
+            const auto field=quoteIdentifier(desired[i],k);
+            statements<<"ALTER TABLE "+table+" CHANGE COLUMN "+field+" "+field+" "+after.columns[i].type+
+                (i ? " AFTER "+quoteIdentifier(desired[i-1],k) : " FIRST")+(k==K::Hive?" RESTRICT":"");
+            current.move(position,i);
+        }
+    }
+    if (k==K::DatabricksSql) {
+        auto current=design::existingColumnOrder(before,after);
+        const auto desired=design::columnOrder(after);
+        for (int i=0;i<desired.size();++i) {
+            const auto position=current.indexOf(desired[i]);
+            if (position==i) continue;
+            statements<<"ALTER TABLE "+table+" ALTER COLUMN "+quoteIdentifier(desired[i],k)+
+                (i ? " AFTER "+quoteIdentifier(desired[i-1],k) : " FIRST");
+            current.move(position,i);
         }
     }
     if(mysql(k)){
@@ -611,11 +1080,14 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
 TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefinition& original,
                                     const TableDefinition& requested,const Cancellation& cancel) {
     auto before=original, after=requested;
+    if (p.driver==K::ManticoreSearch && !before.exists) after.node.object=after.node.name=manticoreCreatedName(after.node.object);
     TableDesignResult result;result.definition=before;bool transaction=false,commitAttempted=false;std::unique_ptr<Database> db;
     const bool driverTransaction = p.driver==K::Firebird || p.driver==K::Db2 ||
-                                   usesPostgresTableDesignJdbc(p.driver);
+                                   usesPostgresTableDesignJdbc(p.driver) || hasGaussDatabaseNode(p.driver);
     auto transact = [&](TransactionAction action, const Cancellation& token) {
-        if (driverTransaction) {
+        if (hasGaussDatabaseNode(p.driver)) {
+            gaussTransaction(*db,action,token);
+        } else if (driverTransaction) {
             const auto response=db->transaction(action,token);
             if (response.cancelled) fail("操作已停止");
             if (!response.error.isEmpty()) fail(response.error);
@@ -640,7 +1112,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                 node->database=catalog;
             }
         }
-        if ((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql) && isSystemCatalogNode(p.driver,after.node))
+        if ((p.driver == K::Dolt || p.driver==K::Doltgres || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
+             hasGaussDatabaseNode(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || usesHiveFieldDdl(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==K::Impala) && isSystemCatalogNode(p.driver,after.node))
             fail("系统表仅供查看。");
         if (p.driver == K::TimescaleDb) {
             if (isSystemCatalogNode(p.driver,after.node)) fail("系统分块和目录仅供查看。");
@@ -655,16 +1128,39 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
             auto connection = p;
+            if (p.driver==K::Impala) {
+                if (!after.node.database.isEmpty()) connection.database=after.node.database;
+                connection.advanced.initialSql.clear();
+            }
+            if (usesSparkObjectDialect(p.driver)) {
+                connection=scopeSparkCatalog(std::move(connection),after.node.database);
+                connection.advanced.initialSql.clear();
+            }
+            if (p.driver==K::Snowflake || p.driver==K::DatabricksSql || usesHiveFieldDdl(p.driver)) {
+                connection.database=usesHiveFieldDdl(p.driver) ? after.node.schema : after.node.database;
+                connection.advanced.initialSql.clear();
+            }
             if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
-            if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql)) {
-                if (!after.node.database.isEmpty()) connection.database = after.node.database;
+            if (p.driver == K::Dolt || p.driver==K::Doltgres || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
+                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver) ||
+                 hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))) {
+                connection.database=scopeDatabase(p,after.node).database;
                 connection.advanced.initialSql.clear();
             }
             db = connectDatabase(connection);
+            if (p.driver==K::BigQuery) db->setQuerySchema(after.node.schema,cancel);
+            if (p.driver==K::Inceptor && !before.exists && after.engine=="TORC")
+                checked(*db,"SET transaction.type=inceptor",cancel);
             if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
+            if (p.driver==K::Doltgres) prepareDoltgresWrite(*db,connection.database,cancel);
+            if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==K::HighGo || usesGaussWireCatalog(p.driver) ||
+                usesPostgresCoordinator(p.driver)) {
+                after.node.database=requirePostgresJdbcDatabase(*db,after.node.database,cancel,p.driver);
+                if (before.exists && before.node.database!=after.node.database)
+                    fail("当前 JDBC 表设计需要原始数据库身份，请重新读取。");
+            }
         }
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
             checked(*db,"SET SESSION foreign_key_checks=1",cancel);
@@ -729,9 +1225,9 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (p.driver==K::IvorySql)
                 checked(*db,"SET LOCAL ivorysql.identifier_case_switch = normal",cancel);
         }
-        if(before.exists && ((usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver)) ||
-                             p.driver==K::OpenGauss || usesPostgresTableDesignJdbc(p.driver))) {
-            const bool gauss = p.driver == K::OpenGauss || usesPostgresTableDesignJdbc(p.driver);
+        if(before.exists && ((usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver) && p.driver!=K::Doltgres) ||
+                             usesGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver))) {
+            const bool gauss = usesGaussCatalog(p.driver) || usesPostgresTableDesignJdbc(p.driver);
             if (!gauss) checked(*db,"SET LOCAL lock_timeout=5000",cancel);
             checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN ACCESS EXCLUSIVE MODE"+
                         (gauss ? " NOWAIT" : ""),cancel);
@@ -741,18 +1237,36 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (before.exists)
                 checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE",cancel);
         }
-        if(before.exists && (!before.detailsLoaded || !sameTableStructure(readTableDefinition(*db,p,before.node,cancel),before)))fail("表结构已被其他操作修改，请重新读取后再保存");
+        if (before.exists) {
+            if (!before.detailsLoaded) fail("请重新读取完整表结构后再保存。");
+            const auto current=readTableDefinition(*db,p,before.node,cancel);
+            if (((p.driver==K::ClickHouse || p.driver==K::Databend) && current.node.key!=before.node.key) ||
+                (p.driver==K::Phoenix && current.node.tableProperties.value("phoenixSequence")!=before.node.tableProperties.value("phoenixSequence")) ||
+                !sameTableStructure(current,before))
+                fail("表结构已被其他操作修改，请重新读取后再保存。");
+        }
         QString mysqlMode;
         if(mysql(p.driver)){auto mode=checked(*db,"SELECT @@SESSION.sql_mode",cancel);mysqlMode=mode.rows.isEmpty()?QString{}:mode.rows[0][0].toString();}
         for(auto sql:statements) {if(cancel->load())fail("保存已停止");
             if(mysql(p.driver)){auto mode=mysqlMode;bool originalTrigger=false;for(const auto& object:after.objects)if(object.kind==TableObjectKind::Trigger && object.sql==sql && !object.sqlMode.isEmpty()){mode=object.sqlMode;originalTrigger=true;break;}if(!originalTrigger && !mode.split(',').contains("NO_BACKSLASH_ESCAPES"))mode+=(mode.isEmpty()?QString{}:",")+"NO_BACKSLASH_ESCAPES";checked(*db,"SET SESSION sql_mode="+literal(mode,p.driver),cancel);}
+            const auto asyncColumn=isOlapColumnChange(p,after.node,sql);
+            QString priorJob,priorDefinition;
+            if (asyncColumn) {
+                priorJob=latestOlapColumnJob(*db,p,after.node,cancel);
+                priorDefinition=checked(*db,"SHOW CREATE TABLE "+olapName(p,after.node),cancel).rows.value(0).value(1).toString();
+                if (priorDefinition.isEmpty()) fail("未能确认当前表定义。");
+            }
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
+            if (asyncColumn) waitForOlapColumnChange(*db,p,after.node,priorJob,priorDefinition,cancel);
         }
-        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql) && after.tablespace!=before.tablespace && !after.tablespace.isEmpty()) {
-            const auto placement=checked(*db,"SELECT s.spcname FROM pg_catalog.pg_class c "
-                "JOIN pg_catalog.pg_database d ON d.datname=current_database() "
-                "JOIN pg_catalog.pg_tablespace s ON s.oid=COALESCE(NULLIF(c.reltablespace,0),d.dattablespace) "
+        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver) ||
+                 hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) &&
+            after.tablespace!=before.tablespace && !after.tablespace.isEmpty()) {
+            const PostgresCatalogNames names(p.driver);
+            const auto placement=checked(*db,"SELECT s.spcname FROM "+names.object("class")+" c "
+                "JOIN "+names.object("database")+" d ON d.datname=current_database() "
+                "JOIN "+names.object("tablespace")+" s ON s.oid=COALESCE(NULLIF(c.reltablespace,0),d.dattablespace) "
                 "WHERE c.oid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(after.node) : tableQualifiedName(p,after.node),p.driver)+"::regclass",cancel);
             if (placement.rows.value(0).value(0).toString()!=after.tablespace)
                 fail("服务器未采用指定表空间。已取消本次保存，请确认部署支持自定义表空间。");

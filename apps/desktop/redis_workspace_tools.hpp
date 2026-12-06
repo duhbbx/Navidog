@@ -14,7 +14,7 @@ class QLabel;
 class QPlainTextEdit;
 class ResultModel;
 class RedisConsoleInput;
-namespace navidog::ui { class Button; class NumberInput; class TextInput; }
+namespace navidog::ui { class Button; class NumberInput; class Select; class TextInput; }
 
 class RedisWorkspaceTools final : public QTabWidget {
 public:
@@ -58,6 +58,14 @@ private:
     QVector<QByteArray> keys_;
     RedisConsoleInput *input_;
     QPlainTextEdit *console_;
+    QTabWidget *outputTabs_;
+    navidog::ui::Select *consoleResults_;
+    ResultModel *consoleResultModel_;
+    QLabel *consoleResultStatus_;
+    navidog::ui::NumberInput *consoleLimit_;
+    navidog::ui::Button *consoleReplay_;
+    QVector<navidog::QueryResult> resultPages_;
+    QString replayCommand_;
     QLabel *pubStatus_, *slowStatus_;
     navidog::ui::Button *consoleRun_, *consoleStop_, *pubConnect_, *subscribe_, *subscribePattern_, *publish_, *slowRun_;
     navidog::ui::TextInput *channel_, *pattern_, *publishChannel_, *message_;

@@ -17,13 +17,13 @@ struct TableObject {
     TableObjectKind kind=TableObjectKind::Index;
     QString originalName,name,expression,method,predicate,comment;
     QStringList columns,referenceColumns;
-    QString referenceSchema,referenceTable,onDelete="NO ACTION",onUpdate="NO ACTION";
+    QString referenceDatabase,referenceSchema,referenceTable,onDelete="NO ACTION",onUpdate="NO ACTION";
     QString sql,sqlMode,protectedReason;
     bool unique=false,constraint=false,deferrable=false,initiallyDeferred=false,enabled=true;
     QString tablespace;
     bool tablespaceMovable=true;
     bool operator==(const TableObject& o)const {
-        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable);
+        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceDatabase,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceDatabase,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable);
     }
     bool operator!=(const TableObject& o)const{return !(*this==o);}
 };
@@ -34,11 +34,13 @@ struct TableDefinition {
     QString comment,primaryKeyName,engine,charset,collation,rowFormat,tablespace,rawSql,sqlMode;
     QString tdSqlLayout, tdSqlShardKey;
     QString goldenDbPlacement, timescaleTimeColumn, timescaleChunkInterval;
+    QString cloudberryDistribution;
     QStringList goldenDbShardKeys, goldenDbGroups;
     bool exists=false,withoutRowid=false,strict=false,detailsLoaded=false;
 };
 struct EditableQuerySnapshot {
     TableDefinition table;
+    QVector<QString> versions;
 };
 bool sameTableStructure(const TableDefinition&,const TableDefinition&);
 void readTableDetails(Database&,const ConnectionProfile&,TableDefinition&,const Cancellation&);
@@ -55,7 +57,7 @@ QStringList sqliteRebuildSql(const ConnectionProfile&,const TableDefinition&,con
 bool requiresSqliteRebuild(const TableDefinition&,const TableDefinition&);
 QString tableObjectKindKey(TableObjectKind);
 QString tableObjectKindName(TableObjectKind);
-QStringList parseIdentifierList(const QString&);
+QStringList parseIdentifierList(const QString&, DatabaseKind dialect=DatabaseKind::SQLServer);
 QString formatIdentifierList(const QStringList&,DatabaseKind);
 QJsonObject tableDefinitionJson(const TableDefinition&);
 TableDefinition tableDefinitionFromJson(const QJsonObject&);

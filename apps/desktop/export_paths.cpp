@@ -1,3 +1,5 @@
+#include "navidog/analytical_jdbc.hpp"
+#include "navidog/olap_workbench.hpp"
 #include "navidog/table_design.hpp"
 #include "export_paths.hpp"
 #include "task_center.hpp"
@@ -147,19 +149,24 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
                            const ExportContext &context, const QString &purpose,
                            DatabaseKind kind, QString tableName, const TableDefinition *tableDefinition) {
   QString filter = "CSV (*.csv)";
+  const QString filters=kind==DatabaseKind::Phoenix ? "CSV (*.csv);;JSON (*.json);;SQL UPSERT (*.sql)"
+      : isRedisFamily(kind) ? "CSV (*.csv);;JSON (*.json)"
+      : "CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)";
   const auto path = chooseExportFile(parent, "导出当前缓存结果", context, purpose,
-                                     "CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)", &filter);
+                                     filters, &filter);
   if (path.isEmpty())
     return {};
   const auto format = filter.startsWith("JSON") ? ResultExportFormat::Json
                     : filter.startsWith("SQL") ? ResultExportFormat::Sql
                                                 : ResultExportFormat::Csv;
-  QString schema;
+  QString schema=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || navidog::usesSparkObjectDialect(kind) || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Phoenix) ? context.schema : QString{};
+  const auto database=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || navidog::usesSparkObjectDialect(kind)) ? context.database : QString{};
+  if (kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind)) schema=context.database;
   bool identityInsert = false;
   QueryResult exported = result;
   if (format == ResultExportFormat::Sql) {
     if (tableDefinition) {
-      schema = tableDefinition->node.schema;
+      schema = kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind) ? tableDefinition->node.database : tableDefinition->node.schema;
       auto complete = projectTableInsert(result, *tableDefinition, kind);
       exported = std::move(complete.result);
       identityInsert = complete.identityInsert;
@@ -176,12 +183,12 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
     QString rejection;
     const auto output = QFileInfo(path).absoluteFilePath();
     const auto id = tasks->submit({purpose, output, {}, output},
-        [exported = std::move(exported), format, kind, tableName, output, schema, identityInsert](const TaskContext& task) {
-          return exportResultFile(output, exported, format, kind, tableName, task, schema, identityInsert);
+        [exported = std::move(exported), format, kind, tableName, output, schema, identityInsert,database](const TaskContext& task) {
+          return exportResultFile(output, exported, format, kind, tableName, task, schema, identityInsert,database);
         }, &rejection);
     if (id.isEmpty()) throw std::runtime_error(rejection.toStdString());
   } else {
-    exportResultFile(path, exported, format, kind, tableName, {cancellation(), {}}, schema, identityInsert);
+    exportResultFile(path, exported, format, kind, tableName, {cancellation(), {}}, schema, identityInsert,database);
   }
   return path;
 }
