@@ -387,7 +387,7 @@ QString resolveSchema(Database& db,const ConnectionProfile& profile,const Import
                       const Cancellation& cancel) {
     const auto kind = profile.driver;
     if (kind == K::SQLite) return "main";
-    if (isMySqlFamily(kind) || kind==K::Impala) return options.schema.isEmpty() ? profile.database : options.schema;
+    if (isMySqlFamily(kind) || kind==K::Impala || isCqlFamily(kind)) return options.schema.isEmpty() ? profile.database : options.schema;
     if (!options.schema.isEmpty()) return options.schema;
     const auto sql = usesOracleSql(kind) ? "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual"
                   : kind == K::SQLServer ? "SELECT SCHEMA_NAME()"
@@ -418,16 +418,20 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.schema = schema;
     project.title = schema + " · ER 图";
     if (isMySqlFamily(kind) || kind==K::Impala) project.database = schema;
-    if (kind==K::Kylin || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala) {
+    if (kind==K::Kylin || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || isCqlFamily(kind)) {
         if (kind==K::Kylin) project.database=kylinEndpoint(profile).project;
         if (usesTranswarpWarehouse(kind)) project.database=schema;
+        if (isCqlFamily(kind)) {
+            project.database=schema;
+            result.notices << "CQL 模型展示分区键、聚簇键和物化视图结构。";
+        }
         if (project.database.isEmpty() && kind!=K::Hive)
             project.database=read(db,kind==K::DatabricksSql || usesSparkObjectDialect(kind) ? "SELECT current_catalog()" : "SELECT CURRENT_DATABASE()",
                 cancel,2).value(0).value(0).toString();
         if (project.database.isEmpty() && kind!=K::Hive) design::fail("请选择数据库或 Catalog 与 Schema。");
         const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
         const auto folders=options.includeViews && (!usesSparkObjectDialect(kind) || project.database=="spark_catalog")
-            ? (usesSparkObjectDialect(kind) || kind==K::Impala || kind==K::Kylin ? QStringList{"tables","views"} : QStringList{"tables","views","materializedViews"}) : QStringList{"tables"};
+            ? (usesSparkObjectDialect(kind) || kind==K::Impala || kind==K::Kylin || isCqlFamily(kind) ? QStringList{"tables","views"} : QStringList{"tables","views","materializedViews"}) : QStringList{"tables"};
         for (const auto& folder:folders) {
             CatalogNode scope;
             scope.kind=folder;

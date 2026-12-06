@@ -23,19 +23,20 @@ constexpr auto cacheSchema = "result";
 
 enum class CachedType { RowId, Number, Text, LobText, Boolean, Opaque };
 
-CachedType cachedType(const QString& spelling, bool mysql, bool sqlServer, bool postgres) {
+CachedType cachedType(const QString& spelling, bool mysql, bool sqlServer, bool postgres, bool cql) {
     const auto type = spelling.trimmed().toUpper();
     auto base = type.section('(', 0, 0).trimmed();
     if (mysql && base.endsWith(" UNSIGNED")) base.chop(9);
     static const QSet<QString> numericTypes{"NUMBER", "NUMERIC", "DECIMAL", "DEC", "TINYINT",
         "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT",
         "BINARY_FLOAT", "BINARY_DOUBLE", "DECFLOAT"};
-    if (numericTypes.contains(base) || (mysql && base == "YEAR") ||
+    if (numericTypes.contains(base) || (cql && (base=="COUNTER" || base=="VARINT")) || (mysql && base == "YEAR") ||
         (sqlServer && (base == "MONEY" || base == "SMALLMONEY")))
         return CachedType::Number;
     if (type == "BOOLEAN" || (!mysql && !postgres && base == "BIT")) return CachedType::Boolean;
     if (type == "CLOB" || type == "NCLOB" || type == "TEXT" || type == "DBCLOB") return CachedType::LobText;
     if (type == "BLOB" || type == "IMAGE" || base == "BINARY" || base == "VARBINARY" ||
+        (cql && QStringList{"LIST","SET","MAP","TUPLE","UDT","CUSTOM","DURATION","VECTOR"}.contains(base.section('<',0,0))) ||
         type.startsWith("RAW") || type == "LONG RAW" || type == "BFILE" ||
         type.startsWith("ORACLE TYPE") || type == "VECTOR" || type == "REF CURSOR" ||
         (sqlServer && QSet<QString>{"GEOMETRY","GEOGRAPHY","HIERARCHYID","ROWVERSION","TIMESTAMP","SQL_VARIANT"}.contains(base)) ||
@@ -115,7 +116,7 @@ public:
 };
 
 QString localPredicate(const QString& expression, const QHash<QString,QString>& names,
-                       bool mysql, bool sqlServer, bool spark) {
+                       bool mysql, bool sqlServer, bool spark, bool emptyStringIsNull) {
     static const QSet<QString> operators{"AND", "OR", "NOT", "IS", "NULL", "IN", "BETWEEN", "LIKE", "ESCAPE", "TRUE", "FALSE",
         "CASE", "WHEN", "THEN", "ELSE", "END", "CAST", "AS", "DISTINCT", "FROM"};
     auto bytes = expression.toUtf8();
@@ -136,7 +137,7 @@ QString localPredicate(const QString& expression, const QHash<QString,QString>& 
                 text.replace("'","''");
                 bytes.replace(token->begin,token->end-token->begin,"'"+text+"'");
             }
-        } else if (!mysql && !sqlServer && token->kind == sql::TokenKind::String && part == "''") {
+        } else if (emptyStringIsNull && token->kind == sql::TokenKind::String && part == "''") {
             bytes.replace(token->begin, token->end - token->begin, "NULL");
         } else if (mysql && part.startsWith('"')) {
             fail("离线 WHERE 中请用反引号引用列名，用单引号引用字符串");
@@ -247,7 +248,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -259,6 +260,8 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     const bool sqlServer = driver == DatabaseKind::SQLServer;
     const bool spark=driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
     const bool postgres = usesPostgresResultValues(driver);
+    const bool cql = isCqlFamily(driver);
+    const bool emptyStringIsNull = !mysql && !sqlServer && !postgres && !cql;
     const auto expression = dataWhereExpression(driver, where);
     const auto dialectType = [](Compiler::Dialect dialect, const char* type) {
         const auto parsed = Compiler::catalogTypeFromText(dialect, type);
@@ -280,7 +283,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     QSet<QString> aliases;
     QHash<QString,QString> identifiers;
     for (int i = 0; i < result.columns.size(); ++i) {
-        const auto type = cachedType(result.columnTypes.value(i), mysql, sqlServer, postgres);
+        const auto type = cachedType(result.columnTypes.value(i), mysql, sqlServer, postgres, cql);
         auto name = result.columns.at(i);
         if (aliases.contains(name) || name.isEmpty()) {
             name = "COLUMN_" + QString::number(i + 1);
@@ -289,7 +292,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
         aliases.insert(name);
         const auto folded = name.toUpper();
         if ((mysql || sqlServer || spark) && identifiers.contains(folded)) identifiers[folded].clear();
-        else if (mysql || sqlServer || spark || name == folded) identifiers.insert(folded, name);
+        else if (mysql || sqlServer || spark || (cql ? name == name.toLower() : name == folded)) identifiers.insert(folded, name);
         types << type;
         const auto valueType = type == CachedType::Number ? Compiler::ValueType::Decimal :
             type == CachedType::Boolean ? Compiler::ValueType::Boolean : Compiler::ValueType::String;
@@ -300,7 +303,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     catalog.tables.push_back(std::move(table));
     const auto quote = [](const QString& name) { return quoteIdentifier(name, DatabaseKind::PostgreSQL); };
     const auto statement = "SELECT " + quote(rowId) + " FROM " + quote(relation) + " WHERE (" +
-        (postgres ? expression : localPredicate(expression, identifiers, mysql, sqlServer, spark)) + ')';
+        (postgres ? expression : localPredicate(expression, identifiers, mysql, sqlServer, spark,emptyStringIsNull)) + ')';
     const auto query = Compiler::compile(localDialect, statement.toStdString(), {}, &catalog,
         {cacheDatabase, cacheSchema, localDialect});
     if (!query->ok())
@@ -310,7 +313,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     limits.maxTimeMs = 1500;
     limits.shouldStop = [&] { return cancel->load(); };
     limits.binaryTextComparison = true;
-    CachedRelation provider(result, types, !mysql && !sqlServer && !postgres);
+    CachedRelation provider(result, types, emptyStringIsNull);
     const auto filtered = Local::interpretWithRelations(query->model, provider, limits);
     if (!filtered.ok()) fail(QString::fromStdString(filtered.diagnostics.front().message));
     QVector<int> rows;

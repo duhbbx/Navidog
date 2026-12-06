@@ -1,5 +1,6 @@
 #include "navidog/view_design.hpp"
 #include "navidog/data_edit.hpp"
+#include "navidog/cql_values.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/namespace_design.hpp"
@@ -523,15 +524,48 @@ DataCommitResult modifyCqlDataRows(const ConnectionProfile& profile, const Table
     return result;
 }
 
+QVector<DataFilterTerm> cqlWhereTerms(const TableDefinition& schema, QString expression) {
+    expression = dataWhereExpression(K::Cassandra,expression);
+    static const QRegularExpression condition(
+        R"cql(\s*("(?:""|[^"])*"|[a-zA-Z_][a-zA-Z0-9_]*)\s*(>=|<=|=|>|<)\s*('(?:''|[^'])*'|[a-zA-Z0-9_.:+-]+)\s*)cql");
+    static const QRegularExpression conjunction(R"(\bAND\s+)",QRegularExpression::CaseInsensitiveOption);
+    static const QHash<QString,DataFilter> operators{{"=",DataFilter::Equal},{">",DataFilter::Greater},
+        {">=",DataFilter::AtLeast},{"<",DataFilter::Less},{"<=",DataFilter::AtMost}};
+    QVector<DataFilterTerm> terms;
+    qsizetype position=0;
+    while (position < expression.size()) {
+        const auto match=condition.match(expression,position,QRegularExpression::NormalMatch,
+            QRegularExpression::AnchorAtOffsetMatchOption);
+        if (!match.hasMatch() || terms.size()>=maxDataFilterTerms)
+            fail("请输入用 AND 连接的 CQL 主键条件，例如 partition_id = 42 AND event_id >= 10。");
+        auto column=match.captured(1);
+        column=column.startsWith('"') ? column.mid(1,column.size()-2).replace("\"\"","\"") : column.toLower();
+        auto value=match.captured(3);
+        if (value.startsWith('\'')) value=value.mid(1,value.size()-2).replace("''","'");
+        else if (value.compare("NULL",Qt::CaseInsensitive)==0)
+            fail("CQL 主键条件必须填写非空值。");
+        dataColumn(schema,column);
+        terms << DataFilterTerm{column,operators.value(match.captured(2)),value};
+        position=match.capturedEnd();
+        if (position>=expression.size()) break;
+        const auto separator=conjunction.match(expression,position,QRegularExpression::NormalMatch,
+            QRegularExpression::AnchorAtOffsetMatchOption);
+        if (!separator.hasMatch() || separator.capturedEnd()>=expression.size())
+            fail("CQL 主键条件使用 AND 连接。");
+        position=separator.capturedEnd();
+    }
+    return terms;
+}
+
 CqlDataQuery cqlDataQuery(const ConnectionProfile& profile, const TableDefinition& schema, const DataPageRequest& request) {
-    if (!request.filterExpression.isEmpty() || (!request.filters.isEmpty() && request.matchAny))
+    if (!request.filters.isEmpty() && request.matchAny)
         fail("CQL 数据页使用 AND 组合主键条件。");
     if (request.filters.size() > maxDataFilterTerms || request.order.size() > maxDataSortTerms)
         fail("筛选或排序字段数量超出上限。");
     const auto partition = schema.node.tableProperties.value("cqlPartitionFields").toStringList();
     const auto clustering = schema.node.tableProperties.value("cqlClusteringFields").toStringList();
     const auto clusteringOrder = schema.node.tableProperties.value("cqlClusteringOrder").toMap();
-    auto filters = request.filters;
+    auto filters = request.filterExpression.isEmpty() ? request.filters : cqlWhereTerms(schema,request.filterExpression);
     if (filters.isEmpty() && request.filter != DataFilter::None) {
         if (request.filterColumn < 0 || request.filterColumn >= schema.columns.size()) fail("筛选字段无效");
         filters << DataFilterTerm{schema.columns.at(request.filterColumn).name, request.filter, request.filterValue};
@@ -910,6 +944,79 @@ TableDefinition readCqlDataSchema(Database& database, const ConnectionProfile& p
     if (!isCqlFamily(profile.driver)) fail("此连接没有 CQL 表目录。");
     const auto identity = cqlDataIdentity(database, node, cancel);
     return readCqlDataTable(database, profile, node, identity, cancel);
+}
+DataCommitResult appendCqlRows(Database& database, const ConnectionProfile& profile, const TableDefinition& schema,
+                               const QVector<DataRowChange>& rows, const Cancellation& cancel) {
+    DataCommitResult result;
+    bool submitted=false;
+    try {
+        if (!isCqlFamily(profile.driver) || !canInsertCqlRow(profile,schema))
+            fail("请选择具有完整主键的 CQL 普通表。");
+        const auto relation=cqlDataRelationName(schema.node,profile.driver);
+        const auto partitionFields=schema.node.tableProperties.value("cqlPartitionFields").toStringList();
+        struct Insert {
+            QString statement;
+            QStringList partition;
+        };
+        QVector<Insert> inserts;
+        inserts.reserve(rows.size());
+        QSet<QStringList> keys;
+        for (const auto& row:rows) {
+            if (cancel->load()) fail("操作已停止。");
+            if (row.values.size()!=schema.columns.size()) fail("CQL 导入行字段数量不一致。");
+            QStringList columns, values, partition, primaryKey;
+            for (int index=0; index<schema.columns.size(); ++index) {
+                const auto& column=schema.columns[index];
+                const bool present=row.touched.contains(index) && !isNull(row.values[index]);
+                if (column.primaryKey && !present) fail("CQL 导入需要完整主键，缺少 "+column.name+"。");
+                if (!present) continue;
+                if (!column.protectedReason.isEmpty() || !cqlDataScalar(column.type))
+                    fail("字段 "+column.name+" 需要使用原生 CQL 导入。");
+                const auto value=cqlValueSql(cqlDataValue(row.values[index],column),column.type);
+                columns << quoteIdentifier(column.name,profile.driver);
+                values << value;
+                if (column.primaryKey) primaryKey << value;
+                if (partitionFields.contains(column.name)) partition << value;
+            }
+            if (partition.size()!=partitionFields.size() || partition.isEmpty() || keys.contains(primaryKey))
+                fail("CQL 导入文件包含不完整分区键或重复主键。");
+            keys.insert(primaryKey);
+            const auto statement="INSERT INTO "+relation+" ("+columns.join(", ")+
+                ") VALUES ("+values.join(", ")+") IF NOT EXISTS";
+            if (statement.toUtf8().size()>1024*1024) fail("单条 CQL 导入记录超过 1 MiB。");
+            inserts << Insert{statement,partition};
+        }
+        if (inserts.isEmpty()) fail("CSV 中没有可导入的记录。");
+        const auto current=readCqlDataSchema(database,profile,schema.node,cancel);
+        if (current.columns!=schema.columns ||
+            current.node.tableProperties.value("cqlPartitionFields")!=schema.node.tableProperties.value("cqlPartitionFields"))
+            fail("CQL 表已变化，请重新读取。");
+        for (qsizetype first=0; first<inserts.size();) {
+            if (cancel->load()) fail("操作已停止。");
+            cqlDataIdentity(database,schema.node,cancel);
+            QStringList statements{inserts[first].statement};
+            auto frameBytes=inserts[first].statement.toUtf8().size();
+            auto end=first+1;
+            while (end<inserts.size() && end-first<maxCqlDeleteRows && inserts[end].partition==inserts[first].partition) {
+                const auto nextBytes=inserts[end].statement.toUtf8().size()+2;
+                if (frameBytes+nextBytes>64*1024) break;
+                statements << inserts[end].statement;
+                frameBytes+=nextBytes;
+                ++end;
+            }
+            const auto statement=statements.size()==1 ? statements.front() :
+                "BEGIN BATCH "+statements.join("; ")+"; APPLY BATCH";
+            executeCqlDataChange(database,statement,{},cancel,
+                "目标分区中已有相同主键，当前批次未写入。",submitted,int(statements.size()));
+            result.inserted+=int(end-first);
+            first=end;
+        }
+    } catch (const std::exception& error) {
+        result.cancelled=cancel->load();
+        result.error=QString::fromUtf8(error.what());
+        result.commitUnknown=submitted;
+    }
+    return result;
 }
 bool cqlDataFilterColumn(const TableDefinition& schema, const QString& name) {
     const auto field = std::find_if(schema.columns.cbegin(), schema.columns.cend(), [&](const auto& column) {

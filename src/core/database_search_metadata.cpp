@@ -6,10 +6,12 @@
 #include "navidog/hive_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/sequence_design.hpp"
+#include "navidog/cql_indexes.hpp"
 #include "navidog/vendor_routines.hpp"
 #include "database_search_internal.hpp"
 #include "table_design_internal.hpp"
 #include <QHash>
+#include <QJsonDocument>
 #include <QSet>
 #include <algorithm>
 
@@ -23,6 +25,75 @@ QString lit(const QString& value, K kind) {
 }
 MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema,
                          const Cancellation& cancel, bool includeSystemObjects) {
+    if (isCqlFamily(p.driver)) {
+        MetadataSnapshot out;
+        out.driver=p.driver;
+        out.database=p.database;
+        out.schema=schema;
+        out.profileId=p.id;
+        out.identity=metadataIdentity(p);
+        out.key=metadataKey(p,p.database,schema);
+        out.serverVersion=db.serverVersion();
+        out.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+        out.tablesComplete=out.columnsComplete=out.routinesComplete=true;
+        out.commentsComplete=out.commentsRead=out.definitionsRead=out.definitionsComplete=true;
+        MetadataObject keyspace;
+        keyspace.kind="schema";
+        keyspace.name=keyspace.schema=schema;
+        keyspace.key="schema:"+schema;
+        keyspace.database=p.database;
+        out.objects << keyspace;
+        for (const auto& collection:QStringList{"tables","views"}) {
+            CatalogNode folder;
+            folder.kind=collection;
+            folder.schema=schema;
+            const auto relations=loadCatalog(db,p,folder,cancel);
+            if (cancel->load() || relations.cancelled) throw std::runtime_error("对象搜索已停止");
+            if (!relations.error.isEmpty()) throw std::runtime_error(relations.error.toStdString());
+            out.tablesComplete &= !relations.truncated;
+            for (const auto& relation:relations.nodes) {
+                MetadataObject object;
+                object.kind=relation.kind;
+                object.database=p.database;
+                object.schema=schema;
+                object.key=relation.kind+":"+schema+":"+relation.name;
+                object.name=relation.name;
+                object.type=relation.key;
+                object.comments=relation.comment;
+                auto columns=relation;
+                columns.kind="columns";
+                const auto fields=loadCatalog(db,p,columns,cancel);
+                if (fields.cancelled) throw std::runtime_error("对象搜索已停止");
+                out.columnsComplete &= fields.error.isEmpty() && !fields.truncated;
+                for (const auto& field:fields.nodes) {
+                    MetadataColumn item;
+                    item.name=field.name;
+                    item.type=field.tableProperties.value("cqlColumnType").toString();
+                    item.ordinal=int(object.columns.size());
+                    object.columns << item;
+                }
+                out.objects << std::move(object);
+                if (relation.kind!="table") continue;
+                const auto indexes=loadCqlIndexes(db,relation,cancel);
+                if (indexes.cancelled) throw std::runtime_error("对象搜索已停止");
+                if (indexes.truncated || !indexes.error.isEmpty()) out.objectWarning="CQL 索引目录未完整返回。";
+                for (const auto& index:indexes.nodes) {
+                    MetadataObject item;
+                    item.kind="index";
+                    item.schema=schema;
+                    item.database=p.database;
+                    item.name=index.name;
+                    item.type=index.detail;
+                    item.packageName=relation.object;
+                    item.key="index:"+schema+":"+index.name;
+                    item.definition=QString::fromUtf8(QJsonDocument::fromVariant(index.tableProperties.value("options")).toJson(QJsonDocument::Compact));
+                    out.objects << item;
+                }
+                if (out.objects.size()>20000) throw std::runtime_error("CQL 搜索目录过大，请缩小键空间。");
+            }
+        }
+        return out;
+    }
     if (p.driver==K::Kylin) return collectKylinMetadata(db,p,schema,cancel);
     if (p.driver==K::Hive) return collectHiveMetadata(db,p,schema,cancel,true);
     if (p.driver==K::Impala) return collectImpalaMetadata(db,p,cancel,true);

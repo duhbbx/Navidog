@@ -19,6 +19,7 @@
 #include "navidog/tdsql_table.hpp"
 #include "navidog/goldendb.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/data_edit.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QVersionNumber>
@@ -187,6 +188,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (isCqlFamily(p.driver)) return readCqlDataSchema(db,p,node,cancel);
     if (p.driver==K::Kylin) return readKylinTable(db,p,node,cancel);
     if (usesTranswarpWarehouse(p.driver)) return readTranswarpTable(db,p,node,cancel,details);
     if (p.driver==K::Snowflake) return readSnowflakeTable(db,p,node,cancel,details);

@@ -15,6 +15,7 @@
 
 #include <QRegularExpression>
 #include <QMap>
+#include <QJsonDocument>
 #include <QSet>
 #include <algorithm>
 
@@ -104,6 +105,7 @@ QString qualified(const CatalogNode& node, K driver) {
 bool searchable(const QString& declaredType, K driver) {
     const auto type = declaredType.toUpper();
     if (driver==K::Snowflake) return !QStringList{"BINARY","VARBINARY","VECTOR"}.contains(type.section('(',0,0));
+    if (isCqlFamily(driver) && QStringList{"ASCII","COUNTER","VARINT","TIMEUUID","DURATION"}.contains(type)) return true;
     if (driver == K::SQLite) return !type.contains("BLOB");
     if (driver == K::ClickHouse) return !type.contains("AGGREGATEFUNCTION");
     if (driver == K::DuckDb) return !type.contains("BLOB") && !type.contains("BITSTRING");
@@ -150,6 +152,7 @@ QString optionName(const QString& value) {
 }
 
 bool isSystemSchema(K driver, const QString& schema) {
+    if (isCqlFamily(driver)) return schema=="system" || schema.startsWith("system_");
     if (driver==K::UxDb) {
         const auto name=schema.toLower();
         if (name=="information_schema" || name=="sys" || name=="ux_catalog" || name=="uxaudit" ||
@@ -509,12 +512,13 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
     const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
     const bool hiveSchema=profile.driver==K::Hive || usesTranswarpWarehouse(profile.driver);
+    const bool cql=isCqlFamily(profile.driver);
     const bool spark=canUseSparkObjectDialect(profile);
     if (profile.driver==K::Kyuubi && !spark) {
         warn("对象搜索适用于 Kyuubi 的 Spark SQL 引擎。");
         return out;
     }
-    const bool scopedCatalog=ownerCatalog || hiveSchema || spark;
+    const bool scopedCatalog=ownerCatalog || hiveSchema || spark || cql;
     const bool sqlite = isFileDatabase(profile.driver);
     const bool service = usesSchemaAtConnection(profile.driver) && !spark;
     const auto schemaFilter = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
@@ -568,7 +572,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 require(namespaces.error.isEmpty(), namespaces.error);
                 if (namespaces.truncated) warn("连接目录已达到读取上限");
                 for (const auto& node : namespaces.nodes) {
-                    if (hiveSchema && node.kind=="schema") {
+                    if ((hiveSchema || cql) && node.kind=="schema") {
                         addScope(usesTranswarpWarehouse(profile.driver) ? node.schema : profile.database,node.schema);
                         continue;
                     }
@@ -586,7 +590,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             }
         } catch (const std::exception& e) { warn("无法读取连接目录：" + QString::fromUtf8(e.what())); }
     }
-    if (candidates.isEmpty() && canRefresh && !cancel->load()) addScope(profile.database, ownerCatalog ? profile.user.toUpper() : QString{});
+    if (candidates.isEmpty() && canRefresh && !cancel->load() && !cql) addScope(profile.database, ownerCatalog ? profile.user.toUpper() : QString{});
     discovery.reset();
     auto scopes = candidates.keys();
     const Scope preferred{profile.database, ownerCatalog ? profile.user.toUpper() : QString{}};
@@ -714,6 +718,12 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 if (node.key=="java") node.tableProperties["impalaBinary"]="JAVA";
             }
             if (!relation && !routine) node.detail = object.type;
+            if (cql && relation) node.key=object.type;
+            if (cql && object.kind=="index") {
+                node.key=object.name;
+                node.object=object.packageName;
+                node.tableProperties["options"]=QJsonDocument::fromJson(object.definition.toUtf8()).toVariant();
+            }
             if (fieldsSearch && relation) {
                 for (const auto& field : object.columns) {
                     if (cancel->load()) break;
@@ -780,7 +790,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 try {
                     if (!dataDb) dataDb = connectDatabase(target);
                     QStringList predicates, fields;
-                    const bool matchLocally = request.mode == DatabaseSearchMode::WholeWord ||
+                    const bool matchLocally = cql || request.mode == DatabaseSearchMode::WholeWord ||
                                               request.mode == DatabaseSearchMode::Regex;
                     for (const auto& column : object.columns) {
                         if (!searchable(column.type, target.driver)) continue;

@@ -1,4 +1,7 @@
 #include "navidog/result_export.hpp"
+#include "navidog/cql_indexes.hpp"
+#include "navidog/cql_schema_export.hpp"
+#include "navidog/cql_values.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "../src/core/jdbc_catalog.hpp"
@@ -63,6 +66,35 @@ QueryResult mockRows(const QVector<QVector<QVariant>>& rows) {
     result.rows = rows;
     return result;
 }
+
+class CqlImportCatalog final : public Database {
+public:
+    const QString identity = "bcf11754-ed86-4dce-a7c9-c85e1eb60ca8";
+    QStringList mutations;
+    bool uncertain = false;
+
+    QueryResult execute(const QString& sql, QueryLimits bounds, const Cancellation& cancel) override {
+        return executeBound(sql, {}, bounds, cancel);
+    }
+    QueryResult executeBound(const QString& sql, const QVector<QVariant>&, QueryLimits, const Cancellation&) override {
+        if (sql.startsWith("SELECT id FROM system_schema.tables")) return mockRows({{identity}});
+        if (sql.startsWith("SELECT column_name,type,kind,position,clustering_order"))
+            return mockRows({{"tenant", "text", "partition_key", 0, "none"},
+                             {"id", "int", "clustering", 0, "asc"}, {"note", "text", "regular", -1, "none"}});
+        if (sql.startsWith("BEGIN BATCH") || sql.startsWith("INSERT INTO")) {
+            mutations << sql;
+            auto result = mockRows({{mutations.size() == 1}});
+            result.columns << "[applied]";
+            if (uncertain && mutations.size() == 2) result.error = "connection lost";
+            return result;
+        }
+        auto result = QueryResult{};
+        result.error = "Unexpected CQL: " + sql;
+        return result;
+    }
+    QStringList tables() override { return {"sample"}; }
+    QString serverVersion() override { return "5.0.0"; }
+};
 
 class MySqlCatalog final : public Database {
 public:
@@ -646,6 +678,76 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void cqlDialectExportAndDdl() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Cassandra;
+        CatalogNode node;
+        node.schema = "app";
+        node.object = "orders";
+        node.kind = "table";
+        QCOMPARE(cqlCopyDefinition(profile, node, "CREATE TABLE IF NOT EXISTS app.orders (id int PRIMARY KEY);", "copies"),
+                 QString("CREATE TABLE \"app\".\"copies\" (id int PRIMARY KEY);"));
+        QVERIFY_EXCEPTION_THROWN(cqlCopyDefinition(profile, node, "CREATE TABLE other.orders (id int PRIMARY KEY);", "copies"),
+                                 std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(cqlCopyDefinition(profile, node, "CREATE TABLE app.orders (id int PRIMARY KEY); USE app;", "copies"),
+                                 std::runtime_error);
+        CqlIndexRequest index{"orders_note", "note"};
+        QVERIFY(cqlIndexSql(profile, node, index).endsWith("(\"note\");"));
+        index.storageAttached = true;
+        QVERIFY(cqlIndexSql(profile, node, index).endsWith("USING 'sai';"));
+        profile.driver = DatabaseKind::ScyllaDb;
+        QVERIFY_EXCEPTION_THROWN(cqlIndexSql(profile, node, index), std::runtime_error);
+        QCOMPARE(cqlValueSql(QString("O'Neil"), "text"), QString("'O''Neil'"));
+        QCOMPARE(cqlValueSql(QString("10000000000000000001.123"), "decimal"), QString("10000000000000000001.123"));
+        QCOMPARE(cqlValueSql(QString("{'safe': [1, 2]}"), "frozen<map<text,list<int>>>"), QString("{'safe': [1, 2]}"));
+        QVERIFY_EXCEPTION_THROWN(cqlValueSql(QString("['a']; USE app"), "list<text>"), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(cqlValueSql(1, "counter"), std::runtime_error);
+        QueryResult result;
+        result.columns = {"id", "ID", "name"};
+        result.columnTypes = {"int", "decimal", "text"};
+        result.rows = {{2, "10000000000000000001.123", QStringLiteral("")}};
+        const auto script = exportInsertRows(result, profile.driver, "app", "orders", cancellation());
+        QVERIFY(script.contains("\"id\", \"ID\", \"name\""));
+        QVERIFY(script.contains("10000000000000000001.123"));
+        QCOMPARE(filterCachedResult(result, profile.driver, "WHERE id=2", cancellation()), QVector<int>{0});
+    }
+
+    void cqlConditionalBatchImport() {
+        CqlImportCatalog fixture;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Cassandra;
+        CatalogNode table;
+        table.kind = "table";
+        table.schema = "app";
+        table.object = "sample";
+        table.key = fixture.identity;
+        const auto cancel = cancellation();
+        const auto schema = readCqlDataSchema(fixture, profile, table, cancel);
+        const auto row = [](const QString& tenant, int id) {
+            DataRowChange result;
+            result.state = DataRowState::Inserted;
+            result.values = {tenant, id, QString("O'Neil")};
+            result.touched = {0, 1, 2};
+            return result;
+        };
+        const auto reports = appendCqlRows(fixture, profile, schema, {row("a", 1), row("a", 2), row("b", 3)}, cancel);
+        QCOMPARE(reports.inserted, 2);
+        QVERIFY(reports.error.contains("已有相同主键"));
+        QVERIFY(!reports.commitUnknown);
+        QCOMPARE(fixture.mutations.size(), 2);
+        QVERIFY(fixture.mutations.front().startsWith("BEGIN BATCH"));
+        QCOMPARE(fixture.mutations.front().count("IF NOT EXISTS"), 2);
+        QVERIFY(fixture.mutations.front().contains("'O''Neil'"));
+        fixture.mutations.clear();
+        const auto duplicate = appendCqlRows(fixture, profile, schema, {row("a", 1), row("a", 1)}, cancel);
+        QVERIFY(duplicate.error.contains("重复主键"));
+        QVERIFY(fixture.mutations.isEmpty());
+        fixture.uncertain = true;
+        const auto uncertain = appendCqlRows(fixture, profile, schema, {row("a", 1), row("b", 2)}, cancel);
+        QCOMPARE(uncertain.inserted, 1);
+        QVERIFY(uncertain.commitUnknown);
+    }
+
     void cockroachLogicalDumpOrdersDataAndDependencies() {
         CockroachOperationsCatalog fixture;
         ConnectionProfile profile;

@@ -256,6 +256,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     grantee_=new navidog::ui::TextInput(fields_);grantee_->setObjectName("taskGrantee");granteeHost_=new navidog::ui::TextInput("%",fields_);granteeHost_->setObjectName("taskGranteeHost");revoke_=new navidog::ui::CheckBox("撤销所选权限",fields_);
     if (task.action==A::GrantPrivileges) {
         const bool impala=p.driver==navidog::DatabaseKind::Impala;
+        const bool cql=navidog::isCqlFamily(p.driver);
         const bool hive=p.driver==navidog::DatabaseKind::Hive || usesTranswarpWarehouse(p.driver);
         form->addRow(hive || impala ? "用户：" : "用户 / 角色：",grantee_);
         if (navidog::isMySqlFamily(p.driver)) form->addRow("账号主机：",granteeHost_);
@@ -263,8 +264,9 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         auto* choices=new QWidget;
         auto* line=new QHBoxLayout(choices);
         line->setContentsMargins(0,0,0,0);
-        auto* group=impala ? new QButtonGroup(choices) : nullptr;
+        auto* group=impala || cql ? new QButtonGroup(choices) : nullptr;
         const auto available=impala ? QStringList{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"} :
+            cql ? QStringList{"SELECT","MODIFY","ALTER","DROP","AUTHORIZE"} :
             QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
         for (const auto& privilege:available) {
             if ((p.driver==navidog::DatabaseKind::PolarDbX || hive) && privilege=="REFERENCES") continue;
@@ -329,6 +331,14 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     if ((task.action == A::CopyData || task.action == A::CopyStructure) && p.driver == navidog::DatabaseKind::SQLServer)
         note = "在同一 Schema 复制表定义、索引和约束。选择复制数据时保留标识值。触发器和权限可单独管理。";
     if(task.action==A::ImportCsv)note="UTF-8 CSV，首行为目标字段名，按名称匹配并追加导入；移除生成字段等不可写列。未加引号的 \\N 表示 NULL，二进制字段使用 base64: 编码。重复键或格式错误时回滚整批；MySQL 要求 InnoDB。";
+    if (navidog::isCqlFamily(p.driver)) {
+        if (task.action==A::ImportCsv)
+            note="UTF-8 CSV 首行使用字段名，需包含完整主键。支持标量和 base64: 二进制值。每个分区批次检查主键冲突，发生冲突时保留此前已确认的批次。";
+        if (task.action==A::CopyData || task.action==A::CopyStructure)
+            note="在同一键空间使用原始建表定义创建新表。数据按页读取，目标写入逐行确认。索引、物化视图和授权可单独管理。";
+        if (task.action==A::Truncate)
+            note="清除表的数据并保留结构。此操作立即提交。";
+    }
     if(task.action==A::ExportCsv)note="导出整张表，UTF-8 CSV；NULL 为未加引号的 \\N，二进制为 base64: 编码。超过单元格或页内存上限时停止，保留原输出文件。";
     if (task.action==A::ExportCsv && navidog::isCqlFamily(p.driver))
         note += " Cassandra 和 ScyllaDB 逐页读取整表，并发写入期间文件可能包含不同时间读取的数据。";

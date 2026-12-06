@@ -39,6 +39,13 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
     } else {
         name->setPlaceholderText(node.name);
     }
+    auto* indexType = !drop && profile->driver == navidog::DatabaseKind::Cassandra ? new ui::Select(form) : nullptr;
+    if (indexType) {
+        indexType->setObjectName("cqlIndexType");
+        indexType->addItem("二级索引", false);
+        indexType->addItem("存储附加索引（Cassandra 5.0+）", true);
+        fields->addRow("索引类型", indexType);
+    }
     auto* preview = appearance::sqlPreview(layout, profile->driver, "cqlIndexPreview");
     auto* message = appearance::message({});
     message->setObjectName("cqlIndexStatus");
@@ -55,6 +62,7 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
     const auto rebuild = [&] {
         request.name = name->text().trimmed();
         request.column = column ? column->currentData().toString() : QString{};
+        request.storageAttached = indexType && indexType->currentData().toBool();
         try {
             preview->setSourceSql(navidog::cqlIndexSql(*profile, node, request));
             apply->setEnabled(!dialog.saving && (!drop || name->text() == node.name));
@@ -65,6 +73,7 @@ void MainWindow::cqlIndexDialog(const QString& profileId, const navidog::Catalog
         }
     };
     connect(name, &QLineEdit::textChanged, &dialog, rebuild);
+    if (indexType) connect(indexType, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (column) {
         connect(column, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
         auto fieldsNode = node;

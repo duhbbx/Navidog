@@ -2,6 +2,7 @@
 #include "data_generation_internal.hpp"
 #include "generation_rules.hpp"
 #include "navidog/data_edit.hpp"
+#include <QUuid>
 #include <QDate>
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -636,6 +637,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                    const Cancellation& cancel, TableTaskResult& outcome, const GenerationProgress& progress,
                    const std::function<QString(const QVariant&, K)>& literal,const std::function<void()>& beginWrite) {
     const auto driver = profile.driver;
+    const bool cql=isCqlFamily(driver);
     const auto table = readTableDefinition(db, profile, task.node, cancel);
     const auto tableName = tableQualifiedName(profile, task.node);
     const auto format = task.generation.size;
@@ -646,7 +648,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         table.engine.compare("InnoDB", Qt::CaseInsensitive) != 0)
         fail("写入整批数据需要 InnoDB 事务表");
     const auto charset = dbCharset(db, driver, table, cancel);
-    const auto foreign = readForeignKeys(db, profile, table, cancel, literal);
+    const auto foreign = cql ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
     const auto keys = uniqueKeys(table, driver);
     QVector<Field> fields;
     QSet<QString> known;
@@ -690,7 +692,17 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                     start = std::max(last + 1, field.bounds.min);
                 }
             }
-            field.rule = prepareRule(column, field.type, driver, field.bounds, config, start);
+            if (cql && column.type=="uuid" && config.value("kind").toString("default")=="default") {
+                field.rule = {"cqlUuid",[](qint64,Random& random) {
+                    QByteArray bytes(16,Qt::Uninitialized);
+                    for (auto& byte:bytes) byte=char(random()&0xff);
+                    bytes[6]=char((quint8(bytes[6])&0x0f)|0x40);
+                    bytes[8]=char((quint8(bytes[8])&0x3f)|0x80);
+                    return QUuid::fromRfc4122(bytes).toString(QUuid::WithoutBraces);
+                },{}};
+            } else field.rule = prepareRule(column, field.type, driver, field.bounds, config, start);
+            if (cql && !column.protectedReason.isEmpty() && field.rule.generate)
+                fail("该 CQL 类型需要使用数据库原生 INSERT。");
         } catch (const std::exception& e) {
             fail(column.name + "：" + QString::fromUtf8(e.what()));
         }
@@ -805,6 +817,39 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     for (auto& pool : pools) {
         if (pool.unique && count > pool.rows.size()) fail("自动外键的可用唯一键数量不足：" + pool.name);
         std::shuffle(pool.rows.begin(), pool.rows.end(), random);
+    }
+    if (cql) {
+        try {
+            for (qint64 first=0; first<count; first+=64) {
+                QVector<DataRowChange> pending;
+                for (qint64 row=first; row<std::min(first+64,count); ++row) {
+                    if (cancel->load()) { outcome.cancelled=true; break; }
+                    DataRowChange change;
+                    change.state=DataRowState::Inserted;
+                    change.values=makeRow(fields,pools,driver,row,random,true,uniqueBytes);
+                    for (const auto index:insertIndices) change.touched.insert(index);
+                    pending << std::move(change);
+                }
+                if (outcome.cancelled) break;
+                const auto inserted=appendCqlRows(db,profile,table,pending,cancel);
+                outcome.rows+=inserted.inserted;
+                outcome.cancelled=inserted.cancelled;
+                outcome.commitUnknown=inserted.commitUnknown;
+                if (progress) progress(outcome.rows,count);
+                if (!inserted.error.isEmpty() || outcome.cancelled) {
+                    outcome.error=inserted.error;
+                    break;
+                }
+            }
+        } catch (const std::exception& error) {
+            outcome.cancelled = cancel->load();
+            if (!outcome.cancelled) outcome.error = QString::fromUtf8(error.what());
+        }
+        outcome.applied=!outcome.cancelled && outcome.error.isEmpty();
+        outcome.partial=!outcome.applied && (outcome.rows>0 || outcome.commitUnknown);
+        outcome.report=QString("已确认生成并写入 %1 行。").arg(outcome.rows);
+        if (outcome.partial) outcome.error=outcome.report+"\n"+outcome.error;
+        return;
     }
     const QString prefix = "INSERT INTO " + tableName;
     if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver)))

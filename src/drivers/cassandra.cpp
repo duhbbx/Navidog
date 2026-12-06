@@ -1,6 +1,7 @@
 #include "navidog/catalog.hpp"
 #include "navidog/database.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/cql_values.hpp"
 #include "collector.hpp"
 #include <cassandra.h>
 #include <QDateTime>
@@ -136,6 +137,7 @@ QString preciseDecimal(const cass_byte_t *bytes,size_t length,int scale,native::
 }
 
 QVariant value(const CassValue *,native::Collector &,int depth=0);
+QString typeName(CassValueType type);
 QString collection(const CassValue *item,CassValueType type,native::Collector &out,int depth) {
     if (depth >= 8) { out.result.cellTruncated = true; return QStringLiteral("…"); }
     const bool map = type == CASS_VALUE_TYPE_MAP;
@@ -144,24 +146,41 @@ QString collection(const CassValue *item,CassValueType type,native::Collector &o
         : type == CASS_VALUE_TYPE_TUPLE ? cass_iterator_from_tuple(item) : cass_iterator_from_collection(item);
     Iterator entries(raw,cass_iterator_free);
     const bool braces = map || udt || type == CASS_VALUE_TYPE_SET;
-    QString text = braces ? "{" : "[";
+    const bool tuple = type == CASS_VALUE_TYPE_TUPLE;
+    QString text = braces ? "{" : tuple ? "(" : "[";
+    const auto format = [&](const CassValue* entry) {
+        const bool previous=out.result.cellTruncated;
+        out.result.cellTruncated=false;
+        const auto decoded=value(entry,out,depth+1);
+        const bool truncated=out.result.cellTruncated;
+        out.result.cellTruncated=previous || truncated;
+        if (truncated) return QStringLiteral("…");
+        if (!decoded.isValid() || decoded.isNull()) return QStringLiteral("null");
+        try {
+            return cqlValueSql(decoded,typeName(cass_value_type(entry)));
+        } catch (const std::exception&) {
+            out.result.cellTruncated = true;
+            return QStringLiteral("…");
+        }
+    };
     while (entries && cass_iterator_next(entries.get())) {
         if (text.size() > 1) text += ", ";
-        if (map) text += value(cass_iterator_get_map_key(entries.get()),out,depth+1).toString() + ": ";
+        if (map) text += format(cass_iterator_get_map_key(entries.get())) + ": ";
         if (udt) {
             const char *name = nullptr;
             size_t length = 0;
             check(cass_iterator_get_user_type_field_name(entries.get(),&name,&length));
-            text += stringValue(name,length,out) + ": ";
+            text += quoteIdentifier(stringValue(name,length,out),DatabaseKind::Cassandra) + ": ";
         }
         const auto *entry = map ? cass_iterator_get_map_value(entries.get()) : udt ?
             cass_iterator_get_user_type_field_value(entries.get()) : cass_iterator_get_value(entries.get());
-        const auto v = value(entry,out,depth+1);
-        text += !v.isValid() ? QString("null") : v.userType() == QMetaType::QByteArray ?
-            "0x" + QString::fromLatin1(v.toByteArray().toHex()) : v.toString();
-        if (text.size() >= qMax(1,out.limits.maxCellBytes / 2)) break;
+        text += format(entry);
+        if (text.toUtf8().size()>=out.limits.maxCellBytes) {
+            out.result.cellTruncated = true;
+            return bounded(text,out);
+        }
     }
-    return bounded(text + (braces ? '}' : ']'),out);
+    return bounded(text + (braces ? '}' : tuple ? ')' : ']'),out);
 }
 QVariant value(const CassValue *item,native::Collector &out,int depth) {
     if (!item || cass_value_is_null(item)) return {};
@@ -226,7 +245,12 @@ QVariant value(const CassValue *item,native::Collector &out,int depth) {
     case CASS_VALUE_TYPE_DURATION: {
         cass_int32_t months = 0, days = 0;
         check(cass_value_get_duration(item,&months,&days,&large));
-        return QString("%1mo %2d %3ns").arg(months).arg(days).arg(large);
+        const auto magnitude=[](qint64 part) {
+            const auto text=QString::number(part);
+            return part<0 ? text.mid(1) : text;
+        };
+        return QString("%1%2mo%3d%4ns").arg(months<0 || days<0 || large<0 ? "-" : "",
+            magnitude(months),magnitude(days),magnitude(large));
     }
     default:
         check(cass_value_get_bytes(item,&bytes,&length));
@@ -346,6 +370,8 @@ void bind(CassStatement *stmt,const CassPrepared *prepared,size_t index,const QV
 }
 
 QString typeName(CassValueType type) {
+    if (type==CASS_VALUE_TYPE_UDT) return "udt";
+    if (type==CASS_VALUE_TYPE_CUSTOM) return "custom";
     switch (type) {
 #define NAVIDOG_CQL_TYPE(kind, code, name, vendor) case kind: return QStringLiteral(name);
         CASS_VALUE_TYPE_MAPPING(NAVIDOG_CQL_TYPE)

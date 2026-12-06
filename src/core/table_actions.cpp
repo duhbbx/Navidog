@@ -19,6 +19,7 @@
 #include "navidog/timescale_design.hpp"
 #include "navidog/pgwire_export.hpp"
 #include "navidog/cockroach_schema_export.hpp"
+#include "navidog/cql_schema_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/query_data_source.hpp"
@@ -36,6 +37,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <limits>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -427,6 +429,52 @@ bool csvRow(QFile& file,QVector<CsvField>& row,const Cancellation& cancel) {
     if(inQuotes)fail("CSV 引号未闭合");if(!started)return false;row<<field;return true;
 }
 QString decode(const QByteArray& bytes){auto text=QString::fromUtf8(bytes);if(text.toUtf8()!=bytes)fail("文件必须为有效 UTF-8 编码");return text;}
+
+QVector<DataRowChange> readCqlCsv(const TableTask& task, const TableDefinition& schema, const Cancellation& cancel) {
+    QFile file(task.path);
+    if (!file.open(QIODevice::ReadOnly)) fail(file.errorString());
+    if (file.size()>64*1024*1024) fail("单次 CQL CSV 导入最多 64 MiB，请分割文件后导入。");
+    if (file.peek(3)==QByteArray::fromHex("efbbbf")) file.read(3);
+    QVector<CsvField> fields;
+    if (!csvRow(file,fields,cancel)) fail("CSV 文件为空。");
+    QVector<int> positions;
+    for (const auto& field:fields) {
+        const auto name=decode(field.value);
+        const auto it=std::find_if(schema.columns.cbegin(),schema.columns.cend(),[&](const auto& column) {
+            return column.name==name;
+        });
+        if (it==schema.columns.cend()) fail("CSV 字段不存在："+name);
+        const auto index=int(it-schema.columns.cbegin());
+        if (positions.contains(index)) fail("CSV 字段重复："+name);
+        if (!it->protectedReason.isEmpty()) fail("CSV 含有需要通过原生 CQL 导入的字段："+name);
+        positions << index;
+    }
+    for (const auto key:primaryKeyColumns(schema))
+        if (!positions.contains(key)) fail("CSV 缺少主键字段 "+schema.columns[key].name+"。");
+    QVector<DataRowChange> rows;
+    while (csvRow(file,fields,cancel)) {
+        if (cancel->load()) fail("操作已停止。");
+        if (fields.size()!=positions.size()) fail(QString("CSV 第 %1 行字段数量不一致。").arg(rows.size()+2));
+        if (rows.size()>=task.maxRows) fail("CSV 超过本次最大导入行数。");
+        DataRowChange row;
+        row.state=DataRowState::Inserted;
+        row.values.resize(schema.columns.size());
+        for (int i=0; i<positions.size(); ++i) {
+            const auto column=positions[i];
+            const auto& field=fields[i];
+            row.touched.insert(column);
+            if (!field.quoted && field.value=="\\N") continue;
+            if (schema.columns[column].type=="blob") {
+                if (!field.value.startsWith("base64:")) fail("CQL BLOB CSV 值需要 base64: 前缀。");
+                const auto decoded=QByteArray::fromBase64Encoding(field.value.mid(7),QByteArray::AbortOnBase64DecodingErrors);
+                if (!decoded) fail("CSV 中有无效的 base64: 值。");
+                row.values[column]=decoded.decoded;
+            } else row.values[column]=decode(field.value);
+        }
+        rows << std::move(row);
+    }
+    return rows;
+}
 TableTaskResult postgresDump(const ConnectionProfile& p,const TableTask& task,const Cancellation& cancel,const TaskProgressCallback& progress) {
     TableTaskResult out;auto db=connectDatabase(p);auto version=db->serverVersion();db.reset();const auto major=version.section('.',0,0).section(' ',0,0);QString executable=QStandardPaths::findExecutable("pg_dump");
 #ifdef Q_OS_MACOS
@@ -474,7 +522,9 @@ bool supportsTableAction(K k,A a) {
     if (k==K::Impala) return a!=A::Check;
     if (k==K::Kylin) return a==A::CountRows || a==A::ExportCsv || a==A::Dictionary;
     if (k==K::Snowflake) return a!=A::Check && a!=A::Repair && a!=A::Optimize;
-    if (isCqlFamily(k)) return a == A::ExportCsv || a == A::Dictionary;
+    if (isCqlFamily(k)) return a==A::ExportCsv || a==A::ImportCsv || a==A::ExportSql ||
+        a==A::Dictionary || a==A::Truncate || a==A::GrantPrivileges || a==A::TablePrivileges ||
+        a==A::ReverseModel || a==A::CopyStructure || a==A::CopyData || a==A::GenerateData;
     if(a==A::GenerateData)
         return k==K::SQLite || usesPostgresJdbcBindings(k) || usesNativePostgres(k) || mysql(k) || typedTableData(k) || k==K::SQLServer;
     if(a==A::GrantPrivileges || a==A::TablePrivileges)return k!=K::SQLite;
@@ -526,6 +576,20 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             return QString(task.revoke ? "REVOKE " : "GRANT ")+task.privileges.join(", ")+" ON TABLE "+table+
                 (task.revoke ? " FROM USER " : " TO USER ")+quoteIdentifier(task.grantee,k);
         }
+        if (isCqlFamily(k)) {
+            if (task.grantee.trimmed().isEmpty() || task.grantee.toUtf8().size()>128 ||
+                task.grantee.contains(QChar(0))) fail("请输入 CQL 角色名称。");
+            QStringList privileges;
+            for (const auto& permission:task.privileges) {
+                const auto native=permission=="INSERT" || permission=="UPDATE" || permission=="DELETE" ? QString("MODIFY") : permission;
+                if (!QStringList{"SELECT","MODIFY","ALTER","DROP","AUTHORIZE"}.contains(native))
+                    fail("CQL 表权限支持 SELECT、MODIFY、ALTER、DROP 和 AUTHORIZE。");
+                if (!privileges.contains(native)) privileges << native;
+            }
+            if (privileges.size()!=1) fail("CQL 每次授权或撤销一项权限。");
+            return QString(task.revoke?"REVOKE ":"GRANT ")+privileges.front()+" ON TABLE "+table+
+                (task.revoke?" FROM ":" TO ")+literal(task.grantee,k);
+        }
         validName(task.grantee,k);static const QSet<QString> allowed={"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};if(task.privileges.isEmpty())fail("请选择权限");for(auto priv:task.privileges)if(!allowed.contains(priv) || (k==K::PolarDbX && priv=="REFERENCES"))fail("权限类型无效");
         auto principal=mysql(k)?quoteIdentifier(task.grantee,k)+"@"+quoteIdentifier(task.granteeHost,k):quoteIdentifier(task.grantee,k);
         if (k==K::Db2) return QString(task.revoke ? "REVOKE " : "GRANT ")+task.privileges.join(", ") +
@@ -549,6 +613,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             (task.revoke?" FROM ":" TO ")+(k==K::Snowflake ? "ROLE " : "")+principal;
     }
     case A::TablePrivileges:
+        if (isCqlFamily(k)) return "LIST ALL PERMISSIONS ON TABLE "+table;
         if (k==K::Db2)
             return "SELECT GRANTEE,GRANTEETYPE,GRANTOR,SELECTAUTH,INSERTAUTH,UPDATEAUTH,DELETEAUTH,"
                 "REFAUTH,INDEXAUTH,ALTERAUTH,CONTROLAUTH FROM SYSCAT.TABAUTH WHERE TABSCHEMA="+
@@ -604,7 +669,12 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::Optimize:
         if (k==K::Db2) return "CALL SYSPROC.ADMIN_CMD("+literal("REORG TABLE "+table,k)+")";
         if(usesHiveFieldDdl(k))return "ALTER TABLE "+table+" COMPACT 'major'";if(k==K::DatabricksSql || usesSparkObjectDialect(k) || k==K::Impala)return "OPTIMIZE "+table;if(usesPostgresJdbcBindings(k) || usesGaussWireCatalog(k))return "VACUUM ANALYZE "+table;return mysql(k)?"OPTIMIZE TABLE "+table:usesPostgresCompatibleSql(k)?"VACUUM (ANALYZE) "+table:k==K::SQLServer?"ALTER INDEX ALL ON "+table+" REBUILD":"VACUUM";
-    case A::CopyData:case A::CopyStructure:validName(task.targetName,k);if(task.targetName==task.node.object)fail("目标表名必须不同于原表");return {}; // Must read the original structure first.
+    case A::CopyData:case A::CopyStructure:
+        validName(task.targetName,k);
+        if (isCqlFamily(k) && !QRegularExpression(R"(\A[a-zA-Z0-9_]{1,48}\z)").match(task.targetName).hasMatch())
+            fail("CQL 表名须为 1 至 48 个英文字母、数字或下划线。");
+        if(task.targetName==task.node.object)fail("目标表名必须不同于原表");
+        return {};
     default:return {};
     }
 }
@@ -691,9 +761,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             connection.advanced.initialSql.clear();
         }
         if (cql) {
-            // CQL file tasks submit fixed read statements using the server user's grants.
             connection.readOnly = false;
             connection.database = task.node.schema;
+            connection.advanced.initialSql.clear();
         }
         if (p.driver==K::SQLServer && a==A::Drop && task.cascade) {
             connection.advanced.initialSql.clear();
@@ -704,6 +774,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
+        if (cql && (a == A::Truncate || a == A::GrantPrivileges))
+            readCqlDataSchema(*db, connection, task.node, cancel);
         if (impala && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
             const auto table=readImpalaTable(*db,connection,task.node,cancel,false);
             const bool kudu=table.engine=="KUDU",iceberg=table.engine=="ICEBERG";
@@ -863,7 +935,89 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 fail("CSV 批量导入适用于 Firebird 的普通持久表。");
             return definition;
         };
-        if (a==A::ReverseModel && (p.driver==K::Snowflake || p.driver==K::DatabricksSql || warehouse)) {
+        if (cql && (a==A::CopyStructure || a==A::CopyData || a==A::ExportSql)) {
+            const auto schema=readCqlDataSchema(*db,connection,task.node,cancel);
+            const auto details=readCatalogObjectDetails(*db,connection,schema.node,cancel);
+            if (!details.error.isEmpty() || !details.warning.isEmpty() || details.sql.trimmed().isEmpty())
+                fail(details.error.isEmpty() ? "未能读取完整 CQL 建表语句。"+details.warning : details.error);
+            const bool dump=a==A::ExportSql;
+            const bool data=a==A::CopyData || (dump && task.withData);
+            if (data && std::any_of(schema.columns.cbegin(),schema.columns.cend(),[](const auto& column) {
+                return column.type=="counter";
+            })) fail("CQL 计数器的数据需要使用原生备份工具。");
+            if (data && !schema.node.tableProperties.value("cqlStaticColumns").toStringList().isEmpty())
+                fail("含静态字段的 CQL 表请使用原生备份工具保留分区静态值。");
+            const auto ddl=cqlCopyDefinition(connection,schema.node,details.sql,dump ? QString{} : task.targetName);
+            QSaveFile output(task.path);
+            const auto write=[&](const QByteArray& bytes) {
+                if (cancel->load()) fail("操作已停止。");
+                if (output.write(bytes)!=bytes.size()) fail(output.errorString());
+            };
+            bool targetCreated=false, submitted=false;
+            try {
+                if (dump) {
+                    if (task.path.isEmpty() || !output.open(QIODevice::WriteOnly)) fail(output.errorString());
+                    write("-- CQL table definition and current data. Prepare the keyspace and user types before replay.\n");
+                    write("-- Data export preserves current values; per-cell TTL and write times require a native backup.\n\n");
+                    write((ddl+(ddl.endsWith(';') ? "\n\n" : ";\n\n")).toUtf8());
+                } else {
+                    submitted=true;
+                    run(ddl);
+                    submitted=false;
+                    targetCreated=true;
+                    destination.key.clear();
+                    destination=readCqlDataSchema(*db,connection,destination,cancel).node;
+                }
+                if (data) {
+                    const auto source=tableQualifiedName(connection,schema.node);
+                    const auto target=tableQualifiedName(connection,dump ? schema.node : destination);
+                    QByteArray cursor;
+                    do {
+                        if (cancel->load()) fail("操作已停止。");
+                        const auto page=db->readCqlPage("SELECT JSON * FROM "+source,{},cursor,
+                            {250,32*1024*1024,1024*1024},cancel);
+                        if (page.result.cancelled || cancel->load()) fail("操作已停止。");
+                        if (!page.result.error.isEmpty()) fail(page.result.error);
+                        if (page.result.truncated || page.result.cellTruncated ||
+                            (!page.nextState.isEmpty() && page.nextState==cursor))
+                            fail("CQL 数据页超出完整读取上限或游标失效。");
+                        if (!dump) readCqlDataSchema(*db,connection,destination,cancel);
+                        for (const auto& row:page.result.rows) {
+                            const auto document=row.value(0).toString();
+                            if (row.size()!=1 || !QJsonDocument::fromJson(document.toUtf8()).isObject())
+                                fail("CQL 未返回完整的 JSON 行。");
+                            const auto statement="INSERT INTO "+target+" JSON "+literal(document,connection.driver)+" DEFAULT UNSET";
+                            if (dump) write((statement+";\n").toUtf8());
+                            else {
+                                submitted=true;
+                                const auto applied=run(statement+" IF NOT EXISTS");
+                                if (applied.columns.value(0)!="[applied]" || applied.rows.size()!=1 ||
+                                    applied.rows.front().value(0).userType()!=QMetaType::Bool)
+                                    fail("CQL 未返回明确的目标写入状态。");
+                                submitted=false;
+                                if (!applied.rows.front().value(0).toBool()) fail("目标表已出现相同主键，复制已停止。");
+                            }
+                            ++out.rows;
+                        }
+                        cursor=page.nextState;
+                        if (backgroundProgress) backgroundProgress({out.rows,0,TaskUnit::Rows,"正在读取 CQL 数据"});
+                    } while (!cursor.isEmpty());
+                }
+                const auto current=readCqlDataSchema(*db,connection,schema.node,cancel);
+                if (current.columns!=schema.columns) fail("CQL 源表结构已变化。");
+                if (dump && !output.commit()) fail(output.errorString());
+                out.applied=true;
+                out.report=dump ? QString("已保存 CQL 脚本，包含 %1 行数据。").arg(out.rows) :
+                    QString("已复制为 %1，写入 %2 行。").arg(task.targetName).arg(out.rows);
+            } catch (const std::exception& error) {
+                out.error=QString::fromUtf8(error.what());
+                out.cancelled=cancel->load();
+                out.commitUnknown=submitted;
+                out.partial=targetCreated || submitted;
+                if (out.partial)
+                    out.error=QString("请检查目标表 %1，已确认写入 %2 行。\n").arg(task.targetName).arg(out.rows)+out.error;
+            }
+        } else if (a==A::ReverseModel && (p.driver==K::Snowflake || p.driver==K::DatabricksSql || warehouse)) {
             const auto schema=readTableDefinition(*db,connection,task.node,cancel);
             QJsonArray columns,references,indexes;
             for (const auto& column:schema.columns)
@@ -939,12 +1093,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             else if(p.driver==K::SQLServer)refSql="SELECT OBJECT_SCHEMA_NAME(referenced_object_id)+'.'+OBJECT_NAME(referenced_object_id),name FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID("+literal(tableQualifiedName(p,task.node),p.driver)+")";
             else if(p.driver==K::Db2)refSql="SELECT REFTABSCHEMA||'.'||REFTABNAME,CONSTNAME FROM SYSCAT.REFERENCES WHERE TABSCHEMA="+
                 literal(task.node.schema,p.driver)+" AND TABNAME="+literal(task.node.object,p.driver)+" ORDER BY CONSTNAME";
-            else refSql="SELECT r.owner||'.'||r.table_name,f.constraint_name FROM all_constraints f JOIN all_constraints r ON r.owner=f.r_owner AND r.constraint_name=f.r_constraint_name WHERE f.constraint_type='R' AND f.owner="+literal(task.node.schema,p.driver)+" AND f.table_name="+literal(task.node.object,p.driver);
-            for(auto row:run(refSql).rows)refs<<QJsonObject{{"table",row[0].toString()},{"detail",row[1].toString()}};
+            else if (!cql) refSql="SELECT r.owner||'.'||r.table_name,f.constraint_name FROM all_constraints f JOIN all_constraints r ON r.owner=f.r_owner AND r.constraint_name=f.r_constraint_name WHERE f.constraint_type='R' AND f.owner="+literal(task.node.schema,p.driver)+" AND f.table_name="+literal(task.node.object,p.driver);
+            if (!refSql.isEmpty()) for(auto row:run(refSql).rows)refs<<QJsonObject{{"table",row[0].toString()},{"detail",row[1].toString()}};
             auto folder=task.node;folder.kind="indexes";auto catalog=loadCatalog(*db,p,folder,cancel);if(!catalog.error.isEmpty() || catalog.truncated)fail("索引元数据未完整读取："+catalog.error);for(auto n:catalog.nodes)indexes<<n.name;
             out.document={{"table",tableQualifiedName(p,task.node)},{"columns",columns},{"references",refs},{"indexes",indexes}};out.applied=true;out.report="已读取表结构、索引及外键关系。";
         } else if (a == A::GenerateData) {
-            if (!task.generation.preview && p.driver!=K::DatabricksSql && !warehouse) {
+            if (!task.generation.preview && p.driver!=K::DatabricksSql && !warehouse && !cql) {
                 if (p.driver == K::SQLite) {
                     run("BEGIN IMMEDIATE");
                     transaction = true;
@@ -968,6 +1122,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                                         done == total ? "正在提交事务" : "正在生成并写入"});
             }, literal, p.driver==K::DatabricksSql ? std::function<void()>(begin) :
                 warehouse ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{});
+            if (cql) return out;
             if (!task.generation.preview) {
                 if (cancel->load()) fail("操作已停止");
                 commit();
@@ -1477,6 +1632,18 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.rows=selections.size();
             out.applied=true;
             out.report=QString("已导入 %1 行。").arg(out.rows);
+        }else if(a==A::ImportCsv && cql) {
+            const auto schema=readCqlDataSchema(*db,connection,task.node,cancel);
+            const auto rows=readCqlCsv(task,schema,cancel);
+            const auto imported=appendCqlRows(*db,connection,schema,rows,cancel);
+            out.rows=imported.inserted;
+            out.error=imported.error;
+            out.cancelled=imported.cancelled;
+            out.commitUnknown=imported.commitUnknown;
+            out.applied=!out.cancelled && out.error.isEmpty();
+            out.partial=!out.applied && (out.rows>0 || out.commitUnknown);
+            out.report=QString("已确认导入 %1 行。").arg(out.rows);
+            if (out.partial) out.error=out.report+"\n"+out.error;
         }else if(a==A::ImportCsv) {
             QFile file(task.path);if(!file.open(QIODevice::ReadOnly))fail(file.errorString());
             const auto sourceBytes = file.size();

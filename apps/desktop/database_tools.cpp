@@ -751,6 +751,7 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
 QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (isRedisFamily(driver)) return {"redisKey"};
     if (isMongoFamily(driver)) return {"mongoCollection","index"};
+    if (isCqlFamily(driver)) return {"table","view","column","schema","index"};
     if (isCommandDatabase(driver) || driver == K::Unknown || driver == K::Ssh) return {};
     QStringList kinds{"table", "view", "column"};
     if (scope.database) kinds << "database";
@@ -1637,7 +1638,7 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             });
             return;
         }
-        if (target.kind == "index" && !target.detail.isEmpty() && !isMongoFamily(profile->driver))
+        if (target.kind == "index" && !target.detail.isEmpty() && !isMongoFamily(profile->driver) && !isCqlFamily(profile->driver))
             target.object = target.detail;
         if (target.kind == "trigger" && target.key.isEmpty())
             target.key = target.detail;

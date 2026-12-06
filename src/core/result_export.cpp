@@ -1,5 +1,6 @@
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/result_export.hpp"
+#include "navidog/cql_values.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
@@ -371,15 +372,15 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
-        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
+        if ((isMySqlFamily(kind) || isCqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
              usesPostgresResultValues(kind)) && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
-            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
+            if (isMySqlFamily(kind) || isCqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
                 usesPostgresResultValues(kind)) {
-                const auto folded = usesPostgresResultValues(kind) || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
+                const auto folded = usesPostgresResultValues(kind) || isCqlFamily(kind) || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -454,6 +455,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << postgresInsertValue(value, result.columnTypes.value(column));
                 else if (kind==DatabaseKind::Db2)
                     fields << db2InsertValue(value,result.columnTypes.value(column));
+                else if (isCqlFamily(kind))
+                    fields << cqlValueSql(value,result.columnTypes.value(column));
                 else
                     fields << literal(value, kind);
             }

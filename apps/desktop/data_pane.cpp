@@ -108,7 +108,6 @@ public:
         whereMode->setObjectName("useCustomDataWhere");
         whereMode_ = whereMode;
         filterHeader->addWidget(whereMode_);
-        whereMode_->setVisible(!cql_);
         layout->addLayout(filterHeader);
         auto* guidedWidget = new QWidget;
         auto* guided = new QVBoxLayout(guidedWidget);
@@ -122,7 +121,8 @@ public:
         where_->setObjectName("customDataWhere");
         where_->setAccessibleName("自定义 WHERE 条件");
         where_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-        where_->setPlaceholderText("例如 status = 'active' AND qty > 0");
+        where_->setPlaceholderText(cql_ ? "例如 partition_id = 42 AND event_id >= 10" :
+            "例如 status = 'active' AND qty > 0");
         where_->setPlainText(request_.filterExpression);
         where_->setFixedHeight(120);
         layout->addWidget(where_);
@@ -132,7 +132,7 @@ public:
             where_->setVisible(raw);
         };
         connect(whereMode_, &QCheckBox::toggled, this, switchMode);
-        whereMode_->setChecked(!cql_ && !request_.filterExpression.isEmpty());
+        whereMode_->setChecked(!request_.filterExpression.isEmpty());
         switchMode(whereMode_->isChecked());
 
         auto* sortHeading = new QLabel("排序优先级");
@@ -723,7 +723,8 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::Db2 || usesTranswarpWarehouse(driver_) ||
+    const bool toolsInResult = driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::Db2 ||
+        navidog::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||
         navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
         navidog::usesTypedPgwireValues(driver_);
     for (const auto& [available, task, icon] : dataTools) {

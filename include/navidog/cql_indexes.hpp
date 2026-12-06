@@ -5,6 +5,7 @@ namespace navidog {
 struct CqlIndexRequest {
     QString name, column;
     bool drop = false;
+    bool storageAttached = false;
 };
 
 CatalogResult loadCqlIndexes(Database&, const CatalogNode&, const Cancellation&);

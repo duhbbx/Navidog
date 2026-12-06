@@ -58,6 +58,8 @@ bool supportsDataEditing(DatabaseKind);
 bool supportsDataBrowsing(DatabaseKind);
 QString bindDataColumn(QVector<QVariant>&, const QVariant&, DatabaseKind, const TableColumn&);
 TableDefinition readCqlDataSchema(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
+DataCommitResult appendCqlRows(Database&, const ConnectionProfile&, const TableDefinition&,
+                               const QVector<DataRowChange>&, const Cancellation&);
 bool cqlDataFilterColumn(const TableDefinition&, const QString&);
 bool cqlDataSortColumn(const TableDefinition&, const QString&);
 bool canModifyCqlDataRow(const TableDefinition&, const QVector<QVariant>&);
