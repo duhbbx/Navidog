@@ -1,4 +1,7 @@
 #include "navidog/redshift_routines.hpp"
+#include "navidog/redshift_catalog.hpp"
+#include "navidog/query_context.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/sql.hpp"
 #include <QMap>
 #include <QRegularExpression>
@@ -42,6 +45,14 @@ QString checkedTypes(const QString& signature){
     for(int i=0;i<t.values.size();++i){const auto s=t.text(i);if(t.values[i].kind==sql::TokenKind::String || s==";")fail("例程参数签名无效");if(s=="(")++depth;if(s==")" && (--depth<0 || (depth==0 && i+1<t.values.size())))fail("例程参数签名无效");}
     if(depth)fail("例程参数签名无效");return signature;
 }
+QString argumentPositions() {
+    // Redshift documents generate_series as unsupported. Constants keep
+    // catalog argument indexing on ordinary SQL expressions.
+    return "WITH d(n) AS (SELECT 0 UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 "
+           "UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 "
+           "UNION ALL SELECT 8 UNION ALL SELECT 9), positions(i) AS "
+           "(SELECT a.n+10*b.n+1 FROM d a CROSS JOIN d b) ";
+}
 QString dollarBody(const QString& body){QString tag="$navidog$";for(int i=0;body.contains(tag);++i)tag="$navidog_"+QString::number(i)+"$";return tag+"\n"+body+"\n"+tag;}
 void addArg(SourceDefinition& d,QString name,QString mode,QString type){auto n=d.node;n.kind="parameter";n.name=name;n.detail=mode+" "+type;n.expandable=false;d.parameters<<n;}
 }
@@ -59,23 +70,32 @@ QString redshiftRoutineChangeSql(const QString& text,const ConnectionProfile& p,
     auto bytes=t.bytes;bytes.replace(h.begin,h.end-h.begin,qualified(n).toUtf8());bytes.replace(t.values[0].begin,h.operationEnd-t.values[0].begin,existing?"CREATE OR REPLACE":"CREATE");return QString::fromUtf8(bytes).trimmed();
 }
 CatalogResult loadRedshiftRoutines(Database& db,const ConnectionProfile& p,const CatalogNode& folder,const Cancellation& c){
+    if (!folder.database.isEmpty()) redshiftCurrentDatabase(db,folder.database,c);
     CatalogResult out;if(isRoutineObject(folder.kind)){auto n=folder;n.kind="parameters";n.name="参数";n.tableProperties["routineKind"]=folder.kind;out.nodes<<n;return out;}
     if(folder.kind=="parameters"){auto n=folder;n.kind=n.tableProperties.value("routineKind",QString("function")).toString();out.nodes=readRedshiftRoutine(db,p,n,c).parameters;return out;}
     const auto kind=folder.kind=="procedures"?QString("procedure"):QString("function");
     const auto r=run(db,"SELECT p.proname,p.prooid::varchar,p.pronargs,l.lanname FROM pg_proc_info p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang WHERE n.nspname="+lit(folder.schema)+" AND p.prokind="+lit(kind=="procedure"?"p":"f")+" AND p.proowner<>1 ORDER BY p.proname,p.prooid",c);
     if(r.rows.isEmpty())return out;QStringList ids;for(const auto& row:r.rows){auto n=folder;n.key=row[1].toString();ids<<oid(n);}
-    // Redshift's pg_proc_info extends the PG 8 catalog. No pg_get_functiondef or
-    // pg_get_function_identity_arguments is required. Catalog arrays stay on the leader.
-    const auto args=run(db,"SELECT p.prooid::varchar,p.i,format_type(p.proargtypes[p.i-1],NULL) FROM (SELECT p.prooid,p.proargtypes,generate_series(1,p.pronargs) i FROM pg_proc_info p WHERE p.prooid IN ("+ids.join(',')+")) p ORDER BY p.prooid,p.i",c,32768);
+    const auto args=run(db,argumentPositions()+
+        "SELECT p.prooid::varchar,a.i,format_type(p.proargtypes[a.i-1],NULL) "
+        "FROM pg_proc_info p CROSS JOIN positions a WHERE p.prooid IN ("+ids.join(',')+
+        ") AND a.i<=p.pronargs ORDER BY p.prooid,a.i",c,32768);
     QMap<QString,QStringList> types;for(const auto& row:args.rows)types[row[0].toString()]<<row[2].toString();
     for(const auto& row:r.rows){auto n=folder;n.kind=kind;n.name=n.object=row[0].toString();n.key=row[1].toString();n.detail=types[n.key].join(", ");n.tableProperties["routineKind"]=kind;n.tableProperties["routineSignatureComplete"]=types[n.key].size()==row[2].toInt();n.tableProperties["language"]=row[3].toString();n.expandable=true;out.nodes<<n;}
     return out;
 }
 SourceDefinition readRedshiftRoutine(Database& db,const ConnectionProfile&,const CatalogNode& n,const Cancellation& c){
+    if (!n.database.isEmpty()) redshiftCurrentDatabase(db,n.database,c);
     SourceDefinition d;d.node=n;d.exists=true;
     const auto r=run(db,"SELECT p.prosrc,l.lanname,format_type(p.prorettype,NULL),p.provolatile,pg_get_userbyid(p.proowner) FROM pg_proc_info p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang WHERE p.prooid="+oid(n)+" AND "+predicate(n),c,2);
     if(r.rows.size()!=1)fail("例程不存在或身份已变化");const auto& row=r.rows[0];const auto language=row[1].toString();
-    const auto args=run(db,"SELECT p.proargnames[p.i],COALESCE(p.proargmodes[p.i],'i'),format_type(CASE WHEN p.proallargtypes IS NULL THEN p.proargtypes[p.i-1] ELSE p.proallargtypes[p.i] END,NULL) FROM (SELECT p.*,generate_series(1,COALESCE(array_upper(p.proallargtypes,1),p.pronargs)) i FROM pg_proc_info p WHERE p.prooid="+oid(n)+") p ORDER BY p.i",c);
+    const auto args=run(db,argumentPositions()+
+        "SELECT p.proargnames[a.i],COALESCE(p.proargmodes[a.i],'i'),"
+        "format_type(CASE WHEN p.proallargtypes IS NULL THEN p.proargtypes[a.i-1] "
+        "ELSE p.proallargtypes[a.i] END,NULL) FROM pg_proc_info p CROSS JOIN positions a WHERE p.prooid="+oid(n)+
+        " AND a.i<=CASE WHEN p.proallargtypes IS NULL THEN p.pronargs ELSE "
+        "1+LENGTH(p.proallargtypes::varchar)-LENGTH(REPLACE(p.proallargtypes::varchar,',','')) END ORDER BY a.i",c);
+    if (args.rows.size()>=100) fail("Redshift 例程参数超过完整读取上限。");
     QStringList signature;
     for(int i=0;i<args.rows.size();++i){const auto& a=args.rows[i];const auto mode=a[1].toString()=="o"?QString("OUT"):a[1].toString()=="b"?QString("INOUT"):QString("IN");auto name=a[0].toString();if(name.isEmpty())name="$"+QString::number(i+1);const auto type=a[2].toString();addArg(d,name,mode,type);if(mode!="OUT")signature<<type;}
     d.node.detail=signature.join(", ");d.node.tableProperties["routineSignatureComplete"]=true;
@@ -92,12 +112,38 @@ SourceDefinition readRedshiftRoutine(Database& db,const ConnectionProfile&,const
     }
     if(d.sql.trimmed().isEmpty())fail("未返回完整定义");return d;
 }
+void validateRedshiftRoutine(Database& db,const ConnectionProfile& profile,const CatalogNode& node,
+                             const Cancellation& cancel) {
+    if (profile.readOnly || profile.http.enabled || isSystemCatalogNode(profile.driver,node))
+        fail("请选择可写 Redshift 用户例程。");
+    const auto definition=readRedshiftRoutine(db,profile,node,cancel);
+    if (definition.creationContext.value("readOnlyDefinition").toBool())
+        fail("此 Redshift 例程使用只读发布类型。");
+    applyQuerySchema(db,profile,node.schema,cancel);
+    tx(db,TransactionAction::Begin,cancel);
+    try {
+        const auto before=identities(db,node,cancel);
+        run(db,redshiftRoutineChangeSql(definition.sql,profile,node,true),cancel);
+        if (identities(db,node,cancel)!=before) fail("例程签名在验证期间变化。");
+        tx(db,TransactionAction::Rollback,cancel);
+    } catch (...) {
+        try { tx(db,TransactionAction::Rollback,cancellation()); } catch (...) {}
+        throw;
+    }
+}
+
 SourceDesignResult applyRedshiftRoutine(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& n,const QString& input,bool remove,const Cancellation& c){
     SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool transaction=false,committing=false;
     try {
         if(p.readOnly || p.http.enabled)fail("例程修改需要可写的直连或 SSH 连接");if(remove && !before.exists)fail("例程尚未创建");
         const auto statement=remove?QString{}:redshiftRoutineChangeSql(input,p,n,before.exists);
-        db=connectDatabase(p);db->setAutoCommit(false);tx(*db,TransactionAction::Begin,c);transaction=true;
+        if (isSystemCatalogNode(p.driver,n)) fail("Redshift 系统例程仅供查看。");
+        auto connection=p;
+        connection.advanced.initialSql.clear();
+        db=connectDatabase(connection);
+        redshiftCurrentDatabase(*db,n.database,c);
+        applyQuerySchema(*db,p,n.schema,c);
+        db->setAutoCommit(false);tx(*db,TransactionAction::Begin,c);transaction=true;
         if(before.exists){const auto fresh=readRedshiftRoutine(*db,p,before.node,c);if(fresh.sql!=before.sql || fresh.creationContext!=before.creationContext)fail("例程已被其他会话修改，请重新读取后核对");}
         const auto prior=identities(*db,n,c);run(*db,remove?redshiftRoutineDropSql(p,before.node):statement,c);
         auto actual=n;

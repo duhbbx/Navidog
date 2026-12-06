@@ -49,6 +49,34 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void redshiftUsesNativeMaterializedDirectoryAndRefreshSettings() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Redshift;
+        auto view=viewNode("ops","rollup");
+        view.database="warehouse";
+        view.kind="materializedView";
+        ViewCatalog db;
+        db.answer=[](const QString& sql) {
+            if (sql=="SELECT current_database()") return rows({{"warehouse"}});
+            if (sql.startsWith("SHOW TABLES FROM SCHEMA")) return rows(
+                {{"warehouse","ops","rollup","VIEW","MATERIALIZED VIEW","analyst"},
+                 {"warehouse","ops","base","TABLE","REGULAR TABLE","analyst"}},
+                {"database_name","schema_name","table_name","table_type","table_subtype","owner"});
+            if (sql.startsWith("SHOW VIEW")) return rows({{"SELECT k FROM ops.events"}});
+            if (sql.contains("FROM pg_catalog.pg_class")) return rows({{41}});
+            if (sql.contains("svv_mv_info")) return rows({{"f","t",1}});
+            return QueryResult{};
+        };
+        const auto definition=readSourceDefinition(db,profile,view,cancellation());
+        QCOMPARE(definition.node.tableProperties.value("refreshMode").toString(),QString("YES"));
+        QVERIFY(definition.creationContext.value("readOnlyDefinition").toBool());
+        QCOMPARE(materializedViewRefreshSql(profile,definition.node),
+            QString(R"(REFRESH MATERIALIZED VIEW "ops"."rollup")"));
+        QCOMPARE(catalogObjectChangeSql(profile,definition.node,CatalogObjectChange::SetMaterializedViewRefreshMode,"NO"),
+            QString(R"(ALTER MATERIALIZED VIEW "ops"."rollup" AUTO REFRESH NO)"));
+        view.database="different_database";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,view,cancellation()),std::runtime_error);
+    }
     void xuguViewDefinitionAndCompileUseNativeCatalog() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::XuguDb;

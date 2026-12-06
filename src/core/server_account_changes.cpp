@@ -407,6 +407,16 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (p.driver == DatabaseKind::YashanDb && (protectedSchema(p.driver, change.principal.name) ||
         (change.action != A::Create && change.principal.kind == P::User && change.principal.name == p.user)))
         fail("内置账号和当前连接用户不能通过此工作台修改。");
+    if (engine==E::Redshift) {
+        const auto name=change.principal.name.toLower();
+        if (name=="rdsdb" || name=="public" || name.startsWith("sys:") ||
+            name.startsWith("iam:") || name.startsWith("iamr:") ||
+            change.principal.name.compare(p.user,Qt::CaseInsensitive)==0)
+            fail("请选择其他 Redshift 数据库用户或自定义角色。");
+        if (permissionAction(change.action) && change.scope==S::Membership &&
+            change.object.compare(change.principal.name,Qt::CaseInsensitive)==0)
+            fail("角色不能加入自身。");
+    }
     if (engine==E::XuguDb) {
         const auto name=change.principal.name.toUpper();
         if (QStringList{"SYSDBA","SYSTEM","DBA","PUBLIC","RESOURCE","CONNECT","GUEST"}.contains(name) ||
@@ -454,6 +464,23 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Redshift) {
+        const bool role=change.principal.kind==P::Role;
+        const auto name=principalSql(p.driver,change.principal);
+        if (change.action==A::Create) return role ? "CREATE ROLE "+name :
+            "CREATE USER "+name+" PASSWORD "+passwordSql(p.driver,change.password,preview);
+        if (change.action==A::Drop) return role ? "DROP ROLE "+name+" RESTRICT" : "DROP USER "+name;
+        if (change.action==A::Password)
+            return "ALTER USER "+name+" PASSWORD "+passwordSql(p.driver,change.password,preview);
+        const auto grant=change.action==A::Grant;
+        const auto action=grant ? "GRANT " : "REVOKE ";
+        const auto recipient=QString(grant?" TO ":" FROM ")+(role?"ROLE ":"")+name;
+        if (change.scope==S::Membership)
+            return action+QString("ROLE ")+identifier(change.object,p.driver)+recipient;
+        const auto schema=identifier(change.schema,p.driver);
+        return action+change.privilege+(change.scope==S::Schema ? " ON SCHEMA "+schema :
+            " ON TABLE "+schema+"."+identifier(change.object,p.driver))+recipient;
+    }
     if (engine==E::XuguDb) {
         const auto name=principalSql(p.driver,change.principal);
         const bool role=change.principal.kind==P::Role;
@@ -1048,6 +1075,13 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if (actual!=expected)
             fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
         scoped.database=actual;
+    }
+    if (engine==E::Redshift && change.action!=A::Create) {
+        const auto identity=change.principal.kind==P::Role ?
+            QString("SELECT role_name FROM svv_roles WHERE role_name=") :
+            QString("SELECT usename FROM pg_user WHERE NOT usesuper AND usename<>current_user AND usename=");
+        if (read(db,identity+literal(change.principal.name),cancel).rows.size()!=1)
+            fail("所选 Redshift 主体已变化，请刷新目录。");
     }
     if (engine==E::XuguDb && change.action!=A::Create) {
         const bool role=change.principal.kind==P::Role;

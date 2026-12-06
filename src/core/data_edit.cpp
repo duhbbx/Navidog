@@ -62,6 +62,12 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
     if (k==K::Phoenix) return phoenixScalarSql(value,column.type);
     auto marker=bind(args,value,k);
+    if (k==K::Redshift && jdbcEditableScalarColumn(column)) {
+        const auto type=column.type.simplified().toUpper();
+        static const QRegularExpression valid(R"(\A[A-Z][A-Z0-9 ]*(?:\([0-9]+(?:,\s*[0-9]+)?\))?\z)");
+        if (!valid.match(type).hasMatch()) fail("无法验证 Redshift 字段类型。");
+        return "CAST("+marker+" AS "+type+")";
+    }
     if (k==K::SapHana) {
         if (!hanaScalarColumn(column)) fail("请选择支持绑定值的 SAP HANA 标量字段。");
         const auto type=column.type.trimmed().toUpper();
@@ -2036,7 +2042,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                                           request.filter, request.filterValue, args, k);
         }
         const auto sort = resolveOrder(out.schema, request, keys);
-        out.keyset = k!=K::Tdengine && k!=K::Phoenix && k!=K::DatabricksSql && k!=K::Hive && !usesTranswarpWarehouse(k) && !usesSparkObjectDialect(k) && !keys.isEmpty() && !request.afterKey.isEmpty();
+        out.keyset = k!=K::Redshift && k!=K::Tdengine && k!=K::Phoenix && k!=K::DatabricksSql && k!=K::Hive && !usesTranswarpWarehouse(k) && !usesSparkObjectDialect(k) && !keys.isEmpty() && !request.afterKey.isEmpty();
         if (out.keyset) {
             if (request.afterKey.size() != sort.size())
                 fail("分页游标无效");
@@ -2117,7 +2123,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         } else if (k == K::Firebird) {
             const auto offset = out.keyset ? 0 : request.offset;
             sql += QString(" ROWS %1 TO %2").arg(offset + 1).arg(offset + request.pageSize + 1);
-        } else if (k == K::Tdengine || k==K::XuguDb) {
+        } else if (k == K::Tdengine || k==K::XuguDb || k==K::Redshift) {
             sql += QString(" LIMIT %1 OFFSET %2").arg(request.pageSize+1).arg(request.offset);
         } else if (k == K::QuestDb) {
             sql += QString(" LIMIT %1,%2").arg(request.offset).arg(request.offset + request.pageSize + 1);
@@ -2469,8 +2475,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE NOWAIT",{},cancel);
             if (usesInformixObjectCatalog(p.driver))
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
-            if (usesVerifiedJdbcBaseTables(p.driver))
-                check(*db,"LOCK TABLE "+table+(p.driver==K::Oscar ? " IN EXCLUSIVE MODE" : p.driver==K::XuguDb ? " IN EXCLUSIVE MODE NOWAIT" : " IN ROW EXCLUSIVE MODE NOWAIT"),{},cancel);
+            if (usesVerifiedJdbcBaseTables(p.driver)) {
+                check(*db,verifiedJdbcWriteLockSql(p.driver,table,false),{},cancel);
+            }
             if (p.driver==K::Db2 && !queryEditIdentity.isEmpty())
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
             if (hasGaussDatabaseNode(p.driver)) {
@@ -2572,7 +2579,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
                 const QString rowLock = p.driver==K::Snowflake
                     ? (schema.node.tableProperties.value("snowflakeHybrid").toBool() ? " FOR UPDATE NOWAIT" : "")
-                    : (p.driver==K::Cloudberry || p.driver==K::Doltgres) ? "" :
+                    : (p.driver==K::Cloudberry || p.driver==K::Doltgres || p.driver==K::Redshift) ? "" :
                     (usesVerifiedJdbcBaseTables(p.driver) || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || usesPostgresJdbcBindings(p.driver))
                     ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
                     : (usesNativePostgres(p.driver) || p.driver==K::KwDb || (isMySqlFamily(p.driver) && p.driver != K::Dolt) ||
@@ -2594,6 +2601,28 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (p.driver==K::Spanner && change.state==DataRowState::Modified &&
                 std::any_of(touched.cbegin(),touched.cend(),[&](int field){return schema.columns[field].primaryKey>0;}))
                 fail("Spanner 不能在 UPDATE 中修改主键。");
+            if (p.driver==K::Redshift) {
+                // Redshift does not enforce declared primary keys. The table
+                // transaction holds the write lock and verifies actual rows.
+                const auto keys=primaryKeyColumns(schema);
+                if (change.state==DataRowState::Modified &&
+                    std::any_of(keys.cbegin(),keys.cend(),[&](int field){return touched.contains(field);}))
+                    fail("Redshift 主键字段请通过原生 SQL 修改。");
+                if (change.state==DataRowState::Inserted) {
+                    const bool generatedKey=std::any_of(keys.cbegin(),keys.cend(),[&](int field) {
+                        return schema.columns[field].autoIncrement && !touched.contains(field);
+                    });
+                    if (!generatedKey) {
+                        if (std::any_of(keys.cbegin(),keys.cend(),[&](int field){return !touched.contains(field);}))
+                            fail("新增记录需要填写 Redshift 主键字段。");
+                        QVector<QVariant> parameters;
+                        const auto condition=keyWhere(schema,change.values,parameters,p.driver);
+                        const auto existing=check(*db,"SELECT 1 FROM "+table+" WHERE "+condition+" LIMIT 1",
+                                                  parameters,cancel,{2,8192,1024});
+                        if (!existing.rows.isEmpty()) fail("Redshift 已有相同的主键值，本批修改未提交。");
+                    }
+                }
+            }
             QVector<QVariant> args;QString sql;
             const auto output = sqlServer
                 ? QString(" OUTPUT %1 INTO #navidog_edit_rows").arg(writes + 1) : QString{};

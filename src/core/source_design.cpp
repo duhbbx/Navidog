@@ -1,3 +1,4 @@
+#include "navidog/redshift_catalog.hpp"
 #include "navidog/sundb.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/query_context.hpp"
@@ -312,7 +313,7 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         }
         return identifier;
     }
-    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return navidog::usesPostgresCompatibleSql(kind)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
+    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return (navidog::usesPostgresCompatibleSql(kind) || kind==K::Redshift)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
     out.begin=tokens[index].begin;out.name=name(index);out.end=tokens[index].end;if(index+2<tokens.size() && word(index+1)=="."){out.schema=out.name;out.name=name(index+2);out.end=tokens[index+2].end;if(index+3<tokens.size() && word(index+3)=="."){if(!isTrinoFamily(kind) && kind!=K::BigQuery && kind!=K::DuckDb && kind!=K::Snowflake && kind!=K::DatabricksSql && !usesSparkObjectDialect(kind))fail("请使用当前数据库中的 Schema / 对象名称");if(index+4>=tokens.size())fail("对象名称不完整");out.database=out.schema;out.schema=out.name;out.name=name(index+4);out.end=tokens[index+4].end;if(index+5<tokens.size() && word(index+5)==".")fail("对象名称层级过多");}}
     if (kind==K::BigQuery && out.schema.isEmpty() && out.name.contains('.')) {
         const auto parts=out.name.split('.');
@@ -490,7 +491,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return kind==K::Teradata || (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql && kind!=K::GBase8a) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return kind==K::Oscar || kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
+    if (object=="materializedView") return kind==K::Redshift || kind==K::Oscar || kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -809,6 +810,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if ((usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger")) ||
         (original.driver==K::GBase8s && node.kind=="materializedView"))
         return readInformixSource(db,node,cancel);
+    if (original.driver==K::Redshift && isSourceRelation(node.kind)) return readRedshiftView(db,original,node,cancel);
     if (original.driver==K::Oscar && isSourceRelation(node.kind)) return readOscarView(db,original,node,cancel);
     if (original.driver==K::SunDb && node.kind=="view") return readSunDbView(db,original,node,cancel);
     if (original.driver==K::XuguDb && node.kind=="view") {
@@ -1443,6 +1445,12 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             connection.advanced.initialSql.clear();
             if (isSystemCatalogNode(original.driver,node)) fail("请选择用户数据库中的对象。");
         }
+        if (p.driver==K::Redshift && isSourceRelation(node.kind)) {
+            if (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node) ||
+                before.node.tableProperties.value("redshiftSubtype").toString()=="ICEBERG MATERIALIZED VIEW")
+                fail("请选择当前数据库中的 Redshift 用户视图。");
+            connection.advanced.initialSql.clear();
+        }
         if (p.driver==K::Oscar && isSourceRelation(node.kind)) {
             if (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node))
                 fail("请选择神通用户 Schema 中的视图。");
@@ -1462,6 +1470,10 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         }
         if (p.driver==K::Exasol) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
+        if (p.driver==K::Redshift && isSourceRelation(node.kind)) {
+            redshiftCurrentDatabase(*db,node.database,cancel);
+            applyQuerySchema(*db,p,node.schema,cancel);
+        }
         if (p.driver==K::SunDb || p.driver==K::Oscar || p.driver==K::XuguDb) applyQuerySchema(*db,p,node.schema,cancel);
         if (p.driver==K::Oscar && node.kind=="materializedView" && !oscarMaterializedCatalogAvailable(*db,cancel))
             fail("当前神通版本或账号未提供物化视图目录。");
@@ -1595,6 +1607,13 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             const auto live=readSunDbView(*db,p,before.node,cancel);
             if (live.sql!=before.sql || live.creationContext!=before.creationContext)
                 fail("SUNDB 视图已变化，请刷新后重新编辑。");
+        }
+        if (p.driver==K::Redshift && isSourceRelation(node.kind) && before.exists) {
+            const auto live=readRedshiftView(*db,p,before.node,cancel);
+            if (live.sql!=before.sql || live.node.key!=before.node.key ||
+                live.node.tableProperties.value("redshiftSubtype")!=before.node.tableProperties.value("redshiftSubtype") ||
+                live.node.tableProperties.value("redshiftOwner")!=before.node.tableProperties.value("redshiftOwner"))
+                fail("Redshift 视图已变化，请刷新后重试。");
         }
         if (p.driver==K::XuguDb && node.kind=="view" && before.exists) {
             const auto live=readSourceDefinition(*db,p,before.node,cancel);

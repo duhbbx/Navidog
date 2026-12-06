@@ -614,12 +614,14 @@ private slots:
     }
     void redshiftCatalogAndDefinitionPreserveOverloadIdentity() {
         auto p=profile(DatabaseKind::Redshift);MetadataDatabase db;auto folder=node();folder.kind="functions";
-        db.replies<<rows({{"overloaded","123",2,"sql"},{"overloaded","124",1,"sql"}})
+        db.replies<<rows({{folder.database}})
+            <<rows({{"overloaded","123",2,"sql"},{"overloaded","124",1,"sql"}})
             <<rows({{"123",1,"integer"},{"123",2,"character varying"},{"124",1,"boolean"}});
         const auto list=loadCatalog(db,p,folder,cancellation());QVERIFY2(list.error.isEmpty(),qPrintable(list.error));QCOMPARE(list.nodes.size(),2);
         QCOMPARE(sourceDropSql(p,list.nodes[0]),QString("DROP FUNCTION \"owned\".\"overloaded\"(integer, character varying)"));
         QVERIFY(sourceDropSql(p,list.nodes[1]).contains("(boolean)"));
-        db.replies<<rows({{"SELECT $1 + length($2)","sql","integer","s","owner"}})
+        db.replies<<rows({{folder.database}})
+            <<rows({{"SELECT $1 + length($2)","sql","integer","s","owner"}})
             <<rows({{QVariant(),"i","integer"},{QVariant(),"i","character varying"}});
         const auto d=readSourceDefinition(db,p,list.nodes[0],cancellation());
         QCOMPARE(d.parameters.size(),3);QVERIFY(d.sql.contains("STABLE"));QVERIFY(d.sql.contains("SELECT $1 + length($2)"));
@@ -630,10 +632,16 @@ private slots:
     void redshiftProcedureUsesCompleteShowDefinitionAndTypedInputCalls() {
         auto p=profile(DatabaseKind::Redshift);auto n=node("procedure");n.key="123";MetadataDatabase db;
         const auto sql="CREATE OR REPLACE PROCEDURE owned.owned_routine(IN p integer, INOUT r integer, OUT result integer) NONATOMIC AS $$ BEGIN r:=p; result:=p; END; $$ LANGUAGE plpgsql SECURITY INVOKER;";
-        db.replies<<rows({{"body","plpgsql","void","v","owner"}})
+        db.replies<<rows({{n.database}})
+            <<rows({{"body","plpgsql","void","v","owner"}})
             <<rows({{"p","i","integer"},{"r","b","integer"},{"result","o","integer"}})<<rows({{sql}});
         const auto d=readSourceDefinition(db,p,n,cancellation());QCOMPARE(d.sql,QString(sql));QVERIFY(db.queries.last().contains("SHOW PROCEDURE"));
-        QCOMPARE(d.node.detail,QString("integer, integer"));const auto call=sourceCallSql(p,d);
+        QCOMPARE(d.node.detail,QString("integer, integer"));
+        const auto bound=jdbcRoutineCall(p.driver,d,{{0,{JdbcRoutineArgumentMode::Value,"5"}}});
+        QCOMPARE(bound.sql,QString(R"(CALL "owned"."owned_routine"(CAST(? AS INTEGER), CAST(? AS INTEGER)))"));
+        QCOMPARE(bound.parameters.size(),2);
+        QCOMPARE(bound.parameters.front().value.toString(),QString("5"));
+        const auto call=sourceCallSql(p,d);
         QCOMPARE(call.count("CAST(NULL AS integer)"),2);QVERIFY(!call.contains("result OUT"));
         auto changed=redshiftRoutineChangeSql(d.sql,p,n,true);QVERIFY(changed.contains("NONATOMIC"));QVERIFY(changed.contains("SECURITY INVOKER"));
         QVERIFY_EXCEPTION_THROWN(redshiftRoutineChangeSql(d.sql+"\nDROP TABLE other;",p,n,true),std::runtime_error);

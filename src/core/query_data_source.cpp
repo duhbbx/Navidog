@@ -252,7 +252,8 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
     if (profile.database.isEmpty() && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && !usesVerifiedJdbcBaseTables(kind) && !usesSchemaOnlyJdbc(kind)) return {};
     const bool qualified = relation.names.size() == 2;
     constexpr QueryLimits limits{3, 16384, 4096};
-    bool foldUpper = !usesInformixObjectCatalog(kind), foldLower = usesInformixObjectCatalog(kind);
+    bool foldLower = usesInformixObjectCatalog(kind) || kind==K::Redshift;
+    bool foldUpper = !foldLower;
     if (kind == K::H2) {
         const auto settings = database.execute("SELECT SETTING_NAME, SETTING_VALUE FROM INFORMATION_SCHEMA.SETTINGS "
             "WHERE SETTING_NAME IN ('DATABASE_TO_UPPER','DATABASE_TO_LOWER','CASE_INSENSITIVE_IDENTIFIERS')", {8, 16384, 4096}, cancel);
@@ -290,6 +291,13 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         result=database.executeBound(QString("SELECT n.nspname,c.relname FROM INFO_SCHEM.V_SYS_CLASS c "
             "JOIN SYS_NAMESPACE n ON n.oid=c.relnamespace WHERE c.relname=? AND c.relkind='r' "
             "AND n.nspname=")+(qualified ? "?" : "CURRENT_SCHEMA()"),
+            bindings,limits,cancel);
+    } else if (kind==K::Redshift) {
+        // Explicit schema avoids resolving a temporary table or another
+        // search-path entry while preparing edits for a permanent table.
+        if (!qualified) return {};
+        result=database.executeBound("SELECT schema_name,table_name FROM svv_redshift_tables "
+            "WHERE database_name=current_database() AND table_name=? AND schema_name=? AND table_type='TABLE'",
             bindings,limits,cancel);
     } else if (kind==K::XuguDb) {
         result=database.executeBound(QString("SELECT s.SCHEMA_NAME,t.TABLE_NAME FROM ALL_TABLES t "

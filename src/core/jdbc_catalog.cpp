@@ -1,3 +1,4 @@
+#include "navidog/redshift_catalog.hpp"
 #include "navidog/sundb.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/analytical_jdbc.hpp"
@@ -18,6 +19,32 @@ QString verifiedJdbcTableIdentity(Database& db, DatabaseKind kind, const Catalog
                                   const Cancellation& cancel) {
     if (kind==DatabaseKind::SunDb) return sunDbTableIdentity(db,node,cancel);
     if (kind==DatabaseKind::Oscar) return oscarTableIdentity(db,node,cancel);
+    if (kind==DatabaseKind::Redshift && node.kind=="table" && !node.schema.isEmpty() &&
+        !node.object.isEmpty() && !isSystemCatalogNode(kind,node)) {
+        const auto relation=db.executeBound(
+            "SELECT database_name FROM svv_redshift_tables WHERE database_name=current_database() "
+            "AND schema_name=? AND table_name=? AND table_type='TABLE'",
+            {node.schema,node.object},{2,8192,1024},cancel);
+        if (relation.cancelled || cancel->load()) throw std::runtime_error("操作已停止");
+        if (!relation.error.isEmpty() || relation.truncated || relation.cellTruncated || relation.rows.size()!=1)
+            return {};
+        const auto database=relation.rows.front().value(0).toString();
+        if (database.isEmpty() || (!node.database.isEmpty() && node.database!=database)) return {};
+        const auto rls=db.executeBound(
+            "SELECT 1 FROM svv_rls_relation WHERE datname=? AND relschema=? AND relname=? AND is_rls_on",
+            {database,node.schema,node.object},{2,8192,1024},cancel);
+        if (rls.cancelled || cancel->load()) throw std::runtime_error("操作已停止");
+        if (!rls.error.isEmpty() || rls.truncated || rls.cellTruncated || !rls.rows.isEmpty()) return {};
+        const auto identity=db.executeBound(
+            "SELECT c.oid::varchar FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
+            "ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relname=? AND c.relkind='r'",
+            {node.schema,node.object},{2,8192,1024},cancel);
+        if (identity.cancelled || cancel->load()) throw std::runtime_error("操作已停止");
+        if (!identity.error.isEmpty() || identity.truncated || identity.cellTruncated || identity.rows.size()!=1)
+            return {};
+        const auto oid=identity.rows.front().value(0).toString();
+        return oid.isEmpty()?QString{}:database+":"+oid;
+    }
     if (kind==DatabaseKind::XuguDb && node.kind=="table" && !node.schema.isEmpty() &&
         !node.object.isEmpty() && !isSystemCatalogNode(kind,node)) {
         const auto result=db.executeBound(
@@ -40,6 +67,13 @@ QString verifiedJdbcTableIdentity(Database& db, DatabaseKind kind, const Catalog
         return identity.mid(1).join(':');
     }
     return {};
+}
+QString verifiedJdbcWriteLockSql(DatabaseKind kind,const QString& qualifiedTable,bool exclusive) {
+    const auto statement="LOCK TABLE "+qualifiedTable;
+    if (kind==DatabaseKind::Redshift) return statement;
+    if (kind==DatabaseKind::Oscar) return statement+" IN EXCLUSIVE MODE";
+    if (exclusive || kind==DatabaseKind::XuguDb) return statement+" IN EXCLUSIVE MODE NOWAIT";
+    return statement+" IN ROW EXCLUSIVE MODE NOWAIT";
 }
 bool jdbcEditableScalarColumn(const TableColumn& column) {
     // JDBC bindings preserve these scalars without server-side text conversions.
@@ -64,6 +98,7 @@ public:
         for (int i = 0; i < result.columns.size(); ++i)
             offsets_.insert(result.columns[i].toUpper(), i);
     }
+    bool has(const QString& column) const { return offsets_.contains(column); }
     QVariant get(const QVector<QVariant>& row, const QString& column) const {
         return row.value(offsets_.value(column, -1));
     }
@@ -263,7 +298,20 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             return unavailable;
         }
     };
-    if (profile.driver==DatabaseKind::XuguDb && (parent.kind=="connection" || parent.kind=="database")) {
+    if (profile.driver==DatabaseKind::Redshift && (parent.kind=="connection" || parent.kind=="database")) {
+        const auto database=redshiftCurrentDatabase(db,parent.database,cancel);
+        const auto schemas=db.executeBound("SELECT schema_name FROM svv_redshift_schemas WHERE database_name=? "
+            "ORDER BY schema_name",{database},{10000,4*1024*1024,4096},cancel);
+        out.error=schemas.error;
+        out.truncated=schemas.truncated || schemas.cellTruncated;
+        out.cancelled=schemas.cancelled || cancel->load();
+        if (!out.error.isEmpty() || out.cancelled) return out;
+        for (const auto& row:schemas.rows) {
+            if (row.value(0).toString().isEmpty()) continue;
+            add("schema",row[0].toString());
+            out.nodes.last().database=database;
+        }
+    } else if (profile.driver==DatabaseKind::XuguDb && (parent.kind=="connection" || parent.kind=="database")) {
         const auto schemas=db.execute(
             "SELECT s.SCHEMA_NAME,d.DB_NAME FROM ALL_SCHEMAS s JOIN ALL_DATABASES d ON d.DB_ID=s.DB_ID "
             "WHERE s.DB_ID=CURRENT_DB_ID ORDER BY s.SCHEMA_NAME",{10000,4*1024*1024,4096},cancel);
@@ -347,7 +395,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
         if(profile.driver==DatabaseKind::Spanner && !parent.schema.isEmpty())add("functions","函数");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
-        if (profile.driver==DatabaseKind::Oscar && oscarMaterializedCatalogAvailable(db,cancel))
+        if (profile.driver==DatabaseKind::Redshift || (profile.driver==DatabaseKind::Oscar && oscarMaterializedCatalogAvailable(db,cancel)))
             add("materializedViews","物化视图");
         if (usesPostgresJdbcBindings(profile.driver))
             add("materializedViews", "物化视图");
@@ -391,6 +439,9 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
     } else if (profile.driver==DatabaseKind::Oscar && parent.kind=="materializedViews") {
         return loadOscarMaterializedViews(db,parent,cancel);
+    } else if (profile.driver==DatabaseKind::Redshift &&
+               QStringList{"tables","views","materializedViews"}.contains(parent.kind)) {
+        return loadRedshiftRelations(db,parent,cancel);
     } else if (profile.driver==DatabaseKind::XuguDb && (parent.kind=="tables" || parent.kind=="views")) {
         const bool views=parent.kind=="views";
         const auto result=db.executeBound(views ?
@@ -463,7 +514,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
     } else if (parent.kind == "materializedView" &&
                (usesPostgresJdbcBindings(profile.driver) || profile.driver == DatabaseKind::Db2 ||
-                profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql || profile.driver==DatabaseKind::Oscar)) {
+                profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql || profile.driver==DatabaseKind::Oscar || profile.driver==DatabaseKind::Redshift)) {
         add("columns", "字段");
         if (profile.driver==DatabaseKind::DatabricksSql) out.nodes.last().tableProperties["databricksRelationKind"]=parent.kind;
     } else if (parent.kind == "table" || parent.kind == "view") {
@@ -646,12 +697,14 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
         throw std::runtime_error("未读取到表字段");
     QHash<QString, int> primary;
     for (const auto& row : keys.result.rows) {
-        if (exactScope && keys.get(row,"TABLE_SCHEM").toString()!=node.schema) continue;
+        if (exactScope && (keys.get(row,"TABLE_SCHEM").toString()!=node.schema ||
+            (keys.has("TABLE_NAME") && keys.get(row,"TABLE_NAME").toString()!=node.object))) continue;
         primary.insert(keys.get(row, "COLUMN_NAME").toString(), keys.get(row, "KEY_SEQ").toInt());
         out.primaryKeyName = keys.get(row, "PK_NAME").toString();
     }
     for (const auto& row : columns.result.rows) {
-        if (exactScope && columns.get(row,"TABLE_SCHEM").toString()!=node.schema) continue;
+        if (exactScope && (columns.get(row,"TABLE_SCHEM").toString()!=node.schema ||
+            (columns.has("TABLE_NAME") && columns.get(row,"TABLE_NAME").toString()!=node.object))) continue;
         TableColumn field;
         field.originalName = field.name = columns.get(row, "COLUMN_NAME").toString();
         field.type = columnType(columns, row);

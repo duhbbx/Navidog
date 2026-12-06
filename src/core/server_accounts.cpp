@@ -27,6 +27,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::H2: return E::H2;
     case K::Db2: return E::Db2;
     case K::Firebird: return E::Firebird;
+    case K::Redshift: return realm==AccountRealm::Database ? E::Redshift : E::None;
     case K::XuguDb: return realm==AccountRealm::Database ? E::XuguDb : E::None;
     case K::Oscar: return realm==AccountRealm::Database ? E::Oscar : E::None;
     case K::SunDb: return realm==AccountRealm::Database ? E::SunDb : E::None;
@@ -68,6 +69,7 @@ QString accountEngineDescription(E engine) {
         return "管理 SQL Server 实例的登录、服务器角色和实例级权限。新建登录使用 SQL Server 身份验证。";
     case E::Oracle:
         return "管理当前服务或容器中的用户和角色。新用户连接数据库需要 CREATE SESSION。";
+    case E::Redshift: return "管理 Redshift 集群用户、角色及当前数据库的直接授权。";
     case E::XuguDb: return "管理当前虚谷数据库的用户、角色、角色成员和对象授权。";
     case E::Oscar:
         return "管理神通用户、角色、成员与表授权。";
@@ -150,6 +152,9 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
+    if (engine==E::Redshift) return !principal.fixed &&
+        (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
+         (principal.kind==P::User && action==A::Password));
     if (engine==E::XuguDb) return !principal.fixed &&
         (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
          (principal.kind==P::User && (action==A::Password || action==A::Rename ||
@@ -225,6 +230,7 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::SqlServer: return {S::Membership, S::Database, S::Schema, S::Relation, S::Routine};
     case E::SqlServerInstance: return {S::Membership,S::Server};
     case E::Oracle: return {S::Membership, S::Server, S::Relation, S::Sequence, S::Routine};
+    case E::Redshift: return {S::Membership,S::Schema,S::Relation};
     case E::XuguDb: return {S::Membership,S::Relation};
     case E::Oscar: return kind==P::User ? QVector<S>{S::Membership,S::Relation} : QVector<S>{S::Relation};
     case E::SunDb: return kind==P::User ? QVector<S>{S::Server,S::Relation} : QVector<S>{};
@@ -358,6 +364,11 @@ QStringList accountPrivileges(E engine, S scope) {
     if (engine == E::SqlServerInstance && scope == S::Server)
         return {"CONNECT SQL","VIEW ANY DATABASE","VIEW SERVER STATE","VIEW ANY DEFINITION",
                 "ALTER ANY LOGIN","ALTER ANY SERVER ROLE","CREATE ANY DATABASE","CONTROL SERVER"};
+    if (engine==E::Redshift) {
+        if (scope==S::Schema) return {"USAGE","CREATE"};
+        if (scope==S::Relation) return {"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
+        return {};
+    }
     if (engine==E::Oscar || engine==E::XuguDb) return scope==S::Membership ? QStringList{} :
         QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
     if (engine==E::SunDb) return scope==S::Server ?
@@ -410,7 +421,7 @@ QStringList accountPrivileges(E engine, S scope) {
 }
 
 bool accountDelegationAvailable(E engine, S scope) {
-    if (engine==E::Oscar || engine==E::XuguDb) return false;
+    if (engine==E::Oscar || engine==E::XuguDb || engine==E::Redshift) return false;
     if (engine==E::Informix) return scope==S::Membership || scope==S::Relation;
     if (engine==E::Manticore || engine==E::Spanner || engine==E::Databend) return false;
     if (engine==E::Databricks) return false;

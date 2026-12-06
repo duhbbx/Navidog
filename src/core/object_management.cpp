@@ -1,3 +1,4 @@
+#include "navidog/redshift_catalog.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/cnosdb.hpp"
@@ -855,6 +856,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
 bool supportsObjectCompile(K driver, const QString& kind) {
     if (usesInformixObjectCatalog(driver)) return routine(kind) || (driver==K::GBase8s && isPackageObject(kind));
     if (driver==K::Firebird) return routine(kind) || kind=="trigger" || isPackageObject(kind);
+    if (driver==K::Redshift) return routine(kind);
     if (driver==K::Teradata) return kind=="procedure";
     if (usesTranswarpWarehouse(driver)) return routine(kind) || isPackageObject(kind);
     if (driver == K::Db2) return routine(kind) || kind == "trigger" || kind == "view" || isPackageObject(kind);
@@ -888,6 +890,8 @@ QVector<CatalogObjectChange> materializedViewSettings(K driver, const CatalogNod
     if (driver==K::ArgoDb && node.tableProperties.value("argoMaterializedV2").toBool())
         return {Change::SetMaterializedViewRefreshMode};
     if (usesTranswarpWarehouse(driver)) return {Change::SetMaterializedViewRewrite, Change::SetMaterializedViewRefreshMode};
+    if (driver==K::Redshift) return node.tableProperties.value("redshiftSubtype").toString()=="ICEBERG MATERIALIZED VIEW"
+        ? QVector<Change>{} : QVector<Change>{Change::SetMaterializedViewRefreshMode};
     if (driver==K::Hive || driver==K::Oscar) return {Change::SetMaterializedViewRewrite};
     if (driver == K::TimescaleDb && node.tableProperties.value("timescaleContinuous").toBool())
         return {Change::SetContinuousAggregateMode,Change::SetMaterializedViewOwner,Change::SetMaterializedViewComment};
@@ -1148,6 +1152,10 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
                 return prefix + " REFRESH " + value;
             if (usesSchemaOnlyJdbc(kind) && value == "NEVER") return prefix + " NEVER REFRESH";
         }
+        if (kind==K::Redshift && change==Change::SetMaterializedViewRefreshMode) {
+            if (!QStringList{"YES","NO"}.contains(value)) fail("请选择 Redshift 自动刷新状态。");
+            return prefix+" AUTO REFRESH "+value;
+        }
         if (change==Change::SetMaterializedViewRefreshMode && usesTranswarpWarehouse(kind)) {
             if (!QStringList{"IMMEDIATE","DEFERRED"}.contains(value)) fail("请选择物化视图更新模式。");
             return prefix+" REFRESH "+value;
@@ -1184,6 +1192,8 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
     if (change == Change::Rename) return renameSql(original, node, newName);
     if (change == Change::Compile) {
+        if (original.driver==K::Redshift && routine(node.kind))
+            return "-- 在独立事务中验证当前 Redshift 例程定义并回滚";
         if (original.driver==K::GBase8s && (isPackageObject(node.kind) || isPackageMember(node)))
             return packageCompileSql(original,isPackageMember(node)?packageMemberBody(node):node);
         if (usesInformixObjectCatalog(original.driver)) {
@@ -1682,6 +1692,17 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 add(props,label,exact.tableProperties.value(field).toString());
             if (node.kind!="database" && node.kind!="schema")
                 details.sql=read(db,snowflakeDefinitionSql(profile,exact),cancel,1).rows.value(0).value(0).toString();
+            return details;
+        }
+        if (profile.driver==K::Redshift && isSourceRelation(node.kind)) {
+            const auto definition=readRedshiftView(db,profile,node,cancel);
+            details.sql=definition.sql;
+            add(props,"视图类型",definition.node.tableProperties.value("redshiftSubtype").toString());
+            add(props,"所有者",definition.node.tableProperties.value("redshiftOwner").toString());
+            add(props,"注释",definition.node.comment);
+            if (definition.node.tableProperties.contains("refreshMode"))
+                details.settings["refreshMode"]=definition.node.tableProperties.value("refreshMode");
+            details.warning=definition.creationContext.value("readOnlyReason").toString();
             return details;
         }
         if (profile.driver == K::CockroachDb && node.kind == "materializedView") {
@@ -2256,6 +2277,26 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
+        if (profile.driver==K::Redshift && routine(node.kind) && change==Change::Compile) {
+            auto target=profile;
+            target.advanced.initialSql.clear();
+            auto database=connectDatabase(target);
+            validateRedshiftRoutine(*database,target,node,cancel);
+            result.applied=true;
+            return result;
+        }
+        if (profile.driver==K::Redshift && node.kind=="materializedView" &&
+            (change==Change::RefreshMaterializedView || change==Change::SetMaterializedViewRefreshMode)) {
+            auto target=profile;
+            target.advanced.initialSql.clear();
+            auto database=connectDatabase(target);
+            const auto actual=readRedshiftView(*database,target,node,cancel);
+            if (actual.node.tableProperties.value("redshiftSubtype").toString()!="MATERIALIZED VIEW")
+                fail("请选择 Redshift 原生物化视图。");
+            read(*database,catalogObjectChangeSql(target,actual.node,change,newName),cancel);
+            result.applied=true;
+            return result;
+        }
         if (profile.driver==K::Oscar && node.kind=="materializedView" &&
                 (change==Change::RefreshMaterializedView || change==Change::SetMaterializedViewRewrite)) {
             auto target=profile;
@@ -2274,7 +2315,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if (change==Change::Drop &&
             (((profile.driver==K::SunDb || profile.driver==K::XuguDb) && (node.kind=="view" || routine(node.kind))) ||
-             (profile.driver==K::Oscar && isSourceRelation(node.kind)))) {
+             ((profile.driver==K::Oscar || profile.driver==K::Redshift) && isSourceRelation(node.kind)) ||
+             (profile.driver==K::Redshift && routine(node.kind)))) {
             if (profile.readOnly || profile.http.enabled || isSystemCatalogNode(profile.driver,node))
                 fail("请选择可写的用户对象。");
             auto target=profile;

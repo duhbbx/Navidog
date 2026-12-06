@@ -221,9 +221,10 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
                                 const QHash<int,JdbcRoutineArgument>& values) {
     const auto db2 = kind == DatabaseKind::Db2;
     const auto teradata = kind == DatabaseKind::Teradata;
+    const bool redshift=kind==DatabaseKind::Redshift;
     const bool xugu=kind==DatabaseKind::XuguDb;
     const bool jdbcPsm=xugu || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar;
-    if (!usesSchemaOnlyJdbc(kind) && !db2 && !teradata && !jdbcPsm) fail("此数据库不支持此 JDBC 调用方式。");
+    if (!usesSchemaOnlyJdbc(kind) && !db2 && !teradata && !redshift && !jdbcPsm) fail("此数据库不支持此 JDBC 调用方式。");
     const auto& node = definition.node;
     if (!definition.exists || (node.kind != "function" && node.kind != "procedure"))
         fail("请选择已保存的函数或存储过程。");
@@ -247,6 +248,7 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
         const auto mode = argumentType(parameter);
         const auto input = values.value(i);
         if (db2Function && parameter.detail.startsWith("RETURN ")) continue;
+        if (redshift && (mode.returned || !mode.input)) continue;
         if (mode.returned) {
             if (node.kind != "function" || hasReturn) fail("函数返回参数有歧义。");
             result.parameters.prepend({"RETURN", mode.type, jdbcType(mode.type), false, true, {}});
@@ -254,7 +256,7 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
             continue;
         }
         if (mode.input && input.mode == JdbcRoutineArgumentMode::Default) {
-            if (db2 || teradata) fail("请为所选例程提供全部输入参数。");
+            if (db2 || teradata || redshift) fail("请为所选例程提供全部输入参数。");
             if (mode.output || !parameter.tableProperties.value("defaulted").toBool())
                 fail("此参数没有可用默认值：" + parameter.name);
             skipped = true;
@@ -273,11 +275,11 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
             if (base=="CHARACTER VARYING") typeName="VARCHAR";
         }
         const auto type = jdbcType(typeName);
-        if (db2Function) {
+        if (db2Function || redshift) {
             static const QRegularExpression castType(R"(\A[A-Z][A-Z ]*(?:\([1-9][0-9]{0,9}(?:,[0-9]{1,10})?\))?\z)");
             const auto declaration = mode.type.toUpper();
-            if (!mode.input || mode.output || !castType.match(declaration).hasMatch())
-                fail("无法为 Db2 函数安全生成参数类型转换。");
+            if (!mode.input || (db2Function && mode.output) || !castType.match(declaration).hasMatch())
+                fail("无法为所选例程安全生成参数类型转换。");
             placeholders << "CAST(? AS " + declaration + ")";
         } else placeholders << (skipped ? identifier(parameter.name, kind) + " => ?" : QString("?"));
         result.parameters << JdbcCallParameter{parameter.name,mode.type,type,mode.input,mode.output,
@@ -293,6 +295,11 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
         result.sql = db2FunctionType == "T" || db2FunctionType == "R" ?
             "SELECT * FROM TABLE(" + call + ") AS NDG_ROUTINE_RESULT" :
             db2FunctionType == "C" ? "SELECT " + call + " AS RESULT FROM SYSIBM.SYSDUMMY1" : "VALUES " + call;
+        return result;
+    }
+    if (redshift) {
+        result.sql=(node.kind=="function" ? "SELECT " : "CALL ")+name+
+            "("+placeholders.join(", ")+")"+(node.kind=="function" ? " AS RESULT" : "");
         return result;
     }
     if ((node.kind == "function") != hasReturn) fail("函数缺少返回类型，请重新读取签名。");
@@ -312,7 +319,8 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
                                  const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
     const bool db2 = profile.driver == DatabaseKind::Db2;
     const bool teradata = profile.driver == DatabaseKind::Teradata;
-    if ((!usesSchemaOnlyJdbc(profile.driver) && !db2 && !teradata && profile.driver!=DatabaseKind::SunDb && profile.driver!=DatabaseKind::Oscar && profile.driver!=DatabaseKind::XuguDb) || profile.readOnly || profile.http.enabled)
+    const bool redshift = profile.driver == DatabaseKind::Redshift;
+    if ((!usesSchemaOnlyJdbc(profile.driver) && !db2 && !teradata && !redshift && profile.driver!=DatabaseKind::SunDb && profile.driver!=DatabaseKind::Oscar && profile.driver!=DatabaseKind::XuguDb) || profile.readOnly || profile.http.enabled)
         fail("执行例程需要可写的 JDBC 连接。");
     const auto call = jdbcRoutineCall(profile.driver, definition, args);
     auto connection = profile;
@@ -333,7 +341,7 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
             now.tableProperties.value("defaulted") != before.tableProperties.value("defaulted"))
             fail("例程参数已变化，请重新读取后调用。");
     }
-    if (db2 && definition.node.kind == "function") {
+    if (redshift || (db2 && definition.node.kind == "function")) {
         QVector<QVariant> bound;
         for (const auto& parameter : call.parameters) bound << parameter.value;
         return db->executeBound(call.sql,bound,{5000,16 * 1024 * 1024,1024 * 1024},cancel);

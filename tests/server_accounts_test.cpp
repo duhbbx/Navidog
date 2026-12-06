@@ -14,6 +14,23 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void redshiftGrantsToUsersAndRolesWithExactScope() {
+        ConnectionProfile p;
+        p.driver=K::Redshift;
+        QCOMPARE(accountEngine(p.driver),E::Redshift);
+        ServerAccountChange change;
+        change.principal={"reporting",{},P::Role,{},false};
+        change.action=A::Grant;
+        change.scope=S::Membership;
+        change.object="reader";
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(GRANT ROLE "reader" TO ROLE "reporting")"));
+        change.scope=S::Relation;
+        change.schema="ops";
+        change.object="events";
+        change.privilege="SELECT";
+        change.action=A::Revoke;
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(REVOKE SELECT ON TABLE "ops"."events" FROM ROLE "reporting")"));
+    }
     void xuguUsesNativeUsersAndMembership() {
         ConnectionProfile p;
         p.driver=K::XuguDb;

@@ -6,9 +6,10 @@
 
 namespace navidog {
 constexpr bool usesVerifiedJdbcBaseTables(DatabaseKind kind) {
-    return kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb;
+    return kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift;
 }
 QString verifiedJdbcTableIdentity(Database&, DatabaseKind, const CatalogNode&, const Cancellation&);
+QString verifiedJdbcWriteLockSql(DatabaseKind, const QString& qualifiedTable, bool exclusive);
 bool jdbcEditableScalarColumn(const TableColumn&);
 
 QString requirePostgresJdbcDatabase(Database&, const QString& expected, const Cancellation&,

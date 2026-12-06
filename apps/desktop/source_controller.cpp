@@ -464,7 +464,10 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
             choice->addItem("强制（FORCE）", "FORCE");
             if (navidog::usesSchemaOnlyJdbc(profile->driver)) choice->addItem("从不刷新", "NEVER");
         } else if (property == Change::SetMaterializedViewRefreshMode) {
-            if (usesTranswarpWarehouse(profile->driver)) {
+            if (profile->driver==navidog::DatabaseKind::Redshift) {
+                choice->addItem("自动刷新","YES");
+                choice->addItem("手动刷新","NO");
+            } else if (usesTranswarpWarehouse(profile->driver)) {
                 choice->addItem("立即（IMMEDIATE）","IMMEDIATE");
                 choice->addItem("延迟（DEFERRED）","DEFERRED");
             } else {
@@ -959,6 +962,7 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
     }
     if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SunDb ||
         pane->profile.driver==navidog::DatabaseKind::Oscar || pane->profile.driver==navidog::DatabaseKind::XuguDb ||
+        pane->profile.driver==navidog::DatabaseKind::Redshift ||
         pane->profile.driver==navidog::DatabaseKind::Db2 ||
         (pane->profile.driver==navidog::DatabaseKind::Teradata && node.kind=="procedure") ||
         pane->profile.driver==navidog::DatabaseKind::SQLServer ||

@@ -7,5 +7,6 @@ QString redshiftRoutineTemplate(const ConnectionProfile&,const CatalogNode&);
 QString redshiftRoutineDropSql(const ConnectionProfile&,const CatalogNode&);
 QString rewriteRedshiftRoutine(const QString&,const ConnectionProfile&,const CatalogNode&);
 QString redshiftRoutineChangeSql(const QString&,const ConnectionProfile&,const CatalogNode&,bool);
+void validateRedshiftRoutine(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 SourceDesignResult applyRedshiftRoutine(const ConnectionProfile&,const SourceDefinition&,const CatalogNode&,const QString&,bool,const Cancellation&);
 }

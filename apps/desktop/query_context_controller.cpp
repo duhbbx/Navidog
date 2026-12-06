@@ -80,7 +80,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                    [&](const auto &p) { return p.id == pane->profileId; });
   pane->setConnectionCapabilities(
       it == profiles_.end() ? navidog::DatabaseKind::Unknown : it->driver,
-      it == profiles_.end() || (!it->http.enabled && (!navidog::nativeWireProfile(it->driver) || navidog::isAnalyticalMySql(it->driver) || navidog::isMySqlFamily(it->driver) || navidog::usesPostgresCatalogDdl(it->driver)) && (!navidog::isManualJdbc(it->driver) || navidog::usesSchemaOnlyJdbc(it->driver) || it->driver==navidog::DatabaseKind::SunDb || it->driver==navidog::DatabaseKind::Oscar || it->driver==navidog::DatabaseKind::XuguDb || navidog::hasAnalyticalJdbcWorkbench(it->driver)) && !navidog::isCommandDatabase(it->driver) && !navidog::usesRemoteSqliteDialect(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend && it->driver!=navidog::DatabaseKind::CnosDb && it->driver!=navidog::DatabaseKind::Access && it->driver!=navidog::DatabaseKind::Tdengine && it->driver!=navidog::DatabaseKind::Ignite2 && it->driver!=navidog::DatabaseKind::Ignite3 && !navidog::isHiveThrift(it->driver) && it->driver!=navidog::DatabaseKind::BigQuery && !navidog::isCqlFamily(it->driver) && it->driver!=navidog::DatabaseKind::IoTDb));
+      it == profiles_.end() || (!it->http.enabled && (!navidog::nativeWireProfile(it->driver) || navidog::isAnalyticalMySql(it->driver) || navidog::isMySqlFamily(it->driver) || navidog::usesPostgresCatalogDdl(it->driver)) && (!navidog::isManualJdbc(it->driver) || navidog::usesSchemaOnlyJdbc(it->driver) || it->driver==navidog::DatabaseKind::SunDb || it->driver==navidog::DatabaseKind::Oscar || it->driver==navidog::DatabaseKind::XuguDb || it->driver==navidog::DatabaseKind::Redshift || navidog::hasAnalyticalJdbcWorkbench(it->driver)) && !navidog::isCommandDatabase(it->driver) && !navidog::usesRemoteSqliteDialect(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend && it->driver!=navidog::DatabaseKind::CnosDb && it->driver!=navidog::DatabaseKind::Access && it->driver!=navidog::DatabaseKind::Tdengine && it->driver!=navidog::DatabaseKind::Ignite2 && it->driver!=navidog::DatabaseKind::Ignite3 && !navidog::isHiveThrift(it->driver) && it->driver!=navidog::DatabaseKind::BigQuery && !navidog::isCqlFamily(it->driver) && it->driver!=navidog::DatabaseKind::IoTDb));
   if (it == profiles_.end())
     return;
   pane->setProperty("configuringQueryContext", true);
@@ -116,7 +116,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
         ? (pane->palette().window().color().lightness() < 128 ? "color:#ff9b91" : "color:#9c3028")
         : QString{});
   }
-  const bool schemaOnDatabase = p.driver==navidog::DatabaseKind::XuguDb || navidog::usesNativePostgres(p.driver) ||
+  const bool schemaOnDatabase = p.driver==navidog::DatabaseKind::XuguDb || p.driver==navidog::DatabaseKind::Redshift || navidog::usesNativePostgres(p.driver) ||
                                 navidog::usesPostgresDatabaseCatalogJdbc(p.driver) ||
                                 (navidog::hasAnalyticalJdbcWorkbench(p.driver) && !navidog::analyticalJdbcDatabaseScope(p.driver)) || spark;
   if (p.http.enabled || navidog::isInterSystems(p.driver) || navidog::isSpanner(p.driver) || (!schemaOnDatabase &&
@@ -134,7 +134,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
     if (n.kind == "database" || n.kind == "nebulaSpace")
       databases << n.database;
     else if (n.kind == "schema" && ((navidog::usesSchemaAtConnection(p.driver) && !spark) ||
-                                    navidog::hasAnalyticalJdbcWorkbench(p.driver) || (p.driver==navidog::DatabaseKind::XuguDb && database.isEmpty()) || n.database == database))
+                                    navidog::hasAnalyticalJdbcWorkbench(p.driver) || ((p.driver==navidog::DatabaseKind::XuguDb || p.driver==navidog::DatabaseKind::Redshift) && database.isEmpty()) || n.database == database))
       schemas << n.schema;
   }
   const auto showDatabase = [&](const QString &name) {

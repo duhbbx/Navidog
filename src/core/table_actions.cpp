@@ -611,6 +611,10 @@ QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset,
             (ordering.isEmpty() ? QString("RID_BIT(NDG_SOURCE)") : ordering.join(", ")) +
             " OFFSET " + QString::number(offset) + " ROWS FETCH NEXT 250 ROWS ONLY";
     if(typedTableData(p.driver))return sql+" ORDER BY ROWID OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
+    if (p.driver==K::Redshift) {
+        if (ordering.isEmpty()) fail("Redshift 整表导出需要可完整排序的字段。");
+        return sql+" ORDER BY "+ordering.join(", ")+QString(" LIMIT 250 OFFSET %1").arg(offset);
+    }
     if (p.driver==K::XuguDb) {
         sql+=" ORDER BY "+(ordering.isEmpty()?QString("ROWID"):ordering.join(", "));
         return sql+QString(" LIMIT 250 OFFSET %1").arg(offset);
@@ -2078,8 +2082,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     p.driver==K::SQLServer ? "BEGIN TRANSACTION" : "BEGIN");
             transaction=true;
             if (usesVerifiedJdbcBaseTables(p.driver)) {
-                run("LOCK TABLE "+tableQualifiedName(p,task.node)+" IN EXCLUSIVE MODE"+
-                    (p.driver==K::Oscar ? QString{} : QString(" NOWAIT")));
+                run(verifiedJdbcWriteLockSql(p.driver,tableQualifiedName(p,task.node),true));
                 if (verifiedJdbcTableIdentity(*db,p.driver,task.node,cancel)!=jdbcWriteIdentity)
                     fail("目标表身份已变化，请刷新后重试。");
             }
@@ -2851,7 +2854,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 begin();
                 run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
             }
-            else if(p.driver==K::SQLite || p.driver==K::Access || p.driver==K::Spanner || nativeCsv(p.driver))begin();
+            else if(p.driver==K::SQLite || p.driver==K::Access || p.driver==K::Spanner || (p.driver==K::Redshift && a==A::ExportCsv) || nativeCsv(p.driver))begin();
             else if (p.driver==K::Db2 && (a == A::ExportCsv || (a == A::ExportSql && task.withData))) {
                 run("SET CURRENT ISOLATION RR");
                 begin();
@@ -2905,6 +2908,15 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     }
                     for (const auto field : primaryKeyColumns(schema)) ordering<<projected[field];
                     if (ordering.isEmpty()) fail("整表导出需要读取主键，请检查目录权限。");
+                }
+                if (p.driver==K::Redshift && a==A::ExportCsv) {
+                    for (const auto& field:schema.columns) {
+                        if (!jdbcEditableScalarColumn(field))
+                            fail("Redshift 分页导出需要可排序的标量字段，请使用查询结果的导出功能。");
+                        projected<<quoteIdentifier(field.name,p.driver);
+                        expectedColumns<<field.name;
+                    }
+                    ordering=projected;
                 }
                 if (p.driver==K::Access && (a==A::ExportCsv || task.withData)) {
                     for (const auto& field : schema.columns) {
@@ -3006,7 +3018,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         fail("TDengine 整表导出包含截断值，未保存不完整文件");
                     if (p.driver==K::Db2 && page.columns != expectedColumns)
                         fail("Db2 导出期间表字段已变化，请重新读取。");
-                    if (p.driver==K::ManticoreSearch || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::DuckDb) {
+                    if (p.driver==K::Redshift || p.driver==K::ManticoreSearch || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::DuckDb) {
                         if (page.columns!=expectedColumns || page.truncated || page.cellTruncated)
                             fail("导出期间字段发生变化或数据超出完整读取范围。");
                         if (a==A::ExportSql) {

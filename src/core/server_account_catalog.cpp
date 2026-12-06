@@ -709,6 +709,17 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         }
         break;
     }
+    case E::Redshift:
+        readSection(out.notice,cancel,"用户目录",[&] {
+            appendPrincipals(out,read(db,"SELECT usename,CASE WHEN usesuper THEN '超级用户' ELSE '数据库用户' END,"
+                "CASE WHEN usesuper OR usename=current_user OR usename LIKE 'IAM:%' OR usename LIKE 'IAMR:%' "
+                "THEN 1 ELSE 0 END FROM pg_user ORDER BY usename LIMIT 5001",cancel),P::User);
+        });
+        readSection(out.notice,cancel,"角色目录",[&] {
+            appendPrincipals(out,read(db,"SELECT role_name,role_owner,CASE WHEN role_name LIKE 'sys:%' THEN 1 "
+                "ELSE 0 END FROM svv_roles ORDER BY role_name LIMIT 5001",cancel),P::Role);
+        });
+        break;
     case E::XuguDb:
         readSection(out.notice,cancel,"用户目录",[&] {
             appendPrincipals(out,read(db,"SELECT USER_NAME,CASE WHEN LOCKED THEN '已锁定' "
@@ -1019,6 +1030,24 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     }
     case E::SqlServer: detailsSqlServer(db,key,principal.kind,cancel,details); break;
     case E::SqlServerInstance: detailsSqlServerInstance(db,key,principal.kind,cancel,details); break;
+    case E::Redshift:
+        readSection(details.notice,cancel,"所属角色",[&] {
+            const auto sql=principal.kind==P::Role ?
+                QString("SELECT granted_role_name FROM svv_role_grants WHERE role_name=") :
+                QString("SELECT role_name FROM svv_user_grants WHERE user_name=");
+            appendRows(details,read(db,sql+key+" ORDER BY 1 LIMIT 5001",cancel),"所属角色");
+        });
+        readSection(details.notice,cancel,"关系权限",[&] {
+            appendRows(details,read(db,"SELECT namespace_name || '.' || relation_name,privilege_type,admin_option "
+                "FROM svv_relation_privileges WHERE identity_type="+literal(principal.kind==P::Role?"role":"user")+
+                " AND identity_name="+key+" ORDER BY 1,2 LIMIT 5001",cancel),"关系权限");
+        });
+        readSection(details.notice,cancel,"模式权限",[&] {
+            appendRows(details,read(db,"SELECT namespace_name,privilege_type,admin_option "
+                "FROM svv_schema_privileges WHERE identity_type="+literal(principal.kind==P::Role?"role":"user")+
+                " AND identity_name="+key+" ORDER BY 1,2 LIMIT 5001",cancel),"模式权限");
+        });
+        break;
     case E::XuguDb:
         readSection(details.notice,cancel,"角色成员",[&] {
             appendRows(details,read(db,
@@ -1235,6 +1264,9 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
             if (!isSystemCatalogNode(p.driver,node)) names<<node.name;
         return names;
     }
+    case E::Redshift:
+        return firstColumn(read(db,"SELECT schema_name FROM svv_redshift_schemas "
+            "WHERE database_name=current_database() ORDER BY 1 LIMIT 5001",cancel));
     case E::XuguDb:
         return firstColumn(read(db,"SELECT SCHEMA_NAME FROM ALL_SCHEMAS WHERE DB_ID=CURRENT_DB_ID ORDER BY 1 LIMIT 5001",cancel));
     case E::Oscar:
@@ -1263,6 +1295,9 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Redshift && scope==S::Relation)
+        return firstColumn(read(db,"SELECT table_name FROM svv_redshift_tables WHERE database_name=current_database() "
+            "AND schema_name="+literal(schema)+" ORDER BY 1 LIMIT 5001",cancel));
     if (engine==E::XuguDb && scope==S::Relation)
         return firstColumn(read(db,"SELECT o.OBJ_NAME FROM ALL_OBJECTS o JOIN ALL_SCHEMAS s "
             "ON s.DB_ID=o.DB_ID AND s.SCHEMA_ID=o.SCHEMA_ID WHERE o.DB_ID=CURRENT_DB_ID "

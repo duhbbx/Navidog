@@ -1105,6 +1105,11 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if (old.nullable!=now->nullable) statements<<prefix+(now->nullable ? " DROP NOT NULL" : " SET NOT NULL");
             if (old.comment!=now->comment)
                 statements<<"COMMENT ON COLUMN "+table+"."+column+" IS "+snowflakeLiteral(now->comment);
+        } else if (k==K::Redshift) {
+            if (old.type!=now->type || old.nullable!=now->nullable || old.defaultExpression!=now->defaultExpression ||
+                old.autoIncrement!=now->autoIncrement || old.generation!=now->generation ||
+                old.generatedExpression!=now->generatedExpression || old.collation!=now->collation)
+                fail("Redshift 的类型、默认值、空值或标识属性变更请使用原生 SQL。");
         } else if(usesJdbcCatalog(k) || usesVerifiedJdbcBaseTables(k)) {
             if ((usesPostgresTableDesignJdbc(k) || k==K::Db2) &&
                 (old.generatedExpression!=now->generatedExpression || old.collation!=now->collation))
@@ -1452,8 +1457,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (before.node.key.isEmpty() || isSystemCatalogNode(p.driver,before.node))
                 fail("请选择身份已确认的用户表。");
             if (p.driver!=K::XuguDb)
-                checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE"+
-                    (p.driver==K::Oscar ? QString{} : QString(" NOWAIT")),cancel);
+                checked(*db,verifiedJdbcWriteLockSql(p.driver,tableQualifiedName(p,before.node),true),cancel);
         }
         if (p.driver==K::Db2) {
             checked(*db,"SET CURRENT LOCK TIMEOUT 5",cancel);
