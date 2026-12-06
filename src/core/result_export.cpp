@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
@@ -505,7 +506,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             bigQueryTable=bigQueryIdentifier(parts.join('.'));
         }
         const auto table = manticore ? manticoreName(tableName) : access ? accessIdentifier(tableName) :
-            bigquery ? bigQueryTable : catalog+((schema.isEmpty() || quest) ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
+            bigquery ? bigQueryTable : kind==DatabaseKind::Dremio ?
+            dremioQualifiedPath(dremioPathParts(schema) + QStringList{tableName}) : catalog+((schema.isEmpty() || quest) ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
         if (header && kind==DatabaseKind::Phoenix) write("-- Phoenix UPSERT changes rows with an existing key.\n");
         prefix = QString(kind==DatabaseKind::Phoenix?"UPSERT INTO ":"INSERT INTO ") + table + " (" + columns.join(", ") + ")" +
             (kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
@@ -557,6 +559,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields<<cnosDbLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::QuestDb) {
                     fields<<questDbInsertLiteral(value,result.columnTypes.value(column));
+                } else if (kind==DatabaseKind::Dremio) {
+                    fields<<dremioScalarSql(value,result.columnTypes.value(column));
                 } else if (isTrinoFamily(kind)) {
                     const auto type=result.columnTypes.value(column);
                     if (!value.isValid() || value.isNull()) fields << "NULL";

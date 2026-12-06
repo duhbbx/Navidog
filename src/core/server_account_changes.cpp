@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "databend_table.hpp"
 #include "postgres_catalog_names.hpp"
@@ -407,6 +408,12 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (p.driver == DatabaseKind::YashanDb && (protectedSchema(p.driver, change.principal.name) ||
         (change.action != A::Create && change.principal.kind == P::User && change.principal.name == p.user)))
         fail("内置账号和当前连接用户不能通过此工作台修改。");
+    if (engine==E::Dremio) {
+        checkName(change.principal.name,128);
+        if (QStringList{"admin","public","$dremio$"}.contains(change.principal.name.toLower()) ||
+            (change.action!=A::Create && change.principal.name.compare(p.user,Qt::CaseInsensitive)==0))
+            fail("请选择其他 Dremio 用户或自定义角色。");
+    }
     if (engine==E::Trino) {
         if (p.database.isEmpty() || p.database.compare("system",Qt::CaseInsensitive)==0 ||
             QStringList{"admin","public"}.contains(change.principal.name.toLower()))
@@ -472,6 +479,32 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Dremio) {
+        const auto subject=QString(change.principal.kind==P::Role?"ROLE ":"USER ")+identifier(change.principal.name,p.driver);
+        if (change.action==A::Create) return "CREATE "+subject;
+        if (change.action==A::Drop) return "DROP "+subject;
+        if (change.action==A::Password) {
+            checkName(change.password,1024);
+            return "ALTER "+subject+" SET PASSWORD "+(preview?QString("'••••••'"):dremioString(change.password));
+        }
+        const bool grant=change.action==A::Grant;
+        auto sql=QString(grant?"GRANT ":"REVOKE ");
+        if (change.scope==S::Membership) {
+            checkName(change.object,128);
+            if (change.object.compare(change.principal.name,Qt::CaseInsensitive)==0)
+                fail("角色不能加入自身。");
+            sql+="ROLE "+identifier(change.object,p.driver);
+        } else {
+            CatalogNode table;
+            table.kind="table";
+            table.schema=change.schema;
+            table.object=change.object;
+            if (table.schema.isEmpty() || table.object.isEmpty() || isSystemCatalogNode(p.driver,table))
+                fail("请选择 Dremio 用户表。");
+            sql+=change.privilege+" ON TABLE "+dremioObjectName(table);
+        }
+        return sql+(grant?" TO ":" FROM ")+subject;
+    }
     if (engine==E::Trino) {
         const auto catalog=identifier(p.database,p.driver);
         const auto role=identifier(change.principal.name,p.driver);
@@ -1104,6 +1137,18 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if (actual!=expected)
             fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
         scoped.database=actual;
+    }
+    if (engine==E::Dremio && change.action!=A::Create) {
+        const auto current=readServerAccounts(db,p,cancel,change.realm);
+        const auto matching=[&](const auto& item) {
+            return item.name==change.principal.name && item.kind==change.principal.kind && !item.fixed;
+        };
+        const auto principal=std::find_if(current.principals.cbegin(),current.principals.cend(),matching);
+        if (principal==current.principals.cend() || !accountActionAvailable(engine,change.action,*principal,p.driver))
+            fail("Dremio 主体已变化，请刷新账号列表。");
+        if (permissionAction(change.action) && change.scope==S::Relation &&
+            !serverAccountObjects(db,p,S::Relation,change.schema,cancel).contains(change.object))
+            fail("Dremio 表已变化，请刷新目录。");
     }
     if (engine==E::Trino) {
         if (activeDatabase(db,p,cancel)!=scoped.database)

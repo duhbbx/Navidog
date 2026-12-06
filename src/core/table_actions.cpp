@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/questdb.hpp"
@@ -662,6 +663,10 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::Dremio) return a==A::Drop || a==A::Truncate || a==A::DeleteRows || a==A::CountRows ||
+        a==A::CopyStructure || a==A::CopyData || a==A::Dictionary || a==A::ExportCsv ||
+        a==A::ExportSql || a==A::ImportCsv || a==A::Optimize || a==A::TablePrivileges ||
+        a==A::GrantPrivileges || a==A::ReverseModel || a==A::GenerateData;
     if (isTrinoFamily(k)) return a==A::ExportCsv || a==A::ImportCsv || a==A::Dictionary ||
         a==A::CountRows || a==A::ExportSql || a==A::Rename || a==A::Drop || a==A::DeleteRows ||
         a==A::CopyStructure || a==A::CopyData || a==A::Analyze || a==A::TablePrivileges || a==A::GrantPrivileges ||
@@ -772,6 +777,33 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("HTTP 隧道不支持整批写入事务，请使用直连或 SSH");
     if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (navidog::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
+    if (k==K::Dremio) {
+        if (task.node.schema.isEmpty() || task.cascade || (tableActionWrites(task.action) &&
+            (p.http.enabled || isSystemCatalogNode(k,task.node))))
+            fail("请选择可操作的 Dremio 用户表。");
+        if (task.action==A::Truncate || task.action==A::DeleteRows) return "TRUNCATE TABLE "+table;
+        if (task.action==A::Drop) return "DROP TABLE "+table;
+        if (task.action==A::Optimize) return "OPTIMIZE TABLE "+table;
+        if (task.action==A::CopyStructure || task.action==A::CopyData) {
+            validName(task.targetName,k);
+            if (task.targetName.compare(task.node.object,Qt::CaseInsensitive)==0) fail("请选择不同的目标表名。");
+            auto target=task.node;
+            target.object=task.targetName;
+            return "CREATE TABLE "+dremioObjectName(target)+" AS SELECT * FROM "+table+
+                (task.action==A::CopyStructure ? " LIMIT 0" : "");
+        }
+        if (task.action==A::TablePrivileges)
+            return "SELECT grantee_id,grantee_type,privilege,object_id FROM sys.privileges WHERE object_type='PDS'";
+        if (task.action==A::GrantPrivileges) {
+            if (task.grantee.isEmpty() || task.grantee.contains(QChar::Null)) fail("请输入要授权的用户。");
+            const QStringList allowed{"SELECT","INSERT","UPDATE","DELETE","ALTER","TRUNCATE","DROP"};
+            if (task.privileges.isEmpty() || std::any_of(task.privileges.cbegin(),task.privileges.cend(),
+                [&](const auto& privilege){return !allowed.contains(privilege);}))
+                fail("请选择 Dremio 表权限。");
+            return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON TABLE "+table+
+                (task.revoke?" FROM USER ":" TO USER ")+quoteIdentifier(task.grantee,k);
+        }
+    }
     if (isTrinoFamily(k)) {
         if (task.node.database.isEmpty() || task.node.schema.isEmpty() || task.cascade ||
             (tableActionWrites(task.action) && (p.http.enabled || isSystemCatalogNode(k,task.node))))
@@ -2148,8 +2180,24 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 fail("CSV 批量导入适用于 Firebird 的普通持久表。");
             return definition;
         };
-        if (isTrinoFamily(p.driver) && (a==A::ExportCsv || a==A::ExportSql)) {
-            if (task.node.database.isEmpty() || task.node.schema.isEmpty() || task.path.isEmpty())
+        if (p.driver==K::Dremio && a==A::TablePrivileges) {
+            out.result=db->execute(sql,{10000,8*1024*1024,16384},cancel);
+            out.error=out.result.error;
+            out.cancelled=out.result.cancelled;
+            if (!out.error.isEmpty() || out.cancelled) return out;
+            if (out.result.truncated || out.result.cellTruncated) fail("Dremio 授权目录超过完整读取上限。");
+            auto path=dremioPathParts(task.node.schema);
+            path<<task.node.object;
+            auto& rows=out.result.rows;
+            rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& row) {
+                return dremioPathParts(row.value(3).toString())!=path;
+            }),rows.end());
+            out.rows=rows.size();
+            out.applied=true;
+            return out;
+        }
+        if ((isTrinoFamily(p.driver) || p.driver==K::Dremio) && (a==A::ExportCsv || a==A::ExportSql)) {
+            if ((p.driver!=K::Dremio && task.node.database.isEmpty()) || task.node.schema.isEmpty() || task.path.isEmpty())
                 fail("请选择完整的表和导出文件。");
             const auto snapshot=[&]() {
                 const auto data=db->execute("SELECT * FROM "+tableQualifiedName(connection,task.node),
@@ -2163,6 +2211,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (a==A::ExportSql) {
                 const auto table=readTableDefinition(*db,connection,task.node,cancel,true);
                 auto ddl=table.rawSql.trimmed();
+                if (ddl.isEmpty()) fail("目标数据源未提供可完整导出的原生建表定义。");
                 if (!ddl.endsWith(';')) ddl+=';';
                 QSaveFile file(task.path);
                 if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
@@ -2199,8 +2248,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.report=QString("已导出 %1 行。").arg(out.rows);
             return out;
         }
-        if (isTrinoFamily(p.driver) &&
-            (a==A::Rename || a==A::Drop || a==A::DeleteRows || a==A::CopyStructure || a==A::CopyData ||
+        if ((isTrinoFamily(p.driver) || p.driver==K::Dremio) &&
+            (a==A::Truncate || a==A::Optimize || a==A::Rename || a==A::Drop || a==A::DeleteRows || a==A::CopyStructure || a==A::CopyData ||
              a==A::Analyze || a==A::GrantPrivileges || a==A::TablePrivileges)) {
             if (task.node.kind!="table") fail("请选择普通表。");
             readTableDefinition(*db,connection,task.node,cancel,true);
@@ -2214,15 +2263,17 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (out.applied) out.report=tableActionName(a)+"完成。";
             return out;
         }
-        if (isTrinoFamily(p.driver) && a==A::ImportCsv) {
-            if (p.http.enabled || task.node.kind!="table" || task.node.database.isEmpty() ||
+        if ((isTrinoFamily(p.driver) || p.driver==K::Dremio) && a==A::ImportCsv) {
+            const bool dremio=p.driver==K::Dremio;
+            if (p.http.enabled || task.node.kind!="table" || (!dremio && task.node.database.isEmpty()) ||
                 task.node.schema.isEmpty() || task.node.schema.compare("system",Qt::CaseInsensitive)==0 ||
                 isSystemCatalogNode(p.driver,task.node) || task.maxRows<1)
                 fail("请选择可写用户表及有效导入范围。");
             const auto table=readTableDefinition(*db,connection,task.node,cancel,true);
             QFile file(task.path);
             if (!file.open(QIODevice::ReadOnly)) fail(file.errorString());
-            if (file.size()>4*1024*1024) fail("单次 Trino CSV 导入文件不能超过 4 MiB。");
+            if (dremio && !dremioIcebergTable(*db,task.node,cancel)) fail("仅 Iceberg 表可从 CSV 导入。");
+            if (file.size()>4*1024*1024) fail("单次 CSV 导入文件不能超过 4 MiB。");
             if (file.peek(3)==QByteArray::fromHex("efbbbf")) file.read(3);
             QVector<CsvField> row;
             if (!csvRow(file,row,cancel)) fail("CSV 文件为空。");
@@ -2233,7 +2284,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 const auto name=decode(entry.value);
                 const auto field=std::find_if(table.columns.cbegin(),table.columns.cend(),
                     [&](const auto& item) { return item.name.compare(name,Qt::CaseInsensitive)==0; });
-                if (field==table.columns.cend() || !trinoScalarType(field->type))
+                if (field==table.columns.cend() || !(dremio ? dremioScalarType(field->type) : trinoScalarType(field->type)))
                     fail("目标表没有此标量字段："+name);
                 const auto target=quoteIdentifier(field->name,p.driver);
                 if (targets.contains(target)) fail("CSV 表头重复："+name);
@@ -2242,13 +2293,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             while (csvRow(file,row,cancel)) {
                 if (row.size()!=columns.size()) fail("CSV 字段数与表头不一致。");
-                if (records.size()>=std::min(task.maxRows,1000) || bindings.size()+row.size()>10000)
-                    fail("单次 Trino 导入最多 1000 行、10000 个字段值。");
+                if (records.size()>=std::min(task.maxRows,1000) || (records.size()+1)*row.size()>10000)
+                    fail("单次导入最多 1000 行、10000 个字段值。");
                 QStringList cells;
                 for (int i=0;i<row.size();++i) {
                     QVariant value;
                     if (row[i].quoted || row[i].value!="\\N") {
-                        if (columns[i].type.compare("varbinary",Qt::CaseInsensitive)==0) {
+                        if (columns[i].type.startsWith("varbinary",Qt::CaseInsensitive)) {
                             const auto encoded=row[i].value.mid(7);
                             const auto decoded=QByteArray::fromBase64(encoded);
                             if (!row[i].value.startsWith("base64:") || decoded.toBase64()!=encoded)
@@ -2256,7 +2307,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             value=decoded.isEmpty()?QByteArray(""):decoded;
                         } else value=row[i].value.isEmpty()?QStringLiteral(""):decode(row[i].value);
                     }
-                    cells << bindDataColumn(bindings,value,p.driver,columns[i]);
+                    cells << (dremio ? dremioScalarSql(value,columns[i].type) : bindDataColumn(bindings,value,p.driver,columns[i]));
                 }
                 records << "("+cells.join(", ")+")";
             }
@@ -2264,13 +2315,17 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 const auto fresh=readTableDefinition(*db,connection,task.node,cancel,true);
                 if (!sameTableStructure(table,fresh)) fail("目标表结构已变化，请重新读取。");
                 if (cancel->load()) { out.cancelled=true; return out; }
-                const auto result=db->executeBound("INSERT INTO "+tableQualifiedName(connection,table.node)+
-                    " ("+targets.join(", ")+") VALUES "+records.join(", "),bindings,{},cancel);
+                const auto insert="INSERT INTO "+tableQualifiedName(connection,table.node)+
+                    " ("+targets.join(", ")+") VALUES "+records.join(", ");
+                if (insert.toUtf8().size()>8*1024*1024) fail("导入语句超过 8 MiB。");
+                const auto result=dremio ? db->execute(insert,{2,8192,1024},cancel) :
+                    db->executeBound(insert,bindings,{},cancel);
                 out.cancelled=result.cancelled;
                 out.commitUnknown=result.executionUnknown || result.cancelled;
                 out.error=result.error;
                 if (!out.error.isEmpty() || out.cancelled || out.commitUnknown) return out;
-                out.rows=result.affectedRows;
+                out.rows=dremio && !result.affectedRows && result.rows.size()==1 && result.columns.size()==1 ?
+                    result.rows.front().value(0).toLongLong() : result.affectedRows;
                 if (out.rows!=records.size()) {
                     out.commitUnknown=true;
                     out.error="服务器报告的行数与文件不一致，请核对后再执行。";
@@ -2574,7 +2629,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             else if(p.driver==K::SQLServer)refSql="SELECT OBJECT_SCHEMA_NAME(referenced_object_id)+'.'+OBJECT_NAME(referenced_object_id),name FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID("+literal(tableQualifiedName(p,task.node),p.driver)+")";
             else if(p.driver==K::Db2)refSql="SELECT REFTABSCHEMA||'.'||REFTABNAME,CONSTNAME FROM SYSCAT.REFERENCES WHERE TABSCHEMA="+
                 literal(task.node.schema,p.driver)+" AND TABNAME="+literal(task.node.object,p.driver)+" ORDER BY CONSTNAME";
-            else if (!cql && !isTrinoFamily(p.driver) && p.driver!=K::QuestDb && p.driver!=K::Tdengine) refSql="SELECT r.owner||'.'||r.table_name,f.constraint_name FROM all_constraints f JOIN all_constraints r ON r.owner=f.r_owner AND r.constraint_name=f.r_constraint_name WHERE f.constraint_type='R' AND f.owner="+literal(task.node.schema,p.driver)+" AND f.table_name="+literal(task.node.object,p.driver);
+            else if (!cql && !isTrinoFamily(p.driver) && p.driver!=K::Dremio && p.driver!=K::QuestDb && p.driver!=K::Tdengine) refSql="SELECT r.owner||'.'||r.table_name,f.constraint_name FROM all_constraints f JOIN all_constraints r ON r.owner=f.r_owner AND r.constraint_name=f.r_constraint_name WHERE f.constraint_type='R' AND f.owner="+literal(task.node.schema,p.driver)+" AND f.table_name="+literal(task.node.object,p.driver);
             if (p.driver==K::Tdengine && schema.engine=="CHILD_TABLE")
                 refs<<QJsonObject{{"table",schema.node.database+'.'+schema.node.tableProperties.value("tdengineStable").toString()},
                                   {"detail","继承超级表字段和标签"}};
@@ -2595,7 +2650,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (gbaseIdentity.isEmpty() || !gbaseStandardTransactions(*db,cancel))
                     fail("生成测试数据需要开启标准事务的 GBase 8a EXPRESS 表。");
             }
-            if (!task.generation.preview && !isTrinoFamily(p.driver) && p.driver!=K::DatabricksSql && p.driver!=K::CnosDb && p.driver!=K::IoTDb && p.driver!=K::Tdengine &&
+            if (!task.generation.preview && p.driver==K::Dremio && !dremioIcebergTable(*db,task.node,cancel))
+                fail("测试数据写入需要可写 Iceberg 表。");
+            if (!task.generation.preview && !isTrinoFamily(p.driver) && p.driver!=K::Dremio && p.driver!=K::DatabricksSql && p.driver!=K::CnosDb && p.driver!=K::IoTDb && p.driver!=K::Tdengine &&
                 !singleRequestTransport && !warehouse && !cql && !kwdbSeries) {
                 if (p.driver == K::SQLite) {
                     run("BEGIN IMMEDIATE");
@@ -2636,7 +2693,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     backgroundProgress({done, total, TaskUnit::Rows,
                                         done == total && p.driver!=K::IoTDb && p.driver!=K::Tdengine ? "正在提交事务" : "正在生成并写入"});
             }, literal, p.driver==K::DatabricksSql ? std::function<void()>(begin) :
-                warehouse || singleRequestTransport || isTrinoFamily(p.driver) ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{});
+                warehouse || singleRequestTransport || isTrinoFamily(p.driver) || p.driver==K::Dremio ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{});
             if (cql || p.driver==K::Tdengine || p.driver==K::IoTDb || p.driver==K::CnosDb ||
                 kwdbSeries) return out;
             if (!task.generation.preview) {

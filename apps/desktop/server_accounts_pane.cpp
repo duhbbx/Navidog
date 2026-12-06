@@ -607,7 +607,9 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             form->addRow("关联登录",extra);
             message->setText("填写登录名可关联现有登录。仅填写密码会创建包含用户，两项均留空则创建 WITHOUT LOGIN 用户。");
         }
-        const bool usesPassword=action==A::Password || (action==A::Create && user && engine_!=E::Informix);
+        const bool usesPassword=action==A::Password || (action==A::Create && user && engine_!=E::Informix && engine_!=E::Dremio);
+        if (action==A::Create && user && engine_==E::Dremio)
+            message->setText("创建账号后，从账号菜单单独设置密码。");
         if (action==A::Create && user && engine_==E::Informix)
             message->setText("填写现有认证用户名称。Navidog 将授予当前数据库的 CONNECT 权限。");
         if (usesPassword) {

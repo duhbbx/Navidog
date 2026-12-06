@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
@@ -61,6 +62,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     return ((usesNativePostgres(k) || k == K::DuckDb || k == K::QuestDb || k==K::KwDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
+    if (k==K::Dremio) return dremioScalarSql(value,column.type);
     if (k==K::Phoenix) return phoenixScalarSql(value,column.type);
     auto marker=bind(args,value,k);
     if (k==K::Redshift && jdbcEditableScalarColumn(column)) {
@@ -286,6 +288,81 @@ QStringList appendTrinoInsertValues(const DataRowChange& row,const TableDefiniti
     if (markers.isEmpty()) fail("请至少填写一个字段。");
     return markers;
 }
+DataCommitResult writeDremioRows(Database& db,const TableDefinition& schema,
+                                  const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    DataCommitResult out;
+    if (changes.isEmpty() || changes.size()>10 || !schema.node.tableProperties.value("dremioIceberg").toBool())
+        fail("请选择可写 Iceberg 表。每次可新增或修改一行，或删除最多 10 行。");
+    const auto current=readDremioTable(db,schema.node,cancel,false);
+    if (!dremioIcebergTable(db,schema.node,cancel) || !sameTableStructure(schema,current))
+        fail("Dremio 表结构已变化或目标不可写，请刷新后重试。");
+    const auto state=changes.front().state;
+    const auto name=dremioObjectName(schema.node);
+    QString statement;
+    if (state==DataRowState::Inserted) {
+        if (changes.size()!=1) fail("请单次新增一行。");
+        QStringList targets;
+        QVector<QVariant> bindValues;
+        const auto values=appendTrinoInsertValues(changes.front(),schema,K::Dremio,bindValues,targets);
+        statement="INSERT INTO "+name+" ("+targets.join(", ")+") VALUES ("+values.join(", ")+")";
+    } else {
+        if (!(state==DataRowState::Deleted || (state==DataRowState::Modified && changes.size()==1)))
+            fail("请单次提交一次更新或选中行删除。");
+        const auto snapshot=schema.node.tableProperties.value("dremioSnapshot").toString();
+        if (snapshot.isEmpty() || dremioIcebergSnapshot(db,schema.node,cancel)!=snapshot)
+            fail("Iceberg 快照已变化，请刷新后重试。");
+        QStringList matches,checks;
+        for (const auto& row:changes) {
+            if (row.state!=state || row.original.size()!=schema.columns.size())
+                fail("Dremio 缺少完整原记录。");
+            QStringList columns;
+            for (int i=0;i<row.original.size();++i) {
+                const auto& field=schema.columns[i];
+                const auto column=quoteIdentifier(field.name,K::Dremio);
+                columns<<column+(isNull(row.original[i]) ? " IS NULL" :
+                    " = "+dremioScalarSql(row.original[i],field.type));
+            }
+            const auto predicate="("+columns.join(" AND ")+")";
+            if (matches.contains(predicate)) fail("选中的原始行重复。");
+            matches<<predicate;
+            checks<<"(SELECT count(*) FROM "+name+" WHERE "+predicate+")=1";
+        }
+        const auto where=" WHERE ("+matches.join(" OR ")+") AND "+checks.join(" AND ");
+        if (state==DataRowState::Deleted) {
+            statement="DELETE FROM "+name+where;
+        } else {
+            const auto& row=changes.front();
+            if (row.values.size()!=schema.columns.size() || row.touched.isEmpty() ||
+                !row.defaulted.isEmpty()) fail("Dremio 更新需要完整值，默认值请使用 SQL。");
+            QStringList setters;
+            for (const auto i:row.touched) {
+                if (i<0 || i>=row.values.size()) fail("Dremio 字段已变化。");
+                const auto& field=schema.columns[i];
+                setters<<quoteIdentifier(field.name,K::Dremio)+" = "+dremioScalarSql(row.values[i],field.type);
+            }
+            statement="UPDATE "+name+" SET "+setters.join(", ")+where;
+        }
+    }
+    if (statement.toUtf8().size()>4*1024*1024) fail("单次提交超过 4 MiB。");
+    if (cancel->load()) { out.cancelled=true; return out; }
+    const auto write=db.execute(statement,{2,8192,1024},cancel);
+    out.error=write.error;
+    out.cancelled=write.cancelled;
+    out.commitUnknown=write.executionUnknown || out.cancelled;
+    if (!out.error.isEmpty() || out.commitUnknown) return out;
+    const auto count=write.affectedRows>0 ? write.affectedRows :
+        write.rows.size()==1 && write.columns.size()==1 ? write.rows.front().value(0).toLongLong() : 0;
+    if (count!=changes.size()) {
+        out.commitUnknown=count!=0 || state==DataRowState::Inserted || write.rows.isEmpty();
+        out.error="Dremio 返回的修改行数与预期不同，请刷新后核对。";
+        return out;
+    }
+    if (state==DataRowState::Inserted) out.inserted=int(count);
+    else if (state==DataRowState::Deleted) out.deleted=int(count);
+    else out.updated=int(count);
+    return out;
+}
+
 QString trinoOriginalPredicate(const DataRowChange& row,const TableDefinition& schema,K kind,
                               const QString& qualifier,QVector<QVariant>& args) {
     if (row.original.size()!=schema.columns.size() || row.version.isEmpty())
@@ -1797,7 +1874,7 @@ std::optional<EditableQuerySnapshot> trinoEditableQuerySnapshot(Database& db,
 }
 
 bool supportsDataBrowsing(DatabaseKind kind) {
-    return supportsDataEditing(kind) || kind==K::CnosDb || kind==K::IoTDb || kind==K::Tdengine || kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || isTrinoFamily(kind) || isCqlFamily(kind);
+    return supportsDataEditing(kind) || kind==K::Dremio || kind==K::CnosDb || kind==K::IoTDb || kind==K::Tdengine || kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || isTrinoFamily(kind) || isCqlFamily(kind);
 }
 QString bindDataColumn(QVector<QVariant>& bindings, const QVariant& value, DatabaseKind driver, const TableColumn& column) {
     return bindColumn(bindings, value, driver, column);
@@ -2383,7 +2460,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         } else if (k == K::Firebird) {
             const auto offset = out.keyset ? 0 : request.offset;
             sql += QString(" ROWS %1 TO %2").arg(offset + 1).arg(offset + request.pageSize + 1);
-        } else if (k == K::Tdengine || k==K::XuguDb || k==K::Redshift) {
+        } else if (k == K::Tdengine || k==K::XuguDb || k==K::Redshift || k==K::Dremio) {
             sql += QString(" LIMIT %1 OFFSET %2").arg(request.pageSize+1).arg(request.offset);
         } else if (k == K::QuestDb) {
             sql += QString(" LIMIT %1,%2").arg(request.offset).arg(request.offset + request.pageSize + 1);
@@ -2425,11 +2502,29 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             if (!out.keyset && request.offset)
                 sql += " OFFSET " + bind(args, request.offset, k);
         }
+        const bool dremioWrite=k==K::Dremio && !p.readOnly && !p.http.enabled &&
+            !out.schema.columns.isEmpty() && out.schema.columns.size()<=64 &&
+            std::all_of(out.schema.columns.cbegin(),out.schema.columns.cend(),[](const auto& column) {
+                return dremioScalarType(column.type);
+            }) && dremioIcebergTable(*db,out.schema.node,cancel);
+        const auto dremioSnapshot=dremioWrite ? dremioIcebergSnapshot(*db,out.schema.node,cancel) : QString{};
         QueryLimits limits;limits.maxRows=request.pageSize+1;out.result=check(*db,sql,args,cancel,limits);if(oracleOffset){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows)row.removeLast();}
         out.hasMore=out.result.rows.size()>request.pageSize || out.result.truncated;
         if(out.result.rows.size()>request.pageSize)out.result.rows.removeLast();
         if(versioned || warehouseVersioned || !trinoVersion.isEmpty() || prestoDelete){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
         else out.versions.resize(out.result.rows.size());
+        if (dremioWrite) {
+            out.schema.node.tableProperties["dremioIceberg"]=true;
+            out.canInsertSingleRow=true;
+            const auto snapshot=dremioIcebergSnapshot(*db,out.schema.node,cancel);
+            if (!snapshot.isEmpty() && snapshot==dremioSnapshot && !out.result.truncated && !out.result.cellTruncated) {
+                out.schema.node.tableProperties["dremioSnapshot"]=snapshot;
+                out.canUpdateSingleRow=true;
+            }
+            out.readOnlyReason=out.canUpdateSingleRow ? "每次可修改一行或删除最多 10 行，提交时核对 Iceberg 快照。" :
+                "可在提交时新增一行。";
+            return out;
+        }
         const bool editing = supportsDataEditing(k);
         out.editable = editing && out.readOnlyReason.isEmpty() && cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly &&
             request.node.kind == "table" && (warehouseVersioned || !keys.isEmpty()) && !out.result.cellTruncated && !out.result.truncated;
@@ -2588,6 +2683,21 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             return appendKwDbTimeSeries(*db,target,schema,changes,cancel);
         } catch (const std::exception& error) {
             DataCommitResult result;
+            result.cancelled=cancel->load();
+            if (!result.cancelled) result.error=QString::fromUtf8(error.what());
+            return result;
+        }
+    }
+    if (p.driver==K::Dremio) {
+        DataCommitResult result;
+        try {
+            if (p.readOnly || p.http.enabled) fail("Dremio 修改需要可写直连或 SSH 会话。");
+            auto profile=p;
+            profile.advanced.initialSql.clear();
+            if (cancel->load()) { result.cancelled=true; return result; }
+            auto database=connectDatabase(profile);
+            return writeDremioRows(*database,schema,changes,cancel);
+        } catch (const std::exception& error) {
             result.cancelled=cancel->load();
             if (!result.cancelled) result.error=QString::fromUtf8(error.what());
             return result;

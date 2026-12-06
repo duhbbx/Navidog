@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
@@ -248,6 +249,10 @@ bool isSystemSchema(K driver, const QString& schema) {
             name == "syspublic" || name == "systools" || name == "db2qp";
     }
     if (driver == K::DuckDb) return name == "information_schema" || name == "pg_catalog";
+    if (driver==K::Dremio) {
+        const auto root=name.startsWith('"') ? name.section('"',1,1) : name.section('.',0,0);
+        return root=="sys" || root=="information_schema";
+    }
     if (isTrinoFamily(driver)) return name=="system" || name=="information_schema";
     return driver==K::H2 && name=="information_schema";
 }
@@ -759,6 +764,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const auto manticoreSearchSuffix=QString("-manticore-search") +
         (manticoreFields ? "-columns" : "") + (manticoreIndexes ? "-indexes" : "") +
         (codeSearch ? "-code" : "") + (dataSearch ? "-data" : "");
+    if (profile.driver==K::Dremio) target.database.clear();
     if (manticore) {
         target.database.clear();
         target.readOnly=true;
@@ -768,7 +774,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         warn("对象搜索适用于 Kyuubi 的 Spark SQL 引擎。");
         return out;
     }
-    const bool scopedCatalog=ownerCatalog || hiveSchema || spark || cql || bigquery || spanner;
+    const bool dremio=profile.driver==K::Dremio;
+    const bool scopedCatalog=ownerCatalog || hiveSchema || spark || cql || bigquery || spanner || dremio;
     const bool sqlite = isFileDatabase(profile.driver);
     const bool service = usesSchemaAtConnection(profile.driver) && !spark;
     const auto schemaFilter = flatServer || isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
@@ -823,7 +830,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 require(namespaces.error.isEmpty(), namespaces.error);
                 if (namespaces.truncated) warn("连接目录已达到读取上限");
                 for (const auto& node : namespaces.nodes) {
-                    if ((hiveSchema || cql || bigquery || spanner) && node.kind=="schema") {
+                    if ((hiveSchema || cql || bigquery || spanner || dremio) && node.kind=="schema") {
                         addScope(bigquery ? project : usesTranswarpWarehouse(profile.driver) ? node.schema : profile.database,node.schema);
                         continue;
                     }
@@ -938,6 +945,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     access ? collectAccessMetadata(*db,target,cancel,true,codeSearch,accessIndexes) :
                     bigquery ? collectBigQueryMetadata(*db,target,scope.second,cancel,bigQueryFields,codeSearch,bigQueryIndexes) :
                     spanner ? collectSpannerMetadata(*db,target,scope.second,cancel,codeSearch) :
+                    dremio ? collectDremioMetadata(*db,target,scope.second,cancel,request.separateFields,codeSearch) :
                     search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
                 if (manticore) fresh.key += manticoreSearchSuffix;
                 else if (quest) fresh.key += questSuffix;

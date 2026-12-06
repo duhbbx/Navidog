@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
@@ -260,6 +261,7 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (p.driver==K::Dremio) return dremioObjectName(n);
     if (p.driver==K::QuestDb) return questDbName(n);
     if (p.driver==K::Tdengine) return tdengineName(n);
     if (p.driver==K::IoTDb) return iotdbObjectName(p,n);
@@ -289,6 +291,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (p.driver==K::Dremio) return readDremioTable(db,node,cancel,details);
     if (isTrinoFamily(p.driver)) {
         auto target = node;
         if (target.database.isEmpty()) target.database = p.database;
@@ -565,6 +568,7 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
     if (p.driver==K::Tdengine) return tdengineTableChanges({},after).value(0);
     if (p.driver==K::IoTDb && p.iotdbTable) return iotdbTableChanges({},after).value(0);
     if (p.driver==K::CnosDb) return cnosDbTableChanges({},after).value(0);
+    if (p.driver==K::Dremio) return dremioTableChanges({},after).value(0);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcTableChanges(p,{},after).value(0);
     if (hasOlapWorkbench(p.driver)) return olapTableChanges(p,{},after).value(0);
     if (p.driver==K::Databend) return databendTableChanges(p,{},after).value(0);
@@ -754,6 +758,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if (p.driver==K::Tdengine) return tdengineTableChanges(before,input);
     if (p.driver==K::IoTDb && p.iotdbTable) return iotdbTableChanges(before,input);
     if (p.driver==K::CnosDb) return cnosDbTableChanges(before,input);
+    if (p.driver==K::Dremio) return dremioTableChanges(before,input);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcTableChanges(p,before,input);
     if (hasOlapWorkbench(p.driver)) return olapTableChanges(p,before,input);
     if (p.driver==K::Databend) return databendTableChanges(p,before,input);
@@ -1478,6 +1483,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
             auto connection = usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,after.node) : p;
+            if (p.driver==K::Dremio) connection.advanced.initialSql.clear();
             if (isTrinoFamily(p.driver) || p.driver==K::GBase8a) {
                 connection.database=after.node.database;
                 connection.advanced.initialSql.clear();
@@ -1604,11 +1610,13 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (before.exists)
                 checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE",cancel);
         }
+        if (p.driver==K::Dremio && before.exists && !dremioIcebergTable(*db,before.node,cancel))
+            fail("表结构编辑需要 Iceberg 表。");
         if (before.exists) {
             if (!before.detailsLoaded) fail("请重新读取完整表结构后再保存。");
             const auto current=readTableDefinition(*db,p,before.node,cancel);
-            if (isTrinoFamily(p.driver) && current.rawSql!=before.rawSql)
-                fail("Trino 原生表定义已变化，请重新读取。");
+            if ((isTrinoFamily(p.driver) || p.driver==K::Dremio) && current.rawSql!=before.rawSql)
+                fail("原生表定义已变化，请重新读取。");
             if (usesVerifiedJdbcBaseTables(p.driver) && current.node.key!=before.node.key)
                 fail("表身份已变化，请重新读取。");
             if (usesInformixObjectCatalog(p.driver) && current.node.key!=before.node.key)

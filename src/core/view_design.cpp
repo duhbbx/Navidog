@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/kwdb.hpp"
@@ -62,11 +63,12 @@ DatabaseKind viewSqlKind(DatabaseKind k) {
 }
 bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
-    return usesInformixObjectCatalog(k) || k==K::Oscar || k==K::SunDb || k==K::XuguDb || k==K::Redshift || k==K::QuestDb || k==K::Tdengine || hasAnalyticalJdbcWorkbench(k) || k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
+    return k==K::Dremio || usesInformixObjectCatalog(k) || k==K::Oscar || k==K::SunDb || k==K::XuguDb || k==K::Redshift || k==K::QuestDb || k==K::Tdengine || hasAnalyticalJdbcWorkbench(k) || k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
         k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || usesSchemaOnlyJdbc(k) || k==K::Firebird ||
         k==K::BigQuery || k==K::Spanner || k==K::SapHana || k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k) || usesSparkObjectDialect(k) || k==K::Impala;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (p.driver==K::Dremio) return dremioObjectName(n);
     if (p.driver==K::KwDb) return kwdbQualifiedName(n);
     if (p.driver==K::QuestDb) return questDbName(n);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcName(p,n);

@@ -725,6 +725,58 @@ private slots:
             QVERIFY_EXCEPTION_THROWN(viewAlterStatement(p,next,baseline),std::runtime_error);
         }
     }
+    void dremioResolvesCatalogFoldersAndPreservesQuotedTarget() {
+        ConnectionProfile profile; profile.driver=DatabaseKind::Dremio;
+        ViewCatalog db;
+        db.answer=[](const QString& sql) {
+            if (sql.startsWith("SELECT SCHEMA_NAME"))
+                return rows({{"lake"},{"lake.country.example"}});
+            if (sql.contains("FROM sys.\"tables\""))
+                return rows({{"sales","[lake, country.example, sales]"}});
+            if (sql.contains("FROM sys.views"))
+                return rows({{"report","[lake, country.example, report]"}});
+            if (sql.contains("FROM INFORMATION_SCHEMA.\"TABLES\"") && sql.contains("'lake.country.example'"))
+                return rows({{"sales","TABLE"},{"report","VIEW"}});
+            if (sql==R"(SHOW CREATE VIEW "lake"."country.example"."report")") {
+                auto result=rows({{"lake.country.example.report","CREATE VIEW report AS SELECT 1 AS id"}});
+                result.columns={"path","sql_definition"};
+                return result;
+            }
+            QueryResult error; error.error="unexpected query"; return error;
+        };
+        const auto root=loadCatalog(db,profile,{},cancellation());
+        QCOMPARE(root.nodes.size(),3);
+        auto folder=root.nodes.at(1);
+        QCOMPARE(folder.name,QString("lake.country.example"));
+        QCOMPARE(folder.schema,QString(R"("lake"."country.example")"));
+        folder.kind="views";
+        const auto views=loadCatalog(db,profile,folder,cancellation());
+        QCOMPARE(views.nodes.size(),1);
+        const auto view=views.nodes.front();
+        const auto definition=readSourceDefinition(db,profile,view,cancellation());
+        QCOMPARE(definition.sql,QString("CREATE VIEW report AS SELECT 1 AS id"));
+        QCOMPARE(sourceDropSql(profile,view),QString(R"(DROP VIEW "lake"."country.example"."report")"));
+        auto ambiguous=view;
+        ambiguous.schema="lake.country.example";
+        QVERIFY_EXCEPTION_THROWN(viewQualifiedName(profile,ambiguous),std::runtime_error);
+    }
+    void dremioFieldChangesCommitIndependently() {
+        ConnectionProfile profile; profile.driver=DatabaseKind::Dremio;
+        TableDefinition input;
+        input.node=viewNode("lake","sales");
+        input.node.kind="table";
+        TableColumn id; id.name="id"; id.type="INT"; id.nullable=false; input.columns<<id;
+        QCOMPARE(tableChangeSql(profile,{},input),QStringList{R"(CREATE TABLE "lake"."sales" ("id" INT NOT NULL))"});
+        auto prior=input;
+        prior.exists=true; prior.columns.first().originalName="id";
+        input=prior;
+        input.columns.first().name="sale_id";
+        input.columns.first().type="BIGINT";
+        QCOMPARE(tableChangeSql(profile,prior,input),
+                 QStringList{R"(ALTER TABLE "lake"."sales" CHANGE COLUMN "id" "sale_id" BIGINT)"});
+        TableColumn status; status.name="status"; status.type="VARCHAR"; input.columns<<status;
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,prior,input),std::runtime_error);
+    }
     void prestoSql350UsesRestrictedNamespaceDropAndReadOnlyMaterializationDefinition() {
         ConnectionProfile p;p.driver=DatabaseKind::PrestoSql;p.database="lake.data";
         NamespaceDraft draft;draft.kind=NamespaceKind::Schema;draft.name="owned.schema";

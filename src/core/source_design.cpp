@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/redshift_catalog.hpp"
 #include "navidog/sundb.hpp"
 #include "navidog/oscar.hpp"
@@ -314,6 +315,18 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         return identifier;
     }
     value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return (navidog::usesPostgresCompatibleSql(kind) || kind==K::Redshift)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
+    if (kind==K::Dremio) {
+        out.begin=tokens[index].begin;
+        QStringList parts{name(index)};
+        while (index+1<tokens.size() && word(index+1)==".") {
+            index+=2;
+            parts<<name(index);
+        }
+        out.end=tokens[index].end;
+        out.name=parts.takeLast();
+        out.schema=dremioQualifiedPath(parts);
+        return out;
+    }
     out.begin=tokens[index].begin;out.name=name(index);out.end=tokens[index].end;if(index+2<tokens.size() && word(index+1)=="."){out.schema=out.name;out.name=name(index+2);out.end=tokens[index+2].end;if(index+3<tokens.size() && word(index+3)=="."){if(!isTrinoFamily(kind) && kind!=K::BigQuery && kind!=K::DuckDb && kind!=K::Snowflake && kind!=K::DatabricksSql && !usesSparkObjectDialect(kind))fail("请使用当前数据库中的 Schema / 对象名称");if(index+4>=tokens.size())fail("对象名称不完整");out.database=out.schema;out.schema=out.name;out.name=name(index+4);out.end=tokens[index+4].end;if(index+5<tokens.size() && word(index+5)==".")fail("对象名称层级过多");}}
     if (kind==K::BigQuery && out.schema.isEmpty() && out.name.contains('.')) {
         const auto parts=out.name.split('.');
@@ -515,6 +528,8 @@ QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
     if(isRoutineObject(n.kind) && hasSpecializedRoutineDesign(original.driver))return routineTemplate(original,n);
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
+    if (p.driver==K::Dremio && n.kind=="function")
+        return "CREATE FUNCTION "+name+"(x INT) RETURNS INT RETURN x;";
     if (p.driver==K::Phoenix && n.kind=="function")
         return "CREATE FUNCTION "+quoteIdentifier(n.object,p.driver)+"(VARCHAR) RETURNS VARCHAR\n"
             "AS 'com.example.PhoenixFunction';";
@@ -741,6 +756,12 @@ QString oracleRoutineCallSql(const ConnectionProfile& profile, const SourceDefin
 }
 
 QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& definition){
+    if (original.driver==K::Dremio) {
+        QStringList arguments;
+        for (const auto& parameter:definition.parameters)
+            arguments<<"NULL /* "+QString(parameter.name).replace("*/","* /")+" */";
+        return dremioFunctionCall(definition,arguments);
+    }
     if (original.driver==K::KwDb) return kwdbSourceCall(definition);
     if (original.driver==K::Tdengine) return tdengineFunctionCall(definition);
     if (original.driver==K::IoTDb) return iotdbSourceCall(original,definition.node);
@@ -807,6 +828,7 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
+    if (original.driver==K::Dremio && node.kind=="function") return readDremioFunction(db,node,cancel);
     if ((usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger")) ||
         (original.driver==K::GBase8s && node.kind=="materializedView"))
         return readInformixSource(db,node,cancel);
@@ -1061,7 +1083,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if(result.truncated || result.cellTruncated)fail("对象定义超过完整读取上限，未载入不完整内容");
     if(result.rows.isEmpty() || (!teradataView && result.rows.size()!=1))fail("对象不存在或无法唯一定位");int column=0;
     if(mysql(p.driver) || (node.kind=="materializedView" && (p.driver==K::Databend || hasOlapWorkbench(p.driver))) || (node.kind=="view" && (isAnalyticalMySql(p.driver) || p.driver==K::Databend))){column=-1;for(int i=0;i<result.columns.size();++i){auto name=result.columns[i].toLower();if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && (name=="character_set_client" || name=="collation_connection" || name=="database collation"))out.creationContext[name]=result.rows[0][i].toString();if(name=="create "+node.kind || (node.kind=="materializedView" && ((hasOlapWorkbench(p.driver) && name=="create materialized view") || (p.driver==K::GreatSql && name=="create materialized view") || ((usesStandardMySqlDialect(p.driver) || p.driver==K::PolarDbMySql) && name=="create view") || (p.driver==K::OceanBase && (name=="create view" || name=="create table")))) || (node.kind=="view" && p.driver==K::Databend && name=="create table") || (node.kind=="trigger" && name=="sql original statement"))column=i;if(name=="sql_mode")out.sqlMode=result.rows[0][i].toString();}if(column<0)fail("服务器未返回完整 CREATE 定义");}
-    if(p.driver==K::CockroachDb && node.kind=="view")column=1;
+    if((p.driver==K::CockroachDb || p.driver==K::Dremio) && node.kind=="view")column=1;
     if (p.driver==K::Exasol && node.kind=="view") {
         const auto scope=result.rows.front().value(1).toString();
         if (!scope.isEmpty()) out.creationContext["exaScope"]=scope;
@@ -1308,6 +1330,13 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
+        if (p.driver==K::Dremio) {
+            if (isSystemCatalogNode(p.driver,node) || (node.schema.isEmpty() && node.kind!="function"))
+                fail("请选择 Dremio 用户路径。");
+            if (before.exists && (before.node.schema!=node.schema || before.node.kind!=node.kind || before.node.object!=node.object))
+                fail("对象身份已变化，请重新加载。");
+            connection.advanced.initialSql.clear();
+        }
         if (isTrinoFamily(p.driver) && isSourceRelation(node.kind)) {
             auto target = node;
             if (target.database.isEmpty()) target.database = p.database;
@@ -1347,7 +1376,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 !QString::fromUtf8(definition).trimmed().startsWith("CREATE",Qt::CaseInsensitive))
                 fail("请提交 Phoenix 的 CREATE 定义。");
             if(isSourceRelation(node.kind) && found.ifNotExists)fail("保存对象请移除 IF NOT EXISTS，以免误认或跳过已有对象");
-            auto schema=(analyticalJdbcDatabaseScope(p.driver) || mysql(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Impala)?(node.database.isEmpty()?p.database:node.database):node.schema;const auto matches=[&](const QString& a,const QString& b){return a==b || ((original.driver==K::DatabricksSql || original.driver==K::Hive || usesTranswarpWarehouse(original.driver) || usesSparkObjectDialect(original.driver) || original.driver==K::Impala) && a.compare(b,Qt::CaseInsensitive)==0) || (original.driver==K::IvorySql && a==ivorySqlIdentifierCase(b));};if(found.kind!=node.kind || !matches(found.name,node.object) || (!found.schema.isEmpty() && !matches(found.schema,schema)) || (!found.database.isEmpty() && !matches(found.database,(p.driver==K::BigQuery ? p.database.section('.',0,0) : isTrinoFamily(p.driver) && node.database.isEmpty()?p.database:node.database))))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");
+            auto schema=(analyticalJdbcDatabaseScope(p.driver) || mysql(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Impala)?(node.database.isEmpty()?p.database:node.database):(p.driver==K::Dremio ? dremioQualifiedPath(dremioPathParts(node.schema)) : node.schema);const auto matches=[&](const QString& a,const QString& b){return a==b || ((original.driver==K::DatabricksSql || original.driver==K::Hive || usesTranswarpWarehouse(original.driver) || usesSparkObjectDialect(original.driver) || original.driver==K::Impala) && a.compare(b,Qt::CaseInsensitive)==0) || (original.driver==K::IvorySql && a==ivorySqlIdentifierCase(b));};if(found.kind!=node.kind || !matches(found.name,node.object) || (!found.schema.isEmpty() && !matches(found.schema,schema)) || (!found.database.isEmpty() && !matches(found.database,(p.driver==K::BigQuery ? p.database.section('.',0,0) : isTrinoFamily(p.driver) && node.database.isEmpty()?p.database:node.database))))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");
             const std::string_view view(definition.constData(),definition.size());
             if(p.driver==K::DatabricksSql || p.driver==K::Hive || usesTranswarpWarehouse(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==K::Impala || (!span.compound && !sql::isCompoundDefinition(view,dialect(p.driver)))){std::string error;if(!sql::isSingleStatement(view,dialect(p.driver),error))fail(QString::fromStdString(error));}
             if (p.driver==K::Phoenix && before.exists && node.kind=="view") {
@@ -1483,7 +1512,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         }
         if (p.driver==K::Exasol) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
-        if (isTrinoFamily(p.driver) && isSourceRelation(node.kind))
+        if ((p.driver==K::Dremio || isTrinoFamily(p.driver)) && isSourceRelation(node.kind))
             applyQuerySchema(*db, connection, node.schema, cancel);
         if (p.driver==K::Redshift && isSourceRelation(node.kind)) {
             redshiftCurrentDatabase(*db,node.database,cancel);
@@ -1630,10 +1659,10 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 live.node.tableProperties.value("redshiftOwner")!=before.node.tableProperties.value("redshiftOwner"))
                 fail("Redshift 视图已变化，请刷新后重试。");
         }
-        if (p.driver==K::XuguDb && node.kind=="view" && before.exists) {
+        if ((p.driver==K::Dremio || (p.driver==K::XuguDb && node.kind=="view")) && before.exists) {
             const auto live=readSourceDefinition(*db,p,before.node,cancel);
             if (live.sql!=before.sql || live.creationContext!=before.creationContext)
-                fail("虚谷视图已变化，请刷新后重试。");
+                fail("对象定义已变化，请刷新后重试。");
         }
         ddlAttempted=true;
         if(remove || (before.exists && (replaceTdSqlView || replaceExternalFunction || p.driver==K::SQLite || (mysql(p.driver) && !replaceGreatSql && (isRoutineObject(node.kind) || node.kind=="trigger"))))){checked(*db,sourceDropSql(original,before.node),cancel);dropped=true;}

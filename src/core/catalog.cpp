@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "teradata_source.hpp"
 #include "navidog/analytical_jdbc.hpp"
@@ -772,6 +773,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
   return q + name + q;
 }
 static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
+  if (p.driver==DatabaseKind::Dremio) return dremioObjectName(node);
   if (p.driver==DatabaseKind::Kylin && !node.object.isEmpty()) return kylinQualifiedName(node);
   if (usesTranswarpWarehouse(p.driver) && !node.object.isEmpty()) return transwarpQualifiedName(p,node);
   if (p.driver==DatabaseKind::Snowflake) return snowflakeQualifiedName(p,node);
@@ -987,6 +989,14 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver==DatabaseKind::Dremio) {
+    const auto name=dremioObjectName(n);
+    if (n.kind=="function") return "DESCRIBE FUNCTION "+name;
+    if (n.kind=="table") return "SHOW CREATE TABLE "+name;
+    if (n.kind=="view") return "SHOW CREATE VIEW "+name;
+    if (n.kind=="column") return "DESCRIBE TABLE "+name;
+    if (n.kind=="schema") return "SELECT * FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME="+dremioString(dremioPathParts(n.schema).join('.'));
+  }
   if (p.driver == DatabaseKind::QuestDb) return questDbDefinitionSql(n);
   if (p.driver==DatabaseKind::Phoenix && n.kind=="function") {
     auto name=n.object;
@@ -1439,6 +1449,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver==DatabaseKind::Impala) return loadImpalaCatalog(db,p,n,cancel);
   if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::Dremio) return loadDremioCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::ZooKeeper) return loadZooKeeperCatalog(db,p,n,cancel);
   if (p.driver==DatabaseKind::CnosDb) return loadCnosDbCatalog(db,p,n,cancel);

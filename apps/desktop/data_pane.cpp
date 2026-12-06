@@ -391,7 +391,7 @@ class CachedQueryRowsDialog final : public navidog::ui::Dialog {
         const bool idle = requestId_.isEmpty();
         grid_->setEnabled(idle);
         const bool quest = target_.driver==navidog::DatabaseKind::QuestDb;
-        const bool trino = navidog::isTrinoFamily(target_.driver);
+        const bool trino = target_.driver==navidog::DatabaseKind::Dremio || navidog::isTrinoFamily(target_.driver);
         insert_->setEnabled(idle && (!(quest || trino) || (model_->canInsertSingleRow && !model_->pendingCount())));
         auto removable = !grid_->selectionModel()->selectedIndexes().isEmpty();
         if ((quest || trino) && removable) {
@@ -464,13 +464,15 @@ public:
         page.schema = table;
         page.result = original;
         page.versions=versions;
-        const bool trino = navidog::isTrinoFamily(target.driver);
+        const bool trino = target.driver==navidog::DatabaseKind::Dremio || navidog::isTrinoFamily(target.driver);
         page.editable = !(quest || trino);
         if (trino) {
             page.canInsertSingleRow=table.node.tableProperties.contains("trinoIcebergVersion") ||
-                table.node.tableProperties.contains("prestoDataDdl");
-            page.canUpdateSingleRow=target.driver==navidog::DatabaseKind::Trino &&
-                page.canInsertSingleRow && versions.size()==original.rows.size();
+                table.node.tableProperties.contains("prestoDataDdl") ||
+                table.node.tableProperties.value("dremioIceberg").toBool();
+            page.canUpdateSingleRow=table.node.tableProperties.contains("dremioSnapshot") ||
+                (target.driver==navidog::DatabaseKind::Trino &&
+                 page.canInsertSingleRow && versions.size()==original.rows.size());
         }
         if (quest) {
             page.canInsertSingleRow = navidog::canInsertQuestDbRows(target,table);
@@ -608,7 +610,8 @@ bool DataGridModel::setData(const QModelIndex& i,const QVariant& input,int role)
 void DataGridModel::setPage(const navidog::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){navidog::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}endResetModel();emit pendingChanged();}
 void DataGridModel::addRow(){if((!editable && (!canInsertSingleRow || pendingCount())) || rows.size()>=1000)return;int index=rows.size();beginInsertRows({},index,index);navidog::DataRowChange row;row.state=navidog::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;endInsertRows();emit pendingChanged();}
 bool DataGridModel::canDeleteStagedRows(const QVector<int>& selection) const {
-    if (canInsertSingleRow && schema.node.tableProperties.value("prestoAcidDelete").toBool()) {
+    const bool dremio=canUpdateSingleRow && schema.node.tableProperties.contains("dremioSnapshot");
+    if (dremio || (canInsertSingleRow && schema.node.tableProperties.value("prestoAcidDelete").toBool())) {
         if (selection.isEmpty() || selection.size()>10) return false;
         const QSet<int> selected(selection.cbegin(),selection.cend());
         if (selected.size()==1 && rows.value(selection.front()).state==navidog::DataRowState::Inserted)
@@ -616,7 +619,7 @@ bool DataGridModel::canDeleteStagedRows(const QVector<int>& selection) const {
         int deletes=0;
         using State=navidog::DataRowState;
         for (const auto index : selected)
-            if (index<0 || index>=rows.size() || rows[index].version.isEmpty()) return false;
+            if (index<0 || index>=rows.size() || (!dremio && rows[index].version.isEmpty())) return false;
         for (int index=0;index<rows.size();++index) {
             const auto& row=rows[index];
             if (row.state==State::Inserted || row.state==State::Modified) return false;
@@ -810,7 +813,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = navidog::isTrinoFamily(driver_) || navidog::hasAnalyticalJdbcWorkbench(driver_) || navidog::hasOlapWorkbench(driver_) || driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::SunDb || driver_==navidog::DatabaseKind::Oscar || driver_==navidog::DatabaseKind::XuguDb || driver_==navidog::DatabaseKind::Redshift ||
+    const bool toolsInResult = driver_==navidog::DatabaseKind::Dremio || navidog::isTrinoFamily(driver_) || navidog::hasAnalyticalJdbcWorkbench(driver_) || navidog::hasOlapWorkbench(driver_) || driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::SunDb || driver_==navidog::DatabaseKind::Oscar || driver_==navidog::DatabaseKind::XuguDb || driver_==navidog::DatabaseKind::Redshift ||
         driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::Db2 || driver_==navidog::DatabaseKind::Access || driver_==navidog::DatabaseKind::ManticoreSearch ||
         driver_==navidog::DatabaseKind::ClickHouse || driver_==navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend ||
         navidog::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||

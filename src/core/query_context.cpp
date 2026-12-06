@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/catalog.hpp"
@@ -30,6 +31,10 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
     }else if(profile.driver==DatabaseKind::Ignite3 || isCqlFamily(profile.driver)) {
         db.setQuerySchema(schema,token);
         return;
+    }else if(profile.driver==DatabaseKind::Dremio) {
+        CatalogNode scope;
+        scope.schema=schema;
+        sql="USE "+dremioObjectName(scope);
     }else if(isTrinoFamily(profile.driver)) {
         if(profile.database.isEmpty())throw std::runtime_error("请先选择 Catalog，再切换 Schema");
         sql="USE "+quoteIdentifier(profile.database,profile.driver)+'.'+quoteIdentifier(schema,profile.driver);

@@ -451,7 +451,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
         }
         return result;
     }
-    if (hasAnalyticalJdbcWorkbench(kind) || kind==K::Spanner || kind==K::SapHana) {
+    if (kind==K::Dremio || hasAnalyticalJdbcWorkbench(kind) || kind==K::Spanner || kind==K::SapHana) {
         project.schema=options.schema;
         project.title=(options.schema.isEmpty()?QString("默认 Schema"):options.schema)+" · ER 图";
         const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
@@ -467,7 +467,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
             for (const auto& node : entries.nodes) {
                 if ((!filter.isEmpty() && !filter.contains(node.object)) ||
                     !node.object.contains(options.nameContains,Qt::CaseInsensitive)) continue;
-                project.add(kind==K::Spanner ? readSpannerTable(db,profile,node,cancel,true) : readHanaTable(db,profile,node,cancel,true));
+                project.add(readTableDefinition(db,profile,node,cancel,kind!=K::Dremio));
                 if (progress) progress(project.entities.size());
             }
         }

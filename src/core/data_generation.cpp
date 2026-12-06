@@ -873,7 +873,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
 
     if (driver==K::Spanner && (count>10000 || insertIndices.isEmpty() || count*insertIndices.size()>20000))
         fail("Spanner 单次生成最多 10000 行和 20000 个显式值。");
-    const bool trino=isTrinoFamily(driver);
+    const bool trino=isTrinoFamily(driver) || driver==K::Dremio;
     const bool warehouse=hasOlapWorkbench(driver) || driver==K::ClickHouse || driver==K::Databend || driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==K::Impala;
     if (warehouse && (count>1000 || insertColumns.isEmpty()))
         fail("单次生成最多 1000 行，至少需要一个显式写入字段。");

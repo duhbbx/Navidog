@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
@@ -160,6 +161,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return collectSnowflakeMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::GBase8a || usesExtendedCatalog(p.driver))
     return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
+  if (p.driver==DatabaseKind::Dremio)
+    return collectDremioMetadata(db,p,schema,cancel,true,true);
   if (isTrinoFamily(p.driver))
     return collectTrinoMetadata(db, p, schema, cancel, searchOnly);
   if (p.driver==DatabaseKind::Kyuubi) {

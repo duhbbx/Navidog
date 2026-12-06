@@ -237,6 +237,19 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="column" || kind=="index") return details({A::DeleteTableChild,A::Definition,A::CopyName});
         if (kind=="primaryKey") return details({A::Definition,A::ObjectProperties,A::CopyName});
     }
+    if (driver==DatabaseKind::Dremio) {
+        if (kind=="connection") return {A::NewQuery,A::DatabaseConsole,A::ServerAccounts,A::SearchDatabase,A::Refresh};
+        if (kind=="schema") return {A::NamespaceProperties,A::NewQuery,A::DatabaseConsole,A::NewTable,
+            A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
+        if (kind=="tables") return {A::NewTable,A::Refresh};
+        if (kind=="views") return {A::NewSource,A::Refresh};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
+            A::AlterTable,A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,
+            A::DumpTable,A::Dictionary,A::GenerateTableData,A::MaintainTable,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="view") return {A::Preview,A::NewQuery,A::EditSource,A::DropSource,A::Definition,A::ObjectProperties,A::Refresh,A::CopyName};
+        if (kind=="columns") return {A::NewTableChild,A::Refresh,A::CopyName};
+        if (kind=="column") return {A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName};
+    }
     if (hasAnalyticalJdbcWorkbench(driver)) {
         if (kind=="database" && driver==DatabaseKind::GBase8a) return {opened?A::CloseDatabase:A::OpenDatabase,
             A::NamespaceProperties,A::EditDatabase,A::NewDatabase,A::DropNamespace,A::DropCascade,A::SetDatabaseTablespace,A::DumpDatabaseSql,

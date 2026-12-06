@@ -1,3 +1,4 @@
+#include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "databend_table.hpp"
 #include "navidog/hive_catalog.hpp"
@@ -417,6 +418,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     case E::CnosDb: case E::IoTDb: case E::Tdengine: return p.database;
     case E::Oracle: case E::Spanner: case E::Hana: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
+    case E::Dremio: return {};
     case E::Trino: return firstColumn(read(db,"SELECT current_catalog",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
     case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
@@ -710,6 +712,17 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         }
         break;
     }
+    case E::Dremio: {
+        readSection(out.notice,cancel,"用户目录",[&] {
+            appendPrincipals(out,read(db,"SELECT user_name,user_type,CASE WHEN user_name=QUERY_USER() OR user_name='$dremio$' "
+                "THEN 1 ELSE 0 END FROM sys.users ORDER BY user_name LIMIT 5001",cancel),P::User);
+        });
+        readSection(out.notice,cancel,"角色目录",[&] {
+            appendPrincipals(out,read(db,"SELECT role_name,role_type,CASE WHEN UPPER(role_name) IN "
+                "('ADMIN','PUBLIC') OR role_type<>'LOCAL' THEN 1 ELSE 0 END FROM sys.roles ORDER BY role_name LIMIT 5001",cancel),P::Role);
+        });
+        break;
+    }
     case E::Trino: {
         const auto user=firstColumn(read(db,"SELECT current_user",cancel)).value(0);
         if (!user.isEmpty()) out.principals << ServerPrincipal{user,{},P::User,"外部认证 · 当前用户",true};
@@ -864,6 +877,19 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Dremio: {
+        const auto label=literal(principal.kind==P::Role?"role":"user");
+        readSection(details.notice,cancel,"直接授权",[&] {
+            appendRows(details,read(db,"SELECT privilege,object_type,object_id FROM sys.privileges WHERE grantee_id="+key+
+                " AND LOWER(grantee_type)="+label+" ORDER BY object_type,object_id,privilege LIMIT 5001",cancel),"授权");
+        });
+        readSection(details.notice,cancel,"角色成员",[&] {
+            appendRows(details,read(db,"SELECT role_name,member_name,member_type FROM sys.membership WHERE (member_name="+key+
+                " AND LOWER(member_type)="+label+")"+(principal.kind==P::Role?" OR role_name="+key:"")+
+                " ORDER BY role_name,member_name LIMIT 5001",cancel),"成员");
+        });
+        break;
+    }
     case E::Trino: {
         const auto catalog=activeDatabase(db,p,cancel);
         if (catalog.isEmpty() || catalog.compare("system",Qt::CaseInsensitive)==0) break;
@@ -1304,6 +1330,14 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
             if (!isSystemCatalogNode(p.driver,node)) names<<node.name;
         return names;
     }
+    case E::Dremio: {
+        const auto catalog=loadDremioCatalog(db,{},cancel);
+        if (catalog.cancelled || catalog.truncated || !catalog.error.isEmpty()) fail("未完整读取 Dremio 路径。");
+        QStringList names;
+        for (const auto& node:catalog.nodes)
+            if (node.kind=="schema" && !isSystemCatalogNode(p.driver,node)) names<<node.schema;
+        return names;
+    }
     case E::Trino: {
         if (p.database.isEmpty() || p.database.compare("system",Qt::CaseInsensitive)==0) return {};
         auto names=firstColumn(read(db,"SHOW SCHEMAS FROM "+identifier(p.database,p.driver),cancel));
@@ -1342,6 +1376,17 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Dremio && scope==S::Relation) {
+        CatalogNode folder;
+        folder.kind="tables";
+        folder.schema=schema;
+        if (isSystemCatalogNode(p.driver,folder)) return {};
+        const auto catalog=loadDremioCatalog(db,folder,cancel);
+        if (catalog.cancelled || catalog.truncated || !catalog.error.isEmpty()) fail("未完整读取 Dremio 表目录。");
+        QStringList tables;
+        for (const auto& item:catalog.nodes) tables<<item.object;
+        return tables;
+    }
     if (engine==E::Trino && scope==S::Relation) {
         if (p.database.isEmpty() || schema.isEmpty() || p.database.compare("system",Qt::CaseInsensitive)==0 ||
             QStringList{"system","information_schema"}.contains(schema.toLower())) return {};
