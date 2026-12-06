@@ -2112,6 +2112,7 @@ public:
       const bool explicitLateral = t.lateralLeft && !t.jsonTable && !t.postgresTableFunction &&
                                    !t.postgresJsonTable && !t.oracleRowSource && !t.trinoUnnest &&
                                    !t.googleSqlUnnest && !t.sparkGenerator && !t.firebirdProcedure && !t.snowflakeFlatten &&
+                                   !t.redshiftSuperSource &&
                                    !t.couchbaseSource;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
@@ -2179,6 +2180,8 @@ public:
         }
       } else if (t.sparkGenerator) {
         bindSparkGenerator(m, s, t, out, ids, tableOffset, ctes, outer, pendingQueries);
+      } else if (t.redshiftSuperSource) {
+        bindRedshiftSuperSource(m, s, t, out, ids.at(t.redshiftSuperSource->input), tableOffset, ctes, outer, pendingQueries);
       } else if (t.googleSqlUnnest) {
         bindGoogleSqlUnnest(m, s, t, out, ids[t.googleSqlUnnest->expression], tableOffset, ctes, outer, pendingQueries);
       } else if (t.trinoUnnest) {
@@ -6155,7 +6158,7 @@ private:
     }
     for (const auto &t : s.tables) {
       if (!t.lateralLeft || t.jsonTable || t.postgresTableFunction || t.postgresJsonTable || t.oracleRowSource ||
-          t.trinoUnnest || t.googleSqlUnnest || t.sparkGenerator || t.firebirdProcedure)
+          t.trinoUnnest || t.googleSqlUnnest || t.sparkGenerator || t.firebirdProcedure || t.redshiftSuperSource)
         work.push_back(t.condition);
       if (t.jsonTable) work.push_back(t.jsonTable->document);
       if (t.postgresJsonTable) {
@@ -6180,6 +6183,7 @@ private:
         work.push_back(t.snowflakeFlatten->path);
       }
       if (t.googleSqlUnnest) work.push_back(t.googleSqlUnnest->expression);
+      if (t.redshiftSuperSource) work.push_back(t.redshiftSuperSource->input);
       if (t.couchbaseSource) {
         work.push_back(t.couchbaseSource->expression);
         work.push_back(t.couchbaseSource->keys);
@@ -6755,6 +6759,81 @@ private:
     output.sparkGenerator = std::move(view);
   }
 
+  void bindRedshiftSuperSource(ModelStatement &query, const Statement &statement, const TableSource &table,
+                               ModelTable &output, ExprId input, std::size_t tableOffset,
+                               const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries) {
+    const auto &source = *table.redshiftSuperSource;
+    auto row = std::make_shared<ModelRedshiftSuperSource>();
+    auto &syntax = row->syntax;
+    syntax.kind = source.kind;
+    syntax.input = input;
+    syntax.withOffset = source.withOffset;
+    syntax.origin = output.sourceNameOrigin = source.origin;
+    syntax.valueName = identifier(c, *source.valueName);
+    if (source.keyName) syntax.keyName = identifier(c, *source.keyName);
+    else if (source.withOffset) syntax.keyName = "offset_col";
+    const bool object = source.kind == RedshiftSuperSourceKind::ObjectUnpivot;
+    row->argumentTables = lateralTableInputs(statement, table, query.tables.size() - tableOffset);
+    for (auto &index : row->argumentTables) index += tableOffset;
+    bind(query, input, row->argumentTables, false, ctes, outer, pendingQueries,
+         shapeForTables(query, row->argumentTables));
+    validateRowSourceArgument(query, input, {}, "Redshift SUPER row source");
+    const auto &argument = query.expressions.at(input);
+    const auto argumentType = earlyRowSourceType(query, input);
+    if (argument.kind == ExprKind::Star || argumentType.arrayDimensions ||
+        (argumentType.flavor != "redshift-super" && argumentType.family != TypeFamily::Null &&
+         (argumentType.family != TypeFamily::Unknown || !argumentType.opaqueName.empty())))
+      c.report(DiagnosticCode::InvalidQueryShape, argument.origin, "Redshift SUPER row source requires a SUPER expression");
+
+    std::vector<ExprId> work{input};
+    std::unordered_set<ExprId> seen;
+    while (!work.empty()) {
+      checkStop(c);
+      const auto id = work.back();
+      work.pop_back();
+      if (!seen.insert(id).second) continue;
+      const auto &value = query.expressions.at(id);
+      work.insert(work.end(), value.operands.begin(), value.operands.end());
+      if (!value.binding) continue;
+      const auto &binding = *value.binding;
+      const ModelStatement *owner = binding.scope == query.id ? &query : nullptr;
+      if (!owner)
+        for (auto frame = outer.rbegin(); frame != outer.rend(); ++frame)
+          if (frame->query->id == binding.scope) {
+            owner = frame->query;
+            break;
+          }
+      if (!owner || binding.table >= owner->tables.size()) continue;
+      const auto &reference = owner->tables[binding.table];
+      const auto *set = reference.query && reference.query <= c.model.queries.size()
+          ? &c.model.at(reference.query - 1).setOperation : nullptr;
+      if (reference.workingTableOf || (set && *set && (*set)->recursive))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 "Redshift cannot expand SUPER values produced by a recursive CTE");
+      if (object && owner != &query && reference.redshiftSuperSource &&
+          reference.redshiftSuperSource->syntax.kind == RedshiftSuperSourceKind::ObjectUnpivot)
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 "Redshift object unpivot cannot reference an object-unpivot value from an outer query");
+    }
+
+    TableDefinition definition;
+    definition.name = output.alias;
+    const auto addColumn = [&](const std::string &name, SqlType type) {
+      definition.columns.push_back({name, valueCategory(type), std::make_shared<const SqlType>(std::move(type))});
+    };
+    auto superType = catalogTypeFromText(activeProfile(), "SUPER").value_or(SqlType{});
+    superType.nullability = Nullability::Nullable;
+    addColumn(*syntax.valueName, std::move(superType));
+    if (syntax.keyName) {
+      if (columnEquals(*syntax.keyName, *syntax.valueName))
+        c.report(DiagnosticCode::DuplicateAlias, source.keyName ? source.keyName->range : source.origin,
+                 "Redshift SUPER element and position names must differ");
+      addColumn(*syntax.keyName, categoryType(object ? ValueType::String : ValueType::Integer, Nullability::NotNull));
+    }
+    chargeColumns(definition.columns.size());
+    output.definition = std::make_shared<const TableDefinition>(std::move(definition));
+    output.redshiftSuperSource = std::move(row);
+  }
   void bindGoogleSqlUnnest(ModelStatement &query, const Statement &statement, const TableSource &table,
                            ModelTable &output, ExprId argument, std::size_t tableOffset,
                            const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries) {
@@ -10115,9 +10194,21 @@ private:
         }
       }
       auto found = lookup(*it, e);
-      if (c.options.extension == SqlExtension::Redshift && !local && !star && qualified && found.bindings.empty() &&
-          (!found.qualifier || e.name.size() > 2) && bindRedshiftSuperPath(*it, e))
-        return;
+      if (c.options.extension == SqlExtension::Redshift && !local && !star && qualified && found.bindings.empty()) {
+        if (found.qualifier) {
+          const auto source = std::find_if(it->visible.begin(), it->visible.end(), [&](auto index) {
+            const auto &table = it->query->tables.at(index);
+            return table.redshiftSuperSource && table.redshiftSuperSource->syntax.kind != RedshiftSuperSourceKind::Unnest &&
+                relationEquals(table.alias, e.name.front());
+          });
+          if (source != it->visible.end()) {
+            e.binding = ColumnBinding{*source, 0, it->query->id};
+            e.redshiftSuperColumnParts = 1;
+            return;
+          }
+        }
+        if ((!found.qualifier || e.name.size() > 2) && bindRedshiftSuperPath(*it, e)) return;
+      }
       if (qualified && !found.qualifier)
         continue;
       if (returningRowid && found.bindings.empty()) {

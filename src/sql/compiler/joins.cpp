@@ -249,9 +249,12 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
                       usesCoreSqlGrammar(context_.options.extension);
   if (json && !pgJson && (context_.dialect != Dialect::MySQL || s.kind != StatementKind::Select))
     fail("JSON_TABLE is unavailable in this statement or dialect", DiagnosticCode::UnsupportedSyntax);
-  const auto function=postgresRowFunctionAhead();
+  const bool productSource = dialectRowSourceAhead();
+  const auto function = productSource ? PostgresRowFunction::None : postgresRowFunctionAhead();
   const bool builtin = function != PostgresRowFunction::None && s.kind == StatementKind::Select;
-  const bool postgresFunction = builtin || postgresTableFunctionAhead();
+  const bool postgresFunction = builtin || (!productSource && postgresTableFunctionAhead());
+  if (context_.options.extension == SqlExtension::Redshift && completionNameAhead())
+    nameCompletionProbe_->expressionKeywords = {"UNNEST", "UNPIVOT"};
   if (lateralKeyword && !lateralDerived && !postgresFunction && !pgJson)
     fail("LATERAL requires a PostgreSQL table function or a parenthesized query");
   auto source = pgJson ? postgresJsonTableSource() : json ? jsonTableSource()
@@ -259,7 +262,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
       : postgresFunction ? postgresTableFunctionSource()
       : sqlServerTableFunctionAhead() ? sqlServerTableFunctionSource()
       : sqliteJsonWalkAhead() ? sqliteJsonWalkSource()
-      : dialectRowSourceAhead() ? dialectRowSource()
+      : productSource ? dialectRowSource()
       : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
   if (aliases) {
     implicitRowSource(source, *aliases);
@@ -271,7 +274,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
   source.sourceLateralKeyword |= lateralKeyword;
   if (lateralDerived) source.range.begin = lateralBegin;
   if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource || source.trinoUnnest ||
-      source.googleSqlUnnest || source.firebirdProcedure || source.snowflakeFlatten ||
+      source.googleSqlUnnest || source.firebirdProcedure || source.snowflakeFlatten || source.redshiftSuperSource ||
       (source.sparkGenerator && source.sourceLateralKeyword) ||
       (source.couchbaseSource && source.couchbaseSource->expression))
     source.lateralOuter = preceding;
@@ -385,6 +388,9 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         (genericPostgresFunction || rightTable->postgresFunction != PostgresRowFunction::None);
     const bool unnest = rightTable && (rightTable->trinoUnnest || rightTable->googleSqlUnnest);
     const bool snowflakeFlatten = rightTable && rightTable->snowflakeFlatten;
+    const bool redshiftSuper = rightTable && rightTable->redshiftSuperSource;
+    if (redshiftSuper && (kind == JoinKind::Right || kind == JoinKind::Full))
+      fail("Redshift SUPER row sources do not support RIGHT or FULL joins", DiagnosticCode::InvalidQueryShape);
     if (snowflakeFlatten && (natural || (kind != JoinKind::Cross && kind != JoinKind::Inner) ||
                             at("ON") || at("USING")))
       fail("Snowflake FLATTEN joins cannot use ON, USING, NATURAL or outer join syntax",
@@ -408,7 +414,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     r.natural = natural;
     const bool forbidsLeftReference = (genericPostgresFunction || unnest) &&
         (kind == JoinKind::Right || kind == JoinKind::Full);
-    r.lateral = !forbidsLeftReference && (lateral || r.implicitLateral || postgresFunction || unnest || sparkLateral || snowflakeFlatten);
+    r.lateral = !forbidsLeftReference && (lateral || r.implicitLateral || postgresFunction || unnest || sparkLateral || snowflakeFlatten || redshiftSuper);
     r.explicitLateral = lateralKeyword || sparkLateral || (snowflakeFlatten && rightTable->sourceLateralKeyword);
     r.fixedOrder = fixedOrder;
     r.comma = comma;
@@ -457,8 +463,9 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
   return left;
 }
 void Parser::fromClause(Statement &s) {
-  std::unordered_set<std::string> googleAliases;
-  auto *aliases = context_.dialect == Dialect::GoogleSql ? &googleAliases : nullptr;
+  std::unordered_set<std::string> rangeAliases;
+  auto *aliases = context_.dialect == Dialect::GoogleSql || context_.options.extension == SqlExtension::Redshift
+      ? &rangeAliases : nullptr;
   auto left = joinedTable(s, 0, aliases);
   while (eat(",")) {
     Relation r;

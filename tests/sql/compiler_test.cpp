@@ -95,6 +95,39 @@ void spannerViewSecurityModel() {
   CHECK(formatted.ok() && formatted.syntaxSupported);
   success(*compile(Dialect::GoogleSql, formatted.sql, options));
 }
+
+void redshiftSuperRowSourceModel() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  LanguageOptions options;
+  options.extension = SqlExtension::Redshift;
+  MemoryCatalog catalog;
+  const auto superType = catalogTypeFromText({dialect, options.extension}, "SUPER");
+  CHECK(superType && superType->flavor == "redshift-super");
+  catalog.tables.push_back({{}, {}, "events", {{"payload", valueCategory(*superType),
+      std::make_shared<const SqlType>(*superType)}}, true, true});
+  const std::string sql = "SELECT u.item.kind, u.offset_col, attr FROM events e, "
+      "UNNEST(e.payload) WITH OFFSET AS u(item), UNPIVOT u.item AS entry AT attr;";
+  const auto compiled = compile(dialect, sql, options, &catalog);
+  success(*compiled);
+  const auto &query = compiled->model.at(0);
+  CHECK(query.tables.size() == 3);
+  const auto &unnest = *query.tables[1].redshiftSuperSource;
+  const auto &unpivot = *query.tables[2].redshiftSuperSource;
+  CHECK(unnest.syntax.kind == RedshiftSuperSourceKind::Unnest && unnest.syntax.withOffset);
+  CHECK(unnest.syntax.valueName == "item" && unnest.syntax.keyName == "offset_col");
+  CHECK(unpivot.syntax.kind == RedshiftSuperSourceKind::ObjectUnpivot && unpivot.syntax.keyName == "attr");
+  CHECK(unnest.argumentTables.size() == 1 && unnest.argumentTables[0] == 0);
+  const auto &arrayBinding = query.expressions.at(unnest.syntax.input).binding;
+  const auto &objectBinding = query.expressions.at(unpivot.syntax.input).binding;
+  CHECK(arrayBinding && arrayBinding->table == 0);
+  CHECK(objectBinding && objectBinding->table == 1);
+  CHECK(query.tables[1].definition->columns[0].sqlType->flavor == "redshift-super");
+  CHECK(query.tables[1].definition->columns[1].type == ValueType::Integer);
+  CHECK(query.tables[2].definition->columns[1].type == ValueType::String);
+  CHECK(compiled->source.slice(unnest.syntax.origin) == "UNNEST(e.payload) WITH OFFSET AS u(item)");
+  CHECK(dumpAST(*compiled).find("\"redshiftSuperSource\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"kind\":\"object-unpivot\"") != std::string::npos);
+}
 void compatibleProductFrontends() {
   for (const auto *product : {"dolt", "greatsql", "polardb-mysql", "selectdb",
                               "timescaledb", "turso", "cloudflare-d1", "rqlite"}) {
@@ -13084,6 +13117,7 @@ int main() {
       {"formatting configuration",formattingConfiguration},
       {"Spanner views preserve declared security modes and source ranges", spannerViewSecurityModel},
       {"formatting keeps column length and precision with their type", formattingTypeModifiers},
+      {"Redshift SUPER row sources retain correlation and typed outputs", redshiftSuperRowSourceModel},
       {"SQL outline and original source ranges",sourceOutlineNavigatesNestedSql},
       {"SQLite JSON row sources bind visible and hidden fields", sqliteJsonRowSources},
       {"malformed inputs", malformedInputs}};

@@ -63,6 +63,74 @@ void validateRedshiftSuperCall(Compilation &c, const ModelStatement &query, cons
   }
 }
 
+bool RedshiftParser::dialectRowSourceAhead() const {
+  if ((at("UNNEST") && at("(", 1)) || at("UNPIVOT")) return true;
+  const auto first = at("(") ? 1u : 0u;
+  auto last = first;
+  while (last - first < 6 && at(".", last + 1)) last += 2;
+  return last > first && (at("[", last + 1) || (first && at(")", last + 1)));
+}
+
+void RedshiftParser::superSourceAlias(TableSource &table, BasicRedshiftSuperSource<NamePart> &source, bool requiresAs) {
+  if (requiresAs) expect("AS");
+  else eat("AS");
+  table.alias = source.valueName = namePart();
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"AT"};
+  if (eat("AT")) source.keyName = namePart();
+}
+
+TableSource RedshiftParser::dialectRowSource() {
+  TableSource table;
+  auto source = std::make_shared<BasicRedshiftSuperSource<NamePart>>();
+  table.range.begin = source->origin.begin = current().range.begin;
+  if (eat("UNNEST")) {
+    expect("(");
+    if (at("*")) fail("Redshift UNNEST requires a SUPER expression, not a wildcard");
+    source->input = expression();
+    requireScalar(source->input);
+    expect(")");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"WITH OFFSET", "AS"};
+    if (eat("WITH")) {
+      expect("OFFSET");
+      source->withOffset = true;
+    }
+    eat("AS");
+    table.alias = namePart();
+    expect("(");
+    source->valueName = namePart();
+    if (eat(",")) {
+      if (!source->withOffset) fail("Redshift UNNEST needs WITH OFFSET to name its position column");
+      source->keyName = namePart();
+    }
+    expect(")");
+  } else {
+    const bool unpivot = eat("UNPIVOT");
+    source->kind = unpivot ? RedshiftSuperSourceKind::ObjectUnpivot : RedshiftSuperSourceKind::ArrayPath;
+    source->input = expression();
+    requireScalar(source->input);
+    superSourceAlias(table, *source, unpivot);
+  }
+  table.range.end = source->origin.end = previous().range.end;
+  table.redshiftSuperSource = std::move(source);
+  return table;
+}
+
+void RedshiftParser::implicitRowSource(TableSource &table, const std::unordered_set<std::string> &aliases) {
+  if (table.redshiftSuperSource || table.name.size() < 2 || !table.alias ||
+      !aliases.count(asciiUpper(context_.ast.identifier(table.name.front().identifier)))) return;
+  auto source = std::make_shared<BasicRedshiftSuperSource<NamePart>>();
+  source->kind = RedshiftSuperSourceKind::ArrayPath;
+  source->valueName = table.alias;
+  const SourceRange path{table.name.front().range.begin, table.name.back().range.end};
+  source->input = node({ExprKind::Name, path, {}, std::move(table.name), {}});
+  table.name.clear();
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"AT"};
+  if (eat("AT")) source->keyName = namePart();
+  table.range.end = previous().range.end;
+  source->origin = table.range;
+  table.redshiftSuperSource = std::move(source);
+}
+
 void RedshiftParser::selectBeforeQuantifier(SelectStatement &query) {
   if (!eat("TOP")) return;
   if (current().kind != TokenKind::Number || current().value.find_first_not_of('0') == std::string::npos)

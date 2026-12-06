@@ -511,6 +511,10 @@ private:
   void queryTail(SelectStatement &) override;
   ExprId postfix(ExprId) override;
   bool customTableOption(DdlSyntax &) override;
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
+  void implicitRowSource(TableSource &, const std::unordered_set<std::string> &) override;
+  void superSourceAlias(TableSource &, BasicRedshiftSuperSource<NamePart> &, bool);
 };
 class OpenTenBaseParser final : public PostgreSQLParser {
 public:

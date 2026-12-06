@@ -1036,6 +1036,19 @@ void trinoUnnestJson(std::ostream &out, const TrinoUnnest &unnest) {
 }
 
 template<class Name, class WriteName>
+void redshiftSuperSourceJson(std::ostream &out, const BasicRedshiftSuperSource<Name> &source,
+                            WriteName writeName, const std::vector<std::size_t> *argumentTables = nullptr) {
+  constexpr std::array<std::string_view, 3> kinds{"unnest", "array-path", "object-unpivot"};
+  out << ",\"redshiftSuperSource\":{\"kind\":" << json(kinds.at(static_cast<std::size_t>(source.kind)))
+      << ",\"input\":" << source.input << ",\"withOffset\":" << (source.withOffset ? "true" : "false");
+  if (source.valueName) { out << ",\"valueName\":"; writeName(*source.valueName); }
+  if (source.keyName) { out << ",\"keyName\":"; writeName(*source.keyName); }
+  if (argumentTables) { out << ",\"argumentTables\":"; numbers(out, *argumentTables); }
+  out << ",\"origin\":";
+  range(out, source.origin);
+  out << '}';
+}
+template<class Name, class WriteName>
 void googleSqlUnnestJson(std::ostream &out, const BasicGoogleSqlUnnest<Name> &unnest, WriteName writeName) {
   out << ",\"googleSqlUnnest\":{\"expression\":" << unnest.expression
       << ",\"implicit\":" << (unnest.implicit ? "true" : "false")
@@ -5049,6 +5062,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
     if (t.googleSqlUnnest)
       googleSqlUnnestJson(out, *t.googleSqlUnnest, [&](const auto &part) { names(out, c, {part}); });
+    if (t.redshiftSuperSource)
+      redshiftSuperSourceJson(out, *t.redshiftSuperSource, [&](const auto &part) { names(out, c, {part}); });
     if (t.sparkGenerator)
       sparkGeneratorJson(out, *t.sparkGenerator, [&](const auto &name) { names(out, c, name); });
     if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
@@ -5623,6 +5638,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       if (t.trinoUnnest) trinoUnnestJson(out, t.trinoUnnest->syntax);
       if (t.googleSqlUnnest)
         googleSqlUnnestJson(out, t.googleSqlUnnest->syntax, [&](const auto &name) { out << json(name); });
+      if (t.redshiftSuperSource)
+        redshiftSuperSourceJson(out, t.redshiftSuperSource->syntax, [&](const auto &name) { out << json(name); },
+                                &t.redshiftSuperSource->argumentTables);
       if (t.sparkGenerator)
         sparkGeneratorJson(out, t.sparkGenerator->syntax, [&](const auto &name) { strings(out, name); });
       if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);

@@ -1,0 +1,99 @@
+catalog events <<SQL
+CREATE TABLE events (id bigint, payload SUPER, metadata SUPER, label varchar(64));
+CREATE TABLE archival.events (id bigint, payload SUPER);
+SQL
+case explicit-array-expansion valid catalog=events <<SQL
+SELECT e.id, u.item FROM events e, UNNEST(e.payload) AS u(item);
+SQL
+case default-zero-based-position-field valid catalog=events <<SQL
+SELECT u.item, u.offset_col FROM events e, UNNEST(e.payload.items) WITH OFFSET AS u(item);
+SQL
+case custom-position-alias valid catalog=events <<SQL
+SELECT u.item.kind, u.position_no FROM events e, UNNEST(e.payload.items) WITH OFFSET u(item, position_no);
+SQL
+case renamed-position-hides-default-name semantic-error UnknownColumn catalog=events <<SQL
+SELECT u.offset_col FROM events e, UNNEST(e.payload) WITH OFFSET AS u(item, position_no);
+SQL
+case position-field-is-absent-without-offset semantic-error UnknownColumn catalog=events <<SQL
+SELECT u.offset_col FROM events e, UNNEST(e.payload) AS u(item);
+SQL
+case explicit-unnest-requires-one-argument syntax-error ExpectedToken catalog=events <<SQL
+SELECT u.item FROM events e, UNNEST(e.payload, e.metadata) AS u(item);
+SQL
+case alias-list-entries-must-match-field-count syntax-error ExpectedToken catalog=events <<SQL
+SELECT u.item FROM events e, UNNEST(e.payload) AS u(item, position_no);
+SQL
+case position-and-element-aliases-must-differ semantic-error DuplicateAlias catalog=events <<SQL
+SELECT u.item FROM events e, UNNEST(e.payload) WITH OFFSET AS u(item, item);
+SQL
+case array-unnest-rejects-known-sql-scalar semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT u.item FROM events e, UNNEST(e.label) AS u(item);
+SQL
+case array-unnest-rejects-wildcard-input syntax-error catalog=events <<SQL
+SELECT u.item FROM events e, UNNEST(*) AS u(item);
+SQL
+case missing-source-field-is-reported semantic-error UnknownColumn catalog=events <<SQL
+SELECT u.item FROM events e, UNNEST(e.missing) AS u(item);
+SQL
+case literal-super-array-is-a-row-source valid <<SQL
+SELECT u.item FROM UNNEST(JSON_PARSE('[1,2]')) AS u(item);
+SQL
+case table-shaped-projections-can-see-unnested-outputs valid catalog=events <<SQL
+SELECT u.* FROM events e, UNNEST(e.payload) WITH OFFSET AS u(item);
+SQL
+case chained-implicit-array-paths-use-local-aliases valid catalog=events <<SQL
+SELECT e.id, item.kind, subitem.price, position_no
+FROM events e, e.payload.items item AT position_no, item.subitems subitem;
+SQL
+case bare-array-value-reference valid catalog=events <<SQL
+SELECT item FROM events e, e.payload AS item;
+SQL
+case array-path-with-subscript valid catalog=events <<SQL
+SELECT item FROM events e, e.payload[0].items AS item;
+SQL
+case parenthesized-partiql-path valid catalog=events <<SQL
+SELECT item FROM events e, (e.payload.items) AS item AT row_no;
+SQL
+case schema-qualified-relation-remains-a-relation valid catalog=events <<SQL
+SELECT e.id FROM archival.events AS e;
+SQL
+case array-path-rejects-a-non-super-column semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT item FROM events e, e.label AS item;
+SQL
+case unpivot-exposes-value-and-attribute-name valid catalog=events <<SQL
+SELECT entry.kind, attribute_name FROM events e, UNPIVOT e.payload[0] AS entry AT attribute_name;
+SQL
+case unpivot-without-name-alias-valid valid catalog=events <<SQL
+SELECT JSON_TYPEOF(entry) FROM events e, UNPIVOT e.metadata AS entry;
+SQL
+case unpivot-after-array-iteration valid catalog=events <<SQL
+SELECT attr, entry FROM events e, e.payload.items AS item, UNPIVOT item AS entry AT attr;
+SQL
+case unpivot-rejects-non-super-input semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT entry FROM events e, UNPIVOT e.label AS entry;
+SQL
+case unpivot-needs-as-before-name syntax-error ExpectedToken catalog=events <<SQL
+SELECT entry FROM events e, UNPIVOT e.metadata entry AT attribute_name;
+SQL
+case duplicate-unpivot-alias semantic-error DuplicateAlias catalog=events <<SQL
+SELECT entry FROM events e, UNPIVOT e.metadata AS entry AT entry;
+SQL
+case unpivot-value-bindings-survive-cte-projection valid catalog=events <<SQL
+WITH expanded AS (SELECT entry AS item, attr FROM events e, UNPIVOT e.metadata AS entry AT attr)
+SELECT item.kind, attr FROM expanded;
+SQL
+case correlated-cross-join valid catalog=events <<SQL
+SELECT u.item FROM events e CROSS JOIN UNNEST(e.payload) AS u(item);
+SQL
+case correlated-left-join-keeps-its-predicate valid catalog=events <<SQL
+SELECT u.item FROM events e LEFT JOIN UNNEST(e.payload) AS u(item) ON e.id > 0;
+SQL
+case right-join-with-super-is-rejected syntax-error InvalidQueryShape catalog=events <<SQL
+SELECT u.item FROM events e RIGHT JOIN UNNEST(e.payload) AS u(item) ON TRUE;
+SQL
+case full-join-with-super-is-rejected syntax-error InvalidQueryShape catalog=events <<SQL
+SELECT entry FROM events e FULL JOIN UNPIVOT e.metadata AS entry ON TRUE;
+SQL
+case forward-reference-is-outside-array-scope semantic-error UnknownColumn catalog=events <<SQL
+SELECT u.item FROM events e, UNNEST(later.payload) AS u(item), events later;
+SQL

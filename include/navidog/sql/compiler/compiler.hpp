@@ -1023,6 +1023,19 @@ template<class Name> struct BasicCouchbaseSource {
   SourceRange origin;
 };
 
+enum class RedshiftSuperSourceKind { Unnest, ArrayPath, ObjectUnpivot };
+template<class Name> struct BasicRedshiftSuperSource {
+  RedshiftSuperSourceKind kind = RedshiftSuperSourceKind::Unnest;
+  ExprId input = 0;
+  std::optional<Name> valueName, keyName;
+  bool withOffset = false;
+  SourceRange origin;
+};
+struct ModelRedshiftSuperSource {
+  BasicRedshiftSuperSource<std::string> syntax;
+  std::vector<std::size_t> argumentTables;
+};
+
 enum class SnowflakeFlattenMode { Object, Array, Both };
 struct SnowflakeFlattenSyntax {
   ExprId input = 0;
@@ -1073,6 +1086,7 @@ struct TableSource {
   bool sourceLateralKeyword = false;
   std::optional<H2RowFunctionSyntax> h2RowFunction = {};
   std::shared_ptr<const SnowflakeFlattenSyntax> snowflakeFlatten;
+  std::shared_ptr<const BasicRedshiftSuperSource<NamePart>> redshiftSuperSource;
   std::vector<NamePart> partitionSelection;
   SourceRange partitionSelectionRange;
   std::vector<BasicIndexHint<NamePart>> indexHints;
@@ -6193,6 +6207,7 @@ struct ModelTable {
   bool sourceLateralKeyword = false;
   std::optional<ModelH2RowFunction> h2RowFunction = {};
   std::shared_ptr<const ModelSnowflakeFlatten> snowflakeFlatten;
+  std::shared_ptr<const ModelRedshiftSuperSource> redshiftSuperSource;
   std::optional<DmlRowVersion> rowVersion;
   std::vector<std::string> partitionSelection;
   SourceRange partitionSelectionRange;

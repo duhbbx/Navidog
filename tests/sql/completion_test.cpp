@@ -154,6 +154,27 @@ int main() {
              "DEFINER", CompletionKind::Keyword);
     }
     {
+      CompletionOptions options;
+      options.language.extension = SqlExtension::Redshift;
+      MemoryCatalog catalog;
+      const auto type = catalogTypeFromText({Dialect::PostgreSQL, SqlExtension::Redshift}, "SUPER");
+      check(type.has_value(), "missing Redshift SUPER type");
+      catalog.tables.push_back({"app", "public", "events", {{"payload", valueCategory(*type),
+          std::make_shared<const SqlType>(*type)}}, true, true});
+      const auto suggest = [&](std::string source) {
+        const auto cursor = source.find('|');
+        check(cursor != std::string::npos, "missing test cursor");
+        lastCompletionInput = source;
+        source.erase(cursor, 1);
+        return completeSql(Dialect::PostgreSQL, source, cursor, &catalog, {"app", "public", Dialect::PostgreSQL}, options);
+      };
+      expect(suggest("SELECT * FROM events e, UNNE|"), "UNNEST", CompletionKind::Keyword);
+      expect(suggest("SELECT u.it| FROM events e, UNNEST(e.payload) WITH OFFSET AS u(item)"),
+             "item", CompletionKind::Column);
+      expect(suggest("SELECT u.off| FROM events e, UNNEST(e.payload) WITH OFFSET AS u(item)"),
+             "offset_col", CompletionKind::Column);
+    }
+    {
       constexpr auto snow = Dialect::Snowflake;
       expect(complete(snow, "SELECT * FROM TAB|"), "TABLE", CompletionKind::Function);
       expect(complete(snow, "SELECT * FROM (SELECT [1] items) d, LATERAL FLA|"),
