@@ -4,6 +4,7 @@
 #include "navidog/database.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/http_services.hpp"
+#include "navidog/questdb.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "navidog/native_wire_profiles.hpp"
 #include "navidog/manticore.hpp"
@@ -224,6 +225,7 @@ QString postgresResultType(Oid oid,int modifier) {
     }
 }
 class PostgresDatabase final : public Database {
+    const DatabaseKind driver_;
     PGconn* db_ = nullptr;
     ClientCodec codec_;
     QString version_;
@@ -232,7 +234,7 @@ class PostgresDatabase final : public Database {
         if (auto* request = PQgetCancel(db_)) { char error[256]; PQcancel(request, error, sizeof error); PQfreeCancel(request); }
     }
 public:
-    explicit PostgresDatabase(const ConnectionProfile& p):codec_(connectionCharset(p).compare("LATIN1",Qt::CaseInsensitive)==0?"ISO-8859-1":connectionCharset(p)),readTimeout_(p.advanced.readTimeout),writeTimeout_(p.advanced.writeTimeout) {
+    explicit PostgresDatabase(const ConnectionProfile& p):driver_(p.driver),codec_(connectionCharset(p).compare("LATIN1",Qt::CaseInsensitive)==0?"ISO-8859-1":connectionCharset(p)),readTimeout_(p.advanced.readTimeout),writeTimeout_(p.advanced.writeTimeout) {
         QVector<QByteArray> keys,values;
         auto add=[&](QByteArray key,QByteArray value){keys<<key;values<<value;};
         add("host",p.ssl.serverName.isEmpty()?p.host.toUtf8():p.ssl.serverName.toUtf8());
@@ -254,6 +256,17 @@ public:
             if (!ok) { PQfinish(db_); db_ = nullptr; fail("无法设置只读会话"); }
         }
         version_ = QString::fromUtf8(PQparameterStatus(db_, "server_version"));
+        if (driver_ == DatabaseKind::QuestDb) {
+            std::unique_ptr<PGresult, decltype(&PQclear)> build(PQexec(db_, "SELECT build()"), PQclear);
+            if (build && PQresultStatus(build.get()) == PGRES_TUPLES_OK && PQntuples(build.get()) == 1)
+                version_ = questDbRelease(QString::fromUtf8(PQgetvalue(build.get(), 0, 0)));
+            else version_.clear();
+            if (version_.isEmpty()) {
+                PQfinish(db_);
+                db_ = nullptr;
+                fail("无法确认 QuestDB 产品及版本");
+            }
+        }
         if (p.driver == DatabaseKind::TimescaleDb || isStreamingSql(p.driver)) {
             const char *probe = "SELECT extversion FROM pg_extension WHERE extname='timescaledb'";
             if (p.driver == DatabaseKind::RisingWave) probe = "SELECT version() FROM rw_catalog.rw_sources LIMIT 0";
@@ -283,7 +296,8 @@ public:
     ~PostgresDatabase() override { if (db_) PQfinish(db_); }
     QueryResult execute(const QString& query, QueryLimits limits, const Cancellation& cancel) override { return executeBound(query,{},limits,cancel); }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
-        validate(query, sql::Dialect::PostgreSQL,definitionMode_); Collector c(limits,&codec_); c.preview = &preview_; auto bytes = codec_.encode(query);
+        validate(query, driver_ == DatabaseKind::QuestDb ? sql::Dialect::QuestDb : sql::Dialect::PostgreSQL,
+                 definitionMode_); Collector c(limits,&codec_); c.preview = &preview_; auto bytes = codec_.encode(query);
         if(parameters.size()>32767)fail("绑定参数过多");
         QVector<QByteArray> storage;QVector<const char*> values;QVector<int> lengths,formats;QVector<Oid> types;
         storage.reserve(parameters.size());
@@ -344,7 +358,10 @@ public:
         return c.result;
     }
     QStringList tables() override {
-        auto result = execute("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = current_schema() UNION SELECT viewname FROM pg_catalog.pg_views WHERE schemaname = current_schema() ORDER BY 1 LIMIT 1000", {}, cancellation());
+        const auto query = driver_ == DatabaseKind::QuestDb ?
+            "SELECT table_name FROM tables() ORDER BY table_name LIMIT 1000" :
+            "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = current_schema() UNION SELECT viewname FROM pg_catalog.pg_views WHERE schemaname = current_schema() ORDER BY 1 LIMIT 1000";
+        auto result = execute(query, {}, cancellation());
         QStringList out; for (const auto& row : result.rows) out << row[0].toString(); return out;
     }
 };

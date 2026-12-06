@@ -349,7 +349,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       if (kind == "table" && driver!=navidog::DatabaseKind::Kylin) {
         add("INSERT", navidog::StatementTemplate::Insert);
         add("UPDATE", navidog::StatementTemplate::Update);
-        add("DELETE", navidog::StatementTemplate::Delete);
+        if (driver != navidog::DatabaseKind::QuestDb) add("DELETE", navidog::StatementTemplate::Delete);
       }
       break;
     }

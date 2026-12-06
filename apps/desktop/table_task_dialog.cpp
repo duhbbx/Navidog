@@ -263,6 +263,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     if (task.action==A::GrantPrivileges) {
         const bool impala=p.driver==navidog::DatabaseKind::Impala;
         const bool phoenix=p.driver==navidog::DatabaseKind::Phoenix;
+        const bool quest=p.driver==navidog::DatabaseKind::QuestDb;
         const bool manticore=p.driver==navidog::DatabaseKind::ManticoreSearch;
         const bool bigquery=p.driver==navidog::DatabaseKind::BigQuery;
         const bool spanner=p.driver==navidog::DatabaseKind::Spanner;
@@ -270,7 +271,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         const bool hive=p.driver==navidog::DatabaseKind::Hive || usesTranswarpWarehouse(p.driver);
         if (bigquery) grantee_->setPlaceholderText("user:name@example.com");
         if (phoenix) grantee_->setPlaceholderText("HBase 用户名或 @用户组");
-        form->addRow(bigquery ? "IAM 主体：" : spanner ? "数据库角色：" : hive || impala || manticore ? "用户：" : "用户 / 角色：",grantee_);
+        form->addRow(bigquery ? "IAM 主体：" : spanner ? "数据库角色：" : hive || impala || manticore ? "用户：" : quest ? "用户 / 用户组：" : "用户 / 角色：",grantee_);
         if (navidog::isMySqlFamily(p.driver) || p.driver==navidog::DatabaseKind::GBase8a) form->addRow("账号主机：",granteeHost_);
         else granteeHost_->hide();
         auto* choices=new QWidget;
@@ -279,6 +280,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         auto* group=impala || cql || manticore ? new QButtonGroup(choices) : nullptr;
         const bool clickhouse=p.driver==navidog::DatabaseKind::ClickHouse;
         const auto available=phoenix ? QStringList{"READ","WRITE","EXEC","CREATE","ADMIN"} :
+            quest ? QStringList{"SELECT","INSERT","UPDATE","TRUNCATE TABLE"} :
             p.driver==navidog::DatabaseKind::Databend ? QStringList{"SELECT","INSERT"} :
             clickhouse ? QStringList{"SELECT","INSERT","ALTER UPDATE","ALTER DELETE","ALTER TABLE","DROP TABLE","TRUNCATE","OPTIMIZE"} :
             bigquery ? QStringList{"roles/bigquery.dataViewer","roles/bigquery.dataEditor","roles/bigquery.dataOwner"} :

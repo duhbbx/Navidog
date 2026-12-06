@@ -11304,7 +11304,7 @@ a
     void cqlGridAllowsOneDraftAndKeepsExistingPrimaryKeysFixed() {
         using namespace navidog;
         DataPageResult page;
-        page.canInsertCqlRow = page.canModifyCqlRow = true;
+        page.canInsertSingleRow = page.canModifyCqlRow = true;
         TableColumn key;
         key.name = "id";
         key.primaryKey = 1;
@@ -11346,7 +11346,7 @@ a
     void cqlGridGroupsOnlyDeletesFromTheSamePartition() {
         using namespace navidog;
         DataPageResult page;
-        page.canInsertCqlRow = page.canModifyCqlRow = true;
+        page.canInsertSingleRow = page.canModifyCqlRow = true;
         TableColumn tenant, region, item, label;
         tenant.name = "tenant";
         tenant.primaryKey = 1;

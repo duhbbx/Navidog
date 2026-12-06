@@ -35,6 +35,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Hive: case K::Inceptor: case K::ArgoDb: return E::Hive;
     case K::Impala: return E::Impala;
     case K::ManticoreSearch: return E::Manticore;
+    case K::QuestDb: return E::QuestDb;
     case K::Spanner: return E::Spanner;
     case K::SapHana: return E::Hana;
     case K::Vertica: return E::Vertica;
@@ -71,6 +72,7 @@ QString accountEngineDescription(E engine) {
     case E::Databend: return "管理当前 Databend 租户的 SQL 用户、角色及对象授权。";
     case E::Exasol: return "管理 Exasol 用户、角色、成员关系、系统权限和对象授权。新建账号可单独授予 CREATE SESSION。";
     case E::GBase8a: return "管理 GBase 8a 用户、用户组、所含成员及直接数据库和表权限。";
+    case E::QuestDb: return "通过 QuestDB Enterprise 管理用户、用户组和表权限。";
     case E::Teradata: return "管理 Teradata 用户、角色、成员关系及数据库和表授权。";
     case E::Vertica: return "管理当前 Vertica 数据库的用户、角色、成员关系及对象授权。";
     case E::Hana:
@@ -129,6 +131,9 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
+    if (engine==E::QuestDb)
+        return action==A::Create || (!principal.fixed && (action==A::Drop || action==A::Grant ||
+            action==A::Revoke || (principal.kind==P::User && action==A::Password)));
     if (engine==E::GBase8a)
         return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
             (principal.kind==P::User && (action==A::Rename || action==A::Password || action==A::Enable || action==A::Disable)));
@@ -182,6 +187,8 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::SqlServerInstance: return {S::Membership,S::Server};
     case E::Oracle: return {S::Membership, S::Server, S::Relation, S::Sequence, S::Routine};
     case E::MySql: return {S::Membership, S::Server, S::Schema, S::Relation};
+    case E::QuestDb: return kind==P::User ? QVector<S>{S::Membership,S::Server,S::Relation} :
+        QVector<S>{S::Server,S::Relation};
     case E::GBase8a: return kind==P::User ? QVector<S>{S::Membership,S::Server,S::Schema,S::Relation} :
         QVector<S>{S::Server,S::Schema,S::Relation};
     case E::Doris:
@@ -220,6 +227,11 @@ QVector<S> accountScopes(E engine, P kind) {
 QStringList accountPrivileges(E engine, S scope) {
     if (scope == S::Membership)
         return {};
+    if (engine==E::QuestDb) {
+        if (scope==S::Server) return {"PGWIRE","HTTP","LIST USERS","USER DETAILS","CREATE TABLE","CREATE VIEW","CREATE MATERIALIZED VIEW"};
+        if (scope==S::Relation) return {"SELECT","INSERT","UPDATE","TRUNCATE TABLE","DROP TABLE","ADD COLUMN","DROP COLUMN","VACUUM TABLE"};
+        return {};
+    }
     if (engine==E::GBase8a) {
         if (scope==S::Server) return {"SELECT","INSERT","UPDATE","DELETE","CREATE USER","PROCESS","EVENT"};
         if (scope==S::Schema) return {"SELECT","INSERT","UPDATE","DELETE","CREATE","ALTER","DROP","CREATE VIEW","SHOW VIEW","EVENT"};
@@ -336,6 +348,7 @@ QStringList accountPrivileges(E engine, S scope) {
 bool accountDelegationAvailable(E engine, S scope) {
     if (engine==E::Manticore || engine==E::Spanner || engine==E::Databend) return false;
     if (engine==E::Databricks) return false;
+    if (engine==E::QuestDb) return scope==S::Server || scope==S::Relation;
     if (engine==E::Exasol) return scope==S::Membership || scope==S::Server;
     if (engine==E::Impala) return scope!=S::Membership;
     if (engine==E::Snowflake) return scope!=S::Membership;
@@ -347,7 +360,7 @@ bool accountDelegationAvailable(E engine, S scope) {
 
 bool accountScopeUsesSchema(E engine, S scope) {
     return scope == S::Schema || (engine==E::Impala && scope==S::Database) ||
-        (accountScopeUsesObject(scope) && engine!=E::Mongo && engine!=E::Firebird && engine!=E::Manticore);
+        (accountScopeUsesObject(scope) && engine!=E::Mongo && engine!=E::Firebird && engine!=E::Manticore && engine!=E::QuestDb);
 }
 
 bool accountScopeUsesObject(S scope) {

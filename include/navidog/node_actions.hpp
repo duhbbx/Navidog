@@ -101,7 +101,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
            supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana)a<<A::NewSchema;
         a<<A::NewQuery;
-        if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
+        if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::NebulaGraph) a<<A::DesignGraphObject;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
@@ -120,6 +120,15 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="column" || kind=="index") return {A::ObjectProperties,A::ManticoreManageObject,A::CopyName};
         if (kind=="manticoreAccounts" || kind=="manticoreAccount") return {A::ServerAccounts,A::Preview,A::Refresh};
         if (kind=="nativeWireInfo") return {A::Preview,A::CopyName};
+    }
+    if (driver==DatabaseKind::QuestDb) {
+        if (kind=="tables") return {A::NewTable,A::Refresh,A::CopyName};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
+            A::AlterTable,A::RenameTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,
+            A::DumpTable,A::Dictionary,A::MaintainTable,A::TablePermissions,A::GenerateTableData,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="columns" || kind=="indexes") return {A::NewTableChild,A::Refresh,A::CopyName};
+        if (kind=="column" || kind=="index")
+            return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
     }
     if (usesRemoteSqliteDialect(driver)) {
         if (kind == "table")
@@ -177,7 +186,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
-        if (driver == DatabaseKind::ClickHouse || driver==DatabaseKind::Databend || driver == DatabaseKind::MySQL || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || usesNativePostgres(driver) ||
+        if (driver == DatabaseKind::QuestDb || driver == DatabaseKind::ClickHouse || driver==DatabaseKind::Databend || driver == DatabaseKind::MySQL || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || usesNativePostgres(driver) ||
             hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;

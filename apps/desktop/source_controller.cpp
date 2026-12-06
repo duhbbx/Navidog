@@ -269,6 +269,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     if (profile == profiles_.cend() || (!navidog::supportsSourceDesign(profile->driver, node.kind) &&
         !((profile->driver==navidog::DatabaseKind::OpenGauss || profile->driver==navidog::DatabaseKind::GaussDb) && existing && navidog::isRoutineObject(node.kind)))) return;
     if (existing && node.kind == "materializedView" &&
+        profile->driver != navidog::DatabaseKind::QuestDb &&
         profile->driver != navidog::DatabaseKind::ClickHouse && profile->driver!=navidog::DatabaseKind::Snowflake && profile->driver!=navidog::DatabaseKind::DatabricksSql &&
         !navidog::isDistributedPostgres(profile->driver) &&
         !navidog::usesPostgresCatalogDdl(profile->driver) && !navidog::usesStandardMySqlDialect(profile->driver)) {

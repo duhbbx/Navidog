@@ -415,6 +415,49 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::QuestDb) {
+        const auto name=change.principal.name;
+        checkName(name,128,false);
+        const bool group=change.principal.kind==P::Role;
+        if (!group && change.action!=A::Create &&
+            (name.compare("admin",Qt::CaseInsensitive)==0 || name==p.user))
+            fail("请在独立的管理账号下修改非内置用户");
+        const auto target=identifier(name,p.driver);
+        const auto kind=group ? QString("GROUP ") : QString("USER ");
+        const auto password=[&] {
+            if (change.password.isEmpty() || change.password.contains(QChar(0)))
+                fail("请填写有效的 QuestDB 密码");
+            return preview ? QString("'••••••'") : literal(change.password);
+        };
+        switch (change.action) {
+        case A::Create:
+            return "CREATE " + kind + target + (group ? QString{} : " WITH PASSWORD " + password());
+        case A::Drop: return "DROP " + kind + target;
+        case A::Password:
+            if (group) fail("QuestDB 用户组没有密码");
+            return "ALTER USER " + target + " WITH PASSWORD " + password();
+        case A::Grant: case A::Revoke: {
+            const bool grant=change.action==A::Grant;
+            if (change.scope==S::Membership) {
+                if (group) fail("请选择要加入用户组的用户");
+                checkName(change.object,128,false);
+                const auto membership=identifier(change.object,p.driver);
+                return grant ? "ADD USER " + target + " TO " + membership :
+                               "REMOVE USER " + target + " FROM " + membership;
+            }
+            if (!accountPrivileges(engine,change.scope).contains(change.privilege))
+                fail("请选择对应范围的 QuestDB 权限");
+            QString scope;
+            if (change.scope==S::Relation) {
+                checkName(change.object,128,false);
+                scope=" ON "+identifier(change.object,p.driver);
+            }
+            return QString(grant?"GRANT ":"REVOKE ")+change.privilege+scope+
+                (grant?" TO ":" FROM ")+target+(grant && change.option?" WITH GRANT OPTION":"");
+        }
+        default: fail("此 QuestDB 账号操作不受支持");
+        }
+    }
     if (engine==E::Snowflake) return snowflakeChange(p,change,preview);
     if (engine==E::Databricks) return databricksChange(p,change);
     if (engine==E::Hive) return hiveChange(p,change);

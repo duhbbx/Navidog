@@ -1,3 +1,4 @@
+#include "navidog/questdb.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include "navidog/package_design.hpp"
@@ -24,6 +25,68 @@ QString lit(const QString& value, K kind) {
     return literal(value, kind);
 }
 }
+MetadataSnapshot collectQuestDb(Database& db, const ConnectionProfile& profile, const Cancellation& cancel,
+                                bool fields, bool indexes) {
+    MetadataSnapshot snapshot;
+    snapshot.driver = profile.driver;
+    snapshot.profileId = profile.id;
+    snapshot.database = profile.database;
+    snapshot.identity = metadataIdentity(profile);
+    snapshot.key = metadataKey(profile,profile.database,{});
+    snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    snapshot.serverVersion = db.serverVersion();
+    snapshot.verified = true;
+    snapshot.tablesComplete = snapshot.routinesComplete = snapshot.commentsRead = snapshot.commentsComplete =
+        snapshot.definitionsRead = snapshot.definitionsComplete = true;
+    snapshot.columnsComplete = fields;
+    for (const auto kind : {"tables","views","materializedViews"}) {
+        CatalogNode folder;
+        folder.database = profile.database;
+        folder.kind = kind;
+        const auto relations = loadQuestDbCatalog(db,profile,folder,cancel);
+        if (cancel->load() || relations.cancelled) throw std::runtime_error("QuestDB 对象搜索已停止");
+        if (!relations.error.isEmpty()) throw std::runtime_error(relations.error.toStdString());
+        snapshot.tablesComplete &= !relations.truncated;
+        for (const auto& relation : relations.nodes) {
+            MetadataObject record;
+            record.kind = relation.kind;
+            record.name = relation.name;
+            record.database = profile.database;
+            record.key = relation.kind + ':' + relation.name;
+            record.type = relation.detail;
+            if (fields || (indexes && relation.kind=="table")) try {
+                const auto table = readQuestDbTable(db,relation,cancel,false);
+                if (fields)
+                    for (const auto& field:table.columns) {
+                        MetadataColumn column;
+                        column.name = field.name;
+                        column.type = field.type;
+                        column.nonNullKnown = !field.nullable;
+                        column.ordinal = record.columns.size();
+                        record.columns << column;
+                    }
+                if (indexes && relation.kind=="table")
+                    for (const auto& index:table.objects) {
+                        MetadataObject item;
+                        item.kind = "index";
+                        item.name = index.name;
+                        item.database = profile.database;
+                        item.packageName = relation.object;
+                        item.type = index.method;
+                        item.key = "index:" + relation.object + ':' + index.name;
+                        snapshot.objects << item;
+                    }
+            } catch (const std::exception& error) {
+                if (cancel->load()) throw;
+                if (fields) snapshot.columnsComplete = false;
+                if (indexes) snapshot.objectWarning = QString::fromUtf8(error.what()).left(512);
+            }
+            snapshot.objects << std::move(record);
+        }
+    }
+    return snapshot;
+}
+
 MetadataSnapshot collectManticore(Database& db,const ConnectionProfile& p,const Cancellation& cancel,bool fields,bool indexes,bool code,bool data) {
     MetadataSnapshot result;
     result.driver=p.driver;

@@ -866,7 +866,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                     [&](const auto& p) { return p.id == pane->profileId; });
                 if (profile == profiles_.cend() || profile->readOnly ||
-                    !navidog::supportsDataEditing(profile->driver) || service_.operationBusy())
+                    (!navidog::supportsDataEditing(profile->driver) && profile->driver != navidog::DatabaseKind::QuestDb) ||
+                    service_.operationBusy())
                     return;
                 if (source.editableSnapshot) {
                     auto authenticated = connectionController_->authenticatedProfile(pane->profileId);

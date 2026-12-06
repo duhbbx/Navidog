@@ -658,7 +658,7 @@ struct SearchNamespaces {
 
 SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     const auto kind = profile.driver;
-    if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird || kind == K::ManticoreSearch ||
+    if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird || kind == K::ManticoreSearch || kind == K::QuestDb ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
     if (kind==K::Kylin) return {true,true};
@@ -753,6 +753,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (isMongoFamily(driver)) return {"mongoCollection","index"};
     if (isCqlFamily(driver)) return {"table","view","column","schema","index"};
     if (driver==K::ManticoreSearch) return {"table","column","index","function","materializedView"};
+    if (driver==K::QuestDb) return {"table","view","materializedView","column","index"};
     if (driver==K::Access) return {"table","view","accessSavedQuery","column","index"};
     if (driver==K::Spanner) return {"table","view","column","schema","index","function"};
     if (driver==K::BigQuery) return {"table","view","materializedView","column","schema","index","function","procedure"};

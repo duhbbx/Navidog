@@ -1,3 +1,4 @@
+#include "navidog/questdb.hpp"
 #include "navidog/statement_templates.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
@@ -10,6 +11,27 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
     const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
     if (p.driver==DatabaseKind::Access && kind==StatementTemplate::Select) return "SELECT TOP 100 * FROM "+table+";\n";
+    if (p.driver==DatabaseKind::QuestDb) {
+        QStringList values,assignments;
+        for (const auto& field:definition.columns) {
+            const auto name=quoteIdentifier(field.name,p.driver);
+            all<<name;
+            if (field.type=="BINARY") continue;
+            writable<<name;
+            values<<"NULL";
+            if (!questDbDesignated(field)) assignments<<name+" = "+name;
+        }
+        if (kind==StatementTemplate::Select) return "SELECT "+all.join(", ")+" FROM "+table+" LIMIT 100;\n";
+        if (kind==StatementTemplate::Delete) throw std::runtime_error("QuestDB 不支持删除单条记录");
+        if (kind==StatementTemplate::Insert) {
+            if (writable.isEmpty()) throw std::runtime_error("没有可写入的 QuestDB 字段");
+            return "-- 填写实际值及指定时间戳后再执行。\nINSERT INTO "+table+" ("+
+                writable.join(", ")+") VALUES ("+values.join(", ")+");\n";
+        }
+        if (assignments.isEmpty()) throw std::runtime_error("没有可编辑的普通 QuestDB 字段");
+        return "-- 填写新值和实际筛选条件后再执行。\nUPDATE "+table+" SET "+
+            assignments.join(", ")+" WHERE false;\n";
+    }
     if (p.driver==DatabaseKind::Phoenix) {
         QStringList predicates,values;
         for (const auto& field:definition.columns) {

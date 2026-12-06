@@ -367,7 +367,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return usesTimeSeriesHttpQuery(driver) || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::QuestDb || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -383,7 +383,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     const bool postgres = usesPostgresResultValues(driver);
     const bool cql = isCqlFamily(driver);
     const bool bigquery=driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner;
-    const bool foldedNames = isGraphDatabase(driver) || usesTimeSeriesHttpQuery(driver);
+    const bool foldedNames = isGraphDatabase(driver) || usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::QuestDb;
     const bool emptyStringIsNull = !mysql && !sqlServer && !postgres && !cql && !bigquery && !foldedNames && driver!=DatabaseKind::SapHana;
     const auto expression = dataWhereExpression(driver, where);
     const auto dialectType = [](Compiler::Dialect dialect, const char* type) {
@@ -407,6 +407,11 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     QHash<QString,QString> identifiers;
     for (int i = 0; i < result.columns.size(); ++i) {
         auto declared=result.columnTypes.value(i);
+        if (driver==DatabaseKind::QuestDb) {
+            if (QStringList{"BYTE","SHORT","LONG"}.contains(declared)) declared="BIGINT";
+            else if (declared == "BOOL") declared="BOOLEAN";
+            else if (declared == "BINARY") declared="BLOB";
+        }
         if (bigquery) {
             const auto base=declared.section('(',0,0).toUpper();
             if (base=="INT64" || base=="FLOAT64" || base=="FLOAT32" || base=="BIGNUMERIC") declared="NUMERIC";

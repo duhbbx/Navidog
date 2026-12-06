@@ -1,3 +1,4 @@
+#include "navidog/questdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
@@ -51,7 +52,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
         return QString("{ndg_b%1:String}").arg(args.size());
     if (k == K::SQLServer || k==K::Access || k==K::BigQuery || k == K::Trino || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
-    return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
+    return ((usesNativePostgres(k) || k == K::DuckDb || k == K::QuestDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
     if (k==K::Phoenix) return phoenixScalarSql(value,column.type);
@@ -751,6 +752,12 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
             const auto text=bind(args,value.toString(),kind);
             return "InStr(1, CStr("+column+"), "+text+", 1)"+
                 (condition==DataFilter::Contains ? " > 0" : " = 1");
+        }
+        if (kind==K::QuestDb) {
+            const auto text=bind(args,value.toString(),kind);
+            const auto expression="CAST("+column+" AS STRING)";
+            return condition==DataFilter::Contains ? "strpos("+expression+", "+text+") > 0" :
+                "starts_with("+expression+", "+text+")";
         }
         auto pattern = value.toString();
         pattern.replace("!", "!!").replace("%", "!%").replace("_", "!_");
@@ -1492,7 +1499,7 @@ DataCommitResult writeManticoreRows(Database& db,const TableDefinition& schema,c
     }
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
-    return supportsDataEditing(kind) || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
+    return supportsDataEditing(kind) || kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
 }
 QString bindDataColumn(QVector<QVariant>& bindings, const QVariant& value, DatabaseKind driver, const TableColumn& column) {
     return bindColumn(bindings, value, driver, column);
@@ -1902,11 +1909,11 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             if (!out.result.truncated)
                 out.nextCqlCursor = cached.rememberCqlCursor(p, fingerprint, std::move(page.nextState));
             out.hasMore = !out.nextCqlCursor.isEmpty();
-            out.canInsertCqlRow = canInsertCqlRow(p, out.schema);
+            out.canInsertSingleRow = canInsertCqlRow(p, out.schema);
             out.canModifyCqlRow = !out.result.truncated && !out.result.cellTruncated && canModifyCqlRow(p, out.schema);
             out.readOnlyReason = out.result.truncated ? "超过本页缓存上限，请缩小每页行数后重新读取。"
                                 : out.canModifyCqlRow ? "每次新增或修改一行；同分区可批量删除，提交时核对主键和原始值。"
-                                : out.canInsertCqlRow ? "可新增一行记录。CQL 使用完整主键避免覆盖同键记录。"
+                                : out.canInsertSingleRow ? "可新增一行记录。CQL 使用完整主键避免覆盖同键记录。"
                                       : "CQL 只读浏览。按分区键筛选，分区内可按聚簇键排序。";
             if (out.result.cellTruncated) out.readOnlyReason += "部分单元格超过显示上限，已截断。";
             return out;
@@ -2021,6 +2028,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         } else if (k == K::Firebird) {
             const auto offset = out.keyset ? 0 : request.offset;
             sql += QString(" ROWS %1 TO %2").arg(offset + 1).arg(offset + request.pageSize + 1);
+        } else if (k == K::QuestDb) {
+            sql += QString(" LIMIT %1,%2").arg(request.offset).arg(request.offset + request.pageSize + 1);
         } else if (k == K::Db2) {
             if (!out.keyset && request.offset)
                 sql += QString(" OFFSET %1 ROWS").arg(request.offset);
@@ -2067,6 +2076,16 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         const bool editing = supportsDataEditing(k);
         out.editable = editing && out.readOnlyReason.isEmpty() && cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly &&
             request.node.kind == "table" && (warehouseVersioned || !keys.isEmpty()) && !out.result.cellTruncated && !out.result.truncated;
+        if (k==K::QuestDb) {
+            out.canInsertSingleRow = canInsertQuestDbRows(p,out.schema);
+            out.canUpdateSingleRow = out.canInsertSingleRow && !out.result.truncated && !out.result.cellTruncated &&
+                canUpdateQuestDbRow(p,out.schema);
+            out.readOnlyReason = out.canUpdateSingleRow ? "可新增或编辑一行。提交时核对原始记录。" :
+                out.canInsertSingleRow ? "可在提交时新增记录。" :
+                (out.schema.node.tableProperties.value("questDbDedup").toBool() ?
+                 "启用了去重，匹配键可能覆盖已有记录。请在查询工作区执行明确的写入语句。" : "此对象仅供查看。");
+            return out;
+        }
         if (!editing) out.readOnlyReason = "此数据库的数据页仅供查看";
         else if (!cached.editRestriction.isEmpty()) out.readOnlyReason = cached.editRestriction;
         else if (p.http.enabled) out.readOnlyReason = "HTTP 隧道仅支持读取；数据编辑请使用直连或 SSH";
@@ -2131,6 +2150,21 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         } catch (const std::exception& error) {
             result.error=QString::fromUtf8(error.what());
             result.cancelled=cancel->load();
+            return result;
+        }
+    }
+    if (p.driver==K::QuestDb) {
+        DataCommitResult result;
+        try {
+            if (cancel->load()) { result.cancelled=true; return result; }
+            if (!canInsertQuestDbRows(p,schema)) fail("此 QuestDB 表不能通过数据页新增记录");
+            auto profile=p;
+            profile.advanced.initialSql.clear();
+            auto database=connectDatabase(profile);
+            return writeQuestDbRows(*database,p,schema,changes,cancel);
+        } catch (const std::exception& error) {
+            result.cancelled=cancel->load();
+            if (!result.cancelled) result.error=QString::fromUtf8(error.what());
             return result;
         }
     }

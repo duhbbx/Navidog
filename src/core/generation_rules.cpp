@@ -67,6 +67,15 @@ QStringList enumValues(const QString& definition) {
 }
 
 FieldType fieldType(const TableColumn& column, DatabaseKind driver) {
+    if (driver==DatabaseKind::QuestDb) {
+        auto mapped=column;
+        if (column.type=="BYTE") mapped.type="tinyint";
+        else if (column.type=="SHORT") mapped.type="smallint";
+        else if (column.type=="LONG") mapped.type="bigint";
+        else if (column.type=="SYMBOL") mapped.type="varchar";
+        else if (column.type=="TIMESTAMP_NS") mapped.type="timestamp";
+        return fieldType(mapped);
+    }
     if (driver==DatabaseKind::ClickHouse) {
         auto mapped=column;
         mapped.type=mapped.type.trimmed();

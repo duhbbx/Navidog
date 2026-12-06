@@ -1,4 +1,5 @@
 #include "navidog/analytical_jdbc.hpp"
+#include "navidog/questdb.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
@@ -58,11 +59,12 @@ DatabaseKind viewSqlKind(DatabaseKind k) {
 }
 bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
-    return hasAnalyticalJdbcWorkbench(k) || k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
+    return k==K::QuestDb || hasAnalyticalJdbcWorkbench(k) || k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
         k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || usesSchemaOnlyJdbc(k) || k==K::Firebird ||
         k==K::BigQuery || k==K::Spanner || k==K::SapHana || k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k) || usesSparkObjectDialect(k) || k==K::Impala;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (p.driver==K::QuestDb) return questDbName(n);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcName(p,n);
     if (p.driver==K::BigQuery) return bigQueryRelationName(p,n);
     if (p.driver==K::Spanner) return spannerObjectName(p,n);
@@ -255,6 +257,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
+    if (k==K::QuestDb) return true;
     if (hasOlapWorkbench(k) || k==K::BigQuery || k==K::Databend || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k)) return true;
     return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || k==K::GaussDb || usesRenamedPostgresCatalog(k) || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
@@ -328,6 +331,10 @@ QString clickHouseMaterializedViewAlterSql(const ConnectionProfile& p, const Cat
 }
 QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
+    if (p.driver==K::QuestDb) {
+        if (p.readOnly || p.http.enabled) fail("此连接不能刷新 QuestDB 物化视图");
+        return "REFRESH MATERIALIZED VIEW " + questDbName(n) + " INCREMENTAL";
+    }
     if (p.driver==K::BigQuery) {
         if (p.readOnly) fail("只读连接不能刷新物化视图。");
         bigQueryRelationName(p,n);

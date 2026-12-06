@@ -71,7 +71,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
+    return kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -627,6 +627,10 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     auto& fields = details.properties;
     if (node.kind == "table") {
         add(fields, "字段数", QString::number(definition.columns.size()));
+        if (profile.driver==K::QuestDb) {
+            add(fields, "分区粒度", definition.engine);
+            add(fields, "写入模式", definition.rowFormat);
+        }
         add(fields, "主键", definition.primaryKeyName);
         add(fields, "字符集", definition.charset);
         auto storage = definition.tablespace;
@@ -944,6 +948,7 @@ bool supportsObjectBatchDrop(K driver, const QString& kind) {
         (tableMetadataSupported(driver) || isAnalyticalMySql(driver)));
 }
 bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<StatementTemplate> statement) {
+    if (driver==K::QuestDb && statement==StatementTemplate::Delete) return false;
     if (driver==K::ClickHouse && kind=="table") return true;
     if (driver==K::ManticoreSearch || driver==K::Access)
         return kind=="table" && (!statement || *statement==StatementTemplate::Select);

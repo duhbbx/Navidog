@@ -1,3 +1,4 @@
+#include "navidog/questdb.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
@@ -333,6 +334,10 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
 BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const CatalogNode& scope,const Cancellation& cancel) {
     BulkTableInventory out;
     out.tables=inventory(db,profile,scope,cancel);
+    if (profile.driver==K::QuestDb) {
+        for (auto& node:out.tables) node=readQuestDbTable(db,node,cancel,false).node;
+        return out;
+    }
     if (profile.driver==K::ManticoreSearch) {
         for (auto& node : out.tables) {
             const auto table=readManticoreTable(db,node,cancel,false);
@@ -380,7 +385,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
-    if (k==K::ManticoreSearch || k==K::Access) return node=="tables" || node=="table";
+    if (k==K::ManticoreSearch || k==K::Access || k==K::QuestDb) return node=="tables" || node=="table";
     if (isRedisFamily(k)) return false;
     if (isMongoFamily(k)) return node=="database" || node=="mongoCollection";
     if (!sqlTableEngine(k) || (isCommandDatabase(k) && k!=K::Rqlite && k!=K::CloudflareD1 && k!=K::Turso)) return false;
@@ -388,7 +393,7 @@ bool supportsBulkTables(DatabaseKind k,const QString& node) {
            node=="cassandraTables" || node=="cassandraTable";
 }
 bool supportsBulkTruncate(DatabaseKind k) {
-    return k==K::ManticoreSearch || mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || isCqlFamily(k) ||
+    return k==K::ManticoreSearch || k==K::QuestDb || mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || isCqlFamily(k) ||
         k==K::Db2 || k==K::H2 || k==K::H2Legacy || k==K::SQLServer || k==K::ClickHouse ||
         k==K::DuckDb || k==K::BigQuery || k==K::Databend || isHiveThrift(k) || usesTranswarpWarehouse(k) ||
         k==K::Impala || k==K::Exasol || k==K::GBase8a || k==K::Snowflake || k==K::DatabricksSql || k==K::Redshift;
@@ -442,6 +447,19 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         return out;
     }
 
+    if (k==K::QuestDb) {
+        for (int i=0;i<in.tables.size();++i) {
+            const auto& table=in.tables[i];
+            if (table.key.isEmpty()) {
+                out.blockers << table.object + " 缺少可核对的 QuestDB 表标识";
+                continue;
+            }
+            out.dependencyProof << QStringList{table.object,table.key};
+            add(QString(action==A::Drop ? "DROP TABLE " : "TRUNCATE TABLE ") + questDbName(table), {out.tables[i]});
+        }
+        out.notes << "QuestDB 按表逐项执行，失败时显示已完成的表。";
+        return out;
+    }
     if (k==K::ManticoreSearch) {
         for (int i=0;i<in.tables.size();++i) {
             const auto& table=in.tables[i];

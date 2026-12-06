@@ -1,3 +1,4 @@
+#include "navidog/questdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
@@ -652,6 +653,9 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const auto driver = profile.driver;
     const bool cql=isCqlFamily(driver);
     const auto table = readTableDefinition(db, profile, task.node, cancel);
+    if (driver==K::QuestDb && !task.generation.preview &&
+        (!canInsertQuestDbRows(profile,table) || db.transactionState()!=TransactionState::Active))
+        fail("QuestDB 数据生成需要向未启用去重的可写表开启插入事务");
     if (driver==K::Access && !task.generation.preview && !accessLocalTable(table.node))
         fail("请选择本地 Access 表生成数据。");
     if (hasOlapWorkbench(driver) && !task.generation.preview && table.engine!="OLAP") fail("数据生成需要内部 OLAP 表。");
@@ -671,7 +675,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         table.engine.compare("InnoDB", Qt::CaseInsensitive) != 0)
         fail("写入整批数据需要 InnoDB 事务表");
     const auto charset = dbCharset(db, driver, table, cancel);
-    const auto foreign = cql ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
+    const auto foreign = (cql || driver==K::QuestDb) ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
     const auto keys = driver==K::ClickHouse ? QVector<QVector<int>>{} : uniqueKeys(table, driver);
     QVector<Field> fields;
     QSet<QString> known;
@@ -918,7 +922,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         for (const auto key:primaryKeyColumns(table))
             if (!insertIndices.contains(key)) fail("请为 Phoenix 行键配置生成值："+table.columns[key].name);
     const QString prefix = (phoenix?"UPSERT INTO ":"INSERT INTO ") + tableName;
-    if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==K::ManticoreSearch))
+    if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ||
+                                     driver==K::ManticoreSearch || driver==K::QuestDb))
         fail("此引擎至少需要一列显式值才能使用本工具写入");
     const bool snowflake=driver==K::Snowflake;
     const auto header = prefix + " (" + insertColumns.join(", ") + (snowflake ? ") SELECT " : ") VALUES ");
@@ -979,6 +984,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 markers << warehouseValueSql(value,*fields[index].definition);
             } else if (driver==K::ManticoreSearch) {
                 markers << manticoreValue(value,*fields[index].definition);
+            } else if (driver==K::QuestDb) {
+                if (value.userType()==QMetaType::QByteArray || fields[index].definition->type=="BINARY")
+                    fail("QuestDB 的 PGWire 不能生成二进制字段");
+                markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver==K::Access || driver==K::Spanner || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {

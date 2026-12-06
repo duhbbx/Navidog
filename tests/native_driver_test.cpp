@@ -2367,7 +2367,7 @@ private slots:
         DataPageRequest request{.node = node, .pageSize = 25};
         const auto page = readDataPage(profile, request, token);
         QVERIFY2(page.error.isEmpty(), qPrintable(page.error));
-        QVERIFY(page.canInsertCqlRow);
+        QVERIFY(page.canInsertSingleRow);
         QVERIFY(!page.editable);
 
         DataRowChange insert;
@@ -2413,7 +2413,7 @@ private slots:
 
         auto readonly = profile;
         readonly.readOnly = true;
-        QVERIFY(!readDataPage(readonly, request, token).canInsertCqlRow);
+        QVERIFY(!readDataPage(readonly, request, token).canInsertSingleRow);
         QVERIFY(!commitDataChanges(readonly, page.schema, {insert}, token).error.isEmpty());
         run("ALTER TABLE " + tableName + " ADD extra int");
         set(insert, "item", "3");

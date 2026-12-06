@@ -1,4 +1,6 @@
 #include "navidog/http_documents.hpp"
+#include "navidog/questdb.hpp"
+#include "navidog/view_design.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/statement_templates.hpp"
 #include "navidog/spanner.hpp"
@@ -905,6 +907,58 @@ public:
 };
 }
 
+class OfflineQuestDb final : public Database {
+public:
+    bool dedup=false, wal=false, failInsert=false, legacyCatalog=false;
+    int inserted=0, rollbacks=0;
+    TransactionState state=TransactionState::Idle;
+    QVector<QVariant> lastBindings;
+    QStringList writes;
+    QStringList tables() override { return {"cpu"}; }
+    QString serverVersion() override { return "10.2.0"; }
+    TransactionState transactionState() const override { return state; }
+
+    QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& cancel) override {
+        return executeBound(sql,{},limits,cancel);
+    }
+
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>& parameters,QueryLimits,
+                             const Cancellation&) override {
+        const auto result=[](QStringList columns,const QVector<QVector<QVariant>>& rows) {
+            auto output=mockRows(rows);
+            output.columns=std::move(columns);
+            return output;
+        };
+        if (sql=="SELECT * FROM tables() ORDER BY table_name") {
+            if (legacyCatalog) return result({"table_name","matView"},{{"cpu",false},{"cpu_hour",true}});
+            return result({"table_name","table_type"}, {{"cpu","T"},{"cpu_hour","M"},{"recent","V"},{"live","L"}});
+        }
+        if (sql.startsWith("SELECT * FROM table_columns("))
+            return result({"column","type","indexed","designated","upsertKey","indexType"},{
+                {"ts","TIMESTAMP",false,true,dedup,QString{}},{"host","SYMBOL",true,false,dedup,"BITMAP"},
+                {"reading","DOUBLE",false,false,false,QString{}}});
+        if (sql.startsWith("SELECT * FROM tables() WHERE table_name = "))
+            return result({"id","partitionBy","walEnabled","dedup","matView"},{{23,wal?"DAY":"NONE",wal,dedup,false}});
+        if (sql.startsWith("SHOW CREATE TABLE"))
+            return result({"ddl"},{{QString("CREATE TABLE 'cpu' (ts TIMESTAMP, host SYMBOL, reading DOUBLE) TIMESTAMP(ts)")+
+                (wal?" PARTITION BY DAY WAL":"")+(dedup?" DEDUP SKIP KEYS(ts,host)":"")+";"}});
+        if (sql.startsWith("SHOW CREATE MATERIALIZED VIEW"))
+            return result({"ddl"},{{"CREATE MATERIALIZED VIEW 'cpu_hour' REFRESH EVERY 1m AS (SELECT ts, avg(reading) FROM cpu SAMPLE BY 1h) PARTITION BY DAY;"}});
+        if (sql=="BEGIN") { state=TransactionState::Active; writes<<sql; return {}; }
+        if (sql=="ROLLBACK") { ++rollbacks; state=TransactionState::Idle; writes<<sql; return {}; }
+        if (sql=="COMMIT") { state=TransactionState::Idle; writes<<sql; return {}; }
+        if (sql.startsWith("INSERT INTO") || sql.startsWith("UPDATE")) {
+            writes<<sql;
+            lastBindings=parameters;
+            QueryResult out;
+            if (sql.startsWith("INSERT INTO") && ++inserted==2 && failInsert) out.error="fixture rejects second row";
+            else out.affectedRows=1;
+            return out;
+        }
+        throw std::runtime_error(("Unexpected offline QuestDB statement: "+sql).toStdString());
+    }
+};
+
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
@@ -1102,6 +1156,138 @@ private slots:
         const auto capped = decodeVictoriaMetrics(response, limits, cancel);
         QCOMPARE(capped.rows.size(), 2);
         QVERIFY(capped.truncated);
+    }
+
+    void questDbCatalogAndNativeTablePlan() {
+        OfflineQuestDb db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::QuestDb;
+        profile.database="qdb";
+        const auto cancel=cancellation();
+        QCOMPARE(questDbRelease("Build Information: QuestDB 9.1.0, JDK 25"), "9.1.0");
+        QCOMPARE(questDbRelease("Build Information: QuestDB Enterprise 4.2.1"), "4.2.1");
+        QVERIFY(questDbRelease("PostgreSQL 12.3").isEmpty());
+        const auto root=loadCatalog(db,profile,{},cancel);
+        QCOMPARE(root.nodes.size(),5);
+        QCOMPARE(root.nodes.last().kind,"serverAccounts");
+        const auto relations=loadCatalog(db,profile,root.nodes.front(),cancel);
+        QCOMPARE(relations.nodes.size(),1);
+        auto views=loadCatalog(db,profile,root.nodes[2],cancel);
+        QCOMPARE(views.nodes.size(),1);
+        QCOMPARE(views.nodes.front().object,"cpu_hour");
+        db.legacyCatalog=true;
+        views=loadCatalog(db,profile,root.nodes[2],cancel);
+        QCOMPARE(views.nodes.size(),1);
+        QCOMPARE(views.nodes.front().object,"cpu_hour");
+        QCOMPARE(loadCatalog(db,profile,root.nodes.front(),cancel).nodes.size(),1);
+        const auto relation=relations.nodes.front();
+        QCOMPARE(relation.object,"cpu");
+        QCOMPARE(previewSql(profile,relation), "SELECT * FROM \"cpu\" LIMIT 100");
+        const auto folders=loadCatalog(db,profile,relation,cancel);
+        const auto indexes=loadCatalog(db,profile,folders.nodes.last(),cancel);
+        QCOMPARE(indexes.nodes.front().name,"host");
+        QCOMPARE(indexes.nodes.front().object,"cpu");
+        const auto before=readTableDefinition(db,profile,relation,cancel);
+        QVERIFY(questDbDesignated(before.columns.first()));
+        QCOMPARE(before.node.key,"23");
+        auto edited=before;
+        edited.columns[1].name="device";
+        edited.columns[2].type="FLOAT";
+        QCOMPARE(tableChangeSql(profile,before,edited), (QStringList{
+            "ALTER TABLE \"cpu\" RENAME COLUMN \"host\" TO \"device\"", "ALTER TABLE \"cpu\" ALTER COLUMN \"reading\" TYPE FLOAT"}));
+        edited.columns[0].type="LONG";
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,before,edited),std::runtime_error);
+        db.wal=db.dedup=true;
+        const auto dedupTable=readTableDefinition(db,profile,relation,cancel);
+        auto changed=dedupTable;
+        setQuestDbColumnStorage(changed.columns[1],false,false);
+        const auto statements=tableChangeSql(profile,dedupTable,changed);
+        QCOMPARE(statements,(QStringList{"ALTER TABLE \"cpu\" DEDUP ENABLE SKIP KEYS(\"ts\")"}));
+        QCOMPARE(questDbDedupRestoreSql(dedupTable,relation),
+            "ALTER TABLE \"cpu\" DEDUP ENABLE SKIP KEYS(\"ts\", \"host\")");
+
+        auto data=mockRows({{"1842"}});
+        data.columns=QStringList{"reading"};
+        data.columnTypes=QStringList{"LONG"};
+        QVERIFY(exportInsertRows(data,profile.driver,{},"cpu",cancel).contains("VALUES (1842)"));
+        QCOMPARE(questDbInsertLiteral("9223372036854775806","LONG"),"9223372036854775806");
+        QCOMPARE(questDbInsertLiteral("o'reilly","STRING"),"'o''reilly'");
+        QVERIFY_EXCEPTION_THROWN(questDbInsertLiteral(QByteArray("blob"),"BINARY"),std::runtime_error);
+    }
+
+    void questDbViewSettingsAndEnterpriseAccountPlans() {
+        OfflineQuestDb db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::QuestDb;
+        profile.user="manager";
+        auto view=CatalogNode{};
+        view.kind="materializedView";
+        view.name=view.object="cpu_hour";
+        const auto cancel=cancellation();
+        const auto before=readSourceDefinition(db,profile,view,cancel);
+        auto edited=before.sql;
+        edited.replace("EVERY 1m","EVERY 5m");
+        QCOMPARE(questDbViewStatement(view,edited,before),
+            "ALTER MATERIALIZED VIEW \"cpu_hour\" SET REFRESH EVERY 5m");
+        QVERIFY_EXCEPTION_THROWN(questDbViewStatement(view,QString(edited).replace("avg","max"),before),
+                                 std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(questDbViewStatement(view,edited+"; DROP TABLE cpu;",before),
+                                 std::runtime_error);
+        QCOMPARE(materializedViewRefreshSql(profile,view),"REFRESH MATERIALIZED VIEW \"cpu_hour\" INCREMENTAL");
+        ServerAccountChange change;
+        change.principal={"alice",{},PrincipalKind::User};
+        change.password="literal'secret";
+        const auto hidden=previewServerAccountChange(profile,change);
+        QVERIFY(hidden.startsWith("CREATE USER \"alice\" WITH PASSWORD "));
+        QVERIFY(!hidden.contains(change.password));
+        change.action=AccountAction::Grant;
+        change.scope=AccountScope::Membership;
+        change.object="observers";
+        QCOMPARE(previewServerAccountChange(profile,change),"ADD USER \"alice\" TO \"observers\"");
+        change.scope=AccountScope::Relation;
+        change.object="cpu";
+        change.privilege="SELECT";
+        QCOMPARE(previewServerAccountChange(profile,change),"GRANT SELECT ON \"cpu\" TO \"alice\"");
+    }
+
+    void questDbAppendRollbackAndGuardedUpdate() {
+        OfflineQuestDb db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::QuestDb;
+        CatalogNode node;
+        node.kind="table";
+        node.object=node.name="cpu";
+        const auto cancel=cancellation();
+        const auto table=readQuestDbTable(db,node,cancel,false);
+        DataRowChange insert;
+        insert.state=DataRowState::Inserted;
+        insert.touched={0,1,2};
+        insert.values={"2026-12-07T01:01:01Z","alpha","10"};
+        const auto appended=writeQuestDbRows(db,profile,table,{insert},cancel);
+        QVERIFY2(appended.error.isEmpty(),qPrintable(appended.error));
+        QCOMPARE(appended.inserted,1);
+        QCOMPARE(db.writes,(QStringList{"BEGIN","INSERT INTO \"cpu\" (\"ts\", \"host\", \"reading\") VALUES ($1, $2, $3)","COMMIT"}));
+        db.inserted=0;
+        db.failInsert=true;
+        const auto rolled=writeQuestDbRows(db,profile,table,{insert,insert},cancel);
+        QVERIFY(rolled.rolledBack);
+        QCOMPARE(rolled.inserted,0);
+        QCOMPARE(db.rollbacks,1);
+        DataRowChange changed;
+        changed.state=DataRowState::Modified;
+        changed.original=insert.values;
+        changed.values=insert.values;
+        changed.values[2]="11";
+        changed.touched={2};
+        const auto updated=writeQuestDbRows(db,profile,table,{changed},cancel);
+        QVERIFY2(updated.error.isEmpty(),qPrintable(updated.error));
+        QCOMPARE(updated.updated,1);
+        QVERIFY(db.writes.last().startsWith("UPDATE \"cpu\" SET \"reading\" = $1"));
+        QVERIFY(db.writes.last().contains("(SELECT count() FROM \"cpu\" WHERE"));
+        QVERIFY(db.writes.last().endsWith(") = 23"));
+        db.wal=db.dedup=true;
+        const auto refused=writeQuestDbRows(db,profile,table,{insert},cancel);
+        QVERIFY(!refused.error.isEmpty());
     }
 
     void httpDocumentsUseNativeConditionalWrites() {

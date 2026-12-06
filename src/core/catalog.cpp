@@ -20,6 +20,7 @@
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/catalog.hpp"
+#include "navidog/questdb.hpp"
 #include "databend_table.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/server_accounts.hpp"
@@ -842,6 +843,11 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
+  if (p.driver == DatabaseKind::QuestDb) {
+    if (node.kind == "table" || node.kind == "view" || node.kind == "materializedView")
+      return "SELECT * FROM " + questDbName(node) + " LIMIT 100";
+    return "SELECT build()";
+  }
   if (p.driver==DatabaseKind::Teradata && (node.kind=="table" || node.kind=="view"))
     return "SELECT TOP 100 * FROM "+analyticalJdbcName(p,node);
   if ((p.driver==DatabaseKind::GBase8a || p.driver==DatabaseKind::Phoenix) && (node.kind=="table" || node.kind=="view"))
@@ -1014,6 +1020,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver == DatabaseKind::QuestDb) return questDbDefinitionSql(n);
   if (p.driver==DatabaseKind::Phoenix && n.kind=="function") {
     auto name=n.object;
     name.replace("'","''");
@@ -1416,6 +1423,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
     return out;
   }
+  if (p.driver == DatabaseKind::QuestDb) return loadQuestDbCatalog(db, p, n, cancel);
   if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver)) {
     CatalogResult result;
     result.cancelled = cancel->load();
@@ -2222,7 +2230,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if(n.kind=="table" && supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
   // Protocol presets formerly exposed only service information. Add namespaces
   // for sequence browsing without pretending every preset supports PG tables.
-  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver) && n.kind == "connection" &&
+  if (p.driver != DatabaseKind::QuestDb && nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver) && n.kind == "connection" &&
       (supportsPackages(p.driver) || supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure") || supportsSourceDesign(p.driver,"view"))) {
     const auto protocol=nativeWireProfile(p.driver)->protocol;
     const bool mysql=protocol==DatabaseKind::MySQL;

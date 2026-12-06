@@ -1,3 +1,4 @@
+#include "navidog/questdb.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
@@ -417,13 +418,14 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
         const bool manticore=kind==DatabaseKind::ManticoreSearch;
+        const bool quest=kind==DatabaseKind::QuestDb;
         const bool access=kind==DatabaseKind::Access;
         const bool bigquery=kind==DatabaseKind::BigQuery;
         const bool spanner=kind==DatabaseKind::Spanner;
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
-        const bool typed=kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+        const bool typed=quest || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
@@ -464,7 +466,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             bigQueryTable=bigQueryIdentifier(parts.join('.'));
         }
         const auto table = manticore ? manticoreName(tableName) : access ? accessIdentifier(tableName) :
-            bigquery ? bigQueryTable : catalog+(schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
+            bigquery ? bigQueryTable : catalog+((schema.isEmpty() || quest) ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
         if (header && kind==DatabaseKind::Phoenix) write("-- Phoenix UPSERT changes rows with an existing key.\n");
         prefix = QString(kind==DatabaseKind::Phoenix?"UPSERT INTO ":"INSERT INTO ") + table + " (" + columns.join(", ") + ")" +
             (kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
@@ -510,6 +512,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     field.name=result.columns[column];
                     field.type=result.columnTypes.value(column);
                     fields<<manticoreValue(value,field);
+                } else if (kind==DatabaseKind::QuestDb) {
+                    fields<<questDbInsertLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::Phoenix) {
                     fields<<phoenixScalarSql(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::SapHana) {

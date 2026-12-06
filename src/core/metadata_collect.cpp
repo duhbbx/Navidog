@@ -138,6 +138,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return collectBigQueryMetadata(db,p,schema,cancel,true,searchOnly,false);
   if (p.driver==DatabaseKind::Access)
     return collectAccessMetadata(db,p,cancel,true,false);
+  if (p.driver==DatabaseKind::QuestDb)
+    return search_detail::collectQuestDb(db,p,cancel,true,true);
   if (p.driver==DatabaseKind::ManticoreSearch)
     return search_detail::collectManticore(db,p,cancel,true,false,false,false);
   if (p.driver==DatabaseKind::Kylin) return collectKylinMetadata(db,p,schema,cancel);

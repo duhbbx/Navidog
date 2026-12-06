@@ -1,3 +1,4 @@
+#include "navidog/questdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "data_pane.hpp"
@@ -386,8 +387,15 @@ class CachedQueryRowsDialog final : public navidog::ui::Dialog {
     void updateActions() {
         const bool idle = requestId_.isEmpty();
         grid_->setEnabled(idle);
-        insert_->setEnabled(idle);
-        remove_->setEnabled(idle && !grid_->selectionModel()->selectedIndexes().isEmpty());
+        const bool quest = target_.driver==navidog::DatabaseKind::QuestDb;
+        insert_->setEnabled(idle && (!quest || (model_->canInsertSingleRow && !model_->pendingCount())));
+        auto removable = !grid_->selectionModel()->selectedIndexes().isEmpty();
+        if (quest && removable) {
+            QSet<int> rows;
+            for (const auto& index:grid_->selectionModel()->selectedIndexes()) rows.insert(index.row());
+            removable = rows.size()==1 && model_->rows[*rows.cbegin()].state==navidog::DataRowState::Inserted;
+        }
+        remove_->setEnabled(idle && removable);
         commit_->setEnabled(idle && model_->pendingCount() > 0);
         close_->setEnabled(idle);
     }
@@ -429,12 +437,14 @@ public:
         namespace ui = navidog::ui;
         using Icon = ui::QuickActionIcon;
         setObjectName("editCachedQueryRows");
-        setWindowTitle(QString("编辑查询结果 · %1.%2").arg(table.node.schema, table.node.object));
+        const auto relation=table.node.schema.isEmpty() ? table.node.object : table.node.schema + '.' + table.node.object;
+        setWindowTitle("编辑查询结果 · " + relation);
         resize(940, 570);
         auto* layout = new QVBoxLayout(this);
         auto* tools = new QHBoxLayout;
         insert_ = new ui::Button("新增行", "insertCachedQueryRow", Icon::Add);
-        remove_ = new ui::Button("删除所选行", "deleteCachedQueryRows", Icon::Remove);
+        const bool quest = target.driver==navidog::DatabaseKind::QuestDb;
+        remove_ = new ui::Button(quest ? "移除新增草稿" : "删除所选行", "deleteCachedQueryRows", Icon::Remove);
         tools->addWidget(insert_);
         tools->addWidget(remove_);
         tools->addStretch();
@@ -445,7 +455,11 @@ public:
         page.schema = table;
         page.result = original;
         page.versions=versions;
-        page.editable = true;
+        page.editable = !quest;
+        if (quest) {
+            page.canInsertSingleRow = navidog::canInsertQuestDbRows(target,table);
+            page.canUpdateSingleRow = navidog::canUpdateQuestDbRow(target,table);
+        }
         model_->setPage(page);
         grid_->setModel(model_);
         grid_->setItemDelegate(new CellDelegate(grid_));
@@ -456,6 +470,9 @@ public:
         layout->addWidget(grid_, 1);
         status_ = new QLabel(QString("当前结果有 %1 行。双击可编辑的单元格，提交时会核对原始值。")
                                  .arg(original.rows.size()));
+        if (quest)
+            status_->setText(page.canUpdateSingleRow ? "可新增或编辑一行，提交时会核对原记录。" :
+                             "可新增一行，提交后重新运行查询读取结果。");
         status_->setWordWrap(true);
         status_->setTextFormat(Qt::PlainText);
         status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -543,8 +560,10 @@ Qt::ItemFlags DataGridModel::flags(const QModelIndex& i)const {
     const bool modifyCql = canModifyCqlRow && !column.primaryKey &&
         (state == State::Modified || (state == State::Clean && !pendingCount())) &&
         navidog::canModifyCqlDataRow(schema, row.original);
+    const bool updateSingle = canUpdateSingleRow && !navidog::questDbDesignated(column) &&
+        (state == State::Modified || (state == State::Clean && !pendingCount()));
     const bool canEdit = (editable && state != State::Deleted) ||
-        (canInsertCqlRow && state == State::Inserted) || modifyCql;
+        (canInsertSingleRow && state == State::Inserted) || modifyCql || updateSingle;
     const bool fixedShardKey = state != State::Inserted && column.name == schema.tdSqlShardKey;
     const bool fixedPrimaryKey=state!=State::Inserted && column.primaryKey &&
         (schema.node.tableProperties.value("gbaseEnforcedPrimaryKey").toBool() ||
@@ -561,8 +580,8 @@ bool DataGridModel::setData(const QModelIndex& i,const QVariant& input,int role)
     if(row.state!=navidog::DataRowState::Inserted){if(sameValue(value,row.original[i.column()]))row.touched.remove(i.column());row.state=row.touched.isEmpty()?navidog::DataRowState::Clean:navidog::DataRowState::Modified;}
     emit dataChanged(i,i);emit headerDataChanged(Qt::Vertical,i.row(),i.row());emit pendingChanged();return true;
 }
-void DataGridModel::setPage(const navidog::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertCqlRow=page.canInsertCqlRow;canModifyCqlRow=page.canModifyCqlRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){navidog::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}endResetModel();emit pendingChanged();}
-void DataGridModel::addRow(){if((!editable && (!canInsertCqlRow || pendingCount())) || rows.size()>=1000)return;int index=rows.size();beginInsertRows({},index,index);navidog::DataRowChange row;row.state=navidog::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;endInsertRows();emit pendingChanged();}
+void DataGridModel::setPage(const navidog::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){navidog::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}endResetModel();emit pendingChanged();}
+void DataGridModel::addRow(){if((!editable && (!canInsertSingleRow || pendingCount())) || rows.size()>=1000)return;int index=rows.size();beginInsertRows({},index,index);navidog::DataRowChange row;row.state=navidog::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;endInsertRows();emit pendingChanged();}
 bool DataGridModel::canDeleteCqlRows(const QVector<int>& selection) const {
     if (selection.isEmpty() || selection.size() > navidog::maxCqlDeleteRows) return false;
     using State = navidog::DataRowState;
@@ -571,7 +590,7 @@ bool DataGridModel::canDeleteCqlRows(const QVector<int>& selection) const {
         if (index < 0 || index >= rows.size()) return false;
     if (selected.size() == 1) {
         const auto& row = rows[selection.front()];
-        if (row.state == State::Inserted) return canInsertCqlRow;
+        if (row.state == State::Inserted) return canInsertSingleRow;
         if (row.state == State::Deleted) return canModifyCqlRow;
     }
     if (!canModifyCqlRow) return false;
@@ -591,7 +610,7 @@ bool DataGridModel::canDeleteCqlRows(const QVector<int>& selection) const {
         navidog::cqlDataRowsSharePartition(schema, originals);
 }
 void DataGridModel::deleteRows(QVector<int> selection) {
-    if ((!editable && !canInsertCqlRow && !canModifyCqlRow) || selection.isEmpty())
+    if ((!editable && !canInsertSingleRow && !canModifyCqlRow) || selection.isEmpty())
         return;
     std::sort(selection.begin(), selection.end(), std::greater<int>{});
     selection.erase(std::unique(selection.begin(), selection.end()), selection.end());
@@ -875,8 +894,8 @@ void DataPane::updateActions() {
     const bool dirty = this->dirty();
     const bool writable = loaded && model->editable && !busy_ && !blocked;
     const bool canFilter = loaded && !busy_;
-    const bool insertable = loaded && model->canInsertCqlRow && !busy_ && !blocked;
-    const bool updatable = loaded && model->canModifyCqlRow && !busy_ && !blocked;
+    const bool insertable = loaded && model->canInsertSingleRow && !busy_ && !blocked;
+    const bool updatable = loaded && (model->canModifyCqlRow || model->canUpdateSingleRow) && !busy_ && !blocked;
     add->setEnabled((writable || (insertable && !dirty)) && model->rowCount() < 1000);
     auto selected = writable || insertable || updatable ? selectedRowsForDeletion() : QVector<int>{};
     if (!writable && !model->canDeleteCqlRows(selected)) selected.clear();
@@ -925,7 +944,9 @@ void DataPane::updateActions() {
     grid->setEnabled(!busy_);
     if (loaded)
         transaction->setText(blocked ? "提交结果待核对，请重新加载确认后再编辑"
-                           : (page.canInsertCqlRow || page.canModifyCqlRow) && dirty
+                           : driver_==navidog::DatabaseKind::QuestDb && dirty
+                               ? QString("%1 行待提交，记录尚未写入。").arg(model->pendingCount())
+                           : (page.canInsertSingleRow || page.canModifyCqlRow) && dirty
                                ? QString("%1 行待提交。服务器会核对主键和原始记录。").arg(model->pendingCount())
                            : !page.editable ? page.readOnlyReason
                            : dirty ? QString("%1 行待提交；修改尚未写入数据库").arg(model->pendingCount())
@@ -1039,7 +1060,8 @@ void DataPane::finishPage(const QString &id, const navidog::DataPageResult &resu
             emit statusChanged(summary->text());
         } else if (result.result.rows != page.result.rows || result.versions != page.versions ||
                    result.hasMore != page.hasMore || result.editable != page.editable ||
-                   result.canInsertCqlRow != page.canInsertCqlRow ||
+                   result.canInsertSingleRow != page.canInsertSingleRow ||
+                   result.canUpdateSingleRow != page.canUpdateSingleRow ||
                    result.canModifyCqlRow != page.canModifyCqlRow ||
                    result.result.columns != page.result.columns ||
                    result.result.truncated != page.result.truncated ||
@@ -1108,8 +1130,9 @@ QString DataPane::applyCommitResult(const navidog::DataCommitResult &result) {
     if (result.cancelled || !result.error.isEmpty()) {
         blocked |= result.commitUnknown;
         if (result.commitUnknown && navidog::isCqlFamily(driver_)) {
-            model->canInsertCqlRow = false;
+            model->canInsertSingleRow = false;
             model->canModifyCqlRow = false;
+            model->canUpdateSingleRow = false;
         }
         updateActions();
         auto detail = result.error;
@@ -1132,8 +1155,9 @@ QString DataPane::applyCommitResult(const navidog::DataCommitResult &result) {
 void DataPane::preventEditingAfterSchemaChange() {
     blocked = true;
     model->editable = false;
-    model->canInsertCqlRow = false;
+    model->canInsertSingleRow = false;
     model->canModifyCqlRow = false;
+    model->canUpdateSingleRow = false;
     updateActions();
     summary->setText("表结构已更新，请刷新数据后再编辑。");
 }
@@ -1142,8 +1166,9 @@ void DataPane::preventEditingAfterConnectionChange() {
     stopAutomaticRefresh();
     blocked = true;
     model->editable = false;
-    model->canInsertCqlRow = false;
+    model->canInsertSingleRow = false;
     model->canModifyCqlRow = false;
+    model->canUpdateSingleRow = false;
     updateActions();
     transaction->setText("连接配置已修改，请刷新数据后再编辑。");
 }
@@ -1368,7 +1393,7 @@ void DataPane::invalidateTable(const QString &replacementName) {
         page.request.matchAny = false;
     }
     page.request.offset=0;page.request.afterKey.clear();page.request.cqlCursor.clear();pending=page.request;history_.clear();pendingHistory_.clear();
-    blocked=true;loaded=false;model->editable=false;model->canInsertCqlRow=false;model->canModifyCqlRow=false;updateActions();transaction->setText(node.kind=="view" || node.kind=="materializedView"?"视图已变化，请刷新后继续查询。":"表已变化，请刷新后继续编辑。");
+    blocked=true;loaded=false;model->editable=false;model->canInsertSingleRow=false;model->canModifyCqlRow=false;model->canUpdateSingleRow=false;updateActions();transaction->setText(node.kind=="view" || node.kind=="materializedView"?"视图已变化，请刷新后继续查询。":"表已变化，请刷新后继续编辑。");
     emit tabTitleChanged(tabTitle());
 }
 void DataPane::acceptPage(const navidog::DataPageResult& result) {

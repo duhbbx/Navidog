@@ -409,7 +409,7 @@ void accounts::requireGbasePrincipal(Database &db,const ServerPrincipal &princip
 QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
-    case E::Redis: case E::Cassandra: case E::Manticore: case E::Exasol: return {};
+    case E::Redis: case E::Cassandra: case E::Manticore: case E::Exasol: case E::QuestDb: return {};
     case E::Oracle: case E::Spanner: case E::Hana: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
@@ -434,6 +434,20 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::QuestDb:
+        readSection(out.notice,cancel,"QuestDB Enterprise 用户",[&] {
+            for (const auto& row:read(db,"SHOW USERS",cancel).rows) {
+                const auto name=row.value(0).toString();
+                if (!name.isEmpty())
+                    out.principals<<ServerPrincipal{name,{},P::User,row.value(1).toString(),
+                        name.compare("admin",Qt::CaseInsensitive)==0 || name==p.user};
+            }
+        });
+        readSection(out.notice,cancel,"QuestDB Enterprise 用户组",[&] {
+            for (const auto& name:firstColumn(read(db,"SHOW GROUPS",cancel)))
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,{},false};
+        });
+        break;
     case E::GBase8a:
         readSection(out.notice,cancel,"GBase 8a 用户和用户组",[&] {
             const auto result=read(db,gbasePrincipalSelect()+" ORDER BY 1,2 LIMIT 5001",cancel);
@@ -715,6 +729,15 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::QuestDb:
+        readSection(details.notice,cancel,"权限",[&] {
+            appendRows(details,read(db,"SHOW PERMISSIONS "+identifier(principal.name,p.driver),cancel),"权限");
+        });
+        if (principal.kind==P::User)
+            readSection(details.notice,cancel,"所属用户组",[&] {
+                appendRows(details,read(db,"SHOW GROUPS "+identifier(principal.name,p.driver),cancel),"用户组");
+            });
+        break;
     case E::Databend: {
         const bool role=principal.kind==P::Role;
         auto name=databendString(principal.name);
@@ -1027,6 +1050,8 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::QuestDb)
+        return firstColumn(read(db,"SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name",cancel));
     if (engine==E::Databend) return firstColumn(read(db,"SELECT name FROM system.tables WHERE catalog=current_catalog() AND database="+
         databendString(schema)+" AND table_type='BASE TABLE' ORDER BY name",cancel));
     if (engine==E::Exasol) {
