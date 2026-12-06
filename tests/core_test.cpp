@@ -599,6 +599,17 @@ private slots:
         QVERIFY(compilerVersionsWithMetadata({}, trino, "app", snapshot).nativeProductVersion ==
                 sc::parseEngineVersion("417"));
 
+        const std::pair<DatabaseKind, const char *> nativeVersions[] = {
+            {DatabaseKind::Derby, "10.10.2.0"}, {DatabaseKind::Exasol, "8.8.0"}};
+        for (const auto &[driver, version] : nativeVersions) {
+            snapshot->driver = driver;
+            snapshot->serverVersion = QString::fromLatin1(version) + " (test build)";
+            prepareMetadataTypeFacts(*snapshot);
+            const auto actual = sc::parseEngineVersion(version);
+            QVERIFY(compilerServerVersions(driver, DatabaseVersion::Auto, DatabaseVersion::Unknown,
+                                            snapshot->serverVersion).nativeProductVersion == actual);
+            QVERIFY(compilerVersionsWithMetadata({}, driver, "app", snapshot).nativeProductVersion == actual);
+        }
     }
 
     void cockroachNativePlanDoesNotExecuteSql() {
