@@ -12768,6 +12768,39 @@ void derbyTriggerScopes() {
   CHECK(formatSql(dialect, formatted.sql).sql == formatted.sql);
   success(*compile(dialect, formatted.sql, {}, &catalog, names));
 }
+void trinoRowFields() {
+  constexpr auto dialect = Dialect::Trino;
+  const std::string source = "WITH t(payload) AS (SELECT CAST(ROW(ROW(20, 'east')) AS "
+      "ROW(item ROW(rating INTEGER, label VARCHAR)))) SELECT t.payload.item.rating, "
+      "(CAST(ROW(ROW(10)) AS ROW(item ROW(rating BIGINT)))).item.rating, "
+      "MAP(ARRAY['east'], ARRAY[ROW(1, TRUE)])['east'][2] FROM t;";
+  for (const auto extension : {SqlExtension::None, SqlExtension::PrestoSql}) {
+    LanguageOptions options;
+    options.extension = extension;
+    const auto compiled = compile(dialect, source, options);
+    success(*compiled);
+    const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
+    const auto &qualified = query.expressions.at(query.projections[0].expression);
+    CHECK(qualified.binding && qualified.trinoRowColumnParts == 2);
+    CHECK(compiled->source.slice(qualified.trinoNameRanges->back()) == "rating");
+    CHECK(compiled->model.types.get(qualified.sqlType).bits == 32);
+    const auto &direct = query.expressions.at(query.projections[1].expression);
+    CHECK(direct.kind == ExprKind::TrinoRowField && compiled->model.types.get(direct.sqlType).bits == 64);
+    const auto &indexed = query.expressions.at(query.projections[2].expression);
+    CHECK(compiled->model.types.get(indexed.sqlType).family == TypeFamily::Boolean);
+    CHECK(dumpAST(*compiled).find("\"trino-row-field\"") != std::string::npos);
+    CHECK(dumpModel(*compiled).find("\"trinoRowColumnParts\":2") != std::string::npos);
+    FormatOptions format;
+    format.language = options;
+    const auto formatted = formatSql(dialect, source, {}, format);
+    CHECK(formatted.ok() && formatted.syntaxSupported);
+    success(*compile(dialect, formatted.sql, options));
+  }
+  const std::string invalid = "SELECT CAST(ROW(1) AS ROW(present BIGINT)).missing;";
+  const auto missing = compile(dialect, invalid);
+  CHECK(!missing->ok() && has(*missing, DiagnosticCode::UnknownColumn));
+  CHECK(missing->source.slice(missing->diagnostics.front().range) == "missing");
+}
 void db2IsolationSettings() {
   constexpr auto d = Dialect::Db2;
   const std::string sql =
@@ -13239,6 +13272,7 @@ int main() {
       {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},
       {"Derby triggers bind transition rows and preserve native definitions", derbyTriggerScopes},
       {"Exasol preference terms bind to row sources and retain native order", exasolSkylineModel},
+      {"Trino and PrestoSQL preserve row field names, positions and type facets", trinoRowFields},
       {"Derby cursor read modes and isolation retain a typed source clause", derbyCursorClauses},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},

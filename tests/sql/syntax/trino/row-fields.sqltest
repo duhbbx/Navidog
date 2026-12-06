@@ -1,0 +1,112 @@
+catalog records <<SQL
+CREATE TABLE lake.events.logs (id BIGINT, payload ROW(client ROW(profile ROW(region VARCHAR), rating INTEGER), active BOOLEAN),
+  samples ARRAY(ROW(label VARCHAR, score BIGINT)), scores MAP(VARCHAR, ROW(value BIGINT, status BOOLEAN)));
+CREATE TABLE lake.events.other (id BIGINT, payload ROW(client ROW(rating INTEGER)));
+SQL
+case nested-postfix-on-cast valid <<SQL
+SELECT CAST(ROW(10, ROW(20, 'ok')) AS ROW(id BIGINT, item ROW(rating INTEGER, label VARCHAR))).item.label;
+SQL
+case qualified-nested-column valid catalog=records <<SQL
+SELECT t.payload.client.profile.region FROM lake.events.logs t;
+SQL
+case catalog-schema-and-deep-row-valid valid catalog=records <<SQL
+SELECT lake.events.logs.payload.client.profile.region FROM lake.events.logs;
+SQL
+case schema-and-table-short-form valid catalog=records <<SQL
+SELECT events.logs.payload.client.rating FROM lake.events.logs;
+SQL
+case alias-hides-physical-table semantic-error UnknownColumn catalog=records <<SQL
+SELECT lake.events.logs.payload.client.rating FROM lake.events.logs AS l;
+SQL
+case row-fields-use-nearest-source valid catalog=records <<SQL
+SELECT payload.client.rating FROM lake.events.logs;
+SQL
+case nested-cte-shape valid <<SQL
+WITH t(p) AS (SELECT CAST(ROW(ROW(20)) AS ROW(detail ROW(rating INTEGER))))
+SELECT t.p.detail.rating FROM t;
+SQL
+case array-then-field valid catalog=records <<SQL
+SELECT samples[1].score FROM lake.events.logs;
+SQL
+case map-then-field valid catalog=records <<SQL
+SELECT scores['east'].status FROM lake.events.logs;
+SQL
+case row-then-array-then-field valid <<SQL
+SELECT CAST(ROW(ARRAY[ROW(1)]) AS ROW(items ARRAY(ROW(count BIGINT)))).items[1].count;
+SQL
+case nested-positional-fields valid <<SQL
+SELECT ROW(10, ROW(20, 'sample'))[2][2];
+SQL
+case array-index-can-be-column valid catalog=records <<SQL
+SELECT samples[id].label FROM lake.events.logs;
+SQL
+case typed-null-row-has-fields valid <<SQL
+SELECT CAST(NULL AS ROW(item_id BIGINT)).item_id;
+SQL
+case both-quoted-and-unquoted-fold-row-field valid <<SQL
+SELECT CAST(ROW(1) AS ROW("MiXeD" INTEGER)).mixed,
+       CAST(ROW(1) AS ROW("MiXeD" INTEGER))."MIXED";
+SQL
+case quoted-segment-may-contain-dot valid <<SQL
+SELECT CAST(ROW(1) AS ROW("a.b" INTEGER))."a.b";
+SQL
+case qualifier-takes-precedence valid <<SQL
+SELECT s.item_id FROM (VALUES (CAST(ROW(2) AS ROW(item_id BIGINT)), 42)) AS s(s, item_id);
+SQL
+case column-receiver-if-no-relation-column valid <<SQL
+SELECT s.item_id FROM (VALUES (CAST(ROW(2) AS ROW(item_id BIGINT)), 42)) AS s(s, other_id);
+SQL
+case duplicate-folded-field semantic-error AmbiguousColumn <<SQL
+SELECT CAST(ROW(1,2) AS ROW("MiXeD" INTEGER, "MIXED" INTEGER)).mixed;
+SQL
+case competing-rows-are-ambiguous semantic-error AmbiguousColumn catalog=records <<SQL
+SELECT payload.client.rating FROM lake.events.logs CROSS JOIN lake.events.other;
+SQL
+case missing-nested-field semantic-error UnknownColumn catalog=records <<SQL
+SELECT payload.client.profile.missing FROM lake.events.logs;
+SQL
+case missing-row-field-range-points-to-member semantic-error UnknownColumn <<SQL
+SELECT CAST(ROW(1) AS ROW(known_id BIGINT)).missing;
+SQL
+case anonymous-row-has-no-field0 semantic-error UnknownColumn <<SQL
+SELECT ROW(1, 'a').field0;
+SQL
+case scalar-field-is-not-a-row semantic-error InvalidQueryShape catalog=records <<SQL
+SELECT payload.client.rating.region FROM lake.events.logs;
+SQL
+case array-field-requires-index semantic-error InvalidQueryShape catalog=records <<SQL
+SELECT samples.label FROM lake.events.logs;
+SQL
+case row-index-zero semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1, 'a')[0];
+SQL
+case row-index-negative semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1, 'a')[-1];
+SQL
+case row-index-out-of-range semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1, 'a')[3];
+SQL
+case row-index-must-be-literal semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1, 'a')[1+1];
+SQL
+case row-index-cast-is-not-literal semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1, 'a')[CAST(1 AS INTEGER)];
+SQL
+case row-index-decimal-is-not-literal semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1, 'a')[1.0];
+SQL
+case array-index-uses-integer-type semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY[1, 2]['1'];
+SQL
+case row-index-bound-parameter-is-not-literal semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1, 'a')[?];
+SQL
+case nested-array-field-enters-unnest valid <<SQL
+WITH source_row(p) AS (SELECT CAST(ROW(ARRAY[1,2]) AS ROW(items ARRAY(INTEGER))))
+SELECT entry FROM source_row CROSS JOIN UNNEST(p.items) AS u(entry);
+SQL
+case nested-row-survives-projection valid <<SQL
+WITH source_row(p) AS (SELECT CAST(ROW(ROW(20)) AS ROW(detail ROW(rating INTEGER)))),
+  projected AS (SELECT p.detail AS inside FROM source_row)
+SELECT inside.rating FROM projected;
+SQL

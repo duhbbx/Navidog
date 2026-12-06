@@ -667,15 +667,21 @@ std::vector<ColumnDefinition> trinoUnnestFields(const SqlType &argument) {
 
 ExprId TrinoParser::postfix(ExprId base) {
   std::size_t depth = 0;
-  while (eat("[")) {
+  while (at("[") || (at(".") && !at("*", 1))) {
     if (++depth >= context_.options.limits.nesting)
-      fail("Trino subscript nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      fail("Trino row or subscript nesting limit exceeded", DiagnosticCode::ResourceLimit);
     const auto begin = context_.ast.expression(base).range.begin;
-    const auto index = expression();
-    requireScalar(index);
-    expect("]");
-    base = node({ExprKind::Subscript, {begin, previous().range.end},
-                 std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, index}});
+    if (eat("[")) {
+      const auto index = expression();
+      requireScalar(index);
+      expect("]");
+      base = node({ExprKind::Subscript, {begin, previous().range.end},
+                   std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, index}});
+    } else {
+      expect(".");
+      auto field = namePart();
+      base = node({ExprKind::TrinoRowField, {begin, field.range.end}, {}, {std::move(field)}, {base}});
+    }
   }
   return base;
 }

@@ -1,0 +1,43 @@
+catalog records <<SQL
+CREATE TABLE lake.events.logs (id BIGINT, payload ROW(client ROW(profile ROW(region VARCHAR), rating INTEGER)),
+  samples ARRAY(ROW(label VARCHAR, score BIGINT)), scores MAP(VARCHAR, ROW(value BIGINT, status BOOLEAN)));
+SQL
+case deep-row-with-catalog-qualifier valid catalog=records <<SQL
+SELECT lake.events.logs.payload.client.profile.region FROM lake.events.logs;
+SQL
+case suffix-relation-qualifier valid catalog=records <<SQL
+SELECT events.logs.payload.client.rating FROM lake.events.logs;
+SQL
+case case-insensitive-row-field valid <<SQL
+SELECT CAST(ROW(1) AS ROW("MiXeD" INTEGER))."mixed";
+SQL
+case rows-index-by-position valid <<SQL
+SELECT (ROW(3, ROW('text', TRUE)))[2][1];
+SQL
+case array-and-row-access valid catalog=records <<SQL
+SELECT samples[id].label FROM lake.events.logs;
+SQL
+case map-and-row-access valid catalog=records <<SQL
+SELECT scores['key'].value FROM lake.events.logs;
+SQL
+case missing-parent-row-member semantic-error UnknownColumn catalog=records <<SQL
+SELECT payload.client.does_not_exist FROM lake.events.logs;
+SQL
+case case-insensitive-duplicate-field semantic-error AmbiguousColumn <<SQL
+SELECT CAST(ROW(1,2) AS ROW("X" INTEGER,x INTEGER)).x;
+SQL
+case anonymous-row-field-is-unnamed semantic-error UnknownColumn <<SQL
+SELECT ROW(1,2).field0;
+SQL
+case scalar-is-not-row semantic-error InvalidQueryShape catalog=records <<SQL
+SELECT payload.client.profile.region.first_letter FROM lake.events.logs;
+SQL
+case row-position-is-one-based semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1, 2)[0];
+SQL
+case row-position-must-be-literal semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1, 2)[1 + 1];
+SQL
+case row-position-cannot-be-parameter semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1, 2)[?];
+SQL

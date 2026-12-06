@@ -312,7 +312,8 @@ NamePart Parser::namePart(bool qualified) {
 QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind) {
   noteReferencedName(kind);
   QualifiedName name{namePart()};
-  std::size_t limit = context_.dialect == Dialect::CouchbaseSql && allowStar
+  const bool trinoPath = context_.dialect == Dialect::Trino && allowStar;
+  std::size_t limit = (trinoPath || (context_.dialect == Dialect::CouchbaseSql && allowStar))
       ? std::max<std::size_t>(4, std::min<std::size_t>(64, context_.options.limits.nesting)) : 4;
   bool oracleRecord = false;
   const bool db2iSystemQualification = !allowStar && context_.options.extension == SqlExtension::Db2ForISystem;
@@ -323,9 +324,10 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind) {
       if (oracleRecord) limit = std::max<std::size_t>(4, std::min<std::size_t>(64, context_.options.limits.nesting));
     }
     if (name.size() >= limit)
-      fail(oracleRecord ? "PL/SQL record path exceeds the identifier depth limit"
-                        : "at most four name components are supported",
-           oracleRecord ? DiagnosticCode::ResourceLimit : DiagnosticCode::UnsupportedSyntax);
+      fail(trinoPath ? "Trino row path exceeds the identifier depth limit"
+                     : oracleRecord ? "PL/SQL record path exceeds the identifier depth limit"
+                                    : "at most four name components are supported",
+           trinoPath || oracleRecord ? DiagnosticCode::ResourceLimit : DiagnosticCode::UnsupportedSyntax);
     if (allowStar && eat("*")) {
       name.push_back({context_.ast.intern("*"), false, previous().range});
       break;

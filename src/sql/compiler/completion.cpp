@@ -155,6 +155,7 @@ class Completer {
   const NameResolutionContext *routineQueryContext = nullptr;
   bool oracleCollectionIndexSite = false;
   const ModelStatement *cursorQuery = nullptr;
+  std::shared_ptr<const StructuredSqlType> trinoRowCompletion;
   const ModelStatement *usingQuery = nullptr;
   const ModelRelation *usingJoin = nullptr;
   std::optional<std::size_t> wildcardExclusionStar;
@@ -1651,7 +1652,7 @@ class Completer {
       programs.push_back(ordinary);
     const ModelProgram *program = nullptr;
     const ModelStatement *chosen = nullptr;
-    const ModelExpression *compositeInput = nullptr;
+    const ModelExpression *compositeInput = nullptr, *trinoField = nullptr;
     bool oracleRecordMember = false;
     const auto identifierMarker = canonicalIdentifier(dialect, marker, false);
     if (usingSlot) {
@@ -1681,13 +1682,14 @@ class Completer {
       for (const auto &q : p->queries)
         for (const auto &e : q.expressions)
           if (((e.kind == ExprKind::Name || e.kind == ExprKind::PostgresCompositeField ||
-                e.kind == ExprKind::OracleRecordField) &&
+                e.kind == ExprKind::TrinoRowField || e.kind == ExprKind::OracleRecordField) &&
                std::find(e.name.begin(), e.name.end(), identifierMarker) !=
                    e.name.end()) ||
               (e.kind == ExprKind::Parameter && e.value == replacementMarker)) {
             program = p;
             chosen = &q;
             oracleRecordMember = e.kind == ExprKind::OracleRecordField;
+            trinoField = e.kind == ExprKind::TrinoRowField || e.trinoRowColumnParts ? &e : nullptr;
             compositeInput = (oracleRecordMember || e.kind == ExprKind::PostgresCompositeField)
                 ? &q.expressions.at(e.operands.front()) : nullptr;
             expressionSlot = true;
@@ -1711,6 +1713,43 @@ class Completer {
     if (chosen && nameSite.sqlServerCursorUpdateColumns && chosen->sqlServerCursor && chosen->source)
       chosen = &program->at(chosen->source - 1);
     cursorQuery = chosen;
+    if (trinoField && chosen && program && !trinoField->name.empty() &&
+        trinoField->name.back() == identifierMarker) {
+      SqlType receiver;
+      if (trinoField->kind == ExprKind::TrinoRowField) {
+        receiver = program->types.get(chosen->expressions.at(trinoField->operands.front()).sqlType);
+      } else {
+        const auto *binding = trinoField->binding ? &*trinoField->binding :
+            trinoField->coalescedBindings.empty() ? nullptr : &trinoField->coalescedBindings.front();
+        if (binding) {
+          const auto &table = program->at(binding->scope - 1).tables.at(binding->table).definition;
+          if (table) {
+            const auto &column = table->columns.at(binding->column);
+            if (column.sqlType) receiver = *column.sqlType;
+          }
+        }
+        for (std::size_t i = trinoField->trinoRowColumnParts; i + 1 < trinoField->name.size(); ++i) {
+          if (receiver.arrayDimensions || !receiver.structured ||
+              receiver.structured->kind != StructuredTypeKind::Row) break;
+          const auto &row = *receiver.structured;
+          const auto key = asciiUpper(trinoField->name[i]);
+          std::optional<std::size_t> field;
+          bool ambiguous = false;
+          for (std::size_t j = 0; j < row.names.size(); ++j) {
+            stop();
+            if (asciiUpper(row.names[j]) != key) continue;
+            ambiguous = field.has_value();
+            field = j;
+            if (ambiguous) break;
+          }
+          if (!field || ambiguous) { receiver = {}; break; }
+          auto next = row.fields[*field];
+          receiver = std::move(next);
+        }
+      }
+      if (!receiver.arrayDimensions && receiver.structured && receiver.structured->kind == StructuredTypeKind::Row)
+        trinoRowCompletion = std::move(receiver.structured);
+    }
     if (nameSite.sqlServerMethodReceiver && chosen && program) {
       const auto range = *nameSite.sqlServerMethodReceiver;
       for (const auto &expression : chosen->expressions) {
@@ -9052,6 +9091,20 @@ class Completer {
     return {};
   }
   void columns() {
+    if (trinoRowCompletion) {
+      if (parameterPrefix) return;
+      const auto &row = *trinoRowCompletion;
+      std::map<std::string, std::size_t> counts;
+      for (const auto &name : row.names)
+        if (!name.empty()) ++counts[asciiUpper(name)];
+      for (std::size_t i = 0; i < row.names.size(); ++i) {
+        const auto &name = row.names[i];
+        if (!name.empty() && counts.at(asciiUpper(name)) == 1)
+          add(name, spelling(name, quotedPrefix), std::string("Trino ROW field · ") + valueTypeName(valueCategory(row.fields.at(i))),
+              CompletionKind::Column, 160);
+      }
+      return;
+    }
     if (mySqlTransitionQualifier()) return;
     struct Column {
       std::string name, alias;

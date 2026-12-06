@@ -503,7 +503,8 @@ enum class ExprKind {
   OracleIteratorCursor,
   VitessOffset,
   VitessSequenceValue,
-  Db2iRelativeRecordNumber
+  Db2iRelativeRecordNumber,
+  TrinoRowField
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -6186,6 +6187,8 @@ struct ModelExpression {
   std::optional<RowBinding> rowBinding;
   std::uint8_t redshiftSuperColumnParts = 0; // Remaining name parts access attributes of the bound SUPER column.
   std::shared_ptr<const std::vector<std::string>> redshiftSourcePath;
+  std::uint8_t trinoRowColumnParts = 0; // Longer dotted names can start with a qualified ROW column.
+  std::shared_ptr<const std::vector<SourceRange>> trinoNameRanges;
   std::optional<CouchbaseNameBinding> couchbaseName;
   std::vector<ColumnBinding> coalescedBindings;
   QueryId query = 0;

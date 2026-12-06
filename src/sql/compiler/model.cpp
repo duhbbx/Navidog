@@ -1422,6 +1422,13 @@ public:
       if (e.duckDbLambdaBodyName)
         for (const auto &part : e.name) out.name.push_back(c.ast.identifier(part.identifier));
       else out.name = qualified(c, e.name);
+      if (c.dialect == Dialect::Trino &&
+          ((e.kind == ExprKind::Name && e.name.size() > 1) || e.kind == ExprKind::TrinoRowField)) {
+        auto ranges = std::make_shared<std::vector<SourceRange>>();
+        ranges->reserve(e.name.size());
+        for (const auto &part : e.name) ranges->push_back(part.range);
+        out.trinoNameRanges = std::move(ranges);
+      }
       const auto &redshift = m.context.redshiftSuperSettings;
       if (redshift && e.kind == ExprKind::Name && e.name.size() > 1 && redshift->caseSensitiveAttributes) {
         auto sourcePath = std::make_shared<std::vector<std::string>>();
@@ -6721,6 +6728,33 @@ private:
       type.nullability = Nullability::Nullable;
       return type;
     }
+    const auto trinoField = [&](SqlType type, const std::string &name) -> SqlType {
+      if (type.arrayDimensions || !type.structured || type.structured->kind != StructuredTypeKind::Row) return {};
+      const auto &shape = *type.structured;
+      const auto sameName = [&](const auto &actual) { return asciiUpper(actual) == asciiUpper(name); };
+      const auto field = std::find_if(shape.names.begin(), shape.names.end(), sameName);
+      if (field == shape.names.end() || std::any_of(std::next(field), shape.names.end(), sameName)) return {};
+      return shape.fields.at(static_cast<std::size_t>(field - shape.names.begin()));
+    };
+    if (value.kind == ExprKind::TrinoRowField)
+      return trinoField(earlyRowSourceType(query, value.operands.front(), depth + 1), value.name.front());
+    if (c.dialect == Dialect::Trino && value.kind == ExprKind::Subscript) {
+      auto type = earlyRowSourceType(query, value.operands.front(), depth + 1);
+      if (type.arrayDimensions) {
+        --type.arrayDimensions;
+        return type;
+      }
+      if (!type.structured) return {};
+      const auto &shape = *type.structured;
+      if (shape.kind == StructuredTypeKind::Map) return shape.fields.at(1);
+      const auto &index = query.expressions.at(value.operands.at(1));
+      if (index.kind != ExprKind::Number) return {};
+      std::size_t position = 0;
+      const auto *end = index.value.data() + index.value.size();
+      const auto parsed = std::from_chars(index.value.data(), end, position);
+      if (parsed.ec != std::errc{} || parsed.ptr != end || !position || position > shape.fields.size()) return {};
+      return shape.fields[position - 1];
+    }
     if (value.binding && value.binding->scope == query.id) {
       const auto &binding = *value.binding;
       const auto &definition = query.tables.at(binding.table).definition;
@@ -6728,6 +6762,9 @@ private:
         const auto &column = definition->columns[binding.column];
         auto type = column.sqlType ? *column.sqlType : categoryType(column.type);
         if (value.redshiftSuperColumnParts) type.nullability = Nullability::Nullable;
+        if (value.trinoRowColumnParts)
+          for (std::size_t i = value.trinoRowColumnParts; i < value.name.size(); ++i)
+            type = trinoField(std::move(type), value.name[i]);
         return type;
       }
     }
@@ -8865,6 +8902,18 @@ private:
   bool matchesTable(const ModelSelect &m, std::size_t i,
                     const std::vector<std::string> &prefix) const {
     const auto &t = m.tables[i];
+    if (c.dialect == Dialect::Trino && t.alias.empty() && !t.name.empty() &&
+        prefix.size() > 1 && prefix.size() <= 3) {
+      if (prefix.size() <= t.name.size())
+        return std::equal(prefix.rbegin(), prefix.rend(), t.name.rbegin(), [&](const auto &left, const auto &right) {
+          return relationEquals(left, right);
+        });
+      const auto schema = t.definition ? t.definition->schema : m.context.schema;
+      const auto database = t.definition ? t.definition->database : m.context.database;
+      return !t.query && !t.pseudo && relationEquals(prefix.back(), t.name.back()) &&
+          relationEquals(prefix[prefix.size() - 2], t.name.size() > 1 ? t.name[t.name.size() - 2] : schema) &&
+          (prefix.size() == 2 || relationEquals(prefix.front(), database));
+    }
     return (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None &&
             oracleSchemaQualifiedRelation(t, prefix)) ||
            (t.pseudo && (c.dialect == Dialect::SQLServer || m.trigger) && prefix.size() == 1 &&
@@ -9988,7 +10037,8 @@ private:
           limit("derived output column count limit exceeded");
         chargeColumns(1);
         std::string name = p.alias;
-        if (name.empty() && (e.kind == ExprKind::Name || e.kind == ExprKind::PostgresCompositeField)) {
+        if (name.empty() && (e.kind == ExprKind::Name || e.kind == ExprKind::PostgresCompositeField ||
+                            e.kind == ExprKind::TrinoRowField)) {
           name = e.name.back();
           if (c.dialect == Dialect::SQLite && e.binding && e.binding->scope == m.id) {
             const auto &table = m.tables.at(e.binding->table);
@@ -10291,6 +10341,36 @@ private:
     return false;
   }
 
+  bool bindTrinoRowPath(const Frame &frame, ModelExpression &expression) {
+    ModelExpression receiver;
+    const auto count = std::min<std::size_t>(4, expression.name.size() - 1);
+    receiver.name.assign(expression.name.begin(), expression.name.begin() + count);
+    for (; !receiver.name.empty(); receiver.name.pop_back()) {
+      checkStop(c);
+      const auto candidate = lookup(frame, receiver);
+      if (!candidate.complete) return true;
+      if (candidate.bindings.empty()) continue;
+      if (candidate.bindings.size() != 1) {
+        const auto &ranges = *expression.trinoNameRanges;
+        c.report(DiagnosticCode::AmbiguousColumn, {ranges.front().begin, ranges[receiver.name.size() - 1].end},
+                 "ambiguous Trino row column: " + receiver.name.back());
+        return true;
+      }
+      if (receiver.name.size() == 1 && frame.shape) {
+        for (const auto &column : frame.shape->columns) {
+          if (columnEquals(column.name, receiver.name.front()) && column.bindings.size() > 1) {
+            expression.coalescedBindings = column.bindings;
+            break;
+          }
+        }
+      }
+      if (expression.coalescedBindings.empty()) expression.binding = candidate.bindings.front();
+      expression.trinoRowColumnParts = static_cast<std::uint8_t>(receiver.name.size());
+      return true;
+    }
+    return false;
+  }
+
   void bindName(ModelSelect &m, ModelExpression &e, const Visible &visible,
                 const Frames &outer, std::shared_ptr<const Shape> shape, bool returningColumn = false) {
     if (c.dialect == Dialect::CouchbaseSql) {
@@ -10409,6 +10489,8 @@ private:
         }
       }
       auto found = lookup(*it, e);
+      if (c.dialect == Dialect::Trino && !star && qualified && found.complete && found.bindings.empty() &&
+          e.trinoNameRanges && bindTrinoRowPath(*it, e)) return;
       if (c.options.extension == SqlExtension::Redshift && !local && !star && qualified && found.bindings.empty()) {
         if (found.qualifier) {
           const auto source = std::find_if(it->visible.begin(), it->visible.end(), [&](auto index) {

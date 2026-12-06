@@ -2111,6 +2111,77 @@ class Inference {
     }
     return {};
   }
+  SqlType trinoRowField(SqlType receiver, const std::string &field, SourceRange origin) {
+    if (receiver.arrayDimensions || (receiver.structured && receiver.structured->kind != StructuredTypeKind::Row) ||
+        (!receiver.structured && receiver.family != TypeFamily::Unknown && receiver.family != TypeFamily::Null)) {
+      c.report(DiagnosticCode::InvalidQueryShape, origin, "Trino field selection requires a ROW value");
+      return {};
+    }
+    if (!receiver.structured) return {};
+    const auto &row = *receiver.structured;
+    const auto key = asciiUpper(field);
+    std::optional<std::size_t> match;
+    for (std::size_t i = 0; i < row.names.size(); ++i) {
+      tick(0);
+      if (row.names[i].empty() || asciiUpper(row.names[i]) != key) continue;
+      if (match) {
+        c.report(DiagnosticCode::AmbiguousColumn, origin, "ambiguous Trino ROW field: " + field);
+        return {};
+      }
+      match = i;
+    }
+    if (!match) {
+      c.report(DiagnosticCode::UnknownColumn, origin, "unknown Trino ROW field: " + field);
+      return {};
+    }
+    auto result = row.fields.at(*match);
+    if (receiver.nullability != Nullability::NotNull && result.nullability == Nullability::NotNull)
+      result.nullability = receiver.nullability;
+    return result;
+  }
+
+  SqlType trinoSubscript(const ModelStatement &query, const ModelExpression &expression, SqlType receiver) {
+    const auto &index = query.expressions.at(expression.operands.at(1));
+    if (receiver.arrayDimensions) {
+      const auto &indexType = c.model.types.get(index.sqlType);
+      if (indexType.family != TypeFamily::Integer && indexType.family != TypeFamily::Null &&
+          indexType.family != TypeFamily::Unknown)
+        c.report(DiagnosticCode::InvalidQueryShape, index.origin, "Trino array subscripts must have an integer type");
+      --receiver.arrayDimensions;
+      receiver.nullability = Nullability::Nullable;
+      return receiver;
+    }
+    if (receiver.structured && receiver.structured->kind == StructuredTypeKind::Map) {
+      auto result = receiver.structured->fields.at(1);
+      result.nullability = Nullability::Nullable;
+      return result;
+    }
+    if (receiver.structured && receiver.structured->kind == StructuredTypeKind::Row) {
+      const auto &fields = receiver.structured->fields;
+      const bool negative = index.kind == ExprKind::Unary && index.value == "-" && index.operands.size() == 1;
+      const auto &literal = negative ? query.expressions.at(index.operands.front()) : index;
+      std::uint64_t position = 0;
+      const auto *end = literal.value.data() + literal.value.size();
+      const auto parsed = std::from_chars(literal.value.data(), end, position);
+      if (literal.kind != ExprKind::Number || parsed.ptr != end || parsed.ec != std::errc{}) {
+        c.report(DiagnosticCode::InvalidQueryShape, index.origin, "Trino ROW subscripts require an integer literal");
+        return {};
+      }
+      if (negative || !position || position > fields.size()) {
+        c.report(DiagnosticCode::InvalidQueryShape, index.origin, "Trino ROW index is outside 1.." +
+                 std::to_string(fields.size()));
+        return {};
+      }
+      auto result = fields.at(static_cast<std::size_t>(position - 1));
+      if (receiver.nullability != Nullability::NotNull && result.nullability == Nullability::NotNull)
+        result.nullability = receiver.nullability;
+      return result;
+    }
+    if (receiver.family != TypeFamily::Unknown && receiver.family != TypeFamily::Null)
+      c.report(DiagnosticCode::InvalidQueryShape, expression.origin, "Trino subscripts require an ARRAY, MAP or ROW value");
+    return {};
+  }
+
   SqlType expression(QueryId query,ExprId id,std::size_t depth) {
     tick(depth);
     if(!query || query>c.model.queries.size() || !id || id>=c.model.queries[query-1].expressions.size())return {};
@@ -3279,6 +3350,9 @@ class Inference {
         c.report(DiagnosticCode::InvalidQueryShape, e.origin, "wildcard expansion requires a composite value");
       break;
     }
+    case ExprKind::TrinoRowField:
+      type = trinoRowField(child(0), e.name.front(), e.trinoNameRanges->front());
+      break;
     case ExprKind::PostgresCompositeField: {
       const auto &input = q.expressions.at(e.operands.front());
       const auto &name = e.name.front();
@@ -3401,7 +3475,12 @@ class Inference {
         }
         break;
       }
-      if (c.dialect == Dialect::H2 || c.dialect == Dialect::Trino) {
+      if (c.dialect == Dialect::Trino) {
+        static_cast<void>(child(1));
+        type = trinoSubscript(q, e, std::move(type));
+        break;
+      }
+      if (c.dialect == Dialect::H2) {
         if (type.arrayDimensions) --type.arrayDimensions;
         else type = {};
         break;
@@ -4313,6 +4392,9 @@ class Inference {
       }
       if(omitted)type.nullability=Nullability::Nullable;
     }
+    if (e.trinoRowColumnParts)
+      for (std::size_t i = e.trinoRowColumnParts; i < e.name.size(); ++i)
+        type = trinoRowField(std::move(type), e.name[i], e.trinoNameRanges->at(i));
     e.sqlType=intern(std::move(type));state=2;return c.model.types.get(e.sqlType);
   }
   static const SqlType *preparedParameterType(const ModelStatement &query, const ModelExpression &value) {

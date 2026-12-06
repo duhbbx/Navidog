@@ -635,6 +635,29 @@ int main() {
              "WITH ORDINALITY", CompletionKind::Keyword);
     }
     {
+      MemoryCatalog catalog;
+      const auto data = catalogTypeFromText(Dialect::Trino, "ROW(detail ROW(rating INTEGER, label VARCHAR), enabled BOOLEAN)");
+      check(data.has_value(), "cannot construct Trino ROW fixture");
+      catalog.tables.push_back({"app", "public", "records",
+          {{"payload", ValueType::Unknown, std::make_shared<const SqlType>(*data)}}, true, true});
+      for (const auto extension : {SqlExtension::None, SqlExtension::PrestoSql}) {
+        CompletionOptions options;
+        options.language.extension = extension;
+        const auto trino = [&](std::string source) {
+          lastCompletionInput = source;
+          const auto position = source.find('|');
+          source.erase(position, 1);
+          return completeSql(Dialect::Trino, source, position, &catalog, {"app", "public", Dialect::Trino}, options);
+        };
+        expect(trino("SELECT payload.detail.rat| FROM records"), "rating", CompletionKind::Column);
+        expect(trino("SELECT r.payload.detail.la| FROM records r"), "label", CompletionKind::Column);
+        expect(trino("SELECT CAST(ROW(1, 'x') AS ROW(quantity BIGINT, label VARCHAR)).q|"),
+               "quantity", CompletionKind::Column);
+        expect(trino("SELECT ARRAY[CAST(ROW(1) AS ROW(quantity BIGINT))][1].q|"),
+               "quantity", CompletionKind::Column);
+      }
+    }
+    {
       constexpr auto tsql = Dialect::SQLServer;
       auto root = complete(tsql, "SELECT sys.hierarchyid::Ge|");
       expect(root, "GetRoot", CompletionKind::Function);

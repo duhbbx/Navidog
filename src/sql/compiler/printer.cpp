@@ -703,6 +703,8 @@ class Printer {
         else fail("MERGE action expression requires its native output clause", DiagnosticCode::InvalidQueryShape);
         break;
       case ExprKind::Name:
+        if (e.trinoRowColumnParts && (!trino() || program.sourceDialect != dialect))
+          fail("Trino ROW field access requires a compatible row type");
         if (e.redshiftSuperColumnParts && targetExtension != SqlExtension::Redshift)
           fail("Redshift SUPER attribute navigation requires the source dialect");
         if (e.redshiftSuperColumnParts && q.context.redshiftSuperSettings &&
@@ -2024,6 +2026,13 @@ class Printer {
         put("(");
         text(")");
         operands(e);
+        break;
+      case ExprKind::TrinoRowField:
+        if (!trino() || program.sourceDialect != dialect || e.name.size() != 1 || e.operands.size() != 1)
+          fail("Trino ROW field access requires native semantics");
+        put("(");
+        text(")." + quotedIdentifier(e.name.front()));
+        child(e.operands.front());
         break;
       case ExprKind::PostgresCompositeField:
       case ExprKind::PostgresCompositeWildcard: {

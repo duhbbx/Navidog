@@ -456,6 +456,8 @@ const char *kind(ExprKind k) {
     return "couchbaseMissing";
   case ExprKind::CouchbaseObject:
     return "couchbaseObject";
+  case ExprKind::TrinoRowField:
+    return "trino-row-field";
   case ExprKind::CouchbaseField:
     return "couchbaseField";
   case ExprKind::CouchbaseSlice:
@@ -5542,6 +5544,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ",\"outputColumn\":" << *e.outputColumn;
       if (e.expandedOutputField)
         out << ",\"expandedOutputField\":" << e.expandedOutputField;
+      if (e.trinoRowColumnParts)
+        out << ",\"trinoRowColumnParts\":" << unsigned(e.trinoRowColumnParts);
       if (e.redshiftSuperColumnParts)
         out << ",\"redshiftSuperColumnParts\":" << unsigned(e.redshiftSuperColumnParts);
       if (e.couchbaseName) {
