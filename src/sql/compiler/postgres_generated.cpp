@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <set>
 
 namespace navidog::sql::compiler {
 namespace {
@@ -16,11 +17,11 @@ bool refersTo(const std::vector<std::string> &parts, const std::vector<std::stri
 }
 
 template<class Visitor>
-void visitExpression(Compilation &c, const ModelStatement &q, ExprId root, Visitor visit) {
+void visitExpression(Compilation *c, const ModelStatement &q, ExprId root, Visitor visit) {
   if (!root) return;
   std::vector<ExprId> work{root};
   while (!work.empty()) {
-    checkStop(c);
+    if (c) checkStop(*c);
     const auto &expression = q.expressions.at(work.back());
     work.pop_back();
     visit(expression);
@@ -45,11 +46,37 @@ Storage boundStorage(const ModelStatement &query, const ModelExpression &express
   return column ? column->postgresGenerated : Storage::Unknown;
 }
 
+TypeFamily spannerStorageFamily(TypeFamily family) {
+  switch (family) {
+  case TypeFamily::Character:
+  case TypeFamily::VarCharacter: return TypeFamily::String;
+  case TypeFamily::Binary:
+  case TypeFamily::VarBinary: return TypeFamily::Bytes;
+  case TypeFamily::Decimal: return TypeFamily::Numeric;
+  default: return family;
+  }
+}
+
+void validateSpannerGenerationType(Compilation &c, const ModelStatement &query, const ColumnSpec &column) {
+  const auto &expression = query.expressions.at(column.generated);
+  const auto &actual = c.model.types.get(expression.sqlType);
+  const auto expected = resolveDeclaredType(column.type, c.model.sourceProfile()).type;
+  const auto source = expression.kind == ExprKind::String || expression.kind == ExprKind::Null
+      ? TypeFamily::String : spannerStorageFamily(actual.family);
+  const auto target = spannerStorageFamily(expected.family);
+  if (source == TypeFamily::Unknown || source == TypeFamily::Null || target == TypeFamily::Unknown) return;
+  const bool promotesInteger = !actual.arrayDimensions && source == TypeFamily::Integer &&
+                               target == TypeFamily::Floating;
+  if (actual.arrayDimensions != expected.arrayDimensions || (source != target && !promotesInteger))
+    c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+             "Spanner generated expression type does not match column " + column.name);
+}
+
 void validateExpression(Compilation &c, const ModelStatement &q, ExprId root, bool virtualColumn,
                         std::string_view target, const GeneratedColumns &generated) {
   const auto &ddl = *q.ddl;
   const bool spanner = c.options.extension == SqlExtension::SpannerPostgres;
-  visitExpression(c, q, root, [&](const ModelExpression &expression) {
+  visitExpression(&c, q, root, [&](const ModelExpression &expression) {
     const auto error = [&](std::string message) {
       c.report(DiagnosticCode::InvalidQueryShape, expression.origin, std::move(message));
     };
@@ -117,6 +144,7 @@ void validateConstraints(Compilation &c, const ModelStatement &q) {
   const auto column = [&](const ColumnSpec &spec) {
     if (spec.generated) {
       if (spanner) {
+        validateSpannerGenerationType(c, q, spec);
         if (!spec.stored && spec.nullable == false)
           c.report(DiagnosticCode::InvalidQueryShape, spec.origin,
                    "Spanner virtual generated columns cannot be NOT NULL");
@@ -150,8 +178,8 @@ void validateIndex(Compilation &c, const ModelStatement &query) {
       c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
                "PostgreSQL indexes cannot reference virtual generated columns");
   };
-  for (const auto &key : ddl.keys) visitExpression(c, query, key.expression, check);
-  visitExpression(c, query, ddl.predicate, check);
+  for (const auto &key : ddl.keys) visitExpression(&c, query, key.expression, check);
+  visitExpression(&c, query, ddl.predicate, check);
   for (const auto &table : query.tables) {
     if (!table.definition || table.name != ddl.indexedTable) continue;
     for (const auto &column : table.definition->columns)
@@ -162,6 +190,75 @@ void validateIndex(Compilation &c, const ModelStatement &query) {
   }
 }
 } // namespace
+
+std::optional<Diagnostic> checkSpannerGeneratedColumnChange(
+    const TableDefinition &table, const BasicAlterAction<std::string, std::vector<std::string>> &action) {
+  if (!action.name) return {};
+  const auto issue = [&](std::string message) {
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, std::move(message)};
+  };
+  const auto &name = *action.name;
+  const auto column = std::find_if(table.columns.begin(), table.columns.end(),
+                                  [&](const auto &field) { return field.name == name; });
+  if (column == table.columns.end()) return {};
+  if (postgresGeneratedColumn(column->postgresGenerated)) {
+    if (action.kind == AlterKind::AlterType)
+      return issue("Spanner cannot alter the type of generated column " + name);
+    if (action.kind == AlterKind::SetDefault)
+      return issue("Spanner generated columns cannot have a default value");
+    if (action.kind == AlterKind::SetNotNull && column->postgresGenerated == Storage::Virtual)
+      return issue("Spanner virtual generated columns cannot be NOT NULL");
+  }
+  if (!table.spannerGeneratedDependencies) return {};
+  const bool drop = action.kind == AlterKind::DropColumn;
+  bool changesType = false;
+  if (action.kind == AlterKind::AlterType && column->sqlType && action.type) {
+    const auto &before = *column->sqlType;
+    const auto after = resolveDeclaredType(*action.type,
+        DialectProfile{Dialect::PostgreSQL, SqlExtension::SpannerPostgres}).type;
+    const auto first = spannerStorageFamily(before.family), second = spannerStorageFamily(after.family);
+    if (first != TypeFamily::Unknown && second != TypeFamily::Unknown)
+      changesType = first != second || before.arrayDimensions != after.arrayDimensions ||
+          (first == TypeFamily::Floating && before.bits && after.bits && before.bits != after.bits) ||
+          (first == TypeFamily::Timestamp && before.flavor != after.flavor);
+  }
+  if (!drop && !changesType) return {};
+  for (const auto &[generated, sources] : *table.spannerGeneratedDependencies)
+    if (std::binary_search(sources.begin(), sources.end(), name))
+      return issue("Spanner column " + name + " is referenced by generated column " + generated);
+  return {};
+}
+
+void updateSpannerGeneratedDependencies(TableDefinition &table, const ModelStatement &query) {
+  using Dependencies = TableDefinition::SpannerGeneratedDependencies;
+  std::shared_ptr<Dependencies> changed;
+  const auto edit = [&]() -> Dependencies & {
+    if (!changed) changed = table.spannerGeneratedDependencies
+        ? std::make_shared<Dependencies>(*table.spannerGeneratedDependencies)
+        : std::make_shared<Dependencies>();
+    return *changed;
+  };
+  const auto add = [&](const ColumnSpec &column) {
+    if (!column.generated) return;
+    std::set<std::string> sources;
+    visitExpression(nullptr, query, column.generated, [&](const ModelExpression &expression) {
+      if (const auto *field = boundColumn(query, expression); expression.kind == ExprKind::Name && field)
+        sources.insert(field->name);
+    });
+    edit().insert_or_assign(column.name, std::vector<std::string>{sources.begin(), sources.end()});
+  };
+  for (const auto &column : query.ddl->definitions) add(column);
+  for (const auto &action : query.ddl->actions) {
+    if (action.kind == AlterKind::DropColumn && action.name && table.spannerGeneratedDependencies &&
+        table.spannerGeneratedDependencies->count(*action.name))
+      edit().erase(*action.name);
+    if (action.kind == AlterKind::AddColumn && action.column &&
+        std::none_of(table.columns.begin(), table.columns.end(),
+                     [&](const auto &field) { return field.name == action.column->name; }))
+      add(*action.column);
+  }
+  if (changed) table.spannerGeneratedDependencies = std::move(changed);
+}
 
 std::string_view postgresGenerationSystemColumn(const ModelDdl &ddl, const ModelExpression &expression) {
   if (expression.kind != ExprKind::Name || !refersTo(expression.name, ddl.name)) return {};

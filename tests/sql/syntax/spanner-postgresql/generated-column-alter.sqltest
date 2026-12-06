@@ -1,0 +1,84 @@
+catalog stored <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, source bigint, derived bigint GENERATED ALWAYS AS (source + 1) STORED);
+SQL
+catalog virtual_column <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, source bigint, derived bigint GENERATED ALWAYS AS (source + 1) VIRTUAL);
+SQL
+case drop-stored-dependency semantic-error InvalidQueryShape catalog=stored <<SQL
+ALTER TABLE sample DROP COLUMN source;
+SQL
+case drop-virtual-dependency semantic-error InvalidQueryShape catalog=virtual_column <<SQL
+ALTER TABLE sample DROP COLUMN source;
+SQL
+case retype-dependency-to-different-storage semantic-error InvalidQueryShape catalog=stored <<SQL
+ALTER TABLE sample ALTER COLUMN source TYPE text;
+SQL
+case retype-dependency-to-same-storage valid catalog=stored <<SQL
+ALTER TABLE sample ALTER COLUMN source TYPE integer;
+SQL
+case cannot-convert-generated-column-to-ordinary semantic-error InvalidQueryShape catalog=stored <<SQL
+ALTER TABLE sample ALTER COLUMN derived TYPE bigint;
+SQL
+case virtual-still-cannot-be-not-null semantic-error InvalidQueryShape catalog=virtual_column <<SQL
+ALTER TABLE sample ALTER COLUMN derived SET NOT NULL;
+SQL
+case virtual-can-drop-not-null valid catalog=virtual_column <<SQL
+ALTER TABLE sample ALTER COLUMN derived DROP NOT NULL;
+SQL
+case cannot-set-default-on-generated-column semantic-error InvalidQueryShape catalog=stored <<SQL
+ALTER TABLE sample ALTER COLUMN derived SET DEFAULT 0;
+SQL
+case rename-column-is-unavailable unsupported catalog=stored <<SQL
+ALTER TABLE sample RENAME COLUMN source TO renamed;
+SQL
+case multiple-actions-are-unavailable unsupported catalog=stored <<SQL
+ALTER TABLE sample DROP COLUMN derived, DROP COLUMN source;
+SQL
+case drop-after-removing-the-generated-column script-valid catalog=stored <<SQL
+ALTER TABLE sample DROP COLUMN derived;
+ALTER TABLE sample DROP COLUMN source;
+SQL
+case dependency-from-alter-is-retained script-error InvalidQueryShape <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, source bigint);
+ALTER TABLE sample ADD COLUMN derived bigint GENERATED ALWAYS AS (source + 1) VIRTUAL;
+ALTER TABLE sample DROP COLUMN source;
+SQL
+case add-generated-column-cannot-reference-existing-generated-column semantic-error InvalidQueryShape catalog=stored <<SQL
+ALTER TABLE sample ADD COLUMN another bigint GENERATED ALWAYS AS (derived) VIRTUAL;
+SQL
+case type-after-ordinary-alter-keeps-the-dependency script-error InvalidQueryShape catalog=stored <<SQL
+ALTER TABLE sample ALTER COLUMN source TYPE integer;
+ALTER TABLE sample ALTER COLUMN source TYPE text;
+SQL
+case type-conversion-preserves-string-storage script-valid <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, source varchar(10), derived text GENERATED ALWAYS AS (source) STORED);
+ALTER TABLE sample ALTER COLUMN source TYPE text;
+ALTER TABLE sample ALTER COLUMN source TYPE varchar(3);
+SQL
+case type-boolean-mismatch semantic-error InvalidQueryShape <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, derived bigint GENERATED ALWAYS AS (true) STORED);
+SQL
+case type-string-literal-mismatch semantic-error InvalidQueryShape <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, derived bigint GENERATED ALWAYS AS ('42') STORED);
+SQL
+case type-required-for-decimal semantic-error InvalidQueryShape <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, derived numeric GENERATED ALWAYS AS (1) STORED);
+SQL
+case type-decimal-literal valid <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, derived numeric GENERATED ALWAYS AS (1.25) STORED);
+SQL
+case type-float-can-promote-integer valid <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, derived double precision GENERATED ALWAYS AS (1) STORED);
+SQL
+case type-float-cannot-promote-numeric semantic-error InvalidQueryShape <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, derived real GENERATED ALWAYS AS (1.25) STORED);
+SQL
+case type-null-with-explicit-cast valid <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, derived bigint GENERATED ALWAYS AS (NULL::bigint) STORED);
+SQL
+case type-null-without-explicit-cast semantic-error InvalidQueryShape <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, derived bigint GENERATED ALWAYS AS (NULL) STORED);
+SQL
+case type-text-with-untyped-null valid <<SQL
+CREATE TABLE sample (id bigint PRIMARY KEY, derived text GENERATED ALWAYS AS (NULL) STORED);
+SQL

@@ -492,6 +492,19 @@ void SpannerPostgresParser::validateDialectStatement(const Statement &statement)
   if (statement.kind == StatementKind::Create && statement.ddl &&
       statement.ddl->object == ObjectKind::Table && (statement.ddl->temporary || statement.ddl->unlogged))
     fail("Spanner requires a persistent CREATE TABLE", DiagnosticCode::UnsupportedSyntax);
+  if (statement.kind == StatementKind::Alter && statement.ddl && statement.ddl->object == ObjectKind::Table) {
+    const auto &actions = statement.ddl->actions;
+    if (actions.size() > 1) {
+      context_.report(DiagnosticCode::UnsupportedSyntax, actions[1].origin,
+                      "Spanner ALTER TABLE permits only one column or constraint action per statement");
+      throw ParseFailure{};
+    }
+    if (!actions.empty() && actions.front().kind == AlterKind::RenameColumn) {
+      context_.report(DiagnosticCode::UnsupportedSyntax, actions.front().origin,
+                      "Spanner PostgreSQL does not support RENAME COLUMN");
+      throw ParseFailure{};
+    }
+  }
   if (statement.conflicts.empty()) return;
   const auto &conflict = statement.conflicts.front();
   const bool nonColumnTarget = std::any_of(conflict.targets.begin(), conflict.targets.end(), [&](const auto &target) {
@@ -651,9 +664,13 @@ void validateSpannerDdl(Compilation &c, ModelStatement &query, const TableDefini
   if (c.dialect == Dialect::PostgreSQL && query.kind == StatementKind::Create && ddl.object == ObjectKind::Index)
     validateSpannerIndex(c, query, table, catalog);
   if (table && query.kind == StatementKind::Alter)
-    for (const auto &action : ddl.actions)
+    for (const auto &action : ddl.actions) {
       if (const auto error = checkSpannerTtlColumnChange(*table, action, c.dialect))
         c.report(error->code, error->range, error->message);
+      if (c.options.extension == SqlExtension::SpannerPostgres)
+        if (const auto error = checkSpannerGeneratedColumnChange(*table, action))
+          c.report(error->code, error->range, error->message);
+    }
   if (!ddl.spannerTtl) return;
   auto &policy = *ddl.spannerTtl;
   if (policy.action != SpannerTtlAction::Drop) {

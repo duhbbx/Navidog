@@ -5601,6 +5601,9 @@ struct TableDefinition {
   std::optional<std::string> tiDbTtlColumn = {};
   // Empty means no policy. A disengaged value means the policy is unknown.
   std::optional<std::string> spannerTtlColumn = {};
+  // Bound source columns for Spanner PostgreSQL generated columns defined in the script.
+  using SpannerGeneratedDependencies = std::map<std::string, std::vector<std::string>, std::less<>>;
+  std::shared_ptr<const SpannerGeneratedDependencies> spannerGeneratedDependencies = {};
   std::optional<OraclePartitionMethod> oraclePartitionMethod = {}, oracleSubpartitionMethod = {};
   std::size_t oraclePartitionArity = 0, oracleSubpartitionArity = 0;
   bool oracleRangeHasUnboundedEnd = false;

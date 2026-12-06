@@ -484,6 +484,11 @@ struct ScriptContext::Impl {
         charge += sizeof(key);
         for (const auto &column : key) charge += sizeof(column) + column.size();
       }
+    if (relation.table.spannerGeneratedDependencies)
+      for (const auto &[column, sources] : *relation.table.spannerGeneratedDependencies) {
+        charge += sizeof(column) + column.size() + sizeof(sources);
+        for (const auto &source : sources) charge += sizeof(source) + source.size();
+      }
     for (const auto &name : relation.table.primaryKey) charge += sizeof(name) + name.size();
     if (relation.table.spannerKeyDescending) charge += (relation.table.spannerKeyDescending->size() + 7) / 8;
     if (relation.table.postgresTemporalKeys)
@@ -5319,6 +5324,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         ddl.object == ObjectKind::Table) {
       table.spannerTtlColumn = std::string{};
       if (ddl.spannerTtl && ddl.spannerTtl->column) table.spannerTtlColumn = *ddl.spannerTtl->column;
+      if (program.sourceExtension == SqlExtension::SpannerPostgres)
+        updateSpannerGeneratedDependencies(table, q);
     }
     if (ddl.postgresForeignTable) {
       const auto &foreign = *ddl.postgresForeignTable;
@@ -5613,6 +5620,11 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         related = Impl::RelationChange{std::move(childKey), {State::Present, std::move(*child), inheritsObjects}};
       }
       return putTable(key, std::move(table), true, std::move(related));
+    }
+    if (program.sourceExtension == SqlExtension::SpannerPostgres) {
+      for (const auto &action : ddl.actions)
+        if (const auto error = checkSpannerGeneratedColumnChange(table, action)) return error;
+      updateSpannerGeneratedDependencies(table, q);
     }
     if (auto error = applyTableAlterations(table, ddl, program.sourceProfile(q),
           [this](auto left, auto right) { return columnNameEquals(left, right); }))
