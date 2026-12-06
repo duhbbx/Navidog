@@ -8478,6 +8478,27 @@ class Completer {
         add("$action","$action","MERGE action · nvarchar(10)",CompletionKind::Column,155);
       return;
     }
+    if (nameSite.derbyTrigger) {
+      const auto &site = *nameSite.derbyTrigger;
+      const auto contains = [&](const auto &aliases, std::string_view name) {
+        return std::find(aliases.begin(), aliases.end(), name) != aliases.end();
+      };
+      if (qualifier.size() == 1 && (contains(site.rows, qualifier.front()) || contains(site.tables, qualifier.front()))) {
+        if (std::none_of(visible.begin(), visible.end(), [&](const auto &relation) {
+              return relation.alias == qualifier.front() && relation.table.definition && !relation.table.pseudo;
+            })) {
+          expect = Expect::WriteColumn;
+          columnListTarget = site.target;
+          return;
+        }
+      } else if (qualifier.empty()) {
+        for (const auto &name : site.rows)
+          add(name, spelling(name, quotedPrefix) + ".", "Derby transition row", CompletionKind::Alias, 145);
+        if (nameSite.kind == NameCompletionKind::Table || nameSite.kind == NameCompletionKind::Relation)
+          for (const auto &name : site.tables)
+            add(name, spelling(name, quotedPrefix), "Derby transition table", CompletionKind::Table, 145);
+      }
+    }
     if (nameSite.postgresTriggerWhen) {
       const auto &site = *nameSite.postgresTriggerWhen;
       if (qualifier.empty()) {

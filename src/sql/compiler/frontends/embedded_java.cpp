@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include <algorithm>
 
 namespace navidog::sql::compiler {
 bool EmbeddedJavaParser::customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &column) {
@@ -94,7 +95,177 @@ std::pair<std::string, int> HsqlDbParser::binaryOperator() const {
   return Parser::binaryOperator();
 }
 
+Statement DerbyParser::triggerStatement() {
+  auto trigger = std::make_shared<TriggerSyntax>();
+  auto derby = std::make_shared<BasicDerbyTrigger<NamePart>>();
+  trigger->derby = derby;
+  Statement result;
+  result.kind = StatementKind::Trigger;
+  result.trigger = trigger;
+  trigger->drop = eat("DROP");
+  if (!trigger->drop) expect("CREATE");
+  expect("TRIGGER");
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead())
+      nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), words.begin(), words.end());
+  };
+  if (trigger->drop && at("IF") && at("EXISTS", 1))
+    fail("Derby DROP TRIGGER does not allow IF EXISTS", DiagnosticCode::ExpectedToken);
+  trigger->name = qualifiedName();
+  if (trigger->name.size() > 2) fail("Derby trigger names permit at most one schema qualifier");
+  if (trigger->drop) return result;
+  offer({"AFTER", "NO CASCADE BEFORE"});
+  if (eat("AFTER")) trigger->timing = TriggerTiming::After;
+  else {
+    expect("NO");
+    offer({"CASCADE BEFORE"});
+    expect("CASCADE");
+    offer({"BEFORE"});
+    expect("BEFORE");
+    trigger->timing = TriggerTiming::Before;
+  }
+  offer({"INSERT", "UPDATE", "DELETE"});
+  if (eat("INSERT")) trigger->event = TriggerEvent::Insert;
+  else if (eat("DELETE")) trigger->event = TriggerEvent::Delete;
+  else {
+    expect("UPDATE");
+    trigger->event = TriggerEvent::Update;
+    offer({"OF", "ON"});
+    if (eat("OF")) do {
+      syntaxNode();
+      trigger->updateColumns.push_back(namePart());
+    } while (eat(","));
+  }
+  offer({"ON"});
+  expect("ON");
+  trigger->target = referencedName(NameCompletionKind::Table);
+  if (trigger->target.size() > 2) fail("Derby trigger targets permit at most one schema qualifier");
+  trigger->targetOrigin = {trigger->target.front().range.begin, trigger->target.back().range.end};
+  if (nameCompletionProbe_ &&
+      std::any_of(trigger->updateColumns.begin(), trigger->updateColumns.end(),
+                  [&](const auto &column) { return column.range.begin == nameCompletionProbe_->offset; })) {
+    auto &site = *nameCompletionProbe_;
+    site.kind = NameCompletionKind::TableColumn;
+    for (const auto &part : trigger->target)
+      site.columnTable.push_back(canonicalIdentifier(context_.dialect,
+          context_.ast.identifier(part.identifier), part.quoted));
+  }
+  offer({"REFERENCING", "FOR EACH", "MODE DB2SQL", "WHEN", "VALUES", "INSERT", "UPDATE", "DELETE", "CALL"});
+  if (eat("REFERENCING")) {
+    offer({"OLD", "NEW", "OLD_TABLE", "NEW_TABLE"});
+    do {
+      const auto begin = current().range.begin;
+      bool table = false, old = false;
+      if (eat("OLD")) { old = true; eat("ROW"); }
+      else if (eat("NEW")) eat("ROW");
+      else if (eat("OLD_TABLE")) table = old = true;
+      else if (eat("NEW_TABLE")) table = true;
+      else fail("expected a Derby OLD, NEW, OLD_TABLE or NEW_TABLE transition");
+      if (derby->transitions.size() == 2) fail("Derby triggers have at most two transitions");
+      eat("AS");
+      auto name = namePart();
+      derby->transitions.push_back({name, old, table, {begin, previous().range.end}});
+    } while (at("OLD") || at("NEW") || at("OLD_TABLE") || at("NEW_TABLE"));
+  }
+  offer({"FOR EACH", "MODE DB2SQL", "WHEN", "VALUES", "INSERT", "UPDATE", "DELETE", "CALL"});
+  if (eat("FOR")) {
+    expect("EACH");
+    offer({"ROW", "STATEMENT"});
+    if (eat("ROW")) trigger->explicitRow = true;
+    else {
+      expect("STATEMENT");
+      derby->explicitStatement = true;
+    }
+  }
+  offer({"MODE DB2SQL", "WHEN", "VALUES", "INSERT", "UPDATE", "DELETE", "CALL"});
+  if (eat("MODE")) {
+    expect("DB2SQL");
+    derby->db2SqlMode = true;
+  }
+  if (nameCompletionProbe_ && nameCompletionProbe_->offset >= current().range.begin) {
+    auto &site = nameCompletionProbe_->derbyTrigger.emplace();
+    const auto spelling = [&](const NamePart &part) {
+      return canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+    };
+    for (const auto &part : trigger->target) site.target.push_back(spelling(part));
+    for (const auto &transition : derby->transitions) {
+      if (transition.table == trigger->explicitRow ||
+          (transition.table && trigger->timing == TriggerTiming::Before) ||
+          (transition.oldValue && trigger->event == TriggerEvent::Insert) ||
+          (!transition.oldValue && trigger->event == TriggerEvent::Delete)) continue;
+      (transition.table ? site.tables : site.rows).push_back(spelling(transition.name));
+    }
+  }
+  if (eat("WHEN")) {
+    const auto &version = context_.options.nativeProductVersion;
+    if (version && !version->couldMeet(10, 11))
+      fail("Derby trigger WHEN requires 10.11 or later", DiagnosticCode::UnsupportedVersion);
+    expect("(");
+    trigger->when = expression();
+    requireScalar(trigger->when);
+    expect(")");
+  }
+  offer({"VALUES", "INSERT", "UPDATE", "DELETE", "CALL", "SELECT"});
+  if (!at("VALUES") && !at("SELECT") && !at("INSERT") && !at("UPDATE") &&
+      !at("DELETE") && !at("MERGE") && !at("CALL"))
+    fail("Derby trigger requires a query, DML statement or CALL action");
+  auto action = statement();
+  trigger->body.push_back(storeQuery(std::move(action)));
+  return result;
+}
+
+void validateDerbyPersistentTables(Compilation &c, std::size_t first) {
+  for (std::size_t i = first; i < c.model.queries.size(); ++i) {
+    const auto &query = c.model.queries[i];
+    for (const auto &table : query.tables) {
+      checkStop(c);
+      if (table.pseudo || table.query || table.name.empty()) continue;
+      const auto &schema = table.definition ? table.definition->schema :
+          table.name.size() > 1 ? table.name[table.name.size() - 2] : query.context.schema;
+      if (schema == "SESSION" || (table.definition && table.definition->sessionTemporary))
+        c.report(DiagnosticCode::InvalidQueryShape, table.sourceNameOrigin,
+                 "Derby views and triggers cannot reference SESSION schema relations");
+    }
+  }
+}
+
+void validateDerbyTrigger(Compilation &c, const ModelStatement &query, std::size_t first) {
+  const auto &trigger = *query.trigger;
+  validateDerbyPersistentTables(c, first);
+  const auto inspect = [&](const ModelStatement &step) {
+    for (const auto &expression : step.expressions) {
+      checkStop(c);
+      if (expression.kind == ExprKind::Parameter)
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin, "Derby triggers cannot contain dynamic parameters");
+      if (!expression.binding && expression.kind == ExprKind::Name && expression.name.size() == 2 &&
+          (expression.name.front() == "OLD" || expression.name.front() == "NEW") &&
+          std::none_of(trigger.derby->transitions.begin(), trigger.derby->transitions.end(), [&](const auto &transition) {
+            return transition.name == expression.name.front();
+          }))
+        c.report(DiagnosticCode::UnknownColumn, expression.origin, "Derby trigger rows require a declared REFERENCING alias");
+      if (trigger.timing != TriggerTiming::Before || !expression.binding || expression.binding->scope != query.id) continue;
+      const auto &table = query.tables.at(expression.binding->table);
+      if (table.rowVersion == DmlRowVersion::New && table.definition &&
+          table.definition->columns.at(expression.binding->column).derbyGeneratedExpression)
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                 "Derby BEFORE triggers cannot read a generated NEW column");
+    }
+  };
+  inspect(query);
+  for (std::size_t i = first; i < c.model.queries.size(); ++i) inspect(c.model.queries[i]);
+  for (const auto id : trigger.body) {
+    const auto &action = c.model.at(id - 1);
+    if (action.target && action.target->pseudo)
+      c.report(DiagnosticCode::InvalidQueryShape, action.target->sourceNameOrigin, "Derby transition tables are read-only");
+    if (trigger.timing == TriggerTiming::Before &&
+        (action.kind == StatementKind::Insert || action.kind == StatementKind::Update ||
+         action.kind == StatementKind::Delete || action.kind == StatementKind::Merge))
+      c.report(DiagnosticCode::InvalidQueryShape, action.origin, "Derby BEFORE triggers cannot perform DML");
+  }
+}
+
 std::optional<Statement> DerbyParser::dialectStatement() {
+  if ((at("CREATE") || at("DROP")) && at("TRIGGER", 1)) return triggerStatement();
   if (at("DECLARE") && at("CURSOR", 2)) fail("Derby cursor names are assigned by JDBC");
   if (at("SET") && at("SQLID", 1)) fail("Derby SET SQLID requires CURRENT");
   if (at("SET") && (at("SCHEMA", 1) ||

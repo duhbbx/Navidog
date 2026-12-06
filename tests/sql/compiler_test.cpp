@@ -12652,6 +12652,41 @@ void derbyCursorClauses() {
   CHECK(reference.name == "active accounts" && reference.kind == CursorReferenceKind::Named);
   CHECK(positioned->source.slice(reference.nameOrigin) == "\"active accounts\"");
 }
+void derbyTriggerScopes() {
+  constexpr auto dialect = Dialect::Derby;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "APP", "ACCOUNTS", {{"BALANCE", ValueType::Integer}}, true, true});
+  NameResolutionContext names;
+  names.database = "app";
+  names.schema = "APP";
+  const std::string source =
+      "CREATE TRIGGER audit AFTER UPDATE OF balance ON accounts "
+      "REFERENCING NEW AS shared_row OLD ROW AS shared_row FOR EACH ROW MODE DB2SQL "
+      "WHEN (shared_row.balance > 0) VALUES shared_row.balance;";
+  const auto compiled = compile(dialect, source, {}, &catalog, names);
+  success(*compiled);
+  const auto &root = compiled->model.at(compiled->model.roots.front() - 1);
+  const auto &trigger = *root.trigger;
+  CHECK(trigger.derby->transitions.size() == 2 && trigger.derby->db2SqlMode);
+  CHECK(compiled->source.slice(trigger.derby->transitions[1].origin) == "OLD ROW AS shared_row");
+  CHECK(root.tables.size() == 1 && root.tables.front().rowVersion == DmlRowVersion::Old);
+  CHECK(trigger.body.size() == 1);
+  const auto &body = compiled->model.at(trigger.body.front() - 1);
+  const auto field = std::find_if(body.expressions.begin(), body.expressions.end(), [](const auto &expression) {
+    return expression.binding.has_value();
+  });
+  CHECK(field != body.expressions.end() && field->binding->scope == root.id);
+  CHECK(dumpAST(*compiled).find("\"derby\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"rowVersion\":\"old\"") != std::string::npos);
+  const auto nativeSql = generateSql(compiled->model, dialect);
+  if (!nativeSql.ok()) throw std::runtime_error(nativeSql.diagnostics.front().message);
+  CHECK(nativeSql.sql.find("MODE DB2SQL") != std::string::npos);
+  success(*compile(dialect, nativeSql.sql, {}, &catalog, names));
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatSql(dialect, formatted.sql).sql == formatted.sql);
+  success(*compile(dialect, formatted.sql, {}, &catalog, names));
+}
 void db2IsolationSettings() {
   constexpr auto d = Dialect::Db2;
   const std::string sql =
@@ -13121,6 +13156,7 @@ int main() {
       {"Oracle direct DELETE binds the target and read source separately", oracleDirectDelete},
       {"Set operators enforce engine versions, typing and precedence", versionedSetOperators},
       {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},
+      {"Derby triggers bind transition rows and preserve native definitions", derbyTriggerScopes},
       {"Derby cursor read modes and isolation retain a typed source clause", derbyCursorClauses},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},

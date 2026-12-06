@@ -1904,6 +1904,17 @@ int main() {
              "BALANCE", CompletionKind::Column);
       expect(complete(Dialect::Derby, "SELECT * FROM accounts FOR READ ONLY WITH R|", &derbyCatalog, "APP"),
              "RS", CompletionKind::Keyword);
+      const auto derby = [&](std::string sql) {
+        return complete(Dialect::Derby, std::move(sql), &derbyCatalog, "APP");
+      };
+      expect(derby("CREATE TRIGGER audit NO CAS|"), "CASCADE BEFORE", CompletionKind::Keyword);
+      expect(derby("CREATE TRIGGER audit AFTER UPDATE ON acc|"), "ACCOUNTS", CompletionKind::Table);
+      expect(derby("CREATE TRIGGER audit AFTER UPDATE OF bal| ON accounts VALUES 1"),
+             "BALANCE", CompletionKind::Column);
+      expect(derby("CREATE TRIGGER audit AFTER UPDATE ON accounts REFERENCING NEW AS n FOR EACH ROW "
+                   "WHEN (n.bal| > 0) VALUES n.balance"), "BALANCE", CompletionKind::Column);
+      expect(derby("CREATE TRIGGER audit AFTER UPDATE ON accounts REFERENCING NEW_TABLE AS n "
+                   "SELECT n.bal| FROM n"), "BALANCE", CompletionKind::Column);
       expect(h2("SELECT id FROM readings QUA|"), "QUALIFY", CompletionKind::Keyword);
       expect(h2("SELECT ROW_NUMBER() OVER (ORDER BY id) AS rank_n FROM readings QUALIFY rank|"),
              "RANK_N", CompletionKind::Column);

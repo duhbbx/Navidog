@@ -1589,14 +1589,16 @@ public:
         walk(q, q.ddl->flinkLayout->watermark->expression, false, false, "Flink watermark");
       if (q.trigger && q.trigger->when) {
         walk(q, q.trigger->when, false, false);
-        if (q.trigger->postgres) {
+        if (q.trigger->postgres || q.trigger->derby) {
           const auto &predicate = expr(q, q.trigger->when);
           if (predicate.type != ValueType::Unknown && predicate.type != ValueType::Null &&
               predicate.type != ValueType::Boolean)
-            report(predicate, "PostgreSQL trigger WHEN requires a boolean expression");
-          for (const auto &value : q.expressions)
-            if (value.query)
-              report(value, "subqueries are not allowed in PostgreSQL trigger WHEN");
+            report(predicate, q.trigger->derby ? "Derby trigger WHEN requires a boolean expression"
+                                               : "PostgreSQL trigger WHEN requires a boolean expression");
+          if (q.trigger->postgres)
+            for (const auto &value : q.expressions)
+              if (value.query)
+                report(value, "subqueries are not allowed in PostgreSQL trigger WHEN");
         }
       }
       walk(q, q.having, false, true);

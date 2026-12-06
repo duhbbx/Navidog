@@ -2442,6 +2442,15 @@ template<class Name, class QName> struct BasicPostgresTrigger {
   bool replace = false, constraint = false, useProcedureKeyword = false;
   std::optional<bool> deferrable, initiallyDeferred, cascade;
 };
+template<class Name> struct BasicDerbyTrigger {
+  struct Transition {
+    Name name;
+    bool oldValue = false, table = false;
+    SourceRange origin;
+  };
+  std::vector<Transition> transitions;
+  bool explicitStatement = false, db2SqlMode = false;
+};
 template<class Name, class QName> struct BasicTrigger {
   QName name, target;
   SourceRange targetOrigin;
@@ -2456,6 +2465,7 @@ template<class Name, class QName> struct BasicTrigger {
   ExprId when = 0;
   std::vector<QueryId> body;
   std::shared_ptr<const BasicPostgresTrigger<Name, QName>> postgres;
+  std::shared_ptr<const BasicDerbyTrigger<Name>> derby;
   std::vector<TriggerEvent> additionalEvents; // MariaDB's additional event arms, in source order.
 
   unsigned eventMask() const {

@@ -334,6 +334,7 @@ struct CteBinding {
   QueryId recursiveOwner = 0, recursiveMember = 0;
   CteMaterialization materialization = CteMaterialization::Default;
   bool hasRows = true;
+  bool derbyTransition = false;
 };
 struct Ctes {
   const Ctes *parent = nullptr;
@@ -1119,6 +1120,7 @@ public:
       }
     } restoreNamespace{names, {}, {}};
     std::shared_ptr<ModelTrigger> trigger;
+    Ctes derbyTriggerTables;
     std::string triggerSchema;
     if (s.trigger) {
       const auto &syntax = *s.trigger;
@@ -1168,6 +1170,51 @@ public:
               m.context.schema = names.schema = lookup.schema;
             }
           }
+        } else if (syntax.derby) {
+          auto derby = std::make_shared<BasicDerbyTrigger<std::string>>();
+          derby->db2SqlMode = syntax.derby->db2SqlMode;
+          derby->explicitStatement = syntax.derby->explicitStatement;
+          const auto triggerNameSchema = trigger->name.size() == 2 ? trigger->name.front() : names.schema;
+          if (triggerNameSchema.rfind("SYS", 0) == 0)
+            c.report(DiagnosticCode::InvalidQueryShape, s.range, "Derby triggers cannot use a system schema");
+          if (catalog) table = catalog->findTable(names, trigger->target);
+          if (!table && catalog && catalog->tableLookupComplete(names, trigger->target))
+            c.report(DiagnosticCode::UnknownTable, syntax.targetOrigin, "Derby trigger target was not found");
+          const auto schema = table ? table->schema :
+              trigger->target.size() > 1 ? trigger->target.front() : names.schema;
+          if (schema == "SESSION" || (table && table->sessionTemporary))
+            c.report(DiagnosticCode::InvalidQueryShape, syntax.targetOrigin,
+                     "Derby trigger targets cannot reference tables in SESSION");
+          else if (table && table->kindKnown && table->kind != ObjectKind::Table)
+            c.report(DiagnosticCode::InvalidQueryShape, syntax.targetOrigin,
+                     "Derby trigger subjects must be base tables");
+          if (table && table->complete)
+            for (std::size_t i = 0; i < trigger->updateColumns.size(); ++i)
+              if (std::none_of(table->columns.begin(), table->columns.end(), [&](const auto &column) {
+                    return columnEquals(column.name, trigger->updateColumns[i]);
+                  }))
+                c.report(DiagnosticCode::UnknownColumn, syntax.updateColumns[i].range, "Derby UPDATE OF column was not found");
+          std::set<std::string> updateColumns;
+          for (std::size_t i = 0; i < trigger->updateColumns.size(); ++i)
+            if (!updateColumns.insert(trigger->updateColumns[i]).second)
+              c.report(DiagnosticCode::DuplicateAlias, syntax.updateColumns[i].range, "duplicate Derby UPDATE OF column");
+          std::array<bool, 2> seen{};
+          for (const auto &transition : syntax.derby->transitions) {
+            const auto alias = identifier(c, transition.name);
+            if (seen[transition.oldValue])
+              c.report(DiagnosticCode::DuplicateAlias, transition.origin, "duplicate Derby trigger transition");
+            seen[transition.oldValue] = true;
+            if (transition.table == trigger->explicitRow)
+              c.report(DiagnosticCode::InvalidQueryShape, transition.origin,
+                       "Derby row triggers use row transitions and statement triggers use table transitions");
+            if ((transition.oldValue && trigger->event == TriggerEvent::Insert) ||
+                (!transition.oldValue && trigger->event == TriggerEvent::Delete))
+              c.report(DiagnosticCode::InvalidQueryShape, transition.origin, "Derby transition is unavailable for this trigger event");
+            if (transition.table && trigger->timing == TriggerTiming::Before)
+              c.report(DiagnosticCode::InvalidQueryShape, transition.origin, "Derby BEFORE triggers allow only row transitions");
+            derby->transitions.push_back({alias, transition.oldValue, transition.table, transition.origin});
+          }
+          trigger->derby = std::move(derby);
         } else if (trigger->postgres) {
           if (catalog) table = catalog->findTable(names, trigger->target);
           if (!table && catalog && catalog->tableLookupComplete(names, trigger->target))
@@ -1214,7 +1261,7 @@ public:
           }
         }
         auto definition = table ? std::make_shared<const TableDefinition>(*table) : nullptr;
-        const auto addRow = [&](const char *label) {
+        const auto addRow = [&](const std::string &label) {
           ModelTable row;
           row.name = {label};
           row.alias = label;
@@ -1224,7 +1271,22 @@ public:
           m.scope.tables.push_back({label, m.tables.size()});
           m.tables.push_back(std::move(row));
         };
-        if (trigger->postgres) {
+        if (trigger->derby) {
+          for (const auto &transition : trigger->derby->transitions) {
+            if (!transition.oldValue &&
+                std::any_of(trigger->derby->transitions.begin(), trigger->derby->transitions.end(), [&](const auto &other) {
+                  return other.oldValue && other.name == transition.name;
+                })) continue;
+            if (!transition.table) {
+              addRow(transition.name);
+              m.tables.back().rowVersion = transition.oldValue ? DmlRowVersion::Old : DmlRowVersion::New;
+              continue;
+            }
+            auto &scope = derbyTriggerTables.local[cteKey(transition.name)];
+            scope.table = definition;
+            scope.derbyTransition = true;
+          }
+        } else if (trigger->postgres) {
           const auto &events = trigger->postgres->events;
           if (trigger->explicitRow) {
             if (std::find(events.begin(), events.end(), TriggerEvent::Insert) == events.end()) addRow("old");
@@ -1235,8 +1297,10 @@ public:
           if (syntax.event != TriggerEvent::Delete) addRow("new");
         }
       }
+      if (syntax.derby && !trigger->derby)
+        trigger->derby = std::make_shared<const BasicDerbyTrigger<std::string>>();
       m.trigger = trigger;
-      m.transactionEffect = c.dialect == Dialect::SQLite || c.dialect == Dialect::PostgreSQL
+      m.transactionEffect = c.dialect == Dialect::SQLite || c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Derby
           ? TransactionEffect::TransactionalDdl : TransactionEffect::ImplicitCommit;
     }
     std::unordered_map<ExprId, ExprId> ids{{0, 0}};
@@ -2517,7 +2581,9 @@ public:
         out.definition = cte->table;
         out.workingTableOf = cte->recursiveOwner;
         out.cteMaterialization = cte->materialization;
-        if (!cte->query)
+        if (cte->derbyTransition)
+          out.pseudo = true;
+        else if (!cte->query)
           c.report(DiagnosticCode::UnsupportedSyntax, t.range,
                    "CTE reference precedes its definition; recursive self reference requires a UNION step");
         else if (!cte->hasRows)
@@ -3893,10 +3959,13 @@ public:
     if (trigger && !trigger->drop) {
       trigger->when = ids.at(s.trigger->when);
       const auto firstQuery = c.model.queries.size();
-      bind(m, trigger->when, visible, false, ctes, outer, pendingQueries, visibleShape);
+      derbyTriggerTables.parent = ctes.visibleScope();
+      const auto &sources = trigger->derby ? derbyTriggerTables : ctes;
+      bind(m, trigger->when, visible, false, sources, outer, pendingQueries, visibleShape);
       auto triggerScope = outer;
       triggerScope.push_back({&m, visible, visibleShape});
-      for (auto step : s.trigger->body) trigger->body.push_back(run(c.ast.query(step), ctes, triggerScope));
+      for (auto step : s.trigger->body) trigger->body.push_back(run(c.ast.query(step), sources, triggerScope));
+      if (trigger->derby) validateDerbyTrigger(c, m, firstQuery);
       if (!triggerSchema.empty()) for (std::size_t i = firstQuery; i < c.model.queries.size(); ++i) {
         const auto &step = c.model.queries[i];
         for (const auto &table : step.tables)
@@ -4104,6 +4173,8 @@ public:
                            s.vitessExplain || createAs || prepared || (c.dialect == Dialect::Trino && m.prepared), oracleSequenceSource);
       }
       if (m.ddl && m.ddl->spannerViewSecurity) validateSpannerViewQuery(c, m);
+      if (c.dialect == Dialect::Derby && m.ddl && m.ddl->object == ObjectKind::View)
+        validateDerbyPersistentTables(c, m.source - 1);
       if (m.vitessExplain && m.vitessExplain->executes()) {
         const auto &source = c.model.queries.at(m.source - 1);
         const bool writes = source.kind != StatementKind::Select;

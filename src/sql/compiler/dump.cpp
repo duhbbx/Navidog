@@ -1775,6 +1775,22 @@ void triggerJson(std::ostream &out, const std::shared_ptr<const Spec> &trigger, 
     }
     out << ']';
   }
+  if (const auto &native = trigger->derby) {
+    out << ",\"derby\":{\"explicitStatement\":" << (native->explicitStatement ? "true" : "false")
+        << ",\"db2SqlMode\":" << (native->db2SqlMode ? "true" : "false") << ",\"transitions\":[";
+    bool comma = false;
+    for (const auto &transition : native->transitions) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"name\":";
+      writer(decltype(trigger->updateColumns){transition.name});
+      out << ",\"old\":" << (transition.oldValue ? "true" : "false")
+          << ",\"table\":" << (transition.table ? "true" : "false") << ",\"range\":";
+      range(out, transition.origin);
+      out << '}';
+    }
+    out << "]}";
+  }
   if (trigger->postgres) {
     const auto &native = *trigger->postgres;
     if (trigger->drop) {

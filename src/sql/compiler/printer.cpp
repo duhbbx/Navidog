@@ -4316,7 +4316,7 @@ class Printer {
     }
     if (q.valuesQuery) {
       if (q.rows.empty() || (q.sqlServerValueConstructor && (!mssql() || q.limit || q.offset || !q.orderBy.empty())) ||
-          (!q.sqlServerValueConstructor && dialect != Dialect::MySQL && !pg() && !sqlite() && !h2() && !db2() && !trino()))
+          (!q.sqlServerValueConstructor && dialect != Dialect::MySQL && !pg() && !sqlite() && !h2() && !db2() && !trino() && dialect != Dialect::Derby))
         fail("invalid VALUES query or dialect");
       put("VALUES ");
       separated(q.rows, [&](const auto &row) {
@@ -6222,6 +6222,45 @@ public:
       if (program.sourceDialect != dialect || !q.trigger)
         fail("trigger generation requires its original dialect");
       const auto &trigger = *q.trigger;
+      if (const auto &native = trigger.derby) {
+        if (dialect != Dialect::Derby || trigger.name.empty())
+          fail("invalid Derby trigger declaration", DiagnosticCode::InvalidQueryShape);
+        put(trigger.drop ? "DROP TRIGGER " : "CREATE TRIGGER ");
+        name(trigger.name);
+        if (!trigger.drop) {
+          if (trigger.target.empty() || trigger.body.size() != 1 ||
+              (trigger.timing != TriggerTiming::Before && trigger.timing != TriggerTiming::After))
+            fail("incomplete Derby trigger declaration", DiagnosticCode::InvalidQueryShape);
+          put(trigger.timing == TriggerTiming::Before ? " NO CASCADE BEFORE " : " AFTER ");
+          put(triggerEventName(trigger.event));
+          if (!trigger.updateColumns.empty()) {
+            put(" OF ");
+            separated(trigger.updateColumns, [&](const auto &column) { identifier(column); });
+          }
+          put(" ON ");
+          name(trigger.target);
+          if (!native->transitions.empty()) {
+            put(" REFERENCING");
+            for (const auto &transition : native->transitions) {
+              put(transition.oldValue ? " OLD" : " NEW");
+              if (transition.table) put("_TABLE");
+              put(" AS ");
+              identifier(transition.name);
+            }
+          }
+          if (trigger.explicitRow) put(" FOR EACH ROW");
+          else if (native->explicitStatement) put(" FOR EACH STATEMENT");
+          if (native->db2SqlMode) put(" MODE DB2SQL");
+          if (trigger.when) {
+            put(" WHEN (");
+            expr(q, trigger.when);
+            put(")");
+          }
+          put(" ");
+          statement(trigger.body.front());
+        }
+        break;
+      }
       if (trigger.postgres) {
         if (!pg() || trigger.name.size() != 1 || trigger.target.empty())
           fail("invalid PostgreSQL trigger declaration", DiagnosticCode::InvalidQueryShape);
@@ -10660,7 +10699,13 @@ GeneratedSql generateSql(const ModelProgram &model, Dialect target,
 }
 GeneratedSql generateSql(const ModelProgram &model, DialectProfile target,
                          GenerationOptions options) {
-  if (analysisOnlyProfile(model.sourceProfile()) || analysisOnlyProfile(target)) {
+  const bool nativeDerbyTriggers = target == DialectProfile{Dialect::Derby} &&
+      model.sourceProfile() == target && !model.roots.empty() &&
+      std::all_of(model.roots.begin(), model.roots.end(), [&](QueryId id) {
+        return id && id <= model.queries.size() && model.queries[id - 1].trigger &&
+            model.queries[id - 1].trigger->derby;
+      });
+  if (!nativeDerbyTriggers && (analysisOnlyProfile(model.sourceProfile()) || analysisOnlyProfile(target))) {
     GeneratedSql result;
     result.diagnostics.push_back({DiagnosticCode::UnsupportedSyntax, {},
                                   "this SQL frontend supports syntax and IR analysis"});

@@ -224,6 +224,8 @@ void validateDb2BusinessPeriod(Compilation &, const DdlSyntax &, const ModelDdl 
 void validateDb2BusinessPortion(Compilation &, const ModelStatement &, const Db2BusinessPortion &,
                                const std::vector<Assignment> &);
 void validateDb2BusinessPortionTypes(Compilation &);
+void validateDerbyPersistentTables(Compilation &, std::size_t first);
+void validateDerbyTrigger(Compilation &, const ModelStatement &, std::size_t first);
 std::optional<std::size_t> postgresParameterOrdinal(std::string_view);
 
 enum class NameCompletionKind {
@@ -389,6 +391,10 @@ struct NameCompletionProbe {
   std::optional<CallArgumentSite> callArgument = {};
   std::optional<RoutineIdentityCompletionSite> routineIdentity = {};
   std::optional<PostgresTriggerWhenSite> postgresTriggerWhen = {};
+  struct DerbyTriggerSite {
+    std::vector<std::string> target, rows, tables;
+  };
+  std::optional<DerbyTriggerSite> derbyTrigger;
 };
 std::unique_ptr<Compilation> compileWithNameCompletion(
     Dialect, std::string, LanguageOptions, const CatalogSnapshot *,

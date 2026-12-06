@@ -1,0 +1,136 @@
+catalog tables <<SQL
+CREATE TABLE APP.source_data (id INT, total INT, generated_total INT GENERATED ALWAYS AS (total + 1));
+CREATE TABLE APP.audit_log (old_total INT, new_total INT);
+CREATE TABLE SESSION.records_store (id INT);
+SQL
+case row-update-and-transition-columns valid catalog=tables <<SQL
+CREATE TRIGGER tr AFTER UPDATE OF total ON APP.source_data
+REFERENCING OLD ROW AS o NEW ROW AS n FOR EACH ROW MODE DB2SQL
+WHEN (o.total <> n.total)
+INSERT INTO APP.audit_log VALUES (o.total, n.total);
+SQL
+case row-before-can-read-ordinary-new-column valid catalog=tables <<SQL
+CREATE TRIGGER tr NO CASCADE BEFORE INSERT ON APP.source_data
+REFERENCING NEW n FOR EACH ROW VALUES n.total;
+SQL
+case old-row-on-delete valid catalog=tables <<SQL
+CREATE TRIGGER tr AFTER DELETE ON APP.source_data
+REFERENCING OLD AS o FOR EACH ROW VALUES o.total;
+SQL
+case statement-is-default valid catalog=tables <<SQL
+CREATE TRIGGER tr AFTER UPDATE ON APP.source_data
+REFERENCING OLD_TABLE AS before_data NEW_TABLE AS after_data
+INSERT INTO APP.audit_log
+SELECT o.total, n.total FROM before_data o JOIN after_data n ON o.id = n.id;
+SQL
+case explicit-statement-with-subquery valid catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data
+REFERENCING NEW_TABLE AS data_rows FOR EACH STATEMENT
+WHEN (EXISTS (SELECT 1 FROM data_rows WHERE total > 0)) VALUES (1);
+SQL
+case transition-alias-shadowed-in-nested-select valid catalog=tables <<SQL
+CREATE TRIGGER tr AFTER UPDATE ON APP.source_data REFERENCING NEW AS n FOR EACH ROW
+VALUES (n.total, (SELECT n.total FROM APP.source_data n WHERE n.id = 1));
+SQL
+case old-and-new-can-share-alias valid catalog=tables <<SQL
+CREATE TRIGGER tr AFTER UPDATE ON APP.source_data
+REFERENCING NEW AS transition_row OLD AS transition_row FOR EACH ROW
+VALUES transition_row.total;
+SQL
+case after-new-generated-value valid catalog=tables <<SQL
+CREATE TRIGGER tr AFTER UPDATE ON APP.source_data
+REFERENCING NEW n FOR EACH ROW VALUES n.generated_total;
+SQL
+case when-first-supported-version valid version=10.11 catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data WHEN (TRUE) VALUES 1;
+SQL
+case when-unavailable-on-old-versions syntax-error UnsupportedVersion version=10.10 catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data WHEN (TRUE) VALUES 1;
+SQL
+case before-needs-no-cascade syntax-error catalog=tables <<SQL
+CREATE TRIGGER tr BEFORE INSERT ON APP.source_data VALUES 1;
+SQL
+case row-transition-needs-row-trigger semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data REFERENCING NEW n VALUES 1;
+SQL
+case table-transition-needs-statement-trigger semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr AFTER UPDATE ON APP.source_data REFERENCING OLD_TABLE o FOR EACH ROW VALUES 1;
+SQL
+case before-transition-table-forbidden semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr NO CASCADE BEFORE UPDATE ON APP.source_data REFERENCING NEW_TABLE n
+SELECT MIN(total) FROM n;
+SQL
+case insert-cannot-use-old semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data REFERENCING OLD o FOR EACH ROW VALUES o.id;
+SQL
+case delete-cannot-use-new semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr AFTER DELETE ON APP.source_data REFERENCING NEW n FOR EACH ROW VALUES n.id;
+SQL
+case old-row-reference-cannot-repeat semantic-error DuplicateAlias catalog=tables <<SQL
+CREATE TRIGGER tr AFTER UPDATE ON APP.source_data REFERENCING OLD o OLD p FOR EACH ROW VALUES 1;
+SQL
+case update-column-must-exist semantic-error UnknownColumn catalog=tables <<SQL
+CREATE TRIGGER tr AFTER UPDATE OF missing ON APP.source_data VALUES 1;
+SQL
+case update-columns-cannot-repeat semantic-error DuplicateAlias catalog=tables <<SQL
+CREATE TRIGGER tr AFTER UPDATE OF total, TOTAL ON APP.source_data VALUES 1;
+SQL
+case before-cannot-write semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr NO CASCADE BEFORE INSERT ON APP.source_data
+INSERT INTO APP.audit_log VALUES (1, 2);
+SQL
+case before-cannot-read-generated-new semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr NO CASCADE BEFORE UPDATE ON APP.source_data
+REFERENCING NEW n FOR EACH ROW VALUES n.generated_total;
+SQL
+case before-can-read-generated-old valid catalog=tables <<SQL
+CREATE TRIGGER tr NO CASCADE BEFORE DELETE ON APP.source_data
+REFERENCING OLD o FOR EACH ROW VALUES o.generated_total;
+SQL
+case when-requires-boolean semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data WHEN (1) VALUES 1;
+SQL
+case dynamic-parameter-forbidden semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data INSERT INTO APP.audit_log VALUES (?, 1);
+SQL
+case missing-transition-field semantic-error UnknownColumn catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data REFERENCING NEW n FOR EACH ROW VALUES n.invalid;
+SQL
+case undeclared-new-reference semantic-error UnknownColumn catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data FOR EACH ROW VALUES NEW.total;
+SQL
+case physical-session-table-in-body semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data INSERT INTO SESSION.records_store VALUES (1);
+SQL
+case physical-session-table-in-when semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data
+WHEN (EXISTS (SELECT 1 FROM SESSION.records_store)) VALUES 1;
+SQL
+case persistent-trigger-can-live-in-session valid catalog=tables <<SQL
+CREATE TRIGGER SESSION.tr AFTER INSERT ON APP.source_data VALUES 1;
+SQL
+case trigger-cannot-target-session semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON SESSION.records_store VALUES 1;
+SQL
+case persistent-view-can-live-in-session valid catalog=tables <<SQL
+CREATE VIEW SESSION.v AS SELECT id FROM APP.source_data;
+SQL
+case persistent-view-cannot-read-session semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE VIEW APP.v AS SELECT id FROM SESSION.records_store;
+SQL
+case persistent-view-cannot-read-declared-table script-error InvalidQueryShape <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_rows (id INT) NOT LOGGED;
+CREATE VIEW APP.v AS SELECT id FROM SESSION.work_rows;
+SQL
+case action-cannot-be-ddl syntax-error catalog=tables <<SQL
+CREATE TRIGGER tr AFTER INSERT ON APP.source_data DROP TABLE APP.source_data;
+SQL
+case transition-table-read-only semantic-error InvalidQueryShape catalog=tables <<SQL
+CREATE TRIGGER tr AFTER UPDATE ON APP.source_data REFERENCING NEW_TABLE new_data DELETE FROM new_data;
+SQL
+case drop-trigger-valid valid <<SQL
+DROP TRIGGER APP.tr;
+SQL
+case drop-trigger-has-no-if-exists syntax-error ExpectedToken <<SQL
+DROP TRIGGER IF EXISTS APP.tr;
+SQL

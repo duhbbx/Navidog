@@ -1243,6 +1243,7 @@ public:
 
 private:
   std::optional<Statement> dialectStatement() override;
+  Statement triggerStatement() override;
   void validateDialectStatement(const Statement &) override;
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
   void pagination(SelectStatement &) override;
