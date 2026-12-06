@@ -56,6 +56,47 @@ sql::compiler::Db2AggregateOptions db2AggregateOptions(Database& db, const Cance
     return options;
 }
 
+void appendHsqlDbTemporalMetadata(Database& db, MetadataSnapshot& snapshot, const QString& schema,
+                                 const QHash<QPair<QString, QString>, int>& relations, const Cancellation& cancel) {
+    constexpr int maximumRows = 20000;
+    QString sql =
+        "SELECT t.TABLE_SCHEMA,t.TABLE_NAME,t.TABLE_TYPE,p.START_COLUMN_NAME,p.END_COLUMN_NAME "
+        "FROM INFORMATION_SCHEMA.TABLES t LEFT JOIN INFORMATION_SCHEMA.PERIODS p "
+        "ON t.TABLE_CATALOG=p.TABLE_CATALOG AND t.TABLE_SCHEMA=p.TABLE_SCHEMA AND t.TABLE_NAME=p.TABLE_NAME "
+        "AND p.PERIOD_NAME='SYSTEM_TIME' WHERE t.TABLE_TYPE IN ('BASE TABLE','SYSTEM_VERSIONED')";
+    QVector<QVariant> parameters;
+    if (schema.isEmpty()) {
+        sql += " AND t.TABLE_SCHEMA NOT IN ('INFORMATION_SCHEMA','SYSTEM_LOBS')";
+    } else {
+        sql += " AND t.TABLE_SCHEMA=?";
+        parameters.push_back(schema);
+    }
+    const auto result = db.executeBound(sql, parameters, {maximumRows, 8 * 1024 * 1024, 1024}, cancel);
+    // Servers before HyperSQL 2.5 may not expose this catalog. A truncated
+    // cell cannot reliably identify a relation or a period column.
+    if (result.cancelled || result.cellTruncated || !result.error.isEmpty()) return;
+    QSet<int> visited;
+    for (const auto& row : result.rows) {
+        if (cancel->load()) return;
+        if (row.size() != 5) continue;
+        const auto found = relations.constFind({row[0].toString(), row[1].toString()});
+        if (found == relations.cend()) continue;
+        auto& object = snapshot.objects[*found];
+        if (object.kind != "table") continue;
+        if (visited.contains(*found)) {
+            object.hsqlDbPeriod.reset();
+            continue;
+        }
+        visited.insert(*found);
+        const auto type = row[2].toString();
+        MetadataHsqlDbPeriod period{row[3].toString(), row[4].toString(), type == "SYSTEM_VERSIONED"};
+        if (period.start.isEmpty() != period.end.isEmpty() || period.start.size() > 128 || period.end.size() > 128 ||
+            (!period.start.isEmpty() && period.start == period.end))
+            continue;
+        object.hsqlDbPeriod = std::move(period);
+    }
+}
+
 QString tableType(QString type) {
     return type.contains("VIEW", Qt::CaseInsensitive) ? "view" : "table";
 }
@@ -507,7 +548,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     if ((current.isEmpty() && !manualSearch && !isSpanner(p.driver)) || cancel->load())
         return out;
     if (!current.isEmpty()) out.searchPath = QStringList{current};
-    out.caseSensitive = p.driver == DatabaseKind::Db2;
+    out.caseSensitive = p.driver == DatabaseKind::Db2 || p.driver == DatabaseKind::HsqlDb;
     if (p.driver == DatabaseKind::OpenGauss) {
         try {
             const auto settings = db.execute("SELECT version(), current_setting('sql_compatibility')",
@@ -571,6 +612,13 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
         if (location != relations.cend())
             out.objects[*location].columns << MetadataColumn{columns.get(row, "COLUMN_NAME").toString(),
                 columnType(columns, row), {}, columns.get(row, "ORDINAL_POSITION").toInt()};
+    }
+    if (p.driver == DatabaseKind::HsqlDb && !cancel->load()) {
+        try {
+            appendHsqlDbTemporalMetadata(db, out, scope, relations, cancel);
+        } catch (const std::exception&) {
+            if (cancel->load()) throw;
+        }
     }
     // Driver support for routine metadata varies. Include positive results without
     // making missing-routine claims in an incomplete catalog.

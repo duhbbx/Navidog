@@ -21,6 +21,10 @@ struct MetadataOracleSynonym {
   QString schema, name;
   bool remote = false;
 };
+struct MetadataHsqlDbPeriod {
+  QString start, end;
+  bool versioned = false;
+};
 struct MetadataObject {
   QString key, kind, database, schema, name, type;
   QVector<MetadataColumn> columns;
@@ -40,6 +44,7 @@ struct MetadataObject {
   std::optional<sql::compiler::OracleSqlMacroKind> oracleSqlMacro;
   QString damengGeneratedColumn;
   sql::compiler::IdentityKind damengGeneratedKind = sql::compiler::IdentityKind::None;
+  std::optional<MetadataHsqlDbPeriod> hsqlDbPeriod;
 };
 QString metadataObjectFingerprint(const QString &kind, const QString &schema, const QString &identity);
 struct MetadataLookupIndex;

@@ -181,6 +181,11 @@ MetadataStore::MetadataStore(const QString &path)
           "column_name TEXT NOT NULL CHECK(length(column_name) BETWEEN 1 AND 128),"
           "kind TEXT NOT NULL CHECK(kind IN('identity','auto_increment')),PRIMARY KEY(scope,object_key),"
           "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS hsqldb_periods(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+          "start_column TEXT NOT NULL CHECK(length(start_column)<=128),"
+          "end_column TEXT NOT NULL CHECK(length(end_column)<=128),"
+          "versioned INTEGER NOT NULL CHECK(versioned IN(0,1)),PRIMARY KEY(scope,object_key),"
+          "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS oracle_synonym_targets(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
           "target_schema TEXT NOT NULL CHECK(length(target_schema)<=128),"
           "target_name TEXT NOT NULL CHECK(length(target_name) BETWEEN 1 AND 128),"
@@ -354,6 +359,19 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
       using Identity = sql::compiler::IdentityKind;
       object.damengGeneratedColumn = column;
       object.damengGeneratedKind = identity.text(2) == "identity" ? Identity::Identity : Identity::AutoIncrement;
+    }
+  }
+  if (out->driver == DatabaseKind::HsqlDb) {
+    Stmt periods(d->db, "SELECT object_key,start_column,end_column,versioned FROM hsqldb_periods WHERE scope=?");
+    periods.bind(1, key);
+    while (periods.row()) {
+      const auto index = positions.value(periods.text(0), -1);
+      if (index < 0 || out->objects[index].kind != "table") continue;
+      MetadataHsqlDbPeriod period{periods.text(1), periods.text(2), periods.number(3) == 1};
+      loadedBytes += 2LL * (period.start.size() + period.end.size());
+      if (loadedBytes > 16 * 1024 * 1024)
+        throw std::runtime_error("metadata cache snapshot byte limit exceeded");
+      out->objects[index].hsqlDbPeriod = std::move(period);
     }
   }
   Stmt members(
@@ -612,6 +630,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         oracleMacro(d->db, "INSERT INTO oracle_sql_macros VALUES(?,?,?)"),
         synonym(d->db, "INSERT INTO oracle_synonym_targets VALUES(?,?,?,?,?)"),
         identity(d->db, "INSERT INTO dameng_generated_columns VALUES(?,?,?,?)"),
+        hsqldbPeriod(d->db, "INSERT INTO hsqldb_periods VALUES(?,?,?,?,?)"),
         property(d->db,"INSERT INTO routine_properties VALUES(?,?,?,?)"),
         constraint(d->db,"INSERT INTO member_constraints VALUES(?,?,?,1)"),
         generation(d->db, "INSERT INTO member_generation VALUES(?,?,?,?)"),
@@ -663,6 +682,18 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         identity.bind(4, o.damengGeneratedKind == sql::compiler::IdentityKind::Identity
             ? QStringLiteral("identity") : QStringLiteral("auto_increment"));
         identity.done();
+      }
+      if (s.driver == DatabaseKind::HsqlDb && o.kind == "table" && o.hsqlDbPeriod) {
+        const auto &period = *o.hsqlDbPeriod;
+        bytes += 2LL * (period.start.size() + period.end.size());
+        if (bytes > 16 * 1024 * 1024)
+          throw std::runtime_error("metadata cache snapshot byte limit exceeded");
+        hsqldbPeriod.bind(1, s.key);
+        hsqldbPeriod.bind(2, o.key);
+        hsqldbPeriod.bind(3, period.start);
+        hsqldbPeriod.bind(4, period.end);
+        hsqldbPeriod.bind(5, period.versioned);
+        hsqldbPeriod.done();
       }
       if (s.driver == DatabaseKind::Oracle && o.oracleSqlMacro &&
           (o.kind == "function" || o.kind == "package_function")) {

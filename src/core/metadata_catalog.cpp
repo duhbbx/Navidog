@@ -545,6 +545,17 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
                       !object.type.isEmpty();
     if (snapshot_->driver == DatabaseKind::Dameng && !object.damengGeneratedColumn.isEmpty())
       table.damengGeneratedColumn = {object.damengGeneratedColumn.toStdString(), object.damengGeneratedKind};
+    if (snapshot_->driver == DatabaseKind::HsqlDb && table.kind == sql::compiler::ObjectKind::Table &&
+        object.hsqlDbPeriod) {
+      using namespace sql::compiler;
+      const auto &period = *object.hsqlDbPeriod;
+      auto temporal = std::make_shared<HsqlDbTemporalCatalog>();
+      temporal->versioned = period.versioned;
+      temporal->periodKnown = !period.versioned || !period.start.isEmpty();
+      if (!period.start.isEmpty())
+        temporal->period = BasicHsqlDbPeriod<std::string>{period.start.toStdString(), period.end.toStdString(), {}, {}, {}};
+      table.hsqlDbTemporal = std::move(temporal);
+    }
     table.complete = snapshot_->columnsComplete;
     table.arityKnown = snapshot_->columnsComplete;
     if (usesNativePostgres(snapshot_->driver) && object.kind == "table" && object.type == "foreign table")
@@ -558,6 +569,12 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
       definition.postgresGenerated = column.postgresGenerated;
       definition.hidden = column.hidden;
       if(auto type=lookup_->types.find(column.type.toStdString());type!=lookup_->types.end())definition.sqlType=type->second;
+      if (table.hsqlDbTemporal && table.hsqlDbTemporal->period) {
+        using sql::compiler::HsqlDbRowBoundary;
+        const auto &period = *table.hsqlDbTemporal->period;
+        if (definition.name == period.start) definition.hsqlDbBoundary = HsqlDbRowBoundary::Start;
+        else if (definition.name == period.end) definition.hsqlDbBoundary = HsqlDbRowBoundary::End;
+      }
       table.columns.push_back(std::move(definition));
       if ((isMySqlFamily(snapshot_->driver) || !snapshot_->caseSensitive) &&
           !ascii(column.name.toStdString()))

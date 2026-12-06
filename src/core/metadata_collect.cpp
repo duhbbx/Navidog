@@ -125,7 +125,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
   if (isTrinoFamily(p.driver))
     return collectTrinoMetadata(db, p, schema, cancel, searchOnly);
-  if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver != DatabaseKind::YashanDb && supportsPackages(p.driver)))
+  if (p.driver == DatabaseKind::HsqlDb || usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver != DatabaseKind::YashanDb && supportsPackages(p.driver)))
     return collectJdbcMetadata(db, p, schema, cancel, searchOnly);
   MetadataSnapshot out;
   out.profileId = p.id;

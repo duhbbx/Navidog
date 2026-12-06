@@ -1059,6 +1059,86 @@ private slots:
         catch (const std::exception&) { constraintEnforced=true; }
         QVERIFY(constraintEnforced);
     }
+    void hsqldbTemporalCatalogCachesTableAndPeriodFacts() {
+        using namespace navidog::sql::compiler;
+        const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_HSQLDB_JAR");
+        if (jar.isEmpty()) QSKIP("Select the official HyperSQL JAR for an owned memory database");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.id = "hsqldb-temporal-fixture";
+        profile.driver = DatabaseKind::HsqlDb;
+        profile.database = "PUBLIC";
+        profile.jdbcDriverJar = jar;
+        profile.jdbcDriverClass = "org.hsqldb.jdbc.JDBCDriver";
+        profile.jdbcConnectionUrl = "jdbc:hsqldb:mem:navidog_temporal_" + QUuid::createUuid().toString(QUuid::Id128);
+        profile.user = "SA";
+        profile.credentialSource = CredentialSource::Passwordless;
+        const auto cancel = cancellation();
+        auto database = connectDatabase(profile);
+        const std::string definitions =
+            "(id INT, opened TIMESTAMP GENERATED ALWAYS AS ROW START, "
+            "closed TIMESTAMP GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME(opened,closed))";
+        for (const auto& sql : {QString("CREATE TABLE ordinary (id INT)"),
+              QString::fromStdString("CREATE TABLE draft " + definitions),
+              QString::fromStdString("CREATE TABLE versioned " + definitions + " WITH SYSTEM VERSIONING")}) {
+            const auto result = database->execute(sql, {}, cancel);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        }
+        const auto snapshot = std::make_shared<MetadataSnapshot>(collectMetadata(*database, profile, "PUBLIC", cancel));
+        QVERIFY(snapshot->usable() && snapshot->tablesComplete && snapshot->columnsComplete);
+        MetadataCatalog catalog(snapshot);
+        const NameResolutionContext names{"PUBLIC", "PUBLIC", Dialect::HsqlDb};
+        const auto active = catalog.findTable(names, {"VERSIONED"});
+        QVERIFY(active && active->hsqlDbTemporal && active->hsqlDbTemporal->versioned == true);
+        QVERIFY(active->hsqlDbTemporal->period && active->hsqlDbTemporal->period->start == "OPENED");
+        QVERIFY(active->columns.at(1).hsqlDbBoundary == HsqlDbRowBoundary::Start);
+        QVERIFY(active->columns.at(2).hsqlDbBoundary == HsqlDbRowBoundary::End);
+        const auto draft = catalog.findTable(names, {"DRAFT"});
+        QVERIFY(draft && draft->hsqlDbTemporal && draft->hsqlDbTemporal->versioned == false);
+        QVERIFY(draft->hsqlDbTemporal->period && draft->hsqlDbTemporal->period->end == "CLOSED");
+        const auto ordinary = catalog.findTable(names, {"ORDINARY"});
+        QVERIFY(ordinary && ordinary->hsqlDbTemporal && ordinary->hsqlDbTemporal->versioned == false);
+        QVERIFY(!ordinary->hsqlDbTemporal->period);
+        const auto good = compile(Dialect::HsqlDb, "SELECT id FROM versioned FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP",
+                                  {}, &catalog, names);
+        QVERIFY2(good->ok() && good->model.at(0).catalogChecked, dumpModel(*good).c_str());
+        const auto bad = compile(Dialect::HsqlDb, "SELECT id FROM ordinary FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP",
+                                 {}, &catalog, names);
+        QVERIFY(std::any_of(bad->diagnostics.cbegin(), bad->diagnostics.cend(), [](const auto& error) {
+            return error.code == DiagnosticCode::InvalidQueryShape;
+        }));
+        const auto write = compile(Dialect::HsqlDb,
+            "INSERT INTO versioned (id,opened) VALUES (1,CURRENT_TIMESTAMP)", {}, &catalog, names);
+        QVERIFY2(!write->ok(), dumpModel(*write).c_str());
+
+        MetadataStore store(directory.filePath("metadata.sqlite"));
+        store.replace(*snapshot);
+        const auto cached = store.load(snapshot->key);
+        QVERIFY(cached && !cached->verified);
+        const auto stored = std::find_if(cached->objects.cbegin(), cached->objects.cend(),
+            [](const auto& object) { return object.name == "VERSIONED"; });
+        QVERIFY(stored != cached->objects.cend() && stored->hsqlDbPeriod && stored->hsqlDbPeriod->versioned);
+        QCOMPARE(stored->hsqlDbPeriod->end, "CLOSED");
+        const auto changed = database->execute("ALTER TABLE versioned DROP SYSTEM VERSIONING", {}, cancel);
+        QVERIFY2(changed.error.isEmpty(), qPrintable(changed.error));
+        const auto refreshed = std::make_shared<MetadataSnapshot>(collectMetadata(*database, profile, "PUBLIC", cancel));
+        const auto withoutVersioning = MetadataCatalog(refreshed).findTable(names, {"VERSIONED"});
+        QVERIFY(withoutVersioning && withoutVersioning->hsqlDbTemporal &&
+                withoutVersioning->hsqlDbTemporal->versioned == false &&
+                withoutVersioning->hsqlDbTemporal->period);
+        store.replace(*refreshed);
+        const auto replaced = store.load(snapshot->key);
+        QVERIFY(replaced);
+        const auto replacedObject = std::find_if(replaced->objects.cbegin(), replaced->objects.cend(),
+            [](const auto& object) { return object.name == "VERSIONED"; });
+        QVERIFY(replacedObject != replaced->objects.cend() && replacedObject->hsqlDbPeriod &&
+                !replacedObject->hsqlDbPeriod->versioned);
+        store.invalidate(profile.id, "PUBLIC");
+        const auto invalidated = store.load(snapshot->key);
+        QVERIFY(!invalidated || invalidated->invalidated);
+    }
+
     void h2ConnectionCatalogAndAlter() {
         const auto jar = qEnvironmentVariable("NAVIDOG_JDBC_TEST_H2_JAR");
         if (jar.isEmpty()) QSKIP("Set NAVIDOG_JDBC_TEST_H2_JAR");
