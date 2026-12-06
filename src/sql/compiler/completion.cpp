@@ -6015,6 +6015,7 @@ class Completer {
     const auto locks = rowLockGrammar(dialect, options.language);
     const bool postgresRowLocks = locks.keyStrengths;
     const bool oracleHierarchy = dialect == Dialect::Oracle;
+    const bool hierarchyGrammar = oracleHierarchy || dialect == Dialect::Exasol;
     const bool locksColumns = locks.targets == RowLockTargets::Columns;
     const bool oracleExtendedWait =
         featureStatus(dialect, options.language, SqlFeature::OracleExtendedRowLockWait) == FeatureStatus::Available;
@@ -6055,8 +6056,8 @@ class Completer {
         if (word(i) == first && word(i + 1) == second) return true;
       return false;
     };
-    const bool oracleConnect = oracleHierarchy && hierarchyClauseWritten("CONNECT", "BY");
-    const bool oracleStart = oracleHierarchy && hierarchyClauseWritten("START", "WITH");
+    const bool hasConnectBy = hierarchyGrammar && hierarchyClauseWritten("CONNECT", "BY");
+    const bool hasStartWith = hierarchyGrammar && hierarchyClauseWritten("START", "WITH");
     const bool lockTarget = lockTargets && clause == "FOR" &&
         findWord("OF") != terms.end() &&
         (last == "OF" || isSymbol(end, ",") || (locksColumns && isSymbol(end, ".")));
@@ -6165,13 +6166,13 @@ class Completer {
     } else if (extension == SqlExtension::ClickHouse && clause == "LIMIT" &&
                head + 1 == lastIndex && end.kind == TokenKind::Number) {
       choices = {"BY", "OFFSET"};
-    } else if (oracleHierarchy && (clause == "CONNECT" || clause == "START") && head == lastIndex) {
+    } else if (hierarchyGrammar && (clause == "CONNECT" || clause == "START") && head == lastIndex) {
       choices = {clause == "CONNECT" ? "BY" : "WITH"};
-    } else if (oracleConnect && clause == "ORDER" && head + 1 == lastIndex && last == "SIBLINGS") {
+    } else if (oracleHierarchy && hasConnectBy && clause == "ORDER" && head + 1 == lastIndex && last == "SIBLINGS") {
       choices = {"BY"};
     } else if ((clause == "GROUP" || clause == "ORDER") && head == lastIndex) {
       choices = {"BY"};
-      if (oracleConnect && clause == "ORDER" && !hierarchyClauseWritten("GROUP", "BY"))
+      if (oracleHierarchy && hasConnectBy && clause == "ORDER" && !hierarchyClauseWritten("GROUP", "BY"))
         choices.push_back("SIBLINGS BY");
     } else if (joinModifier) {
       choices = {"JOIN"};
@@ -6206,7 +6207,7 @@ class Completer {
     } else if (clause == "GROUP" && word(head + 1) == "BY") {
       choices = {"HAVING", "ORDER BY"};
     } else if (clause == "ORDER" && (word(head + 1) == "BY" ||
-               (oracleConnect && word(head + 1) == "SIBLINGS" && word(head + 2) == "BY"))) {
+               (oracleHierarchy && hasConnectBy && word(head + 1) == "SIBLINGS" && word(head + 2) == "BY"))) {
       if (last != "ASC" && last != "DESC" && last != "FIRST" && last != "LAST")
         choices = {"ASC", "DESC"};
       if ((dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle) &&
@@ -6216,7 +6217,7 @@ class Completer {
       }
     }
     bool finishedPredicate = false;
-    const bool hierarchyPredicate = oracleHierarchy && (clause == "CONNECT" || clause == "START");
+    const bool hierarchyPredicate = hierarchyGrammar && (clause == "CONNECT" || clause == "START");
     if (clause == "WHERE" || clause == "HAVING" || clause == "ON" || hierarchyPredicate) {
       static const std::set<std::string_view> signs{"=", "!=", "<>", "<", ">", "<=", ">=", "<=>"};
       bool pendingBetween = false;
@@ -6252,11 +6253,11 @@ class Completer {
       };
       if (std::none_of(terms.begin(), terms.end(), blocked)) choices.push_back("SAMPLE");
     }
-    if (oracleHierarchy && !joinModifier && (from || clause == "USING" ||
+    if (hierarchyGrammar && !joinModifier && (from || clause == "USING" ||
         ((clause == "WHERE" || clause == "ON" || hierarchyPredicate) && finishedPredicate))) {
-      if (!oracleStart) choices.push_back("START WITH");
-      if (!oracleConnect) choices.push_back("CONNECT BY");
-      if (oracleConnect) choices.push_back("ORDER SIBLINGS BY");
+      if (!hasStartWith) choices.push_back("START WITH");
+      if (!hasConnectBy) choices.push_back("CONNECT BY");
+      if (oracleHierarchy && hasConnectBy) choices.push_back("ORDER SIBLINGS BY");
     }
     if (rowFunctionEndsAt(before.size()))
       choices.insert(choices.begin(),"WITH ORDINALITY");
@@ -8775,7 +8776,8 @@ class Completer {
       return;
     }
     std::string clause;
-    for (const auto &t : before) {
+    for (std::size_t i = 0; i < before.size(); ++i) {
+      const auto &t = before[i];
       if (isSymbol(t, ";")) {
         clause.clear();
         continue;
@@ -8785,7 +8787,10 @@ class Completer {
       if (u == "SELECT" || u == "FROM" || u == "WHERE" || u == "ON" ||
           u == "JOIN" || (dialect == Dialect::SQLServer && u == "APPLY") || u == "TABLE" ||
           u == "SET" || u == "VALUES" || u == "RETURNING" ||
-          u == "CALL" || u == "EXEC" || u == "EXECUTE")
+          u == "CALL" || u == "EXEC" || u == "EXECUTE" ||
+          ((dialect == Dialect::Exasol || dialect == Dialect::Oracle) &&
+           ((u == "START" && wordAt(before, i + 1, "WITH")) ||
+            (u == "CONNECT" && wordAt(before, i + 1, "BY")))))
         clause = u;
     }
     if (dialect != Dialect::SQLite && dialect != Dialect::TiDB && dialect != Dialect::SQLServer &&
@@ -10429,7 +10434,7 @@ class Completer {
     if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None &&
         routineHeader && expect == Expect::Statement)
       add("FORALL", "FORALL ", "bulk PL/SQL statement", CompletionKind::Keyword, 130);
-    if (dialect == Dialect::Oracle && expect == Expect::Expression) {
+    if ((dialect == Dialect::Oracle || dialect == Dialect::Exasol) && expect == Expect::Expression) {
       const auto trailing = [&](std::size_t offset, std::string_view word) {
         return before.size() > offset && before[before.size() - offset - 1].kind == TokenKind::Word &&
                fold(before[before.size() - offset - 1].value) == word;

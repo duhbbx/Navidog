@@ -2721,6 +2721,14 @@ public:
           definition->name = "DUMMY";
           definition->columns.push_back({"DUMMY", ValueType::String});
         }
+        if (!definition && c.dialect == Dialect::Exasol && !out.name.empty() && out.name.back() == "DUAL" &&
+            (out.name.size() == 1 || (out.name.size() == 2 && out.name.front() == "SYS"))) {
+          definition.emplace();
+          definition->database = names.database;
+          definition->schema = "SYS";
+          definition->name = "DUAL";
+          definition->columns.push_back({"DUMMY", ValueType::Null});
+        }
         if (!definition && c.dialect == Dialect::Firebird && out.name.size() == 1 &&
             out.name.front() == "RDB$DATABASE") {
           definition.emplace();

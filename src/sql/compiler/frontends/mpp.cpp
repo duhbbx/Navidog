@@ -236,13 +236,69 @@ bool ExasolParser::nameToken() const {
 }
 
 ExprId ExasolParser::specializedValue() {
+  if (!at(".", 1) && !at("(", 1) &&
+      (at("LEVEL") || at("CONNECT_BY_ISLEAF") || at("CONNECT_BY_ISCYCLE"))) {
+    const auto token = take();
+    return node({ExprKind::HierarchyValue, token.range, asciiUpper(token.value), {}, {}});
+  }
   if (at("PREFERRING") || at("HIGH") || at("LOW") || at("INVERSE") || at("PLUS") || at("PRIOR"))
     fail("quote this reserved Exasol keyword to use it as an identifier");
   return 0;
 }
 
+bool ExasolParser::hierarchyAhead() const {
+  return (at("CONNECT") && at("BY", 1)) || (at("START") && at("WITH", 1));
+}
+
 bool ExasolParser::customAliasBoundary() const {
-  return at("PREFERRING") || (nameCompletionProbe_ && nameCompletionProbe_->offset == current().range.begin);
+  return at("PREFERRING") || hierarchyAhead() ||
+      (nameCompletionProbe_ && nameCompletionProbe_->offset == current().range.begin);
+}
+
+bool ExasolParser::allowsImplicitSelectSource() const {
+  const auto &version = context_.options.nativeProductVersion;
+  return !version || (version->major < 8 ? version->couldMeet(7, 1, 21) : version->couldMeet(8, 9));
+}
+
+void ExasolParser::hierarchyClause(SelectStatement &select) {
+  const bool supported = select.from || allowsImplicitSelectSource();
+  const auto completeClauses = [&](const OracleHierarchy *tree) {
+    if (!supported || !completionNameAhead()) return;
+    if (!tree || !tree->startWith) nameCompletionProbe_->keywords.emplace_back("START WITH");
+    if (!tree || !tree->connectBy) nameCompletionProbe_->keywords.emplace_back("CONNECT BY");
+  };
+  const auto completeSecondWord = [&] {
+    if (!supported || !nameCompletionProbe_ || cursor_ + 1 >= tokens_.size() ||
+        tokens_[cursor_ + 1].range.begin != nameCompletionProbe_->offset) return;
+    if (at("START")) nameCompletionProbe_->keywords.emplace_back("WITH");
+    if (at("CONNECT")) nameCompletionProbe_->keywords.emplace_back("BY");
+  };
+  if (!hierarchyAhead()) {
+    completeClauses(nullptr);
+    completeSecondWord();
+    return;
+  }
+  if (!supported)
+    fail("FROM-less CONNECT BY requires Exasol 7.1.21 or 8.9.0 or later", DiagnosticCode::UnsupportedVersion);
+  auto &tree = select.hierarchy.emplace();
+  while (hierarchyAhead()) {
+    const auto keyword = take();
+    const bool start = asciiUpper(keyword.value) == "START";
+    auto &predicate = start ? tree.startWith : tree.connectBy;
+    if (predicate) fail(start ? "duplicate Exasol START WITH" : "duplicate Exasol CONNECT BY");
+    expect(start ? "WITH" : "BY");
+    if (!start) {
+      if (completionNameAhead()) nameCompletionProbe_->expressionKeywords.emplace_back("NOCYCLE");
+      tree.noCycle = eat("NOCYCLE");
+    }
+    predicate = expression();
+    requireScalar(predicate);
+    auto &origin = start ? tree.startWithRange : tree.connectByRange;
+    origin = {keyword.range.begin, previous().range.end};
+  }
+  completeClauses(&tree);
+  completeSecondWord();
+  if (at("WHERE")) fail("Exasol WHERE must precede START WITH and CONNECT BY");
 }
 
 bool ExasolParser::preferenceGroup() {
@@ -326,9 +382,7 @@ void ExasolParser::rowPreferenceClause(Statement &query) {
   if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("PREFERRING");
   if (!eat("PREFERRING")) return;
   const auto begin = previous().range.begin;
-  const auto &version = context_.options.nativeProductVersion;
-  if (query.kind == StatementKind::Select && !query.from && version &&
-      !(version->major < 8 ? version->couldMeet(7, 1, 21) : version->couldMeet(8, 9)))
+  if (query.kind == StatementKind::Select && !query.from && !allowsImplicitSelectSource())
     fail("FROM-less PREFERRING requires Exasol 7.1.21 or 8.9.0 or later", DiagnosticCode::UnsupportedVersion);
   auto skyline = std::make_shared<ExasolSkyline>();
   skyline->root = preferenceTerm(*skyline, 0, 0);
@@ -351,6 +405,7 @@ void ExasolParser::rowPreferenceClause(Statement &query) {
 }
 
 void ExasolParser::selectAfterBody(SelectStatement &) {
+  if (hierarchyAhead()) fail("Exasol START WITH and CONNECT BY must precede PREFERRING, GROUP BY, HAVING and WINDOW");
   if (at("PREFERRING")) fail("Exasol PREFERRING must precede GROUP BY, HAVING and WINDOW clauses");
 }
 

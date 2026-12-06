@@ -633,9 +633,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     left = node(
         {ExprKind::Unary, {begin, previous().range.end}, "NOT", {}, {operand}});
   } else if (at("+") || at("-") ||
-             ((context_.dialect == Dialect::Oracle || context_.options.extension == SqlExtension::EdbAdvancedServer) &&
-              !at(".", 1) &&
-              (at("PRIOR") || at("CONNECT_BY_ROOT")))) {
+             ((context_.dialect == Dialect::Oracle || context_.dialect == Dialect::Exasol ||
+               context_.options.extension == SqlExtension::EdbAdvancedServer) &&
+              !at(".", 1) && (at("PRIOR") || at("CONNECT_BY_ROOT")))) {
     if (context_.dialect == Dialect::CouchbaseSql && at("+"))
       fail("Couchbase SQL++ does not support a unary plus");
     auto op = asciiUpper(take().value);

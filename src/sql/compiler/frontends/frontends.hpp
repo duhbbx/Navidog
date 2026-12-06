@@ -1080,6 +1080,9 @@ private:
   bool nameToken() const override;
   ExprId specializedValue() override;
   bool customAliasBoundary() const override;
+  bool hierarchyAhead() const;
+  void hierarchyClause(SelectStatement &) override;
+  bool allowsImplicitSelectSource() const;
   void rowPreferenceClause(Statement &) override;
   void selectAfterBody(SelectStatement &) override;
   std::size_t preferenceTerm(ExasolSkyline &, unsigned precedence, std::size_t depth);

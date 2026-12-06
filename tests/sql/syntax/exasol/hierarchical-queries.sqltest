@@ -1,0 +1,144 @@
+catalog org <<SQL
+CREATE TABLE employees (employee_id INTEGER, manager_id INTEGER, last_name VARCHAR(80), active BOOLEAN, salary DECIMAL(8,2));
+CREATE TABLE branches (id INTEGER, parent_id INTEGER, name VARCHAR(80));
+SQL
+case hierarchical-projection valid catalog=org <<SQL
+SELECT last_name, PRIOR last_name AS parent_name, CONNECT_BY_ROOT last_name AS root_name,
+       SYS_CONNECT_BY_PATH(last_name, '/') AS full_path, LEVEL, CONNECT_BY_ISLEAF
+FROM employees e
+CONNECT BY PRIOR e.employee_id = e.manager_id
+START WITH e.manager_id IS NULL;
+SQL
+case start-before-connect valid catalog=org <<SQL
+SELECT employee_id, LEVEL FROM employees
+WHERE active
+START WITH manager_id IS NULL
+CONNECT BY PRIOR employee_id = manager_id AND LEVEL <= 5
+ORDER BY employee_id;
+SQL
+case connect-without-start valid catalog=org <<SQL
+SELECT employee_id, LEVEL FROM employees CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case connect-no-cycle-pseudocolumn valid catalog=org <<SQL
+SELECT employee_id, CONNECT_BY_ISCYCLE FROM employees
+CONNECT BY NOCYCLE PRIOR employee_id = manager_id;
+SQL
+case missing-no-cycle semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT CONNECT_BY_ISCYCLE FROM employees CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case filtered-by-path valid catalog=org <<SQL
+SELECT employee_id FROM employees WHERE SYS_CONNECT_BY_PATH(last_name, '/') LIKE '/Clark/%'
+CONNECT BY PRIOR employee_id = manager_id START WITH last_name = 'Clark';
+SQL
+case ordered-by-path valid catalog=org <<SQL
+SELECT employee_id FROM employees CONNECT BY PRIOR employee_id = manager_id ORDER BY SYS_CONNECT_BY_PATH(last_name, '/');
+SQL
+case path-requires-two-arguments semantic-error RoutineArgumentCount catalog=org <<SQL
+SELECT SYS_CONNECT_BY_PATH(last_name) FROM employees CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case path-disallowed-in-start semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT employee_id FROM employees START WITH SYS_CONNECT_BY_PATH(last_name, '/') = '/Clark'
+CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case path-disallowed-in-connect semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT employee_id FROM employees CONNECT BY SYS_CONNECT_BY_PATH(last_name, '/') <> '/Clark';
+SQL
+case prior-permitted-in-where valid catalog=org <<SQL
+SELECT employee_id FROM employees WHERE PRIOR employee_id = 1
+CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case prior-requires-hierarchy semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT PRIOR employee_id FROM employees;
+SQL
+case root-requires-hierarchy semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT CONNECT_BY_ROOT last_name FROM employees;
+SQL
+case level-requires-hierarchy semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT LEVEL FROM employees;
+SQL
+case leaf-requires-hierarchy semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT CONNECT_BY_ISLEAF FROM employees;
+SQL
+case path-requires-hierarchy semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT SYS_CONNECT_BY_PATH(last_name, '/') FROM employees;
+SQL
+case root-disallowed-in-connect semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT employee_id FROM employees CONNECT BY CONNECT_BY_ROOT employee_id = manager_id;
+SQL
+case prior-is-not-a-root-condition semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT employee_id FROM employees START WITH PRIOR manager_id IS NULL
+CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case cycle-value-is-not-a-recursion-condition semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT employee_id FROM employees CONNECT BY NOCYCLE CONNECT_BY_ISCYCLE = 0;
+SQL
+case leaf-value-is-not-a-root-condition semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT employee_id FROM employees START WITH CONNECT_BY_ISLEAF = 1 CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case invalid-start-without-connect semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT employee_id FROM employees START WITH manager_id IS NULL;
+SQL
+case invalid-start-string semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT employee_id FROM employees CONNECT BY PRIOR employee_id = manager_id START WITH 'root';
+SQL
+case invalid-connect-column-number semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT employee_id FROM employees CONNECT BY salary;
+SQL
+case boolean-conditions valid catalog=org <<SQL
+SELECT LEVEL FROM employees START WITH TRUE CONNECT BY NOCYCLE FALSE;
+SQL
+case implicit-source-version-8-9 valid version=8.9.0 <<SQL
+SELECT LEVEL CONNECT BY LEVEL < 10 START WITH LEVEL >= 0;
+SQL
+case implicit-source-version-7-1-21 valid version=7.1.21 <<SQL
+SELECT LEVEL CONNECT BY LEVEL < 10;
+SQL
+case implicit-source-before-8-9 syntax-error UnsupportedVersion version=8.8.0 <<SQL
+SELECT LEVEL CONNECT BY LEVEL < 10;
+SQL
+case implicit-source-before-7-1-21 syntax-error UnsupportedVersion version=7.1.20 <<SQL
+SELECT LEVEL CONNECT BY LEVEL < 10;
+SQL
+case explicit-dual-before-8-9 valid version=8.8.0 catalog=org <<SQL
+SELECT DUMMY, LEVEL FROM SYS.DUAL CONNECT BY LEVEL < 10;
+SQL
+case explicit-dual-before-7-1-21 valid version=7.1.20 catalog=org <<SQL
+SELECT LEVEL FROM dual CONNECT BY LEVEL < 10;
+SQL
+case quoted-pseudocolumn-is-an-ordinary-column valid <<SQL
+SELECT t."LEVEL" FROM (SELECT 1 AS "LEVEL") t;
+SQL
+case hierarchy-scope-does-not-leak-into-subquery semantic-error InvalidQueryShape catalog=org <<SQL
+SELECT (SELECT LEVEL FROM SYS.DUAL) FROM employees CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case both-query-scopes-have-own-hierarchy valid catalog=org <<SQL
+SELECT (SELECT MAX(LEVEL) FROM branches CONNECT BY PRIOR id = parent_id)
+FROM employees CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case preserves-ordinary-projection-and-where semantic-error UnknownColumn catalog=org <<SQL
+SELECT LEVEL FROM employees WHERE deleted = FALSE CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case resolves-column-in-hierarchy-condition semantic-error UnknownColumn catalog=org <<SQL
+SELECT employee_id FROM employees START WITH boss IS NULL CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case resolves-parent-column semantic-error UnknownColumn catalog=org <<SQL
+SELECT employee_id FROM employees CONNECT BY PRIOR id = manager_id;
+SQL
+case hierarchy-and-skyline valid catalog=org <<SQL
+SELECT employee_id, LEVEL FROM employees CONNECT BY PRIOR employee_id = manager_id PREFERRING HIGH salary ORDER BY employee_id;
+SQL
+case duplicate-start syntax-error catalog=org <<SQL
+SELECT employee_id FROM employees START WITH manager_id IS NULL START WITH active CONNECT BY LEVEL <= 10;
+SQL
+case duplicate-connect syntax-error catalog=org <<SQL
+SELECT employee_id FROM employees CONNECT BY LEVEL <= 10 CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case where-must-precede-hierarchy syntax-error catalog=org <<SQL
+SELECT employee_id FROM employees CONNECT BY PRIOR employee_id = manager_id WHERE active;
+SQL
+case group-cannot-precede-hierarchy syntax-error catalog=org <<SQL
+SELECT MAX(salary) FROM employees GROUP BY manager_id CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case oracle-sibling-order-is-not-exasol syntax-error catalog=org <<SQL
+SELECT employee_id FROM employees CONNECT BY PRIOR employee_id = manager_id ORDER SIBLINGS BY employee_id;
+SQL

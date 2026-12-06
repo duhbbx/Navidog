@@ -613,8 +613,17 @@ class Semantics {
       for (const auto &branch : q.oracleMultiInsert->branches)
         condition(q, branch.condition);
     if (q.hierarchy) {
-      condition(q, q.hierarchy->startWith);
-      condition(q, q.hierarchy->connectBy);
+      if (c.dialect == Dialect::Exasol) {
+        for (const auto id : {q.hierarchy->startWith, q.hierarchy->connectBy}) {
+          if (!id) continue;
+          const auto &value = expr(q, id);
+          if (value.type != ValueType::Boolean && value.type != ValueType::Null && value.type != ValueType::Unknown)
+            report(value, "Exasol START WITH and CONNECT BY require boolean conditions");
+        }
+      } else {
+        condition(q, q.hierarchy->startWith);
+        condition(q, q.hierarchy->connectBy);
+      }
     }
     condition(q, q.prewhere);
     condition(q, q.qualify);
@@ -1335,6 +1344,7 @@ public:
     const auto *tree = q.hierarchy ? &*q.hierarchy : nullptr;
     const bool hierarchical = tree && tree->connectBy;
     const bool siblings = tree && tree->orderSiblingsRange.end;
+    const bool exasol = c.dialect == Dialect::Exasol;
     const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
     const bool legacyEdb = edb && featureStatus(c.dialect, c.options, SqlFeature::EdbGeneralizedHierarchy) ==
         FeatureStatus::RequiresNewerVersion;
@@ -1425,10 +1435,12 @@ public:
         std::vector<ExprId> roots;
         for (const auto &projection : q.projections) roots.push_back(projection.expression);
         if (!siblings) for (const auto &order : q.orderBy) roots.push_back(order.expression);
+        if (exasol) roots.push_back(q.where);
         pathAllowed = markOperands(std::move(roots));
       }
       if (path && !pathAllowed[id])
-        report(e, "SYS_CONNECT_BY_PATH requires the SELECT list or ordinary ORDER BY");
+        report(e, exasol ? "Exasol SYS_CONNECT_BY_PATH requires SELECT, WHERE or ORDER BY" :
+                          "SYS_CONNECT_BY_PATH requires the SELECT list or ordinary ORDER BY");
     }
   }
   void sqlServerCursorColumns(const ModelSelect &command) {
@@ -1518,7 +1530,9 @@ public:
       mysqlTemporalOperands(q);
       checkStop(c);
       conditions(q);
-      if (c.dialect == Dialect::Oracle || c.options.extension == SqlExtension::EdbAdvancedServer) validateHierarchy(q);
+      if (c.dialect == Dialect::Oracle || c.dialect == Dialect::Exasol ||
+          c.options.extension == SqlExtension::EdbAdvancedServer)
+        validateHierarchy(q);
       if (c.dialect == Dialect::H2) h2RowFunctions(q);
       if (c.dialect == Dialect::Snowflake) snowflakeFlatten(q);
       clickHouseSamples(q);

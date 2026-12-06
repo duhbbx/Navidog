@@ -12665,6 +12665,30 @@ select sales_id from orders;)";
     CHECK(!parse(sql)->ok());
   CHECK(!parse("SET SCHEMA '" + std::string(129, 'x') + "';")->ok());
 }
+void exasolHierarchyModel() {
+  constexpr auto dialect = Dialect::Exasol;
+  const std::string source =
+      "select level, connect_by_iscycle, sys_connect_by_path(dummy,'/') as tree_path "
+      "from sys.dual start with dummy is null connect by nocycle level < 3";
+  const auto compiled = compile(dialect, source);
+  success(*compiled);
+  const auto &query = compiled->model.at(0);
+  CHECK(query.hierarchy && query.hierarchy->startWith && query.hierarchy->connectBy && query.hierarchy->noCycle);
+  CHECK(compiled->source.slice(query.hierarchy->connectByRange) == "connect by nocycle level < 3");
+  CHECK(query.tables[0].definition && query.tables[0].definition->schema == "SYS");
+  const auto &level = query.expressions.at(query.projections[0].expression);
+  const auto &path = query.expressions.at(query.projections[2].expression);
+  CHECK(level.kind == ExprKind::HierarchyValue && level.type == ValueType::Decimal);
+  CHECK(path.type == ValueType::String);
+  CHECK(dumpAST(*compiled).find("\"noCycle\":true") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"noCycle\":true") != std::string::npos);
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatted.sql.find("CONNECT BY NOCYCLE") != std::string::npos);
+  success(*compile(dialect, formatted.sql));
+  CHECK(!generateSql(compiled->model, Dialect::Oracle).ok());
+}
+
 void exasolSkylineModel() {
   constexpr auto dialect = Dialect::Exasol;
   const std::string sql =
@@ -13527,6 +13551,7 @@ int main() {
       {"Derby triggers bind transition rows and preserve native definitions", derbyTriggerScopes},
       {"Informix preserves database and server qualifiers without local catalog contamination", informixQualifiedRelations},
       {"Exasol preference terms bind to row sources and retain native order", exasolSkylineModel},
+      {"Exasol hierarchy keeps native query ranges, cycle mode and bound output", exasolHierarchyModel},
       {"Trino and PrestoSQL preserve row field names, positions and type facets", trinoRowFields},
       {"HyperSQL period predicates preserve operand shape, types and origin", hsqlDbPeriodPredicates},
       {"Derby cursor read modes and isolation retain a typed source clause", derbyCursorClauses},

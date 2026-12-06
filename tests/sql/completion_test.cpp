@@ -1978,6 +1978,18 @@ int main() {
       expect(exasol("SELECT * FROM funds PREFERRING HIGH score PRIOR T|"), "TO", CompletionKind::Keyword);
       expect(exasol("SELECT * FROM funds PREFERRING HIGH score PARTITION BY seg|"), "SEGMENT", CompletionKind::Column);
       expect(exasol("DELETE FROM funds PREF|"), "PREFERRING", CompletionKind::Keyword);
+      expect(exasol("SELECT score FROM funds CON|"), "CONNECT BY", CompletionKind::Keyword);
+      expect(exasol("SELECT score FROM funds START |"), "WITH", CompletionKind::Keyword);
+      expect(exasol("SELECT score FROM funds CONNECT BY |"), "NOCYCLE", CompletionKind::Keyword);
+      expect(exasol("SELECT f.score FROM funds f CONNECT BY PRIOR f.sco|"), "SCORE", CompletionKind::Column);
+      expect(exasol("SELECT LEV| FROM funds CONNECT BY LEVEL <= 5"), "LEVEL", CompletionKind::Keyword);
+      expect(exasol("SELECT CONNECT_BY_ISC| FROM funds CONNECT BY NOCYCLE LEVEL <= 5"),
+             "CONNECT_BY_ISCYCLE", CompletionKind::Keyword);
+      check(!find(exasol("SELECT CONNECT_BY_ISC| FROM funds CONNECT BY LEVEL <= 5"),
+                  "CONNECT_BY_ISCYCLE", CompletionKind::Keyword), "Exasol offered a cycle value without NOCYCLE");
+      check(!find(exasol("SELECT score FROM funds CONNECT BY LEVEL <= 5 ORDER |"),
+                  "SIBLINGS BY", CompletionKind::Keyword), "Exasol offered Oracle sibling ordering");
+
     }
     {
       constexpr auto oracle = Dialect::Oracle;

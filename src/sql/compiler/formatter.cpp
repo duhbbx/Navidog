@@ -485,7 +485,8 @@ class Layout {
   }
   bool queryTailStart(std::size_t i) const {
     if (i < tokens.size() && tokens[i].clickHouseInterpolation) return true;
-    if (dialect == Dialect::Exasol && is(i, "PREFERRING")) return true;
+    if (dialect == Dialect::Exasol && (is(i, "PREFERRING") ||
+        (is(i, "START") && next(i, "WITH")) || (is(i, "CONNECT") && next(i, "BY")))) return true;
     if (dialect == Dialect::Teradata && is(i, "SAMPLE")) return true;
     if (is(i, "QUALIFY") && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::Qualify)) return true;
     if (!usesCoreSqlGrammar(options.language.extension)) return false;
@@ -605,7 +606,8 @@ class Layout {
             SqlFeature::OceanBaseTableGroupSharding) == FeatureStatus::Available);
     static const std::unordered_set<std::string> hierarchyKeywords = {
         "CONNECT", "NOCYCLE", "PRIOR", "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE", "SIBLINGS"};
-    const bool hierarchyKeyword = dialect == Dialect::Oracle && hierarchyKeywords.count(token.up);
+    const bool hierarchyKeyword = (dialect == Dialect::Oracle || dialect == Dialect::Exasol) &&
+                                  hierarchyKeywords.count(token.up);
     const bool h2Keyword = dialect == Dialect::H2 && token.up == "MINUS";
     static const std::unordered_set<std::string> db2Keywords = {
         "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS", "SQLID", "RESET", "DIRTY", "STABILITY",
