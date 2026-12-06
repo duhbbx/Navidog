@@ -2986,6 +2986,15 @@ int main() {
              "NOTFOUND", CompletionKind::Keyword);
       const auto absent = completeSpl(header + "RETURN missing_cursor%row|; END;");
       check(!find(absent, "ROWCOUNT", CompletionKind::Keyword), "EDB SPL offered an attribute of an undeclared cursor");
+      const std::string block = "DECLARE CURSOR work_rows IS SELECT 1 AS amount; ";
+      expect(completeSpl(block + "BEGIN FOR row_data IN work_r| LOOP NULL; END LOOP; END;"),
+             "work_rows", CompletionKind::Cursor);
+      expect(completeSpl(block + "subtotal INT; BEGIN FOR row_data IN work_rows LOOP "
+             "subtotal := row_data.am|; END LOOP; END;"), "amount", CompletionKind::Column);
+      expect(completeSpl(block + "row_data work_r|%ROWTYPE; BEGIN NULL; END;"),
+             "work_rows", CompletionKind::Cursor);
+      expect(completeSpl(block + "row_data work_rows%ROWTYPE; subtotal INT; "
+             "BEGIN subtotal := row_data.am|; END;"), "amount", CompletionKind::Column);
     }
     {
       constexpr auto ora = Dialect::Oracle;

@@ -37,6 +37,22 @@ const char *firebirdDatabaseEventName(FirebirdDatabaseEvent event) {
 }
 namespace {
 struct Failure {};
+bool edbSplBlockStart(const std::vector<Token> &tokens, std::size_t at) {
+  const auto word = [&](std::size_t offset, std::string_view value) {
+    return at + offset < tokens.size() && tokens[at + offset].kind == TokenKind::Word &&
+           asciiUpper(tokens[at + offset].value) == value;
+  };
+  if (word(0, "DECLARE")) {
+    if (at + 1 >= tokens.size() || tokens[at + 1].kind == TokenKind::End) return false;
+    if (word(1, "CURSOR") || word(1, "BEGIN")) return true;
+    return !word(2, "BINARY") && !word(2, "SCROLL") && !word(2, "NO") && !word(2, "CURSOR");
+  }
+  if (!word(0, "BEGIN") || at + 1 >= tokens.size() || tokens[at + 1].kind == TokenKind::End ||
+      tokens[at + 1].value == ";") return false;
+  return !word(1, "WORK") && !word(1, "TRANSACTION") && !word(1, "ISOLATION") && !word(1, "READ") &&
+         !word(1, "DEFERRABLE") && !word(1, "NOT");
+}
+
 bool oracleIterationNumeric(ValueType type) {
   return type == ValueType::Integer || type == ValueType::Decimal;
 }
@@ -539,7 +555,8 @@ class RoutineParser {
       auto result=lowerTypeSpec(lexed,syntax);
       const bool pg = lexed.dialect == Dialect::PostgreSQL;
       const bool oracle = lexed.dialect == Dialect::Oracle;
-      const bool anchored = pg || oracle || mariaOracle();
+      const bool supportsCursorAnchor = oracle || mariaOracle() || out.ast.edbSpl;
+      const bool anchored = pg || supportsCursorAnchor;
       const bool rowAllowed = oracle || use == TypeUse::Declaration;
       const bool localAllowed = oracle || use == TypeUse::Declaration;
       if (anchored && completionSite && completionSite->offset >= begin &&
@@ -547,7 +564,7 @@ class RoutineParser {
         completionSite->declarationType = true;
         completionSite->anchorCanBeRow = rowAllowed;
         completionSite->anchorLocalAllowed = localAllowed;
-        completionSite->anchorCursorAllowed = (oracle || mariaOracle()) && rowCursor;
+        completionSite->anchorCursorAllowed = supportsCursorAnchor && rowCursor;
       }
       while (token().kind != TokenKind::End && token().range.begin < result.origin.end) take();
       if (anchored && eat("%")) {
@@ -556,12 +573,12 @@ class RoutineParser {
           failAt(result.origin, "an anchored declaration requires a plain reference name", DiagnosticCode::ExpectedToken);
         const auto local = !localAllowed ? 0 : result.name.size() == 1 ? find(result.name.front()) :
             result.name.size() == 2 ? qualifiedLocal(result.name[0], result.name[1]) : 0;
-        const auto cursor = (!oracle && !mariaOracle()) || local ? 0 : result.name.size() == 1 ? oracleVisibleCursor(result.name.front()) :
+        const auto cursor = !supportsCursorAnchor || local ? 0 : result.name.size() == 1 ? oracleVisibleCursor(result.name.front()) :
             result.name.size() == 2 ? oracleVisibleCursor(result.name[1], result.name[0]) : 0;
         if (completionSite && completionSite->offset == token().range.begin) {
           completionSite->anchorSuffix = true;
           completionSite->anchorCanBeRow = rowAllowed && result.name.size() <= 2;
-          if (oracle && cursor) completionSite->anchorCanBeColumn = false;
+          if (supportsCursorAnchor && cursor) completionSite->anchorCanBeColumn = false;
           if (oracle && local)
             completionSite->anchorCanBeRow = out.ast.symbols[local].oracleRefCursorType &&
                 out.ast.oracleRefCursorTypes[out.ast.symbols[local].oracleRefCursorType].result.has_value();
@@ -573,7 +590,7 @@ class RoutineParser {
           result.anchor = TypeAnchor::Type;
           if (localAllowed) {
             typeSource = local;
-            if (oracle && sourceFields && !typeSource && result.name.size() >= 2) {
+            if ((oracle || out.ast.edbSpl) && sourceFields && !typeSource && result.name.size() >= 2) {
               const auto scoped = result.name.size() >= 3 ? qualifiedLocal(result.name[0], result.name[1]) : 0;
               const auto owner = scoped ? scoped : find(result.name[0]);
               if (owner && out.ast.symbols[owner].record) {
@@ -582,7 +599,7 @@ class RoutineParser {
               }
             }
           }
-          if (oracle && !typeSource &&
+          if (supportsCursorAnchor && !typeSource &&
               (cursor || oracleVisibleCursor(result.name.front()) ||
                (result.name.size() > 2 && oracleVisibleCursor(result.name[1], result.name[0]))))
             failAt(result.origin, "%TYPE needs a variable or record field; an explicit cursor has %ROWTYPE",
@@ -596,7 +613,7 @@ class RoutineParser {
           if (!rowAllowed || result.name.size() > 2)
             failAt(result.origin, "%ROWTYPE requires a table or view in a local declaration", DiagnosticCode::ExpectedToken);
           result.anchor = TypeAnchor::RowType;
-          if ((oracle || mariaOracle()) && rowCursor) {
+          if (supportsCursorAnchor && rowCursor) {
             *rowCursor = cursor;
             if (local) {
               if (!oracleRefcursor(out.ast.symbols[local]))
@@ -1852,6 +1869,7 @@ class RoutineParser {
   bool queryForAhead() {
     const bool oracle = lexed.dialect == Dialect::Oracle;
     const bool mariaPl = mariaOracle();
+    const bool spl = out.ast.edbSpl;
     if (!oracle && !mariaPl && lexed.dialect != Dialect::PostgreSQL) return false;
     auto look = at;
     while (look < tokens.size() && (tokens[look].kind == TokenKind::Identifier ||
@@ -1860,17 +1878,24 @@ class RoutineParser {
       ++look;
       if (look == tokens.size()) return false;
       const auto word = structuralSpelling(tokens[look]);
-      if (word == ",") return !oracle && !mariaPl;
-      if (word == "." && !oracle && !mariaPl) {
+      if (word == ",") return !oracle && !mariaPl && !spl;
+      if (word == "." && !oracle && !mariaPl && !spl) {
         ++look;
         continue;
       }
       if (word != "IN") return false;
       ++look;
       const auto queryStart = look;
-      if (lexed.dialect == Dialect::PostgreSQL && look < tokens.size() &&
+      if (lexed.dialect == Dialect::PostgreSQL && !spl && look < tokens.size() &&
           completionSite && completionSite->offset == tokens[look].range.begin)
         completionSite->postgresCursorForStart = true;
+      if (spl && look < tokens.size() && structuralSpelling(tokens[look]) != "(") {
+        if (completionSite && completionSite->offset == tokens[look].range.begin)
+          completionSite->oracleCursorForStart = true;
+        const auto kind = tokens[look].kind;
+        return !is("REVERSE", look - at) && (kind == TokenKind::Word || kind == TokenKind::Identifier) &&
+            oracleLegacyForTail(look);
+      }
       if (mariaPl && look < tokens.size() && structuralSpelling(tokens[look]) != "(") {
         if (completionSite && completionSite->offset == tokens[look].range.begin)
           completionSite->cursorName = true;
@@ -1905,7 +1930,7 @@ class RoutineParser {
       if (completionSite && completionSite->offset == tokens[look].range.begin)
         completionSite->queryForStart = true;
       const auto first = structuralSpelling(tokens[look]);
-      if (oracle || mariaPl)
+      if (oracle || mariaPl || spl)
         return (first == "SELECT" || first == "WITH") && oracleLegacyForTail(queryStart);
       const bool query = first == "SELECT" || first == "WITH" || first == "TABLE" ||
                          first == "VALUES" || first == "INSERT" || first == "UPDATE" ||
@@ -1931,8 +1956,9 @@ class RoutineParser {
     const bool mariaPl = mariaOracle();
     n.kind = ProceduralKind::QueryFor;
     auto &loop = n.queryFor.emplace();
-    const bool postgresBound = !oracle && !mariaPl && is("IN", 1) && postgresCursorForAhead(at + 2);
-    const bool implicitRecord = oracle || mariaPl || postgresBound;
+    const bool spl = out.ast.edbSpl;
+    const bool postgresBound = !oracle && !mariaPl && !spl && is("IN", 1) && postgresCursorForAhead(at + 2);
+    const bool implicitRecord = oracle || mariaPl || spl || postgresBound;
     ProceduralSymbol record;
     if (implicitRecord) {
       record.kind = SymbolKind::LoopRecord;
@@ -1948,7 +1974,7 @@ class RoutineParser {
     ProceduralAstNode query;
     query.kind = ProceduralKind::QueryForSource;
     query.scope = scope;
-    if (oracle || mariaPl) {
+    if (oracle || mariaPl || spl) {
       if (eat("(")) {
         query.origin = query.expression = expressionUntil({")"});
         need(")");
@@ -1985,7 +2011,7 @@ class RoutineParser {
     loop.source = node(std::move(query));
     beginLoop(n);
     n.children = list({"END"}, RoutineEnd::Loop);
-    if ((oracle || mariaPl) && n.children.empty()) fail("cursor FOR requires an executable statement");
+    if ((oracle || mariaPl || spl) && n.children.empty()) fail("cursor FOR requires an executable statement");
     endLoop(n, "LOOP");
     leave();
   }
@@ -5620,6 +5646,16 @@ public:
         postgresDo();
         return out;
       }
+      if (edbProfile() && edbSplBlockStart(tokens, at)) {
+        out.ast.anonymousBlock = true;
+        out.ast.edbSpl = true;
+        const auto begin = token().range.begin;
+        out.ast.body = block();
+        need(";");
+        out.ast.origin = {begin, tokens[at - 1].range.end};
+        out.model.syntax = out.ast;
+        return out;
+      }
       if ((lexed.dialect == Dialect::Oracle && (is("BEGIN") || is("DECLARE") || hasLabel())) ||
           (mariaOracle() && (is("DECLARE") || (is("BEGIN") && !is("WORK", 1) && !is(";", 1))))) {
         out.ast.anonymousBlock = true;
@@ -8715,6 +8751,7 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
            asciiUpper(tokens[i].value) == word;
   };
   if (dialect == Dialect::PostgreSQL && keyword(index, "DO")) return true;
+  if (profile.extension == SqlExtension::EdbAdvancedServer && edbSplBlockStart(tokens, index)) return true;
   if (dialect == Dialect::Firebird && keyword(index, "EXECUTE")) return keyword(index + 1, "BLOCK");
   if (profile.extension == SqlExtension::MariaDbOracle) {
     if (keyword(index, "DECLARE")) return true;

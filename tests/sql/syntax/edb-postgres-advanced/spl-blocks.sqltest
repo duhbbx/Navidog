@@ -1,0 +1,162 @@
+case spl-anonymous-declarations routine-valid <<SQL
+DECLARE
+  amount NUMBER := 2;
+BEGIN
+  amount := amount + 1;
+END;
+SQL
+case spl-anonymous-bare-block routine-valid <<SQL
+BEGIN
+  IF SQL%NOTFOUND THEN
+    NULL;
+  ELSE
+    NULL;
+  END IF;
+END;
+SQL
+case spl-anonymous-missing-variable routine-error UnknownColumn <<SQL
+BEGIN
+  missing := 2;
+END;
+SQL
+case spl-anonymous-with-outer-sql script-valid <<SQL
+DECLARE n INTEGER := 0;
+BEGIN
+  FOR i IN 1 .. 3 LOOP
+    n := n + i;
+  END LOOP;
+END;
+SELECT 1;
+SQL
+case spl-anonymous-keeps-transaction-work script-valid <<SQL
+BEGIN WORK;
+SELECT 1;
+COMMIT;
+SQL
+case spl-anonymous-keeps-transaction-modes script-valid <<SQL
+BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY;
+SELECT 1;
+ROLLBACK;
+SQL
+case spl-anonymous-keeps-postgres-sql-cursor script-valid <<SQL
+BEGIN;
+DECLARE app_cursor NO SCROLL CURSOR FOR SELECT 1;
+FETCH NEXT FROM app_cursor;
+CLOSE app_cursor;
+COMMIT;
+SQL
+case spl-for-declared-cursor routine-valid <<SQL
+CREATE FUNCTION report_total RETURN INTEGER IS
+  CURSOR report_rows IS SELECT 1 AS amount, 2 AS adjustment;
+  total INTEGER := 0;
+BEGIN
+  FOR line IN report_rows LOOP
+    total := total + line.amount + line.adjustment;
+  END LOOP;
+  RETURN total;
+END;
+SQL
+case spl-for-query-return-shape routine-valid <<SQL
+CREATE FUNCTION report_total RETURN INTEGER AS
+  total INTEGER := 0;
+BEGIN
+  FOR line IN (SELECT 2 AS amount FROM DUAL) LOOP
+    total := total + line.amount;
+  END LOOP;
+  RETURN total;
+END;
+SQL
+case spl-for-cursor-unknown-field routine-error UnknownColumn <<SQL
+CREATE PROCEDURE report_totals IS
+  CURSOR report_rows IS SELECT 1 AS amount;
+  total INTEGER := 0;
+BEGIN
+  FOR line IN report_rows LOOP
+    total := total + line.missing;
+  END LOOP;
+END;
+SQL
+case spl-for-cursor-scope-ends-with-loop routine-error UnknownColumn <<SQL
+CREATE FUNCTION report_total RETURN INTEGER IS
+  CURSOR report_rows IS SELECT 1 AS amount;
+BEGIN
+  FOR line IN report_rows LOOP
+    NULL;
+  END LOOP;
+  RETURN line.amount;
+END;
+SQL
+case spl-for-unknown-cursor routine-error InvalidQueryShape <<SQL
+BEGIN
+  FOR line IN no_cursor LOOP
+    NULL;
+  END LOOP;
+END;
+SQL
+case spl-for-cursor-parameters routine-valid <<SQL
+DECLARE
+  CURSOR report_rows(chosen INTEGER) IS SELECT chosen AS amount;
+  total INTEGER := 0;
+BEGIN
+  FOR line IN report_rows(5) LOOP
+    total := total + line.amount;
+  END LOOP;
+END;
+SQL
+case spl-for-cursor-parameter-required routine-error InvalidQueryShape <<SQL
+DECLARE
+  CURSOR report_rows(chosen INTEGER) IS SELECT chosen AS amount;
+BEGIN
+  FOR line IN report_rows LOOP
+    NULL;
+  END LOOP;
+END;
+SQL
+case spl-for-empty-cursor-loop routine-error ExpectedToken <<SQL
+DECLARE
+  CURSOR report_rows IS SELECT 1 AS amount;
+BEGIN
+  FOR line IN report_rows LOOP
+  END LOOP;
+END;
+SQL
+case spl-cursor-rowtype-fetch routine-valid <<SQL
+CREATE FUNCTION report_total RETURN INTEGER IS
+  CURSOR report_rows IS SELECT 1 AS amount;
+  line report_rows%ROWTYPE;
+BEGIN
+  OPEN report_rows;
+  FETCH report_rows INTO line;
+  CLOSE report_rows;
+  RETURN line.amount;
+END;
+SQL
+case spl-cursor-rowtype-unknown-field routine-error UnknownColumn <<SQL
+DECLARE
+  CURSOR report_rows IS SELECT 1 AS amount;
+  line report_rows%ROWTYPE;
+  total INTEGER;
+BEGIN
+  total := line.missing;
+END;
+SQL
+case spl-explicit-cursor-has-rowtype-not-type routine-error InvalidQueryShape <<SQL
+DECLARE
+  CURSOR report_rows IS SELECT 1 AS amount;
+  sample report_rows%TYPE;
+BEGIN
+  NULL;
+END;
+SQL
+case spl-local-anchored-cursor-field routine-valid <<SQL
+DECLARE
+  CURSOR report_rows IS SELECT 1 AS amount;
+  line report_rows%ROWTYPE;
+  total line.amount%TYPE;
+BEGIN
+  OPEN report_rows;
+  FETCH report_rows INTO line;
+  CLOSE report_rows;
+  total := line.amount;
+END;
+SQL
