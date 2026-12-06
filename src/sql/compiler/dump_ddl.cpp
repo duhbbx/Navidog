@@ -2935,6 +2935,33 @@ public:
       }
       out << '}';
     }
+    if (d.snowflakeDynamicTable) {
+      const auto &table = *d.snowflakeDynamicTable;
+      constexpr const char *actions[] = {"define", "drop", "suspend", "resume", "refresh", "rename", "set"};
+      constexpr const char *refresh[] = {"auto", "full", "incremental", "adaptive"};
+      key("snowflakeDynamicTable"); out << "{\"action\":";
+      value(std::string(actions[static_cast<std::size_t>(table.action)]));
+      if (table.transient) { key("transient"); value(true); }
+      if (table.copySession) { key("copySession"); value(true); }
+      if (table.lag) {
+        if (table.lag->seconds) { key("lagSeconds"); out << *table.lag->seconds; }
+        else { key("downstream"); value(true); }
+        key("lagRange"); range(table.lag->origin);
+      }
+      if (table.warehouse) { key("warehouse"); value(*table.warehouse); }
+      if (table.initializationWarehouse) { key("initializationWarehouse"); value(*table.initializationWarehouse); }
+      if (table.refresh) { key("refresh"); value(std::string(refresh[static_cast<std::size_t>(*table.refresh)])); }
+      if (table.initialize) {
+        key("initialize"); value(std::string(*table.initialize == SnowflakeDynamicInitialize::OnCreate
+                                              ? "on-create" : "on-schedule"));
+      }
+      if (table.schedulerEnabled) { key("schedulerEnabled"); value(*table.schedulerEnabled); }
+      if (table.retentionDays) { key("retentionDays"); out << *table.retentionDays; }
+      if (table.extensionDays) { key("extensionDays"); out << *table.extensionDays; }
+      if (!table.columnComments.empty()) { key("columnComments"); list(table.columnComments); }
+      key("range"); range(table.origin);
+      out << '}';
+    }
     if (d.fabricWarehouseTable) {
       const auto &table = *d.fabricWarehouseTable;
       constexpr const char *storage[] = {"warehouse", "local-temporary", "distributed-temporary"};

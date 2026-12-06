@@ -3078,6 +3078,10 @@ public:
         m.transactionEffect = ddl.sqlAnywhereTemporaryTable &&
             ddl.sqlAnywhereTemporaryTable->scope == SqlAnywhereTemporaryScope::DeclaredLocal
             ? TransactionEffect::NonTransactionalWithoutCommit : TransactionEffect::ImplicitCommit;
+      else if (c.dialect == Dialect::Snowflake)
+        m.transactionEffect = ddl.snowflakeDynamicTable &&
+                ddl.snowflakeDynamicTable->action == SnowflakeDynamicAction::Refresh
+            ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::ImplicitCommit;
       else if (c.dialect == Dialect::Oracle || c.dialect == Dialect::H2)
         m.transactionEffect = TransactionEffect::ImplicitCommit;
       else if (isMySqlDialect(c.dialect))
@@ -3203,6 +3207,9 @@ public:
     }
     if (s.target && m.targetTable) {
       m.target = m.tables[*m.targetTable];
+      if (m.target->definition && m.target->definition->snowflakeDynamicTable)
+        c.report(DiagnosticCode::InvalidQueryShape, m.target->sourceNameOrigin,
+                 "Snowflake dynamic tables are read-only");
       if (m.target->sqlServerTableVariable) {
         const auto *binding = sqlServerLocalTableBinding(names, m.target->name.front());
         if (binding && binding->readOnly)
@@ -4088,6 +4095,55 @@ public:
       combined.complete=source.complete;
       combined.arityKnown=source.arityKnown;
       table.definition=std::make_shared<const TableDefinition>(std::move(combined));
+    }
+    if (m.source && m.ddl && m.ddl->snowflakeDynamicTable) {
+      const auto &dynamic = *m.ddl->snowflakeDynamicTable;
+      const auto &source = c.model.queries.at(m.source - 1);
+      const auto shape = output(source);
+      const auto &declared = m.ddl->columns;
+      std::unordered_set<std::string_view> seen;
+      if (declared.empty()) {
+        for (const auto &column : shape.columns) {
+          checkStop(c);
+          if (column.name.empty()) {
+            if (shape.arityKnown)
+              c.report(DiagnosticCode::InvalidQueryShape, source.origin,
+                       "Snowflake dynamic table expressions need output names or an explicit column list");
+          } else if (!seen.insert(column.name).second) {
+            c.report(DiagnosticCode::DuplicateAlias, source.origin,
+                     "duplicate Snowflake dynamic table output column: " + column.name);
+          }
+        }
+      } else {
+        if (shape.arityKnown && declared.size() != shape.columns.size())
+          c.report(DiagnosticCode::InvalidQueryShape, dynamic.origin,
+                   "Snowflake dynamic table column list must match the query width");
+        for (std::size_t i = 0; i < declared.size(); ++i) {
+          checkStop(c);
+          if (!seen.insert(declared[i]).second)
+            c.report(DiagnosticCode::DuplicateAlias, s.ddl->columns[i].range,
+                     "duplicate Snowflake dynamic table output column: " + declared[i]);
+        }
+      }
+      if (dynamic.lag && dynamic.lag->seconds) {
+        for (const auto &relation : source.tables) {
+          checkStop(c);
+          if (!relation.definition || !relation.definition->snowflakeDynamicTable) continue;
+          const auto &upstream = *relation.definition->snowflakeDynamicTable;
+          if (upstream.lag && upstream.lag->seconds && *dynamic.lag->seconds < *upstream.lag->seconds)
+            c.report(DiagnosticCode::InvalidQueryShape, dynamic.lag->origin,
+                     "Snowflake dynamic table target lag cannot be shorter than its upstream dynamic table target lag");
+        }
+      }
+    }
+    if (m.kind == StatementKind::Truncate && c.dialect == Dialect::Snowflake && m.ddl && catalog) {
+      for (std::size_t i = 0; i < m.ddl->names.size(); ++i) {
+        checkStop(c);
+        const auto relation = catalog->findTable(names, m.ddl->names[i]);
+        if (relation && relation->snowflakeDynamicTable)
+          c.report(DiagnosticCode::InvalidQueryShape, s.ddl->names[i].back().range,
+                   "Snowflake dynamic tables cannot be truncated");
+      }
     }
     if (m.source && m.ddl && m.ddl->drillTable) {
       const auto shape = output(c.model.queries[m.source - 1]);

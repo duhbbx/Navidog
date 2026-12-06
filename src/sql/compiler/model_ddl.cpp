@@ -1054,6 +1054,24 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     }
     layout.origin = source.origin;
   }
+  if (in.snowflakeDynamicTable) {
+    const auto &source = *in.snowflakeDynamicTable;
+    auto table = std::make_shared<BasicSnowflakeDynamicTable<std::string>>();
+    table->action = source.action;
+    table->transient = source.transient;
+    table->copySession = source.copySession;
+    table->lag = source.lag;
+    if (source.warehouse) table->warehouse = name(*source.warehouse);
+    if (source.initializationWarehouse) table->initializationWarehouse = name(*source.initializationWarehouse);
+    table->refresh = source.refresh;
+    table->initialize = source.initialize;
+    table->schedulerEnabled = source.schedulerEnabled;
+    table->retentionDays = source.retentionDays;
+    table->extensionDays = source.extensionDays;
+    table->columnComments = source.columnComments;
+    table->origin = source.origin;
+    out.snowflakeDynamicTable = std::move(table);
+  }
   if (in.fabricWarehouseTable) {
     const auto &source = *in.fabricWarehouseTable;
     auto table = std::make_shared<BasicFabricWarehouseTable<std::string>>();

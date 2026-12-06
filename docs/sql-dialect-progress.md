@@ -16,7 +16,7 @@
 | 4 | Firebird、Trino 与 PrestoSQL 的方言前端 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 | 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。GoogleSQL 字面量、显式数组、结构体元素类型及有符号 INT64 边界已对照两个模拟器。 | GoogleSQL 已覆盖显式和同一 FROM 作用域内的隐式 `UNNEST WITH OFFSET` 以及 `IN UNNEST`。值表投影已覆盖 `AS STRUCT` 与 `AS VALUE`，继续补多层结构体字段路径及集合修饰。Spanner 已覆盖表级主键、交错表和行删除策略，继续补列选项、索引和依赖的目录校验。Spark、Hive、Databricks 已覆盖 `LATERAL VIEW` 的 `EXPLODE`、`POSEXPLODE` 与 `INLINE`。已接入 `STACK`、`JSON_TUPLE` 和 Hive 的 `PARSE_URL_TUPLE`，Spark 与 Databricks 已覆盖 FROM 表值函数、显式 LATERAL 与版本边界。继续补命名窗口、分区写入和数据源 DDL。 |
-| 7 | Spanner PostgreSQL、Redshift、Snowflake | 三个本地前端已接入。Spanner PostgreSQL 支持交错表、交错索引、TTL、主键和 UPSERT 检查。Redshift 支持表分布和排序键以及窗口过滤。Snowflake 支持标识符大小写、半结构化路径和窗口过滤。 | Spanner PostgreSQL 补提交时间戳、从服务器目录读取 TTL、生成列依赖及系统函数。Redshift 补列级编码和布局、SUPER 路径及大小写会话设置。Snowflake 补 `FLATTEN`、`VARIANT` 内置函数目录、Time Travel、Stage 和脚本语言。 |
+| 7 | Spanner PostgreSQL、Redshift、Snowflake | 三个本地前端已接入。Spanner PostgreSQL 支持交错表、交错索引、TTL、主键和 UPSERT 检查。Redshift 支持表分布和排序键以及窗口过滤。Snowflake 支持标识符大小写、半结构化路径、窗口过滤、动态表和显式事务。 | Spanner PostgreSQL 补提交时间戳、从服务器目录读取 TTL、生成列依赖及系统函数。Redshift 补列级编码和布局、SUPER 路径及大小写会话设置。Snowflake 补 `FLATTEN`、`VARIANT` 函数、Time Travel、Stage、脚本语言及动态表的增量定义和云端对照。 |
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
 | 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
@@ -203,7 +203,7 @@
 | Spanner GoogleSQL | 149 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、值表投影、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定及 `QUALIFY` 方言边界 |
 | Spanner PostgreSQL | 68 | PostgreSQL 参数与名称解析、UPSERT、交错表与交错索引、索引过滤谓词、TTL 时长求值及脚本内策略生命周期 |
 | Redshift | 16 | `QUALIFY` 别名、`TOP` 与分页、默认引号大小写行为、`DISTSTYLE`／`DISTKEY`／`SORTKEY`、`BACKUP` 和 `ENCODE AUTO` |
-| Snowflake | 19 | 大小写及引号、美元引号字符串、半结构化路径与类型、数值和时间戳类型检查、`TOP`／`FETCH`、窗口与名称绑定 |
+| Snowflake | 65 | 大小写、半结构化路径、窗口、动态表列绑定和生命周期、刷新延迟、显式事务和 DDL 隐式提交 |
 | Impala | 13 | 反引号和名称大小写、字符串列别名、复合列类型、`LIMIT … OFFSET`、分区列、文件格式、存储路径、排序键和 CTAS 分区列顺序 |
 | Dremio | 16 | 按路径绑定表、`QUALIFY` 窗口过滤、Iceberg 分区变换和参数类型、`LOCALSORT BY`、CTAS 布局字段 |
 | Databend | 19 | 引号和大小写、美元引号字符串、`UINT64`／`VARIANT`、分页和 `QUALIFY`、`LINEAR`／`HILBERT` 聚簇键与 CTAS 字段绑定 |

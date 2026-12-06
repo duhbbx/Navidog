@@ -3152,7 +3152,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       return Diagnostic{DiagnosticCode::InvalidQueryShape, storage.tablespaceOrigin,
                         "NDB tablespace does not exist: " + *storage.tablespace};
   }
-  if (d->dialect == Dialect::H2 && d->transactionStart && q.transactionEffect == TransactionEffect::ImplicitCommit)
+  if ((d->dialect == Dialect::H2 || d->dialect == Dialect::Snowflake) && d->transactionStart &&
+      q.transactionEffect == TransactionEffect::ImplicitCommit)
     d->finish();
   if (q.h2SetMode) {
     d->h2Mode = q.h2SetMode->extension;
@@ -3816,7 +3817,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         snapshot.reset();
     }
     const bool tracked = d->dialect == Dialect::PostgreSQL || d->dialect == Dialect::SQLite ||
-        d->dialect == Dialect::Netezza || d->dialect == Dialect::H2;
+        d->dialect == Dialect::Netezza || d->dialect == Dialect::H2 || d->dialect == Dialect::Snowflake;
     if (!tracked) {
       if (control.release == TransactionEndOption::Yes)
         invalidate();
@@ -3842,7 +3843,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (d->transactionStart) {
         d->rewind(*d->transactionStart, program.sourceExtension == SqlExtension::YugabyteDb);
         d->finish();
-      } else if (d->dialect != Dialect::H2) {
+      } else if (d->dialect != Dialect::H2 && d->dialect != Dialect::Snowflake) {
         invalidate();
       }
       if (control.chain == TransactionEndOption::Yes) d->begin();
@@ -4818,6 +4819,84 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     d->commitIndexEdits(std::move(edits));
     return {};
   };
+  if (ddl.snowflakeDynamicTable && q.kind != StatementKind::Create) {
+    const auto &dynamic = *ddl.snowflakeDynamicTable;
+    const auto checkTarget = [&](const std::vector<std::string> &name) -> std::optional<Diagnostic> {
+      const auto relation = findTable(ddlNames, name);
+      if (relation && !relation->snowflakeDynamicTable) {
+        const auto local = d->relations.find(targetKey(name));
+        if ((relation->kindKnown && relation->kind != ObjectKind::Table) ||
+            (local != d->relations.end() && local->second.state == State::Present))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, dynamic.origin,
+                            "Snowflake DYNAMIC TABLE action targets a different relation kind: " + name.back()};
+      }
+      if (!relation && !ddl.ifExists && tableLookupComplete(ddlNames, name))
+        return Diagnostic{DiagnosticCode::UnknownTable, dynamic.origin,
+                          "Snowflake dynamic table does not exist: " + name.back()};
+      return {};
+    };
+    if (dynamic.action == SnowflakeDynamicAction::Refresh) {
+      if (d->transactionStart)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, dynamic.origin,
+                          "Snowflake dynamic table refresh cannot run inside a transaction block"};
+      std::set<Key> visited;
+      for (const auto &name : ddl.names) {
+        if (auto error = checkTarget(name)) {
+          if (ddl.ifExists) continue;
+          return error;
+        }
+        if (ddl.ifExists && tableLookupComplete(ddlNames, name) && !findTable(ddlNames, name)) continue;
+        if (!visited.insert(targetKey(name)).second)
+          return Diagnostic{DiagnosticCode::DuplicateAlias, dynamic.origin,
+                            "Snowflake dynamic table refresh repeats a target: " + name.back()};
+      }
+      return {};
+    }
+    if (auto error = checkTarget(ddl.name)) return error;
+    if (q.kind == StatementKind::Alter) {
+      auto relation = findTable(ddlNames, ddl.name);
+      if (!relation) return {};
+      if (dynamic.action == SnowflakeDynamicAction::Rename) {
+        const auto &destination = ddl.renames.front().second;
+        auto destinationNames = ddlNames;
+        destinationNames.database = key.database;
+        destinationNames.schema = key.schema;
+        auto newKey = d->key(destinationNames, destination);
+        if (!(key < newKey) && !(newKey < key)) return {};
+        if (findTable(destinationNames, destination))
+          return Diagnostic{DiagnosticCode::DuplicateAlias, dynamic.origin,
+                            "Snowflake dynamic table rename destination already exists"};
+        relation->database = newKey.database;
+        relation->schema = newKey.schema;
+        relation->name = newKey.name;
+        return putTable(std::move(newKey), std::move(*relation), false,
+                        Impl::RelationChange{std::move(key), {State::Absent, {}}});
+      }
+      if (!relation->snowflakeDynamicTable) return {};
+      auto catalog = std::make_shared<SnowflakeDynamicTableCatalog>(*relation->snowflakeDynamicTable);
+      if (dynamic.action == SnowflakeDynamicAction::Set) {
+        if (catalog->transient && dynamic.retentionDays && *dynamic.retentionDays > 1)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, dynamic.origin,
+                            "Snowflake transient dynamic tables can retain data for at most one day"};
+        if (dynamic.lag) {
+          catalog->lag = dynamic.lag;
+          catalog->schedulerEnabled = true;
+        }
+        if (dynamic.schedulerEnabled) {
+          if (*dynamic.schedulerEnabled && !catalog->lag)
+            return Diagnostic{DiagnosticCode::InvalidQueryShape, dynamic.origin,
+                              "Snowflake dynamic table scheduling needs TARGET_LAG"};
+          catalog->schedulerEnabled = *dynamic.schedulerEnabled;
+          if (!catalog->schedulerEnabled) catalog->lag.reset();
+        }
+        if (dynamic.warehouse) catalog->warehouse = dynamic.warehouse;
+      } else {
+        catalog->suspended = dynamic.action == SnowflakeDynamicAction::Suspend;
+      }
+      relation->snowflakeDynamicTable = std::move(catalog);
+      return putTable(std::move(key), std::move(*relation), true);
+    }
+  }
   if (q.kind == StatementKind::Drop) {
     const auto names = ddl.names.empty()
                            ? std::vector<std::vector<std::string>>{ddl.name}
@@ -5111,6 +5190,18 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (program.sourceExtension == SqlExtension::Athena && table.kind == ObjectKind::Table)
       table.athenaLayout = athenaCatalogLayout(q);
     table.sessionTemporary = d->dialect == Dialect::SqlAnywhere ? key.localTemporary : ddl.temporary;
+    if (d->dialect == Dialect::Snowflake) {
+      table.snowflakeDynamicTable.reset();
+      if (const auto &dynamic = ddl.snowflakeDynamicTable) {
+        auto catalog = std::make_shared<SnowflakeDynamicTableCatalog>();
+        catalog->lag = dynamic->lag;
+        catalog->warehouse = dynamic->warehouse;
+        catalog->schedulerEnabled = dynamic->schedulerEnabled.value_or(true);
+        catalog->transient = dynamic->transient;
+        table.snowflakeDynamicTable = std::move(catalog);
+        for (auto &column : table.columns) column.writable = false;
+      }
+    }
     if (ddl.fabricWarehouseTable) {
       auto native = std::make_shared<FabricWarehouseTableCatalog>();
       native->layout = *ddl.fabricWarehouseTable;

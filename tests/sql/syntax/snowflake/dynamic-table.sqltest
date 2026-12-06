@@ -1,0 +1,199 @@
+catalog events <<SQL
+CREATE TABLE warehouse.public.events (id INT, amount NUMBER(12,2), "Mixed" VARCHAR);
+SQL
+case dynamic-named-output valid catalog=events <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = '5 minutes' WAREHOUSE = reporting
+AS SELECT id, SUM(amount) AS total FROM warehouse.public.events GROUP BY id;
+SQL
+case dynamic-named-inferred-columns valid catalog=events <<SQL
+CREATE TRANSIENT DYNAMIC TABLE daily (reference COMMENT 'Identifier', result_value)
+  TARGET_LAG = DOWNSTREAM WAREHOUSE = "Compute"
+  INITIALIZATION_WAREHOUSE = bulk_load REFRESH_MODE = FULL INITIALIZE = ON_SCHEDULE
+  DATA_RETENTION_TIME_IN_DAYS = 1 MAX_DATA_EXTENSION_TIME_IN_DAYS = 3 COMMENT = ','
+AS SELECT id, amount FROM warehouse.public.events;
+SQL
+case dynamic-typed-columns valid <<SQL
+CREATE OR REPLACE DYNAMIC TABLE daily (result_value NUMBER(12,2), "Mixed" VARCHAR(50) COMMENT 'Details')
+  TARGET_LAG = '60 seconds' WAREHOUSE = reporting REFRESH_MODE = AUTO
+AS SELECT 10.25, 'example';
+SQL
+case dynamic-scheduler-disabled valid <<SQL
+CREATE DYNAMIC TABLE daily SCHEDULER = DISABLE WAREHOUSE = reporting AS SELECT 1 AS id;
+SQL
+case dynamic-enable-scheduler-with-target valid <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = '1 hour' SCHEDULER = ENABLE WAREHOUSE = reporting
+  REFRESH_MODE = ADAPTIVE INITIALIZE = ON_CREATE AS SELECT 1 AS id;
+SQL
+case dynamic-invalid-short-lag syntax-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = '59 seconds' WAREHOUSE = reporting AS SELECT 1 AS id;
+SQL
+case dynamic-overflow-lag syntax-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = '18446744073709551615 days' WAREHOUSE = reporting AS SELECT 1 AS id;
+SQL
+case dynamic-empty-lag syntax-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = '' WAREHOUSE = reporting AS SELECT 1 AS id;
+SQL
+case dynamic-missing-target-lag syntax-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily WAREHOUSE = reporting AS SELECT 1 AS id;
+SQL
+case dynamic-missing-warehouse syntax-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = '5 minutes' AS SELECT 1 AS id;
+SQL
+case dynamic-disabled-with-lag syntax-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM SCHEDULER = DISABLE WAREHOUSE = reporting
+AS SELECT 1 AS id;
+SQL
+case dynamic-duplicate-options syntax-error ExpectedToken <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting WAREHOUSE = other
+AS SELECT 1 AS id;
+SQL
+case dynamic-mixed-column-definitions syntax-error ExpectedToken <<SQL
+CREATE DYNAMIC TABLE daily (i INT, n) TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1, 2;
+SQL
+case dynamic-column-count-mismatch semantic-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily (a, b) TARGET_LAG = '5 minutes' WAREHOUSE = reporting AS SELECT 1;
+SQL
+case dynamic-duplicate-column-name semantic-error DuplicateAlias <<SQL
+CREATE DYNAMIC TABLE daily (id, "ID") TARGET_LAG = '5 minutes' WAREHOUSE = reporting AS SELECT 1, 2;
+SQL
+case dynamic-requires-output-names semantic-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = '5 minutes' WAREHOUSE = reporting AS SELECT 1+2;
+SQL
+case dynamic-duplicate-source-names semantic-error DuplicateAlias <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = '5 minutes' WAREHOUSE = reporting AS SELECT 1 AS id, 2 AS ID;
+SQL
+case dynamic-if-not-exists-replace-conflict syntax-error ExpectedToken <<SQL
+CREATE OR REPLACE DYNAMIC TABLE IF NOT EXISTS daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting
+AS SELECT 1 AS id;
+SQL
+case dynamic-unsupported-custom-refresh unsupported <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = '1 hour' WAREHOUSE = reporting
+REFRESH_MODE = CUSTOM_INCREMENTAL AS SELECT 1 AS id;
+SQL
+case dynamic-script-column-shape script-valid <<SQL
+CREATE TABLE warehouse.public.events (id INT, amount NUMBER(12,2), "Mixed" VARCHAR);
+CREATE DYNAMIC TABLE warehouse.public.daily (key_id, "Mixed")
+  TARGET_LAG = '5 minutes' WAREHOUSE = reporting
+AS SELECT id, "Mixed" FROM warehouse.public.events;
+SELECT key_id, "Mixed" FROM warehouse.public.daily;
+SQL
+case dynamic-script-missing-column script-error UnknownColumn <<SQL
+CREATE DYNAMIC TABLE daily (new_id) TARGET_LAG = '5 minutes' WAREHOUSE = reporting AS SELECT 1 AS old_id;
+SELECT old_id FROM daily;
+SQL
+case dynamic-script-known-upstream-lag script-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE weekly TARGET_LAG = '60 minutes' WAREHOUSE = reporting AS SELECT 1 AS id;
+CREATE DYNAMIC TABLE daily TARGET_LAG = '30 minutes' WAREHOUSE = reporting AS SELECT id FROM weekly;
+SQL
+case dynamic-script-downstream-lag script-valid <<SQL
+CREATE DYNAMIC TABLE staged TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+CREATE DYNAMIC TABLE daily TARGET_LAG = '30 minutes' WAREHOUSE = reporting AS SELECT id FROM staged;
+SQL
+case dynamic-script-known-upstream-after-set script-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE staged TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+ALTER DYNAMIC TABLE staged SET TARGET_LAG = '1 hour', WAREHOUSE = new_compute;
+CREATE DYNAMIC TABLE daily TARGET_LAG = '30 minutes' WAREHOUSE = reporting AS SELECT id FROM staged;
+SQL
+case dynamic-script-multi-target-refresh script-valid <<SQL
+CREATE DYNAMIC TABLE staged TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+CREATE DYNAMIC TABLE daily TARGET_LAG = '30 minutes' WAREHOUSE = reporting AS SELECT id FROM staged;
+ALTER DYNAMIC TABLE IF EXISTS staged, daily REFRESH COPY SESSION;
+ALTER DYNAMIC TABLE staged SUSPEND;
+ALTER DYNAMIC TABLE staged RESUME;
+SQL
+case dynamic-script-refresh-ordinary-table script-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+CREATE TABLE ordinary (id INT);
+ALTER DYNAMIC TABLE daily, ordinary REFRESH;
+SQL
+case dynamic-script-qualified-rename script-valid <<SQL
+CREATE DYNAMIC TABLE warehouse.public.daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+ALTER DYNAMIC TABLE warehouse.public.daily RENAME TO renamed;
+SELECT id FROM warehouse.public.renamed;
+SQL
+case dynamic-script-rename-conflict script-error DuplicateAlias <<SQL
+CREATE DYNAMIC TABLE warehouse.public.daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+CREATE TABLE warehouse.public.other (id INT);
+ALTER DYNAMIC TABLE warehouse.public.daily RENAME TO other;
+SQL
+case dynamic-script-drop-removes-object script-error UnknownTable <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+DROP DYNAMIC TABLE daily;
+SELECT id FROM daily;
+SQL
+case dynamic-script-drop-table-also-works script-error UnknownTable <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+DROP TABLE daily;
+SELECT id FROM daily;
+SQL
+case dynamic-script-drop-if-exists script-valid <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+DROP DYNAMIC TABLE daily;
+DROP DYNAMIC TABLE IF EXISTS daily;
+SQL
+case dynamic-script-drop-ordinary-table script-error InvalidQueryShape <<SQL
+CREATE TABLE daily (id INT);
+DROP DYNAMIC TABLE daily;
+SQL
+case dynamic-script-insert-is-readonly script-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+INSERT INTO daily VALUES (2);
+SQL
+case dynamic-script-delete-is-readonly script-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+DELETE FROM daily WHERE id = 1;
+SQL
+case dynamic-script-update-is-readonly script-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+UPDATE daily SET id = 2;
+SQL
+case dynamic-script-truncate-is-readonly script-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+TRUNCATE TABLE daily;
+SQL
+case dynamic-set-options-allow-spaces valid <<SQL
+ALTER DYNAMIC TABLE daily SET TARGET_LAG = DOWNSTREAM WAREHOUSE = new_compute;
+SQL
+case dynamic-set-options-no-trailing-comma syntax-error ExpectedToken <<SQL
+ALTER DYNAMIC TABLE daily SET TARGET_LAG = DOWNSTREAM,;
+SQL
+case dynamic-script-disabled-requires-lag-before-enabling script-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily SCHEDULER = DISABLE WAREHOUSE = reporting AS SELECT 1 AS id;
+ALTER DYNAMIC TABLE daily SET SCHEDULER = ENABLE;
+SQL
+case dynamic-script-refresh-repeated-target script-error DuplicateAlias <<SQL
+CREATE DYNAMIC TABLE dev.public.staged TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+ALTER DYNAMIC TABLE dev.public.staged, "DEV"."PUBLIC"."STAGED" REFRESH;
+SQL
+case dynamic-script-refresh-in-transaction script-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+BEGIN;
+ALTER DYNAMIC TABLE daily REFRESH;
+ROLLBACK;
+SQL
+case dynamic-script-refresh-if-exists-skips-other-kind script-valid <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+CREATE TABLE ordinary (id INT);
+ALTER DYNAMIC TABLE IF EXISTS daily, ordinary REFRESH;
+SQL
+case dynamic-retention-ceiling syntax-error InvalidQueryShape <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting
+DATA_RETENTION_TIME_IN_DAYS = 91 AS SELECT 1 AS id;
+SQL
+case dynamic-transient-retention-ceiling script-error InvalidQueryShape <<SQL
+CREATE TRANSIENT DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+ALTER DYNAMIC TABLE daily SET DATA_RETENTION_TIME_IN_DAYS = 2;
+SQL
+case dynamic-ddl-commits-explicit-transaction script-valid <<SQL
+START TRANSACTION NAME nightly_load;
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+ALTER DYNAMIC TABLE daily REFRESH;
+ROLLBACK WORK;
+SELECT id FROM daily;
+SQL
+case dynamic-refresh-after-commit script-valid <<SQL
+CREATE DYNAMIC TABLE daily TARGET_LAG = DOWNSTREAM WAREHOUSE = reporting AS SELECT 1 AS id;
+BEGIN TRANSACTION;
+COMMIT WORK;
+ALTER DYNAMIC TABLE daily REFRESH;
+SQL

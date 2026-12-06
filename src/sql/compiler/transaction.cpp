@@ -2,6 +2,8 @@
 
 namespace navidog::sql::compiler {
 bool Parser::transactionAhead() const {
+  if (context_.dialect == Dialect::Snowflake)
+    return at("BEGIN") || (at("START") && at("TRANSACTION", 1)) || at("COMMIT") || at("ROLLBACK");
   const bool mssql = context_.dialect == Dialect::SQLServer;
   const bool pg = context_.dialect == Dialect::PostgreSQL;
   const bool sqlite = context_.dialect == Dialect::SQLite;
@@ -138,6 +140,24 @@ Statement Parser::transactionStatement() {
   Statement statement;
   statement.kind = StatementKind::Transaction;
   auto &control = statement.transaction.emplace();
+  if (context_.dialect == Dialect::Snowflake) {
+    if (at("BEGIN") || at("START")) {
+      if (eat("START")) expect("TRANSACTION");
+      else {
+        expect("BEGIN");
+        if (!eat("WORK")) eat("TRANSACTION");
+      }
+      control.action = TransactionAction::Begin;
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"NAME"};
+      if (eat("NAME")) control.name = namePart();
+    } else {
+      const bool commit = eat("COMMIT");
+      if (!commit) expect("ROLLBACK");
+      control.action = commit ? TransactionAction::Commit : TransactionAction::Rollback;
+      eat("WORK");
+    }
+    return statement;
+  }
   const bool mssql = context_.dialect == Dialect::SQLServer;
   const bool pg = context_.dialect == Dialect::PostgreSQL;
   const bool sqlite = context_.dialect == Dialect::SQLite;

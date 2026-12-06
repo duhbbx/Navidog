@@ -4837,6 +4837,31 @@ struct BasicCouchbaseIndex {
   std::vector<std::pair<std::size_t, SourceRange>> includeMissing;
   SourceRange origin;
 };
+enum class SnowflakeDynamicAction { Define, Drop, Suspend, Resume, Refresh, Rename, Set };
+enum class SnowflakeDynamicRefresh { Auto, Full, Incremental, Adaptive };
+enum class SnowflakeDynamicInitialize { OnCreate, OnSchedule };
+struct SnowflakeDynamicLag {
+  std::optional<std::uint64_t> seconds; // Empty denotes DOWNSTREAM.
+  SourceRange origin;
+};
+template<class Name> struct BasicSnowflakeDynamicTable {
+  SnowflakeDynamicAction action = SnowflakeDynamicAction::Define;
+  bool transient = false, copySession = false;
+  std::optional<SnowflakeDynamicLag> lag;
+  std::optional<Name> warehouse, initializationWarehouse;
+  std::optional<SnowflakeDynamicRefresh> refresh;
+  std::optional<SnowflakeDynamicInitialize> initialize;
+  std::optional<bool> schedulerEnabled;
+  std::optional<std::uint64_t> retentionDays, extensionDays;
+  std::vector<std::optional<std::string>> columnComments;
+  SourceRange origin;
+};
+struct SnowflakeDynamicTableCatalog {
+  std::optional<SnowflakeDynamicLag> lag;
+  std::optional<std::string> warehouse;
+  bool schedulerEnabled = true, suspended = false, transient = false;
+};
+
 struct EdbTableRowIds {
   bool enabled;
   std::optional<SourceRange> origin; // Omitted for a session default in the model.
@@ -4844,6 +4869,7 @@ struct EdbTableRowIds {
 
 template <class Name, class Qualified> struct BasicDdl {
   std::optional<EdbTableRowIds> edbTableRowIds;
+  std::shared_ptr<const BasicSnowflakeDynamicTable<Name>> snowflakeDynamicTable;
   std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
   std::shared_ptr<const Db2zTableOptions> db2zTable = {};
   std::optional<BasicCouchbaseNamespace<Name>> couchbaseNamespace;
@@ -5546,6 +5572,7 @@ struct TableDefinition {
   std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
   std::shared_ptr<const Db2zTableOptions> db2zTable = {};
   std::shared_ptr<const FabricWarehouseTableCatalog> fabricWarehouse;
+  std::shared_ptr<const SnowflakeDynamicTableCatalog> snowflakeDynamicTable;
   // True for an explicit NDB engine, false for another explicit engine.
   std::optional<bool> mysqlNdbEngine;
 };

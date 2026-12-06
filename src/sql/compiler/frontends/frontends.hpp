@@ -853,6 +853,8 @@ private:
   void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
   ExprId postfix(ExprId) override;
+  std::optional<Statement> dialectStatement() override;
+  void dynamicTableOptions(DdlSyntax &, BasicSnowflakeDynamicTable<NamePart> &, bool create);
 };
 class ImpalaParser final : public WarehouseSqlParser {
 public:
