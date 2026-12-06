@@ -1,0 +1,113 @@
+case ndb-logfile-group-create valid <<SQL
+CREATE LOGFILE GROUP `group_one` ADD UNDOFILE 'undo1.log' INITIAL_SIZE = 16M UNDO_BUFFER_SIZE 2M ENGINE NDB;
+SQL
+case ndb-logfile-group-append valid <<SQL
+ALTER LOGFILE GROUP group_one ADD UNDOFILE 'undo2.log' INITIAL_SIZE = 16777216 WAIT ENGINE = NDBCLUSTER;
+SQL
+case ndb-tablespace-create valid <<SQL
+CREATE TABLESPACE ts_disk ADD DATAFILE 'data1.dat' USE LOGFILE GROUP group_one INITIAL_SIZE 16M EXTENT_SIZE 1M ENGINE = NDB;
+SQL
+case ndb-tablespace-add-datafile valid <<SQL
+ALTER TABLESPACE ts_disk ADD DATAFILE 'data2.dat' INITIAL_SIZE 8M;
+SQL
+case ndb-tablespace-drop-datafile valid <<SQL
+ALTER TABLESPACE ts_disk DROP DATAFILE 'data2.dat';
+SQL
+case ndb-tablespace-drop-without-engine valid <<SQL
+DROP TABLESPACE ts_disk;
+SQL
+case ndb-tablespace-drop-old-version-engine valid version=8.0.41 <<SQL
+DROP TABLESPACE ts_disk ENGINE NDB;
+SQL
+case ndb-tablespace-drop-current-engine-rejected syntax-error UnsupportedVersion version=8.4.11 <<SQL
+DROP TABLESPACE ts_disk ENGINE NDB;
+SQL
+case ndb-needs-logfile-group syntax-error ExpectedToken <<SQL
+CREATE TABLESPACE ts_disk ADD DATAFILE 'data1.dat' ENGINE NDB;
+SQL
+case ndb-disk-data-lifecycle script-valid <<SQL
+CREATE LOGFILE GROUP group_one ADD UNDOFILE 'undo1.log' INITIAL_SIZE 16M UNDO_BUFFER_SIZE 2M ENGINE NDB;
+ALTER LOGFILE GROUP group_one ADD UNDOFILE 'undo2.log' INITIAL_SIZE 16M ENGINE NDB;
+CREATE TABLESPACE ts_disk ADD DATAFILE 'data1.dat' USE LOGFILE GROUP group_one INITIAL_SIZE 16M EXTENT_SIZE 1M ENGINE NDB;
+ALTER TABLESPACE ts_disk ADD DATAFILE 'data2.dat' INITIAL_SIZE 8M;
+CREATE TABLE disk_samples (id INT PRIMARY KEY, d INT STORAGE DISK, m INT STORAGE MEMORY, v INT) TABLESPACE ts_disk STORAGE DISK ENGINE NDB;
+CREATE INDEX idx_v ON disk_samples (v);
+DROP TABLE disk_samples;
+ALTER TABLESPACE ts_disk DROP DATAFILE 'data2.dat';
+ALTER TABLESPACE ts_disk DROP DATAFILE 'data1.dat';
+DROP TABLESPACE ts_disk;
+DROP LOGFILE GROUP group_one ENGINE NDB;
+SQL
+case ndb-logfile-group-limit script-error InvalidQueryShape <<SQL
+CREATE LOGFILE GROUP group_one ADD UNDOFILE 'undo1.log' INITIAL_SIZE 16M ENGINE NDB;
+CREATE LOGFILE GROUP group_two ADD UNDOFILE 'undo2.log' INITIAL_SIZE 16M ENGINE NDB;
+SQL
+case ndb-logfile-group-reused-after-drop script-valid <<SQL
+CREATE LOGFILE GROUP group_one ADD UNDOFILE 'undo1.log' INITIAL_SIZE 16M ENGINE NDB;
+DROP LOGFILE GROUP group_one ENGINE NDB;
+CREATE LOGFILE GROUP group_two ADD UNDOFILE 'undo1.log' INITIAL_SIZE 16M ENGINE NDB;
+SQL
+case ndb-logfile-group-has-dependent-tablespace script-error InvalidQueryShape <<SQL
+CREATE LOGFILE GROUP group_one ADD UNDOFILE 'undo1.log' INITIAL_SIZE 16M ENGINE NDB;
+CREATE TABLESPACE ts_disk ADD DATAFILE 'data1.dat' USE LOGFILE GROUP group_one INITIAL_SIZE 16M ENGINE NDB;
+DROP LOGFILE GROUP group_one ENGINE NDB;
+SQL
+case ndb-tablespace-has-dependent-datafile script-error InvalidQueryShape <<SQL
+CREATE LOGFILE GROUP group_one ADD UNDOFILE 'undo1.log' INITIAL_SIZE 16M ENGINE NDB;
+CREATE TABLESPACE ts_disk ADD DATAFILE 'data1.dat' USE LOGFILE GROUP group_one INITIAL_SIZE 16M ENGINE NDB;
+DROP TABLESPACE ts_disk;
+SQL
+case ndb-tablespace-drop-unknown-file script-error InvalidQueryShape <<SQL
+CREATE LOGFILE GROUP group_one ADD UNDOFILE 'undo1.log' INITIAL_SIZE 16M ENGINE NDB;
+CREATE TABLESPACE ts_disk ADD DATAFILE 'data1.dat' USE LOGFILE GROUP group_one INITIAL_SIZE 16M ENGINE NDB;
+ALTER TABLESPACE ts_disk DROP DATAFILE 'missing.dat';
+SQL
+case ndb-tablespace-does-not-reference-a-dropped-group script-error InvalidQueryShape <<SQL
+CREATE LOGFILE GROUP group_one ADD UNDOFILE 'undo1.log' INITIAL_SIZE 16M ENGINE NDB;
+DROP LOGFILE GROUP group_one ENGINE NDB;
+CREATE TABLESPACE ts_disk ADD DATAFILE 'data1.dat' USE LOGFILE GROUP group_one INITIAL_SIZE 16M ENGINE NDB;
+SQL
+case ndb-disk-data-object-and-file-names-share-namespace script-error InvalidQueryShape <<SQL
+CREATE LOGFILE GROUP group_one ADD UNDOFILE 'undo1.log' INITIAL_SIZE 16M ENGINE NDB;
+CREATE TABLESPACE `undo1.log` ADD DATAFILE 'data1.dat' USE LOGFILE GROUP group_one INITIAL_SIZE 16M ENGINE NDB;
+SQL
+case ndb-disk-table-needs-tablespace semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INT PRIMARY KEY, v INT) STORAGE DISK ENGINE NDB;
+SQL
+case ndb-disk-column-needs-tablespace semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INT PRIMARY KEY, v INT STORAGE DISK) ENGINE NDB;
+SQL
+case ndb-disk-column-cannot-be-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INT PRIMARY KEY STORAGE DISK) TABLESPACE ts_disk ENGINE NDB;
+SQL
+case ndb-disk-column-cannot-be-indexed-later script-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INT PRIMARY KEY, v INT STORAGE DISK) TABLESPACE ts_disk ENGINE NDB;
+CREATE INDEX idx ON t (v);
+SQL
+case ndb-disk-column-becomes-indexable-after-memory-alter script-valid <<SQL
+CREATE TABLE t (id INT PRIMARY KEY, v INT STORAGE DISK) TABLESPACE ts_disk ENGINE NDB;
+ALTER TABLE t MODIFY COLUMN v INT STORAGE MEMORY;
+CREATE INDEX idx ON t (v);
+SQL
+case ndb-table-memory-standalone valid <<SQL
+CREATE TABLE t (id INT PRIMARY KEY, v INT STORAGE DEFAULT) STORAGE MEMORY ENGINE NDB;
+SQL
+case ndb-table-memory-and-space valid <<SQL
+CREATE TABLE t (id INT PRIMARY KEY, v INT STORAGE DISK) STORAGE MEMORY TABLESPACE ts_disk ENGINE NDB;
+SQL
+case ndb-alter-table-placement valid <<SQL
+ALTER TABLE t TABLESPACE = ts_disk STORAGE DISK;
+SQL
+case ndb-table-storage-default-is-not-a-table-option syntax-error ExpectedToken <<SQL
+CREATE TABLE t (id INT PRIMARY KEY) STORAGE DEFAULT ENGINE NDB;
+SQL
+case ndb-storage-column-option-is-ignored-by-innodb valid <<SQL
+CREATE TABLE t (id INT PRIMARY KEY, v INT STORAGE DISK) ENGINE INNODB;
+SQL
+case ndb-known-dropped-tablespace-cannot-be-reused script-error InvalidQueryShape <<SQL
+CREATE LOGFILE GROUP group_one ADD UNDOFILE 'undo1.log' INITIAL_SIZE 16M ENGINE NDB;
+CREATE TABLESPACE ts_disk ADD DATAFILE 'data1.dat' USE LOGFILE GROUP group_one INITIAL_SIZE 16M ENGINE NDB;
+ALTER TABLESPACE ts_disk DROP DATAFILE 'data1.dat';
+DROP TABLESPACE ts_disk;
+CREATE TABLE t (id INT PRIMARY KEY, v INT) TABLESPACE ts_disk STORAGE DISK ENGINE NDB;
+SQL

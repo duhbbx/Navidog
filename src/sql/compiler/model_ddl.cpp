@@ -322,6 +322,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.comment = col.comment;
     out.commentOrigin = col.commentOrigin;
     out.mysqlNdbBlob = col.mysqlNdbBlob;
+    out.mysqlNdbStorage = col.mysqlNdbStorage;
     out.postgresForeignOptions = col.postgresForeignOptions;
     for (const auto &k : col.constraints)
       out.constraints.push_back(constraint(k));
@@ -877,6 +878,14 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.tableComment = in.tableComment;
   out.tableCommentOrigin = in.tableCommentOrigin;
   out.mysqlNdbTable = in.mysqlNdbTable;
+  if (in.mysqlNdbStorage) {
+    const auto &storage = *in.mysqlNdbStorage;
+    BasicMySqlNdbTableStorage<std::string> model;
+    if (storage.tablespace) model.tablespace = name(*storage.tablespace);
+    model.storage = storage.storage;
+    model.tablespaceOrigin = storage.tablespaceOrigin;
+    out.mysqlNdbStorage = std::make_shared<const BasicMySqlNdbTableStorage<std::string>>(std::move(model));
+  }
   if (in.trino) {
     using TrinoDdl = BasicTrinoDdl<std::string, std::vector<std::string>>;
     auto native = std::make_shared<TrinoDdl>();

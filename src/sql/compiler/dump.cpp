@@ -4323,6 +4323,42 @@ void h2ModeJson(std::ostream &out, const std::optional<SqlExtension> &active,
     out << ",\"h2SetMode\":{\"mode\":" << json(h2ModeName(setting->extension))
         << ",\"begin\":" << setting->origin.begin << ",\"end\":" << setting->origin.end << '}';
 }
+template<class Name, class WriteName>
+void mysqlNdbDiskJson(std::ostream &out, const std::shared_ptr<const BasicMySqlNdbDiskCommand<Name>> &disk,
+                     WriteName name) {
+  if (!disk) return;
+  out << ",\"mysqlNdbDisk\":{\"object\":"
+      << json(disk->object == MySqlNdbStorageObject::LogfileGroup ? "logfileGroup" : "tablespace")
+      << ",\"operation\":" << json(statementKindName(disk->operation)) << ",\"name\":";
+  name(disk->name);
+  out << ",\"nameRange\":";
+  range(out, disk->nameOrigin);
+  if (disk->file) {
+    out << ",\"file\":" << json(*disk->file) << ",\"fileRange\":";
+    range(out, disk->fileOrigin);
+  }
+  if (disk->logfileGroup) {
+    out << ",\"logfileGroup\":";
+    name(*disk->logfileGroup);
+    out << ",\"logfileGroupRange\":";
+    range(out, disk->logfileGroupOrigin);
+  }
+  if (disk->engine) out << ",\"engine\":" << json(*disk->engine);
+  if (disk->comment) out << ",\"comment\":" << json(*disk->comment);
+  if (disk->dropFile) out << ",\"dropFile\":true";
+  if (disk->wait) out << ",\"wait\":true";
+  out << ",\"parameters\":[";
+  bool comma = false;
+  for (const auto &parameter : disk->parameters) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"option\":" << json(mySqlNdbStorageOptionName(parameter.kind))
+        << ",\"value\":" << json(std::to_string(parameter.value)) << ",\"range\":";
+    range(out, parameter.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 void h2ExplainJson(std::ostream &out, const std::optional<H2ExplainMode> &mode, QueryId query) {
   if (!mode) return;
   out << ",\"explain\":{\"query\":" << query
@@ -4567,6 +4603,8 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
       [&](const auto &n) { names(out, c, n); }, [&](const auto &columns) { names(out, c, columns); });
   h2ExplainJson(out, s.h2Explain, s.source);
   h2ModeJson(out, s.h2ActiveMode, s.h2SetMode, c.options.extension);
+  mysqlNdbDiskJson(out, s.mysqlNdbDisk,
+      [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
   db2ExplainJson(out, s.db2Explain, s.source);
   mySqlExplainJson(out, s.mysqlExplain, s.source);
   tiDbExplainJson(out, s.tiDbExplain, s.source);
@@ -4987,6 +5025,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });
     h2ExplainJson(out, m.h2Explain, m.source);
     h2ModeJson(out, m.h2ActiveMode, m.h2SetMode, c.model.sourceExtension);
+    mysqlNdbDiskJson(out, m.mysqlNdbDisk, [&](const std::string &name) { out << json(name); });
     db2ExplainJson(out, m.db2Explain, m.source);
     mySqlExplainJson(out, m.mysqlExplain, m.source);
     tiDbExplainJson(out, m.tiDbExplain, m.source);

@@ -733,6 +733,22 @@ public:
           }
         }
         if (i < s.size() && alpha(s[i])) {
+          if (c.options.extension == SqlExtension::MySqlNdb &&
+              std::string_view("kKmMgG").find(s[i]) != std::string_view::npos &&
+              (i + 1 == s.size() || !word(s[i + 1])) &&
+              std::string_view(s).substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) {
+            const auto option = std::find_if(c.tokens.rbegin(), c.tokens.rend(), [](const Token &token) {
+              return token.kind != TokenKind::Comment && !(token.kind == TokenKind::Symbol && token.value == "=");
+            });
+            if (option != c.tokens.rend() && option->kind == TokenKind::Word) {
+              const auto name = asciiUpper(option->value);
+              if (name == "INITIAL_SIZE" || name == "UNDO_BUFFER_SIZE" ||
+                  name == "REDO_BUFFER_SIZE" || name == "EXTENT_SIZE") {
+                emit(TokenKind::Number, start);
+                continue;
+              }
+            }
+          }
           if (db2z && (s[i] == 'G' || s[i] == 'g') &&
               (i + 1 == s.size() || (!word(s[i + 1]) && s[i + 1] != '@' && s[i + 1] != '#' && s[i + 1] != '$')) &&
               std::string_view(s).substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) {

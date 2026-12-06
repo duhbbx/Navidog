@@ -709,6 +709,14 @@ public:
     out << col.generated;
     key("identity");
     out << int(col.identity);
+    if (col.mysqlNdbStorage) {
+      key("mysqlNdbStorage");
+      out << "{\"medium\":";
+      value(std::string(mySqlNdbStorageMediumName(col.mysqlNdbStorage->medium)));
+      key("range");
+      range(col.mysqlNdbStorage->origin);
+      out << '}';
+    }
     if (col.mysqlNdbBlob) {
       const auto &blob = *col.mysqlNdbBlob;
       key("mysqlNdbBlob");
@@ -1822,6 +1830,21 @@ public:
     }
     key("tableComment");
     value(d.tableComment);
+    if (d.mysqlNdbStorage) {
+      const auto &storage = *d.mysqlNdbStorage;
+      key("mysqlNdbStorage");
+      out << "{\"tablespace\":";
+      value(storage.tablespace);
+      key("tablespaceRange");
+      range(storage.tablespaceOrigin);
+      if (storage.storage) {
+        key("medium");
+        value(std::string(mySqlNdbStorageMediumName(storage.storage->medium)));
+        key("mediumRange");
+        range(storage.storage->origin);
+      }
+      out << '}';
+    }
     if (d.mysqlNdbTable) {
       const auto &ndb = *d.mysqlNdbTable;
       key("mysqlNdbTable");

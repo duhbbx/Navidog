@@ -218,6 +218,15 @@ struct ScriptContext::Impl {
     return *db2zStorage;
   }
   std::optional<Diagnostic> observeDb2zStorage(const ModelStatement &);
+  std::unique_ptr<MySqlNdbDiskCatalog> mysqlNdbDisk;
+  const MySqlNdbDiskCatalog *visibleNdbDisk() const {
+    for (auto *scope = this; scope; ) {
+      if (scope->mysqlNdbDisk) return scope->mysqlNdbDisk.get();
+      const auto *parent = scope->inherited ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
+      scope = parent ? parent->d.get() : nullptr;
+    }
+    return nullptr;
+  }
   std::optional<bool> oracleGroupByPosition;
   struct OracleTablespace {
     OracleStorageKind kind;
@@ -341,6 +350,7 @@ struct ScriptContext::Impl {
   void clearDeclarations(bool keepMySqlAccounts = false) {
     db2iSystemRelations.clear();
     db2zStorage.reset();
+    mysqlNdbDisk.reset();
     finish();
     inherited = false;
     relations.clear();
@@ -3124,6 +3134,22 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (q.mysqlNdbDisk) {
+    if (!d->mysqlNdbDisk) {
+      const auto *previous = d->visibleNdbDisk();
+      d->mysqlNdbDisk = std::make_unique<MySqlNdbDiskCatalog>(previous);
+    }
+    const auto error = d->mysqlNdbDisk->observe(q);
+    if (!error && d->transactionStart) d->finish();
+    return error;
+  }
+  if (q.ddl && q.ddl->mysqlNdbStorage && q.ddl->mysqlNdbStorage->tablespace &&
+      (q.ddl->engine.empty() || mysqlNdbEngine(q.ddl->engine))) {
+    const auto &storage = *q.ddl->mysqlNdbStorage;
+    if (const auto *disk = d->visibleNdbDisk(); disk && disk->isTablespace(*storage.tablespace) == false)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, storage.tablespaceOrigin,
+                        "NDB tablespace does not exist: " + *storage.tablespace};
+  }
   if (d->dialect == Dialect::H2 && d->transactionStart && q.transactionEffect == TransactionEffect::ImplicitCommit)
     d->finish();
   if (q.h2SetMode) {

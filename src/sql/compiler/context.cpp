@@ -305,6 +305,8 @@ const char *statementKindName(StatementKind k) {
     return "pinot-set-option";
   case StatementKind::H2SetMode:
     return "SET MODE";
+  case StatementKind::MySqlNdbStorage:
+    return "NDB DISK DATA";
   case StatementKind::SqlAnywhereSetOption:
     return "SET OPTION";
   case StatementKind::NetezzaMaintenance:

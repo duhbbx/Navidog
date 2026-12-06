@@ -14,6 +14,26 @@ bool mysqlNdbEngine(std::string_view name) {
   return engine == "NDB" || engine == "NDBCLUSTER";
 }
 
+std::string_view mySqlNdbStorageOptionName(MySqlNdbStorageOption kind) {
+  switch (kind) {
+  case MySqlNdbStorageOption::InitialSize: return "INITIAL_SIZE";
+  case MySqlNdbStorageOption::UndoBufferSize: return "UNDO_BUFFER_SIZE";
+  case MySqlNdbStorageOption::RedoBufferSize: return "REDO_BUFFER_SIZE";
+  case MySqlNdbStorageOption::ExtentSize: return "EXTENT_SIZE";
+  case MySqlNdbStorageOption::NodeGroup: return "NODEGROUP";
+  }
+  return {};
+}
+
+std::string_view mySqlNdbStorageMediumName(MySqlNdbStorageMedium medium) {
+  switch (medium) {
+  case MySqlNdbStorageMedium::Default: return "DEFAULT";
+  case MySqlNdbStorageMedium::Disk: return "DISK";
+  case MySqlNdbStorageMedium::Memory: return "MEMORY";
+  }
+  return {};
+}
+
 namespace {
 template<class ReadOption>
 bool ndbCommentOptions(std::string_view comment, std::string_view introducer, ReadOption readOption) {
@@ -93,13 +113,14 @@ bool sizedIndexType(std::string_view type) {
 }
 
 struct KeyColumn {
-  bool bit = false, virtualGenerated = false;
+  bool bit = false, virtualGenerated = false, explicitDisk = false;
   std::optional<std::uint64_t> width;
 };
 
 KeyColumn indexColumn(const Column &column) {
   const auto type = typeName(column);
-  return {type == "BIT", column.generated && !column.stored,
+  const bool disk = column.mysqlNdbStorage && column.mysqlNdbStorage->medium == MySqlNdbStorageMedium::Disk;
+  return {type == "BIT", column.generated && !column.stored, disk,
           sizedIndexType(type) && !column.type.arguments.empty()
               ? unsignedInteger(column.type.arguments.front().value) : std::nullopt};
 }
@@ -115,10 +136,12 @@ KeyColumn indexColumn(const ColumnDefinition &column) {
     default: break;
     }
   }
-  return {column.mysqlNdbBit, column.mysqlNdbVirtual, width};
+  return {column.mysqlNdbBit, column.mysqlNdbVirtual, column.mysqlNdbExplicitDisk, width};
 }
 
 void validateIndexColumn(Compilation &c, SourceRange origin, KeyColumn column) {
+  if (column.explicitDisk)
+    c.report(DiagnosticCode::InvalidQueryShape, origin, "NDB cannot index a column explicitly declared STORAGE DISK");
   if (column.virtualGenerated) c.report(DiagnosticCode::InvalidQueryShape, origin,
       "NDB does not support indexes on virtual generated columns");
   if (column.bit) c.report(DiagnosticCode::InvalidQueryShape, origin, "NDB does not support BIT columns in indexes");
@@ -271,6 +294,10 @@ void validateMySqlNdbDdl(Compilation &c, ModelStatement &query, const CatalogSna
     if (regularNamespace(schema) && regularNamespace(ddl.name.back()) && schema.size() + ddl.name.back().size() > 122)
       report(query.origin, "NDB database and table names together may occupy at most 122 characters");
   }
+  const bool tablespace = ddl.mysqlNdbStorage && ddl.mysqlNdbStorage->tablespace.has_value();
+  if (!tablespace && ddl.mysqlNdbStorage && ddl.mysqlNdbStorage->storage &&
+      ddl.mysqlNdbStorage->storage->medium == MySqlNdbStorageMedium::Disk)
+    report(ddl.mysqlNdbStorage->storage->origin, "NDB table STORAGE DISK requires a TABLESPACE");
   std::unordered_map<std::string, const Column *> columns;
   std::vector<std::string> primary;
   std::unordered_set<std::string> indexed;
@@ -284,6 +311,8 @@ void validateMySqlNdbDdl(Compilation &c, ModelStatement &query, const CatalogSna
   for (const auto &column : ddl.definitions) {
     checkStop(c);
     columns.emplace(asciiUpper(column.name), &column);
+    if (!tablespace && column.mysqlNdbStorage && column.mysqlNdbStorage->medium == MySqlNdbStorageMedium::Disk)
+      report(column.mysqlNdbStorage->origin, "NDB column STORAGE DISK requires a table TABLESPACE");
     hasBlob |= blobColumn(column);
     physicalColumns += !column.generated || column.stored;
     if (column.defaultParenthesized)
@@ -337,5 +366,86 @@ void validateMySqlNdbDdl(Compilation &c, ModelStatement &query, const CatalogSna
                     [&](const auto &name) { return !fields.count(asciiUpper(name)); }))
       report(partition->origin, "every named NDB partition key column must belong to the explicit primary key");
   }
+}
+
+const MySqlNdbDiskCatalog::State *MySqlNdbDiskCatalog::lookup(std::string_view name) const {
+  for (const auto *layer = this; layer; layer = layer->parent_)
+    if (const auto found = layer->objects_.find(name); found != layer->objects_.end()) return &found->second;
+  return nullptr;
+}
+
+std::optional<bool> MySqlNdbDiskCatalog::isTablespace(std::string_view name) const {
+  if (const auto *state = lookup(name))
+    return state->has_value() && state->value().kind == MySqlNdbStorageObject::Tablespace;
+  return {};
+}
+
+std::vector<std::string> MySqlNdbDiskCatalog::children(std::string_view owner) const {
+  std::vector<std::string> result;
+  for (const auto *layer = this; layer; layer = layer->parent_)
+    for (const auto &[name, entry] : layer->objects_)
+      if (entry && entry->owner == owner && lookup(name) == &entry) result.push_back(name);
+  return result;
+}
+
+std::optional<Diagnostic> MySqlNdbDiskCatalog::observe(const ModelStatement &statement) {
+  using Object = MySqlNdbStorageObject;
+  using Option = MySqlNdbStorageOption;
+  const auto &command = *statement.mysqlNdbDisk;
+  const bool group = command.object == Object::LogfileGroup;
+  const auto invalid = [](SourceRange origin, std::string message) {
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, origin, std::move(message)};
+  };
+  for (const auto &parameter : command.parameters) {
+    if (parameter.kind == Option::UndoBufferSize && parameter.value > 600ull * 1024 * 1024)
+      return invalid(parameter.origin, "NDB UNDO_BUFFER_SIZE exceeds 600 MiB");
+  }
+  const auto *existing = lookup(command.name);
+  if (command.operation != StatementKind::Create && existing &&
+      (!*existing || existing->value().kind != command.object))
+    return invalid(command.nameOrigin, "NDB Disk Data object does not exist: " + command.name);
+  if (command.operation == StatementKind::Drop) {
+    const auto owned = children(command.name);
+    for (const auto &name : owned) {
+      const auto &entry = lookup(name)->value();
+      if (!group || entry.kind == Object::Tablespace)
+        return invalid(command.nameOrigin, "remove dependent NDB Disk Data object first: " + name);
+    }
+    for (const auto &name : owned) objects_.insert_or_assign(name, std::nullopt);
+    objects_.insert_or_assign(command.name, std::nullopt);
+    return {};
+  }
+
+  if (!command.file) return invalid(statement.origin, "NDB Disk Data operation requires a file");
+  const auto &file = *command.file;
+  const auto *fileEntry = lookup(file);
+  const auto fileKind = group ? Object::UndoFile : Object::DataFile;
+  if (command.dropFile) {
+    if (fileEntry && (!*fileEntry || fileEntry->value().kind != fileKind || fileEntry->value().owner != command.name))
+      return invalid(command.fileOrigin, "file does not belong to the NDB tablespace: " + file);
+    if (!fileEntry && existing)
+      return invalid(command.fileOrigin, "file does not belong to the NDB tablespace: " + file);
+    objects_.insert_or_assign(file, std::nullopt);
+    return {};
+  }
+  if ((fileEntry && *fileEntry) || file == command.name)
+    return invalid(command.fileOrigin, "NDB Disk Data name already exists: " + file);
+  if (command.operation == StatementKind::Create) {
+    if (existing && *existing)
+      return invalid(command.nameOrigin, "NDB Disk Data name already exists: " + command.name);
+    if (group)
+      for (const auto *layer = this; layer; layer = layer->parent_)
+        for (const auto &[name, entry] : layer->objects_)
+          if (entry && entry->kind == Object::LogfileGroup && lookup(name) == &entry)
+            return invalid(command.nameOrigin, "NDB Cluster already has a log file group: " + name);
+    if (command.logfileGroup)
+      if (const auto *owner = lookup(*command.logfileGroup);
+          *command.logfileGroup == command.name || *command.logfileGroup == file ||
+          (owner && (!*owner || owner->value().kind != Object::LogfileGroup)))
+        return invalid(command.logfileGroupOrigin, "NDB log file group does not exist: " + *command.logfileGroup);
+    objects_.insert_or_assign(command.name, Entry{command.object, command.logfileGroup.value_or("")});
+  }
+  objects_.insert_or_assign(file, Entry{fileKind, command.name});
+  return {};
 }
 } // namespace navidog::sql::compiler

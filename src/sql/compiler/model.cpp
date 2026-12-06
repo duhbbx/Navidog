@@ -460,6 +460,25 @@ public:
       m.h2SetMode = s.h2SetMode;
       if (s.h2SetMode) m.transactionEffect = TransactionEffect::ImplicitCommit;
     }
+    if (s.mysqlNdbDisk) {
+      const auto &source = *s.mysqlNdbDisk;
+      auto command = std::make_shared<BasicMySqlNdbDiskCommand<std::string>>();
+      command->object = source.object;
+      command->operation = source.operation;
+      command->name = identifier(c, source.name);
+      if (source.logfileGroup) command->logfileGroup = identifier(c, *source.logfileGroup);
+      command->file = source.file;
+      command->engine = source.engine;
+      command->comment = source.comment;
+      command->parameters = source.parameters;
+      command->dropFile = source.dropFile;
+      command->wait = source.wait;
+      command->nameOrigin = source.nameOrigin;
+      command->fileOrigin = source.fileOrigin;
+      command->logfileGroupOrigin = source.logfileGroupOrigin;
+      m.mysqlNdbDisk = std::move(command);
+      m.transactionEffect = TransactionEffect::ImplicitCommit;
+    }
     m.db2Explain = s.db2Explain;
     m.mysqlExplain = s.mysqlExplain;
     m.vitessExplain = s.vitessExplain;

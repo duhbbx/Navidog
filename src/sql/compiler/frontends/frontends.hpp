@@ -45,6 +45,11 @@ public:
   using MySQLParser::MySQLParser;
 
 private:
+  MySqlNdbStorageSelection storageMedium(bool column);
+  std::optional<Statement> dialectStatement() override;
+  std::uint64_t storageParameter(bool size);
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(DdlSyntax &) override;
   bool alterDialectTableOption(DdlSyntax &) override;
   void finishDialectStatement(Statement &) override;
 };

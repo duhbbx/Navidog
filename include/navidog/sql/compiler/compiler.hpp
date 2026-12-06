@@ -1437,7 +1437,7 @@ enum class StatementKind {
   MySqlDo,
   UseSchema,
   YdbDeclare,
-  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload, AthenaRepairTable, H2SetMode
+  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload, AthenaRepairTable, H2SetMode, MySqlNdbStorage
 };
 
 enum class SqlServerSetOption {
@@ -3090,6 +3090,35 @@ struct MySqlNdbTableOptions {
   SourceRange origin;
   bool deprecatedPartitioning = false;
 };
+enum class MySqlNdbStorageMedium { Default, Disk, Memory };
+std::string_view mySqlNdbStorageMediumName(MySqlNdbStorageMedium);
+struct MySqlNdbStorageSelection {
+  MySqlNdbStorageMedium medium;
+  SourceRange origin;
+};
+template<class Name> struct BasicMySqlNdbTableStorage {
+  std::optional<Name> tablespace;
+  std::optional<MySqlNdbStorageSelection> storage;
+  SourceRange tablespaceOrigin;
+};
+enum class MySqlNdbStorageObject { LogfileGroup, Tablespace, UndoFile, DataFile };
+enum class MySqlNdbStorageOption { InitialSize, UndoBufferSize, RedoBufferSize, ExtentSize, NodeGroup };
+std::string_view mySqlNdbStorageOptionName(MySqlNdbStorageOption);
+struct MySqlNdbStorageParameter {
+  MySqlNdbStorageOption kind;
+  std::uint64_t value;
+  SourceRange origin;
+};
+template<class Name> struct BasicMySqlNdbDiskCommand {
+  MySqlNdbStorageObject object = MySqlNdbStorageObject::LogfileGroup;
+  StatementKind operation = StatementKind::Create;
+  Name name;
+  std::optional<Name> logfileGroup;
+  std::optional<std::string> file, engine, comment;
+  std::vector<MySqlNdbStorageParameter> parameters;
+  bool dropFile = false, wait = false;
+  SourceRange nameOrigin, fileOrigin, logfileGroupOrigin;
+};
 struct MySqlNdbBlobOptions {
   std::optional<std::uint32_t> inlineBytes; // Zero selects the column type's native default.
   std::optional<bool> maximumPartSize;
@@ -3142,6 +3171,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   bool cqlStatic = false;
   SourceRange commentOrigin;
   std::shared_ptr<const MySqlNdbBlobOptions> mysqlNdbBlob;
+  std::optional<MySqlNdbStorageSelection> mysqlNdbStorage;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
@@ -4871,6 +4901,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<std::string> tableComment;
   SourceRange tableCommentOrigin;
   std::shared_ptr<const MySqlNdbTableOptions> mysqlNdbTable;
+  std::shared_ptr<const BasicMySqlNdbTableStorage<Name>> mysqlNdbStorage;
   std::optional<std::uint64_t> damengAutoIncrementStart = {};
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
   std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;
@@ -5162,6 +5193,7 @@ struct Statement {
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<H2ModeSetting> h2SetMode;
   std::optional<SqlExtension> h2ActiveMode;
+  std::shared_ptr<const BasicMySqlNdbDiskCommand<NamePart>> mysqlNdbDisk;
   std::optional<Db2Explain> db2Explain;
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
@@ -5379,7 +5411,7 @@ struct ColumnDefinition {
   bool writable = true;
   bool cqlStatic = false;
   std::shared_ptr<const Db2iPhysicalName> db2iSystemColumn = {};
-  bool mysqlNdbBit = false, mysqlNdbVirtual = false;
+  bool mysqlNdbBit = false, mysqlNdbVirtual = false, mysqlNdbExplicitDisk = false;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
@@ -6033,6 +6065,7 @@ struct ModelStatement {
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<H2ModeSetting> h2SetMode;
   std::optional<SqlExtension> h2ActiveMode;
+  std::shared_ptr<const BasicMySqlNdbDiskCommand<std::string>> mysqlNdbDisk;
   std::optional<Db2Explain> db2Explain;
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
