@@ -8280,10 +8280,22 @@ a
     void informationalDiagnosticsUseDistinctHighContrastMarking() {
       SqlEditor editor;editor.resize(900,400);editor.setDiagnosticContext(navidog::DatabaseKind::MySQL);editor.setPlainText("SHOW ENGINE INNODB STATUS");editor.show();
       QTRY_VERIFY_WITH_TIMEOUT(!editor.diagnostics().isEmpty(),4000);QVERIFY(!editor.diagnostics()[0].error);QVERIFY(!editor.diagnostics()[0].metadata);
-      bool found=false;for(const auto &mark:editor.extraSelections())if(mark.format.underlineStyle()==QTextCharFormat::DotLine) {
-        found=true;QCOMPARE(mark.format.underlineColor(),QColor("#a56309"));QCOMPARE(mark.format.background().color(),QColor("#fff4d6"));
+      const auto hasVisibleNote = [&editor] {
+        const auto selections = editor.extraSelections();
+        return std::any_of(selections.begin(), selections.end(), [](const auto &mark) {
+          return mark.format.underlineStyle() == QTextCharFormat::DotLine;
+        });
+      };
+      QTRY_VERIFY_WITH_TIMEOUT(hasVisibleNote(), 4000);
+      for (const auto &mark : editor.extraSelections()) {
+        if (mark.format.underlineStyle() != QTextCharFormat::DotLine)
+          continue;
+        QCOMPARE(mark.format.underlineColor(), QColor("#a56309"));
+        QCOMPARE(mark.format.background().color(), QColor("#fff4d6"));
       }
-      QVERIFY(found);const auto image=qEnvironmentVariable("NAVIDOG_TEST_NOTE_SCREENSHOT");if(!image.isEmpty())QVERIFY(editor.grab().save(image));
+      const auto image = qEnvironmentVariable("NAVIDOG_TEST_NOTE_SCREENSHOT");
+      if (!image.isEmpty())
+        QVERIFY(editor.grab().save(image));
     }
     void estimatedPlanModesShowRealRequestAndFlatNumericRows() {
       navidog::QueryResult raw;raw.columns={"plan"};raw.rows={{QString(R"P([{"Plan":{"Node Type":"Nested Loop","Plan Rows":20,"Total Cost":42,"Plans":[{"Node Type":"Seq Scan","Relation Name":"a","Plan Rows":100,"Filter":"customer_id > 1"},{"Node Type":"Index Scan","Relation Name":"b","Plan Rows":2,"Index Name":"b_idx"}]}}])P")}};
