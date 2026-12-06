@@ -1,6 +1,7 @@
 #include "frontends.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <limits>
 #include <set>

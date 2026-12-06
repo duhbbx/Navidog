@@ -1,5 +1,6 @@
 #include "frontends.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <unordered_set>
 

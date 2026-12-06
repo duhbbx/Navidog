@@ -1,4 +1,5 @@
 #include "db2_registers.hpp"
+#include <algorithm>
 #include <set>
 
 namespace navidog::sql::compiler {

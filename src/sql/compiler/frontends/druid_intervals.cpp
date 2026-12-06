@@ -1,5 +1,6 @@
 #include "frontends.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <limits>

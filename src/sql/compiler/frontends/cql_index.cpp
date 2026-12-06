@@ -1,5 +1,6 @@
 #include "frontends.hpp"
 
+#include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
 

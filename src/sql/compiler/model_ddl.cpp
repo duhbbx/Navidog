@@ -1,5 +1,7 @@
 #include "parser.hpp"
 #include "oracle_partition.hpp"
+
+#include <algorithm>
 namespace navidog::sql::compiler {
 std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &syntax) {
   std::size_t bytes=sizeof(syntax)+syntax.nameQuoted.size();
