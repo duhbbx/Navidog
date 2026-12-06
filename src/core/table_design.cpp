@@ -263,7 +263,16 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     auto filter=" WHERE table_schema="+lit(node.schema)+" AND table_name="+lit(node.object);
     QueryResult r;
     if(k==K::SQLite || usesRemoteSqliteDialect(k)) {
-        r=checked(db,"SELECT name,type,[notnull],dflt_value,pk,hidden FROM pragma_table_xinfo("+lit(node.object)+","+lit(node.schema.isEmpty()?"main":node.schema)+") ORDER BY cid",cancel);
+        if (k==K::CloudflareD1) {
+            r=checked(db,"PRAGMA main.table_xinfo("+quoteIdentifier(node.object,k)+")",cancel);
+            if (r.truncated || r.cellTruncated) fail("D1 字段目录读取不完整。");
+            for (auto& row : r.rows) {
+                if (row.size()!=7) fail("D1 字段目录格式无效。");
+                row.removeFirst();
+            }
+        } else {
+            r=checked(db,"SELECT name,type,[notnull],dflt_value,pk,hidden FROM pragma_table_xinfo("+lit(node.object)+","+lit(node.schema.isEmpty()?"main":node.schema)+") ORDER BY cid",cancel);
+        }
         for(auto row:r.rows) {TableColumn c;c.originalName=c.name=row[0].toString();c.type=row[1].toString();if(c.type.isEmpty())c.type="BLOB";c.nullable=!row[2].toBool();c.defaultExpression=row[3].toString();c.primaryKey=row[4].toInt();if(c.primaryKey)c.nullable=false;if(row[5].toInt())c.protectedReason="生成字段请使用 SQL 修改";out.columns<<c;}
     } else if(mysql(k)) {
         if(k==K::MariaDB){auto mode=checked(db,"SELECT @@SESSION.sql_mode",cancel);if(!mode.rows.isEmpty())out.sqlMode=mode.rows[0][0].toString();}

@@ -707,6 +707,40 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void cloudflareD1BindsDocumentedRestParameters() {
+        const QString target = "aabbccddeeff00112233445566778899/3c2e49f0-a385-4c5a-a6a1-fad08527b2a0";
+        const auto request = cloudflareD1SqlRequest(target, "SELECT '?1', ?2, ?1, ?3, ?4, ?5 -- ?9",
+            {QVariant::fromValue<qint64>(9223372036854775807LL),QString("a'b"),QByteArray::fromHex("00ff"),
+             QVariant{},1.5}, true);
+        QVERIFY(request.path.startsWith("/client/v4/accounts/aabbccddeeff00112233445566778899/d1/database/"));
+        QVERIFY(request.path.endsWith("/raw"));
+        const auto body = QJsonDocument::fromJson(request.body).object();
+        QCOMPARE(body.value("params").toArray(),QJsonArray({"a'b","9223372036854775807","1.5"}));
+        QCOMPARE(body.value("sql").toString(),QString("SELECT '?1', ?, CAST(? AS INTEGER), X'00ff', NULL, CAST(? AS REAL) -- ?9"));
+        QVERIFY_EXCEPTION_THROWN(cloudflareD1SqlRequest(target,"SELECT ?2",{1},true),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(cloudflareD1SqlRequest(target,"DELETE FROM t",{},true),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(cloudflareD1SqlRequest(target,"SELECT :name",{"item"},true),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(cloudflareD1DatabasePath(target+"/other"),std::runtime_error);
+    }
+
+    void cloudflareD1RetainsColumnOrderAndReportsApiErrors() {
+        const auto result = decodeCloudflareD1Result(R"({"success":true,"result":[{"success":true,"meta":{"changes":1},"results":{"columns":["same","same","raw","empty"],"rows":[[42,null,[0,255],[]]]}}]})",
+                                                   {}, cancellation());
+        QCOMPARE(result.columns,QStringList({"same","same","raw","empty"}));
+        QCOMPARE(result.rows.front().value(0).toLongLong(),42);
+        QVERIFY(!result.rows.front().value(1).isValid());
+        QCOMPARE(result.rows.front().value(2).toByteArray(),QByteArray::fromHex("00ff"));
+        QVERIFY(result.rows.front().value(3).isValid());
+        QCOMPARE(result.affectedRows,1);
+        const auto warning = decodeCloudflareD1Result(R"({"success":true,"result":[{"success":true,"results":{"columns":["large"],"rows":[[9007199254740992]]}}]})",
+                                                    {}, cancellation());
+        QVERIFY(warning.cellTruncated);
+        QVERIFY_EXCEPTION_THROWN(exportInsertRows(warning,DatabaseKind::CloudflareD1,"main","items",cancellation()),std::runtime_error);
+        const auto error = decodeCloudflareD1Result(R"({"success":false,"errors":[{"code":7500,"message":"no such table"}]})",
+                                                  {}, cancellation());
+        QCOMPARE(error.error,QString("7500: no such table"));
+    }
+
     void tursoPipelineKeepsProtocolTypes() {
         const auto request = tursoSqlRequest("SELECT ?, ?, ?, ?", {QVariant::fromValue<qint64>(9007199254740993LL),
             QByteArray::fromHex("00ff"), QVariant{}, 3.25}, true);

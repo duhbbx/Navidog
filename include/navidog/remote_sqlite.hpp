@@ -16,4 +16,8 @@ QueryResult decodeRqliteResult(const QByteArray&, QueryLimits, const Cancellatio
 
 SqliteHttpRequest tursoSqlRequest(const QString&, const QVector<QVariant>&, bool readOnly, bool definition = false);
 QueryResult decodeTursoResult(const QByteArray&, QueryLimits, const Cancellation&);
+QByteArray cloudflareD1DatabasePath(const QString&);
+SqliteHttpRequest cloudflareD1SqlRequest(const QString& database, const QString&, const QVector<QVariant>&,
+                                        bool readOnly, bool definition = false);
+QueryResult decodeCloudflareD1Result(const QByteArray&, QueryLimits, const Cancellation&);
 }

@@ -492,6 +492,7 @@ class HttpServiceDatabase final : public Database {
         }
         QString statement, kind;
         QVector<QVariant> parameters;
+        const bool d1 = info_.kind == K::CloudflareD1;
         if (parent.kind == "tables" || parent.kind == "views") {
             kind = parent.kind == "tables" ? "table" : "view";
             statement = "SELECT name, CAST(rowid AS TEXT), '' FROM main.sqlite_schema "
@@ -499,14 +500,20 @@ class HttpServiceDatabase final : public Database {
             parameters << kind;
         } else if (parent.kind == "columns") {
             kind = "column";
-            statement = "SELECT name, CAST(cid AS TEXT), type || CASE WHEN pk THEN ' · PRIMARY KEY' ELSE '' END "
-                        "FROM pragma_table_xinfo(?, 'main') ORDER BY cid";
-            parameters << parent.object;
+            if (d1) statement = "PRAGMA main.table_xinfo("+quoteIdentifier(parent.object,info_.kind)+")";
+            else {
+                statement = "SELECT name, CAST(cid AS TEXT), type || CASE WHEN pk THEN ' · PRIMARY KEY' ELSE '' END "
+                            "FROM pragma_table_xinfo(?, 'main') ORDER BY cid";
+                parameters << parent.object;
+            }
         } else if (parent.kind == "indexes") {
             kind = "index";
-            statement = "SELECT name, '', CASE WHEN [unique] THEN 'UNIQUE' ELSE '' END "
-                        "FROM pragma_index_list(?, 'main') ORDER BY name";
-            parameters << parent.object;
+            if (d1) statement = "PRAGMA main.index_list("+quoteIdentifier(parent.object,info_.kind)+")";
+            else {
+                statement = "SELECT name, '', CASE WHEN [unique] THEN 'UNIQUE' ELSE '' END "
+                            "FROM pragma_index_list(?, 'main') ORDER BY name";
+                parameters << parent.object;
+            }
         } else if (parent.kind == "triggers") {
             kind = "trigger";
             statement = "SELECT name, CAST(rowid AS TEXT), '' FROM main.sqlite_schema "
@@ -518,7 +525,11 @@ class HttpServiceDatabase final : public Database {
         out.cancelled = result.cancelled;
         out.truncated = result.truncated || result.cellTruncated;
         if (out.cancelled || !out.error.isEmpty()) return out;
-        for (const auto& row : result.rows) {
+        for (auto row : result.rows) {
+            if (d1 && kind=="column" && row.size()>=6)
+                row = {row[1],row[0].toString(),row[2].toString() + (row[5].toInt() ? " · PRIMARY KEY" : "")};
+            if (d1 && kind=="index" && row.size()>=3)
+                row = {row[1],QString{},row[2].toBool() ? QString("UNIQUE") : QString{}};
             if (row.size()!=3 || row[0].toString().isEmpty()) { out.truncated = true; continue; }
             auto node = parent;
             node.kind = kind;
@@ -625,17 +636,33 @@ public:
             if (cancel->load()) throw Interrupted{};
             const auto seconds = qBound(1, profile_.advanced.readTimeout > 0 ?
                 profile_.advanced.readTimeout : profile_.advanced.writeTimeout, 300);
-            const bool turso = info_.kind == K::Turso;
-            const auto request = turso ? tursoSqlRequest(sql, parameters, profile_.readOnly, definitionMode_) :
-                rqliteSqlRequest(sql, parameters, profile_.readOnly, seconds, definitionMode_);
+            SqliteHttpRequest request;
+            QueryResult (*decode)(const QByteArray&, QueryLimits, const Cancellation&);
+            switch (info_.kind) {
+            case K::Turso:
+                request = tursoSqlRequest(sql, parameters, profile_.readOnly, definitionMode_);
+                decode = decodeTursoResult;
+                break;
+            case K::CloudflareD1:
+                request = cloudflareD1SqlRequest(profile_.database, sql, parameters, profile_.readOnly, definitionMode_);
+                decode = decodeCloudflareD1Result;
+                break;
+            default:
+                request = rqliteSqlRequest(sql, parameters, profile_.readOnly, seconds, definitionMode_);
+                decode = decodeRqliteResult;
+                break;
+            }
             auto headers = headers_;
             headers << qMakePair(QByteArray("Content-Type"), QByteArray("application/json"));
-            const auto response = transport_.request("POST", request.path, request.body, headers, cancel, 1000*seconds+2000);
-            if (response.cancelled || cancel->load()) throw Interrupted{};
-            if (response.status != 200)
-                fail(QString("%1 SQL 请求返回 HTTP %2").arg(info_.name).arg(response.status));
-            result = turso ? decodeTursoResult(response.body, limits, cancel) :
-                decodeRqliteResult(response.body, limits, cancel);
+            const auto body = transport_.request("POST", request.path, request.body, headers, cancel, 1000*seconds+2000);
+            if (body.cancelled || cancel->load()) throw Interrupted{};
+            if (body.status != 200) {
+                const auto payload = QJsonDocument::fromJson(body.body).object();
+                if (info_.kind == K::CloudflareD1 && payload.value("success")==false)
+                    return decode(body.body, limits, cancel);
+                fail(QString("%1 SQL 请求返回 HTTP %2").arg(info_.name).arg(body.status));
+            }
+            result = decode(body.body, limits, cancel);
         } catch (const Interrupted&) {
             result.cancelled = true;
         } catch (const std::exception& e) {
@@ -866,8 +893,7 @@ void validateHttpService(const ConnectionProfile &profile) {
         fail("请填写有效的服务账号");
     if (info->auth == Auth::Nacos && !profile.password.isEmpty() && profile.user.isEmpty())
         fail("请填写 Nacos 账号");
-    if (profile.driver == K::CloudflareD1 && !QRegularExpression(R"(^[0-9a-fA-F]{32}/[0-9a-fA-F-]{36}$)").match(profile.database).hasMatch())
-        fail("请填写账户 ID / 数据库 ID");
+    if (profile.driver == K::CloudflareD1) cloudflareD1DatabasePath(profile.database);
     if ((profile.driver == K::CloudflareD1 || profile.driver == K::Salesforce) && profile.password.isEmpty())
         fail("请填写服务 API 访问令牌");
     if (profile.driver == K::DynamoDb || profile.driver == K::Sqs) {

@@ -1,4 +1,5 @@
 #pragma once
+#include "navidog/remote_sqlite.hpp"
 #include "dynamo_sigv4.hpp"
 #include "collector.hpp"
 
@@ -146,8 +147,7 @@ inline QString probeHttpService(const ConnectionProfile &profile,HttpJsonTranspo
         return rows.first().toArray().first().toObject().value("value").toString();
     }
     case K::CloudflareD1: {
-        const auto target = "/client/v4/accounts/" + QUrl::toPercentEncoding(profile.database.section('/',0,0)) +
-                            "/d1/database/" + QUrl::toPercentEncoding(profile.database.section('/',1,1));
+        const auto target = cloudflareD1DatabasePath(profile.database);
         const auto reply = probe.get(target).object();
         const auto uuid = reply.value("result").toObject().value("uuid").toString();
         return reply.value("success").toBool() && uuid.compare(profile.database.section('/',1,1),Qt::CaseInsensitive)==0
