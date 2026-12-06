@@ -1885,10 +1885,12 @@ ExprId Parser::primary() {
             (context_.dialect==Dialect::MariaDB && args.size()>2) ||
             (context_.dialect!=Dialect::OceanBase && context_.dialect!=Dialect::MariaDB && args.size()>3)))))
         fail("window argument list does not match this dialect's native production");
+      const bool snowflakeObjectConstructor = context_.dialect == Dialect::Snowflake &&
+          (nativeName == "OBJECT_CONSTRUCT" || nativeName == "OBJECT_CONSTRUCT_KEEP_NULL");
       for (auto arg : args)
         if (const auto &argument = context_.ast.expression(arg);
             argument.kind == ExprKind::Star && !(postgresReturning_ && !argument.name.empty()) &&
-            (distinct || args.size() != 1 || !argument.name.empty()))
+            (distinct || args.size() != 1 || (!argument.name.empty() && !snowflakeObjectConstructor)))
           fail("only a bare sole wildcard argument is supported",
                DiagnosticCode::UnsupportedSyntax);
       if (distinct && args.empty())

@@ -145,6 +145,8 @@ void validateManticore(Compilation &);
 void validateTranswarpLayouts(Compilation &);
 void validateTypedDialectSemantics(Compilation &);
 void validateSqliteJsonWalks(Compilation &);
+void validateSnowflakeSemiStructuredCall(Compilation &, const ModelStatement &, const ModelExpression &,
+                                        std::string_view, const std::vector<SqlType> &);
 std::optional<SqliteJsonWalkKind> sqliteJsonWalkKind(std::string_view);
 std::string_view sqliteJsonWalkName(SqliteJsonWalkKind);
 bool sqliteJsonWalkAvailable(const LanguageOptions &, SqliteJsonWalkKind);

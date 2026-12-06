@@ -3668,6 +3668,8 @@ class Inference {
       }
       if (op && op->nativeResult && (!e.routineResolved || e.routineSchema == "pg_catalog") &&
           (e.name.size() == 2 || postgresCatalogOperatorsFirst(q.context))) {
+        if (c.dialect == Dialect::Snowflake)
+          validateSnowflakeSemiStructuredCall(c, q, e, op->name, operands);
         if (op->nativeParameters) {
           const auto &parameters = *op->nativeParameters;
           for (std::size_t arg = 0; arg < std::min(parameters.size(), operands.size()); ++arg) {

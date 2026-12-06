@@ -220,4 +220,72 @@ ExprId SnowflakeParser::postfix(ExprId base) {
   }
 }
 
+void validateSnowflakeSemiStructuredCall(Compilation &c, const ModelStatement &query,
+                                        const ModelExpression &call, std::string_view function,
+                                        const std::vector<SqlType> &types) {
+  const auto argument = [&](std::size_t i) -> const ModelExpression & {
+    return query.expressions.at(call.operands.at(i));
+  };
+  const auto error = [&](SourceRange range, std::string reason) {
+    c.report(DiagnosticCode::InvalidQueryShape, range, std::string(function) + " " + reason);
+  };
+  const auto text = [](const SqlType &type) {
+    return !type.arrayDimensions && (type.family == TypeFamily::String ||
+        type.family == TypeFamily::VarCharacter || type.family == TypeFamily::Character);
+  };
+  const auto integer = [](const SqlType &type) {
+    return !type.arrayDimensions && (type.family == TypeFamily::Integer ||
+        (type.family == TypeFamily::Decimal && type.scale == 0));
+  };
+  const auto unresolved = [](const SqlType &type) {
+    return type.family == TypeFamily::Null ||
+        (type.family == TypeFamily::Unknown && type.opaqueName.empty() && !type.structured);
+  };
+  const bool objectConstructor = function == "OBJECT_CONSTRUCT" || function == "OBJECT_CONSTRUCT_KEEP_NULL";
+  if (call.distinct) error(call.origin, "does not accept DISTINCT");
+  bool wildcard = false;
+  for (std::size_t i = 0; i < types.size(); ++i) {
+    checkStop(c);
+    if (argument(i).kind == ExprKind::Star) {
+      wildcard = true;
+      if (!objectConstructor || types.size() != 1)
+        error(argument(i).origin, "does not accept a wildcard here");
+    }
+  }
+  if (objectConstructor && !wildcard) {
+    if (types.size() % 2) error(call.origin, "requires key/value pairs");
+    for (std::size_t i = 0; i < types.size(); i += 2)
+      if (!text(types[i]) && !unresolved(types[i]))
+        error(argument(i).origin, "keys must be strings");
+  } else if ((function == "PARSE_JSON" || function == "TRY_PARSE_JSON") && types.size() == 2) {
+    const auto &mode = argument(1);
+    if (mode.kind == ExprKind::String && mode.value != "d" && mode.value != "s")
+      error(mode.origin, "duplicate-key mode must be 'd' or 's'");
+  } else if ((function == "GET" || function == "GET_IGNORE_CASE" || function == "GET_PATH") &&
+             types.size() == 2 && !wildcard) {
+    const auto &source = types.front();
+    const auto &key = types.back();
+    const auto &keyExpression = argument(1);
+    const bool semiStructured = source.flavor == "snowflake-semi-structured" && !source.opaqueName.empty();
+    const bool knownContainer = semiStructured || source.structured || source.arrayDimensions;
+    if (!knownContainer && !unresolved(source)) {
+      error(argument(0).origin, "requires a VARIANT, OBJECT or ARRAY value");
+      return;
+    }
+    if (function == "GET_PATH" || function == "GET_IGNORE_CASE") {
+      if (!text(key) && !unresolved(key))
+        error(keyExpression.origin, "requires a string path or key");
+    } else if (semiStructured) {
+      const auto &kind = source.opaqueName.front();
+      const bool byName = kind != "ARRAY" && text(key);
+      const bool byIndex = kind != "OBJECT" && integer(key);
+      if (!byName && !byIndex && !unresolved(key))
+        error(keyExpression.origin, kind == "ARRAY" ? "requires an integer array index"
+            : kind == "OBJECT" ? "requires a string object key" : "requires an integer index or string key");
+    }
+    if (function != "GET_PATH" && keyExpression.kind == ExprKind::String && keyExpression.value.empty())
+      error(keyExpression.origin, "object keys cannot be empty");
+  }
+}
+
 } // namespace navidog::sql::compiler

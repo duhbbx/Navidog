@@ -1,0 +1,71 @@
+catalog document_rows <<SQL
+CREATE TABLE documents (payload VARIANT, fields OBJECT, items ARRAY, numeric_value NUMBER(10,0));
+SQL
+case json-conversion-and-type-predicate valid <<SQL
+SELECT TYPEOF(PARSE_JSON('{"count":1}')), TO_JSON(TRY_PARSE_JSON('{"x":1,"x":2}', 'd')),
+       TO_VARIANT(42), IS_NULL_VALUE(PARSE_JSON('null'));
+SQL
+case json-parsing-in-strict-mode valid <<SQL
+SELECT PARSE_JSON('{"active":true}', 's'):active;
+SQL
+case unsupported-duplicate-key-mode semantic-error InvalidQueryShape <<SQL
+SELECT TRY_PARSE_JSON('{}', 'ignore');
+SQL
+case json-parsing-arity semantic-error RoutineArgumentCount <<SQL
+SELECT PARSE_JSON();
+SQL
+case constructors-and-paths valid <<SQL
+SELECT ARRAY_CONSTRUCT(1, 'x', NULL), ARRAY_CONSTRUCT_COMPACT(1, 2, NULL),
+       OBJECT_CONSTRUCT('x', 1, 'y', ARRAY_CONSTRUCT(1)), OBJECT_CONSTRUCT_KEEP_NULL('x', NULL),
+       GET_PATH(OBJECT_CONSTRUCT('x', ARRAY_CONSTRUCT(1)), 'x[0]');
+SQL
+case empty-array-and-object valid <<SQL
+SELECT ARRAY_CONSTRUCT(), OBJECT_CONSTRUCT();
+SQL
+case row-to-object-with-wildcard valid catalog=document_rows <<SQL
+SELECT OBJECT_CONSTRUCT(*) FROM documents;
+SQL
+case qualified-row-to-object-with-wildcard valid catalog=document_rows <<SQL
+SELECT OBJECT_CONSTRUCT(d.*) FROM documents AS d;
+SQL
+case qualified-wildcard-needs-a-visible-relation semantic-error UnknownColumn catalog=document_rows <<SQL
+SELECT OBJECT_CONSTRUCT(absent.*) FROM documents AS d;
+SQL
+case wildcard-is-not-an-array-element semantic-error InvalidQueryShape catalog=document_rows <<SQL
+SELECT ARRAY_CONSTRUCT(*) FROM documents;
+SQL
+case object-key-without-value semantic-error InvalidQueryShape <<SQL
+SELECT OBJECT_CONSTRUCT('a', 1, 'b');
+SQL
+case non-string-object-key semantic-error InvalidQueryShape <<SQL
+SELECT OBJECT_CONSTRUCT(TO_VARIANT(42), 'value');
+SQL
+case typed-extraction valid catalog=document_rows <<SQL
+SELECT GET(fields, 'x'), GET(items, numeric_value), GET(payload, 'x'), GET(payload, 0),
+       GET_IGNORE_CASE(fields, 'name'), GET_PATH(payload, 'A[0].name')
+FROM documents;
+SQL
+case path-key-cannot-be-a-semi-structured-value semantic-error InvalidQueryShape <<SQL
+SELECT GET_PATH(PARSE_JSON('{}'), ARRAY_CONSTRUCT('x'));
+SQL
+case semi-structured-array-cannot-be-indexed-by-name semantic-error InvalidQueryShape catalog=document_rows <<SQL
+SELECT GET(items, 'item') FROM documents;
+SQL
+case semi-structured-object-cannot-be-indexed-by-position semantic-error InvalidQueryShape <<SQL
+SELECT GET(OBJECT_CONSTRUCT('x', 1), 0);
+SQL
+case invalid-scalar-get-receiver semantic-error InvalidQueryShape catalog=document_rows <<SQL
+SELECT GET(numeric_value, 'key') FROM documents;
+SQL
+case empty-object-extraction-key semantic-error InvalidQueryShape <<SQL
+SELECT GET(OBJECT_CONSTRUCT('x', 1), '');
+SQL
+case get-arity semantic-error RoutineArgumentCount <<SQL
+SELECT GET_PATH(PARSE_JSON('{}'));
+SQL
+case distinct-constructor-is-invalid semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY_CONSTRUCT(DISTINCT 1);
+SQL
+case bind-placeholders-are-allowed valid <<SQL
+SELECT GET(PARSE_JSON(?), ?), TRY_PARSE_JSON(?, ?);
+SQL

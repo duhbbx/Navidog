@@ -1724,6 +1724,19 @@ void cloudSqlFrontends() {
   CHECK(projection(*path, 1).value == "a;\\d+");
   const auto &number = path->model.types.get(projection(*path, 2).sqlType);
   CHECK(number.family == TypeFamily::Decimal && number.precision == 18 && number.scale == 2);
+
+  const auto semiStructured = compile(snowflake->dialect,
+      "SELECT TRY_PARSE_JSON('{}'), ARRAY_CONSTRUCT(1, NULL), OBJECT_CONSTRUCT('a', 1), "
+      "GET_PATH(OBJECT_CONSTRUCT('a', 1), 'a'), TO_JSON(TO_VARIANT(1)), IS_OBJECT(PARSE_JSON('{}'));");
+  success(*semiStructured);
+  const std::vector<std::string> containers{"VARIANT", "ARRAY", "OBJECT", "VARIANT"};
+  for (std::size_t i = 0; i < containers.size(); ++i) {
+    const auto &type = semiStructured->model.types.get(projection(*semiStructured, i).sqlType);
+    CHECK(type.flavor == "snowflake-semi-structured");
+    CHECK(type.opaqueName == std::vector<std::string>{containers[i]});
+  }
+  CHECK(semiStructured->model.types.get(projection(*semiStructured, 4).sqlType).family == TypeFamily::VarCharacter);
+  CHECK(semiStructured->model.types.get(projection(*semiStructured, 5).sqlType).family == TypeFamily::Boolean);
 }
 void lakehouseSqlFrontends() {
   const auto impala = compile(Dialect::Impala,

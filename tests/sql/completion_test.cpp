@@ -129,6 +129,11 @@ int main() {
              "VALUE", CompletionKind::Column);
       expect(complete(snow, "SELECT * FROM (SELECT [1] items) d, LATERAL FLATTEN(INPUT => d.IT|) f"),
              "ITEMS", CompletionKind::Column);
+      expect(complete(snow, "SELECT PARSE_J|"), "PARSE_JSON", CompletionKind::Function);
+      expect(complete(snow, "SELECT OBJECT_CONS|"), "OBJECT_CONSTRUCT", CompletionKind::Function);
+      expect(complete(snow, "SELECT GET_PATH(TRY_PARSE_J|, 'items[0]')"), "TRY_PARSE_JSON", CompletionKind::Function);
+      check(!find(complete(Dialect::PostgreSQL, "SELECT PARSE_J|"), "PARSE_JSON", CompletionKind::Function),
+            "PostgreSQL suggested a Snowflake semi-structured function");
     }
     {
       const auto bulk = "BULK INSERT dbo.target FROM 'file.csv' WITH (";

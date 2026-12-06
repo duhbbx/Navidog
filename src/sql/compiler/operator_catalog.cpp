@@ -342,6 +342,34 @@ const std::unordered_map<std::string, Entries> &registry() {
       if (result) info.fixedResult = valueCategory(*result);
       insert(std::move(info), mask(profile.dialect), profile.extension != SqlExtension::TimescaleDb);
     };
+    const auto snowflakeType = [](std::string name, Nullability nullability) {
+      SqlType type;
+      type.opaqueName.push_back(std::move(name));
+      type.flavor = "snowflake-semi-structured";
+      type.nullability = nullability;
+      return std::make_shared<const SqlType>(std::move(type));
+    };
+    constexpr DialectProfile snowflake{Dialect::Snowflake};
+    constexpr auto immutable = FunctionVolatility::Immutable;
+    const auto variant = snowflakeType("VARIANT", Nullability::Nullable);
+    const auto array = snowflakeType("ARRAY", Nullability::NotNull);
+    const auto object = snowflakeType("OBJECT", Nullability::NotNull);
+    const auto snowflakeText = nativeType(TypeFamily::VarCharacter);
+    const auto booleanResult = nativeType(TypeFamily::Boolean);
+    for (auto name : {"PARSE_JSON", "TRY_PARSE_JSON"})
+      addProfile(snowflake, name, scalar, 1, 2, immutable, variant, true);
+    addProfile(snowflake, "TO_VARIANT", scalar, 1, 1, immutable, variant, true);
+    addProfile(snowflake, "TO_JSON", scalar, 1, 1, immutable, snowflakeText, true);
+    addProfile(snowflake, "TYPEOF", scalar, 1, 1, immutable, snowflakeText, false);
+    for (auto name : {"ARRAY_CONSTRUCT", "ARRAY_CONSTRUCT_COMPACT"})
+      addProfile(snowflake, name, scalar, 0, many, immutable, array, false);
+    for (auto name : {"OBJECT_CONSTRUCT", "OBJECT_CONSTRUCT_KEEP_NULL"})
+      addProfile(snowflake, name, scalar, 0, many, immutable, object, false);
+    for (auto name : {"GET", "GET_IGNORE_CASE", "GET_PATH"})
+      addProfile(snowflake, name, scalar, 2, 2, immutable, variant, true);
+    for (auto name : {"IS_ARRAY", "IS_OBJECT", "IS_BOOLEAN", "IS_VARCHAR", "IS_INTEGER",
+                      "IS_DECIMAL", "IS_DOUBLE", "IS_NULL_VALUE"})
+      addProfile(snowflake, name, scalar, 1, 1, immutable, booleanResult, true);
     SqlType stamp;
     stamp.family = TypeFamily::Timestamp;
     stamp.timeZone = TimeZoneKind::With;
