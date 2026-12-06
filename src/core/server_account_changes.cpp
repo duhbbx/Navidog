@@ -46,7 +46,7 @@ QString passwordSql(DatabaseKind kind, QString password, bool preview) {
     case E::Teradata:
         if (password.contains('"')) fail("Teradata 密码不能包含双引号。");
         return "\"" + password + "\"";
-    case E::Oracle:
+    case E::SunDb: case E::Oracle:
         if (password.contains('"'))
             fail("Oracle 密码不能包含双引号。");
         return "\"" + password + "\"";
@@ -407,6 +407,18 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (p.driver == DatabaseKind::YashanDb && (protectedSchema(p.driver, change.principal.name) ||
         (change.action != A::Create && change.principal.kind == P::User && change.principal.name == p.user)))
         fail("内置账号和当前连接用户不能通过此工作台修改。");
+    if (engine==E::SunDb) {
+        const auto protectedAccount=[](const QString& name) {
+            return QStringList{"SYS","SYSTEM","ADMIN","PUBLIC","SYSDBA"}.contains(name.toUpper());
+        };
+        if (protectedAccount(change.principal.name) || change.principal.name==p.user)
+            fail("请选择其他 SUNDB 用户。");
+        CatalogNode target;
+        target.kind="table";
+        target.schema=change.schema;
+        if (change.scope==S::Relation && permissionAction(change.action) && isSystemCatalogNode(p.driver,target))
+            fail("请选择用户 Schema 下的表。");
+    }
     if (!permissionAction(change.action))
         return;
     if (!accountScopes(engine,change.principal.kind).contains(change.scope))
@@ -421,6 +433,21 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::SunDb) {
+        const auto action=change.action;
+        const auto user=principalSql(p.driver,change.principal);
+        if (action==A::Create || action==A::Password)
+            return QString(action==A::Create ? "CREATE USER " : "ALTER USER ")+user+
+                " IDENTIFIED BY "+passwordSql(p.driver,change.password,preview);
+        if (action==A::Drop) return "DROP USER "+user+" RESTRICT";
+        if (action==A::Enable || action==A::Disable)
+            return "ALTER USER "+user+(action==A::Enable ? " ACCOUNT UNLOCK" : " ACCOUNT LOCK");
+        const auto target=change.scope==S::Server ? QString(" ON DATABASE") :
+            " ON TABLE "+identifier(change.schema,p.driver)+"."+identifier(change.object,p.driver);
+        return QString(action==A::Grant ? "GRANT " : "REVOKE ")+change.privilege+target+
+            (action==A::Grant ? " TO " : " FROM ")+user+
+            (action==A::Grant && change.option ? " WITH GRANT OPTION" : "");
+    }
     if (engine==E::Informix) {
         const auto& principal=change.principal;
         checkName(principal.name,32);
@@ -959,6 +986,16 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if (actual!=expected)
             fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
         scoped.database=actual;
+    }
+    if (engine==E::SunDb) {
+        const auto current=read(db,"SELECT SESSION_USER FROM DUAL",cancel);
+        if (current.rows.size()!=1 || current.rows.front().value(0).toString()==change.principal.name)
+            fail("请选择其他 SUNDB 用户。");
+        if (change.action!=A::Create) {
+            const auto users=read(db,"SELECT USERNAME FROM DICTIONARY_SCHEMA.ALL_USERS WHERE USERNAME="+
+                literal(change.principal.name),cancel);
+            if (users.rows.size()!=1) fail("SUNDB 用户已变化，请刷新后重试。");
+        }
     }
     if (engine==E::Informix) {
         if (informixDatabase(db,cancel).isEmpty()) fail("请选择 Informix 数据库。");

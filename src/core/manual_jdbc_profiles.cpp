@@ -41,7 +41,7 @@ const QVector<ManualJdbcProfile> presets{
     {K::GBase8s,"gbase8s","南大通用 GBase 8s","com.gbasedbt.jdbc.Driver",
      "jdbc:gbasedbt-sqli://host:9088/database:GBASEDBTSERVER=instance",9088},
     {K::YashanDb,"yashandb","崖山 YashanDB","com.yashandb.jdbc.Driver","jdbc:yasdb://host:1688/",1688},
-    {K::SunDb,"sundb","科蓝 SUNDB","","",0},
+    {K::SunDb,"sundb","科蓝 SUNDB","csii.sundb.jdbc.SundbDriver","jdbc:sundb://host:22581/database",22581},
     {K::Oscar,"oscar","神通 OSCAR","com.oscar.Driver","jdbc:oscar://host:2003/OSRDB",2003},
     {K::XuguDb,"xugudb","虚谷 XuguDB","com.xugu.cloudjdbc.Driver","jdbc:xugu://host:5138/SYSTEM",5138},
     {K::Inceptor,"inceptor","星环 Inceptor","","",0},

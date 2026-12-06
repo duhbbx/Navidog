@@ -377,6 +377,26 @@ private slots:
         QVERIFY(!revalidateDb2Object(db,p,n,cancellation()).applied);
         QCOMPARE(db.queries.size(),1);
     }
+    void sunDbUsesCallableStatementForScalarAndPackageOutputs() {
+        SourceDefinition source;
+        source.node=node("procedure");
+        source.node.schema="OPS";
+        source.node.object="CALCULATE";
+        source.node.tableProperties["packageName"]="METRICS";
+        source.exists=true;
+        auto input=source.node;
+        input.name="START";
+        input.detail="IN NATIVE_INTEGER";
+        auto output=source.node;
+        output.name="TOTAL";
+        output.detail="OUT NUMBER";
+        source.parameters={input,output};
+        const auto call=jdbcRoutineCall(DatabaseKind::SunDb,source,{{0,{JdbcRoutineArgumentMode::Value,"123"}}});
+        QCOMPARE(call.sql,QString(R"({CALL "OPS"."METRICS"."CALCULATE"(?, ?)})"));
+        QCOMPARE(call.parameters.size(),2);
+        QCOMPARE(call.parameters[0].value.toString(),QString("123"));
+        QVERIFY(call.parameters[1].output && !call.parameters[1].input);
+    }
     void db2CallsTypedFunctionsAndPublicModuleProcedures() {
         auto n = node();
         n.key = "FN_TEXT";

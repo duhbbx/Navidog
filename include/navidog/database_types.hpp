@@ -201,7 +201,7 @@ constexpr bool usesSchemaOnlyJdbc(DatabaseKind kind) {
     return kind == DatabaseKind::Dameng || kind == DatabaseKind::YashanDb;
 }
 constexpr bool usesSchemaAtConnection(DatabaseKind kind) {
-    return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==DatabaseKind::SapHana ||
+    return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::SapHana ||
            (usesJdbcCatalog(kind) && !usesPostgresDatabaseCatalogJdbc(kind)) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind) || isCqlFamily(kind) || kind == DatabaseKind::BigQuery;
 }
 // Version families are stable identifiers. Exact patch/build stays in serverVersion.

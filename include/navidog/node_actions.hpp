@@ -348,6 +348,21 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             A::ImportTable,A::ExportTable,A::Refresh,A::CopyName};
         if (kind=="column") return {A::ObjectProperties,A::CopyName};
     }
+    if (driver==DatabaseKind::SunDb) {
+        if (kind=="schema") return {A::NewQuery,A::ServerAccounts,A::Refresh,A::CopyName};
+        if (kind=="table") {
+            QVector<A> actions{A::Preview,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
+            actions << A::AlterTable << A::DeleteRows << A::ImportTable;
+            return actions;
+        }
+        if (kind=="views") return {A::NewSource,A::Refresh};
+        if (kind=="view") {
+            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
+            actions << A::EditSource << A::DropSource;
+            return actions;
+        }
+        if (kind=="column") return {A::ObjectProperties,A::CopyName};
+    }
     if (isManualJdbc(driver) && !usesSchemaOnlyJdbc(driver) && driver!=DatabaseKind::MogDb && driver!=DatabaseKind::Snowflake && driver!=DatabaseKind::DatabricksSql && driver!=DatabaseKind::Impala && !usesTranswarpWarehouse(driver)) {
         if (kind == "database" || kind == "schema") return {A::NewQuery,A::Refresh,A::CopyName};
         if (kind == "table" || kind == "view") return {A::Preview,A::Refresh,A::CopyName};
@@ -691,6 +706,13 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 }
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
+    if (driver==DatabaseKind::SunDb && isSystemCatalogNode(driver,n)) {
+        auto actions=nodeActions(n.kind,opened,driver);
+        for (const auto action:{NodeAction::AlterTable,NodeAction::DeleteRows,NodeAction::ImportTable,
+                NodeAction::NewSource,NodeAction::EditSource,NodeAction::DropSource,NodeAction::CompileObject})
+            actions.removeAll(action);
+        return actions;
+    }
     if (driver==DatabaseKind::KwDb) {
         using A=NodeAction;
         const auto& kind=n.kind;

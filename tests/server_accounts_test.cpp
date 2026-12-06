@@ -14,6 +14,25 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void sunDbUsesNativeAccountAndGrantSyntax() {
+        ConnectionProfile p;
+        p.driver=K::SunDb;
+        QCOMPARE(accountEngine(p.driver),E::SunDb);
+        ServerAccountChange change;
+        change.principal={"REPORTER",{},P::User,{},false};
+        change.password="private test value";
+        const auto preview=previewServerAccountChange(p,change);
+        QVERIFY(preview.startsWith("CREATE USER \"REPORTER\" IDENTIFIED BY "));
+        QVERIFY(!preview.contains(change.password));
+        change.action=A::Grant;
+        change.scope=S::Server;
+        change.privilege="CREATE SESSION";
+        QCOMPARE(previewServerAccountChange(p,change),
+                 QString(R"(GRANT CREATE SESSION ON DATABASE TO "REPORTER")"));
+        change.action=A::Drop;
+        change.principal.name="SYS";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(p,change),std::runtime_error);
+    }
     void informixManagesExistingIdentitiesAndDatabaseRoleGrants() {
         ConnectionProfile p;
         p.driver=K::Informix;

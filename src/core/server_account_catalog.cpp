@@ -707,6 +707,12 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         }
         break;
     }
+    case E::SunDb:
+        appendPrincipals(out,read(db,"SELECT USERNAME,NULL,CASE WHEN USERNAME IN "
+            "('SYS','SYSTEM','ADMIN','PUBLIC') OR USERNAME=SESSION_USER THEN 1 ELSE 0 END "
+            "FROM DICTIONARY_SCHEMA.ALL_USERS ORDER BY USERNAME FETCH FIRST 5001 ROWS ONLY",cancel),P::User);
+        out.notice="目录显示当前账号可访问的 SUNDB 用户。";
+        break;
     case E::Oracle: catalogOracle(db,p,cancel,out); break;
     case E::MySql: case E::Doris: case E::StarRocks: catalogMySql(db,p,cancel,out); break;
     case E::SqlServer:
@@ -986,6 +992,17 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     }
     case E::SqlServer: detailsSqlServer(db,key,principal.kind,cancel,details); break;
     case E::SqlServerInstance: detailsSqlServerInstance(db,key,principal.kind,cancel,details); break;
+    case E::SunDb:
+        readSection(details.notice,cancel,"数据库授权",[&] {
+            appendRows(details,read(db,"SELECT PRIVILEGE,GRANTABLE,GRANTOR "
+                "FROM DICTIONARY_SCHEMA.ALL_DB_PRIVS WHERE GRANTEE="+key+" ORDER BY PRIVILEGE",cancel),"数据库");
+        });
+        readSection(details.notice,cancel,"表授权",[&] {
+            appendRows(details,read(db,"SELECT TABLE_SCHEMA || '.' || TABLE_NAME,PRIVILEGE_TYPE,IS_GRANTABLE,GRANTOR "
+                "FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE GRANTEE="+key+
+                " ORDER BY TABLE_SCHEMA,TABLE_NAME,PRIVILEGE_TYPE",cancel),"表");
+        });
+        break;
     case E::Oracle: detailsOracle(db,key,principal.kind,cancel,details,p.driver==DatabaseKind::YashanDb); break;
     case E::Db2: detailsDb2(db,key,principal.kind,cancel,details); break;
     case E::Informix: {

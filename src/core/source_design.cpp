@@ -1,3 +1,5 @@
+#include "navidog/sundb.hpp"
+#include "navidog/query_context.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/questdb.hpp"
@@ -309,7 +311,7 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         }
         return identifier;
     }
-    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return navidog::usesPostgresCompatibleSql(kind)?value.toLower():(usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
+    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return navidog::usesPostgresCompatibleSql(kind)?value.toLower():(kind==K::SunDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
     out.begin=tokens[index].begin;out.name=name(index);out.end=tokens[index].end;if(index+2<tokens.size() && word(index+1)=="."){out.schema=out.name;out.name=name(index+2);out.end=tokens[index+2].end;if(index+3<tokens.size() && word(index+3)=="."){if(!isTrinoFamily(kind) && kind!=K::BigQuery && kind!=K::DuckDb && kind!=K::Snowflake && kind!=K::DatabricksSql && !usesSparkObjectDialect(kind))fail("请使用当前数据库中的 Schema / 对象名称");if(index+4>=tokens.size())fail("对象名称不完整");out.database=out.schema;out.schema=out.name;out.name=name(index+4);out.end=tokens[index+4].end;if(index+5<tokens.size() && word(index+5)==".")fail("对象名称层级过多");}}
     if (kind==K::BigQuery && out.schema.isEmpty() && out.name.contains('.')) {
         const auto parts=out.name.split('.');
@@ -552,7 +554,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
             "\nENGINE = MergeTree ORDER BY id\nAS\nSELECT 1 AS id;";
     if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerTemplate(p,n);
     if(n.kind=="trigger"){auto table=n;table.object=n.key.isEmpty()?QString("table_name"):n.key;return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+qualified(p,table)+"\nFOR EACH ROW\nBEGIN\n    -- 在这里编写触发器逻辑，可使用 NEW.字段名 / OLD.字段名\n    SET @navidog_trigger_seen = 1;\nEND";}if(isSourceRelation(n.kind))return QString(n.kind=="view"?"CREATE VIEW ":"CREATE MATERIALIZED VIEW ")+
-        name+" AS\nSELECT 1 AS id"+(usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver)?" FROM dual;":p.driver==K::Db2?" FROM SYSIBM.SYSDUMMY1;":p.driver==K::Firebird?" FROM RDB$DATABASE;":";");
+        name+" AS\nSELECT 1 AS id"+(p.driver==K::SunDb || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver)?" FROM dual;":p.driver==K::Db2?" FROM SYSIBM.SYSDUMMY1;":p.driver==K::Firebird?" FROM RDB$DATABASE;":";");
     if (p.driver==K::Impala && n.kind=="function") {
         if (n.tableProperties.value("impalaAggregate").toBool())
             return "CREATE AGGREGATE FUNCTION "+name+"(BIGINT) RETURNS BIGINT\n"
@@ -803,6 +805,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if ((usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger")) ||
         (original.driver==K::GBase8s && node.kind=="materializedView"))
         return readInformixSource(db,node,cancel);
+    if (original.driver==K::SunDb && node.kind=="view") return readSunDbView(db,original,node,cancel);
     if (original.driver==K::KwDb) return readKwDbSource(db,original,node,cancel);
     if (original.driver==K::QuestDb && isSourceRelation(node.kind)) return readQuestDbSource(db,node,cancel);
     if (original.driver==K::Tdengine) return readTdengineSource(db,node,cancel);
@@ -1394,8 +1397,14 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             connection.advanced.initialSql.clear();
             if (isSystemCatalogNode(original.driver,node)) fail("请选择用户数据库中的对象。");
         }
+        if (p.driver==K::SunDb && node.kind=="view") {
+            if (isSystemCatalogNode(p.driver,node) || node.schema.isEmpty())
+                fail("请选择 SUNDB 用户 Schema 中的视图。");
+            connection.advanced.initialSql.clear();
+        }
         if (p.driver==K::Exasol) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
+        if (p.driver==K::SunDb) applyQuerySchema(*db,p,node.schema,cancel);
         if (p.driver==K::Phoenix) {
             if (!phoenixGlobalSession(*db,cancel)) fail("请使用 Apache Phoenix 的全局会话操作此定义。");
             if (before.exists) {
@@ -1460,7 +1469,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(p.driver==K::SQLite){checked(*db,"BEGIN IMMEDIATE",cancel);transaction=true;}
         else if((usesNativePostgres(p.driver) && original.driver!=K::YugabyteDb && !cockroachView && !gaussRoutineWrite) || p.driver==K::SQLServer ||
                 ((node.kind=="view" || (node.kind=="materializedView" && (usesRenamedPostgresCatalog(p.driver)))) && (usesPostgresCompatibleSql(p.driver) || p.driver==K::DuckDb || p.driver==K::Db2 ||
-                    p.driver==K::Firebird) && original.driver!=K::YugabyteDb)) {
+                    p.driver==K::Firebird || p.driver==K::SunDb) && original.driver!=K::YugabyteDb)) {
             transact(TransactionAction::Begin,cancel);transaction=true;
         }
         if (p.driver==K::IvorySql && node.kind=="view" && before.exists && !remove) {
@@ -1517,10 +1526,23 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (fresh.sql != before.sql || fresh.creationContext != before.creationContext)
                 fail("对象在验证新定义期间发生变化，请重新读取后再保存。");
         }
+        if (p.driver==K::SunDb && before.exists) {
+            const auto live=readSunDbView(*db,p,before.node,cancel);
+            if (live.sql!=before.sql || live.creationContext!=before.creationContext)
+                fail("SUNDB 视图已变化，请刷新后重新编辑。");
+        }
         ddlAttempted=true;
         if(remove || (before.exists && (replaceTdSqlView || replaceExternalFunction || p.driver==K::SQLite || (mysql(p.driver) && !replaceGreatSql && (isRoutineObject(node.kind) || node.kind=="trigger"))))){checked(*db,sourceDropSql(original,before.node),cancel);dropped=true;}
         if(!remove){
             checked(*db,statement,cancel);created=true;
+            if (p.driver==K::SunDb) {
+                const auto verified=readSunDbView(*db,p,node,cancel);
+                if (!verified.creationContext.value("sunDbViewCompiled").toBool())
+                    fail("SUNDB 视图编译失败，本次修改已取消。");
+                if (before.exists && verified.creationContext.value("sunDbViewGrants")!=
+                        before.creationContext.value("sunDbViewGrants"))
+                    fail("SUNDB 视图替换会改变现有授权，本次修改已取消。");
+            }
             if (sqlServerViewEdit && !replay.isEmpty()) {
                 for (const auto& index : replay) checked(*db,index.toString(),cancel);
                 const auto verified=readSourceDefinition(*db,original,node,cancel);

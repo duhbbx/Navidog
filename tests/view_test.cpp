@@ -18,6 +18,7 @@ namespace {
 class ViewCatalog final : public Database {
 public:
     std::function<QueryResult(const QString&)> answer;
+    std::function<QueryResult(JdbcMetadata,const QString&,const QString&)> metadata;
     QStringList statements;
     QVector<QVariant> bindings;
     QString version = "owned fixture";
@@ -29,6 +30,10 @@ public:
                              const Cancellation& cancel) override {
         bindings = values;
         return execute(sql, limits, cancel);
+    }
+    QueryResult jdbcMetadata(JdbcMetadata type,const QString& schema,const QString& name,QueryLimits,
+                             const Cancellation&) override {
+        return metadata ? metadata(type,schema,name) : QueryResult{};
     }
     QStringList tables() override { return {}; }
     QString serverVersion() override { return version; }
@@ -43,6 +48,31 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void sunDbKeepsViewColumnAliasesAndRejectsChangingIdentity() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::SunDb;
+        const auto view=viewNode("OPS","EVENT_REPORT");
+        ViewCatalog db;
+        int reads=0;
+        bool identityChanges=false;
+        db.answer=[&](const QString& sql) -> QueryResult {
+            if (sql.contains("DICTIONARY_SCHEMA.ALL_OBJECTS"))
+                return rows({{41,"2026-01-01","2026-01-02 "+QString::number(identityChanges ? ++reads : 1)}});
+            if (sql.contains("INFORMATION_SCHEMA.VIEWS")) return rows({{"SELECT ID FROM EVENTS",true}});
+            return {};
+        };
+        db.metadata=[](JdbcMetadata type,const QString& schema,const QString& name) -> QueryResult {
+            if (type!=JdbcMetadata::Columns || schema!="OPS" || name!="EVENT_REPORT") return {};
+            return rows({{"OPS","REPORT_ID","INTEGER",4,0}},
+                        {"TABLE_SCHEM","COLUMN_NAME","TYPE_NAME","DATA_TYPE","NULLABLE"});
+        };
+        QVERIFY(nodeActions(view,false,profile.driver).contains(NodeAction::EditSource));
+        const auto definition=readSourceDefinition(db,profile,view,cancellation());
+        QCOMPARE(definition.sql,QString("CREATE VIEW \"OPS\".\"EVENT_REPORT\" (\"REPORT_ID\") AS\nSELECT ID FROM EVENTS;"));
+        QCOMPARE(sourceDropSql(profile,view),QString("DROP VIEW \"OPS\".\"EVENT_REPORT\""));
+        identityChanges=true;
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,view,cancellation()),std::runtime_error);
+    }
     void gbase8sMaterializedCatalogAndOracleTriggerRespectMode() {
         ConnectionProfile p;
         p.driver=DatabaseKind::GBase8s;

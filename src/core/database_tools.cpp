@@ -220,6 +220,8 @@ bool isSystemSchema(K driver, const QString& schema) {
         return owners.contains(schema.toUpper());
     }
     const auto name = schema.toCaseFolded();
+    if (driver==K::SunDb) return QStringList{"definition_schema", "dictionary_schema", "fixed_table_schema",
+        "information_schema", "performance_view_schema", "sys", "system"}.contains(name);
     if (driver==K::BigQuery) return name=="information_schema" || name.startsWith("_script") || name.startsWith("_session");
     if (isSpanner(driver)) return name=="information_schema" || name=="spanner_sys";
     if (driver==K::Phoenix) return name=="system" || name=="hbase" || name=="information_schema";

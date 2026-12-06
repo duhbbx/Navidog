@@ -957,7 +957,8 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
         openObject(&item, false);
         return;
     }
-    if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::Db2 ||
+    if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SunDb ||
+        pane->profile.driver==navidog::DatabaseKind::Db2 ||
         (pane->profile.driver==navidog::DatabaseKind::Teradata && node.kind=="procedure") ||
         pane->profile.driver==navidog::DatabaseKind::SQLServer ||
         navidog::usesTypedPgwireValues(pane->profile.driver) || navidog::usesPostgresJdbcBindings(pane->profile.driver) || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {

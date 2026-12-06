@@ -60,7 +60,8 @@ QString routineDesignHint(DatabaseKind k) {
     if(k==DatabaseKind::XuguDb)return "虚谷通过原生目录读取完整定义，保留对象 ID；保存通过 CREATE OR REPLACE 编译，支持独立 RECOMPILE。已有例程保留参数类型和模式。";
     if(k==DatabaseKind::HsqlDb)return "HyperSQL 使用完整 SQL/PSM 或 Java 绑定定义，按 SPECIFIC NAME 区分重载。已有例程通过 ALTER SPECIFIC ROUTINE 修改主体，保留参数、声明属性、权限和依赖。";
     if(k==DatabaseKind::Derby)return "Derby 例程绑定 Java 静态方法；定义页编辑数据库中的绑定声明，Java 实现由外部类或 JAR 维护。修改通过事务内重建保留执行权限，失败回滚。OUT / INOUT 参数须使用 JDBC CallableStatement 调用。";
-    if(k==DatabaseKind::SunDb || k==DatabaseKind::Oscar || k==DatabaseKind::Inceptor || k==DatabaseKind::ArgoDb)return "完整源码来自当前数据库的系统目录。保存通过 CREATE OR REPLACE 编译，提交前核对原定义。星环模板使用 Oracle 方言，也可粘贴 Db2 方言的完整定义；重载按完整参数类型签名定位。手工 JDBC 地址和驱动保持原连接配置。";
+    if(k==DatabaseKind::SunDb)return "SUNDB PSM 源码来自当前 Schema。保存时通过 CREATE OR REPLACE 编译，调用时使用 JDBC 绑定输入和输出参数。";
+    if(k==DatabaseKind::Oscar || k==DatabaseKind::Inceptor || k==DatabaseKind::ArgoDb)return "完整源码来自当前数据库的系统目录。保存通过 CREATE OR REPLACE 编译，提交前核对原定义。星环模板使用 Oracle 方言，也可粘贴 Db2 方言的完整定义；重载按完整参数类型签名定位。手工 JDBC 地址和驱动保持原连接配置。";
     if(k==DatabaseKind::YugabyteDb)return "YugabyteDB 默认自动提交 DDL。已有例程保留参数名称、类型和模式，可编辑默认值、例程体和其他选项；修改签名请新建重载。保存前核对原定义，不将 DDL 失败标记为事务回滚。";
     if(k==DatabaseKind::Iris)return "IRIS 新建例程使用 SQL 和 ObjectScript；已有方法编辑原方法体（请保留命令缩进），类查询编辑 SQL 查询体，保留所属类、参数、成员属性和执行授权。保存会编译所属类，失败时恢复原源码并重新编译；部署类只读。";
     if(k==DatabaseKind::Spanner)return "Spanner GoogleSQL 函数放在命名 Schema 中，服务器须支持 SQL UDF 或远程函数。完整定义通过当前连接的官方数据库 DDL 接口读取；保存使用 CREATE OR REPLACE，保留定义中的远程选项。用户存储过程、触发器和 PostgreSQL 方言函数不提供设计入口。";

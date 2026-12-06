@@ -75,7 +75,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    if (usesInformixObjectCatalog(kind) || kind==K::KwDb || kind==K::Firebird) return true;
+    if (usesInformixObjectCatalog(kind) || kind==K::SunDb || kind==K::KwDb || kind==K::Firebird) return true;
     return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
@@ -2246,6 +2246,21 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
+        if (profile.driver==K::SunDb && change==Change::Drop && (node.kind=="view" || routine(node.kind))) {
+            if (profile.readOnly || profile.http.enabled || isSystemCatalogNode(profile.driver,node))
+                fail("请选择可写的 SUNDB 用户对象。");
+            auto target=profile;
+            target.advanced.initialSql.clear();
+            auto local=connectDatabase(target);
+            const auto before=readSourceDefinition(*local,target,node,cancel);
+            local.reset();
+            const auto removed=applySourceChanges(target,before,before.node,{},true,cancel);
+            result.applied=removed.applied;
+            result.cancelled=removed.cancelled;
+            result.error=removed.error;
+            result.diagnostics=removed.warning;
+            return result;
+        }
         if (usesInformixObjectCatalog(profile.driver) && change==Change::Drop &&
             (isSourceRelation(node.kind) || node.kind=="trigger" || (routine(node.kind) && !isPackageMember(node)))) {
             const auto target=informixObjectProfile(profile,node);

@@ -1,3 +1,4 @@
+#include "navidog/sundb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/access.hpp"
 #include "navidog/trigger_design.hpp"
@@ -127,6 +128,7 @@ QString columnType(const Rows& rows, const QVector<QVariant>& row) {
     return type;
 }
 QString activeSchema(Database& db, DatabaseKind kind, const Cancellation& cancel) {
+    if (kind==DatabaseKind::SunDb) return sunDbCurrentSchema(db,cancel);
     auto result = (kind==DatabaseKind::GBase8s || kind==DatabaseKind::Informix)
         ? db.execute("SELECT USER FROM systables WHERE tabid=1",{1,8192,1024},cancel)
         : isInterSystems(kind) || isSpanner(kind) || isManualJdbc(kind)
@@ -353,7 +355,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
         const auto rows = load(JdbcMetadata::Tables);
         for (const auto& row : rows.result.rows) {
-            if ((profile.driver==DatabaseKind::Phoenix && rows.get(row,"TABLE_SCHEM").toString()!=parent.schema) ||
+            if (((profile.driver==DatabaseKind::Phoenix || profile.driver==DatabaseKind::SunDb) && rows.get(row,"TABLE_SCHEM").toString()!=parent.schema) ||
                 (isSpanner(profile.driver) && parent.schema.isEmpty() && !rows.get(row,"TABLE_SCHEM").toString().isEmpty()))
                 continue;
             const auto nativeType = rows.get(row, "TABLE_TYPE").toString();

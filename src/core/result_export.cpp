@@ -463,7 +463,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
-        const bool typed=quest || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+        const bool typed=quest || kind==DatabaseKind::SunDb || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
@@ -475,7 +475,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (typed) {
                 const auto folded = manticore ? manticoreCreatedName(name) :
                     kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
-                    usesPostgresResultValues(kind) || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
+                    usesPostgresResultValues(kind) || usesInformixObjectCatalog(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -598,12 +598,20 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << sqliteInsertValue(value);
                 else if (usesInformixObjectCatalog(kind))
                     fields << informixInsertValue(value,result.columnTypes.value(column));
-                else if (kind==DatabaseKind::Firebird) {
+                else if (kind==DatabaseKind::Firebird || kind==DatabaseKind::SunDb) {
                     if (!value.isValid() || value.isNull()) fields << "NULL";
                     else if (value.userType()==QMetaType::Bool) fields << (value.toBool() ? "TRUE" : "FALSE");
                     else if (value.userType()==QMetaType::QVariantList || value.userType()==QMetaType::QVariantMap)
-                        fail("Firebird 数组不能直接写入 SQL INSERT 文件，请使用支持 ARRAY 的迁移方式。");
+                        fail("数组或结构值无法直接写入此数据库的 SQL INSERT 文件。");
                     else {
+                        if (kind==DatabaseKind::SunDb && value.userType()==QMetaType::QDate) {
+                            fields << "DATE "+literal(value,kind);
+                            continue;
+                        }
+                        if (kind==DatabaseKind::SunDb && value.userType()==QMetaType::QTime) {
+                            fields << "TIME "+literal(value,kind);
+                            continue;
+                        }
                         const auto type=result.columnTypes.value(column).trimmed().toUpper();
                         const auto scalar=value.toString();
                         static const QRegularExpression number(R"(\A[+-]?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?\z)");

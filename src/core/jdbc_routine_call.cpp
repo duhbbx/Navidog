@@ -28,7 +28,7 @@ ArgumentType argumentType(const CatalogNode& parameter) {
 
 int jdbcType(const QString& text) {
     static const QHash<QString,int> codes{
-        {"BIT",-7},{"BOOLEAN",16},{"TINYINT",-6},{"BYTEINT",-6},{"SMALLINT",5},{"INT",4},{"INTEGER",4},
+        {"BIT",-7},{"BOOLEAN",16},{"TINYINT",-6},{"BYTEINT",-6},{"NATIVE_SMALLINT",5},{"NATIVE_INTEGER",4},{"NATIVE_BIGINT",-5},{"NATIVE_REAL",7},{"NATIVE_DOUBLE",8},{"SMALLINT",5},{"INT",4},{"INTEGER",4},
         {"BIGINT",-5},{"PLS_INTEGER",4},{"BINARY_INTEGER",4},{"NUMBER",3},{"NUMERIC",3},{"DECIMAL",3},{"DEC",3},
         {"REAL",7},{"FLOAT",6},{"DOUBLE",8},{"DOUBLE PRECISION",8},{"BINARY_FLOAT",7},{"BINARY_DOUBLE",8},{"DECFLOAT",3},
         {"CHAR",1},{"CHARACTER",1},{"NCHAR",-15},{"VARCHAR",12},{"VARCHAR2",12},{"NVARCHAR",-9},{"NVARCHAR2",-9},
@@ -221,7 +221,8 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
                                 const QHash<int,JdbcRoutineArgument>& values) {
     const auto db2 = kind == DatabaseKind::Db2;
     const auto teradata = kind == DatabaseKind::Teradata;
-    if (!usesSchemaOnlyJdbc(kind) && !db2 && !teradata) fail("此数据库不支持此 JDBC 调用方式。");
+    const bool sundb=kind==DatabaseKind::SunDb;
+    if (!usesSchemaOnlyJdbc(kind) && !db2 && !teradata && !sundb) fail("此数据库不支持此 JDBC 调用方式。");
     const auto& node = definition.node;
     if (!definition.exists || (node.kind != "function" && node.kind != "procedure"))
         fail("请选择已保存的函数或存储过程。");
@@ -297,6 +298,8 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
     const auto call = name + "(" + placeholders.join(", ") + ")";
     if (kind == DatabaseKind::YashanDb)
         result.sql = "BEGIN " + (hasReturn ? QString("? := ") : QString{}) + call + "; END;";
+    else if (sundb)
+        result.sql = hasReturn ? "{? = CALL "+call+"}" : "{CALL "+call+"}";
     else
         result.sql = hasReturn ? "{? = call " + call + "}" : "CALL " + call;
     return result;
@@ -306,7 +309,7 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
                                  const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
     const bool db2 = profile.driver == DatabaseKind::Db2;
     const bool teradata = profile.driver == DatabaseKind::Teradata;
-    if ((!usesSchemaOnlyJdbc(profile.driver) && !db2 && !teradata) || profile.readOnly || profile.http.enabled)
+    if ((!usesSchemaOnlyJdbc(profile.driver) && !db2 && !teradata && profile.driver!=DatabaseKind::SunDb) || profile.readOnly || profile.http.enabled)
         fail("执行例程需要可写的 JDBC 连接。");
     const auto call = jdbcRoutineCall(profile.driver, definition, args);
     auto connection = profile;

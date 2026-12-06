@@ -1,3 +1,4 @@
+#include "navidog/sundb.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/questdb.hpp"
@@ -82,7 +83,7 @@ bool verifiesCopyIdentity(K kind) {
         kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::Dolt || kind==K::TdSql ||
         kind==K::GoldenDb || kind==K::CustomMySql || kind==K::YugabyteDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Spanner || kind==K::SapHana;
 }
-bool usesTableTransaction(K kind) { return usesInformixObjectCatalog(kind) || hasAnalyticalJdbcWorkbench(kind) || kind==K::Access || kind==K::Spanner || kind==K::SapHana || kind == K::Firebird || kind==K::Snowflake || kind==K::DatabricksSql ||
+bool usesTableTransaction(K kind) { return kind==K::SunDb || usesInformixObjectCatalog(kind) || hasAnalyticalJdbcWorkbench(kind) || kind==K::Access || kind==K::Spanner || kind==K::SapHana || kind == K::Firebird || kind==K::Snowflake || kind==K::DatabricksSql ||
     usesPostgresJdbcBindings(kind) || copiesCatalogTable(kind); }
 bool typedTableData(K kind) { return usesOracleSql(kind) || kind == K::Db2 || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
@@ -611,6 +612,10 @@ QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset,
             (ordering.isEmpty() ? QString("RID_BIT(NDG_SOURCE)") : ordering.join(", ")) +
             " OFFSET " + QString::number(offset) + " ROWS FETCH NEXT 250 ROWS ONLY";
     if(typedTableData(p.driver))return sql+" ORDER BY ROWID OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
+    if (p.driver==K::SunDb) {
+        sql+=" ORDER BY "+(ordering.isEmpty()?QString("ROWID"):ordering.join(", "));
+        return sql+QString(" OFFSET %1 ROWS FETCH NEXT 250 ROWS ONLY").arg(offset);
+    }
     if (usesInformixObjectCatalog(p.driver)) {
         sql.insert(7,informixPageClause(offset,250));
         if (!ordering.isEmpty()) sql+=" ORDER BY "+ordering.join(", ");
@@ -646,6 +651,8 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::SunDb) return a==A::DeleteRows || a==A::ExportCsv || a==A::ImportCsv ||
+        a==A::CountRows || a==A::Dictionary;
     if (usesInformixObjectCatalog(k)) return a==A::DeleteRows || a==A::ExportCsv || a==A::ImportCsv ||
         a==A::CountRows || a==A::Dictionary;
     if(k==K::KwDb) return a!=A::Check && a!=A::Repair && a!=A::Optimize && a!=A::BuildBI && a!=A::Truncate;
@@ -2048,6 +2055,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (!result.error.isEmpty()) fail(result.error);
         };
         QString informixWriteIdentity;
+        QString sunDbWriteIdentity;
         auto begin=[&]{
             if (p.driver==K::Db2 && transaction) return;
             if (p.driver == K::PolarDbX) run("SET SESSION TRANSACTION_POLICY='TSO'");
@@ -2057,11 +2065,20 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     fail("Informix 整批操作需要日志数据库中的普通事务表。");
                 run("SET LOCK MODE TO WAIT 5");
             }
+            if (p.driver==K::SunDb) {
+                sunDbWriteIdentity=sunDbTableIdentity(*db,task.node,cancel);
+                if (sunDbWriteIdentity.isEmpty()) fail("请选择可写的 SUNDB 永久基表。");
+            }
             if (usesTableTransaction(p.driver)) changeTransaction(TransactionAction::Begin);
             else if(p.driver!=K::Oracle)
                 run(mysql(p.driver) && p.driver != K::TdSql ? "START TRANSACTION" :
                     p.driver==K::SQLServer ? "BEGIN TRANSACTION" : "BEGIN");
             transaction=true;
+            if (p.driver==K::SunDb) {
+                run("LOCK TABLE "+tableQualifiedName(p,task.node)+" IN EXCLUSIVE MODE NOWAIT");
+                if (sunDbTableIdentity(*db,task.node,cancel)!=sunDbWriteIdentity)
+                    fail("SUNDB 目标表身份已变化，请刷新后重试。");
+            }
             if (usesInformixObjectCatalog(p.driver)) {
                 run("LOCK TABLE "+tableQualifiedName(p,task.node)+" IN EXCLUSIVE MODE");
                 if (informixTableIdentity(*db,task.node,cancel,p.driver)!=informixWriteIdentity)
@@ -2077,7 +2094,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             committing=false;
         };
         const auto readDefinition = [&] {
-            if ((nativeCsv(p.driver) || typedTableData(p.driver)) && isSystemCatalogNode(p.driver, task.node) && a == A::ImportCsv)
+            if ((p.driver==K::SunDb || nativeCsv(p.driver) || typedTableData(p.driver)) && isSystemCatalogNode(p.driver, task.node) && a == A::ImportCsv)
                 fail("不能通过导入工具修改系统表。");
             const auto definition = cql ? readCqlDataSchema(*db, connection, task.node, cancel)
                                         : readTableDefinition(*db,p,task.node,cancel,false);
@@ -3152,7 +3169,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const bool databricksImport=p.driver==K::DatabricksSql;
             const bool typed = p.driver==K::QuestDb || hasAnalyticalJdbcWorkbench(p.driver) || typedTableData(p.driver) || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || sqlServerImport || typedPgwireImport ||
                 usesPostgresJdbcBindings(p.driver) || snowflakeImport || databricksImport;
-            const bool bound = usesInformixObjectCatalog(p.driver) || nativeCsv(p.driver) || typed || exactMySqlFiles;
+            const bool bound = p.driver==K::SunDb || usesInformixObjectCatalog(p.driver) || nativeCsv(p.driver) || typed || exactMySqlFiles;
             if (p.driver == K::Oracle) {
                 run("ALTER SESSION SET NLS_CALENDAR='GREGORIAN'");
                 run("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
@@ -3189,6 +3206,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     (databricksImport && found->type.contains('<')) ||
                     (typed && !found->protectedReason.isEmpty()) || (p.driver==K::Access && !accessWritableColumn(*found)) ||
                     (p.driver==K::Spanner && !spannerScalarColumn(*found)) || (p.driver==K::SapHana && !hanaScalarColumn(*found)) ||
+                    (p.driver==K::SunDb && (!sunDbScalarColumn(*found) || found->autoIncrement)) ||
                     (usesInformixObjectCatalog(p.driver) && (!informixScalarColumn(*found) || found->autoIncrement))))
                     fail("CSV 包含不可直接导入的字段：" + name);
                 columns<<*found;names<<quoteIdentifier(name,p.driver);
