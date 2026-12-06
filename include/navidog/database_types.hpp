@@ -78,7 +78,8 @@ constexpr bool usesUpstreamPostgres(DatabaseKind kind) {
     return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb;
 }
 constexpr bool usesPostgresCatalogDdl(DatabaseKind kind) {
-    return usesUpstreamPostgres(kind) || kind == DatabaseKind::PolarDbPostgres || kind == DatabaseKind::IvorySql;
+    return usesUpstreamPostgres(kind) || kind == DatabaseKind::PolarDbPostgres || kind == DatabaseKind::IvorySql ||
+           kind == DatabaseKind::HighGo;
 }
 constexpr bool usesTypedPgwireValues(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || isDistributedPostgres(kind);

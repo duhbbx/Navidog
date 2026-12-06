@@ -251,6 +251,8 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
     }
     if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==DatabaseKind::YugabyteDb) && kind == NamespaceKind::Database) {
         require(name != "template0" && name != "template1", "内置模板数据库不能通过此入口删除。");
+        if (profile.driver==DatabaseKind::HighGo)
+            require(!cascade && name.compare("highgo",Qt::CaseInsensitive)!=0,"请选择用户数据库并使用普通 DROP DATABASE。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
     }
     if (profile.driver == DatabaseKind::SQLServer) {
@@ -368,7 +370,8 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 const auto maintenance = profile.driver==DatabaseKind::CockroachDb ? QString("defaultdb") :
                     profile.driver==DatabaseKind::YugabyteDb ? QString("yugabyte") :
                     profile.driver==DatabaseKind::Kingbase ? QString("test") :
-                    profile.driver==DatabaseKind::UxDb ? QString("uxdb") : QString("postgres");
+                    profile.driver==DatabaseKind::UxDb ? QString("uxdb") :
+                    profile.driver==DatabaseKind::HighGo ? QString("highgo") : QString("postgres");
                 administration.database = name==maintenance ?
                     (isDistributedPostgres(profile.driver) ? QString("postgres") : QString("template1")) : maintenance;
             } else if(isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver)) administration.database.clear();
@@ -377,13 +380,13 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         }
         auto db=connectDatabase(administration);
         if(cancel->load()){result.cancelled=true;return result;}
-        if (usesPostgresDatabaseCatalogJdbc(profile.driver)) {
+        if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::HighGo) {
             const auto current = requirePostgresJdbcDatabase(*db,kind==NamespaceKind::Schema ? profile.database : QString{},cancel,profile.driver);
             if (kind==NamespaceKind::Database) {
                 require(current!=name,"请从另一数据库连接执行删除。");
                 const auto identity=db->executeBound(
                     "SELECT oid::text FROM " + PostgresCatalogNames(profile.driver).object("database") +
-                    " WHERE datname=? AND NOT datistemplate",
+                    (profile.driver==DatabaseKind::HighGo ? " WHERE datname=$1" : " WHERE datname=?") + " AND NOT datistemplate",
                     {name},{2,8192,1024},cancel);
                 require(identity.error.isEmpty(),identity.error);
                 if (identity.cancelled || cancel->load()) {result.cancelled=true;return result;}

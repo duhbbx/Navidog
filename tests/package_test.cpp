@@ -1516,7 +1516,7 @@ class PackageTest : public QObject {
         db.reader = [](const QString &s) {
             if (s.contains("all_source"))
                 return rows({"TEXT"},
-                            {{s.contains("type='PACKAGE BODY'")
+                            {{s.contains("'PACKAGE BODY'")
                                   ? "-- retained body comment\n" + body()
                                   : "/* retained header */\n" + spec()}});
             return rows({"OBJECT_NAME", "STATUS"}, {{"API", "VALID"}});
@@ -2247,7 +2247,7 @@ class PackageTest : public QObject {
             QVERIFY2(found != snapshot.objects.cend(),qPrintable(databaseKindName(kind)));
             QCOMPARE(found->definition, source);
             QCOMPARE(snapshot.driver, kind);
-            if (kind != DatabaseKind::GBase8s &&
+            if (kind != DatabaseKind::HighGo && kind != DatabaseKind::GBase8s &&
                 kind != DatabaseKind::Inceptor &&
                 kind != DatabaseKind::ArgoDb &&
                 kind != DatabaseKind::PolarDbPostgres &&
@@ -2416,7 +2416,7 @@ class PackageTest : public QObject {
         QCOMPARE(members.nodes.size(),1);
         const auto member=readPackageMember(operations,p,members.nodes.front(),cancellation());
         QCOMPARE(member.parameters.size(),1);
-        QVERIFY(member.creationContext.contains("catalogJdbcDriver"));
+        QVERIFY(member.creationContext.contains("pgCallDriver"));
         QCOMPARE(member.parameters.front().tableProperties.value("pgArgTypeName").toString(),QString("INT4"));
         QVERIFY(supportsPackageBodyDrop(p.driver));
         head = "CREATE PACKAGE API ACCESSIBLE BY (PROCEDURE \"OTHER\".\"RUN\") "

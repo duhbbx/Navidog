@@ -1,0 +1,7 @@
+# Navidog 0.57.66
+
+- HighGo uses the PostgreSQL-compatible catalog, table designer, result editor, bulk table tools and server account workspace.
+- Tablespace tools list placement and storage, migrate tables and indexes, and manage owners and planner settings using the native catalog.
+- SQL export accepts the matching HighGo `pg_dump` executable through `NAVIDOG_HIGHGO_PG_DUMP`.
+- Functions, procedures, triggers and materialized views use shared PostgreSQL object operations. The HighGo debugger checks the server's `pldbgapi` extension.
+- Public members of Oracle-compatible packages can be browsed and called with typed arguments. Package compilation uses native `ALTER PACKAGE`.

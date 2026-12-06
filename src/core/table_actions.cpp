@@ -469,7 +469,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.report="已保存 CockroachDB 表 SQL 脚本。";
             return out;
         }
-        if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || usesPostgresJdbcBindings(p.driver))) {
+        if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || usesPostgresJdbcBindings(p.driver))) {
             const auto error=exportPgwireSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
             if (!error.isEmpty()) fail(error);
             out.applied=true;
@@ -651,10 +651,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     fail("仅复制独立的普通用户表。分区或继承结构请使用 gs_dump。");
             }
             QStringList foreignKeys;
-            if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql))
+            if (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo)
                 run("LOCK TABLE ONLY "+tableQualifiedName(p,task.node)+" IN ACCESS SHARE MODE");
             const auto scripts=(p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres ||
-                p.driver==K::IvorySql || (usesRenamedPostgresCatalog(p.driver)))
+                p.driver==K::IvorySql || p.driver==K::HighGo || usesRenamedPostgresCatalog(p.driver))
                 ? pgwireCopyDefinition(*db,p,task.node,destination,cancel,foreignKeys)
                 : definition(*db,p,task.node,cancel,task.targetName);
             if (usesGaussJdbc(p.driver)) {

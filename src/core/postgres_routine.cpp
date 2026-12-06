@@ -60,16 +60,16 @@ struct Call {
 Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& arguments) {
     const auto& node = definition.node;
     const auto procedure = node.kind == "procedure";
-    const auto jdbc=definition.creationContext.value("openGaussCall").toBool() ||
-        definition.creationContext.contains("catalogJdbcDriver");
     if (definition.creationContext.contains("pgCallUnavailable"))
         fail(definition.creationContext.value("pgCallUnavailable").toString());
     if (!definition.exists || (!procedure && node.kind != "function") ||
         isSystemCatalogNode(engine,node) || !definition.creationContext.contains("pgCallOverloaded"))
         fail("请选择已读取完整 PostgreSQL 参数签名的用户例程。");
     const auto driver = definition.creationContext.value("ivoryCallIdentifiers").toBool() ? DatabaseKind::IvorySql :
-        definition.creationContext.contains("catalogJdbcDriver") ?
-            static_cast<DatabaseKind>(definition.creationContext.value("catalogJdbcDriver").toInt()) : engine;
+        definition.creationContext.contains("pgCallDriver") ?
+            static_cast<DatabaseKind>(definition.creationContext.value("pgCallDriver").toInt()) : engine;
+    const bool jdbc=definition.creationContext.value("openGaussCall").toBool() || usesPostgresJdbcBindings(driver);
+    if (isSystemCatalogNode(driver,node)) fail("系统对象不能从此入口执行。");
     const auto target=isPackageMember(node)
         ? quoted(node.schema,node.tableProperties.value("packageName").toString(),driver)+'.'+ident(node.object,driver)
         : quoted(node.schema,node.object,driver);
@@ -131,7 +131,7 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
         preview << prefix + valueSql(value,driver) + cast;
     }
     const auto command = (procedure ? QString("CALL ") :
-        driver==DatabaseKind::UxDb && isPackageMember(node) ? QString("SELECT ") : QString("SELECT * FROM ")) + target + '(';
+        (driver==DatabaseKind::UxDb || driver==DatabaseKind::HighGo) && isPackageMember(node) ? QString("SELECT ") : QString("SELECT * FROM ")) + target + '(';
     result.boundSql = command + bound.join(", ") + ")";
     result.preview = command + preview.join(", ") + ");";
     return result;
@@ -175,7 +175,7 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
     definition.creationContext["pgCallOverloaded"] = overloaded;
     if (profile.driver == DatabaseKind::IvorySql) definition.creationContext["ivoryCallIdentifiers"] = true;
     if (openGauss) definition.creationContext["openGaussCall"]=true;
-    if (usesRenamedPostgresCatalog(profile.driver)) definition.creationContext["catalogJdbcDriver"]=int(profile.driver);
+    if (usesRenamedPostgresCatalog(profile.driver)) definition.creationContext["pgCallDriver"]=int(profile.driver);
     definition.creationContext["pgRoutineLanguage"] = row.value(4).toString();
     definition.debugSql = row.value(7).toString();
     const QString position=openGauss ? "p.i" : "a.ordinality::integer";

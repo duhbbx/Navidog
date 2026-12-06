@@ -1329,6 +1329,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
             "database");
+    else if (p.driver==DatabaseKind::HighGo)
+      query("SELECT datname, '' AS detail, oid::text FROM pg_catalog.pg_database WHERE datallowconn "
+            "AND NOT datistemplate AND pg_catalog.has_database_privilege(datname,'CONNECT') ORDER BY datname", "database");
     else if (usesNativePostgres(p.driver))
       query("SELECT datname FROM pg_database WHERE datallowconn AND "
             "has_database_privilege(datname, 'CONNECT') ORDER BY datname",

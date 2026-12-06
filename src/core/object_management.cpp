@@ -763,7 +763,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
     if (usesPostgresJdbcBindings(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
-    if (usesTypedPgwireValues(driver) && kind == "database") return true;
+    if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo;
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
@@ -1657,7 +1657,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if (profile.driver==K::Kingbase && change==Change::Compile &&
+        if ((profile.driver==K::Kingbase || profile.driver==K::HighGo) && change==Change::Compile &&
             (isPackageObject(node.kind) || isPackageMember(node))) {
             const auto target=isPackageMember(node) ? packageMemberBody(node) : node;
             verifyPackageWriteScope(*db,targetProfile,target,cancel);

@@ -621,7 +621,7 @@ ConnectionProfile databaseTablespaceAdmin(ConnectionProfile profile, const Catal
     if (profile.driver != DatabaseKind::OceanBase && profile.driver!=DatabaseKind::YugabyteDb &&
         (profile.database.isEmpty() || profile.database == node.database)) {
         const QString maintenance = profile.driver==DatabaseKind::Kingbase ? "test" :
-            profile.driver==DatabaseKind::UxDb ? "uxdb" : "postgres";
+            profile.driver==DatabaseKind::UxDb ? "uxdb" : profile.driver==DatabaseKind::HighGo ? "highgo" : "postgres";
         profile.database = node.database == maintenance ? QString("template1") : maintenance;
     }
     profile.advanced.initialSql.clear();
@@ -683,6 +683,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     case DatabaseKind::TimescaleDb:
     case DatabaseKind::PolarDbPostgres:
     case DatabaseKind::IvorySql:
+    case DatabaseKind::HighGo:
     case DatabaseKind::OpenGauss:
     case DatabaseKind::MogDb:
     case DatabaseKind::GaussDb:
@@ -755,7 +756,7 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
             result << Action::Offline << (node.tableProperties.value("readOnly").toBool() ? Action::ReadWrite : Action::ReadOnly);
         }
         if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
-            usesPostgresJdbcBindings(profile.driver)) result << Action::SetPlannerCost;
+            profile.driver==DatabaseKind::HighGo || usesPostgresJdbcBindings(profile.driver)) result << Action::SetPlannerCost;
         if (hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::UxDb ||
             (profile.driver==DatabaseKind::Kingbase && !node.tableProperties.value("quotaSchema").toString().isEmpty()))
             result << Action::ResizeMaxSize;
@@ -825,7 +826,7 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
 QStringList tablespacePlannerOptions(DatabaseKind driver) {
     QStringList options{"seq_page_cost", "random_page_cost"};
     if (!hasGaussDatabaseNode(driver)) options << "effective_io_concurrency";
-    if (!hasGaussDatabaseNode(driver) && !usesRenamedPostgresCatalog(driver)) options << "maintenance_io_concurrency";
+    if (!hasGaussDatabaseNode(driver) && !usesRenamedPostgresCatalog(driver) && driver!=DatabaseKind::HighGo) options << "maintenance_io_concurrency";
     return options;
 }
 
@@ -1682,7 +1683,7 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         result.cancelled = outcome.cancelled || cancel->load();
         result.error = outcome.error;
         result.applied = !outcome.cancelled && outcome.error.isEmpty();
-        if (moveDatabase && target.driver==DatabaseKind::PolarDbPostgres && result.applied) {
+        if (moveDatabase && (target.driver==DatabaseKind::PolarDbPostgres || target.driver==DatabaseKind::HighGo) && result.applied) {
             const auto verified=postgresDatabaseStorage(*db,node,cancel);
             if (verified.value("databaseIdentity").toString()!=request.expectedDatabase ||
                 verified.value("databaseDefault").toString()!=request.name)

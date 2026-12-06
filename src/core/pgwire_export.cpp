@@ -59,6 +59,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     const bool mogDb=p.driver==DatabaseKind::MogDb;
     const bool kingbase=p.driver==DatabaseKind::Kingbase;
     const bool uxdb=p.driver==DatabaseKind::UxDb;
+    const bool highgo=p.driver==DatabaseKind::HighGo;
     const auto tool=yugabyte ? QString("ysql_dump") : openGauss ? QString("gs_dump") :
         kingbase ? QString("sys_dump") : uxdb ? QString("ux_dump") : QString("pg_dump");
     const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
@@ -86,6 +87,13 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
             executable=configured;
         }
     }
+    if (highgo) {
+        const auto configured=qEnvironmentVariable("NAVIDOG_HIGHGO_PG_DUMP");
+        if (configured.isEmpty() || !QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
+            !QFileInfo(configured).isExecutable())
+            fail("请用 NAVIDOG_HIGHGO_PG_DUMP 指定匹配的瀚高 pg_dump 绝对路径。");
+        executable=configured;
+    }
     if (ivory) {
         const auto configured=qEnvironmentVariable("NAVIDOG_IVORYSQL_PG_DUMP");
         if (configured.isEmpty() || !QFileInfo(configured).isAbsolute() ||
@@ -107,7 +115,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     }
 #ifdef Q_OS_MACOS
     const auto installed=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(rawVersion/10000);
-    if (!yugabyte && !polar && !ivory && !openGauss && !kingbase && !uxdb && QFileInfo(installed).isExecutable()) executable=installed;
+    if (!yugabyte && !polar && !ivory && !openGauss && !kingbase && !uxdb && !highgo && QFileInfo(installed).isExecutable()) executable=installed;
 #endif
     if (executable.isEmpty()) fail("请在 PATH 中提供与服务器版本兼容的 "+tool+"。");
     auto environment=QProcessEnvironment::systemEnvironment();
@@ -393,7 +401,7 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
         const bool ivory=profile.driver==DatabaseKind::IvorySql;
         const bool openGauss=usesGaussJdbc(profile.driver);
         const bool renamedCatalog=usesRenamedPostgresCatalog(profile.driver);
-        if ((!ysql && !ivory && !openGauss && !renamedCatalog && profile.driver!=DatabaseKind::PolarDbPostgres) ||
+        if ((!ysql && !ivory && !openGauss && !renamedCatalog && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::PolarDbPostgres) ||
             destination.isEmpty() || QFileInfo::exists(destination))
             fail("请选择用户对象及尚未存在的输出文件。");
         auto args=pgwireDumpArguments(profile.driver,scope,withData);
@@ -422,8 +430,9 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
             if (file.write(data)!=data.size()) fail(file.errorString());
             if (task.report) task.report({file.pos(),0,TaskUnit::Bytes,"正在读取原生 SQL 转储"});
         };
-        if (renamedCatalog) {
-            const auto client=profile.driver==DatabaseKind::Kingbase ? QString("ksql") : QString("uxsql");
+        if (renamedCatalog || profile.driver==DatabaseKind::HighGo) {
+            const auto client=profile.driver==DatabaseKind::Kingbase ? QString("ksql") :
+                profile.driver==DatabaseKind::UxDb ? QString("uxsql") : QString("psql");
             write(("-- Navidog "+databaseKindName(profile.driver)+" logical export. Restore with the matching "+client+
                 " client.\n-- Review cross-schema dependencies before restoring.\n\n").toUtf8());
         } else if (openGauss) {

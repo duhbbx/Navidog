@@ -279,7 +279,7 @@ bool credentialChange(E engine, const ServerAccountChange &change) {
 }
 
 QStringList pgwireRoleTablespaces(const ConnectionProfile& profile,const ServerAccountChange& change) {
-    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql && !usesPostgresJdbcBindings(profile.driver)) || change.action!=A::Create || change.principal.kind!=P::User)
+    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql && profile.driver!=DatabaseKind::HighGo && !usesPostgresJdbcBindings(profile.driver)) || change.action!=A::Create || change.principal.kind!=P::User)
         return {};
     if ((!hasGaussDatabaseNode(profile.driver) && change.tablespaceQuotaMiB) || !change.defaultIndexTablespace.isEmpty())
         fail("此连接的角色支持默认和临时表空间设置。");
@@ -312,7 +312,7 @@ QString previewServerAccountChange(const ConnectionProfile &p, const ServerAccou
 
 AccountTablespaces accountTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
     if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
-        usesPostgresJdbcBindings(profile.driver)) {
+        profile.driver==DatabaseKind::HighGo || usesPostgresJdbcBindings(profile.driver)) {
         const PostgresCatalogNames catalog(profile.driver);
         const auto choices=read(db,"SELECT spcname FROM " + catalog.object("tablespace") +
             " WHERE LOWER(spcname)<>'" + catalog.prefix + "global' AND " + catalog.builtin("has_tablespace_privilege") +
@@ -381,7 +381,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
             fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
     }
     if ((usesSchemaOnlyJdbc(p.driver) || p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::IvorySql ||
-         usesPostgresJdbcBindings(p.driver)) &&
+         p.driver==DatabaseKind::HighGo || usesPostgresJdbcBindings(p.driver)) &&
         change.action == A::Create && change.principal.kind == P::User &&
         (!change.defaultTablespace.isEmpty() || !change.defaultIndexTablespace.isEmpty() || !change.temporaryTablespace.isEmpty())) {
         const auto spaces = accountTablespaces(db, p, cancel);

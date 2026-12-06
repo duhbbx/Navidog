@@ -293,7 +293,8 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
                 names.object("namespace") + " n ON n.oid=e.extnamespace WHERE LOWER(e.extname)=" +
                 lit(extension), cancel);
             const bool installed = !ext.rows.isEmpty();
-            const QString docs = uxdb ? "https://www.uxdb.net.cn/download" : plsql
+            const QString docs = p.driver==K::HighGo ? "https://www.highgo.com/document/zh-cn/way/windows_client_tools.html" :
+                uxdb ? "https://www.uxdb.net.cn/download" : plsql
                 ? "https://help.kingbase.com.cn/v8.6.7.12/development/sql-plsql/ref-extended-plug-in/plsql_pldbgapi.html"
                 : "https://github.com/EnterpriseDB/pldebugger";
             add(extension + " 扩展", installed,

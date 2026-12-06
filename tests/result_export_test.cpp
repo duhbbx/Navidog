@@ -1007,6 +1007,47 @@ private slots:
         QVERIFY(!tablespaceActions(profile,space).contains(TablespaceAction::Offline));
     }
 
+    void highgoObjectsShareTheNativePostgresWorkflows() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::HighGo;
+        profile.database="sample";
+        const auto kind=profile.driver;
+        QVERIFY(usesNativePostgres(kind));
+        QVERIFY(supportsDataBrowsing(kind));
+        QVERIFY(supportsCachedQueryEditing(kind));
+        QVERIFY(supportsBulkTables(kind,"schema"));
+        QVERIFY(supportsDatabaseSqlDump(kind,false));
+        QCOMPARE(accountEngine(kind),AccountEngine::Postgres);
+        QCOMPARE(debugCapabilities(kind).backend,DebugBackend::Postgres);
+        CatalogNode root;
+        root.kind="database";
+        root.database=root.name="sample";
+        const auto menu=nodeActions(root,true,kind);
+        QVERIFY(menu.contains(NodeAction::DropNamespace));
+        QVERIFY(!menu.contains(NodeAction::DropCascade));
+        QVERIFY(menu.contains(NodeAction::DumpDatabaseSql));
+        QVERIFY(menu.contains(NodeAction::SetDatabaseTablespace));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"sample"),QString(R"(DROP DATABASE "sample";)"));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"highgo"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"sample",true),std::runtime_error);
+        CatalogNode space;
+        space.kind="tablespace";
+        space.object=space.name="archive";
+        TablespaceRequest request;
+        request.action=TablespaceAction::SetPlannerCost;
+        request.plannerOption="effective_io_concurrency";
+        request.plannerValue="64";
+        QCOMPARE(tablespaceSql(profile,space,request),
+            QString(R"(ALTER TABLESPACE "archive" SET (effective_io_concurrency = 64))"));
+        QVERIFY(!tablespaceActions(profile,space).contains(TablespaceAction::Offline));
+        CatalogNode pkg;
+        pkg.kind="packageBody";
+        pkg.schema="OracleCompat";
+        pkg.name=pkg.object="ledger";
+        QCOMPARE(packageCompileSql(profile,pkg),QString(R"(ALTER PACKAGE "OracleCompat"."ledger" COMPILE BODY REUSE SETTINGS)"));
+        QVERIFY(supportsPackageMembers(kind));
+    }
+
     void polarPostgresUsesNativeStorageAndResults() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::PolarDbPostgres;

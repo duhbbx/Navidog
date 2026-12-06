@@ -1,4 +1,5 @@
 #include "navidog/package_members.hpp"
+#include "postgres_catalog_names.hpp"
 #include "navidog/postgres_routine.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/sql.hpp"
@@ -279,10 +280,11 @@ SourceDefinition publicPackageSpecification(Database& db, const ConnectionProfil
     return readPackageDefinition(db, profile, scope, cancel);
 }
 
-void readUxMemberCall(Database& db, SourceDefinition& definition, bool overloaded,
+void readPackageMemberCallTypes(Database& db, K driver, SourceDefinition& definition, bool overloaded,
                       const Cancellation& cancel) {
     definition.creationContext["pgCallOverloaded"]=overloaded;
-    definition.creationContext["catalogJdbcDriver"]=int(K::UxDb);
+    definition.creationContext["pgCallDriver"]=int(driver);
+    const PostgresCatalogNames names(driver);
     for (auto& argument:definition.parameters) {
         if (argument.detail.startsWith("RETURN ")) {
             argument.tableProperties["pgArgMode"]="t";
@@ -294,11 +296,11 @@ void readUxMemberCall(Database& db, SourceDefinition& definition, bool overloade
             argument.detail.startsWith("INOUT ") ? 6 : mode=="o" ? 4 : 3);
         const auto rows=run(db,
             "SELECT COALESCE(en.nspname,n.nspname),COALESCE(e.typname,t.typname),"
-            "e.oid IS NOT NULL,t.typtype::text FROM ux_catalog.ux_type t "
-            "JOIN ux_catalog.ux_namespace n ON n.oid=t.typnamespace "
-            "LEFT JOIN ux_catalog.ux_type e ON e.oid=t.typelem AND e.typarray=t.oid "
-            "LEFT JOIN ux_catalog.ux_namespace en ON en.oid=e.typnamespace "
-            "WHERE t.oid=ux_catalog.to_regtype(?)::oid",cancel,2,{type});
+            "e.oid IS NOT NULL,t.typtype::text FROM "+names.object("type")+" t "
+            "JOIN "+names.object("namespace")+" n ON n.oid=t.typnamespace "
+            "LEFT JOIN "+names.object("type")+" e ON e.oid=t.typelem AND e.typarray=t.oid "
+            "LEFT JOIN "+names.object("namespace")+" en ON en.oid=e.typnamespace "
+            "WHERE t.oid="+names.builtin("to_regtype")+(usesPostgresJdbcBindings(driver) ? "(?)::oid" : "($1)::oid"),cancel,2,{type});
         const auto row=rows.rows.value(0);
         if (rows.rows.size()!=1 || row.value(0).toString().isEmpty() || row.value(1).toString().isEmpty())
             fail("无法确认包成员参数类型 "+type+"，请用原生 SQL 指定参数。");
@@ -543,7 +545,7 @@ SourceDefinition readOpenGaussMember(Database& db,const ConnectionProfile& profi
 }
 
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || usesPostgresJdbcBindings(k) || usesSchemaOnlyJdbc(k);}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || k==K::HighGo || usesPostgresJdbcBindings(k) || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
@@ -556,7 +558,7 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
             return out;
         }
         if (p.driver == K::Dameng) return damengMembers(db, n, c);
-        if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb) {
+        if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo) {
             const auto members = publicPackageMembers(publicPackageSpecification(db,p,n,c),p.driver);
             for (const auto& member : members) out.nodes << member.node;
             return out;
@@ -575,7 +577,7 @@ SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const
     if(!supportsPackageMembers(p.driver) || !isPackageMember(n))fail("此数据库未提供独立包成员目录");
     if (p.driver==K::IvorySql) return readIvorySqlMember(db,p,n,c);
     if (usesPostgresJdbcBindings(p.driver) && p.driver!=K::UxDb) return readOpenGaussMember(db,p,n,c);
-    if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb) {
+    if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo) {
         const auto specification = publicPackageSpecification(db, p, n, c);
         const auto declarations = publicPackageMembers(specification,p.driver);
         QVector<PublicPackageMember> matches;
@@ -605,11 +607,11 @@ SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const
             definition.creationContext["packageSpecSqlMode"] = specification.sqlMode;
         definition.creationContext["memberSpecHash"] = QString::fromLatin1(
             QCryptographicHash::hash(specification.sql.toUtf8(), QCryptographicHash::Sha256).toHex());
-        if (p.driver==K::UxDb) {
+        if (p.driver==K::UxDb || p.driver==K::HighGo) {
             const auto count=std::count_if(declarations.cbegin(),declarations.cend(),[&](const auto& member) {
                 return member.node.kind==n.kind && member.node.object==n.object;
             });
-            try { readUxMemberCall(db,definition,count>1,c); }
+            try { readPackageMemberCallTypes(db,p.driver,definition,count>1,c); }
             catch (const std::exception& error) {
                 if (c->load()) throw;
                 definition.creationContext["pgCallUnavailable"]=QString::fromUtf8(error.what());

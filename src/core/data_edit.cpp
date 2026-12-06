@@ -748,7 +748,7 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
     if (kind == K::YashanDb)
         return queryEditTableIdentity(db, table, cancel, kind).isEmpty()
             ? QString("仅崖山普通持久堆表支持事务编辑") : QString{};
-    if (usesRenamedPostgresCatalog(kind))
+    if (usesRenamedPostgresCatalog(kind) || kind==K::HighGo)
         return queryEditTableIdentity(db,table,cancel,kind).isEmpty()
             ? QString("仅普通用户表支持事务编辑。") : QString{};
     if (usesGaussJdbc(kind)) {
@@ -1041,7 +1041,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             } else if (usesDriverEditTransaction(k) && node.kind == "table") {
                 restriction = driverEditRestriction(*db, k, definition.node, cancel);
-                if ((hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k)) && restriction.isEmpty()) {
+                if ((hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo) && restriction.isEmpty()) {
                     const auto identity = queryEditTableIdentity(*db,definition.node,cancel,k);
                     if (identity.isEmpty()) restriction = "无法确认 当前 JDBC 表的目录身份";
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
