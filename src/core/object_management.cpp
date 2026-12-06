@@ -361,7 +361,7 @@ bool constraint(const QString& kind) { return kind=="primaryKey" || kind=="forei
 enum class RenameMethod {
     Unsupported, Sequence, Db2, SqlServerView, SqliteView, SqlServerColumn, SqlServerIndex, Column,
     MySqlIndex, Index, Constraint, OracleTrigger, TableTrigger, OracleView,
-    QualifiedTable, AlterObject, IvorySqlRoutine
+    QualifiedTable, QualifiedObject, AlterObject, IvorySqlRoutine
 };
 
 struct ObjectRename {
@@ -371,6 +371,7 @@ struct ObjectRename {
 
 ObjectRename objectRename(K driver, const QString& kind) {
     using M = RenameMethod;
+    if (driver==K::Exasol && (kind=="view" || kind=="function")) return {driver,M::QualifiedObject};
     if (driver==K::Doltgres && (kind=="view" || kind=="index" || kind=="trigger"))
         return {driver,M::Unsupported};
     if (routine(kind)) {
@@ -570,6 +571,11 @@ QString renameSql(const ConnectionProfile& original, const CatalogNode& node, co
         return "ALTER TRIGGER " + quote(oldName) + " ON " + table + " RENAME TO " + replacement;
     case M::OracleView:
         return "RENAME " + quote(oldName) + " TO " + replacement;
+    case M::QualifiedObject: {
+        auto target=node;
+        target.object=newName;
+        return "RENAME "+keyword(node.kind)+" "+table+" TO "+tableQualifiedName(profile,target);
+    }
     case M::QualifiedTable: {
         auto target = node;
         target.object = newName;
@@ -2197,7 +2203,34 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
+        if (profile.driver==K::Exasol) targetProfile.advanced.initialSql.clear();
         auto db = connectDatabase(targetProfile);
+        if (profile.driver==K::Exasol && node.kind=="function" && change==Change::Drop) {
+            const auto baseline=readSourceDefinition(*db,targetProfile,node,cancel);
+            db.reset();
+            const auto outcome=applySourceChanges(targetProfile,baseline,node,{},true,cancel);
+            result.applied=outcome.applied;
+            result.cancelled=outcome.cancelled;
+            result.error=outcome.error;
+            return result;
+        }
+        if (profile.driver==K::Exasol && change==Change::Rename && (node.kind=="view" || node.kind=="function")) {
+            const auto begin=db->transaction(TransactionAction::Begin,cancel);
+            if (begin.cancelled || cancel->load()) fail("Exasol 重命名已停止。");
+            if (!begin.error.isEmpty()) fail(begin.error);
+            try {
+                readSourceDefinition(*db,targetProfile,node,cancel);
+                read(*db,sql,cancel);
+                const auto commit=db->transaction(TransactionAction::Commit,cancel);
+                if (commit.cancelled || cancel->load()) fail("Exasol 重命名已停止，请重新读取对象。");
+                if (!commit.error.isEmpty()) fail(commit.error);
+                result.applied=true;
+                return result;
+            } catch (...) {
+                try { db->transaction(TransactionAction::Rollback,cancellation()); } catch (...) {}
+                throw;
+            }
+        }
         if (profile.driver==K::Doltgres && change!=Change::Compile) prepareDoltgresWrite(*db,targetProfile.database,cancel);
         if (hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver) ||
             usesGaussWireCatalog(profile.driver) || usesPostgresCoordinator(profile.driver))

@@ -39,6 +39,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::SapHana: return E::Hana;
     case K::Vertica: return E::Vertica;
     case K::Teradata: return E::Teradata;
+    case K::Exasol: return E::Exasol;
     case K::Databend: return E::Databend;
     case K::Nats: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
@@ -67,6 +68,7 @@ QString accountEngineDescription(E engine) {
     case E::Impala:
         return "通过 Ranger 管理 Impala 角色、用户和角色的授权，以及外部组的角色成员资格。";
     case E::Databend: return "管理当前 Databend 租户的 SQL 用户、角色及对象授权。";
+    case E::Exasol: return "管理 Exasol 用户、角色、成员关系、系统权限和对象授权。新建账号可单独授予 CREATE SESSION。";
     case E::Teradata: return "管理 Teradata 用户、角色、成员关系及数据库和表授权。";
     case E::Vertica: return "管理当前 Vertica 数据库的用户、角色、成员关系及对象授权。";
     case E::Hana:
@@ -125,9 +127,9 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
-    if (engine==E::Teradata)
+    if (engine==E::Exasol || engine==E::Teradata)
         return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
-            (principal.kind==P::User && action==A::Password));
+            (engine==E::Exasol && action==A::Rename) || (principal.kind==P::User && action==A::Password));
     if (engine==E::Vertica)
         return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Rename ||
             action==A::Grant || action==A::Revoke ||
@@ -192,6 +194,7 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::Hive: return {S::Membership,S::Relation};
     case E::Databend: return kind==P::Role ? QVector<S>{S::Membership,S::Server,S::Schema,S::Relation} : QVector<S>{S::Membership};
     case E::Teradata: return {S::Membership,S::Schema,S::Relation};
+    case E::Exasol: return {S::Membership,S::Server,S::Schema,S::Relation,S::Routine};
     case E::Vertica: return {S::Membership,S::Schema,S::Relation,S::Sequence};
     case E::Hana: return {S::Membership,S::Server,S::Schema,S::Relation,S::Sequence,S::Routine};
     case E::Spanner: return kind==P::Role ? QVector<S>{S::Membership,S::Schema,S::Relation,S::Sequence} : QVector<S>{};
@@ -215,6 +218,12 @@ QStringList accountPrivileges(E engine, S scope) {
         if (scope==S::Server) return {"CREATE USER","CREATE ROLE","CREATE DATABASE","SELECT"};
         if (scope==S::Schema) return {"SELECT","INSERT","CREATE","ALTER","DROP"};
         return {"SELECT","INSERT"};
+    }
+    if (engine==E::Exasol) {
+        if (scope==S::Server) return {"CREATE SESSION","CREATE SCHEMA","USE ANY SCHEMA","CREATE TABLE","CREATE VIEW","CREATE FUNCTION"};
+        if (scope==S::Schema) return {"USAGE","SELECT","INSERT","UPDATE","DELETE","ALTER","EXECUTE"};
+        if (scope==S::Routine) return {"EXECUTE"};
+        return {"SELECT","INSERT","UPDATE","DELETE","ALTER","REFERENCES"};
     }
     if (engine==E::Teradata) {
         if (scope==S::Schema) return {"SELECT","INSERT","UPDATE","DELETE","REFERENCES","CREATE TABLE","DROP TABLE","CREATE VIEW","DROP VIEW","EXECUTE PROCEDURE","EXECUTE FUNCTION"};
@@ -315,6 +324,7 @@ QStringList accountPrivileges(E engine, S scope) {
 bool accountDelegationAvailable(E engine, S scope) {
     if (engine==E::Manticore || engine==E::Spanner || engine==E::Databend) return false;
     if (engine==E::Databricks) return false;
+    if (engine==E::Exasol) return scope==S::Membership || scope==S::Server;
     if (engine==E::Impala) return scope!=S::Membership;
     if (engine==E::Snowflake) return scope!=S::Membership;
     if (engine == E::Mongo || engine == E::Redis || engine == E::H2 ||

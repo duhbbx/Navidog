@@ -36,7 +36,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || usesSchemaOnlyJdbc(kind) ||
+    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
@@ -860,6 +860,11 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 }
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (kind==K::Exasol) {
+        const auto identity=exasolWritableTableId(db,table,cancel);
+        return identity.isEmpty() || identity!=table.key
+            ? QString("需要具有启用主键的 Exasol 本地表，请刷新表目录。") : QString{};
+    }
     if (kind==K::Teradata) {
         const auto identity=teradataWritableTableId(db,table,cancel);
         return identity.isEmpty() || identity!=table.key
@@ -1755,6 +1760,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
                 }
             }
+            if (k==K::Exasol && !std::all_of(definition.columns.cbegin(),definition.columns.cend(),exasolScalarColumn))
+                restriction="Exasol 数据编辑需要完整的标量字段快照。";
             if (k==K::Teradata && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
                                                [](const auto& column){return !teradataScalarColumn(column);}))
                 restriction="Teradata 数据编辑需要完整的标量字段快照。";
@@ -2138,6 +2145,11 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql)
             connection.advanced.initialSql.clear();
+        if (p.driver==K::Exasol) {
+            connection.advanced.initialSql.clear();
+            if (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),exasolScalarColumn))
+                fail("Exasol 数据编辑需要完整的标量字段快照。");
+        }
         if (p.driver==K::Teradata) {
             connection.database=schema.node.database;
             connection.advanced.initialSql.clear();
@@ -2298,7 +2310,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -2356,7 +2368,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     values << "DEFAULT";
                 }
                 if (fields.isEmpty() && (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2 ||
-                    (p.driver==K::Snowflake || p.driver==K::Spanner || p.driver==K::Vertica || p.driver==K::Teradata || databricks))) {
+                    (p.driver==K::Snowflake || p.driver==K::Spanner || p.driver==K::Vertica || p.driver==K::Teradata || p.driver==K::Exasol || databricks))) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];
                         if (column.protectedReason.isEmpty() && column.generatedExpression.isEmpty()) {

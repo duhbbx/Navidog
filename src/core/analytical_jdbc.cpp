@@ -150,6 +150,28 @@ QString teradataWriteLockSql(const QString& table) {
     return "LOCKING TABLE "+table+" FOR WRITE NOWAIT SELECT TOP 1 1 FROM "+table;
 }
 
+QString exasolWritableTableId(Database& db,const CatalogNode& node,const Cancellation& cancel,bool requirePrimaryKey) {
+    if (node.kind!="table" || node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(K::Exasol,node))
+        return {};
+    const auto match=db.executeBound(
+        "SELECT t.table_object_id FROM EXA_ALL_TABLES t WHERE t.table_schema=? AND t.table_name=? "
+        "AND NOT t.table_is_virtual"+
+        QString(requirePrimaryKey ?
+            " AND EXISTS (SELECT 1 FROM EXA_ALL_CONSTRAINTS pk WHERE pk.constraint_schema=t.table_schema "
+            "AND pk.constraint_table=t.table_name AND pk.constraint_type='PRIMARY KEY' AND pk.constraint_enabled)" : ""),
+        {node.schema,node.object},{2,8192,1024},cancel);
+    if (match.cancelled || match.truncated || match.cellTruncated || !match.error.isEmpty() || match.rows.size()!=1)
+        return {};
+    return match.rows.front().value(0).toString();
+}
+
+bool exasolScalarColumn(const TableColumn& column) {
+    const auto type=column.type.section('(',0,0).simplified().toUpper();
+    static const QSet<QString> scalar{"BOOL","BOOLEAN","DECIMAL","NUMERIC","NUMBER","SMALLINT","INTEGER","INT","BIGINT",
+        "DOUBLE","DOUBLE PRECISION","FLOAT","REAL","CHAR","CHARACTER","VARCHAR","CHARACTER VARYING","DATE","TIMESTAMP"};
+    return scalar.contains(type);
+}
+
 QString analyticalJdbcSchemaSql(K kind,const QString& schema) {
     design::name(schema);
     if (kind==K::Exasol)
@@ -626,6 +648,10 @@ TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,
     if (p.driver==K::Vertica && node.kind=="table") {
         table.node.key=verticaWritableTableId(db,node,cancel);
         table.node.tableProperties["verticaWritable"]=!table.node.key.isEmpty();
+    }
+    if (p.driver==K::Exasol && node.kind=="table") {
+        table.node.key=exasolWritableTableId(db,node,cancel);
+        table.node.tableProperties["exasolWritable"]=!table.node.key.isEmpty();
     }
     if (details && p.driver==K::Exasol && node.kind=="table") {
         const auto schema=design::lit(node.schema,p.driver);

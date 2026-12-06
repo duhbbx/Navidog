@@ -1,4 +1,5 @@
 #include "teradata_source.hpp"
+#include "exasol_routines.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "olap_routines.hpp"
 #include "vertica_routines.hpp"
@@ -711,6 +712,7 @@ QString oracleRoutineCallSql(const ConnectionProfile& profile, const SourceDefin
 
 QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& definition){
     if(definition.node.kind=="trigger")fail("触发器由表的 INSERT / UPDATE / DELETE 自动触发，不能直接调用");
+    if(original.driver==K::Exasol && definition.node.kind=="function") return exasolFunctionCall(definition);
     if(original.driver==K::Teradata && isRoutineObject(definition.node.kind)) return teradataSourceCallSql(definition);
     if(isPackageObject(definition.node.kind))fail("请选择包中具体的函数或过程编写调用 SQL");
     if((original.driver==K::H2 || original.driver==K::H2Legacy) && definition.creationContext.value("overloads").toInt()>1)

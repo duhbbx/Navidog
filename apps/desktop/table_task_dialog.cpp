@@ -282,6 +282,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
             manticore ? QStringList{"read","write","schema"} :
             impala ? QStringList{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"} :
             cql ? QStringList{"SELECT","MODIFY","ALTER","DROP","AUTHORIZE"} :
+            p.driver==navidog::DatabaseKind::Exasol ? QStringList{"SELECT","INSERT","UPDATE","DELETE","ALTER"} :
             QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
         for (const auto& privilege:available) {
             if ((p.driver==navidog::DatabaseKind::PolarDbX || hive || spanner) && privilege=="REFERENCES") continue;
@@ -362,6 +363,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     if(task.action==A::ExportSql)note=p.driver==navidog::DatabaseKind::PostgreSQL?"使用 PostgreSQL 官方 pg_dump；请使用与服务器主版本匹配的客户端。按工具规则导出所选表，不导出角色和权限；依赖的外部对象需另行准备。":"导出表结构及可选数据；不包含触发器、权限与依赖对象。请在正确的数据库 / Schema 中执行脚本。";
     if (task.action == A::ExportSql && p.driver == navidog::DatabaseKind::SQLServer)
         note = "导出表、索引、约束、触发器及可选数据。请在目标数据库提前准备此表引用的对象。";
+    if(task.action==A::Optimize && p.driver==navidog::DatabaseKind::Exasol)note="重组所选本地表的存储、分布和分区。";
     if(task.action==A::Optimize && p.driver==navidog::DatabaseKind::SQLite)note="SQLite 的 VACUUM 会整理整个数据库文件；请确认有足够磁盘空间。";
     if(task.action==A::Repair)note="数据库引擎可能仅对特定存储引擎支持修复；执行前请备份。维修选项："+task.option;
     if (collectTeradataStats) note="可重新收集表的已有统计，或选择一个字段首次收集统计。";

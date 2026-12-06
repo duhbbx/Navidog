@@ -36,11 +36,11 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     }
 }
 bool hasSpecializedRoutineDesign(DatabaseKind k) {
-    return k==DatabaseKind::Databend || usesOlapRoutines(k) || usesStandardRoutines(k) || k==DatabaseKind::Iris || k==DatabaseKind::Redshift || k==DatabaseKind::Vertica || k==DatabaseKind::Teradata || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
+    return k==DatabaseKind::Databend || usesOlapRoutines(k) || usesStandardRoutines(k) || k==DatabaseKind::Iris || k==DatabaseKind::Redshift || k==DatabaseKind::Vertica || k==DatabaseKind::Teradata || k==DatabaseKind::Exasol || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
 }
 bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
     if (!isRoutineObject(kind)) return false;
-    if (usesOlapRoutines(driver)) return kind=="function";
+    if (usesOlapRoutines(driver) || driver==DatabaseKind::Exasol) return kind=="function";
     if (driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) return kind=="function";
     // TDSQL distributed MySQL has no routine support; Dolt implements procedures only.
     if(driver==DatabaseKind::TdSql || (driver==DatabaseKind::Dolt && kind=="function"))return false;
@@ -52,6 +52,7 @@ bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
            hasSpecializedRoutineDesign(driver);
 }
 QString routineDesignHint(DatabaseKind k) {
+    if(k==DatabaseKind::Exasol)return "Exasol SQL 函数使用完整定义编辑。保存通过事务中的 CREATE OR REPLACE，核对所有者和显式授权。";
     if(k==DatabaseKind::Teradata)return "Teradata SQL 函数按 SPECIFIC NAME 定位，存储过程保留完整 SQL 定义。调用过程支持 IN、OUT 和 INOUT 参数。";
     if(k==DatabaseKind::Databend)return "Databend 函数和过程属于租户。SQL lambda 通过 ALTER FUNCTION 原位更新；过程按 ID 和完整签名定位，替换时恢复访问授权和所有者。外部语言定义仅供查看。";
     if(k==DatabaseKind::Informix || k==DatabaseKind::GBase8s)return "SPL / PL/SQL 例程按原生 ID 和完整参数签名定位。SPL 修改在日志事务内重建并保留执行授权；GBase Oracle 模式原位替换，失败尝试恢复原定义。模板沿用 JDBC URL 的 SQLMODE，带引号标识符需要 DELIMIDENT=y。外部例程和无法还原的修改器仅供查看。";

@@ -1,4 +1,5 @@
 #include "teradata_source.hpp"
+#include "exasol_routines.hpp"
 #include "olap_routines.hpp"
 #include "vertica_routines.hpp"
 #include "navidog/databend_routines.hpp"
@@ -239,6 +240,7 @@ CatalogResult loadRoutineCatalog(Database& db,const ConnectionProfile& p,const C
     if(p.driver==K::Databend)return loadDatabendRoutines(db,p,folder,c);
     if(usesStandardRoutines(p.driver))return loadStandardRoutines(db,p,folder,c);
     if(p.driver==K::Iris)return loadIrisSources(db,p,folder,c);
+    if(p.driver==K::Exasol)return loadExasolRoutines(db,folder,c);
     if(p.driver==K::Teradata)return loadTeradataSources(db,folder,c);
     if(p.driver==K::Vertica)return loadVerticaRoutines(db,p,folder,c);
     if(p.driver==K::Redshift)return loadRedshiftRoutines(db,p,folder,c);
@@ -281,6 +283,7 @@ QString routineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
     if(p.driver==K::Databend)return databendRoutineTemplate(n);
     if(usesStandardRoutines(p.driver))return standardRoutineTemplate(p,n);
     if(p.driver==K::Iris)return irisSourceTemplate(p,n);
+    if(p.driver==K::Exasol)return exasolFunctionTemplate(n);
     if(p.driver==K::Teradata)return teradataSourceTemplate(n);
     if(p.driver==K::Vertica)return verticaRoutineTemplate(n);
     if(p.driver==K::Redshift)return redshiftRoutineTemplate(p,n);
@@ -300,6 +303,7 @@ QString routineDropSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(p.driver==K::Databend)return databendRoutineDropSql(n);
     if(usesStandardRoutines(p.driver))return standardRoutineDropSql(p,n);
     if(p.driver==K::Iris)return irisSourceDropSql(p,n);
+    if(p.driver==K::Exasol)return exasolFunctionDrop(n);
     if(p.driver==K::Teradata)return teradataSourceDropSql(n);
     if(p.driver==K::Vertica)return verticaRoutineDropSql(n);
     if(p.driver==K::Redshift)return redshiftRoutineDropSql(p,n);
@@ -315,6 +319,7 @@ QString routineDropSql(const ConnectionProfile& p,const CatalogNode& n) {
 QString rewriteRoutineTarget(const QString& input,const ConnectionProfile& p,const CatalogNode& n) {
     if(p.driver==K::Databend)return rewriteDatabendRoutine(input,n);
     if(usesStandardRoutines(p.driver))return rewriteStandardRoutine(input,p,n);
+    if(p.driver==K::Exasol)return rewriteExasolFunction(input,n);
     if(p.driver==K::Teradata)return rewriteTeradataSource(input,n);
     if(p.driver==K::Vertica)return rewriteVerticaRoutine(input,n);
     if(p.driver==K::Redshift)return rewriteRedshiftRoutine(input,p,n);
@@ -328,6 +333,7 @@ SourceDefinition readRoutineDefinition(Database& db,const ConnectionProfile& p,c
     if(p.driver==K::Databend)return readDatabendRoutine(db,p,n,c);
     if(usesStandardRoutines(p.driver))return readStandardRoutine(db,p,n,c);
     if(p.driver==K::Iris)return readIrisSource(db,p,n,c);
+    if(p.driver==K::Exasol)return readExasolFunction(db,n,c);
     if(p.driver==K::Teradata)return readTeradataSource(db,n,c);
     if(p.driver==K::Vertica)return readVerticaRoutine(db,p,n,c);
     if(p.driver==K::Redshift)return readRedshiftRoutine(db,p,n,c);
@@ -421,6 +427,7 @@ SourceDesignResult applyRoutineChanges(const ConnectionProfile& p,const SourceDe
     if(p.driver==K::Databend)return applyDatabendRoutine(p,before,requested,input,remove,c);
     if(usesStandardRoutines(p.driver))return applyStandardRoutine(p,before,requested,input,remove,c);
     if(p.driver==K::Iris)return applyIrisSource(p,before,requested,input,remove,c);
+    if(p.driver==K::Exasol)return applyExasolFunction(p,before,requested,input,remove,c);
     if(p.driver==K::Teradata)return applyTeradataSource(p,before,requested,input,remove,c);
     if(p.driver==K::Vertica)return applyVerticaRoutine(p,before,requested,input,remove,c);
     if(p.driver==K::Redshift)return applyRedshiftRoutine(p,before,requested,input,remove,c);

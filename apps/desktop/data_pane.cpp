@@ -624,6 +624,7 @@ bool DataGridModel::canUseDefault(const QModelIndex& index) const {
         ((schema.node.tableProperties.value("databricksCatalogCommits").toBool() ||
           schema.node.tableProperties.value("verticaWritable").toBool() ||
           schema.node.tableProperties.value("teradataWritable").toBool() ||
+          schema.node.tableProperties.value("exasolWritable").toBool() ||
           schema.node.tableProperties.contains("hivePartitionColumns") ||
           schema.node.tableProperties.value("sparkDeltaRowTracking").toBool() ||
           schema.node.tableProperties.value("impalaIcebergV2").toBool() ||

@@ -1110,6 +1110,178 @@ private slots:
         QCOMPARE(tableChangeSql(profile,before,after),
             QStringList{"ALTER TABLE \"WAREHOUSE\".\"EVENTS\" MODIFY COLUMN \"ID\" DECIMAL(12,0) NULL"});
         QVERIFY(supportsNamespace(profile.driver,NamespaceKind::Schema));
+        auto view=before.node;
+        view.kind="view";
+        QVERIFY(nodeActions(view,true,profile.driver).contains(NodeAction::RenameObject));
+        QCOMPARE(catalogObjectChangeSql(profile,view,CatalogObjectChange::Rename,"RENAMED"),
+                 QString("RENAME VIEW \"WAREHOUSE\".\"EVENTS\" TO \"WAREHOUSE\".\"RENAMED\""));
+    }
+
+    void exasolEditsOnlyLocalTablesWithAnEnabledPrimaryKey() {
+        struct Catalog final : Database {
+            bool primaryEnabled=true;
+            QStringList tables() override { return {"EVENTS"}; }
+            QString serverVersion() override { return "Exasol fixture"; }
+            QueryResult execute(const QString&,QueryLimits,const Cancellation&) override { return {}; }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+                if (args!=QVector<QVariant>{"WH","EVENTS"}) return {};
+                if (sql.startsWith("SELECT t.table_object_id") && sql.contains("pk.constraint_enabled"))
+                    return primaryEnabled?mockRows({{531}}):QueryResult{};
+                if (sql.startsWith("SELECT table_schema,table_name")) return mockRows({{"WH","EVENTS"}});
+                return {};
+            }
+            QueryResult jdbcMetadata(JdbcMetadata request,const QString& schema,const QString& object,
+                                     QueryLimits,const Cancellation&) override {
+                QueryResult result;
+                if (schema!="WH" || object!="EVENTS") return result;
+                if (request==JdbcMetadata::Columns) {
+                    result.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","TYPE_NAME","DATA_TYPE","COLUMN_SIZE",
+                                    "DECIMAL_DIGITS","NULLABLE","COLUMN_DEF"};
+                    result.rows={{schema,object,"ID","DECIMAL",3,18,0,0,{}},
+                                 {schema,object,"STATUS","VARCHAR",12,100,0,1,"'NEW'"}};
+                } else if (request==JdbcMetadata::PrimaryKeys) {
+                    result.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","KEY_SEQ","PK_NAME"};
+                    result.rows={{schema,object,"ID",1,"EVENTS_PK"}};
+                }
+                return result;
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Exasol;
+        QueryResult rows;
+        rows.columns={"ID","STATUS"};
+        rows.rows={{1,"READY"}};
+        auto source=queryDataSource(db,profile,"SELECT * FROM wh.events WHERE ID=1",cancellation(),&rows);
+        QVERIFY(source && source->editableSnapshot);
+        const auto node=source->editableSnapshot->table.node;
+        QCOMPARE(node.key,QString("531"));
+        QVERIFY(node.tableProperties.value("exasolWritable").toBool());
+        QVERIFY(supportsTableAction(profile.driver,TableAction::GenerateData));
+        QVERIFY(nodeActions("table",true,profile.driver).contains(NodeAction::GenerateTableData));
+        TableTask task;
+        task.node=node;
+        task.action=TableAction::Optimize;
+        QCOMPARE(tableTaskSql(profile,task),QString("REORGANIZE TABLE \"WH\".\"EVENTS\""));
+        task.action=TableAction::GrantPrivileges;
+        task.grantee="APP_USER";
+        task.privileges={"SELECT","ALTER"};
+        QCOMPARE(tableTaskSql(profile,task),
+                 QString("GRANT SELECT, ALTER ON \"WH\".\"EVENTS\" TO \"APP_USER\""));
+        db.primaryEnabled=false;
+        source=queryDataSource(db,profile,"SELECT * FROM wh.events",cancellation(),&rows);
+        QVERIFY(source && !source->editableSnapshot);
+    }
+
+    void exasolFunctionsKeepDeclarationBlocksAndQuotedNames() {
+        struct Catalog final : Database {
+            const QString definition="CREATE OR REPLACE FUNCTION \"WH\".SCORE(raw_value DECIMAL(12, 2)) "
+                "RETURN DECIMAL(12, 2) IS res DECIMAL(12, 2);\n"
+                "BEGIN\n IF raw_value IS NULL THEN res := 0; ELSE res := raw_value; END IF;\n"
+                " RETURN res;\nEND SCORE;\n/";
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "Exasol fixture"; }
+            QueryResult execute(const QString&,QueryLimits,const Cancellation&) override { return {}; }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+                if (sql.startsWith("SELECT function_name") && args==QVector<QVariant>{"WH"})
+                    return mockRows({{"SCORE",41,"scores"}});
+                if (sql.startsWith("SELECT function_object_id") && args==QVector<QVariant>{"WH","SCORE"})
+                    return mockRows({{41,definition,"OWNER","scores"}});
+                return {};
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Exasol;
+        CatalogNode folder;
+        folder.kind="functions";
+        folder.schema="WH";
+        const auto nodes=loadCatalog(db,profile,folder,cancellation());
+        QVERIFY2(nodes.error.isEmpty(),qPrintable(nodes.error));
+        QCOMPARE(nodes.nodes.size(),1);
+        auto node=nodes.nodes.front();
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::EditSource));
+        const auto source=readSourceDefinition(db,profile,node,cancellation());
+        QCOMPARE(source.parameters.size(),2);
+        QCOMPARE(source.parameters[0].detail,QString("IN DECIMAL(12, 2)"));
+        QCOMPARE(sourceCallSql(profile,source),QString("SELECT \"WH\".\"SCORE\"(CAST(NULL AS DECIMAL(12, 2)));"));
+        node.key="42";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,node,cancellation()),std::runtime_error);
+        node.object="new score";
+        const auto rewritten=rewriteSourceTarget(source.sql,profile,node);
+        QVERIFY(rewritten.contains("\"WH\".\"new score\"(") && rewritten.contains("END \"new score\";"));
+        const auto script=(rewritten+"\nSELECT 6\n/\n2;").toStdString();
+        const auto spans=sql::splitStatements(script,sql::Dialect::Exasol);
+        QCOMPARE(spans.size(),std::size_t(2));
+        QVERIFY(spans.front().compound && !spans.back().compound);
+    }
+
+    void exasolSchemaExportRestoresForeignKeysAfterBaseTables() {
+        struct Catalog final : Database {
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "Exasol fixture"; }
+            QueryResult execute(const QString&,QueryLimits,const Cancellation&) override { return {}; }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>&,QueryLimits,const Cancellation&) override {
+                if (sql.startsWith("SELECT schema_is_virtual")) return mockRows({{false,"Schema note"}});
+                if (sql.startsWith("SELECT table_name,table_comment")) return mockRows({{"CHILD",{}},{"PARENT","Parent note"}});
+                if (sql.startsWith("SELECT column_table")) return mockRows({
+                    {"CHILD","PARENT_ID","DECIMAL(18,0)",{}, {},false,{},true,0},
+                    {"PARENT","ID","DECIMAL(18,0)",{},"ID note",false,0,false,0}
+                });
+                if (sql.startsWith("SELECT c.constraint_table")) return mockRows({
+                    {"CHILD","FOREIGN KEY","FK_PARENT","PARENT_ID","WH","PARENT","ID",true},
+                    {"PARENT","PRIMARY KEY","PK_PARENT","ID",{},{},{},true}
+                });
+                if (sql.startsWith("SELECT view_name")) return mockRows({
+                    {"A", "CREATE VIEW \"WH\".\"A\" AS SELECT * FROM \"WH\".\"Z\"","WH",{}},
+                    {"Z", "CREATE VIEW \"WH\".\"Z\" AS SELECT * FROM \"WH\".\"PARENT\"","WH",{}}
+                });
+                if (sql.startsWith("SELECT object_type")) return mockRows({{"VIEW","A","VIEW","Z"}});
+                return {};
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Exasol;
+        CatalogNode node;
+        node.kind="schema";
+        node.schema="WH";
+        QBuffer output;
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        writeExasolStructure(db,profile,node,output,{cancellation(),{}});
+        const auto ddl=QString::fromUtf8(output.data());
+        QVERIFY(ddl.startsWith("CREATE SCHEMA \"WH\";\n\nOPEN SCHEMA \"WH\";"));
+        QVERIFY(ddl.contains("IDENTITY NOT NULL"));
+        QVERIFY(ddl.contains("DISTRIBUTE BY \"PARENT_ID\""));
+        QVERIFY(ddl.contains("COMMENT ON COLUMN \"WH\".\"PARENT\".\"ID\" IS 'ID note'"));
+        const auto key=ddl.indexOf("ALTER TABLE \"WH\".\"CHILD\" ADD CONSTRAINT \"FK_PARENT\"");
+        QVERIFY(key>ddl.indexOf("CREATE TABLE \"WH\".\"PARENT\""));
+        QVERIFY(ddl.indexOf("CREATE VIEW \"WH\".\"A\"")>ddl.indexOf("CREATE VIEW \"WH\".\"Z\""));
+        QVERIFY(supportsDatabaseSqlDump(profile.driver,true,false));
+    }
+
+    void exasolAccountSqlSeparatesSystemAndObjectPrivileges() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Exasol;
+        profile.user="SYS";
+        QCOMPARE(accountEngine(profile.driver),AccountEngine::Exasol);
+        ServerAccountChange change;
+        change.principal.name="APP";
+        change.password="fixture-value";
+        auto preview=previewServerAccountChange(profile,change);
+        QVERIFY(preview.startsWith("CREATE USER \"APP\" IDENTIFIED BY "));
+        QVERIFY(!preview.contains(change.password));
+        change.action=AccountAction::Grant;
+        change.scope=AccountScope::Server;
+        change.privilege="CREATE SESSION";
+        change.option=true;
+        QCOMPARE(previewServerAccountChange(profile,change),QString("GRANT CREATE SESSION TO \"APP\" WITH ADMIN OPTION"));
+        change.scope=AccountScope::Schema;
+        change.privilege="USAGE";
+        change.schema="WH";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
+        change.option=false;
+        QCOMPARE(previewServerAccountChange(profile,change),QString("GRANT USAGE ON \"WH\" TO \"APP\""));
+        change.action=AccountAction::Rename;
+        change.extra="APP2";
+        QCOMPARE(previewServerAccountChange(profile,change),QString("RENAME USER \"APP\" TO \"APP2\""));
     }
 
     void teradataUsesDatabaseScopeAndNativeStructureCopy() {

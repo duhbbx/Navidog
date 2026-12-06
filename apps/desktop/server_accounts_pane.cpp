@@ -80,7 +80,7 @@ QComboBox *field(const char *id, const QString &placeholder = {}) {
     return select;
 }
 QString grantLabel(E engine, S scope) {
-    return scope==S::Membership || (engine==E::Oracle && scope==S::Server)
+    return scope==S::Membership || ((engine==E::Oracle || engine==E::Exasol) && scope==S::Server)
         ? "允许管理该授权（ADMIN OPTION）" : "允许转授（GRANT OPTION）";
 }
 }

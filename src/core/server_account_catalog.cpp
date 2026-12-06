@@ -387,7 +387,7 @@ void detailsDb2(Database &db, const QString &key, P kind, const Cancellation &ca
 QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
-    case E::Redis: case E::Cassandra: case E::Manticore: return {};
+    case E::Redis: case E::Cassandra: case E::Manticore: case E::Exasol: return {};
     case E::Oracle: case E::Spanner: case E::Hana: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
@@ -429,6 +429,20 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         });
         break;
     }
+    case E::Exasol:
+        readSection(out.notice,cancel,"Exasol 用户",[&] {
+            for (const auto& name:firstColumn(read(db,"SELECT user_name FROM EXA_ALL_USERS ORDER BY 1",cancel))) {
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,{},
+                    name.compare("SYS",Qt::CaseInsensitive)==0 || name.compare(p.user,Qt::CaseInsensitive)==0};
+            }
+        });
+        readSection(out.notice,cancel,"Exasol 角色",[&] {
+            for (const auto& name:firstColumn(read(db,"SELECT role_name FROM EXA_ALL_ROLES ORDER BY 1",cancel))) {
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,{},
+                    QStringList{"DBA","PUBLIC"}.contains(name,Qt::CaseInsensitive)};
+            }
+        });
+        break;
     case E::Teradata:
         readSection(out.notice,cancel,"Teradata 用户",[&] {
             for (const auto& name:firstColumn(read(db,"SELECT UserName FROM DBC.UsersV ORDER BY 1",cancel))) {
@@ -673,6 +687,20 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         appendRows(details,read(db,QString(role?"SHOW GRANTS FOR ROLE ":"SHOW GRANTS FOR ")+name,cancel),"直接授权");
         break;
     }
+    case E::Exasol:
+        readSection(details.notice,cancel,"角色成员",[&] {
+            appendRows(details,read(db,"SELECT granted_role,admin_option FROM EXA_DBA_ROLE_PRIVS WHERE grantee="+key+" ORDER BY 1",cancel),"所属角色");
+            if (principal.kind==P::Role)
+                appendRows(details,read(db,"SELECT grantee,admin_option FROM EXA_DBA_ROLE_PRIVS WHERE granted_role="+key+" ORDER BY 1",cancel),"成员");
+        });
+        readSection(details.notice,cancel,"系统权限",[&] {
+            appendRows(details,read(db,"SELECT privilege,admin_option FROM EXA_DBA_SYS_PRIVS WHERE grantee="+key+" ORDER BY 1",cancel),"系统权限");
+        });
+        readSection(details.notice,cancel,"对象权限",[&] {
+            appendRows(details,read(db,"SELECT object_schema,object_name,object_type,privilege,grantor FROM EXA_ALL_OBJ_PRIVS "
+                "WHERE grantee="+key+" ORDER BY 1,2,3,4",cancel),"对象权限");
+        });
+        break;
     case E::Teradata:
         appendRows(details,read(db,"SELECT RoleName,Grantor,WithAdmin,DefaultRole FROM DBC.RoleMembersVX "
             "WHERE Grantee="+key+" ORDER BY 1",cancel),"所属角色、授权者、管理权限、默认角色");
@@ -862,6 +890,16 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
+    case E::Exasol: {
+        QStringList schemas;
+        for (const auto& name:firstColumn(read(db,"SELECT schema_name FROM EXA_ALL_SCHEMAS ORDER BY 1",cancel))) {
+            CatalogNode node;
+            node.kind="schema";
+            node.schema=name;
+            if (!name.isEmpty() && !isSystemCatalogNode(p.driver,node)) schemas<<name;
+        }
+        return schemas;
+    }
     case E::Teradata: {
         QStringList databases;
         for (const auto& name:firstColumn(read(db,"SELECT DatabaseName FROM DBC.DatabasesVX ORDER BY 1",cancel))) {
@@ -931,6 +969,12 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
     if (engine==E::Databend) return firstColumn(read(db,"SELECT name FROM system.tables WHERE catalog=current_catalog() AND database="+
         databendString(schema)+" AND table_type='BASE TABLE' ORDER BY name",cancel));
+    if (engine==E::Exasol) {
+        if (scope==S::Routine)
+            return firstColumn(read(db,"SELECT function_name FROM EXA_ALL_FUNCTIONS WHERE function_schema="+literal(schema)+" ORDER BY 1",cancel));
+        return firstColumn(read(db,"SELECT table_name FROM EXA_ALL_TABLES WHERE NOT table_is_virtual AND table_schema="+
+            literal(schema)+" UNION SELECT view_name FROM EXA_ALL_VIEWS WHERE view_schema="+literal(schema)+" ORDER BY 1",cancel));
+    }
     if (engine==E::Teradata)
         return firstColumn(read(db,"SELECT TableName FROM DBC.TablesVX WHERE TableKind IN ('T','O','V') AND DatabaseName="+
             literal(schema)+" ORDER BY 1",cancel));

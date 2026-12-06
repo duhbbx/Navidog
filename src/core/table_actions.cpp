@@ -628,11 +628,12 @@ bool supportsTableAction(K k,A a) {
     if (k==K::Phoenix)
         return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Analyze ||
             a==A::ImportCsv || a==A::ExportCsv || a==A::Dictionary || a==A::ReverseModel;
-    if (k==K::Exasol && (a==A::Analyze || a==A::GrantPrivileges || a==A::TablePrivileges)) return false;
+    if (k==K::Exasol && a==A::Optimize) return true;
+    if (k==K::Exasol && a==A::Analyze) return false;
     if (k==K::Teradata && a==A::Truncate)
         return false;
     if (hasAnalyticalJdbcWorkbench(k))
-        return a!=A::Optimize && a!=A::Check && a!=A::Repair && a!=A::BuildBI && (a!=A::GenerateData || k==K::Vertica || k==K::Teradata);
+        return a!=A::Optimize && a!=A::Check && a!=A::Repair && a!=A::BuildBI && (a!=A::GenerateData || k==K::Vertica || k==K::Teradata || k==K::Exasol);
     if (hasOlapWorkbench(k)) return a!=A::Check && a!=A::Optimize && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
     if (k==K::Databend)
         return a!=A::Analyze && a!=A::Check && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
@@ -728,12 +729,17 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         }
         if (task.action==A::Analyze && k==K::Phoenix) return "UPDATE STATISTICS "+table;
         if (task.action==A::Analyze && k==K::GBase8a) return "ANALYZE TABLE "+table;
+        if (task.action==A::Optimize && k==K::Exasol) return "REORGANIZE TABLE "+table;
         if (task.action==A::Analyze && k==K::Teradata) {
             if (task.dimension.isEmpty()) return "COLLECT STATISTICS ON "+table;
             validName(task.dimension,k);
             return "COLLECT STATISTICS COLUMN ("+quoteIdentifier(task.dimension,k)+") ON "+table;
         }
         if (task.action==A::Analyze && k==K::Vertica) return "SELECT ANALYZE_STATISTICS("+literal(table,k)+")";
+        if (task.action==A::TablePrivileges && k==K::Exasol)
+            return "SELECT grantee,privilege,grantor,owner FROM EXA_ALL_OBJ_PRIVS WHERE object_schema="+
+                literal(task.node.schema,k)+" AND object_name="+literal(task.node.object,k)+" AND object_type='TABLE' "
+                "ORDER BY grantee,privilege";
         if (task.action==A::TablePrivileges && k==K::Teradata)
             return "SELECT UserName AS Grantee,'USER' AS PrincipalType,AccessRight,GrantAuthority,GrantorName,ColumnName "
                 "FROM DBC.AllRightsVX WHERE DatabaseName="+literal(task.node.database,k)+" AND TableName="+
@@ -743,8 +749,9 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         if (task.action==A::TablePrivileges && k==K::Vertica)
             return "SELECT grantee,privileges_description,grantor FROM v_catalog.grants WHERE object_schema="+
                 literal(task.node.schema,k)+" AND object_name="+literal(task.node.object,k)+" AND object_type='TABLE'";
-        if (task.action==A::GrantPrivileges && (k==K::Vertica || k==K::Teradata)) {
-            const QStringList allowed{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
+        if (task.action==A::GrantPrivileges && (k==K::Vertica || k==K::Teradata || k==K::Exasol)) {
+            const auto allowed=k==K::Exasol ? QStringList{"SELECT","INSERT","UPDATE","DELETE","ALTER"} :
+                QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
             if (task.privileges.isEmpty()) fail("请选择表权限。");
             for (const auto& privilege:task.privileges)
                 if (!allowed.contains(privilege)) fail("此连接不支持所选权限。");
@@ -2073,6 +2080,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     begin();
                 }
             }
+            if (p.driver==K::Exasol && !task.generation.preview &&
+                exasolWritableTableId(*db,task.node,cancel,false).isEmpty())
+                fail("请选择可写的 Exasol 本地用户表。");
             if (p.driver==K::Teradata && !task.generation.preview) {
                 run(teradataWriteLockSql(tableQualifiedName(p,task.node)));
                 if (teradataWritableTableId(*db,task.node,cancel,false).isEmpty())

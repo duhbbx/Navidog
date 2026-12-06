@@ -239,7 +239,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="table") {
             QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,A::RenameTable,
                 A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,A::TablePermissions};
-            if (driver==DatabaseKind::Teradata || driver==DatabaseKind::Vertica) actions<<A::GenerateTableData;
+            if (driver==DatabaseKind::Teradata || driver==DatabaseKind::Vertica || driver==DatabaseKind::Exasol) actions<<A::GenerateTableData;
             return actions<<A::TableModel<<A::Refresh<<A::CopyName;
         }
         const bool indexes=driver==DatabaseKind::GBase8a || driver==DatabaseKind::Teradata;

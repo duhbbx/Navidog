@@ -186,6 +186,8 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
     std::size_t postgresAtomicDepth = 0;
     std::size_t sparkDepth=0;
     const bool teradata=dialect==Dialect::Teradata;
+    const bool exasol=dialect==Dialect::Exasol;
+    bool exasolFunction=false,exasolBodyStarted=false,exasolEnded=false;
     bool teradataActionGroup=false;
     std::size_t actionParentheses=0;
     bool sparkProcedure=false, sparkCommandStart=true, sparkEndSuffix=false;
@@ -271,7 +273,19 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 }
             }
             if(dialect==Dialect::MySQL && word.rfind("DELIMITER",0)==0 && line.size()>9 && std::isspace(static_cast<unsigned char>(line[9]))){if(content(start,i))throw std::runtime_error("DELIMITER 前的 SQL 缺少结束符");auto value=line.substr(10);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.front())))value.remove_prefix(1);while(!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))value.remove_suffix(1);if(value.empty() || value.size()>16 || value.find_first_of(" \t\r\n'\"`")!=std::string_view::npos)throw std::runtime_error("DELIMITER 结束符无效");delimiter=std::string(value);start=lineEnd;i=lineEnd;continue;}
-            bool slash=(plsqlUseSlash || dialect==Dialect::Oracle || (dialect==Dialect::PostgreSQL && isPackageDefinition(source.substr(start,i-start),Dialect::Oracle))) && !line.empty() && line[0]=='/' && white(line.substr(1));bool go=dialect==Dialect::SQLServer && word.size()>=2 && word.substr(0,2)=="GO" && white(line.substr(2));if(slash || go){append(i);start=lineEnd;i=lineEnd;continue;}
+            bool slash=(plsqlUseSlash || dialect==Dialect::Oracle || (exasol && (exasolFunction || (exasolEnded && !content(start,i)))) || (dialect==Dialect::PostgreSQL && isPackageDefinition(source.substr(start,i-start),Dialect::Oracle))) && !line.empty() && line[0]=='/' && white(line.substr(1));bool go=dialect==Dialect::SQLServer && word.size()>=2 && word.substr(0,2)=="GO" && white(line.substr(2));if(slash || go){
+                append(i);
+                start=lineEnd;
+                i=lineEnd;
+                if (exasol) {
+                    exasolFunction=exasolBodyStarted=exasolEnded=false;
+                    sparkDepth=0;
+                    sparkCommandStart=true;
+                    sparkEndSuffix=false;
+                    sparkPrevious.clear();
+                }
+                continue;
+            }
         }
         auto part=source.substr(start,i-start+1);
         if(dialect==Dialect::SQLite && !sqliteTrigger && index<parsed.tokens.size() && parsed.tokens[index].begin==i && parsed.tokens[index].kind==TokenKind::Word){auto token=parsed.tokens[index];if(upper(source.substr(token.begin,token.end-token.begin))=="TRIGGER")sqliteTrigger=isCompoundDefinition(source.substr(start,token.end-start),dialect);}
@@ -292,10 +306,15 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             if (source[i]=='(') ++actionParentheses;
             else if (source[i]==')' && actionParentheses) --actionParentheses;
         }
-        if ((dialect==Dialect::SparkSql || teradata) && index<parsed.tokens.size() &&
+        if ((dialect==Dialect::SparkSql || teradata || exasol) && index<parsed.tokens.size() &&
             parsed.tokens[index].begin==i && parsed.tokens[index].kind==TokenKind::Word) {
             const auto word=sparkWord(index);
-            if (!sparkDepth && word=="PROCEDURE") {
+            if (exasol && !exasolFunction && word=="FUNCTION") {
+                const auto beginning=prefix(source.substr(start,parsed.tokens[index].end-start),dialect);
+                exasolFunction=!beginning.empty() && beginning.front()=="CREATE" && (beginning.size()==2 ||
+                    (beginning.size()==4 && beginning[1]=="OR" && beginning[2]=="REPLACE"));
+            }
+            if (!exasol && !sparkDepth && word=="PROCEDURE") {
                 const auto beginning=prefix(source.substr(start,parsed.tokens[index].end-start),dialect);
                 sparkProcedure=teradata ? beginning.size()==2 && (beginning.front()=="CREATE" || beginning.front()=="REPLACE") :
                     beginning.size()>=2 && beginning.front()=="CREATE" &&
@@ -307,8 +326,10 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             }
             if (word=="BEGIN" && (sparkDepth || (sparkProcedure && (teradata || sparkPrevious=="AS")) ||
                 (teradataActionGroup && sparkWord(index+1)=="ATOMIC") ||
-                (!teradata && sparkPrevious.empty() && sparkWord(index+1)!="TRANSACTION" && sparkWord(index+1)!="WORK"))) {
+                (exasolFunction && !exasolBodyStarted) ||
+                (!teradata && !exasol && sparkPrevious.empty() && sparkWord(index+1)!="TRANSACTION" && sparkWord(index+1)!="WORK"))) {
                 ++sparkDepth;
+                if (exasolFunction) exasolBodyStarted=true;
                 sparkCommandStart=true;
             } else if (sparkEndSuffix) {
                 sparkEndSuffix=false;
@@ -349,7 +370,7 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 continue;
             }
             if (postgresAtomicDepth) { i += delimiter.size(); continue; }
-            if (actionParentheses) { i+=delimiter.size(); continue; }
+            if (actionParentheses || (exasolFunction && !exasolBodyStarted)) { i+=delimiter.size(); continue; }
             if (sparkDepth) {
                 sparkCommandStart=true;
                 sparkEndSuffix=false;
@@ -370,7 +391,8 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             firebirdModule=firebirdModuleBody=firebirdModuleEnded=firebirdLocalRoutine=false;
             firebirdBlocks=0;
             sparkPrevious.clear();
-            sparkProcedure=sparkEndSuffix=teradataActionGroup=false;
+            exasolEnded=exasolFunction;
+            sparkProcedure=sparkEndSuffix=teradataActionGroup=exasolFunction=exasolBodyStarted=false;
             actionParentheses=0;
             sparkCommandStart=true;
             continue;

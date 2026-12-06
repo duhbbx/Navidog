@@ -37,6 +37,8 @@ QString passwordSql(DatabaseKind kind, QString password, bool preview) {
     checkName(password, kind == DatabaseKind::YashanDb ? 64 : 1024);
     switch (accountEngine(kind)) {
     case E::Postgres: case E::Cockroach: return pgLiteral(password);
+    case E::Exasol:
+        return quoteIdentifier(password,kind);
     case E::Teradata:
         if (password.contains('"')) fail("Teradata 密码不能包含双引号。");
         return "\"" + password + "\"";
@@ -447,6 +449,48 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
             object=quoteIdentifier(change.schema,p.driver)+"."+quoteIdentifier(change.object,p.driver);
         }
         return QString(grant?"GRANT ":"REVOKE ")+change.privilege+" ON "+object+direction+"ROLE "+target;
+    }
+    if (engine==E::Exasol) {
+        const auto name=change.principal.name;
+        const auto fixed=[&](const QString& principal) {
+            return QStringList{"SYS","DBA","PUBLIC"}.contains(principal,Qt::CaseInsensitive) ||
+                principal.compare(p.user,Qt::CaseInsensitive)==0;
+        };
+        if (fixed(name)) fail("请选择其他 Exasol 自定义用户或角色。");
+        const bool role=change.principal.kind==P::Role;
+        const QString type=role?"ROLE ":"USER ";
+        const auto recipient=identifier(name,p.driver);
+        switch (change.action) {
+        case A::Drop: return "DROP "+type+recipient;
+        case A::Rename:
+            if (fixed(change.extra)) fail("不能使用 Exasol 内置账号名称。");
+            return "RENAME "+type+recipient+" TO "+identifier(change.extra,p.driver);
+        case A::Create:
+            if (role) return "CREATE ROLE "+recipient;
+            [[fallthrough]];
+        case A::Password:
+            if (change.password.isEmpty()) fail("请输入 Exasol 用户密码。");
+            return QString(change.action==A::Create?"CREATE USER ":"ALTER USER ")+recipient+" IDENTIFIED BY "+
+                passwordSql(p.driver,change.password,preview);
+        default: break;
+        }
+        if (change.scope==S::Membership) {
+            if (name.compare(change.object,Qt::CaseInsensitive)==0) fail("角色不能加入自身。");
+            return roleStatement(p,change,recipient);
+        }
+        const bool grant=change.action==A::Grant;
+        QString object;
+        if (change.scope!=S::Server) {
+            CatalogNode node;
+            node.kind="schema";
+            node.schema=change.schema;
+            if (isSystemCatalogNode(p.driver,node)) fail("请选择 Exasol 用户 Schema。");
+            object=" ON "+identifier(change.schema,p.driver);
+            if (accountScopeUsesObject(change.scope)) object+="."+identifier(change.object,p.driver);
+        }
+        if (role && change.privilege=="REFERENCES") fail("Exasol 的 REFERENCES 只能授予用户。");
+        return QString(grant?"GRANT ":"REVOKE ")+change.privilege+object+
+            (grant?" TO ":" FROM ")+recipient+(grant && change.option?" WITH ADMIN OPTION":"");
     }
     if (engine==E::Teradata) {
         const auto name=change.principal.name;

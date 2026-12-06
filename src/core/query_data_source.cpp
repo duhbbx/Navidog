@@ -334,12 +334,13 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata ||
+        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
     if (driver==DatabaseKind::Teradata) return teradataWritableTableId(database,node,cancel);
+    if (driver==DatabaseKind::Exasol) return exasolWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::Vertica) return verticaWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::SapHana) return hanaTableIdentity(database,node,cancel);
     if (driver==DatabaseKind::DuckDb) {
@@ -740,6 +741,8 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     }
     node.tableProperties["queryEditIdentity"] = identity;
     auto schema = readTableDefinition(db, profile, node, cancel, false);
+    if (profile.driver==DatabaseKind::Exasol && (snapshot.truncated || schema.node.key!=identity ||
+            !std::all_of(schema.columns.cbegin(),schema.columns.cend(),exasolScalarColumn))) return {};
     if (profile.driver==DatabaseKind::Teradata && (snapshot.truncated || schema.node.key!=identity ||
             !std::all_of(schema.columns.cbegin(),schema.columns.cend(),teradataScalarColumn))) return {};
     if (profile.driver==DatabaseKind::Vertica && (snapshot.truncated || schema.node.key!=identity ||
@@ -817,6 +820,19 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind);
         if (!relation)
             return {};
+        if (kind==K::Exasol) {
+            if (relation->names.size()!=2) return {};
+            const auto match=database.executeBound(
+                "SELECT table_schema,table_name FROM EXA_ALL_TABLES WHERE table_schema=? AND table_name=? AND NOT table_is_virtual",
+                {relation->identifiers.front().startsWith('"')?relation->names.front():relation->names.front().toUpper(),
+                 relation->identifiers.back().startsWith('"')?relation->names.back():relation->names.back().toUpper()},
+                {2,8192,1024},cancel);
+            if (match.cancelled || match.truncated || match.cellTruncated || !match.error.isEmpty() || match.rows.size()!=1)
+                return {};
+            QueryDataSource source{profile.database,match.rows.front().value(0).toString(),match.rows.front().value(1).toString(),relation->filter};
+            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
+            return source;
+        }
         if (kind==K::Teradata) {
             if (relation->names.size()!=2) return {};
             const auto match=database.executeBound(
