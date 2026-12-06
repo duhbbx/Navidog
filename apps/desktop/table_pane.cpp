@@ -52,6 +52,7 @@ public:
         using K=navidog::DatabaseKind;QStringList options;
         if(kind==K::SQLite)options=QStringList{"INTEGER","TEXT","REAL","BLOB","NUMERIC"};
         else if(kind==K::Access)options=QStringList{"TEXT(255)","MEMO","LONG","SHORT","BYTE","COUNTER","YESNO","CURRENCY","DECIMAL(18,2)","SINGLE","DOUBLE","DATETIME","GUID","OLE"};
+        else if(kind==K::SapHana)options={"INTEGER","BIGINT","NVARCHAR(255)","DECIMAL(18,2)","DOUBLE","BOOLEAN","DATE","TIME","TIMESTAMP","VARBINARY(255)","CLOB","NCLOB","BLOB"};
         else if(kind==K::Spanner)options=QStringList{"INT64","STRING(MAX)","BYTES(MAX)","BOOL","NUMERIC","FLOAT64","FLOAT32","DATE","TIMESTAMP","UUID","JSON","ARRAY<STRING(MAX)>","ARRAY<FLOAT64>"};
         else if(kind==K::BigQuery)options=QStringList{"STRING","INT64","FLOAT64","NUMERIC","BIGNUMERIC","BOOL","BYTES","DATE","TIME","DATETIME","TIMESTAMP","JSON","GEOGRAPHY","ARRAY<STRING>","ARRAY<FLOAT64>"};
         else if(kind==K::ManticoreSearch)options=QStringList{"TEXT","STRING","INT","BIGINT","FLOAT","BOOL","JSON","MULTI","MULTI64","TIMESTAMP","UUID"};
@@ -671,7 +672,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         if ((p.driver==K::Hive || usesTranswarpWarehouse(p.driver)) && type==O::Trigger) sections->setTabVisible(tab,false);
         if (usesTranswarpWarehouse(p.driver) && type==O::Check) sections->setTabVisible(tab,false);
         if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
-            (p.driver==K::Spanner && type==O::Trigger))
+            ((p.driver==K::Spanner || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
         if (p.driver==K::ManticoreSearch) sections->setTabVisible(tab,false);
         if (navidog::usesSparkObjectDialect(p.driver)) {

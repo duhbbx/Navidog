@@ -1,4 +1,5 @@
 #include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/access.hpp"
 #include "navidog/hive_catalog.hpp"
@@ -299,11 +300,12 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return driver == DatabaseKind::SQLite || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner ||
+        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver==DatabaseKind::SapHana) return hanaTableIdentity(database,node,cancel);
     if (driver == DatabaseKind::SQLite) {
         if (node.schema != "main" || node.object.isEmpty() || node.object.startsWith("sqlite_", Qt::CaseInsensitive))
             return {};
@@ -755,6 +757,28 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind);
         if (!relation)
             return {};
+        if (kind==K::SapHana) {
+            if (relation->names.size()>2) return {};
+            CatalogNode node;
+            node.kind="table";
+            node.database=profile.database;
+            const auto name=[&](int index) {
+                return relation->identifiers.at(index).startsWith('"') ?
+                    relation->names.at(index) : relation->names.at(index).toUpper();
+            };
+            node.object=node.name=name(relation->names.size()-1);
+            if (relation->names.size()==2) node.schema=name(0);
+            auto table=readHanaTable(database,profile,node,cancel,false);
+            QueryDataSource source{table.node.database,table.node.schema,table.node.object,relation->filter};
+            if (!snapshot || table.node.key.isEmpty() || primaryKeyColumns(table).isEmpty() ||
+                snapshot->truncated || snapshot->cellTruncated || snapshot->cancelled || !snapshot->error.isEmpty() ||
+                !std::all_of(table.columns.cbegin(),table.columns.cend(),hanaScalarColumn)) return source;
+            QStringList fields;
+            for (const auto& column : table.columns) fields<<column.name;
+            if (fields!=snapshot->columns) return source;
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(table),{}});
+            return source;
+        }
         if (kind==K::BigQuery || kind==K::Spanner) {
             const bool bigquery=kind==K::BigQuery;
             CatalogNode node;

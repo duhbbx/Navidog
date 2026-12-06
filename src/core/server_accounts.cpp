@@ -36,6 +36,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Impala: return E::Impala;
     case K::ManticoreSearch: return E::Manticore;
     case K::Spanner: return E::Spanner;
+    case K::SapHana: return E::Hana;
     case K::Nats: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
     default: return E::None;
@@ -62,6 +63,8 @@ QString accountEngineDescription(E engine) {
         return "CQL 使用角色管理登录和继承权限。表单支持配置登录、密码、所属角色及键空间和表权限。";
     case E::Impala:
         return "通过 Ranger 管理 Impala 角色、用户和角色的授权，以及外部组的角色成员资格。";
+    case E::Hana:
+        return "管理 SAP HANA 用户、数据库角色及对象授权。";
     case E::Spanner:
         return "管理当前 Spanner 数据库内的角色、成员关系及对象权限。云账号由 IAM 管理。";
     case E::Manticore:
@@ -116,6 +119,9 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
+    if (engine==E::Hana)
+        return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
+            (principal.kind==P::User && (action==A::Password || action==A::Enable || action==A::Disable)));
     if (engine==E::Spanner)
         return !principal.fixed && principal.kind==P::Role &&
             (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke);
@@ -171,6 +177,7 @@ QVector<S> accountScopes(E engine, P kind) {
                                : QVector<S>{S::Membership};
     case E::Databricks: return {S::Membership,S::Database,S::Schema,S::Relation};
     case E::Hive: return {S::Membership,S::Relation};
+    case E::Hana: return {S::Membership,S::Server,S::Schema,S::Relation,S::Sequence,S::Routine};
     case E::Spanner: return kind==P::Role ? QVector<S>{S::Membership,S::Schema,S::Relation,S::Sequence} : QVector<S>{};
     case E::Manticore: return kind==P::User ? QVector<S>{S::Server,S::Relation} : QVector<S>{};
     case E::Impala:
@@ -188,6 +195,13 @@ QStringList accountPrivileges(E engine, S scope) {
     if (scope == S::Membership)
         return {};
     if (engine==E::Hive) return {"SELECT","INSERT","UPDATE","DELETE","ALL"};
+    if (engine==E::Hana) {
+        if (scope==S::Server) return {"CATALOG READ","CREATE SCHEMA","USER ADMIN","ROLE ADMIN"};
+        if (scope==S::Schema) return {"SELECT","INSERT","UPDATE","DELETE","CREATE ANY","ALTER","DROP","EXECUTE"};
+        if (scope==S::Routine) return {"EXECUTE"};
+        if (scope==S::Sequence) return {"SELECT","ALTER","DROP"};
+        return {"SELECT","INSERT","UPDATE","DELETE","REFERENCES","ALTER","DROP"};
+    }
     if (engine==E::Spanner) {
         if (scope==S::Schema) return {"USAGE"};
         if (scope==S::Sequence) return {"SELECT","UPDATE"};

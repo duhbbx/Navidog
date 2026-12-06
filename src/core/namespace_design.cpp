@@ -200,7 +200,7 @@ static QString firebirdDatabaseCharset(QString input) {
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
     if (driver==DatabaseKind::Neo4j) return kind==NamespaceKind::Database;
-    if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner) return kind==NamespaceKind::Schema;
+    if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
     if(kind==NamespaceKind::Schema)return usesTranswarpWarehouse(driver) || driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
         usesPostgresDatabaseCatalogJdbc(driver) ||
@@ -221,6 +221,14 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
     if (profile.driver==DatabaseKind::Neo4j) return neo4jDatabaseDdl(name,true,cascade);
+    if (profile.driver==DatabaseKind::SapHana) {
+        CatalogNode schema;
+        schema.kind="schema";
+        schema.schema=name;
+        require(!name.trimmed().isEmpty() && !name.contains(QChar(0)) &&
+            !isSystemCatalogNode(profile.driver,schema),"请选择 SAP HANA 用户 Schema。");
+        return "DROP SCHEMA "+quoteIdentifier(name,profile.driver)+(cascade?" CASCADE":" RESTRICT");
+    }
     if (profile.driver==DatabaseKind::Spanner) {
         require(!cascade,"Spanner 删除 Schema 前需要移除其中的对象。");
         CatalogNode node;
@@ -571,6 +579,13 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
     if (p.driver==DatabaseKind::Neo4j) return neo4jDatabaseDdl(d.name.trimmed(),false);
+    if (p.driver==DatabaseKind::SapHana) {
+        const auto name=d.name.trimmed();
+        require(!name.isEmpty() && !name.contains(QChar(0)),"请输入 Schema 名称。");
+        require(d.owner.isEmpty() || !d.owner.contains(QChar(0)),"请输入有效的 Schema 所有者。");
+        return "CREATE SCHEMA "+quoteIdentifier(name,p.driver)+
+            (d.owner.isEmpty()?QString{}:" OWNED BY "+quoteIdentifier(d.owner,p.driver));
+    }
     if (p.driver==DatabaseKind::Spanner) {
         require(d.owner.isEmpty(),"Spanner 使用数据库角色管理 Schema 权限。");
         CatalogNode node;
@@ -668,7 +683,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
-    if (p.driver==DatabaseKind::Neo4j) return options;
+    if (p.driver==DatabaseKind::Neo4j || p.driver==DatabaseKind::SapHana) return options;
     if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::BigQuery || p.driver==DatabaseKind::Spanner || p.driver==DatabaseKind::Hive || usesTranswarpWarehouse(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
     try {
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");

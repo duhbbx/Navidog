@@ -1,4 +1,5 @@
 #include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/data_edit.hpp"
@@ -32,7 +33,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || usesSchemaOnlyJdbc(kind) ||
+    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
@@ -51,6 +52,14 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
 }
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
     auto marker=bind(args,value,k);
+    if (k==K::SapHana) {
+        if (!hanaScalarColumn(column)) fail("请选择支持绑定值的 SAP HANA 标量字段。");
+        const auto type=column.type.trimmed().toUpper();
+        static const QRegularExpression valid(R"(\A[A-Z][A-Z0-9]*(?:\([0-9]+(?:,\s*[0-9]+)?\))?\z)");
+        if (!valid.match(type).hasMatch()) fail("无法验证 SAP HANA 字段类型。");
+        if (type.startsWith("BINARY") || type.startsWith("VARBINARY")) return marker;
+        return "CAST("+marker+" AS "+type+")";
+    }
     if (k==K::Spanner) {
         if (!spannerScalarColumn(column)) fail("请选择支持绑定值的 Spanner 标量字段。");
         const auto type=column.type.section('(',0,0).toUpper();
@@ -735,7 +744,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : kind == K::Db2 ? "VARCHAR(32672)" : kind == K::Dameng ? "VARCHAR(4000)"
-            : (kind==K::DatabricksSql || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
+            : (kind==K::DatabricksSql || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind==K::SapHana ? "NVARCHAR(5000)" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
     default: fail("筛选方式无效");
@@ -833,6 +842,11 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 }
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (kind==K::SapHana) {
+        const auto identity=hanaTableIdentity(db,table,cancel);
+        if (identity.isEmpty() || table.key!=identity) return "请刷新 SAP HANA 普通用户表的目录身份。";
+        return {};
+    }
     if (kind==K::Spanner) {
         if (table.kind!="table" || isSystemCatalogNode(kind,table)) return "Spanner 系统目录和视图仅供读取。";
         const auto result=check(db,
@@ -1713,6 +1727,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
                 }
             }
+            if (k==K::SapHana && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
+                                            [](const auto& column){return !hanaScalarColumn(column);}))
+                restriction="SAP HANA 数据编辑需要完整的标量字段快照。";
             if (k==K::Spanner && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
                                             [](const auto& column){return !spannerScalarColumn(column);}))
                 restriction="Spanner 编辑需要完整的标量字段快照。";
@@ -1956,7 +1973,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
         } else if (k==K::Hive) {
             sql+=QString(" LIMIT %1,%2").arg(request.offset).arg(request.pageSize+1);
-        } else if (k==K::Kylin || k==K::Spanner || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
+        } else if (k==K::Kylin || k==K::Spanner || k==K::SapHana || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
             if (k==K::Impala && request.offset && order.isEmpty()) fail("请选择可排序字段以继续翻页。");
             sql+=QString(" LIMIT %1").arg(request.pageSize+1);
             if (!out.keyset && request.offset) sql+=QString(" OFFSET %1").arg(request.offset);
@@ -2129,6 +2146,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (hasGaussDatabaseNode(p.driver)) gaussTransaction(*db,TransactionAction::Begin,cancel);
             else driverEditTransaction(*db, TransactionAction::Begin, cancel);
             transaction = true;
+            if (p.driver==K::SapHana)
+                check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE NOWAIT",{},cancel);
             if (p.driver==K::Db2 && !queryEditIdentity.isEmpty())
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
             if (hasGaussDatabaseNode(p.driver)) {

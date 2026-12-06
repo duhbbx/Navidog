@@ -986,6 +986,13 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver==DatabaseKind::SapHana) {
+    if (n.kind=="schema") return "SELECT SCHEMA_NAME,SCHEMA_OWNER FROM SYS.SCHEMAS WHERE SCHEMA_NAME="+sqlLiteral(n.schema,p);
+    if (n.kind=="table") return "SELECT COLUMN_NAME,DATA_TYPE_NAME,LENGTH,SCALE,IS_NULLABLE,DEFAULT_VALUE "
+      "FROM SYS.TABLE_COLUMNS WHERE SCHEMA_NAME="+sqlLiteral(n.schema,p)+" AND TABLE_NAME="+sqlLiteral(n.object,p)+" ORDER BY POSITION";
+    if (n.kind=="view") return "SELECT DEFINITION FROM SYS.VIEWS WHERE SCHEMA_NAME="+sqlLiteral(n.schema,p)+
+      " AND VIEW_NAME="+sqlLiteral(n.object,p);
+  }
   if (p.driver==DatabaseKind::NebulaGraph) {
     if (n.database.contains('`') || n.object.contains('`')) return {};
     if (n.kind=="nebulaSpace") return "SHOW CREATE SPACE "+quoteIdentifier(n.database,p.driver);

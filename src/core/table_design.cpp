@@ -1,4 +1,5 @@
 #include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/kylin_catalog.hpp"
@@ -196,6 +197,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (p.driver==K::SapHana) return readHanaTable(db,p,node,cancel,details);
     if (p.driver==K::Spanner) return readSpannerTable(db,p,node,cancel,details);
     if (p.driver==K::BigQuery) return readBigQueryTable(db,p,node,cancel,details);
     if (p.driver==K::ManticoreSearch) return readManticoreTable(db,node,cancel,details);
@@ -412,12 +414,78 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
     cols<<tableConstraints(p,after);
     const bool hybrid=p.driver==K::Snowflake && after.node.tableProperties.value("snowflakeHybrid").toBool();
     if (hybrid && keys.isEmpty()) fail("Snowflake 混合表需要主键。");
-    return QString(hybrid ? "CREATE HYBRID TABLE " : "CREATE TABLE ")+tableQualifiedName(p,after.node)+" (\n    "+cols.join(",\n    ")+"\n)"+
+    const auto prefix=hybrid ? "CREATE HYBRID TABLE " : p.driver==K::SapHana && after.engine=="ROW"
+        ? "CREATE ROW TABLE " : "CREATE TABLE ";
+    return QString(prefix)+tableQualifiedName(p,after.node)+" (\n    "+cols.join(",\n    ")+"\n)"+
         accessMethod+tableOptionsSql(p,after)+suffix;
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
     if (p.driver==K::BigQuery) return bigQueryTableChanges(p,before,input);
     if (p.driver==K::Spanner) return spannerTableChanges(p,before,input);
+    if (p.driver==K::SapHana) {
+        const auto kind=p.driver;
+        if (input.node.schema.isEmpty() || input.node.object.trimmed().isEmpty() || input.columns.isEmpty() ||
+            isSystemCatalogNode(kind,input.node)) fail("请选择用户 Schema 并填写表名和字段。");
+        const auto table=tableQualifiedName(p,input.node);
+        const auto alter="ALTER TABLE "+table+" ";
+        QSet<QString> uniqueNames,sourceNames;
+        for (const auto& field : input.columns) {
+            if (uniqueNames.contains(field.name)) fail("字段名重复："+field.name);
+            uniqueNames.insert(field.name);
+            if (!field.originalName.isEmpty()) {
+                if (sourceNames.contains(field.originalName) || std::none_of(before.columns.cbegin(),before.columns.cend(),
+                     [&](const auto& original) { return original.name==field.originalName; }))
+                    fail("字段来源已变化，请重新读取表。");
+                sourceNames.insert(field.originalName);
+            }
+            if (!before.exists || field.originalName.isEmpty()) validate(field,kind);
+        }
+        if (!before.exists) return QStringList{createTableSql(p,input)}+
+            tableObjectCreates(p,{},input)+tablePropertySql(p,{},input);
+        if (table!=tableQualifiedName(p,before.node) || before.engine!=input.engine)
+            fail("表名或存储布局需要单独修改。");
+        auto commands=tableObjectDrops(p,before,input);
+        const auto previousKeys=primary(before);
+        const auto nextKeys=primary(input);
+        const bool keysChanged=primary(input,true)!=previousKeys || before.primaryKeyName!=input.primaryKeyName;
+        if (keysChanged && !previousKeys.isEmpty()) commands<<alter+"DROP PRIMARY KEY";
+        for (const auto& old : before.columns) {
+            const auto field=std::find_if(input.columns.cbegin(),input.columns.cend(),[&](const auto& candidate) {
+                return candidate.originalName==old.name;
+            });
+            const auto column=quoteIdentifier(old.name,kind);
+            if (field==input.columns.cend()) {
+                if (!old.protectedReason.isEmpty()) fail(old.protectedReason);
+                commands<<alter+"DROP ("+column+")";
+            } else if (old!=*field) {
+                auto modified=*field;
+                modified.comment=old.comment;
+                modified.primaryKey=old.primaryKey;
+                if (modified==old) continue;
+                if (!old.protectedReason.isEmpty()) fail(old.protectedReason);
+                if (old.autoIncrement!=field->autoIncrement || old.generatedExpression!=field->generatedExpression ||
+                    old.collation!=field->collation || old.attributes!=field->attributes)
+                    fail("已有生成、标识及排序规则需要通过原生 SQL 修改。");
+                validate(*field,kind);
+                if (old.name!=field->name)
+                    commands<<"RENAME COLUMN "+table+"."+column+" TO "+quoteIdentifier(field->name,kind);
+                if (old.type!=field->type || old.nullable!=field->nullable || old.defaultExpression!=field->defaultExpression) {
+                    auto definition=*field;
+                    if (definition.defaultExpression.isEmpty() && !old.defaultExpression.isEmpty()) definition.defaultExpression="NULL";
+                    commands<<alter+"ALTER ("+columnSql(definition,kind,false)+")";
+                }
+            }
+        }
+        for (const auto& field : input.columns)
+            if (field.originalName.isEmpty()) commands<<alter+"ADD ("+columnSql(field,kind,false)+")";
+        if (keysChanged && !nextKeys.isEmpty()) {
+            QStringList keys;
+            for (const auto& key : nextKeys) keys<<quoteIdentifier(key,kind);
+            commands<<alter+"ADD "+(input.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+
+                quoteIdentifier(input.primaryKeyName,kind)+" ")+"PRIMARY KEY ("+keys.join(", ")+")";
+        }
+        return commands+tableObjectCreates(p,before,input)+tablePropertySql(p,before,input);
+    }
     if (p.driver==K::ManticoreSearch) return manticoreTableChanges(before,input);
     if (p.driver==K::Access) return accessTableChanges(before,input);
     auto after=input;

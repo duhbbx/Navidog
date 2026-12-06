@@ -1,4 +1,5 @@
 #include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/result_export.hpp"
@@ -401,7 +402,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool typed=kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
-            usesPostgresResultValues(kind) || manticore || access || bigquery || spanner;
+            usesPostgresResultValues(kind) || manticore || access || bigquery || spanner || kind==DatabaseKind::SapHana;
         if (typed && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
@@ -484,6 +485,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     field.name=result.columns[column];
                     field.type=result.columnTypes.value(column);
                     fields<<manticoreValue(value,field);
+                } else if (kind==DatabaseKind::SapHana) {
+                    fields<<hanaValueSql(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::Spanner) {
                     auto type=result.columnTypes.value(column).section('(',0,0).trimmed().toUpper();
                     if (type=="FLOAT32" || type=="REAL")

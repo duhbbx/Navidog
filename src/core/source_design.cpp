@@ -1,4 +1,5 @@
 #include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
@@ -484,6 +485,7 @@ QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
     if(isRoutineObject(n.kind) && hasSpecializedRoutineDesign(original.driver))return routineTemplate(original,n);
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
+    if (p.driver==K::SapHana && n.kind=="view") return "CREATE VIEW "+name+" AS\nSELECT 1 AS value FROM DUMMY;";
     if (p.driver==K::Spanner && n.kind=="view")
         return "CREATE VIEW "+spannerObjectName(p,n)+" SQL SECURITY INVOKER AS\nSELECT 1 AS value;";
     if (n.kind == "materializedView" && (usesStandardMySqlDialect(p.driver) || p.driver == K::OceanBase || p.driver == K::PolarDbMySql))
@@ -734,6 +736,13 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
+    if (original.driver==K::SapHana && node.kind=="view") {
+        SourceDefinition definition;
+        definition.node=node;
+        definition.exists=true;
+        definition.sql=readHanaViewDefinition(db,original,node,cancel);
+        return definition;
+    }
     if (original.driver==K::Spanner && node.kind=="view") {
         SourceDefinition definition;
         definition.node=node;

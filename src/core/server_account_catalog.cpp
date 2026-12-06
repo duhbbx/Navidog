@@ -387,7 +387,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     switch (accountEngine(p.driver)) {
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
     case E::Redis: case E::Cassandra: case E::Manticore: return {};
-    case E::Oracle: case E::Spanner: return p.database;
+    case E::Oracle: case E::Spanner: case E::Hana: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
     case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
@@ -409,6 +409,20 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Hana: {
+        const auto fixed=[&](const QString& name) {
+            return name=="SYSTEM" || name=="SYS" || name=="PUBLIC" || name.startsWith("_SYS_") ||
+                name.compare(p.user,Qt::CaseInsensitive)==0;
+        };
+        for (const auto& row : read(db,"SELECT USER_NAME,USER_DEACTIVATED FROM SYS.USERS ORDER BY USER_NAME",cancel).rows) {
+            const auto name=row.value(0).toString();
+            if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,
+                row.value(1).toString()=="TRUE"?"已停用":"启用",fixed(name)};
+        }
+        for (const auto& name : firstColumn(read(db,"SELECT ROLE_NAME FROM SYS.ROLES ORDER BY ROLE_NAME",cancel)))
+            if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,"角色",fixed(name)};
+        break;
+    }
     case E::Spanner:
         for (const auto& row : read(db,"SELECT ROLE_NAME,IS_SYSTEM FROM INFORMATION_SCHEMA.ROLES ORDER BY ROLE_NAME",cancel).rows)
             if (!row.value(0).toString().isEmpty())
@@ -595,6 +609,10 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Hana:
+        appendRows(details,read(db,"SELECT ROLE_NAME,IS_GRANTABLE FROM SYS.GRANTED_ROLES WHERE GRANTEE="+key,cancel),"所属角色");
+        appendRows(details,read(db,"SELECT PRIVILEGE,SCHEMA_NAME,OBJECT_NAME,IS_GRANTABLE FROM SYS.GRANTED_PRIVILEGES WHERE GRANTEE="+key,cancel),"直接授权");
+        break;
     case E::Spanner: {
         const auto grantee=bigQueryString(principal.name);
         appendRows(details,read(db,"SELECT ROLE_NAME FROM INFORMATION_SCHEMA.ROLE_GRANTEES WHERE GRANTEE="+grantee,cancel),"所属角色");
@@ -757,6 +775,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
+    case E::Hana: return firstColumn(read(db,"SELECT SCHEMA_NAME FROM SYS.SCHEMAS ORDER BY SCHEMA_NAME",cancel));
     case E::Spanner: {
         QStringList names;
         const auto result=read(db,"SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY SCHEMA_NAME",cancel);
@@ -803,6 +822,15 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Hana) {
+        const auto filter=" WHERE SCHEMA_NAME="+literal(schema);
+        if (scope==S::Routine)
+            return firstColumn(read(db,"SELECT PROCEDURE_NAME FROM SYS.PROCEDURES"+filter+
+                " UNION SELECT FUNCTION_NAME FROM SYS.FUNCTIONS"+filter,cancel));
+        if (scope==S::Sequence) return firstColumn(read(db,"SELECT SEQUENCE_NAME FROM SYS.SEQUENCES"+filter,cancel));
+        return firstColumn(read(db,"SELECT TABLE_NAME FROM SYS.TABLES"+filter+
+            " UNION SELECT VIEW_NAME FROM SYS.VIEWS"+filter,cancel));
+    }
     if (engine==E::Spanner)
         return firstColumn(read(db,scope==S::Sequence ?
             "SELECT SEQUENCE_NAME FROM INFORMATION_SCHEMA.SEQUENCES WHERE SEQUENCE_SCHEMA="+bigQueryString(schema)+" ORDER BY SEQUENCE_NAME" :

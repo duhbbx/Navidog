@@ -393,6 +393,45 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
     if (engine==E::Databricks) return databricksChange(p,change);
     if (engine==E::Hive) return hiveChange(p,change);
     if (engine==E::Impala) return impalaChange(p,change);
+    if (engine==E::Hana) {
+        const auto name=change.principal.name;
+        checkName(name,128,false);
+        const auto upper=name.toUpper();
+        if (upper=="SYSTEM" || upper=="SYS" || upper=="PUBLIC" || upper.startsWith("_SYS_") ||
+            (change.action!=A::Create && name.compare(p.user,Qt::CaseInsensitive)==0))
+            fail("请在另一个管理会话中修改自定义账号。");
+        const auto account=quoteIdentifier(name,p.driver);
+        const auto kind=QString(change.principal.kind==P::Role?"ROLE ":"USER ");
+        if (change.action==A::Drop) return "DROP "+kind+account+(change.principal.kind==P::User?" RESTRICT":"");
+        if (change.action==A::Enable || change.action==A::Disable)
+            return "ALTER USER "+account+(change.action==A::Enable?" ACTIVATE USER NOW":" DEACTIVATE USER NOW");
+        if (change.action==A::Create || change.action==A::Password) {
+            if (change.principal.kind==P::Role) return "CREATE ROLE "+account;
+            if (change.password.isEmpty()) fail("请输入 SAP HANA 用户密码。");
+            return QString(change.action==A::Create?"CREATE USER ":"ALTER USER ")+account+" PASSWORD "+
+                (preview?QString("[密码已隐藏]"):quoteIdentifier(change.password,p.driver));
+        }
+        const bool revoke=change.action==A::Revoke;
+        const auto verb=QString(revoke?"REVOKE ":"GRANT ");
+        const auto recipient=(revoke?" FROM ":" TO ")+account;
+        if (change.scope==S::Membership) {
+            checkName(change.object,128,false);
+            return verb+quoteIdentifier(change.object,p.driver)+recipient+(change.option?" WITH ADMIN OPTION":"");
+        }
+        if (change.scope==S::Server)
+            return verb+change.privilege+recipient+(change.option?" WITH ADMIN OPTION":"");
+        checkName(change.schema,128,false);
+        CatalogNode node;
+        node.kind="schema";
+        node.schema=change.schema;
+        if (isSystemCatalogNode(p.driver,node)) fail("请选择 SAP HANA 用户 Schema。");
+        const auto schema=quoteIdentifier(change.schema,p.driver);
+        if (change.scope==S::Schema)
+            return verb+change.privilege+" ON SCHEMA "+schema+recipient+(change.option?" WITH GRANT OPTION":"");
+        checkName(change.object,128,false);
+        return verb+change.privilege+" ON "+schema+"."+quoteIdentifier(change.object,p.driver)+recipient+
+            (change.option?" WITH GRANT OPTION":"");
+    }
     if (engine==E::Spanner) {
         CatalogNode target;
         target.object=change.principal.name;

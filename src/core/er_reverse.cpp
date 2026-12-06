@@ -1,4 +1,5 @@
 #include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
@@ -417,7 +418,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.database = profile.database;
     const auto kind = project.driver;
     if (!supportsReverse(kind)) design::fail("当前数据库没有 ER 逆向读取器");
-    if (kind==K::Spanner) {
+    if (kind==K::Spanner || kind==K::SapHana) {
         project.schema=options.schema;
         project.title=(options.schema.isEmpty()?QString("默认 Schema"):options.schema)+" · ER 图";
         const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
@@ -427,13 +428,13 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
             folder.schema=options.schema;
             folder.database=profile.database;
             const auto entries=loadCatalog(db,profile,folder,cancel);
-            if (entries.cancelled || cancel->load()) design::fail("Spanner 逆向读取已停止。");
+            if (entries.cancelled || cancel->load()) design::fail("逆向读取已停止。");
             if (!entries.error.isEmpty()) design::fail(entries.error);
             if (entries.truncated) throw BatchLimit{};
             for (const auto& node : entries.nodes) {
                 if ((!filter.isEmpty() && !filter.contains(node.object)) ||
                     !node.object.contains(options.nameContains,Qt::CaseInsensitive)) continue;
-                project.add(readSpannerTable(db,profile,node,cancel,true));
+                project.add(kind==K::Spanner ? readSpannerTable(db,profile,node,cancel,true) : readHanaTable(db,profile,node,cancel,true));
                 if (progress) progress(project.entities.size());
             }
         }

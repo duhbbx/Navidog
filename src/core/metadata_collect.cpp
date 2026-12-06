@@ -164,7 +164,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     result.key=metadataKey(p,{},schema);
     return result;
   }
-  if (usesTranswarpWarehouse(p.driver) || usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver != DatabaseKind::YashanDb && supportsPackages(p.driver)))
+  if (p.driver==DatabaseKind::SapHana || usesTranswarpWarehouse(p.driver) || usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver != DatabaseKind::YashanDb && supportsPackages(p.driver)))
     return collectJdbcMetadata(db, p, schema, cancel, searchOnly);
   MetadataSnapshot out;
   out.profileId = p.id;

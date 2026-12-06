@@ -207,6 +207,20 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     if (k==K::Hive) fail("Hive 3 及以上没有独立关系索引。");
     if (k==K::DatabricksSql) fail("Databricks 通过液态聚簇或 ZORDER 组织表数据。");
     if (k==K::Snowflake) return snowflakeIndexSql(p,d,o);
+    if (k==K::SapHana) {
+        if (!o.predicate.isEmpty() || !o.sql.isEmpty())
+            fail("请输入 SAP HANA 普通索引的字段列表。");
+        QStringList fields;
+        for (const auto& field : parseIdentifierList(o.expression,k)) fields<<quoteIdentifier(field,k);
+        if (fields.isEmpty()) fail("请选择索引字段。");
+        const auto method=o.method.trimmed().toUpper();
+        const QStringList allowed{"","BTREE","BTREE_UNIQUE","INVERTED VALUE","INVERTED VALUE UNIQUE"};
+        if (!allowed.contains(method)) fail("所选索引类型需要使用原生 SQL。");
+        const auto renderedMethod=method.startsWith("BTREE")?" BTREE":
+            method.startsWith("INVERTED")?" INVERTED VALUE":"";
+        return QString(o.unique?"CREATE UNIQUE":"CREATE")+renderedMethod+" INDEX "+qualifiedObject(p,d.node,o.name)+
+            " ON "+tableQualifiedName(p,d.node)+" ("+fields.join(", ")+")";
+    }
     if(!o.sql.trimmed().isEmpty()){
         if (o.originalName.isEmpty() && !o.tablespace.isEmpty())
             fail("使用完整索引定义时，请在 SQL 中指定表空间");
@@ -690,7 +704,7 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
     if (k==K::DatabricksSql && before.exists && before.comment!=after.comment)
         out<<"COMMENT ON TABLE "+table+" IS "+databricksLiteral(after.comment);
     if (k==K::Snowflake && before.exists && before.comment!=after.comment) out<<"COMMENT ON TABLE "+table+" IS "+snowflakeLiteral(after.comment);
-    if((navidog::usesNativePostgres(k) || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::DuckDb || k==K::Firebird || hasJdbcTableObjects(k)) && before.comment!=after.comment)out<<"COMMENT ON TABLE "+table+" IS "+lit(after.comment,k);
+    if((navidog::usesNativePostgres(k) || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::DuckDb || k==K::Firebird || k==K::SapHana || hasJdbcTableObjects(k)) && before.comment!=after.comment)out<<"COMMENT ON TABLE "+table+" IS "+lit(after.comment,k);
     if (before.exists && before.tablespace != after.tablespace) {
         if (k==K::TimescaleDb && before.node.tableProperties.value("timescaleAttachedSpaces").toStringList().size()>1)
             fail("该超表关联多个表空间，请先调整附加表空间或按分块迁移。");
@@ -710,7 +724,7 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
                  isOceanBase(k) ? " TABLESPACE " : " SET TABLESPACE ") + space;
         }
     }
-    for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});auto comment=old==before.columns.end()?QString{}:old->comment;if(comment==c.comment)continue;if(navidog::usesNativePostgres(k) || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::DuckDb || k==K::Firebird || hasJdbcTableObjects(k))out<<"COMMENT ON COLUMN "+table+"."+quoteIdentifier(c.name,k)+" IS "+lit(c.comment,k);}
+    for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});auto comment=old==before.columns.end()?QString{}:old->comment;if(comment==c.comment)continue;if(navidog::usesNativePostgres(k) || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::DuckDb || k==K::Firebird || k==K::SapHana || hasJdbcTableObjects(k))out<<"COMMENT ON COLUMN "+table+"."+quoteIdentifier(c.name,k)+" IS "+lit(c.comment,k);}
     if(k==K::SQLServer){auto property=[&](QString old,QString value,QString column){if(old==value)return;auto prefix="EXEC sys."+QString(old.isEmpty()?"sp_addextendedproperty":"sp_updateextendedproperty")+" @name=N'MS_Description', @value="+lit(value,k)+", @level0type=N'SCHEMA', @level0name="+lit(after.node.schema,k)+", @level1type=N'TABLE', @level1name="+lit(after.node.object,k);if(!column.isEmpty())prefix+=", @level2type=N'COLUMN', @level2name="+lit(column,k);out<<prefix;};property(before.comment,after.comment,{});for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});property(old==before.columns.end()?QString{}:old->comment,c.comment,c.name);}}
     return out;
 }

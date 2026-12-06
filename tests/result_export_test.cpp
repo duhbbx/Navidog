@@ -1,4 +1,5 @@
 #include "navidog/spanner.hpp"
+#include "navidog/hana.hpp"
 #include "navidog/neo4j.hpp"
 #include "navidog/nebula_design.hpp"
 #include "navidog/bigquery.hpp"
@@ -1044,6 +1045,29 @@ private slots:
         database.linked=true;
         const auto linked=queryDataSource(database,profile,"SELECT * FROM [Order Items]",cancel,&cache);
         QVERIFY(linked && !linked->editableSnapshot);
+    }
+
+    void hanaTableChangesUseNativeAlterAndPreserveValues() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::SapHana;
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.schema="Inventory";
+        table.node.object="Orders";
+        table.engine="ROW";
+        table.columns={TableColumn{.name="ID",.type="INTEGER",.nullable=false,.primaryKey=1}};
+        const auto create=tableChangeSql(profile,{},table);
+        QVERIFY(create.front().startsWith("CREATE ROW TABLE \"Inventory\".\"Orders\""));
+        table.exists=true;
+        table.columns[0].originalName="ID";
+        auto edited=table;
+        edited.columns<<TableColumn{.name="Amount",.type="DECIMAL(15,2)",.defaultExpression="1.25"};
+        QCOMPARE(tableChangeSql(profile,table,edited),
+            QStringList{"ALTER TABLE \"Inventory\".\"Orders\" ADD (\"Amount\" DECIMAL(15,2) DEFAULT 1.25 NULL)"});
+        QCOMPARE(hanaValueSql(QString("9007199254740993.01"),"DECIMAL"),QString("9007199254740993.01"));
+        QCOMPARE(hanaValueSql(QByteArray::fromHex("00ff"),"VARBINARY"),QString("HEXTOBIN('00ff')"));
+        QVERIFY(supportsDataEditing(profile.driver));
+        QVERIFY(supportsSourceDesign(profile.driver,"view"));
     }
 
     void nebulaGraphDesignUsesNativeStatements() {
