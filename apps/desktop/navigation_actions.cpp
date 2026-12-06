@@ -362,6 +362,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::ManageSearchIndex: {
       const bool solr=driver==navidog::DatabaseKind::Solr;
+      const bool meili=driver==navidog::DatabaseKind::Meilisearch;
       const bool cloud=solr && node.detail=="solrcloud";
       const auto objectLabel=solr ? (cloud ? QString("集合") : QString("核心")) : QString("索引");
       auto *actions = addIconMenu(menu, Icon::Settings, "管理"+objectLabel);
@@ -376,18 +377,23 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                           {"mappings",QJsonObject{{"properties",QJsonObject{}}}}};
       if (solr) initial=cloud ? QJsonObject{{"configSet","_default"},{"numShards",1},{"replicationFactor",1}}
                               : QJsonObject{{"configSet",""}};
+      if (meili) initial=QJsonObject{{"primaryKey","id"}};
       draft(Icon::Add,"新建"+objectLabel,{{"operation","createIndex"},{"index",""},{"body",initial}},false);
       if (kind=="searchIndex") {
-        const auto settings=solr ? (cloud ? QJsonObject{{"readOnly",false}} : QJsonObject{{"name",""}})
-                                 : QJsonObject{{"index",QJsonObject{{"refresh_interval","1s"}}}};
+        auto settings=solr ? (cloud ? QJsonObject{{"readOnly",false}} : QJsonObject{{"name",""}})
+                           : QJsonObject{{"index",QJsonObject{{"refresh_interval","1s"}}}};
+        if (meili) settings=QJsonObject{};
         draft(Icon::Settings,solr && !cloud ? "重命名核心" : "编辑"+objectLabel+"设置",
               {{"operation","updateIndexSettings"},{"index",node.object},{"uuid",node.key},{"body",settings}},true);
-        if (!solr)
-          draft(Icon::Edit,"更新字段映射",{{"operation","updateIndexMapping"},{"index",node.object},
-              {"uuid",node.key},{"body",QJsonObject{{"properties",QJsonObject{}}}}},true);
+        if (!solr) {
+          const auto definition=meili ? QJsonObject{} : QJsonObject{{"properties",QJsonObject{}}};
+          draft(Icon::Edit,meili ? "编辑索引 UID 或主键" : "更新字段映射",
+                {{"operation","updateIndexMapping"},{"index",node.object},{"uuid",node.key},{"body",definition}},true);
+        }
         draft(Icon::Remove,"删除"+objectLabel,{{"operation","deleteIndex"},{"index",node.object},
             {"uuid",node.key},{"confirm",""}},true);
       }
+      if (meili) draft(Icon::Refresh,"查看异步任务",{{"operation","task"},{"taskUid",QJsonValue::Null}},false);
       break;
     }
     case A::NewGroup:

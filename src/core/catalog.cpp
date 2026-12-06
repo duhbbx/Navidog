@@ -877,8 +877,12 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (supportsSearchIndexManagement(p.driver)) {
     if (node.kind == "searchIndexes") return R"({"operation":"indices"})";
     if (node.kind == "searchAliases") return R"({"operation":"aliases"})";
-    if (node.kind == "searchIndex" || node.kind == "searchAlias")
-      return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","search"},{"index",node.object}}).toJson(QJsonDocument::Compact));
+    if (node.kind == "searchIndex" || node.kind == "searchAlias") {
+      QJsonObject command{{"operation","search"},{"index",node.object}};
+      const auto idField=node.tableProperties.value("primaryKey").toString();
+      if (p.driver==DatabaseKind::Meilisearch && !idField.isEmpty()) command["idField"]=idField;
+      return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact));
+    }
   }
   if (usesRemoteSqliteDialect(p.driver) && (node.kind=="table" || node.kind=="view"))
     return "SELECT * FROM main." + quoteIdentifier(node.object, p.driver) + " LIMIT 200";

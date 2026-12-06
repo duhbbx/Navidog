@@ -7,6 +7,7 @@
 #include "navidog/remote_sqlite.hpp"
 #include "navidog/search_index.hpp"
 #include "navidog/http_services.hpp"
+#include "navidog/meilisearch.hpp"
 #include "navidog/solr.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
@@ -710,6 +711,64 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void meilisearchChangesTargetExactIndexAndTrackTasks() {
+        const auto metadata=QJsonDocument::fromJson(R"({"uid":"movies","createdAt":"2019-11-20T09:40:33.711324Z","primaryKey":"movie_id"})").object();
+        const auto identity=meiliIndexIdentity("movies",metadata);
+        QCOMPARE(identity.size(),64);
+        QVERIFY(meiliIndexIdentity("another",metadata).isEmpty());
+        QJsonObject command{{"operation","createIndex"},{"index","movies"},{"body",QJsonObject{{"primaryKey","movie_id"}}}};
+        auto change=meiliIndexChange(false,command);
+        QCOMPARE(change.method,QByteArray("POST"));
+        QCOMPARE(change.path,QByteArray("/indexes"));
+        QCOMPARE(change.body->value("uid").toString(),QString("movies"));
+        command["operation"]="updateIndexSettings";
+        command["uuid"]=identity;
+        command["body"]=QJsonObject{{"filterableAttributes",QJsonArray{"year"}}};
+        change=meiliIndexChange(false,command);
+        QCOMPARE(change.method,QByteArray("PATCH"));
+        QCOMPARE(change.path,QByteArray("/indexes/movies/settings"));
+        command["operation"]="updateIndexMapping";
+        command["body"]=QJsonObject{{"uid","new-movies"}};
+        QCOMPARE(meiliIndexChange(false,command).path,QByteArray("/indexes/movies"));
+        command["operation"]="deleteIndex";
+        QVERIFY_EXCEPTION_THROWN(meiliIndexChange(false,command),std::runtime_error);
+        command["confirm"]="movies";
+        QCOMPARE(meiliIndexChange(false,command).method,QByteArray("DELETE"));
+        QVERIFY_EXCEPTION_THROWN(meiliIndexChange(true,command),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(meiliIndexPath("other/movies"),std::runtime_error);
+        const auto accepted=meiliTask(QJsonDocument::fromJson(R"({"taskUid":0,"status":"enqueued","indexUid":"movies","type":"settingsUpdate"})").object(),true);
+        QCOMPARE(accepted.uid,0u);
+        QVERIFY(accepted.pending());
+        const auto failed=meiliTask(QJsonDocument::fromJson(R"({"uid":0,"status":"failed","indexUid":"movies","type":"settingsUpdate","error":{"message":"Rejected change"}})").object(),false);
+        QVERIFY(!failed.pending());
+        QCOMPARE(failed.reason,QString("Rejected change"));
+        QVERIFY(failed.changesIndex());
+        QVERIFY_EXCEPTION_THROWN(meiliTaskUid(QJsonValue(1.5)),std::runtime_error);
+    }
+
+    void meilisearchUsesBoundedSearchAndNativePrimaryKey() {
+        const auto command=QJsonDocument::fromJson(R"({"body":{"q":"ninjas","limit":80,"offset":40,"filter":"year >= 2020","facets":["year"],"attributesToHighlight":["title"]}})").object();
+        int visible=0;
+        const auto body=meiliSearchBody(command,20,visible);
+        QCOMPARE(visible,20);
+        QCOMPARE(body.value("limit").toInt(),21);
+        QCOMPARE(body.value("offset").toInt(),40);
+        QVERIFY(body.value("facets").isArray());
+        QVERIFY(body.value("attributesToHighlight").isArray());
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Meilisearch;
+        CatalogNode node;
+        node.kind="searchIndex";
+        node.object="movies";
+        node.tableProperties["primaryKey"]="movie_id";
+        QCOMPARE(QJsonDocument::fromJson(previewSql(profile,node).toUtf8()).object().value("idField").toString(),QString("movie_id"));
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::ManageSearchIndex));
+        QueryResult cached;
+        cached.columns=QStringList{"文档 ID","结果"};
+        cached.rows={{"1",R"({"movie_id":1,"year":1990})"},{"2",R"({"movie_id":2,"year":2020})"}};
+        QCOMPARE(filterCachedDocuments(cached,R"({"year":{"$gte":2020}})",cancellation(),1),QVector<int>{1});
+    }
+
     void solrUsesDeploymentSpecificCatalogAndMutations() {
         const auto cloud=solrMode(QJsonObject{{"mode","solrcloud"}});
         const auto core=solrMode(QJsonObject{{"mode","std"}});

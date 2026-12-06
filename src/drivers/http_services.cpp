@@ -1,5 +1,6 @@
 #include "navidog/catalog.hpp"
 #include "navidog/http_services.hpp"
+#include "navidog/meilisearch.hpp"
 #include "navidog/remote_sqlite.hpp"
 #include "navidog/search_index.hpp"
 #include "navidog/solr.hpp"
@@ -10,12 +11,14 @@
 
 #include <QHostAddress>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QLocale>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
+#include <QThread>
 
 namespace navidog {
 namespace {
@@ -113,12 +116,12 @@ class HttpServiceDatabase final : public Database {
     }
 
     QJsonObject searchApiObject(const QByteArray& method, const QByteArray& path, const Cancellation& cancel,
-                                const std::optional<QJsonObject>& body = {}) {
+                                const std::optional<QJsonObject>& body = {}, int deadlineMs = 0) {
         auto headers=headers_;
         headers << qMakePair(QByteArray("Cache-Control"),QByteArray("no-store"));
         if (body) headers << qMakePair(QByteArray("Content-Type"),QByteArray("application/json"));
         const auto response=transport_.request(method,path,body ? QJsonDocument(*body).toJson(QJsonDocument::Compact) : QByteArray{},
-                                               headers,cancel,timeout_);
+                                               headers,cancel,deadlineMs>0 ? qMin(timeout_,deadlineMs) : timeout_);
         if (response.cancelled || cancel->load()) throw Interrupted{};
         const auto document=QJsonDocument::fromJson(response.body);
         if (response.status<200 || response.status>=300) {
@@ -432,6 +435,118 @@ class HttpServiceDatabase final : public Database {
                 ? addDocument(out, object.value("id").toString(), object.value("document").toObject())
                 : out.add({object.value("name").toString()});
             if (!added) break;
+        }
+    }
+
+    MeiliTask readMeiliTask(quint32 uid, const Cancellation& cancel, int deadlineMs = 0) {
+        const auto response=searchApiObject("GET","/tasks/"+QByteArray::number(uid),cancel,{},deadlineMs);
+        const auto task=meiliTask(response,false);
+        if (task.uid!=uid) fail("Meilisearch 返回其他任务的结果。");
+        return task;
+    }
+
+    static void presentMeiliTask(native::Collector& out, const MeiliTask& task, const QString& note = {}) {
+        const QString status=task.status=="succeeded" ? "已完成" : task.status=="failed" ? "失败" :
+            task.status=="canceled" ? "已取消" : task.status=="processing" ? "处理中" : "已排队";
+        out.result.columns=QStringList{"任务 UID","索引","状态","详情"};
+        out.result.columnTypes=QStringList{"INTEGER","TEXT","TEXT","TEXT"};
+        out.add({task.uid,task.index,status,note.isEmpty() ? task.reason : note});
+        if (task.status=="succeeded" && task.changesIndex()) out.result.affectedRows=1;
+    }
+
+    void meiliOperation(const QJsonObject& command, native::Collector& out, const Cancellation& cancel) {
+        const auto operation=command.value("operation").toString();
+        const auto uid=command.value("index").toString();
+        if (operation=="task") {
+            presentMeiliTask(out,readMeiliTask(meiliTaskUid(command.value("taskUid")),cancel));
+            return;
+        }
+        if (isSearchIndexChange(operation)) {
+            const auto change=meiliIndexChange(profile_.readOnly,command);
+            if (!change.identity.isEmpty()) {
+                const auto definition=searchApiObject("GET",meiliIndexPath(uid),cancel);
+                if (meiliIndexIdentity(uid,definition)!=change.identity) fail("索引身份已变化，请刷新目录后重新选择。");
+            }
+            auto task=meiliTask(searchApiObject(change.method,change.path,cancel,change.body),true);
+            if (task.index!=uid || !task.changesIndex()) fail("Meilisearch 返回其他索引操作的任务。");
+            QDeadlineTimer deadline(3500,Qt::PreciseTimer);
+            QString note;
+            while (task.pending() && !deadline.hasExpired() && !cancel->load()) {
+                QThread::msleep(175);
+                if (deadline.hasExpired()) break;
+                try {
+                    const auto current=readMeiliTask(task.uid,cancel,int(deadline.remainingTime()));
+                    if (current.type!=task.type || current.index!=task.index) fail("Meilisearch 返回其他索引操作的任务。");
+                    task=current;
+                } catch (const std::exception& error) {
+                    note=QString::fromUtf8(error.what());
+                    break;
+                }
+            }
+            if (task.pending()) {
+                const auto follow=QString("使用 {\"operation\":\"task\",\"taskUid\":%1} 查询最终状态。").arg(task.uid);
+                note=note.isEmpty() ? follow : note+" "+follow;
+            } else if (task.status!="succeeded") {
+                fail(QString("索引操作任务 %1 %2。%3").arg(task.uid).arg(task.status=="failed" ? "失败" : "已取消",task.reason));
+            }
+            presentMeiliTask(out,task,note);
+            return;
+        }
+        if (operation=="indices") {
+            int offset=command.value("offset").toInt(command.contains("offset") ? -1 : 0);
+            if (offset<0 || offset>1000000) fail("索引列表分页偏移量无效。");
+            out.result.columns=QStringList{"索引","属性"};
+            for (;;) {
+                const int count=qMin(200,out.limits.maxRows-int(out.result.rows.size()));
+                const auto response=searchApiObject("GET","/indexes?offset="+QByteArray::number(offset)+
+                    "&limit="+QByteArray::number(count),cancel);
+                if (!response.value("results").isArray()) fail("Meilisearch 返回无效索引目录。");
+                const auto indexes=response.value("results").toArray();
+                for (const auto& item : indexes) {
+                    auto definition=item.toObject();
+                    const auto name=definition.value("uid").toString();
+                    if (name.isEmpty()) fail("Meilisearch 索引目录缺少 UID。");
+                    definition["uuid"]=meiliIndexIdentity(name,definition);
+                    if (!addDocument(out,name,definition)) return;
+                }
+                offset+=indexes.size();
+                const bool more=!indexes.isEmpty() && offset<response.value("total").toDouble(offset);
+                if (!more) break;
+                if (out.result.rows.size()>=out.limits.maxRows) { out.result.truncated=true; break; }
+            }
+            return;
+        }
+        const auto path=meiliIndexPath(uid);
+        if (operation=="mapping") {
+            const auto definition=searchApiObject("GET",path,cancel);
+            if (definition.value("uid").toString()!=uid) fail("Meilisearch 返回其他索引的定义。");
+            const auto settings=searchApiObject("GET",path+"/settings",cancel);
+            out.result.columns=QStringList{"索引","定义"};
+            addDocument(out,uid,{{"index",definition},{"settings",settings}});
+            return;
+        }
+        if (operation!="search") fail("支持 info、indices、mapping、search 和 task。");
+        int visibleRows=0;
+        const auto body=meiliSearchBody(command,qMin(200,out.limits.maxRows),visibleRows);
+        const auto response=searchApiObject("POST",path+"/search",cancel,body);
+        if (!response.value("hits").isArray()) fail("Meilisearch 返回无效的文档数组。");
+        const auto documents=response.value("hits").toArray();
+        out.result.columns=QStringList{"文档 ID","结果"};
+        out.result.columnTypes=QStringList{"TEXT","JSON"};
+        out.result.truncated=visibleRows>0 && (documents.size()>visibleRows ||
+            response.value("estimatedTotalHits").toDouble()>body.value("offset").toInt()+visibleRows);
+        const auto idField=command.value("idField").toString("id");
+        for (int i=0;i<documents.size() && i<visibleRows;++i) {
+            const auto document=documents.at(i).toObject();
+            if (!addDocument(out,document.value(idField).toVariant(),document)) break;
+        }
+        if (response.value("facetDistribution").isObject()) {
+            native::Collector facets(out.limits);
+            facets.result.columns=QStringList{"分面","结果"};
+            facets.result.columnTypes=QStringList{"TEXT","JSON"};
+            addDocument(facets,"facetDistribution",response.value("facetDistribution").toObject());
+            if (response.value("facetStats").isObject()) addDocument(facets,"facetStats",response.value("facetStats").toObject());
+            out.result.moreResults<<std::move(facets.result);
         }
     }
 
@@ -869,6 +984,10 @@ public:
                 solrOperation(command, out, cancel);
                 return std::move(out.result);
             }
+            if (info_.kind == K::Meilisearch && command.value("operation").toString() != "info") {
+                meiliOperation(command, out, cancel);
+                return std::move(out.result);
+            }
             if (isSearchService(info_.kind) && command.value("operation").toString() != "info") {
                 searchOperation(command, out, cancel);
                 return std::move(out.result);
@@ -947,7 +1066,7 @@ public:
                 node.detail=info_.kind==K::Solr ? (solrMode_==SolrMode::Cloud ? QString("solrcloud") : QString("std")) : QString{};
                 node.expandable=true;
                 out.nodes<<node;
-                if (info_.kind!=K::Solr || solrMode_==SolrMode::Cloud) {
+                if (isSearchService(info_.kind) || solrMode_==SolrMode::Cloud) {
                     node.kind="searchAliases";
                     node.name="别名";
                     out.nodes<<node;
@@ -1038,8 +1157,11 @@ public:
                 node.kind = aliases ? "searchAlias" : "searchIndex";
                 node.name = node.object = name;
                 node.expandable = false;
-                if (!aliases)
-                    node.key = QJsonDocument::fromJson(row.value(1).toString().toUtf8()).object().value("uuid").toString();
+                if (!aliases) {
+                    const auto definition=QJsonDocument::fromJson(row.value(1).toString().toUtf8()).object();
+                    node.key=definition.value("uuid").toString();
+                    if (info_.kind==K::Meilisearch) node.tableProperties["primaryKey"]=definition.value("primaryKey").toString();
+                }
                 out.nodes << std::move(node);
             }
         }

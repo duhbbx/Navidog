@@ -147,8 +147,13 @@ public:
                 const bool mongoCatalog = mongo &&
                     QStringList{"create","drop","dropDatabase","renameCollection","createIndexes","dropIndexes","collMod"}.contains(command);
                 const bool neo4jCatalog = profile.driver == DatabaseKind::Neo4j && outcome.result.affectedRows > 0;
-                const bool searchCatalog = supportsSearchIndexManagement(profile.driver) &&
-                    isSearchIndexChange(QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
+                bool searchCatalog=false;
+                if (supportsSearchIndexManagement(profile.driver)) {
+                    const auto operation=QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString();
+                    searchCatalog=profile.driver==DatabaseKind::Meilisearch
+                        ? outcome.result.affectedRows>0 && (isSearchIndexChange(operation) || operation=="task")
+                        : isSearchIndexChange(operation);
+                }
                 outcome.catalogChanged = (mongoCatalog || neo4jCatalog || searchCatalog) &&
                     outcome.result.error.isEmpty() && !outcome.result.cancelled;
                 if(outcome.catalogChanged && structureChanged)structureChanged();
