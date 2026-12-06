@@ -3656,6 +3656,12 @@ class Inference {
           break;
         }
       }
+      if (c.dialect == Dialect::Teradata && e.value == "KEYWORD" && e.name.size() == 1 &&
+          asciiUpper(e.name.front()) == "SAMPLEID") {
+        type.family = TypeFamily::Integer;
+        type.nullability = Nullability::NotNull;
+        break;
+      }
       if (c.dialect == Dialect::Trino && e.value == "KEYWORD" && e.name.size() == 1 &&
           (e.name.front() == "CURRENT_PATH" || e.name.front() == "CURRENT_SCHEMA" || e.name.front() == "CURRENT_CATALOG")) {
         type.family = TypeFamily::VarCharacter;

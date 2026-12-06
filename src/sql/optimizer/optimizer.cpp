@@ -814,6 +814,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       context.fail(q.origin, "DISTINCT ON requires row selection with native PostgreSQL tie-breaking");
     if (q.sqlServerOutput)
       context.fail(q.sqlServerOutput->origin, "SQL Server FOR output must use the database optimizer");
+    if (q.teradataSample)
+      context.fail(q.teradataSample->origin, "Teradata sampling requires the native engine's allocation policy");
     if (q.exasolSkyline)
       context.fail(q.exasolSkyline->origin, "Exasol Skyline preferences require the database optimizer");
     if (q.hierarchy)

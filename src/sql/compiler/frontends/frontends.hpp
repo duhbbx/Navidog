@@ -1054,8 +1054,13 @@ private:
   DmlGrammar dmlGrammar() const override { return {}; }
   DdlGrammar ddlGrammar() const override { return {}; }
   void selectPrefix(SelectStatement &) override;
+  void selectAfterBody(SelectStatement &) override;
+  bool customAliasBoundary() const override;
+  ExprId specializedValue() override;
   void tableStorePrefix(DdlSyntax &) override;
   bool customTableOption(DdlSyntax &) override;
+  void sampleAmounts(TeradataSample::Group &);
+  void sampleKeywords(std::initializer_list<const char *>);
 };
 class ExasolParser final : public Parser {
 public:

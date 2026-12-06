@@ -969,6 +969,31 @@ void sqlServerOutputJson(std::ostream &out, const std::optional<SqlServerOutput>
       << ",\"schemaNamespace\":" << output->schemaNamespace
       << ",\"elements\":" << static_cast<int>(output->elements) << '}';
 }
+void teradataSampleJson(std::ostream &out, const std::shared_ptr<const TeradataSample> &sample) {
+  if (!sample) return;
+  out << ",\"teradataSample\":{\"withReplacement\":" << (sample->withReplacement ? "true" : "false")
+      << ",\"randomizedAllocation\":" << (sample->randomizedAllocation ? "true" : "false")
+      << ",\"stratified\":" << (sample->stratified ? "true" : "false") << ",\"range\":";
+  range(out, sample->origin);
+  out << ",\"groups\":[";
+  for (std::size_t i = 0; i < sample->groups.size(); ++i) {
+    if (i) out << ',';
+    const auto &group = sample->groups[i];
+    out << "{\"predicate\":" << group.predicate << ",\"kind\":"
+        << json(group.kind == TeradataSampleAmountKind::Count ? "count" : "fraction") << ",\"range\":";
+    range(out, group.origin);
+    out << ",\"amounts\":[";
+    for (std::size_t j = 0; j < group.amounts.size(); ++j) {
+      if (j) out << ',';
+      const auto &amount = group.amounts[j];
+      out << "{\"value\":" << json(amount.spelling) << ",\"range\":";
+      range(out, amount.origin);
+      out << '}';
+    }
+    out << "]}";
+  }
+  out << "]}";
+}
 void exasolSkylineJson(std::ostream &out, const std::shared_ptr<const ExasolSkyline> &skyline) {
   if (!skyline) return;
   constexpr std::string_view kinds[]{"predicate", "high", "low", "group", "inverse", "plus", "prior-to"};
@@ -5224,6 +5249,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   sqlServerOutputJson(out, s.sqlServerOutput);
   hierarchyJson(out, s.hierarchy);
   exasolSkylineJson(out, s.exasolSkyline);
+  teradataSampleJson(out, s.teradataSample);
   out << ",\"groupBy\":";
   numbers(out, s.groupBy);
   out<<",\"groupingSets\":[";for(std::size_t i=0;i<s.groupingSets.size();++i){if(i)out<<',';numbers(out,s.groupingSets[i]);}out<<']';
@@ -5884,6 +5910,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     sqlServerOutputJson(out, m.sqlServerOutput);
     hierarchyJson(out, m.hierarchy);
     exasolSkylineJson(out, m.exasolSkyline);
+    teradataSampleJson(out, m.teradataSample);
     if (!m.distinctOn.empty()) {
       out << ",\"distinctOn\":";
       numbers(out, m.distinctOn);

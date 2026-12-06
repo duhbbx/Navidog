@@ -1,0 +1,155 @@
+catalog tables <<SQL
+CREATE TABLE sales.customers (id INTEGER, state VARCHAR(10), age INTEGER, spend DECIMAL(10, 2), "SampleId" INT);
+CREATE TABLE sales.customer_sample (id INTEGER, bucket INTEGER);
+SQL
+case fixed-row-sample valid catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 5;
+SQL
+case multiple-count-samples-with-id valid catalog=tables <<SQL
+SELECT id, SAMPLEID AS bucket FROM sales.customers SAMPLE 3, 1, 2 ORDER BY bucket;
+SQL
+case decimal-fraction-sum-exactly-one valid catalog=tables <<SQL
+SELECT id, SAMPLEID FROM sales.customers SAMPLE 0.6, 0.25, 0.15;
+SQL
+case decimal-fraction-exponents valid catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 6e-1, .25, 1.5E-1;
+SQL
+case hundred-percent-fraction valid catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 1.0;
+SQL
+case proportional-with-replacement valid catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE WITH REPLACEMENT 4, 3;
+SQL
+case default-no-replacement-and-randomized-allocation valid catalog=tables <<SQL
+SELECT id, SAMPLEID FROM sales.customers SAMPLE RANDOMIZED ALLOCATION 0.25, 0.5;
+SQL
+case both-modifiers-ordered valid catalog=tables <<SQL
+SELECT id, SAMPLEID FROM sales.customers SAMPLE WITH REPLACEMENT RANDOMIZED ALLOCATION 5;
+SQL
+case strata-may-have-different-amount-kinds valid catalog=tables <<SQL
+SELECT id, state, SAMPLEID FROM sales.customers SAMPLE
+  WHEN state = 'WI' THEN 3, 1
+  WHEN state = 'CA' THEN 0.25, 0.50
+  ELSE 1
+END ORDER BY SAMPLEID;
+SQL
+case strata-predicates-bind-in-join-scope valid catalog=tables <<SQL
+SELECT c.id, SAMPLEID FROM sales.customers c JOIN sales.customer_sample d ON d.id = c.id
+SAMPLE WHEN c.state IN ('TX', 'WI') AND d.bucket >= 1 THEN 2 ELSE 1 END;
+SQL
+case sample-after-where valid catalog=tables <<SQL
+SELECT id, SAMPLEID FROM sales.customers WHERE age >= 18 SAMPLE 0.2 ORDER BY id;
+SQL
+case sample-after-ordinary-grouping-and-having valid catalog=tables <<SQL
+SELECT state, SUM(spend) AS total FROM sales.customers GROUP BY state HAVING SUM(spend) > 1 SAMPLE 1;
+SQL
+case sample-after-qualify valid catalog=tables <<SQL
+SELECT id FROM sales.customers
+QUALIFY ROW_NUMBER() OVER (PARTITION BY state ORDER BY spend DESC) <= 4
+SAMPLE 1;
+SQL
+case quoted-object-name-does-not-require-sample-clause valid catalog=tables <<SQL
+SELECT c."SampleId" FROM sales.customers c;
+SQL
+case derived-result-exposes-sample-id valid catalog=tables <<SQL
+SELECT q.bucket FROM (SELECT id, SAMPLEID AS bucket FROM sales.customers SAMPLE 2) AS q;
+SQL
+case sample-in-cte-used-by-set-expression valid catalog=tables <<SQL
+WITH q AS (SELECT id FROM sales.customers SAMPLE 5)
+SELECT id FROM q UNION ALL SELECT id FROM sales.customer_sample;
+SQL
+case sample-with-plain-outer-grouping valid catalog=tables <<SQL
+SELECT d.state FROM (SELECT state FROM sales.customers GROUP BY ROLLUP(state)) d SAMPLE 1;
+SQL
+case insert-from-sampled-source valid catalog=tables <<SQL
+INSERT INTO sales.customer_sample (id, bucket)
+SELECT id, SAMPLEID FROM sales.customers SAMPLE 2, 3;
+SQL
+case zero-integer-count-is-invalid syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 0;
+SQL
+case zero-fraction-is-invalid syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 0.0;
+SQL
+case negative-count-is-invalid syntax-error catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE -1;
+SQL
+case overflow-count-is-invalid syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 999999999999999999999;
+SQL
+case arithmetic-is-not-a-count-literal syntax-error catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE (5 + 1);
+SQL
+case parameter-is-not-a-literal syntax-error catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE ?;
+SQL
+case absolute-fraction-cap syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 1.0000000000000000001;
+SQL
+case fractional-sum-over-one syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 0.60, 0.25, 0.15000000000000000001;
+SQL
+case replacement-still-caps-fraction-sum syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE WITH REPLACEMENT 0.50, 0.51;
+SQL
+case mixed-amount-types-unconditional syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 1, 0.50;
+SQL
+case mixed-amount-types-in-stratum syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE WHEN age < 30 THEN 1, 0.25 END;
+SQL
+case proves-sixteen-amount-boundary valid catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1;
+SQL
+case too-many-amounts syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1;
+SQL
+case missing-then syntax-error catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE WHEN age > 50 1 END;
+SQL
+case missing-end syntax-error catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE WHEN age > 50 THEN 1;
+SQL
+case allocation-keyword-order-invalid syntax-error catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE RANDOMIZED ALLOCATION WITH REPLACEMENT 1;
+SQL
+case allocation-keyword-spelling syntax-error catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE RANDOMIZED LOCALIZATION 1;
+SQL
+case top-in-same-query-conflicts syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT TOP 2 id FROM sales.customers SAMPLE 1;
+SQL
+case sample-with-rollup-in-same-query-conflicts syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT state, SUM(spend) FROM sales.customers GROUP BY ROLLUP(state) SAMPLE 1;
+SQL
+case sample-with-grouping-sets-in-same-query-conflicts syntax-error InvalidQueryShape catalog=tables <<SQL
+SELECT state, SUM(spend) FROM sales.customers GROUP BY GROUPING SETS ((state), ()) SAMPLE 1;
+SQL
+case sample-on-left-set-operand semantic-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE 1 UNION ALL SELECT id FROM sales.customer_sample;
+SQL
+case sample-on-right-set-operand semantic-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customer_sample UNION ALL SELECT id FROM sales.customers SAMPLE 1;
+SQL
+case sample-in-where-subquery-predicate semantic-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customer_sample WHERE id IN (SELECT id FROM sales.customers SAMPLE 1);
+SQL
+case sample-in-join-subquery-predicate semantic-error InvalidQueryShape catalog=tables <<SQL
+SELECT c.id FROM sales.customers c JOIN sales.customer_sample s ON
+s.id IN (SELECT id FROM sales.customers SAMPLE 1);
+SQL
+case sampleid-needs-clause-in-same-block semantic-error InvalidQueryShape catalog=tables <<SQL
+SELECT SAMPLEID FROM sales.customers;
+SQL
+case sampleid-not-a-function syntax-error catalog=tables <<SQL
+SELECT SAMPLEID() FROM sales.customers SAMPLE 1;
+SQL
+case sampleid-cannot-filter-before-sampling semantic-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers WHERE SAMPLEID = 1 SAMPLE 1;
+SQL
+case known-nonboolean-stratum-predicate semantic-error InvalidQueryShape catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE WHEN state THEN 1 END;
+SQL
+case unknown-state-column semantic-error UnknownColumn catalog=tables <<SQL
+SELECT id FROM sales.customers SAMPLE WHEN missing = 'CA' THEN 1 END;
+SQL

@@ -2888,6 +2888,11 @@ public:
     }
     m.prewhere = ids[s.prewhere];
     m.qualify = ids[s.qualify];
+    if (s.teradataSample) {
+      auto sample = std::make_shared<TeradataSample>(*s.teradataSample);
+      for (auto &group : sample->groups) group.predicate = ids.at(group.predicate);
+      m.teradataSample = std::move(sample);
+    }
     if (s.exasolSkyline) {
       auto skyline = std::make_shared<ExasolSkyline>(*s.exasolSkyline);
       for (auto &term : skyline->terms) term.expression = ids[term.expression];
@@ -4652,6 +4657,9 @@ public:
     if (!couchbaseQuery)
       bind(m, m.where, visible, sqlAnywhereAliases, ctes, outer, pendingQueries,
            visibleShape, 1, false, sqlAnywhereAliases);
+    if (m.teradataSample)
+      for (const auto &group : m.teradataSample->groups)
+        bind(m, group.predicate, visible, false, ctes, outer, pendingQueries, visibleShape);
     if (m.exasolSkyline) {
       for (const auto &term : m.exasolSkyline->terms)
         bind(m, term.expression, visible, false, ctes, outer, pendingQueries, visibleShape);
@@ -6492,6 +6500,8 @@ private:
     }
     work.push_back(s.prewhere);
     work.push_back(s.qualify);
+    if (s.teradataSample)
+      for (const auto &group : s.teradataSample->groups) work.push_back(group.predicate);
     if (s.exasolSkyline) {
       for (const auto &term : s.exasolSkyline->terms) work.push_back(term.expression);
       work.insert(work.end(), s.exasolSkyline->partitionBy.begin(), s.exasolSkyline->partitionBy.end());

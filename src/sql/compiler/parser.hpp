@@ -158,6 +158,7 @@ void validateTranswarpLayouts(Compilation &);
 void validateTypedDialectSemantics(Compilation &);
 void validateHsqlDbHistoricalBounds(Compilation &);
 void validateVerticaProjectionSemantics(Compilation &);
+void validateTeradataSamples(Compilation &);
 void validateSqliteJsonWalks(Compilation &);
 void validateSnowflakeSemiStructuredCall(Compilation &, const ModelStatement &, const ModelExpression &,
                                         std::string_view, const std::vector<SqlType> &);

@@ -7114,6 +7114,20 @@ int main() {
       expect(at("CREATE TABLE trade(id INT); CREATE PROJECTION trade_open AS SELECT id FROM trade; DROP PROJECTION trade_o|"),
              "trade_open", CompletionKind::Table);
     }
+    {
+      auto at = [&](std::string text) {
+        lastCompletionInput = text;
+        const auto cursor = text.find('|');
+        check(cursor != std::string::npos, "missing Teradata completion cursor");
+        text.erase(cursor, 1);
+        return completeSql(Dialect::Teradata, text, cursor, nullptr, {}, {});
+      };
+      expect(at("SELECT id FROM sales.customers SAM|"), "SAMPLE", CompletionKind::Keyword);
+      expect(at("SELECT id FROM sales.customers SAMPLE RAN|"), "RANDOMIZED ALLOCATION", CompletionKind::Keyword);
+      expect(at("SELECT id FROM sales.customers SAMPLE WHEN state='WI' THEN 1 EL|"),
+             "ELSE", CompletionKind::Keyword);
+      expect(at("SELECT id FROM sales.customers SAMPLE 2 ORDER BY SAM|"), "SAMPLEID", CompletionKind::Keyword);
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     r = completeSql(pg, "SELECT x", 8, &c, {}, o);

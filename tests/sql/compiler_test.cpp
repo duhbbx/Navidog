@@ -12854,6 +12854,34 @@ void db2IsolationSettings() {
        "SELECT id FROM (SELECT id FROM orders WITH RR) d;"})
     CHECK(!compile(d, source)->syntaxValid);
 }
+void teradataSampleModel() {
+  constexpr auto dialect = Dialect::Teradata;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"", "sales", "customers",
+      {{"id", ValueType::Integer}, {"region", ValueType::String}, {"amount", ValueType::Integer}}});
+  const std::string source = "SELECT id, SAMPLEID AS segment FROM sales.customers "
+      "SAMPLE WITH REPLACEMENT RANDOMIZED ALLOCATION WHEN region='TX' THEN 2,3 "
+      "WHEN amount > 5 THEN .25,.75 ELSE 1 END ORDER BY segment;";
+  const auto parsed = compile(dialect, source, {}, &catalog, {"", "sales", dialect});
+  success(*parsed);
+  const auto &query = parsed->model.at(0);
+  const auto &sample = *query.teradataSample;
+  CHECK(sample.stratified && sample.withReplacement && sample.randomizedAllocation && sample.groups.size() == 3);
+  CHECK(sample.groups[0].kind == TeradataSampleAmountKind::Count && sample.groups[0].amounts.size() == 2);
+  CHECK(sample.groups[1].kind == TeradataSampleAmountKind::Fraction && sample.groups[1].amounts.front().spelling == ".25");
+  CHECK(!sample.groups[2].predicate && sample.groups[2].amounts.front().spelling == "1");
+  CHECK(parsed->source.slice(sample.groups[1].amounts.back().origin) == ".75");
+  const auto &predicate = query.expressions.at(sample.groups[1].predicate);
+  CHECK(query.expressions.at(predicate.operands.front()).binding);
+  CHECK(parsed->model.types.get(projection(*parsed, 1).sqlType).family == TypeFamily::Integer);
+  CHECK(dumpAST(*parsed).find("\"teradataSample\"") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"randomizedAllocation\":true") != std::string::npos);
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("SAMPLE") != std::string::npos);
+  success(*compile(dialect, formatted.sql, {}, &catalog, {"", "sales", dialect}));
+  CHECK(formatSql(dialect, formatted.sql).sql == formatted.sql);
+}
+
 void hsqlDbSystemTimeModel() {
   constexpr auto dialect = Dialect::HsqlDb;
   const std::string source = "CREATE TABLE history_rows (id INT, started TIMESTAMP(9) GENERATED ALWAYS AS ROW START,"
@@ -13327,6 +13355,7 @@ int main() {
       {"MariaDB sequence storage facts follow declaration scope and conditional DDL", mariaDbSequenceContextTypes},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
+      {"Teradata SAMPLE binds strata and preserves SAMPLEID output type", teradataSampleModel},
       {"HyperSQL preserves system-time periods, history bounds and parameter types", hsqlDbSystemTimeModel},
       {"Vertica projection DDL binds storage properties and the anchor scope", verticaProjectionModel},
       {"Db2 BUSINESS_TIME retains period columns and infers typed write bounds", db2BusinessTimeModel},

@@ -2634,6 +2634,7 @@ void validateTypedDialectSemantics(Compilation &c) {
     Semantics(c).validateMySqlFullTextSearches();
   if (c.dialect == Dialect::H2) validateH2TypedTables(c);
   if (c.dialect == Dialect::HsqlDb) validateHsqlDbHistoricalBounds(c);
+  if (c.dialect == Dialect::Teradata) validateTeradataSamples(c);
   if (c.dialect == Dialect::QuestDb) validateQuestDbQueries(c);
   if (c.options.extension == SqlExtension::DuckDb) validateDuckDbLambdas(c);
   if (c.dialect == Dialect::SQLite) validateSqliteJsonWalks(c);

@@ -1351,6 +1351,23 @@ constexpr bool isSqlServerJsonOutput(SqlServerOutputMode mode) {
 }
 std::string_view sqlServerOutputName(SqlServerOutputMode);
 enum class ExasolPreferenceKind { Predicate, High, Low, Group, Inverse, Plus, PriorTo };
+enum class TeradataSampleAmountKind { Count, Fraction };
+struct TeradataSample {
+  struct Amount {
+    std::string spelling;
+    SourceRange origin;
+  };
+  struct Group {
+    ExprId predicate = 0; // Zero identifies an unconditional sample or the ELSE stratum.
+    TeradataSampleAmountKind kind = TeradataSampleAmountKind::Count;
+    std::vector<Amount> amounts;
+    SourceRange origin;
+  };
+  bool withReplacement = false, randomizedAllocation = false, stratified = false;
+  std::vector<Group> groups;
+  SourceRange origin;
+};
+
 struct ExasolSkyline {
   struct Term {
     ExasolPreferenceKind kind;
@@ -5723,6 +5740,7 @@ struct Statement {
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::shared_ptr<const ExasolSkyline> exasolSkyline;
+  std::shared_ptr<const TeradataSample> teradataSample;
   std::vector<CommonTableExpression> ctes;
   bool recursiveWith = false;
   TableQuerySyntax tableQuery = TableQuerySyntax::None;
@@ -6658,6 +6676,7 @@ struct ModelStatement {
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
   std::shared_ptr<const ExasolSkyline> exasolSkyline;
+  std::shared_ptr<const TeradataSample> teradataSample;
   std::optional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.
   QueryScope scope;
   bool catalogChecked = false;

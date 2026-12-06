@@ -6237,6 +6237,15 @@ class Completer {
         choices.push_back("ORDER BY");
       }
     }
+    if (dialect == Dialect::Teradata && !joinModifier &&
+        (from || clause == "USING" || clause == "GROUP" || clause == "QUALIFY" || finishedPredicate)) {
+      const auto blocked = [](const Token *token) {
+        if (token->kind != TokenKind::Word) return false;
+        const auto word = fold(token->value);
+        return word == "TOP" || word == "SAMPLE" || word == "CUBE" || word == "ROLLUP" || word == "GROUPING";
+      };
+      if (std::none_of(terms.begin(), terms.end(), blocked)) choices.push_back("SAMPLE");
+    }
     if (oracleHierarchy && !joinModifier && (from || clause == "USING" ||
         ((clause == "WHERE" || clause == "ON" || hierarchyPredicate) && finishedPredicate))) {
       if (!oracleStart) choices.push_back("START WITH");
@@ -9954,6 +9963,9 @@ class Completer {
     const bool trigger = site == Invocation::TriggerFunction;
     const bool eventTrigger = site == Invocation::EventTriggerFunction;
     const bool bareCall = (procedure && dialect == Dialect::SQLServer) || site == Invocation::ExecuteScalar;
+    if (dialect == Dialect::Teradata && site == Invocation::Expression && qualifier.empty() &&
+        !quotedPrefix && cursorQuery && cursorQuery->teradataSample)
+      add("SAMPLEID", "SAMPLEID", "Teradata sample number", CompletionKind::Keyword, 136);
     if (dialect == Dialect::Trino && site == Invocation::Expression && qualifier.empty() && !quotedPrefix) {
       add("CURRENT_PATH", "CURRENT_PATH", "current SQL path", CompletionKind::Function, 90);
       if (featureStatus(dialect, options.language, SqlFeature::TrinoCurrentNamespace) == FeatureStatus::Available) {
