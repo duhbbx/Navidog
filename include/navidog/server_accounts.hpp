@@ -15,7 +15,7 @@ enum class AccountAction {
 };
 enum class AccountScope {
     Membership, Server, Database, Schema, Relation, Sequence, Routine,
-    RedisCommand, RedisKeys, RedisChannels
+    RedisCommand, RedisKeys, RedisChannels, Function, Package
 };
 
 struct ServerPrincipal {

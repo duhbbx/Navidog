@@ -58,6 +58,25 @@ private slots:
                  QString("ALTER USER `reporter`@`192.0.2.10` ACCOUNT LOCK"));
     }
 
+    void firebirdGrantsKeepProcedureFunctionAndPackageDistinct() {
+        ConnectionProfile p;
+        p.driver=K::Firebird;
+        ServerAccountChange change;
+        change.principal={"APP READER",{},P::Role,{},false};
+        change.action=A::Grant;
+        change.privilege="EXECUTE";
+        change.object="API OBJECT";
+        change.scope=S::Function;
+        QCOMPARE(previewServerAccountChange(p,change),
+                 QString("GRANT EXECUTE ON FUNCTION \"API OBJECT\" TO ROLE \"APP READER\""));
+        change.scope=S::Package;
+        QCOMPARE(previewServerAccountChange(p,change),
+                 QString("GRANT EXECUTE ON PACKAGE \"API OBJECT\" TO ROLE \"APP READER\""));
+        change.scope=S::Routine;
+        QCOMPARE(previewServerAccountChange(p,change),
+                 QString("GRANT EXECUTE ON PROCEDURE \"API OBJECT\" TO ROLE \"APP READER\""));
+    }
+
     void spannerOnlyManagesDatabaseRoles() {
         ConnectionProfile profile;
         profile.driver=K::Spanner;

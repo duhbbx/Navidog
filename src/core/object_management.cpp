@@ -74,7 +74,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    if (kind==K::KwDb) return true;
+    if (kind==K::KwDb || kind==K::Firebird) return true;
     return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
@@ -851,6 +851,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
+    if (driver==K::Firebird) return routine(kind) || kind=="trigger" || isPackageObject(kind);
     if (driver==K::Teradata) return kind=="procedure";
     if (usesTranswarpWarehouse(driver)) return routine(kind) || isPackageObject(kind);
     if (driver == K::Db2) return routine(kind) || kind == "trigger" || kind == "view" || isPackageObject(kind);
@@ -1174,6 +1175,14 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
     if (change == Change::Rename) return renameSql(original, node, newName);
     if (change == Change::Compile) {
+        if (original.driver==K::Firebird) {
+            if (!supportsObjectCompile(K::Firebird,node.kind) || isSystemCatalogNode(K::Firebird,node) ||
+                original.readOnly || original.http.enabled || node.object.trimmed().isEmpty() || node.object.contains(QChar::Null))
+                fail("请选择可写连接中的 Firebird 用户例程、包或触发器。");
+            if (isPackageMember(node)) return packageCompileSql(original,packageMemberBody(node));
+            if (isPackageObject(node.kind)) return packageCompileSql(original,node);
+            return "-- 从目录读取并原位重新编译 Firebird "+catalogObjectTypeName(node.kind)+" "+quoteIdentifier(node.object,K::Firebird);
+        }
         if (original.driver==K::Teradata) {
             if (node.kind!="procedure" || isSystemCatalogNode(original.driver,node))
                 fail("请选择 Teradata 用户 SQL 存储过程。");
@@ -2226,6 +2235,26 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
+        if (profile.driver==K::Firebird && change==Change::Compile) {
+            catalogObjectChangeSql(profile,node,change);
+            auto target=profile;
+            target.advanced.initialSql.clear();
+            auto db=connectDatabase(target);
+            if (isPackageMember(node) || isPackageObject(node.kind)) {
+                const auto package=isPackageMember(node) ? packageMemberBody(node) : node;
+                recompileFirebirdPackage(*db,target,package,cancel);
+                result.applied=true;
+                return result;
+            }
+            const auto before=readSourceDefinition(*db,target,node,cancel);
+            db.reset();
+            const auto compiled=applySourceChanges(target,before,before.node,before.sql,false,cancel);
+            result.applied=compiled.applied;
+            result.cancelled=compiled.cancelled;
+            result.error=compiled.error;
+            result.diagnostics=QStringList{compiled.refreshError,compiled.warning}.join('\n').trimmed();
+            return result;
+        }
         if (profile.driver == K::Db2 && change == Change::Compile) {
             catalogObjectChangeSql(profile,node,change);
             auto target = scopeDatabase(profile,node);

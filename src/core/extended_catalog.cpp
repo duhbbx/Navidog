@@ -289,17 +289,24 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             add("columns", "字段");
             if (node == "table") {
                 add("constraints", "约束");
+                add("primaryKeys", "主键");
                 add("indexes", "索引");
                 add("foreignKeys", "外键");
                 add("checks", "检查");
                 add("triggers", "触发器");
             }
+        } else if (node == "primaryKeys") {
+            auto tableNode=parent;
+            tableNode.kind="table";
+            const auto table=readTableDefinition(db,profile,tableNode,cancel,true);
+            QStringList names;
+            for (const auto index:primaryKeyColumns(table)) names<<table.columns.at(index).name;
+            if (!table.primaryKeyName.isEmpty())
+                add("primaryKey",table.primaryKeyName,formatIdentifierList(names,kind),false);
         } else if (node == "indexes" || node == "foreignKeys" || node == "checks") {
             const auto table = readTableDefinition(db, profile, parent, cancel);
             const auto category = node == "indexes" ? TableObjectKind::Index :
                 node == "foreignKeys" ? TableObjectKind::ForeignKey : TableObjectKind::Check;
-            if (category == TableObjectKind::Index)
-                add("primaryKey", table.primaryKeyName, "PRIMARY KEY", false);
             for (const auto& entry : table.objects)
                 if (entry.kind == category) add(tableObjectKindKey(category), entry.name, entry.expression, false);
         } else if (node == "columns") {
@@ -557,6 +564,18 @@ QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) 
     if (p.driver == DatabaseKind::Firebird) {
         const auto object = literal(node.object, p.driver);
         const auto name = literal(node.name, p.driver);
+        if (node.kind=="database")
+            return "SELECT m.MON$DATABASE_NAME AS \"文件\", TRIM(d.RDB$CHARACTER_SET_NAME) AS \"字符集\", "
+                   "m.MON$ODS_MAJOR AS \"ODS 主版本\",m.MON$ODS_MINOR AS \"ODS 次版本\", "
+                   "m.MON$PAGE_SIZE AS \"页大小\",m.MON$SQL_DIALECT AS \"SQL 方言\", "
+                   "m.MON$READ_ONLY AS \"只读\",m.MON$FORCED_WRITES AS \"同步写入\", "
+                   "m.MON$CREATION_DATE AS \"创建时间\" FROM MON$DATABASE m CROSS JOIN RDB$DATABASE d";
+        if (node.kind=="primaryKey")
+            return "SELECT TRIM(i.RDB$FIELD_NAME) AS \"字段\", i.RDB$FIELD_POSITION+1 AS \"顺序\", "
+                   "TRIM(c.RDB$INDEX_NAME) AS \"索引\" FROM RDB$RELATION_CONSTRAINTS c "
+                   "JOIN RDB$INDEX_SEGMENTS i ON i.RDB$INDEX_NAME=c.RDB$INDEX_NAME "
+                   "WHERE c.RDB$CONSTRAINT_TYPE='PRIMARY KEY' AND c.RDB$RELATION_NAME="+object+
+                   " AND c.RDB$CONSTRAINT_NAME="+name+" ORDER BY i.RDB$FIELD_POSITION";
         if (node.kind == "view")
             return "SELECT RDB$VIEW_SOURCE AS definition, RDB$RELATION_ID FROM RDB$RELATIONS "
                    "WHERE RDB$RELATION_TYPE=1 AND COALESCE(RDB$SYSTEM_FLAG,0)=0 AND RDB$RELATION_NAME=" + object;

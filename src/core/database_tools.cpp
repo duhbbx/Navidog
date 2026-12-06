@@ -242,6 +242,10 @@ bool isSystemSchema(K driver, const QString& schema) {
 }
 
 bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
+    if (driver==K::Firebird) {
+        const auto name=(node.object.isEmpty() ? node.name : node.object).toUpper();
+        if (name.startsWith("RDB$") || name.startsWith("MON$") || name.startsWith("SEC$")) return true;
+    }
     if (driver==K::Access) return accessSystemName(node.object.isEmpty() ? node.name : node.object);
     if (driver==K::ManticoreSearch)
         return node.object.startsWith("system.",Qt::CaseInsensitive);
@@ -386,7 +390,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb) return !schema;
+    if (kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || kind==K::Firebird) return !schema;
     if (kind==K::Neo4j || kind==K::Teradata || kind==K::GBase8a || hasOlapWorkbench(kind)) return !schema && !withData;
     if (kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;

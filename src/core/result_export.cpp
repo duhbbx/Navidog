@@ -427,7 +427,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
-        const bool typed=quest || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+        const bool typed=quest || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
@@ -439,7 +439,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (typed) {
                 const auto folded = manticore ? manticoreCreatedName(name) :
                     kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
-                    usesPostgresResultValues(kind) || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
+                    usesPostgresResultValues(kind) || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -560,7 +560,20 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << postgresInsertValue(value, result.columnTypes.value(column));
                 else if (kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind))
                     fields << sqliteInsertValue(value);
-                else if (kind==DatabaseKind::DuckDb)
+                else if (kind==DatabaseKind::Firebird) {
+                    if (!value.isValid() || value.isNull()) fields << "NULL";
+                    else if (value.userType()==QMetaType::Bool) fields << (value.toBool() ? "TRUE" : "FALSE");
+                    else if (value.userType()==QMetaType::QVariantList || value.userType()==QMetaType::QVariantMap)
+                        fail("Firebird 数组不能直接写入 SQL INSERT 文件，请使用支持 ARRAY 的迁移方式。");
+                    else {
+                        const auto type=result.columnTypes.value(column).trimmed().toUpper();
+                        const auto scalar=value.toString();
+                        static const QRegularExpression number(R"(\A[+-]?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?\z)");
+                        if ((type.startsWith("DECIMAL") || type.startsWith("NUMERIC") || type.startsWith("DECFLOAT") ||
+                             type.startsWith("INT128")) && number.match(scalar).hasMatch()) fields << scalar;
+                        else fields << literal(value,kind);
+                    }
+                } else if (kind==DatabaseKind::DuckDb)
                     fields << duckDbInsertValue(value,result.columnTypes.value(column));
                 else if (hasOlapWorkbench(kind) || kind==DatabaseKind::GBase8a)
                     fields << olapValue(value,result.columnTypes.value(column));
@@ -661,7 +674,7 @@ TaskResult exportResultFile(const QString& path, const QueryResult& result, Resu
         writeResult(file, result, format, kind, tableName, context, schema);
         writeSetting("OFF");
     } else {
-        const bool postgresIdentity = identityInsert && usesTypedPgwireValues(kind) && kind!=DatabaseKind::Doltgres;
+        const bool postgresIdentity = identityInsert && (usesTypedPgwireValues(kind) || kind==DatabaseKind::Firebird) && kind!=DatabaseKind::Doltgres;
         writeResult(file, result, format, kind, tableName, context, schema, true, postgresIdentity,database);
     }
     if (context.cancel->load()) fail("导出已停止");

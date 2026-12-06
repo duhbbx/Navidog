@@ -199,14 +199,17 @@ void appendArrayDimension(QByteArray &text, const ISC_ARRAY_DESC &slice,
 class FirebirdDatabase final : public Database {
     isc_db_handle database_ = 0;
     isc_tr_handle transaction_ = 0;
-    bool readOnly_, autoCommit_ = true, usable_ = true;
+    bool readOnly_, snapshotReads_, autoCommit_ = true, usable_ = true;
     QString version_;
 
     void begin() {
-        const char tpb[]{isc_tpb_version3, isc_tpb_read_committed, isc_tpb_rec_version,
-                         isc_tpb_nowait, char(readOnly_ ? isc_tpb_read : isc_tpb_write)};
+        const char readCommitted[]{isc_tpb_version3, isc_tpb_read_committed, isc_tpb_rec_version,
+                                   isc_tpb_nowait, char(readOnly_ ? isc_tpb_read : isc_tpb_write)};
+        const char readSnapshot[]{isc_tpb_version3, isc_tpb_concurrency, isc_tpb_nowait, isc_tpb_read};
+        const auto* tpb=snapshotReads_ ? readSnapshot : readCommitted;
+        const auto size=snapshotReads_ ? sizeof(readSnapshot) : sizeof(readCommitted);
         ISC_STATUS_ARRAY status{};
-        check(isc_start_transaction(status, &transaction_, 1, &database_, short(sizeof(tpb)), tpb), status);
+        check(isc_start_transaction(status, &transaction_, 1, &database_, short(size), tpb), status);
     }
     void finish(bool commit) {
         ISC_STATUS_ARRAY status{};
@@ -348,7 +351,8 @@ class FirebirdDatabase final : public Database {
     }
 
 public:
-    explicit FirebirdDatabase(const ConnectionProfile &profile) : readOnly_(profile.readOnly) {
+    explicit FirebirdDatabase(const ConnectionProfile &profile)
+        : readOnly_(profile.readOnly), snapshotReads_(profile.readOnly && profile.firebirdSnapshotReads) {
         const auto address = firebirdAddress(profile);
         auto dpb = firebirdDpb(profile);
         ISC_STATUS_ARRAY status{};

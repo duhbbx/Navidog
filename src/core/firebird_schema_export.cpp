@@ -1,5 +1,8 @@
 #include "navidog/firebird_schema_export.hpp"
 #include "navidog/ssh_tunnel.hpp"
+#include "navidog/result_export.hpp"
+#include "navidog/table_design.hpp"
+#include "navidog/sql.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -8,6 +11,8 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTemporaryFile>
+#include <algorithm>
+#include <limits>
 
 namespace navidog {
 namespace {
@@ -95,8 +100,135 @@ QByteArray extractSql(const Client& client, const ConnectionProfile& profile, co
 }
 }
 
+qsizetype firebirdDataInsertOffset(const QByteArray& script) {
+    const auto source=std::string_view(script.constData(),std::size_t(script.size()));
+    const auto statements=sql::splitStatements(source,sql::Dialect::Firebird,{std::size_t(maxScriptBytes),50000});
+    qsizetype afterTable=-1;
+    bool seenDeferredObject=false;
+    for (std::size_t i=0;i<statements.size();++i) {
+        const auto& statement=statements[i];
+        const auto text=source.substr(statement.begin,statement.end-statement.begin);
+        const auto lexed=sql::lex(text,sql::Dialect::Firebird);
+        QStringList words;
+        for (const auto& token:lexed.tokens)
+            if (token.kind==sql::TokenKind::Word)
+                words<<QString::fromUtf8(text.data()+token.begin,token.end-token.begin).toUpper();
+        const auto operation=words.value(0);
+        const auto object=words.value(1);
+        const bool startsTable=operation=="CREATE" && (object=="TABLE" ||
+            (object=="GLOBAL" && words.value(2)=="TEMPORARY" && words.value(3)=="TABLE"));
+        if (startsTable) {
+            if (seenDeferredObject) fail("Firebird 结构中包含无法安全安排数据的对象创建顺序。");
+            if (statement.end>=source.size() || source[statement.end]!=';')
+                fail("Firebird 表定义的结束符与 SQL 数据导出不兼容。");
+            afterTable=qsizetype(statement.end)+1;
+        } else if ((operation=="ALTER" && object=="TABLE" && words.contains("FOREIGN")) ||
+                   (operation=="CREATE" && (object=="TRIGGER" || words.value(3)=="TRIGGER"))) {
+            seenDeferredObject=true;
+        }
+    }
+    return afterTable;
+}
+
+namespace {
+QueryResult checkedExport(Database& db,const QString& statement,const Cancellation& cancel,
+                          QueryLimits limits={250,32*1024*1024,1024*1024}) {
+    const auto result=db.execute(statement,limits,cancel);
+    if (cancel->load() || result.cancelled) fail("操作已停止。");
+    if (!result.error.isEmpty()) fail(result.error);
+    if (result.truncated || result.cellTruncated)
+        fail("Firebird SQL 导出读取了截断的目录或数据。");
+    return result;
+}
+
+void writeExport(QFile& output,const QByteArray& bytes) {
+    if (output.write(bytes)!=bytes.size()) fail(output.errorString());
+}
+
+void exportFirebirdRows(QFile& output,const ConnectionProfile& profile,const TaskContext& task,bool tablesInScript) {
+    auto target=profile;
+    target.readOnly=true;
+    target.firebirdSnapshotReads=true;
+    target.advanced.initialSql.clear();
+    auto db=connectDatabase(target);
+    db->setAutoCommit(false);
+    const auto begin=db->transaction(TransactionAction::Begin,task.cancel);
+    if (begin.cancelled || !begin.error.isEmpty())
+        fail(begin.error.isEmpty()?QString("无法建立 Firebird 只读快照。"):begin.error);
+    const auto tables=checkedExport(*db,"SELECT TRIM(TRAILING FROM RDB$RELATION_NAME) FROM RDB$RELATIONS "
+        "WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 AND RDB$RELATION_TYPE=0 AND RDB$VIEW_BLR IS NULL "
+        "AND RDB$EXTERNAL_FILE IS NULL ORDER BY RDB$RELATION_NAME",task.cancel,{5000,4*1024*1024,4096});
+    if (!tablesInScript && !tables.rows.isEmpty()) fail("Firebird isql 结构文件缺少数据表。");
+    const auto engine=checkedExport(*db,"SELECT RDB$GET_CONTEXT('SYSTEM','ENGINE_VERSION') FROM RDB$DATABASE",task.cancel);
+    const auto version=engine.rows.value(0).value(0).toString().section('.',0,0).toInt();
+    if (version<3) fail("Firebird SQL 数据转储需要版本 3 或更高。");
+    qint64 total=0;
+    for (const auto& row:tables.rows) {
+        CatalogNode node;
+        node.kind="table";
+        node.database=profile.database;
+        node.object=node.name=row.value(0).toString();
+        const auto table=readTableDefinition(*db,target,node,task.cancel,false);
+        if (!table.exists || table.columns.isEmpty()) fail("Firebird 表结构在导出期间不可见。");
+        QStringList projection;
+        bool identity=false;
+        for (const auto& column:table.columns) {
+            if (!column.generatedExpression.isEmpty()) continue;
+            if (!column.protectedReason.isEmpty() && !column.autoIncrement)
+                fail("Firebird SQL 数据转储无法保留字段 "+node.object+"."+column.name+" 的类型。");
+            projection<<quoteIdentifier(column.name,target.driver);
+            identity |= column.autoIncrement && column.generation=="ALWAYS";
+        }
+        if (projection.isEmpty()) fail("Firebird 表没有可导出的数据字段。");
+        const auto select="SELECT "+projection.join(", ")+" FROM "+tableQualifiedName(target,node)+
+            " ORDER BY RDB$DB_KEY ROWS ";
+        for (qint64 offset=1;;offset+=250) {
+            auto page=checkedExport(*db,select+QString::number(offset)+" TO "+QString::number(offset+249),task.cancel);
+            if (page.rows.isEmpty()) break;
+            writeExport(output,exportInsertRows(page,target.driver,{},node.object,task.cancel,identity));
+            total+=page.rows.size();
+            if (task.report) task.report({total,0,TaskUnit::Rows,"正在导出 Firebird 表数据"});
+            if (page.rows.size()<250) break;
+        }
+        if (std::any_of(table.columns.cbegin(),table.columns.cend(),[](const auto& column){return column.autoIncrement;})) {
+            auto quotedName=node.object;
+            quotedName.replace("'","''");
+            const auto generators=checkedExport(*db,"SELECT TRIM(r.RDB$FIELD_NAME),TRIM(g.RDB$GENERATOR_NAME),"
+                "g.RDB$GENERATOR_INCREMENT FROM RDB$RELATION_FIELDS r JOIN RDB$GENERATORS g "
+                "ON g.RDB$GENERATOR_NAME=r.RDB$GENERATOR_NAME WHERE r.RDB$RELATION_NAME='"+quotedName+
+                "' AND r.RDB$IDENTITY_TYPE IS NOT NULL ORDER BY r.RDB$FIELD_POSITION",task.cancel);
+            for (const auto& row:generators.rows) {
+                const auto generator=quoteIdentifier(row.value(1).toString(),target.driver);
+                const auto current=checkedExport(*db,"SELECT GEN_ID("+generator+",0) FROM RDB$DATABASE",task.cancel);
+                bool numeric=false;
+                const auto value=current.rows.value(0).value(0).toLongLong(&numeric);
+                const auto increment=version>=4?row.value(2).toLongLong():0;
+                if (!numeric || (increment>0 && value>std::numeric_limits<qint64>::max()-increment) ||
+                    (increment<0 && value<std::numeric_limits<qint64>::min()-increment))
+                    fail("Firebird 标识列的下一值超出可导出的范围。");
+                writeExport(output,("ALTER TABLE "+tableQualifiedName(target,node)+" ALTER COLUMN "+
+                    quoteIdentifier(row.value(0).toString(),target.driver)+" RESTART WITH "+QString::number(value+increment)+";\n").toUtf8());
+            }
+        }
+    }
+    const auto sequences=checkedExport(*db,"SELECT TRIM(TRAILING FROM RDB$GENERATOR_NAME) FROM RDB$GENERATORS "
+        "WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY RDB$GENERATOR_NAME",task.cancel,{5000,4*1024*1024,4096});
+    for (const auto& sequence:sequences.rows) {
+        const auto name=quoteIdentifier(sequence.value(0).toString(),target.driver);
+        const auto current=checkedExport(*db,"SELECT GEN_ID("+name+",0) FROM RDB$DATABASE",task.cancel);
+        bool numeric=false;
+        const auto value=current.rows.value(0).value(0).toLongLong(&numeric);
+        if (!numeric) fail("未能读取 Firebird 序列值。");
+        writeExport(output,("SET GENERATOR "+name+" TO "+QString::number(value)+";\n").toUtf8());
+    }
+    writeExport(output,"COMMIT;\n\n");
+    const auto end=db->transaction(TransactionAction::Rollback,cancellation());
+    if (!end.error.isEmpty()) fail(end.error);
+}
+}
+
 QString exportFirebirdSchemaSql(const ConnectionProfile& profile, const CatalogNode& scope, const QString& destination,
-                                const TaskContext& task) {
+                                const TaskContext& task,bool withData) {
     try {
         if (profile.driver != DatabaseKind::Firebird || profile.http.enabled || scope.kind != "database")
             fail("请选择 Firebird 数据库。");
@@ -121,9 +253,21 @@ QString exportFirebirdSchemaSql(const ConnectionProfile& profile, const CatalogN
         QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.navidog-schema-XXXXXX");
         if (!staging.open()) fail(staging.errorString());
         staging.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-        const auto output = ("-- Navidog Firebird 结构导出\n"
-            "-- 请使用 Firebird isql 在准备好的目标数据库中执行。行数据需单独迁移。\n\n" + script).toUtf8();
-        if (staging.write(output) != output.size() || !staging.flush()) fail(staging.errorString());
+        const auto data=script.toUtf8();
+        if (!withData) {
+            writeExport(staging,"-- Navidog Firebird 结构导出\n-- 请使用 Firebird isql -ch UTF8 在准备好的目标数据库中执行。\n\n");
+            writeExport(staging,data);
+        } else {
+            const auto offset=firebirdDataInsertOffset(data);
+            writeExport(staging,"-- Navidog Firebird 结构与持久表数据\n-- 请使用 Firebird isql -ch UTF8 在空的目标数据库中执行。\n\n");
+            writeExport(staging,offset<0?data:data.left(offset));
+            writeExport(staging,"\n-- 持久表数据在外键和触发器生效前写入。\n");
+            auto storage=profile;
+            storage.database=database;
+            exportFirebirdRows(staging,storage,task,offset>=0);
+            if (offset>=0) writeExport(staging,data.mid(offset));
+        }
+        if (!staging.flush()) fail(staging.errorString());
         staging.close();
         if (task.cancel->load()) fail("操作已停止。");
         if (!staging.rename(destination)) fail(staging.errorString());

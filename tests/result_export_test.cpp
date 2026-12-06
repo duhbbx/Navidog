@@ -1,3 +1,4 @@
+#include "navidog/firebird_schema_export.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/http_documents.hpp"
 #include "navidog/questdb.hpp"
@@ -1152,6 +1153,36 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void firebirdSqlDumpPlacesRowsBeforeDeferredObjects() {
+        const QByteArray ddl =
+            "SET SQL DIALECT 3;\nCREATE TABLE ROOT (ID BIGINT);\nCREATE TABLE CHILD (PARENT BIGINT);\n"
+            "ALTER TABLE CHILD ADD FOREIGN KEY (PARENT) REFERENCES ROOT (ID);\n"
+            "SET TERM ^ ;\nCREATE TRIGGER A FOR CHILD AFTER INSERT AS BEGIN END^\nSET TERM ; ^\n";
+        const auto offset=firebirdDataInsertOffset(ddl);
+        QVERIFY(offset>0);
+        QVERIFY(ddl.left(offset).contains("CREATE TABLE CHILD"));
+        QVERIFY(ddl.mid(offset).trimmed().startsWith("ALTER TABLE CHILD"));
+        const QByteArray justTrigger="CREATE TABLE A (ID BIGINT);\nSET TERM ^ ;\nCREATE TRIGGER T FOR A BEFORE INSERT AS BEGIN END^\nSET TERM ; ^";
+        QVERIFY(justTrigger.mid(firebirdDataInsertOffset(justTrigger)).trimmed().startsWith("SET TERM"));
+        QCOMPARE(firebirdDataInsertOffset("SET SQL DIALECT 3;"),qsizetype(-1));
+        QVERIFY_EXCEPTION_THROWN(firebirdDataInsertOffset(
+            "CREATE TABLE A (ID BIGINT); ALTER TABLE A ADD FOREIGN KEY (ID) REFERENCES B (ID); CREATE TABLE B (ID BIGINT);"),
+            std::runtime_error);
+    }
+
+    void firebirdCachedInsertAndWherePreserveValues() {
+        QueryResult result;
+        result.columns={"ID", "LABEL", "FLAG", "PAYLOAD"};
+        result.columnTypes={"INT128","VARCHAR(30)","BOOLEAN","BLOB SUB_TYPE 0"};
+        result.rows={{QString("12345678901234567890123456789012345678"),QString(""),true,QByteArray::fromHex("ff00")},
+                     {QString("0"),QVariant{},false,QVariant{}}};
+        const auto inserts=exportInsertRows(result,DatabaseKind::Firebird,{},"TEST",cancellation(),true);
+        QVERIFY(inserts.contains("OVERRIDING SYSTEM VALUE"));
+        QVERIFY(inserts.contains("12345678901234567890123456789012345678, '', TRUE, X'ff00'"));
+        QCOMPARE(filterCachedResult(result,DatabaseKind::Firebird,"LABEL = ''",cancellation()),QVector<int>{0});
+        QCOMPARE(filterCachedResult(result,DatabaseKind::KwDb,"\"LABEL\" = ''",cancellation()),QVector<int>{0});
+    }
+
     void kwdbRelationCatalogAndResultIdentity() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::KwDb;

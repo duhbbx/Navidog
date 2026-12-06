@@ -109,6 +109,8 @@ QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &ch
         const auto object = identifier(change.object, p.driver);
         if (scope == S::Sequence) return " ON SEQUENCE " + object;
         if (scope == S::Routine) return " ON PROCEDURE " + object;
+        if (scope == S::Function) return " ON FUNCTION " + object;
+        if (scope == S::Package) return " ON PACKAGE " + object;
         return " ON TABLE " + object;
     }
     const auto schema=identifier(change.schema,p.driver);

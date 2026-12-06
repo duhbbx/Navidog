@@ -1743,8 +1743,11 @@ class PackageTest : public QObject {
             connection.kind = "connection";
             const auto databases =
                 loadCatalog(db, p, connection, cancellation());
-            QCOMPARE(databases.nodes.size(), 2);
-            QCOMPARE(databases.nodes[0].schema, QString("app"));
+            QStringList schemas;
+            for (const auto& child : databases.nodes)
+                if (child.kind=="schema") schemas << child.schema;
+            QCOMPARE(schemas.size(), 2);
+            QCOMPARE(schemas.front(), QString("app"));
             auto root = n;
             root.kind = "package";
             QCOMPARE(
@@ -2164,6 +2167,32 @@ class PackageTest : public QObject {
         QCOMPARE(parts.nodes.size(), 2);
         QCOMPARE(parts.nodes[1].detail, QString("INVALID"));
     }
+    void firebirdWholePackageCompileIsTransactional() {
+        const auto p=profile(DatabaseKind::Firebird);
+        auto root=node();
+        root.schema.clear();
+        Fixture db;
+        bool valid=true;
+        db.reader=[&](const QString& sql) {
+            if (sql.contains("RDB$RELATION_FIELDS")) return QueryResult{};
+            if (sql.startsWith("SELECT RDB$VALID_BODY_FLAG"))
+                return rows({"RDB$VALID_BODY_FLAG"},{{valid?1:0}});
+            if (sql.contains("RDB$PACKAGE_HEADER_SOURCE"))
+                return rows({"RDB$PACKAGE_HEADER_SOURCE","RDB$PACKAGE_BODY_SOURCE","RDB$VALID_BODY_FLAG"},
+                    {{"BEGIN PROCEDURE RUN; END","BEGIN PROCEDURE RUN AS BEGIN END END",1}});
+            throw std::runtime_error("Unexpected Firebird package catalog query");
+        };
+        recompileFirebirdPackage(db,p,root,cancellation());
+        QCOMPARE(db.actions,(QVector<TransactionAction>{TransactionAction::Begin,TransactionAction::Commit}));
+        QCOMPARE(db.definitions.size(),2);
+        QVERIFY(db.definitions.at(0).startsWith("ALTER PACKAGE"));
+        QVERIFY(db.definitions.at(1).startsWith("RECREATE PACKAGE BODY"));
+        db.actions.clear();
+        valid=false;
+        QVERIFY_EXCEPTION_THROWN(recompileFirebirdPackage(db,p,root,cancellation()),std::runtime_error);
+        QCOMPARE(db.actions,(QVector<TransactionAction>{TransactionAction::Begin,TransactionAction::Rollback}));
+    }
+
     void scriptTerminatorsSurviveTrailingComments() {
         for (const auto kind : {DatabaseKind::Oracle, DatabaseKind::MariaDB,
                                 DatabaseKind::Firebird, DatabaseKind::HighGo}) {

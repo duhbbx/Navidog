@@ -1277,6 +1277,13 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         if (scope == S::Sequence)
             return firstColumn(read(db, "SELECT TRIM(RDB$GENERATOR_NAME) FROM RDB$GENERATORS "
                 "WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY RDB$GENERATOR_NAME ROWS 5001", cancel));
+        if (scope == S::Function)
+            return firstColumn(read(db,"SELECT TRIM(RDB$FUNCTION_NAME) FROM RDB$FUNCTIONS "
+                "WHERE RDB$PACKAGE_NAME IS NULL AND COALESCE(RDB$SYSTEM_FLAG,0)=0 "
+                "ORDER BY RDB$FUNCTION_NAME ROWS 5001",cancel));
+        if (scope == S::Package)
+            return firstColumn(read(db,"SELECT TRIM(RDB$PACKAGE_NAME) FROM RDB$PACKAGES "
+                "WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY RDB$PACKAGE_NAME ROWS 5001",cancel));
         if (scope == S::Routine)
             return firstColumn(read(db, "SELECT TRIM(RDB$PROCEDURE_NAME) FROM RDB$PROCEDURES "
                 "WHERE RDB$PACKAGE_NAME IS NULL AND COALESCE(RDB$SYSTEM_FLAG,0)=0 "

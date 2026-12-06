@@ -1079,7 +1079,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
-    return oracle(k) ||
+    return oracle(k) || k == K::Firebird ||
            usesTranswarpWarehouse(k) || k == K::XuguDb || usesGaussWireCatalog(k) || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
 }
 bool supportsPackageBodyDrop(K k) {
@@ -1284,6 +1284,8 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
 }
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
+    if (p.driver == K::Firebird)
+        return "-- 读取完整 Firebird 源码，并在同一事务中重编译 " + packageKeyword(n.kind) + " " + qualified(p,n);
     if (p.driver == K::Db2)
         return "CALL SYSPROC.ADMIN_REVALIDATE_DB_OBJECTS('MODULE', " +
             lit(n.schema, p.driver) + ", " + lit(n.object, p.driver) + ")";
@@ -1962,6 +1964,47 @@ void validateStoredPgPackage(Database& db, const ConnectionProfile& profile, con
         transactionAction(db,TransactionAction::Rollback,cancellation());
     } catch (...) {
         try { transactionAction(db,TransactionAction::Rollback,cancellation()); } catch (...) {}
+        throw;
+    }
+}
+
+void recompileFirebirdPackage(Database& db,const ConnectionProfile& profile,const CatalogNode& node,
+                              const Cancellation& cancel) {
+    if (profile.driver!=K::Firebird || profile.readOnly || profile.http.enabled || isSystemCatalogNode(profile.driver,node))
+        fail("请选择可写连接中的 Firebird 用户包。");
+    identity(profile,node);
+    transactionAction(db,TransactionAction::Begin,cancel);
+    bool commitAttempted=false;
+    try {
+        auto selected=node;
+        if (selected.kind=="package") selected.kind="packageSpec";
+        QVector<SourceDefinition> definitions{readPackageDefinition(db,profile,selected,cancel)};
+        if (node.kind=="package") {
+            const auto children=loadPackageCatalog(db,profile,node,cancel);
+            if (!children.error.isEmpty() || children.cancelled || children.truncated)
+                fail("未完整读取 Firebird 包的组成。");
+            for (const auto& part:children.nodes)
+                if (part.kind=="packageBody")
+                    definitions << readPackageDefinition(db,profile,part,cancel);
+        }
+        for (const auto& definition:definitions) {
+            if (!definition.exists || definition.creationContext.value("readOnlyDefinition").toBool())
+                fail("当前 Firebird 定义不可重新编译。");
+            execute(db,preparePackageSql(definition.sql,profile,definition.node,true),cancel);
+        }
+        const bool compiledBody=definitions.back().node.kind=="packageBody";
+        const bool preserveValidBody=definitions.front().creationContext.value("validBody").toVariant().toInt()==1;
+        if (compiledBody || preserveValidBody) {
+            const auto validity=read(db,"SELECT RDB$VALID_BODY_FLAG FROM RDB$PACKAGES WHERE RDB$PACKAGE_NAME="+
+                lit(node.object,K::Firebird),cancel,{2,8192,2048});
+            if (validity.rows.size()!=1 || validity.rows.front().value(0).toInt()!=1)
+                fail("Firebird 包体无有效的编译结果，本次修改已回滚。");
+        }
+        commitAttempted=true;
+        transactionAction(db,TransactionAction::Commit,cancel);
+    } catch (...) {
+        if (!commitAttempted || (db.healthy() && db.transactionState()==TransactionState::Active))
+            try { transactionAction(db,TransactionAction::Rollback,cancellation()); } catch (...) {}
         throw;
     }
 }

@@ -338,7 +338,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+    return driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
@@ -385,6 +385,24 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         identity << row[0].toString() << row[1].toLongLong() << row[2].toString() <<
             version.rows.front().front().toLongLong();
         return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+    }
+    if (driver==DatabaseKind::Firebird) {
+        if (!node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node)) return {};
+        const auto result=database.executeBound(
+            "SELECT d.MON$DATABASE_NAME,CAST(d.MON$CREATION_DATE AS VARCHAR(40)),r.RDB$RELATION_ID,r.RDB$FORMAT "
+            "FROM RDB$RELATIONS r CROSS JOIN MON$DATABASE d WHERE r.RDB$RELATION_NAME=? "
+            "AND r.RDB$RELATION_TYPE=0 AND r.RDB$VIEW_BLR IS NULL AND r.RDB$EXTERNAL_FILE IS NULL "
+            "AND COALESCE(r.RDB$SYSTEM_FLAG,0)=0",{node.object},{2,8192,2048},cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated || result.rows.size()!=1)
+            return {};
+        const auto& row=result.rows.front();
+        if (row.value(0).toString().trimmed().isEmpty() || row.value(1).toString().isEmpty() ||
+            row.value(2).isNull() || row.value(3).isNull()) return {};
+        QByteArray bytes;
+        QDataStream identity(&bytes,QIODevice::WriteOnly);
+        identity << row.value(0).toString().trimmed() << row.value(1).toString() <<
+            row.value(2).toInt() << row.value(3).toInt();
+        return QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
     }
     if (driver==DatabaseKind::Db2) {
         if (node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node)) return {};
@@ -764,6 +782,7 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     QStringList columns;
     for (const auto& column : schema.columns) columns << column.name;
     if (!schema.exists || columns!=snapshot.columns) return {};
+    if (profile.driver==DatabaseKind::Firebird && snapshot.truncated) return {};
     if (profile.driver==DatabaseKind::DuckDb) {
         if (snapshot.truncated || schema.node.database!=node.database ||
             snapshot.columnTypes.size()!=columns.size() || snapshot.columnTypes.contains(QString{})) return {};

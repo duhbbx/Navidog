@@ -610,7 +610,11 @@ QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset,
             (ordering.isEmpty() ? QString("RID_BIT(NDG_SOURCE)") : ordering.join(", ")) +
             " OFFSET " + QString::number(offset) + " ROWS FETCH NEXT 250 ROWS ONLY";
     if(typedTableData(p.driver))return sql+" ORDER BY ROWID OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
-    if (p.driver == K::Firebird) return sql;
+    if (p.driver == K::Firebird) {
+        if (ordering.isEmpty()) sql += " ORDER BY RDB$DB_KEY";
+        else sql += " ORDER BY "+ordering.join(", ");
+        return sql+" ROWS "+QString::number(offset+1)+" TO "+QString::number(offset+250);
+    }
     if (p.driver==K::Access) {
         return sql+(ordering.isEmpty() ? QString{} : " ORDER BY "+ordering.join(", "))+
             QString(" OFFSET %1 ROWS FETCH NEXT 250 ROWS ONLY").arg(offset);
@@ -697,7 +701,7 @@ bool supportsTableAction(K k,A a) {
     if(a==A::GrantPrivileges || a==A::TablePrivileges)return k!=K::SQLite;
     if(a==A::CopyData || a==A::CopyStructure)return k==K::SQLite || k==K::SQLServer || navidog::usesNativePostgres(k) || mysql(k) ||
         copiesCatalogTable(k) || usesPostgresJdbcBindings(k);
-    if(a==A::ExportSql)return k==K::SQLite || usesPostgresJdbcBindings(k) || k==K::SQLServer || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
+    if(a==A::ExportSql)return k==K::Firebird || k==K::SQLite || usesPostgresJdbcBindings(k) || k==K::SQLServer || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
     if ((k == K::CockroachDb || k==K::Doltgres) && a == A::Optimize) return false;
     if (k == K::Dolt && (a == A::Check || a == A::Repair || a == A::Optimize)) return false;
     if ((k == K::TdSql || k == K::GoldenDb) && a == A::Repair) return false;
@@ -1358,6 +1362,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         // Generation opens an isolated session. Profile startup SQL must not
         // run outside its transaction or introduce writes while estimating.
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
+        if (p.driver==K::Firebird && (a==A::ExportCsv || a==A::ExportSql)) {
+            connection.readOnly=true;
+            connection.firebirdSnapshotReads=true;
+            connection.advanced.initialSql.clear();
+        }
         if (usesGaussCatalog(p.driver) || usesPostgresCoordinator(p.driver) || p.driver==K::Doltgres) {
             connection=scopeDatabase(p,task.node);
             connection.advanced.initialSql.clear();
@@ -2971,7 +2980,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             continue;
                         }
                     }
-                    if (a == A::ExportSql && (p.driver==K::QuestDb || p.driver==K::KwDb || copiesCatalogTable(p.driver) || exactMySqlFiles)) {
+                    if (a == A::ExportSql && (p.driver==K::Firebird || p.driver==K::QuestDb || p.driver==K::KwDb || copiesCatalogTable(p.driver) || exactMySqlFiles)) {
                         QueryResult inserts;
                         inserts.rows.resize(page.rows.size());
                         for (int col = 0; col < page.columns.size(); ++col) {
@@ -2986,7 +2995,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                                 inserts.rows[row] << page.rows.at(row).value(col);
                         }
                         const auto owner = exactMySqlFiles ? schema.node.database : schema.node.schema;
-                        write(exportInsertRows(inserts, p.driver, owner, schema.node.object, cancel));
+                        const bool includeIdentity=p.driver==K::Firebird && std::any_of(schema.columns.cbegin(),schema.columns.cend(),[](const auto& field) {
+                            return field.autoIncrement && field.generation=="ALWAYS";
+                        });
+                        write(exportInsertRows(inserts,p.driver,owner,schema.node.object,cancel,includeIdentity));
                         out.rows += inserts.rows.size();
                         offset += page.rows.size();
                         if (backgroundProgress) backgroundProgress({out.rows, 0, TaskUnit::Rows, "正在导出数据"});
@@ -3002,7 +3014,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     }
                     if (backgroundProgress) backgroundProgress({out.rows, 0, TaskUnit::Rows, "正在导出数据"});
                     offset+=page.rows.size();
-                    if (cql ? pagingState.isEmpty() : p.driver == K::Firebird || page.rows.size() < 250) break;
+                    if (cql ? pagingState.isEmpty() : page.rows.size() < 250) break;
                 }
                 if (!restoreQuestDedup.isEmpty()) write((restoreQuestDedup + ";\n").toUtf8());
                 if (tiDb && a == A::ExportSql && task.withData)

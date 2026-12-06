@@ -120,6 +120,8 @@ QString accountScopeLabel(E engine, S scope) {
     case S::Relation: return engine == E::Mongo ? "集合" : engine==E::Spanner ? "表" : "表 / 视图";
     case S::Sequence: return "序列";
     case S::Routine: return engine == E::Firebird ? "存储过程" : "例程";
+    case S::Function: return "函数";
+    case S::Package: return "程序包";
     case S::RedisCommand: return "命令 / 命令类别";
     case S::RedisKeys: return "键模式";
     case S::RedisChannels: return "频道模式";
@@ -217,8 +219,8 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::Db2: return {S::Membership, S::Database, S::Schema, S::Relation};
     case E::Cassandra: return {S::Membership, S::Server, S::Schema, S::Relation};
     case E::Firebird:
-        return kind == P::Role ? QVector<S>{S::Relation, S::Sequence, S::Routine}
-                               : QVector<S>{S::Membership, S::Relation, S::Sequence, S::Routine};
+        return kind == P::Role ? QVector<S>{S::Relation, S::Sequence, S::Routine, S::Function, S::Package}
+                               : QVector<S>{S::Membership, S::Relation, S::Sequence, S::Routine, S::Function, S::Package};
     case E::Mongo:
         return kind == P::Role ? QVector<S>{S::Membership, S::Database, S::Relation}
                                : QVector<S>{S::Membership};
@@ -327,7 +329,7 @@ QStringList accountPrivileges(E engine, S scope) {
     if (engine == E::Oracle && scope == S::Server)
         return {"CREATE SESSION", "CREATE TABLE", "CREATE VIEW", "CREATE SEQUENCE",
                 "CREATE PROCEDURE", "CREATE TRIGGER", "CREATE SYNONYM"};
-    if (scope == S::Routine)
+    if (scope == S::Routine || (engine==E::Firebird && (scope==S::Function || scope==S::Package)))
         return {"EXECUTE"};
     if (scope == S::Sequence && engine == E::Firebird)
         return {"USAGE"};
@@ -390,7 +392,7 @@ bool accountScopeUsesSchema(E engine, S scope) {
 }
 
 bool accountScopeUsesObject(S scope) {
-    return scope == S::Relation || scope == S::Sequence || scope == S::Routine;
+    return scope == S::Relation || scope == S::Sequence || scope == S::Routine || scope==S::Function || scope==S::Package;
 }
 
 namespace accounts {

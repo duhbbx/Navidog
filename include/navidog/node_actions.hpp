@@ -476,11 +476,15 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                     << A::DumpTable << A::GenerateTableData << A::MaintainTable << A::TableModel;
             if (kind == "table" && (driver == DatabaseKind::DuckDb || driver == DatabaseKind::Firebird))
                 actions << A::ImportTable << A::ExportTable << A::Dictionary;
+            if (kind=="table" && driver==DatabaseKind::Firebird)
+                actions << A::DeleteRows << A::DumpTable;
             if(supportsObjectCascade(driver,kind) && kind=="table") actions << A::DropTable << A::DropCascade;
             return details(actions << A::Separator << A::Refresh << A::CopyName);
         }
         if(kind=="tables" && tableDesigner)
             return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
+        if (driver==DatabaseKind::Firebird && kind=="primaryKeys")
+            return {A::NewTableChild,A::Refresh,A::CopyName};
         if (driver==DatabaseKind::ClickHouse) {
             if (kind=="columns" || kind=="checks") return {A::NewTableChild,A::Refresh,A::CopyName};
             if (kind=="column" || kind=="check") return details({A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName});
