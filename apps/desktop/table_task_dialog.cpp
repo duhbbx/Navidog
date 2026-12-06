@@ -361,6 +361,8 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     if(task.action==A::GrantPrivileges)note="显示账号可见的显式表权限；角色或数据库级继承权限可能不在列表中。仅对已存在的用户 / 角色授予或撤销所选权限。";
     if (task.action == A::GenerateData)
         note = "双击单元格配置规则。外键从已有父键采样，复合外键使用同一组值。可先预览样本和容量，写入时由数据库校验完整约束。";
+    if (p.driver==navidog::DatabaseKind::Phoenix && task.action==A::ImportCsv)
+        note="UTF-8 CSV，首行为字段名，必须包含完整行键。逐行执行 UPSERT，已有行键会更新；失败前已提交的行会保留。支持常用标量类型，最多 10000 行。";
     if (p.driver==navidog::DatabaseKind::BigQuery && (task.action==A::GenerateData || task.action==A::ImportCsv))
         note+=" BigQuery 单次写入上限为 1000 行和 10000 个显式值。主键和外键由服务器作为元数据记录。";
     if(task.action==A::BuildBI)note="按选定字段统计记录数，显示最多 20 个分组；此版提供本地分布图与数据表。";

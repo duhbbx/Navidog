@@ -18,9 +18,11 @@ bool hasUniqueConstraintControl(K driver) {
            driver == K::Dameng || driver == K::DuckDb || driver == K::Firebird || navidog::hasJdbcTableObjects(driver) || navidog::usesNativePostgres(driver);
 }
 }
-int TableObjectModel::columnCount(const QModelIndex& p)const {if(p.isValid())return 0;return kind==O::Index?(driver==K::Firebird || isTablespaceColumn(8)?9:(driver==K::TiDB || hasUniqueConstraintControl(driver)?8:7)):kind==O::ForeignKey?((driver==K::Snowflake || driver==K::DatabricksSql) ? 11 : 10):3;}
+int TableObjectModel::columnCount(const QModelIndex& p)const {if(p.isValid())return 0;return kind==O::Index?(driver==K::Firebird || isTablespaceColumn(8)?9:(driver==K::TiDB || driver==K::Phoenix || hasUniqueConstraintControl(driver)?8:7)):kind==O::ForeignKey?((driver==K::Snowflake || driver==K::DatabricksSql) ? 11 : 10):3;}
 QVariant TableObjectModel::headerData(int n,Qt::Orientation orientation,int role)const{if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return n+1;
     if(isTablespaceColumn(n))return "表空间";
+    if (kind==O::Index && driver==K::Phoenix && n==5) return "状态代码";
+    if (kind==O::Index && driver==K::Phoenix && n==7) return "查询可用";
     if (kind==O::Index && driver==K::ClickHouse && n==4) return "粒度";
     if (kind==O::Index && driver==K::Snowflake && n==4) return "INCLUDE 列";
     if (kind==O::ForeignKey && (driver==K::Snowflake || driver==K::DatabricksSql)) {
@@ -44,6 +46,11 @@ QVariant TableObjectModel::data(const QModelIndex& i,int role)const{if(!i.isVali
 }
 Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid() || i.row()>=objects.size())return f;auto& o=objects[i.row()];int c=i.column();if(!o.protectedReason.isEmpty())return f;
     if (driver==K::Databend && kind==O::Index) return c<2 ? f|Qt::ItemIsEditable : f;
+    if (driver==K::Phoenix && kind==O::Index) {
+        if (o.originalName.isEmpty() && (c==0 || c==1 || c==3)) return f|Qt::ItemIsEditable;
+        if (c==7 && QStringList{"a","e","d"}.contains(o.comment)) return f|Qt::ItemIsUserCheckable;
+        return f;
+    }
     if (driver==K::ClickHouse) {
         if (kind==O::Index) return (c==0 || c==1 || c==3 || c==4) ? f|Qt::ItemIsEditable : f;
         if (kind==O::Check) return c<2 ? f|Qt::ItemIsEditable : f;
@@ -112,5 +119,6 @@ QStringList TableObjectModel::choices(int c)const {if(kind==O::ForeignKey && (c=
         if(driver==K::Db2)return c==5?QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL"}:QStringList{"NO ACTION","RESTRICT"};
         if(driver==K::Firebird)return {"NO ACTION","CASCADE","SET NULL","SET DEFAULT"};if(driver==K::SQLServer || driver==K::Dameng)return {"NO ACTION","CASCADE","SET NULL","SET DEFAULT"};if(navidog::isMySqlFamily(driver))return {"NO ACTION","RESTRICT","CASCADE","SET NULL"};return {"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"};}
     if (kind==O::Index && c==3 && driver==K::GBase8a) return {"HASH","GLOBAL HASH"};
+    if (kind==O::Index && c==3 && driver==K::Phoenix) return {"GLOBAL","LOCAL"};
     if(kind==O::Index && c==3){if(driver==K::BigQuery)return {"SEARCH","VECTOR IVF","VECTOR TREE_AH"};if(driver==K::Dameng)return {"NORMAL","FULLTEXT"};if(driver==K::DuckDb)return {"ART"};if(driver==K::TiDB)return {"BTREE"};if(driver==K::GoldenDb)return {"BTREE","GLOBAL","FULLTEXT"};if(navidog::isMySqlFamily(driver))return {"BTREE","HASH","FULLTEXT","SPATIAL"};if(driver==K::PostgreSQL)return {"btree","hash","gin","gist","spgist","brin"};if(driver==K::CockroachDb)return {"btree","gin"};if(driver==K::YugabyteDb)return {"lsm"};if(driver==K::OpenGauss || navidog::usesPostgresTableDesignJdbc(driver))return {"btree","hash","gin","gist"};if(driver==K::Firebird)return {"ASCENDING","DESCENDING"};if(driver==K::SQLServer)return {"NONCLUSTERED","CLUSTERED"};}return {};
 }

@@ -805,6 +805,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver==K::GBase8a || driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
+    if (driver==K::Phoenix) return kind=="table" || kind=="view";
     if (driver==K::SapHana || driver==K::Vertica || driver==K::Exasol) return kind=="schema" || kind=="table";
     if (driver==K::Neo4j) return kind=="database";
     if (driver==K::BigQuery) return kind=="schema";

@@ -557,7 +557,13 @@ void QueryPane::editResultFilter(QTableView& grid) {
         source->result().columns == QStringList{"文档 ID","结果"};
     const bool dynamoDocuments=resultExportDriver==navidog::DatabaseKind::DynamoDb &&
         source->result().columns==QStringList{"主键","文档","DynamoDB 属性值"};
-    const int documentColumn = searchHits || dynamoDocuments ? 1 : navidog::isMongoFamily(resultExportDriver) ? 0 : -1;
+    const auto& resultColumns=source->result().columns;
+    const bool httpDocuments=(resultExportDriver==navidog::DatabaseKind::CosmosDb && resultColumns.value(1)=="资源") ||
+        ((resultExportDriver==navidog::DatabaseKind::Couchbase || resultExportDriver==navidog::DatabaseKind::CouchDb ||
+          resultExportDriver==navidog::DatabaseKind::RavenDb) && resultColumns.value(1)=="文档") ||
+        (resultExportDriver==navidog::DatabaseKind::Firestore && resultColumns.value(1)=="字段") ||
+        (resultExportDriver==navidog::DatabaseKind::HBase && resultColumns.value(1)=="单元格（JSON，值为 Base64）");
+    const int documentColumn = searchHits || dynamoDocuments || httpDocuments ? 1 : navidog::isMongoFamily(resultExportDriver) ? 0 : -1;
     const bool documentFilter = documentColumn>=0;
     auto* mode = (documentFilter || navidog::supportsCachedSqlWhere(resultExportDriver)) ? new navidog::ui::Select(&dialog) : nullptr;
     auto* where = mode ? new navidog::ui::MultiLineInput(&dialog) : nullptr;

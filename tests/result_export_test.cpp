@@ -1,3 +1,4 @@
+#include "navidog/http_documents.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/statement_templates.hpp"
 #include "navidog/spanner.hpp"
@@ -906,6 +907,113 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void httpDocumentsUseNativeConditionalWrites() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::CosmosDb;
+        QJsonObject command{{"operation","replaceDocument"},{"database","app"},{"container","events"},{"id","a"},
+            {"partitionKey",QJsonArray{"eu"}},{"revision","\"etag\""},{"document",QJsonObject{{"region","eu"},{"_etag","old"}}}};
+        auto request=httpDocumentRequest(profile,command);
+        QCOMPARE(request.method,QByteArray("PUT"));
+        QCOMPARE(request.path,QByteArray("/dbs/app/colls/events/docs/a"));
+        QCOMPARE(request.body.value("id").toString(),QString("a"));
+        QVERIFY(!request.body.contains("_etag"));
+        QVERIFY(request.headers.contains(qMakePair(QByteArray("If-Match"),QByteArray("\"etag\""))));
+        command.remove("revision");
+        QVERIFY_EXCEPTION_THROWN(httpDocumentRequest(profile,command),std::runtime_error);
+
+        profile.driver=DatabaseKind::Firestore;
+        profile.database="staging/(default)";
+        command={{"operation","replaceDocument"},{"collection","orders"},{"id","a"},{"revision","2026-01-01T00:00:00Z"},
+            {"document",QJsonObject{{"quantity",QJsonObject{{"integerValue","9007199254740993"}}}}}};
+        request=httpDocumentRequest(profile,command);
+        QCOMPARE(request.method,QByteArray("PATCH"));
+        QVERIFY(request.path.contains("?currentDocument.updateTime="));
+        QCOMPARE(request.body.value("fields").toObject().value("quantity").toObject().value("integerValue").toString(),
+                 QString("9007199254740993"));
+
+        profile.driver=DatabaseKind::CouchDb;
+        command={{"operation","deleteDocument"},{"database","docs"},{"id","first/second"},{"revision","1-abc"}};
+        request=httpDocumentRequest(profile,command);
+        QCOMPARE(request.method,QByteArray("DELETE"));
+        QCOMPARE(request.path,QByteArray("/docs/first%2Fsecond"));
+        QVERIFY(request.headers.contains(qMakePair(QByteArray("If-Match"),QByteArray("\"1-abc\""))));
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(httpDocumentRequest(profile,command),std::runtime_error);
+    }
+
+    void couchbaseAndRavenMutationsStayBoundToDocumentIdentity() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Couchbase;
+        QJsonObject command{{"operation","replaceDocument"},{"bucket","app"},{"scope","tenant"},{"collection","docs"},
+            {"id","d'--"},{"revision","9007199254740993"},{"original",QJsonObject{{"obsolete",true}}},
+            {"document",QJsonObject{{"visible","ok"}}}};
+        const auto update=httpDocumentRequest(profile,command).body;
+        QCOMPARE(update.value("$id").toString(),QString("d'--"));
+        const auto sql=update.value("statement").toString();
+        QVERIFY(sql.contains("UNSET d.`obsolete` WHERE TO_STRING(META(d).cas) = $revision"));
+        QVERIFY(!sql.contains("d'--"));
+        QVERIFY(update.value("preserve_expiry").toBool());
+        QVERIFY_EXCEPTION_THROWN(decodeHttpDocumentResult(profile.driver,command,200,R"({"status":"success","results":[]})",{}),
+                                 std::runtime_error);
+        profile.driver=DatabaseKind::RavenDb;
+        profile.database="app";
+        command={{"operation","createDocument"},{"collection","Orders"},{"id","orders/12"},{"document",QJsonObject{{"total",12}}}};
+        const auto request=httpDocumentRequest(profile,command);
+        QCOMPARE(request.path,QByteArray("/databases/app/bulk_docs"));
+        const auto put=request.body.value("Commands").toArray().first().toObject();
+        QVERIFY(put.value("ChangeVector").isString() && put.value("ChangeVector").toString().isEmpty());
+        QCOMPARE(put.value("Document").toObject().value("@metadata").toObject().value("@collection").toString(),QString("Orders"));
+    }
+
+    void phoenixUsesHbaseKeysAndNativeIndexSql() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Phoenix;
+        TableDefinition after;
+        after.node.kind="table";
+        after.node.object="LOGS";
+        TableColumn key;
+        key.name="ID";
+        key.type="BIGINT";
+        key.primaryKey=1;
+        key.nullable=false;
+        TableColumn payload;
+        payload.name="PAYLOAD";
+        payload.type="VARCHAR";
+        after.columns={key,payload};
+        TableObject index;
+        index.name="BY_PAYLOAD";
+        index.method="LOCAL";
+        index.expression="PAYLOAD";
+        after.objects<<index;
+        const auto statements=tableChangeSql(profile,{},after);
+        QVERIFY(statements.front().contains("CONSTRAINT \"PK\" PRIMARY KEY (\"ID\")"));
+        QCOMPARE(statements.back(),QString("CREATE LOCAL INDEX \"BY_PAYLOAD\" ON \"LOGS\" (\"PAYLOAD\")"));
+        const auto missingKey=after;
+        after.columns.front().primaryKey=0;
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,{},after),std::runtime_error);
+        TableTask task;
+        task.node=missingKey.node;
+        task.action=TableAction::Analyze;
+        QCOMPARE(tableTaskSql(profile,task),QString("UPDATE STATISTICS \"LOGS\""));
+        QVERIFY(!supportsTableAction(profile.driver,TableAction::Truncate));
+        QVERIFY(statementTemplate(profile,missingKey,StatementTemplate::Insert).contains("UPSERT INTO"));
+        QueryResult result;
+        result.columns=QStringList{"EVENT_ID","LABEL"};
+        result.columnTypes=QStringList{"BIGINT","VARCHAR"};
+        result.rows={{QString("9007199254740993"),QString("It's ready")}};
+        const auto script=exportInsertRows(result,profile.driver,"DATA","LOGS",cancellation());
+        QVERIFY(script.contains("UPSERT INTO \"DATA\".\"LOGS\" (\"EVENT_ID\", \"LABEL\") VALUES (9007199254740993, 'It''s ready')"));
+        auto before=missingKey;
+        before.exists=true;
+        for (auto& column:before.columns) column.originalName=column.name;
+        before.objects.front().originalName=before.objects.front().name;
+        before.objects.front().comment="a";
+        auto next=before;
+        next.objects.front().enabled=false;
+        QCOMPARE(tableChangeSql(profile,before,next),
+            QStringList{QString("ALTER INDEX \"BY_PAYLOAD\" ON \"LOGS\" UNUSABLE")});
+    }
+
     void gbase8aDesignAndTablespaceUseScopedNativeSql() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::GBase8a;

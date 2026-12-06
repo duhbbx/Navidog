@@ -43,7 +43,7 @@ QString fieldDefinition(const TableColumn& column,K kind) {
 }
 
 bool hasAnalyticalJdbcWorkbench(K kind) {
-    return kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a;
+    return kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix;
 }
 
 bool analyticalJdbcDatabaseScope(K kind) {
@@ -52,8 +52,9 @@ bool analyticalJdbcDatabaseScope(K kind) {
 
 QString analyticalJdbcName(const ConnectionProfile& profile,const CatalogNode& node) {
     const auto scope=analyticalJdbcDatabaseScope(profile.driver) ? node.database : node.schema;
-    design::name(scope);
     design::name(node.object);
+    if (profile.driver==K::Phoenix && scope.isEmpty()) return quoteIdentifier(node.object,profile.driver);
+    design::name(scope);
     return quoteIdentifier(scope,profile.driver)+"."+quoteIdentifier(node.object,profile.driver);
 }
 
@@ -91,8 +92,174 @@ QString analyticalJdbcSchemaSql(K kind,const QString& schema) {
     return {};
 }
 
+namespace {
+QString phoenixSchemaPredicate(const QString& schema) {
+    return schema.isEmpty()?QString("TABLE_SCHEM IS NULL"):"TABLE_SCHEM="+design::lit(schema,K::Phoenix);
+}
+
+QString phoenixCatalogPredicate(const CatalogNode& node) {
+    return phoenixSchemaPredicate(node.schema)+" AND TABLE_NAME="+design::lit(node.object,K::Phoenix)+
+        " AND COLUMN_NAME IS NULL AND COLUMN_FAMILY IS NULL";
+}
+
+QString phoenixColumn(const TableColumn& column) {
+    if (!column.comment.isEmpty() || !column.generatedExpression.isEmpty() || column.autoIncrement)
+        fail("Phoenix 字段设计支持基本类型、默认值和主键。");
+    auto definition=fieldDefinition(column,K::Phoenix);
+    if (!column.attributes.isEmpty())
+        definition=quoteIdentifier(column.attributes,K::Phoenix)+"."+definition;
+    return definition;
+}
+
+QString phoenixCreateIndex(const TableObject& index,const TableDefinition& table,const QString& relation) {
+    if (index.kind!=TableObjectKind::Index || index.unique || index.constraint ||
+        !index.comment.isEmpty() || !index.predicate.isEmpty()) fail("Phoenix 二级索引不支持唯一约束、注释及谓词。");
+    design::name(index.name);
+    const auto columns=parseIdentifierList(index.expression,K::Phoenix);
+    QSet<QString> available;
+    for (const auto& column:table.columns) available.insert(column.name);
+    if (columns.isEmpty()) fail("请选择索引字段。");
+    for (const auto& column:columns) if (!available.remove(column)) fail("索引字段必须存在且不能重复。");
+    const auto mode=index.method.toUpper();
+    if (!QStringList{"","GLOBAL","LOCAL"}.contains(mode)) fail("请选择 GLOBAL 或 LOCAL 索引。");
+    return QString(mode=="LOCAL"?"CREATE LOCAL INDEX ":"CREATE INDEX ")+quoteIdentifier(index.name,K::Phoenix)+
+        " ON "+relation+" ("+formatIdentifierList(columns,K::Phoenix)+")";
+}
+
+QStringList phoenixTableChanges(const ConnectionProfile& profile,const TableDefinition& before,const TableDefinition& after) {
+    const auto relation=analyticalJdbcName(profile,after.node);
+    if (!after.comment.isEmpty()) fail("Phoenix 表设计没有 COMMENT ON TABLE 入口。");
+    QStringList statements;
+    QSet<QString> names,origins;
+    QMap<int,QString> primary;
+    for (const auto& column:after.columns) {
+        design::name(column.name);
+        if (names.contains(column.name)) fail("字段名称不能重复。");
+        names.insert(column.name);
+        if (!column.originalName.isEmpty()) {
+            if (origins.contains(column.originalName)) fail("字段已被重复引用。");
+            origins.insert(column.originalName);
+        }
+        if (column.primaryKey) {
+            if (primary.contains(column.primaryKey) || !column.attributes.isEmpty())
+                fail("主键字段不能重复或属于列族。");
+            primary.insert(column.primaryKey,quoteIdentifier(column.name,K::Phoenix));
+        }
+    }
+    if (!before.exists) {
+        if (primary.isEmpty()) fail("Phoenix 表必须包含主键。");
+        QStringList fields;
+        for (const auto& column:after.columns) fields<<phoenixColumn(column);
+        const auto key=after.primaryKeyName.isEmpty()?QString("PK"):after.primaryKeyName;
+        fields<<"CONSTRAINT "+quoteIdentifier(key,K::Phoenix)+" PRIMARY KEY ("+primary.values().join(", ")+")";
+        statements<<"CREATE TABLE "+relation+" (\n    "+fields.join(",\n    ")+"\n)";
+    } else {
+        if (relation!=analyticalJdbcName(profile,before.node) || before.primaryKeyName!=after.primaryKeyName)
+            fail("Phoenix 不支持通过表设计重命名表或修改主键约束。");
+        for (const auto& index:before.objects) {
+            const auto match=std::find_if(after.objects.cbegin(),after.objects.cend(),
+                [&](const auto& item){return item.originalName==index.originalName;});
+            if (match==after.objects.cend())
+                statements<<"DROP INDEX "+quoteIdentifier(index.name,K::Phoenix)+" ON "+relation;
+            else if (*match!=index) {
+                auto comparable=*match;
+                comparable.enabled=index.enabled;
+                if (comparable!=index || !QStringList{"a","e","d"}.contains(index.comment))
+                    fail("已有索引只支持切换可用性。需要重建的索引请使用原生 SQL。");
+                statements<<"ALTER INDEX "+quoteIdentifier(index.name,K::Phoenix)+" ON "+relation+
+                    (match->enabled?" USABLE":" UNUSABLE");
+            }
+        }
+        for (const auto& column:before.columns) {
+            const auto match=std::find_if(after.columns.cbegin(),after.columns.cend(),
+                [&](const auto& item){return item.originalName==column.name;});
+            if (match==after.columns.cend()) {
+                if (column.primaryKey || !column.protectedReason.isEmpty())
+                    fail("Phoenix 主键或受保护的字段不能删除。");
+                const auto prefix=column.attributes.isEmpty()?QString{}:quoteIdentifier(column.attributes,K::Phoenix)+".";
+                statements<<"ALTER TABLE "+relation+" DROP COLUMN "+prefix+quoteIdentifier(column.name,K::Phoenix);
+            } else if (*match!=column) fail("Phoenix 已有字段支持删除，修改类型、名称和属性需要原生迁移。");
+        }
+        for (const auto& column:after.columns) {
+            if (!column.originalName.isEmpty()) {
+                if (std::none_of(before.columns.cbegin(),before.columns.cend(),
+                    [&](const auto& original){return original.name==column.originalName;})) fail("原字段已变化，请刷新表结构。");
+                continue;
+            }
+            if (column.primaryKey || !column.nullable) fail("表设计只允许向已有 Phoenix 表添加可空普通列。");
+            statements<<"ALTER TABLE "+relation+" ADD "+phoenixColumn(column);
+        }
+    }
+    for (const auto& index:after.objects) {
+        if (std::none_of(before.objects.cbegin(),before.objects.cend(),
+            [&](const auto& item){return item.originalName==index.originalName && !index.originalName.isEmpty();})) {
+            if (!index.originalName.isEmpty()) fail("原索引已变化，请刷新表结构。");
+            statements<<phoenixCreateIndex(index,after,relation);
+        }
+    }
+    return statements;
+}
+
+TableDefinition readPhoenixTable(Database& db,const ConnectionProfile& profile,const CatalogNode& node,
+                                 const Cancellation& cancel,bool details) {
+    auto table=readJdbcTable(db,node,cancel,node.kind=="table",true);
+    table.engine=node.kind=="table"?"HBASE":"VIEW";
+    table.detailsLoaded=details;
+    QSet<QString> columnNames;
+    for (const auto& column:table.columns) {
+        if (column.name.isEmpty() || columnNames.contains(column.name))
+            fail("此表包含同名列族字段，请使用限定列族的原生 SQL。");
+        columnNames.insert(column.name);
+    }
+    if (node.kind=="view") return table;
+    const auto header=design::read(db,"SELECT TABLE_TYPE,TABLE_SEQ_NUM FROM SYSTEM.CATALOG WHERE "+
+        phoenixCatalogPredicate(node)+" AND TENANT_ID IS NULL",cancel);
+    if (header.rows.size()!=1 || header.rows.front().value(0).toString()!="u")
+        fail("未读取到唯一 Phoenix 基表；租户专用对象请使用原生会话。");
+    table.node.tableProperties["phoenixSequence"]=header.rows.front().value(1);
+    const auto families=design::read(db,"SELECT COLUMN_NAME,COLUMN_FAMILY FROM SYSTEM.CATALOG WHERE "+
+        phoenixSchemaPredicate(node.schema)+" AND TABLE_NAME="+design::lit(node.object,K::Phoenix)+
+        " AND TENANT_ID IS NULL AND COLUMN_NAME IS NOT NULL AND COLUMN_FAMILY IS NOT NULL",cancel);
+    QHash<QString,QString> columns;
+    for (const auto& row:families.rows) columns.insert(row.value(0).toString(),row.value(1).toString());
+    for (auto& column:table.columns) column.attributes=columns.value(column.name);
+    if (!details) return table;
+    const auto indexes=design::read(db,"SELECT TABLE_NAME,INDEX_TYPE,INDEX_STATE FROM SYSTEM.CATALOG WHERE "+
+        phoenixSchemaPredicate(node.schema)+" AND DATA_TABLE_NAME="+design::lit(node.object,K::Phoenix)+
+        " AND TENANT_ID IS NULL AND TABLE_TYPE='i' AND COLUMN_NAME IS NULL AND COLUMN_FAMILY IS NULL ORDER BY TABLE_NAME",cancel);
+    for (const auto& row:indexes.rows) {
+        const auto indexName=row.value(0).toString();
+        if (indexName.isEmpty()) fail("Phoenix 索引目录缺少名称。");
+        TableObject index;
+        index.name=index.originalName=indexName;
+        index.method=row.value(1).toInt()==2?"LOCAL":"GLOBAL";
+        index.comment=row.value(2).toString();
+        index.enabled=index.comment=="a" || index.comment=="e";
+        table.objects<<index;
+    }
+    auto structure=table;
+    structure.objects.clear();
+    for (auto& column:structure.columns) column.originalName.clear();
+    if (!primaryKeyColumns(structure).isEmpty()) {
+        try {
+            table.rawSql="-- 由 Phoenix 字段目录生成的逻辑表定义\n"+phoenixTableChanges(profile,{},structure).front()+";";
+        } catch (const std::exception&) {
+            // The live structure remains available for data reads even when an advanced type cannot be replayed.
+        }
+    }
+    return table;
+}
+}
+
 QString analyticalJdbcDefinitionSql(const ConnectionProfile& p,const CatalogNode& node) {
     const auto kind=p.driver;
+    if (kind==K::Phoenix) {
+        if (node.kind=="schema")
+            return "SELECT DISTINCT TABLE_SCHEM FROM SYSTEM.CATALOG WHERE "+phoenixSchemaPredicate(node.schema);
+        if (node.kind=="view")
+            return "SELECT VIEW_STATEMENT,TABLE_SEQ_NUM FROM SYSTEM.CATALOG WHERE "+phoenixCatalogPredicate(node)+" AND TABLE_TYPE='v' AND TENANT_ID IS NULL";
+        return {};
+    }
     if (node.kind=="schema") return analyticalJdbcSchemaSql(kind,node.schema);
     if (kind==K::GBase8a && node.kind=="database")
         return "SELECT schema_name,default_character_set_name,default_collation_name FROM information_schema.schemata WHERE schema_name="+olapString(node.database);
@@ -282,6 +449,7 @@ TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,
     if (node.kind!="table" && node.kind!="view") fail("请选择表或视图。");
     analyticalJdbcName(p,node);
     if (p.driver==K::GBase8a) return readGBaseTable(db,p,node,cancel,details);
+    if (p.driver==K::Phoenix) return readPhoenixTable(db,p,node,cancel,details);
     auto lookup=node;
     if (p.driver==K::Teradata) lookup.schema=node.database;
     auto table=readJdbcTable(db,lookup,cancel,node.kind=="table");
@@ -377,11 +545,35 @@ TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,
     return table;
 }
 
+QString phoenixScalarSql(const QVariant& value,const QString& type) {
+    if (!value.isValid() || value.isNull()) return "NULL";
+    if (type.contains("ARRAY",Qt::CaseInsensitive) || value.userType()==QMetaType::QByteArray)
+        fail("Phoenix 数组及二进制字段请使用原生加载或导出工具。");
+    const auto base=type.section('(',0,0).trimmed().toUpper();
+    auto text=value.toString();
+    if (text.contains(QChar::Null)) fail("SQL 文本值不能含空字符。");
+    if (base=="CHAR" || base=="VARCHAR") return design::lit(text,K::Phoenix);
+    if (base=="BOOLEAN") {
+        if (text=="1" || text.compare("true",Qt::CaseInsensitive)==0) return "TRUE";
+        if (text=="0" || text.compare("false",Qt::CaseInsensitive)==0) return "FALSE";
+        fail("Phoenix BOOLEAN 值无效。");
+    }
+    static const QSet<QString> numeric{"TINYINT","SMALLINT","INT","INTEGER","BIGINT","DECIMAL","NUMERIC","FLOAT","DOUBLE",
+        "UNSIGNED_TINYINT","UNSIGNED_SMALLINT","UNSIGNED_INT","UNSIGNED_LONG","UNSIGNED_FLOAT","UNSIGNED_DOUBLE"};
+    static const QRegularExpression number(R"(^[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$)");
+    if (numeric.contains(base)) {
+        if (!number.match(text).hasMatch()) fail("Phoenix 数字格式无效。");
+        return text;
+    }
+    fail("该 Phoenix 数据类型无法无损转换为 SQL。");
+}
+
 QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after) {
     const auto kind=p.driver;
     if (after.node.kind!="table" || after.columns.isEmpty() || isSystemCatalogNode(kind,after.node))
         fail("请选择用户范围的表并填写字段。");
     if (kind==K::GBase8a) return gbaseTableChanges(p,before,after);
+    if (kind==K::Phoenix) return phoenixTableChanges(p,before,after);
     const auto name=analyticalJdbcName(p,after.node);
     const auto alter="ALTER TABLE "+name+" ";
     QSet<QString> names,origins;

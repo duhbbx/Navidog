@@ -149,7 +149,8 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
                            const ExportContext &context, const QString &purpose,
                            DatabaseKind kind, QString tableName, const TableDefinition *tableDefinition) {
   QString filter = "CSV (*.csv)";
-  const QString filters=isRedisFamily(kind) ? "CSV (*.csv);;JSON (*.json)"
+  const QString filters=kind==DatabaseKind::Phoenix ? "CSV (*.csv);;JSON (*.json);;SQL UPSERT (*.sql)"
+      : isRedisFamily(kind) ? "CSV (*.csv);;JSON (*.json)"
       : "CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)";
   const auto path = chooseExportFile(parent, "导出当前缓存结果", context, purpose,
                                      filters, &filter);
@@ -158,7 +159,7 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
   const auto format = filter.startsWith("JSON") ? ResultExportFormat::Json
                     : filter.startsWith("SQL") ? ResultExportFormat::Sql
                                                 : ResultExportFormat::Csv;
-  QString schema=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || navidog::usesSparkObjectDialect(kind) || kind==DatabaseKind::DuckDb) ? context.schema : QString{};
+  QString schema=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || navidog::usesSparkObjectDialect(kind) || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Phoenix) ? context.schema : QString{};
   const auto database=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || navidog::usesSparkObjectDialect(kind)) ? context.database : QString{};
   if (kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind)) schema=context.database;
   bool identityInsert = false;

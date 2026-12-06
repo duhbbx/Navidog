@@ -10,5 +10,6 @@ QString analyticalJdbcDefinitionSql(const ConnectionProfile&,const CatalogNode&)
 QString exportVerticaSchema(const ConnectionProfile&,const CatalogNode&,const QString&,const TaskContext&);
 QString analyticalJdbcSchemaSql(DatabaseKind,const QString&);
 TableDefinition readAnalyticalJdbcTable(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&,bool details);
+QString phoenixScalarSql(const QVariant&,const QString& type);
 QStringList analyticalJdbcTableChanges(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);
 }

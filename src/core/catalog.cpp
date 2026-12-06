@@ -842,7 +842,7 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver==DatabaseKind::Teradata && (node.kind=="table" || node.kind=="view"))
     return "SELECT TOP 100 * FROM "+analyticalJdbcName(p,node);
-  if (p.driver==DatabaseKind::GBase8a && (node.kind=="table" || node.kind=="view"))
+  if ((p.driver==DatabaseKind::GBase8a || p.driver==DatabaseKind::Phoenix) && (node.kind=="table" || node.kind=="view"))
     return "SELECT * FROM "+analyticalJdbcName(p,node)+" LIMIT 100";
   if (p.driver==DatabaseKind::ManticoreSearch) return manticorePreview(node);
   if(node.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return previewSql(sqlProfile,node);}
@@ -895,6 +895,14 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
     if (node.kind=="dynamoTable")
       return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","scan"},{"table",node.object}}).toJson(QJsonDocument::Compact));
     return R"({"operation":"info"})";
+  }
+  if (p.driver==DatabaseKind::CouchDb || p.driver==DatabaseKind::HBase) {
+    QJsonObject command{{"operation","info"}};
+    if (node.kind=="couchdbDatabases") command["operation"]="databases";
+    else if (node.kind=="couchdbDatabase") command={{"operation","documents"},{"database",node.object}};
+    else if (node.kind=="hbaseTables") command["operation"]="tables";
+    else if (node.kind=="hbaseTable") command={{"operation","rows"},{"table",node.object}};
+    return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact));
   }
   if (p.driver == DatabaseKind::CosmosDb || p.driver == DatabaseKind::RavenDb) {
     QJsonObject request{{"operation","info"}};
@@ -1004,6 +1012,14 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver==DatabaseKind::Phoenix && n.kind=="function") {
+    auto name=n.object;
+    name.replace("'","''");
+    return "SELECT TYPE,CLASS_NAME,JAR_PATH,RETURN_TYPE,NUM_ARGS,IS_ARRAY,IS_CONSTANT,DEFAULT_VALUE,MIN_VALUE,MAX_VALUE "
+        "FROM SYSTEM.\"FUNCTION\" WHERE TENANT_ID IS NULL AND FUNCTION_NAME='"+name+"' ORDER BY ARG_POSITION";
+  }
+  if (p.driver==DatabaseKind::HBase && n.kind=="hbaseTable")
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","schema"},{"table",n.object}}).toJson(QJsonDocument::Compact));
   if (hasAnalyticalJdbcWorkbench(p.driver)) {
     const auto definition=analyticalJdbcDefinitionSql(p,n);
     if (!definition.isEmpty()) return definition;

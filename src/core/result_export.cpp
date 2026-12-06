@@ -4,6 +4,7 @@
 #include "navidog/bigquery.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/result_export.hpp"
+#include "navidog/analytical_jdbc.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
 #include "navidog/manticore.hpp"
@@ -425,7 +426,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool typed=kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
-            usesPostgresResultValues(kind) || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
+            usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
         if (typed && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
@@ -464,7 +465,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         }
         const auto table = manticore ? manticoreName(tableName) : access ? accessIdentifier(tableName) :
             bigquery ? bigQueryTable : catalog+(schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
-        prefix = "INSERT INTO " + table + " (" + columns.join(", ") + ")" +
+        if (header && kind==DatabaseKind::Phoenix) write("-- Phoenix UPSERT changes rows with an existing key.\n");
+        prefix = QString(kind==DatabaseKind::Phoenix?"UPSERT INTO ":"INSERT INTO ") + table + " (" + columns.join(", ") + ")" +
             (kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
         if (header && usesPostgresResultValues(kind) && !result.postgresOutputSettings.isEmpty()) {
             postgresSettings = true;
@@ -508,6 +510,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     field.name=result.columns[column];
                     field.type=result.columnTypes.value(column);
                     fields<<manticoreValue(value,field);
+                } else if (kind==DatabaseKind::Phoenix) {
+                    fields<<phoenixScalarSql(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::SapHana) {
                     fields<<hanaValueSql(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::Spanner) {

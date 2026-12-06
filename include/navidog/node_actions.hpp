@@ -14,6 +14,7 @@
 #include "sequence_design.hpp"
 #include "object_management.hpp"
 #include "tablespaces.hpp"
+#include "http_documents.hpp"
 #include "innodb_tablespace_transport.hpp"
 #include "debugger.hpp"
 #include "server_accounts.hpp"
@@ -26,7 +27,7 @@
 #include "db2_materialized_query.hpp"
 #include <QUuid>
 namespace navidog {
-enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, ManticoreManageObject, DynamoManageTable, DesignGraphObject };
+enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, ManticoreManageObject, DynamoManageTable, ManageHttpDocuments, DesignGraphObject };
 inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
@@ -202,6 +203,20 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "indexes") return {A::NewCqlIndex, A::Refresh, A::CopyName};
         if (kind == "index") return {A::ObjectProperties, A::DropCqlIndex, A::Refresh, A::CopyName};
     }
+    if (driver==DatabaseKind::Phoenix) {
+        if (kind=="connection") return {A::NewSchema,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::Refresh};
+        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
+            A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
+        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="views" || kind=="functions") return {A::NewSource,A::Refresh};
+        if (kind=="function") return {A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
+        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::DropSource,A::DropCascade,A::Refresh,A::CopyName};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::GenerateSql,A::AlterTable,
+            A::DropTable,A::DropCascade,A::DeleteRows,A::ImportTable,A::ExportTable,A::Dictionary,A::MaintainTable,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="columns" || kind=="indexes") return {A::NewTableChild,A::Refresh};
+        if (kind=="column" || kind=="index") return details({A::DeleteTableChild,A::Definition,A::CopyName});
+        if (kind=="primaryKey") return details({A::Definition,A::ObjectProperties,A::CopyName});
+    }
     if (hasAnalyticalJdbcWorkbench(driver)) {
         if (kind=="database" && driver==DatabaseKind::GBase8a) return {opened?A::CloseDatabase:A::OpenDatabase,
             A::NamespaceProperties,A::EditDatabase,A::NewDatabase,A::DropNamespace,A::DropCascade,A::SetDatabaseTablespace,
@@ -320,6 +335,11 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="dynamoTables") return {A::Preview,A::DynamoManageTable,A::Refresh};
         if (kind=="dynamoTable") return {A::Preview,A::Definition,A::DynamoManageTable,A::CopyName};
     }
+    if (supportsHttpDocumentEditor(driver,kind))
+        return {A::Preview,A::ManageHttpDocuments,A::CopyName};
+    if (driver==DatabaseKind::CouchDb && kind=="couchdbDatabases") return {A::Preview,A::Refresh};
+    if (driver==DatabaseKind::HBase && kind=="hbaseTables") return {A::Preview,A::Refresh};
+    if (driver==DatabaseKind::HBase && kind=="hbaseTable") return {A::Preview,A::Definition,A::CopyName};
     if (driver == DatabaseKind::CosmosDb && kind.startsWith("cosmos"))
         return kind == "cosmosContainer" ? QVector<A>{A::Preview,A::CopyName} : QVector<A>{A::Preview,A::Refresh,A::CopyName};
     if (driver == DatabaseKind::RavenDb && kind.startsWith("raven"))

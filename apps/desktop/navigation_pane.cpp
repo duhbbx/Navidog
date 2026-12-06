@@ -75,7 +75,7 @@ bool isCatalogObjectCollection(const QString &kind) {
         "tableGroup", "users", "events", "jobs", "synonyms", "packages", "keys",
         "mongoCollections", "redisKeys", "timescaleChunks", "etcdKeys", "natsStreams",
         "messageGroup", "firestoreCollections", "couchbaseBuckets", "cosmosDatabases",
-        "ravenCollections", "searchIndexes", "searchAliases", "dynamoTables", "kylinLogicalViews", "kylinInternalTables",
+        "ravenCollections", "couchdbDatabases", "hbaseTables", "searchIndexes", "searchAliases", "dynamoTables", "kylinLogicalViews", "kylinInternalTables",
         "kylinProjectAccess", "kylinUsers", "kylinGroups"
     };
     return isCountableCatalogFolder(kind) || folders.contains(kind);
@@ -119,7 +119,7 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
         add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory"});
-        add("table", {"table", "tables", "dynamoTable", "dynamoTables", "mongoCollection", "mongoCollections", "tdChildren", "tdStables"});
+        add("table", {"table", "tables", "dynamoTable", "dynamoTables", "hbaseTable", "hbaseTables", "couchdbDatabase", "mongoCollection", "mongoCollections", "tdChildren", "tdStables"});
         add("view", {"view", "views", "kylinLogicalViews", "kylinLogicalView"});
         add("materialized-view", {"materializedView", "materializedViews", "kylinInternalTables", "kylinInternalTable"});
         add("procedure", {"procedure", "procedures"});
@@ -817,7 +817,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
         QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "kafkaBrokers", "kafkaGroup",
                     "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup", "searchIndex", "searchAlias",
-                    "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "dynamoTable", "natsConsumer",
+                    "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "couchdbDatabase", "hbaseTable", "dynamoTable", "natsConsumer",
                     "timescaleAggregate", "timescaleChunk", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",
                     "serviceBusSubscription"}.contains(node.kind))
         emit previewRequested(item);

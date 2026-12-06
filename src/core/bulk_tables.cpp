@@ -29,7 +29,7 @@ bool pg(K k) { return usesPostgresCompatibleSql(k) && k != K::CockroachDb; }
 bool oracle(K k) { return usesOracleSql(k) || k == K::Dameng; }
 bool jdbc(K k) { return usesJdbcCatalog(k) || isManualJdbc(k) || k == K::Access; }
 bool noForeignKeys(K k) {
-    return isCqlFamily(k) || k == K::ClickHouse || k == K::Ignite3 || k == K::Tdengine ||
+    return isCqlFamily(k) || k==K::Phoenix || k == K::ClickHouse || k == K::Ignite3 || k == K::Tdengine ||
            k == K::Databend || k == K::CnosDb || k == K::BigQuery || k==K::Impala || (isHiveThrift(k) && k!=K::Hive) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
 }
 bool sqlTableEngine(K k) {

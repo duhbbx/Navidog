@@ -43,7 +43,7 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         context.kind="schema";
         context.schema=schema;
         sql="USE "+sparkNamespaceSql(profile,context);
-    }else if(isHiveThrift(profile.driver) || usesTranswarpWarehouse(profile.driver) || profile.driver==DatabaseKind::Impala) {
+    }else if(isHiveThrift(profile.driver) || usesTranswarpWarehouse(profile.driver) || profile.driver==DatabaseKind::Impala || profile.driver==DatabaseKind::Phoenix) {
         sql="USE "+quoteIdentifier(schema,profile.driver);
     }else if(profile.driver==DatabaseKind::Exasol) {
         sql="OPEN SCHEMA "+quoteIdentifier(schema,profile.driver);

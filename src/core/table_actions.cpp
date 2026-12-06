@@ -622,6 +622,9 @@ bool tableActionRunsInBackground(A action) {
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
     if (k==K::GBase8a && a==A::GrantPrivileges) return false;
+    if (k==K::Phoenix)
+        return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Analyze ||
+            a==A::ImportCsv || a==A::ExportCsv || a==A::Dictionary || a==A::ReverseModel;
     if (k==K::Exasol && (a==A::Analyze || a==A::GrantPrivileges || a==A::TablePrivileges)) return false;
     if (k==K::Teradata && (a==A::Analyze || a==A::Truncate || a==A::GrantPrivileges || a==A::TablePrivileges))
         return false;
@@ -720,6 +723,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             target.object=task.targetName;
             return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);
         }
+        if (task.action==A::Analyze && k==K::Phoenix) return "UPDATE STATISTICS "+table;
         if (task.action==A::Analyze && k==K::GBase8a) return "ANALYZE TABLE "+table;
         if (task.action==A::Analyze && k==K::Vertica) return "SELECT ANALYZE_STATISTICS("+literal(table,k)+")";
         if (task.action==A::TablePrivileges && k==K::Vertica)
@@ -1202,6 +1206,65 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (current.schema.isEmpty()) current.schema=context.value(1).toString();
             if ((!task.node.database.isEmpty() && task.node.database!=current.database && task.node.database!=p.database) ||
                 queryEditTableIdentity(*db,current,cancel,p.driver).isEmpty()) fail("请选择当前 DuckDB 文件中的普通表。");
+        }
+        if (p.driver==K::Phoenix && a==A::ImportCsv) {
+            if (task.maxRows<1) fail("导入行数上限无效。");
+            const auto table=readTableDefinition(*db,connection,task.node,cancel,false);
+            const auto keys=primaryKeyColumns(table);
+            if (keys.isEmpty()) fail("CSV 导入需要完整的 Phoenix 行键。");
+            QFile file(task.path);
+            if (!file.open(QIODevice::ReadOnly)) fail(file.errorString());
+            if (file.peek(3)==QByteArray::fromHex("efbbbf")) file.read(3);
+            QVector<CsvField> row;
+            if (!csvRow(file,row,cancel)) fail("CSV 文件为空。");
+            QVector<TableColumn> fields;
+            QStringList names;
+            QSet<QString> selected;
+            for (const auto& heading:row) {
+                const auto name=decode(heading.value);
+                const auto field=std::find_if(table.columns.cbegin(),table.columns.cend(),
+                    [&](const auto& candidate){return candidate.name==name;});
+                if (field==table.columns.cend() || !field->protectedReason.isEmpty() || selected.contains(name))
+                    fail("CSV 含未知、重复或受保护的字段："+name);
+                selected.insert(name);
+                names<<(field->attributes.isEmpty()?QString{}:quoteIdentifier(field->attributes,p.driver)+".")+
+                    quoteIdentifier(name,p.driver);
+                fields<<*field;
+            }
+            for (const auto key:keys)
+                if (!selected.contains(table.columns[key].name)) fail("CSV 表头必须包含完整行键。");
+            const auto prefix="UPSERT INTO "+tableQualifiedName(p,table.node)+" ("+names.join(", ")+") VALUES (";
+            QStringList statements;
+            qsizetype bytes=0;
+            while (csvRow(file,row,cancel)) {
+                if (statements.size()>=std::min(task.maxRows,10000) || row.size()!=fields.size())
+                    fail("CSV 列数不一致或超出 Phoenix 单次导入行数上限。");
+                QStringList values;
+                for (qsizetype i=0;i<fields.size();++i) {
+                    QVariant value;
+                    if (row[i].quoted || row[i].value!="\\N") value=decode(row[i].value);
+                    if (fields[i].primaryKey && (value.isNull() || value.toString().isEmpty()))
+                        fail("CSV 每行都必须包含非空的完整行键。");
+                    values<<phoenixScalarSql(value,fields[i].type);
+                }
+                statements<<prefix+values.join(", ")+")";
+                bytes+=statements.back().toUtf8().size();
+                if (bytes>8*1024*1024) fail("Phoenix 待写入 SQL 超过 8 MiB。");
+            }
+            const auto fresh=readTableDefinition(*db,connection,task.node,cancel,false);
+            if (fresh.node.tableProperties.value("phoenixSequence")!=table.node.tableProperties.value("phoenixSequence") ||
+                !sameTableStructure(fresh,table)) fail("导入前检测到表定义已变化。");
+            for (const auto& statement:statements) {
+                if (cancel->load()) fail("导入已停止。");
+                irreversibleStarted=true;
+                checked(*db,statement,cancel);
+                ++out.rows;
+                if (backgroundProgress && out.rows%50==0)
+                    backgroundProgress({out.rows,statements.size(),TaskUnit::Rows,"已提交 Phoenix 行"});
+            }
+            out.applied=true;
+            out.report=QString("已提交 %1 条 UPSERT。").arg(out.rows);
+            return out;
         }
         if (p.driver==K::GBase8a && a==A::ImportCsv) {
             const auto schema=readTableDefinition(*db,connection,task.node,cancel,false);
@@ -2790,6 +2853,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         out.partial = (created && guardedCopy) ||
             ((created || (irreversibleStarted && a == A::DeleteRows)) && !out.rolledBack) ||
             (!maintainedShards.isEmpty() && tableActionWrites(a));
+        if (p.driver==K::Phoenix && a==A::ImportCsv) {
+            out.partial=out.rows>0 || out.commitUnknown;
+            if (out.partial) out.report=QString("已确认提交 %1 行。").arg(out.rows);
+        }
         if (!maintainedShards.isEmpty())
             out.report = "已完成维护的分片：" + maintainedShards.join("、");
     }

@@ -137,7 +137,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::Definition:
   case A::Dictionary: return Icon::Document;
   case A::SearchDatabase: return Icon::Search;
-  case A::ManageSearchIndex: case A::DynamoManageTable: return Icon::Settings;
+  case A::ManageSearchIndex: case A::DynamoManageTable: case A::ManageHttpDocuments: return Icon::Settings;
   case A::ManticoreManageObject: return Icon::Settings;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
@@ -416,6 +416,19 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       } catch (const std::exception&) {
         commands->setEnabled(false);
       }
+      break;
+    }
+    case A::ManageHttpDocuments: {
+      auto* actions=addIconMenu(menu,Icon::Document,"文档操作");
+      actions->setEnabled(idle);
+      const auto add=[&](Icon icon,const QString& title,const QString& operation) {
+        addIconAction(*actions,icon,title,this,[this,id,node,operation] { openDocumentEditor(id,node,operation); })
+            ->setEnabled(operation=="readDocument" || !readOnly);
+      };
+      add(Icon::Search,"按 ID 读取","readDocument");
+      add(Icon::Add,"新增文档","createDocument");
+      add(Icon::Edit,"编辑文档","replaceDocument");
+      add(Icon::Remove,"删除文档","deleteDocument");
       break;
     }
     case A::DynamoManageTable: {

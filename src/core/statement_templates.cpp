@@ -10,6 +10,28 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
     const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
     if (p.driver==DatabaseKind::Access && kind==StatementTemplate::Select) return "SELECT TOP 100 * FROM "+table+";\n";
+    if (p.driver==DatabaseKind::Phoenix) {
+        QStringList predicates,values;
+        for (const auto& field:definition.columns) {
+            auto name=quoteIdentifier(field.name,p.driver);
+            if (!field.attributes.isEmpty()) name=quoteIdentifier(field.attributes,p.driver)+"."+name;
+            all<<name;
+            if (field.protectedReason.isEmpty() && (kind!=StatementTemplate::Update || field.primaryKey)) writable<<name;
+            if (field.primaryKey) predicates<<name+" = NULL";
+        }
+        if (kind==StatementTemplate::Select) return "SELECT "+all.join(", ")+" FROM "+table+" LIMIT 100;\n";
+        const QString instructions="-- 核对完整行键并填写实际值。Phoenix 使用 UPSERT 写入同行键。\n";
+        if (kind==StatementTemplate::Delete) return instructions+"DELETE FROM "+table+" WHERE "+
+            (predicates.isEmpty()?QString("1 = 0"):predicates.join(" AND "))+";\n";
+        if (predicates.isEmpty()) throw std::runtime_error("未读取到 Phoenix 行键。");
+        if (kind==StatementTemplate::Update)
+            for (const auto& field:definition.columns) if (!field.primaryKey && field.protectedReason.isEmpty()) {
+                const auto name=quoteIdentifier(field.name,p.driver);
+                writable<<(field.attributes.isEmpty()?name:quoteIdentifier(field.attributes,p.driver)+"."+name);
+            }
+        for (const auto& field:writable) values<<"NULL";
+        return instructions+"UPSERT INTO "+table+" ("+writable.join(", ")+") VALUES ("+values.join(", ")+");\n";
+    }
     if (p.driver==DatabaseKind::Databend) {
         for (const auto& field:definition.columns) {
             const auto name=quoteIdentifier(field.name,p.driver);

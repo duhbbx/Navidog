@@ -210,10 +210,16 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         const auto database = scoped
             ? requirePostgresJdbcDatabase(db,parent.database,cancel,profile.driver) : parent.database;
         const auto rows = load(JdbcMetadata::Schemas);
+        if (profile.driver==DatabaseKind::Phoenix) {
+            add("functions","函数");
+            add("schema","默认 Schema");
+            out.nodes.last().schema.clear();
+        }
         for (const auto& row : rows.result.rows) {
             const auto name = rows.get(row, "TABLE_SCHEM").toString();
             if (scoped && name.isEmpty()) continue;
-            if ((isSpanner(profile.driver) || profile.driver==DatabaseKind::Phoenix) && name.isEmpty()) {
+            if (profile.driver==DatabaseKind::Phoenix && name.isEmpty()) continue;
+            if (isSpanner(profile.driver) && name.isEmpty()) {
                 add("schema","默认 Schema");
                 out.nodes.last().schema.clear();
             } else {
@@ -228,7 +234,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     } else if (parent.kind == "schema") {
         add("tables", "表");
         add("views", "视图");
-        if (!isSpanner(profile.driver)) {
+        if (!isSpanner(profile.driver) && profile.driver!=DatabaseKind::Phoenix) {
             add("functions", "函数");
             if(profile.driver!=DatabaseKind::H2 && profile.driver!=DatabaseKind::H2Legacy)add("procedures", "存储过程");
         }
@@ -301,7 +307,8 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
         const auto rows = load(JdbcMetadata::Tables);
         for (const auto& row : rows.result.rows) {
-            if (isSpanner(profile.driver) && parent.schema.isEmpty() && !rows.get(row,"TABLE_SCHEM").toString().isEmpty())
+            if ((profile.driver==DatabaseKind::Phoenix && rows.get(row,"TABLE_SCHEM").toString()!=parent.schema) ||
+                (isSpanner(profile.driver) && parent.schema.isEmpty() && !rows.get(row,"TABLE_SCHEM").toString().isEmpty()))
                 continue;
             const auto nativeType = rows.get(row, "TABLE_TYPE").toString();
             if (queryTables.contains(rows.get(row, "TABLE_NAME").toString()) ||
@@ -334,6 +341,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
                 add("checks","检查");
             }
         }
+        if (profile.driver==DatabaseKind::Phoenix && parent.kind=="table") add("indexes","索引");
         if ((profile.driver==DatabaseKind::Vertica || profile.driver==DatabaseKind::Exasol) && parent.kind=="table") {
             add("foreignKeys","外键");
             if (profile.driver==DatabaseKind::Vertica) add("checks","检查");
@@ -343,6 +351,13 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             add("foreignKeys", "外键");
             add("checks", "检查");
         }
+    } else if (profile.driver==DatabaseKind::Phoenix && parent.kind=="indexes") {
+        auto relation=parent;
+        relation.kind="table";
+        const auto table=readTableDefinition(db,profile,relation,cancel);
+        if (!table.primaryKeyName.isEmpty()) add("primaryKey",table.primaryKeyName,"PRIMARY KEY",false);
+        for (const auto& index:table.objects)
+            add("index",index.name,index.method+" "+index.comment,false);
     } else if ((profile.driver==DatabaseKind::Vertica || profile.driver==DatabaseKind::Exasol) &&
                (parent.kind=="foreignKeys" || parent.kind=="checks")) {
         auto relation=parent;
@@ -433,6 +448,19 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             if(name.isEmpty())name=mode=="RETURN"?QString("RETURN"):"arg_"+rows.get(row,"ORDINAL_POSITION").toString();
             add("parameter",name,mode+" "+rows.get(row,"TYPE_NAME").toString(),false,rows.get(row,"REMARKS").toString());
         }
+    } else if (profile.driver==DatabaseKind::Phoenix && parent.kind=="functions") {
+        const auto result=db.execute(
+            "SELECT FUNCTION_NAME,RETURN_TYPE FROM SYSTEM.\"FUNCTION\" WHERE TENANT_ID IS NULL AND TYPE IS NULL AND ARG_POSITION IS NULL ORDER BY FUNCTION_NAME",
+            {10000,8*1024*1024,8192},cancel);
+        out.error=result.error;
+        out.cancelled=result.cancelled;
+        out.truncated=result.truncated || result.cellTruncated;
+        for (const auto& row:result.rows) {
+            const auto name=row.value(0).toString();
+            if (name.isEmpty()) continue;
+            add("function",name,row.value(1).toString(),false);
+            out.nodes.last().object=name;
+        }
     } else if (parent.kind == "functions" || parent.kind == "procedures") {
         const bool functions = parent.kind == "functions";
         const auto rows = load(functions ? JdbcMetadata::Functions : JdbcMetadata::Procedures);
@@ -451,7 +479,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     return out;
 }
 
-TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cancellation& cancel, bool readPrimaryKeys) {
+TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cancellation& cancel, bool readPrimaryKeys, bool exactScope) {
     TableDefinition out;
     out.node = node;
     out.exists = true;
@@ -464,10 +492,12 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
         throw std::runtime_error("未读取到表字段");
     QHash<QString, int> primary;
     for (const auto& row : keys.result.rows) {
+        if (exactScope && keys.get(row,"TABLE_SCHEM").toString()!=node.schema) continue;
         primary.insert(keys.get(row, "COLUMN_NAME").toString(), keys.get(row, "KEY_SEQ").toInt());
         out.primaryKeyName = keys.get(row, "PK_NAME").toString();
     }
     for (const auto& row : columns.result.rows) {
+        if (exactScope && columns.get(row,"TABLE_SCHEM").toString()!=node.schema) continue;
         TableColumn field;
         field.originalName = field.name = columns.get(row, "COLUMN_NAME").toString();
         field.type = columnType(columns, row);
@@ -480,6 +510,7 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
             field.protectedReason = "已有标识或生成字段请通过 SQL 编辑";
         out.columns << std::move(field);
     }
+    if (out.columns.isEmpty()) throw std::runtime_error("未读取到所选 Schema 的字段");
     out.detailsLoaded = true;
     return out;
 }

@@ -1,5 +1,6 @@
 #include "navidog/catalog.hpp"
 #include "navidog/http_services.hpp"
+#include "navidog/http_documents.hpp"
 #include "navidog/meilisearch.hpp"
 #include "navidog/dynamodb.hpp"
 #include "navidog/remote_sqlite.hpp"
@@ -293,6 +294,97 @@ class HttpServiceDatabase final : public Database {
                 break;
         }
         out.result.truncated |= !next.isEmpty();
+    }
+
+    QueryResult documentOperation(QJsonObject command,QueryLimits limits,const Cancellation& cancel) {
+        const auto issue=[&](const QJsonObject& input) {
+            const auto request=httpDocumentRequest(profile_,input);
+            auto headers=headers_;
+            headers.append(QPair<QByteArray,QByteArray>{"Cache-Control","no-store"});
+            if (!request.body.isEmpty()) headers.append(QPair<QByteArray,QByteArray>{"Content-Type","application/json"});
+            if (info_.kind==K::CosmosDb) {
+                headers.append(QPair<QByteArray,QByteArray>{"x-ms-version","2018-12-31"});
+                headers.append(QPair<QByteArray,QByteArray>{"x-ms-date",QLocale::c().toString(QDateTime::currentDateTimeUtc(),
+                    "ddd, dd MMM yyyy HH:mm:ss 'GMT'").toLatin1()});
+            }
+            headers+=request.headers;
+            const auto response=transport_.request(request.method,request.path,
+                request.body.isEmpty()?QByteArray{}:QJsonDocument(request.body).toJson(QJsonDocument::Compact),
+                headers,cancel,timeout_);
+            if (response.cancelled || cancel->load()) throw Interrupted{};
+            return decodeHttpDocumentResult(info_.kind,input,response.status,response.body,limits);
+        };
+        const auto operation=command.value("operation").toString();
+        if (profile_.readOnly && operation!="readDocument") fail("只读连接不能修改文档。");
+        if ((info_.kind==K::RavenDb || info_.kind==K::Couchbase) &&
+            (operation=="deleteDocument" || operation=="replaceDocument")) {
+            auto lookup=command;
+            lookup["operation"]="readDocument";
+            const auto version=issue(lookup).rows.value(0);
+            if (version.value(2).toString()!=command.value("revision").toString())
+                fail("文档已变化，请重新读取后编辑。");
+            command["original"]=QJsonDocument::fromJson(version.value(1).toString().toUtf8()).object();
+        }
+        return issue(command);
+    }
+
+    void couchDbOperation(const QJsonObject& command,native::Collector& out,const Cancellation& cancel) {
+        const auto operation=command.value("operation").toString();
+        if (operation=="databases") {
+            const auto databases=readJson("/_all_dbs",cancel);
+            if (!databases.isArray()) fail("CouchDB 未返回数据库列表。");
+            out.result.columns=QStringList{"数据库"};
+            for (const auto& entry:databases.array())
+                if (entry.isString() && !out.add({entry.toString()})) break;
+            return;
+        }
+        if (operation!="documents") fail("支持 info、databases 和 documents。");
+        const auto count=qMin(200,out.limits.maxRows);
+        const auto offset=command.value("offset").toInt(-1);
+        if (command.contains("offset") && offset<0) fail("分页偏移量不可为负数。");
+        const auto records=readJson("/"+resourceId(command.value("database").toString())+
+            "/_all_docs?include_docs=true&limit="+QByteArray::number(count+1)+
+            "&skip="+QByteArray::number(qMax(0,offset)),cancel).object().value("rows");
+        if (!records.isArray()) fail("CouchDB 未返回文档列表。");
+        out.result.columns=QStringList{"文档 ID","文档"};
+        for (const auto& entry:records.toArray()) {
+            if (out.result.rows.size()>=count) {out.result.truncated=true;break;}
+            const auto row=entry.toObject();
+            if (!addDocument(out,row.value("id").toString(),row.value("doc").toObject())) break;
+        }
+    }
+
+    void hbaseOperation(const QJsonObject& command,native::Collector& out,const Cancellation& cancel) {
+        const auto operation=command.value("operation").toString();
+        if (operation=="tables") {
+            const auto tables=readJson("/",cancel).object().value("table");
+            if (!tables.isArray() && !tables.isUndefined()) fail("HBase REST 未返回表目录。");
+            out.result.columns=QStringList{"表"};
+            for (const auto& table:tables.toArray())
+                if (!out.add({table.toObject().value("name").toString()})) break;
+            return;
+        }
+        const auto table=resourceId(command.value("table").toString());
+        if (operation=="schema") {
+            const auto schema=readJson("/"+table+"/schema",cancel).object();
+            if (schema.value("name").toString().isEmpty()) fail("HBase REST 未返回表定义。");
+            out.result.columns=QStringList{"表","结构"};
+            addDocument(out,schema.value("name").toString(),schema);
+            return;
+        }
+        if (operation!="rows") fail("支持 info、tables、schema 和 rows。");
+        const auto rows=qMin(100,out.limits.maxRows);
+        auto path="/"+table+"/*?limit="+QByteArray::number(rows);
+        const auto start=command.value("startRow").toString();
+        if (!start.isEmpty()) path+="&startrow="+QUrl::toPercentEncoding(start);
+        const auto result=readJson(path,cancel).object().value("Row");
+        if (!result.isArray() && !result.isUndefined()) fail("HBase REST 返回的行格式无效。");
+        out.result.columns=QStringList{"行键（Base64）","单元格（JSON，值为 Base64）"};
+        for (const auto& row:result.toArray()) {
+            const auto entry=row.toObject();
+            if (!addDocument(out,entry.value("key").toString(),entry)) break;
+        }
+        out.result.truncated|=result.toArray().size()>=rows;
     }
 
     QJsonObject ravenCollections(const Cancellation &cancel) {
@@ -1086,6 +1178,16 @@ public:
         try {
             if (cancel->load()) throw Interrupted{};
             const auto command = QJsonDocument::fromJson(script.toUtf8()).object();
+            const auto operation=command.value("operation").toString();
+            if (isHttpDocumentOperation(operation)) return documentOperation(command,limits,cancel);
+            if (info_.kind==K::CouchDb && operation!="info") {
+                couchDbOperation(command,out,cancel);
+                return std::move(out.result);
+            }
+            if (info_.kind==K::HBase && operation!="info") {
+                hbaseOperation(command,out,cancel);
+                return std::move(out.result);
+            }
             if (isHttpMessageBrowser(info_.kind) && command.value("operation").toString() != "info") {
                 messageOperation(command, out, cancel);
                 return std::move(out.result);
@@ -1190,6 +1292,13 @@ public:
                 node.expandable = true;
                 out.nodes << node;
             }
+            if (info_.kind==K::CouchDb || info_.kind==K::HBase) {
+                node.kind=info_.kind==K::CouchDb?"couchdbDatabases":"hbaseTables";
+                node.name=info_.kind==K::CouchDb?"数据库":"表";
+                node.detail.clear();
+                node.expandable=true;
+                out.nodes<<node;
+            }
             if (info_.kind == K::Couchbase) {
                 node.kind = "couchbaseBuckets";
                 node.name = "Buckets";
@@ -1251,6 +1360,19 @@ public:
                 } else if (parent.kind == "cosmosDatabase") node.kind = "cosmosContainer";
                 node.expandable = node.kind == "cosmosDatabase";
                 out.nodes << std::move(node);
+            }
+        }
+        if (!out.cancelled && (parent.kind=="couchdbDatabases" || parent.kind=="hbaseTables")) {
+            const auto entries=execute(previewSql(profile_,parent),{10000,4*1024*1024,4096},cancel);
+            out.cancelled=entries.cancelled;
+            out.error=entries.error;
+            out.truncated=entries.truncated || entries.cellTruncated;
+            for (const auto& row:entries.rows) {
+                auto node=parent;
+                node.kind=parent.kind=="couchdbDatabases"?"couchdbDatabase":"hbaseTable";
+                node.object=node.name=row.value(0).toString();
+                node.expandable=false;
+                if (!node.name.isEmpty()) out.nodes<<std::move(node);
             }
         }
         if (info_.kind == K::Couchbase && !out.cancelled &&

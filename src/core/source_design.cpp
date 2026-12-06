@@ -469,6 +469,7 @@ QStringList mysqlGrants(Database& db,const ConnectionProfile& p,const CatalogNod
 }
 bool supportsSourceDesign(K kind,const QString& object){
     if(isPackageObject(object))return supportsPackages(kind);
+    if (kind==K::Phoenix && object=="function") return true;
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql && kind!=K::GBase8a) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
@@ -488,6 +489,12 @@ QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
     if(isRoutineObject(n.kind) && hasSpecializedRoutineDesign(original.driver))return routineTemplate(original,n);
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
+    if (p.driver==K::Phoenix && n.kind=="function")
+        return "CREATE FUNCTION "+quoteIdentifier(n.object,p.driver)+"(VARCHAR) RETURNS VARCHAR\n"
+            "AS 'com.example.PhoenixFunction';";
+    if (p.driver==K::Phoenix && n.kind=="view")
+        return "CREATE VIEW "+name+" AS\nSELECT * FROM "+
+            (n.schema.isEmpty()?QString{}:quoteIdentifier(n.schema,p.driver)+".")+quoteIdentifier("BASE_TABLE",p.driver)+";";
     if (p.driver==K::SapHana && n.kind=="view") return "CREATE VIEW "+name+" AS\nSELECT 1 AS value FROM DUMMY;";
     if (p.driver==K::Spanner && n.kind=="view")
         return "CREATE VIEW "+spannerObjectName(p,n)+" SQL SECURITY INVOKER AS\nSELECT 1 AS value;";
@@ -851,6 +858,60 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         if(!parameters.error.isEmpty() || parameters.truncated || parameters.cancelled)fail("未能完整读取例程参数："+parameters.error);
         d.parameters=parameters.nodes;return d;
     }
+    if (p.driver==K::Phoenix && node.kind=="function") {
+        const auto rows=checked(db,definitionSql(p,node),cancel,{512,4*1024*1024,65536});
+        if (rows.truncated || rows.cellTruncated || rows.rows.isEmpty()) fail("未读取到完整的 Phoenix 函数目录。");
+        QString className,jar,resultType;
+        int count=-1;
+        QStringList arguments;
+        const auto type=[](const QString& value) {
+            static const QRegularExpression valid(R"(^[A-Z][A-Z_0-9]*(?: ARRAY)?$)");
+            if (!valid.match(value.toUpper()).hasMatch()) fail("Phoenix 函数字段类型无效。");
+            return value.toUpper();
+        };
+        const auto literal=[](QString value) {return "'"+value.replace("'","''")+"'";};
+        for (const auto& row:rows.rows) {
+            if (row.value(0).isNull()) {
+                if (count!=-1) fail("Phoenix 目录存在多个同名函数。");
+                className=row.value(1).toString();
+                jar=row.value(2).toString();
+                resultType=type(row.value(3).toString());
+                count=row.value(4).toInt();
+                continue;
+            }
+            auto arg=type(row.value(0).toString());
+            if (row.value(5).toBool()) arg+=" ARRAY";
+            if (row.value(6).toBool()) arg+=" CONSTANT";
+            const QStringList labels{" DEFAULTVALUE="," MINVALUE="," MAXVALUE="};
+            for (int i=0;i<labels.size();++i)
+                if (!row.value(i+7).isNull()) arg+=labels[i]+literal(row[i+7].toString());
+            arguments<<arg;
+        }
+        if (className.isEmpty() || count!=arguments.size()) fail("Phoenix 函数定义或参数缺失。");
+        SourceDefinition result;
+        result.node=node;
+        result.exists=true;
+        result.sql="CREATE FUNCTION "+quoteIdentifier(node.object,p.driver)+"("+arguments.join(", ")+") RETURNS "+
+            resultType+" AS "+literal(className)+(jar.isEmpty()?QString{}:" USING JAR "+literal(jar))+";";
+        result.creationContext["readOnlyDefinition"]=true;
+        result.creationContext["readOnlyReason"]="Phoenix 函数由 Java 实现，现有注册请通过原生发布流程替换。";
+        return result;
+    }
+    if (p.driver==K::Phoenix && node.kind=="view") {
+        const auto result=checked(db,definitionSql(p,node),cancel,{2,4*1024*1024,2*1024*1024});
+        if (result.rows.size()!=1 || result.truncated || result.cellTruncated)
+            fail("未读取到唯一的 Phoenix 视图。");
+        SourceDefinition definition;
+        definition.node=node;
+        definition.exists=true;
+        const auto query=result.rows.front().value(0).toString();
+        definition.creationContext["phoenixSequence"]=result.rows.front().value(1).toString();
+        definition.creationContext["readOnlyDefinition"]=true;
+        definition.creationContext["readOnlyReason"]="Phoenix 已有视图需通过原生 ALTER VIEW 增删字段。";
+        definition.sql=query.startsWith("SELECT",Qt::CaseInsensitive) ?
+            "CREATE VIEW "+qualified(p,node)+" AS\n"+query : "-- "+qualified(p,node)+" · Phoenix 视图\n"+query;
+        return definition;
+    }
     if (p.driver==K::Vertica && node.kind=="view") {
         const auto result=checked(db,definitionSql(p,node),cancel,{2,4*1024*1024,2*1024*1024});
         if (result.truncated || result.cellTruncated || result.rows.size()!=1 || result.rows.front().value(0).toString().trimmed().isEmpty())
@@ -1150,6 +1211,10 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 statement = clickHouseMaterializedViewAlterSql(p, node, QString::fromUtf8(definition), before.sql);
             else
                 statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !replaceExternalFunction && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView || ((p.driver==K::Impala || hasOlapWorkbench(p.driver)) && node.kind=="view"));
+        }
+        if (p.driver==K::Phoenix) {
+            if (before.exists && !remove) fail("已有 Phoenix 对象请使用原生变更流程。");
+            connection.advanced.initialSql.clear();
         }
         if (p.driver==K::Impala) {
             if (!node.database.isEmpty()) connection.database=node.database;
