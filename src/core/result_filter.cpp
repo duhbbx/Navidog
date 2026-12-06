@@ -2,6 +2,7 @@
 #include <QJsonObject>
 #include <limits>
 #include "navidog/result_filter.hpp"
+#include "navidog/http_services.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/json_integer.hpp"
 #include "navidog/sql.hpp"
@@ -366,7 +367,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return usesTimeSeriesHttpQuery(driver) || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -382,8 +383,8 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     const bool postgres = usesPostgresResultValues(driver);
     const bool cql = isCqlFamily(driver);
     const bool bigquery=driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner;
-    const bool graph=isGraphDatabase(driver);
-    const bool emptyStringIsNull = !mysql && !sqlServer && !postgres && !cql && !bigquery && !graph && driver!=DatabaseKind::SapHana;
+    const bool foldedNames = isGraphDatabase(driver) || usesTimeSeriesHttpQuery(driver);
+    const bool emptyStringIsNull = !mysql && !sqlServer && !postgres && !cql && !bigquery && !foldedNames && driver!=DatabaseKind::SapHana;
     const auto expression = dataWhereExpression(driver, where);
     const auto dialectType = [](Compiler::Dialect dialect, const char* type) {
         const auto parsed = Compiler::catalogTypeFromText(dialect, type);
@@ -420,8 +421,8 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
         }
         aliases.insert(name);
         const auto folded = name.toUpper();
-        if ((mysql || sqlServer || spark || bigquery || graph) && identifiers.contains(folded)) identifiers[folded].clear();
-        else if (mysql || sqlServer || spark || bigquery || graph || (cql ? name == name.toLower() : name == folded)) identifiers.insert(folded, name);
+        if ((mysql || sqlServer || spark || bigquery || foldedNames) && identifiers.contains(folded)) identifiers[folded].clear();
+        else if (mysql || sqlServer || spark || bigquery || foldedNames || (cql ? name == name.toLower() : name == folded)) identifiers.insert(folded, name);
         types << type;
         const auto valueType = type == CachedType::Number ? Compiler::ValueType::Decimal :
             type == CachedType::Boolean ? Compiler::ValueType::Boolean : Compiler::ValueType::String;

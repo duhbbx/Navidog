@@ -15,6 +15,7 @@
 #include "navidog/remote_sqlite.hpp"
 #include "navidog/search_index.hpp"
 #include "navidog/http_services.hpp"
+#include "../src/drivers/timeseries_http.hpp"
 #include "navidog/meilisearch.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
@@ -907,6 +908,99 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void influxFluxTransportAndCachedWhere() {
+        using namespace navidog::native;
+        const QString script = R"(from(bucket: "sensors") |> range(start: -1h))";
+        const auto request = influxFluxQuery(script, "Lab & North#1");
+        QCOMPARE(request.target, QByteArray("/api/v2/query?org=Lab%20%26%20North%231"));
+        QCOMPARE(request.accept, QByteArray("application/csv"));
+        const auto payload = QJsonDocument::fromJson(request.body).object();
+        QCOMPARE(payload.value("query").toString(), script);
+        QCOMPARE(payload.value("dialect").toObject().value("annotations").toArray().size(), 3);
+        QCOMPARE(payload.value("dialect").toObject().value("dateTimeFormat").toString(), "RFC3339Nano");
+        const auto scoped = influxFluxQuery(R"json({"operation":"query","query":"buckets()","orgID":"123"})json", "Lab");
+        QCOMPARE(scoped.target, QByteArray("/api/v2/query?orgID=123"));
+        QVERIFY_EXCEPTION_THROWN(influxFluxQuery(script, {}), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(influxFluxQuery(
+            R"json({"operation":"query","query":"buckets()","org":"Lab","orgID":"123"})json", {}), std::runtime_error);
+
+        const QByteArray csv =
+            "#datatype,string,long,unsignedLong,dateTime:RFC3339Nano,string,boolean\r\n"
+            "#group,false,false,false,false,true,false\r\n"
+            "#default,series,,,,,\r\n"
+            ",result,table,_value,_time,label,enabled\r\n"
+            ",,0,18446744073709551615,2026-12-06T12:30:40.123456789Z,\"sensor \"\"B\"\"\r\nNorth\",true\r\n"
+            ",,1,18446744073709551614,2026-12-06T12:30:40.123456790Z,\"\",false\r\n"
+            ",,1,0,2026-12-06T12:30:40Z,,false\r\n"
+            "\r\n#datatype,string,long,string\r\n"
+            "#group,false,false,false\r\n"
+            "#default,labels,,\r\n"
+            ",result,table,label\r\n,,0,west";
+        const auto token = cancellation();
+        const auto result = decodeInfluxFlux(csv, {}, token);
+        QCOMPARE(result.columns, (QStringList{"result", "table", "_value", "_time", "label", "enabled"}));
+        QCOMPARE(result.rows.size(), 3);
+        QCOMPARE(result.rows[0][0].toString(), "series");
+        QCOMPARE(result.rows[0][2].toULongLong(), std::numeric_limits<qulonglong>::max());
+        QCOMPARE(result.rows[0][3].toString(), "2026-12-06T12:30:40.123456789Z");
+        QCOMPARE(result.rows[0][4].toString(), "sensor \"B\"\r\nNorth");
+        QVERIFY(result.rows[1][4].isValid() && !result.rows[1][4].isNull());
+        QVERIFY(!result.rows[2][4].isValid());
+        QCOMPARE(result.moreResults.size(), 1);
+        QCOMPARE(result.moreResults.front().rows.front().back().toString(), "west");
+        QCOMPARE(filterCachedResult(result, DatabaseKind::InfluxDb,
+            "WHERE _value > 18446744073709551614 AND enabled", token), QVector<int>{0});
+        QCOMPARE(filterCachedResult(result, DatabaseKind::InfluxDb, "label = ''", token), QVector<int>{1});
+        QCOMPARE(filterCachedResult(result, DatabaseKind::InfluxDb, "label IS NULL", token), QVector<int>{2});
+        QVERIFY_EXCEPTION_THROWN(filterCachedResult(result, DatabaseKind::InfluxDb,
+            "label IN (SELECT 1)", token), std::runtime_error);
+
+        QueryLimits limits;
+        limits.maxRows = 2;
+        const auto capped = decodeInfluxFlux(csv, limits, token);
+        QCOMPARE(capped.rows.size(), 2);
+        QVERIFY(capped.truncated);
+        limits.maxRows = 10;
+        limits.maxCellBytes = 4;
+        QVERIFY(decodeInfluxFlux(csv, limits, token).cellTruncated);
+        QVERIFY_EXCEPTION_THROWN(decodeInfluxFlux(
+            "#datatype,string,long\n,error,reference\n,execution error,0\n", {}, token), std::runtime_error);
+        token->store(true);
+        QVERIFY(decodeInfluxFlux(csv, {}, token).cancelled);
+    }
+
+    void influxQlV1QueryAndSeries() {
+        using namespace navidog::native;
+        const auto read = influxQlV1Query("SELECT * FROM cpu WHERE host = 'a&b'", "west & north");
+        QCOMPARE(read.method, QByteArray("GET"));
+        QVERIFY(read.target.startsWith("/query?q=SELECT%20%2A%20FROM%20cpu"));
+        QVERIFY(read.target.endsWith("&db=west%20%26%20north"));
+        QCOMPARE(influxQlV1Query(R"({"operation":"query","query":"SHOW DATABASES","db":""})", "other").target,
+                 QByteArray("/query?q=SHOW%20DATABASES"));
+        const QByteArray json = R"json({"results":[{"statement_id":0,"series":[
+            {"name":"cpu","tags":{"host":"a"},"columns":["time","value","label","active"],"values":[
+              ["2026-12-06T10:30:40.123456789Z",18446744073709551615,"",true],
+              ["2026-12-06T10:30:41Z",18446744073709551614,"10e5",false],
+              ["2026-12-06T10:30:42Z",-2.3e-4,null,false]]},
+            {"name":"cpu","tags":{"host":"b"},"columns":["time","value"],"values":[["2026-12-06T10:31:42Z",6]]}
+        ]}]})json";
+        const auto cancel = cancellation();
+        const auto result = decodeInfluxQlV1(json, {}, cancel);
+        QCOMPARE(result.rows.size(), 3);
+        QCOMPARE(result.rows[0][1].toString(), "18446744073709551615");
+        QCOMPARE(result.rows[2][1].toString(), "-2.3e-4");
+        QCOMPARE(result.rows[0][4].toString(), "cpu");
+        QCOMPARE(result.rows[0][5].toString(), R"({"host":"a"})");
+        QCOMPARE(result.moreResults.size(), 1);
+        QCOMPARE(result.moreResults.front().rows.front().back().toString(), R"({"host":"b"})");
+        QCOMPARE(filterCachedResult(result, DatabaseKind::InfluxDb,
+            "value > 18446744073709551614 AND active AND label = ''", cancel), QVector<int>{0});
+        QCOMPARE(filterCachedResult(result, DatabaseKind::InfluxDb,
+            "value < 0 AND label IS NULL", cancel), QVector<int>{2});
+        QVERIFY_EXCEPTION_THROWN(decodeInfluxQlV1(R"({"results":[{"error":"malformed query"}]})", {}, cancel),
+                                 std::runtime_error);
+    }
+
     void httpDocumentsUseNativeConditionalWrites() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::CosmosDb;

@@ -695,7 +695,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::PolarDbMySql, "PolarDB MySQL", "Oracle MySQL 官方 libmysqlclient", {}, false, 3306},
         {DatabaseKind::PolarDbPostgres, "PolarDB PostgreSQL", "PostgreSQL 官方 libpq", {}, false, 5432}};
     for (const auto &service : httpServiceInfos())
-        drivers << DriverInfo{service.kind,QString::fromLatin1(service.name),"原生 HTTP(S) · 服务信息",{},false,service.port};
+        drivers << DriverInfo{service.kind,QString::fromLatin1(service.name),usesTimeSeriesHttpQuery(service.kind) ? "原生 HTTP(S) · 时序查询" : "原生 HTTP(S) · 服务信息",{},false,service.port};
     for (const auto &preset:nativeWireProfiles()) {
         const auto provider = preset.protocol == DatabaseKind::MySQL ? "libmysqlclient · MySQL 协议" : "libpq · PostgreSQL 协议";
         drivers << DriverInfo{preset.kind,QString::fromUtf8(preset.name),provider,{},false,preset.port};

@@ -9,6 +9,7 @@
 #include "collector.hpp"
 #include "http_json.hpp"
 #include "http_service_probes.hpp"
+#include "timeseries_http.hpp"
 #include "dynamo_sigv4.hpp"
 
 #include <QHostAddress>
@@ -60,7 +61,7 @@ const QVector<HttpServiceInfo> services{
     {K::Consul,"consul","Consul",8500,Auth::ConsulToken,"https://developer.hashicorp.com/consul/api-docs/agent"},
     {K::VictoriaMetrics,"victoriametrics","VictoriaMetrics",8428,Auth::Basic,"https://docs.victoriametrics.com/victoriametrics/"},
     {K::Nacos,"nacos","Nacos",8848,Auth::Nacos,"https://nacos.io/en/docs/latest/manual/admin/admin-api/"},
-    {K::InfluxDb,"influxdb","InfluxDB",8086,Auth::Influx,"https://docs.influxdata.com/influxdb/v2/api/"},
+    {K::InfluxDb,"influxdb","InfluxDB",8086,Auth::Influx,"https://docs.influxdata.com/influxdb/v2/api/query/","组织 / 数据库："},
     {K::InfluxDb3,"influxdb3","InfluxDB 3.x",8181,Auth::Bearer,"https://docs.influxdata.com/influxdb3/core/api/server-information/"},
     {K::Turso,"turso","Turso",443,Auth::Bearer,"https://docs.turso.tech/sdk/http/reference"},
     {K::CloudflareD1,"cloudflare-d1","Cloudflare D1",443,Auth::Bearer,
@@ -115,6 +116,32 @@ class HttpServiceDatabase final : public Database {
         const auto doc = QJsonDocument::fromJson(bytes);
         if (doc.isNull()) fail("服务返回了无效的 JSON");
         return doc;
+    }
+
+    QueryResult timeSeriesQuery(const native::TimeSeriesHttpQuery& query, QueryLimits limits,
+                                const Cancellation& cancel,
+                                QueryResult (*decode)(const QByteArray&, QueryLimits, const Cancellation&)) {
+        auto headers = headers_;
+        if (!query.contentType.isEmpty()) headers << qMakePair(QByteArray("Content-Type"), query.contentType);
+        headers << qMakePair(QByteArray("Accept"), query.accept);
+        if (query.method == "GET" && info_.kind == K::InfluxDb && !user_.isEmpty()) {
+            headers.erase(std::remove_if(headers.begin(), headers.end(),
+                [](const auto& header) { return header.first == "Authorization"; }), headers.end());
+            headers << qMakePair(QByteArray("Authorization"), native::HttpJsonTransport::basicAuth(user_,profile_.password));
+        }
+        const auto seconds = qBound(1, profile_.advanced.readTimeout > 0 ?
+            profile_.advanced.readTimeout : profile_.advanced.connectTimeout, 300);
+        const auto response = transport_.request(query.method, query.target, query.body, headers, cancel, seconds * 1000);
+        if (response.cancelled) throw Interrupted{};
+        if (response.status < 200 || response.status >= 300) {
+            const auto error = QJsonDocument::fromJson(response.body).object();
+            auto message = error.value("message").toString();
+            if (message.isEmpty()) message = error.value("error").toString();
+            if (message.isEmpty()) message = QString::fromUtf8(response.body.left(1024)).simplified();
+            const auto status = QString("%1 查询返回 HTTP %2").arg(info_.name).arg(response.status);
+            fail(message.isEmpty() ? status : status + " · " + message.left(2048));
+        }
+        return decode(response.body, limits, cancel);
     }
 
     QJsonObject searchApiObject(const QByteArray& method, const QByteArray& path, const Cancellation& cancel,
@@ -1179,6 +1206,14 @@ public:
             if (cancel->load()) throw Interrupted{};
             const auto command = QJsonDocument::fromJson(script.toUtf8()).object();
             const auto operation=command.value("operation").toString();
+            if (info_.kind == K::InfluxDb && operation != "info") {
+                if (version_.startsWith("1.") || version_.startsWith("v1."))
+                    return timeSeriesQuery(native::influxQlV1Query(script, profile_.database), limits, cancel,
+                                           native::decodeInfluxQlV1);
+                if (profile_.readOnly) fail("应用只读连接无法执行任意 Flux。请使用仅授予读取权限的 InfluxDB API 令牌配置连接。");
+                return timeSeriesQuery(native::influxFluxQuery(script, profile_.database), limits, cancel,
+                                       native::decodeInfluxFlux);
+            }
             if (isHttpDocumentOperation(operation)) return documentOperation(command,limits,cancel);
             if (info_.kind==K::CouchDb && operation!="info") {
                 couchDbOperation(command,out,cancel);
@@ -1451,6 +1486,10 @@ const HttpServiceInfo *httpServiceInfo(DatabaseKind kind) {
 
 const QVector<HttpServiceInfo> &httpServiceInfos() { return services; }
 
+bool usesTimeSeriesHttpQuery(DatabaseKind kind) {
+    return kind == K::InfluxDb;
+}
+
 void validateHttpService(const ConnectionProfile &profile) {
     const auto info = httpServiceInfo(profile.driver);
     if (!info) return;
@@ -1461,6 +1500,7 @@ void validateHttpService(const ConnectionProfile &profile) {
     if ((info->auth == Auth::Basic && ((!profile.password.isEmpty() && profile.user.isEmpty()) || profile.user.contains(':'))) ||
         (info->auth == Auth::BasicOrApiKey && profile.user.contains(':')))
         fail("请填写有效的服务账号");
+    if (info->auth == Auth::Influx && profile.user.contains(':')) fail("InfluxDB 账号不能包含冒号");
     if (info->auth == Auth::Nacos && !profile.password.isEmpty() && profile.user.isEmpty())
         fail("请填写 Nacos 账号");
     if (profile.driver == K::CloudflareD1) cloudflareD1DatabasePath(profile.database);

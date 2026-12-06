@@ -14,6 +14,7 @@ struct HttpServiceInfo {
 };
 const HttpServiceInfo *httpServiceInfo(DatabaseKind kind);
 const QVector<HttpServiceInfo> &httpServiceInfos();
+bool usesTimeSeriesHttpQuery(DatabaseKind kind);
 void validateHttpService(const ConnectionProfile &profile);
 std::unique_ptr<Database> connectHttpService(const ConnectionProfile &profile);
 std::unique_ptr<Database> connectMqtt(const ConnectionProfile &profile);
