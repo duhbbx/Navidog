@@ -61,7 +61,7 @@ constexpr bool isCqlFamily(DatabaseKind kind) {
     return kind == DatabaseKind::Cassandra || kind == DatabaseKind::ScyllaDb;
 }
 constexpr bool usesRemoteSqliteDialect(DatabaseKind kind) {
-    return kind == DatabaseKind::Rqlite;
+    return kind == DatabaseKind::Rqlite || kind == DatabaseKind::Turso;
 }
 constexpr bool isCommandDatabase(DatabaseKind kind) {
     return isRedisFamily(kind) || isMongoFamily(kind) || kind == DatabaseKind::RabbitMq || kind == DatabaseKind::Kafka || kind == DatabaseKind::Nats ||

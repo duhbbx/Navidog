@@ -7,7 +7,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/operation_timing.hpp"
 #include "navidog/query_service.hpp"
-#include "navidog/rqlite.hpp"
+#include "navidog/remote_sqlite.hpp"
 #include "navidog/db2_materialized_query.hpp"
 #include "navidog/database.hpp"
 #include "navidog/ssh_session.hpp"
@@ -107,7 +107,7 @@ public:
         QElapsedTimer timer;timer.start();QueryOutcome outcome;outcome.profileId=profile.id;outcome.database=profile.database;outcome.sessionId=options.sessionId;outcome.transactionAction=options.transaction;const auto key=profile.id+QChar(0x1f)+profile.database+(options.sessionId.isEmpty()?QString{}:QChar(0x1f)+options.sessionId);
         auto cancelledBeforeExecution=[&]{outcome.result.cancelled=true;outcome.result.elapsedMs=timer.elapsed();auto existing=sessions.find(key);if(existing!=sessions.end() && existing->second.db)outcome.transactionState=existing->second.db->transactionState();return outcome;};
         if ((isCommandDatabase(profile.driver) && !isRedisFamily(profile.driver)) ||
-            (profile.driver == DatabaseKind::Rqlite && isRqliteInfoCommand(script))) {
+            (usesRemoteSqliteDialect(profile.driver) && isSqliteHttpInfoCommand(script))) {
             const bool mongo = isMongoFamily(profile.driver);
             outcome.transactionState=TransactionState::Unavailable;
             try {

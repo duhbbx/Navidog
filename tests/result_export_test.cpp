@@ -4,7 +4,7 @@
 #include "navidog/cql_values.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/sqlite_view_rename.hpp"
-#include "navidog/rqlite.hpp"
+#include "navidog/remote_sqlite.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "../src/core/jdbc_catalog.hpp"
@@ -60,6 +60,7 @@
 #include <QBuffer>
 #include <QJsonArray>
 #include <QTest>
+#include <limits>
 
 using namespace navidog;
 
@@ -706,10 +707,47 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void tursoPipelineKeepsProtocolTypes() {
+        const auto request = tursoSqlRequest("SELECT ?, ?, ?, ?", {QVariant::fromValue<qint64>(9007199254740993LL),
+            QByteArray::fromHex("00ff"), QVariant{}, 3.25}, true);
+        QCOMPARE(request.path, QByteArray("/v2/pipeline"));
+        const auto operations = QJsonDocument::fromJson(request.body).object().value("requests").toArray();
+        QCOMPARE(operations.size(), 2);
+        QCOMPARE(operations.last().toObject().value("type").toString(), QString("close"));
+        const auto args = operations.first().toObject().value("stmt").toObject().value("args").toArray();
+        QCOMPARE(args[0].toObject().value("type").toString(), QString("integer"));
+        QCOMPARE(args[0].toObject().value("value").toString(), QString("9007199254740993"));
+        QCOMPARE(args[1].toObject().value("base64").toString(), QString("AP8="));
+        QCOMPARE(args[2].toObject().value("type").toString(), QString("null"));
+        QCOMPARE(args[3].toObject().value("value").toDouble(), 3.25);
+        QVERIFY_EXCEPTION_THROWN(tursoSqlRequest("WITH a AS (SELECT 1) DELETE FROM t", {}, true), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(tursoSqlRequest("BEGIN", {}, false), std::runtime_error);
+        QVERIFY(supportsCachedSqlWhere(DatabaseKind::Turso));
+    }
+
+    void tursoPipelineDecodesRowsAndReportsErrors() {
+        const auto payload = R"({"baton":null,"results":[{"type":"ok","response":{"type":"execute","result":{"cols":[{"name":"id","decltype":"INTEGER"},{"name":"payload","decltype":"BLOB"}],"rows":[[{"type":"integer","value":"9223372036854775807"},{"type":"blob","base64":"AP8"}],[{"type":"null"},{"type":"blob","base64":""}]],"affected_row_count":0}}},{"type":"ok","response":{"type":"close"}}]})";
+        const auto rows = decodeTursoResult(payload, {}, cancellation());
+        QCOMPARE(rows.columns, QStringList({"id","payload"}));
+        QCOMPARE(rows.rows.front().front().toLongLong(), std::numeric_limits<qint64>::max());
+        QCOMPARE(rows.rows.front().at(1).toByteArray(), QByteArray::fromHex("00ff"));
+        QVERIFY(!rows.rows.last().front().isValid());
+        QVERIFY(rows.rows.last().at(1).isValid());
+        QVERIFY(rows.rows.last().at(1).toByteArray().isEmpty());
+        const auto limited = decodeTursoResult(payload, {1,65536,256}, cancellation());
+        QVERIFY(limited.truncated);
+        const auto failure = decodeTursoResult(R"({"results":[{"type":"error","error":{"message":"SQL error"}},{"type":"ok","response":{"type":"close"}}]})",
+                                               {}, cancellation());
+        QCOMPARE(failure.error, QString("SQL error"));
+        auto request = exportInsertRows(rows, DatabaseKind::Turso, "main", "items", cancellation());
+        QVERIFY(request.contains("9223372036854775807"));
+        QVERIFY(request.contains("X'00ff'"));
+    }
+
     void rqliteSqlEncodesBinaryAndInt64() {
         constexpr auto driver = DatabaseKind::Rqlite;
         QVERIFY(!isCommandDatabase(driver));
-        QVERIFY(isRqliteInfoCommand(R"({"operation":"info"})"));
+        QVERIFY(isSqliteHttpInfoCommand(R"({"operation":"info"})"));
         QVERIFY(supportsCachedSqlWhere(driver));
         const auto read = rqliteSqlRequest("WITH sample(x) AS (SELECT ?) SELECT x FROM sample",
             {QVariant::fromValue<qint64>(9007199254740993LL)}, true, 15);

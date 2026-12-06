@@ -1,6 +1,6 @@
 #include "navidog/catalog.hpp"
 #include "navidog/http_services.hpp"
-#include "navidog/rqlite.hpp"
+#include "navidog/remote_sqlite.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include "http_service_probes.hpp"
@@ -619,20 +619,23 @@ public:
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
     QueryResult executeBound(const QString& sql, const QVector<QVariant>& parameters, QueryLimits limits,
                              const Cancellation& cancel) override {
-        if (info_.kind != K::Rqlite) return Database::executeBound(sql, parameters, limits, cancel);
+        if (!usesRemoteSqliteDialect(info_.kind)) return Database::executeBound(sql, parameters, limits, cancel);
         QueryResult result;
         try {
             if (cancel->load()) throw Interrupted{};
             const auto seconds = qBound(1, profile_.advanced.readTimeout > 0 ?
                 profile_.advanced.readTimeout : profile_.advanced.writeTimeout, 300);
-            const auto request = rqliteSqlRequest(sql, parameters, profile_.readOnly, seconds, definitionMode_);
+            const bool turso = info_.kind == K::Turso;
+            const auto request = turso ? tursoSqlRequest(sql, parameters, profile_.readOnly, definitionMode_) :
+                rqliteSqlRequest(sql, parameters, profile_.readOnly, seconds, definitionMode_);
             auto headers = headers_;
             headers << qMakePair(QByteArray("Content-Type"), QByteArray("application/json"));
             const auto response = transport_.request("POST", request.path, request.body, headers, cancel, 1000*seconds+2000);
             if (response.cancelled || cancel->load()) throw Interrupted{};
             if (response.status != 200)
-                fail(QString("rqlite SQL 请求返回 HTTP %1").arg(response.status));
-            result = decodeRqliteResult(response.body, limits, cancel);
+                fail(QString("%1 SQL 请求返回 HTTP %2").arg(info_.name).arg(response.status));
+            result = turso ? decodeTursoResult(response.body, limits, cancel) :
+                decodeRqliteResult(response.body, limits, cancel);
         } catch (const Interrupted&) {
             result.cancelled = true;
         } catch (const std::exception& e) {
@@ -642,7 +645,7 @@ public:
     }
 
     QueryResult execute(const QString &script,QueryLimits limits,const Cancellation &cancel) override {
-        if (info_.kind == K::Rqlite && !isRqliteInfoCommand(script))
+        if (usesRemoteSqliteDialect(info_.kind) && !isSqliteHttpInfoCommand(script))
             return executeBound(script, {}, limits, cancel);
         native::Collector out(limits);
         try {
