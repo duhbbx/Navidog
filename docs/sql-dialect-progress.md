@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.78 新增 99 条用例，覆盖 Vertica 投影定义、脚本目录及 Teradata 结果抽样与分层谓词。当前累计 13,657 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.79 新增 103 条用例，覆盖 HyperSQL 期间谓词与 Trino、PrestoSQL 的 ROW 投影展开。当前累计 13,760 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -25,7 +25,7 @@
 | 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
 | 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；Ignite 3 分布区支持创建、修改、重命名、设默认与删除。两代的二级索引均已对照 2.17.0 和 3.1.0。 | 补复杂写入语句、Ignite 3 后续版本的 TREE 索引，以及分布区目录依赖和默认状态。 |
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
-| 16 | HSQLDB、Apache Derby | 两个独立前端已对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。Derby 支持会话临时表、同名永久表遮蔽、生成列写入检查、SET SCHEMA、锁定读、定位更新、触发器行和表作用域及 SESSION 引用限制。 | HSQLDB 支持系统版本表和历史查询，原生 2.7.4 已对照。待补 HSQLDB 时态目录同步、期间谓词、文件源操作与 SQL/PSM，以及 Derby 触发器目录依赖与 JDBC 游标运行时状态。 |
+| 16 | HSQLDB、Apache Derby | 两个独立前端已对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。Derby 支持会话临时表、同名永久表遮蔽、生成列写入检查、SET SCHEMA、锁定读、定位更新、触发器行和表作用域及 SESSION 引用限制。 | HSQLDB 支持系统版本表和历史查询，原生 2.7.4 已对照。待补 HSQLDB 文件源操作与 SQL/PSM，以及 Derby 触发器目录依赖与 JDBC 游标运行时状态。 |
 | 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
 | 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X AUTO 与 DRDS 两类分布语法、库模式和全局索引。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X 新版分区算法与实际库模式识别。三者服务端验收待做。 |
 | 19 | GBase 8a、GBase 8s | 独立前端保留 8a 分布键与复制表，以及 8s 日志、表类型、锁和分片谓词。8s 已对照 8.8 实库。 | 对照 8a 实库，补 8s ALTER FRAGMENT、区间分片和 SPL 过程。 |
@@ -170,7 +170,7 @@
 | OceanBase Oracle | 59 | `EXPLAIN`、表组成员、多列 DDL、序列排序与重启、参数及局部变量、游标与动态 SQL |
 | Firebird | 269 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型、跨版本时间字面量、二进制和分段字符串、字符集引导符、`AT`、`EXTRACT`、时区与 `DECFLOAT` 会话上下文 |
 | 达梦 DM8 | 116 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器 |
-| Trino | 183 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句、ROW 命名成员和位置下标；ROW.* 待接入 |
+| Trino | 226 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句、ROW 命名成员、位置下标、星号展开与输出列别名 |
 | Amazon Athena | 179 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查、脚本目录、`UNLOAD`、预处理参数、外部表和 Iceberg 的 Hive 建表语法、分区维护与目录绑定 |
 | SAP ASE | 92 | T-SQL 基线、默认双引号、GO、TOP、ROWS LIMIT/OFFSET、AT ISOLATION、表锁、SELECT INTO、集合查询输出、原生类型和脚本目录诊断 |
 | Yellowbrick | 125 | 标识符、查询绑定、字节长度和 DECIMAL、分布、排序、聚簇、临时表选项、CTAS 列清单、咨询性键约束及 RANGE/HASH 分区 |
@@ -230,7 +230,7 @@
 | Microsoft Access | 21 | 方括号名称、日期与时间字面量、货币精度、TOP PERCENT、DISTINCTROW 和 DELETE * |
 | InterSystems IRIS | 22 | DISTINCT BY 输入列绑定、TOP、LIMIT/FETCH、%NOLOCK、%STARTSWITH 和包含谓词 |
 | InterSystems Caché | 7 | DISTINCT BY、TOP、%NOLOCK、前缀和包含谓词，保留独立连接与编译身份 |
-| HSQLDB | 88 | MEMORY/CACHED/TEXT、IDENTITY、SELECT LIMIT/TOP、ANSI 分页、EXPLAIN、CTAS、系统时间周期、版本控制、历史查询、周期列作用域与写入检查 |
+| HSQLDB | 138 | MEMORY/CACHED/TEXT、IDENTITY、SELECT LIMIT/TOP、ANSI 分页、EXPLAIN、CTAS、系统时间周期、版本控制、历史查询、周期列作用域与写入检查、期间谓词及服务器时态元数据 |
 | Apache Derby | 134 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列、FOR BIT DATA、会话临时表、schema 切换、可更新游标、查询隔离、触发器及其过渡行和表 |
 | 崖山 YashanDB | 17 | Oracle 兼容查询、HEAP/TAC/LSC、LSC 排序、MCOL 和维护操作 |
 | KWDB | 24 | 时序库、分区间隔、标签、主标签、表保留期、哈希设置及跨语句字段绑定 |
@@ -255,7 +255,7 @@
 | Vastbase G100 | 26 | 行／列存储、列压缩、局部聚簇键、存储参数和兼容类型 |
 | HighGo PG | 6 | PostgreSQL 查询、RETURNING、冲突更新、会话设置和方言边界 |
 | HighGo MySQL | 18 | USE schema、标识符、建表与索引版本、写入及目录绑定 |
-| PrestoSQL | 47 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异、ROW 命名成员和位置下标 |
+| PrestoSQL | 57 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异、ROW 命名成员、位置下标和星号展开 |
 | H2 Regular | 130 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
 | H2 Oracle 模式 | 138 | 字面量、兼容类型、时间函数、序列、schema 与事务上下文、MERGE 的更新／删除条件、列变更及类型化行函数 |
 | H2 STRICT 模式 | 29 | 禁用兼容式分页、MINUS、空 IN 和旧自增语法，保留 FETCH、标准序列、事务上下文和列类型变更 |
@@ -728,3 +728,6 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-06 · Derby 新增 37 条触发器用例。支持事件与受影响列、行级 OLD／NEW、语句级 OLD_TABLE／NEW_TABLE 和 WHEN。AST 和 IR 保留原始位置与行版本，编辑器补全相关字段。SESSION 关系限制、BEFORE 触发器、别名优先级等行为对照 Derby 10.17.1.0。 [Derby CREATE TRIGGER](https://db.apache.org/derby/docs/10.17/ref/rrefsqlj43125.html)
 - 2026-12-06 · Exasol 新增 38 条 Skyline 用例。SELECT、UPDATE 和 DELETE 保留 PREFERRING 的优先级、括号和分区表达式，校验列解析和已知类型。编辑器提供关键字和列提示，原方言输出保留筛选语义。根据 Exasol 官方语法及发布说明实现，服务端执行待对照。 [Skyline](https://docs.exasol.com/db/latest/advanced_analytics/skyline.htm) · [无 FROM 查询版本](https://docs.exasol.com/db/latest/changelogs/16196.htm)
+
+- 2026-12-06 · Trino 与 PrestoSQL 新增 53 条 ROW 展开用例。保存输出别名、列序及类型，校验参数宽度、重名引用和排序位置。Trino 484 与 PrestoSQL 350 对照验证了带限定名的 ROW 字段、表达式和表别名展开。 [Trino SELECT](https://trino.io/docs/current/sql/select.html#select-expressions) · [PrestoSQL SELECT](https://trinodb.github.io/docs.trino.io/350/sql/select.html)
+- 2026-12-06 · HyperSQL 新增 50 条期间谓词用例，覆盖期间和单时间点谓词、普通 OVERLAPS、空值语义、列绑定与补全。以 HyperSQL 2.7.4 对照执行。JDBC 读取系统版本标记与边界列，并纳入本地 SQLite 元数据缓存。 [HyperSQL 数据访问](https://hsqldb.org/doc/guide/dataaccess-chapt.html)
