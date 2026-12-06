@@ -507,6 +507,8 @@ enum class ExprKind {
   TrinoRowField, TrinoRowWildcard, TrinoRelationOrRowWildcard,
   HsqlDbPeriodPredicate, // Four bounds, or two bounds and a point for CONTAINS.
   HsqlDbRowOverlaps, // SQL row form also permits an interval as the second value.
+  CubridCollection, // Kind in value, plus scalar elements or a query whose cells become elements.
+  CubridCollectionPredicate, // Native membership and set comparisons, with two operands.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.

@@ -12034,6 +12034,7 @@ private:
         else if ((e.kind==ExprKind::In || e.kind==ExprKind::Quantified) && !e.operands.empty() &&
                  m.expressions[e.operands.front()].kind==ExprKind::Row)
           arity=m.expressions[e.operands.front()].operands.size();
+        if (e.kind == ExprKind::CubridCollection) continue;
         const bool valueTable = c.model.queries.at(e.query - 1).googleSqlValueTable != nullptr;
         if (c.dialect != Dialect::CouchbaseSql && e.kind != ExprKind::Exists &&
             (valueTable ? arity != 1 : result.arityKnown && result.columns.size() != arity))

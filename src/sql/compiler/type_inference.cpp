@@ -152,6 +152,41 @@ SqlType common(const std::vector<SqlType> &types) {
   if(!initialized)result.family=types.empty()?TypeFamily::Unknown:TypeFamily::Null;
   result.nullability=types.empty()?Nullability::Unknown:combined(types);return result;
 }
+bool cubridCollectionType(const SqlType &type) {
+  return type.structured && isCubridCollection(type.structured->kind) && !type.arrayDimensions;
+}
+
+bool cubridKnownScalar(const SqlType &type) {
+  return !type.structured && !type.arrayDimensions &&
+      type.family != TypeFamily::Unknown && type.family != TypeFamily::Null;
+}
+
+SqlType cubridCollectionResult(StructuredTypeKind kind, const std::vector<SqlType> &elements,
+                               Nullability nullability, std::size_t maxDomains) {
+  auto domains = std::make_shared<StructuredSqlType>();
+  domains->kind = kind;
+  std::set<SqlType> seen;
+  for (auto element : elements) {
+    if (element.family == TypeFamily::Null) continue;
+    if (element.family == TypeFamily::Unknown && !element.structured && element.opaqueName.empty()) {
+      domains->fields.clear();
+      break;
+    }
+    element.nullability = Nullability::Unknown;
+    if (seen.insert(element).second) {
+      if (domains->fields.size() >= maxDomains) {
+        domains->fields.clear();
+        break;
+      }
+      domains->fields.push_back(std::move(element));
+    }
+  }
+  SqlType type;
+  type.structured = std::move(domains);
+  type.nullability = nullability;
+  return type;
+}
+
 SqlType pgNumericLiteral(std::string_view spelling, bool negative = false) {
   SqlType type;
   type.nullability = Nullability::NotNull;
@@ -2813,6 +2848,14 @@ class Inference {
         if (ivory && !ivory->error.empty() && e.castType->name.size() == 1)
           c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, ivory->error);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        if (c.dialect == Dialect::Cubrid && !operands.empty()) {
+          const auto input = child(0);
+          if ((cubridCollectionType(type) && cubridKnownScalar(input)) ||
+              (cubridCollectionType(input) && (valueCategory(type) == ValueType::Integer ||
+                                                valueCategory(type) == ValueType::Decimal)))
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                     "CUBRID cannot cast between a collection and this scalar type");
+        }
         if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVector(type) && !e.operands.empty()) {
           const auto &input = q.expressions.at(e.operands.front());
           if (input.kind == ExprKind::String) checkAlloyDbVectorLiteral(type, input.value, input.origin);
@@ -3029,6 +3072,32 @@ class Inference {
     }
     case ExprKind::Binary: {
       const auto a=child(0),b=child(1);
+      if (c.dialect == Dialect::Cubrid && (cubridCollectionType(a) || cubridCollectionType(b)) &&
+          (e.value == "+" || e.value == "-" || e.value == "*" || e.value == "/")) {
+        if (e.value == "/" || cubridKnownScalar(a) || cubridKnownScalar(b)) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "CUBRID collection arithmetic requires two collections and an operator of +, - or *");
+        } else if (cubridCollectionType(a) && cubridCollectionType(b)) {
+          const auto &left = *a.structured, &right = *b.structured;
+          auto kind = StructuredTypeKind::CubridMultiset;
+          if (left.kind == StructuredTypeKind::CubridSet && right.kind == StructuredTypeKind::CubridSet)
+            kind = StructuredTypeKind::CubridSet;
+          else if (left.kind == StructuredTypeKind::CubridSequence && right.kind == StructuredTypeKind::CubridSequence &&
+                   e.value == "+")
+            kind = StructuredTypeKind::CubridSequence;
+          std::vector<SqlType> domains;
+          if (!left.fields.empty() && !right.fields.empty()) {
+            domains = left.fields;
+            if (e.value == "+") domains.insert(domains.end(), right.fields.begin(), right.fields.end());
+          }
+          type = cubridCollectionResult(kind, domains, combined(operands), c.options.limits.columnsPerQuery);
+        } else if (a.family == TypeFamily::Null || b.family == TypeFamily::Null) {
+          type = cubridCollectionType(a) ? a : b;
+          type.nullability = Nullability::Nullable;
+        }
+        e.type = valueCategory(type);
+        break;
+      }
       if (q.context.edbCompatibility && (e.value == "**" || e.value == "^")) {
         const auto numericRank = std::max(pgNumericRank(a), pgNumericRank(b));
         for (std::size_t index = 0; index < operands.size(); ++index) {
@@ -3394,6 +3463,27 @@ class Inference {
         type.structured = std::move(row);
         type.nullability = Nullability::NotNull;
       }
+      break;
+    case ExprKind::CubridCollection: {
+      auto kind = StructuredTypeKind::CubridSequence;
+      if (e.value == "SET") kind = StructuredTypeKind::CubridSet;
+      if (e.value == "MULTISET") kind = StructuredTypeKind::CubridMultiset;
+      if (e.query) {
+        const auto &input = c.model.queries.at(e.query - 1);
+        for (std::size_t index = 0; index < input.projections.size(); ++index) {
+          tick(depth);
+          operands.push_back(projected(e.query, index, depth + 1));
+        }
+      }
+      type = cubridCollectionResult(kind, operands, Nullability::NotNull, c.options.limits.columnsPerQuery);
+      break;
+    }
+    case ExprKind::CubridCollectionPredicate:
+      if ((e.value == "IN" || e.value == "NOT IN") && cubridKnownScalar(child(1)))
+        c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[1]).origin,
+                 "CUBRID IN without parentheses requires a collection");
+      type = categoryType(ValueType::Boolean, combined(operands));
+      e.type = ValueType::Boolean;
       break;
     case ExprKind::ArrayConstructor:
       if (c.dialect == Dialect::Snowflake) {
@@ -4904,6 +4994,53 @@ class Inference {
   }
 public:
   explicit Inference(Compilation &context):c(context),states(c.model.queries.size()),nullableTables(c.model.queries.size()){}
+  void validateCubridCollectionWrites(const ModelStatement &q) {
+    if (q.kind != StatementKind::Insert && q.kind != StatementKind::Update && q.kind != StatementKind::Merge) return;
+    const auto check = [&](const SqlType &target, ExprId value) {
+      if (!value) return;
+      const auto &source = q.expressions.at(value);
+      if (cubridCollectionType(target) && cubridKnownScalar(c.model.types.get(source.sqlType)))
+        c.report(DiagnosticCode::InvalidQueryShape, source.origin,
+                 "CUBRID cannot assign this scalar value to a collection column");
+    };
+    const auto assigned = [&](const std::vector<Assignment> &assignments) {
+      for (const auto &assignment : assignments) {
+        tick(0);
+        if (assignment.targets.size() == 1) {
+          const auto &target = q.expressions.at(assignment.targets.front());
+          check(c.model.types.get(target.sqlType), assignment.value);
+        }
+      }
+    };
+    assigned(q.assignments);
+    for (const auto &conflict : q.conflicts) assigned(conflict.assignments);
+    for (const auto &clause : q.mergeClauses) assigned(clause.assignments);
+    if (!q.target || !q.target->definition || !q.target->definition->complete) return;
+
+    const auto &fields = q.target->definition->columns;
+    std::map<std::string_view, const SqlType *> columns;
+    std::vector<const SqlType *> positional;
+    for (const auto &field : fields) {
+      tick(0);
+      columns.emplace(field.name, field.sqlType.get());
+      if (!field.hidden) positional.push_back(field.sqlType.get());
+    }
+    const auto inserted = [&](const std::vector<std::string> &names, const std::vector<ExprId> &values) {
+      for (std::size_t index = 0; index < values.size(); ++index) {
+        tick(0);
+        const SqlType *target = nullptr;
+        if (names.empty() && index < positional.size()) target = positional[index];
+        if (index < names.size()) {
+          const auto found = columns.find(names[index]);
+          if (found != columns.end()) target = found->second;
+        }
+        if (target) check(*target, values[index]);
+      }
+    };
+    for (const auto &row : q.rows) inserted(q.columns, row);
+    for (const auto &clause : q.mergeClauses) inserted(clause.columns, clause.values);
+  }
+
   void run(const std::vector<QueryId> &bindingOrder) {
     if(c.names.localSymbols().size()>8192)limit("SQL local type context symbol limit exceeded");
     if (!c.names.localScope) for(const auto &symbol:c.names.locals) {
@@ -5089,6 +5226,8 @@ public:
       for (auto &queryStates : states) std::fill(queryStates.begin(), queryStates.end(), 0);
       inferExpressions();
     }
+    if (c.dialect == Dialect::Cubrid)
+      for (const auto &query : c.model.queries) validateCubridCollectionWrites(query);
     if (c.dialect == Dialect::Snowflake)
       for (const auto &query : c.model.queries) validateSnowflakeFlatten(query);
     std::size_t lateTrinoFields = 0;

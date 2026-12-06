@@ -174,7 +174,8 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       if (type.name.size()>=4) fail("at most four type name components are supported",DiagnosticCode::UnsupportedSyntax);
       type.name.push_back(namePart(true));
     }
-  } else if (at("TIME") || (ddlGrammar().h2 && at("IDENTITY")) || (ddlGrammar().mysql && at("SET")) || (ddlGrammar().sqlserver && at("DOUBLE")) ||
+  } else if (at("TIME") || (ddlGrammar().h2 && at("IDENTITY")) || (ddlGrammar().mysql && at("SET")) ||
+             (context_.dialect == Dialect::Cubrid && (at("SET") || at("SEQUENCE"))) || (ddlGrammar().sqlserver && at("DOUBLE")) ||
              (context_.dialect == Dialect::Trino && at("ROW") && at("(", 1)) ||
              (context_.dialect == Dialect::Flink && at("ROW") && at("<", 1)) ||
              (context_.dialect == Dialect::Cassandra && at("SET") && at("<", 1))) {

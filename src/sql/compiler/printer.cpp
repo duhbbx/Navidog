@@ -2056,6 +2056,34 @@ class Printer {
         child(e.operands.front());
         break;
       }
+      case ExprKind::CubridCollection:
+        if (dialect != Dialect::Cubrid || program.sourceDialect != dialect)
+          fail("CUBRID collection constructors require native emission");
+        if (e.value != "" && e.value != "SET" && e.value != "MULTISET" &&
+            e.value != "LIST" && e.value != "SEQUENCE")
+          fail("invalid CUBRID collection kind", DiagnosticCode::InvalidQueryShape);
+        put(e.value);
+        if (e.query) {
+          put("(");
+          expressionQuery(e.query);
+          put(")");
+        } else {
+          put("{");
+          text("}");
+          operands(e);
+        }
+        break;
+      case ExprKind::CubridCollectionPredicate:
+        if (dialect != Dialect::Cubrid || program.sourceDialect != dialect)
+          fail("CUBRID collection predicates require native emission");
+        if (e.operands.size() != 2)
+          fail("invalid CUBRID collection predicate", DiagnosticCode::InvalidQueryShape);
+        put("(");
+        text(")");
+        child(e.operands.back());
+        text(" " + e.value + " ");
+        child(e.operands.front());
+        break;
       case ExprKind::ArrayConstructor:
         if (!pg() && ((dialect != Dialect::H2 && !trino()) || program.sourceDialect != dialect))
           fail("array constructors require a target array-type mapping");
@@ -7403,6 +7431,23 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t
     fail("column type is missing", DiagnosticCode::InvalidQueryShape);
   }
   if (t.structured) {
+    if (isCubridCollection(t.structured->kind)) {
+      if (dialect != Dialect::Cubrid || program.sourceDialect != dialect)
+        fail("CUBRID collection types require native emission");
+      if (depth >= std::min<std::size_t>(32, options.maxNesting))
+        fail("collection type generation nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      put(asciiUpper(structuredTypeKindName(t.structured->kind)));
+      if (!t.structured->fields.empty()) {
+        put("(");
+        for (std::size_t index = 0; index < t.structured->fields.size(); ++index) {
+          tick();
+          if (index) put(", ");
+          type(t.structured->fields[index], depth + 1);
+        }
+        put(")");
+      }
+      return;
+    }
     if (!trino() || program.sourceDialect != Dialect::Trino)
       fail("structured MAP and ROW types require Trino emission");
     if (depth >= std::min<std::size_t>(32, options.maxNesting))

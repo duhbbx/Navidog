@@ -3451,6 +3451,46 @@ void cubridSerialAndQueryModel() {
   CHECK(update.expressions.at(update.limit).value == "+");
   CHECK(dumpModel(*page).find("\"cubridOrderFilter\":") != std::string::npos);
 }
+void cubridCollectionModel() {
+  const auto dialect = Dialect::Cubrid;
+  const std::string source =
+      "create table stock (id int, tags set of varchar(20), numbers list(int)); "
+      "select tags, list{1,2}+sequence{3,4} as ordered, "
+      "set{1,1}*set{1,2} as distinct_values, set(select id, tags from stock) as cells "
+      "from stock where 'bolt' in tags;";
+  const auto verify = [dialect](const std::string &sql) {
+    auto compilation = compile(dialect, sql);
+    success(*compilation);
+    const auto &ddl = *compilation->model.front().ddl;
+    CHECK(ddl.definitions.at(1).type.structured->kind == StructuredTypeKind::CubridSet);
+    CHECK(ddl.definitions.at(2).type.structured->kind == StructuredTypeKind::CubridSequence);
+    const auto &read = compilation->model.at(compilation->model.roots.back() - 1);
+    const auto projection = [&](std::size_t index) -> const SqlType & {
+      return compilation->model.types.get(read.expressions.at(read.projections.at(index).expression).sqlType);
+    };
+    CHECK(projection(0).structured && projection(0).structured->kind == StructuredTypeKind::CubridSet);
+    CHECK(projection(0).structured->fields.at(0).length == 20);
+    CHECK(projection(1).structured && projection(1).structured->kind == StructuredTypeKind::CubridSequence);
+    CHECK(projection(2).structured && projection(2).structured->kind == StructuredTypeKind::CubridSet);
+    CHECK(projection(3).structured && projection(3).structured->fields.size() == 2);
+    CHECK(read.expressions.at(read.where).kind == ExprKind::CubridCollectionPredicate);
+    CHECK(read.expressions.at(read.where).type == ValueType::Boolean);
+    CHECK(dumpModel(*compilation).find("\"cubridCollection\"") != std::string::npos);
+    return compilation;
+  };
+  const auto parsed = verify(source);
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.diagnostics.empty());
+  verify(formatted.sql);
+  const auto &read = parsed->model.at(parsed->model.roots.back() - 1);
+  const auto emitted = generateExpression(parsed->model, read.id, read.projections.at(1).expression, dialect);
+  CHECK(emitted.ok() && emitted.sql.find("LIST{") != std::string::npos);
+  auto roundTrip = compile(dialect, "SELECT " + emitted.sql);
+  success(*roundTrip);
+  const auto type = generateTypeSql(parsed->model.front().ddl->definitions.at(1).type, dialect);
+  CHECK(type.ok() && type.sql == "SET(VARCHAR(20))");
+  CHECK(!generateExpression(parsed->model, read.id, read.projections.at(1).expression, Dialect::PostgreSQL).ok());
+}
 void sqlAnywherePagingAndScopeModel() {
   const auto result = compile(Dialect::SqlAnywhere,
       "CREATE TABLE sales.stock (id INT, quantity INT); "
@@ -13602,6 +13642,7 @@ int main() {
       {"SQL Anywhere paging keeps one-based positions, scoped types and cursor intent", sqlAnywherePagingAndScopeModel},
       {"ksqlDB retains Kafka source columns and window timing in the IR", ksqlStreamWindowModel},
       {"CUBRID serial values, paging and query hints reach the model", cubridSerialAndQueryModel},
+      {"CUBRID collection types, comparison and query constructors reach the model", cubridCollectionModel},
       {"Druid ingestion retains overwrite intervals and script datasource columns", druidIngestionModel},
       {"CQL secondary index IR preserves selectors and Scylla local partition keys", cqlIndexModel},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},

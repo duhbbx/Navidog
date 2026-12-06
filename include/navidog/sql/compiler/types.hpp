@@ -24,7 +24,12 @@ enum class IntervalUnit {
   YearMonth, DayHour, DayMinute, DaySecond, HourMinute, HourSecond, MinuteSecond,
   DayMicrosecond, HourMicrosecond, MinuteMicrosecond, SecondMicrosecond
 };
-enum class StructuredTypeKind { Map, Row };
+enum class StructuredTypeKind { Map, Row, CubridSet, CubridMultiset, CubridSequence };
+constexpr bool isCubridCollection(StructuredTypeKind kind) {
+  return kind == StructuredTypeKind::CubridSet || kind == StructuredTypeKind::CubridMultiset ||
+         kind == StructuredTypeKind::CubridSequence;
+}
+const char *structuredTypeKindName(StructuredTypeKind);
 struct StructuredSqlType;
 
 // Missing attributes mean unknown, not a default silently invented by a consumer.
@@ -59,7 +64,7 @@ struct SqlType {
 struct StructuredSqlType {
   StructuredTypeKind kind;
   std::vector<std::string> names; // Empty names denote anonymous row fields.
-  std::vector<SqlType> fields; // Map key and value, or each row field in order.
+  std::vector<SqlType> fields; // Map key and value, row fields, or accepted collection element domains.
 
   auto identity() const { return std::tie(kind, names, fields); }
 };

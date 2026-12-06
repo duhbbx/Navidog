@@ -9,6 +9,13 @@
 namespace navidog::sql::compiler {
 namespace {
 
+std::optional<StructuredTypeKind> collectionKind(std::string_view keyword) {
+  if (keyword == "SET" || keyword == "SET_OF") return StructuredTypeKind::CubridSet;
+  if (keyword == "MULTISET" || keyword == "MULTISET_OF") return StructuredTypeKind::CubridMultiset;
+  if (keyword == "LIST" || keyword == "SEQUENCE" || keyword == "SEQUENCE_OF") return StructuredTypeKind::CubridSequence;
+  return {};
+}
+
 using Option = SequenceOptionKind;
 
 struct SerialOption {
@@ -394,8 +401,124 @@ void CubridParser::lockingRead(SelectStatement &query) {
   query.rowLocks.push_back(std::move(lock));
 }
 
+bool CubridParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (!at("(") || type.name.size() != 1 || type.name.front().quoted) return false;
+  const auto kind = collectionKind(asciiUpper(context_.ast.identifier(type.name.front().identifier)));
+  if (!kind) return false;
+  collectionType(type, *kind);
+  return true;
+}
+
+void CubridParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+  if (type.name.size() != 1 || type.name.front().quoted || type.structured) return;
+  const auto kind = collectionKind(asciiUpper(context_.ast.identifier(type.name.front().identifier)));
+  if (!kind) return;
+  collectionType(type, *kind);
+  type.origin.end = previous().range.end;
+}
+
+void CubridParser::collectionType(BasicTypeSpec<QualifiedName> &type, StructuredTypeKind kind) {
+  if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
+    fail("CUBRID collection nesting limit exceeded", DiagnosticCode::ResourceLimit);
+  struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};
+  ++depth_;
+
+  using Type = BasicTypeSpec<QualifiedName>;
+  auto domains = std::make_shared<Type::Structured>();
+  domains->kind = kind;
+  eat("OF");
+  // When an element domain follows a chain of prefixes, CUBRID uses the
+  // outer collection and the written domain. A final bare collection is itself a domain.
+  std::optional<Type> finalCollection;
+  while (current().kind == TokenKind::Word) {
+    const auto nextKind = collectionKind(asciiUpper(current().value));
+    if (!nextKind) break;
+    const auto prefix = take();
+    eat("OF");
+    auto next = std::make_shared<Type::Structured>();
+    next->kind = *nextKind;
+    finalCollection.emplace();
+    finalCollection->name = {{context_.ast.intern(prefix.value), false, prefix.range}};
+    finalCollection->structured = std::move(next);
+    finalCollection->origin = {prefix.range.begin, previous().range.end};
+  }
+  const bool parenthesized = eat("(");
+  const bool unparenthesizedDomain = nameToken() && !at("DEFAULT") && !at("COMMENT") && !at("CONSTRAINT") &&
+      !at("UNIQUE") && !at("CHECK") && !at("PRIMARY") && !at("REFERENCES") && !at("AUTO_INCREMENT") &&
+      !at("GENERATED") && !at("AFTER") && !at("FIRST");
+  if ((parenthesized && !at(")")) || (!parenthesized && unparenthesizedDomain)) {
+    do {
+      if (domains->fields.size() >= context_.options.limits.columnsPerQuery)
+        fail("CUBRID collection domain count exceeds the column limit", DiagnosticCode::ResourceLimit);
+      auto field = typeSpec();
+      if (field.structured && isCubridCollection(field.structured->kind) && !field.structured->fields.empty()) {
+        context_.report(DiagnosticCode::InvalidQueryShape, field.origin,
+                        "a CUBRID collection element domain cannot declare nested element domains");
+        throw ParseFailure{};
+      }
+      domains->fields.push_back(std::move(field));
+    } while (parenthesized && eat(","));
+  } else if (!parenthesized && finalCollection) {
+    domains->fields.push_back(std::move(*finalCollection));
+  }
+  if (parenthesized) expect(")");
+  type.structured = std::move(domains);
+}
+
+ExprId CubridParser::dialectPredicate(ExprId left, int minimum) {
+  const bool negated = at("NOT") && at("IN", 1);
+  const bool membership = (at("IN") && !at("(", 1)) || (negated && !at("(", 2));
+  const auto power = precedence(membership ? "IN" : "=");
+  if (minimum > power) return 0;
+  std::string keyword;
+  if (membership) {
+    if (negated) take();
+    expect("IN");
+    keyword = negated ? "NOT IN" : "IN";
+  } else {
+    for (const auto *op : {"SETEQ", "SETNEQ", "SUBSET", "SUBSETEQ", "SUPERSET", "SUPERSETEQ"})
+      if (eat(op)) {
+        keyword = op;
+        break;
+      }
+    if (keyword.empty()) return 0;
+  }
+  const auto begin = context_.ast.expression(left).range.begin;
+  const auto right = expression(power + 1);
+  requireScalar(right);
+  return node({ExprKind::CubridCollectionPredicate, {begin, previous().range.end},
+               std::move(keyword), {}, {left, right}});
+}
+
 ExprId CubridParser::specializedValue() {
   const auto begin = current().range.begin;
+  const auto keyword = current().kind == TokenKind::Word ? asciiUpper(current().value) : std::string{};
+  const bool named = keyword == "SET" || keyword == "MULTISET" || keyword == "LIST" || keyword == "SEQUENCE";
+  if (named && at("OF", 1)) {
+    take();
+    fail("CUBRID collection constructors use brace literals or parenthesized queries");
+  }
+  if (at("{") || (named && (at("{", 1) || at("(", 1)))) {
+    if (named) take();
+    Expr result{ExprKind::CubridCollection, {begin, begin}, named ? keyword : std::string{}, {}, {}};
+    if (eat("(")) {
+      if (!queryAhead()) fail("CUBRID collection query constructors require SELECT or VALUES");
+      result.query = nestedQuery();
+      expect(")");
+    } else {
+      expect("{");
+      if (!at("}"))
+        do {
+          if (at("}")) fail("expected a collection element after ','");
+          const auto element = expression();
+          requireScalar(element);
+          result.operands.push_back(element);
+        } while (eat(","));
+      expect("}");
+    }
+    result.range.end = previous().range.end;
+    return node(std::move(result));
+  }
   if (at("ROWNUM") && !at("(", 1) && !at(".", 1)) {
     const auto token = take();
     return node({ExprKind::Call, token.range, "KEYWORD", {{context_.ast.intern("ROWNUM"), false, token.range}}, {}});

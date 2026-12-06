@@ -110,6 +110,17 @@ TypeId TypeContext::withNullability(TypeId id,Nullability nullability,std::size_
   auto type=get(id);type.nullability=nullability;return intern(std::move(type),limit);
 }
 const SqlType &TypeContext::get(TypeId id) const {return types_.at(id);}
+const char *structuredTypeKindName(StructuredTypeKind kind) {
+  switch (kind) {
+  case StructuredTypeKind::Map: return "map";
+  case StructuredTypeKind::Row: return "row";
+  case StructuredTypeKind::CubridSet: return "set";
+  case StructuredTypeKind::CubridMultiset: return "multiset";
+  case StructuredTypeKind::CubridSequence: return "sequence";
+  }
+  return "unknown";
+}
+
 const char *typeFamilyName(TypeFamily type) {
   switch(type) {
   case TypeFamily::Unknown:return "unknown";case TypeFamily::Null:return "null";
@@ -267,6 +278,18 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   }
   if (syntax.structured) {
     const auto &input = *syntax.structured;
+    if (dialect == Dialect::Cubrid && isCubridCollection(input.kind)) {
+      auto domains = std::make_shared<StructuredSqlType>();
+      domains->kind = input.kind;
+      for (const auto &item : input.fields) {
+        auto field = resolveDeclaredType(item, dialect, use);
+        if (!field.error.empty()) return field;
+        const auto equivalent = std::find(domains->fields.begin(), domains->fields.end(), field.type);
+        if (equivalent == domains->fields.end()) domains->fields.push_back(std::move(field.type));
+      }
+      type.structured = std::move(domains);
+      return result;
+    }
     const bool map = input.kind == StructuredTypeKind::Map;
     const bool supported = dialect == Dialect::Trino || dialect == Dialect::SparkSql || dialect == Dialect::Flink || dialect == Dialect::Cassandra ||
         dialect == Dialect::GoogleSql || dialect == Dialect::Impala || dialect == Dialect::KsqlDb;

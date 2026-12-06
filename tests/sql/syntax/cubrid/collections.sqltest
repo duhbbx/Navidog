@@ -1,0 +1,167 @@
+catalog collection_inventory <<SQL
+CREATE TABLE inventory_sets (
+  id INT PRIMARY KEY,
+  tags SET VARCHAR(20),
+  count_list LIST OF INT,
+  bag MULTISET (INT, CHAR(2)),
+  any_domain SET()
+);
+SQL
+case untyped-set-column valid <<SQL
+CREATE TABLE c_free (items SET);
+SQL
+case of-without-domain valid <<SQL
+CREATE TABLE c_free (items SET OF);
+SQL
+case one-element-domain valid <<SQL
+CREATE TABLE c_one (items SET INT NOT NULL);
+SQL
+case single-domain-with-of valid <<SQL
+CREATE TABLE c_one (items SET OF INT);
+SQL
+case multiple-domains-with-of valid <<SQL
+CREATE TABLE c_multiple (items SET OF (INT, VARCHAR(5)));
+SQL
+case multiple-domains-require-parentheses syntax-error <<SQL
+CREATE TABLE c_multiple (items SET INT, VARCHAR(5));
+SQL
+case mixed-collection-prefix-words valid <<SQL
+CREATE TABLE c_multiple (items SET_OF INT, counts SEQUENCE_OF INT, bag MULTISET_OF(INT));
+SQL
+case repeated-prefix-with-domain valid <<SQL
+CREATE TABLE c_nested (items SEQUENCE OF SET OF INT);
+SQL
+case explicit-empty-domain-list valid <<SQL
+CREATE TABLE c_free (items MULTISET());
+SQL
+case collection-domain-without-its-own-domains valid <<SQL
+CREATE TABLE c_nested (items LIST OF (INT, SET));
+SQL
+case terminal-bare-collection-domain valid <<SQL
+CREATE TABLE c_nested (items SEQUENCE OF SET);
+SQL
+case nested-parenthesized-domain-not-supported syntax-error InvalidQueryShape <<SQL
+CREATE TABLE c_nested (items SEQUENCE(SET(INT)));
+SQL
+case duplicate-domain-accepted valid <<SQL
+CREATE TABLE c_dupe_domain (items SEQUENCE(INT, INT));
+SQL
+case empty-collection-literals valid <<SQL
+SELECT {}, SET{}, MULTISET{}, LIST{}, SEQUENCE{};
+SQL
+case untyped-literal-defaults-to-sequence valid <<SQL
+SELECT {4,2,2,3,1,NULL};
+SQL
+case four-collection-spellings valid <<SQL
+SELECT SET{3,3,2}, MULTISET{4,3,3}, LIST{3,2,3}, SEQUENCE{8,7,8};
+SQL
+case constructor-elements-are-expressions valid <<SQL
+SELECT SET{1+2,(SELECT 1),NULL};
+SQL
+case scalar-list-in-parentheses-is-invalid syntax-error ExpectedToken <<SQL
+SELECT SET(3, 3, 2);
+SQL
+case constructor-does-not-accept-of syntax-error <<SQL
+SELECT MULTISET OF {1, 2};
+SQL
+case nested-literals-are-supported valid <<SQL
+SELECT {{3,3,2},{4,3,3}};
+SQL
+case missing-close-brace syntax-error ExpectedToken <<SQL
+SELECT SET{1,2;
+SQL
+case no-trailing-comma syntax-error <<SQL
+SELECT {1,2,};
+SQL
+case query-constructor-bound-column valid catalog=collection_inventory <<SQL
+SELECT SET(SELECT id FROM inventory_sets);
+SQL
+case query-constructor-flattens-all-columns valid catalog=collection_inventory <<SQL
+SELECT SET(SELECT id, tags FROM inventory_sets);
+SQL
+case query-constructor-unknown-column semantic-error UnknownColumn catalog=collection_inventory <<SQL
+SELECT LIST(SELECT missing FROM inventory_sets);
+SQL
+case values-constructor valid <<SQL
+SELECT SET(VALUES (2), (2), (1));
+SQL
+case collection-arithmetic valid <<SQL
+SELECT SET{1,1,2}+SET{2,3}, MULTISET{1,1,2}-SET{1}, LIST{2,1}+LIST{3,3}, LIST{2,1}*LIST{2,2};
+SQL
+case incompatible-collection-arithmetic semantic-error InvalidQueryShape <<SQL
+SELECT SET{1,2}+1;
+SQL
+case character-scalar-is-not-a-collection semantic-error InvalidQueryShape <<SQL
+SELECT SET{1,2}+'2';
+SQL
+case collection-division-is-invalid semantic-error InvalidQueryShape <<SQL
+SELECT SET{1,2}/SET{3,4};
+SQL
+case null-is-accepted-in-arithmetic valid <<SQL
+SELECT SET{1,2}+NULL, NULL+SET{1,2};
+SQL
+case collection-arithmetic-with-bound-columns valid catalog=collection_inventory <<SQL
+SELECT i.count_list + LIST{8,9}, i.tags - SET{'old'} FROM inventory_sets i;
+SQL
+case all-set-comparisons valid <<SQL
+SELECT SET{1,2} SUBSET SET{1,2,3}, SET{1,2} SUPERSETEQ SET{2,1},
+       SET{1,2} SETEQ SET{2,1}, SET{1,2} SETNEQ SET{1,3}, SET{1,2} SUPERSET SET{1},
+       SET{1} SUBSETEQ SET{1};
+SQL
+case comparison-against-scalar-is-legal valid <<SQL
+SELECT SET{1,2} SUBSET 3;
+SQL
+case in-with-a-collection-constructor valid <<SQL
+SELECT 1 WHERE 2 IN SET{1,2};
+SQL
+case collection-membership-on-bound-column valid catalog=collection_inventory <<SQL
+SELECT id FROM inventory_sets WHERE 'gear' IN tags AND 'belt' NOT IN tags;
+SQL
+case regular-in-list-still-valid valid catalog=collection_inventory <<SQL
+SELECT id FROM inventory_sets WHERE id IN (1,2) AND id NOT IN (3,4);
+SQL
+case regular-in-query-still-valid valid catalog=collection_inventory <<SQL
+SELECT id FROM inventory_sets WHERE id IN (SELECT id FROM inventory_sets);
+SQL
+case scalar-in-rhs-without-parentheses semantic-error InvalidQueryShape <<SQL
+SELECT 1 WHERE 2 IN 3;
+SQL
+case int-column-is-not-a-collection-rhs semantic-error InvalidQueryShape catalog=collection_inventory <<SQL
+SELECT id FROM inventory_sets WHERE 'gear' IN id;
+SQL
+case unknown-column-is-reported-in-membership semantic-error UnknownColumn catalog=collection_inventory <<SQL
+SELECT id FROM inventory_sets WHERE 'gear' IN unknown_collection;
+SQL
+case collection-type-conversion valid <<SQL
+SELECT CAST(SET{1,1,2} AS SEQUENCE), CAST(MULTISET{1,1,2} AS SEQUENCE);
+SQL
+case cast-to-multi-domain-set valid <<SQL
+SELECT CAST({1,'v'} AS SET(INT, VARCHAR(5)));
+SQL
+case cast-from-known-scalar-is-rejected semantic-error InvalidQueryShape <<SQL
+SELECT CAST(1 AS MULTISET);
+SQL
+case cast-to-scalar-integer-is-rejected semantic-error InvalidQueryShape <<SQL
+SELECT CAST(LIST{1,2} AS INTEGER);
+SQL
+case collection-default-valid valid <<SQL
+CREATE TABLE c_default (items SET INT DEFAULT {1,2});
+SQL
+case alter-collection-column valid catalog=collection_inventory <<SQL
+ALTER TABLE inventory_sets ADD COLUMN other_tags SET OF VARCHAR(30);
+SQL
+case insert-collection-with-coercible-elements valid catalog=collection_inventory <<SQL
+INSERT INTO inventory_sets(id,tags,count_list) VALUES(2,{7},{'7'});
+SQL
+case bracket-after-column-is-an-alias valid catalog=collection_inventory <<SQL
+SELECT count_list[1] FROM inventory_sets;
+SQL
+case scalar-insert-into-collection-is-rejected semantic-error InvalidQueryShape catalog=collection_inventory <<SQL
+INSERT INTO inventory_sets(id,tags) VALUES(4,7);
+SQL
+case scalar-update-of-collection-is-rejected semantic-error InvalidQueryShape catalog=collection_inventory <<SQL
+UPDATE inventory_sets SET count_list=42 WHERE id=1;
+SQL
+case null-update-of-collection-is-allowed valid catalog=collection_inventory <<SQL
+UPDATE inventory_sets SET count_list=NULL WHERE id=1;
+SQL

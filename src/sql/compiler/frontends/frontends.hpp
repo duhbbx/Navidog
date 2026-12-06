@@ -299,6 +299,10 @@ private:
   void lockingRead(SelectStatement &) override;
   bool customAliasBoundary() const override;
   ExprId specializedValue() override;
+  ExprId dialectPredicate(ExprId, int) override;
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void collectionType(BasicTypeSpec<QualifiedName> &, StructuredTypeKind);
   void indexHints(Statement &);
   ExprId limitExpression(int precedence = 0, std::size_t nesting = 0);
   void limitClause(RowLimit &, bool allowOffset);

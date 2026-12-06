@@ -476,7 +476,7 @@ public:
     if (t.structured) {
       key("structured");
       out << "{\"kind\":";
-      value(std::string(t.structured->kind == StructuredTypeKind::Map ? "map" : "row"));
+      value(std::string(structuredTypeKindName(t.structured->kind)));
       key("names");
       out << '[';
       for (std::size_t i = 0; i < t.structured->names.size(); ++i) {

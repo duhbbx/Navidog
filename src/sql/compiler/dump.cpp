@@ -482,6 +482,10 @@ const char *kind(ExprKind k) {
     return "row";
   case ExprKind::DuckDbLambda:
     return "DuckDbLambda";
+  case ExprKind::CubridCollection:
+    return "cubridCollection";
+  case ExprKind::CubridCollectionPredicate:
+    return "cubridCollectionPredicate";
   case ExprKind::ArrayConstructor:
     return "arrayConstructor";
   case ExprKind::Subscript:
@@ -635,7 +639,7 @@ void sqlTypeJson(std::ostream &out,const SqlType &type) {
   out<<",\"opaqueName\":";strings(out,type.opaqueName);out<<",\"opaqueArguments\":";strings(out,type.opaqueArguments);
   out<<",\"opaqueModifiers\":";strings(out,type.opaqueModifiers);out<<",\"flavor\":"<<json(type.flavor);
   if (type.structured) {
-    out << ",\"structured\":{\"kind\":" << json(type.structured->kind == StructuredTypeKind::Map ? "map" : "row")
+    out << ",\"structured\":{\"kind\":" << json(structuredTypeKindName(type.structured->kind))
         << ",\"names\":";
     strings(out, type.structured->names);
     out << ",\"fields\":[";
