@@ -905,6 +905,28 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void selectDbUsesOlapSqlAndNativeVault() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::SelectDb;
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.database="warehouse";
+        table.node.object="events";
+        table.tablespace="lake";
+        TableColumn field;
+        field.name="id";
+        field.type="BIGINT";
+        field.primaryKey=1;
+        field.nullable=false;
+        table.columns<<field;
+        const auto sql=tableChangeSql(profile,{},table);
+        QCOMPARE(sql.size(),1);
+        QVERIFY(sql.front().startsWith("CREATE TABLE `warehouse`.`events`"));
+        QVERIFY(sql.front().endsWith("PROPERTIES (\"storage_vault_name\" = 'lake')"));
+        QVERIFY(nodeActions("table",true,profile.driver).contains(NodeAction::AlterTable));
+        QVERIFY(nodeActions("database",true,profile.driver).contains(NodeAction::DumpDatabaseSql));
+    }
+
     void starRocksPhysicalKeyAndForeignKeyProperty() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::StarRocks;

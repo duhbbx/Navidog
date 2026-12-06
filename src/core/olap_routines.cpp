@@ -70,7 +70,7 @@ QString exactSignature(const ConnectionProfile& p,const CatalogNode& node) {
 }
 
 bool usesOlapRoutines(DatabaseKind kind) {
-    return kind==DatabaseKind::Doris || kind==DatabaseKind::StarRocks;
+    return isAnalyticalMySql(kind);
 }
 
 CatalogResult loadOlapRoutines(Database& db,const ConnectionProfile& p,const CatalogNode& folder,const Cancellation& cancel) {

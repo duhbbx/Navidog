@@ -318,7 +318,7 @@ V detectVersion(K kind,const QString& raw) {
         source = yugabyteVersionNumber(raw);
         if (source.isEmpty()) return V::Unknown;
     } else if (isAnalyticalMySql(kind)) {
-        const QString label = kind==K::Doris ? "Doris" : "StarRocks";
+        const QString label = kind==K::SelectDb ? "SelectDB" : kind==K::Doris ? "Doris" : "StarRocks";
         const auto match = QRegularExpression("(?:"+label+")(?: version)?[ /-]*v?(\\d+\\.\\d+)",
                                               QRegularExpression::CaseInsensitiveOption).match(raw);
         if (match.hasMatch()) source=match.captured(1);

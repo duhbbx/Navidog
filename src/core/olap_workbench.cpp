@@ -79,7 +79,7 @@ QString indexDefinition(const TableObject& index,const TableDefinition& table,K 
 }
 
 bool supportsDeclaredKeys(K kind) {
-    return kind==K::Doris;
+    return usesDorisOlapSql(kind);
 }
 
 QString constraintDefinition(const TableObject& object,const TableDefinition& table,K kind) {
@@ -217,7 +217,7 @@ void nativeObjects(TableDefinition& table,K kind) {
 }
 
 bool hasOlapWorkbench(K kind) {
-    return kind==K::Doris || kind==K::StarRocks;
+    return isAnalyticalMySql(kind);
 }
 
 QString olapString(QString value) {
@@ -292,6 +292,11 @@ TableDefinition readOlapTable(Database& db,const ConnectionProfile& p,const Cata
     const auto engine=QRegularExpression(R"(\bENGINE\s*=\s*([A-Za-z0-9_]+))",QRegularExpression::CaseInsensitiveOption).match(table.rawSql);
     table.engine=engine.captured(1).toUpper();
     if (node.kind=="table") {
+        if (p.driver==K::SelectDb) {
+            static const QRegularExpression vault(R"re(["']storage_vault_name["']\s*=\s*["']([^"']+)["'])re",
+                QRegularExpression::CaseInsensitiveOption);
+            table.tablespace=vault.match(table.rawSql).captured(1);
+        }
         if (!QRegularExpression(R"(^\s*CREATE\s+(?:(?:EXTERNAL|TEMPORARY)\s+)?TABLE\b)",
             QRegularExpression::CaseInsensitiveOption).match(table.rawSql).hasMatch())
             fail("请从对应的对象目录打开此对象。");
@@ -346,9 +351,13 @@ QStringList olapTableChanges(const ConnectionProfile& p,const TableDefinition& b
             const auto keys=starRocksForeignKeys(after);
             if (!keys.isEmpty()) sql+="\nPROPERTIES (\"foreign_key_constraints\" = "+olapString(keys)+")";
         }
+        if (kind==K::SelectDb && !after.tablespace.isEmpty())
+            sql+="\nPROPERTIES (\"storage_vault_name\" = "+olapString(after.tablespace)+")";
         constraints.prepend(sql);
         return constraints;
     }
+    if (kind==K::SelectDb && before.tablespace!=after.tablespace)
+        fail("已有表的 Storage Vault 需要通过原生迁移流程调整。");
     if (before.engine!="OLAP" || name!=olapName(p,before.node) || primaryColumns(before,kind)!=keys)
         fail("已有 OLAP 表的键模型、分布和表名需要单独迁移。");
     if (before.node.tableProperties.value("olapKeyModel").toString()=="AGGREGATE")

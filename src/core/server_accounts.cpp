@@ -21,7 +21,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Oracle: case K::OceanBaseOracle: case K::Dameng: case K::YashanDb: return E::Oracle;
     case K::MySQL: case K::CustomMySql: case K::MariaDB: case K::OceanBase: case K::TiDB:
     case K::PolarDbMySql: case K::PolarDbX: case K::PolarDbXStandard: case K::GreatSql: case K::Dolt: case K::TdSql: case K::GoldenDb: return E::MySql;
-    case K::Doris: return E::Doris;
+    case K::Doris: case K::SelectDb: return E::Doris;
     case K::StarRocks: return E::StarRocks;
     case K::ClickHouse: return E::ClickHouse;
     case K::H2: return E::H2;
