@@ -13,7 +13,7 @@ namespace navidog::sql::compiler {
 namespace {
 constexpr std::int64_t microsecondsPerDay = 86'400'000'000;
 
-enum class IntervalUnit { Millennium, Century, Decade, Year, Month, Week, Day, Hour, Minute, Second, Millisecond, Microsecond };
+enum class SpannerIntervalUnit { Millennium, Century, Decade, Year, Month, Week, Day, Hour, Minute, Second, Millisecond, Microsecond };
 struct UnitSize {
   std::int64_t days, microseconds;
 };
@@ -61,8 +61,8 @@ std::optional<IntervalNumber> intervalNumber(std::string_view &input, bool signe
   return hasDigit ? std::optional(number) : std::nullopt;
 }
 
-std::optional<IntervalUnit> intervalUnit(std::string_view input) {
-  using Unit = IntervalUnit;
+std::optional<SpannerIntervalUnit> intervalUnit(std::string_view input) {
+  using Unit = SpannerIntervalUnit;
   const auto end = std::find_if_not(input.begin(), input.end(), alpha);
   const auto label = asciiUpper(input.substr(0, static_cast<std::size_t>(end - input.begin())));
   constexpr std::pair<std::string_view, Unit> names[]{
@@ -88,13 +88,13 @@ std::optional<IntervalUnit> intervalUnit(std::string_view input) {
 
 class TtlInterval {
 public:
-  bool append(IntervalNumber number, IntervalUnit unit) {
+  bool append(IntervalNumber number, SpannerIntervalUnit unit) {
     const auto index = static_cast<std::size_t>(unit);
     if (present[index]) return false;
     present[index] = true;
     const auto size = unitSizes[index];
     const auto wholeMicros = number.integer * size.microseconds;
-    const auto extraDays = unit <= IntervalUnit::Year
+    const auto extraDays = unit <= SpannerIntervalUnit::Year
         ? std::nearbyint(number.fraction * (size.days / 30)) * 30
         : number.fraction * size.days;
     const auto extraWholeDays = static_cast<std::int64_t>(extraDays);
@@ -107,18 +107,18 @@ public:
   }
 
   bool clock(std::string_view &input, const IntervalNumber &hours) {
-    if (hours.fraction != 0 || !append(hours, IntervalUnit::Hour)) return false;
+    if (hours.fraction != 0 || !append(hours, SpannerIntervalUnit::Hour)) return false;
     input.remove_prefix(1);
     auto minutes = intervalNumber(input, false);
     if (!minutes || minutes->integer >= 60 || minutes->fraction != 0) return false;
     minutes->sign = hours.sign;
-    if (!append(*minutes, IntervalUnit::Minute)) return false;
+    if (!append(*minutes, SpannerIntervalUnit::Minute)) return false;
     if (!input.empty() && input.front() == ':') {
       input.remove_prefix(1);
       auto seconds = intervalNumber(input, false);
       if (!seconds || seconds->integer >= 60) return false;
       seconds->sign = hours.sign;
-      if (!append(*seconds, IntervalUnit::Second)) return false;
+      if (!append(*seconds, SpannerIntervalUnit::Second)) return false;
     }
     return true;
   }
@@ -129,7 +129,7 @@ private:
 };
 
 bool parseIsoInterval(std::string_view input, TtlInterval &span) {
-  using Unit = IntervalUnit;
+  using Unit = SpannerIntervalUnit;
   input.remove_prefix(1);
   const auto date = input;
   if (const auto years = intervalNumber(input, false);
@@ -174,7 +174,7 @@ bool parseIsoInterval(std::string_view input, TtlInterval &span) {
 }
 
 bool parsePgInterval(std::string_view input, TtlInterval &span) {
-  using Unit = IntervalUnit;
+  using Unit = SpannerIntervalUnit;
   if (!input.empty() && input.front() == '@') {
     input.remove_prefix(1);
     skipSpaces(input);
