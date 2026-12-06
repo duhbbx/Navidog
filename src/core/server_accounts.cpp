@@ -37,6 +37,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::ManticoreSearch: return E::Manticore;
     case K::Spanner: return E::Spanner;
     case K::SapHana: return E::Hana;
+    case K::Databend: return E::Databend;
     case K::Nats: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
     default: return E::None;
@@ -63,6 +64,7 @@ QString accountEngineDescription(E engine) {
         return "CQL 使用角色管理登录和继承权限。表单支持配置登录、密码、所属角色及键空间和表权限。";
     case E::Impala:
         return "通过 Ranger 管理 Impala 角色、用户和角色的授权，以及外部组的角色成员资格。";
+    case E::Databend: return "管理当前 Databend 租户的 SQL 用户、角色及对象授权。";
     case E::Hana:
         return "管理 SAP HANA 用户、数据库角色及对象授权。";
     case E::Spanner:
@@ -119,7 +121,7 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
-    if (engine==E::Hana)
+    if (engine==E::Hana || engine==E::Databend)
         return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
             (principal.kind==P::User && (action==A::Password || action==A::Enable || action==A::Disable)));
     if (engine==E::Spanner)
@@ -177,6 +179,7 @@ QVector<S> accountScopes(E engine, P kind) {
                                : QVector<S>{S::Membership};
     case E::Databricks: return {S::Membership,S::Database,S::Schema,S::Relation};
     case E::Hive: return {S::Membership,S::Relation};
+    case E::Databend: return kind==P::Role ? QVector<S>{S::Membership,S::Server,S::Schema,S::Relation} : QVector<S>{S::Membership};
     case E::Hana: return {S::Membership,S::Server,S::Schema,S::Relation,S::Sequence,S::Routine};
     case E::Spanner: return kind==P::Role ? QVector<S>{S::Membership,S::Schema,S::Relation,S::Sequence} : QVector<S>{};
     case E::Manticore: return kind==P::User ? QVector<S>{S::Server,S::Relation} : QVector<S>{};
@@ -195,6 +198,11 @@ QStringList accountPrivileges(E engine, S scope) {
     if (scope == S::Membership)
         return {};
     if (engine==E::Hive) return {"SELECT","INSERT","UPDATE","DELETE","ALL"};
+    if (engine==E::Databend) {
+        if (scope==S::Server) return {"CREATE USER","CREATE ROLE","CREATE DATABASE","SELECT"};
+        if (scope==S::Schema) return {"SELECT","INSERT","CREATE","ALTER","DROP"};
+        return {"SELECT","INSERT"};
+    }
     if (engine==E::Hana) {
         if (scope==S::Server) return {"CATALOG READ","CREATE SCHEMA","USER ADMIN","ROLE ADMIN"};
         if (scope==S::Schema) return {"SELECT","INSERT","UPDATE","DELETE","CREATE ANY","ALTER","DROP","EXECUTE"};
@@ -283,7 +291,7 @@ QStringList accountPrivileges(E engine, S scope) {
 }
 
 bool accountDelegationAvailable(E engine, S scope) {
-    if (engine==E::Manticore || engine==E::Spanner) return false;
+    if (engine==E::Manticore || engine==E::Spanner || engine==E::Databend) return false;
     if (engine==E::Databricks) return false;
     if (engine==E::Impala) return scope!=S::Membership;
     if (engine==E::Snowflake) return scope!=S::Membership;

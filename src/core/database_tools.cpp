@@ -262,7 +262,7 @@ bool isSystemDatabase(K driver, const QString& database) {
         return name == "master" || name == "model" || name == "msdb" || name == "tempdb";
     if (usesNativePostgres(driver) || usesGaussJdbc(driver))
         return database == "template0" || database == "template1" || (driver == K::CockroachDb && database == "system");
-    if (driver == K::ClickHouse) return name == "system" || name == "information_schema";
+    if (driver == K::ClickHouse || driver==K::Databend) return name == "system" || name == "information_schema";
     if (isTrinoFamily(driver)) return name == "system";
     if (isMongoFamily(driver)) return name == "admin" || name == "config" || name == "local";
     return false;

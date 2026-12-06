@@ -469,7 +469,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return kind==K::BigQuery || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
+    if (object=="materializedView") return kind==K::BigQuery || kind==K::Databend || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -509,6 +509,8 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
         source.object="SOURCE_TABLE";
         return "CREATE MATERIALIZED VIEW "+name+" AS\nSELECT * FROM "+qualified(p,source)+";";
     }
+    if (n.kind=="materializedView" && p.driver==K::Databend)
+        return "CREATE MATERIALIZED VIEW "+name+" AS\nSELECT * FROM "+quoteIdentifier(n.database,p.driver)+".source_table;";
     if (n.kind == "materializedView" && p.driver == K::ClickHouse)
         return "CREATE MATERIALIZED VIEW " + name +
             "\nENGINE = MergeTree ORDER BY id\nAS\nSELECT 1 AS id;";
@@ -851,7 +853,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     }
     const auto result = checked(db, query, cancel, limits);
     if(result.truncated || result.cellTruncated)fail("对象定义超过完整读取上限，未载入不完整内容");if(result.rows.size()!=1)fail("对象不存在或无法唯一定位");int column=0;
-    if(mysql(p.driver) || (node.kind=="view" && (isAnalyticalMySql(p.driver) || p.driver==K::Databend))){column=-1;for(int i=0;i<result.columns.size();++i){auto name=result.columns[i].toLower();if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && (name=="character_set_client" || name=="collation_connection" || name=="database collation"))out.creationContext[name]=result.rows[0][i].toString();if(name=="create "+node.kind || (node.kind=="materializedView" && ((p.driver==K::GreatSql && name=="create materialized view") || ((usesStandardMySqlDialect(p.driver) || p.driver==K::PolarDbMySql) && name=="create view") || (p.driver==K::OceanBase && (name=="create view" || name=="create table")))) || (node.kind=="view" && p.driver==K::Databend && name=="create table") || (node.kind=="trigger" && name=="sql original statement"))column=i;if(name=="sql_mode")out.sqlMode=result.rows[0][i].toString();}if(column<0)fail("服务器未返回完整 CREATE 定义");}
+    if(mysql(p.driver) || (node.kind=="materializedView" && p.driver==K::Databend) || (node.kind=="view" && (isAnalyticalMySql(p.driver) || p.driver==K::Databend))){column=-1;for(int i=0;i<result.columns.size();++i){auto name=result.columns[i].toLower();if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && (name=="character_set_client" || name=="collation_connection" || name=="database collation"))out.creationContext[name]=result.rows[0][i].toString();if(name=="create "+node.kind || (node.kind=="materializedView" && ((p.driver==K::GreatSql && name=="create materialized view") || ((usesStandardMySqlDialect(p.driver) || p.driver==K::PolarDbMySql) && name=="create view") || (p.driver==K::OceanBase && (name=="create view" || name=="create table")))) || (node.kind=="view" && p.driver==K::Databend && name=="create table") || (node.kind=="trigger" && name=="sql original statement"))column=i;if(name=="sql_mode")out.sqlMode=result.rows[0][i].toString();}if(column<0)fail("服务器未返回完整 CREATE 定义");}
     if(p.driver==K::CockroachDb && node.kind=="view")column=1;
     if(column>=result.rows[0].size())fail("服务器未返回完整 CREATE 定义");
     out.sql=result.rows[0][column].toString();if(out.sql.trimmed().isEmpty())fail("无权读取完整对象定义，或对象定义已加密");out.exists=true;

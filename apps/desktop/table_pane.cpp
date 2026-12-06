@@ -52,6 +52,7 @@ public:
         using K=navidog::DatabaseKind;QStringList options;
         if(kind==K::SQLite)options=QStringList{"INTEGER","TEXT","REAL","BLOB","NUMERIC"};
         else if(kind==K::Access)options=QStringList{"TEXT(255)","MEMO","LONG","SHORT","BYTE","COUNTER","YESNO","CURRENCY","DECIMAL(18,2)","SINGLE","DOUBLE","DATETIME","GUID","OLE"};
+        else if(kind==K::Databend)options={"BIGINT","STRING","INT","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","TIMESTAMP","VARIANT","BINARY"};
         else if(kind==K::ClickHouse)options={"UInt64","Int64","String","Float64","Date","DateTime","Bool","UUID","Decimal(18,2)","Array(String)"};
         else if(kind==K::SapHana)options={"INTEGER","BIGINT","NVARCHAR(255)","DECIMAL(18,2)","DOUBLE","BOOLEAN","DATE","TIME","TIMESTAMP","VARBINARY(255)","CLOB","NCLOB","BLOB"};
         else if(kind==K::Spanner)options=QStringList{"INT64","STRING(MAX)","BYTES(MAX)","BOOL","NUMERIC","FLOAT64","FLOAT32","DATE","TIMESTAMP","UUID","JSON","ARRAY<STRING(MAX)>","ARRAY<FLOAT64>"};
@@ -432,7 +433,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         generation->hide();
     }
     for(int c=0;c<model->columnCount();++c)fields->setColumnHidden(c,!QVector<int>{0,1,2,3,6,11,12}.contains(c));fields->setColumnHidden(6,p.driver==K::SQLite);auto order=QVector<int>{0,1,11,12,2,3,6};for(int pos=0;pos<order.size();++pos)fields->horizontalHeader()->moveSection(fields->horizontalHeader()->visualIndex(order[pos]),pos);fields->setColumnWidth(0,180);fields->setColumnWidth(1,170);fields->setColumnWidth(11,90);fields->setColumnWidth(12,70);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(6,250);fields->horizontalHeader()->setStretchLastSection(false);
-    if (navidog::usesSparkObjectDialect(p.driver)) fields->setColumnHidden(3,true);
+    if (navidog::usesSparkObjectDialect(p.driver) || p.driver==K::Databend) fields->setColumnHidden(3,true);
     if (p.driver==K::Access) {
         fields->setColumnHidden(6,true);
         fields->setColumnHidden(11,true);
@@ -675,6 +676,10 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
             ((p.driver==K::Spanner || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
+        if (p.driver==K::Databend) {
+            if (type!=O::Index) sections->setTabVisible(tab,false);
+            else for (const auto column:{2,3,4,5,6}) view->setColumnHidden(column,true);
+        }
         if (p.driver==K::ClickHouse) {
             if (type==O::ForeignKey || type==O::Trigger) sections->setTabVisible(tab,false);
             if (type==O::Index) for (const auto column:{2,5,6}) view->setColumnHidden(column,true);
@@ -995,7 +1000,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     }
     menu.execAt(fields->viewport()->mapToGlobal(at),fields);});
     if (p.driver == K::TdSql) baseline.tdSqlLayout = "single";
-    if(!existing){navidog::TableColumn c;c.name="id";c.type=(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
+    if(!existing){navidog::TableColumn c;c.name="id";c.type=(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=p.driver==K::Databend?0:1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
 }
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
     if (storageProvider_ && !d.exists) {
@@ -1131,7 +1136,7 @@ void TablePane::updateSql() {
         sql->setSourceSql(changes.join(";\n\n") + (changes.isEmpty() ? "" : ";"));
         if (!designInProgress_) {
             const bool autoCommit = navidog::isMySqlFamily(profile.driver) || navidog::isDistributedPostgres(profile.driver) ||
-                profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::ClickHouse ||
+                profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::ClickHouse || profile.driver==K::Databend ||
                                     navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver) || profile.driver == K::H2;
             if (needsReload)
                 setFeedback("需要重新读取完整表结构；重新读取前可复制 SQL 保留当前草稿。", Feedback::Warning);

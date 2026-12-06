@@ -199,7 +199,7 @@ static QString firebirdDatabaseCharset(QString input) {
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
-    if (driver==DatabaseKind::Neo4j) return kind==NamespaceKind::Database;
+    if (driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend) return kind==NamespaceKind::Database;
     if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
     if(kind==NamespaceKind::Schema)return usesTranswarpWarehouse(driver) || driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
@@ -385,12 +385,12 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(!cascade || supportsObjectCascade(profile.driver, "schema"), "此数据库不支持级联删除 Schema。");
         return "DROP SCHEMA " + quoteIdentifier(name, profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
     }
-    if (profile.driver==DatabaseKind::ClickHouse && kind==NamespaceKind::Database) {
+    if ((profile.driver==DatabaseKind::ClickHouse || profile.driver==DatabaseKind::Databend) && kind==NamespaceKind::Database) {
         CatalogNode node;
         node.kind="database";
         node.database=name;
         require(!isSystemCatalogNode(profile.driver,node),"系统数据库不能删除。");
-        return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + " SYNC;";
+        return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + (profile.driver==DatabaseKind::ClickHouse?" SYNC;":";");
     }
     if(cascade) {
         require(kind==NamespaceKind::Schema && supportsObjectCascade(profile.driver,"schema"),"此数据库不支持级联删除该类命名空间。");
@@ -494,7 +494,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 administration.database = name==maintenance ?
                     (isDistributedPostgres(profile.driver) ? QString("postgres") : QString("template1")) : maintenance;
             } else if(isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver)) administration.database.clear();
-            else if(profile.driver==DatabaseKind::ClickHouse && (profile.database==name || profile.database.isEmpty()))
+            else if((profile.driver==DatabaseKind::ClickHouse || profile.driver==DatabaseKind::Databend) && (profile.database==name || profile.database.isEmpty()))
                 administration.database = name=="default" ? "system" : "default";
         }
         auto db=connectDatabase(administration);

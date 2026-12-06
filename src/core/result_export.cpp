@@ -4,6 +4,7 @@
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/result_export.hpp"
 #include "clickhouse_table.hpp"
+#include "databend_table.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
 #include "navidog/cql_values.hpp"
@@ -418,10 +419,11 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool bigquery=kind==DatabaseKind::BigQuery;
         const bool spanner=kind==DatabaseKind::Spanner;
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
+        const bool databend=kind==DatabaseKind::Databend;
         const bool typed=kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
-            usesPostgresResultValues(kind) || manticore || access || bigquery || spanner || clickhouse || kind==DatabaseKind::SapHana;
+            usesPostgresResultValues(kind) || manticore || access || bigquery || spanner || clickhouse || databend || kind==DatabaseKind::SapHana;
         if (typed && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
@@ -544,6 +546,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << sqliteInsertValue(value);
                 else if (kind==DatabaseKind::DuckDb)
                     fields << duckDbInsertValue(value,result.columnTypes.value(column));
+                else if (kind==DatabaseKind::Databend)
+                    fields << databendScalar(value,result.columnTypes.value(column));
                 else if (kind==DatabaseKind::ClickHouse)
                     fields << clickHouseCachedValue(value,result.columnTypes.value(column));
                 else if (kind==DatabaseKind::Db2)
@@ -602,7 +606,7 @@ TableInsertProjection projectTableInsert(const QueryResult& original, const Tabl
         if (kind==DatabaseKind::ClickHouse ? !clickHouseStoredField(*c) : !c->autoIncrement && !c->protectedReason.isEmpty()) continue;
         projected << i;
         output.result.columns << name;
-        output.result.columnTypes << ((usesPostgresResultValues(kind) || kind==DatabaseKind::DuckDb) ? original.columnTypes.value(i) : c->type);
+        output.result.columnTypes << ((usesPostgresResultValues(kind) || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Databend) ? original.columnTypes.value(i) : c->type);
         output.identityInsert |= c->autoIncrement &&
             (kind == DatabaseKind::SQLServer || c->generation == "ALWAYS");
     }

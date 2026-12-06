@@ -1,4 +1,5 @@
 #include "clickhouse_table.hpp"
+#include "databend_table.hpp"
 #include "table_design_internal.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
@@ -618,6 +619,8 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::Databend)
+        return a!=A::Analyze && a!=A::Check && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
     if (k==K::ClickHouse)
         return a!=A::Analyze && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
     if (k==K::DuckDb)
@@ -693,6 +696,34 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if (k==K::DuckDb) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统表仅供查看。");
         if (task.action==A::Analyze) return "ANALYZE";
+    }
+    if (k==K::Databend) {
+        if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统表仅供查看。");
+        switch (task.action) {
+        case A::Rename: {
+            auto target=task.node;
+            target.object=task.targetName;
+            validName(target.object,k);
+            if (target.object==task.node.object) fail("请输入不同的表名。");
+            return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);
+        }
+        case A::Drop:
+            if (task.cascade) fail("Databend 表使用原生 DROP TABLE。");
+            return "DROP TABLE "+table;
+        case A::Truncate: case A::DeleteRows: return "TRUNCATE TABLE "+table;
+        case A::Optimize: return "OPTIMIZE TABLE "+table+" COMPACT";
+        case A::TablePrivileges: return "SHOW GRANTS ON TABLE "+table;
+        case A::GrantPrivileges: {
+            const QStringList allowed{"SELECT","INSERT"};
+            if (task.privileges.isEmpty()) fail("请至少选择一项 Databend 表权限。");
+            for (const auto& privilege:task.privileges)
+                if (!allowed.contains(privilege)) fail("此对象不支持所选权限。");
+            validName(task.grantee,k);
+            return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON "+table+
+                (task.revoke?" FROM ROLE ":" TO ROLE ")+databendString(task.grantee);
+        }
+        default: break;
+        }
     }
     if (k==K::ClickHouse) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node))
@@ -1007,7 +1038,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
         auto connection = p.driver==K::Db2 ? scopeDatabase(p,task.node) : p;
-        if (p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::ClickHouse) connection.advanced.initialSql.clear();
+        if (p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::ClickHouse || p.driver==K::Databend) connection.advanced.initialSql.clear();
         if (p.driver==K::BigQuery) {
             connection=scopeDatabase(p,task.node);
             connection.advanced.initialSql.clear();
@@ -1091,23 +1122,34 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if ((!task.node.database.isEmpty() && task.node.database!=current.database && task.node.database!=p.database) ||
                 queryEditTableIdentity(*db,current,cancel,p.driver).isEmpty()) fail("请选择当前 DuckDB 文件中的普通表。");
         }
-        if (p.driver==K::ClickHouse && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
+        const bool databend=p.driver==K::Databend;
+        const bool singleRequestTransport=p.driver==K::ClickHouse || databend;
+        if (singleRequestTransport && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
             const auto current=readTableDefinition(*db,connection,task.node,cancel,false);
             if ((!task.node.key.isEmpty() && task.node.key!=current.node.key) ||
-                current.engine.contains("View",Qt::CaseInsensitive))
+                current.engine.contains("View",Qt::CaseInsensitive) || (databend && current.engine!="FUSE"))
                 fail("目标表已变化，请刷新目录。");
         }
-        if (p.driver==K::ClickHouse && (a==A::CopyStructure || a==A::CopyData || a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql)) {
+        if (singleRequestTransport && (a==A::CopyStructure || a==A::CopyData || a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql)) {
             const auto source=readTableDefinition(*db,connection,task.node,cancel,false);
             auto target=source.node;
             target.object=task.targetName;
             const auto relation=tableQualifiedName(connection,source.node);
-            const bool local=source.engine=="Memory" || (source.engine.endsWith("MergeTree") &&
-                !source.engine.startsWith("Replicated") && !source.engine.startsWith("Shared"));
+            const bool local=databend ? source.engine=="FUSE" :
+                source.engine=="Memory" || (source.engine.endsWith("MergeTree") &&
+                    !source.engine.startsWith("Replicated") && !source.engine.startsWith("Shared"));
             if (source.rawSql.startsWith("CREATE VIEW",Qt::CaseInsensitive) ||
                 source.engine.contains("View",Qt::CaseInsensitive)) fail("请选择目录中的用户表。");
             if (a==A::CopyStructure || a==A::CopyData) {
                 if (!local) fail("含外部或共享存储的表需要通过原生 SQL 复制。");
+                if (databend) {
+                    irreversibleStarted=true;
+                    const auto name=tableQualifiedName(connection,target);
+                    checked(*db,"CREATE TABLE "+name+(a==A::CopyData?" CLONE ":" LIKE ")+relation,cancel);
+                    out.applied=true;
+                    out.report="已复制为 "+target.object+"。";
+                    return out;
+                }
                 QStringList fields;
                 for (const auto& field:source.columns)
                     if (clickHouseStoredField(field)) fields << quoteIdentifier(field.name,p.driver);
@@ -1125,7 +1167,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             if (task.path.isEmpty()) fail("请选择文件。");
             if (a==A::ImportCsv) {
-                if (!local) fail("CSV 导入需要本地 MergeTree 或 Memory 表。");
+                if (!local) fail("请选择可写用户表导入 CSV。");
                 if (task.maxRows<1 || task.maxRows>1000000) fail("导入行数上限无效。");
                 QFile file(task.path);
                 if (!file.open(QIODevice::ReadOnly)) fail(file.errorString());
@@ -1140,7 +1182,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         return candidate.name==name;
                     });
                     if (field==source.columns.cend() || !clickHouseStoredField(*field) ||
-                        !clickHouseCachedScalar(field->type) || names.contains(name))
+                        (databend ? !field->protectedReason.isEmpty() : !clickHouseCachedScalar(field->type)) || names.contains(name))
                         fail("CSV 表头包含未知、重复或不可无损导入的字段："+name);
                     fields<<*field;
                     names<<name;
@@ -1163,16 +1205,16 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                                 value=raw;
                             } else value=decode(cell.value);
                         }
-                        values << clickHouseCachedValue(value,fields[i].type);
+                        values << (databend?databendScalar(value,fields[i].type):clickHouseCachedValue(value,fields[i].type));
                     }
                     selections << "SELECT "+values.join(", ");
                     bytes+=selections.back().toUtf8().size()+11;
-                    if (bytes>8*1024*1024) fail("ClickHouse CSV 单批 SQL 超过 8 MiB。");
+                    if (bytes>(databend?384*1024:8*1024*1024)) fail("CSV 单批 SQL 超过当前连接的请求上限。");
                 }
                 if (!selections.isEmpty()) {
                     const auto fresh=readTableDefinition(*db,connection,source.node,cancel,false);
                     if (fresh.node.key!=source.node.key || fresh.rawSql!=source.rawSql)
-                        fail("ClickHouse 表结构已变化，请重新导入。");
+                        fail("表结构已变化，请重新导入。");
                     irreversibleStarted=true;
                     checked(*db,"INSERT INTO "+relation+" ("+columns+") "+selections.join(" UNION ALL "),cancel);
                 }
@@ -1191,8 +1233,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (a==A::ExportCsv || task.withData) {
                 QStringList fields;
                 for (const auto& field:source.columns) {
-                    if (a==A::ExportSql && !clickHouseStoredField(field)) continue;
-                    if (!clickHouseCachedScalar(field.type))
+                    if (a==A::ExportSql && (!clickHouseStoredField(field) || (databend && !field.protectedReason.isEmpty()))) continue;
+                    if (!databend && !clickHouseCachedScalar(field.type))
                         fail("此字段需要使用 ClickHouse 原生导出格式："+field.name);
                     fields<<quoteIdentifier(field.name,p.driver);
                 }
@@ -1220,7 +1262,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             if (cancel->load() || !output.commit()) fail(cancel->load()?QString("导出已停止。"):output.errorString());
             out.applied=true;
-            out.report=QString("已保存 ClickHouse 导出文件，包含 %1 行。").arg(out.rows);
+            out.report=QString("已保存导出文件，包含 %1 行。").arg(out.rows);
             return out;
         }
         if (p.driver==K::BigQuery) {
@@ -1736,7 +1778,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             auto folder=task.node;folder.kind="indexes";auto catalog=loadCatalog(*db,p,folder,cancel);if(!catalog.error.isEmpty() || catalog.truncated)fail("索引元数据未完整读取："+catalog.error);for(auto n:catalog.nodes)indexes<<n.name;
             out.document={{"table",tableQualifiedName(p,task.node)},{"columns",columns},{"references",refs},{"indexes",indexes}};out.applied=true;out.report="已读取表结构、索引及外键关系。";
         } else if (a == A::GenerateData) {
-            if (!task.generation.preview && p.driver!=K::DatabricksSql && p.driver!=K::ClickHouse && !warehouse && !cql) {
+            if (!task.generation.preview && p.driver!=K::DatabricksSql && !singleRequestTransport && !warehouse && !cql) {
                 if (p.driver == K::SQLite) {
                     run("BEGIN IMMEDIATE");
                     transaction = true;
@@ -1759,7 +1801,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     backgroundProgress({done, total, TaskUnit::Rows,
                                         done == total ? "正在提交事务" : "正在生成并写入"});
             }, literal, p.driver==K::DatabricksSql ? std::function<void()>(begin) :
-                warehouse || p.driver==K::ClickHouse ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{});
+                warehouse || singleRequestTransport ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{});
             if (cql) return out;
             if (!task.generation.preview) {
                 if (cancel->load()) fail("操作已停止");

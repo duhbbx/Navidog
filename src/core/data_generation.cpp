@@ -1,4 +1,5 @@
 #include "clickhouse_table.hpp"
+#include "databend_table.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/warehouse_data_edit.hpp"
@@ -651,6 +652,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const auto table = readTableDefinition(db, profile, task.node, cancel);
     if (driver==K::Access && !task.generation.preview && !accessLocalTable(table.node))
         fail("请选择本地 Access 表生成数据。");
+    if (driver==K::Databend && !task.generation.preview && table.engine!="FUSE")
+        fail("Databend 数据生成需要普通 FUSE 表。");
     if (driver==K::ClickHouse && !task.generation.preview && table.engine!="Memory" &&
         (!table.engine.endsWith("MergeTree") || table.engine.startsWith("Replicated") || table.engine.startsWith("Shared")))
         fail("ClickHouse 数据生成需要本地 MergeTree 或 Memory 表。");
@@ -831,7 +834,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
 
     if (driver==K::Spanner && (count>10000 || insertIndices.isEmpty() || count*insertIndices.size()>20000))
         fail("Spanner 单次生成最多 10000 行和 20000 个显式值。");
-    const bool warehouse=driver==K::ClickHouse || driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==K::Impala;
+    const bool warehouse=driver==K::ClickHouse || driver==K::Databend || driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==K::Impala;
     if (warehouse && (count>1000 || insertColumns.isEmpty()))
         fail("单次生成最多 1000 行，至少需要一个显式写入字段。");
     if (beginWrite && !warehouse && driver!=K::BigQuery) beginWrite();
@@ -948,7 +951,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         QStringList markers;
         for (const int index : insertIndices) {
             auto value = std::move(values[index]);
-            if (driver==K::ClickHouse) markers << clickHouseCachedValue(value,fields[index].definition->type);
+            if (driver==K::Databend) markers << databendScalar(value,fields[index].definition->type);
+            else if (driver==K::ClickHouse) markers << clickHouseCachedValue(value,fields[index].definition->type);
             else if (warehouse) {
                 markers << warehouseValueSql(value,*fields[index].definition);
             } else if (driver==K::ManticoreSearch) {
@@ -970,7 +974,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         tuples << (warehouse ? "SELECT "+markers.join(", ") : snowflake ? markers.join(",") : "("+markers.join(",")+")");
         if (warehouse) {
             batchBytes+=tuples.back().toUtf8().size()-bytes;
-            if (batchBytes>8*1024*1024) fail("生成数据超出单条写入上限。");
+            if (batchBytes>(driver==K::Databend?384*1024:8*1024*1024)) fail("生成数据超出单条写入上限。");
         }
     }
     flush();

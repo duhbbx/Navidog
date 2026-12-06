@@ -905,6 +905,57 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void databendTableDesignerUsesFuseAndInvertedIndex() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Databend;
+        profile.database="warehouse";
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.database="books";
+        table.node.object="titles";
+        TableColumn column;
+        column.name="body";
+        column.type="STRING";
+        column.nullable=false;
+        table.columns<<column;
+        TableObject index;
+        index.name="body_idx";
+        index.expression="body";
+        table.objects<<index;
+        const auto sql=tableChangeSql(profile,{},table);
+        QCOMPARE(sql.size(),2);
+        QVERIFY(sql.front().startsWith("CREATE TABLE `books`.`titles`"));
+        QVERIFY(sql.front().contains("`body` STRING NOT NULL"));
+        QVERIFY(sql.front().endsWith("ENGINE=FUSE"));
+        QCOMPARE(sql.back(),QString("CREATE INVERTED INDEX `body_idx` ON `books`.`titles`(`body`)"));
+        QVERIFY(nodeActions("table",false,profile.driver).contains(NodeAction::AlterTable));
+        QVERIFY(statementTemplate(profile,table,StatementTemplate::Delete).contains("WHERE FALSE;"));
+        table.node.kind="materializedView";
+        QCOMPARE(materializedViewRefreshSql(profile,table.node),QString("REFRESH MATERIALIZED VIEW `books`.`titles`"));
+    }
+
+    void databendUsesTypedInsertAndHidesAccountPassword() {
+        QueryResult data;
+        data.columns={"id","payload","title"};
+        data.columnTypes={"UInt64","Binary","String"};
+        data.rows={{"18446744073709551615","04ff","The Author's Book"}};
+        const auto sql=exportInsertRows(data,DatabaseKind::Databend,"books","titles",cancellation());
+        QCOMPARE(sql,QByteArray("INSERT INTO `books`.`titles` (`id`, `payload`, `title`) VALUES "
+            "(CAST('18446744073709551615' AS BIGINT UNSIGNED), UNHEX('04ff'), 'The Author''s Book');\n"));
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Databend;
+        ServerAccountChange user;
+        user.principal.name="reader";
+        user.password="fixture-secret";
+        const auto preview=previewServerAccountChange(profile,user);
+        QVERIFY(preview.startsWith("CREATE USER 'reader'@'%' IDENTIFIED BY"));
+        QVERIFY(!preview.contains(user.password));
+        user.action=AccountAction::Grant;
+        user.scope=AccountScope::Membership;
+        user.object="reporting";
+        QCOMPARE(previewServerAccountChange(profile,user),QString("GRANT ROLE 'reporting' TO 'reader'@'%'"));
+    }
+
     void duckDbCachedQueryUsesExactCatalogIdentity() {
         DuckDbQueryCatalog database;
         ConnectionProfile profile;

@@ -43,6 +43,7 @@ QVariant TableObjectModel::data(const QModelIndex& i,int role)const{if(!i.isVali
     if(kind==O::Check && c==1)return o.expression;if(kind==O::Trigger && c==1)return o.sql.simplified();return {};
 }
 Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid() || i.row()>=objects.size())return f;auto& o=objects[i.row()];int c=i.column();if(!o.protectedReason.isEmpty())return f;
+    if (driver==K::Databend && kind==O::Index) return c<2 ? f|Qt::ItemIsEditable : f;
     if (driver==K::ClickHouse) {
         if (kind==O::Index) return (c==0 || c==1 || c==3 || c==4) ? f|Qt::ItemIsEditable : f;
         if (kind==O::Check) return c<2 ? f|Qt::ItemIsEditable : f;

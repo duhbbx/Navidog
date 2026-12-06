@@ -1,3 +1,4 @@
+#include "databend_table.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/impala_catalog.hpp"
@@ -395,6 +396,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     case E::Firebird:
         return firstColumn(read(db, "SELECT RDB$GET_CONTEXT('SYSTEM','DB_NAME') FROM RDB$DATABASE", cancel)).value(0);
     case E::ClickHouse: return firstColumn(read(db, "SELECT currentDatabase()", cancel)).value(0);
+    case E::Databend: return firstColumn(read(db,"SELECT current_database()",cancel)).value(0);
     case E::MySql: case E::Doris: case E::StarRocks:
         return firstColumn(read(db, "SELECT DATABASE()", cancel)).value(0);
     default: return firstColumn(read(db, "SELECT current_database()", cancel)).value(0);
@@ -409,6 +411,23 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Databend: {
+        readSection(out.notice,cancel,"租户用户",[&] {
+            const auto result=read(db,"SHOW USERS",cancel);
+            for (const auto& row:result.rows) {
+                const auto name=row.value(0).toString();
+                const auto host=row.value(1).toString();
+                const auto configured=row.value(3).toString().toLower();
+                const bool fixed=QStringList{"yes","true","1"}.contains(configured) || name.compare(p.user,Qt::CaseInsensitive)==0;
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,host,P::User,row.value(2).toString(),fixed};
+            }
+        });
+        readSection(out.notice,cancel,"租户角色",[&] {
+            for (const auto& name:firstColumn(read(db,"SHOW ROLES",cancel)))
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,{},name=="account_admin" || name=="public"};
+        });
+        break;
+    }
     case E::Hana: {
         const auto fixed=[&](const QString& name) {
             return name=="SYSTEM" || name=="SYS" || name=="PUBLIC" || name.startsWith("_SYS_") ||
@@ -609,6 +628,13 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Databend: {
+        const bool role=principal.kind==P::Role;
+        auto name=databendString(principal.name);
+        if (!role && !principal.host.isEmpty()) name+="@"+databendString(principal.host);
+        appendRows(details,read(db,QString(role?"SHOW GRANTS FOR ROLE ":"SHOW GRANTS FOR ")+name,cancel),"直接授权");
+        break;
+    }
     case E::Hana:
         appendRows(details,read(db,"SELECT ROLE_NAME,IS_GRANTABLE FROM SYS.GRANTED_ROLES WHERE GRANTEE="+key,cancel),"所属角色");
         appendRows(details,read(db,"SELECT PRIVILEGE,SCHEMA_NAME,OBJECT_NAME,IS_GRANTABLE FROM SYS.GRANTED_PRIVILEGES WHERE GRANTEE="+key,cancel),"直接授权");
@@ -787,7 +813,7 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
         }
         return names;
     }
-    case E::Hive: case E::Impala: return firstColumn(read(db,"SHOW DATABASES",cancel));
+    case E::Hive: case E::Impala: case E::Databend: return firstColumn(read(db,"SHOW DATABASES",cancel));
     case E::Databricks: case E::Snowflake: {
         CatalogNode root;
         root.kind="database";
@@ -822,6 +848,8 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Databend) return firstColumn(read(db,"SELECT name FROM system.tables WHERE catalog=current_catalog() AND database="+
+        databendString(schema)+" AND table_type='BASE TABLE' ORDER BY name",cancel));
     if (engine==E::Hana) {
         const auto filter=" WHERE SCHEMA_NAME="+literal(schema);
         if (scope==S::Routine)

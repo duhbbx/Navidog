@@ -18,6 +18,7 @@
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/catalog.hpp"
+#include "databend_table.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/goldendb.hpp"
 #include "navidog/native_wire_profiles.hpp"
@@ -152,11 +153,20 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   if (parent.kind == "schema" || ((databend || cnos) && parent.kind == "database")) {
     out.nodes << child(parent,"tables","表");
     if (!cnos) out.nodes << child(parent,"views","视图");
-    if (trino) out.nodes << child(parent, "materializedViews", "物化视图");
+    if (trino || databend) out.nodes << child(parent, "materializedViews", "物化视图");
     return out;
   }
   if (parent.kind == "table" || parent.kind == "view" || parent.kind == "materializedView") {
     out.nodes << child(parent,"columns","字段");
+    if (databend && parent.kind=="table") out.nodes << child(parent,"indexes","索引");
+    return out;
+  }
+  if (databend && parent.kind=="indexes") {
+    auto table=parent;
+    table.kind="table";
+    const auto definition=readDatabendTable(db,p,table,cancel,true);
+    for (const auto& index:definition.objects)
+      out.nodes << child(parent,"index",index.name,false,index.method);
     return out;
   }
   QSet<QString> materialized;
@@ -182,13 +192,16 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   } else if (parent.kind == "database") {
     sql = "SHOW SCHEMAS FROM " + quoteIdentifier(parent.database,p.driver);
     kind = "schema";
+  } else if (databend && parent.kind=="materializedViews") {
+    kind="materializedView";
+    sql="SHOW MATERIALIZED VIEWS FROM "+quoteIdentifier(parent.database,p.driver);
   } else if (parent.kind == "tables" || parent.kind == "views") {
     kind = parent.kind == "tables" ? "table" : "view";
     if (cnos)
       sql = "SHOW TABLES";
     else if (databend)
-      sql = "SELECT name, engine FROM system.tables WHERE database=" + sqlLiteral(parent.database,p) +
-            (kind == "table" ? " AND engine<>'VIEW'" : " AND engine='VIEW'") + " ORDER BY name";
+      sql = "SELECT name, engine FROM system.tables WHERE catalog=current_catalog() AND database=" + databendString(parent.database) +
+            (kind == "table" ? " AND engine NOT IN ('VIEW','MATERIALIZED VIEW') AND table_type<>'MATERIALIZED VIEW'" : " AND engine='VIEW'") + " ORDER BY name";
     else
       sql = "SELECT table_name, table_type FROM " + quoteIdentifier(parent.database,p.driver) +
             ".information_schema.tables WHERE table_schema=" + sqlLiteral(parent.schema,p) +
@@ -1067,6 +1080,10 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (isHiveThrift(p.driver)) return "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver);
   if (isTrinoFamily(p.driver) && n.kind == "materializedView")
     return "SHOW CREATE MATERIALIZED VIEW " + analyticalObjectName(n, p.driver);
+  if (p.driver==DatabaseKind::Databend && n.kind=="database")
+    return "SELECT name, database_id, engine, owner, comment FROM system.databases WHERE name="+databendString(n.database);
+  if (p.driver==DatabaseKind::Databend && n.kind=="materializedView")
+    return "SHOW CREATE MATERIALIZED VIEW "+databendTableName(p,n);
   if (isTrinoFamily(p.driver) || p.driver == DatabaseKind::Databend)
     return QString(n.kind == "view" && p.driver != DatabaseKind::Databend ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") + analyticalObjectName(n,p.driver);
   if(p.driver==DatabaseKind::CockroachDb && isRoutineObject(n.kind)) {

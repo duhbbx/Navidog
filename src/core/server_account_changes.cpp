@@ -1,3 +1,4 @@
+#include "databend_table.hpp"
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include "navidog/manticore.hpp"
@@ -393,6 +394,50 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
     if (engine==E::Databricks) return databricksChange(p,change);
     if (engine==E::Hive) return hiveChange(p,change);
     if (engine==E::Impala) return impalaChange(p,change);
+    if (engine==E::Databend) {
+        const auto name=change.principal.name;
+        checkName(name,128,false);
+        const bool role=change.principal.kind==P::Role;
+        if ((role && (name=="account_admin" || name=="public")) ||
+            (!role && change.action!=A::Create && name.compare(p.user,Qt::CaseInsensitive)==0))
+            fail("请在另一个管理会话中修改自定义账号。");
+        auto target=databendString(name);
+        if (!role) {
+            const auto host=change.principal.host.isEmpty()?QString("%"):change.principal.host;
+            checkName(host,128,false);
+            target+="@"+databendString(host);
+        }
+        const auto keyword=QString(role?"ROLE ":"USER ");
+        if (change.action==A::Drop) return "DROP "+keyword+target;
+        if (change.action==A::Enable || change.action==A::Disable)
+            return "ALTER USER "+target+" WITH DISABLED = "+(change.action==A::Enable?"false":"true");
+        if (change.action==A::Create || change.action==A::Password) {
+            if (role) return "CREATE ROLE "+target;
+            if (change.password.isEmpty()) fail("请输入 Databend 用户密码。");
+            return QString(change.action==A::Create?"CREATE USER ":"ALTER USER ")+target+" IDENTIFIED BY "+
+                (preview?QString("[密码已隐藏]"):databendString(change.password));
+        }
+        const bool grant=change.action==A::Grant;
+        const auto direction=grant?" TO ":" FROM ";
+        if (change.scope==S::Membership) {
+            checkName(change.object,128,false);
+            if (role && change.object.compare(name,Qt::CaseInsensitive)==0) fail("角色不能加入自身。");
+            return QString(grant?"GRANT ROLE ":"REVOKE ROLE ")+databendString(change.object)+direction+
+                (role?"ROLE ":"")+target;
+        }
+        auto object=QString("*.*");
+        if (change.scope==S::Schema || change.scope==S::Relation) {
+            checkName(change.schema,128,false);
+            if (QStringList{"system","information_schema"}.contains(change.schema,Qt::CaseInsensitive))
+                fail("请选择用户数据库。");
+            object=quoteIdentifier(change.schema,p.driver)+".*";
+        }
+        if (change.scope==S::Relation) {
+            checkName(change.object,128,false);
+            object=quoteIdentifier(change.schema,p.driver)+"."+quoteIdentifier(change.object,p.driver);
+        }
+        return QString(grant?"GRANT ":"REVOKE ")+change.privilege+" ON "+object+direction+"ROLE "+target;
+    }
     if (engine==E::Hana) {
         const auto name=change.principal.name;
         checkName(name,128,false);

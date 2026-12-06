@@ -251,7 +251,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    if (k==K::BigQuery || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k)) return true;
+    if (k==K::BigQuery || k==K::Databend || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k)) return true;
     return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || k==K::GaussDb || usesRenamedPostgresCatalog(k) || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
@@ -335,6 +335,11 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
         auto target=viewQualifiedName(p,n);
         target.replace("\\","\\\\").replace("'","''");
         return "CALL refresh_continuous_aggregate(E'" + target + "'::regclass, NULL, NULL)";
+    }
+    if (p.driver==K::Databend) {
+        if (p.readOnly || isSystemCatalogNode(p.driver,n) || n.object.isEmpty() || n.database.isEmpty())
+            fail("请选择可写 Databend 数据库中的物化视图。");
+        return "REFRESH MATERIALIZED VIEW "+viewQualifiedName(p,n);
     }
     const bool clickhouse = p.driver == K::ClickHouse;
     const bool mysql = usesStandardMySqlDialect(p.driver);

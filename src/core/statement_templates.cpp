@@ -1,5 +1,6 @@
 #include "navidog/statement_templates.hpp"
 #include "clickhouse_table.hpp"
+#include "databend_table.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
@@ -9,6 +10,20 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
     const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
     if (p.driver==DatabaseKind::Access && kind==StatementTemplate::Select) return "SELECT TOP 100 * FROM "+table+";\n";
+    if (p.driver==DatabaseKind::Databend) {
+        for (const auto& field:definition.columns) {
+            const auto name=quoteIdentifier(field.name,p.driver);
+            all<<name;
+            if (field.protectedReason.isEmpty() && field.generatedExpression.isEmpty()) writable<<name;
+        }
+        if (kind==StatementTemplate::Select) return "SELECT "+all.join(", ")+" FROM "+table+" LIMIT 100;\n";
+        if (kind==StatementTemplate::Delete) return "-- 逐项核对业务筛选条件。\nDELETE FROM "+table+" WHERE FALSE;\n";
+        if (writable.isEmpty()) throw std::runtime_error("没有可写入字段。");
+        QStringList values;
+        for (const auto& field:writable) values << (kind==StatementTemplate::Update?field+" = "+field:QString("NULL"));
+        if (kind==StatementTemplate::Update) return "-- 逐项核对业务筛选条件。\nUPDATE "+table+" SET "+values.join(", ")+" WHERE FALSE;\n";
+        return "INSERT INTO "+table+" ("+writable.join(", ")+") VALUES ("+values.join(", ")+");\n";
+    }
     if (p.driver==DatabaseKind::ClickHouse) {
         for (const auto& field:definition.columns) {
             const auto name=quoteIdentifier(field.name,p.driver);
