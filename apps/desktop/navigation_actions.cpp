@@ -19,6 +19,7 @@
 #include <QClipboard>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QMenu>
 #include <QMimeData>
 #include <QTabWidget>
@@ -125,6 +126,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::Definition:
   case A::Dictionary: return Icon::Document;
   case A::SearchDatabase: return Icon::Search;
+  case A::ManageSearchIndex: return Icon::Settings;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::NewSnippet: return Icon::NewQuery;
@@ -362,6 +364,28 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::RenameGroup:
     case A::DeleteGroup:
     case A::MoveConnection:
+    case A::ManageSearchIndex: {
+      auto *actions = addIconMenu(menu, Icon::Settings, "管理索引");
+      actions->setEnabled(idle && !readOnly);
+      const auto draft = [&](Icon icon, const QString& title, QJsonObject command, bool needsIdentity) {
+        auto *entry = addIconAction(*actions, icon, title, this, [this,id,command] {
+          newQuery(QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented)),id,{});
+        });
+        if (needsIdentity) entry->setEnabled(!node.key.isEmpty() && !node.object.startsWith('.'));
+      };
+      QJsonObject initial{{"settings",QJsonObject{{"number_of_shards",1}}},
+                          {"mappings",QJsonObject{{"properties",QJsonObject{}}}}};
+      draft(Icon::Add,"新建索引",{{"operation","createIndex"},{"index",""},{"body",initial}},false);
+      if (kind=="searchIndex") {
+        draft(Icon::Settings,"编辑索引设置",{{"operation","updateIndexSettings"},{"index",node.object},
+            {"uuid",node.key},{"body",QJsonObject{{"index",QJsonObject{{"refresh_interval","1s"}}}}}},true);
+        draft(Icon::Edit,"更新字段映射",{{"operation","updateIndexMapping"},{"index",node.object},
+            {"uuid",node.key},{"body",QJsonObject{{"properties",QJsonObject{}}}}},true);
+        draft(Icon::Remove,"删除索引",{{"operation","deleteIndex"},{"index",node.object},
+            {"uuid",node.key},{"confirm",""}},true);
+      }
+      break;
+    }
     case A::ManageTableGroup:
     case A::RenameTableGroup:
     case A::DeleteTableGroup:

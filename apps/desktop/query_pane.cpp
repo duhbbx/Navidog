@@ -552,7 +552,10 @@ void QueryPane::editResultFilter(QTableView& grid) {
     dialog.setWindowTitle("筛选查询结果");
     dialog.setMinimumWidth(430);
     auto* layout = new QVBoxLayout(&dialog);
-    const bool documentFilter=navidog::isMongoFamily(resultExportDriver);
+    const bool searchHits = navidog::isSearchService(resultExportDriver) &&
+        source->result().columns == QStringList{"文档 ID","结果"};
+    const int documentColumn = searchHits ? 1 : navidog::isMongoFamily(resultExportDriver) ? 0 : -1;
+    const bool documentFilter = documentColumn>=0;
     auto* mode = (documentFilter || navidog::supportsCachedSqlWhere(resultExportDriver)) ? new navidog::ui::Select(&dialog) : nullptr;
     auto* where = mode ? new navidog::ui::MultiLineInput(&dialog) : nullptr;
     if (mode) {
@@ -560,8 +563,9 @@ void QueryPane::editResultFilter(QTableView& grid) {
         mode->addItems({"按字段筛选", documentFilter ? "文档条件" : "WHERE 条件"});
         layout->addWidget(mode);
         where->setObjectName("queryResultWhereCondition");
-        where->setPlaceholderText(documentFilter ? R"(例如 {"status":"active","total":{"$gte":100}})"
-                                                : "例如 AMOUNT >= 100 AND STATUS IS NOT NULL");
+        where->setPlaceholderText(searchHits ? R"(例如 {"_source.status":"active","_id":{"$exists":true}})" :
+            documentFilter ? R"(例如 {"status":"active","total":{"$gte":100}})" :
+            "例如 AMOUNT >= 100 AND STATUS IS NOT NULL");
         where->setMaximumHeight(110);
         layout->addWidget(where);
     }
@@ -651,11 +655,11 @@ void QueryPane::editResultFilter(QTableView& grid) {
         const auto driver = resultExportDriver;
         const QPointer<QueryPane> pane(this);
         emit statusRequested("正在筛选已缓存结果…");
-        QThreadPool::globalInstance()->start([pane, source, snapshot = std::move(snapshot), expression, driver, token, documentFilter] {
+        QThreadPool::globalInstance()->start([pane, source, snapshot = std::move(snapshot), expression, driver, token, documentColumn] {
             QVector<int> rows;
             QString error;
             try {
-                rows = documentFilter ? navidog::filterCachedDocuments(snapshot,expression,token)
+                rows = documentColumn>=0 ? navidog::filterCachedDocuments(snapshot,expression,token,documentColumn)
                                       : navidog::filterCachedResult(snapshot,driver,expression,token);
             }
             catch (const std::exception& failure) { error = QString::fromUtf8(failure.what()); }

@@ -285,9 +285,9 @@ QString localPredicate(const QString& expression, const QHash<QString,QString>& 
 }
 
 QVector<int> filterCachedDocuments(const QueryResult& result, const QString& filter,
-                                  const Cancellation& cancel) {
-    if (result.columns.size()!=1 || result.cellTruncated || result.rows.size()>50000)
-        fail("请读取完整的 MongoDB 文档结果后筛选。");
+                                  const Cancellation& cancel, int column) {
+    if (column<0 || column>=result.columns.size() || result.cellTruncated || result.rows.size()>50000)
+        fail("请读取完整的文档结果后筛选。");
     if (filter.toUtf8().size()>8192) fail("文档筛选条件超过 8 KiB。");
     QJsonParseError error;
     const auto query=QJsonDocument::fromJson(filter.toUtf8(),&error);
@@ -353,7 +353,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
     };
     QVector<int> rows;
     for (int i=0;i<result.rows.size() && !cancel->load();++i) {
-        const auto document=QJsonDocument::fromJson(result.rows[i].value(0).toString().toUtf8(),&error);
+        const auto document=QJsonDocument::fromJson(result.rows[i].value(column).toString().toUtf8(),&error);
         if (error.error!=QJsonParseError::NoError || !document.isObject())
             fail("缓存结果含不完整的 Extended JSON 文档。");
         const auto object=document.object();

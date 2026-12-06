@@ -8,6 +8,9 @@
 #include "navidog/operation_timing.hpp"
 #include "navidog/query_service.hpp"
 #include "navidog/remote_sqlite.hpp"
+#include "navidog/search_index.hpp"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include "navidog/db2_materialized_query.hpp"
 #include "navidog/database.hpp"
 #include "navidog/ssh_session.hpp"
@@ -135,13 +138,19 @@ public:
                     outcome.statementTrace << QueryStatementTrace{0, 0, int(script.size()), queryTraceText(script)};
                 outcome.result=preview ? active.db->executeWithPreview(script,nullptr,limits,cancel,preview)
                                        : active.db->execute(script,limits,cancel);
+                const auto moreResults = std::move(outcome.result.moreResults);
+                outcome.result.moreResults.clear();
                 outcome.results << outcome.result;
+                outcome.results += moreResults;
                 outcome.executedStatements=1;
                 const auto command = mongo ? parseDocumentCommand(script).name : QString{};
                 const bool mongoCatalog = mongo &&
                     QStringList{"create","drop","dropDatabase","renameCollection","createIndexes","dropIndexes","collMod"}.contains(command);
                 const bool neo4jCatalog = profile.driver == DatabaseKind::Neo4j && outcome.result.affectedRows > 0;
-                outcome.catalogChanged = (mongoCatalog || neo4jCatalog) && outcome.result.error.isEmpty() && !outcome.result.cancelled;
+                const bool searchCatalog = supportsSearchIndexManagement(profile.driver) &&
+                    isSearchIndexChange(QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
+                outcome.catalogChanged = (mongoCatalog || neo4jCatalog || searchCatalog) &&
+                    outcome.result.error.isEmpty() && !outcome.result.cancelled;
                 if(outcome.catalogChanged && structureChanged)structureChanged();
             } catch(const std::exception& error) {
                 outcome.result.error=QString::fromUtf8(error.what());

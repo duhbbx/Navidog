@@ -1,6 +1,7 @@
 #include "navidog/catalog.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/remote_sqlite.hpp"
+#include "navidog/search_index.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include "http_service_probes.hpp"
@@ -414,12 +415,42 @@ class HttpServiceDatabase final : public Database {
         }
     }
 
+    void changeSearchIndex(const QJsonObject& command, native::Collector& out, const Cancellation& cancel) {
+        const auto request = searchIndexChange(info_.kind, profile_.readOnly, command);
+        if (!request.expectedUuid.isEmpty()) {
+            const auto settings = readJson('/' + QUrl::toPercentEncoding(request.name) +
+                "/_settings/index.uuid?flat_settings=true", cancel);
+            if (searchIndexUuid(request.name, settings.object()) != request.expectedUuid)
+                fail("索引身份已变化，请刷新目录后重新选择。");
+        }
+        auto headers = headers_;
+        if (!request.body.isEmpty()) headers << qMakePair(QByteArray("Content-Type"),QByteArray("application/json"));
+        const auto response = transport_.request(request.method, request.path, request.body, headers, cancel, timeout_);
+        if (response.cancelled || cancel->load()) throw Interrupted{};
+        const auto payload = QJsonDocument::fromJson(response.body).object();
+        if (response.status < 200 || response.status >= 300) {
+            const auto error = payload.value("error");
+            auto reason = error.isObject() ? error.toObject().value("reason").toString() : error.toString();
+            if (reason.isEmpty()) reason = QString("Elasticsearch 返回 HTTP %1。").arg(response.status);
+            fail(reason);
+        }
+        if (!payload.value("acknowledged").toBool())
+            fail("服务端尚未确认索引变更，请刷新目录核对。");
+        out.result.columns = {"索引","结果"};
+        out.result.columnTypes = {"TEXT","TEXT"};
+        out.add({request.name,"已确认"});
+    }
+
     void searchOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
         const auto operation = command.value("operation").toString();
+        if (isSearchIndexChange(operation)) {
+            changeSearchIndex(command, out, cancel);
+            return;
+        }
         if (operation == "indices" || operation == "aliases") {
             const bool aliases = operation == "aliases";
             const auto result = readJson(aliases ? "/_cat/aliases?format=json&h=alias,index"
-                                                    : "/_cat/indices?format=json&h=index,health,status,docs.count",
+                                                    : "/_cat/indices?format=json&h=index,uuid,health,status,docs.count",
                                            cancel);
             if (!result.isArray()) fail("目录响应格式无效");
             out.result.columns = QStringList{aliases ? "别名" : "索引", "属性"};
@@ -453,9 +484,21 @@ class HttpServiceDatabase final : public Database {
             if (input.contains(key)) query.insert(key, input.value(key));
         if (input.contains("search_after") && (!input.value("search_after").isArray() || !input.contains("sort")))
             fail("search_after 需要排序及上一页的排序值");
-        const auto count = qMin(200, out.limits.maxRows);
-        query["size"] = count + 1;
-        query["track_total_hits"] = false;
+        const auto maximum = qMin(200, out.limits.maxRows);
+        const auto size = input.value("size").toInt(maximum);
+        const auto offset = input.value("from").toInt(0);
+        if ((input.contains("size") && input.value("size").toInt(-1)<0) ||
+            (input.contains("from") && input.value("from").toInt(-1)<0) || offset>10000 ||
+            (offset>0 && input.contains("search_after")))
+            fail("搜索分页参数无效。");
+        const auto count = qMin(maximum,size);
+        if (offset+count>10000) fail("深度分页请结合排序和 search_after。");
+        if (offset>0) query["from"] = offset;
+        query["size"] = count+(size>maximum && offset+count<10000 ? 1 : 0);
+        if (!input.contains("size") && offset+count<10000) query["size"] = count+1;
+        for (const auto& key : {"fields","highlight","aggs","aggregations","track_total_hits"})
+            if (input.contains(key)) query.insert(key,input.value(key));
+        if (!query.contains("track_total_hits")) query["track_total_hits"] = false;
         const auto result = readJson(path + "/_search", cancel, query);
         const auto payload = result.object();
         if (!payload.value("hits").toObject().value("hits").isArray()) fail("搜索响应格式无效");
@@ -471,6 +514,17 @@ class HttpServiceDatabase final : public Database {
         }
         out.result.truncated |= payload.value("timed_out").toBool() ||
                                 payload.value("_shards").toObject().value("failed").toInt() > 0;
+        const auto aggregations = payload.value("aggregations").toObject();
+        if (!aggregations.isEmpty()) {
+            auto remaining = out.limits;
+            remaining.maxBytes -= out.result.cachedBytes;
+            if (remaining.maxBytes<128) { out.result.truncated = true; return; }
+            native::Collector aggregate(remaining);
+            aggregate.result.columns = {"聚合","结果"};
+            for (auto it=aggregations.constBegin(); it!=aggregations.constEnd(); ++it)
+                if (!addDocument(aggregate,it.key(),it.value().toObject())) break;
+            out.result.moreResults << std::move(aggregate.result);
+        }
     }
 
     CatalogResult remoteSqliteCatalog(const CatalogNode& parent, const Cancellation& cancel) {
@@ -865,6 +919,8 @@ public:
                 node.kind = aliases ? "searchAlias" : "searchIndex";
                 node.name = node.object = name;
                 node.expandable = false;
+                if (!aliases)
+                    node.key = QJsonDocument::fromJson(row.value(1).toString().toUtf8()).object().value("uuid").toString();
                 out.nodes << std::move(node);
             }
         }

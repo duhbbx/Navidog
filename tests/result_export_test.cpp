@@ -5,6 +5,7 @@
 #include "navidog/cql_views.hpp"
 #include "navidog/sqlite_view_rename.hpp"
 #include "navidog/remote_sqlite.hpp"
+#include "navidog/search_index.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "../src/core/jdbc_catalog.hpp"
@@ -707,6 +708,47 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void elasticsearchIndexOperationsUseExactTargets() {
+        constexpr auto driver = DatabaseKind::Elasticsearch;
+        QJsonObject command{{"operation","createIndex"},{"index","orders-2026"},
+                            {"body",QJsonObject{{"mappings",QJsonObject{}}}}};
+        const auto create = searchIndexChange(driver,false,command);
+        QCOMPARE(create.method,QByteArray("PUT"));
+        QCOMPARE(create.path,QByteArray("/orders-2026"));
+        command["operation"]="updateIndexSettings";
+        command["uuid"]="9d0tBlRqRSx4b";
+        command["body"]=QJsonObject{{"index.number_of_replicas",1}};
+        const auto settings = searchIndexChange(driver,false,command);
+        QCOMPARE(settings.path,QByteArray("/orders-2026/_settings"));
+        QCOMPARE(settings.expectedUuid,QString("9d0tBlRqRSx4b"));
+        const auto exact = QJsonDocument::fromJson(R"({"orders-2026":{"settings":{"index.uuid":"9d0tBlRqRSx4b"}}})").object();
+        QCOMPARE(searchIndexUuid("orders-2026",exact),settings.expectedUuid);
+        QVERIFY(searchIndexUuid("different",exact).isEmpty());
+        command["operation"]="deleteIndex";
+        QVERIFY_EXCEPTION_THROWN(searchIndexChange(driver,false,command),std::runtime_error);
+        command["confirm"]="orders-2026";
+        QCOMPARE(searchIndexChange(driver,false,command).method,QByteArray("DELETE"));
+        QVERIFY_EXCEPTION_THROWN(searchIndexChange(driver,true,command),std::runtime_error);
+        command["index"]="orders-*";
+        QVERIFY_EXCEPTION_THROWN(searchIndexChange(driver,false,command),std::runtime_error);
+        command["index"]=".kibana";
+        QVERIFY_EXCEPTION_THROWN(searchIndexChange(driver,false,command),std::runtime_error);
+        CatalogNode folder;
+        folder.kind="searchIndexes";
+        QVERIFY(nodeActions(folder,true,driver).contains(NodeAction::ManageSearchIndex));
+    }
+
+    void elasticsearchFiltersCachedSearchHits() {
+        QueryResult result;
+        result.columns={"文档 ID","结果"};
+        result.rows={{"1", R"({"_id":"1","_source":{"status":"ok","items":4}})"},
+                     {"2", R"({"_id":"2","_source":{"status":"failed","items":9}})"}};
+        QCOMPARE(filterCachedDocuments(result,R"({"_source.items":{"$gte":5}})",cancellation(),1),QVector<int>{1});
+        QCOMPARE(filterCachedDocuments(result,R"({"_id":"1","_source.status":"ok"})",cancellation(),1),QVector<int>{0});
+        result.cellTruncated=true;
+        QVERIFY_EXCEPTION_THROWN(filterCachedDocuments(result,R"({"_id":"1"})",cancellation(),1),std::runtime_error);
+    }
+
     void cloudflareD1BindsDocumentedRestParameters() {
         const QString target = "aabbccddeeff00112233445566778899/3c2e49f0-a385-4c5a-a6a1-fad08527b2a0";
         const auto request = cloudflareD1SqlRequest(target, "SELECT '?1', ?2, ?1, ?3, ?4, ?5 -- ?9",
