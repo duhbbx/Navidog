@@ -1,5 +1,6 @@
 #include "navidog/http_documents.hpp"
 #include "navidog/questdb.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/statement_templates.hpp"
@@ -959,6 +960,59 @@ public:
     }
 };
 
+class OfflineTdengine final : public Database {
+public:
+    bool composite=false, failDelete=false;
+    QString release="3.3.6.13";
+    QVector<QVector<QVariant>> existing;
+    QStringList writes;
+
+    QStringList tables() override { return {"readings"}; }
+    QString serverVersion() override { return release; }
+    QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+        const auto rows=[](QStringList columns,QVector<QVector<QVariant>> rows) {
+            QueryResult result;
+            result.columns=std::move(columns);
+            result.rows=std::move(rows);
+            return result;
+        };
+        if (sql=="SHOW DATABASES") return rows({"name"},{{"lab"}});
+        if (sql.startsWith("SELECT * FROM information_schema.ins_stables"))
+            return rows({"stable_name","table_comment","uid","isvirtual"},{{"devices","Sensors",19,false}});
+        if (sql.startsWith("SELECT table_name, stable_name, uid, type"))
+            return rows({"table_name","stable_name","uid","type","table_comment"},{{"readings",QString{},23,"NORMAL_TABLE","Readings"}});
+        if (sql.startsWith("SELECT uid, type, stable_name"))
+            return rows({"uid","type","stable_name","table_comment"},{{23,"NORMAL_TABLE",QString{},"Readings"}});
+        if (sql.startsWith("SELECT index_name, column_name, index_type"))
+            return rows({"index_name","column_name","index_type"},{{"site_index","site","TAG_INDEX"}});
+        if (sql.startsWith("DESCRIBE")) {
+            QVector<QVector<QVariant>> values{{"ts","TIMESTAMP",8,QString{}},{"reading","BIGINT UNSIGNED",8,QString{}}};
+            if (sql.contains("devices")) values<<QVector<QVariant>{"site","NCHAR",16,"TAG"};
+            return rows({"Field","Type","Length","Note"},values);
+        }
+        if (sql.startsWith("SHOW CREATE TABLE")) {
+            const auto qualifier=composite?" COMPOSITE KEY":"";
+            return rows({"Table","Create Table"},{{"readings",QString("CREATE TABLE `lab`.`readings` (`ts` TIMESTAMP, `reading` BIGINT UNSIGNED")+qualifier+")"}});
+        }
+        if (sql.startsWith("SHOW CREATE VIEW"))
+            return rows({"View","Create View"},{{"recent","CREATE VIEW `lab`.`recent` AS SELECT * FROM `lab`.`readings`"}});
+        if (sql.startsWith("SELECT `ts`, `reading` FROM")) {
+            QVector<QVector<QVariant>> matching;
+            for (const auto& row:existing)
+                if (sql.contains(row.value(0).toString())) matching<<row;
+            return rows({"ts","reading"}, matching);
+        }
+        if (sql.startsWith("INSERT INTO") || sql.startsWith("DELETE FROM") || sql.startsWith("UPDATE")) {
+            writes<<sql;
+            QueryResult result;
+            if (failDelete && sql.startsWith("DELETE")) result.error="fixture rejected DELETE";
+            else result.affectedRows=1;
+            return result;
+        }
+        throw std::runtime_error(("Unexpected offline TDengine statement: "+sql).toStdString());
+    }
+};
+
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
@@ -1156,6 +1210,134 @@ private slots:
         const auto capped = decodeVictoriaMetrics(response, limits, cancel);
         QCOMPARE(capped.rows.size(), 2);
         QVERIFY(capped.truncated);
+    }
+
+    void tdengineCatalogDefinitionsAndNamespace() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Tdengine;
+        profile.database="lab";
+        OfflineTdengine db;
+        const auto cancel=cancellation();
+        const auto root=loadCatalog(db,profile,{},cancel);
+        QVERIFY2(root.error.isEmpty(),qPrintable(root.error));
+        QCOMPARE(root.nodes.front().database,"lab");
+        const auto folders=loadCatalog(db,profile,root.nodes.front(),cancel);
+        const auto ordinary=loadCatalog(db,profile,folders.nodes[2],cancel);
+        QCOMPARE(ordinary.nodes.size(),1);
+        const auto node=ordinary.nodes.front();
+        QCOMPARE(node.key,"23");
+        const auto table=readTdengineTable(db,node,cancel,true);
+        QCOMPARE(table.columns[0].primaryKey,1);
+        QCOMPARE(table.columns[1].type,"BIGINT UNSIGNED");
+        QCOMPARE(tdengineLiteral(QString("18446744073709551615"),table.columns[1].type),"18446744073709551615");
+        QVERIFY_EXCEPTION_THROWN(tdengineLiteral("1; DROP DATABASE lab","BIGINT"),std::runtime_error);
+        auto copied=node;
+        copied.object=copied.name="readings_copy";
+        QVERIFY(tdengineCopyCreate(table,copied).startsWith("CREATE TABLE `lab`.`readings_copy` ("));
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::ImportTable));
+        auto indexFolder=folders.nodes[0];
+        indexFolder.kind="indexes";
+        indexFolder.object="devices";
+        indexFolder.tableProperties["tdengineTableKind"]="SUPER_TABLE";
+        QCOMPARE(loadCatalog(db,profile,indexFolder,cancel).nodes.front().name,"site_index");
+        QVERIFY(tdengineNativeClient("/tmp/libtaos.3.4.4.2.dylib"));
+        QVERIFY(tdengineNativeClient("/tmp/libtaos.so.3.3.7"));
+        QVERIFY(!tdengineNativeClient("/tmp/libtaosws.dylib"));
+        NamespaceDraft draft;
+        draft.name="telemetry";
+        QCOMPARE(namespaceSql(profile,draft),"CREATE DATABASE `telemetry`;");
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"telemetry",true),"DROP DATABASE `telemetry`;");
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"performance_schema",true),std::runtime_error);
+    }
+
+    void tdengineSourceAndRolesUseNativeSql() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Tdengine;
+        CatalogNode view{"view","recent","lab",{},"recent"};
+        OfflineTdengine db;
+        const auto definition=readSourceDefinition(db,profile,view,cancellation());
+        QCOMPARE(tdengineSourceStatement(view,definition.sql,true),
+            "CREATE OR REPLACE VIEW `lab`.`recent` AS SELECT * FROM `lab`.`readings`");
+        QVERIFY_EXCEPTION_THROWN(tdengineSourceStatement(view,"CREATE VIEW other AS SELECT 1",true),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(tdengineSourceStatement(view,definition.sql+"; DROP DATABASE lab",true),std::runtime_error);
+        auto rsma=view;
+        rsma.kind="tdRsma";
+        QVERIFY(tdengineSourceTemplate(rsma).startsWith("CREATE RSMA `recent` ON"));
+        QCOMPARE(tdengineSourceStatement(rsma,"ALTER RSMA recent FUNCTION(AVG(v))",true),
+            "ALTER RSMA `lab`.`recent` FUNCTION(AVG(v))");
+        ServerAccountChange change;
+        change.principal={"analyst",{},PrincipalKind::User};
+        change.password="local'only";
+        const auto preview=previewServerAccountChange(profile,change);
+        QVERIFY(preview.startsWith("CREATE USER `analyst` PASS "));
+        QVERIFY(!preview.contains(change.password));
+        change.action=AccountAction::Grant;
+        change.scope=AccountScope::Schema;
+        change.schema="lab";
+        change.privilege="READ";
+        QCOMPARE(previewServerAccountChange(profile,change),"GRANT READ ON `lab`.* TO `analyst`");
+        change.scope=AccountScope::Membership;
+        change.object="readers";
+        QCOMPARE(previewServerAccountChange(profile,change),"GRANT ROLE `readers` TO `analyst`");
+    }
+
+    void tdengineRowWritesCheckKeysAndServerOutcomes() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Tdengine;
+        const CatalogNode node{"table","readings","lab",{},"readings"};
+        const auto cancel=cancellation();
+        OfflineTdengine db;
+        auto table=readTdengineTable(db,node,cancel,false);
+        const auto stamp=QString("2026-12-07T02:00:00.123456789Z");
+        DataRowChange inserted;
+        inserted.state=DataRowState::Inserted;
+        inserted.values={stamp,QVariant::fromValue(std::numeric_limits<qulonglong>::max())};
+        inserted.touched={0,1};
+        const auto saved=writeTdengineRows(db,profile,table,{inserted},cancel);
+        QVERIFY2(saved.error.isEmpty(),qPrintable(saved.error));
+        QCOMPARE(saved.inserted,1);
+        QVERIFY(db.writes.last().contains("18446744073709551615"));
+        db.existing={inserted.values};
+        const auto duplicate=writeTdengineRows(db,profile,table,{inserted},cancel);
+        QVERIFY(!duplicate.error.isEmpty());
+        QCOMPARE(db.writes.size(),1);
+        DataRowChange changed=inserted;
+        changed.state=DataRowState::Modified;
+        changed.original=changed.values;
+        changed.values[1]=QVariant::fromValue<qulonglong>(7);
+        changed.touched={1};
+        const auto updated=writeTdengineRows(db,profile,table,{changed},cancel);
+        QVERIFY2(updated.error.isEmpty(),qPrintable(updated.error));
+        QCOMPARE(updated.updated,1);
+        QVERIFY(db.writes.last().contains("SELECT `ts`, 7 FROM `lab`.`readings` WHERE"));
+        db.release="3.4.4.2";
+        table=readTdengineTable(db,node,cancel,false);
+        QCOMPARE(writeTdengineRows(db,profile,table,{changed},cancel).updated,1);
+        QVERIFY(db.writes.last().startsWith("UPDATE `lab`.`readings`"));
+        auto deleted=changed;
+        deleted.state=DataRowState::Deleted;
+        QCOMPARE(writeTdengineRows(db,profile,table,{deleted},cancel).deleted,1);
+        db.composite=true;
+        table=readTdengineTable(db,node,cancel,false);
+        QCOMPARE(table.columns[1].primaryKey,2);
+        QVERIFY(!tdengineCanDelete(table));
+        QVERIFY(!writeTdengineRows(db,profile,table,{deleted},cancel).error.isEmpty());
+        db.composite=false;
+        db.failDelete=true;
+        table=readTdengineTable(db,node,cancel,false);
+        auto next=inserted;
+        next.values[0]="2026-12-07T02:00:00.123456790Z";
+        const auto mixed=writeTdengineRows(db,profile,table,{next,deleted},cancel);
+        QCOMPARE(mixed.inserted,1);
+        QCOMPARE(mixed.deleted,0);
+        QVERIFY(mixed.commitUnknown);
+        QVERIFY(mixed.error.contains("按") || mixed.error.contains("逐条"));
+        auto exported=mockRows({{stamp,QVariant::fromValue(std::numeric_limits<qulonglong>::max())}});
+        exported.columns=QStringList{"ts","reading"};
+        exported.columnTypes=QStringList{"TIMESTAMP","BIGINT UNSIGNED"};
+        const auto script=exportInsertRows(exported,profile.driver,"lab","readings",cancel);
+        QVERIFY(script.contains("18446744073709551615"));
+        QVERIFY(script.contains("2026-12-07T02:00:00.123456789Z"));
     }
 
     void questDbCatalogAndNativeTablePlan() {

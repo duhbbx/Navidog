@@ -21,6 +21,7 @@
 #include "navidog/impala_catalog.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/questdb.hpp"
+#include "navidog/tdengine.hpp"
 #include "databend_table.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/server_accounts.hpp"
@@ -550,53 +551,6 @@ CatalogResult loadIgniteCatalog(Database &db,const CatalogNode &parent,const Can
   return out;
 }
 
-CatalogResult loadTdengineCatalog(Database &db,const ConnectionProfile &p,const CatalogNode &parent,
-                                  const Cancellation &cancel) {
-  CatalogResult out;
-  if (cancel->load()) { out.cancelled=true; return out; }
-  if (parent.kind=="database") {
-    out.nodes << child(parent,"tdStables","超级表")
-              << child(parent,"tdChildren","子表")
-              << child(parent,"tables","普通表");
-    return out;
-  }
-  if (parent.kind=="table") {
-    out.nodes << child(parent,"columns","字段与标签");
-    return out;
-  }
-  QString statement,kind;
-  if (parent.kind=="connection") {
-    statement="SHOW DATABASES";
-    kind="database";
-  } else if (parent.kind=="tdStables") {
-    statement="SHOW "+quoteIdentifier(parent.database,p.driver)+".STABLES";
-    kind="table";
-  } else if (parent.kind=="tdChildren" || parent.kind=="tables") {
-    statement="SELECT table_name, stable_name FROM information_schema.ins_tables WHERE db_name="
-        +sqlLiteral(parent.database,p)+(parent.kind=="tdChildren" ? " AND type='CHILD_TABLE'" : " AND type<>'CHILD_TABLE'")
-        +" ORDER BY table_name";
-    kind="table";
-  } else if (parent.kind=="columns") {
-    statement="DESCRIBE "+analyticalObjectName(parent,p.driver);
-    kind="column";
-  } else {
-    return out;
-  }
-  const auto result=db.execute(statement,{2000,8*1024*1024,8192},cancel);
-  out.error=result.error;
-  out.cancelled=result.cancelled;
-  out.truncated=result.truncated||result.cellTruncated;
-  if (!out.error.isEmpty() || out.cancelled) return out;
-  for (const auto &row:result.rows) {
-    const auto name=row.value(0).toString();
-    if (name.isEmpty()) continue;
-    const auto detail=parent.kind=="columns"?row.value(1).toString()+
-        (row.value(3).toString()=="TAG"?" · TAG":""):parent.kind=="tdChildren"?row.value(1).toString():QString{};
-    out.nodes << child(parent,kind,name,kind!="column",detail);
-  }
-  return out;
-}
-
 QString zooCommand(const QString &operation,const QString &path) {
   return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation",operation},{"path",path}})
                            .toJson(QJsonDocument::Compact));
@@ -974,7 +928,16 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver == DatabaseKind::IoTDb)
     return "SELECT * FROM " + (p.iotdbTable ? analyticalObjectName(node,p.driver) : iotdbTreePath(node.object)) + " LIMIT 100";
   if (p.driver==DatabaseKind::CnosDb) return "SELECT * FROM " + quoteIdentifier(node.object,p.driver) + " LIMIT 100";
-  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend || p.driver==DatabaseKind::Tdengine) return "SELECT * FROM " + analyticalObjectName(node,p.driver) + " LIMIT 100";
+  if (p.driver==DatabaseKind::Tdengine) {
+    if (node.kind=="table" || node.kind=="view")
+      return "SELECT * FROM "+tdengineName(node)+" LIMIT 100";
+    if (node.kind=="tdStream") return "SELECT stream_name, db_name, status, message "
+        "FROM information_schema.ins_streams WHERE db_name = " + tdengineLiteral(node.database) +
+        " AND stream_name = " + tdengineLiteral(node.object);
+    if (node.kind=="tdRsma") return tdengineDefinitionSql(node);
+    return "SHOW DATABASES";
+  }
+  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend) return "SELECT * FROM " + analyticalObjectName(node,p.driver) + " LIMIT 100";
   if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver))
     return extendedPreview(p,node);
   if (isRedisFamily(p.driver))
@@ -1095,7 +1058,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver == DatabaseKind::IoTDb)
     return p.iotdbTable ? "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver) : "SHOW TIMESERIES " + iotdbTreePath(n.object) + ".*";
   if (p.driver==DatabaseKind::CnosDb) return "DESCRIBE TABLE " + quoteIdentifier(n.object,p.driver);
-  if (p.driver==DatabaseKind::Tdengine) return "SHOW CREATE TABLE "+analyticalObjectName(n,p.driver);
+  if (p.driver==DatabaseKind::Tdengine) return tdengineDefinitionSql(n);
   if (isCqlFamily(p.driver))
     return "SELECT column_name, type, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name=" +
            sqlLiteral(n.schema,p) + " AND table_name=" + sqlLiteral(n.object,p);

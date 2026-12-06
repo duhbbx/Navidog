@@ -6,6 +6,7 @@
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/er_model.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/operation_timing.hpp"
@@ -98,6 +99,7 @@ QVector<TableDefinition> inventory(Database& db, const ConnectionProfile& profil
 
 QString qualified(const CatalogNode& node, K driver) {
     if (driver==K::ManticoreSearch) return manticoreTableName(node);
+    if (driver==K::Tdengine) return tdengineName(node);
     if (driver==K::Access) return accessTableName(node);
     if (driver==K::BigQuery) {
         ConnectionProfile profile;
@@ -259,6 +261,7 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
 namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
+    if (driver==K::Tdengine) return name=="information_schema" || name=="performance_schema" || name=="log";
     if (driver==K::GBase8a) return name=="gbase" || name=="gclusterdb" || name=="gctmpdb" || name=="performance_schema" || name=="information_schema" || name=="sys";
     if (driver==K::Teradata) return name=="dbc" || name=="sys_calendar" || name=="sysadmin" || name=="syslib" ||
         name=="td_sysfnlib" || name=="td_sysxml" || name.startsWith("td_sys");
@@ -374,6 +377,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
+    if (kind==K::Tdengine) return !schema;
     if (kind==K::Neo4j || kind==K::Teradata || kind==K::GBase8a || hasOlapWorkbench(kind)) return !schema && !withData;
     if (kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
@@ -544,6 +548,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool codeOnly = codeSearch && !namesSearch && !commentsSearch && !dataSearch;
     const bool manticore=profile.driver==K::ManticoreSearch;
     const bool quest=profile.driver==K::QuestDb;
+    const bool tdengine=profile.driver==K::Tdengine;
+    QSet<QString> tdengineGlobalFunctions;
     const bool flatServer=manticore || quest;
     const bool access=profile.driver==K::Access;
     const bool bigquery=profile.driver==K::BigQuery;
@@ -551,6 +557,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const auto project=bigquery ? profile.database.section('.',0,0) : QString{};
     const auto kindHasCode=[&](const QString& kind) {
         if (access) return kind=="view" || kind=="accessSavedQuery";
+        if (tdengine) return kind=="tdStream";
         return manticore ? kind=="materializedView" : databaseSearchKindHasCode(kind);
     };
     if (codeOnly && !request.objectKinds.isEmpty() &&
@@ -580,6 +587,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
     const bool hiveSchema=profile.driver==K::Hive || usesTranswarpWarehouse(profile.driver);
     const bool cql=isCqlFamily(profile.driver);
+    const bool tdengineFields=tdengine && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
+    const auto tdengineSuffix=QString("-tdengine")+(codeSearch?"-code":"")+(tdengineFields?"-fields":"");
     const bool questFields=quest && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
     const bool questIndexes=quest && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
     const auto questSuffix = QString("-questdb-search") + (questFields ? "-fields" : "") + (questIndexes ? "-indexes" : "");
@@ -741,6 +750,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 if (bigquery) keys= QStringList{key+bigQuerySuffix};
                 if (spanner) keys= QStringList{key+spannerSuffix};
                 if (quest) keys=QStringList{key+questSuffix,key};
+                if (tdengine) keys=QStringList{key+tdengineSuffix};
                 if (manticore) {
                     keys= QStringList{key+manticoreSearchSuffix};
                     if (!manticoreIndexes && !codeSearch && !dataSearch) keys<<key;
@@ -750,7 +760,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     const auto now = QDateTime::currentMSecsSinceEpoch();
                     if (!read || ((!access || codeSearch) && !read->definitionsRead) || read->invalidated || read->refreshedMs > now ||
                         now - read->refreshedMs >= MetadataSnapshot::ttlMs) continue;
-                    if (!flatServer && !access && !bigquery && !spanner && needsSeparateComments && !candidate.endsWith("-fields")) {
+                    if (!flatServer && !tdengine && !access && !bigquery && !spanner && needsSeparateComments && !candidate.endsWith("-fields")) {
                         if (namesSearch && (!namesOnlySnapshot || read->refreshedMs > namesOnlySnapshot->refreshedMs))
                             namesOnlySnapshot = std::move(read);
                         continue;
@@ -767,6 +777,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 auto db = connectDatabase(target);
                 auto fresh = spark ? collectSparkMetadata(*db,target,scope.first,scope.second,cancel,true) :
                     manticore ? search_detail::collectManticore(*db,target,cancel,manticoreFields,manticoreIndexes,codeSearch,dataSearch) :
+                    tdengine ? search_detail::collectTdengine(*db,target,cancel,tdengineFields,codeSearch) :
                     quest ? search_detail::collectQuestDb(*db,target,cancel,questFields,questIndexes) :
                     access ? collectAccessMetadata(*db,target,cancel,true,codeSearch,accessIndexes) :
                     bigquery ? collectBigQueryMetadata(*db,target,scope.second,cancel,bigQueryFields,codeSearch,bigQueryIndexes) :
@@ -774,6 +785,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
                 if (manticore) fresh.key += manticoreSearchSuffix;
                 else if (quest) fresh.key += questSuffix;
+                else if (tdengine) fresh.key += tdengineSuffix;
                 else if (access) fresh.key += accessSuffix;
                 else if (bigquery) fresh.key += bigQuerySuffix;
                 else if (spanner) fresh.key += spannerSuffix;
@@ -794,7 +806,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             warn(name + " · 本地缓存需要更新注释，当前按名称查找");
         }
         if (!snapshot) continue;
-        if (!snapshot->tablesComplete || !snapshot->routinesComplete || ((!flatServer || manticoreFields || questFields) && !snapshot->columnsComplete) ||
+        if (!snapshot->tablesComplete || !snapshot->routinesComplete || (((!flatServer && !tdengine) || manticoreFields || questFields || tdengineFields) && !snapshot->columnsComplete) ||
             (codeSearch && !snapshot->definitionsComplete) || (commentsSearch && !snapshot->commentsComplete) ||
             (namesSearch && !snapshot->objectWarning.isEmpty()))
             warn(name + " · 部分元数据超过读取限制或服务器未返回定义");
@@ -802,6 +814,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         bool dataUnavailable = !canRefresh;
         for (const auto& object : snapshot->objects) {
             if (cancel->load()) break;
+            if (tdengine && object.kind=="function") {
+                if (tdengineGlobalFunctions.contains(object.name)) continue;
+                tdengineGlobalFunctions.insert(object.name);
+            }
             const bool hasCode = codeSearch && kindHasCode(object.kind);
             if (codeOnly && !hasCode) continue;
             const bool relation = object.kind == "table" || object.kind == "view" || object.kind == "materializedView";
@@ -824,6 +840,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             node.kind = object.kind;
             node.name = node.object = object.name;
             node.database = (sqlite || service) && !bigquery ? QString{} : object.database;
+            if (tdengine && node.kind=="table") node.tableProperties["tdengineTableKind"]=object.type;
             if (bigquery && relation) node.detail=object.type;
             if (bigquery && routine) node.tableProperties["routineType"]=object.type;
             if ((bigquery || spanner) && object.kind=="index") node.object=object.packageName;
@@ -930,7 +947,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         if (bigquery) dataDb->setQuerySchema(scope.second,cancel);
                     }
                     QStringList predicates, fields;
-                    const bool matchLocally = flatServer || access || cql || bigquery || spanner || request.mode == DatabaseSearchMode::WholeWord ||
+                    const bool matchLocally = flatServer || tdengine || access || cql || bigquery || spanner || request.mode == DatabaseSearchMode::WholeWord ||
                                               request.mode == DatabaseSearchMode::Regex;
                     const auto viewTarget=manticore && object.kind=="materializedView";
                     auto source=node;
@@ -953,7 +970,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     if (!fields.isEmpty()) {
                         const auto rows = dataDb->execute(QString(access ? "SELECT TOP 10001 " : "SELECT ") + fields.join(", ") + " FROM " +
                             qualified(source, target.driver) + (manticore ? " LIMIT 10001 OPTION max_matches=10001" :
-                            (bigquery || spanner || quest) ? " LIMIT 10001" : target.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),
+                            (bigquery || spanner || quest || tdengine) ? " LIMIT 10001" : target.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),
                             {10000, 8 * 1024 * 1024, 65536}, cancel);
                         if (!rows.error.isEmpty()) warn(name + " / " + object.name + " · " + rows.error);
                         if (rows.truncated || rows.cellTruncated)

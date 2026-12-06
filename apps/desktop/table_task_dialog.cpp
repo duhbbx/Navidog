@@ -287,6 +287,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
             manticore ? QStringList{"read","write","schema"} :
             impala ? QStringList{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"} :
             cql ? QStringList{"SELECT","MODIFY","ALTER","DROP","AUTHORIZE"} :
+            p.driver==navidog::DatabaseKind::Tdengine ? QStringList{"READ","WRITE","ALTER","ALL"} :
             p.driver==navidog::DatabaseKind::Exasol || p.driver==navidog::DatabaseKind::GBase8a ? QStringList{"SELECT","INSERT","UPDATE","DELETE","ALTER"} :
             QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
         for (const auto& privilege:available) {

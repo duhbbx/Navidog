@@ -13,6 +13,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
     LexResult out;
     std::size_t i = 0;
     const bool h2 = isH2LexicalDialect(dialect);
+    const bool tdengine = dialect == Dialect::Tdengine;
     bool h2BracketIdentifiers = dialect == Dialect::H2MsSqlServer;
     std::size_t h2Words = 0;
     std::string_view h2Mode;
@@ -97,7 +98,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
             } else { ++i; emit(TokenKind::Symbol, start); }
         } else if (((dialect == Dialect::PostgreSQL || h2) && (s.substr(i, 3) == "U&\"" || s.substr(i, 3) == "u&\"")) ||
                    s[i] == '\'' || s[i] == '"' ||
-                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || databend || h2 || dialect == Dialect::IoTDbTree) && s[i] == '`') ||
+                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || databend || h2 || tdengine || dialect == Dialect::IoTDbTree) && s[i] == '`') ||
                    ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer || dialect == Dialect::Access || h2BracketIdentifiers) && s[i] == '[') ||
                    (dialect == Dialect::Access && s[i] == '#')) {
             if (s[i] == 'U' || s[i] == 'u') i += 2;
@@ -107,7 +108,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
                 (s[start - 1] == 'e' || s[start - 1] == 'E') &&
                 (start == 1 || !wordPart(s[start - 2]));
             while (i < s.size()) {
-                if (s[i] == '\\' && (dialect == Dialect::MySQL || pgEscape || ((snowflake || databend) && opening == '\'')) &&
+                if (s[i] == '\\' && (dialect == Dialect::MySQL || pgEscape || (tdengine && opening != '`') || ((snowflake || databend) && opening == '\'')) &&
                     i + 1 < s.size()) { i += 2; continue; }
                 if (s[i++] == closing) {
                     if (opening != '#' && (opening != '[' || dialect == Dialect::SQLServer || dialect == Dialect::Access) && i < s.size() && s[i] == closing) { ++i; continue; }
@@ -116,7 +117,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
             }
             if (!closed) out.diagnostics.push_back({start, "引号未闭合"});
             const bool string = opening == '\'' || opening == '#' ||
-                (opening == '"' && (dialect == Dialect::MySQL || dialect == Dialect::Access));
+                (opening == '"' && (dialect == Dialect::MySQL || dialect == Dialect::Access || tdengine));
             emit(string ? TokenKind::String : TokenKind::Identifier, start);
         } else if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) &&
                    (s[i] == 'q' || s[i] == 'Q') && i + 2 < s.size() && s[i+1] == '\'') {

@@ -1,4 +1,5 @@
 #include "navidog/questdb.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
@@ -652,7 +653,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                    const std::function<QString(const QVariant&, K)>& literal,const std::function<void()>& beginWrite) {
     const auto driver = profile.driver;
     const bool cql=isCqlFamily(driver);
+    const bool tdengine=driver==K::Tdengine;
     const auto table = readTableDefinition(db, profile, task.node, cancel);
+    if (tdengine && !task.generation.preview && !tdengineCanWrite(profile,table))
+        fail("请选择可写的 TDengine 普通表或子表");
     if (driver==K::QuestDb && !task.generation.preview &&
         (!canInsertQuestDbRows(profile,table) || db.transactionState()!=TransactionState::Active))
         fail("QuestDB 数据生成需要向未启用去重的可写表开启插入事务");
@@ -675,7 +679,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         table.engine.compare("InnoDB", Qt::CaseInsensitive) != 0)
         fail("写入整批数据需要 InnoDB 事务表");
     const auto charset = dbCharset(db, driver, table, cancel);
-    const auto foreign = (cql || driver==K::QuestDb) ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
+    const auto foreign = (cql || tdengine || driver==K::QuestDb) ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
     const auto keys = driver==K::ClickHouse ? QVector<QVector<int>>{} : uniqueKeys(table, driver);
     QVector<Field> fields;
     QSet<QString> known;
@@ -737,6 +741,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                     bytes[8]=char((quint8(bytes[8])&0x3f)|0x80);
                     return QUuid::fromRfc4122(bytes).toString(QUuid::WithoutBraces);
                 },{}};
+            } else if (tdengine && tdengineTag(column)) {
+                if (config.value("kind").toString("default")!="default" && config.value("kind")!="skip")
+                    fail("TDengine 标签由目标表的标签值决定");
+                field.rule = {"skip",{},{}};
             } else field.rule = prepareRule(column, field.type, driver, field.bounds, config, start);
             if (cql && !column.protectedReason.isEmpty() && field.rule.generate)
                 fail("该 CQL 类型需要使用数据库原生 INSERT。");
@@ -882,7 +890,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         if (progress) progress(outcome.rows,count);
         return;
     }
-    if (cql) {
+    if (cql || tdengine) {
+        if (tdengine && count>1000) fail("TDengine 单次生成最多 1000 行");
         try {
             for (qint64 first=0; first<count; first+=64) {
                 QVector<DataRowChange> pending;
@@ -895,7 +904,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                     pending << std::move(change);
                 }
                 if (outcome.cancelled) break;
-                const auto inserted=appendCqlRows(db,profile,table,pending,cancel);
+                const auto inserted=cql?appendCqlRows(db,profile,table,pending,cancel):
+                    writeTdengineRows(db,profile,table,pending,cancel);
                 outcome.rows+=inserted.inserted;
                 outcome.cancelled=inserted.cancelled;
                 outcome.commitUnknown=inserted.commitUnknown;

@@ -1,4 +1,6 @@
 #include "navidog/database.hpp"
+#include "navidog/tdengine.hpp"
+#include <QFileInfo>
 #include "collector.hpp"
 #include <taosws.h>
 #include <QDateTime>
@@ -12,14 +14,18 @@ namespace navidog {
 namespace {
 using native::fail;
 
-class WsApi {
+class TdLibrary {
     QLibrary library_;
+protected:
     template<class Function>
     Function symbol(const char *name) {
         const auto fn=library_.resolve(name);
-        if (!fn) fail(QString("TDengine WebSocket 客户端缺少 %1").arg(QString::fromLatin1(name)));
+        if (!fn) fail(QString("TDengine 客户端缺少 %1").arg(QString::fromLatin1(name)));
         return reinterpret_cast<Function>(fn);
     }
+    explicit TdLibrary(const QString& path) : library_(path) {}
+};
+class WsApi : TdLibrary {
 public:
     decltype(&ws_connect) connect;
     decltype(&ws_close) close;
@@ -37,7 +43,7 @@ public:
     decltype(&ws_affected_rows) affected;
     decltype(&ws_data_type) type;
     explicit WsApi(const QString &path)
-        : library_(path),
+        : TdLibrary(path),
           connect(symbol<decltype(connect)>("ws_connect")),
           close(symbol<decltype(close)>("ws_close")),
           version(symbol<decltype(version)>("ws_get_server_info")),
@@ -143,11 +149,14 @@ public:
         native::Collector collector(limits);
         auto &out=collector.result;
         try {
-            native::validate(sql,sql::Dialect::MySQL);
+            native::validate(sql,sql::Dialect::Tdengine,definitionMode_);
             if (cancel->load()) { out.cancelled=true; return out; }
             std::unique_ptr<WS_RES,decltype(&ws_free_result)> result(
                 api_.query(db_.get(),sql.toUtf8().constData(),timeout_),api_.free);
-            if (!cancel->load() && (!result || api_.code(result.get())))
+            const auto errorCode=api_.code(result.get());
+            if (cancel->load() || !result || ((quint32(errorCode)&0xff00)==0xe000))
+                out.executionUnknown=true;
+            if (!cancel->load() && (!result || errorCode))
                 fail(QString::fromUtf8(api_.error(result.get())));
             if (result && countResult(result.get(),collector,cancel)) api_.stop(result.get());
         } catch (const std::exception &error) {
@@ -195,9 +204,139 @@ private:
         return true;
     }
 };
+
+// Public TDengine 3.x taos.h ABI. The native library is loaded at runtime,
+// independently from the WebSocket-only SDK used to build Navidog.
+struct NativeTdField {
+    char name[65];
+    int8_t type;
+    int32_t bytes;
+};
+class NativeTdApi : TdLibrary {
+public:
+    using Handle = void;
+    using Row = void**;
+    using Open = Handle* (*)(const char*, const char*, const char*, const char*, uint16_t);
+    using Close = void (*)(Handle*);
+    using Query = Handle* (*)(Handle*, const char*);
+    using Version = const char* (*)(Handle*);
+    using Count = int (*)(Handle*);
+    using Fields = NativeTdField* (*)(Handle*);
+    using Fetch = Row (*)(Handle*);
+    using Lengths = int* (*)(Handle*);
+    using Type = const char* (*)(int);
+
+    Open open;
+    Close close;
+    Query query;
+    Version version,error;
+    Count code,count,affected,precision;
+    Fields fields;
+    Fetch fetch;
+    Lengths lengths;
+    Type type;
+    Close free,stop;
+
+    explicit NativeTdApi(const QString& path) : TdLibrary(path),
+        open(symbol<Open>("taos_connect")),close(symbol<Close>("taos_close")),
+        query(symbol<Query>("taos_query")),version(symbol<Version>("taos_get_server_info")),
+        error(symbol<Version>("taos_errstr")),code(symbol<Count>("taos_errno")),
+        count(symbol<Count>("taos_num_fields")),affected(symbol<Count>("taos_affected_rows")),
+        precision(symbol<Count>("taos_result_precision")),fields(symbol<Fields>("taos_fetch_fields")),
+        fetch(symbol<Fetch>("taos_fetch_row")),lengths(symbol<Lengths>("taos_fetch_lengths")),
+        type(symbol<Type>("taos_data_type")),free(symbol<Close>("taos_free_result")),
+        stop(symbol<Close>("taos_stop_query")) {}
+};
+
+class NativeTdDatabase final : public Database {
+    NativeTdApi api_;
+    std::unique_ptr<NativeTdApi::Handle,NativeTdApi::Close> connection_;
+    QString version_;
+public:
+    explicit NativeTdDatabase(const ConnectionProfile& profile)
+        : api_(profile.tdWsLibrary),connection_(nullptr,api_.close) {
+        if (profile.tls) fail("libtaos 原生端口请配置服务端支持的 TCP 会话，WSS 请使用 libtaosws");
+        const auto host=(profile.transportHost.isEmpty()?profile.host:profile.transportHost).toUtf8();
+        const auto user=profile.user.toUtf8();
+        auto password=profile.password.toUtf8();
+        const auto db=profile.database.toUtf8();
+        connection_.reset(api_.open(host.constData(),user.constData(),password.constData(),
+                                    db.isEmpty()?nullptr:db.constData(),
+                                    uint16_t(profile.transportPort?profile.transportPort:profile.port)));
+        password.fill('\0');
+        if (!connection_) fail(QString("TDengine 原生连接失败（代码 %1）").arg(api_.code(nullptr)));
+        version_=QString::fromUtf8(api_.version(connection_.get()));
+    }
+    TransactionState transactionState() const override { return TransactionState::Unavailable; }
+    QString serverVersion() override { return version_; }
+    QStringList tables() override {
+        const auto listed=execute("SHOW TABLES",{1000},cancellation());
+        QStringList names;
+        for (const auto& row:listed.rows) names<<row.value(0).toString();
+        return names;
+    }
+    QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& cancel) override {
+        native::Collector collector(limits);
+        auto& result=collector.result;
+        try {
+            native::validate(sql,sql::Dialect::Tdengine,definitionMode_);
+            if (cancel->load()) { result.cancelled=true; return result; }
+            std::unique_ptr<NativeTdApi::Handle,NativeTdApi::Close> response(
+                api_.query(connection_.get(),sql.toUtf8().constData()),api_.free);
+            if (!response) {
+                result.executionUnknown=true;
+                fail(QString::fromUtf8(api_.error(nullptr)));
+            }
+            if (cancel->load()) {
+                result.executionUnknown=true;
+                api_.stop(response.get());
+            } else {
+                if (api_.code(response.get())) fail(QString::fromUtf8(api_.error(response.get())));
+                if (readRows(response.get(),collector,cancel)) api_.stop(response.get());
+            }
+        } catch (const std::exception& error) {
+            if (!cancel->load()) result.error=QString::fromUtf8(error.what());
+        }
+        result.cancelled=cancel->load();
+        return result;
+    }
+private:
+    bool readRows(NativeTdApi::Handle* response,native::Collector& collector,const Cancellation& cancel) {
+        auto& result=collector.result;
+        const auto count=api_.count(response);
+        if (count<0 || count>4096) fail("TDengine 查询列数超过限制");
+        if (!count) { result.affectedRows=api_.affected(response); return false; }
+        const auto fields=api_.fields(response);
+        if (!fields) fail("TDengine 缺少原生结果列");
+        for (int column=0;column<count;++column) {
+            const auto& field=fields[column];
+            result.columns<<QString::fromUtf8(field.name,int(strnlen(field.name,sizeof(field.name))));
+            result.columnTypes<<QString::fromUtf8(api_.type(field.type));
+        }
+        const auto precision=api_.precision(response);
+        while (!cancel->load()) {
+            const auto row=api_.fetch(response);
+            if (!row) {
+                if (api_.code(response)) fail(QString::fromUtf8(api_.error(response)));
+                return false;
+            }
+            const auto lengths=api_.lengths(response);
+            if (!lengths) fail("TDengine 缺少原生单元格长度");
+            QVector<QVariant> values;
+            values.reserve(count);
+            for (int column=0;column<count;++column)
+                values<<readCell(uint8_t(fields[column].type),row[column],lengths[column],precision,collector);
+            if (!collector.add(std::move(values))) return true;
+            if (preview_ && result.rows.size()%100==0) preview_(result);
+        }
+        return true;
+    }
+};
 }
 
 std::unique_ptr<Database> connectTdengine(const ConnectionProfile &profile) {
+    if (tdengineNativeClient(profile.tdWsLibrary))
+        return std::make_unique<NativeTdDatabase>(profile);
     return std::make_unique<TdDatabase>(profile);
 }
 }

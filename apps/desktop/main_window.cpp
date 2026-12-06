@@ -866,7 +866,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                     [&](const auto& p) { return p.id == pane->profileId; });
                 if (profile == profiles_.cend() || profile->readOnly ||
-                    (!navidog::supportsDataEditing(profile->driver) && profile->driver != navidog::DatabaseKind::QuestDb) ||
+                    (!navidog::supportsDataEditing(profile->driver) && profile->driver != navidog::DatabaseKind::QuestDb &&
+                     profile->driver != navidog::DatabaseKind::Tdengine) ||
                     service_.operationBusy())
                     return;
                 if (source.editableSnapshot) {
@@ -1205,12 +1206,18 @@ void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bo
     if (existing ? n.kind != "table"
                  : (n.kind != "schema" && n.kind != "database" &&
                     n.kind != "tables" && n.kind != "tableGroup" &&
-                    n.kind != "table" && n.kind != "timescaleHypertables"))
+                    n.kind != "table" && n.kind != "timescaleHypertables" && n.kind!="tdStables"))
         return;
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](auto p) { return p.id == id; });
     if (it == profiles_.end() || (navidog::usesExtendedCatalog(it->driver) && !navidog::hasExtendedTableDesigner(it->driver)) || navidog::isCommandDatabase(it->driver))
         return;
+    if (existing && it->driver==navidog::DatabaseKind::Tdengine &&
+        n.tableProperties.value("tdengineTableKind")=="CHILD_TABLE") {
+        n.object=n.name=n.tableProperties.value("tdengineStable").toString();
+        n.tableProperties["tdengineTableKind"]="SUPER_TABLE";
+        n.key.clear();
+    }
     if (existing)
         for (int i = 0; i < tabs_->count(); ++i)
             if (auto *p = dynamic_cast<TablePane *>(tabs_->widget(i));
@@ -1220,6 +1227,8 @@ void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bo
             }
     if (!existing) {
         if (n.kind == "timescaleHypertables") n.tableProperties["timescaleHypertableDraft"] = true;
+        if (it->driver==navidog::DatabaseKind::Tdengine)
+            n.tableProperties["tdengineTableKind"] = n.kind=="tdStables" ? "SUPER_TABLE" : "NORMAL_TABLE";
         n.kind = "table";
         n.object.clear();
         n.name.clear();

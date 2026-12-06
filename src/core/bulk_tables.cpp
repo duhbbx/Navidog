@@ -1,4 +1,5 @@
 #include "navidog/questdb.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
@@ -72,6 +73,7 @@ ConnectionProfile targetProfile(const ConnectionProfile& profile, const CatalogN
 }
 QString quote(const CatalogNode& node, K k) {
     if (k==K::ManticoreSearch) return manticoreTableName(node);
+    if (k==K::Tdengine) return tdengineName(node);
     if (k==K::Access) return accessTableName(node);
     if (k==K::Snowflake) return snowflakeQualifiedName({},node);
     if (k==K::DatabricksSql) return databricksQualifiedName({},node);
@@ -126,6 +128,25 @@ bool truth(const QVariant& value) {
 QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, CatalogNode scope, const Cancellation& cancel) {
     QVector<CatalogNode> out;
     const auto k=p.driver;
+    if (k==K::Tdengine) {
+        const auto add=[&](const QString& kind) {
+            auto folder=scope;
+            folder.kind=kind;
+            const auto listed=loadCatalog(db,p,folder,cancel);
+            if (listed.cancelled || cancel->load()) design::fail("操作已停止");
+            if (!listed.error.isEmpty()) design::fail(listed.error);
+            if (listed.truncated) design::fail("TDengine 表目录超过读取上限");
+            for (const auto& node:listed.nodes) {
+                const auto type=node.tableProperties.value("tdengineTableKind").toString();
+                if ((type=="NORMAL_TABLE" || type=="CHILD_TABLE") && !isSystemCatalogNode(k,node))
+                    out<<node;
+            }
+        };
+        if (scope.kind=="database" || scope.kind=="tables") add("tables");
+        if (scope.kind=="database" || scope.kind=="tdChildren") add("tdChildren");
+        if (out.size()>2000) design::fail("TDengine 批量范围最多包含 2000 张物理表");
+        return out;
+    }
     if (k==K::BigQuery) {
         auto folder=scope;
         folder.kind="tables";
@@ -334,6 +355,7 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
 BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const CatalogNode& scope,const Cancellation& cancel) {
     BulkTableInventory out;
     out.tables=inventory(db,profile,scope,cancel);
+    if (profile.driver==K::Tdengine) return out;
     if (profile.driver==K::QuestDb) {
         for (auto& node:out.tables) node=readQuestDbTable(db,node,cancel,false).node;
         return out;
@@ -385,6 +407,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
+    if (k==K::Tdengine) return node=="database" || node=="tables" || node=="tdChildren";
     if (k==K::ManticoreSearch || k==K::Access || k==K::QuestDb) return node=="tables" || node=="table";
     if (isRedisFamily(k)) return false;
     if (isMongoFamily(k)) return node=="database" || node=="mongoCollection";
@@ -447,6 +470,19 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         return out;
     }
 
+    if (k==K::Tdengine) {
+        for (int i=0;i<in.tables.size();++i) {
+            const auto& table=in.tables[i];
+            if (table.key.isEmpty()) {
+                out.blockers<<table.object+" 缺少 TDengine 表标识";
+                continue;
+            }
+            out.dependencyProof<<QStringList{table.database,table.object,table.key};
+            add(QString(action==A::Drop?"DROP TABLE ":"DELETE FROM ")+tdengineName(table),{out.tables[i]});
+        }
+        out.notes<<"适用于普通表和子表。按表提交，遇到错误会显示已完成项。";
+        return out;
+    }
     if (k==K::QuestDb) {
         for (int i=0;i<in.tables.size();++i) {
             const auto& table=in.tables[i];

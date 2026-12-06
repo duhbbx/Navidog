@@ -1,4 +1,5 @@
 #include "navidog/questdb.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/statement_templates.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
@@ -11,6 +12,33 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
     const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
     if (p.driver==DatabaseKind::Access && kind==StatementTemplate::Select) return "SELECT TOP 100 * FROM "+table+";\n";
+    if (p.driver==DatabaseKind::Tdengine) {
+        QStringList values, assignments, keys;
+        for (const auto& field:definition.columns) {
+            const auto name=tdengineIdentifier(field.name);
+            all<<name;
+            if (tdengineTag(field)) continue;
+            writable<<name;
+            values<<"NULL";
+            if (field.primaryKey) keys<<name+" = NULL";
+            else assignments<<name+" = "+name;
+        }
+        if (kind==StatementTemplate::Select) return "SELECT "+all.join(", ")+" FROM "+table+" LIMIT 100;\n";
+        if (kind==StatementTemplate::Delete) {
+            if (keys.size()!=1) throw std::runtime_error("TDengine 仅允许以唯一主时间戳生成单行删除条件");
+            return "-- 将 NULL 替换成待删除记录的主时间戳。\nDELETE FROM "+table+" WHERE "+keys.front()+";\n";
+        }
+        if (definition.engine=="SUPER_TABLE")
+            throw std::runtime_error("请选择一个子表生成写入 SQL。");
+        const auto head="INSERT INTO "+table+" ("+writable.join(", ")+") ";
+        if (kind==StatementTemplate::Insert)
+            return "-- 填写实际值和时间戳。相同主键的写入会更新记录。\n"+head+"VALUES ("+values.join(", ")+");\n";
+        if (definition.node.tableProperties.value("tdengineGuardedUpdate").toBool())
+            return "-- 填写赋值和主键。\nUPDATE "+table+" SET "+assignments.join(", ")+
+                " WHERE "+keys.join(" AND ")+";\n";
+        return "-- 将待改字段替换成表达式，并填写原记录主键。\n"+head+"SELECT "+
+            writable.join(", ")+" FROM "+table+" WHERE "+keys.join(" AND ")+";\n";
+    }
     if (p.driver==DatabaseKind::QuestDb) {
         QStringList values,assignments;
         for (const auto& field:definition.columns) {

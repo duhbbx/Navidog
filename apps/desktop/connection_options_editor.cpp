@@ -129,7 +129,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     input(advancedForm,"bigQueryLocation","作业区域")->setPlaceholderText("例如 US 或 europe-west1");
     input(advancedForm,"bigQueryMaxBilled","扫描预算（字节）")->setPlaceholderText("留空使用项目默认限制");
     input(advancedForm,"cnosTenant","CnosDB 租户")->setPlaceholderText("cnosdb");
-    file(advancedForm,"tdWsLibrary","TDengine WebSocket 库")->setPlaceholderText("选择 libtaosws 或 taosws.dll");
+    file(advancedForm,"tdWsLibrary","TDengine 客户端库")->setPlaceholderText("libtaosws（6041）或 libtaos（6030）");
     select(advancedForm,"iotdbModel","IoTDB 数据模型",{"树模型","表模型"},false);
     select(advancedForm,"cassandraConsistency","CQL 一致性级别",{"LOCAL_ONE","ONE","QUORUM","LOCAL_QUORUM","ALL"},false);
     select(advancedForm,"kafkaSasl","SASL 机制",{"PLAIN","SCRAM-SHA-256","SCRAM-SHA-512"},false);

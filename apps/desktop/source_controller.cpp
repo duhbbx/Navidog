@@ -250,7 +250,7 @@ void MainWindow::openSource(QTreeWidgetItem* item, bool existing) {
     if (!item) return;
     auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
     if (!existing && (node.kind == "views" || node.kind == "materializedViews" ||
-                      node.kind == "functions" || node.kind == "procedures" || node.kind == "triggers" || node.kind == "sequences" || node.kind=="packages"))
+                      node.kind == "functions" || node.kind == "procedures" || node.kind == "triggers" || node.kind == "sequences" || node.kind=="packages" || node.kind=="tdRsmas"))
         node.kind.chop(1);
     openSource(item->data(0, Qt::UserRole).toString(), std::move(node), existing);
 }
@@ -287,7 +287,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
         if (profile->readOnly || profile->http.enabled) return;
         if(node.kind=="trigger" && node.object!=node.name)node.key=node.object;
         if(node.kind!="packageBody")node.object = navidog::isPackageObject(node.kind)?"new_package":node.kind=="sequence" ? "new_sequence" : node.kind=="trigger" ? "new_trigger" : node.kind == "view" ? "new_view" : node.kind == "materializedView" ? "new_materialized_view" :
-                      node.kind == "function" ? "new_function" : "new_procedure";
+                      node.kind == "function" ? "new_function" : node.kind=="tdRsma" ? "new_rsma" : "new_procedure";
         if (node.kind != "packageBody" &&
             (navidog::usesOracleSql(navidog::routineSqlKind(profile->driver)) ||
              profile->driver==navidog::DatabaseKind::Dameng || profile->driver==navidog::DatabaseKind::Db2 ||

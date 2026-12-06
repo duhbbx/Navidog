@@ -59,7 +59,7 @@ DatabaseKind viewSqlKind(DatabaseKind k) {
 }
 bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
-    return k==K::QuestDb || hasAnalyticalJdbcWorkbench(k) || k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
+    return k==K::QuestDb || k==K::Tdengine || hasAnalyticalJdbcWorkbench(k) || k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
         k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || usesSchemaOnlyJdbc(k) || k==K::Firebird ||
         k==K::BigQuery || k==K::Spanner || k==K::SapHana || k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k) || usesSparkObjectDialect(k) || k==K::Impala;
 }

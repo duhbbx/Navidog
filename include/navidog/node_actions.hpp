@@ -101,7 +101,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
            supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana)a<<A::NewSchema;
         a<<A::NewQuery;
-        if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
+        if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::NebulaGraph) a<<A::DesignGraphObject;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
@@ -676,6 +676,42 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 }
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
+    if (driver==DatabaseKind::Tdengine) {
+        using A=NodeAction;
+        const auto& kind=n.kind;
+        if (kind=="database") {
+            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
+                A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,A::Refresh,A::CopyName};
+            if (!isSystemCatalogNode(driver,n)) actions<<A::NewDatabase<<A::DropCascade<<A::DumpDatabaseSql
+                <<A::NewTable<<A::NewSourceList<<A::ClearAllTables<<A::DropAllTables;
+            return actions;
+        }
+        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tdStables") return {A::NewTable,A::Refresh};
+        if (kind=="tdChildren") return {A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tdStreams") return {A::Refresh,A::CopyName};
+        if (kind=="tdRsmas") return {A::NewSource,A::Refresh,A::CopyName};
+        if (kind=="tdRsma") return {A::Definition,A::EditSource,A::DropSource,A::Refresh,A::CopyName};
+        if (kind=="tdStream") return {A::Preview,A::Definition,A::CopyName};
+        if (kind=="table") {
+            const auto type=n.tableProperties.value("tdengineTableKind").toString();
+            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
+            if (isSystemCatalogNode(driver,n)) return actions;
+            if (type=="NORMAL_TABLE" || type=="SUPER_TABLE" || type=="CHILD_TABLE") actions<<A::AlterTable;
+            if (type=="NORMAL_TABLE" || type=="CHILD_TABLE")
+                actions<<A::ImportTable<<A::GenerateTableData<<A::CopyTable;
+            if (type=="SUPER_TABLE") actions<<A::CopyTable;
+            if (type=="NORMAL_TABLE" || type=="CHILD_TABLE" || type=="SUPER_TABLE")
+                actions<<A::GenerateSql<<A::DropTable<<A::DeleteRows<<A::DumpTable<<A::Dictionary
+                       <<A::MaintainTable<<A::TablePermissions<<A::TableModel;
+            return actions;
+        }
+        if (kind=="columns") return {A::Refresh,A::CopyName};
+        if (kind=="column") return {A::ObjectProperties,A::CopyName};
+        if (kind=="indexes") return {A::NewTableChild,A::Refresh};
+        if (kind=="index") return n.tableProperties.value("tdengineSystemIndex").toBool() ?
+            QVector<A>{A::ObjectProperties,A::CopyName} : QVector<A>{A::ObjectProperties,A::DeleteTableChild,A::CopyName};
+    }
     if (driver==DatabaseKind::Kyuubi && n.kind!="connection") {
         if (n.tableProperties.value("kyuubiSparkCatalog").toBool())
             return nodeActions(n,opened,DatabaseKind::SparkSql);

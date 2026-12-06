@@ -1,4 +1,5 @@
 #include "navidog/questdb.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include "navidog/package_design.hpp"
@@ -85,6 +86,82 @@ MetadataSnapshot collectQuestDb(Database& db, const ConnectionProfile& profile, 
         }
     }
     return snapshot;
+}
+
+MetadataSnapshot collectTdengine(Database& db,const ConnectionProfile& profile,const Cancellation& cancel,
+                                  bool fields,bool code) {
+    MetadataSnapshot result;
+    result.driver=profile.driver;
+    result.profileId=profile.id;
+    result.database=profile.database;
+    result.identity=metadataIdentity(profile);
+    result.key=metadataKey(profile,profile.database,{});
+    result.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    result.serverVersion=db.serverVersion();
+    result.verified=true;
+    result.tablesComplete=result.routinesComplete=result.commentsRead=result.commentsComplete=true;
+    result.definitionsRead=result.definitionsComplete=true;
+    result.columnsComplete=fields;
+    if (profile.database.isEmpty()) return result;
+    MetadataObject database;
+    database.kind="database";
+    database.database=database.name=profile.database;
+    database.key="database:"+profile.database;
+    result.objects<<database;
+    for (const auto* folderKind:{"tdStables","tdChildren","tables","views","tdStreams","tdRsmas","functions"}) {
+        CatalogNode folder;
+        folder.kind=QString::fromLatin1(folderKind);
+        folder.database=profile.database;
+        const auto catalog=loadTdengineCatalog(db,profile,folder,cancel);
+        if (catalog.cancelled || cancel->load()) throw std::runtime_error("TDengine 对象搜索已停止");
+        if (!catalog.error.isEmpty()) {
+            const bool required=folder.kind=="tdStables" || folder.kind=="tdChildren" || folder.kind=="tables";
+            const auto error=catalog.error.toLower();
+            const bool unavailable=error.contains("not supported") || error.contains("not available") ||
+                (error.contains("syntax error") && (folder.kind=="tdRsmas" || folder.kind=="tdStreams" || folder.kind=="views"));
+            if (required || !unavailable) {
+                result.tablesComplete=false;
+                result.objectWarning=catalog.error.left(512);
+            }
+            continue;
+        }
+        result.tablesComplete &= !catalog.truncated;
+        for (const auto& node:catalog.nodes) {
+            MetadataObject object;
+            object.kind=node.kind;
+            object.name=node.name;
+            object.database=node.database;
+            object.type=node.tableProperties.value("tdengineTableKind",node.detail).toString();
+            object.key=node.kind+':'+node.name;
+            object.comments=node.comment;
+            if (fields && (node.kind=="table" || node.kind=="view")) {
+                auto children=node;
+                children.kind="columns";
+                children.tableProperties["tdengineRelationKind"]=node.kind;
+                const auto columns=loadTdengineCatalog(db,profile,children,cancel);
+                if (columns.cancelled || cancel->load()) throw std::runtime_error("TDengine 字段搜索已停止");
+                result.columnsComplete &= columns.error.isEmpty() && !columns.truncated;
+                for (const auto& item:columns.nodes) {
+                    MetadataColumn column;
+                    column.name=item.name;
+                    column.type=item.detail.section(" · ",0,0);
+                    column.ordinal=object.columns.size();
+                    object.columns<<column;
+                }
+            }
+            if (code && node.kind=="tdStream") {
+                const auto definition=db.execute("SELECT sql FROM information_schema.ins_streams WHERE db_name = "+
+                    tdengineLiteral(node.database)+" AND stream_name = "+tdengineLiteral(node.name),
+                    {2,1024*1024,65536},cancel);
+                if (definition.cancelled || cancel->load()) throw std::runtime_error("TDengine 流定义搜索已停止");
+                if (!definition.error.isEmpty() || definition.truncated || definition.cellTruncated ||
+                    definition.rows.size()!=1) result.definitionsComplete=false;
+                else object.definition=definition.rows.front().value(0).toString();
+            }
+            result.objects<<std::move(object);
+        }
+    }
+    return result;
 }
 
 MetadataSnapshot collectManticore(Database& db,const ConnectionProfile& p,const Cancellation& cancel,bool fields,bool indexes,bool code,bool data) {

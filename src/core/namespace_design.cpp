@@ -8,6 +8,7 @@
 #include "navidog/impala_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include "navidog/namespace_design.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/sqlserver_dependency_drop.hpp"
 #include "navidog/database.hpp"
 #include "navidog/database_tools.hpp"
@@ -201,7 +202,7 @@ static QString firebirdDatabaseCharset(QString input) {
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
-    if (driver==DatabaseKind::Teradata || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend) return kind==NamespaceKind::Database;
+    if (driver==DatabaseKind::Teradata || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend || driver==DatabaseKind::Tdengine) return kind==NamespaceKind::Database;
     if (driver==DatabaseKind::Phoenix) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Exasol || driver==DatabaseKind::Vertica || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
@@ -223,6 +224,13 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (profile.driver==DatabaseKind::Tdengine) {
+        CatalogNode node;
+        node.kind="database";
+        node.database=node.name=name;
+        require(!isSystemCatalogNode(profile.driver,node),"请选择 TDengine 用户数据库。");
+        return "DROP DATABASE "+tdengineIdentifier(name)+";";
+    }
     if (profile.driver==DatabaseKind::Teradata) {
         CatalogNode node;
         node.kind="database";
@@ -509,7 +517,9 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             administration.advanced.initialSql.clear();
         }
         if (profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) administration.advanced.initialSql.clear();
-        if (profile.driver==DatabaseKind::DatabricksSql && kind==NamespaceKind::Database) administration.database.clear();
+        if ((profile.driver==DatabaseKind::DatabricksSql || profile.driver==DatabaseKind::Tdengine) &&
+            kind==NamespaceKind::Database) administration.database.clear();
+        if (profile.driver==DatabaseKind::Tdengine) administration.advanced.initialSql.clear();
         if (profile.driver == DatabaseKind::SQLServer && kind == NamespaceKind::Schema && cascade) {
             administration.advanced.initialSql.clear();
             auto db=connectDatabase(administration);
@@ -698,6 +708,13 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     }
     identifier(d.name,p.driver);if(!d.owner.isEmpty())identifier(d.owner,p.driver);
     auto q=[&](const QString& name){return quoteIdentifier(name,p.driver);};
+    if (p.driver==DatabaseKind::Tdengine) {
+        CatalogNode node;
+        node.kind="database";
+        node.database=node.name=d.name;
+        require(d.name.toUtf8().size()<=64 && !isSystemCatalogNode(p.driver,node),"TDengine 数据库名称无效。");
+        return "CREATE DATABASE "+tdengineIdentifier(d.name)+";";
+    }
     if (p.driver==DatabaseKind::Impala)
         return "CREATE DATABASE "+q(d.name)+";";
     if (usesSparkObjectDialect(p.driver)) {
@@ -858,7 +875,9 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
                 administration.advanced.initialSql.clear();
             }
             if (p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql) administration.advanced.initialSql.clear();
-            if (p.driver==DatabaseKind::DatabricksSql && d.kind==NamespaceKind::Database) administration.database.clear();
+            if ((p.driver==DatabaseKind::DatabricksSql || p.driver==DatabaseKind::Tdengine) &&
+                d.kind==NamespaceKind::Database) administration.database.clear();
+            if (p.driver==DatabaseKind::Tdengine) administration.advanced.initialSql.clear();
             if (isCqlFamily(p.driver)) administration.database.clear();
             if (isMongoFamily(p.driver)) administration.database = d.name;
             if (p.driver==DatabaseKind::BigQuery) {

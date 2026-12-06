@@ -1,4 +1,5 @@
 #include "navidog/questdb.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
@@ -425,7 +426,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
-        const bool typed=quest || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+        const bool typed=quest || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
@@ -512,6 +513,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     field.name=result.columns[column];
                     field.type=result.columnTypes.value(column);
                     fields<<manticoreValue(value,field);
+                } else if (kind==DatabaseKind::Tdengine) {
+                    fields<<tdengineLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::QuestDb) {
                     fields<<questDbInsertLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::Phoenix) {
@@ -605,6 +608,8 @@ QByteArray exportInsertRows(const QueryResult& result, DatabaseKind kind, const 
 }
 
 TableInsertProjection projectTableInsert(const QueryResult& original, const TableDefinition& table, DatabaseKind kind) {
+    if (kind==DatabaseKind::Tdengine && table.engine=="SUPER_TABLE")
+        fail("超级表的采样记录属于子表。请使用整表 SQL 转储恢复原有子表");
     TableInsertProjection output;
     output.result.postgresOutputSettings = original.postgresOutputSettings;
     output.result.truncated = original.truncated;

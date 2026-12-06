@@ -1,4 +1,5 @@
 #include "navidog/questdb.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/tablespaces.hpp"
@@ -94,6 +95,8 @@ public:
         auto* types=new navidog::ui::Select(p);types->setEditable(true);
         using K=navidog::DatabaseKind;QStringList options;
         if(kind==K::SQLite)options=QStringList{"INTEGER","TEXT","REAL","BLOB","NUMERIC"};
+        else if(kind==K::Tdengine)options=QStringList{"TIMESTAMP","BOOL","TINYINT","SMALLINT","INT","BIGINT",
+            "BIGINT UNSIGNED","FLOAT","DOUBLE","VARCHAR(255)","NCHAR(64)","VARBINARY(255)","DECIMAL(18, 4)","JSON"};
         else if(kind==K::QuestDb)options=QStringList{"TIMESTAMP","TIMESTAMP_NS","SYMBOL","VARCHAR","STRING",
             "INT","LONG","DOUBLE","FLOAT","BOOLEAN","DATE","UUID","IPV4","LONG256","BINARY","GEOHASH(8C)","DECIMAL(18,2)"};
         else if(kind==K::Access)options=QStringList{"TEXT(255)","MEMO","LONG","SHORT","BYTE","COUNTER","YESNO","CURRENCY","DECIMAL(18,2)","SINGLE","DOUBLE","DATETIME","GUID","OLE"};
@@ -132,6 +135,11 @@ public:
 }
 QVariant TableColumnModel::data(const QModelIndex& i,int role)const {
     if(!i.isValid() || i.row()>=columns.size())return {};const auto& c=columns[i.row()];
+    if (driver_==navidog::DatabaseKind::Tdengine && (i.column()==2 || i.column()==3)) {
+        if (role==Qt::CheckStateRole) return (i.column()==2 ? navidog::tdengineTag(c) : c.primaryKey>1)
+            ? Qt::Checked : Qt::Unchecked;
+        return {};
+    }
     if (driver_==navidog::DatabaseKind::QuestDb && (i.column()==2 || i.column()==3)) {
         if (role == Qt::CheckStateRole)
             return (i.column()==2 ? navidog::questDbDesignated(c) : navidog::questDbDedupKey(c))
@@ -152,8 +160,17 @@ QVariant TableColumnModel::data(const QModelIndex& i,int role)const {
     if(role!=Qt::DisplayRole && role!=Qt::EditRole)return {};
     switch(i.column()){case 0:return c.name;case 1:{if(role==Qt::EditRole)return c.type;auto type=c.type;type.remove(QRegularExpression("\\(\\s*(?:[0-9]+|MAX)(?:\\s*,\\s*[0-9]+)?\\s*\\)",QRegularExpression::CaseInsensitiveOption));return type;}case 3:return c.primaryKey>0?QVariant(c.primaryKey):QVariant{};case 4:return c.defaultExpression;case 5:return c.protectedReason.isEmpty()?c.attributes:c.protectedReason;case 6:return c.comment;case 8:return c.generatedExpression;case 9:return c.collation;case 10:return c.generation;case 11:case 12:{auto match=QRegularExpression("\\(\\s*([0-9]+|MAX)(?:\\s*,\\s*([0-9]+))?\\s*\\)",QRegularExpression::CaseInsensitiveOption).match(c.type);return match.hasMatch()?match.captured(i.column()==11?1:2):QString{};}default:return {};}
 }
-QVariant TableColumnModel::headerData(int s,Qt::Orientation orientation,int role)const {if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return s+1;if(driver_==navidog::DatabaseKind::QuestDb && s==2)return "指定时间戳";if(driver_==navidog::DatabaseKind::QuestDb && s==3)return "去重键";return QStringList{"名称","类型","不是 Null","主键","默认值表达式","其他属性","注释","自增 / 标识","生成表达式","排序规则","生成模式","长度","小数点"}.value(s);}
+QVariant TableColumnModel::headerData(int s,Qt::Orientation orientation,int role)const {if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return s+1;if(driver_==navidog::DatabaseKind::Tdengine && s==2)return "标签";if(driver_==navidog::DatabaseKind::Tdengine && s==3)return "组合键";if(driver_==navidog::DatabaseKind::QuestDb && s==2)return "指定时间戳";if(driver_==navidog::DatabaseKind::QuestDb && s==3)return "去重键";return QStringList{"名称","类型","不是 Null","主键","默认值表达式","其他属性","注释","自增 / 标识","生成表达式","排序规则","生成模式","长度","小数点"}.value(s);}
 Qt::ItemFlags TableColumnModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid())return f;
+    if (driver_==navidog::DatabaseKind::Tdengine) {
+        const auto& field=columns[i.row()];
+        if ((i.column()==2 && !field.primaryKey && field.originalName.isEmpty()) ||
+            (i.column()==3 && i.row()==1 && field.originalName.isEmpty() &&
+             columns.front().originalName.isEmpty() && !navidog::tdengineTag(field))) return f|Qt::ItemIsUserCheckable;
+        if ((i.column()==0 || i.column()==1) && (!field.primaryKey || field.originalName.isEmpty()))
+            return f|Qt::ItemIsEditable;
+        return f;
+    }
     if (driver_==navidog::DatabaseKind::QuestDb) {
         const auto& field = columns[i.row()];
         const bool existing = std::any_of(columns.cbegin(), columns.cend(),
@@ -185,6 +202,17 @@ if (driver_==navidog::DatabaseKind::Access && !columns[i.row()].originalName.isE
     if(!columns[i.row()].protectedReason.isEmpty())return i.column()==6?f|Qt::ItemIsEditable:f;if(i.column()==2 || i.column()==3 || i.column()==7)return f|Qt::ItemIsUserCheckable;return i.column()==5?f:f|Qt::ItemIsEditable;}
 bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int role) {
     if(!i.isValid() || i.row()>=columns.size())return false;
+    if (driver_==navidog::DatabaseKind::Tdengine && role==Qt::CheckStateRole) {
+        if (!(flags(i)&Qt::ItemIsUserCheckable)) return false;
+        auto& field=columns[i.row()];
+        if (i.column()==2) field.attributes=value.toInt()==Qt::Checked ? "TAG" : "";
+        else {
+            field.primaryKey=value.toInt()==Qt::Checked ? 2 : 0;
+            field.nullable=!field.primaryKey;
+        }
+        emit dataChanged(index(i.row(),0),index(i.row(),3));
+        return true;
+    }
     if (driver_==navidog::DatabaseKind::QuestDb) {
         const auto allowed = flags(i);
         auto& field = columns[i.row()];
@@ -543,6 +571,11 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         fields->setColumnHidden(4,false);
         properties->hide();
     }
+    if (p.driver==K::Tdengine) {
+        for (const auto column:{4,5,6,7,8,9,10,11,12}) fields->setColumnHidden(column,true);
+        if (n.tableProperties.value("tdengineTableKind")!="SUPER_TABLE") fields->setColumnHidden(2,true);
+        properties->hide();
+    }
     if (p.driver==K::QuestDb) {
         for (const auto column : {6,11,12}) fields->setColumnHidden(column,true);
         fields->setColumnWidth(2,110);
@@ -788,7 +821,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
             ((p.driver==K::Spanner || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
-        if (p.driver==K::QuestDb && type!=O::Index) sections->setTabVisible(tab,false);
+        if ((p.driver==K::Tdengine && (type!=O::Index || n.tableProperties.value("tdengineTableKind")!="SUPER_TABLE")) ||
+            (p.driver==K::QuestDb && type!=O::Index)) sections->setTabVisible(tab,false);
         if (p.driver==K::QuestDb && type==O::Index)
             for (const auto column : {2,4,5,6}) view->setColumnHidden(column,true);
         if (p.driver==K::GBase8a && type!=O::Index) sections->setTabVisible(tab,false);
@@ -893,7 +927,9 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     withoutRowid->setObjectName("tableWithoutRowid");
     strict = new navidog::ui::CheckBox("STRICT 类型检查", this);
     strict->setObjectName("tableStrict");
-    if (p.driver==K::QuestDb) {
+    if (p.driver==K::Tdengine) {
+        // TDengine has no generic engine, character set, or row-format options.
+    } else if (p.driver==K::QuestDb) {
         auto* storage = formStyle::section(settingsColumn, "存储", "server");
         option(storage, "engine", "分区粒度");
         options.value("engine")->setPlaceholderText("NONE / HOUR / DAY / WEEK / MONTH / YEAR");
@@ -1173,7 +1209,23 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             c.type="TIMESTAMP";
             navidog::setQuestDbColumnStorage(c,true,false);
         }
-        model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
+        QVector<navidog::TableColumn> initial{c};
+        if (p.driver==K::Tdengine) {
+            initial[0].name="ts";
+            initial[0].type="TIMESTAMP";
+            navidog::TableColumn value;
+            value.name="reading";
+            value.type="DOUBLE";
+            initial<<value;
+            if (n.tableProperties.value("tdengineTableKind")=="SUPER_TABLE") {
+                navidog::TableColumn tag;
+                tag.name="device";
+                tag.type="NCHAR(64)";
+                tag.attributes="TAG";
+                initial<<tag;
+            }
+        }
+        model->resetColumns(initial);fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
 }
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
     if (storageProvider_ && !d.exists) {

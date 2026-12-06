@@ -5,6 +5,7 @@
 #include "navidog/manticore.hpp"
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include <QRegularExpression>
@@ -410,6 +411,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     switch (accountEngine(p.driver)) {
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
     case E::Redis: case E::Cassandra: case E::Manticore: case E::Exasol: case E::QuestDb: return {};
+    case E::Tdengine: return p.database;
     case E::Oracle: case E::Spanner: case E::Hana: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
@@ -434,6 +436,22 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Tdengine:
+        readSection(out.notice,cancel,"TDengine 用户",[&] {
+            for (const auto& row:read(db,"SHOW USERS",cancel).rows) {
+                const auto name=row.value(0).toString();
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,
+                    row.value(2).toBool()?"已启用":"已禁用",name=="root" || name==p.user};
+            }
+        });
+        readSection(out.notice,cancel,"TDengine Enterprise 角色",[&] {
+            for (const auto& row:read(db,"SHOW ROLES",cancel).rows) {
+                const auto name=row.value(0).toString();
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,row.value(4).toString(),
+                    row.value(4).toString().compare("SYSTEM",Qt::CaseInsensitive)==0};
+            }
+        });
+        break;
     case E::QuestDb:
         readSection(out.notice,cancel,"QuestDB Enterprise 用户",[&] {
             for (const auto& row:read(db,"SHOW USERS",cancel).rows) {
@@ -729,6 +747,20 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Tdengine:
+        readSection(details.notice,cancel,"权限",[&] {
+            const bool role=principal.kind==P::Role;
+            appendRows(details,read(db,QString(role?"SELECT * FROM information_schema.ins_role_privileges WHERE role_name = ":
+                "SELECT * FROM information_schema.ins_user_privileges WHERE user_name = ")+
+                tdengineLiteral(principal.name),cancel),"直接授权");
+        });
+        readSection(details.notice,cancel,"角色关系",[&] {
+            const bool role=principal.kind==P::Role;
+            appendRows(details,read(db,QString(role?"SELECT subroles FROM information_schema.ins_roles WHERE name = ":
+                "SELECT roles FROM information_schema.ins_users WHERE name = ")+
+                tdengineLiteral(principal.name),cancel),"角色关系");
+        });
+        break;
     case E::QuestDb:
         readSection(details.notice,cancel,"权限",[&] {
             appendRows(details,read(db,"SHOW PERMISSIONS "+identifier(principal.name,p.driver),cancel),"权限");
@@ -1033,7 +1065,7 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
         return firstColumn(read(db, "SELECT keyspace_name FROM system_schema.keyspaces", cancel));
     case E::Oracle: return firstColumn(read(db,"SELECT username FROM all_users WHERE ROWNUM<=5001 ORDER BY username",cancel));
     case E::Db2: return firstColumn(read(db,"SELECT SCHEMANAME FROM SYSCAT.SCHEMATA ORDER BY SCHEMANAME FETCH FIRST 5001 ROWS ONLY",cancel));
-    case E::MySql: case E::Doris: case E::StarRocks: case E::ClickHouse:
+    case E::MySql: case E::Doris: case E::StarRocks: case E::ClickHouse: case E::Tdengine:
         return firstColumn(read(db,"SHOW DATABASES",cancel));
     default: return firstColumn(read(db,"SELECT schema_name FROM information_schema.schemata ORDER BY schema_name",cancel));
     }
@@ -1050,6 +1082,15 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Tdengine) {
+        auto names=firstColumn(read(db,"SELECT table_name FROM information_schema.ins_tables WHERE db_name = "+
+            tdengineLiteral(schema),cancel));
+        names+=firstColumn(read(db,"SELECT stable_name FROM information_schema.ins_stables WHERE db_name = "+
+            tdengineLiteral(schema),cancel));
+        names.removeDuplicates();
+        names.sort(Qt::CaseInsensitive);
+        return names;
+    }
     if (engine==E::QuestDb)
         return firstColumn(read(db,"SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name",cancel));
     if (engine==E::Databend) return firstColumn(read(db,"SELECT name FROM system.tables WHERE catalog=current_catalog() AND database="+

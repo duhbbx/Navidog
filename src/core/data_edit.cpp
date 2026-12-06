@@ -1,4 +1,5 @@
 #include "navidog/questdb.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
@@ -759,6 +760,16 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
             return condition==DataFilter::Contains ? "strpos("+expression+", "+text+") > 0" :
                 "starts_with("+expression+", "+text+")";
         }
+        if (kind == K::Tdengine) {
+            QString pattern = condition == DataFilter::StartsWith ? "^" : "";
+            const QString special = "\\.^$|()[]{}*+?";
+            for (const auto ch : value.toString()) {
+                if (special.contains(ch)) pattern += '\\';
+                pattern += ch;
+            }
+            if (pattern.isEmpty() || pattern == "^") return column + " IS NOT NULL";
+            return "CAST(" + column + " AS NCHAR(16384)) MATCH " + tdengineLiteral(pattern);
+        }
         auto pattern = value.toString();
         pattern.replace("!", "!!").replace("%", "!%").replace("_", "!_");
         if (kind == K::SQLServer)
@@ -780,6 +791,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
     }
     if (hasOlapWorkbench(kind)) return column+comparison+olapValue(value,info.type);
     if (kind==K::Databend) return column+comparison+databendScalar(value,info.type);
+    if (kind==K::Tdengine) return column+comparison+tdengineLiteral(value,info.type);
     return column + comparison + bindColumn(args, value, kind, info);
 }
 
@@ -1003,7 +1015,7 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input) {
     if (bytes.isEmpty() || bytes.size() > 4096 || bytes.contains('\0'))
         fail("请输入一条不超过 4096 字节的 WHERE 条件");
     const auto dialect = scriptDialect(kind);
-    if (dialect == sql::Dialect::MySQL && bytes.contains('\\'))
+    if ((dialect == sql::Dialect::MySQL || dialect == sql::Dialect::Tdengine) && bytes.contains('\\'))
         fail("自定义条件中的引号请使用 SQL 双单引号转义");
     const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
     const auto lexed = sql::lex(source, dialect);
@@ -1499,7 +1511,7 @@ DataCommitResult writeManticoreRows(Database& db,const TableDefinition& schema,c
     }
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
-    return supportsDataEditing(kind) || kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
+    return supportsDataEditing(kind) || kind==K::Tdengine || kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
 }
 QString bindDataColumn(QVector<QVariant>& bindings, const QVariant& value, DatabaseKind driver, const TableColumn& column) {
     return bindColumn(bindings, value, driver, column);
@@ -1951,7 +1963,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                                           request.filter, request.filterValue, args, k);
         }
         const auto sort = resolveOrder(out.schema, request, keys);
-        out.keyset = k!=K::Phoenix && k!=K::DatabricksSql && k!=K::Hive && !usesTranswarpWarehouse(k) && !usesSparkObjectDialect(k) && !keys.isEmpty() && !request.afterKey.isEmpty();
+        out.keyset = k!=K::Tdengine && k!=K::Phoenix && k!=K::DatabricksSql && k!=K::Hive && !usesTranswarpWarehouse(k) && !usesSparkObjectDialect(k) && !keys.isEmpty() && !request.afterKey.isEmpty();
         if (out.keyset) {
             if (request.afterKey.size() != sort.size())
                 fail("分页游标无效");
@@ -1998,6 +2010,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     if (!field.type.contains('<')) order<<quoteIdentifier(field.name,k);
             }
         }
+        if (k==K::Tdengine && out.schema.engine=="SUPER_TABLE") order << "tbname ASC";
         if (k==K::Teradata && order.isEmpty()) {
             for (const auto& column:out.schema.columns) {
                 const auto type=column.type.toUpper();
@@ -2028,6 +2041,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         } else if (k == K::Firebird) {
             const auto offset = out.keyset ? 0 : request.offset;
             sql += QString(" ROWS %1 TO %2").arg(offset + 1).arg(offset + request.pageSize + 1);
+        } else if (k == K::Tdengine) {
+            sql += QString(" LIMIT %1 OFFSET %2").arg(request.pageSize+1).arg(request.offset);
         } else if (k == K::QuestDb) {
             sql += QString(" LIMIT %1,%2").arg(request.offset).arg(request.offset + request.pageSize + 1);
         } else if (k == K::Db2) {
@@ -2076,6 +2091,16 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         const bool editing = supportsDataEditing(k);
         out.editable = editing && out.readOnlyReason.isEmpty() && cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly &&
             request.node.kind == "table" && (warehouseVersioned || !keys.isEmpty()) && !out.result.cellTruncated && !out.result.truncated;
+        if (k==K::Tdengine) {
+            const bool full = !out.result.truncated && !out.result.cellTruncated &&
+                std::equal(columns.cbegin(), columns.cend(), out.result.columns.cbegin(), out.result.columns.cend(),
+                    [](const QString& quoted, const QString& name) { return quoted == tdengineIdentifier(name); });
+            out.editable = full && tdengineCanWrite(p,out.schema);
+            out.schema.node.tableProperties["tdengineDataGrid"] = true;
+            out.readOnlyReason = out.editable ?
+                "逐条提交。新增按时间戳和组合键写入，已存在的键会提示重新加载。" : "此对象仅供查看。";
+            return out;
+        }
         if (k==K::QuestDb) {
             out.canInsertSingleRow = canInsertQuestDbRows(p,out.schema);
             out.canUpdateSingleRow = out.canInsertSingleRow && !out.result.truncated && !out.result.cellTruncated &&
@@ -2150,6 +2175,21 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         } catch (const std::exception& error) {
             result.error=QString::fromUtf8(error.what());
             result.cancelled=cancel->load();
+            return result;
+        }
+    }
+    if (p.driver==K::Tdengine) {
+        try {
+            if (!tdengineCanWrite(p,schema)) fail("此 TDengine 对象仅供查看");
+            auto target = p;
+            target.database = schema.node.database;
+            target.advanced.initialSql.clear();
+            auto db = connectDatabase(target);
+            return writeTdengineRows(*db,target,schema,changes,cancel);
+        } catch (const std::exception& error) {
+            DataCommitResult result;
+            result.cancelled = cancel->load();
+            if (!result.cancelled) result.error = QString::fromUtf8(error.what());
             return result;
         }
     }

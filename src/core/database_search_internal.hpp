@@ -17,6 +17,7 @@ private:
     QRegularExpression expression_;
 };
 MetadataSnapshot collect(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool includeSystemObjects);
+MetadataSnapshot collectTdengine(Database&, const ConnectionProfile&, const Cancellation&, bool fields, bool code);
 MetadataSnapshot collectQuestDb(Database&, const ConnectionProfile&, const Cancellation&, bool fields, bool indexes);
 MetadataSnapshot collectManticore(Database&, const ConnectionProfile&, const Cancellation&, bool fields, bool indexes, bool code, bool data);
 DatabaseSearchResult commands(const ConnectionProfile&, const QString&, const DatabaseSearchRequest&, const Cancellation&, const DatabaseSearchHitSink&);

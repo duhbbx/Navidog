@@ -1,6 +1,7 @@
 #include "databend_table.hpp"
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/namespace_design.hpp"
@@ -415,6 +416,41 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Tdengine) {
+        const auto& principal=change.principal;
+        const bool role=principal.kind==P::Role;
+        checkName(principal.name,role?64:24,false);
+        if (!role && change.action!=A::Create &&
+            (principal.name.compare("root",Qt::CaseInsensitive)==0 || principal.name==p.user))
+            fail("请通过另一个管理会话操作非内置 TDengine 用户");
+        const auto target=tdengineIdentifier(principal.name);
+        const auto noun=role?QString("ROLE "):QString("USER ");
+        const auto password=[&] {
+            if (change.password.isEmpty() || change.password.contains(QChar(0))) fail("请输入 TDengine 密码");
+            return preview?QString("'••••••'"):tdengineLiteral(change.password);
+        };
+        switch (change.action) {
+        case A::Create: return "CREATE " + noun + target + (role?QString{}:" PASS " + password());
+        case A::Drop: return "DROP " + noun + target;
+        case A::Password: return "ALTER USER " + target + " PASS " + password();
+        case A::Enable: case A::Disable:
+            return "ALTER USER " + target + (change.action==A::Enable?" ENABLE 1":" ENABLE 0");
+        case A::Grant: case A::Revoke: {
+            const bool grant=change.action==A::Grant;
+            const auto suffix=QString(grant?" TO ":" FROM ") + target;
+            const auto verb=QString(grant?"GRANT ":"REVOKE ");
+            if (change.scope==S::Membership) return verb+"ROLE "+tdengineIdentifier(change.object)+suffix;
+            CatalogNode database;
+            database.kind="database";
+            database.name=database.database=change.schema;
+            if (isSystemCatalogNode(p.driver,database)) fail("请选择 TDengine 用户数据库");
+            const auto object=tdengineIdentifier(change.schema) + "." +
+                (change.scope==S::Schema?QString("*"):tdengineIdentifier(change.object));
+            return verb+change.privilege+" ON "+object+suffix;
+        }
+        default: fail("此 TDengine 账号操作不受支持");
+        }
+    }
     if (engine==E::QuestDb) {
         const auto name=change.principal.name;
         checkName(name,128,false);

@@ -176,9 +176,9 @@ void validateConnectionOptions(const ConnectionProfile& p){
     }
     if (p.driver == DatabaseKind::Tdengine) {
         const QFileInfo sdk(p.tdWsLibrary);
-        if (!sdk.isAbsolute() || !sdk.isFile() || !sdk.isReadable()) fail("请选择官方 libtaosws WebSocket 客户端库");
+        if (!sdk.isAbsolute() || !sdk.isFile() || !sdk.isReadable()) fail("请选择官方 libtaosws 或 libtaos 客户端库");
         if (p.host.isEmpty() || p.port<1 || p.port>65535 || p.user.isEmpty() || p.user.contains(QChar(0)) ||
-            p.password.contains(QChar(0))) fail("请填写有效的 TDengine WebSocket 地址和凭据");
+            p.password.contains(QChar(0))) fail("请填写有效的 TDengine 地址和凭据");
         static const QRegularExpression database(R"(^[A-Za-z0-9_]{0,64}$)");
         if (!database.match(p.database).hasMatch()) fail("TDengine 初始数据库名称无效");
         if (p.tls && (p.ssh.enabled || !p.ssl.caFile.isEmpty() || !p.ssl.serverName.isEmpty() ||

@@ -715,13 +715,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::NewTable:
-      added = menu.addAction(kind == "timescaleHypertables" ? "新建超表" : "新建表", this,
+      added = menu.addAction(kind == "tdStables" ? "新建超级表" : kind == "timescaleHypertables" ? "新建超表" : "新建表", this,
                              [this, item] { openTableDesigner(item, false); });
       added->setEnabled(!readOnly && idle);
       added = nullptr;
       break;
     case A::AlterTable:
-      added = menu.addAction("修改表", this,
+      added = menu.addAction(driver==navidog::DatabaseKind::Tdengine &&
+          node.tableProperties.value("tdengineTableKind")=="CHILD_TABLE" ? "修改所属超级表" : "修改表", this,
                              [this, item] { openTableDesigner(item, true); });
       added->setEnabled(!readOnly && idle);
       added = nullptr;

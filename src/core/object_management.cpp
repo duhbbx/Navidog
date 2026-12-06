@@ -71,7 +71,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
+    return kind==K::QuestDb || kind==K::Tdengine || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -627,6 +627,10 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     auto& fields = details.properties;
     if (node.kind == "table") {
         add(fields, "字段数", QString::number(definition.columns.size()));
+        if (profile.driver==K::Tdengine) {
+            add(fields,"表类别",definition.engine);
+            add(fields,"所属超级表",definition.node.tableProperties.value("tdengineStable").toString());
+        }
         if (profile.driver==K::QuestDb) {
             add(fields, "分区粒度", definition.engine);
             add(fields, "写入模式", definition.rowFormat);
@@ -781,7 +785,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
 QString catalogObjectTypeName(const QString& kind) {
     if (kind == "tablespace" || kind == "tablespaces") return "表空间";
     static const QHash<QString, QString> names{
-        {"table", "表"}, {"view", "视图"}, {"materializedView", "物化视图"}, {"function", "函数"},
+        {"tdRsma", "物化聚合"}, {"tdStream", "流"}, {"table", "表"}, {"view", "视图"}, {"materializedView", "物化视图"}, {"function", "函数"},
         {"procedure", "存储过程"}, {"column", "字段"}, {"trigger", "触发器"}, {"index", "索引"},
         {"primaryKey", "主键"}, {"foreignKey", "外键"}, {"check", "检查约束"}, {"schema", "Schema"},
         {"database", "数据库"}, {"sequence", "序列"}, {"package", "包"}, {"packageSpec", "包头"}, {"packageBody", "包体"},

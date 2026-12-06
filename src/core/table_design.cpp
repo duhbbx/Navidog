@@ -1,4 +1,5 @@
 #include "navidog/questdb.hpp"
+#include "navidog/tdengine.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
@@ -256,6 +257,7 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     if (p.driver==K::QuestDb) return questDbName(n);
+    if (p.driver==K::Tdengine) return tdengineName(n);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcName(p,n);
     if (hasOlapWorkbench(p.driver)) return olapName(p,n);
     if (p.driver==K::Databend) return databendTableName(p,n);
@@ -281,6 +283,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
     if (p.driver==K::QuestDb) return readQuestDbTable(db,node,cancel,details);
+    if (p.driver==K::Tdengine) return readTdengineTable(db,node,cancel,details);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return readAnalyticalJdbcTable(db,p,node,cancel,details);
     if (hasOlapWorkbench(p.driver)) return readOlapTable(db,p,node,cancel,details);
     if (p.driver==K::Databend) return readDatabendTable(db,p,node,cancel,details);
@@ -470,6 +473,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
     if (p.driver==K::QuestDb) return questDbTableChanges({},after).value(0);
+    if (p.driver==K::Tdengine) return tdengineTableChanges({},after).value(0);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcTableChanges(p,{},after).value(0);
     if (hasOlapWorkbench(p.driver)) return olapTableChanges(p,{},after).value(0);
     if (p.driver==K::Databend) return databendTableChanges(p,{},after).value(0);
@@ -514,6 +518,7 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
     if (p.driver==K::QuestDb) return questDbTableChanges(before,input);
+    if (p.driver==K::Tdengine) return tdengineTableChanges(before,input);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcTableChanges(p,before,input);
     if (hasOlapWorkbench(p.driver)) return olapTableChanges(p,before,input);
     if (p.driver==K::Databend) return databendTableChanges(p,before,input);
