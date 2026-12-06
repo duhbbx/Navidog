@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.76 新增 108 条方言用例，涵盖 Spanner 两种模式的变更流读取与 Trino、PrestoSQL 的 ROW 成员访问。当前累计 13,494 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.77 新增 64 条 HSQLDB 时态表用例，覆盖周期列、版本控制、历史读取和写入语义。当前累计 13,558 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -25,7 +25,7 @@
 | 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
 | 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；Ignite 3 分布区支持创建、修改、重命名、设默认与删除。两代的二级索引均已对照 2.17.0 和 3.1.0。 | 补复杂写入语句、Ignite 3 后续版本的 TREE 索引，以及分布区目录依赖和默认状态。 |
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
-| 16 | HSQLDB、Apache Derby | 两个独立前端已对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。Derby 支持会话临时表、同名永久表遮蔽、生成列写入检查、SET SCHEMA、锁定读、定位更新、触发器行和表作用域及 SESSION 引用限制。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 触发器目录依赖与 JDBC 游标的运行时状态。 |
+| 16 | HSQLDB、Apache Derby | 两个独立前端已对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。Derby 支持会话临时表、同名永久表遮蔽、生成列写入检查、SET SCHEMA、锁定读、定位更新、触发器行和表作用域及 SESSION 引用限制。 | HSQLDB 支持系统版本表和历史查询，原生 2.7.4 已对照。待补 HSQLDB 时态目录同步、期间谓词、文件源操作与 SQL/PSM，以及 Derby 触发器目录依赖与 JDBC 游标运行时状态。 |
 | 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
 | 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X AUTO 与 DRDS 两类分布语法、库模式和全局索引。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X 新版分区算法与实际库模式识别。三者服务端验收待做。 |
 | 19 | GBase 8a、GBase 8s | 独立前端保留 8a 分布键与复制表，以及 8s 日志、表类型、锁和分片谓词。8s 已对照 8.8 实库。 | 对照 8a 实库，补 8s ALTER FRAGMENT、区间分片和 SPL 过程。 |
@@ -230,7 +230,7 @@
 | Microsoft Access | 21 | 方括号名称、日期与时间字面量、货币精度、TOP PERCENT、DISTINCTROW 和 DELETE * |
 | InterSystems IRIS | 22 | DISTINCT BY 输入列绑定、TOP、LIMIT/FETCH、%NOLOCK、%STARTSWITH 和包含谓词 |
 | InterSystems Caché | 7 | DISTINCT BY、TOP、%NOLOCK、前缀和包含谓词，保留独立连接与编译身份 |
-| HSQLDB | 24 | MEMORY/CACHED/TEXT、IDENTITY、SELECT LIMIT/TOP、ANSI 分页、EXPLAIN 以及带数据和空表 CTAS |
+| HSQLDB | 88 | MEMORY/CACHED/TEXT、IDENTITY、SELECT LIMIT/TOP、ANSI 分页、EXPLAIN、CTAS、系统时间周期、版本控制、历史查询、周期列作用域与写入检查 |
 | Apache Derby | 134 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列、FOR BIT DATA、会话临时表、schema 切换、可更新游标、查询隔离、触发器及其过渡行和表 |
 | 崖山 YashanDB | 17 | Oracle 兼容查询、HEAP/TAC/LSC、LSC 排序、MCOL 和维护操作 |
 | KWDB | 24 | 时序库、分区间隔、标签、主标签、表保留期、哈希设置及跨语句字段绑定 |
