@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.68 新增 68 条方言用例，涵盖 Snowflake 半结构化函数、Redshift SUPER 路径和 Spanner PostgreSQL 生成列依赖。当前累计 12,881 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.68 新增 72 条方言用例，涵盖 Snowflake 半结构化函数、Redshift SUPER 路径和 Spanner PostgreSQL 生成列依赖。当前累计 12,885 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -202,7 +202,7 @@
 | Hologres | 41 | PostgreSQL 名称和参数、建表属性与版本、分布键和主键约束、存储模式、属性列和原始值、ALTER 目录校验 |
 | SingleStore | 34 | 行存和引用表、分片和排序键、列组、时序列与自动统计选项、列绑定和唯一键覆盖 |
 | Spanner GoogleSQL | 149 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、值表投影、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定及 `QUALIFY` 方言边界 |
-| Spanner PostgreSQL | 115 | 参数和名称解析、UPSERT、交错表和索引、TTL 策略、生成列类型和写入、ALTER 依赖 |
+| Spanner PostgreSQL | 119 | 参数和名称解析、UPSERT、交错表和索引、TTL 策略、生成列类型和写入、ALTER 依赖 |
 | Redshift | 39 | `QUALIFY`、`TOP`、分布和排序键、`ENCODE AUTO`、`SUPER`／`VARBYTE`、PartiQL 路径和 JSON 函数 |
 | Snowflake | 109 | 半结构化路径和函数、动态表、窗口、显式事务和 DDL 隐式提交、FLATTEN 与链式作用域 |
 | Impala | 13 | 反引号和名称大小写、字符串列别名、复合列类型、`LIMIT … OFFSET`、分区列、文件格式、存储路径、排序键和 CTAS 分区列顺序 |
@@ -695,7 +695,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-06 · Spanner PostgreSQL 新增 STORED、VIRTUAL、HIDDEN 及生成列写入约束。检查虚拟列主键和空值约束、生成列之间的引用、易变函数和提交时间戳引用。新增 23 条用例，其中关键 DDL 和 DML 行为通过官方 1.5.59 模拟器对照。 [Spanner PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language) · [生成列](https://docs.cloud.google.com/spanner/docs/generated-column/how-to)
 
-- 2026-12-06 · Spanner PostgreSQL 保留脚本中生成列的依赖，检查 ALTER TABLE 对被引用列的删除和类型变更，允许同一底层类型的改动。增加生成表达式返回类型检查。新增 24 条用例，关键行为经官方模拟器对照。 [Spanner PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language)
+- 2026-12-06 · Spanner PostgreSQL 保留脚本中生成列的依赖，检查 ALTER TABLE 对被引用列的删除和类型变更，允许同一底层类型的改动。支持同一列在改类型后接着修改空值约束。新增 28 条用例，关键行为经官方模拟器对照。 [Spanner PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language)
 
 - 2026-12-06 · Snowflake 新增 JSON 解析、ARRAY／OBJECT 构造、GET／GET_PATH、类型识别和补全。检查参数数量、对象键值对和提取参数。新增 21 条用例。 [PARSE_JSON](https://docs.snowflake.com/en/sql-reference/functions/parse_json) · [GET](https://docs.snowflake.com/en/sql-reference/functions/get)
 

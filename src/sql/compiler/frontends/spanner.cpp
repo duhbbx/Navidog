@@ -494,9 +494,15 @@ void SpannerPostgresParser::validateDialectStatement(const Statement &statement)
     fail("Spanner requires a persistent CREATE TABLE", DiagnosticCode::UnsupportedSyntax);
   if (statement.kind == StatementKind::Alter && statement.ddl && statement.ddl->object == ObjectKind::Table) {
     const auto &actions = statement.ddl->actions;
-    if (actions.size() > 1) {
+    const auto normalizedName = [&](const NamePart &name) {
+      return canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted);
+    };
+    const bool combinedAlter = actions.size() == 2 && actions[0].kind == AlterKind::AlterType &&
+        (actions[1].kind == AlterKind::SetNotNull || actions[1].kind == AlterKind::DropNotNull) &&
+        actions[0].name && actions[1].name && normalizedName(*actions[0].name) == normalizedName(*actions[1].name);
+    if (actions.size() > 1 && !combinedAlter) {
       context_.report(DiagnosticCode::UnsupportedSyntax, actions[1].origin,
-                      "Spanner ALTER TABLE permits only one column or constraint action per statement");
+                      "Spanner permits a second ALTER action only to change nullability after retyping the same column");
       throw ParseFailure{};
     }
     if (!actions.empty() && actions.front().kind == AlterKind::RenameColumn) {

@@ -34,6 +34,18 @@ SQL
 case multiple-actions-are-unavailable unsupported catalog=stored <<SQL
 ALTER TABLE sample DROP COLUMN derived, DROP COLUMN source;
 SQL
+case same-column-retype-and-set-not-null valid catalog=stored <<SQL
+ALTER TABLE sample ALTER COLUMN source TYPE integer, ALTER COLUMN SOURCE SET NOT NULL;
+SQL
+case same-column-retype-and-drop-not-null valid catalog=stored <<SQL
+ALTER TABLE sample ALTER COLUMN source TYPE bigint, ALTER COLUMN "source" DROP NOT NULL;
+SQL
+case retyping-and-nullability-require-the-same-column unsupported catalog=stored <<SQL
+ALTER TABLE sample ALTER COLUMN source TYPE integer, ALTER COLUMN derived SET NOT NULL;
+SQL
+case type-change-must-be-the-first-action unsupported catalog=stored <<SQL
+ALTER TABLE sample ALTER COLUMN source SET NOT NULL, ALTER COLUMN source TYPE integer;
+SQL
 case drop-after-removing-the-generated-column script-valid catalog=stored <<SQL
 ALTER TABLE sample DROP COLUMN derived;
 ALTER TABLE sample DROP COLUMN source;
