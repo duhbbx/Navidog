@@ -928,7 +928,9 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
             fail("VIRTUAL generated columns require native PostgreSQL 18 or later", DiagnosticCode::UnsupportedVersion);
           take();
           col.stored = false;
-        } else if (postgres && virtualStatus != FeatureStatus::Available)
+        } else if (context_.options.extension == SqlExtension::SpannerPostgres)
+          fail("Spanner generated columns require STORED or VIRTUAL");
+        else if (postgres && virtualStatus != FeatureStatus::Available)
           fail("this PostgreSQL version requires STORED for a generated expression", DiagnosticCode::UnsupportedVersion);
       }
     } else if (eat("COLLATE"))

@@ -1,0 +1,77 @@
+catalog stored_column <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, a bigint, g bigint GENERATED ALWAYS AS (a + 1) STORED);
+SQL
+catalog virtual_column <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, a bigint, g bigint GENERATED ALWAYS AS (a + 1) VIRTUAL);
+SQL
+case stored-generated-column valid <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, a bigint, g bigint GENERATED ALWAYS AS (a + 1) STORED);
+SQL
+case virtual-generated-column valid <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, a bigint, g bigint GENERATED ALWAYS AS (a + 1) VIRTUAL);
+SQL
+case generation-storage-is-required syntax-error <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, a bigint, g bigint GENERATED ALWAYS AS (a + 1));
+SQL
+case generated-hidden-column valid <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, a bigint, g bigint GENERATED ALWAYS AS (a + 1) STORED HIDDEN);
+SQL
+case ordinary-hidden-column valid <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, a bigint HIDDEN);
+SQL
+case explicit-generated-primary-key valid <<SQL
+CREATE TABLE generated_rows (a bigint, g bigint GENERATED ALWAYS AS (a + 1) STORED PRIMARY KEY);
+SQL
+case virtual-primary-key-is-unavailable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE generated_rows (a bigint, g bigint GENERATED ALWAYS AS (a + 1) VIRTUAL PRIMARY KEY);
+SQL
+case virtual-generated-column-is-nullable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, a bigint, g bigint NOT NULL GENERATED ALWAYS AS (a) VIRTUAL);
+SQL
+case generation-cannot-reference-generated-field semantic-error InvalidQueryShape <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, a bigint,
+    g bigint GENERATED ALWAYS AS (a + 1) STORED, h bigint GENERATED ALWAYS AS (g + 1) STORED);
+SQL
+case generation-cannot-reference-itself semantic-error InvalidQueryShape <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, g bigint GENERATED ALWAYS AS (g + 1) STORED);
+SQL
+case nondeterministic-generated-value semantic-error InvalidQueryShape <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, g timestamptz GENERATED ALWAYS AS (CURRENT_TIMESTAMP) STORED);
+SQL
+case generation-cannot-reference-commit-timestamp semantic-error InvalidQueryShape <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, ts spanner.commit_timestamp,
+    g timestamptz GENERATED ALWAYS AS (ts) STORED);
+SQL
+case commit-timestamp-type valid <<SQL
+CREATE TABLE generated_rows (id bigint PRIMARY KEY, ts spanner.commit_timestamp);
+SQL
+case index-can-use-virtual-generated-column valid catalog=virtual_column <<SQL
+CREATE INDEX by_generated_value ON generated_rows (g);
+SQL
+case alter-add-virtual-generated-column valid catalog=stored_column <<SQL
+ALTER TABLE generated_rows ADD COLUMN v bigint GENERATED ALWAYS AS (a + 3) VIRTUAL;
+SQL
+case generic-postgresql-set-expression-is-unavailable unsupported catalog=stored_column <<SQL
+ALTER TABLE generated_rows ALTER COLUMN g SET EXPRESSION AS (a + 2);
+SQL
+case generated-column-omitted-from-insert valid catalog=stored_column <<SQL
+INSERT INTO generated_rows (id, a) VALUES (1, 7);
+SQL
+case insert-default-into-generated-column valid catalog=stored_column <<SQL
+INSERT INTO generated_rows (id, a, g) VALUES (1, 7, DEFAULT);
+SQL
+case insert-implicit-list-omits-trailing-generated-column valid catalog=stored_column <<SQL
+INSERT INTO generated_rows VALUES (1, 7);
+SQL
+case direct-insert-into-generated-column semantic-error InvalidQueryShape catalog=stored_column <<SQL
+INSERT INTO generated_rows (id, a, g) VALUES (1, 7, 3);
+SQL
+case direct-insert-into-generated-implicit-ordinal semantic-error InvalidQueryShape catalog=stored_column <<SQL
+INSERT INTO generated_rows VALUES (1, 7, 3);
+SQL
+case updating-generated-column-to-default semantic-error InvalidQueryShape catalog=stored_column <<SQL
+UPDATE generated_rows SET g = DEFAULT WHERE id = 1;
+SQL
+case updating-generated-column-explicitly semantic-error InvalidQueryShape catalog=stored_column <<SQL
+UPDATE generated_rows SET g = 1 WHERE id = 1;
+SQL

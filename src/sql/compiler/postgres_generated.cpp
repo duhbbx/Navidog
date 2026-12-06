@@ -32,29 +32,39 @@ bool foreignType(const std::vector<std::string> &name) {
   return name.size() > 1 && name[name.size() - 2] != "pg_catalog";
 }
 
-Storage boundStorage(const ModelStatement &query, const ModelExpression &expression) {
-  if (!expression.binding || expression.binding->scope != query.id) return Storage::Unknown;
+const ColumnDefinition *boundColumn(const ModelStatement &query, const ModelExpression &expression) {
+  if (!expression.binding || expression.binding->scope != query.id) return nullptr;
   const auto &binding = *expression.binding;
   const auto &table = query.tables.at(binding.table);
-  if (!table.definition || binding.column >= table.definition->columns.size()) return Storage::Unknown;
-  return table.definition->columns[binding.column].postgresGenerated;
+  if (!table.definition || binding.column >= table.definition->columns.size()) return nullptr;
+  return &table.definition->columns[binding.column];
+}
+
+Storage boundStorage(const ModelStatement &query, const ModelExpression &expression) {
+  const auto *column = boundColumn(query, expression);
+  return column ? column->postgresGenerated : Storage::Unknown;
 }
 
 void validateExpression(Compilation &c, const ModelStatement &q, ExprId root, bool virtualColumn,
                         std::string_view target, const GeneratedColumns &generated) {
   const auto &ddl = *q.ddl;
+  const bool spanner = c.options.extension == SqlExtension::SpannerPostgres;
   visitExpression(c, q, root, [&](const ModelExpression &expression) {
     const auto error = [&](std::string message) {
       c.report(DiagnosticCode::InvalidQueryShape, expression.origin, std::move(message));
     };
     if (expression.kind == ExprKind::Name) {
+      const auto *column = boundColumn(q, expression);
+      if (spanner && column && column->sqlType && column->sqlType->flavor == "spanner-commit-timestamp")
+        error("Spanner generated expressions cannot reference a commit-timestamp column");
       const auto system = postgresGenerationSystemColumn(ddl, expression);
       if (!system.empty() && system != "tableoid")
         error("only tableoid can be used as a PostgreSQL system column in a generation expression");
-      if (postgresGeneratedColumn(boundStorage(q, expression)) ||
+      if ((column && postgresGeneratedColumn(column->postgresGenerated)) ||
           (refersTo(expression.name, ddl.name) &&
            (expression.name.back() == target || generated.count(expression.name.back()))))
-        error("PostgreSQL generation expressions cannot reference a generated column");
+        error(spanner ? "Spanner generation expressions cannot reference a generated column"
+                      : "PostgreSQL generation expressions cannot reference a generated column");
     }
     if (expression.kind == ExprKind::Parameter || expression.kind == ExprKind::Variable ||
         expression.kind == ExprKind::Default || expression.localSymbol)
@@ -62,18 +72,22 @@ void validateExpression(Compilation &c, const ModelStatement &q, ExprId root, bo
     if (expression.kind == ExprKind::Call) {
       const auto volatility = callVolatility(expression, Dialect::PostgreSQL);
       if (volatility == FunctionVolatility::Stable || volatility == FunctionVolatility::Volatile)
-        error("PostgreSQL generation expressions require IMMUTABLE functions");
-      else if (virtualColumn && ((!expression.routineSchema.empty() && expression.routineSchema != "pg_catalog") ||
+        error(spanner ? "Spanner generation expressions require immutable functions"
+                      : "PostgreSQL generation expressions require IMMUTABLE functions");
+      else if (spanner && expression.name == std::vector<std::string>{"spanner", "pending_commit_timestamp"})
+        error("Spanner generation expressions cannot use PENDING_COMMIT_TIMESTAMP");
+      else if (!spanner && virtualColumn && ((!expression.routineSchema.empty() && expression.routineSchema != "pg_catalog") ||
                                   foreignType(expression.name)))
         error("PostgreSQL virtual generated columns require built-in functions");
     }
-    if (virtualColumn && expression.castType && foreignType(expression.castType->name))
+    if (!spanner && virtualColumn && expression.castType && foreignType(expression.castType->name))
       error("PostgreSQL virtual generated columns cannot cast to a user-defined data type");
   });
 }
 
 void validateConstraints(Compilation &c, const ModelStatement &q) {
   const auto &ddl = *q.ddl;
+  const bool spanner = c.options.extension == SqlExtension::SpannerPostgres;
   GeneratedColumns generated;
   const auto table = std::find_if(q.tables.rbegin(), q.tables.rend(), [&](const auto &candidate) {
     return candidate.definition && candidate.name == ddl.name;
@@ -90,18 +104,26 @@ void validateConstraints(Compilation &c, const ModelStatement &q) {
   for (const auto &action : ddl.actions)
     if (action.column) remember(*action.column);
   const auto check = [&](const auto &constraint) {
-    if (constraint.kind == ConstraintKind::Check) return;
+    if (constraint.kind == ConstraintKind::Check || (spanner && constraint.kind != ConstraintKind::PrimaryKey)) return;
     const auto isVirtual = [&](const auto &name) {
       const auto field = generated.find(name);
       return field != generated.end() && field->second == Storage::Virtual;
     };
     if (std::any_of(constraint.columns.begin(), constraint.columns.end(), isVirtual))
       c.report(DiagnosticCode::InvalidQueryShape, constraint.origin,
-               "PostgreSQL virtual generated columns cannot be used in primary, unique or foreign keys");
+               spanner ? "Spanner primary-key generated columns must be STORED"
+                       : "PostgreSQL virtual generated columns cannot be used in primary, unique or foreign keys");
   };
   const auto column = [&](const ColumnSpec &spec) {
     if (spec.generated) {
-      if (!spec.stored && foreignType(spec.type.name))
+      if (spanner) {
+        if (!spec.stored && spec.nullable == false)
+          c.report(DiagnosticCode::InvalidQueryShape, spec.origin,
+                   "Spanner virtual generated columns cannot be NOT NULL");
+        if (resolveDeclaredType(spec.type, c.model.sourceProfile()).type.flavor == "spanner-commit-timestamp")
+          c.report(DiagnosticCode::InvalidQueryShape, spec.type.origin,
+                   "Spanner generated columns cannot have the COMMIT_TIMESTAMP type");
+      } else if (!spec.stored && foreignType(spec.type.name))
         c.report(DiagnosticCode::InvalidQueryShape, spec.type.origin,
                  "PostgreSQL virtual generated columns require a built-in data type");
       validateExpression(c, q, spec.generated, !spec.stored, spec.name, generated);
@@ -155,7 +177,8 @@ void validatePostgresGeneratedColumns(Compilation &c) {
     const auto &ddl = *query.ddl;
     if (ddl.object == ObjectKind::Table && (query.kind == StatementKind::Create || query.kind == StatementKind::Alter))
       validateConstraints(c, query);
-    if (ddl.object == ObjectKind::Index && query.kind == StatementKind::Create)
+    if (ddl.object == ObjectKind::Index && query.kind == StatementKind::Create &&
+        c.options.extension != SqlExtension::SpannerPostgres)
       validateIndex(c, query);
   }
 }
@@ -173,9 +196,11 @@ void validatePostgresGeneratedWrites(Compilation &c, const ModelStatement &q,
     if (postgresGeneratedColumn(column.postgresGenerated)) generated.emplace(column.name, i);
   }
   if (generated.empty()) return;
+  const bool spanner = c.options.extension == SqlExtension::SpannerPostgres;
   const auto reject = [&](SourceRange origin, std::string_view column) {
-    c.report(DiagnosticCode::InvalidQueryShape, origin,
-             "PostgreSQL generated column " + std::string(column) + " accepts only DEFAULT");
+    c.report(DiagnosticCode::InvalidQueryShape, origin, spanner
+        ? "Spanner generated column " + std::string(column) + " is not directly writable"
+        : "PostgreSQL generated column " + std::string(column) + " accepts only DEFAULT");
   };
   const auto positions = [&](const std::vector<std::string> &names) {
     std::vector<std::pair<std::size_t, std::string_view>> result;
@@ -214,7 +239,7 @@ void validatePostgresGeneratedWrites(Compilation &c, const ModelStatement &q,
           continue;
         const auto &value = expression.kind == ExprKind::Row && expression.operands.size() == entry.targets.size()
             ? q.expressions.at(expression.operands[i]) : expression;
-        if (value.kind != ExprKind::Default) reject(value.origin, field.name.back());
+        if (spanner || value.kind != ExprKind::Default) reject(value.origin, field.name.back());
       }
     }
   };

@@ -2582,7 +2582,8 @@ void validateTypedDialectSemantics(Compilation &c) {
   if (c.dialect == Dialect::SQLite) validateSqliteJsonWalks(c);
   if (c.dialect == Dialect::PostgreSQL) {
     validatePostgresJsonSemantics(c);
-    if (usesCoreSqlGrammar(c.options.extension)) validatePostgresGeneratedColumns(c);
+    if (usesCoreSqlGrammar(c.options.extension) || c.options.extension == SqlExtension::SpannerPostgres)
+      validatePostgresGeneratedColumns(c);
   }
   if (c.dialect == Dialect::Oracle)
     for (const auto &query : c.model.queries) {

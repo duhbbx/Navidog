@@ -249,6 +249,13 @@ Parser::DmlGrammar SpannerPostgresParser::dmlGrammar() const {
   return grammar;
 }
 
+bool SpannerPostgresParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+  if (!eat("HIDDEN")) return false;
+  if (column.visibility) fail("duplicate Spanner HIDDEN column option");
+  column.visibility = ColumnVisibility{false, previous().range};
+  return true;
+}
+
 bool SpannerPostgresParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (at("TTL")) {

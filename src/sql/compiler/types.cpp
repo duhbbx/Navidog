@@ -1297,6 +1297,18 @@ std::optional<TypeResolution> edbType(const BasicTypeSpec<std::vector<std::strin
 
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::SpannerPostgres && syntax.name.size() == 2 &&
+      canonicalIdentifier(profile.dialect, syntax.name[0], !syntax.nameQuoted.empty() && syntax.nameQuoted[0]) == "spanner" &&
+      canonicalIdentifier(profile.dialect, syntax.name[1], syntax.nameQuoted.size() > 1 && syntax.nameQuoted[1]) == "commit_timestamp") {
+    TypeResolution result;
+    auto &type = result.type;
+    if (!syntax.arguments.empty() || syntax.arrayDimensions)
+      result.error = "Spanner COMMIT_TIMESTAMP does not accept type or array modifiers";
+    type.family = TypeFamily::Timestamp;
+    type.timeZone = TimeZoneKind::With;
+    type.flavor = "spanner-commit-timestamp";
+    return result;
+  }
   if (profile.extension == SqlExtension::EdbAdvancedServer)
     if (auto type = edbType(syntax, use)) return *type;
   if (profile.dialect == Dialect::H2)

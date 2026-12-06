@@ -45,8 +45,10 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   if (dialect == Dialect::H2) column.writable = !syntax.generated;
   if (dialect == Dialect::PostgreSQL) {
     column.postgresGenerated = PostgresGeneratedStorage::Ordinary;
-    if (syntax.generated)
+    if (syntax.generated) {
       column.postgresGenerated = syntax.stored ? PostgresGeneratedStorage::Stored : PostgresGeneratedStorage::Virtual;
+      if (profile.extension == SqlExtension::SpannerPostgres) column.writable = false;
+    }
   }
   column.type=syntax.type.arrayDimensions?ValueType::Unknown:typeCategory(syntax.type.name,dialect);
   auto type=resolveDeclaredType(syntax.type, profile).type;
@@ -60,6 +62,7 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
       profile.extension == SqlExtension::SapIq || dialect == Dialect::H2)
     column.type = valueCategory(type);
   if (profile.extension == SqlExtension::Babelfish && type.flavor == "rowversion") column.writable = false;
+  if (type.flavor == "spanner-commit-timestamp") column.type = valueCategory(type);
   type.nullability=syntax.nullable?(*syntax.nullable?Nullability::Nullable:Nullability::NotNull):
       dialect==Dialect::SQLServer?Nullability::Unknown:Nullability::Nullable;
   column.nonNullKnown=syntax.nullable && !*syntax.nullable;
@@ -1020,6 +1023,7 @@ class Inference {
       const bool spanner = c.options.extension == SqlExtension::Spanner;
       const bool auroraDsql = c.options.extension == SqlExtension::AuroraDsql;
       const bool nativeType = spanner || auroraDsql || c.options.extension == SqlExtension::MariaDbOracle ||
+          c.options.extension == SqlExtension::SpannerPostgres ||
           c.options.extension == SqlExtension::EdbAdvancedServer || c.dialect == Dialect::H2;
       auto column=declaredColumn(syntax, nativeType ? c.model.sourceProfile(q) : DialectProfile{c.dialect});
       auto type=*column.sqlType;

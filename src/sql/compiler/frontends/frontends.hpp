@@ -598,6 +598,7 @@ public:
 
 private:
   DmlGrammar dmlGrammar() const override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool customTableOption(DdlSyntax &) override;
   void customIndexTail(DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;

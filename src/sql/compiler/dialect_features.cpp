@@ -253,6 +253,9 @@ constexpr auto featureTable = [] {
     {F::PostgresCompositeFields},
     {F::PostgresUserTypes}, {F::PostgresDropTypeAttribute, yugabyteDropTypeAttribute}, {F::NativeRoutineEmission},
   });
+  registerFeatures({D::PostgreSQL, E::SpannerPostgres}, {
+    {F::PostgresStoredGenerated}, {F::PostgresVirtualGenerated}
+  });
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
     {F::AtTimeZone}, {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},
     {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>},

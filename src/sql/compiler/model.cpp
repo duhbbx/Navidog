@@ -3152,6 +3152,7 @@ public:
             else def.complete = def.arityKnown = false;
           }
           def.name = local.name.back();
+          const bool spannerPostgres = c.options.extension == SqlExtension::SpannerPostgres;
           for (const auto &col : ddl.definitions) {
             if (isLakehouseSql(c.dialect) || isMppSql(c.dialect) || c.dialect == Dialect::Informix ||
                 c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
@@ -3160,9 +3161,9 @@ public:
                 c.options.extension == SqlExtension::RisingWave || c.options.extension == SqlExtension::GBase8a ||
                 c.options.extension == SqlExtension::GBase8c ||
                 isIgniteSql(c.dialect) || c.dialect == Dialect::Access || isInterSystemsSql(c.dialect) || isEmbeddedJavaSql(c.dialect) ||
-                c.dialect == Dialect::Flink)
+                c.dialect == Dialect::Flink || spannerPostgres)
               def.columns.push_back(declaredColumn(col,
-                  c.dialect == Dialect::H2 ? activeProfile() : DialectProfile{c.dialect}));
+                  c.dialect == Dialect::H2 || spannerPostgres ? activeProfile() : DialectProfile{c.dialect}));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
                                                     : typeCategory(col.type.name, c.dialect)});
@@ -5514,7 +5515,8 @@ public:
       bind(m, timestamp, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       validateTiDbTimestamp(c, m, timestamp);
     }
-    if (c.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(c.options.extension))
+    if (c.dialect == Dialect::PostgreSQL &&
+        (usesCoreSqlGrammar(c.options.extension) || c.options.extension == SqlExtension::SpannerPostgres))
       validatePostgresGeneratedWrites(c, m, insertSourceWidth);
     if (c.options.extension == SqlExtension::Dameng)
       validateDamengIdentityWrites(m, s);
