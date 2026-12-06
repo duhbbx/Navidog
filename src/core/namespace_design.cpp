@@ -252,7 +252,7 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
     if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==DatabaseKind::YugabyteDb) && kind == NamespaceKind::Database) {
         require(name != "template0" && name != "template1", "内置模板数据库不能通过此入口删除。");
         if (profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::Vastbase ||
-            profile.driver==DatabaseKind::OpenTenBase)
+            usesPostgresCoordinator(profile.driver))
             require(!cascade && name.compare(profile.driver==DatabaseKind::HighGo ? "highgo" : "postgres",Qt::CaseInsensitive)!=0,"请选择用户数据库并使用普通 DROP DATABASE。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
     }
@@ -382,7 +382,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         auto db=connectDatabase(administration);
         if(cancel->load()){result.cancelled=true;return result;}
         if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::Vastbase ||
-            profile.driver==DatabaseKind::OpenTenBase) {
+            usesPostgresCoordinator(profile.driver)) {
             const auto current = requirePostgresJdbcDatabase(*db,kind==NamespaceKind::Schema ? profile.database : QString{},cancel,profile.driver);
             if (kind==NamespaceKind::Database) {
                 require(current!=name,"请从另一数据库连接执行删除。");

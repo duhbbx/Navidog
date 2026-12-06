@@ -1334,7 +1334,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "schema_name",
             "database");
     else if (p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::Vastbase ||
-             p.driver==DatabaseKind::OpenTenBase)
+             usesPostgresCoordinator(p.driver))
       query("SELECT datname, '' AS detail, oid::text FROM pg_catalog.pg_database WHERE datallowconn "
             "AND NOT datistemplate AND pg_catalog.has_database_privilege(datname,'CONNECT') ORDER BY datname", "database");
     else if (usesNativePostgres(p.driver))
@@ -1400,7 +1400,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     else if (supportsSourceDesign(p.driver, "materializedView")) folder("materializedViews", "物化视图");
   } else if (n.kind == "table" || isSourceRelation(n.kind)) {
     folder("columns", "字段");
-    if(n.kind=="view" && supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
+    if(n.kind=="view" && p.driver!=DatabaseKind::Cloudberry && supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
     if (n.kind == "table") {
       folder("indexes", "索引");
       if (p.driver != DatabaseKind::TdSql) folder("foreignKeys", "外键");
@@ -1643,6 +1643,14 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "JOIN pg_catalog.pg_class c ON c.oid=m.matviewid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace "
             "WHERE s.nspname="+sch+" AND c.relkind='m' ORDER BY c.relname", "materializedView");
       for (auto& view:out.nodes) view.tableProperties["incremental"]=view.detail=="增量刷新";
+    } else if (p.driver==DatabaseKind::Cloudberry && n.kind=="materializedViews") {
+      query("SELECT c.relname,CASE WHEN COALESCE((pg_catalog.to_jsonb(c)->>'relisivm')::bool,false) "
+            "THEN '增量刷新' WHEN c.relispopulated THEN '已填充' ELSE '未填充' END,c.oid::text,"
+            "pg_catalog.obj_description(c.oid,'pg_class') AS navidog_comment "
+            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname="+sch+" AND c.relkind='m' "
+            "AND NOT COALESCE((pg_catalog.to_jsonb(c)->>'relisdynamic')::bool,false) ORDER BY c.relname",
+            "materializedView");
     } else if (n.kind == "materializedViews")
       query("SELECT matviewname, CASE WHEN ispopulated THEN '已填充' ELSE '未填充' END, c.oid::text, "
             "obj_description(c.oid, 'pg_class') AS navidog_comment FROM pg_matviews v "

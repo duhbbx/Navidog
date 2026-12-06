@@ -669,7 +669,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         const auto descriptions = catalog("description");
         const auto constraints = catalog("constraint");
         const auto attributes = catalog("attribute");
-        const bool useDatabaseDefault = hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || k==K::Vastbase || k==K::OpenTenBase;
+        const bool useDatabaseDefault = hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || k==K::Vastbase || usesPostgresCoordinator(k);
         const auto defaultTablespace = useDatabaseDefault ? QString(",default_space.spcname") : QString{};
         const auto defaultJoin = useDatabaseDefault ?
             " LEFT JOIN "+catalog("database")+" database_entry ON database_entry.datname="+names.builtin("current_database")+"() "
@@ -684,6 +684,12 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         if (!QRegularExpression(R"(\A[0-9]+\z)").match(oid).hasMatch()) fail("数据库返回了无效的表 OID");
         d.comment=scope.rows[0][1].toString();
         d.tablespace=scope.rows[0][2].toString();
+        if (k==K::Cloudberry) {
+            const auto layout=q("SELECT pg_catalog.pg_get_table_distributedby(c.oid),a.amname "
+                "FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_am a ON a.oid=c.relam WHERE c.oid="+oid);
+            d.cloudberryDistribution=layout.rows.value(0).value(0).toString();
+            d.engine=layout.rows.value(0).value(1).toString();
+        }
         auto r=q("SELECT a.attname,COALESCE(d.description,'') FROM "+attributes+" a LEFT JOIN "+
             descriptions+" d ON d.objoid=a.attrelid AND d.classoid='"+classes+"'::regclass "
             "AND d.objsubid=a.attnum WHERE a.attrelid="+oid+" AND a.attnum>0 AND NOT a.attisdropped");

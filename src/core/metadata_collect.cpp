@@ -210,6 +210,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "has_schema_privilege(n.oid,'USAGE')")+
         (p.driver==DatabaseKind::PolarDbPostgres ? " AND COALESCE(pg_catalog.to_jsonb(n)->>'nsppkgns','0')='0'" :
          p.driver==DatabaseKind::OpenTenBase ? " AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_package k WHERE k.pkgcrrspndingns=n.oid)" : "");
+    const auto relationFilter=filter+(p.driver==DatabaseKind::Cloudberry
+        ? " AND NOT COALESCE((pg_catalog.to_jsonb(c)->>'relisdynamic')::bool,false)" : "");
     const QString generated=p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::OpenTenBase
         ? "COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','')" : "a.attgenerated";
     tables = "SELECT n.nspname,c.relname,CASE WHEN c.relkind='m' THEN 'materializedView' WHEN c.relkind='v' THEN "
@@ -225,7 +227,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              "CASE WHEN c.relkind='f' THEN 1 ELSE 0 END "
              "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind "
              "IN('r','p','v','m','f') AND " +
-             filter +
+             relationFilter +
              " AND "
              "has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,"
              "REFERENCES') ORDER BY n.nspname,c.relname";
@@ -238,7 +240,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "JOIN pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
         "WHERE a.attnum>0 AND NOT "
         "a.attisdropped AND c.relkind IN('r','p','v','m','f') AND " +
-        filter +
+        relationFilter +
         " AND "
         "has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,REFERENCES') "
         "ORDER BY n.nspname,c.relname,a.attnum";

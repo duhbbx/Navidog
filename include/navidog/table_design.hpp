@@ -34,6 +34,7 @@ struct TableDefinition {
     QString comment,primaryKeyName,engine,charset,collation,rowFormat,tablespace,rawSql,sqlMode;
     QString tdSqlLayout, tdSqlShardKey;
     QString goldenDbPlacement, timescaleTimeColumn, timescaleChunkInterval;
+    QString cloudberryDistribution;
     QStringList goldenDbShardKeys, goldenDbGroups;
     bool exists=false,withoutRowid=false,strict=false,detailsLoaded=false;
 };

@@ -284,6 +284,18 @@ void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profi
         readClickHouseViewIdentity(db, profile, node, cancel);
         return;
     }
+    if (profile.driver==K::Cloudberry) {
+        const auto rows=db.executeBound("SELECT c.oid::text FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=$2 "
+            "AND c.relkind='m' AND NOT COALESCE((pg_catalog.to_jsonb(c)->>'relisdynamic')::bool,false)",
+            {node.schema,node.object},{2,8192,1024},cancel);
+        if (rows.cancelled || cancel->load()) fail("已停止");
+        if (!rows.error.isEmpty()) fail(rows.error);
+        if (rows.rows.size()!=1 || rows.truncated || rows.cellTruncated ||
+            (!node.key.isEmpty() && rows.rows.front().value(0).toString()!=node.key))
+            fail("请刷新目录并重新选择 Cloudberry 物化视图。");
+        return;
+    }
     if (node.key.isEmpty() || (!usesNativePostgres(profile.driver) && !usesPostgresJdbcBindings(profile.driver)))
         return;
     const auto row = read(db, PostgresCatalogNames(profile.driver).qualifyCatalogSql("SELECT c.oid::text FROM pg_catalog.pg_class c "
@@ -608,6 +620,10 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             }
         }
         add(fields, "表空间", storage);
+        if (profile.driver==K::Cloudberry) {
+            add(fields,"分布方式",definition.cloudberryDistribution);
+            add(fields,"访问方法",definition.engine);
+        }
         if (storage.isEmpty() && (profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql)) {
             const auto actual=read(db,"SELECT s.spcname FROM pg_catalog.pg_class c "
                 "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
@@ -702,6 +718,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         object->kind == TableObjectKind::ForeignKey)
         add(fields, "启用", object->enabled ? "是" : "否");
     if (object->kind == TableObjectKind::ForeignKey) {
+        if (profile.driver==K::Cloudberry) add(fields,"约束执行","仅作为目录声明");
         add(fields, "引用表", object->referenceSchema.isEmpty() ? object->referenceTable :
             object->referenceSchema + "." + object->referenceTable);
         add(fields, "引用字段", formatIdentifierList(object->referenceColumns, profile.driver));
@@ -763,7 +780,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
     if (usesPostgresJdbcBindings(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
-    if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && driver!=K::Vastbase && driver!=K::OpenTenBase;
+    if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && driver!=K::Vastbase && !usesPostgresCoordinator(driver);
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
@@ -1544,6 +1561,10 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         if (usesGaussCatalog(profile.driver) && definition.creationContext.contains("incremental"))
             add(props, "刷新类型", definition.creationContext["incremental"].toBool() ? "增量" : "全量");
+        if (profile.driver==K::Cloudberry && node.kind=="materializedView") {
+            add(props,"刷新类型",definition.creationContext["cloudberryIncremental"].toBool() ? "增量" : "全量");
+            add(props,"分布方式",definition.creationContext["cloudberryDistribution"].toString());
+        }
         add(props, "SQL 模式", definition.sqlMode);
         if (routine(node.kind)) {
             for (const auto& parameter : definition.parameters) add(props, parameter.name, parameter.detail);
@@ -1619,13 +1640,13 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) ||
             (profile.driver == K::TimescaleDb && node.kind == "materializedView") ||
             profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || profile.driver==K::Vastbase ||
-            profile.driver==K::OpenTenBase || usesPostgresJdbcBindings(profile.driver) || isDistributedPostgres(profile.driver)) {
+            usesPostgresCoordinator(profile.driver) || usesPostgresJdbcBindings(profile.driver) || isDistributedPostgres(profile.driver)) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
         auto db = connectDatabase(targetProfile);
         if (hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver) ||
-            profile.driver==K::Vastbase || profile.driver==K::OpenTenBase)
+            profile.driver==K::Vastbase || usesPostgresCoordinator(profile.driver))
             requirePostgresJdbcDatabase(*db,node.database,cancel,profile.driver);
         if (profile.driver==K::CockroachDb && node.kind=="materializedView")
             readCockroachMaterializedView(*db,targetProfile,node,cancel);
@@ -1979,12 +2000,12 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         const bool sqlServerCascade=driver==K::SQLServer && cascade;
         if (damengCascade || greatSqlViews || sqlServerCascade) target.advanced.initialSql.clear();
         if (sqlServerCascade && !nodes.front().database.isEmpty()) target.database=nodes.front().database;
-        if (driver==K::PolarDbPostgres || driver==K::IvorySql || driver==K::OpenTenBase) {
+        if (driver==K::PolarDbPostgres || driver==K::IvorySql || usesPostgresCoordinator(driver)) {
             target.advanced.initialSql.clear();
             if (!nodes.front().database.isEmpty()) target.database=nodes.front().database;
         }
         db = connectDatabase(target);
-        if (driver==K::OpenTenBase)
+        if (usesPostgresCoordinator(driver))
             requirePostgresJdbcDatabase(*db,nodes.front().database,context.cancel,driver);
         if (damengCascade) prepareDamengCascade(*db, context.cancel);
         if (greatSqlViews) read(*db,"SET SESSION sql_mode='ORACLE'",context.cancel,1);

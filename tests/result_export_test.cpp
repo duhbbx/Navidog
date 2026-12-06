@@ -1139,6 +1139,55 @@ private slots:
         QCOMPARE(materializedViewRefreshSql(profile,node),QString(R"(REFRESH MATERIALIZED VIEW "public"."ledger")"));
     }
 
+    void cloudberryPreservesNativeDistributionAndSegmentDirectories() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Cloudberry;
+        profile.database="sample";
+        QVERIFY(usesPostgresCoordinator(profile.driver));
+        QVERIFY(!usesPostgresJdbcBindings(profile.driver));
+        QVERIFY(supportsCachedQueryEditing(profile.driver));
+        QCOMPARE(accountEngine(profile.driver),AccountEngine::Postgres);
+        CatalogNode root;
+        root.kind="database";
+        root.name=root.database="sample";
+        QVERIFY(nodeActions(root,true,profile.driver).contains(NodeAction::DropNamespace));
+        QCOMPARE(pgwireDumpArguments(profile.driver,root,false),
+                 QStringList({"--gp-syntax","--create","--schema-only"}));
+        CatalogNode space;
+        space.kind="tablespaces";
+        TablespaceRequest create;
+        create.name="fast";
+        create.location="/data/shared";
+        create.segmentLocations="0=/data/fast0\n2=/data/fast2";
+        QCOMPARE(tablespaceSql(profile,space,create),
+                 QString(R"(CREATE TABLESPACE "fast" LOCATION E'/data/shared' WITH (content0=E'/data/fast0', content2=E'/data/fast2'))"));
+        create.segmentLocations="0=/data/fast0\n0=/data/fast1";
+        QVERIFY_EXCEPTION_THROWN(tablespaceSql(profile,space,create),std::runtime_error);
+        QCOMPARE(tablespacePlannerOptions(profile.driver),QStringList({"seq_page_cost","random_page_cost"}));
+        TableDefinition table;
+        table.node=root;
+        table.node.kind="table";
+        table.node.schema="public";
+        table.node.object=table.node.name="ledger";
+        TableColumn id;
+        id.name="id";
+        id.type="BIGINT";
+        id.primaryKey=1;
+        id.nullable=false;
+        table.columns << id;
+        QVERIFY(createTableSql(profile,table).endsWith(R"(DISTRIBUTED BY ("id"))"));
+        table.exists=true;
+        table.engine="heap";
+        table.cloudberryDistribution="DISTRIBUTED REPLICATED";
+        QVERIFY(createTableSql(profile,table).endsWith(R"(USING "heap" DISTRIBUTED REPLICATED)"));
+        QCOMPARE(tableDefinitionFromJson(tableDefinitionJson(table)).cloudberryDistribution,table.cloudberryDistribution);
+        auto trigger=table.node;
+        trigger.kind="trigger";
+        trigger.name=trigger.object="audit";
+        trigger.key=table.node.object;
+        QVERIFY(triggerTemplate(profile,trigger).contains("LANGUAGE plpgsql IMMUTABLE"));
+    }
+
     void polarPostgresUsesNativeStorageAndResults() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::PolarDbPostgres;

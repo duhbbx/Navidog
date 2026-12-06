@@ -130,6 +130,7 @@ bool isSystemSchema(K driver, const QString& schema) {
         return schema == "information_schema" || schema == "pg_catalog" || schema == "pg_toast" ||
             schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||
             (driver == K::CockroachDb && schema == "crdb_internal") ||
+            (driver == K::Cloudberry && (schema=="gp_toolkit" || schema=="gp_internal" || schema.startsWith("pg_aoseg"))) ||
             (driver == K::IvorySql && schema == "sys") ||
             (driver == K::HighGo && QStringList{"sys","hg_catalog","hg_security","hg_audit"}.contains(schema.toLower())) ||
             (driver == K::Kingbase && (schema == "sys" || schema == "sys_catalog" ||

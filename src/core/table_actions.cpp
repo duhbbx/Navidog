@@ -228,6 +228,10 @@ QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,c
     }
     // Table-local constraint names can be reused because the new table has its own namespace for checks and FKs.
     auto definition=readTableDefinition(db,profile,source,cancel);
+    if (kind==K::Cloudberry) {
+        if (definition.cloudberryDistribution.isEmpty()) fail("未能确认 Cloudberry 表的分布策略。");
+        statements.front()+=' '+definition.cloudberryDistribution;
+    }
     definition.node=target;
     definition.objects.erase(std::remove_if(definition.objects.begin(),definition.objects.end(),[](const auto& object){
         return object.kind!=TableObjectKind::ForeignKey;
@@ -498,7 +502,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase ||
-            p.driver==K::OpenTenBase || usesPostgresJdbcBindings(p.driver))) {
+            usesPostgresCoordinator(p.driver) || usesPostgresJdbcBindings(p.driver))) {
             const auto error=exportPgwireSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
             if (!error.isEmpty()) fail(error);
             out.applied=true;
@@ -510,7 +514,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         // Generation opens an isolated session. Profile startup SQL must not
         // run outside its transaction or introduce writes while estimating.
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
-        if (usesGaussCatalog(p.driver) || p.driver==K::OpenTenBase) {
+        if (usesGaussCatalog(p.driver) || usesPostgresCoordinator(p.driver)) {
             connection=scopeDatabase(p,task.node);
             connection.advanced.initialSql.clear();
         }
@@ -549,7 +553,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         db = connectDatabase(connection);
         if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) ||
-            p.driver==K::Vastbase || p.driver==K::OpenTenBase)
+            p.driver==K::Vastbase || usesPostgresCoordinator(p.driver))
             requirePostgresJdbcDatabase(*db,task.node.database,cancel,p.driver);
         if (p.driver==K::CockroachDb && (a==A::CopyData || a==A::CopyStructure)) {
             out.rows=copyCockroachTable(*db,task.node,task.targetName,{cancel,backgroundProgress},a==A::CopyData);
@@ -681,10 +685,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     fail("仅复制独立的普通用户表。分区或继承结构请使用原生 SQL 转储。");
             }
             QStringList foreignKeys;
-            if (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::OpenTenBase)
+            if (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || usesPostgresCoordinator(p.driver))
                 run("LOCK TABLE ONLY "+tableQualifiedName(p,task.node)+" IN ACCESS SHARE MODE");
             const auto scripts=(p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres ||
-                p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::OpenTenBase || usesRenamedPostgresCatalog(p.driver))
+                p.driver==K::IvorySql || p.driver==K::HighGo || usesPostgresCoordinator(p.driver) || usesRenamedPostgresCatalog(p.driver))
                 ? pgwireCopyDefinition(*db,p,task.node,destination,cancel,foreignKeys)
                 : definition(*db,p,task.node,cancel,task.targetName);
             if (usesGaussCatalog(p.driver)) {

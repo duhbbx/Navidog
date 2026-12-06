@@ -17,6 +17,7 @@ struct TablespaceRequest {
     QString name, location, owner, comment, encryption;
     QString replicaPlacement, readReplicaPlacement;
     QString plannerOption, plannerValue, maxSize;
+    QString segmentLocations;
     int sizeMiB = 64;
     bool temporary = false, bigfile = false, relative = false;
     Db2TablespaceType db2Type = Db2TablespaceType::Regular;

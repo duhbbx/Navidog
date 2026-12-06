@@ -647,6 +647,39 @@ private slots:
         QVERIFY(fixture.statements.contains(R"sql(ALTER INDEX "reporting"."summary_idx" SET TABLESPACE "index storage")sql"));
         QCOMPARE(fixture.statements.last(),QString("COMMIT"));
     }
+    void cloudberryMaterializedViewKeepsIncrementalPlacement() {
+        auto node=viewNode("reporting","summary");
+        node.kind="materializedView";
+        node.database="sample";
+        node.key="25";
+        ConnectionProfile p;
+        p.driver=DatabaseKind::Cloudberry;
+        p.database=node.database;
+        ViewCatalog db;
+        bool rebuilt=false, changedPlacement=true;
+        db.answer=[&](const QString& statement) {
+            if (statement.startsWith("SELECT pg_catalog.current_database(),n.nspname,c.relname,c.oid"))
+                return rows({{"sample","reporting","summary",rebuilt?"26":"25","SELECT 1 AS id;",
+                              "reports","t","heap","fast",{},"f","8",
+                              rebuilt && changedPlacement ? "DISTRIBUTED RANDOMLY" : "DISTRIBUTED BY (id)",
+                              true,false,"p"}});
+            if (statement.startsWith("SELECT a.attname,pg_catalog.col_description"))
+                return rows({{"id",{},"f"}});
+            if (statement.startsWith("CREATE INCREMENTAL MATERIALIZED VIEW")) rebuilt=true;
+            if (statement=="ROLLBACK") rebuilt=false;
+            return QueryResult{};
+        };
+        const auto before=readPostgresMaterializedView(db,p,node,cancellation());
+        QVERIFY(before.sql.startsWith("CREATE INCREMENTAL MATERIALIZED VIEW "));
+        QVERIFY(before.sql.endsWith("WITH DATA\nDISTRIBUTED BY (id);"));
+        const auto wrong=replacePostgresMaterializedView(db,p,before,node,before.sql,cancellation());
+        QVERIFY(wrong.rolledBack);
+        QVERIFY(!rebuilt);
+        changedPlacement=false;
+        const auto right=replacePostgresMaterializedView(db,p,before,node,before.sql,cancellation());
+        QVERIFY2(right.applied,qPrintable(right.error));
+        QCOMPARE(right.definition.node.key,QString("26"));
+    }
     void sqlServerIndexedDefinitionRetainsIndexPlacementAndNativeOptions() {
         auto node = viewNode("dbo", "indexed");
         node.key = "37";

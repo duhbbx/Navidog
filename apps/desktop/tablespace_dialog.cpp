@@ -179,6 +179,14 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         ? input(family == Family::PostgreSql ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
     auto* newFilePath = renameFile ? input("新服务器路径", "tablespaceNewFilePath") : nullptr;
     if (location && family == Family::Oracle) location->setPlaceholderText("可由 Oracle 管理");
+    auto* segmentLocations=create && target->driver==navidog::DatabaseKind::Cloudberry
+        ? new ui::MultiLineInput(form) : nullptr;
+    if (segmentLocations) {
+        segmentLocations->setObjectName("tablespaceSegmentLocations");
+        segmentLocations->setPlaceholderText("可选，每行填写一个内容 ID 和路径，例如 0=/data/ts0");
+        segmentLocations->setMaximumHeight(84);
+        fields->addRow("分段目录",segmentLocations);
+    }
     auto* encryption = (family == Family::OceanBaseOracle || family == Family::OceanBaseMySql) &&
         (create || action == Action::Encrypt)
         ? new ui::Select(form) : nullptr;
@@ -347,6 +355,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         feedback->hide();
         request.name = destination ? destination->currentData().toString() : name ? name->text().trimmed() : QString{};
         request.location = location ? location->text().trimmed() : QString{};
+        request.segmentLocations = segmentLocations ? segmentLocations->toPlainText() : QString{};
         request.newFilePath = newFilePath ? newFilePath->text().trimmed() : QString{};
         request.fileLimit = fileLimit ? fileLimit->value() : 0;
         request.owner = owner ? owner->text().trimmed() : QString{};
@@ -425,6 +434,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     if (planner) connect(planner,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,rebuild);
     if (encryption) connect(encryption, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (comment) connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
+    if (segmentLocations) connect(segmentLocations,&QPlainTextEdit::textChanged,&dialog,rebuild);
     if (placement) connect(placement,&QPlainTextEdit::textChanged,&dialog,rebuild);
     if (readPlacement) connect(readPlacement,&QPlainTextEdit::textChanged,&dialog,rebuild);
     if (relative) connect(relative, &QCheckBox::toggled, &dialog, rebuild);

@@ -22,7 +22,7 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     using K = DatabaseKind;
     switch (k) {
     case K::TimescaleDb: case K::YugabyteDb: case K::CockroachDb: case K::Doltgres:
-    case K::CustomPostgres: case K::Cloudberry:
+    case K::CustomPostgres:
     case K::HighGo: case K::Kingbase: case K::UxDb:
     case K::OpenGauss: case K::GaussDb: case K::Vastbase: case K::GBase8c:
     case K::MogDb: case K::IvorySql:

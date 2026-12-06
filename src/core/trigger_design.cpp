@@ -311,6 +311,8 @@ QString triggerDesignHint(K k) {
     if(k==K::Iris)return "IRIS 触发器属于表的类。新建使用 SQL 和 ObjectScript；已有触发器编辑原代码，保留触发时机、事件、顺序和类属性，保存时编译所属类。";
     if(k==K::CockroachDb)return "CockroachDB 触发器关联独立触发函数。此版本的触发器 DDL 使用自动提交；编辑会删除重建，失败时尝试恢复原定义。新建失败会清理本次创建的辅助函数；删除触发器保留函数。";
     if(k==K::Firebird)return "Firebird DML 触发器使用 PSQL 和 NEW / OLD。保存使用 CREATE OR ALTER 原位更新，保留权限、执行顺序及激活状态；启用和禁用使用 ACTIVE / INACTIVE。";
+    if(k==K::Cloudberry)
+        return "Cloudberry 的表触发器受存储方式和分布式执行限制。选择普通堆表，触发函数应声明为 IMMUTABLE 并仅处理当前记录。";
     if (hasGaussDatabaseNode(k))
         return "触发器通过 EXECUTE PROCEDURE 引用现有触发函数。先在函数编辑器保存触发函数，再创建触发器。修改在事务内重建并保留激活模式。";
     if (usesPostgresTriggers(k))
@@ -349,7 +351,8 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
             return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+table+
                 "\nFOR EACH ROW EXECUTE PROCEDURE "+fn+"();";
         return "CREATE FUNCTION " + fn +
-               "() RETURNS trigger\nLANGUAGE plpgsql AS $navidog$\nBEGIN\n    RETURN "
+               "() RETURNS trigger\nLANGUAGE plpgsql" + (k==K::Cloudberry ? " IMMUTABLE" : "") +
+               " AS $navidog$\nBEGIN\n    RETURN "
                "NEW;\nEND;\n$navidog$;\n\nCREATE TRIGGER " +
                name + "\nBEFORE INSERT ON " + table + "\nFOR EACH ROW EXECUTE PROCEDURE " + fn +
                "();";

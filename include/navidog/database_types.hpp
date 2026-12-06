@@ -77,9 +77,13 @@ constexpr bool isStreamingSql(DatabaseKind kind) {
 constexpr bool usesUpstreamPostgres(DatabaseKind kind) {
     return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb;
 }
+// These wire drivers expose cluster metadata through a PostgreSQL coordinator.
+constexpr bool usesPostgresCoordinator(DatabaseKind kind) {
+    return kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::Cloudberry;
+}
 constexpr bool usesPostgresCatalogDdl(DatabaseKind kind) {
     return usesUpstreamPostgres(kind) || kind == DatabaseKind::PolarDbPostgres || kind == DatabaseKind::IvorySql ||
-           kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::OpenTenBase;
+           kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || usesPostgresCoordinator(kind);
 }
 constexpr bool usesTypedPgwireValues(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || isDistributedPostgres(kind);

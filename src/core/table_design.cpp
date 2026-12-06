@@ -313,9 +313,27 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
     QStringList cols;bool inlineKey=false;for(const auto& c:after.columns){cols<<columnSql(c,p.driver);inlineKey|=p.driver==K::SQLite && c.autoIncrement;}
     auto keys=primary(after);for(auto& key:keys)key=quoteIdentifier(key,p.driver);
     if(!keys.isEmpty() && !inlineKey)cols<<(after.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(after.primaryKeyName,p.driver)+" ")+(p.driver==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")";
-    cols<<tableConstraints(p,after);return "CREATE TABLE "+tableQualifiedName(p,after.node)+" (\n    "+cols.join(",\n    ")+"\n)"+tableOptionsSql(p,after)+
-        (p.driver == K::TdSql ? tdSqlTableSuffix(after) :
-         p.driver == K::GoldenDb ? goldenDbTableSuffix(after) : QString{});
+    QString suffix;
+    QString accessMethod;
+    if (p.driver==K::TdSql) suffix=tdSqlTableSuffix(after);
+    else if (p.driver==K::GoldenDb) suffix=goldenDbTableSuffix(after);
+    else if (p.driver==K::Cloudberry) {
+        if (after.exists && !after.cloudberryDistribution.isEmpty()) {
+            const auto placement=design::tokens(after.cloudberryDistribution,K::Cloudberry);
+            if (placement.size()<2 || placement.front().text!="DISTRIBUTED" ||
+                std::any_of(placement.cbegin(),placement.cend(),[](const auto& token){
+                    return token.text==";" || token.kind==sql::TokenKind::Comment;
+                }))
+                fail("Cloudberry 表分布定义不完整。");
+            suffix=" "+after.cloudberryDistribution;
+        } else if (!keys.isEmpty()) {
+            suffix=" DISTRIBUTED BY ("+keys.join(", ")+")";
+        }
+        if (after.exists && !after.engine.isEmpty()) accessMethod=" USING "+quoteIdentifier(after.engine,p.driver);
+    }
+    cols<<tableConstraints(p,after);
+    return "CREATE TABLE "+tableQualifiedName(p,after.node)+" (\n    "+cols.join(",\n    ")+"\n)"+
+        accessMethod+tableOptionsSql(p,after)+suffix;
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
     auto after=input;
@@ -666,7 +684,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
             if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase || p.driver==K::OpenTenBase ||
+                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase || usesPostgresCoordinator(p.driver) ||
                  hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))) {
                 if (!after.node.database.isEmpty()) connection.database = after.node.database;
                 connection.advanced.initialSql.clear();
@@ -674,7 +692,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             db = connectDatabase(connection);
             if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
             if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==K::HighGo || p.driver==K::Vastbase ||
-                p.driver==K::OpenTenBase) {
+                usesPostgresCoordinator(p.driver)) {
                 after.node.database=requirePostgresJdbcDatabase(*db,after.node.database,cancel,p.driver);
                 if (before.exists && before.node.database!=after.node.database)
                     fail("当前 JDBC 表设计需要原始数据库身份，请重新读取。");
@@ -763,7 +781,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
         }
-        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase || p.driver==K::OpenTenBase ||
+        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase || usesPostgresCoordinator(p.driver) ||
                  hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) &&
             after.tablespace!=before.tablespace && !after.tablespace.isEmpty()) {
             const PostgresCatalogNames names(p.driver);

@@ -253,6 +253,7 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
                                               const CatalogNode& node, const Cancellation& cancel) {
     const bool yugabyte=profile.driver==DatabaseKind::YugabyteDb;
     const bool jdbc=usesRenamedPostgresCatalog(profile.driver);
+    const bool cloudberry=profile.driver==DatabaseKind::Cloudberry;
     if ((!usesPostgresCatalogDdl(profile.driver) && !yugabyte && !jdbc) || node.kind != "materializedView")
         fail("请选择 PostgreSQL 兼容的物化视图。");
     const PostgresCatalogNames catalog(profile.driver);
@@ -275,7 +276,10 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
         "EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_class'::regclass "
         "AND d.objid=c.oid AND d.deptype IN ('e','x')) OR EXISTS(SELECT 1 FROM pg_catalog.pg_seclabel l "
         "WHERE l.classoid='pg_catalog.pg_class'::regclass AND l.objoid=c.oid) OR EXISTS("
-        "SELECT 1 FROM pg_catalog.pg_statistic_ext e WHERE e.stxrelid=c.oid),c.relowner::text "
+        "SELECT 1 FROM pg_catalog.pg_statistic_ext e WHERE e.stxrelid=c.oid),c.relowner::text " +
+        QString(cloudberry ? ",pg_catalog.pg_get_table_distributedby(c.oid),"
+            "COALESCE((pg_catalog.to_jsonb(c)->>'relisivm')::bool,false),"
+            "COALESCE((pg_catalog.to_jsonb(c)->>'relisdynamic')::bool,false),c.relpersistence::text " : "") +
         "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
         "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() "
         "LEFT JOIN pg_catalog.pg_am am ON am.oid=c.relam "
@@ -300,6 +304,8 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
     const auto ownerId = row.value(11).toString();
     if (ownerId.toUInt() == 0 || owner.isEmpty() || tablespace.isEmpty())
         fail("未能读取物化视图所有者或表空间。");
+    if (cloudberry && truth(row.value(14)))
+        fail("动态表通过 Cloudberry 的 DYNAMIC TABLE 语句维护。");
 
     SourceDefinition result;
     result.exists = true;
@@ -375,10 +381,23 @@ SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProf
             })) options << (colocated ? "COLOCATION = true" : "COLOCATION = false");
         if (colocated && tablespace=="pg_default") spaceClause.clear();
     }
-    result.sql = "CREATE MATERIALIZED VIEW " + objectName(node) + " (" + names.join(", ") + ")" +
+    QString materializedPrefix="CREATE MATERIALIZED VIEW ";
+    QString distribution;
+    if (cloudberry) {
+        const auto placement=row.value(12).toString();
+        const bool incremental=truth(row.value(13));
+        const bool unlogged=row.value(15).toString()=="u";
+        context["cloudberryDistribution"]=placement;
+        context["cloudberryIncremental"]=incremental;
+        context["cloudberryUnlogged"]=unlogged;
+        materializedPrefix=QString("CREATE ")+(unlogged ? "UNLOGGED " : "")+
+            (incremental ? "INCREMENTAL " : "")+"MATERIALIZED VIEW ";
+        if (!placement.isEmpty()) distribution="\n"+placement;
+    }
+    result.sql = materializedPrefix + objectName(node) + " (" + names.join(", ") + ")" +
         (method.isEmpty() || yugabyte ? QString{} : " USING " + ident(method)) +
         (options.isEmpty() ? QString{} : " WITH (" + options.join(", ") + ")") +
-        spaceClause+refreshClause+" AS\n"+query+(populated ? "\nWITH DATA;" : "\nWITH NO DATA;");
+        spaceClause+refreshClause+" AS\n"+query+(populated ? "\nWITH DATA" : "\nWITH NO DATA")+distribution+';';
 
     const auto indexRows = inspect("SELECT i.relname,pg_catalog.pg_get_indexdef(i.oid),x.indisvalid,"
         "x.indisready,x.indisclustered,pg_catalog.obj_description(i.oid,'pg_class'),"
@@ -494,6 +513,11 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
                     " IS " + literal(index.value("comment").toString()));
         }
         const auto rebuilt = readPostgresMaterializedView(db,profile,newNode,cancel);
+        if (profile.driver==DatabaseKind::Cloudberry &&
+            (rebuilt.creationContext["cloudberryDistribution"]!=before.creationContext["cloudberryDistribution"] ||
+             rebuilt.creationContext["cloudberryIncremental"]!=before.creationContext["cloudberryIncremental"] ||
+             rebuilt.creationContext["cloudberryUnlogged"]!=before.creationContext["cloudberryUnlogged"]))
+            fail("请保留 Cloudberry 物化视图的刷新模式、分布策略和日志选项。");
         if (rebuilt.creationContext.value("pgMatOwner").toString() != owner ||
             rebuilt.creationContext.value("pgMatIndexes") != before.creationContext.value("pgMatIndexes") ||
             grants(rebuilt) != desired)

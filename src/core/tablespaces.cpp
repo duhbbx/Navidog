@@ -247,7 +247,8 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
             const auto name = row[0].toString();
             auto node = item(name, row[1].toString(), {}, {
                 {"owner", row[2]}, {"location", row[3]}, {"options", row[4]},
-                {"system", name.startsWith(names.prefix,Qt::CaseInsensitive)}
+                {"system", name.startsWith(names.prefix,Qt::CaseInsensitive) ||
+                    (profile.driver==DatabaseKind::Cloudberry && name.startsWith("gp_",Qt::CaseInsensitive))}
             });
             node.comment = row[5].toString();
             if (kingbase) {
@@ -686,6 +687,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     case DatabaseKind::HighGo:
     case DatabaseKind::Vastbase:
     case DatabaseKind::OpenTenBase:
+    case DatabaseKind::Cloudberry:
     case DatabaseKind::OpenGauss:
     case DatabaseKind::MogDb:
     case DatabaseKind::GaussDb:
@@ -759,7 +761,7 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         }
         if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
             profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::Vastbase ||
-            profile.driver==DatabaseKind::OpenTenBase || usesPostgresJdbcBindings(profile.driver)) result << Action::SetPlannerCost;
+            usesPostgresCoordinator(profile.driver) || usesPostgresJdbcBindings(profile.driver)) result << Action::SetPlannerCost;
         if (hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::Vastbase || profile.driver==DatabaseKind::UxDb ||
             (profile.driver==DatabaseKind::Kingbase && !node.tableProperties.value("quotaSchema").toString().isEmpty()))
             result << Action::ResizeMaxSize;
@@ -828,6 +830,7 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
 
 QStringList tablespacePlannerOptions(DatabaseKind driver) {
     QStringList options{"seq_page_cost", "random_page_cost"};
+    if (driver==DatabaseKind::Cloudberry) return options;
     if (!hasGaussDatabaseNode(driver) && driver!=DatabaseKind::Vastbase) options << "effective_io_concurrency";
     if (!hasGaussDatabaseNode(driver) && !usesRenamedPostgresCatalog(driver) && driver!=DatabaseKind::HighGo && driver!=DatabaseKind::Vastbase && driver!=DatabaseKind::OpenTenBase) options << "maintenance_io_concurrency";
     return options;
@@ -944,6 +947,9 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     if (usesRenamedPostgresCatalog(profile.driver) && (request.action==Action::Create || request.action==Action::Rename) &&
         request.name.startsWith(PostgresCatalogNames(profile.driver).prefix,Qt::CaseInsensitive))
         fail("此表空间前缀由系统保留。");
+    if (profile.driver==DatabaseKind::Cloudberry && (request.action==Action::Create || request.action==Action::Rename) &&
+        (request.name.startsWith("pg_",Qt::CaseInsensitive) || request.name.startsWith("gp_",Qt::CaseInsensitive)))
+        fail("Cloudberry 保留 pg_ 和 gp_ 表空间前缀。");
     const auto name = identifier(request.action == Action::Create ? request.name : node.object, profile);
     const auto alter = "ALTER TABLESPACE " + name;
     if (request.action==Action::SetPlannerCost) {
@@ -1055,9 +1061,36 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
                     fail("相对目录最多两级，且不能包含上级目录");
             }
             const auto quota = (hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::Vastbase) ? maxSize() : QString("UNLIMITED");
+            QString segmentClause;
+            if (profile.driver==DatabaseKind::Cloudberry) {
+                const auto validatePath=[](const QString& path) {
+                    if (!path.startsWith('/') || path.size()>2048 || path.contains(QChar(0)) || path.contains('\''))
+                        fail("Cloudberry 表空间需要服务器上的绝对目录，路径不能含单引号。");
+                };
+                validatePath(request.location.trimmed());
+                const auto lines=request.segmentLocations.split('\n',Qt::SkipEmptyParts);
+                QStringList overrides;
+                QSet<int> used;
+                if (lines.size()>256) fail("每次最多设置 256 个分段路径。");
+                for (const auto& item:lines) {
+                    const auto line=item.trimmed();
+                    if (line.isEmpty()) continue;
+                    const auto separator=line.indexOf('=');
+                    const auto raw=line.left(separator).trimmed();
+                    const auto path=line.mid(separator+1).trimmed();
+                    static const QRegularExpression idPattern(R"(\A(?:0|[1-9][0-9]{0,4})\z)");
+                    const auto id=raw.toInt();
+                    if (separator<1 || !idPattern.match(raw).hasMatch() || id>32767 || used.contains(id))
+                        fail("每行使用唯一的非负内容 ID 和目录，格式为 0=/data/ts0。");
+                    validatePath(path);
+                    used.insert(id);
+                    overrides<<"content"+QString::number(id)+"="+literal(path,family);
+                }
+                if (!overrides.isEmpty()) segmentClause=" WITH ("+overrides.join(", ")+")";
+            }
             return "CREATE TABLESPACE " + name + (request.owner.isEmpty() ? QString{} : " OWNER " +
                 identifier(request.owner, profile)) + (relative ? " RELATIVE LOCATION " : " LOCATION ") + location() +
-                (quota == "UNLIMITED" ? QString{} : " MAXSIZE " + quota);
+                (quota == "UNLIMITED" ? QString{} : " MAXSIZE " + quota) + segmentClause;
         }
         if (family == Family::MySql)
             return "CREATE TABLESPACE " + name + " ADD DATAFILE " + location() + " ENGINE=InnoDB";
@@ -1382,6 +1415,18 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
                 add("自动扩展步长", fields.value("autoExtendBytes").toLongLong() == 0
                     ? QVariant("服务器默认") : QVariant(fields.value("autoExtendBytes").toString() + " 字节"));
         }
+        if (profile.driver==DatabaseKind::Cloudberry) {
+            try {
+                const auto paths=read(db,"SELECT gp_segment_id,tblspc_loc "
+                    "FROM pg_catalog.gp_tablespace_location($1::oid) ORDER BY gp_segment_id",cancel,{node.key},256);
+                for (const auto& path:paths.rows)
+                    add(path.value(0).toInt()==-1 ? "协调节点目录" : "分段 "+path.value(0).toString()+" 目录",path.value(1));
+                if (paths.truncated || paths.cellTruncated) result.warning="分段路径过多，已截断部分结果。";
+            } catch (const std::exception& error) {
+                if (cancel->load()) throw;
+                result.warning="无法读取分段路径。\n"+QString::fromUtf8(error.what());
+            }
+        }
         QueryResult files;
         try {
             files = storageFiles(db, profile, node, cancel);
@@ -1687,7 +1732,7 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         result.error = outcome.error;
         result.applied = !outcome.cancelled && outcome.error.isEmpty();
         if (moveDatabase && (target.driver==DatabaseKind::PolarDbPostgres || target.driver==DatabaseKind::HighGo || target.driver==DatabaseKind::Vastbase ||
-            target.driver==DatabaseKind::OpenTenBase) && result.applied) {
+            usesPostgresCoordinator(target.driver)) && result.applied) {
             const auto verified=postgresDatabaseStorage(*db,node,cancel);
             if (verified.value("databaseIdentity").toString()!=request.expectedDatabase ||
                 verified.value("databaseDefault").toString()!=request.name)

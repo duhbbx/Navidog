@@ -474,6 +474,12 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             view->setColumnHidden(8, true);
         }
         if (type == O::ForeignKey) {
+            if (p.driver==K::Cloudberry) {
+                auto* hint=new QLabel("Cloudberry 将外键保存在系统目录中，仅作为关系声明。",page);
+                hint->setWordWrap(true);
+                hint->setContentsMargins(12,6,12,6);
+                pageLayout->insertWidget(0,hint);
+            }
             if (navidog::usesOracleSql(p.driver)) view->setColumnHidden(6, true);
             if (p.driver == K::Firebird) view->setColumnHidden(2, true);
             if (p.driver == K::Firebird || p.driver == K::Db2) {
