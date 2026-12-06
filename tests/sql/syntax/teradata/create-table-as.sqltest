@@ -1,0 +1,127 @@
+catalog source <<SQL
+CREATE MULTISET TABLE sales (id INTEGER, amount DECIMAL(12,3), region VARCHAR(10)) PRIMARY INDEX (id);
+CREATE TABLE regions (region VARCHAR(10), category INTEGER);
+SQL
+case as-table-with-data valid catalog=source <<SQL
+CREATE TABLE sales_copy AS sales WITH DATA;
+SQL
+case as-table-with-no-data valid catalog=source <<SQL
+CREATE TABLE sales_copy AS sales WITH NO DATA;
+SQL
+case as-select-with-data valid catalog=source <<SQL
+CREATE TABLE sales_summary AS (SELECT id, SUM(amount) AS total FROM sales GROUP BY id) WITH DATA;
+SQL
+case as-select-with-no-data valid catalog=source <<SQL
+CREATE TABLE sales_summary AS (SELECT id, amount FROM sales) WITH NO DATA;
+SQL
+case copy-source-statistics valid catalog=source <<SQL
+CREATE TABLE sales_copy AS sales WITH DATA AND STATISTICS;
+SQL
+case empty-statistics-histograms valid catalog=source <<SQL
+CREATE TABLE sales_copy AS sales WITH NO DATA AND STATISTICS;
+SQL
+case exclude-statistics-explicitly valid catalog=source <<SQL
+CREATE TABLE sales_copy AS sales WITH DATA AND NO STATISTICS;
+SQL
+case select-distribution-key valid catalog=source <<SQL
+CREATE MULTISET TABLE report_copy AS (SELECT id, amount FROM sales) WITH DATA PRIMARY INDEX (id);
+SQL
+case rename-source-columns-with-new-index valid catalog=source <<SQL
+CREATE TABLE report_copy (sale_id, total) AS (SELECT id, amount FROM sales) WITH DATA AND STATISTICS
+, UNIQUE PRIMARY INDEX idx_report_id (sale_id);
+SQL
+case source-alias-clears-original-name semantic-error UnknownColumn catalog=source <<SQL
+CREATE TABLE report_copy (sale_id, total) AS (SELECT id, amount FROM sales) WITH DATA PRIMARY INDEX (id);
+SQL
+case source-index-uses-complete-copy valid catalog=source <<SQL
+CREATE TABLE report_copy AS sales WITH NO DATA PRIMARY INDEX (region);
+SQL
+case source-index-unknown-column semantic-error UnknownColumn catalog=source <<SQL
+CREATE TABLE report_copy AS sales WITH NO DATA PRIMARY INDEX (missing);
+SQL
+case source-column-is-bound semantic-error UnknownColumn catalog=source <<SQL
+CREATE TABLE report_copy AS (SELECT missing FROM sales) WITH DATA;
+SQL
+case source-table-is-bound semantic-error UnknownTable catalog=source <<SQL
+CREATE TABLE report_copy AS missing WITH DATA;
+SQL
+case source-without-catalog-is-unverified valid <<SQL
+CREATE TABLE report_copy AS archive.sales WITH NO DATA PRIMARY INDEX (id);
+SQL
+case duplicate-names-semantic-check semantic-error DuplicateAlias catalog=source <<SQL
+CREATE TABLE report_copy (name, name) AS (SELECT id, amount FROM sales) WITH DATA;
+SQL
+case duplicate-projection-aliases-semantic-check semantic-error DuplicateAlias catalog=source <<SQL
+CREATE TABLE report_copy AS (SELECT id AS x, amount AS x FROM sales) WITH DATA;
+SQL
+case target-name-count-too-short semantic-error InvalidQueryShape catalog=source <<SQL
+CREATE TABLE report_copy (id) AS (SELECT id, amount FROM sales) WITH DATA;
+SQL
+case target-name-count-too-long semantic-error InvalidQueryShape catalog=source <<SQL
+CREATE TABLE report_copy (id, amount, region) AS (SELECT id, amount FROM sales) WITH DATA;
+SQL
+case no-column-name-required-for-star valid catalog=source <<SQL
+CREATE TABLE report_copy AS (SELECT * FROM sales) WITH DATA;
+SQL
+case computed-output-needs-a-name semantic-error InvalidQueryShape catalog=source <<SQL
+CREATE TABLE report_copy AS (SELECT amount + 1 FROM sales) WITH DATA;
+SQL
+case computed-output-gets-target-name valid catalog=source <<SQL
+CREATE TABLE report_copy (computed) AS (SELECT amount + 1 FROM sales) WITH DATA;
+SQL
+case mandatory-with-data-clause syntax-error catalog=source <<SQL
+CREATE TABLE sales_copy AS sales;
+SQL
+case mandatory-data-keyword syntax-error catalog=source <<SQL
+CREATE TABLE sales_copy AS sales WITH NO;
+SQL
+case stats-follow-data-keyword syntax-error catalog=source <<SQL
+CREATE TABLE sales_copy AS sales WITH STATISTICS;
+SQL
+case statistics-cannot-repeat syntax-error catalog=source <<SQL
+CREATE TABLE sales_copy AS sales WITH DATA AND STATISTICS AND NO STATISTICS;
+SQL
+case typed-column-definition-is-not-CTAS-syntax syntax-error catalog=source <<SQL
+CREATE TABLE sales_copy (id INTEGER) AS (SELECT id FROM sales) WITH DATA;
+SQL
+case target-global-temp-structure-only valid catalog=source <<SQL
+CREATE GLOBAL TEMPORARY TABLE target_tmp AS sales WITH NO DATA ON COMMIT DELETE ROWS;
+SQL
+case target-multiset-global-temp-structure-only valid catalog=source <<SQL
+CREATE MULTISET GLOBAL TEMPORARY TABLE target_tmp AS (SELECT id FROM sales) WITH NO DATA ON COMMIT PRESERVE ROWS;
+SQL
+case target-global-temp-must-not-copy-data semantic-error InvalidQueryShape catalog=source <<SQL
+CREATE GLOBAL TEMPORARY TABLE target_tmp AS sales WITH DATA;
+SQL
+case target-volatile-data-preservation valid catalog=source <<SQL
+CREATE MULTISET VOLATILE TABLE report_copy AS sales WITH DATA ON COMMIT PRESERVE ROWS;
+SQL
+case target-volatile-accepts-explicit-index valid catalog=source <<SQL
+CREATE VOLATILE TABLE report_copy AS (SELECT id FROM sales) WITH DATA PRIMARY INDEX (id) ON COMMIT PRESERVE ROWS;
+SQL
+case known-volatile-source-and-no-data semantic-error InvalidQueryShape catalog=source <<SQL
+CREATE VOLATILE TABLE tmp (id INTEGER) ON COMMIT PRESERVE ROWS;
+CREATE TABLE report_copy AS tmp WITH NO DATA;
+SQL
+case permanent-table-rejects-on-commit semantic-error InvalidQueryShape catalog=source <<SQL
+CREATE TABLE report_copy AS sales WITH DATA ON COMMIT PRESERVE ROWS;
+SQL
+case on-commit-drop-unsupported syntax-error catalog=source <<SQL
+CREATE VOLATILE TABLE report_copy AS sales WITH DATA ON COMMIT DROP;
+SQL
+case named-CTAS-columns-become-visible script-valid catalog=source <<SQL
+CREATE TABLE report_copy (sale_id, total) AS (SELECT id, amount FROM sales) WITH NO DATA;
+SELECT total FROM report_copy;
+SQL
+case renamed-original-column-is-not-visible script-error UnknownColumn catalog=source <<SQL
+CREATE TABLE report_copy (sale_id, total) AS (SELECT id, amount FROM sales) WITH DATA;
+SELECT amount FROM report_copy;
+SQL
+case index-no-primary-index valid catalog=source <<SQL
+CREATE TABLE report_copy AS (SELECT id FROM sales) WITH NO DATA NO PRIMARY INDEX;
+SQL
+case data-copy-shape-used-before-next-CTAS script-valid catalog=source <<SQL
+CREATE TABLE sales_copy AS sales WITH NO DATA;
+CREATE TABLE sales_report AS (SELECT amount FROM sales_copy) WITH DATA;
+SELECT amount FROM sales_report;
+SQL

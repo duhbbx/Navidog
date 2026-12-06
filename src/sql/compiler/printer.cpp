@@ -9616,6 +9616,8 @@ void Printer::sqlServerLocalTableDefinition(const ModelStatement &query, const M
 }
 
 void Printer::ddl(const ModelStatement &q) {
+  if (q.ddl && q.ddl->teradataCtas)
+    fail("Teradata CTAS requires native table-copy semantics");
   if (q.ddl && (q.ddl->trino ||
       (program.sourceDialect == Dialect::Trino && q.ddl->object == ObjectKind::MaterializedView))) {
     trinoDdl(q, *q.ddl);

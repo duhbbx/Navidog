@@ -1065,6 +1065,9 @@ private:
   bool customAliasBoundary() const override;
   ExprId specializedValue() override;
   void tableStorePrefix(DdlSyntax &) override;
+  bool allowsGlobalTemporaryTables() const override { return true; }
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool ctasColumnListAhead() const;
   bool customTableOption(DdlSyntax &) override;
   void sampleAmounts(TeradataSample::Group &);
   void sampleKeywords(std::initializer_list<const char *>);

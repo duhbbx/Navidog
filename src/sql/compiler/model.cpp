@@ -3291,6 +3291,8 @@ public:
           }
       if (ddl.partitionOperation && ddl.partitionOperation->partitionMethod)
         validatePartitionAlterBounds(c, m);
+      if (c.dialect == Dialect::Teradata && !ddl.onCommit.empty() && !ddl.temporary)
+        c.report(DiagnosticCode::InvalidQueryShape, m.origin, "Teradata ON COMMIT requires a temporary table");
       if (!ddl.distribution.empty() || c.dialect == Dialect::TiDB)
         validateDistribution(ddl, s.kind);
       if (ddl.object == ObjectKind::Index && c.options.extension == SqlExtension::YugabyteDb) {
@@ -3365,7 +3367,8 @@ public:
       const bool createsTable = (s.kind == StatementKind::Create ||
           s.kind == StatementKind::DeclareTableVariable) && (ddl.object == ObjectKind::Table ||
           (c.dialect == Dialect::SQLServer && ddl.object == ObjectKind::Type));
-      const bool namedCtasShape = s.source && (usesPartialCtasNames(c.options.extension) || ddl.netezzaTable || ddl.timesTenTable);
+      const bool namedCtasShape = s.source &&
+          (usesPartialCtasNames(c.options.extension) || ddl.netezzaTable || ddl.timesTenTable || ddl.teradataCtas);
       if ((createsTable && (!ddl.definitions.empty() || !ddl.tableIndexes.empty() || ddl.lakehouseLayout || ddl.mppLayout || ddl.questDbTable || ddl.monetDbTable || ddl.postgresPartition ||
                             ddl.postgresPartitionLink || namedCtasShape)) ||
           (s.kind == StatementKind::Alter && ddl.object != ObjectKind::View) || ddl.object == ObjectKind::Index) {
@@ -4368,25 +4371,45 @@ public:
       m.oracleMultiInsert = std::move(insert);
     }
     if (m.source && m.ddl && (!m.ddl->tableIndexes.empty() || m.ddl->lakehouseLayout || m.ddl->mppLayout ||
-                             m.ddl->questDbTable || m.ddl->monetDbTable ||
+                             m.ddl->questDbTable || m.ddl->monetDbTable || m.ddl->teradataCtas ||
                              ((usesPartialCtasNames(c.options.extension) || m.ddl->netezzaTable || m.ddl->timesTenTable) &&
                               m.ddl->object == ObjectKind::Table))) {
       auto &table=m.tables.front();
       auto combined=*table.definition;
-      auto source=output(c.model.queries[m.source-1]);
-      if (usesPartialCtasNames(c.options.extension) || m.ddl->netezzaTable || m.ddl->timesTenTable) {
+      const auto &sourceQuery = c.model.queries[m.source - 1];
+      auto source = output(sourceQuery);
+      if (m.ddl->teradataCtas) {
+        const auto &ctas = *m.ddl->teradataCtas;
+        if (m.ddl->globalTemporary && !m.ddl->withNoData)
+          c.report(DiagnosticCode::InvalidQueryShape, ctas.dataOrigin,
+                   "Teradata global temporary CTAS requires WITH NO DATA");
+        if (ctas.tableSource && m.ddl->withNoData && !sourceQuery.tables.empty()) {
+          const auto &definition = sourceQuery.tables.front().definition;
+          if (definition && definition->sessionTemporary)
+            c.report(DiagnosticCode::InvalidQueryShape, ctas.sourceOrigin,
+                     "Teradata cannot copy a volatile source table with WITH NO DATA");
+        }
+      }
+      if (usesPartialCtasNames(c.options.extension) || m.ddl->netezzaTable || m.ddl->timesTenTable ||
+          m.ddl->teradataCtas) {
         const auto &declared = m.ddl->columns;
         if (source.arityKnown && declared.size() > source.columns.size())
           c.report(DiagnosticCode::InvalidQueryShape, m.origin, "too many CTAS column names for the query width");
-        if (m.ddl->timesTenTable && source.arityKnown && !declared.empty() && declared.size() < source.columns.size())
-          c.report(DiagnosticCode::InvalidQueryShape, m.origin, "TimesTen CTAS column names must match the query width");
+        if ((m.ddl->timesTenTable || m.ddl->teradataCtas) && source.arityKnown && !declared.empty() &&
+            declared.size() < source.columns.size())
+          c.report(DiagnosticCode::InvalidQueryShape, m.origin, "CTAS column names must match the source width");
         if (!source.arityKnown && declared.size() > source.columns.size())
           source.columns.resize(declared.size());
         for (std::size_t i = 0; i < std::min(declared.size(), source.columns.size()); ++i)
           source.columns[i].name = declared[i];
+        if (m.ddl->teradataCtas && source.arityKnown && declared.size() == source.columns.size())
+          source.complete = true;
         std::unordered_set<std::string_view> seen;
         for (std::size_t i = 0; i < source.columns.size(); ++i) {
           const auto &column = source.columns[i].name;
+          if (column.empty() && m.ddl->teradataCtas && source.arityKnown)
+            c.report(DiagnosticCode::InvalidQueryShape, m.ddl->teradataCtas->sourceOrigin,
+                     "Teradata CTAS expressions need an output alias or a target column name");
           if (!column.empty() && !seen.insert(column).second) {
             const auto range = i < declared.size() ? s.ddl->columns[i].range : m.origin;
             c.report(DiagnosticCode::DuplicateAlias, range, "duplicate CTAS output column: " + column);
@@ -10441,7 +10464,8 @@ private:
             if (!col.bindings.empty() &&
                 omittedSlot(col.bindings.front().table, col.bindings.front().column)) continue;
             result.columns.push_back({col.name,col.type});
-            if ((returning || c.options.extension == SqlExtension::Athena || c.options.extension == SqlExtension::SapAse ||
+            if ((returning || c.dialect == Dialect::Teradata || c.options.extension == SqlExtension::Athena ||
+                 c.options.extension == SqlExtension::SapAse ||
                  c.options.extension == SqlExtension::Yellowbrick || (c.dialect == Dialect::SQLServer && m.tables.size() == 1)) && col.bindings.size() == 1) {
               const auto &binding=col.bindings.front();
               const auto &definition=m.tables.at(binding.table).definition;
@@ -10555,6 +10579,11 @@ private:
         if (name.empty())
           result.complete = false;
         auto sqlType = e.sqlType ? std::make_shared<const SqlType>(c.model.types.get(e.sqlType)) : nullptr;
+        if (!sqlType && c.dialect == Dialect::Teradata && e.binding && e.binding->scope == m.id) {
+          const auto &table = m.tables.at(e.binding->table);
+          if (table.definition && e.binding->column < table.definition->columns.size())
+            sqlType = table.definition->columns[e.binding->column].sqlType;
+        }
         if (c.dialect == Dialect::SQLServer && c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::Batch &&
             e.kind == ExprKind::Null) {
           auto type = catalogTypeFromText(Dialect::SQLServer, "int").value_or(SqlType{});

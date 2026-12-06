@@ -5626,7 +5626,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         for (const auto &tag : ddl.tdengineTags) table.columns.push_back(declaredColumn(tag, d->dialect));
       if (ddl.kwDbTimeSeriesTable)
         for (const auto &tag : ddl.kwDbTimeSeriesTable->tags) table.columns.push_back(declaredColumn(tag, d->dialect));
-    } else if (q.source && ddl.object == ObjectKind::Table && usesPartialCtasNames(program.sourceExtension)) {
+    } else if (q.source && ddl.object == ObjectKind::Table &&
+               (usesPartialCtasNames(program.sourceExtension) || ddl.teradataCtas)) {
       if (!q.tables.empty() && q.tables.front().definition)
         table = *q.tables.front().definition;
     } else if (!ddl.columns.empty()) {
@@ -5729,6 +5730,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (program.sourceExtension == SqlExtension::Athena && table.kind == ObjectKind::Table)
       table.athenaLayout = athenaCatalogLayout(q);
     table.sessionTemporary = d->dialect == Dialect::SqlAnywhere ? key.localTemporary : ddl.temporary;
+    if (d->dialect == Dialect::Teradata && ddl.globalTemporary) table.sessionTemporary = false;
     if (d->dialect == Dialect::Snowflake) {
       table.snowflakeDynamicTable.reset();
       if (const auto &dynamic = ddl.snowflakeDynamicTable) {

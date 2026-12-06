@@ -283,14 +283,111 @@ void TeradataParser::selectPrefix(SelectStatement &query) {
 }
 
 void TeradataParser::tableStorePrefix(DdlSyntax &ddl) {
-  if (!at("TABLE", 1)) return;
-  if (eat("SET")) ddl.teradataMultiset = false;
-  else if (eat("MULTISET")) ddl.teradataMultiset = true;
+  if ((at("SET") || at("MULTISET")) && (at("TABLE", 1) || at("GLOBAL", 1) || at("VOLATILE", 1))) {
+    ddl.teradataMultiset = at("MULTISET");
+    take();
+  }
+  if (at("GLOBAL") && at("TEMPORARY", 1) && at("TABLE", 2)) {
+    take();
+    take();
+    ddl.temporary = ddl.globalTemporary = true;
+  } else if (at("VOLATILE") && at("TABLE", 1)) {
+    take();
+    ddl.temporary = true;
+  }
+}
+
+bool TeradataParser::ctasColumnListAhead() const {
+  if (!at("(")) return false;
+  std::size_t depth = 0;
+  for (std::size_t i = cursor_; i < tokens_.size(); ++i) {
+    if ((i & 255u) == 0) checkStop(context_);
+    const auto &token = tokens_[i];
+    if (token.kind == TokenKind::End || (token.kind == TokenKind::Symbol && token.value == ";")) return false;
+    if (token.kind != TokenKind::Symbol) continue;
+    if (token.value == "(") ++depth;
+    if (token.value == ")" && --depth == 0)
+      return i + 1 < tokens_.size() && tokens_[i + 1].kind == TokenKind::Word &&
+          asciiUpper(tokens_[i + 1].value) == "AS";
+  }
+  return false;
+}
+
+bool TeradataParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+  if (ddl.object != ObjectKind::Table || (!at("AS") && !ctasColumnListAhead())) return false;
+  if (at("(")) columnList(ddl.columns);
+  auto &ctas = ddl.teradataCtas.emplace();
+  ctas.origin.begin = current().range.begin;
+  expect("AS");
+  ctas.sourceOrigin.begin = current().range.begin;
+  if (eat("(")) {
+    statement.source = storeQuery(select(false, true));
+    expect(")");
+  } else {
+    ctas.tableSource = true;
+    TableSource table;
+    table.range.begin = current().range.begin;
+    table.name = referencedName(NameCompletionKind::Relation);
+    table.range.end = previous().range.end;
+    if (table.name.size() > 2) fail("Teradata CTAS source tables allow at most a database or user qualifier");
+    SelectStatement source;
+    source.kind = StatementKind::Select;
+    source.range = table.range;
+    Relation leaf;
+    leaf.range = table.range;
+    source.tables.push_back(std::move(table));
+    source.from = relation(source, std::move(leaf));
+    Projection originalColumns;
+    originalColumns.expression = node({ExprKind::Star, source.range, {}, {}, {}});
+    source.projections.push_back(std::move(originalColumns));
+    statement.source = storeQuery(std::move(source));
+  }
+  ctas.sourceOrigin.end = previous().range.end;
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"WITH DATA", "WITH NO DATA"};
+  ctas.dataOrigin.begin = current().range.begin;
+  expect("WITH");
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"DATA", "NO DATA"};
+  ddl.withNoData = eat("NO");
+  if (ddl.withNoData && completionNameAhead()) nameCompletionProbe_->keywords = {"DATA"};
+  expect("DATA");
+  ctas.dataOrigin.end = previous().range.end;
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"AND STATISTICS", "AND NO STATISTICS", "PRIMARY INDEX", "NO PRIMARY INDEX"};
+  if (eat("AND")) {
+    ctas.statisticsOrigin.begin = previous().range.begin;
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"STATISTICS", "NO STATISTICS"};
+    if (eat("NO")) {
+      ctas.statistics = TeradataCtasStatistics::Omit;
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"STATISTICS"};
+    } else {
+      ctas.statistics = ddl.withNoData ? TeradataCtasStatistics::EmptyHistograms : TeradataCtasStatistics::Copy;
+    }
+    expect("STATISTICS");
+    ctas.statisticsOrigin.end = previous().range.end;
+    if (at("AND")) fail("duplicate Teradata CTAS statistics clause");
+  }
+  ctas.origin.end = previous().range.end;
+  if (eat(",") && !(at("PRIMARY") || at("NO") || at("UNIQUE")))
+    fail("Teradata expects an index definition after ','");
+  tableOptions(ddl);
+  return true;
 }
 
 bool TeradataParser::customTableOption(DdlSyntax &ddl) {
-  if (ddl.object != ObjectKind::Table ||
-      !((at("PRIMARY") && at("INDEX", 1)) ||
+  if (ddl.object != ObjectKind::Table) return false;
+  if (at("ON") && at("COMMIT", 1)) {
+    if (!ddl.onCommit.empty()) fail("duplicate Teradata ON COMMIT clause");
+    take();
+    take();
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"DELETE ROWS", "PRESERVE ROWS"};
+    if (eat("DELETE")) ddl.onCommit = "DELETE ROWS";
+    else {
+      expect("PRESERVE");
+      ddl.onCommit = "PRESERVE ROWS";
+    }
+    expect("ROWS");
+    return true;
+  }
+  if (!((at("PRIMARY") && at("INDEX", 1)) ||
         ((at("NO") || at("UNIQUE")) && at("PRIMARY", 1) && at("INDEX", 2)))) return false;
   auto &layout = mppLayout(ddl, current().range.begin);
   if (layout.primaryIndex) fail("duplicate Teradata primary index clause");

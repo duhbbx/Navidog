@@ -1547,6 +1547,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.name.insert(out.name.begin(), "SESSION");
   out.informixNoLog = in.informixNoLog;
   out.teradataMultiset = in.teradataMultiset;
+  out.teradataCtas = in.teradataCtas;
   if (in.mppLayout) {
     const auto &source = *in.mppLayout;
     auto &layout = out.mppLayout.emplace();

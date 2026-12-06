@@ -4339,6 +4339,12 @@ template <class Name, class Qualified> struct BasicMppTableStorage {
   std::vector<typename ConflictTarget<Qualified>::Option> relOptions;
   SourceRange origin;
 };
+enum class TeradataCtasStatistics { Default, Omit, Copy, EmptyHistograms };
+struct TeradataCtas {
+  bool tableSource = false;
+  TeradataCtasStatistics statistics = TeradataCtasStatistics::Default;
+  SourceRange origin, sourceOrigin, dataOrigin, statisticsOrigin;
+};
 template <class Name> struct BasicMppTableLayout {
   std::vector<Name> distributionColumns, partitionColumns, sortColumns;
   ExprId segmentation = 0;
@@ -5247,6 +5253,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicQuestDbTable<Name>> questDbTable;
   std::vector<Name> cnosDbTags;
   std::optional<bool> teradataMultiset;
+  std::optional<TeradataCtas> teradataCtas;
   std::optional<SourceRange> informixNoLog;
   std::optional<HanaTableStorage> hanaStorage;
   std::optional<PhoenixTableLayout> phoenixLayout;

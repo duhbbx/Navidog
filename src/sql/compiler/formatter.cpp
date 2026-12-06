@@ -592,7 +592,8 @@ class Layout {
         (token.up == "DATABASE" || token.up == "CLOSE" || token.up == "EXCLUSIVE" || token.up == "WORK");
     const bool teradataSample = dialect == Dialect::Teradata &&
         (token.up == "SAMPLE" || token.up == "SAMPLEID" || token.up == "REPLACEMENT" ||
-         token.up == "RANDOMIZED" || token.up == "ALLOCATION");
+         token.up == "RANDOMIZED" || token.up == "ALLOCATION" || token.up == "MULTISET" ||
+         token.up == "VOLATILE" || token.up == "STATISTICS");
     const bool exasolPreference = dialect == Dialect::Exasol &&
         (token.up == "PREFERRING" || token.up == "HIGH" || token.up == "LOW" ||
          token.up == "PLUS" || token.up == "PRIOR" || token.up == "INVERSE");

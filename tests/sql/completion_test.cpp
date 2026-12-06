@@ -7198,6 +7198,13 @@ int main() {
       expect(at("SELECT id FROM sales.customers SAMPLE WHEN state='WI' THEN 1 EL|"),
              "ELSE", CompletionKind::Keyword);
       expect(at("SELECT id FROM sales.customers SAMPLE 2 ORDER BY SAM|"), "SAMPLEID", CompletionKind::Keyword);
+      expect(at("CREATE TABLE copy AS source WI|"), "WITH DATA", CompletionKind::Keyword);
+      expect(at("CREATE TABLE copy AS source WITH N|"), "NO DATA", CompletionKind::Keyword);
+      expect(at("CREATE TABLE copy AS source WITH DATA AND N|"), "NO STATISTICS", CompletionKind::Keyword);
+      expect(at("CREATE VOLATILE TABLE copy AS (SELECT id FROM source) WITH DATA ON COMMIT PRE|"),
+             "PRESERVE ROWS", CompletionKind::Keyword);
+      expect(at("CREATE TABLE source_table(id INTEGER); CREATE TABLE report AS source_t|"),
+             "source_table", CompletionKind::Table);
     }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };

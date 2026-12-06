@@ -12946,6 +12946,37 @@ void db2IsolationSettings() {
        "SELECT id FROM (SELECT id FROM orders WITH RR) d;"})
     CHECK(!compile(d, source)->syntaxValid);
 }
+void teradataCtasModel() {
+  constexpr auto dialect = Dialect::Teradata;
+  const std::string source =
+      "create table sales (id int, amount decimal(12,3)); "
+      "create multiset volatile table staging (sale_id, total) as (select id, amount from sales) "
+      "with no data and statistics primary index (sale_id) on commit preserve rows; "
+      "create table sales_copy as sales with data and no statistics; "
+      "select total from staging";
+  const auto parsed = compile(dialect, source);
+  success(*parsed);
+  const auto &staging = parsed->model.at(parsed->model.roots.at(1) - 1);
+  CHECK(staging.ddl && staging.ddl->teradataCtas && staging.ddl->temporary && !staging.ddl->globalTemporary);
+  CHECK(staging.ddl->teradataMultiset == true && staging.ddl->withNoData);
+  CHECK(!staging.ddl->teradataCtas->tableSource &&
+        staging.ddl->teradataCtas->statistics == TeradataCtasStatistics::EmptyHistograms);
+  CHECK(staging.ddl->onCommit == "PRESERVE ROWS" && staging.ddl->mppLayout->distributionColumns.front() == "sale_id");
+  CHECK(parsed->source.slice(staging.ddl->teradataCtas->statisticsOrigin) == "and statistics");
+  const auto &copy = parsed->model.at(parsed->model.roots.at(2) - 1);
+  CHECK(copy.ddl->teradataCtas->tableSource && copy.ddl->teradataCtas->statistics == TeradataCtasStatistics::Omit);
+  CHECK(copy.source && parsed->model.at(copy.source - 1).tables.front().definition);
+  const auto &read = parsed->model.at(parsed->model.roots.at(3) - 1);
+  CHECK(read.tables.front().definition && read.tables.front().definition->columns.back().name == "total");
+  const auto &copiedType = read.tables.front().definition->columns.back().sqlType;
+  CHECK(copiedType && copiedType->scale == 3);
+  CHECK(dumpAST(*parsed).find("\"statistics\":\"empty-histograms\"") != std::string::npos);
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.syntaxSupported && formatted.sql.find("AND STATISTICS") != std::string::npos);
+  success(*compile(dialect, formatted.sql));
+  CHECK(!generateSql(parsed->model, Dialect::PostgreSQL).ok());
+}
+
 void teradataSampleModel() {
   constexpr auto dialect = Dialect::Teradata;
   MemoryCatalog catalog;
@@ -13564,6 +13595,7 @@ int main() {
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"Teradata SAMPLE binds strata and preserves SAMPLEID output type", teradataSampleModel},
+      {"Teradata CTAS retains its source, columns, indexes and statistics policy", teradataCtasModel},
       {"HyperSQL preserves system-time periods, history bounds and parameter types", hsqlDbSystemTimeModel},
       {"Vertica projection DDL binds storage properties and the anchor scope", verticaProjectionModel},
       {"Db2 BUSINESS_TIME retains period columns and infers typed write bounds", db2BusinessTimeModel},

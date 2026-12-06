@@ -2269,6 +2269,24 @@ public:
       key("informixNoLog");
       range(*d.informixNoLog);
     }
+    if (d.teradataCtas) {
+      const auto &ctas = *d.teradataCtas;
+      const auto statistics = ctas.statistics == TeradataCtasStatistics::Copy ? "copy" :
+          ctas.statistics == TeradataCtasStatistics::EmptyHistograms ? "empty-histograms" :
+          ctas.statistics == TeradataCtasStatistics::Omit ? "omit" : "default";
+      key("teradataCtas");
+      out << "{\"source\":";
+      value(std::string(ctas.tableSource ? "table" : "query"));
+      key("statistics"); value(std::string(statistics));
+      key("range"); range(ctas.origin);
+      key("sourceRange"); range(ctas.sourceOrigin);
+      key("dataRange"); range(ctas.dataOrigin);
+      if (ctas.statisticsOrigin.end) {
+        key("statisticsRange");
+        range(ctas.statisticsOrigin);
+      }
+      out << '}';
+    }
     if (d.teradataMultiset) {
       key("teradataMultiset");
       out << (*d.teradataMultiset ? "true" : "false");
