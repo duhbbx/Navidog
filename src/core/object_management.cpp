@@ -33,6 +33,7 @@
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
@@ -59,7 +60,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return kind == K::SQLite || kind == K::SQLServer || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesOracleSql(kind) ||
+    return kind == K::SQLite || kind == K::SQLServer || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || kind==K::SparkSql || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -777,7 +778,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
-    if (driver==K::Hive) return kind=="schema";
+    if (driver==K::Hive || driver==K::SparkSql) return kind=="schema";
     if (driver==K::Snowflake || driver==K::DatabricksSql) return kind=="database" || kind=="schema" || kind=="table";
     if (driver==K::Doltgres) return kind=="sequence" && supportsSequenceCascade(driver);
     if(routine(kind))driver=routineSqlKind(driver);
@@ -902,6 +903,8 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
+    if (profile.driver==K::SparkSql && change==Change::DropCascade && node.kind=="schema")
+        return dropNamespaceSql(scopeSparkCatalog(profile,node.database),NamespaceKind::Schema,node.schema,true);
     if (profile.driver==K::Hive && change==Change::DropCascade && node.kind=="schema")
         return dropNamespaceSql(profile,NamespaceKind::Schema,node.schema,true);
     if (profile.driver==K::DatabricksSql && change==Change::DropCascade) {
@@ -1135,6 +1138,27 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if (profile.driver==K::SparkSql) {
+            if (node.kind=="database") {
+                add(props,"Catalog",node.database);
+                const auto schemas=loadSparkCatalog(db,profile,node,cancel);
+                if (!schemas.error.isEmpty()) fail(schemas.error);
+                add(props,"Schema 数量",QString::number(schemas.nodes.size()));
+                return details;
+            }
+            if (node.kind=="schema") {
+                const auto rows=read(db,"DESCRIBE NAMESPACE EXTENDED "+sparkNamespaceSql(profile,node),cancel,2000);
+                for (const auto& row:rows.rows) add(props,row.value(0).toString(),row.value(1).toString());
+                return details;
+            }
+            if (node.kind=="table" || node.kind=="view") {
+                const auto table=readSparkTable(db,profile,node,cancel,true);
+                for (auto property=table.node.tableProperties.cbegin();property!=table.node.tableProperties.cend();++property)
+                    if (property.value().userType()!=QMetaType::QStringList) add(props,property.key(),property.value().toString());
+                details.sql=table.rawSql;
+                return details;
+            }
+        }
         if (profile.driver==K::Hive && node.kind=="schema") {
             const auto rows=read(db,"DESCRIBE DATABASE EXTENDED "+quoteIdentifier(node.schema,profile.driver),cancel,2);
             if (rows.rows.size()!=1) fail("Hive 未返回唯一的 Schema 属性。");

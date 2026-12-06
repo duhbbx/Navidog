@@ -9,6 +9,7 @@
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/goldendb.hpp"
@@ -888,7 +889,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (isRedisFamily(p.driver))
     return "TYPE " + quoteRedisArgument(QByteArray::fromBase64(node.key.toLatin1()));
   auto name = qualified(p, node);
-  if (p.driver==DatabaseKind::Hive && node.kind=="hivePartition") {
+  if ((p.driver==DatabaseKind::Hive || p.driver==DatabaseKind::SparkSql) && node.kind=="hivePartition") {
     QStringList predicates;
     QSet<QString> names;
     for (const auto& component:node.name.split('/')) {
@@ -947,6 +948,11 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (isCqlFamily(p.driver))
     return "SELECT column_name, type, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name=" +
            sqlLiteral(n.schema,p) + " AND table_name=" + sqlLiteral(n.object,p);
+  if (p.driver==DatabaseKind::SparkSql) {
+    if (n.kind=="schema") return "DESCRIBE NAMESPACE EXTENDED "+sparkNamespaceSql(p,n);
+    if (n.kind=="function") return "DESCRIBE FUNCTION EXTENDED "+sparkQualifiedName(p,n);
+    return "SHOW CREATE TABLE "+sparkQualifiedName(p,n);
+  }
   if (isHiveThrift(p.driver)) return "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver);
   if (isTrinoFamily(p.driver) && n.kind == "materializedView")
     return "SHOW CREATE MATERIALIZED VIEW " + analyticalObjectName(n, p.driver);
@@ -1256,6 +1262,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
   if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p.driver,n,cancel);
   if (p.driver==DatabaseKind::Hive) return loadHiveObjectCatalog(db,p,n,cancel);
+  if (p.driver==DatabaseKind::SparkSql) return loadSparkCatalog(db,p,n,cancel);
   if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);

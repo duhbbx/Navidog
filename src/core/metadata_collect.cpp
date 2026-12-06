@@ -6,6 +6,7 @@
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -125,6 +126,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
   if (p.driver==DatabaseKind::Hive) return collectHiveMetadata(db,p,schema,cancel,searchOnly);
+  if (p.driver==DatabaseKind::SparkSql)
+    return collectSparkMetadata(db,p,p.sparkJdbcSchema.isNull() ? QString("spark_catalog") : p.database,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::DatabricksSql)
     return collectDatabricksMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::Snowflake)

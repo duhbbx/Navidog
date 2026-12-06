@@ -247,7 +247,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -257,7 +257,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     if (result.rows.size() > 50000) fail("离线 WHERE 最多筛选 50,000 个缓存行");
     const bool mysql = isMySqlFamily(driver);
     const bool sqlServer = driver == DatabaseKind::SQLServer;
-    const bool spark=driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive;
+    const bool spark=driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql;
     const bool postgres = usesPostgresResultValues(driver);
     const auto expression = dataWhereExpression(driver, where);
     const auto dialectType = [](Compiler::Dialect dialect, const char* type) {

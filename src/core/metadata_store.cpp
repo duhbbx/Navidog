@@ -70,6 +70,8 @@ QString metadataIdentity(const ConnectionProfile &p) {
                p.oracle.configDirectory, p.oracle.externalAuthentication});
 }
 QString metadataDatabase(const ConnectionProfile &profile, const QString &selected) {
+  if (profile.driver==DatabaseKind::SparkSql && selected.isEmpty() && profile.sparkJdbcSchema.isNull())
+    return "spark_catalog";
   if (selected.isEmpty() || isFileDatabase(profile.driver) ||
       usesSchemaAtConnection(profile.driver))
     return profile.database;

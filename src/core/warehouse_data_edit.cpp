@@ -1,5 +1,6 @@
-#include "navidog/hive_data_edit.hpp"
+#include "navidog/warehouse_data_edit.hpp"
 #include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
 #include <QRegularExpression>
 #include <QSet>
 #include <QDateTime>
@@ -20,24 +21,27 @@ QString typeName(const TableColumn& column) {
     return scalar.match(type).hasMatch() ? type : QString{};
 }
 
-QString targetRowIdentity() {
-    return "CONCAT(CAST(t.ROW__ID.writeid AS STRING),'/',CAST(t.ROW__ID.bucketid AS STRING),"
-           "'/',CAST(t.ROW__ID.rowid AS STRING))";
+QString rowIdentity(DatabaseKind driver,const QString& prefix) {
+    if (driver==DatabaseKind::SparkSql)
+        return "CONCAT(CAST("+prefix+"_metadata.row_id AS STRING),'/',CAST("+
+            prefix+"_metadata.row_commit_version AS STRING))";
+    return "CONCAT(CAST("+prefix+"ROW__ID.writeid AS STRING),'/',CAST("+
+        prefix+"ROW__ID.bucketid AS STRING),'/',CAST("+prefix+"ROW__ID.rowid AS STRING))";
 }
 }
 
-QString hiveValueSql(const QVariant& value,const TableColumn& column) {
+QString warehouseValueSql(const QVariant& value,const TableColumn& column) {
     const auto type=typeName(column);
-    if (type.isEmpty()) fail("Hive 字段类型需要通过原生 SQL 写入："+column.name);
+    if (type.isEmpty()) fail("此字段类型需要通过原生 SQL 写入："+column.name);
     if (nullValue(value)) return "CAST(NULL AS "+type+")";
-    const auto invalid=[&] { fail("Hive 字段值不符合 "+type+" 类型："+column.name); };
+    const auto invalid=[&] { fail("字段值不符合 "+type+" 类型："+column.name); };
     if (value.userType()==QMetaType::QByteArray) {
         if (type!="BINARY") invalid();
         return "UNHEX('"+QString::fromLatin1(value.toByteArray().toHex())+"')";
     }
     const auto text=type=="TIMESTAMP" && value.userType()==QMetaType::QDateTime
         ? value.toDateTime().toString("yyyy-MM-dd HH:mm:ss.zzz") : value.toString();
-    if (text.contains(QChar(0)) || text.size()>65536) fail("Hive 字段值超出提交限制。");
+    if (text.contains(QChar(0)) || text.size()>65536) fail("字段值超出提交限制。");
     if (type=="BINARY") {
         static const QRegularExpression hex(R"(\A(?:[0-9a-fA-F]{2})*\z)");
         if (!hex.match(text).hasMatch()) invalid();
@@ -97,17 +101,26 @@ bool hiveWritableTable(const TableDefinition& table) {
         std::all_of(table.columns.cbegin(),table.columns.cend(),[](const auto& c){return !typeName(c).isEmpty();});
 }
 
-QString hiveRowIdentitySql() {
-    return "CONCAT(CAST(ROW__ID.writeid AS STRING),'/',CAST(ROW__ID.bucketid AS STRING),"
-           "'/',CAST(ROW__ID.rowid AS STRING))";
+QString hiveRowIdentitySql() { return rowIdentity(DatabaseKind::Hive,{}); }
+QString sparkRowIdentitySql() { return rowIdentity(DatabaseKind::SparkSql,{}); }
+
+bool sparkWritableTable(const TableDefinition& table) {
+    return table.node.kind=="table" && table.engine=="DELTA" && !table.node.key.isEmpty() &&
+        table.node.tableProperties.value("sparkDeltaRowTracking").toBool() &&
+        std::all_of(table.columns.cbegin(),table.columns.cend(),[](const auto& field) {
+            return !typeName(field).isEmpty() && field.name.compare("_metadata",Qt::CaseInsensitive)!=0;
+        });
 }
 
-QString hiveMergeEditsSql(const ConnectionProfile& profile,const TableDefinition& table,
-                         const QVector<DataRowChange>& changes) {
-    if (profile.driver!=DatabaseKind::Hive || profile.readOnly || !hiveWritableTable(table))
-        fail("Hive 数据编辑需要未分区的托管 ORC 完整 ACID 表。");
+namespace {
+QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& table,
+                      const QVector<DataRowChange>& changes) {
+    const bool spark=profile.driver==DatabaseKind::SparkSql;
+    if (profile.readOnly || !(spark ? sparkWritableTable(table) : hiveWritableTable(table)))
+        fail(spark ? "Spark 编辑需要支持行跟踪的 Delta 表。" : "Hive 数据编辑需要未分区的托管 ORC 完整 ACID 表。");
+    const auto engine=spark ? QString("Spark") : QString("Hive");
     if (changes.size()>1000 || table.columns.isEmpty() || table.columns.size()>512)
-        fail("Hive 批量修改超出行数或列数上限。");
+        fail(engine+" 批量修改超出行数或列数上限。");
     const auto name=tableQualifiedName(profile,table.node);
     QStringList matchOriginal,updates,insert;
     QSet<int> updated;
@@ -116,7 +129,9 @@ QString hiveMergeEditsSql(const ConnectionProfile& profile,const TableDefinition
         auto index=QString::number(i);
         const auto column=quoteIdentifier(table.columns[i].name,profile.driver);
         matchOriginal<<"(t."+column+" <=> s.before_"+index+")";
-        const auto error="CAST(assert_true(s.op = 'I') AS "+typeName(table.columns[i])+")";
+        const auto guard=spark ? QString("raise_error('Navidog: obsolete Delta row version')") :
+            QString("assert_true(s.op = 'I')");
+        const auto error="CAST("+guard+" AS "+typeName(table.columns[i])+")";
         insert<<"CASE WHEN s.op = 'I' THEN s.after_"+index+" ELSE "+error+" END";
     }
 
@@ -128,20 +143,21 @@ QString hiveMergeEditsSql(const ConnectionProfile& profile,const TableDefinition
         const bool inserted=change.state==DataRowState::Inserted;
         const bool deleted=change.state==DataRowState::Deleted;
         if (change.values.size()!=table.columns.size() || (!inserted && change.original.size()!=table.columns.size()))
-            fail("Hive 待提交行不完整。");
+            fail("待提交行不完整。");
         if (!inserted) {
-            static const QRegularExpression identity(R"(\A[0-9]{1,20}/[0-9]{1,10}/[0-9]{1,20}\z)");
-            if (!identity.match(change.version).hasMatch() || identities.contains(change.version))
-                fail("缺少唯一的 Hive 行标识，请刷新数据。");
+            static const QRegularExpression hiveIdentity(R"(\A[0-9]{1,20}/[0-9]{1,10}/[0-9]{1,20}\z)");
+            static const QRegularExpression sparkIdentity(R"(\A[0-9]{1,20}/[0-9]{1,20}\z)");
+            if (!(spark ? sparkIdentity : hiveIdentity).match(change.version).hasMatch() || identities.contains(change.version))
+                fail("缺少唯一的 "+engine+" 行标识，请刷新数据。");
             identities.insert(change.version);
         }
         hasDelete|=deleted;
         for (const int index:change.defaulted)
             if (!change.touched.contains(index) || index<0 || index>=table.columns.size() ||
                 table.columns[index].defaultExpression.isEmpty())
-                fail("Hive 待提交行包含无效默认值。");
+                fail("待提交行包含无效默认值。");
         for (const int index:change.touched) {
-            if (index<0 || index>=table.columns.size()) fail("Hive 编辑包含无效字段。");
+            if (index<0 || index>=table.columns.size()) fail("编辑包含无效字段。");
             if (!inserted && !deleted) {
                 const auto buckets=table.node.tableProperties.value("hiveBucketColumns").toStringList();
                 if (buckets.contains(table.columns[index].name,Qt::CaseInsensitive))
@@ -156,24 +172,24 @@ QString hiveMergeEditsSql(const ConnectionProfile& profile,const TableDefinition
             const auto index=QString::number(i);
             const bool changed=!deleted && change.touched.contains(i);
             if (changed && (!column.protectedReason.isEmpty() || !column.generatedExpression.isEmpty()))
-                fail("不能修改 Hive 系统或生成字段："+column.name);
+                fail("不能修改系统或生成字段："+column.name);
             auto value=changed && change.defaulted.contains(i)
-                ? column.defaultExpression : hiveValueSql(changed ? change.values[i] : QVariant{},column);
+                ? column.defaultExpression : warehouseValueSql(changed ? change.values[i] : QVariant{},column);
             if (inserted && !changed) {
                 if (!column.defaultExpression.isEmpty()) value=column.defaultExpression;
                 else if (!column.nullable) fail("请填写非空字段："+column.name);
             }
-            fields<<hiveValueSql(inserted ? QVariant{} : change.original[i],column)+" AS before_"+index
+            fields<<warehouseValueSql(inserted ? QVariant{} : change.original[i],column)+" AS before_"+index
                   <<value+" AS after_"+index
                   <<(changed ? "TRUE AS changed_" : "FALSE AS changed_")+index;
         }
         source<<"SELECT "+fields.join(", ");
         bytes+=source.back().toUtf8().size();
-        if (bytes>8*1024*1024) fail("Hive 合并语句超出提交上限。");
+        if (bytes>8*1024*1024) fail("合并语句超出提交上限。");
     }
     if (source.isEmpty()) return {};
     auto sql="MERGE INTO "+name+" t USING ("+source.join(" UNION ALL ")+
-        ") s ON s.op <> 'I' AND "+targetRowIdentity()+" = s.id AND "+matchOriginal.join(" AND ");
+        ") s ON s.op <> 'I' AND "+rowIdentity(profile.driver,"t.")+" = s.id AND "+matchOriginal.join(" AND ");
     if (hasDelete) sql+=" WHEN MATCHED AND s.op = 'D' THEN DELETE";
     for (int i=0;i<table.columns.size();++i) {
         if (!updated.contains(i)) continue;
@@ -183,30 +199,43 @@ QString hiveMergeEditsSql(const ConnectionProfile& profile,const TableDefinition
     }
     if (!updates.isEmpty()) sql+=" WHEN MATCHED AND s.op = 'U' THEN UPDATE SET "+updates.join(", ");
     // A stale or missing original enters the INSERT arm and aborts the same
-    // Hive transaction. There are no independently committed row statements.
+    // table transaction. There are no independently committed row statements.
     return sql+" WHEN NOT MATCHED THEN INSERT VALUES ("+insert.join(", ")+")";
 }
 
-DataCommitResult commitHiveDataChanges(const ConnectionProfile& profile,const TableDefinition& table,
-                                      const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+DataCommitResult commitMerge(const ConnectionProfile& profile,const TableDefinition& table,
+                            const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    const bool spark=profile.driver==DatabaseKind::SparkSql;
     DataCommitResult outcome;
     std::unique_ptr<Database> db;
     bool started=false;
     try {
         if (cancel->load()) { outcome.cancelled=true; return outcome; }
-        auto scoped=profile;
-        scoped.database=table.node.schema;
+        auto scoped=spark ? scopeSparkCatalog(profile,table.node.database) : profile;
+        if (!spark) scoped.database=table.node.schema;
         scoped.advanced.initialSql.clear();
-        const auto sql=hiveMergeEditsSql(scoped,table,changes);
+        const auto sql=mergeEditsSql(scoped,table,changes);
         if (sql.isEmpty()) return outcome;
         db=connectDatabase(scoped);
-        const auto current=readHiveTable(*db,scoped,table.node,cancel,false);
-        if (!hiveWritableTable(current) || current.node.key!=table.node.key || current.columns!=table.columns)
-            fail("Hive 表身份或字段已变化，请重新读取后核对。");
+        const auto current=spark ? readSparkTable(*db,scoped,table.node,cancel,false) :
+            readHiveTable(*db,scoped,table.node,cancel,false);
+        if (!(spark ? sparkWritableTable(current) : hiveWritableTable(current)) ||
+            current.node.key!=table.node.key || current.columns!=table.columns)
+            fail("表身份或字段已变化，请重新读取后核对。");
+        if (spark) {
+            const auto plan=db->execute("EXPLAIN "+sql,{32,512*1024,256*1024},cancel);
+            if (!plan.error.isEmpty()) fail(plan.error);
+            for (const auto& row:plan.rows) {
+                const auto text=row.value(0).toString();
+                if (text.contains("Error occurred during query planning",Qt::CaseInsensitive) ||
+                    text.contains("AnalysisException",Qt::CaseInsensitive))
+                    fail("Spark 无法计划此 Delta 行跟踪写入。"+text.left(1500));
+            }
+        }
         if (cancel->load()) { outcome.cancelled=true; return outcome; }
         started=true;
         const auto result=db->executeDefinition(sql,{},cancel);
-        if (result.cancelled || cancel->load()) fail("Hive 编辑已请求停止。");
+        if (result.cancelled || cancel->load()) fail("编辑已请求停止。");
         if (!result.error.isEmpty()) fail(result.error);
         for (const auto& row:changes) {
             if (row.state==DataRowState::Inserted) ++outcome.inserted;
@@ -221,4 +250,28 @@ DataCommitResult commitHiveDataChanges(const ConnectionProfile& profile,const Ta
     }
     return outcome;
 }
+}
+
+QString hiveMergeEditsSql(const ConnectionProfile& profile,const TableDefinition& table,
+                         const QVector<DataRowChange>& changes) {
+    if (profile.driver!=DatabaseKind::Hive) fail("Hive 数据编辑需要 Hive 连接。");
+    return mergeEditsSql(profile,table,changes);
+}
+
+QString sparkMergeEditsSql(const ConnectionProfile& profile,const TableDefinition& table,
+                          const QVector<DataRowChange>& changes) {
+    if (profile.driver!=DatabaseKind::SparkSql) fail("Spark 数据编辑需要 Spark 连接。");
+    return mergeEditsSql(profile,table,changes);
+}
+
+DataCommitResult commitHiveDataChanges(const ConnectionProfile& profile,const TableDefinition& table,
+                                      const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    return commitMerge(profile,table,changes,cancel);
+}
+
+DataCommitResult commitSparkDataChanges(const ConnectionProfile& profile,const TableDefinition& table,
+                                       const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    return commitMerge(profile,table,changes,cancel);
+}
+
 }

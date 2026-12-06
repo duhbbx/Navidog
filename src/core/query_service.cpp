@@ -1,3 +1,4 @@
+#include "navidog/spark_catalog.hpp"
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/cql_table_design.hpp"
@@ -630,7 +631,9 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
     if(metadataPath_.isEmpty() || metadataLoads_>=8 || (refresh && (busy() || metadataRefreshing_)))return false;
     if(refresh){metadataRefreshing_=true;metadataCancellation_=cancellation();}
     auto token=refresh?metadataCancellation_:cancellation();auto profile=original;
-    profile.database=metadataDatabase(profile,database);
+    if (profile.driver==DatabaseKind::SparkSql)
+        profile=scopeSparkCatalog(std::move(profile),database);
+    else profile.database=metadataDatabase(profile,database);
     if(refresh){metadataProfileId_=profile.id;metadataDatabase_=profile.database;}
     if(refresh)invalidateMetadata(profile.id,profile.database,false);
     const auto epoch = metadataEpochs_.value(profile.id);

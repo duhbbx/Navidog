@@ -379,7 +379,7 @@ bool snowflakeReplacesObject(const TableObject& old,const TableObject& replaceme
     return old==renamed;
 }
 }
-QStringList tableConstraints(const ConnectionProfile& p,const TableDefinition& d){QStringList out;QSet<QString> names;for(const auto& o:d.objects){auto key=o.name.toCaseFolded();if(o.kind==TableObjectKind::ForeignKey || o.kind==TableObjectKind::Check || o.constraint){if(!o.enabled && (navidog::usesNativePostgres(p.driver) || p.driver==K::SQLServer))continue;if(names.contains(key))fail("表约束名称重复："+o.name);names.insert(key);if(p.driver!=K::DatabricksSql || o.kind!=TableObjectKind::Check)out<<constraintSql(p,d.node,o);}}return out;}
+QStringList tableConstraints(const ConnectionProfile& p,const TableDefinition& d){QStringList out;QSet<QString> names;for(const auto& o:d.objects){auto key=o.name.toCaseFolded();if(o.kind==TableObjectKind::ForeignKey || o.kind==TableObjectKind::Check || o.constraint){if(!o.enabled && (navidog::usesNativePostgres(p.driver) || p.driver==K::SQLServer))continue;if(names.contains(key))fail("表约束名称重复："+o.name);names.insert(key);if((p.driver!=K::DatabricksSql && p.driver!=K::SparkSql) || o.kind!=TableObjectKind::Check)out<<constraintSql(p,d.node,o);}}return out;}
 QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){
     QStringList out;
     auto objects=before.objects;
@@ -466,7 +466,7 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
             if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);
         }
         else if(o.kind==TableObjectKind::Trigger){if(k==K::DuckDb)fail("DuckDB 无表触发器");if(o.sql.trimmed().isEmpty())fail("请填写完整 CREATE TRIGGER 定义");validateObjectSql(p,after,o);auto ts=tokens(o.sql,k);int i=0;while(i<ts.size() && ts[i].kind==sql::TokenKind::Comment)++i;QString prefix;for(int j=i;j<qMin(int(ts.size()),i+40);++j)prefix+=ts[j].text.toUpper()+" ";if(!prefix.startsWith("CREATE ") || !prefix.contains("TRIGGER "))fail("触发器需要完整的 CREATE TRIGGER 定义");out<<o.sql;if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);if(!o.enabled && (navidog::usesNativePostgres(k) || k==K::SQLServer || usesOracleSql(k) || usesSchemaOnlyJdbc(k)))out<<(navidog::usesNativePostgres(k)?"ALTER TABLE "+table+" DISABLE TRIGGER "+quoteIdentifier(o.name,k):k==K::SQLServer?"DISABLE TRIGGER "+qualifiedObject(p,after.node,o.name)+" ON "+table:"ALTER TRIGGER "+qualifiedObject(p,after.node,o.name)+" DISABLE");}
-        else if((before.exists || (!o.enabled && k!=K::Dameng) || (k==K::DatabricksSql && o.kind==TableObjectKind::Check)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";
+        else if((before.exists || (!o.enabled && k!=K::Dameng) || ((k==K::DatabricksSql || k==K::SparkSql) && o.kind==TableObjectKind::Check)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";
             if (k==K::Snowflake && o.kind==TableObjectKind::Check) definition+=" ENABLE NOVALIDATE";
             out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+quoteIdentifier(o.name,k);}
     }return out;}
@@ -493,6 +493,17 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
     if(mysql(p.driver)){if(!d.engine.isEmpty())out+=" ENGINE="+ident(d.engine);if(!d.charset.isEmpty())out+=" DEFAULT CHARACTER SET="+ident(d.charset);if(!d.collation.isEmpty())out+=" COLLATE="+ident(d.collation);if(!d.rowFormat.isEmpty())out+=" ROW_FORMAT="+ident(d.rowFormat);if(!d.comment.isEmpty())out+=" COMMENT="+ddlLiteral(d.comment,p.driver);}
     if(p.driver==K::SQLite){if(d.withoutRowid)out+=" WITHOUT ROWID";if(d.strict)out+=d.withoutRowid?", STRICT":" STRICT";}
     if (p.driver==K::Snowflake && !d.comment.isEmpty()) out+=" COMMENT="+snowflakeLiteral(d.comment);
+    if (p.driver==K::SparkSql) {
+        const auto format=d.engine.isEmpty() ? QString("PARQUET") : d.engine.trimmed().toUpper();
+        if (!QStringList{"PARQUET","ORC","CSV","JSON","AVRO","DELTA","ICEBERG"}.contains(format))
+            fail("请选择 Spark 支持的存储提供程序。");
+        out+=" USING "+format;
+        if (!d.comment.isEmpty()) out+=" COMMENT "+hiveSqlLiteral(d.comment);
+        if (d.node.tableProperties.value("sparkDeltaRowTracking").toBool()) {
+            if (format!="DELTA") fail("行跟踪选项适用于 Delta 表。");
+            out+=" TBLPROPERTIES ('delta.enableRowTracking'='true')";
+        }
+    }
     if (p.driver==K::Hive) {
         const auto format=d.engine.isEmpty() ? QString("ORC") : d.engine.trimmed().toUpper();
         if (!QStringList{"ORC","PARQUET","TEXTFILE","AVRO"}.contains(format)) fail("请选择 Hive 支持的存储格式。");
@@ -544,6 +555,8 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
         if (after.comment.isEmpty() && before.comment != after.comment) options += " COMMENT=''";
         if (!options.isEmpty()) out << "ALTER TABLE " + table + options;
     }
+    if (k==K::SparkSql && before.exists && before.comment!=after.comment)
+        out<<"COMMENT ON TABLE "+table+" IS "+hiveSqlLiteral(after.comment);
     if (k==K::Hive && before.exists && before.comment!=after.comment)
         out<<"ALTER TABLE "+table+" SET TBLPROPERTIES ('comment'="+hiveSqlLiteral(after.comment)+")";
     if (k==K::DatabricksSql && before.exists && before.comment!=after.comment)

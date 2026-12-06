@@ -20,6 +20,7 @@
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -347,7 +348,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird ||
         target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::Dameng ||
         target->driver == DatabaseKind::ClickHouse || target->driver == DatabaseKind::Dolt ||
-        target->driver == DatabaseKind::Snowflake || target->driver==DatabaseKind::DatabricksSql || target->driver==DatabaseKind::Hive || cql) {
+        target->driver == DatabaseKind::Snowflake || target->driver==DatabaseKind::DatabricksSql || target->driver==DatabaseKind::Hive || target->driver==DatabaseKind::SparkSql || cql) {
         if (target->http.enabled) return;
         if (target->driver == DatabaseKind::Db2 && target->readOnly) {
             showError("无法导出 Db2 Schema", "Db2 使用服务端临时目录结果，需要允许生成和清理结构导出记录的连接。");
@@ -363,6 +364,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::Snowflake ? "Snowflake 结构"
             : target->driver==DatabaseKind::DatabricksSql ? "Databricks 结构"
             : target->driver==DatabaseKind::Hive ? "Hive Schema 结构"
+            : target->driver==DatabaseKind::SparkSql ? "Spark Schema 结构"
             : target->driver == DatabaseKind::Dolt ? (withData ? "Dolt 数据库结构和数据" : "Dolt 数据库结构")
             : target->driver == DatabaseKind::TimescaleDb ? (withData ? "TimescaleDB 结构和数据" : "TimescaleDB 结构")
             : target->driver == DatabaseKind::CockroachDb ? (withData ? "CockroachDB 结构和数据" : "CockroachDB 结构")
@@ -401,6 +403,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                     return navidog::exportDatabricksNamespace(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::Hive)
                     return navidog::exportHiveSchema(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::SparkSql)
+                    return navidog::exportSparkSchema(profile,node,destination,task);
                 if (navidog::isCqlFamily(profile.driver)) return navidog::exportCqlSchema(profile, node, destination, task);
                 return navidog::exportSqlServerSchemaSql(profile, node, destination, task, withData);
             }, title, destination, false, target->id + "/" + target->database);

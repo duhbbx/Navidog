@@ -1,3 +1,4 @@
+#include "navidog/spark_catalog.hpp"
 #include "query_session_controller.hpp"
 #include "connection_controller.hpp"
 #include "query_pane.hpp"
@@ -245,7 +246,9 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
             return;
         }
     }
-    if (!pane.database.isEmpty() && !navidog::isFileDatabase(target.driver) &&
+    if (target.driver==navidog::DatabaseKind::SparkSql)
+        target=navidog::scopeSparkCatalog(std::move(target),pane.database);
+    else if (!pane.database.isEmpty() && !navidog::isFileDatabase(target.driver) &&
         !navidog::usesOracleSql(target.driver))
         target.database = pane.database;
     navidog::QueryLimits limits;

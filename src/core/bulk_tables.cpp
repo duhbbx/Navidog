@@ -1,4 +1,5 @@
 #include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
 #include "navidog/bulk_tables.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
@@ -62,6 +63,7 @@ ConnectionProfile targetProfile(const ConnectionProfile& profile, const CatalogN
 QString quote(const CatalogNode& node, K k) {
     if (k==K::Snowflake) return snowflakeQualifiedName({},node);
     if (k==K::DatabricksSql) return databricksQualifiedName({},node);
+    if (k==K::SparkSql) return sparkQualifiedName({},node);
     QStringList parts;
     if (mysql(k) || k == K::ClickHouse || isCqlFamily(k) || k == K::Tdengine) {
         if (!node.database.isEmpty()) parts << node.database;
@@ -72,7 +74,7 @@ QString quote(const CatalogNode& node, K k) {
     return parts.join('.');
 }
 QString tableKey(const CatalogNode& node, K k) {
-    if (k==K::Snowflake || k==K::DatabricksSql) return node.database+QChar(0x1f)+node.schema+QChar(0x1f)+node.object;
+    if (k==K::Snowflake || k==K::DatabricksSql || k==K::SparkSql) return node.database+QChar(0x1f)+node.schema+QChar(0x1f)+node.object;
     if (mysql(k) || k==K::ClickHouse || isCqlFamily(k))
         return (node.database.isEmpty()?node.schema:node.database) + QChar(0x1f) + node.object;
     if (k==K::SQLite || k==K::Rqlite || k==K::CloudflareD1 || k==K::Turso)
@@ -287,6 +289,8 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
     out.tables=inventory(db,profile,scope,cancel);
     if (profile.driver==K::Hive) {
         for (auto& node:out.tables) node=readHiveTable(db,profile,node,cancel,false).node;
+    } else if (profile.driver==K::SparkSql) {
+        for (auto& node:out.tables) node=readSparkTable(db,profile,node,cancel,false).node;
     }
     out.references=references(db,profile,out.tables,cancel);
     if (pg(profile.driver) && !out.tables.isEmpty()) {
@@ -429,6 +433,15 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         out.blockers<<"Dolt 批量操作需要直连或 SSH 会话。";
     if (k==K::DuckDb && !internal.isEmpty())
         out.notes<<"按依赖顺序逐表提交，以便 DuckDB 在处理父表时识别子表已清空。";
+    if (k==K::SparkSql && action!=A::Drop) {
+        for (const auto& node:in.tables) {
+            const auto provider=node.tableProperties.value("provider").toString().toUpper();
+            if (action==A::DeleteRows && !QStringList{"DELTA","ICEBERG"}.contains(provider))
+                out.blockers<<label(node)+" 需要支持行级删除的 Spark 存储提供方。";
+            if (action==A::Truncate && node.detail.compare("MANAGED",Qt::CaseInsensitive)!=0 && provider!="DELTA")
+                out.blockers<<label(node)+" 需要支持 TRUNCATE 的 Spark 托管表。";
+        }
+    }
     if (k==K::Hive && action!=A::Drop) {
         for (const auto& node:in.tables) {
             const auto& options=node.tableProperties;

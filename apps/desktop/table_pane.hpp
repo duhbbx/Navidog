@@ -90,8 +90,8 @@ private:
     navidog::ui::ContextSelect *createSchema_ = nullptr, *tablespacePicker_ = nullptr;
     navidog::ui::ContextSelect *placementMode_ = nullptr, *placementKey_ = nullptr;
     navidog::ui::ContextSelect *snowflakeTableType_ = nullptr;
-    QCheckBox *databricksCatalogCommits_ = nullptr, *hiveTransactional_ = nullptr;
-    navidog::ui::ContextSelect *hiveStorage_ = nullptr;
+    QCheckBox *databricksCatalogCommits_ = nullptr, *storageWriteMode_ = nullptr;
+    navidog::ui::ContextSelect *storageProvider_ = nullptr;
     QLineEdit *goldenDbGroups_ = nullptr, *timescaleInterval_ = nullptr;
     navidog::ui::ContextSelect *timescaleTimeColumn_ = nullptr;
     ReferenceLoader referenceLoader_;

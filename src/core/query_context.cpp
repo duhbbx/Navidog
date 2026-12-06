@@ -1,5 +1,6 @@
 #include "navidog/query_context.hpp"
 #include "navidog/catalog.hpp"
+#include "navidog/spark_catalog.hpp"
 namespace navidog {
 void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QString& schema,const Cancellation& token){
     if(schema.isEmpty())return;
@@ -30,6 +31,11 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
     }else if(profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) {
         if (profile.database.isEmpty()) throw std::runtime_error("请先选择数据库或 Catalog。");
         sql="USE SCHEMA "+quoteIdentifier(profile.database,profile.driver)+'.'+quoteIdentifier(schema,profile.driver);
+    }else if(profile.driver==DatabaseKind::SparkSql) {
+        CatalogNode context;
+        context.kind="schema";
+        context.schema=schema;
+        sql="USE "+sparkNamespaceSql(profile,context);
     }else if(isHiveThrift(profile.driver)) {
         sql="USE "+quoteIdentifier(schema,profile.driver);
     }else if(usesPostgresCompatibleSql(profile.driver))sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);

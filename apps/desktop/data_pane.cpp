@@ -619,7 +619,8 @@ bool DataGridModel::canUseDefault(const QModelIndex& index) const {
     if (!index.isValid() || index.row()>=rows.size() || !(flags(index)&Qt::ItemIsEditable)) return false;
     return rows[index.row()].state==navidog::DataRowState::Inserted ||
         ((schema.node.tableProperties.value("databricksCatalogCommits").toBool() ||
-          schema.node.tableProperties.contains("hivePartitionColumns")) &&
+          schema.node.tableProperties.contains("hivePartitionColumns") ||
+          schema.node.tableProperties.value("sparkDeltaRowTracking").toBool()) &&
          !schema.columns[index.column()].defaultExpression.isEmpty());
 }
 
@@ -1268,7 +1269,7 @@ void DataPane::updateSortIndicator() {
 
 void DataPane::exportData() {
     const bool hasAuthoritativeCache = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
-        driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesTypedPgwireValues(driver_);
+        driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || driver_==navidog::DatabaseKind::SparkSql || navidog::usesTypedPgwireValues(driver_);
     auto result = hasAuthoritativeCache ? page.result : cachedRows();
     if (hasAuthoritativeCache)
         result.truncated |= page.hasMore || page.request.offset > 0 || !history_.isEmpty();
@@ -1279,7 +1280,7 @@ void DataPane::exportData() {
     try {
         const auto path = navidog::ui::exportCachedResult(
             this, result, exportContext_, "表数据-" + node.object, driver_, node.object,
-            (driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive ||
+            (driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || driver_==navidog::DatabaseKind::SparkSql ||
              navidog::usesTypedPgwireValues(driver_)) && node.kind == "table" ? &page.schema : nullptr);
         if (!path.isEmpty())
             emit statusChanged("已提交导出任务：" + path);

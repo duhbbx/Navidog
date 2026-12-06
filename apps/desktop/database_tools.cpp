@@ -661,7 +661,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
-    if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake || kind==K::DatabricksSql) return {true, true};
+    if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::SparkSql) return {true, true};
     if (kind == K::DuckDb || kind == K::YashanDb || kind == K::MogDb) return {false, true};
     if (isFileDatabase(kind)) return {};
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || isRedisFamily(kind) || isMongoFamily(kind))
@@ -735,7 +735,7 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
                     [](const auto& node) { return node.kind == "database"; });
                 if (current!=catalog.nodes.cend())
                     catalog=loadCatalog(*connection,profile,*current,cancel);
-            } else if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql) && database.isEmpty()) {
+            } else if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::SparkSql) && database.isEmpty()) {
                 catalog.nodes.clear();
             } else if (controls.database && !cancel->load()) {
                 root.kind = "database";
@@ -1448,7 +1448,7 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
         options.trackSessionDatabase = !target->http.enabled &&
             (isMySqlFamily(target->driver) || target->driver == K::SQLServer || (target->driver==K::Snowflake || target->driver==K::DatabricksSql));
         if (node.kind == "schema" && !target->http.enabled &&
-            (target->driver == K::PostgreSQL || (target->driver==K::Snowflake || target->driver==K::DatabricksSql) || usesSchemaAtConnection(target->driver)))
+            (target->driver == K::PostgreSQL || (target->driver==K::Snowflake || target->driver==K::DatabricksSql || target->driver==K::SparkSql) || usesSchemaAtConnection(target->driver)))
             options.schema = node.schema;
         navidog::QueryLimits limit;
         limit.maxRows = guard->resultRowLimit();

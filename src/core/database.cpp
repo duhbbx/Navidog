@@ -972,6 +972,10 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
         const auto bytes=p.advanced.initialSql.toUtf8();const auto spans=sql::splitStatements(std::string_view(bytes.constData(),bytes.size()),dialect);
         int index=0;for(const auto& span:spans){++index;const auto original=sql::statementSource(std::string_view(bytes.constData(),bytes.size()),span,dialect);const auto statement=QString::fromUtf8(original.data(),int(original.size()));auto result=span.compound?database->executeDefinition(statement,{},cancellation()):database->execute(statement,{},cancellation());if(!result.error.isEmpty() || result.cancelled)fail(QString("初始查询第 %1 条失败：").arg(index)+result.error);}
     }
+    if (p.driver==DatabaseKind::SparkSql && !p.sparkJdbcSchema.isNull() && !p.database.isEmpty()) {
+        const auto scope=database->execute("USE "+quoteIdentifier(p.database,p.driver),{},cancellation());
+        if (scope.cancelled || !scope.error.isEmpty()) fail("Spark Catalog 切换失败："+scope.error);
+    }
     if(tunnel)database=std::make_unique<TunnelDatabase>(std::move(tunnel),std::move(database));
     return std::make_unique<LeasedDatabase>(std::move(lease),std::move(database));
 }

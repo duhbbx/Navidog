@@ -5,6 +5,7 @@
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
+#include "navidog/spark_catalog.hpp"
 #include "table_design_internal.hpp"
 #include "database_search_internal.hpp"
 
@@ -42,10 +43,10 @@ QStringList databaseSchemas(Database& db, const ConnectionProfile& profile, QStr
                             const Cancellation& cancel) {
     if (!schema.isEmpty()) return {schema};
     if (profile.driver==K::Hive) return {profile.database.isEmpty() ? QString("default") : profile.database};
-    if (profile.driver==K::Snowflake || profile.driver==K::DatabricksSql) {
+    if (profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::SparkSql) {
         CatalogNode scope;
         scope.kind="database";
-        scope.database=profile.database;
+        scope.database=profile.driver==K::SparkSql && profile.sparkJdbcSchema.isNull() ? QString("spark_catalog") : profile.database;
         const auto result=loadCatalog(db,profile,scope,cancel);
         require(result.error.isEmpty(),result.error);
         require(!result.truncated,"请选择一个 Schema。");
@@ -87,6 +88,7 @@ QVector<TableDefinition> inventory(Database& db, const ConnectionProfile& profil
 QString qualified(const CatalogNode& node, K driver) {
     if (driver==K::Snowflake) return snowflakeQualifiedName({},node);
     if (driver==K::DatabricksSql) return databricksQualifiedName({},node);
+    if (driver==K::SparkSql) return sparkQualifiedName({},node);
     const auto prefix = isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == K::ClickHouse ? node.database : node.schema;
     return (prefix.isEmpty() ? QString{} : quoteIdentifier(prefix, driver) + ".") +
            quoteIdentifier(node.object, driver);
@@ -107,14 +109,14 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
     const auto name = quoteIdentifier(column.name, driver);
     const auto type = driver == K::SQLServer ? "NVARCHAR(MAX)" :
                       isMySqlFamily(driver) ? "CHAR CHARACTER SET utf8mb4" :
-                      (isAnalyticalMySql(driver) || driver==K::DatabricksSql || driver==K::Hive) ? "STRING" : driver == K::ClickHouse ? "String" :
+                      (isAnalyticalMySql(driver) || driver==K::DatabricksSql || driver==K::Hive || driver==K::SparkSql) ? "STRING" : driver == K::ClickHouse ? "String" :
                       usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ? "VARCHAR2(4000)" :
                       driver == K::Db2 ? "VARCHAR(32672)" : driver == K::H2 ? "VARCHAR" : "TEXT";
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
     const auto value = lob ? "LOWER(" + name + ")" : "LOWER(CAST(" + name + " AS " + type + "))";
-    const auto needle = "LOWER(" + (driver==K::Hive ? hiveSqlLiteral(request.text) : driver==K::DatabricksSql ? databricksLiteral(request.text) : driver==K::Snowflake ? snowflakeLiteral(request.text) :
+    const auto needle = "LOWER(" + ((driver==K::Hive || driver==K::SparkSql) ? hiveSqlLiteral(request.text) : driver==K::DatabricksSql ? databricksLiteral(request.text) : driver==K::Snowflake ? snowflakeLiteral(request.text) :
         search_detail::literal(request.text, driver)) + ")";
     QString predicate;
     if (request.mode == DatabaseSearchMode::Exact) {
@@ -317,7 +319,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
-    if (kind==K::Hive) return schema && !withData;
+    if (kind==K::Hive || kind==K::SparkSql) return schema && !withData;
     if (isMongoFamily(kind)) return !schema && withData;
     if (usesPostgresDatabaseCatalogJdbc(kind)) return true;
     if (usesGaussJdbc(kind)) return schema;
@@ -329,6 +331,7 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
 }
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {
+    if (profile.driver==K::SparkSql) return scopeSparkCatalog(std::move(profile),node.database);
     if (profile.driver==K::Doltgres && profile.database.contains('/') &&
         profile.database.section('/',0,0)==node.database)
         return profile;
@@ -487,9 +490,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
     const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
     const bool hiveSchema=profile.driver==K::Hive;
-    const bool scopedCatalog=ownerCatalog || hiveSchema;
+    const bool spark=profile.driver==K::SparkSql;
+    const bool scopedCatalog=ownerCatalog || hiveSchema || spark;
     const bool sqlite = isFileDatabase(profile.driver);
-    const bool service = usesSchemaAtConnection(profile.driver);
+    const bool service = usesSchemaAtConnection(profile.driver) && !spark;
     const auto schemaFilter = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
     if (request.excludeSystemObjects &&
         (search_detail::isSystemDatabase(profile.driver, database) || isSystemSchema(profile.driver, schemaFilter)))
@@ -541,6 +545,14 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         continue;
                     }
                     if (node.kind != "database") continue;
+                    if (spark) {
+                        if (!database.isEmpty() && node.database!=database) continue;
+                        const auto scopes=loadCatalog(*discovery,target,node,cancel);
+                        if (!scopes.error.isEmpty()) { warn(scopes.error); continue; }
+                        if (scopes.nodes.isEmpty()) addScope(node.database,{});
+                        for (const auto& item:scopes.nodes) addScope(node.database,item.schema);
+                        continue;
+                    }
                     if (!candidates.contains({node.database, {}})) addScope(node.database, {});
                 }
             }
@@ -586,7 +598,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         const auto name = scopedCatalog && !scope.second.isEmpty() ? scope.second : sqlite ? profile.name : scope.first;
         MetadataSnapshotPtr snapshot;
         MetadataSnapshotPtr namesOnlySnapshot;
-        target.database = scope.first;
+        if (spark) target=scopeSparkCatalog(std::move(target),scope.first);
+        else target.database = scope.first;
         if (cache) try {
             for (const auto& variant : candidates.value(scope)) {
                 const auto key = metadataKey(target, target.database, variant);
@@ -614,7 +627,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             try {
                 const auto generation = cache ? cache->generation(profile.id) : -1;
                 auto db = connectDatabase(target);
-                auto fresh = search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
+                auto fresh = spark ? collectSparkMetadata(*db,target,scope.first,scope.second,cancel,true) :
+                    search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
                 fresh.key += includeSystemCatalog ? "-search-system" : "-search";
                 if (request.separateFields) fresh.key += "-fields";
                 snapshot = std::make_shared<const MetadataSnapshot>(std::move(fresh));
@@ -645,7 +659,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (request.scope == DatabaseSearchScopes{DatabaseSearchScope::Data} && !relation) continue;
             const bool matchObject = request.objectKinds.isEmpty() || request.objectKinds.contains(object.kind);
             if (!matchObject && !(fieldsSearch && relation)) continue;
-            if (object.kind == "database" && object.name != scope.first) continue;
+            if (!spark && object.kind == "database" && object.name != scope.first) continue;
             const auto owner = object.kind == "schema" ? object.name : object.schema;
             if (!schemaFilter.isEmpty() && owner != schemaFilter) continue;
             if (scopedCatalog && !scope.second.isEmpty() && owner != scope.second) continue;

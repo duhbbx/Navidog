@@ -28,6 +28,7 @@ struct ConnectionProfile {
     QString mongoAuthDatabase, databendWarehouse, kafkaSasl, cnosTenant, tdWsLibrary, hiveHttpPath, hivePrincipal, hiveJava, hiveKrb5Config, cassandraConsistency;
     bool h2File = false, iotdbTable = false;
     QString credentialStorePath; // Runtime workspace binding; never serialized.
+    QString sparkJdbcSchema; // Non-null when database is a runtime Spark catalog.
     bool secretsLoaded=false;
     bool savePassword=false;
     // Runtime transport endpoint. Never serialized or entered in the settings form.
@@ -43,7 +44,7 @@ struct ConnectionProfile {
     bool readOnly = false;
     bool tls = true;
     bool operator==(const ConnectionProfile& p)const {
-        return std::tie(advanced,ssl,ssh,http,oracle,redis,jdbcDriverJar,jdbcDriverClass,jdbcConnectionUrl,cacheJava,bigQueryLocation,bigQueryMaxBilled,mongoAuthDatabase,databendWarehouse,kafkaSasl,cnosTenant,tdWsLibrary,hiveHttpPath,hivePrincipal,hiveJava,hiveKrb5Config,cassandraConsistency,h2File,iotdbTable,savePassword,notes,groupId,id,name,host,database,user,password,driver,version,detectedVersion,serverVersion,credentialSource,credentialContainer,credentialVariable,port,readOnly,tls)==std::tie(p.advanced,p.ssl,p.ssh,p.http,p.oracle,p.redis,p.jdbcDriverJar,p.jdbcDriverClass,p.jdbcConnectionUrl,p.cacheJava,p.bigQueryLocation,p.bigQueryMaxBilled,p.mongoAuthDatabase,p.databendWarehouse,p.kafkaSasl,p.cnosTenant,p.tdWsLibrary,p.hiveHttpPath,p.hivePrincipal,p.hiveJava,p.hiveKrb5Config,p.cassandraConsistency,p.h2File,p.iotdbTable,p.savePassword,p.notes,p.groupId,p.id,p.name,p.host,p.database,p.user,p.password,p.driver,p.version,p.detectedVersion,p.serverVersion,p.credentialSource,p.credentialContainer,p.credentialVariable,p.port,p.readOnly,p.tls);
+        return std::tie(advanced,ssl,ssh,http,oracle,redis,jdbcDriverJar,jdbcDriverClass,jdbcConnectionUrl,cacheJava,bigQueryLocation,bigQueryMaxBilled,mongoAuthDatabase,databendWarehouse,kafkaSasl,cnosTenant,tdWsLibrary,hiveHttpPath,hivePrincipal,hiveJava,hiveKrb5Config,cassandraConsistency,sparkJdbcSchema,h2File,iotdbTable,savePassword,notes,groupId,id,name,host,database,user,password,driver,version,detectedVersion,serverVersion,credentialSource,credentialContainer,credentialVariable,port,readOnly,tls)==std::tie(p.advanced,p.ssl,p.ssh,p.http,p.oracle,p.redis,p.jdbcDriverJar,p.jdbcDriverClass,p.jdbcConnectionUrl,p.cacheJava,p.bigQueryLocation,p.bigQueryMaxBilled,p.mongoAuthDatabase,p.databendWarehouse,p.kafkaSasl,p.cnosTenant,p.tdWsLibrary,p.hiveHttpPath,p.hivePrincipal,p.hiveJava,p.hiveKrb5Config,p.cassandraConsistency,p.sparkJdbcSchema,p.h2File,p.iotdbTable,p.savePassword,p.notes,p.groupId,p.id,p.name,p.host,p.database,p.user,p.password,p.driver,p.version,p.detectedVersion,p.serverVersion,p.credentialSource,p.credentialContainer,p.credentialVariable,p.port,p.readOnly,p.tls);
     }
     bool operator!=(const ConnectionProfile& p)const{return !(*this==p);}
 };

@@ -130,7 +130,8 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         // Hive JDBC dispatches cancellation after the active Thrift status poll returns.
         spec.cancelGraceMs = 8000;
         spec.expectedProduct = p.driver == DatabaseKind::Hive ? "Apache Hive" : "Spark SQL";
-        spec.url = "jdbc:hive2://" + serverEndpoint(p) + '/' + (p.database.isEmpty() ? QString("default") : p.database);
+        const auto schema=p.driver==DatabaseKind::SparkSql && !p.sparkJdbcSchema.isNull() ? p.sparkJdbcSchema : p.database;
+        spec.url = "jdbc:hive2://" + serverEndpoint(p) + '/' + (schema.isEmpty() ? QString("default") : schema);
         if (!p.hiveHttpPath.isEmpty()) spec.url += ";transportMode=http;httpPath=" + p.hiveHttpPath;
         if (!p.hivePrincipal.isEmpty()) {
             spec.url += ";principal=" + p.hivePrincipal;

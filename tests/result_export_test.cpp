@@ -39,7 +39,8 @@
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
-#include "navidog/hive_data_edit.hpp"
+#include "navidog/spark_catalog.hpp"
+#include "navidog/warehouse_data_edit.hpp"
 #include "navidog/server_accounts.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/source_design.hpp"
@@ -1166,6 +1167,114 @@ private slots:
         QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$oid":"507f1f77bcf86cd799439011"}})",cancel),QVector<int>{0});
         QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$exists":false}})",cancel),QVector<int>({1,2}));
         QVERIFY_EXCEPTION_THROWN(filterCachedDocuments(result,R"({"status":{"$regex":".*"}})",cancel),std::runtime_error);
+    }
+
+    void sparkCatalogPreservesScopeAndFiltersTemporaryViews() {
+        struct SparkCatalog final : Database {
+            QString serverVersion() override { return "Spark SQL 3.5.8"; }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql=="SHOW CATALOGS") return mockRows({{"spark_catalog"},{"iceberg"}});
+                if (sql=="SHOW NAMESPACES IN `spark_catalog`") return mockRows({{"sales.with.dot"}});
+                if (sql=="SHOW VIEWS IN `spark_catalog`.`sales.with.dot`") {
+                    auto result=mockRows({{"sales.with.dot","sales_view",false},{"","temp_view",true}});
+                    result.columns={"namespace","viewName","isTemporary"};
+                    return result;
+                }
+                if (sql=="SHOW TABLES IN `spark_catalog`.`sales.with.dot`") {
+                    auto result=mockRows({{"sales.with.dot","orders",false},{"sales.with.dot","sales_view",false},
+                        {"","temp_view",true}});
+                    result.columns={"namespace","tableName","isTemporary"};
+                    return result;
+                }
+                return {};
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::SparkSql;
+        profile.database="default";
+        const auto cancel=cancellation();
+        const auto catalogs=loadCatalog(db,profile,{},cancel);
+        QCOMPARE(catalogs.nodes.size(),2);
+        const auto schemas=loadCatalog(db,profile,catalogs.nodes.front(),cancel);
+        QCOMPARE(schemas.nodes.size(),1);
+        auto tables=schemas.nodes.front();
+        tables.kind="tables";
+        const auto visible=loadCatalog(db,profile,tables,cancel);
+        QCOMPARE(visible.nodes.size(),1);
+        QCOMPARE(visible.nodes.front().object,QString("orders"));
+        QCOMPARE(sparkQualifiedName(profile,visible.nodes.front()),QString("`spark_catalog`.`sales.with.dot`.`orders`"));
+        const auto scoped=scopeSparkCatalog(profile,"iceberg");
+        QCOMPARE(scoped.database,QString("iceberg"));
+        QCOMPARE(scoped.sparkJdbcSchema,QString("default"));
+        QCOMPARE(dropNamespaceSql(scoped,NamespaceKind::Schema,"sales.with.dot",true),
+            QString("DROP NAMESPACE `iceberg`.`sales.with.dot` CASCADE;"));
+    }
+
+    void sparkDeltaWritesGuardRowVersionAndOriginalValue() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::SparkSql;
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.database="spark_catalog";
+        table.node.schema="sales";
+        table.node.object="inventory";
+        table.node.key="table-uuid";
+        table.node.tableProperties["sparkDeltaRowTracking"]=true;
+        table.engine="DELTA";
+        TableColumn field;
+        field.name="amount";
+        field.type="DECIMAL(16,2)";
+        table.columns={field};
+        QVERIFY(sparkWritableTable(table));
+        DataRowChange row;
+        row.state=DataRowState::Modified;
+        row.original={QString("1000000000000.25")};
+        row.values={QString("1000000000000.75")};
+        row.version="14/23";
+        row.touched={0};
+        const auto sql=sparkMergeEditsSql(profile,table,{row});
+        QVERIFY(sql.startsWith("MERGE INTO `spark_catalog`.`sales`.`inventory`"));
+        QVERIFY(sql.contains("t._metadata.row_commit_version"));
+        QVERIFY(sql.contains("t.`amount` <=> s.before_0"));
+        QVERIFY(sql.contains("raise_error("));
+        QVERIFY(!sql.contains("ROW__ID"));
+        row.version="14/23/45";
+        QVERIFY_EXCEPTION_THROWN(sparkMergeEditsSql(profile,table,{row}),std::runtime_error);
+        table.node.tableProperties["sparkDeltaRowTracking"]=false;
+        QVERIFY(!sparkWritableTable(table));
+    }
+
+    void sparkCreatesDeltaWithCheckAndUsesNativeChangeSyntax() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::SparkSql;
+        TableDefinition draft;
+        draft.node.kind="table";
+        draft.node.database="spark_catalog";
+        draft.node.schema="sales";
+        draft.node.object="orders";
+        draft.engine="DELTA";
+        draft.node.tableProperties["sparkDeltaRowTracking"]=true;
+        TableColumn field;
+        field.name="quantity";
+        field.type="BIGINT";
+        draft.columns={field};
+        TableObject check;
+        check.kind=TableObjectKind::Check;
+        check.name="valid_quantity";
+        check.expression="quantity >= 0";
+        draft.objects={check};
+        const auto statements=tableChangeSql(profile,{},draft);
+        QCOMPARE(statements.size(),2);
+        QVERIFY(statements[0].contains("USING DELTA TBLPROPERTIES ('delta.enableRowTracking'='true')"));
+        QVERIFY(statements[1].contains("ADD CONSTRAINT `valid_quantity` CHECK (quantity >= 0)"));
+        draft.exists=true;
+        draft.columns[0].originalName="quantity";
+        draft.objects[0].originalName=check.name;
+        auto changed=draft;
+        changed.columns[0].comment="Order quantity";
+        const auto diff=tableChangeSql(profile,draft,changed);
+        QCOMPARE(diff,QStringList{"ALTER TABLE `spark_catalog`.`sales`.`orders` ALTER COLUMN `quantity` COMMENT 'Order quantity'"});
     }
 
     void hiveNativeCatalogUsesSchemaAndParsesAcidAttributes() {
