@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.79 新增 103 条用例，覆盖 HyperSQL 期间谓词与 Trino、PrestoSQL 的 ROW 投影展开。当前累计 13,760 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.89 累计 14,486 条 SQL 回归用例。0.57.86 至 0.57.89 新增 243 条，覆盖 QuestDB 时间序列连接与采样、Exasol 输出别名、CnosDB 库表管理与元数据查询，以及 MonetDB 索引和事务。各方言的用例数、原生服务端对照和待接入语法见下文。桌面驱动验收另见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
