@@ -1,5 +1,6 @@
 #include "frontends.hpp"
 #include <algorithm>
+#include <string_view>
 
 namespace navidog::sql::compiler {
 bool EmbeddedJavaParser::customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &column) {
@@ -61,6 +62,305 @@ void HsqlDbParser::tableStorePrefix(DdlSyntax &ddl) {
   if (eat("MEMORY")) ddl.hsqlTableStorage = HsqlTableStorage::Memory;
   else if (eat("CACHED")) ddl.hsqlTableStorage = HsqlTableStorage::Cached;
   else if (eat("TEXT")) ddl.hsqlTableStorage = HsqlTableStorage::Text;
+}
+
+void HsqlDbParser::offerTemporal(std::initializer_list<const char *> words) {
+  const auto &version = context_.options.nativeProductVersion;
+  if ((!version || version->couldMeet(2, 5)) && completionNameAhead())
+    nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), words.begin(), words.end());
+}
+
+void HsqlDbParser::requireTemporalVersion(SourceRange origin) {
+  const auto &version = context_.options.nativeProductVersion;
+  if (version && !version->couldMeet(2, 5)) {
+    context_.report(DiagnosticCode::UnsupportedVersion, origin, "HyperSQL system-versioned tables require 2.5 or later");
+    throw ParseFailure{};
+  }
+}
+
+bool HsqlDbParser::customGeneratedAs(BasicColumnSpec<NamePart, QualifiedName> &column, IdentityKind mode) {
+  if (mode == IdentityKind::GeneratedAlways) offerTemporal({"ROW START", "ROW END"});
+  if (!at("ROW")) return false;
+  const auto origin = take().range;
+  requireTemporalVersion(origin);
+  if (mode != IdentityKind::GeneratedAlways)
+    fail("HyperSQL period boundaries require GENERATED ALWAYS");
+  offerTemporal({"START", "END"});
+  const auto start = eat("START");
+  if (!start) expect("END");
+  column.hsqlDbBoundary = {start ? HsqlDbRowBoundary::Start : HsqlDbRowBoundary::End,
+                           {origin.begin, previous().range.end}};
+  return true;
+}
+
+BasicHsqlDbPeriod<NamePart> HsqlDbParser::period() {
+  const auto first = current().range;
+  expect("PERIOD");
+  requireTemporalVersion(first);
+  offerTemporal({"FOR SYSTEM_TIME"});
+  expect("FOR");
+  offerTemporal({"SYSTEM_TIME"});
+  expect("SYSTEM_TIME");
+  expect("(");
+  const auto start = namePart();
+  expect(",");
+  const auto end = namePart();
+  expect(")");
+  return {start, end, start.range, end.range, {first.begin, previous().range.end}};
+}
+
+bool HsqlDbParser::customTableElement(DdlSyntax &ddl) {
+  offerTemporal({"PERIOD FOR SYSTEM_TIME"});
+  if (!at("PERIOD") || !at("FOR", 1)) return false;
+  if (ddl.hsqlDbTemporal) fail("HyperSQL allows one SYSTEM_TIME period per table");
+  auto temporal = std::make_shared<BasicHsqlDbTemporal<NamePart>>();
+  temporal->period = period();
+  temporal->origin = temporal->period->origin;
+  ddl.hsqlDbTemporal = std::move(temporal);
+  return true;
+}
+
+bool HsqlDbParser::customTableOption(DdlSyntax &ddl) {
+  if (ddl.hsqlDbTemporal) offerTemporal({"WITH SYSTEM VERSIONING"});
+  if (!at("WITH") || !at("SYSTEM", 1)) return false;
+  const auto first = take().range;
+  requireTemporalVersion(first);
+  expect("SYSTEM");
+  offerTemporal({"VERSIONING"});
+  expect("VERSIONING");
+  auto temporal = ddl.hsqlDbTemporal ? std::make_shared<BasicHsqlDbTemporal<NamePart>>(*ddl.hsqlDbTemporal)
+                                    : std::make_shared<BasicHsqlDbTemporal<NamePart>>();
+  if (temporal->versioned) fail("duplicate WITH SYSTEM VERSIONING");
+  temporal->versioned = true;
+  temporal->versioningOrigin = {first.begin, previous().range.end};
+  if (!temporal->period) temporal->origin = temporal->versioningOrigin;
+  else temporal->origin.end = temporal->versioningOrigin.end;
+  ddl.hsqlDbTemporal = std::move(temporal);
+  return true;
+}
+
+bool HsqlDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (ddl.object != ObjectKind::Table || (!at("ADD") && !at("DROP"))) return false;
+  const bool add = at("ADD");
+  if (!at("PERIOD", 1) && !at("SYSTEM", 1)) return false;
+  const auto first = take().range;
+  requireTemporalVersion(first);
+  auto temporal = std::make_shared<BasicHsqlDbTemporal<NamePart>>();
+  if (eat("SYSTEM")) {
+    offerTemporal({"VERSIONING"});
+    expect("VERSIONING");
+    temporal->operation = add ? HsqlDbTemporalOperation::EnableVersioning : HsqlDbTemporalOperation::DisableVersioning;
+    temporal->versioned = add;
+    temporal->versioningOrigin = {first.begin, previous().range.end};
+  } else if (add) {
+    temporal->operation = HsqlDbTemporalOperation::AddPeriod;
+    temporal->period = period();
+    for (auto role : {HsqlDbRowBoundary::Start, HsqlDbRowBoundary::End}) {
+      expect("ADD");
+      expect("COLUMN");
+      auto column = columnSpec();
+      const auto &name = role == HsqlDbRowBoundary::Start ? temporal->period->start : temporal->period->end;
+      const auto canonical = [&](const NamePart &part) {
+        return canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+      };
+      if (canonical(name) != canonical(column.name)) {
+        context_.report(DiagnosticCode::InvalidQueryShape, column.name.range,
+                         "HyperSQL ADD PERIOD requires its start and end columns in declaration order");
+        throw ParseFailure{};
+      }
+      ddl.definitions.push_back(std::move(column));
+    }
+  } else {
+    temporal->operation = HsqlDbTemporalOperation::DropPeriod;
+    expect("PERIOD");
+    expect("FOR");
+    expect("SYSTEM_TIME");
+    if (eat("CASCADE")) temporal->dropBehavior = DropBehavior::Cascade;
+    else if (eat("RESTRICT")) temporal->dropBehavior = DropBehavior::Restrict;
+  }
+  temporal->origin = {first.begin, previous().range.end};
+  ddl.hsqlDbTemporal = std::move(temporal);
+  return true;
+}
+
+void HsqlDbParser::validateDialectStatement(const Statement &statement) {
+  if (!statement.ddl || statement.ddl->object != ObjectKind::Table) return;
+  const auto &ddl = *statement.ddl;
+  const auto report = [&](SourceRange origin, std::string message) {
+    context_.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));
+    throw ParseFailure{};
+  };
+  const auto *temporal = ddl.hsqlDbTemporal.get();
+  const auto *written = temporal && temporal->period ? &*temporal->period : nullptr;
+  if (!written && temporal && temporal->operation == HsqlDbTemporalOperation::Define && temporal->versioned)
+    report(temporal->versioningOrigin, "WITH SYSTEM VERSIONING requires a SYSTEM_TIME period");
+  const auto canonical = [&](const NamePart &part) {
+    return canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+  };
+  const auto validateColumn = [&](const auto &column) {
+    if (!column.hsqlDbBoundary) return;
+    const auto &boundary = *column.hsqlDbBoundary;
+    if (!written)
+      report(boundary.origin, "HyperSQL ROW START or ROW END requires a SYSTEM_TIME period");
+    const auto &name = boundary.role == HsqlDbRowBoundary::Start ? written->start : written->end;
+    if (canonical(column.name) != canonical(name))
+      report(column.name.range, "the generated period column is not the matching SYSTEM_TIME boundary");
+    const auto &type = column.type;
+    if (type.name.size() != 1 || type.name.front().quoted ||
+        asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "TIMESTAMP" ||
+        type.arrayDimensions != 0)
+      report(type.origin, "HyperSQL period boundaries require a TIMESTAMP type");
+    if (!type.arguments.empty()) {
+      if (type.arguments.front().kind != TokenKind::Number)
+        report(type.origin, "HyperSQL TIMESTAMP precision must be an integer");
+      const auto &precision = type.arguments.front().value;
+      if (type.arguments.size() != 1 || precision.size() != 1 || precision.front() < '0' || precision.front() > '9')
+        report(type.origin, "HyperSQL TIMESTAMP precision must be between 0 and 9");
+    }
+  };
+  if (written) {
+    if (ddl.temporary || ddl.hsqlTableStorage == HsqlTableStorage::Text)
+      report(written->origin, "HyperSQL temporary and text tables do not support SYSTEM_TIME periods");
+    if (canonical(written->start) == canonical(written->end))
+      report(written->endOrigin, "SYSTEM_TIME period boundaries must use different columns");
+    const auto check = [&](const NamePart &name, HsqlDbRowBoundary role) {
+      const auto key = canonical(name);
+      const auto found = std::find_if(ddl.definitions.begin(), ddl.definitions.end(),
+                                      [&](const auto &candidate) { return canonical(candidate.name) == key; });
+      if (found == ddl.definitions.end() || !found->hsqlDbBoundary || found->hsqlDbBoundary->role != role)
+        report(name.range, role == HsqlDbRowBoundary::Start ? "the period start requires a generated ROW START column"
+                                                          : "the period end requires a generated ROW END column");
+    };
+    check(written->start, HsqlDbRowBoundary::Start);
+    check(written->end, HsqlDbRowBoundary::End);
+  }
+  for (const auto &column : ddl.definitions) validateColumn(column);
+  for (const auto &action : ddl.actions)
+    if (action.column) validateColumn(*action.column);
+}
+
+void HsqlDbParser::tableRevision(TableSource &table, bool rowSource) {
+  if (rowSource) offerTemporal({"FOR SYSTEM_TIME"});
+  if (!at("FOR") || !at("SYSTEM_TIME", 1)) return;
+  if (!rowSource) fail("FOR SYSTEM_TIME can only be applied to a query row source");
+  auto history = std::make_shared<HsqlDbHistoricalRead>();
+  const auto first = take().range;
+  requireTemporalVersion(first);
+  expect("SYSTEM_TIME");
+  offerTemporal({"AS OF", "FROM", "BETWEEN"});
+  const auto bound = [&](int minimum = 0) {
+    offerTemporal({"CURRENT_TIMESTAMP", "CURRENT_DATE", "CAST("});
+    struct BoundScope {
+      bool &mode;
+      bool previous;
+      explicit BoundScope(bool &flag) : mode(flag), previous(flag) { mode = true; }
+      ~BoundScope() { mode = previous; }
+    } scope(temporalBound_);
+    auto id = expression(minimum);
+    requireScalar(id);
+    return id;
+  };
+  if (eat("AS")) {
+    offerTemporal({"OF"});
+    expect("OF");
+    history->lower = bound();
+  } else if (eat("FROM")) {
+    history->mode = HsqlDbHistoricalReadMode::FromTo;
+    history->lower = bound();
+    offerTemporal({"TO"});
+    expect("TO");
+    history->upper = bound();
+  } else if (eat("BETWEEN")) {
+    history->mode = HsqlDbHistoricalReadMode::Between;
+    history->lower = bound(precedence("AND") + 1);
+    offerTemporal({"AND"});
+    expect("AND");
+    history->upper = bound();
+  } else {
+    fail("HyperSQL FOR SYSTEM_TIME requires AS OF, FROM ... TO, or BETWEEN ... AND");
+  }
+  history->origin = {first.begin, previous().range.end};
+  table.hsqlDbHistory = std::move(history);
+}
+
+void HsqlDbParser::tableRevisionAfterAlias(TableSource &, bool) {
+  if (at("FOR") && at("SYSTEM_TIME", 1))
+    fail("HyperSQL FOR SYSTEM_TIME precedes the table alias and may only be written once");
+}
+
+ExprId HsqlDbParser::postfix(ExprId base) {
+  if (!temporalBound_) return base;
+  const auto &value = context_.ast.expression(base);
+  if (value.kind != ExprKind::Number) return base;
+  const auto field = [&](std::size_t ahead) {
+    for (auto candidate : {IntervalField::Year, IntervalField::Month, IntervalField::Day,
+                           IntervalField::Hour, IntervalField::Minute, IntervalField::Second})
+      if (at(intervalFieldName(candidate), ahead)) return candidate;
+    return IntervalField::None;
+  };
+  IntervalSpec interval;
+  interval.leading = field(0);
+  if (interval.leading == IntervalField::None) return base;
+  take();
+  if (at("TO") && field(1) != IntervalField::None) {
+    take();
+    interval.trailing = field(0);
+    take();
+  }
+  if (const auto error = validateIntervalSpec(interval, context_.dialect); !error.empty()) fail(error);
+  Expr result{ExprKind::Interval, {value.range.begin, previous().range.end}, value.value, {}, {}};
+  result.interval = std::make_shared<const IntervalSpec>(std::move(interval));
+  return node(std::move(result));
+}
+
+namespace {
+std::optional<std::string> hsqlDbComparableTimestamp(const ModelExpression &expression) {
+  if (expression.kind != ExprKind::TypedLiteral || !expression.castType ||
+      expression.castType->name.size() != 1 || !expression.castType->modifiers.empty()) return {};
+  const auto name = asciiUpper(expression.castType->name.front());
+  const auto &value = expression.value;
+  const auto digits = [&](std::size_t from, std::size_t count) {
+    return value.size() >= from + count &&
+        value.find_first_not_of("0123456789", from) >= from + count;
+  };
+  if (!digits(0, 4) || !digits(5, 2) || !digits(8, 2) || value[4] != '-' || value[7] != '-') return {};
+  if (name == "DATE" && value.size() == 10) return value + " 00:00:00";
+  if (name != "TIMESTAMP" || !digits(11, 2) || !digits(14, 2) || !digits(17, 2) ||
+      value[10] != ' ' || value[13] != ':' || value[16] != ':') return {};
+  if (value.size() != 19 && (value.size() <= 20 || value.size() > 29 || value[19] != '.' ||
+                             !digits(20, value.size() - 20))) return {};
+  return value.substr(0, 19);
+}
+} // namespace
+
+void validateHsqlDbHistoricalBounds(Compilation &compilation) {
+  for (const auto &query : compilation.model.queries) {
+    checkStop(compilation);
+    for (const auto &table : query.tables) {
+      if (!table.hsqlDbHistory) continue;
+      const auto &history = *table.hsqlDbHistory;
+      for (const auto bound : {history.lower, history.upper}) {
+        if (!bound) continue;
+        const auto &value = query.expressions.at(bound);
+        const auto &type = compilation.model.types.get(value.sqlType);
+        if (value.kind == ExprKind::Parameter) {
+          compilation.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                             "HyperSQL SYSTEM_TIME parameter needs an explicit temporal CAST");
+        } else if (type.arrayDimensions || (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null &&
+                   type.family != TypeFamily::Date && type.family != TypeFamily::Time &&
+                   type.family != TypeFamily::Timestamp)) {
+          compilation.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                             "HyperSQL SYSTEM_TIME bounds require temporal values");
+        }
+      }
+      if (!history.upper) continue;
+      const auto lower = hsqlDbComparableTimestamp(query.expressions.at(history.lower));
+      const auto upper = hsqlDbComparableTimestamp(query.expressions.at(history.upper));
+      if (lower && upper && *upper < *lower)
+        compilation.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(history.upper).origin,
+                           "HyperSQL SYSTEM_TIME upper bound precedes its lower bound");
+    }
+  }
 }
 
 void HsqlDbParser::selectPrefix(SelectStatement &query) {

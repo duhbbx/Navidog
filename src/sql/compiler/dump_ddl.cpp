@@ -769,6 +769,12 @@ public:
     out << col.identityStart;
     key("identityIncrement");
     out << col.identityIncrement;
+    if (col.hsqlDbBoundary) {
+      key("hsqlDbBoundary"); out << "{\"role\":";
+      value(std::string(col.hsqlDbBoundary->role == HsqlDbRowBoundary::Start ? "start" : "end"));
+      key("range"); range(col.hsqlDbBoundary->origin);
+      out << '}';
+    }
     if (col.identityCycle) {
       key("identityCycle");
       value(*col.identityCycle);
@@ -3434,6 +3440,26 @@ public:
         out << *table.hashSize;
       }
       duration("retention", table.retention);
+      out << '}';
+    }
+    if (d.hsqlDbTemporal) {
+      const auto &temporal = *d.hsqlDbTemporal;
+      constexpr const char *operations[]{"define", "add-period", "drop-period", "enable-versioning", "disable-versioning"};
+      key("hsqlDbTemporal"); out << "{\"operation\":";
+      value(std::string(operations[static_cast<std::size_t>(temporal.operation)]));
+      key("versioned"); value(temporal.versioned);
+      if (temporal.dropBehavior != DropBehavior::Default) {
+        key("dropBehavior");
+        value(std::string(temporal.dropBehavior == DropBehavior::Cascade ? "cascade" : "restrict"));
+      }
+      if (temporal.period) {
+        key("period"); out << "{\"start\":";
+        value(temporal.period->start);
+        key("end"); value(temporal.period->end);
+        key("range"); range(temporal.period->origin);
+        out << '}';
+      }
+      key("range"); range(temporal.origin);
       out << '}';
     }
     if (d.hsqlTableStorage) {

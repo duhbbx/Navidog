@@ -312,6 +312,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.identityIncrement = id(col.identityIncrement);
     out.identityCycle = col.identityCycle;
     out.identity = col.identity;
+    out.hsqlDbBoundary = col.hsqlDbBoundary;
     out.sqlAnywhereNumbering = col.sqlAnywhereNumbering;
     out.sapIqCardinality = col.sapIqCardinality;
     out.auroraDsqlStorage = col.auroraDsqlStorage;
@@ -339,6 +340,20 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.mysqlAlterDirectives = in.mysqlAlterDirectives;
   out.name = qualified(in.name);
   out.edbTableRowIds = in.edbTableRowIds;
+  if (in.hsqlDbTemporal) {
+    const auto &written = *in.hsqlDbTemporal;
+    auto temporal = std::make_shared<BasicHsqlDbTemporal<std::string>>();
+    temporal->operation = written.operation;
+    temporal->versioned = written.versioned;
+    temporal->dropBehavior = written.dropBehavior;
+    temporal->origin = written.origin;
+    temporal->versioningOrigin = written.versioningOrigin;
+    if (written.period) {
+      const auto &period = *written.period;
+      temporal->period = {name(period.start), name(period.end), period.startOrigin, period.endOrigin, period.origin};
+    }
+    out.hsqlDbTemporal = std::move(temporal);
+  }
   if (in.db2BusinessPeriod) {
     const auto &period = *in.db2BusinessPeriod;
     out.db2BusinessPeriod = BasicDb2BusinessPeriod<std::string>{name(period.start), name(period.end), period.origin};

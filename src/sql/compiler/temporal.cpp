@@ -24,8 +24,9 @@ const char *intervalUnitName(IntervalUnit u) {const auto i=static_cast<std::size
 std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   const bool my=isMySqlDialect(d);
   const bool pg=d==Dialect::PostgreSQL,ora=d==Dialect::Oracle,h2=d==Dialect::H2,trino=d==Dialect::Trino;
+  const bool hsql = d == Dialect::HsqlDb;
   const bool flink = d == Dialect::Flink;
-  if(!my && !pg && !ora && !h2 && !trino && !flink && d != Dialect::Netezza)return "interval syntax is unavailable in target dialect";
+  if(!my && !pg && !ora && !h2 && !trino && !flink && !hsql && d != Dialect::Netezza)return "interval syntax is unavailable in target dialect";
   if(static_cast<unsigned>(s.leading)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.trailing)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.mysqlUnit)>static_cast<unsigned>(IntervalUnit::SecondMicrosecond))return "invalid interval unit";
@@ -35,12 +36,13 @@ std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   }
   if(s.mysqlUnit!=IntervalUnit::None)return "MySQL interval unit in literal qualifier";
   const auto maximumLeading = trino ? trinoLeadingPrecision[static_cast<std::size_t>(s.leading)] : h2 ? 18 : 9;
-  if(s.leadingPrecision && (!(ora || h2 || trino) || *s.leadingPrecision<(h2 || trino ? 1 : 0) || *s.leadingPrecision>maximumLeading))return "invalid interval leading precision";
+  if(s.leadingPrecision && (!(ora || h2 || trino || hsql) || *s.leadingPrecision<(h2 || trino || hsql ? 1 : 0) || *s.leadingPrecision>maximumLeading))return "invalid interval leading precision";
   if(s.fractionalPrecision && (*s.fractionalPrecision<0 || *s.fractionalPrecision>(trino?12:pg?6:9)))return "invalid interval fractional precision";
   if(s.prefixPrecision && (!pg || !s.fractionalPrecision))return "invalid interval prefix precision";
   if(ora && s.leading==IntervalField::None)return "Oracle interval requires a leading field";
   if(h2 && s.leading==IntervalField::None)return "H2 interval requires a leading field";
   if (trino && s.leading == IntervalField::None) return "Trino interval requires a leading field";
+  if (hsql && s.leading == IntervalField::None) return "HyperSQL interval requires a leading field";
   if (flink && s.leading == IntervalField::None) return "Flink interval requires a leading field";
   if(s.trailing!=IntervalField::None &&
      (s.leading==IntervalField::None || s.trailing<=s.leading || (s.leading<=IntervalField::Month && s.trailing>IntervalField::Month)))return "invalid interval field range";
@@ -153,7 +155,8 @@ ExprId Parser::intervalExpression() {
     spec = trinoIntervalQualifier();
   } else {
     const bool h2 = context_.dialect == Dialect::H2;
-    const bool standardPrecision = ddlGrammar().oracle || h2;
+    const bool hsql = context_.dialect == Dialect::HsqlDb;
+    const bool standardPrecision = ddlGrammar().oracle || h2 || hsql;
     if (!ddlGrammar().postgres && !standardPrecision && context_.dialect != Dialect::Flink &&
         context_.dialect != Dialect::Netezza)
       fail("INTERVAL literals are unavailable in this dialect",DiagnosticCode::ExpectedToken);
@@ -166,8 +169,8 @@ ExprId Parser::intervalExpression() {
     if(ddlGrammar().postgres && eat("(")) {
       spec.prefixPrecision=true;spec.fractionalPrecision=precision(6);expect(")");
     }
-    const bool negative = h2 && eat("-");
-    if (h2 && !negative) eat("+");
+    const bool negative = (h2 || hsql) && eat("-");
+    if ((h2 || hsql) && !negative) eat("+");
     if(current().kind!=TokenKind::String)fail("INTERVAL literal requires a string value");
     result.value=take().value;
     if (negative) {

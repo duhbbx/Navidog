@@ -12854,6 +12854,42 @@ void db2IsolationSettings() {
        "SELECT id FROM (SELECT id FROM orders WITH RR) d;"})
     CHECK(!compile(d, source)->syntaxValid);
 }
+void hsqlDbSystemTimeModel() {
+  constexpr auto dialect = Dialect::HsqlDb;
+  const std::string source = "CREATE TABLE history_rows (id INT, started TIMESTAMP(9) GENERATED ALWAYS AS ROW START,"
+      " finished TIMESTAMP(0) GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME(started, finished))"
+      " WITH SYSTEM VERSIONING; SELECT h.started FROM history_rows "
+      "FOR SYSTEM_TIME FROM DATE '2021-01-01' TO CAST(? AS TIMESTAMP) AS h;";
+  const auto parsed = compile(dialect, source);
+  success(*parsed);
+  const auto &ddl = *parsed->model.at(0).ddl;
+  CHECK(ddl.hsqlDbTemporal && ddl.hsqlDbTemporal->versioned && ddl.hsqlDbTemporal->period->start == "STARTED");
+  CHECK(ddl.definitions[1].hsqlDbBoundary->role == HsqlDbRowBoundary::Start);
+  const auto &read = parsed->model.at(1);
+  CHECK(read.tables.size() == 1 && read.tables.front().alias == "H");
+  const auto &history = *read.tables.front().hsqlDbHistory;
+  CHECK(history.mode == HsqlDbHistoricalReadMode::FromTo);
+  CHECK(parsed->source.slice(history.origin) == "FOR SYSTEM_TIME FROM DATE '2021-01-01' TO CAST(? AS TIMESTAMP)");
+  const auto &bound = read.expressions.at(history.upper);
+  CHECK(bound.kind == ExprKind::Cast);
+  CHECK(parsed->model.types.get(read.expressions.at(bound.operands.front()).sqlType).family == TypeFamily::Timestamp);
+  const auto &result = read.expressions.at(read.projections.front().expression);
+  const auto &type = parsed->model.types.get(result.sqlType);
+  CHECK(type.family == TypeFamily::Timestamp && type.timeZone == TimeZoneKind::With && type.precision == 6);
+  CHECK(dumpAST(*parsed).find("\"hsqlDbTemporal\"") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"hsqlDbHistory\"") != std::string::npos);
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(dialect, formatted.sql));
+  const auto standalone = compile(dialect,
+      "SELECT h.id FROM history_rows FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP - 2 DAY AS h");
+  success(*standalone);
+  const auto generated = generateSql(standalone->model, dialect);
+  CHECK(generated.ok() && generated.sql.find("FOR SYSTEM_TIME AS OF") != std::string::npos);
+  success(*compile(dialect, generated.sql));
+  CHECK(!generateSql(standalone->model, Dialect::PostgreSQL).ok());
+}
+
 void db2BusinessTimeModel() {
   constexpr auto dialect = Dialect::Db2;
   const std::string sql = "CREATE TABLE policies (id INT, premium INT, first_day DATE NOT NULL, "
@@ -13260,6 +13296,7 @@ int main() {
       {"MariaDB sequence storage facts follow declaration scope and conditional DDL", mariaDbSequenceContextTypes},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
+      {"HyperSQL preserves system-time periods, history bounds and parameter types", hsqlDbSystemTimeModel},
       {"Db2 BUSINESS_TIME retains period columns and infers typed write bounds", db2BusinessTimeModel},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},
       {"PostgreSQL only permits DEFAULT writes into verified generated columns", postgresGeneratedWrites},

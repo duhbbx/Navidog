@@ -1246,6 +1246,18 @@ private:
   bool dialectExplainAhead() const override { return at("EXPLAIN") && at("PLAN", 1); }
   Statement dialectExplain() override;
   void tableStorePrefix(DdlSyntax &) override;
+  bool customGeneratedAs(BasicColumnSpec<NamePart, QualifiedName> &, IdentityKind) override;
+  bool customTableElement(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  void validateDialectStatement(const Statement &) override;
+  void tableRevision(TableSource &, bool rowSource) override;
+  void tableRevisionAfterAlias(TableSource &, bool rowSource) override;
+  ExprId postfix(ExprId base) override;
+  BasicHsqlDbPeriod<NamePart> period();
+  void requireTemporalVersion(SourceRange);
+  void offerTemporal(std::initializer_list<const char *>);
+  bool temporalBound_ = false;
   void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
   std::pair<std::string, int> binaryOperator() const override;

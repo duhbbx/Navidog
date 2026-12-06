@@ -53,6 +53,12 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   }
   column.type=syntax.type.arrayDimensions?ValueType::Unknown:typeCategory(syntax.type.name,dialect);
   auto type=resolveDeclaredType(syntax.type, profile).type;
+  if (syntax.hsqlDbBoundary) {
+    column.hsqlDbBoundary = syntax.hsqlDbBoundary->role;
+    type.family = TypeFamily::Timestamp;
+    type.timeZone = TimeZoneKind::With;
+    type.precision = 6;
+  }
   if (profile.extension == SqlExtension::AuroraDsql && type.family == TypeFamily::Decimal &&
       syntax.type.arguments.empty() && !type.arrayDimensions) {
     type.precision = 18;
@@ -2565,7 +2571,7 @@ class Inference {
         type.nullability = Nullability::NotNull;
       }
       if ((c.dialect == Dialect::Ydb || c.dialect == Dialect::Db2 || c.dialect == Dialect::Netezza ||
-           isTimesTenFamily(c.options.extension)) && e.sqlType)
+           c.dialect == Dialect::HsqlDb || isTimesTenFamily(c.options.extension)) && e.sqlType)
         type = c.model.types.get(e.sqlType);
       if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
         type = categoryType(ValueType::String);
@@ -4210,7 +4216,8 @@ class Inference {
            (c.dialect==Dialect::SQLServer && (name=="GETUTCDATE" || name=="SYSUTCDATETIME" || name=="SYSDATETIMEOFFSET"))) {
           type={};type.family=TypeFamily::Timestamp;
           type.timeZone=(pg && (name=="NOW" || name=="CURRENT_TIMESTAMP")) || (ora && (name=="SYSTIMESTAMP" || name=="CURRENT_TIMESTAMP"))?TimeZoneKind::With:TimeZoneKind::Without;
-          if (h2 && (name == "CURRENT_TIMESTAMP" || name == "SYSTIMESTAMP")) type.timeZone = TimeZoneKind::With;
+          if ((h2 || c.dialect == Dialect::HsqlDb) && (name == "CURRENT_TIMESTAMP" || name == "SYSTIMESTAMP"))
+            type.timeZone = TimeZoneKind::With;
           if (q.h2ActiveMode == SqlExtension::H2Oracle) {
             if (name == "SYSDATE") type.precision = 0;
             if (name == "SYSTIMESTAMP") {
@@ -4864,6 +4871,15 @@ public:
           }
         }
       }
+      if (c.dialect == Dialect::HsqlDb)
+        for (const auto &expression : q.expressions) {
+          tick(0);
+          if (expression.kind != ExprKind::Cast || !expression.castType || expression.operands.size() != 1) continue;
+          auto &input = q.expressions.at(expression.operands.front());
+          if (input.kind != ExprKind::Parameter) continue;
+          const auto declared = resolveDeclaredType(*expression.castType, c.model.sourceProfile(q), TypeUse::Cast);
+          if (declared.error.empty()) input.sqlType = intern(declared.type);
+        }
       if (isTimesTenFamily(c.options.extension) &&
           (q.limitSyntax == LimitSyntax::TimesTenFirst || q.limitSyntax == LimitSyntax::TimesTenRows)) {
         SqlType integer;

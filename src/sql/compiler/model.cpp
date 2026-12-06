@@ -2155,6 +2155,18 @@ public:
         if (validateSnowflakeSnapshotExpression(c, m, snapshot))
           bind(m, snapshot.value, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       }
+      if (t.hsqlDbHistory) {
+        auto history = std::make_shared<HsqlDbHistoricalRead>(*t.hsqlDbHistory);
+        const auto noRelations = std::make_shared<const Shape>();
+        const auto bindBound = [&](ExprId &bound) {
+          if (!bound) return;
+          bound = ids.at(bound);
+          bind(m, bound, {}, false, ctes, {}, pendingQueries, noRelations);
+        };
+        bindBound(history->lower);
+        bindBound(history->upper);
+        out.hsqlDbHistory = std::move(history);
+      }
       if (t.netezzaTimeTravel) {
         out.netezzaTimeTravel = t.netezzaTimeTravel;
         const auto noRelations = std::make_shared<const Shape>();
@@ -2744,6 +2756,18 @@ public:
         if (out.definition && out.definition->kind == ObjectKind::View && !out.partitionSelection.empty())
           c.report(DiagnosticCode::InvalidQueryShape, t.partitionSelectionRange,
                    "partition selection is unavailable on views");
+      }
+      if (out.hsqlDbHistory) {
+        const auto &definition = out.definition;
+        if (out.query || (definition && definition->kindKnown && definition->kind != ObjectKind::Table))
+          c.report(DiagnosticCode::InvalidQueryShape, out.hsqlDbHistory->origin,
+                   "HyperSQL FOR SYSTEM_TIME requires a versioned base table");
+        else if (definition && (definition->sessionTemporary ||
+                   (definition->hsqlDbTemporal && definition->hsqlDbTemporal->versioned == false)))
+          c.report(DiagnosticCode::InvalidQueryShape, out.hsqlDbHistory->origin,
+                   "HyperSQL FOR SYSTEM_TIME requires SYSTEM VERSIONING");
+        else if (!definition || !definition->hsqlDbTemporal || !definition->hsqlDbTemporal->versioned)
+          m.catalogChecked = false;
       }
       if (out.netezzaTimeTravel) {
         const auto range = out.netezzaTimeTravel->origin;
@@ -4507,6 +4531,8 @@ public:
       }
       if (c.dialect == Dialect::H2 && definition && !m.rows.empty())
         validateH2GeneratedValueRows(m, *definition);
+      if (c.dialect == Dialect::HsqlDb && definition && !m.rows.empty())
+        validateHsqlDbInsertPeriodValues(m, *definition);
       if (m.firebirdUpsert)
         validateFirebirdUpsert(m, s, definition);
       if (m.nativeUpsert && definition && definition->primaryKeyKnown) {
@@ -6393,6 +6419,10 @@ private:
         work.insert(work.end(), t.firebirdProcedure->arguments.begin(), t.firebirdProcedure->arguments.end());
       if (t.tiDbSnapshot) work.push_back(t.tiDbSnapshot->timestamp);
       if (t.snowflakeTimeTravel) work.push_back(t.snowflakeTimeTravel->value);
+      if (t.hsqlDbHistory) {
+        work.push_back(t.hsqlDbHistory->lower);
+        work.push_back(t.hsqlDbHistory->upper);
+      }
       if (t.netezzaTimeTravel) {
         work.push_back(t.netezzaTimeTravel->lower);
         work.push_back(t.netezzaTimeTravel->upper);
@@ -8862,6 +8892,26 @@ private:
       }
     }
   }
+  void validateHsqlDbInsertPeriodValues(const ModelStatement &statement, const TableDefinition &table) {
+    if (statement.identityOverride == IdentityOverride::User ||
+        (statement.columns.empty() && (!table.complete || !table.arityKnown))) return;
+    const auto columnCount = statement.columns.empty() ? table.columns.size() : statement.columns.size();
+    for (std::size_t i = 0; i < columnCount; ++i) {
+      checkStop(c);
+      const auto column = statement.columns.empty() ? table.columns.begin() + i
+          : std::find_if(table.columns.begin(), table.columns.end(),
+                         [&](const auto &entry) { return columnEquals(entry.name, statement.columns[i]); });
+      if (column == table.columns.end() || !column->hsqlDbBoundary) continue;
+      for (const auto &row : statement.rows) {
+        if (i >= row.size()) continue;
+        const auto &value = statement.expressions.at(row[i]);
+        if (value.kind != ExprKind::Default)
+          c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                   "HyperSQL period column " + column->name + " requires DEFAULT or OVERRIDING USER VALUE");
+      }
+    }
+  }
+
   void validateImplicitInsertWidth(const ModelSelect &m, std::size_t supplied,
                                    SourceRange origin) {
     if (!m.target || !m.target->definition || !m.target->definition->complete ||
@@ -8879,6 +8929,9 @@ private:
     if (c.dialect == Dialect::H2 && supplied != width)
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "H2 VALUES without a target list requires one value per visible column");
+    else if (c.dialect == Dialect::HsqlDb && supplied != width)
+      c.report(DiagnosticCode::InvalidQueryShape, origin,
+               "HyperSQL INSERT without a target list requires one value per visible column");
     else if (c.dialect == Dialect::Db2 && m.kind == StatementKind::Merge && supplied != width)
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "Db2 MERGE INSERT without a column list must supply one value per visible target column");

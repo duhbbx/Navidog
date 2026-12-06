@@ -1141,7 +1141,8 @@ RowLockStrength Parser::postgresRowLockStrength() {
 }
 IdentityOverride Parser::identityOverrideClause() {
   if (!at("OVERRIDING") || !usesCoreSqlGrammar(context_.options.extension) ||
-      (context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::Firebird))
+      (context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::Firebird &&
+       context_.dialect != Dialect::HsqlDb))
     return IdentityOverride::None;
   if (context_.dialect == Dialect::PostgreSQL && !context_.options.postgresAtLeast(10))
     fail("OVERRIDING requires PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);
@@ -1149,6 +1150,8 @@ IdentityOverride Parser::identityOverrideClause() {
   const bool system = eat("SYSTEM");
   if (!system) expect("USER");
   expect("VALUE");
+  if (context_.dialect == Dialect::HsqlDb && !at("VALUES"))
+    fail("HyperSQL OVERRIDING requires an INSERT VALUES source");
   if (at("DEFAULT")) fail("OVERRIDING requires VALUES or an INSERT source query");
   return system ? IdentityOverride::System : IdentityOverride::User;
 }

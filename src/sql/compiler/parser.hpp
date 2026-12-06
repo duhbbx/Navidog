@@ -156,6 +156,7 @@ void validateOscarIndexNames(Compilation &);
 void validateManticore(Compilation &);
 void validateTranswarpLayouts(Compilation &);
 void validateTypedDialectSemantics(Compilation &);
+void validateHsqlDbHistoricalBounds(Compilation &);
 void validateSqliteJsonWalks(Compilation &);
 void validateSnowflakeSemiStructuredCall(Compilation &, const ModelStatement &, const ModelExpression &,
                                         std::string_view, const std::vector<SqlType> &);
@@ -738,6 +739,7 @@ protected:
   virtual void columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &) {}
   virtual bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
+  virtual bool customGeneratedAs(BasicColumnSpec<NamePart, QualifiedName> &, IdentityKind) { return false; }
   virtual bool supportsGeneratedIdentity() const;
   virtual bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
   virtual bool customTableOption(DdlSyntax &) { return false; }

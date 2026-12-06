@@ -216,6 +216,7 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
   case Dialect::PostgreSQL: options.postgresMajor = parsed->major; break;
   case Dialect::Firebird:
   case Dialect::H2:
+  case Dialect::HsqlDb:
   case Dialect::Derby:
   case Dialect::Trino: options.nativeProductVersion = parsed; break;
   case Dialect::SparkSql:

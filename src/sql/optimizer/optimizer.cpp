@@ -852,6 +852,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     for (const auto &table : q.tables) {
       if (table.spannerChangeRead)
         context.fail(table.spannerChangeRead->origin, "Spanner change streams require a native streaming query");
+      if (table.hsqlDbHistory)
+        context.fail(table.hsqlDbHistory->origin, "HyperSQL system-time reads require the native history storage");
       if (table.definition && table.definition->postgresForeignServer)
         context.fail(table.sourceNameOrigin, "foreign table scans require the database optimizer and wrapper capabilities");
       if (table.oracleDatabaseLink)

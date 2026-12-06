@@ -1084,6 +1084,13 @@ struct SpannerChangeRead {
   SourceRange origin;
   bool streamKnown = false;
 };
+enum class HsqlDbHistoricalReadMode { AsOf, FromTo, Between };
+struct HsqlDbHistoricalRead {
+  HsqlDbHistoricalReadMode mode = HsqlDbHistoricalReadMode::AsOf;
+  ExprId lower = 0, upper = 0;
+  SourceRange origin;
+};
+
 struct TableSource {
   QualifiedName name;
   bool xuguSubpartition = false;
@@ -1102,6 +1109,7 @@ struct TableSource {
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
   std::optional<NetezzaTimeTravel> netezzaTimeTravel;
+  std::shared_ptr<const HsqlDbHistoricalRead> hsqlDbHistory;
   std::optional<SnowflakeTimeTravel> snowflakeTimeTravel;
   std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
@@ -3291,6 +3299,12 @@ struct Db2iObjectOptions {
   std::optional<bool> volatileTable;
 };
 
+enum class HsqlDbRowBoundary { Start, End };
+struct HsqlDbGeneratedBoundary {
+  HsqlDbRowBoundary role;
+  SourceRange origin;
+};
+
 template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
@@ -3328,6 +3342,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   SourceRange commentOrigin;
   std::shared_ptr<const MySqlNdbBlobOptions> mysqlNdbBlob;
   std::optional<MySqlNdbStorageSelection> mysqlNdbStorage;
+  std::optional<HsqlDbGeneratedBoundary> hsqlDbBoundary;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
@@ -5093,7 +5108,26 @@ struct EdbTableRowIds {
   std::optional<SourceRange> origin; // Omitted for a session default in the model.
 };
 
+enum class HsqlDbTemporalOperation { Define, AddPeriod, DropPeriod, EnableVersioning, DisableVersioning };
+template <class Name> struct BasicHsqlDbPeriod {
+  Name start, end;
+  SourceRange startOrigin, endOrigin, origin;
+};
+template <class Name> struct BasicHsqlDbTemporal {
+  HsqlDbTemporalOperation operation = HsqlDbTemporalOperation::Define;
+  std::optional<BasicHsqlDbPeriod<Name>> period;
+  bool versioned = false;
+  DropBehavior dropBehavior = DropBehavior::Default;
+  SourceRange origin, versioningOrigin;
+};
+struct HsqlDbTemporalCatalog {
+  bool periodKnown = false;
+  std::optional<BasicHsqlDbPeriod<std::string>> period;
+  std::optional<bool> versioned;
+};
+
 template <class Name, class Qualified> struct BasicDdl {
+  std::shared_ptr<const BasicHsqlDbTemporal<Name>> hsqlDbTemporal;
   std::optional<EdbTableRowIds> edbTableRowIds;
   std::shared_ptr<const BasicSnowflakeDynamicTable<Name>> snowflakeDynamicTable;
   std::shared_ptr<const BasicSnowflakeClone<Qualified>> snowflakeClone;
@@ -5729,6 +5763,7 @@ struct ColumnDefinition {
   std::shared_ptr<const Db2iPhysicalName> db2iSystemColumn = {};
   bool mysqlNdbBit = false, mysqlNdbVirtual = false, mysqlNdbExplicitDisk = false;
   bool edbSystemRowId = false;
+  std::optional<HsqlDbRowBoundary> hsqlDbBoundary;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
@@ -5817,6 +5852,7 @@ struct TableDefinition {
   std::optional<bool> mysqlNdbEngine;
   bool db2BusinessPeriodKnown = false;
   std::optional<BasicDb2BusinessPeriod<std::string>> db2BusinessPeriod;
+  std::shared_ptr<const HsqlDbTemporalCatalog> hsqlDbTemporal;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -6305,6 +6341,7 @@ struct ModelTable {
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
   std::optional<NetezzaTimeTravel> netezzaTimeTravel;
+  std::shared_ptr<const HsqlDbHistoricalRead> hsqlDbHistory;
   std::optional<SnowflakeTimeTravel> snowflakeTimeTravel;
   std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;

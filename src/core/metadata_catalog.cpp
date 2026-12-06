@@ -22,7 +22,7 @@ sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
     if (!versions.db2Aggregates.decimalMode)
       versions.db2Aggregates.decimalMode = snapshot->db2Aggregates.decimalMode;
   } else if (kind == DatabaseKind::H2 || kind == DatabaseKind::Trino || kind == DatabaseKind::Firebird ||
-             kind == DatabaseKind::OpenGauss || kind == DatabaseKind::Derby || kind == DatabaseKind::Exasol ||
+             kind == DatabaseKind::OpenGauss || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby || kind == DatabaseKind::Exasol ||
              isDistributedPostgres(kind)) {
     if (kind == DatabaseKind::OpenGauss && !versions.openGaussMode)
       versions.openGaussMode = snapshot->openGaussMode;

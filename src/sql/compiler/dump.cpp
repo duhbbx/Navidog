@@ -1160,6 +1160,14 @@ void tiDbSnapshotJson(std::ostream &out, const std::optional<TiDbSnapshot> &snap
   out << ",\"tiDbSnapshot\":{\"timestamp\":" << snapshot->timestamp
       << ",\"range\":[" << snapshot->origin.begin << ',' << snapshot->origin.end << "]}";
 }
+void hsqlDbHistoryJson(std::ostream &out, const std::shared_ptr<const HsqlDbHistoricalRead> &history) {
+  if (!history) return;
+  constexpr const char *modes[]{"as-of", "from-to", "between"};
+  out << ",\"hsqlDbHistory\":{\"mode\":" << json(modes[static_cast<std::size_t>(history->mode)])
+      << ",\"lower\":" << history->lower << ",\"upper\":" << history->upper << ",\"range\":";
+  range(out, history->origin);
+  out << '}';
+}
 void netezzaTimeTravelJson(std::ostream &out, const std::optional<NetezzaTimeTravel> &temporal) {
   if (!temporal) return;
   constexpr const char *modes[]{"as-of", "before", "between", "from-to"};
@@ -5172,6 +5180,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     oracleFlashbackJson(out, t.oracleFlashback);
     netezzaTimeTravelJson(out, t.netezzaTimeTravel);
     snowflakeTimeTravelJson(out, t.snowflakeTimeTravel);
+    hsqlDbHistoryJson(out, t.hsqlDbHistory);
     tiDbSnapshotJson(out, t.tiDbSnapshot);
     doltRevisionJson(out, t.doltRevision);
     postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
@@ -5755,6 +5764,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       oracleFlashbackJson(out, t.oracleFlashback);
       netezzaTimeTravelJson(out, t.netezzaTimeTravel);
       snowflakeTimeTravelJson(out, t.snowflakeTimeTravel);
+      hsqlDbHistoryJson(out, t.hsqlDbHistory);
       tiDbSnapshotJson(out, t.tiDbSnapshot);
       doltRevisionJson(out, t.doltRevision);
       postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { out << json(n); });

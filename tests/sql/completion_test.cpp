@@ -7082,6 +7082,25 @@ int main() {
       check(!find(at("SELECT list_transform([1], lambda item: item), it|"),
                   "item", CompletionKind::Variable), "DuckDB lambda parameter escaped its lexical scope");
     }
+    {
+      CompletionOptions hyper;
+      auto at = [&](std::string text, const CompletionOptions &options) {
+        lastCompletionInput = text;
+        const auto cursor = text.find('|');
+        check(cursor != std::string::npos, "missing HyperSQL completion cursor");
+        text.erase(cursor, 1);
+        return completeSql(Dialect::HsqlDb, text, cursor, nullptr, {}, options);
+      };
+      expect(at("SELECT * FROM history_rows FOR SYSTEM_TIME AS O|", hyper), "OF", CompletionKind::Keyword);
+      expect(at("SELECT * FROM history_rows FOR SYSTEM_TIME AS OF CURRENT_TIM|", hyper),
+             "CURRENT_TIMESTAMP", CompletionKind::Keyword);
+      expect(at("CREATE TABLE history_rows (started TIMESTAMP GENERATED ALWAYS AS ROW ST|", hyper),
+             "START", CompletionKind::Keyword);
+      auto old = hyper;
+      old.language.nativeProductVersion = EngineVersion{2, 4, {}, {}};
+      check(!find(at("SELECT * FROM history_rows FOR SYSTEM_TIME AS O|", old), "OF", CompletionKind::Keyword),
+            "HyperSQL offered history syntax on a server before 2.5");
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     r = completeSql(pg, "SELECT x", 8, &c, {}, o);

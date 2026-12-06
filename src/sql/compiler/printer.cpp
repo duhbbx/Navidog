@@ -813,10 +813,13 @@ class Printer {
         break;
       case ExprKind::Interval: {
         if (!e.interval || ((program.sourceDialect == Dialect::Trino || trino()) && program.sourceDialect != dialect) ||
-            (!mysql() && !oracle() && !h2() && !trino() && dialect != Dialect::PostgreSQL))
+            (!mysql() && !oracle() && !h2() && !trino() && dialect != Dialect::PostgreSQL && dialect != Dialect::HsqlDb))
           fail("invalid interval expression",DiagnosticCode::InvalidQueryShape);
         const auto &s=*e.interval;
         if(const auto error=validateIntervalSpec(s,dialect);!error.empty())fail(error,DiagnosticCode::InvalidQueryShape);
+        if ((program.sourceDialect == Dialect::HsqlDb || dialect == Dialect::HsqlDb) &&
+            program.sourceDialect != dialect) fail("HyperSQL interval arithmetic uses native semantics");
+        const bool hsql = dialect == Dialect::HsqlDb;
         if (trino() && (s.leadingPrecision || s.fractionalPrecision) &&
             !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoIntervalPrecision))
           fail("Trino interval precision requires release 484 or newer", DiagnosticCode::UnsupportedVersion);
@@ -830,13 +833,13 @@ class Printer {
           literal(e.value,false);
           if(s.leading!=IntervalField::None) {
             put(std::string(" ")+intervalFieldName(s.leading));
-            if((oracle() || h2() || trino()) && s.leadingPrecision) {
+            if((oracle() || h2() || trino() || hsql) && s.leadingPrecision) {
               put("("+std::to_string(*s.leadingPrecision));
               if(s.leading==IntervalField::Second && s.fractionalPrecision)put(","+std::to_string(*s.fractionalPrecision));
               put(")");
             }
             if(s.trailing!=IntervalField::None)put(std::string(" TO ")+intervalFieldName(s.trailing));
-            if(s.fractionalPrecision && !s.prefixPrecision && (!(oracle() || h2() || trino()) || s.leading!=IntervalField::Second))
+            if(s.fractionalPrecision && !s.prefixPrecision && (!(oracle() || h2() || trino() || hsql) || s.leading!=IntervalField::Second))
               put("("+std::to_string(*s.fractionalPrecision)+")");
           }
         }
@@ -3226,6 +3229,22 @@ class Printer {
       fail("Dolt table revisions require the original versioned row source");
     if (t.snowflakeTimeTravel)
       fail("Snowflake Time Travel requires the original historical row source");
+    if (t.hsqlDbHistory) {
+      if (dialect != Dialect::HsqlDb || program.sourceDialect != dialect)
+        fail("HyperSQL system-time reads need native history semantics");
+      const auto &history = *t.hsqlDbHistory;
+      put(" FOR SYSTEM_TIME ");
+      switch (history.mode) {
+      case HsqlDbHistoricalReadMode::AsOf: put("AS OF "); break;
+      case HsqlDbHistoricalReadMode::FromTo: put("FROM "); break;
+      case HsqlDbHistoricalReadMode::Between: put("BETWEEN "); break;
+      }
+      expr(q, history.lower);
+      if (history.upper) {
+        put(history.mode == HsqlDbHistoricalReadMode::FromTo ? " TO " : " AND ");
+        expr(q, history.upper);
+      }
+    }
     if (t.rowMatch) rowMatch(*t.rowMatch);
     std::string inputAlias=t.alias;
     if (t.pivot) inputAlias=t.pivot->inputAlias.value_or(std::string{});
@@ -4884,8 +4903,8 @@ class Printer {
   }
   void identityOverride(IdentityOverride mode, bool defaults) {
     if (mode == IdentityOverride::None) return;
-    if ((!pg() && !firebird()) || program.sourceDialect != dialect || defaults)
-      fail("OVERRIDING requires native PostgreSQL or Firebird VALUES or a source query");
+    if ((!pg() && !firebird() && dialect != Dialect::HsqlDb) || program.sourceDialect != dialect || defaults)
+      fail("OVERRIDING requires native identity semantics");
     if (mode == IdentityOverride::System) put(" OVERRIDING SYSTEM VALUE");
     else if (mode == IdentityOverride::User) put(" OVERRIDING USER VALUE");
     else fail("unknown identity override mode", DiagnosticCode::InvalidQueryShape);
@@ -9632,6 +9651,7 @@ void Printer::ddl(const ModelStatement &q) {
          DiagnosticCode::InvalidQueryShape);
   const auto &d = *q.ddl;
   if (d.snowflakeClone) fail("Snowflake CLONE requires the original statement");
+  if (d.hsqlDbTemporal) fail("HyperSQL system-versioned DDL requires the original statement");
   if (d.db2BusinessPeriod && (!db2() || targetExtension != SqlExtension::None))
     fail("Db2 BUSINESS_TIME period declarations require native application-time semantics");
   if ((!d.sqlServerLocalIndexes.empty() || d.sqlServerMemoryOptimization) && (!mssql() || program.sourceDialect != Dialect::SQLServer))
@@ -10762,12 +10782,16 @@ GeneratedSql generateSql(const ModelProgram &model, Dialect target,
 }
 GeneratedSql generateSql(const ModelProgram &model, DialectProfile target,
                          GenerationOptions options) {
-  const bool nativeDialect = target == DialectProfile{Dialect::Derby} || target == DialectProfile{Dialect::Exasol};
+  const bool nativeDialect = target == DialectProfile{Dialect::Derby} || target == DialectProfile{Dialect::Exasol} ||
+      target == DialectProfile{Dialect::HsqlDb};
   const bool verifiedNative = nativeDialect && model.sourceProfile() == target && !model.roots.empty() &&
       std::all_of(model.roots.begin(), model.roots.end(), [&](QueryId id) {
         if (!id || id > model.queries.size()) return false;
         const auto &root = model.queries[id - 1];
-        return target.dialect == Dialect::Derby ? bool(root.trigger && root.trigger->derby) : bool(root.exasolSkyline);
+        if (target.dialect == Dialect::Derby) return bool(root.trigger && root.trigger->derby);
+        if (target.dialect == Dialect::Exasol) return bool(root.exasolSkyline);
+        return root.kind == StatementKind::Select &&
+            std::any_of(root.tables.begin(), root.tables.end(), [](const auto &table) { return bool(table.hsqlDbHistory); });
       });
   if (!verifiedNative && (analysisOnlyProfile(model.sourceProfile()) || analysisOnlyProfile(target))) {
     GeneratedSql result;

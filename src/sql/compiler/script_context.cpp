@@ -5592,6 +5592,13 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       table.db2BusinessPeriodKnown = true;
       table.db2BusinessPeriod = ddl.db2BusinessPeriod;
     }
+    if (d->dialect == Dialect::HsqlDb && table.kind == ObjectKind::Table) {
+      auto temporal = std::make_shared<HsqlDbTemporalCatalog>();
+      temporal->periodKnown = true;
+      if (ddl.hsqlDbTemporal) temporal->period = ddl.hsqlDbTemporal->period;
+      temporal->versioned = ddl.hsqlDbTemporal && ddl.hsqlDbTemporal->versioned;
+      table.hsqlDbTemporal = std::move(temporal);
+    }
     if (program.sourceExtension == SqlExtension::Athena && table.kind == ObjectKind::Table)
       table.athenaLayout = athenaCatalogLayout(q);
     table.sessionTemporary = d->dialect == Dialect::SqlAnywhere ? key.localTemporary : ddl.temporary;
@@ -6114,6 +6121,89 @@ std::optional<Diagnostic> applyTableAlterations(
   if (ddl.sapAseTableLock) {
     table.sapAseLockScheme = ddl.sapAseTableLock->scheme;
     if (ddl.actions.empty()) return {};
+  }
+  if (dialect == Dialect::HsqlDb && (ddl.hsqlDbTemporal || table.hsqlDbTemporal)) {
+    auto temporal = table.hsqlDbTemporal ? std::make_shared<HsqlDbTemporalCatalog>(*table.hsqlDbTemporal)
+                                         : std::make_shared<HsqlDbTemporalCatalog>();
+    if (ddl.hsqlDbTemporal) {
+      const auto &operation = *ddl.hsqlDbTemporal;
+      const auto reject = [&](std::string message) {
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, operation.origin, std::move(message)};
+      };
+      switch (operation.operation) {
+      case HsqlDbTemporalOperation::AddPeriod:
+        if (table.sessionTemporary) return reject("HyperSQL temporary tables cannot have a SYSTEM_TIME period");
+        if (temporal->period) return reject("HyperSQL table already has a SYSTEM_TIME period");
+        for (const auto &definition : ddl.definitions) {
+          if (std::any_of(table.columns.begin(), table.columns.end(), [&](const auto &column) {
+                return columnNameEquals(definition.name, column.name);
+              })) return Diagnostic{DiagnosticCode::InvalidQueryShape, definition.origin,
+                                    "HyperSQL ADD PERIOD requires new boundary columns"};
+          table.columns.push_back(declaredColumn(definition, profile));
+        }
+        temporal->periodKnown = true;
+        temporal->period = operation.period;
+        temporal->versioned = false;
+        break;
+      case HsqlDbTemporalOperation::DropPeriod:
+        if (temporal->versioned == true) return reject("drop SYSTEM VERSIONING before dropping the period");
+        if (temporal->periodKnown && !temporal->period)
+          return reject("HyperSQL table has no SYSTEM_TIME period");
+        if (temporal->period) {
+          const auto &period = *temporal->period;
+          const auto boundary = [&](std::string_view name) {
+            return columnNameEquals(period.start, name) || columnNameEquals(period.end, name);
+          };
+          table.columns.erase(std::remove_if(table.columns.begin(), table.columns.end(), [&](const auto &column) {
+            return boundary(column.name);
+          }), table.columns.end());
+          if (std::any_of(table.primaryKey.begin(), table.primaryKey.end(), boundary)) {
+            table.primaryKeyKnown = false;
+            table.primaryKey.clear();
+          }
+          table.strictUniqueKeys.erase(std::remove_if(table.strictUniqueKeys.begin(), table.strictUniqueKeys.end(),
+              [&](const auto &key) { return std::any_of(key.begin(), key.end(), boundary); }), table.strictUniqueKeys.end());
+        } else {
+          table.complete = table.arityKnown = false;
+        }
+        temporal->periodKnown = true;
+        temporal->period.reset();
+        temporal->versioned = false;
+        break;
+      case HsqlDbTemporalOperation::EnableVersioning:
+        if (temporal->versioned == true) return reject("HyperSQL SYSTEM VERSIONING is already enabled");
+        if (table.sessionTemporary || (temporal->periodKnown && !temporal->period))
+          return reject("HyperSQL SYSTEM VERSIONING requires a SYSTEM_TIME period");
+        temporal->versioned = true;
+        break;
+      case HsqlDbTemporalOperation::DisableVersioning:
+        if (temporal->versioned == false) return reject("HyperSQL SYSTEM VERSIONING is not enabled");
+        temporal->versioned = false;
+        break;
+      case HsqlDbTemporalOperation::Define:
+        return reject("invalid ALTER TABLE period operation");
+      }
+      table.hsqlDbTemporal = std::move(temporal);
+      return {};
+    }
+    if (temporal->period) {
+      for (const auto &action : ddl.actions) {
+        if (!action.name) continue;
+        auto &period = *temporal->period;
+        const bool isStart = columnNameEquals(*action.name, period.start);
+        if (!isStart && !columnNameEquals(*action.name, period.end)) continue;
+        if (action.kind == AlterKind::RenameColumn && action.newName) {
+          (isStart ? period.start : period.end) = *action.newName;
+        } else if (action.kind == AlterKind::DropColumn || action.kind == AlterKind::AlterType ||
+                   action.kind == AlterKind::ModifyColumn || action.kind == AlterKind::SetDefault ||
+                   action.kind == AlterKind::DropDefault || action.kind == AlterKind::SetNotNull ||
+                   action.kind == AlterKind::DropNotNull) {
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                            "HyperSQL cannot drop or redefine a SYSTEM_TIME boundary column"};
+        }
+      }
+      table.hsqlDbTemporal = std::move(temporal);
+    }
   }
   if (ddl.tiDbTtl) return applyTiDbTtl(table, *ddl.tiDbTtl);
   if (ddl.spannerTtl) {

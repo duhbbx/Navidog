@@ -228,7 +228,7 @@ inline std::optional<sql::compiler::EngineVersion> compilerDistributedMySqlVersi
 }
 inline std::optional<sql::compiler::EngineVersion> compilerProductVersion(DatabaseKind kind, const QString &raw) {
     if (kind == DatabaseKind::H2 || kind == DatabaseKind::Trino || kind == DatabaseKind::Firebird ||
-        kind == DatabaseKind::Derby || kind == DatabaseKind::Exasol)
+        kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby || kind == DatabaseKind::Exasol)
         return sql::compiler::parseEngineVersion(raw.trimmed().section(' ', 0, 0).toStdString());
     if (kind == DatabaseKind::OpenGauss)
         return sql::compiler::parseEngineVersion(openGaussVersionNumber(raw).toStdString());
@@ -281,7 +281,7 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
         if (exact && (automatic || exact->major == family)) result.nativeProductVersion = exact;
         else if (family) result.nativeProductVersion = sql::compiler::EngineVersion{family, {}, {}, {}};
     }
-    if (kind == DatabaseKind::Trino || kind == DatabaseKind::Derby || kind == DatabaseKind::Exasol)
+    if (kind == DatabaseKind::Trino || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby || kind == DatabaseKind::Exasol)
         result.nativeProductVersion = compilerProductVersion(kind, raw);
     if (kind == DatabaseKind::Firebird) {
         const auto exact = compilerProductVersion(kind, raw);

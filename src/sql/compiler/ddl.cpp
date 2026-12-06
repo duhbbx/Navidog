@@ -251,8 +251,11 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       fail("Trino time zone types use WITH TIME ZONE");
     if (context_.dialect == Dialect::Firebird && modifier != "WITH" && modifier != "WITHOUT")
       fail("Firebird time zone types use WITH or WITHOUT TIME ZONE");
+    if (context_.dialect == Dialect::HsqlDb && modifier != "WITH" && modifier != "WITHOUT")
+      fail("HyperSQL time zone types use WITH or WITHOUT TIME ZONE");
     if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().h2 &&
-        context_.dialect != Dialect::Trino && context_.dialect != Dialect::Firebird)
+        context_.dialect != Dialect::Trino && context_.dialect != Dialect::Firebird &&
+        context_.dialect != Dialect::HsqlDb)
       fail("time zone type modifier is unavailable in this dialect",
            DiagnosticCode::UnsupportedSyntax);
   }
@@ -875,7 +878,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     } else if (at("GENERATED") || (ddlGrammar().mysql && at("AS"))) {
       if (ddlGrammar().mysql && col.visibility)
         fail("MySQL places column visibility after the generated column clause");
-      if (col.generated || col.identity != IdentityKind::None)
+      if (col.generated || col.identity != IdentityKind::None || col.hsqlDbBoundary)
         fail("duplicate generated column or identity clause");
       const bool postgres = ddlGrammar().postgres;
       const auto virtualStatus = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresVirtualGenerated);
@@ -903,7 +906,9 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         offer({"IDENTITY", "("});
       else
         offer({"IDENTITY"});
-      if (eat("IDENTITY")) {
+      if (generated && customGeneratedAs(col, mode)) {
+        // The native frontend recorded its alternative to a computed expression.
+      } else if (eat("IDENTITY")) {
         if (damengIdentity)
           fail("Dameng identity columns use IDENTITY or IDENTITY(seed, increment)");
         if (!supportsGeneratedIdentity()) fail("generated identity is unavailable in this dialect");
@@ -952,7 +957,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     else
       break;
   }
-  if (col.defaultValue && col.generated)
+  if (col.defaultValue && (col.generated || col.hsqlDbBoundary))
     fail("generated column cannot also have DEFAULT");
   if (ddlGrammar().postgres && col.defaultValue && col.identity != IdentityKind::None)
     fail("PostgreSQL identity columns cannot also have DEFAULT");
@@ -2098,6 +2103,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
 }
 void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   const auto g = ddlGrammar();
+  const bool hsql = context_.dialect == Dialect::HsqlDb;
   const bool maria = context_.dialect == Dialect::MariaDB;
   const bool indexAlter = hasFeatureGrammar({context_.dialect, context_.options.extension},
                                           SqlFeature::MySqlAlterIndex);
@@ -2394,7 +2400,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         expect("EXISTS");
         action.ifExists = true;
       }
-      if (foreignTable || g.h2 || (g.mysql && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::InvisibleColumns)))
+      if (foreignTable || g.h2 || hsql || (g.mysql && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::InvisibleColumns)))
         noteTableColumn(d.name);
       action.name = namePart();
       if (foreignTable && completionNameAhead()) nameCompletionProbe_->keywords = {"OPTIONS", "TYPE", "SET", "DROP"};
@@ -2409,17 +2415,20 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           action.nullable = false;
         } else if (eat("NULL"))
           action.nullable = true;
-      } else if (at("TYPE") || ((g.postgres || g.h2) && at("SET") && at("DATA", 1))) {
-        if (!g.postgres && !g.h2)
+      } else if (at("TYPE") || ((g.postgres || g.h2 || hsql) && at("SET") && at("DATA", 1))) {
+        if (hsql && at("TYPE")) fail("HyperSQL uses SET DATA TYPE to change a column type");
+        if (!g.postgres && !g.h2 && !hsql)
           fail("ALTER COLUMN TYPE is unavailable in this dialect");
         if (eat("SET"))
           expect("DATA");
         expect("TYPE");
         action.kind = AlterKind::AlterType;
         action.type = typeSpec();
-        if (eat("USING"))
+        if (eat("USING")) {
+          if (hsql) fail("HyperSQL SET DATA TYPE does not accept USING");
           action.value = expression();
-      } else if (g.h2 && eat("RENAME")) {
+        }
+      } else if ((g.h2 || hsql) && eat("RENAME")) {
         action.kind = AlterKind::RenameColumn;
         expect("TO");
         action.newName = namePart();
@@ -2464,7 +2473,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         } else {
           expect("NOT");
           expect("NULL");
-          if (!g.postgres && !g.h2)
+          if (!g.postgres && !g.h2 && !hsql)
             fail("SET NOT NULL is unavailable in this dialect");
           action.kind = AlterKind::SetNotNull;
         }
@@ -2485,7 +2494,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         } else {
           expect("NOT");
           expect("NULL");
-          if (!g.postgres && !g.h2)
+          if (!g.postgres && !g.h2 && !hsql)
             fail("DROP NOT NULL is unavailable in this dialect");
           action.kind = AlterKind::DropNotNull;
         }
