@@ -58,8 +58,9 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     const bool openGauss=usesGaussJdbc(p.driver);
     const bool mogDb=p.driver==DatabaseKind::MogDb;
     const bool kingbase=p.driver==DatabaseKind::Kingbase;
+    const bool uxdb=p.driver==DatabaseKind::UxDb;
     const auto tool=yugabyte ? QString("ysql_dump") : openGauss ? QString("gs_dump") :
-        kingbase ? QString("sys_dump") : QString("pg_dump");
+        kingbase ? QString("sys_dump") : uxdb ? QString("ux_dump") : QString("pg_dump");
     const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
     if (rawVersion<=0) fail("无法识别底层 PostgreSQL 版本。");
     auto executable=QStandardPaths::findExecutable(tool);
@@ -76,11 +77,12 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
             executable=configured;
         }
     }
-    if (kingbase) {
-        const auto configured=qEnvironmentVariable("NAVIDOG_KINGBASE_SYS_DUMP");
+    if (kingbase || uxdb) {
+        const auto variable=kingbase ? "NAVIDOG_KINGBASE_SYS_DUMP" : "NAVIDOG_UXDB_UX_DUMP";
+        const auto configured=qEnvironmentVariable(variable);
         if (!configured.isEmpty()) {
             if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() || !QFileInfo(configured).isExecutable())
-                fail("NAVIDOG_KINGBASE_SYS_DUMP 必须是金仓官方 sys_dump 的可执行绝对路径。");
+                fail(QString::fromLatin1(variable)+" 必须是厂商 "+tool+" 的可执行绝对路径。");
             executable=configured;
         }
     }
@@ -105,7 +107,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     }
 #ifdef Q_OS_MACOS
     const auto installed=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(rawVersion/10000);
-    if (!yugabyte && !polar && !ivory && !openGauss && !kingbase && QFileInfo(installed).isExecutable()) executable=installed;
+    if (!yugabyte && !polar && !ivory && !openGauss && !kingbase && !uxdb && QFileInfo(installed).isExecutable()) executable=installed;
 #endif
     if (executable.isEmpty()) fail("请在 PATH 中提供与服务器版本兼容的 "+tool+"。");
     auto environment=QProcessEnvironment::systemEnvironment();
@@ -150,18 +152,22 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         }
     }
     std::shared_ptr<QTemporaryFile> passwordFile;
-    if (kingbase) {
-        for (auto name:{"KINGBASE_SERVICE","KINGBASE_SERVICEFILE","KINGBASE_OPTIONS","KINGBASE_HOSTADDR","KINGBASE_PASSWORD",
-                        "KINGBASE_SSLCERT","KINGBASE_SSLKEY","KINGBASE_SSLROOTCERT","KINGBASE_SSLCRL","KCIREQUIRESSL","PGPASSWORD"})
-            environment.remove(name);
-        environment.insert("KINGBASE_HOST",p.host);
-        environment.insert("KINGBASE_PORT",QString::number(p.port));
-        environment.insert("KINGBASE_USER",p.user);
-        environment.insert("KINGBASE_DATABASE",p.database);
-        environment.insert("KINGBASE_SSLMODE",environment.value("PGSSLMODE"));
-        for (const auto& [key,value] : QVector<QPair<QString,QString>>{{"KINGBASE_SSLROOTCERT",p.ssl.caFile},
-             {"KINGBASE_SSLCERT",p.ssl.certificateFile},{"KINGBASE_SSLKEY",p.ssl.keyFile}})
-            if (!value.isEmpty()) environment.insert(key,value);
+    if (kingbase || uxdb) {
+        const QString prefix=kingbase ? "KINGBASE_" : "UX";
+        for (auto name:{"SERVICE","SERVICEFILE","OPTIONS","HOSTADDR","PASSWORD",
+                        "SSLCERT","SSLKEY","SSLROOTCERT","SSLCRL"})
+            environment.remove(prefix+name);
+        environment.remove("KCIREQUIRESSL");
+        environment.remove("PGPASSWORD");
+        environment.insert(prefix+"HOST",p.host);
+        environment.insert(prefix+"PORT",QString::number(p.port));
+        environment.insert(prefix+"USER",p.user);
+        environment.insert(prefix+"DATABASE",p.database);
+        environment.insert(prefix+"SSLMODE",environment.value("PGSSLMODE"));
+        if (uxdb) environment.insert("UXCONNECT_TIMEOUT",QString::number(p.advanced.connectTimeout));
+        for (const auto& [key,value] : QVector<QPair<QString,QString>>{{"SSLROOTCERT",p.ssl.caFile},
+             {"SSLCERT",p.ssl.certificateFile},{"SSLKEY",p.ssl.keyFile}})
+            if (!value.isEmpty()) environment.insert(prefix+key,value);
         passwordFile=std::make_shared<QTemporaryFile>();
         if (!passwordFile->open() || !passwordFile->setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner))
             fail("无法创建临时口令文件。");
@@ -177,7 +183,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
                 fail("临时口令文件写入失败。");
         }
         passwordFile->close();
-        environment.insert("KINGBASE_PASSFILE",passwordFile->fileName());
+        environment.insert(prefix+"PASSFILE",passwordFile->fileName());
         environment.insert("PGPASSFILE",passwordFile->fileName());
     }
     const auto aclOption = p.driver==DatabaseKind::GaussDb ? "--no-acl" : "--no-privileges";
@@ -386,16 +392,16 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
         const bool ysql=profile.driver==DatabaseKind::YugabyteDb;
         const bool ivory=profile.driver==DatabaseKind::IvorySql;
         const bool openGauss=usesGaussJdbc(profile.driver);
-        const bool kingbase=profile.driver==DatabaseKind::Kingbase;
-        if ((!ysql && !ivory && !openGauss && !kingbase && profile.driver!=DatabaseKind::PolarDbPostgres) ||
+        const bool renamedCatalog=usesRenamedPostgresCatalog(profile.driver);
+        if ((!ysql && !ivory && !openGauss && !renamedCatalog && profile.driver!=DatabaseKind::PolarDbPostgres) ||
             destination.isEmpty() || QFileInfo::exists(destination))
             fail("请选择用户对象及尚未存在的输出文件。");
         auto args=pgwireDumpArguments(profile.driver,scope,withData);
         if (!ysql && profile.driver!=DatabaseKind::GaussDb) args << "--column-inserts";
         auto target=scopeDatabase(profile,scope);
-        if (hasGaussDatabaseNode(target.driver) || kingbase) target.advanced.initialSql.clear();
+        if (hasGaussDatabaseNode(target.driver) || renamedCatalog) target.advanced.initialSql.clear();
         auto db=connectDatabase(target);
-        if (hasGaussDatabaseNode(target.driver) || kingbase)
+        if (hasGaussDatabaseNode(target.driver) || renamedCatalog)
             target.database=requirePostgresJdbcDatabase(*db,scope.database,task.cancel,target.driver);
         if (openGauss && scope.kind!="database") {
             const auto found=scope.kind=="schema" ?
@@ -416,9 +422,10 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
             if (file.write(data)!=data.size()) fail(file.errorString());
             if (task.report) task.report({file.pos(),0,TaskUnit::Bytes,"正在读取原生 SQL 转储"});
         };
-        if (kingbase) {
-            write("-- Navidog KingbaseES logical export. Restore with the matching ksql client.\n"
-                  "-- Review cross-schema dependencies before restoring.\n\n");
+        if (renamedCatalog) {
+            const auto client=profile.driver==DatabaseKind::Kingbase ? QString("ksql") : QString("uxsql");
+            write(("-- Navidog "+databaseKindName(profile.driver)+" logical export. Restore with the matching "+client+
+                " client.\n-- Review cross-schema dependencies before restoring.\n\n").toUtf8());
         } else if (openGauss) {
             const auto header = "-- Navidog " + databaseKindName(profile.driver) +
                 " logical export. Restore with the matching gsql client.\n"

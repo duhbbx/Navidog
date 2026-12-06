@@ -2364,6 +2364,7 @@ class PackageTest : public QObject {
         bool resolveComplex = true;
         bool securityDefiner = false;
         db.reader = [&](const QString &query) {
+            if (query=="SELECT ux_catalog.current_database()") return rows({"db"},{{"app"}});
             if (query.startsWith("SELECT DISTINCT n.nspname"))
                 return resolveComplex
                            ? rows({"schema", "name"},
@@ -2397,7 +2398,26 @@ class PackageTest : public QObject {
             readPackageDefinition(db, p, b, cancellation());
         QVERIFY(bodyDefinition.sql.contains("BEGIN NULL; END \"API\";"));
         QVERIFY(!preparePackageSql(bodyDefinition.sql, p, b, true).isEmpty());
-        QVERIFY(!supportsPackageCompile(p.driver));
+        QVERIFY(supportsPackageCompile(p.driver));
+        QVERIFY(packageCompileSql(p,b).startsWith("--"));
+        Fixture operations;
+        operations.reader=db.reader;
+        validateStoredPgPackage(operations,p,b,cancellation());
+        QCOMPARE(operations.actions.front(),TransactionAction::Begin);
+        QCOMPARE(operations.actions.back(),TransactionAction::Rollback);
+        QVERIFY(operations.definitions.last().contains("CREATE OR REPLACE PACKAGE BODY"));
+        operations.boundReader=[&](const QString& sql,const QVector<QVariant>& bindings) {
+            if (sql.contains("ux_catalog.to_regtype") && bindings==QVector<QVariant>{"INT"})
+                return rows({"schema","type","array","kind"},{{"UX_CATALOG","INT4",false,"b"}});
+            return QueryResult{};
+        };
+        const auto members=loadPackageMembers(operations,p,n,cancellation());
+        QVERIFY2(members.error.isEmpty(),qPrintable(members.error));
+        QCOMPARE(members.nodes.size(),1);
+        const auto member=readPackageMember(operations,p,members.nodes.front(),cancellation());
+        QCOMPARE(member.parameters.size(),1);
+        QVERIFY(member.creationContext.contains("catalogJdbcDriver"));
+        QCOMPARE(member.parameters.front().tableProperties.value("pgArgTypeName").toString(),QString("INT4"));
         QVERIFY(supportsPackageBodyDrop(p.driver));
         head = "CREATE PACKAGE API ACCESSIBLE BY (PROCEDURE \"OTHER\".\"RUN\") "
                "AUTHID CURRENT_USER SET search_path='safe' AS PROCEDURE run(p "

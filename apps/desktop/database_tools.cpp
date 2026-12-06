@@ -1578,7 +1578,7 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
                                           [&](const auto& p) { return p.id == id; });
         if (profile == profiles_.cend()) return;
         auto target = hit.node;
-        const bool overloaded = (usesNativePostgres(profile->driver) || hasGaussDatabaseNode(profile->driver) || profile->driver==DatabaseKind::Kingbase) &&
+        const bool overloaded = (usesNativePostgres(profile->driver) || hasGaussDatabaseNode(profile->driver) || usesPostgresDatabaseCatalogJdbc(profile->driver)) &&
             isRoutineObject(target.kind);
         const auto matches = [target, overloaded, file = isFileDatabase(profile->driver),
                               fingerprint = hit.objectFingerprint](const CatalogNode& candidate) {
@@ -1605,7 +1605,7 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             auto scoped = databaseToolProfile(id, target);
             if (!scoped || !pane) return;
             scoped->advanced.initialSql.clear();
-            if (!hasGaussDatabaseNode(scoped->driver) && scoped->driver!=DatabaseKind::Kingbase) scoped->readOnly = true;
+            if (!hasGaussDatabaseNode(scoped->driver) && !usesPostgresDatabaseCatalogJdbc(scoped->driver)) scoped->readOnly = true;
             auto folder = target;
             folder.kind = target.kind == "procedure" ? "procedures" : "functions";
             folder.name.clear();

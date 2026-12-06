@@ -318,9 +318,11 @@ public:
     QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
         statements << sql;
         if (sql.startsWith("SELECT datname,oid::text FROM pg_catalog.pg_database") ||
-            sql.startsWith("SELECT datname,oid::text FROM sys_catalog.sys_database"))
+            sql.startsWith("SELECT datname,oid::text FROM sys_catalog.sys_database") ||
+            sql.startsWith("SELECT datname,oid::text FROM ux_catalog.ux_database"))
             return mockRows({{"sample","42"},{"analytics","73"}});
-        if (sql=="SELECT pg_catalog.current_database()" || sql=="SELECT sys_catalog.current_database()")
+        if (sql=="SELECT pg_catalog.current_database()" || sql=="SELECT sys_catalog.current_database()" ||
+            sql=="SELECT ux_catalog.current_database()")
             return mockRows({{"sample"}});
         if (sql=="BEGIN" || sql=="COMMIT" || sql=="ROLLBACK") return {};
         if (sql.startsWith("SELECT d.oid::text,n.oid::text,c.oid::text") &&
@@ -961,6 +963,48 @@ private slots:
         view.name=view.object="daily_total";
         QVERIFY(nodeActions(view,true,driver).contains(NodeAction::RefreshMaterializedView));
         QCOMPARE(materializedViewRefreshSql(profile,view),QString(R"(REFRESH MATERIALIZED VIEW "public"."daily_total")"));
+    }
+
+    void uxdbUsesNativeCatalogAndCapacitySyntax() {
+        ConnectionProfile profile;
+        const auto driver=profile.driver=DatabaseKind::UxDb;
+        profile.database="sample";
+        QVERIFY(supportsDataBrowsing(driver));
+        QVERIFY(supportsCachedQueryEditing(driver));
+        QVERIFY(supportsDatabaseSqlDump(driver,false));
+        QVERIFY(supportsPackageCompile(driver));
+        QCOMPARE(debugCapabilities(driver).backend,DebugBackend::Postgres);
+        PostgresOperationsCatalog catalog;
+        const auto databases=loadCatalog(catalog,profile,CatalogNode{},cancellation());
+        QCOMPARE(databases.nodes.size(),3);
+        const auto database=databases.nodes.front();
+        QVERIFY(definitionSql(profile,database).contains("ux_catalog.ux_database"));
+        QVERIFY(nodeActions(database,true,driver).contains(NodeAction::DatabaseConsole));
+        QVERIFY(nodeActions(database,true,driver).contains(NodeAction::SetDatabaseTablespace));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"UXDB"),std::runtime_error);
+        const auto schemas=loadCatalog(catalog,profile,database,cancellation());
+        QCOMPARE(schemas.nodes.front().database,QString("sample"));
+        auto view=schemas.nodes.front();
+        view.kind="view";
+        view.object=view.name="usage";
+        QVERIFY(definitionSql(profile,view).contains("ux_catalog.ux_get_viewdef"));
+        QVERIFY(nodeActions(view,true,driver).contains(NodeAction::DropCascade));
+        view.kind="materializedView";
+        QVERIFY(nodeActions(view,true,driver).contains(NodeAction::RefreshMaterializedView));
+        CatalogNode space;
+        space.kind="tablespace";
+        space.object=space.name="archive";
+        TablespaceRequest request;
+        request.action=TablespaceAction::ResizeMaxSize;
+        request.maxSize="20 GB";
+        QCOMPARE(tablespaceSql(profile,space,request),
+            QString(R"(ALTER TABLESPACE "archive" SET (max_space_size = E'20G'))"));
+        request.maxSize.clear();
+        QCOMPARE(tablespaceSql(profile,space,request),
+            QString(R"(ALTER TABLESPACE "archive" RESET (max_space_size))"));
+        request.maxSize="20PB";
+        QVERIFY_EXCEPTION_THROWN(tablespaceSql(profile,space,request),std::runtime_error);
+        QVERIFY(!tablespaceActions(profile,space).contains(TablespaceAction::Offline));
     }
 
     void polarPostgresUsesNativeStorageAndResults() {

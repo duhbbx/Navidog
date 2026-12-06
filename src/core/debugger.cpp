@@ -183,11 +183,13 @@ QString debugStateName(DebugState s) {
 }
 DebugCapabilities debugCapabilities(K k, const QString &version) {
     DebugCapabilities c;
-    if (usesPostgresCatalogDdl(k) || k==K::YugabyteDb || k==K::Kingbase) {
+    if (usesPostgresCatalogDdl(k) || k==K::YugabyteDb || usesRenamedPostgresCatalog(k)) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::Postgres;
         c.context = true;
-        c.summary = k==K::Kingbase
+        c.summary = k==K::UxDb
+            ? "根据例程语言使用 UXDB 随附的 pldbgapi 或 plsqlpldbgapi。"
+            : k==K::Kingbase
             ? "根据例程语言使用 pldbgapi 或 plsql_pldbgapi，需安装对应扩展。"
             : "需安装 pldbgapi 并加载 plugin_debugger；环境检查通过后启用 L1。";
     } else if (usesOracleSql(k)) {
@@ -273,34 +275,39 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
                 "FROM " + names.object("proc") + " p JOIN " + names.object("language") +
                 " l ON l.oid=p.prolang CROSS JOIN " + names.object("roles") +
                 " r WHERE r.rolname=current_user AND p.oid=" + oid(n.key), cancel);
-            const auto language = priv.rows.isEmpty() ? QString{} : priv.rows.front().value(0).toString();
-            const bool plsql = p.driver==K::Kingbase && language=="plsql";
-            const bool supported = language=="plpgsql" || plsql;
+            const auto language = priv.rows.isEmpty() ? QString{} : priv.rows.front().value(0).toString().toLower();
+            const bool uxdb=p.driver==K::UxDb;
+            const bool plsql = usesRenamedPostgresCatalog(p.driver) && language=="plsql";
+            const bool supported = language=="plpgsql" || (uxdb && language=="pluxsql") || plsql;
             add("可调试例程语言", supported,
+                uxdb ? "请选择 PL/uxSQL 或 PL/SQL 例程。" :
                 p.driver==K::Kingbase ? "请选择 PL/pgSQL 或 PL/SQL 例程。" :
                 "请选择 PL/pgSQL 例程，并从目录重新读取精确签名。");
             if (!supported) return c;
             add("例程执行 / 调试权限",
                 truth(priv.rows.front().value(1)) && truth(priv.rows.front().value(2)),
                 "需要目标例程 EXECUTE 权限和全局监听所需的管理员权限。");
-            const QString extension = plsql ? "plsql_pldbgapi" : "pldbgapi";
+            const QString extension = plsql ? (uxdb ? "plsqlpldbgapi" : "plsql_pldbgapi") : "pldbgapi";
             const auto ext = checked(db,
                 "SELECT n.nspname FROM " + names.object("extension") + " e JOIN " +
-                names.object("namespace") + " n ON n.oid=e.extnamespace WHERE e.extname=" +
+                names.object("namespace") + " n ON n.oid=e.extnamespace WHERE LOWER(e.extname)=" +
                 lit(extension), cancel);
             const bool installed = !ext.rows.isEmpty();
-            const QString docs = plsql
+            const QString docs = uxdb ? "https://www.uxdb.net.cn/download" : plsql
                 ? "https://help.kingbase.com.cn/v8.6.7.12/development/sql-plsql/ref-extended-plug-in/plsql_pldbgapi.html"
                 : "https://github.com/EnterpriseDB/pldebugger";
             add(extension + " 扩展", installed,
                 "请由 DBA 在目标数据库安装 " + extension + "。", docs);
             if (!installed) return c;
-            c.apiSchema = plsql ? QString("plsql_debug") : ext.rows.front().value(0).toString();
-            c.apiFunctionPrefix = plsql ? "plsql_" : "";
-            if (!plsql) {
+            c.apiSchema = plsql && !uxdb ? QString("plsql_debug") : ext.rows.front().value(0).toString();
+            c.apiFunctionPrefix = plsql ? (uxdb ? "plsql" : "plsql_") : "";
+            if (!plsql || uxdb) {
+                const QString module=plsql ? "plsqlplugin_debugger" : "plugin_debugger";
                 const auto preload = scalar(db, "SHOW shared_preload_libraries", cancel);
-                add("plugin_debugger 预加载", preload.contains("plugin_debugger"),
-                    "请由 DBA 将 plugin_debugger 加入 shared_preload_libraries 并重启服务。", docs);
+                auto modules=preload.split(',');
+                for (auto& name:modules) name=name.trimmed().section('/',-1).remove('"');
+                add(module + " 预加载", modules.contains(module),
+                    "请由 DBA 将 " + module + " 加入 shared_preload_libraries 并重启服务。", docs);
             }
             const auto api = quoteIdentifier(c.apiSchema, p.driver) + "." + c.apiFunctionPrefix;
             try {

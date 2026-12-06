@@ -244,7 +244,8 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         CatalogNode node;
         node.kind = "database";
         node.database = name;
-        require(!cascade && !isSystemCatalogNode(profile.driver,node) && name != "postgres",
+        const auto maintenance=profile.driver==DatabaseKind::UxDb ? "uxdb" : "postgres";
+        require(!cascade && !isSystemCatalogNode(profile.driver,node) && name.compare(maintenance,Qt::CaseInsensitive)!=0,
                 "请选择用户数据库并使用普通 DROP DATABASE。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
     }
@@ -366,7 +367,8 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                     (profile.database==name || profile.database.isEmpty())) {
                 const auto maintenance = profile.driver==DatabaseKind::CockroachDb ? QString("defaultdb") :
                     profile.driver==DatabaseKind::YugabyteDb ? QString("yugabyte") :
-                    profile.driver==DatabaseKind::Kingbase ? QString("test") : QString("postgres");
+                    profile.driver==DatabaseKind::Kingbase ? QString("test") :
+                    profile.driver==DatabaseKind::UxDb ? QString("uxdb") : QString("postgres");
                 administration.database = name==maintenance ?
                     (isDistributedPostgres(profile.driver) ? QString("postgres") : QString("template1")) : maintenance;
             } else if(isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver)) administration.database.clear();
@@ -447,7 +449,8 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     if(navidog::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) {
         if (usesPostgresDatabaseCatalogJdbc(p.driver)) {
             const auto name=d.name.toCaseFolded();
-            require(!QStringList{"postgres","template0","template1"}.contains(name), "此数据库名称由系统保留。");
+            const auto maintenance=p.driver==DatabaseKind::UxDb ? "uxdb" : "postgres";
+            require(!QStringList{maintenance,"template0","template1"}.contains(name), "此数据库名称由系统保留。");
         }
         if(!d.owner.isEmpty())sql+=" OWNER "+q(d.owner);
     }else if(navidog::isMySqlFamily(p.driver)) {

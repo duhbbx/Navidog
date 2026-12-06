@@ -16,13 +16,20 @@ struct PostgresCatalogNames {
     QString object(const QString& suffix) const { return schema + '.' + prefix + suffix; }
     QString builtin(const QString& name) const { return schema + '.' + name; }
 
+    QString relationNameSql(const QString& suffix) const {
+        if (prefix=="ux_") {
+            // Both UXDB identifier modes expose the same catalog relations.
+            return "(SELECT relname FROM " + object("class") + " WHERE oid='" + object(suffix) + "'::regclass)";
+        }
+        return "'" + prefix + suffix + "'";
+    }
+
     QString qualifyCatalogSql(QString sql) const {
         if (schema != "pg_catalog") {
             sql.replace("pg_catalog.pg_", schema + '.' + prefix);
             sql.replace("pg_catalog.", schema + '.');
-            sql.replace("'pg_class'", "'" + prefix + "class'");
-            sql.replace("'pg_proc'", "'" + prefix + "proc'");
-            sql.replace("'pg_trigger'", "'" + prefix + "trigger'");
+            for (auto suffix:{"class","proc","trigger","tablespace"})
+                sql.replace("'pg_" + QString::fromLatin1(suffix) + "'",relationNameSql(QString::fromLatin1(suffix)));
         }
         return sql;
     }

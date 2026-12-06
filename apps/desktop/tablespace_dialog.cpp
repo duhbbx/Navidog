@@ -283,6 +283,8 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     if (maxSize) maxSize->setPlaceholderText("例如 10GB，留空表示不限");
     if (target->driver==navidog::DatabaseKind::Kingbase && maxSize)
         maxSize->setToolTip("使用 sys_spacequota。由数据库配置决定超限时警告或终止操作。");
+    if (target->driver==navidog::DatabaseKind::UxDb && maxSize)
+        maxSize->setToolTip("由服务器的 enable_resource_limit 决定是否启用限额检查。");
     auto* planner=action==Action::SetPlannerCost ? new ui::Select(form) : nullptr;
     auto* plannerValue=planner ? input("参数值","tablespacePlannerCost") : nullptr;
     if (planner) {

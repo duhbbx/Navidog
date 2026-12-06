@@ -17,7 +17,7 @@ QString lit(const QString& value, K kind) {
 MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema,
                          const Cancellation& cancel, bool includeSystemObjects) {
     MetadataSnapshot out;
-    const bool scopedPostgres = hasGaussDatabaseNode(p.driver) || p.driver==DatabaseKind::Kingbase;
+    const bool scopedPostgres = hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver);
     const PostgresCatalogNames names(p.driver);
     bool polarPackages=false;
     if (p.driver==K::PolarDbPostgres) {
@@ -112,7 +112,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             lit(p.database,p.driver)+" GROUP BY table_schema,table_name,index_name");
     } else if(usesPostgresCompatibleSql(p.driver)&&(usesJdbcCatalog(p.driver)||isDistributedPostgres(p.driver))) {
         extraObjects("SELECT schemaname,indexname,'index',indexdef,'',tablename FROM " + names.object("indexes") +
-            " WHERE schemaname NOT IN('" + names.schema + "','information_schema')" +
+            " WHERE LOWER(schemaname) NOT IN('" + names.schema + "','information_schema')" +
             (schema.isEmpty()?QString{}:" AND schemaname="+lit(schema,p.driver)));
         extraObjects("SELECT sequence_schema,sequence_name,'sequence','','','' FROM information_schema.sequences");
         if (scopedPostgres) {
@@ -278,7 +278,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
                         "SELECT n.nspname,p.prokind::text,p.oid::text,p.prosrc,pg_catalog.obj_description(p.oid,'pg_proc') "
                         "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
                         "WHERE p.prokind IN ('f','p')") +
-                    " AND n.nspname NOT IN('" + names.schema + "','information_schema')" + filter,
+                    " AND LOWER(n.nspname) NOT IN('" + names.schema + "','information_schema')" + filter,
                     {20000,8*1024*1024,65536},cancel);
                 out.commentsComplete &= routines.error.isEmpty() && !routines.truncated && !routines.cellTruncated;
                 out.definitionsComplete &= routines.error.isEmpty() && !routines.truncated && !routines.cellTruncated;
@@ -310,7 +310,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN('i','I','S')")+filter,false,false,{"index","sequence"});
         if (!scopedPostgres)
             enrich("SELECT schemaname,indexname,'index',indexdef FROM " + names.object("indexes") +
-                " WHERE schemaname NOT IN('" + names.schema + "','information_schema')",true);
+                " WHERE LOWER(schemaname) NOT IN('" + names.schema + "','information_schema')",true);
         if (!scopedPostgres)
             enrich("SELECT n.nspname,t.tgname,'trigger',pg_get_triggerdef(t.oid) FROM pg_trigger t "
             "JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal"+filter,true);

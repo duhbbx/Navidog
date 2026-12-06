@@ -142,7 +142,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
         if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || usesNativePostgres(driver) ||
-            hasGaussDatabaseNode(driver) || driver==DatabaseKind::Kingbase) actions << A::EditSource;
+            hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
         if (!materializedViewSettings(driver).isEmpty()) actions << A::EditMaterializedViewSettings;
@@ -325,7 +325,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }
-    if (usesJdbcCatalog(driver) && !hasGaussDatabaseNode(driver) && driver!=DatabaseKind::Kingbase) {
+    if (usesJdbcCatalog(driver) && !hasGaussDatabaseNode(driver) && !usesPostgresDatabaseCatalogJdbc(driver)) {
         if (kind == "schema") {
             QVector<A> actions{opened ? A::CloseDatabase : A::OpenDatabase};
             if (supportsRestrictedSchemaDdl(driver)) {

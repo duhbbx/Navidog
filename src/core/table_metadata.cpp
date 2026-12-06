@@ -667,7 +667,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         const auto descriptions = catalog("description");
         const auto constraints = catalog("constraint");
         const auto attributes = catalog("attribute");
-        const bool useDatabaseDefault = hasGaussDatabaseNode(k) || k==K::Kingbase;
+        const bool useDatabaseDefault = hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k);
         const auto defaultTablespace = useDatabaseDefault ? QString(",default_space.spcname") : QString{};
         const auto defaultJoin = useDatabaseDefault ?
             " LEFT JOIN "+catalog("database")+" database_entry ON database_entry.datname="+names.builtin("current_database")+"() "

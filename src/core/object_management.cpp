@@ -315,7 +315,7 @@ void verifyRoutineIdentity(Database& db, const ConnectionProfile& original, cons
     if(profile.driver==K::Db2 && routine(node.kind)) {
         readRoutineDefinition(db,original,node,cancel);return;
     }
-    if (original.driver==K::Kingbase && routine(node.kind)) {
+    if (usesRenamedPostgresCatalog(original.driver) && routine(node.kind)) {
         readRoutineDefinition(db,original,node,cancel);
         return;
     }
@@ -1622,7 +1622,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
         auto db = connectDatabase(targetProfile);
-        if (hasGaussDatabaseNode(profile.driver) || profile.driver==K::Kingbase)
+        if (hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver))
             requirePostgresJdbcDatabase(*db,node.database,cancel,profile.driver);
         if (profile.driver==K::CockroachDb && node.kind=="materializedView")
             readCockroachMaterializedView(*db,targetProfile,node,cancel);
@@ -1666,7 +1666,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if ((profile.driver==K::IvorySql || profile.driver==K::OpenGauss || profile.driver==K::GaussDb) && change==Change::Compile &&
+        if ((profile.driver==K::IvorySql || profile.driver==K::OpenGauss || profile.driver==K::GaussDb || profile.driver==K::UxDb) && change==Change::Compile &&
             (isPackageObject(node.kind) || isPackageMember(node))) {
             validateStoredPgPackage(*db,targetProfile,isPackageMember(node) ? packageMemberBody(node) : node,cancel);
             result.applied=true;

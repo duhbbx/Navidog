@@ -393,7 +393,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
     if((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && p.http.enabled)
         fail("此数据库的表工具需要直连或 SSH 会话。");
-    if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver) || usesTypedPgwireValues(p.driver) || hasGaussDatabaseNode(p.driver)) &&
+    if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver) || usesTypedPgwireValues(p.driver) || hasGaussDatabaseNode(p.driver) || usesRenamedPostgresCatalog(p.driver)) &&
         tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
         fail("不能通过此菜单修改系统表。");
@@ -519,7 +519,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
-        if (hasGaussDatabaseNode(p.driver) || p.driver==K::Kingbase)
+        if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
             requirePostgresJdbcDatabase(*db,task.node.database,cancel,p.driver);
         if (p.driver==K::CockroachDb && (a==A::CopyData || a==A::CopyStructure)) {
             out.rows=copyCockroachTable(*db,task.node,task.targetName,{cancel,backgroundProgress},a==A::CopyData);
@@ -654,7 +654,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql))
                 run("LOCK TABLE ONLY "+tableQualifiedName(p,task.node)+" IN ACCESS SHARE MODE");
             const auto scripts=(p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres ||
-                p.driver==K::IvorySql || p.driver==K::Kingbase)
+                p.driver==K::IvorySql || (usesRenamedPostgresCatalog(p.driver)))
                 ? pgwireCopyDefinition(*db,p,task.node,destination,cancel,foreignKeys)
                 : definition(*db,p,task.node,cancel,task.targetName);
             if (usesGaussJdbc(p.driver)) {
@@ -685,7 +685,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
                 if (guardedCopy) begin();
                 auto schema=readTableDefinition(*db,p,task.node,cancel,false);QStringList columns;
-                if(navidog::usesNativePostgres(p.driver) || p.driver==K::Kingbase) {
+                if(navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) {
                     const PostgresCatalogNames names(p.driver);
                     const auto fields=run("SELECT a.attname FROM "+names.object("attribute")+" a "
                         "WHERE a.attrelid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(task.node) : tableQualifiedName(p,task.node),p.driver)+"::regclass "
@@ -696,7 +696,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     auto r=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND extra NOT LIKE '%VIRTUAL GENERATED%' AND extra NOT LIKE '%STORED GENERATED%' ORDER BY ordinal_position");for(auto row:r.rows)columns<<quoteIdentifier(row[0].toString(),p.driver);
                 }else for(const auto& c:schema.columns)if(c.protectedReason.isEmpty() && c.generatedExpression.isEmpty())columns<<quoteIdentifier(c.name,p.driver);
                 if(columns.isEmpty())fail("未读取到可复制字段");
-                auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+((navidog::usesNativePostgres(p.driver) || p.driver==K::Kingbase) && p.driver!=K::CockroachDb?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
+                auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && p.driver!=K::CockroachDb?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
                 if (usesGaussJdbc(p.driver) && out.rows>0) {
                     const auto sequences=run("SELECT a.attname,n.nspname,c.relname FROM pg_depend d "
                         "JOIN pg_class c ON c.oid=d.objid JOIN pg_namespace n ON n.oid=c.relnamespace "
@@ -717,7 +717,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             " HAVING COUNT("+column+")>0");
                     }
                 }
-                if((navidog::usesNativePostgres(p.driver) || p.driver==K::Kingbase) && out.rows>0) {
+                if((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && out.rows>0) {
                     auto identity=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(destination.schema,p.driver)+" AND table_name="+literal(destination.object,p.driver)+" AND is_identity='YES'");
                     for(auto row:identity.rows){auto column=row[0].toString();const PostgresCatalogNames names(p.driver);auto seq=names.object("get_serial_sequence")+"("+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(destination) : tableQualifiedName(p,destination),p.driver)+", "+literal(column,p.driver)+")";run("SELECT setval("+seq+", (SELECT CASE WHEN (SELECT seqincrement FROM "+names.object("sequence")+" WHERE seqrelid=("+seq+")::regclass)>0 THEN MAX("+quoteIdentifier(column,p.driver)+") ELSE MIN("+quoteIdentifier(column,p.driver)+") END FROM "+tableQualifiedName(p,destination)+"), true)");}
                 }

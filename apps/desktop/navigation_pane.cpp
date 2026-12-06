@@ -2411,7 +2411,7 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
     const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
     const bool hasSchema = schemaAtRoot || navidog::usesNativePostgres(driver) ||
                            navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer ||
-                           navidog::hasGaussDatabaseNode(driver) || driver==DatabaseKind::Kingbase;
+                           navidog::hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver);
     navidog::CatalogNode scope;
     if (driver == DatabaseKind::SQLite) {
         scope.database = scope.schema = "main";

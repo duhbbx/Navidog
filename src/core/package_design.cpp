@@ -1080,7 +1080,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
     return (oracle(k) && k != K::Db2) ||
-           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || k == K::Kingbase;
+           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
 }
 bool supportsPackageBodyDrop(K k) {
     // OpenTenBase 5.21's DROP PACKAGE BODY corrupts package collation metadata.
@@ -1107,7 +1107,7 @@ void verifyPackageWriteScope(Database &db, const ConnectionProfile &p,
                              const CatalogNode &n, const Cancellation &cancel) {
     identity(p, n);
     verifyOpenTenBaseMode(db, p, cancel);
-    if (p.driver == K::Kingbase)
+    if (usesRenamedPostgresCatalog(p.driver))
         requirePostgresJdbcDatabase(db, n.database.isEmpty() ? p.database : n.database, cancel, p.driver);
     if (p.driver == K::IvorySql && !ivorySqlPackageMode(db, cancel))
         fail("IvorySQL 包管理需要 UTF8、Oracle 模式和默认标识符大小写互换设置");
@@ -1284,7 +1284,7 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
 }
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
-    if (p.driver == K::IvorySql)
+    if (p.driver == K::IvorySql || p.driver == K::UxDb)
         return "-- 通过事务内验证并回滚 " + packageKeyword(n.kind) + " " + qualified(p,n);
     if (p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase)
         return "ALTER PACKAGE "+qualified(p,n)+" COMPILE"+
@@ -1912,14 +1912,16 @@ QString packageScript(Database &db, const ConnectionProfile &p,
 
 void validateStoredPgPackage(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                             const Cancellation& cancel) {
-    if ((profile.driver!=K::IvorySql && profile.driver!=K::OpenGauss && profile.driver!=K::GaussDb) ||
+    if ((profile.driver!=K::IvorySql && profile.driver!=K::OpenGauss && profile.driver!=K::GaussDb && profile.driver!=K::UxDb) ||
         profile.readOnly || profile.http.enabled)
         fail("验证程序包需要可写的直连或 SSH 会话。");
     identity(profile,node);
     verifyPackageWriteScope(db,profile,node,cancel);
-    const auto database=read(db,"SELECT pg_catalog.current_database()",cancel,{1,8192,2048});
-    if (database.rows.size()!=1 || (!node.database.isEmpty() && database.rows.front().value(0).toString()!=node.database))
-        fail("程序包所在数据库已变化，请刷新目录。");
+    if (profile.driver!=K::UxDb) {
+        const auto database=read(db,"SELECT pg_catalog.current_database()",cancel,{1,8192,2048});
+        if (database.rows.size()!=1 || (!node.database.isEmpty() && database.rows.front().value(0).toString()!=node.database))
+            fail("程序包所在数据库已变化，请刷新目录。");
+    }
     if (profile.driver==K::OpenGauss || profile.driver==K::GaussDb) {
         const auto options=read(db,"SHOW behavior_compat_options",cancel,{1,8192,2048});
         auto flags=options.rows.value(0).value(0).toString().split(',');

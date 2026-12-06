@@ -120,6 +120,12 @@ QString optionName(const QString& value) {
 }
 
 bool isSystemSchema(K driver, const QString& schema) {
+    if (driver==K::UxDb) {
+        const auto name=schema.toLower();
+        if (name=="information_schema" || name=="sys" || name=="ux_catalog" || name=="uxaudit" ||
+            name.startsWith("ux_toast") || name.startsWith("ux_temp_") || name.startsWith("plsql_debug"))
+            return true;
+    }
     if (usesPostgresCompatibleSql(driver)) {
         return schema == "information_schema" || schema == "pg_catalog" || schema == "pg_toast" ||
             schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||

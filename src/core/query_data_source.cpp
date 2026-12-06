@@ -245,7 +245,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
                 ? "AND c.parttype='n' AND NOT c.relisshared "
                   "AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(c.reloptions) AS setting(value) "
                   "WHERE setting.value LIKE 'orientation=%' AND setting.value<>'orientation=row') "
-                : driver == DatabaseKind::Kingbase ? "AND NOT c.relisshared AND NOT c.relispartition " : "") +
+                : usesPostgresDatabaseCatalogJdbc(driver) ? "AND NOT c.relisshared AND NOT c.relispartition " : "") +
             "AND (NOT EXISTS (SELECT 1 FROM "+names.object("inherits")+" i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)" +
             QString(driver == DatabaseKind::TimescaleDb ? " OR EXISTS (SELECT 1 FROM timescaledb_information.hypertables h "
                 "WHERE h.hypertable_schema=n.nspname AND h.hypertable_name=c.relname)" : "") + ")",
@@ -605,8 +605,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 "SELECT "+names.builtin("current_database")+"(), n.nspname, c.relname FROM "+names.object("class")+" c "
                 "JOIN "+names.object("namespace")+" n ON n.oid = c.relnamespace "
                 "WHERE c.relkind IN ('r','p') AND c.relpersistence IN ('p','u') "
-                "AND n.nspname NOT IN ('pg_catalog','sys_catalog','information_schema')";
-            if (kind == K::Kingbase) {
+                "AND n.nspname NOT IN ('pg_catalog','sys_catalog','ux_catalog','information_schema')";
+            if (usesRenamedPostgresCatalog(kind)) {
                 match = database.executeBound(catalog+" AND c.oid = CAST(? AS regclass)",
                                               {target},limits,cancel);
             } else if (usesGaussJdbc(kind)) {

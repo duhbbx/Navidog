@@ -89,11 +89,14 @@ constexpr bool usesGaussJdbc(DatabaseKind kind) {
 constexpr bool hasGaussDatabaseNode(DatabaseKind kind) {
     return kind == DatabaseKind::MogDb || kind == DatabaseKind::GaussDb;
 }
+constexpr bool usesRenamedPostgresCatalog(DatabaseKind kind) {
+    return kind == DatabaseKind::Kingbase || kind == DatabaseKind::UxDb;
+}
 constexpr bool usesPostgresDatabaseCatalogJdbc(DatabaseKind kind) {
-    return kind == DatabaseKind::GaussDb || kind == DatabaseKind::Kingbase;
+    return kind == DatabaseKind::GaussDb || usesRenamedPostgresCatalog(kind);
 }
 constexpr bool usesPostgresJdbcBindings(DatabaseKind kind) {
-    return usesGaussJdbc(kind) || kind == DatabaseKind::Kingbase;
+    return usesGaussJdbc(kind) || usesRenamedPostgresCatalog(kind);
 }
 constexpr bool usesPostgresResultValues(DatabaseKind kind) {
     return usesTypedPgwireValues(kind) || usesPostgresJdbcBindings(kind);

@@ -556,9 +556,11 @@ private slots:
                       DatabaseKind::GaussDb,DatabaseKind::OpenGauss,DatabaseKind::YugabyteDb}) {
             ConnectionProfile p;p.driver=kind;auto n=viewNode("public");ViewCatalog db;
             QString option="security_barrier=true";
+            const QString attributes=kind==DatabaseKind::Kingbase ? "sys_catalog.sys_attribute" :
+                kind==DatabaseKind::UxDb ? "ux_catalog.ux_attribute" : "pg_attribute";
             db.answer=[&](const QString& sql){
                 if(sql.contains("unnest"))return rows({{option}});
-                if(sql.contains("pg_attribute"))return rows({{"alias"}});
+                if(sql.contains(attributes))return rows({{"alias"}});
                 return rows({{"SELECT 1 AS original;"}});
             };
             auto d=readSourceDefinition(db,p,n,cancellation());

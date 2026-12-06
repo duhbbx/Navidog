@@ -252,12 +252,12 @@ SourceDesignResult replaceYsqlMaterializedView(Database& db,const ConnectionProf
 SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProfile& profile,
                                               const CatalogNode& node, const Cancellation& cancel) {
     const bool yugabyte=profile.driver==DatabaseKind::YugabyteDb;
-    const bool kingbase=profile.driver==DatabaseKind::Kingbase;
-    if ((!usesPostgresCatalogDdl(profile.driver) && !yugabyte && !kingbase) || node.kind != "materializedView")
+    const bool jdbc=usesRenamedPostgresCatalog(profile.driver);
+    if ((!usesPostgresCatalogDdl(profile.driver) && !yugabyte && !jdbc) || node.kind != "materializedView")
         fail("请选择 PostgreSQL 兼容的物化视图。");
     const PostgresCatalogNames catalog(profile.driver);
     const auto inspect = [&](QString sql,const Cancellation& token,const QVector<QVariant>& args={},int limit=2) {
-        if (!kingbase) return read(db,sql,token,args,limit);
+        if (!jdbc) return read(db,sql,token,args,limit);
         static const QRegularExpression markers(R"(\$([1-9][0-9]*))");
         auto matched=markers.globalMatch(sql);
         QVector<QVariant> bindings;
@@ -448,7 +448,7 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
     result.definition = before;
     bool transaction = false, committing = false;
     try {
-        if ((!usesPostgresCatalogDdl(profile.driver) && profile.driver!=DatabaseKind::Kingbase) ||
+        if ((!usesPostgresCatalogDdl(profile.driver) && !(usesRenamedPostgresCatalog(profile.driver))) ||
             profile.readOnly || profile.http.enabled || !before.exists ||
             node.kind != "materializedView" || node.schema != before.node.schema ||
             node.object != before.node.object || node.database != before.node.database)

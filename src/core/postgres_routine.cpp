@@ -61,14 +61,15 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
     const auto& node = definition.node;
     const auto procedure = node.kind == "procedure";
     const auto jdbc=definition.creationContext.value("openGaussCall").toBool() ||
-        definition.creationContext.value("kingbaseCall").toBool();
+        definition.creationContext.contains("catalogJdbcDriver");
     if (definition.creationContext.contains("pgCallUnavailable"))
         fail(definition.creationContext.value("pgCallUnavailable").toString());
     if (!definition.exists || (!procedure && node.kind != "function") ||
         isSystemCatalogNode(engine,node) || !definition.creationContext.contains("pgCallOverloaded"))
         fail("请选择已读取完整 PostgreSQL 参数签名的用户例程。");
     const auto driver = definition.creationContext.value("ivoryCallIdentifiers").toBool() ? DatabaseKind::IvorySql :
-        definition.creationContext.value("kingbaseCall").toBool() ? DatabaseKind::Kingbase : engine;
+        definition.creationContext.contains("catalogJdbcDriver") ?
+            static_cast<DatabaseKind>(definition.creationContext.value("catalogJdbcDriver").toInt()) : engine;
     const auto target=isPackageMember(node)
         ? quoted(node.schema,node.tableProperties.value("packageName").toString(),driver)+'.'+ident(node.object,driver)
         : quoted(node.schema,node.object,driver);
@@ -114,7 +115,7 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
             bytes += length;
             if (length > 1024*1024 || bytes > 4*1024*1024 || text.contains(QChar(0)))
                 fail("参数包含空字符或超过调用大小上限。");
-            if ((schema == "pg_catalog" || schema == "sys_catalog") && name == "bytea" && !parameter.tableProperties.value("pgArgArray").toBool()) {
+            if (schema.compare(PostgresCatalogNames(driver).schema,Qt::CaseInsensitive)==0 && name.compare("bytea",Qt::CaseInsensitive)==0 && !parameter.tableProperties.value("pgArgArray").toBool()) {
                 static const QRegularExpression hex(R"(\A(?:[0-9a-fA-F]{2})*\z)");
                 if (!hex.match(text).hasMatch()) fail("bytea 参数需要偶数位十六进制字符。");
                 value = text.isEmpty() ? QByteArray("") : QByteArray::fromHex(text.toLatin1());
@@ -129,7 +130,8 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
         bound << prefix + (jdbc ? QString("?") : "$" + QString::number(result.values.size())) + cast;
         preview << prefix + valueSql(value,driver) + cast;
     }
-    const auto command = (procedure ? QString("CALL ") : QString("SELECT * FROM ")) + target + '(';
+    const auto command = (procedure ? QString("CALL ") :
+        driver==DatabaseKind::UxDb && isPackageMember(node) ? QString("SELECT ") : QString("SELECT * FROM ")) + target + '(';
     result.boundSql = command + bound.join(", ") + ")";
     result.preview = command + preview.join(", ") + ");";
     return result;
@@ -173,7 +175,7 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
     definition.creationContext["pgCallOverloaded"] = overloaded;
     if (profile.driver == DatabaseKind::IvorySql) definition.creationContext["ivoryCallIdentifiers"] = true;
     if (openGauss) definition.creationContext["openGaussCall"]=true;
-    if (kingbase) definition.creationContext["kingbaseCall"]=true;
+    if (usesRenamedPostgresCatalog(profile.driver)) definition.creationContext["catalogJdbcDriver"]=int(profile.driver);
     definition.creationContext["pgRoutineLanguage"] = row.value(4).toString();
     definition.debugSql = row.value(7).toString();
     const QString position=openGauss ? "p.i" : "a.ordinality::integer";
@@ -311,13 +313,16 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
             {oidText(node.key),node.schema,node.object,node.kind=="procedure"?"p":"f"});
     }
     const auto row = result.rows.value(0);
-    const auto language = row.value(2).toString();
-    const auto validator = row.value(3).toString();
+    const auto language = row.value(2).toString().toLower();
+    const auto validator = row.value(3).toString().toLower();
     if (result.rows.size()!=1 || (!database.isEmpty() && row.value(0).toString()!=database))
         fail("无法确认需要编译或验证的例程。请刷新目录。");
-    const bool builtin=row.value(4).toString()=="pg_catalog" &&
+    const PostgresCatalogNames names(profile.driver);
+    const bool builtin=row.value(4).toString().compare(names.schema,Qt::CaseInsensitive)==0 &&
         ((language=="plpgsql" && validator=="plpgsql_validator") ||
          (language=="sql" && validator=="fmgr_sql_validator") ||
+         (profile.driver==DatabaseKind::UxDb && ((language=="pluxsql" && validator=="pluxsql_validator") ||
+                                                (language=="plsql" && validator=="plsql_validator"))) ||
          (profile.driver==DatabaseKind::IvorySql && language=="plisql" && validator=="plisql_validator"));
     if (!builtin && profile.driver==DatabaseKind::PolarDbPostgres &&
         QStringList{"plsql","spl","edbspl"}.contains(language)) {
@@ -351,6 +356,7 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
     if (!builtin)
         fail("未找到受支持的原生例程验证器。请确认所选对象、权限及语言。");
     read(db,"SET check_function_bodies = on",cancel);
-    lookup("SELECT pg_catalog." + validator + "($1::oid)",{oidText(row.value(1).toString())});
+    lookup("SELECT " + names.builtin(profile.driver==DatabaseKind::UxDb ? quoteIdentifier(row.value(3).toString(),profile.driver) : validator) + "($1::oid)",
+           {oidText(row.value(1).toString())});
 }
 }

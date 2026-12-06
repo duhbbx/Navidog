@@ -200,7 +200,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             target.schema = checked(db, sql, cancel).rows.value(0).value(0).toString();
             if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         }
-        if (hasGaussDatabaseNode(p.driver) || p.driver==K::Kingbase)
+        if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
             target.database=requirePostgresJdbcDatabase(db,target.database,cancel,p.driver);
         auto table = readJdbcTable(db,target,cancel);
         if (hasJdbcTableObjects(p.driver) && node.kind!="view") table.detailsLoaded=false;
@@ -666,13 +666,13 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
             if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || hasGaussDatabaseNode(p.driver) || p.driver==K::Kingbase)) {
+                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))) {
                 if (!after.node.database.isEmpty()) connection.database = after.node.database;
                 connection.advanced.initialSql.clear();
             }
             db = connectDatabase(connection);
             if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
-            if (hasGaussDatabaseNode(p.driver) || p.driver==K::Kingbase) {
+            if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) {
                 after.node.database=requirePostgresJdbcDatabase(*db,after.node.database,cancel,p.driver);
                 if (before.exists && before.node.database!=after.node.database)
                     fail("当前 JDBC 表设计需要原始数据库身份，请重新读取。");
@@ -761,7 +761,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
         }
-        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || hasGaussDatabaseNode(p.driver) || p.driver==K::Kingbase) &&
+        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) &&
             after.tablespace!=before.tablespace && !after.tablespace.isEmpty()) {
             const PostgresCatalogNames names(p.driver);
             const auto placement=checked(*db,"SELECT s.spcname FROM "+names.object("class")+" c "

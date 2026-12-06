@@ -289,7 +289,7 @@ QStringList pgwireRoleTablespaces(const ConnectionProfile& profile,const ServerA
     spaces.removeDuplicates();
     QStringList statements;
     for (const auto& space:spaces) {
-        if (space==PostgresCatalogNames(profile.driver).prefix+"global")
+        if (space.compare(PostgresCatalogNames(profile.driver).prefix+"global",Qt::CaseInsensitive)==0)
             fail("角色不能使用全局系统表空间作为默认表空间。");
         statements << "GRANT CREATE ON TABLESPACE "+identifier(space,profile.driver)+" TO "+role;
     }
@@ -315,7 +315,7 @@ AccountTablespaces accountTablespaces(Database& db, const ConnectionProfile& pro
         usesPostgresJdbcBindings(profile.driver)) {
         const PostgresCatalogNames catalog(profile.driver);
         const auto choices=read(db,"SELECT spcname FROM " + catalog.object("tablespace") +
-            " WHERE spcname<>'" + catalog.prefix + "global' AND " + catalog.builtin("has_tablespace_privilege") +
+            " WHERE LOWER(spcname)<>'" + catalog.prefix + "global' AND " + catalog.builtin("has_tablespace_privilege") +
             "(oid,'CREATE WITH GRANT OPTION') ORDER BY spcname",cancel);
         const auto names=firstColumn(choices);
         return {names,{},names};

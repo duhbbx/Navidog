@@ -928,7 +928,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SELECT c.create_statement FROM crdb_internal.create_"+type+"_statements c JOIN pg_proc p ON p.oid::INT8=c."+type+"_id+100000 WHERE p.oid="+n.key+
         " AND c.database_name=current_database() AND c.schema_name="+sqlLiteral(n.schema,p)+" AND c."+type+"_name="+sqlLiteral(n.object,p);
   }
-  if (p.driver==DatabaseKind::Kingbase && isRoutineObject(n.kind)) {
+  if (usesRenamedPostgresCatalog(p.driver) && isRoutineObject(n.kind)) {
     if (!QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())
       throw std::runtime_error("请从目录重新选择带精确签名的例程");
     const PostgresCatalogNames names(p.driver);
@@ -958,8 +958,9 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
       return "SELECT DBMS_METADATA.GET_DDL('VIEW',"+name+","+schema+") FROM dual";
     if(p.driver==DatabaseKind::CockroachDb)
       return "SHOW CREATE VIEW "+qualified(p,n);
-    if (p.driver==DatabaseKind::Kingbase)
-      return "SELECT sys_catalog.sys_get_viewdef("+sqlLiteral(qualified(p,n),p)+"::regclass,true) AS definition";
+    if (usesRenamedPostgresCatalog(p.driver))
+      return "SELECT "+PostgresCatalogNames(p.driver).object("get_viewdef")+
+        '('+sqlLiteral(qualified(p,n),p)+"::regclass,true) AS definition";
     if(usesPostgresCompatibleSql(p.driver) && !usesNativePostgres(p.driver))
       return "SELECT pg_get_viewdef("+sqlLiteral(qualified(p,n),p)+"::regclass, true) AS definition";
   }
@@ -1103,12 +1104,15 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
     return out;
   }
-  if (p.driver==DatabaseKind::Kingbase && (n.kind=="functions" || n.kind=="procedures")) {
+  if (usesRenamedPostgresCatalog(p.driver) && (n.kind=="functions" || n.kind=="procedures")) {
     const bool procedure=n.kind=="procedures";
-    const auto rows=db.executeBound("SELECT p.proname,p.oid::text,sys_catalog.sys_get_function_identity_arguments(p.oid) "
-      "FROM sys_catalog.sys_proc p JOIN sys_catalog.sys_namespace s ON s.oid=p.pronamespace "
-      "WHERE s.nspname=? AND p.prokind=? AND NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k "
-      "WHERE k.pkgnamespace=s.oid AND (p.oid=ANY(k.pkgspecfuncs) OR p.oid=ANY(k.pkgbodyfuncs))) ORDER BY p.proname,p.oid",
+    const PostgresCatalogNames names(p.driver);
+    const auto packageFilter=p.driver==DatabaseKind::Kingbase ?
+      " AND NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k WHERE k.pkgnamespace=s.oid "
+      "AND (p.oid=ANY(k.pkgspecfuncs) OR p.oid=ANY(k.pkgbodyfuncs)))" : "";
+    const auto rows=db.executeBound("SELECT p.proname,p.oid::text,"+names.object("get_function_identity_arguments")+
+      "(p.oid) FROM "+names.object("proc")+" p JOIN "+names.object("namespace")+" s ON s.oid=p.pronamespace "
+      "WHERE s.nspname=? AND p.prokind=?"+packageFilter+" ORDER BY p.proname,p.oid",
       {n.schema,procedure?"p":"f"},{1000,4*1024*1024,32768},cancel);
     CatalogResult result;
     result.error=rows.error; result.cancelled=rows.cancelled; result.truncated=rows.truncated||rows.cellTruncated;
@@ -1119,11 +1123,11 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
     return result;
   }
-  if (p.driver==DatabaseKind::Kingbase && n.kind=="parameters") {
+  if (usesRenamedPostgresCatalog(p.driver) && n.kind=="parameters") {
     auto routine=n;
     routine.kind=n.tableProperties.value("routineKind").toString();
     if (routine.kind.isEmpty()) {
-      const auto type=db.executeBound("SELECT prokind::text FROM sys_catalog.sys_proc WHERE oid=CAST(? AS oid)",
+      const auto type=db.executeBound("SELECT prokind::text FROM "+PostgresCatalogNames(p.driver).object("proc")+" WHERE oid=CAST(? AS oid)",
                                       {n.key},{2,8192,1024},cancel);
       if (!type.error.isEmpty() || type.cancelled || type.rows.size()!=1)
         throw std::runtime_error("未能定位例程参数目录");
