@@ -109,6 +109,15 @@ int main() {
              "orders", CompletionKind::Table);
     }
     {
+      CompletionOptions options;
+      options.language.extension = SqlExtension::EdbAdvancedServer;
+      const std::string body = "CREATE PACKAGE stocks AS current_stock integer; END; "
+          "CREATE PACKAGE BODY stocks AS FUNCTION amount RETURN integer IS BEGIN RETURN current_st";
+      const auto candidates = completeSql(Dialect::PostgreSQL, body, body.size(), nullptr,
+                                          {"app", "public", Dialect::PostgreSQL}, options);
+      expect(candidates, "current_stock", CompletionKind::Variable);
+    }
+    {
       constexpr auto snow = Dialect::Snowflake;
       expect(complete(snow, "SELECT * FROM TAB|"), "TABLE", CompletionKind::Function);
       expect(complete(snow, "SELECT * FROM (SELECT [1] items) d, LATERAL FLA|"),

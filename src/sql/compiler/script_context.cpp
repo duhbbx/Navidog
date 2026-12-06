@@ -153,7 +153,11 @@ struct ScriptContext::Impl {
   std::map<std::vector<std::string>, std::vector<IoTDbMeasurement>> iotDbDevices;
   bool iotDbCatalogInherited = true;
   std::vector<RoutineDefinition> routines;
-  using Packages = std::map<Key, std::vector<RoutineDefinition>>;
+  struct Package {
+    std::vector<RoutineDefinition> routines;
+    std::vector<PackageVariableDefinition> variables;
+  };
+  using Packages = std::map<Key, Package>;
   Packages packages;
   UndoLog<Packages> packageUndo;
   std::set<std::pair<Key, OracleRoutineObject>> staleOracleSignatures;
@@ -2538,6 +2542,14 @@ ScriptContext::Impl::observeDuckDbMacro(const ModelProgram &program, const Model
   publish(identity, std::move(definition), charge);
   return {};
 }
+std::vector<PackageVariableDefinition> ScriptContext::findEdbPackageVariables(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  if (d->dialect != Dialect::PostgreSQL || name.empty() || name.size() > 2) return {};
+  const auto package = d->packages.find(d->key(ctx, name));
+  if (package != d->packages.end()) return package->second.variables;
+  return d->baseCurrent() ? d->base->findEdbPackageVariables(ctx, name) : std::vector<PackageVariableDefinition>{};
+}
+
 std::vector<RoutineDefinition>
 ScriptContext::findRoutines(const NameResolutionContext &ctx,
                             const std::vector<std::string> &name,
@@ -2589,7 +2601,7 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
         return oraclePackagedRoutineMatches(ctx, item, name);
       }), out.end());
       if (!d->staleOracleSignatures.count({package->first, OracleRoutineObject::Package}))
-        for (const auto &item : package->second)
+        for (const auto &item : package->second.routines)
           if (item.procedure == procedure && item.name == name.back()) out.push_back(item);
     }
   }
@@ -2681,7 +2693,7 @@ ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,
   for (const auto &package : d->packages) {
     if (out.size() >= limit) break;
     if (!d->staleOracleSignatures.count({package.first, OracleRoutineObject::Package}))
-      append(package.second);
+      append(package.second.routines);
   }
   if (out.size() > limit)
     out.resize(limit);
@@ -4176,10 +4188,18 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     const auto owner = d->key(q.context, package.name);
     auto charge = sizeof(Key) + owner.database.size() + owner.schema.size() + owner.name.size();
-    std::vector<RoutineDefinition> declared;
+    Impl::Package declared;
     for (const auto &member : package.declarations) {
       const bool procedure = member.kind == PackageDeclarationKind::Procedure;
-      if (!procedure && member.kind != PackageDeclarationKind::Function) continue;
+      if (!procedure && member.kind != PackageDeclarationKind::Function) {
+        if (edb && (member.kind == PackageDeclarationKind::Variable || member.kind == PackageDeclarationKind::Constant)) {
+          charge += sizeof(PackageVariableDefinition) + member.name.size() + typeSyntaxBytes(member.type);
+          if (declared.variables.size() >= 4096 || charge > 8 * 1024 * 1024 - d->bytes)
+            return Diagnostic{DiagnosticCode::ResourceLimit, member.origin, "script package variable budget exceeded"};
+          declared.variables.push_back({member.name, member.type, member.kind == PackageDeclarationKind::Constant});
+        }
+        continue;
+      }
       RoutineDefinition routine{owner.database, owner.schema, member.name,
                                 member.parameters.size(), member.parameters.size(), procedure};
       routine.packageName = owner.name;
@@ -4200,8 +4220,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         charge += sizeof(RoutineFormalParameter) + parameter.name.size();
       }
       routine.parameters = std::move(parameters);
-      declared.push_back(std::move(routine));
-      if (declared.size() >= 1024 || charge > 8 * 1024 * 1024 - d->bytes)
+      declared.routines.push_back(std::move(routine));
+      if (declared.routines.size() >= 1024 || charge > 8 * 1024 * 1024 - d->bytes)
         return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script package signature budget exceeded"};
     }
     if ((d->packages.size() >= 1024 && !d->packages.count(owner)) ||

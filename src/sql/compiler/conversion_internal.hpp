@@ -285,7 +285,8 @@ struct RoutineCompletionSite {
   std::vector<std::pair<std::string,bool>> labels; // Name and whether it names a loop.
 };
 RoutineCompilation parseRoutineForCompletion(Dialect, std::string, LanguageOptions,
-                                             RoutineCompletionSite * = nullptr, bool sqlServerBatch = false);
+                                             RoutineCompletionSite * = nullptr, bool sqlServerBatch = false,
+                                             const CatalogSnapshot * = nullptr, const NameResolutionContext * = nullptr);
 struct NameCompletionProbe;
 RoutineCompilation compileRoutineForCompletion(Dialect, std::string, LanguageOptions,
                                               const CatalogSnapshot *, NameResolutionContext,

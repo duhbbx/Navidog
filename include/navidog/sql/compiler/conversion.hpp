@@ -205,6 +205,7 @@ struct ProceduralSymbol {
   bool record = false;
   ProceduralSymbolId typeSource = 0;
   bool constant = false;
+  bool edbPackagePublic = false;
   ProceduralCursorId typeCursor = 0;
   OracleRefCursorTypeId oracleRefCursorType = 0;
   OracleRefCursorTypeId oracleCursorRowType = 0;

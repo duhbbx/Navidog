@@ -163,6 +163,8 @@ class RoutineParser {
   RoutineCompilation out;
   bool completionRecovery = false;
   RoutineCompletionSite *completionSite = nullptr;
+  const CatalogSnapshot *catalog = nullptr;
+  const NameResolutionContext *resolution = nullptr;
   ProceduralScopeId scope = 0;
   struct JumpTarget {
     std::uint32_t id; // Zero for a BEGIN ... END block.
@@ -5053,6 +5055,20 @@ class RoutineParser {
     if (!eat("AS")) need("IS");
     package.scope = enter();
     out.ast.scopes.at(scope).label = out.ast.name.back();
+    if (out.ast.edbSpl && catalog && resolution) {
+      const auto source = tokens[at - 1].range.end;
+      const auto variables = catalog->findEdbPackageVariables(*resolution, out.ast.name);
+      for (const auto &entry : variables) {
+        checkStop(lexed);
+        ProceduralSymbol symbol;
+        symbol.name = entry.name;
+        symbol.type = entry.type;
+        symbol.constant = entry.constant;
+        symbol.edbPackagePublic = true;
+        symbol.origin = symbol.type.origin = {source, source};
+        declare(std::move(symbol));
+      }
+    }
     ProceduralAstNode root;
     root.kind = ProceduralKind::Block;
     root.scope = scope;
@@ -5069,6 +5085,9 @@ class RoutineParser {
         member.scope = enter();
         out.ast.scopes.at(scope).label = member.name;
         parameters(member.parameters);
+        if (out.ast.edbSpl)
+          for (const auto id : member.parameters)
+            out.ast.symbols.at(id).constant = out.ast.symbols.at(id).mode == ParameterMode::In;
         if (member.function) {
           need("RETURN");
           member.result = type(member.resultTypeSource, TypeUse::Signature);
@@ -5661,9 +5680,10 @@ class RoutineParser {
 
 public:
   RoutineParser(Dialect d, std::string text, LanguageOptions opts, bool recovery = false,
-                RoutineCompletionSite *site = nullptr)
+                RoutineCompletionSite *site = nullptr, const CatalogSnapshot *catalog = nullptr,
+                const NameResolutionContext *resolution = nullptr)
       : lexed(d, std::move(text), std::move(opts), "<routine>"),
-        completionRecovery(recovery), completionSite(site) {
+        completionRecovery(recovery), completionSite(site), catalog(catalog), resolution(resolution) {
     out.ast.dialect = d;
     out.ast.extension = lexed.options.extension;
     out.ast.securityDefiner = mysql(d) || d == Dialect::Oracle;
@@ -8886,7 +8906,8 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
          (tsql && keyword(index, "PROC"));
 }
 RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source,
-                                             LanguageOptions options, RoutineCompletionSite *site, bool sqlServerBatch) {
+                                             LanguageOptions options, RoutineCompletionSite *site, bool sqlServerBatch,
+                                             const CatalogSnapshot *catalog, const NameResolutionContext *resolution) {
   if (source.size() > options.limits.sourceBytes) {
     RoutineCompilation result;
     result.diagnostics.push_back({DiagnosticCode::ResourceLimit, {}, "routine source limit exceeded"});
@@ -8897,13 +8918,13 @@ RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source
     result.diagnostics.push_back(*diagnostic);
     return result;
   }
-  return RoutineParser(dialect, std::move(source), std::move(options), true, site).parse(sqlServerBatch);
+  return RoutineParser(dialect, std::move(source), std::move(options), true, site, catalog, resolution).parse(sqlServerBatch);
 }
 RoutineCompilation compileRoutineForCompletion(Dialect dialect, std::string source, LanguageOptions options,
                                               const CatalogSnapshot *catalog, NameResolutionContext names,
                                               std::size_t cursor, RoutineCompletionSite *site, NameCompletionProbe *probe,
                                               bool sqlServerBatch) {
-  auto result = parseRoutineForCompletion(dialect, source, options, site, sqlServerBatch);
+  auto result = parseRoutineForCompletion(dialect, source, options, site, sqlServerBatch, catalog, &names);
   lower(result, source, options, catalog, std::move(names), cursor, probe, site);
   return result;
 }
@@ -9077,7 +9098,7 @@ RoutineCompilation compileRoutinePrefix(Dialect d, std::string source,
     return out;
   }
   try {
-    out = RoutineParser(d, source, opts).parse(sqlServerBatch);
+    out = RoutineParser(d, source, opts, false, nullptr, catalog, &names).parse(sqlServerBatch);
     lower(out, source, opts, catalog, names);
     checkCursorRuntime(out, opts);
     checkPreparedRuntime(out,opts);
@@ -9466,6 +9487,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << "],\"mode\":" << int(s.mode);
     if (s.record) out << ",\"record\":true";
+    if (s.edbPackagePublic) out << ",\"edbPackagePublic\":true";
     if (s.sqlServerTableVariable) out << ",\"sqlServerTableVariable\":true";
     if (s.sqlServerReadOnly) out << ",\"sqlServerReadOnly\":true";
     if (s.oracleIterandMutable)

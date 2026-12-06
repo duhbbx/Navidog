@@ -161,11 +161,14 @@ void loadCatalog(sql::Dialect dialect, const sql::LanguageOptions &options, cons
     const auto &statement = schema->model.at(root - 1);
     const bool supportedType = dialect == sql::Dialect::SQLServer && statement.ddl &&
         statement.ddl->object == sql::ObjectKind::Type;
+    const bool edbPackage = options.extension == sql::SqlExtension::EdbAdvancedServer &&
+        statement.package && !statement.package->drop && !statement.package->bodyOnly;
     const bool table = statement.ddl && statement.ddl->object == sql::ObjectKind::Table;
     const bool ctas = table && statement.source;
-    if (statement.kind != sql::StatementKind::Create || !(table || supportedType) ||
-        (statement.ddl->definitions.empty() && !ctas))
-      throw std::runtime_error("catalog fixture requires a table with known columns or a declared SQL Server table type");
+    const bool hasColumns = statement.kind == sql::StatementKind::Create &&
+        (table || supportedType) && (!statement.ddl->definitions.empty() || ctas);
+    if (!hasColumns && !edbPackage)
+      throw std::runtime_error("catalog fixture requires a table with known columns, a SQL Server table type, or an EDB package specification");
     if (const auto error = context.observe(schema->model, root))
       throw std::runtime_error("invalid catalog fixture: " + error->message);
     if (ctas && statement.ddl->definitions.empty()) {

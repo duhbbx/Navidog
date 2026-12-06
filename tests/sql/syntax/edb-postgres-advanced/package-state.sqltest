@@ -1,0 +1,73 @@
+catalog public_state <<SQL
+CREATE PACKAGE public.inventory AS
+  current_stock integer := 0;
+  factor CONSTANT integer := 2;
+  PROCEDURE add_stock (items IN integer);
+END;
+SQL
+case read-specification-variable routine-valid catalog=public_state <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  FUNCTION doubled RETURN integer IS
+  BEGIN RETURN current_stock * factor; END;
+END;
+SQL
+case write-specification-variable routine-valid catalog=public_state <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE add_stock(items IN integer) AS
+  BEGIN current_stock := current_stock + items; END;
+END;
+SQL
+case public-constant-is-read-only routine-error InvalidQueryShape catalog=public_state <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE add_stock AS
+  BEGIN factor := 3; END;
+END;
+SQL
+case member-input-parameter-is-read-only routine-error InvalidQueryShape <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE add_stock(items IN integer) AS
+  BEGIN items := 3; END;
+END;
+SQL
+case spec-followed-by-body script-valid <<SQL
+CREATE PACKAGE public.inventory AS
+  current_stock integer := 0;
+  PROCEDURE add_stock (items IN integer);
+END;
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE add_stock (items IN integer) IS
+  BEGIN current_stock := current_stock + items; END;
+END;
+SELECT 1;
+SQL
+case rollback-restores-old-public-state script-valid <<SQL
+CREATE PACKAGE public.inventory AS
+  current_stock integer := 0;
+END;
+BEGIN;
+CREATE OR REPLACE PACKAGE public.inventory AS
+  obsolete integer := 1;
+END;
+ROLLBACK;
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE add_stock (items IN integer) IS
+  BEGIN current_stock := current_stock + items; END;
+END;
+SQL
+case dropping-body-retains-public-variables script-valid <<SQL
+CREATE PACKAGE public.inventory AS
+  current_stock integer := 0;
+END;
+DROP PACKAGE BODY public.inventory;
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE add_stock (items IN integer) IS
+  BEGIN current_stock := current_stock + items; END;
+END;
+SQL
+case private-shadowing-is-lexical routine-valid catalog=public_state <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  FUNCTION current_value RETURN integer IS
+    current_stock integer := 2;
+  BEGIN RETURN current_stock * factor; END;
+END;
+SQL

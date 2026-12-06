@@ -2920,6 +2920,11 @@ template <class Name, class Qualified> struct BasicPackageSpec {
 };
 using PackageSyntax=BasicPackageSpec<NamePart, QualifiedName>;
 using ModelPackage=BasicPackageSpec<std::string, std::vector<std::string>>;
+struct PackageVariableDefinition {
+  std::string name;
+  BasicTypeSpec<std::vector<std::string>> type;
+  bool constant = false;
+};
 // Conservative owning payload accounting for bounded consumers of ModelProgram.
 std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &);
 enum class PrimaryKeyClustering { Unspecified, Clustered, Nonclustered };
@@ -5852,6 +5857,8 @@ public:
                                                          const RelationNameFilter &) const;
   virtual std::vector<RoutineDefinition> matchingRoutines(const NameResolutionContext&,bool,std::size_t,
                                                           const RoutineNameFilter &) const;
+  virtual std::vector<PackageVariableDefinition> findEdbPackageVariables(const NameResolutionContext &,
+      const std::vector<std::string> &) const { return {}; }
   virtual std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const {return {};}
   // Exact schema-qualified synonym lookup. The entry may omit an unknown target.
   virtual std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
