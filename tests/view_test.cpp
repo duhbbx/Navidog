@@ -43,6 +43,51 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void gbase8sMaterializedCatalogAndOracleTriggerRespectMode() {
+        ConnectionProfile p;
+        p.driver=DatabaseKind::GBase8s;
+        p.jdbcConnectionUrl="jdbc:gbasedbt-sqli://localhost:9088/lab:GBASEDBTSERVER=lab;SQLMODE=oracle";
+        auto mv=viewNode("app","report");
+        mv.database="lab";
+        mv.kind="materializedView";
+        auto native=informixObjectProfile(p,mv);
+        QVERIFY(native.jdbcConnectionUrl.endsWith("SQLMODE=GBASE;DELIMIDENT=Y"));
+        QVERIFY(gbase8sOracleMode(p));
+        QVERIFY(gbase8sOracleMode(informixObjectProfile(p,mv,InformixSqlMode::Configured)));
+        QVERIFY(!gbase8sOracleMode(native));
+        QVERIFY(nodeActions("materializedView",true,p.driver).contains(NodeAction::EditSource));
+        QCOMPARE(materializedViewRefreshSql(p,mv),QString("REFRESH MATERIALIZED VIEW \"app\".\"report\""));
+        ViewCatalog db;
+        db.answer=[](const QString& sql) -> QueryResult {
+            if (sql.startsWith("SELECT DBINFO")) return rows({{"lab"}});
+            if (sql.startsWith("SELECT t.tabname")) return rows({{"report",116}});
+            if (sql.contains("SELECT tabid,version")) return rows({{116,27}});
+            if (sql.contains("FROM sysviews")) return rows({{1,"create materialized view app.report build immediate "},
+                {2,"refresh complete on demand as select id from source_table"}});
+            return {};
+        };
+        auto folder=mv;
+        folder.kind="materializedViews";
+        auto list=loadCatalog(db,p,folder,cancellation());
+        QCOMPARE(list.nodes.size(),1);
+        QVERIFY(db.statements.back().contains("CREATE MATERIALIZED VIEW %"));
+        auto definition=readSourceDefinition(db,p,list.nodes[0],cancellation());
+        QVERIFY(definition.sql.startsWith("create materialized view"));
+        auto plain=mv;
+        plain.kind="view";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,plain,cancellation()),std::runtime_error);
+
+        auto trigger=mv;
+        trigger.kind="trigger";
+        trigger.object=trigger.name="audit";
+        trigger.tableProperties["triggerTable"]="events";
+        auto sql=sourceTemplate(p,trigger);
+        QVERIFY(gbase8sOracleTrigger(sql));
+        QVERIFY(gbase8sOracleTriggerSql(p,trigger,sql,true).startsWith("CREATE OR REPLACE TRIGGER"));
+        QVERIFY_EXCEPTION_THROWN(gbase8sOracleTriggerSql(p,trigger,sql+" DROP TABLE events;",false),std::runtime_error);
+        sql.replace("events","other_events");
+        QVERIFY_EXCEPTION_THROWN(gbase8sOracleTriggerSql(p,trigger,sql,true),std::runtime_error);
+    }
     void informixUsesCatalogBoundOwnersAndCompleteSourceFragments() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Informix;

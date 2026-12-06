@@ -26,6 +26,13 @@ QString database(const ConnectionProfile& p,const CatalogNode& n){return n.datab
 QString qualified(const ConnectionProfile& p,const CatalogNode& n) {
     if (usesTranswarpWarehouse(p.driver) && isPackageMember(n))
         return q(packageMemberBody(n).object,p.driver)+'.'+q(n.object,p.driver);
+    if (p.driver==K::GBase8s && isPackageMember(n)) {
+        const auto bare=n.tableProperties.value("gbase8sBareMember").toString();
+        static const QRegularExpression identifier(R"(\A[\p{L}_][\p{L}\p{N}_$]*\z)");
+        const auto member=identifier.match(bare).hasMatch() && bare.compare(n.object,Qt::CaseInsensitive)==0 ?
+            bare : q(n.object,p.driver);
+        return q(packageMemberBody(n).object,p.driver)+"."+member;
+    }
     if(p.driver==K::GBase8s || p.driver==K::Informix)return q(n.object,p.driver);
     const auto scope=transwarp(p.driver) && n.schema.isEmpty()?database(p,n):n.schema;
     if(scope.isEmpty())fail("请选择带有 Schema 或数据集的例程");
@@ -317,7 +324,7 @@ void domesticParameters(SourceDefinition& d,const ConnectionProfile& p,const Hea
     Q_UNUSED(p);
 }
 bool informix(K k){return k==K::Informix || k==K::GBase8s;}
-bool informixOracleUrl(const ConnectionProfile& p){return p.driver==K::GBase8s && QRegularExpression("(?:^|[;?&])sqlmode=oracle(?:[;&]|$)",QRegularExpression::CaseInsensitiveOption).match(p.jdbcConnectionUrl).hasMatch();}
+bool informixOracleUrl(const ConnectionProfile& p){return gbase8sOracleMode(p);}
 QString trimCatalogName(QString value){while(value.endsWith(' '))value.chop(1);return value;}
 QString informixText(Database& db,const QString& id,const QString& key,const Cancellation& c){
     const auto rows=run(db,"SELECT seqno,data FROM sysprocbody WHERE procid="+id+" AND datakey="+lit(key)+" ORDER BY seqno",c,50000);QString text;int next=-1;
@@ -364,7 +371,7 @@ SourceDesignResult applyInformixRoutine(const ConnectionProfile& p,const SourceD
         vendorRoutineChangeSql(p,before,requested,input,remove);
         if(!remove && before.creationContext["readOnlyDefinition"].toBool())fail(before.creationContext["readOnlyReason"].toString());
         db=connectDatabase(p);
-        if (usesInformixObjectCatalog(p.driver)) {
+        if (p.driver==K::Informix) {
             const auto target=requested.database.isEmpty()?informixDatabase(*db,c):requested.database;
             if (!informixLoggedDatabase(*db,target,c)) fail("Informix SPL 例程编辑需要启用日志的目标数据库。");
             if (oracle) fail("Informix SPL 例程缺少可验证的事务定义。");
@@ -513,21 +520,26 @@ QString rewriteVendorRoutine(const QString& sql,const ConnectionProfile& p,const
 }
 QString vendorRoutineCallSql(const ConnectionProfile& p,const SourceDefinition& d) {
     QStringList args;
-    if(informix(p.driver) && d.creationContext["owner"].toString()!=d.creationContext["sessionUser"].toString())fail("请以例程所属用户连接后生成调用 SQL");
+    if (p.driver==K::GBase8s && isPackageMember(d.node) &&
+        d.node.tableProperties.value("gbase8sMemberUser").toString()!=d.node.schema)
+        fail("请以包所属用户连接后生成调用 SQL。");
+    if(informix(p.driver) && !isPackageMember(d.node) && d.creationContext["owner"].toString()!=d.creationContext["sessionUser"].toString())fail("请以例程所属用户连接后生成调用 SQL");
     if(informix(p.driver) && d.creationContext["informixArgumentCount"].toInt()>0 && d.parameters.isEmpty())fail("未读取到完整外部例程参数，请使用厂商调用接口");
-    if(informix(p.driver) && !d.creationContext["informixOracleSyntax"].toBool()){
+    if(informix(p.driver) && !isPackageMember(d.node) && !d.creationContext["informixOracleSyntax"].toBool()){
         for(const auto& arg:d.parameters){if(arg.detail.startsWith("RETURN "))continue;if(!arg.detail.startsWith("IN "))fail("SPL 的 OUT / INOUT 参数须使用 JDBC 参数绑定或语句局部变量调用");args<<"CAST(NULL AS "+arg.detail.mid(3)+")";}
         return QString(d.node.kind=="function"?"EXECUTE FUNCTION ":"EXECUTE PROCEDURE ")+qualified(p,d.node)+"("+args.join(", ")+");";
     }
     if(domestic(p.driver)){
+        const auto mode=p.driver==K::GBase8s && !gbase8sOracleMode(p) ?
+            QString("SET ENVIRONMENT SQLMODE 'ORACLE';\n") : QString{};
         QStringList declarations;QString resultType;bool output=false;int index=0;
         for(const auto& arg:d.parameters){const auto split=arg.detail.indexOf(' ');const auto mode=arg.detail.left(split),type=arg.detail.mid(split+1);if(mode=="RETURN"){resultType=type;continue;}
             output|=mode=="OUT" || mode=="INOUT";const auto variable="v_p"+QString::number(++index);declarations<<"    "+variable+" "+type+" := NULL;";args<<variable;}
         if(output){if(d.node.kind=="function"){if(resultType.isEmpty())fail("未读取到完整返回类型");declarations<<"    v_result "+resultType+";";}
-            return "DECLARE\n"+declarations.join('\n')+"\nBEGIN\n    "+QString(d.node.kind=="function"?"v_result := ":"")+qualified(p,d.node)+"("+args.join(", ")+");\nEND;\n/";}
+            return mode+"DECLARE\n"+declarations.join('\n')+"\nBEGIN\n    "+QString(d.node.kind=="function"?"v_result := ":"")+qualified(p,d.node)+"("+args.join(", ")+");\nEND;\n/";}
         args.clear();for(const auto& arg:d.parameters)if(!arg.detail.startsWith("RETURN "))args<<"CAST(NULL AS "+arg.detail.mid(arg.detail.indexOf(' ')+1)+")";
-        if(d.node.kind=="function" && d.creationContext["tableFunction"].toBool())return "SELECT * FROM TABLE("+qualified(p,d.node)+"("+args.join(", ")+"));";
-        return QString(d.node.kind=="function"?"SELECT ":"CALL ")+qualified(p,d.node)+"("+args.join(", ")+")"+(d.node.kind=="function" && !transwarp(p.driver)?" FROM dual":"")+";";
+        if(d.node.kind=="function" && d.creationContext["tableFunction"].toBool())return mode+"SELECT * FROM TABLE("+qualified(p,d.node)+"("+args.join(", ")+"));";
+        return mode+QString(d.node.kind=="function"?"SELECT ":"CALL ")+qualified(p,d.node)+"("+args.join(", ")+")"+(d.node.kind=="function" && !transwarp(p.driver)?" FROM dual":"")+";";
     }
     for(const auto& arg:d.parameters) {
         if(arg.detail.startsWith("RETURN "))continue;
@@ -658,7 +670,7 @@ QString vendorRoutineChangeSql(const ConnectionProfile& p,const SourceDefinition
 SourceDesignResult applyVendorRoutine(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& requested,
                                      const QString& input,bool remove,const Cancellation& c) {
     if(informix(p.driver))return applyInformixRoutine(
-        usesInformixObjectCatalog(p.driver)?informixObjectProfile(p,requested):p,before,requested,input,remove,c);
+        informixObjectProfile(p,requested,InformixSqlMode::Configured),before,requested,input,remove,c);
     SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool attempted=false;
     try {
         const auto sql=vendorRoutineChangeSql(p,before,requested,input,remove);

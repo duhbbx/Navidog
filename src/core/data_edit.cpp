@@ -895,7 +895,7 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
     if (usesInformixObjectCatalog(kind)) {
-        const auto identity = informixTableIdentity(db, table, cancel);
+        const auto identity = informixTableIdentity(db,table,cancel,kind);
         if (identity.isEmpty() || identity != table.key || !informixLoggedDatabase(db, table.database, cancel))
             return "Informix 数据编辑需要日志数据库中身份未变化的普通事务表。";
         return {};

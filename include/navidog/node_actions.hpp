@@ -155,7 +155,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if (driver==DatabaseKind::GBase8a && kind=="trigger")
         return {A::Definition,A::Refresh,A::CopyName};
-    if (driver==DatabaseKind::Informix) {
+    if (driver==DatabaseKind::Informix || driver==DatabaseKind::GBase8s) {
         if (kind=="triggers") return {A::NewSource,A::Refresh,A::CopyName};
         if (kind=="trigger") return {A::EditSource,A::DropSource,A::Definition,A::Refresh,A::CopyName};
     }
@@ -191,7 +191,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
-        if (driver == DatabaseKind::QuestDb || driver == DatabaseKind::ClickHouse || driver==DatabaseKind::Databend || driver == DatabaseKind::MySQL || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || usesNativePostgres(driver) ||
+        if (driver == DatabaseKind::QuestDb || driver==DatabaseKind::GBase8s || driver == DatabaseKind::ClickHouse || driver==DatabaseKind::Databend || driver == DatabaseKind::MySQL || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || usesNativePostgres(driver) ||
             hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
@@ -342,7 +342,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="column" || kind=="index" || kind=="primaryKey" || kind=="foreignKey" || kind=="check")
             return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
     }
-    if (driver==DatabaseKind::Informix) {
+    if (driver==DatabaseKind::Informix || driver==DatabaseKind::GBase8s) {
         if (kind=="schema" || kind=="database") return {A::NewQuery,A::ServerAccounts,A::Refresh,A::CopyName};
         if (kind=="table") return {A::Preview,A::AlterTable,A::ObjectProperties,A::DeleteRows,
             A::ImportTable,A::ExportTable,A::Refresh,A::CopyName};

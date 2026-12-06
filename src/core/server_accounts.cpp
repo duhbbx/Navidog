@@ -27,7 +27,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::H2: return E::H2;
     case K::Db2: return E::Db2;
     case K::Firebird: return E::Firebird;
-    case K::Informix: return realm==AccountRealm::Database ? E::Informix : E::None;
+    case K::Informix: case K::GBase8s: return realm==AccountRealm::Database ? E::Informix : E::None;
     case K::MongoDb: case K::DocumentDb: return E::Mongo;
     case K::Redis: case K::Valkey: return E::Redis;
     case K::Cassandra: case K::ScyllaDb: return E::Cassandra;

@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/database_sql.hpp"
@@ -1079,7 +1080,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
-    return oracle(k) || k == K::Firebird ||
+    return oracle(k) || k == K::Firebird || k == K::GBase8s ||
            usesTranswarpWarehouse(k) || k == K::XuguDb || usesGaussWireCatalog(k) || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
 }
 bool supportsPackageBodyDrop(K k) {
@@ -1284,6 +1285,8 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
 }
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
+    if (p.driver == K::GBase8s)
+        return "-- 在 Oracle 兼容模式中读取并重新编译 "+packageKeyword(n.kind)+" "+qualified(p,n);
     if (p.driver == K::Firebird)
         return "-- 读取完整 Firebird 源码，并在同一事务中重编译 " + packageKeyword(n.kind) + " " + qualified(p,n);
     if (p.driver == K::Db2)
@@ -1656,6 +1659,9 @@ SourceDefinition readPackageDefinition(Database &db, const ConnectionProfile &p,
             }
             d.sql += chunk;
         }
+        if (!n.key.isEmpty() && n.key!=procid) fail("GBase 8s 包源码身份已变化，请刷新目录。");
+        d.node.key=procid;
+        d.creationContext["gbase8sPackageProcid"]=procid;
         d.sql = sourceText(d.sql, p, n);
     } else if (p.driver == K::MariaDB) {
         if (r.rows.size() != 1)
@@ -2176,7 +2182,9 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
         out.definition.exists = !remove;
         if (!remove) {
             try {
-                out.definition = readPackageDefinition(db, p, n, cancel);
+                auto refreshed=n;
+                if (p.driver==K::GBase8s) refreshed.key.clear();
+                out.definition = readPackageDefinition(db,p,refreshed,cancel);
             } catch (const std::exception &e) {
                 out.refreshError = QString::fromUtf8(e.what());
                 out.definition.sql = statement;
@@ -2272,6 +2280,7 @@ SourceDesignResult applyPackageChanges(const ConnectionProfile &p,
             !before.creationContext["charset"].toString().isEmpty())
             connection.advanced.charset =
                 before.creationContext["charset"].toString();
+        if (p.driver==K::GBase8s) connection=informixObjectProfile(connection,n,InformixSqlMode::Oracle);
         auto db = connectDatabase(connection);
         return applyPackageChanges(*db,(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::OpenGauss) ? connection : p,before,n,sql,remove,cancel);
     } catch (const std::exception &e) {

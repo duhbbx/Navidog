@@ -1,4 +1,5 @@
 #include "navidog/package_members.hpp"
+#include "navidog/informix.hpp"
 #include "navidog/routine_design.hpp"
 #include "postgres_catalog_names.hpp"
 #include "navidog/postgres_routine.hpp"
@@ -282,6 +283,8 @@ QVector<PublicPackageMember> publicPackageMembers(const SourceDefinition& specif
             member.tableProperties["packageName"] = specification.node.object;
             member.tableProperties["routineKind"] = member.kind;
             member.object = member.name = name(declaration+1);
+            if (driver==K::GBase8s && tokens[declaration+1].kind==sql::TokenKind::Word)
+                member.tableProperties["gbase8sBareMember"]=word(declaration+1);
             member.expandable = true;
             QVector<CatalogNode> args;
             auto cursor = declaration + 2;
@@ -617,7 +620,7 @@ SourceDefinition readPostgresCatalogMember(Database& db,const ConnectionProfile&
 }
 
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Db2 || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || k==K::HighGo || k==K::OpenTenBase || usesGaussCatalog(k) || usesPostgresJdbcBindings(k) || usesSchemaOnlyJdbc(k);}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::GBase8s || k==K::Db2 || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || k==K::HighGo || k==K::OpenTenBase || usesGaussCatalog(k) || usesPostgresJdbcBindings(k) || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
@@ -632,7 +635,7 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
             return out;
         }
         if (p.driver == K::Dameng) return damengMembers(db, n, c);
-        if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo) {
+        if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo || p.driver==K::GBase8s) {
             const auto members = publicPackageMembers(publicPackageSpecification(db,p,n,c),p.driver);
             for (const auto& member : members) out.nodes << member.node;
             return out;
@@ -653,7 +656,7 @@ SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const
     if (p.driver==K::IvorySql) return readIvorySqlMember(db,p,n,c);
     if ((usesPostgresJdbcBindings(p.driver) || usesGaussCatalog(p.driver) || p.driver==K::OpenTenBase) && p.driver!=K::UxDb)
         return readPostgresCatalogMember(db,p,n,c);
-    if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo) {
+    if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo || p.driver==K::GBase8s) {
         const auto specification = publicPackageSpecification(db, p, n, c);
         const auto declarations = publicPackageMembers(specification,p.driver);
         QVector<PublicPackageMember> matches;
@@ -681,6 +684,16 @@ SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const
         }
         if (p.driver == K::MariaDB)
             definition.creationContext["packageSpecSqlMode"] = specification.sqlMode;
+        if (p.driver == K::GBase8s) {
+            for (auto& argument:definition.parameters)
+                if (argument.detail.startsWith("IN OUT ")) argument.detail.replace(0,7,"INOUT ");
+            const auto current=db.execute("SELECT USER FROM systables WHERE tabid=1",{2,8192,1024},c);
+            const auto user=current.rows.value(0).value(0).toString().trimmed();
+            if (current.cancelled || c->load()) fail("操作已停止。");
+            if (!current.error.isEmpty() || current.truncated || current.cellTruncated ||
+                current.rows.size()!=1 || user.isEmpty()) fail("未能确认 GBase 8s 包成员会话身份。");
+            definition.node.tableProperties["gbase8sMemberUser"]=user;
+        }
         definition.creationContext["memberSpecHash"] = QString::fromLatin1(
             QCryptographicHash::hash(specification.sql.toUtf8(), QCryptographicHash::Sha256).toHex());
         if (p.driver==K::UxDb || p.driver==K::HighGo) {
@@ -741,6 +754,7 @@ SourceDesignResult applyPackageMember(const ConnectionProfile& p,const SourceDef
         if(p.readOnly || p.http.enabled)fail("保存包成员需要可写直连或 SSH 会话");
         auto connection=scopeDatabase(p,n);
         if (p.driver==K::PolarDbPostgres || usesGaussJdbc(p.driver)) connection.advanced.initialSql.clear();
+        if (p.driver==K::GBase8s) connection=informixObjectProfile(connection,n,InformixSqlMode::Oracle);
         auto db=connectDatabase(connection);const auto fresh=readPackageMember(*db,connection,n,c);
         if(fresh.creationContext["memberSpecHash"]!=before.creationContext["memberSpecHash"])fail("包规范已变化，请重新读取后保存包体");
         auto baseline=before;baseline.node=packageMemberBody(n);baseline.creationContext.remove("memberSpecHash");baseline.creationContext.remove("selectable");baseline.creationContext.remove("goldenDbMemberOverloaded");

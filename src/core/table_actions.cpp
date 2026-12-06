@@ -2052,7 +2052,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (p.driver==K::Db2 && transaction) return;
             if (p.driver == K::PolarDbX) run("SET SESSION TRANSACTION_POLICY='TSO'");
             if (usesInformixObjectCatalog(p.driver)) {
-                informixWriteIdentity=informixTableIdentity(*db,task.node,cancel);
+                informixWriteIdentity=informixTableIdentity(*db,task.node,cancel,p.driver);
                 if (!informixLoggedDatabase(*db,task.node.database,cancel) || informixWriteIdentity.isEmpty())
                     fail("Informix 整批操作需要日志数据库中的普通事务表。");
                 run("SET LOCK MODE TO WAIT 5");
@@ -2064,7 +2064,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             transaction=true;
             if (usesInformixObjectCatalog(p.driver)) {
                 run("LOCK TABLE "+tableQualifiedName(p,task.node)+" IN EXCLUSIVE MODE");
-                if (informixTableIdentity(*db,task.node,cancel)!=informixWriteIdentity)
+                if (informixTableIdentity(*db,task.node,cancel,p.driver)!=informixWriteIdentity)
                     fail("Informix 目标表身份已变化，请刷新后重试。");
             }
         };

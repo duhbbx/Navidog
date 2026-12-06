@@ -260,7 +260,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    if (k==K::KwDb) return true;
+    if (k==K::KwDb || k==K::GBase8s) return true;
     if (k==K::QuestDb) return true;
     if (hasOlapWorkbench(k) || k==K::BigQuery || k==K::Databend || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k)) return true;
     return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||
@@ -335,6 +335,11 @@ QString clickHouseMaterializedViewAlterSql(const ConnectionProfile& p, const Cat
 }
 QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
+    if (p.driver==K::GBase8s) {
+        if (p.readOnly || p.http.enabled || n.schema.isEmpty() || n.object.isEmpty() || isSystemCatalogNode(p.driver,n))
+            fail("请选择当前数据库的用户物化视图。");
+        return "REFRESH MATERIALIZED VIEW "+viewQualifiedName(p,n);
+    }
     if (p.driver==K::QuestDb) {
         if (p.readOnly || p.http.enabled) fail("此连接不能刷新 QuestDB 物化视图");
         return "REFRESH MATERIALIZED VIEW " + questDbName(n) + " INCREMENTAL";

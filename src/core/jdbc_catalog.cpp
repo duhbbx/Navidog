@@ -289,6 +289,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             add("materializedViews", "物化视图");
         else if (profile.driver == DatabaseKind::Db2)
             add("materializedViews", "物化查询表");
+        else if (profile.driver==DatabaseKind::GBase8s) add("materializedViews","物化视图");
     } else if (parent.kind == "materializedViews" && profile.driver == DatabaseKind::Db2) {
         return loadDb2Mqts(db, parent, cancel);
     } else if (parent.kind == "materializedViews" && usesRenamedPostgresCatalog(profile.driver)) {

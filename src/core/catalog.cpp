@@ -738,7 +738,7 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
-  if (usesInformixObjectCatalog(p.driver) && (node.kind=="table" || node.kind=="view"))
+  if (usesInformixObjectCatalog(p.driver) && (node.kind=="table" || isSourceRelation(node.kind)))
     return "SELECT FIRST 100 * FROM "+tableQualifiedName(p,node);
   if (p.driver == DatabaseKind::QuestDb) {
     if (node.kind == "table" || node.kind == "view" || node.kind == "materializedView")
@@ -1415,7 +1415,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     return loadExtendedCatalog(db,p,n,cancel);
   if (usesInformixObjectCatalog(p.driver) &&
       (n.kind=="tables" || n.kind=="views" || n.kind=="columns" || n.kind=="triggers" ||
-       n.kind=="table" || n.kind=="view")) return loadInformixObjects(db,p,n,cancel);
+       n.kind=="table" || n.kind=="view" ||
+       (p.driver==DatabaseKind::GBase8s && (n.kind=="materializedViews" || n.kind=="materializedView")))) return loadInformixObjects(db,p,n,cancel);
   if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)
     return loadJdbcCatalog(db, p, n, cancel);
   CatalogResult out;

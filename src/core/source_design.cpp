@@ -477,7 +477,7 @@ QStringList mysqlGrants(Database& db,const ConnectionProfile& p,const CatalogNod
 }
 }
 bool supportsSourceDesign(K kind,const QString& object){
-    if (usesInformixObjectCatalog(kind) && object=="trigger") return true;
+    if ((usesInformixObjectCatalog(kind) && object=="trigger") || (kind==K::GBase8s && object=="materializedView")) return true;
     if (kind==K::KwDb) return isSourceRelation(object) || isRoutineObject(object) || object=="trigger";
     if (kind==K::QuestDb) return isSourceRelation(object);
     if (kind==K::Tdengine) return object=="view" || object=="function" || object=="tdRsma";
@@ -495,7 +495,8 @@ bool supportsSourceDesign(K kind,const QString& object){
          usesOracleSql(kind) || kind==K::SQLServer);
 }
 QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
-    if (usesInformixObjectCatalog(original.driver) && (n.kind=="view" || n.kind=="trigger"))
+    if ((usesInformixObjectCatalog(original.driver) && (n.kind=="view" || n.kind=="trigger")) ||
+        (original.driver==K::GBase8s && n.kind=="materializedView"))
         return informixSourceTemplate(original,n);
     if (original.driver==K::KwDb) return kwdbSourceTemplate(n);
     if (original.driver==K::QuestDb && isSourceRelation(n.kind)) return questDbViewTemplate(n);
@@ -799,7 +800,8 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
-    if (usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger"))
+    if ((usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger")) ||
+        (original.driver==K::GBase8s && node.kind=="materializedView"))
         return readInformixSource(db,node,cancel);
     if (original.driver==K::KwDb) return readKwDbSource(db,original,node,cancel);
     if (original.driver==K::QuestDb && isSourceRelation(node.kind)) return readQuestDbSource(db,node,cancel);
@@ -1228,7 +1230,8 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     return out;
 }
 SourceDesignResult applySourceChanges(const ConnectionProfile& original,const SourceDefinition& before,const CatalogNode& node,const QString& sql,bool remove,const Cancellation& cancel){
-    if (usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger"))
+    if ((usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger")) ||
+        (original.driver==K::GBase8s && node.kind=="materializedView"))
         return applyInformixSource(original,before,node,sql,remove,cancel);
     if (original.driver==K::KwDb) return applyKwDbSource(original,before,node,sql,remove,cancel);
     if (original.driver==K::QuestDb && isSourceRelation(node.kind)) return applyQuestDbSource(original,before,node,sql,remove,cancel);

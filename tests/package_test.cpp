@@ -2238,6 +2238,32 @@ class PackageTest : public QObject {
             }
         }
     }
+    void gbase8sPublicPackageMembersUseStoredSignatures() {
+        const auto p=profile(DatabaseKind::GBase8s);
+        auto package=node("package");
+        package.schema="app";
+        package.object=package.name="api";
+        Fixture db;
+        db.reader=[](const QString& sql) {
+            if (sql.contains("DBINFO")) return rows({"database"},{{"app"}});
+            if (sql.startsWith("SELECT USER")) return rows({"user"},{{"app"}});
+            if (sql.contains("p.type=2")) return rows({"seqno","data","procid"},
+                {{1,"CREATE PACKAGE BODY api AS FUNCTION read_value(n IN INT) RETURN INT AS BEGIN RETURN n; END;"
+                    " PROCEDURE hidden AS BEGIN NULL; END; END;",35}});
+            return rows({"seqno","data","procid"},
+                {{1,"CREATE PACKAGE api AS FUNCTION read_value(n IN INT) RETURN INT; END;",31}});
+        };
+        const auto catalog=loadPackageMembers(db,p,package,cancellation());
+        QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+        QCOMPARE(catalog.nodes.size(),1);
+        const auto member=readPackageMember(db,p,catalog.nodes.first(),cancellation());
+        QVERIFY(member.exists);
+        QVERIFY(member.parameters.size()>=2);
+        const auto command=sourceCallSql(p,member);
+        QVERIFY(command.contains("SET ENVIRONMENT SQLMODE 'ORACLE'"));
+        QVERIFY(command.contains("\"api\".read_value"));
+        QVERIFY(supportsPackageCompile(p.driver));
+    }
     void gbaseCatalogFragmentsPreserveUnicodeAndWhitespace() {
         const auto p = profile(DatabaseKind::GBase8s);
         auto n = node("packageBody");
@@ -2261,7 +2287,7 @@ class PackageTest : public QObject {
         QCOMPARE(d.sql, first + second);
         QVERIFY(!preparePackageSql(d.sql, p, n, true).isEmpty());
         QVERIFY(db.queries.join('\n').contains("p.type=2"));
-        QVERIFY(!supportsPackageCompile(p.driver));
+        QVERIFY(packageCompileSql(p,n).contains("PACKAGE BODY"));
         QVERIFY(supportsPackageBodyDrop(p.driver));
         auto root = n;
         root.kind = "package";

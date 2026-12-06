@@ -325,7 +325,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         return readTableDefinition(db,p,target,cancel,details);
     }
     if (p.driver == K::Firebird) return design::readFirebirdTable(db, node, cancel, details);
-    if (usesInformixObjectCatalog(p.driver)) return readInformixTable(db,node,cancel);
+    if (usesInformixObjectCatalog(p.driver)) return readInformixTable(db,node,cancel,p.driver);
     if (p.driver == K::DuckDb) return design::readDuckDbTable(db, node, cancel, details);
     if (usesSchemaOnlyJdbc(p.driver)) {
         auto target = node;

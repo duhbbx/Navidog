@@ -351,7 +351,7 @@ bool supportsCachedQueryEditing(DatabaseKind driver) {
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
-    if (usesInformixObjectCatalog(driver)) return informixTableIdentity(database,node,cancel);
+    if (usesInformixObjectCatalog(driver)) return informixTableIdentity(database,node,cancel,driver);
     if (driver==DatabaseKind::Teradata) return teradataWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::Exasol) return exasolWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::Phoenix) return phoenixWritableTableId(database,node,cancel);
@@ -861,6 +861,11 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
          !usesPostgresJdbcBindings(kind) && !directCatalog && !usesNativePostgres(kind)))
         return {};
     try {
+        if (kind==K::GBase8s) {
+            static const QRegularExpression alternateMode(R"((?:[:;])SQLMODE=(?:ORACLE|MYSQL)(?:;|$))",
+                QRegularExpression::CaseInsensitiveOption);
+            if (alternateMode.match(profile.jdbcConnectionUrl.trimmed()).hasMatch()) return {};
+        }
         const auto relation = simpleSelect(text, kind,profile.iotdbTable);
         if (!relation)
             return {};

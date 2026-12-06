@@ -852,7 +852,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
-    if (usesInformixObjectCatalog(driver)) return routine(kind);
+    if (usesInformixObjectCatalog(driver)) return routine(kind) || (driver==K::GBase8s && isPackageObject(kind));
     if (driver==K::Firebird) return routine(kind) || kind=="trigger" || isPackageObject(kind);
     if (driver==K::Teradata) return kind=="procedure";
     if (usesTranswarpWarehouse(driver)) return routine(kind) || isPackageObject(kind);
@@ -1177,6 +1177,8 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
     if (change == Change::Rename) return renameSql(original, node, newName);
     if (change == Change::Compile) {
+        if (original.driver==K::GBase8s && (isPackageObject(node.kind) || isPackageMember(node)))
+            return packageCompileSql(original,isPackageMember(node)?packageMemberBody(node):node);
         if (usesInformixObjectCatalog(original.driver)) {
             const auto specific=node.tableProperties.value("informixSpecificName").toString();
             if (!routine(node.kind) || node.schema.isEmpty() || specific.isEmpty())
@@ -2245,7 +2247,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     CatalogObjectChangeResult result;
     try {
         if (usesInformixObjectCatalog(profile.driver) && change==Change::Drop &&
-            (node.kind=="view" || node.kind=="trigger" || routine(node.kind))) {
+            (isSourceRelation(node.kind) || node.kind=="trigger" || (routine(node.kind) && !isPackageMember(node)))) {
             const auto target=informixObjectProfile(profile,node);
             auto local=connectDatabase(target);
             const auto before=readSourceDefinition(*local,target,node,cancel);
@@ -2299,6 +2301,44 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.cancelled=dropped.cancelled;
             return result;
         }
+        if (profile.driver==K::GBase8s && change==Change::RefreshMaterializedView) {
+            const auto statement=materializedViewRefreshSql(profile,node);
+            const auto target=informixObjectProfile(profile,node,InformixSqlMode::Oracle);
+            auto local=connectDatabase(target);
+            readInformixSource(*local,node,cancel);
+            const auto refreshed=local->execute(statement,{},cancel);
+            result.cancelled=refreshed.cancelled;
+            result.error=refreshed.error;
+            result.applied=!result.cancelled && result.error.isEmpty();
+            return result;
+        }
+        if (profile.driver==K::GBase8s && change==Change::Compile &&
+            (isPackageObject(node.kind) || isPackageMember(node))) {
+            const auto object=isPackageMember(node)?packageMemberBody(node):node;
+            const auto target=informixObjectProfile(profile,object,InformixSqlMode::Oracle);
+            auto local=connectDatabase(target);
+            verifyPackageWriteScope(*local,target,object,cancel);
+            QVector<CatalogNode> parts{object};
+            if (object.kind=="package") {
+                const auto catalog=loadPackageCatalog(*local,target,object,cancel);
+                if (catalog.cancelled || catalog.truncated || !catalog.error.isEmpty())
+                    fail(catalog.error.isEmpty()?"无法读取 GBase 8s 程序包的完整目录。":catalog.error);
+                parts=catalog.nodes;
+            }
+            QVector<SourceDefinition> definitions;
+            for (const auto& part:parts) definitions<<readPackageDefinition(*local,target,part,cancel);
+            for (const auto& definition:definitions) {
+                const auto compiled=applyPackageChanges(*local,target,definition,definition.node,definition.sql,false,cancel);
+                if (!compiled.applied || !compiled.error.isEmpty() || !compiled.refreshError.isEmpty()) {
+                    result.error=!compiled.error.isEmpty()?compiled.error:compiled.refreshError;
+                    result.cancelled=compiled.cancelled;
+                    result.diagnostics=compiled.warning;
+                    return result;
+                }
+                result.applied=true;
+            }
+            return result;
+        }
         if (usesInformixObjectCatalog(profile.driver) && change==Change::Compile) {
             if (profile.readOnly || !routine(node.kind) || isSystemCatalogNode(profile.driver,node))
                 fail("请选择可写的 Informix 例程。");
@@ -2307,6 +2347,16 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if (!node.database.isEmpty() && informixDatabase(*local,cancel)!=node.database)
                 fail("JDBC 会话未连接到所选 Informix 数据库。");
             const auto definition=readVendorRoutine(*local,target,node,cancel);
+            if (profile.driver==K::GBase8s && definition.creationContext.value("informixOracleSyntax").toBool()) {
+                local.reset();
+                const auto configured=informixObjectProfile(profile,node,InformixSqlMode::Oracle);
+                const auto compiled=applyVendorRoutine(configured,definition,definition.node,definition.sql,false,cancel);
+                result.cancelled=compiled.cancelled;
+                result.error=compiled.error;
+                result.applied=compiled.applied;
+                result.diagnostics=compiled.warning;
+                return result;
+            }
             const auto compiled=local->execute(catalogObjectChangeSql(target,definition.node,change),{},cancel);
             result.cancelled=compiled.cancelled;
             result.error=compiled.error;
