@@ -1068,6 +1068,7 @@ private slots:
         ConnectionProfile profile;
         profile.id = "hsqldb-temporal-fixture";
         profile.driver = DatabaseKind::HsqlDb;
+        profile.tls = false;
         profile.database = "PUBLIC";
         profile.jdbcDriverJar = jar;
         profile.jdbcDriverClass = "org.hsqldb.jdbc.JDBCDriver";
