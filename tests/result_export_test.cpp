@@ -67,13 +67,13 @@
 #include "navidog/impala_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/kylin_catalog.hpp"
-#include <QJsonArray>
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/server_accounts.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/source_design.hpp"
 #include <QBuffer>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QTest>
 #include <limits>
 

@@ -32,7 +32,9 @@ class MetadataDatabase final:public Database {
 public:
     QVector<QueryResult> replies;
     QStringList queries;
+    QStringList querySchemas;
     QVector<JdbcMetadata> metadataRequests;
+    void setQuerySchema(const QString& schema,const Cancellation&) override { querySchemas<<schema; }
     QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
         queries<<sql;
         if(replies.isEmpty()){QueryResult r;r.error="unexpected query";return r;}
@@ -489,6 +491,7 @@ private slots:
             <<rows({{"p_value","IN","INT64","NO"},{QVariant(),QVariant(),"INT64","YES"}});
         const auto d=readSourceDefinition(db,p,n,cancellation());
         QCOMPARE(d.parameters.size(),2);
+        QCOMPARE(db.querySchemas,QStringList{QStringLiteral("owned")});
         QVERIFY(db.queries[0].contains(QString(QChar(96))+"app.owned.INFORMATION_SCHEMA.ROUTINES"+QChar(96)));
         QVERIFY(db.queries[1].contains("specific_name='owned_routine'"));
     }

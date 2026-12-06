@@ -10703,7 +10703,7 @@ a
     }
     void tableDesignerPrimaryKeyOrderIsIndependentOfColumnOrder() {
         using namespace navidog;
-        TableColumnModel model;
+        TableColumnModel model(DatabaseKind::SQLite);
         model.resetColumns({{.name="a", .type="INTEGER"},
                             {.name="b", .type="INTEGER"},
                             {.name="c", .type="INTEGER"}});

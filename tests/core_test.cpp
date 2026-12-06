@@ -4807,7 +4807,8 @@ private slots:
             QCOMPARE(actions.contains(NodeAction::EnableTrigger),supportsTriggerState(k));
             QCOMPARE(actions.contains(NodeAction::TriggerFunction),usesPostgresTriggers(k));
             const bool triggerCompile = usesOracleTriggers(k) || k == DatabaseKind::SQLServer ||
-                k == DatabaseKind::YugabyteDb || k == DatabaseKind::OpenGauss || usesPostgresCatalogDdl(k);
+                k == DatabaseKind::Db2 || k == DatabaseKind::YugabyteDb ||
+                usesPostgresJdbcBindings(k) || usesPostgresCatalogDdl(k);
             QCOMPARE(actions.contains(NodeAction::CompileObject), triggerCompile);
             QVERIFY(!actions.contains(NodeAction::CallSource));QVERIFY(!actions.contains(NodeAction::EditConnection));
             ConnectionProfile p;p.driver=k;CatalogNode n;n.kind="trigger";n.name=n.object="owned_trigger";
