@@ -19,8 +19,8 @@
 | 7 | Spanner PostgreSQL、Redshift、Snowflake | Spanner PostgreSQL 支持交错表和索引、TTL、UPSERT、生成列、变更流和视图安全模式。Redshift 支持分布和排序键、窗口过滤、SUPER 路径、JSON 函数和 PartiQL 行源。Snowflake 支持标识符大小写、半结构化路径和函数、窗口过滤、动态表、显式事务、FLATTEN、链式 LATERAL、Time Travel 和表／模式／库克隆。 | Spanner 两种模式已解析和绑定变更流读取系统函数。仍需接入执行流式接口，以及补服务器目录中的 TTL、生成列与变更流元数据。Spanner 本地脚本已检查跨视图依赖，现有远程视图还需目录同步。Redshift 补列级编码和云端 SUPER 会话行为的对照。Snowflake 补结构化 ARRAY／MAP 的类型、对象通配符过滤、CHANGES 与 STREAM、其他对象的克隆、Stage、脚本语言和动态表增量定义。三种方言仍需云端对照。 |
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
-| 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页、无日志临时表、跨库或服务器限定名，以及切库和关闭状态。Vertica 支持分区限行、表分段和投影。Teradata 支持 QUALIFY、TOP、主分布索引、SAMPLE 和 CTAS。Exasol 支持表分布、分区键、Skyline 偏好查询和层次查询。 | 补 Informix SPL、远端服务器元数据、Vertica 投影目录、Teradata CTAS 列属性覆盖、Exasol LOCAL 别名。四种数据库的服务端验收待做。 |
-| 11 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 已接入前端并对照执行。QuestDB 支持指定时间列、采样和 ASOF、LT、SPLICE 时间序列连接。InfluxDB 支持 SQL 查询、选择器与补点。CnosDB 支持隐式时间列、标签及字段编码。 | 补 QuestDB 的 WINDOW、HORIZON 连接和显式采样边界，InfluxDB 补点条件推导，以及 CnosDB 的数据库选项和 ALTER。 |
+| 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页、无日志临时表、跨库或服务器限定名，以及切库和关闭状态。Vertica 支持分区限行、表分段和投影。Teradata 支持 QUALIFY、TOP、主分布索引、SAMPLE 和 CTAS。Exasol 支持表分布、分区键、Skyline 偏好查询、层次查询、LOCAL 输出别名和 QUALIFY。 | 补 Informix SPL、远端服务器元数据、Vertica 投影目录、Teradata CTAS 列属性覆盖、Exasol 脚本与联邦对象。四种数据库的服务端验收待做。 |
+| 11 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 已接入前端并对照执行。QuestDB 支持指定时间列、采样和 ASOF、LT、SPLICE 时间序列连接。InfluxDB 支持 SQL 查询、选择器与补点。CnosDB 支持隐式时间列、标签、字段编码、数据库选项和库表结构变更。 | 补 QuestDB 的 WINDOW、HORIZON 连接和显式采样边界，InfluxDB 补点条件推导，以及 CnosDB 的 SHOW、DESCRIBE 和流表定义。 |
 | 12 | TDengine、IoTDB 表模型 | 已接入前端并对照执行。覆盖 TDengine 超级表和间隔窗口、IoTDB 列角色、隐式时间和 TTL。 | 补 TDengine 会话和状态窗口、IoTDB 表模型设备管理。树模型见第 20 项。 |
 | 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
 | 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；Ignite 3 分布区支持创建、修改、重命名、设默认与删除。两代的二级索引均已对照 2.17.0 和 3.1.0。 | 补复杂写入语句、Ignite 3 后续版本的 TREE 索引，以及分布区目录依赖和默认状态。 |
@@ -214,10 +214,10 @@
 | Informix | 90 | 前置 SKIP/FIRST/LIMIT、绑定参数、SERIAL8、WITH NO LOG、跨库名称、DML 目标、切库、关闭及事务限界 |
 | Vertica | 66 | 大小写不敏感的名称查找、类型转换、LIMIT OVER、表排序与分段、标准／实时聚合／Top-K 投影、编码、分区范围及脚本内投影变化。MATCH_COLUMNS、UDTF 投影和服务端目录同步待接入 |
 | Teradata | 97 | 名称查找、QUALIFY、TOP WITH TIES、主索引、SAMPLE、CTAS 源列、统计选项和提交后行策略。服务端对照待补 |
-| Exasol | 89 | 模式与字段绑定、分页、分布键、分区键、Skyline、层次查询、父级关系和路径函数 |
+| Exasol | 122 | 模式与字段绑定、分页、分布键、分区键、Skyline、层次查询、父级关系、路径函数、LOCAL 和 QUALIFY |
 | QuestDB | 71 | 时间戳、分区、采样和补点、ASOF／LT／SPLICE、时间戳继承、TOLERANCE、连接键绑定和 LIMIT |
 | InfluxDB 3 Core SQL | 14 | API 具名参数、DataFusion 转换和分桶、补点缺少时间边界、选择器结构及字段绑定 |
-| CnosDB | 14 | 隐式 time、TAGS、字段类型和压缩编码、CTE 以外的普通目录绑定、INSERT 值及分桶查询 |
+| CnosDB | 77 | 隐式 time、TAGS、字段编码、目录绑定、INSERT 和分桶、数据库选项以及表字段变更 |
 | TDengine | 19 | 超级表、子表与标签校验、时间窗口及偏移、步长、补点与窗口列类型 |
 | IoTDB 表模型 | 20 | 显式和隐式时间列、列角色、注释、TTL、目录绑定和版本约束 |
 | IoTDB 树模型 | 50 | 测点和别名、对齐读写、路径通配、时序数据类型、时间条件、删除及脚本内绑定 |
@@ -750,3 +750,6 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · YDB 增加 51 条二级索引用例，对照 26.2.1.16。AST 与 IR 保留同步、异步、唯一、索引键和覆盖列。脚本上下文跟踪新增、重命名和删除，按大小写检查索引名及 VIEW 访问路径。LOCAL、向量、全文索引、专用参数与桌面驱动待补。 [CREATE TABLE](https://ydb.tech/docs/en/yql/reference/syntax/create_table/?version=v26.2) · [ALTER TABLE](https://ydb.tech/docs/en/yql/reference/syntax/alter_table/indexes?version=v26.2)
 
 - 2026-12-06 · QuestDB 新增 53 条时间序列连接用例，对照 9.1.0。AST 和 IR 保留 ASOF、LT、SPLICE、同名列键和容差。语义验证连接键类型、指定时间戳与升序、不同时间戳精度的容差上限，并处理派生表重复列名。后续版本的引号容差、WINDOW JOIN 和 HORIZON JOIN 待接入。 [JOIN](https://questdb.com/docs/query/sql/join/) · [ASOF](https://questdb.com/docs/query/sql/asof-join/)
+
+- 2026-12-06 · Exasol 新增 33 条用例。`LOCAL` 引用限定在当前投影，支持前向引用、类型推导、循环与歧义检查。`QUALIFY` 可以绑定投影别名。按官方文档及本地用例验证，服务端对照待补。 [Exasol SELECT](https://docs.exasol.com/db/latest/sql/select.htm)
+- 2026-12-06 · CnosDB 新增 63 条用例。AST 和 IR 保存保留期、时间精度、分片、副本和缓存选项。脚本上下文跟踪 `time`、标签和字段，并验证 `ALTER TABLE` 的重命名、DROP 和编码规则。已与 2.4.3.4 隔离服务对照。 [CnosDB DDL](https://docs.cnosdb.com/en/docs/2.4.x/reference/sql/ddl/)
