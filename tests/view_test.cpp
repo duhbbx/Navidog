@@ -1,3 +1,5 @@
+#include "navidog/informix.hpp"
+#include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/view_design.hpp"
@@ -41,6 +43,62 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void informixUsesCatalogBoundOwnersAndCompleteSourceFragments() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Informix;
+        profile.jdbcConnectionUrl="jdbc:informix-sqli://localhost:9088/lab:INFORMIXSERVER=lab;DELIMIDENT=n";
+        auto view=viewNode("owner","report");
+        view.database="lab";
+        view.key="109";
+        QCOMPARE(informixObjectProfile(profile,view).jdbcConnectionUrl,
+                 QString("jdbc:informix-sqli://localhost:9088/lab:INFORMIXSERVER=lab;DELIMIDENT=Y"));
+        QVERIFY(profile.jdbcConnectionUrl.endsWith("DELIMIDENT=n"));
+        QCOMPARE(informixPageClause(80,21),QString("SKIP 80 FIRST 21 "));
+        QVERIFY_EXCEPTION_THROWN(informixPageClause(-1,21),std::runtime_error);
+        ViewCatalog database;
+        database.answer=[](const QString& sql) -> QueryResult {
+            if (sql.startsWith("SELECT DBINFO")) return rows({{"lab"}});
+            if (sql.contains("FROM systables WHERE owner")) return rows({{109,31}});
+            if (sql.contains("FROM sysviews")) return rows({{0,"CREATE VIEW owner."},{1,"report AS SELECT 1 FROM seed"}});
+            return {};
+        };
+        auto source=readSourceDefinition(database,profile,view,cancellation());
+        QCOMPARE(source.sql,QString("CREATE VIEW owner.report AS SELECT 1 FROM seed"));
+        QCOMPARE(source.node.key,QString("109"));
+        auto other=view;
+        other.database="other";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(database,profile,other,cancellation()),std::runtime_error);
+        view.key="110";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(database,profile,view,cancellation()),std::runtime_error);
+
+        auto trigger=view;
+        trigger.kind="trigger";
+        trigger.name=trigger.object="log_change";
+        trigger.key="300";
+        trigger.tableProperties["triggerTable"]="app_table";
+        trigger.tableProperties["triggerTableOwner"]="app";
+        QVERIFY(nodeActions("triggers",true,profile.driver).contains(NodeAction::NewSource));
+        QVERIFY(nodeActions("trigger",true,profile.driver).contains(NodeAction::EditSource));
+        QVERIFY(sourceTemplate(profile,trigger).contains("INSERT ON \"app\".\"app_table\""));
+        database.answer=[](const QString& sql) -> QueryResult {
+            if (sql.startsWith("SELECT DBINFO")) return rows({{"lab"}});
+            if (sql.contains("FROM systriggers")) return rows({{300,"app","app_table",200,"E"}});
+            if (sql.contains("datakey='D'")) return rows({{1,"CREATE TRIGGER owner.log_change INSERT ON app.app_table"}});
+            if (sql.contains("datakey='A'")) return rows({{1,"AFTER (EXECUTE PROCEDURE audit_insert())"}});
+            return {};
+        };
+        source=readSourceDefinition(database,profile,trigger,cancellation());
+        QVERIFY(source.sql.endsWith("AFTER (EXECUTE PROCEDURE audit_insert())"));
+        QCOMPARE(source.node.tableProperties["triggerTable"].toString(),QString("app_table"));
+
+        CatalogNode sequence;
+        sequence.kind="sequence";
+        sequence.schema="owner";
+        sequence.object="serial";
+        sequence.database="lab";
+        QCOMPARE(sequenceRenameSql(profile,sequence,"renamed"),QString("RENAME SEQUENCE \"owner\".\"serial\" TO \"renamed\""));
+        QVERIFY(!supportsSequenceCascade(profile.driver));
+    }
     void menusFollowCapabilities() {
         for(auto kind:{DatabaseKind::SQLite, DatabaseKind::MySQL, DatabaseKind::MariaDB,
                       DatabaseKind::TiDB, DatabaseKind::OceanBase, DatabaseKind::PolarDbMySql,

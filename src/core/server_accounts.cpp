@@ -27,6 +27,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::H2: return E::H2;
     case K::Db2: return E::Db2;
     case K::Firebird: return E::Firebird;
+    case K::Informix: return realm==AccountRealm::Database ? E::Informix : E::None;
     case K::MongoDb: case K::DocumentDb: return E::Mongo;
     case K::Redis: case K::Valkey: return E::Redis;
     case K::Cassandra: case K::ScyllaDb: return E::Cassandra;
@@ -64,6 +65,8 @@ QString accountEngineDescription(E engine) {
         return "管理 SQL Server 实例的登录、服务器角色和实例级权限。新建登录使用 SQL Server 身份验证。";
     case E::Oracle:
         return "管理当前服务或容器中的用户和角色。新用户连接数据库需要 CREATE SESSION。";
+    case E::Informix:
+        return "在当前数据库授予现有认证用户访问权限，管理数据库角色、成员与表授权。用户密码由外部认证系统管理。";
     case E::Firebird:
         return "用户由 Firebird 安全数据库管理。密码和启用状态按认证插件修改。角色及对象权限作用于当前数据库。";
     case E::Db2:
@@ -139,6 +142,8 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
+    if (engine==E::Informix)
+        return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke);
     if (engine==E::CnosDb)
         return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
             (principal.kind==P::User && action==A::Password));
@@ -217,6 +222,8 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::ClickHouse: return {S::Membership, S::Server, S::Schema, S::Relation};
     case E::H2: return {S::Membership, S::Schema, S::Relation};
     case E::Db2: return {S::Membership, S::Database, S::Schema, S::Relation};
+    case E::Informix: return kind==P::User ? QVector<S>{S::Membership,S::Database,S::Relation} :
+        QVector<S>{S::Membership,S::Relation};
     case E::Cassandra: return {S::Membership, S::Server, S::Schema, S::Relation};
     case E::Firebird:
         return kind == P::Role ? QVector<S>{S::Relation, S::Sequence, S::Routine, S::Function, S::Package}
@@ -247,6 +254,11 @@ QVector<S> accountScopes(E engine, P kind) {
 QStringList accountPrivileges(E engine, S scope) {
     if (scope == S::Membership)
         return {};
+    if (engine==E::Informix) {
+        if (scope==S::Database) return {"CONNECT","RESOURCE","DBA"};
+        if (scope==S::Relation) return {"SELECT","INSERT","UPDATE","DELETE","INDEX","ALTER","REFERENCES"};
+        return {};
+    }
     if (engine==E::CnosDb && scope==S::Schema) return {"READ","WRITE","ALL"};
     if (engine==E::IoTDb && (scope==S::Schema || scope==S::Relation)) return {"READ_DATA","WRITE_DATA"};
     if (engine==E::Tdengine) {
@@ -373,6 +385,7 @@ QStringList accountPrivileges(E engine, S scope) {
 }
 
 bool accountDelegationAvailable(E engine, S scope) {
+    if (engine==E::Informix) return scope==S::Membership || scope==S::Relation;
     if (engine==E::Manticore || engine==E::Spanner || engine==E::Databend) return false;
     if (engine==E::Databricks) return false;
     if (engine==E::Tdengine || engine==E::IoTDb || engine==E::CnosDb) return false;

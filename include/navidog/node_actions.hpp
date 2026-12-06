@@ -155,6 +155,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if (driver==DatabaseKind::GBase8a && kind=="trigger")
         return {A::Definition,A::Refresh,A::CopyName};
+    if (driver==DatabaseKind::Informix) {
+        if (kind=="triggers") return {A::NewSource,A::Refresh,A::CopyName};
+        if (kind=="trigger") return {A::EditSource,A::DropSource,A::Definition,A::Refresh,A::CopyName};
+    }
     if(kind=="trigger" || kind=="triggers")return {A::Refresh,A::CopyName};
     const auto routineKind = kind=="functions" ? QString("function") :
                              kind=="procedures" ? QString("procedure") : kind;
@@ -337,6 +341,12 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::NewTableChild,A::Refresh};
         if (kind=="column" || kind=="index" || kind=="primaryKey" || kind=="foreignKey" || kind=="check")
             return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
+    }
+    if (driver==DatabaseKind::Informix) {
+        if (kind=="schema" || kind=="database") return {A::NewQuery,A::ServerAccounts,A::Refresh,A::CopyName};
+        if (kind=="table") return {A::Preview,A::AlterTable,A::ObjectProperties,A::DeleteRows,
+            A::ImportTable,A::ExportTable,A::Refresh,A::CopyName};
+        if (kind=="column") return {A::ObjectProperties,A::CopyName};
     }
     if (isManualJdbc(driver) && !usesSchemaOnlyJdbc(driver) && driver!=DatabaseKind::MogDb && driver!=DatabaseKind::Snowflake && driver!=DatabaseKind::DatabricksSql && driver!=DatabaseKind::Impala && !usesTranswarpWarehouse(driver)) {
         if (kind == "database" || kind == "schema") return {A::NewQuery,A::Refresh,A::CopyName};

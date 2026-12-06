@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/vendor_routines.hpp"
 #include "navidog/package_members.hpp"
@@ -362,7 +363,13 @@ SourceDesignResult applyInformixRoutine(const ConnectionProfile& p,const SourceD
     try{
         vendorRoutineChangeSql(p,before,requested,input,remove);
         if(!remove && before.creationContext["readOnlyDefinition"].toBool())fail(before.creationContext["readOnlyReason"].toString());
-        db=connectDatabase(p);const auto scope=run(*db,"SELECT USER FROM systables WHERE tabid=1",c,1);if(scope.rows.size()!=1 || trimCatalogName(scope.rows[0][0].toString())!=requested.schema)fail("请以例程所属用户连接后修改，避免无 Schema 的 DDL 指向其他对象");if(!oracle){const auto r=db->transaction(TransactionAction::Begin,c);if(!r.error.isEmpty() || r.cancelled)fail(r.cancelled?QString("操作已停止"):r.error);transaction=true;}
+        db=connectDatabase(p);
+        if (usesInformixObjectCatalog(p.driver)) {
+            const auto target=requested.database.isEmpty()?informixDatabase(*db,c):requested.database;
+            if (!informixLoggedDatabase(*db,target,c)) fail("Informix SPL 例程编辑需要启用日志的目标数据库。");
+            if (oracle) fail("Informix SPL 例程缺少可验证的事务定义。");
+        }
+        const auto scope=run(*db,"SELECT USER FROM systables WHERE tabid=1",c,1);if(scope.rows.size()!=1 || trimCatalogName(scope.rows[0][0].toString())!=requested.schema)fail("请以例程所属用户连接后修改，避免无 Schema 的 DDL 指向其他对象");if(!oracle){const auto r=db->transaction(TransactionAction::Begin,c);if(!r.error.isEmpty() || r.cancelled)fail(r.cancelled?QString("操作已停止"):r.error);transaction=true;}
         if(before.exists){const auto fresh=readInformixRoutine(*db,p,before.node,c);if(fresh.sql!=before.sql || fresh.creationContext!=before.creationContext)fail("例程已被其他会话修改，请重新读取后核对");if(!remove)grants=informixGrants(*db,fresh,c);}
         attempted=true;
         if(remove || (before.exists && !oracle)){run(*db,vendorRoutineDropSql(p,before.node),c);changed=true;}
@@ -650,7 +657,8 @@ QString vendorRoutineChangeSql(const ConnectionProfile& p,const SourceDefinition
 }
 SourceDesignResult applyVendorRoutine(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& requested,
                                      const QString& input,bool remove,const Cancellation& c) {
-    if(informix(p.driver))return applyInformixRoutine(p,before,requested,input,remove,c);
+    if(informix(p.driver))return applyInformixRoutine(
+        usesInformixObjectCatalog(p.driver)?informixObjectProfile(p,requested):p,before,requested,input,remove,c);
     SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool attempted=false;
     try {
         const auto sql=vendorRoutineChangeSql(p,before,requested,input,remove);

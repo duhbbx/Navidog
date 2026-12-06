@@ -246,6 +246,7 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
         const auto name=(node.object.isEmpty() ? node.name : node.object).toUpper();
         if (name.startsWith("RDB$") || name.startsWith("MON$") || name.startsWith("SEC$")) return true;
     }
+    if (driver==K::Informix && node.tableProperties.value("informixSystemObject").toBool()) return true;
     if (driver==K::Access) return accessSystemName(node.object.isEmpty() ? node.name : node.object);
     if (driver==K::ManticoreSearch)
         return node.object.startsWith("system.",Qt::CaseInsensitive);
@@ -271,6 +272,7 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
 namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
+    if (driver==K::Informix) return name=="sysmaster" || name=="sysadmin" || name=="sysutils" || name=="sysuser";
     if (driver==K::KwDb) return name=="system" || name=="postgres" || name=="template0" || name=="template1";
     if (driver==K::CnosDb) return name=="information_schema" || name=="cluster_schema" || name=="usage_schema";
     if (driver==K::IoTDb) return name=="information_schema" || name=="root.__system" || name.startsWith("root.__system.");

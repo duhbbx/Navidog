@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "teradata_source.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/bigquery.hpp"
@@ -737,6 +738,8 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
+  if (usesInformixObjectCatalog(p.driver) && (node.kind=="table" || node.kind=="view"))
+    return "SELECT FIRST 100 * FROM "+tableQualifiedName(p,node);
   if (p.driver == DatabaseKind::QuestDb) {
     if (node.kind == "table" || node.kind == "view" || node.kind == "materializedView")
       return "SELECT * FROM " + questDbName(node) + " LIMIT 100";
@@ -1410,6 +1413,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver==DatabaseKind::GBase8a || (usesExtendedCatalog(p.driver) && !distributedRoutine) || isMongoFamily(p.driver) ||
       (usesGaussJdbc(p.driver) && n.kind == "constraints"))
     return loadExtendedCatalog(db,p,n,cancel);
+  if (usesInformixObjectCatalog(p.driver) &&
+      (n.kind=="tables" || n.kind=="views" || n.kind=="columns" || n.kind=="triggers" ||
+       n.kind=="table" || n.kind=="view")) return loadInformixObjects(db,p,n,cancel);
   if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)
     return loadJdbcCatalog(db, p, n, cancel);
   CatalogResult out;

@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <limits>
@@ -367,7 +368,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return driver==DatabaseKind::Firebird || driver==DatabaseKind::KwDb || usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::CnosDb || driver==DatabaseKind::IoTDb || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return usesInformixObjectCatalog(driver) || driver==DatabaseKind::Firebird || driver==DatabaseKind::KwDb || usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::CnosDb || driver==DatabaseKind::IoTDb || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -384,7 +385,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     const bool cql = isCqlFamily(driver);
     const bool bigquery=driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner;
     const bool foldedNames = isGraphDatabase(driver) || usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine;
-    const bool emptyStringIsNull = !mysql && !sqlServer && !postgres && !cql && !bigquery && !foldedNames && driver!=DatabaseKind::SapHana && driver!=DatabaseKind::Firebird;
+    const bool emptyStringIsNull = !mysql && !sqlServer && !postgres && !cql && !bigquery && !foldedNames && driver!=DatabaseKind::SapHana && driver!=DatabaseKind::Firebird && !usesInformixObjectCatalog(driver);
     const auto expression = dataWhereExpression(driver, where);
     const auto dialectType = [](Compiler::Dialect dialect, const char* type) {
         const auto parsed = Compiler::catalogTypeFromText(dialect, type);

@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
@@ -41,7 +42,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
+    return usesInformixObjectCatalog(kind) || kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
@@ -893,6 +894,12 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 }
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (usesInformixObjectCatalog(kind)) {
+        const auto identity = informixTableIdentity(db, table, cancel);
+        if (identity.isEmpty() || identity != table.key || !informixLoggedDatabase(db, table.database, cancel))
+            return "Informix 数据编辑需要日志数据库中身份未变化的普通事务表。";
+        return {};
+    }
     if (kind==K::Phoenix) {
         const auto identity=phoenixWritableTableId(db,table,cancel);
         return identity.isEmpty() || identity!=table.key
@@ -1739,13 +1746,13 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if(request.pageSize<1 || request.pageSize>1000 || request.offset<0 || request.offset>1000000000)fail("分页范围无效");
         if (cancel->load()) { out.cancelled = true; return out; }
         auto &cached = *cache_;
-        const bool reusable = !p.http.enabled && p.advanced.maxSessions == 0 &&
+        const bool reusable = !usesInformixObjectCatalog(p.driver) && !p.http.enabled && p.advanced.maxSessions == 0 &&
             p.advanced.initialSql.trimmed().isEmpty();
         if (!reusable || !cached.database || !(cached.profile == p) ||
             cached.lastRead.hasExpired(60000) || !cached.database->healthy()) {
             cached.database.reset();
             cached.schemaAge.invalidate();
-            auto target=p;
+            auto target=usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,request.node) : p;
             if (p.driver==K::Access) {
                 target.readOnly=true;
                 target.advanced.initialSql.clear();
@@ -1808,6 +1815,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
                 }
             }
+            if (usesInformixObjectCatalog(k) && node.kind=="table" &&
+                !std::all_of(definition.columns.cbegin(),definition.columns.cend(),informixScalarColumn))
+                restriction="Informix 数据编辑需要 JDBC 可无损读写的标量字段。";
             if (k==K::Phoenix && node.kind=="table" &&
                 !std::all_of(definition.columns.cbegin(),definition.columns.cend(),phoenixScalarColumn))
                 restriction="Phoenix 数据编辑需要完整的标量字段快照。";
@@ -2093,6 +2103,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         } else if (k == K::SQLServer) {
             sql = sqlServerPageSql(columns, from, order, out.keyset ? 0 : request.offset,
                                    request.pageSize + 1);
+        } else if (usesInformixObjectCatalog(k)) {
+            sql.insert(7, informixPageClause(out.keyset ? 0 : request.offset, request.pageSize+1));
         } else if (k == K::Firebird) {
             const auto offset = out.keyset ? 0 : request.offset;
             sql += QString(" ROWS %1 TO %2").arg(offset + 1).arg(offset + request.pageSize + 1);
@@ -2321,7 +2333,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" ||
            (primaryKeyColumns(schema).isEmpty() && !kwdbNewRows)) fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
-        auto connection = p;
+        auto connection = usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,schema.node) : p;
+        if (usesInformixObjectCatalog(p.driver) && !std::all_of(schema.columns.cbegin(),schema.columns.cend(),informixScalarColumn))
+            fail("Informix 数据编辑需要 JDBC 可无损读写的标量字段。");
         if (usesTranswarpWarehouse(p.driver)) {
             if (schema.node.key.isEmpty() || transwarpTransactionType(p.driver,schema).isEmpty())
                 fail("请选择已重新加载的托管事务表。");
@@ -2418,7 +2432,11 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         } else if (usesDriverEditTransaction(p.driver)) {
             if ((usesPostgresCoordinator(p.driver) || usesGaussWireCatalog(p.driver) || p.driver==K::Snowflake) && queryEditIdentity.isEmpty())
                 fail("缺少表目录身份，请重新加载后提交。");
-            if (p.driver == K::H2)
+            if (usesInformixObjectCatalog(p.driver)) {
+                if (schema.node.key.isEmpty() || !informixLoggedDatabase(*db,schema.node.database,cancel))
+                    fail("Informix 提交需要日志数据库和已验证的表身份。");
+                check(*db,"SET LOCK MODE TO WAIT 5",{},cancel);
+            } else if (p.driver == K::H2)
                 check(*db, "SET LOCK_TIMEOUT 5000", {}, cancel);
             else if (p.driver == K::Db2)
                 check(*db, "SET CURRENT LOCK TIMEOUT = 5", {}, cancel);
@@ -2436,6 +2454,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 check(*db,teradataWriteLockSql(table),{},cancel,{1,8192,1024});
             if (p.driver==K::SapHana || p.driver==K::Vertica)
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE NOWAIT",{},cancel);
+            if (usesInformixObjectCatalog(p.driver))
+                check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
             if (p.driver==K::Db2 && !queryEditIdentity.isEmpty())
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
             if (hasGaussDatabaseNode(p.driver)) {
@@ -2524,7 +2544,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb && !usesInformixObjectCatalog(p.driver)) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -2636,6 +2656,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                         fail("新增 Holodesk 记录需要填写所有 Rowkey 字段。");
                 }
                 sql = "INSERT INTO " + table;
+                if (fields.isEmpty() && usesInformixObjectCatalog(p.driver))
+                    fail("Informix 新增行请填写至少一个字段值。");
                 if (fields.isEmpty())
                     sql += output + (isMySqlFamily(p.driver) ? " () VALUES ()" : " DEFAULT VALUES");
                 else if (p.driver==K::Snowflake && !touched.isEmpty())
@@ -2646,7 +2668,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 if (touched.isEmpty()) continue;
                 QStringList fields;
                 for (const auto index:touched) fields<<cols[index]+" = "+
-                    (change.defaulted.contains(index) ? ((transwarp || p.driver==K::GBase8a) ? "("+currentSchema.columns[index].defaultExpression+")" :
+                    (change.defaulted.contains(index) ? ((transwarp || p.driver==K::GBase8a || usesInformixObjectCatalog(p.driver)) ? "("+currentSchema.columns[index].defaultExpression+")" :
                         p.driver==K::Teradata ? "DEFAULT("+cols[index]+")" : QString("DEFAULT")) :
                         bindColumn(args,change.values[index],p.driver,schema.columns[index]));
                 if (p.driver == K::GoldenDb && std::any_of(touched.cbegin(), touched.cend(), [&](int field) {

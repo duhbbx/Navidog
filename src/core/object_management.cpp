@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "navidog/cnosdb.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/iotdb.hpp"
@@ -74,7 +75,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    if (kind==K::KwDb || kind==K::Firebird) return true;
+    if (usesInformixObjectCatalog(kind) || kind==K::KwDb || kind==K::Firebird) return true;
     return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
@@ -851,6 +852,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
+    if (usesInformixObjectCatalog(driver)) return routine(kind);
     if (driver==K::Firebird) return routine(kind) || kind=="trigger" || isPackageObject(kind);
     if (driver==K::Teradata) return kind=="procedure";
     if (usesTranswarpWarehouse(driver)) return routine(kind) || isPackageObject(kind);
@@ -1175,6 +1177,13 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
     if (change == Change::Rename) return renameSql(original, node, newName);
     if (change == Change::Compile) {
+        if (usesInformixObjectCatalog(original.driver)) {
+            const auto specific=node.tableProperties.value("informixSpecificName").toString();
+            if (!routine(node.kind) || node.schema.isEmpty() || specific.isEmpty())
+                fail("编译需要从 Informix 目录确认例程的 SPECIFIC 名称。");
+            return "UPDATE STATISTICS FOR SPECIFIC "+node.kind.toUpper()+" "+
+                quoteIdentifier(node.schema,original.driver)+"."+quoteIdentifier(specific,original.driver);
+        }
         if (original.driver==K::Firebird) {
             if (!supportsObjectCompile(K::Firebird,node.kind) || isSystemCatalogNode(K::Firebird,node) ||
                 original.readOnly || original.http.enabled || node.object.trimmed().isEmpty() || node.object.contains(QChar::Null))
@@ -2235,6 +2244,18 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
+        if (usesInformixObjectCatalog(profile.driver) && change==Change::Drop &&
+            (node.kind=="view" || node.kind=="trigger" || routine(node.kind))) {
+            const auto target=informixObjectProfile(profile,node);
+            auto local=connectDatabase(target);
+            const auto before=readSourceDefinition(*local,target,node,cancel);
+            local.reset();
+            const auto removed=applySourceChanges(target,before,before.node,{},true,cancel);
+            result.applied=removed.applied;
+            result.error=removed.error;
+            result.cancelled=removed.cancelled;
+            return result;
+        }
         if (profile.driver==K::Firebird && change==Change::Compile) {
             catalogObjectChangeSql(profile,node,change);
             auto target=profile;
@@ -2278,6 +2299,20 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.cancelled=dropped.cancelled;
             return result;
         }
+        if (usesInformixObjectCatalog(profile.driver) && change==Change::Compile) {
+            if (profile.readOnly || !routine(node.kind) || isSystemCatalogNode(profile.driver,node))
+                fail("请选择可写的 Informix 例程。");
+            const auto target=informixObjectProfile(profile,node);
+            auto local=connectDatabase(target);
+            if (!node.database.isEmpty() && informixDatabase(*local,cancel)!=node.database)
+                fail("JDBC 会话未连接到所选 Informix 数据库。");
+            const auto definition=readVendorRoutine(*local,target,node,cancel);
+            const auto compiled=local->execute(catalogObjectChangeSql(target,definition.node,change),{},cancel);
+            result.cancelled=compiled.cancelled;
+            result.error=compiled.error;
+            result.applied=!result.cancelled && result.error.isEmpty();
+            return result;
+        }
         if (usesTranswarpWarehouse(profile.driver) && change==Change::Compile) {
             if (profile.readOnly || !supportsObjectCompile(profile.driver,node.kind) || isSystemCatalogNode(profile.driver,node))
                 fail("请选择可写的用户例程或程序包。");
@@ -2311,6 +2346,20 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if(profile.readOnly || profile.http.enabled || !supportsObjectCompile(profile.driver,node.kind))fail("此对象编译需要可写的 IRIS 连接");
             auto db=connectDatabase(profile);const auto compiled=compileIrisSource(*db,profile,node,cancel);
             result.error=compiled.error;result.cancelled=compiled.cancelled;result.applied=result.error.isEmpty() && !result.cancelled;return result;
+        }
+        if (usesInformixObjectCatalog(profile.driver) && node.kind=="sequence") {
+            auto target=informixObjectProfile(profile,node);
+            auto local=connectDatabase(target);
+            if (node.database.isEmpty() || informixDatabase(*local,cancel)!=node.database)
+                fail("JDBC 会话未连接到所选 Informix 数据库。");
+            const auto sequence=readSequenceDefinition(*local,target,node,cancel);
+            if (!sequence.exists || (!node.key.isEmpty() && sequence.node.key!=node.key))
+                fail("序列已变化，请刷新目录。");
+            const auto changed=local->execute(catalogObjectChangeSql(target,sequence.node,change,newName),{},cancel);
+            result.cancelled=changed.cancelled;
+            result.error=changed.error;
+            result.applied=!result.cancelled && result.error.isEmpty();
+            return result;
         }
         auto sql = catalogObjectChangeSql(profile, node, change, newName);
         if (cancel->load()) { result.cancelled = true; return result; }

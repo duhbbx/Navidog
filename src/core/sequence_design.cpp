@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "navidog/sequence_design.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/database_tools.hpp"
@@ -616,6 +617,7 @@ bool supportsSequenceAlter(K k) {
            k != K::Derby && k != K::PolarDbXStandard;
 }
 bool supportsSequenceRename(K k) {
+    if (usesInformixObjectCatalog(k)) return true;
     if (k == K::GaussDb || k == K::GBase8c || k == K::Doltgres)
         return false;
     const auto f = family(k);
@@ -1189,6 +1191,8 @@ QString sequenceRenameSql(const ConnectionProfile &p, const CatalogNode &n,
     if (usesOracleSql(p.driver))
         return "RENAME " + quote(n.object, p.driver) + " TO " +
                quote(newName, p.driver);
+    if (usesInformixObjectCatalog(p.driver))
+        return "RENAME SEQUENCE "+sequenceQualifiedName(p,n)+" TO "+quote(newName,p.driver);
     auto renamed = n;
     renamed.object = newName;
     if (p.driver == K::PolarDbX) {

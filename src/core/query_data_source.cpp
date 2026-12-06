@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
@@ -247,10 +248,10 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         if (databricks ? !databricksManagedTable(object) : !snowflakeWritableTable(object)) return {};
         return QueryDataSource{object.database,object.schema,object.object,relation.filter};
     }
-    if (profile.database.isEmpty() && kind != K::OceanBaseOracle && !usesSchemaOnlyJdbc(kind)) return {};
+    if (profile.database.isEmpty() && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && !usesSchemaOnlyJdbc(kind)) return {};
     const bool qualified = relation.names.size() == 2;
     constexpr QueryLimits limits{3, 16384, 4096};
-    bool foldUpper = true, foldLower = false;
+    bool foldUpper = !usesInformixObjectCatalog(kind), foldLower = usesInformixObjectCatalog(kind);
     if (kind == K::H2) {
         const auto settings = database.execute("SELECT SETTING_NAME, SETTING_VALUE FROM INFORMATION_SCHEMA.SETTINGS "
             "WHERE SETTING_NAME IN ('DATABASE_TO_UPPER','DATABASE_TO_LOWER','CASE_INSENSITIVE_IDENTIFIERS')", {8, 16384, 4096}, cancel);
@@ -280,7 +281,11 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
     QVector<QVariant> bindings{table};
     if (qualified) bindings << owner;
     QueryResult result;
-    if (kind == K::Firebird) {
+    if (usesInformixObjectCatalog(kind)) {
+        result = database.executeBound(QString("SELECT TRIM(owner),tabname FROM systables "
+            "WHERE tabid>=100 AND tabtype='T' AND tabname=? AND BITAND(flags,16)=0") +
+            (qualified ? " AND owner=?" : " AND owner=USER"), bindings, limits, cancel);
+    } else if (kind == K::Firebird) {
         if (qualified) return {};
         result = database.executeBound("SELECT '', TRIM(TRAILING FROM RDB$RELATION_NAME) FROM RDB$RELATIONS "
             "WHERE RDB$RELATION_NAME=? AND RDB$RELATION_TYPE=0 AND COALESCE(RDB$SYSTEM_FLAG,0)=0", bindings, limits, cancel);
@@ -333,17 +338,20 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
     const auto& row = result.rows.front();
     const auto name = row.value(1).toString();
     if (name.isEmpty() || name != table) return {};
-    return QueryDataSource{profile.database, row.value(0).toString(), name, relation.filter};
+    const auto current = usesInformixObjectCatalog(kind) ? informixDatabase(database,cancel) : profile.database;
+    if (usesInformixObjectCatalog(kind) && current.isEmpty()) return {};
+    return QueryDataSource{current, row.value(0).toString(), name, relation.filter};
 }
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+    return usesInformixObjectCatalog(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (usesInformixObjectCatalog(driver)) return informixTableIdentity(database,node,cancel);
     if (driver==DatabaseKind::Teradata) return teradataWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::Exasol) return exasolWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::Phoenix) return phoenixWritableTableId(database,node,cancel);
@@ -783,6 +791,10 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     for (const auto& column : schema.columns) columns << column.name;
     if (!schema.exists || columns!=snapshot.columns) return {};
     if (profile.driver==DatabaseKind::Firebird && snapshot.truncated) return {};
+    if (usesInformixObjectCatalog(profile.driver) &&
+        (snapshot.truncated || schema.node.key != identity ||
+         !informixLoggedDatabase(db,schema.node.database,cancel) ||
+         !std::all_of(schema.columns.cbegin(),schema.columns.cend(),informixScalarColumn))) return {};
     if (profile.driver==DatabaseKind::DuckDb) {
         if (snapshot.truncated || schema.node.database!=node.database ||
             snapshot.columnTypes.size()!=columns.size() || snapshot.columnTypes.contains(QString{})) return {};

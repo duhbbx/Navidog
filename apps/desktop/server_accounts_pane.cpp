@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "server_accounts_pane.hpp"
 #include "components.hpp"
 #include <QCoreApplication>
@@ -348,6 +349,7 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
         return;
     }
     if (realm_==AccountRealm::Instance) target.database="master";
+    if (usesInformixObjectCatalog(target.driver)) target=informixObjectProfile(target,{});
     target.advanced.initialSql.clear();
     target.advanced.connectTimeout=qBound(1,target.advanced.connectTimeout,12);
     target.advanced.readTimeout=qBound(1,target.advanced.readTimeout ? target.advanced.readTimeout : 15,25);
@@ -605,7 +607,9 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             form->addRow("关联登录",extra);
             message->setText("填写登录名可关联现有登录。仅填写密码会创建包含用户，两项均留空则创建 WITHOUT LOGIN 用户。");
         }
-        const bool usesPassword=action==A::Password || (action==A::Create && user);
+        const bool usesPassword=action==A::Password || (action==A::Create && user && engine_!=E::Informix);
+        if (action==A::Create && user && engine_==E::Informix)
+            message->setText("填写现有认证用户名称。Navidog 将授予当前数据库的 CONNECT 权限。");
         if (usesPassword) {
             form->addRow("密码",secret);
             form->addRow("确认密码",again);

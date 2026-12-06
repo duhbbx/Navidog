@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/cnosdb.hpp"
@@ -18,6 +19,7 @@
 #include "navidog/databricks_catalog.hpp"
 #include <algorithm>
 #include <QBuffer>
+#include <QDateTime>
 #include <QSaveFile>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -33,6 +35,40 @@ namespace {
 QString text(const QVariant& value){return value.userType()==QMetaType::QByteArray?QString::fromLatin1(value.toByteArray().toHex()):value.toString();}
 QString literal(const QVariant& value,DatabaseKind kind){if(!value.isValid() || value.isNull())return "NULL";if(value.userType()==QMetaType::QByteArray){auto bytes=value.toByteArray();auto hex=QString::fromLatin1(bytes.toHex());if(usesPostgresResultValues(kind))return "decode('"+hex+"','hex')";if(kind==DatabaseKind::SQLServer || kind==DatabaseKind::Dameng)return "0x"+hex;if(usesOracleSql(kind) || kind==DatabaseKind::YashanDb){if(bytes.size()>2000)fail("Oracle SQL 导出二进制单元格超过 2000 字节，请使用 JSON / CSV 或数据库原生导出");return "HEXTORAW('"+hex+"')";}return "X'"+hex+"'";}
     if(value.userType()==QMetaType::Bool)return usesPostgresResultValues(kind)?(value.toBool()?"TRUE":"FALSE"):(value.toBool()?"1":"0");if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::UInt || value.userType()==QMetaType::ULongLong)return value.toString();if(value.userType()==QMetaType::Double){if(!std::isfinite(value.toDouble()))fail("SQL 导出不支持非有限浮点数");return QString::number(value.toDouble(),'g',17);}auto s=value.toString();if(s.contains(QChar(0)))fail("SQL 文本中含空字符，请使用二进制 / JSON 导出");if(navidog::isMySqlFamily(kind))return "CONVERT(X'"+QString::fromLatin1(s.toUtf8().toHex())+"' USING utf8mb4)";if((usesOracleSql(kind) || kind==DatabaseKind::YashanDb) && s.toUtf8().size()>4000)fail("Oracle SQL 导出文本单元格超过 4000 字节，请使用 JSON / CSV 或数据库原生导出");if(usesPostgresResultValues(kind))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresResultValues(kind)?"E'":kind==DatabaseKind::SQLServer?"N'":"'")+s+"'";}
+QString informixInsertValue(const QVariant& value, const QString& columnType) {
+    if (!value.isValid() || value.isNull()) return "NULL";
+    TableColumn column;
+    column.type=columnType;
+    if (!informixScalarColumn(column) || value.userType()==QMetaType::QByteArray)
+        fail("Informix 缓存 SQL 导出只支持可以无损还原的标量字段。");
+    const auto scalar=value.toString();
+    const auto type=columnType.section('(',0,0).simplified().toUpper();
+    if (type=="BOOLEAN") {
+        if (QStringList{"true","t","1"}.contains(scalar.toLower())) return "'t'";
+        if (QStringList{"false","f","0"}.contains(scalar.toLower())) return "'f'";
+        fail("无法还原 Informix BOOLEAN 值。");
+    }
+    if (type=="DATE") {
+        const auto date=QDate::fromString(scalar,Qt::ISODate);
+        if (!date.isValid()) fail("无法还原 Informix DATE 值。");
+        return QString("MDY(%1,%2,%3)").arg(date.month()).arg(date.day()).arg(date.year());
+    }
+    if (type.startsWith("DATETIME")) {
+        static const QRegularExpression dateTime(R"(\A([0-9]{4}-[0-9]{2}-[0-9]{2})[ T]([0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,5}))?\z)");
+        const auto parts = dateTime.match(scalar);
+        if (!parts.hasMatch() || !QDate::fromString(parts.captured(1),Qt::ISODate).isValid() ||
+            !QTime::fromString(parts.captured(2),Qt::ISODate).isValid()) fail("无法无损还原 Informix DATETIME 值。");
+        const auto fraction=parts.captured(3);
+        return "DATETIME("+parts.captured(1)+" "+parts.captured(2)+(fraction.isEmpty() ?
+            ") YEAR TO SECOND" : "."+fraction+") YEAR TO FRACTION("+QString::number(fraction.size())+")");
+    }
+    if (!type.contains("CHAR")) {
+        static const QRegularExpression number(R"(\A[+-]?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?\z)");
+        if (!number.match(scalar).hasMatch()) fail("无法还原 Informix 数值。");
+        return scalar;
+    }
+    return literal(value,DatabaseKind::Informix);
+}
 QString sqliteInsertValue(const QVariant& value) {
     constexpr auto driver = DatabaseKind::SQLite;
     if (value.userType() == QMetaType::QByteArray)
@@ -427,7 +463,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
-        const bool typed=quest || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+        const bool typed=quest || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
@@ -439,7 +475,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (typed) {
                 const auto folded = manticore ? manticoreCreatedName(name) :
                     kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
-                    usesPostgresResultValues(kind) || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
+                    usesPostgresResultValues(kind) || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -560,6 +596,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << postgresInsertValue(value, result.columnTypes.value(column));
                 else if (kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind))
                     fields << sqliteInsertValue(value);
+                else if (usesInformixObjectCatalog(kind))
+                    fields << informixInsertValue(value,result.columnTypes.value(column));
                 else if (kind==DatabaseKind::Firebird) {
                     if (!value.isValid() || value.isNull()) fields << "NULL";
                     else if (value.userType()==QMetaType::Bool) fields << (value.toBool() ? "TRUE" : "FALSE");

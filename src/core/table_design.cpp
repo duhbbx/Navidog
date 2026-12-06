@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
@@ -324,6 +325,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         return readTableDefinition(db,p,target,cancel,details);
     }
     if (p.driver == K::Firebird) return design::readFirebirdTable(db, node, cancel, details);
+    if (usesInformixObjectCatalog(p.driver)) return readInformixTable(db,node,cancel);
     if (p.driver == K::DuckDb) return design::readDuckDbTable(db, node, cancel, details);
     if (usesSchemaOnlyJdbc(p.driver)) {
         auto target = node;
@@ -529,6 +531,75 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
         accessMethod+tableOptionsSql(p,after)+suffix;
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
+    if (usesInformixObjectCatalog(p.driver)) {
+        const auto kind=p.driver;
+        if (!before.exists || before.node.key.isEmpty() || input.node.schema.isEmpty() ||
+            before.node.database!=input.node.database || before.node.schema!=input.node.schema ||
+            before.node.object!=input.node.object || input.columns.isEmpty() ||
+            before.objects!=input.objects || before.comment!=input.comment ||
+            before.engine!=input.engine || before.charset!=input.charset || before.collation!=input.collation ||
+            before.rowFormat!=input.rowFormat || before.tablespace!=input.tablespace ||
+            before.primaryKeyName!=input.primaryKeyName || primary(before)!=primary(input,true))
+            fail("Informix 表设计支持普通事务表的字段编辑，主键、表选项和其他约束请使用原生 SQL。");
+        const auto table=tableQualifiedName(p,before.node);
+        const auto alter="ALTER TABLE "+table;
+        QStringList statements;
+        QSet<QString> names;
+        QSet<QString> originals;
+        for (const auto& field : input.columns) {
+            if (names.contains(field.name)) fail("字段名称重复："+field.name);
+            names.insert(field.name);
+            if (!field.originalName.isEmpty()) {
+                if (originals.contains(field.originalName)) fail("原字段来源重复。");
+                originals.insert(field.originalName);
+            }
+            if (!field.originalName.isEmpty() &&
+                std::none_of(before.columns.cbegin(),before.columns.cend(),[&](const auto& old){return old.name==field.originalName;}))
+                fail("字段来源已变化，请重新读取表。");
+        }
+        for (const auto& old : before.columns) {
+            if (!originals.contains(old.name)) {
+                if (!old.protectedReason.isEmpty()) fail(old.protectedReason);
+                statements<<alter+" DROP ("+quoteIdentifier(old.name,kind)+")";
+            }
+        }
+        const auto fieldSql=[&](const TableColumn& field) {
+            validate(field,kind);
+            if (!informixScalarColumn(field) || field.autoIncrement || !field.attributes.isEmpty() ||
+                !field.comment.isEmpty() || !field.collation.isEmpty() || !field.generatedExpression.isEmpty())
+                fail("此 Informix 字段属性需要使用原生 SQL。");
+            return quoteIdentifier(field.name,kind)+" "+field.type+
+                (field.defaultExpression.isEmpty()?QString{}:" DEFAULT "+field.defaultExpression)+
+                (field.nullable?QString{}:QString(" NOT NULL"));
+        };
+        QStringList order;
+        for (const auto& field : input.columns) {
+            if (field.originalName.isEmpty()) {
+                statements<<alter+" ADD ("+fieldSql(field)+")";
+                continue;
+            }
+            order<<field.originalName;
+            const auto old=std::find_if(before.columns.cbegin(),before.columns.cend(),
+                [&](const auto& candidate){return candidate.name==field.originalName;});
+            if (old->name!=field.name || !sameProperties(*old,field)) {
+                if (!old->protectedReason.isEmpty()) fail(old->protectedReason);
+                if (old->name!=field.name && originals.contains(field.name))
+                    fail("请先将冲突的字段重命名为临时名称。");
+                if (old->name!=field.name)
+                    statements<<"RENAME COLUMN "+table+"."+quoteIdentifier(old->name,kind)+" TO "+quoteIdentifier(field.name,kind);
+                if (!sameProperties(*old,field)) {
+                    if (old->nullable!=field.nullable || (field.defaultExpression.isEmpty() && !old->defaultExpression.isEmpty()))
+                        fail("请通过原生 SQL 修改此字段的空值约束或移除默认值。");
+                    statements<<alter+" MODIFY ("+fieldSql(field)+")";
+                }
+            }
+        }
+        QStringList priorOrder;
+        for (const auto& field : before.columns)
+            if (originals.contains(field.name)) priorOrder<<field.name;
+        if (order!=priorOrder) fail("Informix 已有字段的顺序请通过原生 SQL 调整。");
+        return statements;
+    }
     if (p.driver==K::KwDb && (kwdbTimeSeries(before.node) || kwdbTimeSeries(input.node)))
         return kwdbTimeSeriesTableSql(before,input);
     if (p.driver==K::QuestDb) return questDbTableChanges(before,input);
@@ -1183,7 +1254,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
     TableDesignResult result;result.definition=before;bool transaction=false,commitAttempted=false;std::unique_ptr<Database> db;
     QString gbaseRecoverKey;
     bool gbaseKeyDropped=false;
-    const bool driverTransaction = p.driver==K::Firebird || p.driver==K::Db2 ||
+    const bool driverTransaction = usesInformixObjectCatalog(p.driver) || p.driver==K::Firebird || p.driver==K::Db2 ||
                                    usesPostgresTableDesignJdbc(p.driver) || hasGaussDatabaseNode(p.driver);
     auto transact = [&](TransactionAction action, const Cancellation& token) {
         if (hasGaussDatabaseNode(p.driver)) {
@@ -1246,7 +1317,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         auto statements=tableChangeSql(p,before,after);if(statements.isEmpty()){result.definition=after;return result;}
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
-            auto connection = p;
+            auto connection = usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,after.node) : p;
             if (p.driver==K::GBase8a) {
                 connection.database=after.node.database;
                 connection.advanced.initialSql.clear();
@@ -1339,6 +1410,11 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         }
         if (usesSchemaOnlyJdbc(p.driver) || p.driver == K::DuckDb)
             applyQuerySchema(*db, p, after.node.schema, cancel);
+        if (usesInformixObjectCatalog(p.driver)) {
+            if (!informixLoggedDatabase(*db,before.node.database,cancel))
+                fail("Informix 结构变更需要启用日志的目标数据库。");
+            checked(*db,"SET LOCK MODE TO WAIT 5",cancel);
+        }
         const bool rebuild=p.driver==K::SQLite && before.exists && requiresSqliteRebuild(before,after);
         if(rebuild){checked(*db,"PRAGMA foreign_keys=OFF",cancel);checked(*db,"PRAGMA legacy_alter_table=ON",cancel);}
         if(p.driver==K::SQLite || (usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver)) || p.driver==K::SQLServer ||
@@ -1355,6 +1431,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN ACCESS EXCLUSIVE MODE"+
                         (gauss ? " NOWAIT" : ""),cancel);
         }
+        if (usesInformixObjectCatalog(p.driver))
+            checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE",cancel);
         if (p.driver==K::Db2) {
             checked(*db,"SET CURRENT LOCK TIMEOUT 5",cancel);
             if (before.exists)
@@ -1363,6 +1441,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (before.exists) {
             if (!before.detailsLoaded) fail("请重新读取完整表结构后再保存。");
             const auto current=readTableDefinition(*db,p,before.node,cancel);
+            if (usesInformixObjectCatalog(p.driver) && current.node.key!=before.node.key)
+                fail("Informix 表身份或版本已变化，请重新读取。");
             if (((p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Teradata || p.driver==K::GBase8a) && current.node.key!=before.node.key) ||
                 (p.driver==K::Phoenix && current.node.tableProperties.value("phoenixSequence")!=before.node.tableProperties.value("phoenixSequence")) ||
                 !sameTableStructure(current,before))

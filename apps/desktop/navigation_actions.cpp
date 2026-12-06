@@ -497,7 +497,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       navigation_->appendGroupAction(menu, action, item);
       break;
     case A::ServerAccounts:
-      added = menu.addAction("用户与权限", this, [this, id] { openServerAccounts(id); });
+      added = menu.addAction("用户与权限", this, [this, id, node] { openServerAccounts(id,node.database); });
       break;
     case A::Connect:
       menu.addAction(connectAction_);

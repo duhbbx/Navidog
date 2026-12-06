@@ -665,6 +665,7 @@ bool DataGridModel::canUseDefault(const QModelIndex& index) const {
           schema.node.tableProperties.value("exasolWritable").toBool() ||
           schema.node.tableProperties.value("gbaseWritable").toBool() ||
           schema.node.tableProperties.value("phoenixWritable").toBool() ||
+          schema.node.tableProperties.value("informixWritable").toBool() ||
           schema.node.tableProperties.value("kwdbEngine")=="RELATIONAL" ||
           schema.node.tableProperties.contains("hivePartitionColumns") ||
           schema.node.tableProperties.value("sparkDeltaRowTracking").toBool() ||

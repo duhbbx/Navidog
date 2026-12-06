@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "databend_table.hpp"
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
@@ -420,6 +421,27 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Informix) {
+        const auto& principal=change.principal;
+        checkName(principal.name,32);
+        if (principal.name.compare("public",Qt::CaseInsensitive)==0 || principal.name==p.user)
+            fail("请选择其他 Informix 用户或自定义角色。");
+        const auto recipient=identifier(principal.name,p.driver);
+        const auto role=principal.kind==P::Role;
+        if (change.action==A::Create) return role ? "CREATE ROLE "+recipient : "GRANT CONNECT TO "+recipient;
+        if (change.action==A::Drop) return role ? "DROP ROLE "+recipient : "REVOKE CONNECT FROM "+recipient;
+        const bool grant=change.action==A::Grant;
+        const auto suffix=QString(grant ? " TO " : " FROM ")+recipient+
+            (change.option ? " WITH GRANT OPTION" : "");
+        const auto verb=QString(grant ? "GRANT " : "REVOKE ");
+        if (change.scope==S::Membership) {
+            if (change.object==principal.name) fail("角色不能加入自身。");
+            return verb+identifier(change.object,p.driver)+suffix;
+        }
+        if (change.scope==S::Database) return verb+change.privilege+suffix;
+        return verb+change.privilege+" ON "+identifier(change.schema,p.driver)+"."+
+            identifier(change.object,p.driver)+suffix;
+    }
     if (engine==E::CnosDb) {
         const auto& principal=change.principal;
         const bool role=principal.kind==P::Role;
@@ -837,7 +859,7 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
 
 bool credentialChange(E engine, const ServerAccountChange &change) {
     return change.action==A::Password || (change.action==A::Create && change.principal.kind==P::User &&
-           (engine!=E::SqlServer || !change.password.isEmpty()));
+           engine!=E::Informix && (engine!=E::SqlServer || !change.password.isEmpty()));
 }
 
 QStringList pgwireRoleTablespaces(const ConnectionProfile& profile,const ServerAccountChange& change) {
@@ -937,6 +959,21 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if (actual!=expected)
             fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
         scoped.database=actual;
+    }
+    if (engine==E::Informix) {
+        if (informixDatabase(db,cancel).isEmpty()) fail("请选择 Informix 数据库。");
+        const auto verify=[&](const QString& name,bool role,bool create) {
+            const auto found=db.executeBound("SELECT usertype FROM sysusers WHERE username=?",
+                {name},{2,8192,1024},cancel);
+            if (found.cancelled || cancel->load()) fail("账号操作已停止。");
+            if (!found.error.isEmpty()) fail(found.error);
+            if (found.truncated || found.cellTruncated ||
+                (create ? !found.rows.isEmpty() : (found.rows.size()!=1 ||
+                    (found.rows.front().value(0).toString()=="G")!=role)))
+                fail("Informix 用户或角色已变化，请刷新后重试。");
+        };
+        verify(change.principal.name,change.principal.kind==P::Role,change.action==A::Create);
+        if (permissionAction(change.action) && change.scope==S::Membership) verify(change.object,true,false);
     }
     if (engine==E::GBase8a && change.action!=A::Create) {
         requireGbasePrincipal(db,change.principal,cancel);

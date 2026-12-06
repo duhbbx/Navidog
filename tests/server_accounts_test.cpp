@@ -14,6 +14,28 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void informixManagesExistingIdentitiesAndDatabaseRoleGrants() {
+        ConnectionProfile p;
+        p.driver=K::Informix;
+        QCOMPARE(accountEngine(p.driver),E::Informix);
+        QCOMPARE(accountEngine(p.driver,AccountRealm::Instance),E::None);
+        ServerAccountChange change;
+        change.principal={"reader",{},P::User,{},false};
+        QCOMPARE(previewServerAccountChange(p,change),QString("GRANT CONNECT TO \"reader\""));
+        change.action=A::Grant;
+        change.object="auditors";
+        change.option=true;
+        QCOMPARE(previewServerAccountChange(p,change),QString("GRANT \"auditors\" TO \"reader\" WITH GRANT OPTION"));
+        change.scope=S::Relation;
+        change.schema="app";
+        change.object="events";
+        change.privilege="SELECT";
+        QCOMPARE(previewServerAccountChange(p,change),
+                 QString("GRANT SELECT ON \"app\".\"events\" TO \"reader\" WITH GRANT OPTION"));
+        change.scope=S::Database;
+        change.privilege="DBA";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(p,change),std::runtime_error);
+    }
     void everyDriverHasExplicitPolicy() {
         for (const auto &driver : driverRegistry())
             if (driver.id != K::RabbitMq && !isEtcd(driver.id) && !isTrinoFamily(driver.id) && !isHiveThrift(driver.id) && !isInterSystems(driver.id) && !isSpanner(driver.id) && driver.id != K::BigQuery && driver.id!=DatabaseKind::IoTDb && !isGraphDatabase(driver.id) && !isHttpMetadataService(driver.id) && driver.id!=K::Mqtt && driver.id!=K::Nats && driver.id!=K::DocumentDb && driver.id!=K::Ssh && !isManualJdbc(driver.id) && !nativeWireProfile(driver.id) && driver.id != K::Databend && driver.id != K::Kafka && driver.id != K::RocketMq && driver.id != K::ZooKeeper && driver.id != K::CnosDb && driver.id != K::Access && driver.id != K::Tdengine && driver.id != K::Ignite2 && driver.id != K::Ignite3)

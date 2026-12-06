@@ -1153,6 +1153,17 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void informixCachedValuesPreserveDatesDecimalsAndEmptyText() {
+        QueryResult result;
+        result.columns={"amount","when","flag","note"};
+        result.columnTypes={"decimal(32,4)","date","boolean","varchar"};
+        result.rows={{"1234567890123456789012345678.1250","2025-07-08","t",QString("")}};
+        const auto inserts=exportInsertRows(result,DatabaseKind::Informix,"app","events",cancellation());
+        QVERIFY(inserts.contains("1234567890123456789012345678.1250, MDY(7,8,2025), 't', ''"));
+        QCOMPARE(filterCachedResult(result,DatabaseKind::Informix,"note = ''",cancellation()),QVector<int>{0});
+        result.columnTypes[1]="blob";
+        QVERIFY_EXCEPTION_THROWN(exportInsertRows(result,DatabaseKind::Informix,"app","events",cancellation()),std::runtime_error);
+    }
     void firebirdSqlDumpPlacesRowsBeforeDeferredObjects() {
         const QByteArray ddl =
             "SET SQL DIALECT 3;\nCREATE TABLE ROOT (ID BIGINT);\nCREATE TABLE CHILD (PARENT BIGINT);\n"

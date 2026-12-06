@@ -127,7 +127,7 @@ QString columnType(const Rows& rows, const QVector<QVariant>& row) {
     return type;
 }
 QString activeSchema(Database& db, DatabaseKind kind, const Cancellation& cancel) {
-    auto result = kind==DatabaseKind::GBase8s
+    auto result = (kind==DatabaseKind::GBase8s || kind==DatabaseKind::Informix)
         ? db.execute("SELECT USER FROM systables WHERE tabid=1",{1,8192,1024},cancel)
         : isInterSystems(kind) || isSpanner(kind) || isManualJdbc(kind)
         ? db.jdbcMetadata(JdbcMetadata::CurrentSchema,{}, {},{1,2048,256},cancel)

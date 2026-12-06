@@ -1,3 +1,4 @@
+#include "navidog/informix.hpp"
 #include "databend_table.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/bigquery.hpp"
@@ -419,6 +420,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
     case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
     case E::Db2: return firstColumn(read(db, "VALUES CURRENT SERVER", cancel)).value(0);
+    case E::Informix: return informixDatabase(db,cancel);
     case E::Firebird:
         return firstColumn(read(db, "SELECT RDB$GET_CONTEXT('SYSTEM','DB_NAME') FROM RDB$DATABASE", cancel)).value(0);
     case E::ClickHouse: return firstColumn(read(db, "SELECT currentDatabase()", cancel)).value(0);
@@ -438,6 +440,18 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Informix:
+        for (const auto& row : read(db,"SELECT username,usertype,defrole FROM sysusers ORDER BY username",cancel).rows) {
+            const auto name=row.value(0).toString().trimmed();
+            const auto type=row.value(1).toString().trimmed();
+            if (name.isEmpty()) continue;
+            const auto status=QMap<QString,QString>{{"G","角色"},{"C","CONNECT"},{"D","DBA"},{"R","RESOURCE"},{"U","默认角色授权"}}.value(type,type);
+            const auto defaultRole=row.value(2).toString().trimmed();
+            out.principals << ServerPrincipal{name,{},type=="G"?P::Role:P::User,
+                status+(defaultRole.isEmpty()?QString{}:" · 默认角色 "+defaultRole),
+                name.compare("public",Qt::CaseInsensitive)==0 || name==p.user};
+        }
+        break;
     case E::CnosDb: {
         QMap<QString,QString> members;
         readSection(out.notice,cancel,"租户成员",[&] {
@@ -974,6 +988,18 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     case E::SqlServerInstance: detailsSqlServerInstance(db,key,principal.kind,cancel,details); break;
     case E::Oracle: detailsOracle(db,key,principal.kind,cancel,details,p.driver==DatabaseKind::YashanDb); break;
     case E::Db2: detailsDb2(db,key,principal.kind,cancel,details); break;
+    case E::Informix: {
+        appendRows(details,read(db,"SELECT usertype,defrole FROM sysusers WHERE username="+key,cancel),"数据库级授权、默认角色");
+        appendRows(details,read(db,"SELECT rolename,is_grantable FROM sysroleauth WHERE grantee="+key,cancel),"已授予角色");
+        if (principal.kind==P::Role)
+            appendRows(details,read(db,"SELECT grantee,is_grantable FROM sysroleauth WHERE rolename="+key,cancel),"成员");
+        appendRows(details,read(db,"SELECT t.owner,t.tabname,a.tabauth,a.grantor FROM systabauth a "
+            "JOIN systables t ON a.tabid=t.tabid WHERE a.grantee="+key+" AND t.tabid>=100 ORDER BY 1,2",cancel),"表及视图直接授权");
+        appendRows(details,read(db,"SELECT t.owner,t.tabname,c.colname,a.colauth,a.grantor FROM syscolauth a "
+            "JOIN systables t ON a.tabid=t.tabid JOIN syscolumns c ON c.tabid=t.tabid AND c.colno=a.colno "
+            "WHERE a.grantee="+key+" AND t.tabid>=100 ORDER BY 1,2,3",cancel),"字段直接授权");
+        break;
+    }
     case E::Cassandra:
         readSection(details.notice, cancel, "角色", [&] {
             const auto result = read(db, "LIST ROLES OF " + key + " NORECURSIVE", cancel);
@@ -1133,6 +1159,8 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
             if (!isSystemCatalogNode(p.driver,node)) names<<node.name;
         return names;
     }
+    case E::Informix: return firstColumn(read(db,
+        "SELECT DISTINCT TRIM(owner) FROM systables WHERE tabid>=100 AND tabtype IN ('T','V') ORDER BY 1",cancel));
     case E::Mongo: case E::Redis: case E::Firebird: return {};
     case E::Cassandra:
         return firstColumn(read(db, "SELECT keyspace_name FROM system_schema.keyspaces", cancel));
@@ -1155,6 +1183,9 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Informix && scope==S::Relation)
+        return firstColumn(read(db,"SELECT tabname FROM systables WHERE tabid>=100 AND owner="+literal(schema)+
+            " AND tabtype IN ('T','V') ORDER BY tabname",cancel));
     if (engine==E::IoTDb) {
         CatalogNode node;
         node.database=schema;

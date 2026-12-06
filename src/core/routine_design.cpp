@@ -55,7 +55,8 @@ QString routineDesignHint(DatabaseKind k) {
     if(k==DatabaseKind::Exasol)return "Exasol SQL 函数使用完整定义编辑。保存通过事务中的 CREATE OR REPLACE，核对所有者和显式授权。";
     if(k==DatabaseKind::Teradata)return "Teradata SQL 函数按 SPECIFIC NAME 定位，存储过程保留完整 SQL 定义。调用过程支持 IN、OUT 和 INOUT 参数。";
     if(k==DatabaseKind::Databend)return "Databend 函数和过程属于租户。SQL lambda 通过 ALTER FUNCTION 原位更新；过程按 ID 和完整签名定位，替换时恢复访问授权和所有者。外部语言定义仅供查看。";
-    if(k==DatabaseKind::Informix || k==DatabaseKind::GBase8s)return "SPL / PL/SQL 例程按原生 ID 和完整参数签名定位。SPL 修改在日志事务内重建并保留执行授权；GBase Oracle 模式原位替换，失败尝试恢复原定义。模板沿用 JDBC URL 的 SQLMODE，带引号标识符需要 DELIMIDENT=y。外部例程和无法还原的修改器仅供查看。";
+    if (k==DatabaseKind::Informix) return "按原生 ID 和完整参数签名定位 SPL 例程。定义编辑在日志事务内完成并保留执行授权。";
+    if(k==DatabaseKind::GBase8s)return "SPL / PL/SQL 例程按原生 ID 和完整参数签名定位。SPL 修改在日志事务内重建并保留执行授权；GBase Oracle 模式原位替换，失败尝试恢复原定义。模板沿用 JDBC URL 的 SQLMODE，带引号标识符需要 DELIMIDENT=y。外部例程和无法还原的修改器仅供查看。";
     if(k==DatabaseKind::XuguDb)return "虚谷通过原生目录读取完整定义，保留对象 ID；保存通过 CREATE OR REPLACE 编译，支持独立 RECOMPILE。已有例程保留参数类型和模式。";
     if(k==DatabaseKind::HsqlDb)return "HyperSQL 使用完整 SQL/PSM 或 Java 绑定定义，按 SPECIFIC NAME 区分重载。已有例程通过 ALTER SPECIFIC ROUTINE 修改主体，保留参数、声明属性、权限和依赖。";
     if(k==DatabaseKind::Derby)return "Derby 例程绑定 Java 静态方法；定义页编辑数据库中的绑定声明，Java 实现由外部类或 JAR 维护。修改通过事务内重建保留执行权限，失败回滚。OUT / INOUT 参数须使用 JDBC CallableStatement 调用。";
