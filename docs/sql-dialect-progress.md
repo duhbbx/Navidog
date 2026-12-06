@@ -760,3 +760,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · QuestDB 新增 20 条 `SAMPLE BY` 用例，核对 9.1.0 的时间戳指定、派生表排序、连接输入、`FILL(NONE)` 和已知聚合的补点数量下界。AST 和 IR 保留 `PREV(...)` 参数及范围。9.1.0 实测该参数仍采用当前聚合列的前值。按版本绑定其他列以及带边界和时区的采样仍待覆盖。 [QuestDB SAMPLE BY](https://questdb.com/docs/query/sql/sample-by/)
 
 - 2026-12-06 · MonetDB 新增 17 条模式用例。`SET SCHEMA` 与 `SET CURRENT_SCHEMA` 更新脚本的当前模式，作用于后续未限定的对象；`CURRENT_SCHEMA` 具有字符串类型。实库 11.55.1 的事务与保存点回滚均保留模式切换。当前模式的删除会被诊断。未知模式的存在性仍由服务器校验。 [MonetDB SET](https://www.monetdb.org/documentation-Dec2025/user-guide/sql-manual/data-manipulation/set-statement/)
+
+- 2026-12-06 · Exasol 的同一查询块复用 SELECT 投影语义检查结果，避免反复访问共同的 `LOCAL` 依赖。本地 C++ 回归覆盖 2,048 层别名链。

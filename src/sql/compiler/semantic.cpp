@@ -756,8 +756,9 @@ class Semantics {
     if (hasAggregate && ungroupedColumn)
       report(*ungroupedColumn, "Oracle RETURNING cannot mix aggregate functions with ungrouped columns");
   }
-  void walk(const ModelSelect &q, ExprId root, bool allowWindow,
-            bool allowAggregate, std::string_view schemaClause = {}, bool rowLimit=false) {
+  using ExpressionVisits = std::set<std::tuple<ExprId, bool, bool, bool>>;
+  void walk(const ModelSelect &q, ExprId root, bool allowWindow, bool allowAggregate,
+            std::string_view schemaClause = {}, bool rowLimit = false, ExpressionVisits *sharedVisits = nullptr) {
     struct Work {
       ExprId id;
       bool window, aggregate, covered;
@@ -765,7 +766,8 @@ class Semantics {
     std::vector<Work> work;
     if (root)
       work.push_back({root, false, false, false});
-    std::set<std::tuple<ExprId, bool, bool, bool>> seen;
+    ExpressionVisits localVisits;
+    auto &seen = sharedVisits ? *sharedVisits : localVisits;
     while (!work.empty()) {
       auto w = work.back();
       work.pop_back();
@@ -1539,8 +1541,12 @@ public:
       clickHouseSamples(q);
       validateClickHouseFill(c, q);
       sqlBooleanValues(q);
+      ExpressionVisits projectionVisits;
+      // LOCAL alias references can revisit earlier SELECT expressions. Every
+      // projection starts with the same clause rules and can share its visits.
+      auto *sharedProjectionVisits = c.dialect == Dialect::Exasol ? &projectionVisits : nullptr;
       for (const auto &p : q.projections) {
-        walk(q, p.expression, q.kind == StatementKind::Select, true);
+        walk(q, p.expression, q.kind == StatementKind::Select, true, {}, false, sharedProjectionVisits);
         if (!p.replacements.empty()) {
           const bool duckDb = c.options.extension == SqlExtension::DuckDb;
           if (!duckDb && (q.having || !q.groupBy.empty() || !q.groupingSets.empty() || q.groupByAll))

@@ -13085,7 +13085,7 @@ void exasolLocalAliasModel() {
   success(*roundtrip);
   CHECK(dumpModel(*roundtrip).find("\"exasolLocalAlias\":") != std::string::npos);
   std::string chain = "SELECT 1 AS a0";
-  for (int i = 1; i < 30; ++i) {
+  for (int i = 1; i <= 2048; ++i) {
     const auto prior = "LOCAL.a" + std::to_string(i - 1);
     chain += ", " + prior + " + " + prior + " AS a" + std::to_string(i);
   }
