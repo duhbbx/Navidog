@@ -3509,6 +3509,14 @@ public:
     }
     if (s.target && m.targetTable) {
       m.target = m.tables[*m.targetTable];
+      if (m.target->definition && m.target->definition->monetDbAccessMode) {
+        const auto mode = *m.target->definition->monetDbAccessMode;
+        const bool insert = m.kind == StatementKind::Insert;
+        const bool update = m.kind == StatementKind::Update || m.kind == StatementKind::Delete || m.kind == StatementKind::Merge;
+        if ((insert && mode == MonetDbAccessMode::ReadOnly) || (update && mode != MonetDbAccessMode::ReadWrite))
+          c.report(DiagnosticCode::InvalidQueryShape, m.target->sourceNameOrigin,
+                   "MonetDB table access mode does not allow this write");
+      }
       if (m.target->definition && m.target->definition->snowflakeDynamicTable)
         c.report(DiagnosticCode::InvalidQueryShape, m.target->sourceNameOrigin,
                  "Snowflake dynamic tables are read-only");
@@ -5829,8 +5837,9 @@ public:
         bindDdl(link.lower, false);
         bindDdl(link.upper, false);
         for (auto value : link.values) bindDdl(value, false);
-        validateMonetDbDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
       }
+      if (c.dialect == Dialect::MonetDb)
+        validateMonetDbDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
       bindDdl(ddl.commentValue, false);
       if (ddl.duckDbMacro)
         for (const auto &parameter : ddl.duckDbMacro->parameters) {

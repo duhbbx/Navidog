@@ -1318,6 +1318,8 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.monetDbTable = in.monetDbTable;
     out.monetDbTable->key = id(in.monetDbTable->key);
   }
+  out.monetDbIndex = in.monetDbIndex;
+  out.monetDbTableAccess = in.monetDbTableAccess;
   if (in.monetDbLink) {
     const auto &source = *in.monetDbLink;
     auto &link = out.monetDbLink.emplace();

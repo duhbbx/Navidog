@@ -116,6 +116,7 @@ enum class SqlFeature {
   PolarDbSkipPartitionConstraintValidation,
   FirebirdSegmentedStrings,
   MonetDbUnicodeQuoted,
+  MonetDbIndexExistenceGuard,
   DrillQuotingOptions,
   TrinoUnicodeBinaryWhitespace,
   PolarDbAlterSystemOptions,

@@ -505,6 +505,8 @@ private:
   bool customTableOption(DdlSyntax &) override;
   void createTableQueryTail(DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  void validateDialectStatement(const Statement &) override;
 };
 class HologresParser final : public PostgreSQLParser {
 public:

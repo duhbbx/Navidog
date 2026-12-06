@@ -596,6 +596,8 @@ class Layout {
          token.up == "QUERIES");
     const bool questDbJoinKeyword = dialect == Dialect::QuestDb &&
         (token.up == "ASOF" || token.up == "LT" || token.up == "SPLICE" || token.up == "TOLERANCE");
+    const bool monetDbIndexKeyword = dialect == Dialect::MonetDb &&
+        (token.up == "IMPRINTS" || token.up == "ORDERED");
     const bool arithmeticKeyword = mysql(dialect) && (token.up == "DIV" || token.up == "MOD");
     const bool informixSession = dialect == Dialect::Informix &&
         (token.up == "DATABASE" || token.up == "CLOSE" || token.up == "EXCLUSIVE" || token.up == "WORK");
@@ -671,7 +673,8 @@ class Layout {
     const bool sqlServerStatisticsKeyword = dialect == Dialect::SQLServer &&
         sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
-        (!token.contextualKeyword && !arithmeticKeyword && !questDbJoinKeyword && !cnosDbKeyword && !informixSession && !exasolPreference && !teradataSample && !distributedKeyword && !hierarchyKeyword &&
+        (!token.contextualKeyword && !monetDbIndexKeyword && !arithmeticKeyword && !questDbJoinKeyword &&
+         !cnosDbKeyword && !informixSession && !exasolPreference && !teradataSample && !distributedKeyword && !hierarchyKeyword &&
          !hsqlPeriodKeyword && !identityOverrideKeyword && !damengAutoIncrementKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword && !firebirdKeyword &&
          !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))

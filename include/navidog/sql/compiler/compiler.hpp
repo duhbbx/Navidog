@@ -4807,6 +4807,18 @@ template <class Name> struct BasicCrateTable {
   std::vector<CrateTableSetting> settings;
 };
 enum class MonetDbTableKind { Regular, Merge, Replica };
+enum class MonetDbIndexKind { Declared, Imprints, Ordered };
+enum class MonetDbAccessMode { ReadWrite, ReadOnly, InsertOnly };
+struct MonetDbIndexSyntax {
+  MonetDbIndexKind kind = MonetDbIndexKind::Declared;
+  // A written UNIQUE marker does not create a SQL uniqueness constraint.
+  bool uniqueSpelling = false;
+  SourceRange origin, tableOrigin;
+};
+struct MonetDbTableAccess {
+  MonetDbAccessMode mode;
+  SourceRange origin;
+};
 enum class MonetDbPartitionStrategy { None, Range, Values };
 enum class MonetDbPartitionBound { None, Range, Values, NullOnly };
 enum class MonetDbTableAction { Add, Set, Drop };
@@ -5332,6 +5344,8 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicFireboltTable<Name>> fireboltTable;
   std::optional<BasicCrateTable<Name>> crateTable;
   std::optional<MonetDbTableLayout> monetDbTable;
+  std::optional<MonetDbIndexSyntax> monetDbIndex;
+  std::optional<MonetDbTableAccess> monetDbTableAccess;
   std::optional<BasicMonetDbTableLink<Qualified>> monetDbLink;
   std::shared_ptr<const PolarDbXDatabaseOptions> polarDbXDatabase = {};
   std::shared_ptr<const BasicPolarDbXIndex<Name>> polarDbXIndex = {};
@@ -6014,6 +6028,7 @@ struct TableDefinition {
   // Advisory uniqueness supports foreign-key validation without proving data uniqueness.
   std::optional<std::vector<std::vector<std::string>>> fireboltAdvisoryKeys;
   std::optional<MonetDbTableKind> monetDbTableKind;
+  std::optional<MonetDbAccessMode> monetDbAccessMode;
   std::optional<MonetDbPartitionStrategy> monetDbPartitionStrategy;
   // Absent for server metadata without key sort order.
   std::optional<std::vector<bool>> spannerKeyDescending;

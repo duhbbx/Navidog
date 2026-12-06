@@ -580,6 +580,23 @@ struct ScriptContext::Impl {
     if (transactionStart) remember(objects, objectUndo, key);
     objects.insert_or_assign(std::move(key), std::move(object));
   }
+  void updateMonetDbIndexParents(const Key &table, const std::string *destination = nullptr) {
+    const auto kind = CatalogObjectKind::Index;
+    for (auto current = objects.lower_bound({kind, {table.database, table.schema, {}}, {}});
+         current != objects.end(); ++current) {
+      const auto &[identity, object] = *current;
+      const auto &[objectKind, key, parentKey] = identity;
+      if (objectKind != kind || key.database != table.database || key.schema != table.schema) break;
+      if (!object || canonical(object->parent) != table.name) continue;
+      if (destination) {
+        auto renamed = *object;
+        renamed.parent = *destination;
+        putObject(identity, std::move(renamed));
+      } else {
+        putObject(identity, std::nullopt);
+      }
+    }
+  }
   std::optional<Diagnostic> observePostgresNamespace(const ModelStatement &);
   std::optional<Diagnostic> observePostgresType(const ModelStatement &, const ScriptContext &);
   std::optional<Diagnostic> observePostgresForeignData(const ModelStatement &);
@@ -5148,6 +5165,25 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       auto objectKey = d->objectKey(kind, objectContext, name, parent);
       std::size_t charge=sizeof(CatalogObjectDefinition)+sizeof(Key)+key.database.size()*2+key.schema.size()*2+key.name.size()*2+parent.size()*2+detail.size();
       std::vector<std::string> keys;
+      if (d->dialect == Dialect::MonetDb && kind == CatalogObjectKind::Index) {
+        const auto prior = d->objects.find(objectKey);
+        if (present && prior != d->objects.end() && prior->second) {
+          if (ddl.ifNotExists) return {};
+          return Diagnostic{DiagnosticCode::DuplicateAlias, q.origin, "MonetDB index already exists in this schema: " + key.name};
+        }
+        if (!present && prior != d->objects.end() && !prior->second) {
+          if (ddl.ifExists) return {};
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "MonetDB index was already dropped: " + key.name};
+        }
+        if (present) {
+          for (const auto &entry : ddl.keys) {
+            const auto &expression = q.expressions.at(entry.expression);
+            if (expression.kind != ExprKind::Name || expression.name.size() != 1) continue;
+            keys.push_back(expression.name.front());
+            charge += sizeof(std::string) + keys.back().size();
+          }
+        }
+      }
       if (ddl.cqlIndex) {
         const auto prior = d->objects.find(objectKey);
         if (present) {
@@ -5529,6 +5565,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       }
       if (auto error = d->put(target, {State::Absent, {}}, q.origin))
         return error;
+      if (d->dialect == Dialect::MonetDb && ddl.object == ObjectKind::Table)
+        d->updateMonetDbIndexParents(target);
       if (d->dialect == Dialect::Cassandra && ddl.object == ObjectKind::Table) {
         for (auto index = d->objects.begin(); index != d->objects.end();) {
           const auto &identity = std::get<1>(index->first);
@@ -5997,6 +6035,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     if (d->dialect == Dialect::MonetDb && ddl.object == ObjectKind::Table) {
       table.monetDbTableKind = ddl.monetDbTable ? ddl.monetDbTable->kind : MonetDbTableKind::Regular;
+      if (table.monetDbTableKind == MonetDbTableKind::Regular)
+        table.monetDbAccessMode = MonetDbAccessMode::ReadWrite;
       table.monetDbPartitionStrategy = ddl.monetDbTable ? ddl.monetDbTable->strategy : MonetDbPartitionStrategy::None;
     }
     if (d->dialect == Dialect::Ydb && ddl.object == ObjectKind::Table)
@@ -6298,6 +6338,16 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     auto newKey = key;
     if (table.name != found->name) newKey.name = d->canonical(table.name);
+    if (newKey.name != key.name && d->dialect == Dialect::MonetDb) {
+      if (findTable(q.context, {newKey.schema, table.name}))
+        return Diagnostic{DiagnosticCode::DuplicateAlias, q.origin, "MonetDB table rename target already exists"};
+      const auto destination = table.name;
+      if (auto error = putTable(std::move(newKey), std::move(table), false,
+                               Impl::RelationChange{key, {State::Absent, {}}}))
+        return error;
+      d->updateMonetDbIndexParents(key, &destination);
+      return {};
+    }
     if (newKey.name != key.name)
       if (auto error = d->put(key, {State::Absent, {}}, q.origin))
         return error;
@@ -6364,6 +6414,15 @@ std::optional<Diagnostic> applyTableAlterations(
   if (ddl.sapAseTableLock) {
     table.sapAseLockScheme = ddl.sapAseTableLock->scheme;
     if (ddl.actions.empty()) return {};
+  }
+  if (ddl.monetDbTableAccess) {
+    const auto &access = *ddl.monetDbTableAccess;
+    if ((table.kindKnown && table.kind != ObjectKind::Table) ||
+        (table.monetDbTableKind && *table.monetDbTableKind != MonetDbTableKind::Regular))
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, access.origin,
+                        "MonetDB table access changes require a regular table"};
+    table.monetDbAccessMode = access.mode;
+    return {};
   }
   if (dialect == Dialect::HsqlDb && (ddl.hsqlDbTemporal || table.hsqlDbTemporal)) {
     auto temporal = table.hsqlDbTemporal ? std::make_shared<HsqlDbTemporalCatalog>(*table.hsqlDbTemporal)

@@ -3371,6 +3371,22 @@ public:
       }
       out << '}';
     }
+    if (d.monetDbIndex) {
+      constexpr const char *kinds[]{"declared", "imprints", "ordered"};
+      const auto &index = *d.monetDbIndex;
+      key("monetDbIndex");
+      out << "{\"kind\":";
+      value(std::string(kinds[static_cast<std::size_t>(index.kind)]));
+      key("uniqueSpelling"); value(index.uniqueSpelling);
+      key("origin"); range(index.origin);
+      out << '}';
+    }
+    if (d.monetDbTableAccess) {
+      constexpr const char *modes[]{"read-write", "read-only", "insert-only"};
+      key("monetDbTableAccess");
+      value(std::string(modes[static_cast<std::size_t>(d.monetDbTableAccess->mode)]));
+      key("monetDbTableAccessRange"); range(d.monetDbTableAccess->origin);
+    }
     if (d.monetDbLink) {
       constexpr const char *actions[]{"add", "set", "drop"};
       constexpr const char *bounds[]{"none", "range", "values", "null-only"};

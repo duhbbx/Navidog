@@ -21,6 +21,7 @@ bool Parser::transactionAhead() const {
   }
   if (context_.dialect == Dialect::Oracle && at("SET") && at("TRANSACTION", 1)) return true;
   if (context_.dialect == Dialect::Informix && at("BEGIN")) return true;
+  if (context_.dialect == Dialect::MonetDb && (at("START") || at("BEGIN")) && at("TRANSACTION", 1)) return true;
   return setTransactionCharacteristicsAhead() || at("COMMIT") || at("ROLLBACK") ||
          (!mssql && at("SAVEPOINT")) || (mssql && at("SAVE")) ||
          ((pg || sqlite || dmlGrammar().mysql) && at("RELEASE")) ||
@@ -201,7 +202,7 @@ Statement Parser::transactionStatement() {
     if (mssql) {
       transactionKeyword();
       if (nameToken()) control.name = namePart();
-    } else if (start) {
+    } else if (start || context_.dialect == Dialect::MonetDb) {
       expect("TRANSACTION");
     } else if (sqlite) {
       if (eat("DEFERRED")) control.mode = TransactionStartMode::Deferred;

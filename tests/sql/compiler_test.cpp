@@ -3270,6 +3270,40 @@ void ydbIndexesThroughScriptContext() {
   CHECK(!stale->ok() && has(*stale, DiagnosticCode::InvalidQueryShape));
   CHECK(stale->source.slice(stale->diagnostics.back().range) == "i");
 }
+void monetDbIndexAndAccessModel() {
+  constexpr auto dialect = Dialect::MonetDb;
+  const std::string sql =
+      "CREATE TABLE sales.sensor (id INT, label VARCHAR(20)); "
+      "CREATE UNIQUE INDEX staged ON sales.sensor(id,label); "
+      "ALTER TABLE sales.sensor SET READ ONLY; "
+      "CREATE IMPRINTS INDEX search_name ON sales.sensor(label); "
+      "CREATE ORDERED INDEX ordered_sensor ON sales.sensor(id,label); "
+      "DROP INDEX sales.ordered_sensor; "
+      "ALTER TABLE sales.sensor SET INSERT ONLY; "
+      "INSERT INTO sales.sensor(id) VALUES (1);";
+  const auto verify = [&](const std::string &text) {
+    const auto compiled = compile(dialect, text);
+    success(*compiled);
+    const auto &roots = compiled->model.roots;
+    const auto &ordinary = *compiled->model.at(roots.at(1) - 1).ddl;
+    CHECK(ordinary.monetDbIndex && ordinary.monetDbIndex->kind == MonetDbIndexKind::Declared);
+    CHECK(ordinary.monetDbIndex->uniqueSpelling && !ordinary.unique && ordinary.keys.size() == 2);
+    CHECK(compiled->source.slice(ordinary.monetDbIndex->tableOrigin) == "sales.sensor");
+    const auto &imprints = compiled->model.at(roots.at(3) - 1);
+    CHECK(imprints.ddl->monetDbIndex->kind == MonetDbIndexKind::Imprints);
+    CHECK(imprints.tables.front().definition->monetDbAccessMode == MonetDbAccessMode::ReadOnly);
+    const auto &ordered = *compiled->model.at(roots.at(4) - 1).ddl;
+    CHECK(ordered.monetDbIndex->kind == MonetDbIndexKind::Ordered && ordered.keys.size() == 2);
+    const auto &insert = compiled->model.at(roots.back() - 1);
+    CHECK(insert.target->definition->monetDbAccessMode == MonetDbAccessMode::InsertOnly);
+    CHECK(dumpAST(*compiled).find("\"monetDbIndex\":") != std::string::npos);
+    CHECK(dumpModel(*compiled).find("\"monetDbTableAccess\":") != std::string::npos);
+  };
+  verify(sql);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  verify(formatted.sql);
+}
 void monetDbMergeTableModel() {
   const auto result = compile(Dialect::MonetDb,
       "CREATE MERGE TABLE audit (id INT, event_date DATE) PARTITION BY RANGE ON(event_date); "
@@ -13892,6 +13926,7 @@ int main() {
       {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
       {"Hologres table properties retain typed column modes", hologresTableOptions},
       {"MonetDB merge table keys and partition bounds survive lowering", monetDbMergeTableModel},
+      {"MonetDB index kind, uniqueness spelling and table access reach the model", monetDbIndexAndAccessModel},
       {"MonetDB Unicode values and quoted names retain their source and bindings", monetDbUnicodeTokens},
       {"Firebolt table layout, index lifecycles and cloning are modeled", fireboltPhysicalTableModel},
       {"Firebolt Core preserves advisory keys and CTAS projection names", fireboltCoreCatalogModel},

@@ -1,0 +1,192 @@
+catalog sensors <<SQL
+CREATE TABLE sales.sensor (
+  id INT, label VARCHAR(20), cost DECIMAL(8,2), ok BOOLEAN, seen TIMESTAMP, payload BLOB
+);
+CREATE TABLE other.sensor (id INT, label VARCHAR(20));
+CREATE MERGE TABLE sales.aggregate (id INT);
+CREATE REPLICA TABLE sales.copy (id INT);
+SQL
+case ordinary-index-valid valid catalog=sensors <<SQL
+CREATE INDEX idx_sensor ON sales.sensor(id,label);
+SQL
+case written-unique-does-not-create-constraint valid catalog=sensors <<SQL
+CREATE UNIQUE INDEX idx_sensor ON sales.sensor(cost);
+INSERT INTO sales.sensor(id,cost) VALUES (1,20.0),(2,20.0);
+SQL
+case ordered-index-numeric valid catalog=sensors <<SQL
+CREATE ORDERED INDEX idx_sensor ON sales.sensor(id);
+SQL
+case ordered-index-multicolumn valid catalog=sensors <<SQL
+CREATE ORDERED INDEX idx_sensor ON sales.sensor(id,seen);
+SQL
+case ordered-index-blob valid catalog=sensors <<SQL
+CREATE ORDERED INDEX idx_sensor ON sales.sensor(payload);
+SQL
+case numeric-imprint-valid valid catalog=sensors <<SQL
+CREATE IMPRINTS INDEX idx_sensor ON sales.sensor(cost);
+SQL
+case boolean-imprint-valid valid catalog=sensors <<SQL
+CREATE IMPRINTS INDEX idx_sensor ON sales.sensor(ok);
+SQL
+case timestamp-imprint-valid valid catalog=sensors <<SQL
+CREATE IMPRINTS INDEX idx_sensor ON sales.sensor(seen);
+SQL
+case composite-imprint-valid valid catalog=sensors <<SQL
+CREATE IMPRINTS INDEX idx_sensor ON sales.sensor(id,seen);
+SQL
+case composite-ordinary-keeps-duplicate-keys valid catalog=sensors <<SQL
+CREATE INDEX idx_sensor ON sales.sensor(id,id);
+SQL
+case binary-imprints-rejected semantic-error InvalidQueryShape catalog=sensors <<SQL
+CREATE IMPRINTS INDEX idx_sensor ON sales.sensor(payload);
+SQL
+case string-imprints-require-read-only semantic-error InvalidQueryShape catalog=sensors <<SQL
+CREATE IMPRINTS INDEX idx_sensor ON sales.sensor(label);
+SQL
+case string-imprint-when-readonly valid catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET READ ONLY;
+CREATE IMPRINTS INDEX idx_sensor ON sales.sensor(label);
+SQL
+case string-imprint-mixed-keys valid catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET READ ONLY;
+CREATE IMPRINTS INDEX idx_sensor ON sales.sensor(id,label);
+SQL
+case unknown-readonly-state-defers-to-server valid <<SQL
+CREATE IMPRINTS INDEX remote_data ON unverified(code);
+SQL
+case missing-index-key semantic-error UnknownColumn catalog=sensors <<SQL
+CREATE ORDERED INDEX badkey ON sales.sensor(not_a_column);
+SQL
+case index-target-view-rejected semantic-error InvalidQueryShape catalog=sensors <<SQL
+CREATE VIEW sales.sensor_view AS SELECT id FROM sales.sensor;
+CREATE ORDERED INDEX idx_view ON sales.sensor_view(id);
+SQL
+case index-target-merge-rejected semantic-error InvalidQueryShape catalog=sensors <<SQL
+CREATE INDEX idx_merge ON sales.aggregate(id);
+SQL
+case index-target-replica-rejected semantic-error InvalidQueryShape catalog=sensors <<SQL
+CREATE INDEX idx_replica ON sales.copy(id);
+SQL
+case index-qualifier-rejected syntax-error ExpectedToken catalog=sensors <<SQL
+CREATE INDEX sales.idx_sensor ON sales.sensor(id);
+SQL
+case index-keys-are-simple-names syntax-error ExpectedToken catalog=sensors <<SQL
+CREATE INDEX idx_sensor ON sales.sensor(LOWER(label));
+SQL
+case no-index-key-direction syntax-error ExpectedToken catalog=sensors <<SQL
+CREATE INDEX idx_sensor ON sales.sensor(id DESC);
+SQL
+case no-using-index-method syntax-error ExpectedToken catalog=sensors <<SQL
+CREATE INDEX idx_sensor ON sales.sensor USING BTREE(id);
+SQL
+case no-unique-imprint syntax-error ExpectedToken catalog=sensors <<SQL
+CREATE UNIQUE IMPRINTS INDEX idx_sensor ON sales.sensor(id);
+SQL
+case no-unique-ordered syntax-error ExpectedToken catalog=sensors <<SQL
+CREATE UNIQUE ORDERED INDEX idx_sensor ON sales.sensor(id);
+SQL
+case drop-plain-index-valid valid catalog=sensors <<SQL
+CREATE ORDERED INDEX idx_sensor ON sales.sensor(id);
+DROP INDEX sales.idx_sensor;
+SQL
+case drop-multiple-indexes-rejected syntax-error ExpectedToken <<SQL
+DROP INDEX sales.first_idx,sales.second_idx;
+SQL
+case drop-cascade-index-rejected syntax-error ExpectedToken <<SQL
+DROP INDEX sales.idx_sensor CASCADE;
+SQL
+case drop-restrict-index-rejected syntax-error ExpectedToken <<SQL
+DROP INDEX sales.idx_sensor RESTRICT;
+SQL
+case drop-duplicate-known-index semantic-error InvalidQueryShape catalog=sensors <<SQL
+CREATE ORDERED INDEX idx_sensor ON sales.sensor(id);
+DROP INDEX sales.idx_sensor;
+DROP INDEX sales.idx_sensor;
+SQL
+case recreate-after-drop-valid valid catalog=sensors <<SQL
+CREATE INDEX idx_sensor ON sales.sensor(id);
+DROP INDEX sales.idx_sensor;
+CREATE INDEX idx_sensor ON sales.sensor(id);
+SQL
+case index-name-per-schema-valid valid catalog=sensors <<SQL
+CREATE INDEX idx_sensor ON sales.sensor(id);
+CREATE INDEX idx_sensor ON other.sensor(id);
+SQL
+case index-name-duplicate-same-schema semantic-error DuplicateAlias catalog=sensors <<SQL
+CREATE ORDERED INDEX idx_sensor ON sales.sensor(id);
+CREATE IMPRINTS INDEX idx_sensor ON sales.sensor(id);
+SQL
+case dropping-table-drops-index valid catalog=sensors <<SQL
+CREATE INDEX idx_sensor ON sales.sensor(id);
+DROP TABLE sales.sensor;
+CREATE TABLE sales.sensor (id INT);
+CREATE INDEX idx_sensor ON sales.sensor(id);
+SQL
+case create-index-guard-valid-baseline valid catalog=sensors version=11.55.1 <<SQL
+CREATE ORDERED INDEX idx_sensor ON sales.sensor(id);
+CREATE INDEX IF NOT EXISTS idx_sensor ON sales.sensor(label);
+SQL
+case drop-index-guard-valid-baseline valid version=11.55.1 <<SQL
+DROP INDEX IF EXISTS sales.idx_sensor;
+SQL
+case create-index-guard-too-old syntax-error UnsupportedVersion version=11.53.0 <<SQL
+CREATE IMPRINTS INDEX IF NOT EXISTS idx_sensor ON sales.sensor(id);
+SQL
+case drop-index-guard-too-old syntax-error UnsupportedVersion version=11.53.0 <<SQL
+DROP INDEX IF EXISTS sales.idx_sensor;
+SQL
+case explicit-readwrite-accepts-writes valid catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET READ ONLY;
+ALTER TABLE sales.sensor SET READ WRITE;
+INSERT INTO sales.sensor(id) VALUES (1);
+UPDATE sales.sensor SET label='changed' WHERE id=1;
+DELETE FROM sales.sensor WHERE id=1;
+SQL
+case readonly-insert-blocked semantic-error InvalidQueryShape catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET READ ONLY;
+INSERT INTO sales.sensor(id) VALUES (1);
+SQL
+case readonly-update-blocked semantic-error InvalidQueryShape catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET READ ONLY;
+UPDATE sales.sensor SET label='changed' WHERE id=1;
+SQL
+case readonly-truncate-blocked semantic-error InvalidQueryShape catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET READ ONLY;
+TRUNCATE TABLE sales.sensor;
+SQL
+case append-select-insert-valid valid catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET INSERT ONLY;
+INSERT INTO sales.sensor(id) SELECT id FROM other.sensor;
+SQL
+case append-update-blocked semantic-error InvalidQueryShape catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET INSERT ONLY;
+UPDATE sales.sensor SET cost=10;
+SQL
+case append-delete-blocked semantic-error InvalidQueryShape catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET INSERT ONLY;
+DELETE FROM sales.sensor;
+SQL
+case append-truncate-blocked semantic-error InvalidQueryShape catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET INSERT ONLY;
+TRUNCATE TABLE sales.sensor;
+SQL
+case replica-access-change-blocked semantic-error InvalidQueryShape catalog=sensors <<SQL
+ALTER TABLE sales.copy SET READ ONLY;
+SQL
+case mode-rollback-preserves-write-access valid catalog=sensors <<SQL
+START TRANSACTION;
+ALTER TABLE sales.sensor SET READ ONLY;
+ROLLBACK;
+INSERT INTO sales.sensor(id) VALUES (1);
+SQL
+case mode-retained-by-table-rename semantic-error InvalidQueryShape catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET READ ONLY;
+ALTER TABLE sales.sensor RENAME TO renamed_sensor;
+INSERT INTO sales.renamed_sensor(id) VALUES (1);
+SQL
+case index-undo-allows-recreate valid catalog=sensors <<SQL
+BEGIN TRANSACTION;
+CREATE INDEX rolled_back ON sales.sensor(id);
+ROLLBACK;
+CREATE IMPRINTS INDEX rolled_back ON sales.sensor(id);
+SQL

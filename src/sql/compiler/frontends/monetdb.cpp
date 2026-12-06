@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "navidog/sql/compiler/dialect_features.hpp"
 
 #include <charconv>
 #include <limits>
@@ -80,11 +81,62 @@ ExprId MonetDbParser::postfix(ExprId base) {
 }
 
 void MonetDbParser::tableStorePrefix(DdlSyntax &ddl) {
+  if ((at("ORDERED") || at("IMPRINTS")) && at("INDEX", 1)) {
+    if (ddl.unique) fail("MonetDB UNIQUE is available only for unqualified CREATE INDEX");
+    auto &index = ddl.monetDbIndex.emplace();
+    index.kind = at("ORDERED") ? MonetDbIndexKind::Ordered : MonetDbIndexKind::Imprints;
+    index.origin = take().range;
+    return;
+  }
   if (!at("TABLE", 1) || (!at("MERGE") && !at("REPLICA"))) return;
   if (ddl.temporary || ddl.unlogged) fail("MonetDB merge and replica tables cannot be temporary or unlogged");
   auto &layout = ddl.monetDbTable.emplace();
   layout.kind = at("MERGE") ? Kind::Merge : Kind::Replica;
   layout.origin = take().range;
+}
+
+bool MonetDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (ddl.object != ObjectKind::Index) return false;
+  if (ddl.name.size() != 1 || ddl.orReplace || ddl.temporary || ddl.unlogged)
+    fail("MonetDB index names are unqualified and inherit the table schema");
+  auto &index = ddl.monetDbIndex ? *ddl.monetDbIndex : ddl.monetDbIndex.emplace();
+  if (index.kind == MonetDbIndexKind::Declared) index.origin = ddl.name.front().range;
+  index.uniqueSpelling = ddl.unique;
+  ddl.unique = false;
+  expect("ON");
+  ddl.indexedTable = referencedName(NameCompletionKind::Table);
+  if (ddl.indexedTable.size() > 2) fail("MonetDB index tables accept at most one schema qualifier");
+  index.tableOrigin = {ddl.indexedTable.front().range.begin, previous().range.end};
+  expect("(");
+  do {
+    if (ddl.keys.size() >= context_.options.limits.columnsPerQuery)
+      fail("MonetDB index column limit exceeded", DiagnosticCode::ResourceLimit);
+    if (completionNameAhead()) noteTableColumn(ddl.indexedTable);
+    const auto name = namePart();
+    StandaloneIndexElement<QualifiedName> key;
+    Expr from;
+    from.kind = ExprKind::Name;
+    from.name.push_back(name);
+    from.range = name.range;
+    key.expression = node(std::move(from));
+    ddl.keys.push_back(std::move(key));
+  } while (eat(","));
+  expect(")");
+  index.origin.end = previous().range.end;
+  return true;
+}
+
+void MonetDbParser::validateDialectStatement(const Statement &statement) {
+  if (!statement.ddl || statement.ddl->object != ObjectKind::Index ||
+      (statement.kind != StatementKind::Create && statement.kind != StatementKind::Drop))
+    return;
+  const auto &ddl = *statement.ddl;
+  if ((ddl.ifExists || ddl.ifNotExists) &&
+      featureStatus(context_.dialect, context_.options, SqlFeature::MonetDbIndexExistenceGuard) != FeatureStatus::Available)
+    context_.report(DiagnosticCode::UnsupportedVersion, statement.range, "MonetDB index existence guards require 11.55 or later");
+  if (statement.kind == StatementKind::Drop &&
+      (ddl.name.size() > 2 || ddl.names.size() != 1 || ddl.dropBehavior != DropBehavior::Default))
+    context_.report(DiagnosticCode::ExpectedToken, statement.range, "MonetDB DROP INDEX accepts one name with an optional schema");
 }
 
 bool MonetDbParser::customTableOption(DdlSyntax &ddl) {
@@ -124,7 +176,25 @@ void MonetDbParser::createTableQueryTail(DdlSyntax &ddl) {
 }
 
 bool MonetDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
-  if (ddl.object != ObjectKind::Table || !at("TABLE", 1)) return false;
+  if (ddl.object != ObjectKind::Table) return false;
+  if (at("SET") && (at("READ", 1) || at("INSERT", 1))) {
+    const auto begin = take().range.begin;
+    MonetDbAccessMode mode;
+    if (eat("INSERT")) {
+      expect("ONLY");
+      mode = MonetDbAccessMode::InsertOnly;
+    } else {
+      expect("READ");
+      if (eat("ONLY")) mode = MonetDbAccessMode::ReadOnly;
+      else {
+        expect("WRITE");
+        mode = MonetDbAccessMode::ReadWrite;
+      }
+    }
+    ddl.monetDbTableAccess = {mode, {begin, previous().range.end}};
+    return true;
+  }
+  if (!at("TABLE", 1)) return false;
   if (!at("ADD") && !at("SET") && !at("DROP")) return false;
   auto &link = ddl.monetDbLink.emplace();
   link.action = at("ADD") ? Action::Add : at("SET") ? Action::Set : Action::Drop;
@@ -184,6 +254,40 @@ bool MonetDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 void validateMonetDbDdl(Compilation &c, const ModelStatement &query, const TableDefinition *table,
                          const CatalogSnapshot *catalog) {
   const auto &ddl = *query.ddl;
+  if (ddl.monetDbIndex) {
+    const auto &index = *ddl.monetDbIndex;
+    if (!table) {
+      if (catalog && catalog->tableLookupComplete(query.context, ddl.indexedTable))
+        c.report(DiagnosticCode::UnknownTable, index.tableOrigin, "MonetDB index target table does not exist");
+    } else if ((table->kindKnown && table->kind != ObjectKind::Table) ||
+               (table->monetDbTableKind && *table->monetDbTableKind != Kind::Regular)) {
+      c.report(DiagnosticCode::InvalidQueryShape, index.tableOrigin, "MonetDB indexes require a regular table");
+    } else if (index.kind == MonetDbIndexKind::Imprints) {
+      for (const auto &key : ddl.keys) {
+        checkStop(c);
+        const auto &written = query.expressions.at(key.expression);
+        const auto column = std::find_if(table->columns.begin(), table->columns.end(),
+                                        [&](const auto &entry) { return entry.name == written.name.front(); });
+        if (column == table->columns.end()) continue;
+        if (const auto &type = column->sqlType; type &&
+            (type->arrayDimensions || type->structured || type->family == TypeFamily::Binary ||
+             type->family == TypeFamily::VarBinary || type->family == TypeFamily::Bytes)) {
+          c.report(DiagnosticCode::InvalidQueryShape, written.origin, "MonetDB imprints cannot index binary or structured columns");
+        } else if (column->type == ValueType::String &&
+                   table->monetDbAccessMode && *table->monetDbAccessMode != MonetDbAccessMode::ReadOnly) {
+          c.report(DiagnosticCode::InvalidQueryShape, written.origin, "MonetDB string imprints require SET READ ONLY");
+        }
+      }
+    }
+  }
+  if (query.kind == StatementKind::Truncate && catalog) {
+    for (const auto &target : ddl.truncateTargets) {
+      checkStop(c);
+      const auto known = catalog->findTable(query.context, target.name);
+      if (known && known->monetDbAccessMode && *known->monetDbAccessMode != MonetDbAccessMode::ReadWrite)
+        c.report(DiagnosticCode::InvalidQueryShape, query.origin, "MonetDB TRUNCATE requires a read-write table");
+    }
+  }
   if (!ddl.monetDbLink) return;
   const auto &link = *ddl.monetDbLink;
   if (link.lower && link.upper) {
