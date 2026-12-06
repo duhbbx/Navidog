@@ -1,5 +1,6 @@
 #include "navidog/spanner.hpp"
 #include "navidog/neo4j.hpp"
+#include "navidog/nebula_design.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/result_export.hpp"
 #include "navidog/cql_indexes.hpp"
@@ -1043,6 +1044,18 @@ private slots:
         database.linked=true;
         const auto linked=queryDataSource(database,profile,"SELECT * FROM [Order Items]",cancel,&cache);
         QVERIFY(linked && !linked->editableSnapshot);
+    }
+
+    void nebulaGraphDesignUsesNativeStatements() {
+        QCOMPARE(nebulaSpaceDdl(NebulaSpaceAction::Create,"warehouse",{},15,3,32),
+                 QString("CREATE SPACE `warehouse` (partition_num=15, replica_factor=3, vid_type=FIXED_STRING(32))"));
+        QCOMPARE(nebulaSpaceDdl(NebulaSpaceAction::CloneSchema,"warehouse_copy","warehouse",0,0,0),
+                 QString("CREATE SPACE `warehouse_copy` AS `warehouse`"));
+        QCOMPARE(nebulaSchemaDdl(NebulaSchemaAction::AddProperty,true,"ships","quantity","int64",false),
+                 QString("ALTER EDGE `ships` ADD (`quantity` INT64 NOT NULL)"));
+        QCOMPARE(nebulaSchemaDdl(NebulaSchemaAction::DropProperty,false,"order","price",{},true),
+                 QString("ALTER TAG `order` DROP (`price`)"));
+        QVERIFY_EXCEPTION_THROWN(nebulaSchemaDdl(NebulaSchemaAction::Create,false,"order","price","INT64); DROP SPACE warehouse",true),std::runtime_error);
     }
 
     void neo4jDatabaseAndSchemaCommandsKeepScope() {

@@ -986,6 +986,13 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver==DatabaseKind::NebulaGraph) {
+    if (n.database.contains('`') || n.object.contains('`')) return {};
+    if (n.kind=="nebulaSpace") return "SHOW CREATE SPACE "+quoteIdentifier(n.database,p.driver);
+    if (n.kind=="nebulaTag" || n.kind=="nebulaEdge")
+      return "USE "+quoteIdentifier(n.database,p.driver)+"; SHOW CREATE "+
+        QString(n.kind=="nebulaTag"?"TAG ":"EDGE ")+quoteIdentifier(n.object,p.driver);
+  }
   if (p.driver==DatabaseKind::Neo4j) {
     if (n.kind=="database") return "SHOW DATABASE "+neo4jIdentifier(n.database)+" YIELD *";
     if (n.kind=="neoIndex" || n.kind=="neoConstraint") {

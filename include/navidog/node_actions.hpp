@@ -99,6 +99,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         a<<A::NewQuery;
         if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
+        if (driver==DatabaseKind::NebulaGraph) a<<A::DesignGraphObject;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
         if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
@@ -279,9 +280,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (isHttpMetadataService(driver) || driver==DatabaseKind::Mqtt)
         return kind == "httpServiceInfo" ? QVector<A>{A::Preview,A::CopyName} : QVector<A>{A::CopyName};
     if(driver==DatabaseKind::NebulaGraph) {
-        if(kind=="nebulaSpace") return {A::NewQuery,A::Refresh,A::CopyName};
-        if(kind=="nebulaTag" || kind=="nebulaEdge") return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
-        if(kind=="nebulaTags" || kind=="nebulaEdges") return {A::Refresh,A::CopyName};
+        if(kind=="nebulaSpace") return {A::NewQuery,A::Definition,A::DesignGraphObject,A::Refresh,A::CopyName};
+        if(kind=="nebulaTag" || kind=="nebulaEdge") return {A::Preview,A::Definition,A::NewQuery,A::DesignGraphObject,A::Refresh,A::CopyName};
+        if(kind=="nebulaTags" || kind=="nebulaEdges") return {A::DesignGraphObject,A::Refresh,A::CopyName};
         return {A::CopyName};
     }
     if(driver==DatabaseKind::Neo4j) {

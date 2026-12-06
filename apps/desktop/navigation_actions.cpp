@@ -7,6 +7,7 @@
 #include "navigation_pane.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/neo4j.hpp"
+#include "navidog/nebula_design.hpp"
 #include "navidog/document_commands.hpp"
 #include "navidog/jdbc_routine_call.hpp"
 #include "query_pane.hpp"
@@ -22,7 +23,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QSpinBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLineEdit>
@@ -818,6 +821,98 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::DesignGraphObject: {
+      if (driver==navidog::DatabaseKind::NebulaGraph) {
+        using SpaceAction=navidog::NebulaSpaceAction;
+        using SchemaAction=navidog::NebulaSchemaAction;
+        const bool space=kind=="connection" || kind=="nebulaSpace";
+        const bool existing=kind=="nebulaSpace" || kind=="nebulaTag" || kind=="nebulaEdge";
+        const bool edge=kind=="nebulaEdges" || kind=="nebulaEdge";
+        auto *action=addIconAction(menu,Icon::Edit,space?"图空间操作":"图结构设计",this,[this,id,node,space,existing,edge] {
+          navidog::ui::Dialog dialog(this);
+          dialog.setWindowTitle(space?"NebulaGraph 图空间":"NebulaGraph 图结构设计");
+          dialog.resize(550,375);
+          auto *form=new QFormLayout(&dialog);
+          auto *mode=new QComboBox(&dialog);
+          if (space) {
+            mode->addItem("新建图空间",int(SpaceAction::Create));
+            if (existing) {
+              mode->clear();
+              mode->addItem("复制图空间结构",int(SpaceAction::CloneSchema));
+              mode->addItem("删除图空间",int(SpaceAction::Drop));
+            }
+          } else if (existing) {
+            mode->addItem("添加属性",int(SchemaAction::AddProperty));
+            mode->addItem("修改属性类型",int(SchemaAction::ChangeProperty));
+            mode->addItem("删除属性",int(SchemaAction::DropProperty));
+            mode->addItem(edge?"删除边类型":"删除标签",int(SchemaAction::Drop));
+          } else {
+            mode->addItem(edge?"新建边类型":"新建标签",int(SchemaAction::Create));
+          }
+          auto *name=new QLineEdit(!space && existing ? node.object : QString{},&dialog);
+          name->setReadOnly(!space && existing);
+          form->addRow("操作",mode);
+          form->addRow("名称",name);
+          auto *partitions=new QSpinBox(&dialog);
+          auto *replicas=new QSpinBox(&dialog);
+          auto *vid=new QSpinBox(&dialog);
+          partitions->setRange(1,65536);
+          partitions->setValue(15);
+          replicas->setRange(1,9);
+          replicas->setSingleStep(2);
+          vid->setRange(0,4096);
+          vid->setSpecialValueText("INT64");
+          auto *field=new QLineEdit(&dialog);
+          auto *type=new QComboBox(&dialog);
+          type->setEditable(true);
+          type->addItems({"STRING","INT64","BOOL","DOUBLE","TIMESTAMP","DATE","DATETIME","FIXED_STRING(32)"});
+          auto *nullable=new QCheckBox("允许 NULL",&dialog);
+          nullable->setChecked(true);
+          if (space && !existing) {
+            form->addRow("分区数",partitions);
+            form->addRow("副本数",replicas);
+            form->addRow("点 ID 长度",vid);
+          } else if (!space) {
+            form->addRow("属性名",field);
+            form->addRow("属性类型",type);
+            form->addRow(nullable);
+          }
+          auto *preview=new QPlainTextEdit(&dialog);
+          preview->setReadOnly(true);
+          form->addRow("nGQL 预览",preview);
+          auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);
+          buttons->button(QDialogButtonBox::Ok)->setText("打开 nGQL 草稿");
+          form->addRow(buttons);
+          const auto update=[&] {
+            const auto selected=mode->currentData().toInt();
+            name->setEnabled(!space || selected!=int(SpaceAction::Drop));
+            field->setEnabled(selected!=int(SchemaAction::Drop));
+            type->setEnabled(field->isEnabled() && selected!=int(SchemaAction::DropProperty));
+            nullable->setEnabled(type->isEnabled());
+            try {
+              preview->setPlainText(space ?
+                navidog::nebulaSpaceDdl(SpaceAction(selected),selected==int(SpaceAction::Drop)?node.database:name->text().trimmed(),
+                    node.database,partitions->value(),replicas->value(),vid->value()) :
+                navidog::nebulaSchemaDdl(SchemaAction(selected),edge,name->text().trimmed(),
+                    field->text().trimmed(),type->currentText(),nullable->isChecked()));
+              buttons->button(QDialogButtonBox::Ok)->setEnabled(true);
+            } catch (const std::exception& error) {
+              preview->setPlainText(QString::fromUtf8(error.what()));
+              buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+            }
+          };
+          connect(mode,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,update);
+          connect(type,&QComboBox::currentTextChanged,&dialog,update);
+          for (auto *input : {name,field}) connect(input,&QLineEdit::textChanged,&dialog,update);
+          for (auto *input : {partitions,replicas,vid}) connect(input,qOverload<int>(&QSpinBox::valueChanged),&dialog,update);
+          connect(nullable,&QCheckBox::toggled,&dialog,update);
+          connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+          connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+          update();
+          if (dialog.exec()==QDialog::Accepted) newQuery(preview->toPlainText(),id,space?QString{}:node.database);
+        });
+        action->setEnabled(idle && !readOnly);
+        break;
+      }
       using D = navidog::Neo4jSchemaAction;
       auto *design=addIconMenu(menu,Icon::Edit,"图对象操作");
       design->setEnabled(idle && !readOnly && node.database!="system");
