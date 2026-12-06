@@ -3979,7 +3979,8 @@ public:
       }
       inspection.legacyReplicationTerminology = in.legacyReplicationTerminology;
       inspection.replicationChannel = in.replicationChannel;
-      const bool relation = in.kind == InspectionKind::Columns || in.kind == InspectionKind::Describe ||
+      const bool relation = in.kind == InspectionKind::Columns ||
+          (in.kind == InspectionKind::Describe && in.object == InspectionObject::Table) ||
           in.kind == InspectionKind::TableStatistics ||
           (in.kind == InspectionKind::Grants && in.object == InspectionObject::Table) ||
           in.kind == InspectionKind::Indexes || (in.kind == InspectionKind::CreateDefinition &&

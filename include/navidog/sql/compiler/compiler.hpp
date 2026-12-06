@@ -2431,7 +2431,7 @@ enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
                             TableGroups, DdlStatus, DdlJobs, ReplicaStatus, Replicas,
                             BinaryLogStatus, BinaryLogs, Warnings, Errors,
                             Catalogs, Schemas, Functions, SessionProperties, TableStatistics,
-                            Roles, CurrentRoles, RoleGrants, Grants, ManticoreMeta, ManticoreVersion };
+                            Roles, CurrentRoles, RoleGrants, Grants, ManticoreMeta, ManticoreVersion, CnosDbQueries };
 enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup, Sequence,
                               Schema, MaterializedView };
 enum class InspectionScope { Default, Session, Global };

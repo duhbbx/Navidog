@@ -1,0 +1,62 @@
+catalog readings <<SQL
+CREATE TABLE sensors (reading DOUBLE, TAGS(device));
+CREATE TABLE logging.history (reading DOUBLE, TAGS(device));
+CREATE TABLE "Mixed" (reading DOUBLE);
+SQL
+case shows valid <<SQL
+SHOW TABLES;
+SHOW DATABASES;
+SHOW QUERIES;
+SQL
+case describe-table valid catalog=readings <<SQL
+DESCRIBE TABLE sensors;
+DESC TABLE logging.history;
+DESCRIBE TABLE "Mixed";
+SQL
+case describe-database valid catalog=readings <<SQL
+DESCRIBE DATABASE logging;
+DESC DATABASE public;
+SQL
+case describe-created-table valid <<SQL
+CREATE DATABASE logging WITH PRECISION 'ms';
+CREATE TABLE logging.events (reading DOUBLE, TAGS(device));
+DESCRIBE TABLE logging.events;
+SQL
+case unknown-inspection-table semantic-error UnknownTable catalog=readings <<SQL
+DESCRIBE TABLE missing;
+SQL
+case unquoted-inspection-name-folds-to-lowercase semantic-error UnknownTable catalog=readings <<SQL
+DESCRIBE TABLE Mixed;
+SQL
+case dropped-table semantic-error UnknownTable <<SQL
+CREATE TABLE sensors (value DOUBLE);
+DROP TABLE sensors;
+DESCRIBE TABLE sensors;
+SQL
+case describe-requires-object-kind syntax-error ExpectedToken <<SQL
+DESCRIBE sensors;
+SQL
+case describes-only-table-and-database syntax-error ExpectedToken <<SQL
+DESCRIBE VIEW sensors;
+SQL
+case describe-db-rejects-tenant-qualifier syntax-error ExpectedToken <<SQL
+DESCRIBE DATABASE cnosdb.public;
+SQL
+case describe-table-rejects-tenant-qualifier syntax-error ExpectedToken <<SQL
+DESCRIBE TABLE cnosdb.public.sensors;
+SQL
+case describe-table-rejects-column-tail syntax-error ExpectedToken <<SQL
+DESCRIBE TABLE sensors reading;
+SQL
+case no-mysql-table-database-clause syntax-error ExpectedToken <<SQL
+SHOW TABLES FROM public;
+SQL
+case no-mysql-table-pattern syntax-error ExpectedToken <<SQL
+SHOW TABLES LIKE 's%';
+SQL
+case no-mysql-database-where syntax-error ExpectedToken <<SQL
+SHOW DATABASES WHERE true;
+SQL
+case no-mysql-show-create syntax-error ExpectedToken <<SQL
+SHOW CREATE TABLE sensors;
+SQL

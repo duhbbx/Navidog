@@ -7040,9 +7040,19 @@ public:
       break;
     }
     case StatementKind::Inspect: {
-      if ((!mysql() && !trino()) || program.sourceDialect != dialect || !q.inspection)
+      const bool cnosDb = dialect == Dialect::CnosDb;
+      if ((!mysql() && !trino() && !cnosDb) || program.sourceDialect != dialect || !q.inspection)
         fail("inspection statements require the source database's metadata semantics");
       const auto &inspection = *q.inspection;
+      if (cnosDb) {
+        if (inspection.kind == InspectionKind::Describe) {
+          put("DESCRIBE "); put(inspectionObjectName(inspection.object));
+          put(" "); name(inspection.target);
+        } else {
+          put("SHOW "); put(inspectionKindName(inspection.kind));
+        }
+        break;
+      }
       if (trino()) {
         if (targetExtension == SqlExtension::PrestoSql &&
             ((inspection.kind == InspectionKind::Functions && !inspection.target.empty()) ||

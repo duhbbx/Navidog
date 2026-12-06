@@ -589,6 +589,12 @@ int main() {
       expect(suggest("SELECT TO| FROM LEDGER"), "TOP", CompletionKind::Keyword);
     }
     {
+      constexpr auto cnos = Dialect::CnosDb;
+      expect(complete(cnos, "SHOW QU|"), "QUERIES", CompletionKind::Keyword);
+      expect(complete(cnos, "DESCRIBE TA|"), "TABLE", CompletionKind::Keyword);
+      expect(complete(cnos, "DESC DATA|"), "DATABASE", CompletionKind::Keyword);
+    }
+    {
       constexpr auto trino = Dialect::Trino;
       expect(complete(trino, "EXPLAIN ANA|"), "ANALYZE", CompletionKind::Keyword);
       expect(complete(trino, "PREPARE report FR|"), "FROM", CompletionKind::Keyword);

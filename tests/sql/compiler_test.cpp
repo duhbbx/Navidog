@@ -2177,6 +2177,36 @@ void questDbTimeJoinModel() {
   CHECK(formatted.ok() && formatted.syntaxSupported);
   verify(formatted.sql);
 }
+void cnosDbInspectionModel() {
+  constexpr auto dialect = Dialect::CnosDb;
+  const std::string sql =
+      "SHOW TABLES; SHOW DATABASES; SHOW QUERIES; "
+      "DESC TABLE logging.sensors; DESCRIBE DATABASE logging;";
+  const auto verify = [](const Compilation &compiled) {
+    success(compiled);
+    const auto &roots = compiled.model.roots;
+    const auto statement = [&](size_t index) -> const ModelStatement & {
+      return compiled.model.at(roots.at(index) - 1);
+    };
+    const auto output = [&](size_t index) -> const std::vector<ColumnDefinition> & {
+      return statement(index).tables.front().definition->columns;
+    };
+    CHECK(roots.size() == 5);
+    CHECK(output(0).size() == 1 && output(0)[0].name == "table_name");
+    CHECK(output(1).size() == 1 && output(1)[0].name == "database_name");
+    CHECK(output(2).size() == 8 && output(2)[0].name == "query_id" && output(2)[7].name == "duration");
+    CHECK(statement(2).inspection->kind == InspectionKind::CnosDbQueries);
+    CHECK(statement(3).inspection->object == InspectionObject::Table);
+    CHECK(statement(3).inspection->target == (std::vector<std::string>{"logging", "sensors"}));
+    CHECK(output(3).size() == 4 && output(3)[3].name == "compression_codec");
+    CHECK(statement(4).inspection->object == InspectionObject::Database);
+    CHECK(output(4).size() == 11 && output(4)[0].name == "ttl" && output(4)[10].name == "max_cache_readers");
+  };
+  verify(*compile(dialect, sql));
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  verify(*compile(dialect, formatted.sql));
+}
 void cnosDbDatabaseAndSchemaModel() {
   constexpr auto dialect = Dialect::CnosDb;
   const std::string sql =
@@ -13849,6 +13879,7 @@ int main() {
       {"Informix, Vertica, Teradata and Exasol preserve pagination and tables in IR", mppAndInformixFrontends},
       {"QuestDB, InfluxDB 3 and CnosDB preserve time and schema semantics in IR", timeSeriesSqlFrontends},
       {"CnosDB database options and altered schema survive lowering", cnosDbDatabaseAndSchemaModel},
+      {"CnosDB inspection binds targets and native result columns", cnosDbInspectionModel},
       {"QuestDB temporal joins preserve timestamp overrides, typed keys and tolerance", questDbTimeJoinModel},
       {"TDengine and IoTDB preserve windows, table roles and TTL in IR", telemetrySqlFrontends},
       {"Cloudberry, RisingWave and Materialize retain DDL semantics in IR", streamingSqlFrontends},

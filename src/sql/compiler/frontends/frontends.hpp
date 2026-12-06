@@ -1151,6 +1151,7 @@ public:
   using DataFusionSqlParser::DataFusionSqlParser;
 
 private:
+  Statement inspectionStatement() override;
   bool customTableElement(DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;

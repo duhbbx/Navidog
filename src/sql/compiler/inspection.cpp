@@ -18,6 +18,7 @@ const char *inspectionKindName(InspectionKind kind) {
   case InspectionKind::Status: return "STATUS";
   case InspectionKind::ProcessList: return "PROCESSLIST";
   case InspectionKind::Warnings: return "WARNINGS";
+  case InspectionKind::CnosDbQueries: return "QUERIES";
   case InspectionKind::ManticoreMeta: return "META";
   case InspectionKind::ManticoreVersion: return "VERSION";
   case InspectionKind::Errors: return "ERRORS";
@@ -416,6 +417,30 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
     }
     return output;
   }
+  if (context.dialect == Dialect::CnosDb) {
+    switch (inspection.kind) {
+    case InspectionKind::Tables: add("table_name"); break;
+    case InspectionKind::Databases: add("database_name"); break;
+    case InspectionKind::CnosDbQueries:
+      add("query_id");
+      for (auto name : {"query_type", "query_text", "user_name", "tenant_name", "database_name", "state"}) add(name);
+      add("duration", ValueType::Decimal);
+      break;
+    case InspectionKind::Describe:
+      if (inspection.object == InspectionObject::Database) {
+        add("ttl"); add("shard", ValueType::Integer); add("vnode_duration");
+        add("replica", ValueType::Integer); add("precision"); add("max_memcache_size");
+        add("memcache_partitions", ValueType::Integer); add("wal_max_file_size");
+        add("wal_sync", ValueType::Boolean); add("strict_write", ValueType::Boolean);
+        add("max_cache_readers", ValueType::Integer);
+      } else {
+        add("column_name"); add("data_type"); add("column_type"); add("compression_codec");
+      }
+      break;
+    default: output.complete = output.arityKnown = false; break;
+    }
+    return output;
+  }
   switch (inspection.kind) {
   case InspectionKind::Databases: add("Database"); break;
   case InspectionKind::Tables: {
@@ -506,6 +531,7 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
   case InspectionKind::Catalogs: case InspectionKind::Schemas: case InspectionKind::Functions:
   case InspectionKind::SessionProperties: case InspectionKind::TableStatistics: case InspectionKind::Roles:
   case InspectionKind::CurrentRoles: case InspectionKind::RoleGrants: case InspectionKind::Grants:
+  case InspectionKind::CnosDbQueries:
     output.complete = output.arityKnown = false;
     break;
   }

@@ -471,6 +471,40 @@ void InfluxDb3Parser::validateDialectStatement(const Statement &statement) {
     fail("InfluxDB 3 Core SQL endpoint accepts queries", DiagnosticCode::UnsupportedSyntax);
 }
 
+Statement CnosDbParser::inspectionStatement() {
+  Statement statement;
+  statement.kind = StatementKind::Inspect;
+  auto &inspection = statement.inspection.emplace();
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+  if (eat("DESCRIBE") || eat("DESC")) {
+    inspection.kind = InspectionKind::Describe;
+    offer({"TABLE", "DATABASE"});
+    if (eat("TABLE")) {
+      inspection.target = referencedName(NameCompletionKind::Relation);
+      if (inspection.target.size() > 2) fail("CnosDB DESCRIBE TABLE accepts at most database.table");
+    } else {
+      expect("DATABASE");
+      inspection.object = InspectionObject::Database;
+      inspection.target = referencedName(NameCompletionKind::Database);
+      if (inspection.target.size() != 1) fail("CnosDB DESCRIBE DATABASE requires an unqualified name");
+    }
+  } else {
+    expect("SHOW");
+    offer({"TABLES", "DATABASES", "QUERIES"});
+    if (eat("TABLES")) inspection.kind = InspectionKind::Tables;
+    else if (eat("DATABASES")) inspection.kind = InspectionKind::Databases;
+    else if (eat("QUERIES")) inspection.kind = InspectionKind::CnosDbQueries;
+    else if (at("SERIES") || at("TAG"))
+      fail("CnosDB series and tag inspection requires a separate grammar", DiagnosticCode::UnsupportedSyntax);
+    else fail("expected TABLES, DATABASES or QUERIES after CnosDB SHOW");
+  }
+  if (current().kind != TokenKind::End && !at(";"))
+    fail("expected end of CnosDB inspection statement");
+  return statement;
+}
+
 bool CnosDbParser::customTableElement(DdlSyntax &ddl) {
   if (!at("TAGS") || !at("(", 1)) return false;
   if (ddl.definitions.empty())

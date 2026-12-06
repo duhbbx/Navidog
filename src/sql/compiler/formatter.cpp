@@ -592,7 +592,8 @@ class Layout {
          token.up == "TTL" || token.up == "SHARD" || token.up == "VNODE_DURATION" ||
          token.up == "REPLICA" || token.up == "PRECISION" || token.up == "MAX_MEMCACHE_SIZE" ||
          token.up == "MEMCACHE_PARTITIONS" || token.up == "WAL_MAX_FILE_SIZE" ||
-         token.up == "WAL_SYNC" || token.up == "STRICT_WRITE" || token.up == "MAX_CACHE_READERS");
+         token.up == "WAL_SYNC" || token.up == "STRICT_WRITE" || token.up == "MAX_CACHE_READERS" ||
+         token.up == "QUERIES");
     const bool questDbJoinKeyword = dialect == Dialect::QuestDb &&
         (token.up == "ASOF" || token.up == "LT" || token.up == "SPLICE" || token.up == "TOLERANCE");
     const bool arithmeticKeyword = mysql(dialect) && (token.up == "DIV" || token.up == "MOD");
