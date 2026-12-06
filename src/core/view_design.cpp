@@ -54,10 +54,10 @@ bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
     return k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
         k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || usesSchemaOnlyJdbc(k) || k==K::Firebird ||
-        k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || k==K::SparkSql || k==K::Impala;
+        k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
-    if (p.driver==K::SparkSql) return sparkQualifiedName(p,n);
+    if (usesSparkObjectDialect(p.driver)) return sparkQualifiedName(p,n);
     if (p.driver==K::Impala) return impalaQualifiedName(p,n);
     if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
     if (p.driver==K::DatabricksSql) return databricksQualifiedName(p,n);

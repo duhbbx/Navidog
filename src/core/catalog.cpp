@@ -1,3 +1,4 @@
+#include "navidog/kyuubi_backend.hpp"
 #include <QUrl>
 #include "navidog/cql_indexes.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
@@ -761,13 +762,17 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
 static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver==DatabaseKind::Snowflake) return snowflakeQualifiedName(p,node);
   if (p.driver==DatabaseKind::DatabricksSql) return databricksQualifiedName(p,node);
+  if (p.driver==DatabaseKind::SparkSql || (p.driver==DatabaseKind::Kyuubi &&
+      node.tableProperties.value("kyuubiSparkCatalog").toBool())) return sparkQualifiedName(p,node);
+  const auto quoteKind=p.driver==DatabaseKind::Kyuubi && configuredKyuubiEngine(p)!="HIVE_SQL" &&
+      configuredKyuubiEngine(p)!="FLINK_SQL" && configuredKyuubiEngine(p)!="JDBC" ? DatabaseKind::Unknown : p.driver;
   QStringList parts;
   if (mysql(p))
     parts << node.database;
@@ -777,7 +782,7 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   QStringList quoted;
   for (const auto &part : parts)
     if (!part.isEmpty())
-      quoted << quoteIdentifier(part, p.driver);
+      quoted << quoteIdentifier(part, quoteKind);
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
@@ -902,7 +907,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
     }
     return "SELECT * FROM "+impalaQualifiedName(p,node)+" WHERE "+predicates.join(" AND ")+" LIMIT 100";
   }
-  if ((p.driver==DatabaseKind::Hive || p.driver==DatabaseKind::SparkSql) && node.kind=="hivePartition") {
+  if ((p.driver==DatabaseKind::Hive || usesSparkObjectDialect(p.driver)) && node.kind=="hivePartition") {
     QStringList predicates;
     QSet<QString> names;
     for (const auto& component:node.name.split('/')) {
@@ -967,7 +972,8 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
       return QString(n.tableProperties.value("impalaAggregate").toBool() ? "SHOW CREATE AGGREGATE FUNCTION " : "SHOW CREATE FUNCTION ")+impalaQualifiedName(p,n);
     return QString(n.kind=="view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ")+impalaQualifiedName(p,n);
   }
-  if (p.driver==DatabaseKind::SparkSql) {
+  if (p.driver==DatabaseKind::SparkSql || (p.driver==DatabaseKind::Kyuubi &&
+      n.tableProperties.value("kyuubiSparkCatalog").toBool())) {
     if (n.kind=="schema") return "DESCRIBE NAMESPACE EXTENDED "+sparkNamespaceSql(p,n);
     if (n.kind=="function") return "DESCRIBE FUNCTION EXTENDED "+sparkQualifiedName(p,n);
     return "SHOW CREATE TABLE "+sparkQualifiedName(p,n);
@@ -1281,7 +1287,15 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
   if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p.driver,n,cancel);
   if (p.driver==DatabaseKind::Hive) return loadHiveObjectCatalog(db,p,n,cancel);
-  if (p.driver==DatabaseKind::SparkSql) return loadSparkCatalog(db,p,n,cancel);
+  if (usesSparkObjectDialect(p.driver)) {
+    if (kyuubiSparkSession(db,p,cancel)) return loadSparkCatalog(db,p,n,cancel);
+    if (n.tableProperties.value("kyuubiSparkCatalog").toBool()) {
+      CatalogResult result;
+      result.cancelled=cancel->load();
+      if (!result.cancelled) result.error="Kyuubi 后端已变化，请刷新连接目录。";
+      return result;
+    }
+  }
   if (p.driver==DatabaseKind::Impala) return loadImpalaCatalog(db,p,n,cancel);
   if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);

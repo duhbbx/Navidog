@@ -1,3 +1,4 @@
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/er_model.hpp"
 #include "navidog/metadata_cache.hpp"
@@ -44,10 +45,10 @@ QStringList databaseSchemas(Database& db, const ConnectionProfile& profile, QStr
                             const Cancellation& cancel) {
     if (!schema.isEmpty()) return {schema};
     if (profile.driver==K::Hive) return {profile.database.isEmpty() ? QString("default") : profile.database};
-    if (profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::SparkSql) {
+    if (profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || usesSparkObjectDialect(profile.driver)) {
         CatalogNode scope;
         scope.kind="database";
-        scope.database=profile.driver==K::SparkSql && profile.sparkJdbcSchema.isNull() ? QString("spark_catalog") : profile.database;
+        scope.database=usesSparkObjectDialect(profile.driver) && profile.sparkJdbcSchema.isNull() ? QString("spark_catalog") : profile.database;
         const auto result=loadCatalog(db,profile,scope,cancel);
         require(result.error.isEmpty(),result.error);
         require(!result.truncated,"请选择一个 Schema。");
@@ -89,7 +90,7 @@ QVector<TableDefinition> inventory(Database& db, const ConnectionProfile& profil
 QString qualified(const CatalogNode& node, K driver) {
     if (driver==K::Snowflake) return snowflakeQualifiedName({},node);
     if (driver==K::DatabricksSql) return databricksQualifiedName({},node);
-    if (driver==K::SparkSql) return sparkQualifiedName({},node);
+    if (usesSparkObjectDialect(driver)) return sparkQualifiedName({},node);
     if (driver==K::Impala) return impalaQualifiedName({},node);
     const auto prefix = isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == K::ClickHouse ? node.database : node.schema;
     return (prefix.isEmpty() ? QString{} : quoteIdentifier(prefix, driver) + ".") +
@@ -111,14 +112,14 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
     const auto name = quoteIdentifier(column.name, driver);
     const auto type = driver == K::SQLServer ? "NVARCHAR(MAX)" :
                       isMySqlFamily(driver) ? "CHAR CHARACTER SET utf8mb4" :
-                      (isAnalyticalMySql(driver) || driver==K::DatabricksSql || driver==K::Hive || driver==K::SparkSql || driver==K::Impala) ? "STRING" : driver == K::ClickHouse ? "String" :
+                      (isAnalyticalMySql(driver) || driver==K::DatabricksSql || driver==K::Hive || usesSparkObjectDialect(driver) || driver==K::Impala) ? "STRING" : driver == K::ClickHouse ? "String" :
                       usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ? "VARCHAR2(4000)" :
                       driver == K::Db2 ? "VARCHAR(32672)" : driver == K::H2 ? "VARCHAR" : "TEXT";
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
     const auto value = lob ? "LOWER(" + name + ")" : "LOWER(CAST(" + name + " AS " + type + "))";
-    const auto needle = "LOWER(" + ((driver==K::Hive || driver==K::SparkSql || driver==K::Impala) ? hiveSqlLiteral(request.text) : driver==K::DatabricksSql ? databricksLiteral(request.text) : driver==K::Snowflake ? snowflakeLiteral(request.text) :
+    const auto needle = "LOWER(" + ((driver==K::Hive || usesSparkObjectDialect(driver) || driver==K::Impala) ? hiveSqlLiteral(request.text) : driver==K::DatabricksSql ? databricksLiteral(request.text) : driver==K::Snowflake ? snowflakeLiteral(request.text) :
         search_detail::literal(request.text, driver)) + ")";
     QString predicate;
     if (request.mode == DatabaseSearchMode::Exact) {
@@ -322,7 +323,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
-    if (kind==K::Hive || kind==K::SparkSql) return schema && !withData;
+    if (kind==K::Hive || usesSparkObjectDialect(kind)) return schema && !withData;
     if (kind==K::Impala) return !schema && !withData;
     if (isMongoFamily(kind)) return !schema && withData;
     if (usesPostgresDatabaseCatalogJdbc(kind)) return true;
@@ -335,7 +336,10 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
 }
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {
-    if (profile.driver==K::SparkSql) return scopeSparkCatalog(std::move(profile),node.database);
+    if (profile.driver==K::SparkSql || (canUseSparkObjectDialect(profile) &&
+        (node.tableProperties.value("kyuubiSparkCatalog").toBool() || !profile.sparkJdbcSchema.isNull())))
+        return scopeSparkCatalog(std::move(profile),node.database);
+    if (profile.driver==K::Kyuubi) return profile;
     if (profile.driver==K::Doltgres && profile.database.contains('/') &&
         profile.database.section('/',0,0)==node.database)
         return profile;
@@ -494,7 +498,11 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
     const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
     const bool hiveSchema=profile.driver==K::Hive;
-    const bool spark=profile.driver==K::SparkSql;
+    const bool spark=canUseSparkObjectDialect(profile);
+    if (profile.driver==K::Kyuubi && !spark) {
+        warn("对象搜索适用于 Kyuubi 的 Spark SQL 引擎。");
+        return out;
+    }
     const bool scopedCatalog=ownerCatalog || hiveSchema || spark;
     const bool sqlite = isFileDatabase(profile.driver);
     const bool service = usesSchemaAtConnection(profile.driver) && !spark;
@@ -540,7 +548,12 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 }
             } else {
                 CatalogNode root; root.kind = "connection";
-                const auto namespaces = loadCatalog(*discovery, target, root, cancel);
+                if (spark && !kyuubiSparkSession(*discovery,target,cancel)) {
+                    warn("当前 Kyuubi 后端不支持 Spark 对象搜索。");
+                    return out;
+                }
+                const auto namespaces = spark ? loadSparkCatalog(*discovery,target,root,cancel)
+                    : loadCatalog(*discovery,target,root,cancel);
                 require(namespaces.error.isEmpty(), namespaces.error);
                 if (namespaces.truncated) warn("连接目录已达到读取上限");
                 for (const auto& node : namespaces.nodes) {
@@ -551,7 +564,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     if (node.kind != "database") continue;
                     if (spark) {
                         if (!database.isEmpty() && node.database!=database) continue;
-                        const auto scopes=loadCatalog(*discovery,target,node,cancel);
+                        const auto scopes=loadSparkCatalog(*discovery,target,node,cancel);
                         if (!scopes.error.isEmpty()) { warn(scopes.error); continue; }
                         if (scopes.nodes.isEmpty()) addScope(node.database,{});
                         for (const auto& item:scopes.nodes) addScope(node.database,item.schema);
@@ -675,6 +688,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             node.name = node.object = object.name;
             node.database = sqlite || service ? QString{} : object.database;
             node.schema = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) ? QString{} : owner;
+            if (spark && profile.driver==K::Kyuubi) node.tableProperties["kyuubiSparkCatalog"]=true;
             if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql) && routine) node.key=object.type;
             if (profile.driver==K::Impala && routine) {
                 node.key=object.type.section(':',1);

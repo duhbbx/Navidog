@@ -25,7 +25,7 @@ QString typeName(const TableColumn& column) {
 QString rowIdentity(DatabaseKind driver,const QString& prefix) {
     if (driver==DatabaseKind::Impala)
         return "CONCAT(HEX("+prefix+"INPUT__FILE__NAME),'/',CAST("+prefix+"FILE__POSITION AS STRING))";
-    if (driver==DatabaseKind::SparkSql)
+    if (usesSparkObjectDialect(driver))
         return "CONCAT(CAST("+prefix+"_metadata.row_id AS STRING),'/',CAST("+
             prefix+"_metadata.row_commit_version AS STRING))";
     return "CONCAT(CAST("+prefix+"ROW__ID.writeid AS STRING),'/',CAST("+
@@ -130,7 +130,7 @@ bool sparkWritableTable(const TableDefinition& table) {
 namespace {
 QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& table,
                       const QVector<DataRowChange>& changes) {
-    const bool spark=profile.driver==DatabaseKind::SparkSql;
+    const bool spark=usesSparkObjectDialect(profile.driver);
     const bool impala=profile.driver==DatabaseKind::Impala;
     const auto writable=spark ? sparkWritableTable(table) : impala ? impalaWritableTable(table) : hiveWritableTable(table);
     if (profile.readOnly || !writable)
@@ -246,7 +246,7 @@ QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& ta
 
 DataCommitResult commitMerge(const ConnectionProfile& profile,const TableDefinition& table,
                             const QVector<DataRowChange>& changes,const Cancellation& cancel) {
-    const bool spark=profile.driver==DatabaseKind::SparkSql;
+    const bool spark=usesSparkObjectDialect(profile.driver);
     const bool impala=profile.driver==DatabaseKind::Impala;
     DataCommitResult outcome;
     std::unique_ptr<Database> db;
@@ -306,7 +306,7 @@ QString hiveMergeEditsSql(const ConnectionProfile& profile,const TableDefinition
 
 QString sparkMergeEditsSql(const ConnectionProfile& profile,const TableDefinition& table,
                           const QVector<DataRowChange>& changes) {
-    if (profile.driver!=DatabaseKind::SparkSql) fail("Spark 数据编辑需要 Spark 连接。");
+    if (!usesSparkObjectDialect(profile.driver)) fail("Spark 数据编辑需要 Spark 连接。");
     return mergeEditsSql(profile,table,changes);
 }
 

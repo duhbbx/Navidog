@@ -447,7 +447,7 @@ bool tableActionRunsInBackground(A action) {
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
     if (k==K::DatabricksSql || k==K::Hive) return a!=A::Check;
-    if (k==K::SparkSql) return a!=A::Check && a!=A::GrantPrivileges && a!=A::TablePrivileges;
+    if (usesSparkObjectDialect(k)) return a!=A::Check && a!=A::GrantPrivileges && a!=A::TablePrivileges;
     if (k==K::Impala) return a!=A::Check;
     if (k==K::Snowflake) return a!=A::Check && a!=A::Repair && a!=A::Optimize;
     if (isCqlFamily(k)) return a == A::ExportCsv || a == A::Dictionary;
@@ -479,7 +479,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && p.http.enabled)
         fail("此数据库的表工具需要直连或 SSH 会话。");
     if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver) || usesTypedPgwireValues(p.driver) ||
-         hasGaussDatabaseNode(p.driver) || usesRenamedPostgresCatalog(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || p.driver==K::Hive || p.driver==K::SparkSql || p.driver==K::Impala) &&
+         hasGaussDatabaseNode(p.driver) || usesRenamedPostgresCatalog(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || p.driver==K::Hive || usesSparkObjectDialect(p.driver) || p.driver==K::Impala) &&
         tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
         fail("不能通过此菜单修改系统表。");
@@ -532,7 +532,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         return "SELECT grantee, privilege, grantable FROM all_tab_privs WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege";
     case A::BuildBI:{validName(task.dimension,k);auto q=quoteIdentifier(task.dimension,k);auto sql=QString(k==K::SQLServer?"SELECT TOP (20) ":"SELECT ")+q+" AS category, COUNT(*) AS value FROM "+table+" GROUP BY "+q+" ORDER BY value DESC";return sql+(typedTableData(k)?" FETCH FIRST 20 ROWS ONLY":k==K::SQLServer?"":" LIMIT 20");}
     case A::GenerateData:case A::ReverseModel:return {};
-    case A::Rename:{validName(task.targetName,k);auto target=task.node;target.object=task.targetName;if(mysql(k))return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);if(k==K::SQLServer)return "EXEC sp_rename "+literal(table,k)+", "+literal(task.targetName,k)+", 'OBJECT'";return "ALTER TABLE "+table+" RENAME TO "+((k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || k==K::SparkSql || k==K::Impala) ? tableQualifiedName(p,target) : quoteIdentifier(task.targetName,k));}
+    case A::Rename:{validName(task.targetName,k);auto target=task.node;target.object=task.targetName;if(mysql(k))return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);if(k==K::SQLServer)return "EXEC sp_rename "+literal(table,k)+", "+literal(task.targetName,k)+", 'OBJECT'";return "ALTER TABLE "+table+" RENAME TO "+((k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala) ? tableQualifiedName(p,target) : quoteIdentifier(task.targetName,k));}
     case A::Drop:
         return task.cascade ? catalogObjectChangeSql(p, task.node, CatalogObjectChange::DropCascade)
                             : "DROP TABLE "+table+((isDistributedPostgres(k) || k==K::Snowflake) ? " RESTRICT" : "");
@@ -541,7 +541,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table;
     case A::Analyze:
         if (k==K::Impala) return "COMPUTE STATS "+table;
-        if (k==K::DatabricksSql || k==K::Hive || k==K::SparkSql) return "ANALYZE TABLE "+table+" COMPUTE STATISTICS";
+        if (k==K::DatabricksSql || k==K::Hive || usesSparkObjectDialect(k)) return "ANALYZE TABLE "+table+" COMPUTE STATISTICS";
         if (k==K::Snowflake) return "SELECT SYSTEM$CLUSTERING_INFORMATION("+snowflakeLiteral(table)+")";
         if (k==K::CockroachDb) return "ANALYZE " + table;
         if (usesSchemaOnlyJdbc(k))
@@ -550,7 +550,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         return mysql(k)?"ANALYZE TABLE "+table:k==K::SQLServer?"UPDATE STATISTICS "+table:usesOracleSql(k)?"CALL DBMS_STATS.GATHER_TABLE_STATS("+literal(task.node.schema,k)+", "+literal(task.node.object,k)+")":"ANALYZE "+table;
     case A::Check:case A::Repair:{
         if (k==K::Impala && task.action==A::Repair) return "ALTER TABLE "+table+" RECOVER PARTITIONS";
-        if ((k==K::Hive || k==K::SparkSql) && task.action==A::Repair) return "MSCK REPAIR TABLE "+table;
+        if ((k==K::Hive || usesSparkObjectDialect(k)) && task.action==A::Repair) return "MSCK REPAIR TABLE "+table;
         if (k==K::DatabricksSql && task.action==A::Repair) return "MSCK REPAIR TABLE "+table+" SYNC METADATA";
         static const QSet<QString> options={"","QUICK","FAST","MEDIUM","CHANGED","EXTENDED"};if(!options.contains(task.option))fail("维护选项无效");
         if(k==K::SQLite)return "PRAGMA "+quoteIdentifier(task.node.schema.isEmpty()?"main":task.node.schema,k)+".integrity_check("+literal(task.node.object,k)+")";
@@ -561,7 +561,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         }
         return QString(task.action==A::Check?"CHECK TABLE ":"REPAIR TABLE ")+table+(task.option.isEmpty()?QString{}:" "+task.option);
     }
-    case A::Optimize:if(k==K::Hive)return "ALTER TABLE "+table+" COMPACT 'major'";if(k==K::DatabricksSql || k==K::SparkSql || k==K::Impala)return "OPTIMIZE "+table;if(usesPostgresJdbcBindings(k) || usesGaussWireCatalog(k))return "VACUUM ANALYZE "+table;return mysql(k)?"OPTIMIZE TABLE "+table:usesPostgresCompatibleSql(k)?"VACUUM (ANALYZE) "+table:k==K::SQLServer?"ALTER INDEX ALL ON "+table+" REBUILD":"VACUUM";
+    case A::Optimize:if(k==K::Hive)return "ALTER TABLE "+table+" COMPACT 'major'";if(k==K::DatabricksSql || usesSparkObjectDialect(k) || k==K::Impala)return "OPTIMIZE "+table;if(usesPostgresJdbcBindings(k) || usesGaussWireCatalog(k))return "VACUUM ANALYZE "+table;return mysql(k)?"OPTIMIZE TABLE "+table:usesPostgresCompatibleSql(k)?"VACUUM (ANALYZE) "+table:k==K::SQLServer?"ALTER INDEX ALL ON "+table+" REBUILD":"VACUUM";
     case A::CopyData:case A::CopyStructure:validName(task.targetName,k);if(task.targetName==task.node.object)fail("目标表名必须不同于原表");return {}; // Must read the original structure first.
     default:return {};
     }
@@ -608,7 +608,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             connection.database=task.node.schema;
             connection.advanced.initialSql.clear();
         }
-        const bool spark=p.driver==K::SparkSql;
+        const bool spark=usesSparkObjectDialect(p.driver);
         const bool impala=p.driver==K::Impala;
         const bool warehouse=spark || impala || p.driver==K::Hive;
         if (impala) {

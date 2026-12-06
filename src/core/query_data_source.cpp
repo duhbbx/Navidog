@@ -6,6 +6,7 @@
 #include <QIODevice>
 #include "navidog/view_design.hpp"
 #include "navidog/query_data_source.hpp"
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
@@ -135,7 +136,8 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         if (!impalaWritableTable(table)) return {};
         return QueryDataSource{node.database,{},node.object,relation.filter};
     }
-    if (kind==K::SparkSql) {
+    if (usesSparkObjectDialect(kind)) {
+        if (!kyuubiSparkSession(database,profile,cancel)) return {};
         const auto current=database.execute("SELECT current_catalog(), current_database()",{1,8192,1024},cancel);
         if (!current.error.isEmpty() || current.rows.size()!=1) return {};
         const auto row=current.rows.front();
@@ -274,7 +276,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql || driver==DatabaseKind::Impala;
+        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
@@ -284,7 +286,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         const auto table=readImpalaTable(database,profile,node,cancel,false);
         return impalaWritableTable(table) ? table.node.key : QString{};
     }
-    if (driver==DatabaseKind::SparkSql) {
+    if (usesSparkObjectDialect(driver)) {
         ConnectionProfile profile;
         profile.driver=driver;
         const auto table=readSparkTable(database,profile,node,cancel,false);
@@ -624,8 +626,8 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     QStringList columns;
     for (const auto& column : schema.columns) columns << column.name;
     if (!schema.exists || columns!=snapshot.columns) return {};
-    if (profile.driver==DatabaseKind::Hive || profile.driver==DatabaseKind::SparkSql || profile.driver==DatabaseKind::Impala) {
-        const bool spark=profile.driver==DatabaseKind::SparkSql;
+    if (profile.driver==DatabaseKind::Hive || usesSparkObjectDialect(profile.driver) || profile.driver==DatabaseKind::Impala) {
+        const bool spark=usesSparkObjectDialect(profile.driver);
         const bool impala=profile.driver==DatabaseKind::Impala;
         if (snapshot.rows.isEmpty() || snapshot.rows.size()>250 || snapshot.truncated ||
             !(spark ? sparkWritableTable(schema) : impala ? impalaWritableTable(schema) : hiveWritableTable(schema))) return {};

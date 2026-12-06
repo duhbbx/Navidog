@@ -164,6 +164,7 @@ CatalogResult loadSparkCatalog(Database& db,const ConnectionProfile& profile,con
                 item.database=name;
                 item.schema.clear();
                 item.object.clear();
+                if (profile.driver==DatabaseKind::Kyuubi) item.tableProperties["kyuubiSparkCatalog"]=true;
                 result.nodes<<std::move(item);
             }
             return result;
@@ -177,6 +178,7 @@ CatalogResult loadSparkCatalog(Database& db,const ConnectionProfile& profile,con
                 item.schema=name;
                 item.object.clear();
                 item.tableProperties["sparkNamespaceParts"]=QStringList{name};
+                if (profile.driver==DatabaseKind::Kyuubi) item.tableProperties["kyuubiSparkCatalog"]=true;
                 result.nodes<<std::move(item);
             }
             return result;
@@ -287,6 +289,7 @@ TableDefinition readSparkTable(Database& db,const ConnectionProfile& profile,con
     const auto parts=namespaceParts(profile,node);
     table.node.schema=parts.join('.');
     table.node.tableProperties["sparkNamespaceParts"]=parts;
+    if (profile.driver==DatabaseKind::Kyuubi) table.node.tableProperties["kyuubiSparkCatalog"]=true;
     const auto name=sparkQualifiedName(profile,table.node);
     readSparkDescription(table,query(db,"DESCRIBE TABLE EXTENDED "+name,cancel));
     if (table.columns.isEmpty()) fail("Spark 没有返回表字段。");
@@ -401,7 +404,7 @@ MetadataSnapshot collectSparkMetadata(Database& db,const ConnectionProfile& prof
 QString exportSparkSchema(const ConnectionProfile& profile,const CatalogNode& node,const QString& path,
                           const TaskContext& task) {
     try {
-        if (profile.driver!=kind || node.kind!="schema" || node.schema.isEmpty() || path.isEmpty())
+        if (!usesSparkObjectDialect(profile.driver) || node.kind!="schema" || node.schema.isEmpty() || path.isEmpty())
             fail("请选择 Spark Schema 和导出路径。");
         auto scoped=scopeSparkCatalog(profile,node.database);
         scoped.advanced.initialSql.clear();

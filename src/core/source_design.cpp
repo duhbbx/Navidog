@@ -294,7 +294,7 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         return identifier;
     }
     value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return navidog::usesPostgresCompatibleSql(kind)?value.toLower():(usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake)?value.toUpper():value;};
-    out.begin=tokens[index].begin;out.name=name(index);out.end=tokens[index].end;if(index+2<tokens.size() && word(index+1)=="."){out.schema=out.name;out.name=name(index+2);out.end=tokens[index+2].end;if(index+3<tokens.size() && word(index+3)=="."){if(!isTrinoFamily(kind) && kind!=K::DuckDb && kind!=K::Snowflake && kind!=K::DatabricksSql && kind!=K::SparkSql)fail("请使用当前数据库中的 Schema / 对象名称");if(index+4>=tokens.size())fail("对象名称不完整");out.database=out.schema;out.schema=out.name;out.name=name(index+4);out.end=tokens[index+4].end;if(index+5<tokens.size() && word(index+5)==".")fail("对象名称层级过多");}}return out;
+    out.begin=tokens[index].begin;out.name=name(index);out.end=tokens[index].end;if(index+2<tokens.size() && word(index+1)=="."){out.schema=out.name;out.name=name(index+2);out.end=tokens[index+2].end;if(index+3<tokens.size() && word(index+3)=="."){if(!isTrinoFamily(kind) && kind!=K::DuckDb && kind!=K::Snowflake && kind!=K::DatabricksSql && !usesSparkObjectDialect(kind))fail("请使用当前数据库中的 Schema / 对象名称");if(index+4>=tokens.size())fail("对象名称不完整");out.database=out.schema;out.schema=out.name;out.name=name(index+4);out.end=tokens[index+4].end;if(index+5<tokens.size() && word(index+5)==".")fail("对象名称层级过多");}}return out;
 }
 QString createMode(QString sql,K k,bool replace,bool forceAlter=false){auto bytes=sql.toUtf8();auto parsed=sql::lex(bytes.toStdString(),dialect(k));QVector<sql::Token> tokens;for(auto t:parsed.tokens)if(t.kind!=sql::TokenKind::Comment)tokens<<t;if(tokens.size()<2)fail("对象定义不完整");auto word=[&](int i){return QString::fromUtf8(bytes.mid(tokens[i].begin,tokens[i].end-tokens[i].begin)).toUpper();};int end=tokens[0].end;if(word(0)=="ALTER")bytes.replace(tokens[0].begin,tokens[0].end-tokens[0].begin,"CREATE");else if(tokens.size()>2 && word(1)=="OR" && (word(2)=="REPLACE" || word(2)=="ALTER")){end=tokens[2].end;bytes.remove(tokens[0].end,end-tokens[0].end);}
     if(replace){if(k==K::SQLServer || k==K::Firebird || forceAlter)bytes.replace(tokens[0].begin,6,"ALTER");else bytes.insert(tokens[0].begin+6," OR REPLACE");}return QString::fromUtf8(bytes);
@@ -490,7 +490,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
                 "LOCATION 'hdfs:///path/aggregate.so' UPDATE_FN='Update' MERGE_FN='Merge';";
         return "CREATE FUNCTION "+name+"\nLOCATION 'hdfs:///path/function.jar'\nSYMBOL='com.example.ImpalaFunction';";
     }
-    if ((p.driver==K::Hive || p.driver==K::SparkSql) && n.kind=="function")
+    if ((p.driver==K::Hive || usesSparkObjectDialect(p.driver)) && n.kind=="function")
         return "CREATE FUNCTION "+name+" AS 'com.example.HiveFunction'\nUSING JAR 'hdfs:///path/function.jar';";
     if (p.driver==K::DatabricksSql && isRoutineObject(n.kind))
         return n.kind=="function" ? "CREATE FUNCTION "+name+"(p_value BIGINT) RETURNS BIGINT\nRETURN p_value;" :
@@ -670,7 +670,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     if(original.driver==K::Databend)return databendRoutineCallSql(definition);
     if(usesStandardRoutines(original.driver))return standardRoutineCallSql(original,definition);
     if(usesVendorRoutines(original.driver))return vendorRoutineCallSql(original,definition);
-    if (original.driver==K::Hive || original.driver==K::SparkSql || original.driver==K::Impala)
+    if (original.driver==K::Hive || usesSparkObjectDialect(original.driver) || original.driver==K::Impala)
         return "SELECT "+qualified(original,definition.node)+"(/* 填写函数参数 */) AS result;";
     if (original.driver==K::DatabricksSql) return databricksCallSql(original,definition);
     auto p=original;if(isRoutineObject(definition.node.kind) || (definition.node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);
@@ -705,7 +705,7 @@ if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && suppor
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
     if (original.driver==K::Impala && (node.kind=="view" || node.kind=="function"))
         return readImpalaSource(db,original,node,cancel);
-    if (original.driver==K::SparkSql && (node.kind=="view" || node.kind=="function"))
+    if (usesSparkObjectDialect(original.driver) && (node.kind=="view" || node.kind=="function"))
         return readSparkSource(db,original,node,cancel);
     if (original.driver==K::Hive && (isSourceRelation(node.kind) || node.kind=="function"))
         return readHiveSource(db,original,node,cancel);
@@ -1036,9 +1036,9 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             const auto definition=bytes.mid(span.begin,span.end-span.begin);
             const auto found=target(definition,p.driver);
             if(isSourceRelation(node.kind) && found.ifNotExists)fail("保存对象请移除 IF NOT EXISTS，以免误认或跳过已有对象");
-            auto schema=(mysql(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Impala)?(node.database.isEmpty()?p.database:node.database):node.schema;const auto matches=[&](const QString& a,const QString& b){return a==b || ((original.driver==K::DatabricksSql || original.driver==K::Hive || original.driver==K::SparkSql || original.driver==K::Impala) && a.compare(b,Qt::CaseInsensitive)==0) || (original.driver==K::IvorySql && a==ivorySqlIdentifierCase(b));};if(found.kind!=node.kind || !matches(found.name,node.object) || (!found.schema.isEmpty() && !matches(found.schema,schema)) || (!found.database.isEmpty() && !matches(found.database,(isTrinoFamily(p.driver) && node.database.isEmpty()?p.database:node.database))))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");
+            auto schema=(mysql(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Impala)?(node.database.isEmpty()?p.database:node.database):node.schema;const auto matches=[&](const QString& a,const QString& b){return a==b || ((original.driver==K::DatabricksSql || original.driver==K::Hive || usesSparkObjectDialect(original.driver) || original.driver==K::Impala) && a.compare(b,Qt::CaseInsensitive)==0) || (original.driver==K::IvorySql && a==ivorySqlIdentifierCase(b));};if(found.kind!=node.kind || !matches(found.name,node.object) || (!found.schema.isEmpty() && !matches(found.schema,schema)) || (!found.database.isEmpty() && !matches(found.database,(isTrinoFamily(p.driver) && node.database.isEmpty()?p.database:node.database))))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");
             const std::string_view view(definition.constData(),definition.size());
-            if(p.driver==K::DatabricksSql || p.driver==K::Hive || p.driver==K::SparkSql || p.driver==K::Impala || (!span.compound && !sql::isCompoundDefinition(view,dialect(p.driver)))){std::string error;if(!sql::isSingleStatement(view,dialect(p.driver),error))fail(QString::fromStdString(error));}
+            if(p.driver==K::DatabricksSql || p.driver==K::Hive || usesSparkObjectDialect(p.driver) || p.driver==K::Impala || (!span.compound && !sql::isCompoundDefinition(view,dialect(p.driver)))){std::string error;if(!sql::isSingleStatement(view,dialect(p.driver),error))fail(QString::fromStdString(error));}
             if (clickHouseMaterializedView && before.exists)
                 statement = clickHouseMaterializedViewAlterSql(p, node, QString::fromUtf8(definition), before.sql);
             else
@@ -1062,7 +1062,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 }
             }
         }
-        if (p.driver==K::SparkSql) {
+        if (usesSparkObjectDialect(p.driver)) {
             connection=scopeSparkCatalog(std::move(connection),node.database);
             connection.advanced.initialSql.clear();
             if (isSystemCatalogNode(p.driver,node)) fail("Spark 系统对象仅供查看。");

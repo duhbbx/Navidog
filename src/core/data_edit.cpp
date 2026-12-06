@@ -38,7 +38,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
     if (k == K::ClickHouse)
         return QString("{ndg_b%1:String}").arg(args.size());
-    if (k == K::SQLServer || k == K::Trino || k==K::Hive || k==K::SparkSql || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
+    if (k == K::SQLServer || k == K::Trino || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -671,7 +671,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : kind == K::Db2 ? "VARCHAR(32672)" : kind == K::Dameng ? "VARCHAR(4000)"
-            : (kind==K::DatabricksSql || kind==K::Hive || kind==K::SparkSql || kind==K::Impala) ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
+            : (kind==K::DatabricksSql || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
     default: fail("筛选方式无效");
@@ -895,7 +895,7 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input) {
 }
 
 bool supportsDataEditing(DatabaseKind kind) {
-    return kind == K::SQLite || kind == K::DuckDb || kind==K::Hive || kind==K::SparkSql || kind==K::Impala || usesNativePostgres(kind) ||
+    return kind == K::SQLite || kind == K::DuckDb || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
         isMySqlFamily(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
@@ -1073,7 +1073,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             QString restriction;
             if (k==K::Impala && node.kind=="table" && !impalaWritableTable(definition))
                 restriction="Impala 数据页编辑需要支持行位置与原子 MERGE 的 Iceberg V2 表。";
-            if (k==K::SparkSql && node.kind=="table" && !sparkWritableTable(definition))
+            if (usesSparkObjectDialect(k) && node.kind=="table" && !sparkWritableTable(definition))
                 restriction="Spark 表数据编辑需要启用行跟踪的 Delta 表。";
             if (k==K::Hive && node.kind=="table" && !hiveWritableTable(definition))
                 restriction="Hive 编辑适用于未分区的托管 ORC 完整 ACID 表。";
@@ -1153,7 +1153,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         QStringList predicates;
         const bool versioned=usesNativePostgres(k) && k!=K::Doltgres && !usesGaussCatalog(k) && !isDistributedPostgres(k) && !usesPostgresCoordinator(k) && request.node.kind=="table";
         const bool hiveVersioned=k==K::Hive && hiveWritableTable(out.schema) && !p.readOnly;
-        const bool sparkVersioned=k==K::SparkSql && sparkWritableTable(out.schema) && !p.readOnly;
+        const bool sparkVersioned=usesSparkObjectDialect(k) && sparkWritableTable(out.schema) && !p.readOnly;
         const bool impalaVersioned=k==K::Impala && impalaWritableTable(out.schema) && !p.readOnly;
         const bool warehouseVersioned=hiveVersioned || sparkVersioned || impalaVersioned;
         auto select=columns;if(versioned)select<<"xmin::text";
@@ -1180,7 +1180,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                                           request.filter, request.filterValue, args, k);
         }
         const auto sort = resolveOrder(out.schema, request, keys);
-        out.keyset = k!=K::DatabricksSql && k!=K::Hive && k!=K::SparkSql && !keys.isEmpty() && !request.afterKey.isEmpty();
+        out.keyset = k!=K::DatabricksSql && k!=K::Hive && !usesSparkObjectDialect(k) && !keys.isEmpty() && !request.afterKey.isEmpty();
         if (out.keyset) {
             if (request.afterKey.size() != sort.size())
                 fail("分页游标无效");
@@ -1309,7 +1309,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
 }
 DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
     if (p.driver==K::Hive) return commitHiveDataChanges(p,schema,changes,cancel);
-    if (p.driver==K::SparkSql) return commitSparkDataChanges(p,schema,changes,cancel);
+    if (usesSparkObjectDialect(p.driver)) return commitSparkDataChanges(p,schema,changes,cancel);
     if (p.driver==K::Impala) return commitImpalaDataChanges(p,schema,changes,cancel);
     if (isCqlFamily(p.driver)) {
         if (changes.size() == 1 && changes.front().state == DataRowState::Inserted)

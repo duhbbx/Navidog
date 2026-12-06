@@ -1,3 +1,4 @@
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/database_sql.hpp"
@@ -128,8 +129,14 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
   if (p.driver==DatabaseKind::Hive) return collectHiveMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::Impala) return collectImpalaMetadata(db,p,cancel,searchOnly);
-  if (p.driver==DatabaseKind::SparkSql)
-    return collectSparkMetadata(db,p,p.sparkJdbcSchema.isNull() ? QString("spark_catalog") : p.database,schema,cancel,searchOnly);
+  if (usesSparkObjectDialect(p.driver) && kyuubiSparkSession(db,p,cancel)) {
+    auto result=collectSparkMetadata(db,p,p.sparkJdbcSchema.isNull() ? QString("spark_catalog") : p.database,schema,cancel,searchOnly);
+    if (p.driver==DatabaseKind::Kyuubi && p.sparkJdbcSchema.isNull()) {
+      result.database.clear();
+      result.key=metadataKey(p,{},schema);
+    }
+    return result;
+  }
   if (p.driver==DatabaseKind::DatabricksSql)
     return collectDatabricksMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::Snowflake)
@@ -138,6 +145,12 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
   if (isTrinoFamily(p.driver))
     return collectTrinoMetadata(db, p, schema, cancel, searchOnly);
+  if (p.driver==DatabaseKind::Kyuubi) {
+    auto result=collectJdbcMetadata(db,p,schema,cancel,searchOnly);
+    result.database.clear();
+    result.key=metadataKey(p,{},schema);
+    return result;
+  }
   if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver != DatabaseKind::YashanDb && supportsPackages(p.driver)))
     return collectJdbcMetadata(db, p, schema, cancel, searchOnly);
   MetadataSnapshot out;

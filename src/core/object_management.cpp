@@ -61,7 +61,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return kind == K::SQLite || kind == K::SQLServer || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || kind==K::SparkSql || kind==K::Impala || usesOracleSql(kind) ||
+    return kind == K::SQLite || kind == K::SQLServer || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -779,7 +779,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
-    if (driver==K::Hive || driver==K::SparkSql) return kind=="schema";
+    if (driver==K::Hive || usesSparkObjectDialect(driver)) return kind=="schema";
     if (driver==K::Impala) return kind=="database";
     if (driver==K::Snowflake || driver==K::DatabricksSql) return kind=="database" || kind=="schema" || kind=="table";
     if (driver==K::Doltgres) return kind=="sequence" && supportsSequenceCascade(driver);
@@ -907,7 +907,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
     if (profile.driver==K::Impala && change==Change::DropCascade && node.kind=="database")
         return dropNamespaceSql(profile,NamespaceKind::Database,node.database,true);
-    if (profile.driver==K::SparkSql && change==Change::DropCascade && node.kind=="schema")
+    if (usesSparkObjectDialect(profile.driver) && change==Change::DropCascade && node.kind=="schema")
         return dropNamespaceSql(scopeSparkCatalog(profile,node.database),NamespaceKind::Schema,node.schema,true);
     if (profile.driver==K::Hive && change==Change::DropCascade && node.kind=="schema")
         return dropNamespaceSql(profile,NamespaceKind::Schema,node.schema,true);
@@ -1157,7 +1157,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 return details;
             }
         }
-        if (profile.driver==K::SparkSql) {
+        if (usesSparkObjectDialect(profile.driver)) {
             if (node.kind=="database") {
                 add(props,"Catalog",node.database);
                 const auto schemas=loadSparkCatalog(db,profile,node,cancel);
@@ -2122,6 +2122,7 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
             target.advanced.initialSql.clear();
             target.database=scopeDatabase(profile,nodes.front()).database;
         }
+        if (usesSparkObjectDialect(driver)) target=scopeSparkCatalog(std::move(target),nodes.front().database);
         db = connectDatabase(target);
         if (usesPostgresCoordinator(driver))
             requirePostgresJdbcDatabase(*db,nodes.front().database,context.cancel,driver);

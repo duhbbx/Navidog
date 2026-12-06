@@ -41,6 +41,7 @@
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/server_accounts.hpp"
 #include "navidog/metadata_cache.hpp"
@@ -1270,6 +1271,70 @@ private slots:
         change.object="data-team";
         QCOMPARE(previewServerAccountChange(profile,change),
             QString("GRANT ROLE `analyst` TO GROUP `data-team`"));
+    }
+
+    void kyuubiObjectToolsRequireTheSparkBackend() {
+        struct Gateway final : Database {
+            bool spark=false;
+            QStringList commands;
+            QString serverVersion() override { return "Apache Kyuubi"; }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                commands<<sql;
+                if (sql=="SHOW CURRENT NAMESPACE") {
+                    if (!spark) {
+                        QueryResult result;
+                        result.error="Unsupported statement";
+                        return result;
+                    }
+                    auto result=mockRows({{"spark_catalog","sales"}});
+                    result.columns={"catalog","namespace"};
+                    return result;
+                }
+                if (sql=="SHOW CATALOGS") return mockRows({{"spark_catalog"}});
+                if (sql=="SHOW NAMESPACES IN `spark_catalog`") return mockRows({{"sales"}});
+                return {};
+            }
+        } gateway;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Kyuubi;
+        profile.database="default";
+        const auto cancel=cancellation();
+        profile.jdbcConnectionUrl="jdbc:hive2://example.invalid:10009/default#kyuubi.engine.type=TRINO";
+        QCOMPARE(configuredKyuubiEngine(profile),QString("TRINO"));
+        QVERIFY(!kyuubiSparkSession(gateway,profile,cancel));
+        QVERIFY(gateway.commands.isEmpty());
+        profile.jdbcConnectionUrl+=";kyuubi.engine.type=SPARK_SQL";
+        QCOMPARE(configuredKyuubiEngine(profile),QString("UNKNOWN"));
+        profile.jdbcConnectionUrl="jdbc:hive2://example.invalid:10009/default";
+        QVERIFY(!kyuubiSparkSession(gateway,profile,cancel));
+        QCOMPARE(gateway.commands,QStringList{"SHOW CURRENT NAMESPACE"});
+        gateway.spark=true;
+        const auto catalogs=loadCatalog(gateway,profile,{},cancel);
+        QCOMPARE(catalogs.nodes.size(),1);
+        const auto catalog=catalogs.nodes.front();
+        const auto schemas=loadCatalog(gateway,profile,catalog,cancel);
+        QCOMPARE(schemas.nodes.size(),1);
+        auto schema=schemas.nodes.front();
+        QVERIFY(nodeActions(schema,false,profile.driver).contains(NodeAction::NewTable));
+        schema.tableProperties.clear();
+        QVERIFY(!nodeActions(schema,false,profile.driver).contains(NodeAction::NewTable));
+        const auto scoped=scopeDatabase(profile,catalog);
+        QCOMPARE(scoped.database,QString("spark_catalog"));
+        QCOMPARE(scoped.sparkJdbcSchema,QString("default"));
+        QCOMPARE(scoped.jdbcConnectionUrl,profile.jdbcConnectionUrl);
+        auto table=schemas.nodes.front();
+        table.kind="table";
+        table.object="orders";
+        QCOMPARE(previewSql(profile,table),QString("SELECT * FROM `spark_catalog`.`sales`.`orders` LIMIT 100;"));
+        gateway.spark=false;
+        QVERIFY(!loadCatalog(gateway,profile,catalog,cancel).error.isEmpty());
+        QCOMPARE(metadataDatabase(profile,{}),QString());
+        auto nonSpark=profile;
+        nonSpark.jdbcConnectionUrl+="#kyuubi.engine.type=TRINO";
+        QVERIFY(metadataIdentity(profile)!=metadataIdentity(nonSpark));
+        QCOMPARE(dropNamespaceSql(scoped,NamespaceKind::Schema,"sales",true),
+            QString("DROP NAMESPACE `spark_catalog`.`sales` CASCADE;"));
     }
 
     void sparkCatalogPreservesScopeAndFiltersTemporaryViews() {

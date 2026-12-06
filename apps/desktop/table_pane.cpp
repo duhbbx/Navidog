@@ -368,7 +368,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         generation->hide();
     }
     for(int c=0;c<model->columnCount();++c)fields->setColumnHidden(c,!QVector<int>{0,1,2,3,6,11,12}.contains(c));fields->setColumnHidden(6,p.driver==K::SQLite);auto order=QVector<int>{0,1,11,12,2,3,6};for(int pos=0;pos<order.size();++pos)fields->horizontalHeader()->moveSection(fields->horizontalHeader()->visualIndex(order[pos]),pos);fields->setColumnWidth(0,180);fields->setColumnWidth(1,170);fields->setColumnWidth(11,90);fields->setColumnWidth(12,70);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(6,250);fields->horizontalHeader()->setStretchLastSection(false);
-    if (p.driver==K::SparkSql) fields->setColumnHidden(3,true);
+    if (navidog::usesSparkObjectDialect(p.driver)) fields->setColumnHidden(3,true);
     auto sync=[this,properties,defaultEdit,collationEdit,generatedEdit,identity,generation]{int r=fields->currentIndex().row();bool valid=r>=0 && r<model->columns.size();properties->setEnabled(valid);if(!valid)return;auto c=model->columns[r];QSignalBlocker b1(defaultEdit),b2(collationEdit),b3(generatedEdit),b4(identity),b5(generation);defaultEdit->setText(c.defaultExpression);collationEdit->setText(c.collation);generatedEdit->setValue(c.generatedExpression);identity->setChecked(c.autoIncrement);generation->setCurrentText(c.generation);bool editable=c.protectedReason.isEmpty();defaultEdit->setEnabled(editable);collationEdit->setEnabled(editable);generatedEdit->setEnabled(editable);identity->setEnabled(editable);generation->setEnabled(editable);};
     connect(fields->selectionModel(),&QItemSelectionModel::currentRowChanged,this,sync);connect(model,&QAbstractItemModel::dataChanged,this,sync);connect(model,&QAbstractItemModel::modelReset,this,sync);
     auto editProperty=[this](int column,const QVariant& value,int role=Qt::EditRole){auto r=fields->currentIndex().row();if(r>=0)model->setData(model->index(r,column),value,role);};connect(defaultEdit,&QLineEdit::editingFinished,this,[=]{editProperty(4,defaultEdit->text());});connect(collationEdit,&QLineEdit::editingFinished,this,[=]{editProperty(9,collationEdit->text());});connect(generatedEdit->lineEdit(), &QLineEdit::editingFinished, this, [=] {
@@ -572,7 +572,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             p.driver==K::Hive && type==O::Index ? QString("唯一约束") : navidog::tableObjectKindName(type));
         if (p.driver==K::Hive && type==O::Trigger) sections->setTabVisible(tab,false);
         if (p.driver==K::Impala) sections->setTabVisible(tab,false);
-        if (p.driver==K::SparkSql) {
+        if (navidog::usesSparkObjectDialect(p.driver)) {
             if (type!=O::Check) sections->setTabVisible(tab,false);
             else view->setColumnHidden(2,true);
         }
@@ -699,8 +699,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 emit draftChanged();
             });
         }
-    } else if (p.driver==K::Hive || p.driver==K::SparkSql || p.driver==K::Impala) {
-        const bool spark=p.driver==K::SparkSql;
+    } else if (p.driver==K::Hive || navidog::usesSparkObjectDialect(p.driver) || p.driver==K::Impala) {
+        const bool spark=navidog::usesSparkObjectDialect(p.driver);
         const bool impala=p.driver==K::Impala;
         auto* form=formStyle::section(settingsColumn,spark ? "Spark 存储提供方" : impala ? "Impala 表存储" : "Hive 表存储","database");
         storageProvider_=new navidog::ui::ContextSelect;
@@ -850,7 +850,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
     if (storageProvider_ && !d.exists) {
         d.engine=storageProvider_->currentText();
-        d.node.tableProperties[profile.driver==K::SparkSql ? "sparkDeltaRowTracking" :
+        d.node.tableProperties[navidog::usesSparkObjectDialect(profile.driver) ? "sparkDeltaRowTracking" :
             profile.driver==K::Impala ? "impalaIcebergV2" : "hiveCreateTransactional"]=storageWriteMode_->isChecked();
     }
     if (databricksCatalogCommits_ && !d.exists)
@@ -1018,7 +1018,7 @@ void TablePane::setBusy(bool busy) {
     if (createSchema_) createSchema_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
     if (storageProvider_) {
         storageProvider_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
-        const bool spark=profile.driver==K::SparkSql;
+        const bool spark=navidog::usesSparkObjectDialect(profile.driver);
         const bool impala=profile.driver==K::Impala;
         storageWriteMode_->setEnabled(storageProvider_->isEnabled() &&
             storageProvider_->currentText()==(spark ? "DELTA" : impala ? "ICEBERG" : "ORC"));
@@ -1094,7 +1094,7 @@ void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;i
         const QSignalBlocker storageBlock(storageProvider_);
         const QSignalBlocker transactionalBlock(storageWriteMode_);
         if (!d.engine.isEmpty() && storageProvider_->findText(d.engine)<0) storageProvider_->addItem(d.engine);
-        const bool spark=profile.driver==K::SparkSql;
+        const bool spark=navidog::usesSparkObjectDialect(profile.driver);
         const bool impala=profile.driver==K::Impala;
         storageProvider_->setCurrentText(d.engine.isEmpty() ? QString(spark || impala ? "PARQUET" : "ORC") : d.engine);
         storageWriteMode_->setChecked(impala ? d.node.tableProperties.value("impalaIcebergV2").toBool() :
@@ -1164,7 +1164,7 @@ void TablePane::updateTools() {
     remove->setEnabled(editable && !immutableConstraint && !unusedIndex);
     add->setToolTip(immutableConstraint ? "DuckDB 请在新建表时定义此约束" : QString{});
     const bool ordered = column && (!baseline.exists || profile.driver == K::SQLite || navidog::isMySqlFamily(profile.driver) ||
-        (profile.driver==K::SparkSql && QStringList{"DELTA","ICEBERG"}.contains(baseline.engine)));
+        (navidog::usesSparkObjectDialect(profile.driver) && QStringList{"DELTA","ICEBERG"}.contains(baseline.engine)));
     insert->setVisible(ordered);
     up->setVisible(ordered);
     down->setVisible(ordered);

@@ -1,3 +1,4 @@
+#include "navidog/kyuubi_backend.hpp"
 #include "namespace_dialog.hpp"
 #include "navidog/package_design.hpp"
 #include "main_window.hpp"
@@ -662,7 +663,8 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
     if (kind==K::Impala) return {true,false};
-    if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::SparkSql) return {true, true};
+    if (kind==K::Kyuubi && !navidog::canUseSparkObjectDialect(profile)) return {};
+    if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake || kind==K::DatabricksSql || navidog::usesSparkObjectDialect(kind)) return {true, true};
     if (kind == K::DuckDb || kind == K::YashanDb || kind == K::MogDb) return {false, true};
     if (isFileDatabase(kind)) return {};
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || isRedisFamily(kind) || isMongoFamily(kind))
@@ -736,10 +738,13 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
                     [](const auto& node) { return node.kind == "database"; });
                 if (current!=catalog.nodes.cend())
                     catalog=loadCatalog(*connection,profile,*current,cancel);
-            } else if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::SparkSql) && database.isEmpty()) {
+            } else if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || navidog::usesSparkObjectDialect(profile.driver)) && database.isEmpty()) {
                 catalog.nodes.clear();
             } else if (controls.database && !cancel->load()) {
                 root.kind = "database";
+                const auto selected=std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),
+                    [&](const auto& item){return item.kind=="database" && item.database==database;});
+                if (selected!=catalog.nodes.cend()) root=*selected;
                 if (!database.isEmpty() && profile.database != database) {
                     root.database = database;
                     profile = scopeDatabase(std::move(profile), root);
@@ -1449,7 +1454,9 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
         options.trackSessionDatabase = !target->http.enabled &&
             (isMySqlFamily(target->driver) || target->driver == K::SQLServer || (target->driver==K::Snowflake || target->driver==K::DatabricksSql));
         if (node.kind == "schema" && !target->http.enabled &&
-            (target->driver == K::PostgreSQL || (target->driver==K::Snowflake || target->driver==K::DatabricksSql || target->driver==K::SparkSql) || usesSchemaAtConnection(target->driver)))
+            (target->driver == K::PostgreSQL || target->driver==K::Snowflake || target->driver==K::DatabricksSql ||
+             target->driver==K::SparkSql || (target->driver==K::Kyuubi && !target->sparkJdbcSchema.isNull()) ||
+             usesSchemaAtConnection(target->driver)))
             options.schema = node.schema;
         navidog::QueryLimits limit;
         limit.maxRows = guard->resultRowLimit();

@@ -1027,7 +1027,9 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 else sequenceDialog(id,node,true);
                 return;
             }
-            const bool opensData = !definition &&
+            const bool sparkObjects = p.driver != navidog::DatabaseKind::Kyuubi ||
+                node.tableProperties.value("kyuubiSparkCatalog").toBool();
+            const bool opensData = !definition && sparkObjects &&
                 (node.kind == "table" || node.kind == "view" || node.kind == "materializedView") &&
                 navidog::supportsDataBrowsing(p.driver);
             if (opensData ? service_.operationBusy() : service_.busy()) {
@@ -1041,7 +1043,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 return;
             }
             const bool specialView=p.driver==navidog::DatabaseKind::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View";
-            if (definition && !specialView && navidog::supportsSourceDesign(p.driver, node.kind)) {
+            if (definition && sparkObjects && !specialView && navidog::supportsSourceDesign(p.driver, node.kind)) {
                 openSource(item, true);
                 return;
             }

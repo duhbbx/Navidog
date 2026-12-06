@@ -1,3 +1,4 @@
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/spark_catalog.hpp"
@@ -31,7 +32,9 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
     }else if(profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) {
         if (profile.database.isEmpty()) throw std::runtime_error("请先选择数据库或 Catalog。");
         sql="USE SCHEMA "+quoteIdentifier(profile.database,profile.driver)+'.'+quoteIdentifier(schema,profile.driver);
-    }else if(profile.driver==DatabaseKind::SparkSql) {
+    }else if(usesSparkObjectDialect(profile.driver)) {
+        if (!kyuubiSparkSession(db,profile,token))
+            throw std::runtime_error("当前 Kyuubi 后端不支持 Spark Schema 切换。");
         CatalogNode context;
         context.kind="schema";
         context.schema=schema;

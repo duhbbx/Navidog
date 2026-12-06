@@ -1,3 +1,4 @@
+#include "navidog/kyuubi_backend.hpp"
 #include "components.hpp"
 #include "connection_controller.hpp"
 #include "main_window.hpp"
@@ -70,8 +71,9 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   pane->setProperty("configuringQueryContext", true);
   const auto &p = *it;
   const bool schemaOnly = navidog::usesSchemaOnlyJdbc(p.driver);
-  const bool spark = p.driver == navidog::DatabaseKind::SparkSql;
-  if (spark && pane->database.isEmpty()) pane->database="spark_catalog";
+  const bool spark = navidog::canUseSparkObjectDialect(p);
+  if ((p.driver==navidog::DatabaseKind::SparkSql || navidog::configuredKyuubiEngine(p)=="SPARK_SQL") &&
+      pane->database.isEmpty()) pane->database="spark_catalog";
   if (schemaOnly)
     pane->database.clear();
   auto *redisScope = pane->findChild<QLabel *>("redisCommandScope");
@@ -219,7 +221,9 @@ bool MainWindow::changeQueryContext(QueryPane *pane, QueryContextPart part) {
   }
   if (part == QueryContextPart::Connection) {
     pane->profileId = id;
-    pane->database = profile->driver==navidog::DatabaseKind::SparkSql ? QString("spark_catalog") : profile->database;
+    if (profile->driver==navidog::DatabaseKind::SparkSql || navidog::configuredKyuubiEngine(*profile)=="SPARK_SQL")
+      pane->database="spark_catalog";
+    else pane->database=profile->driver==navidog::DatabaseKind::Kyuubi ? QString{} : profile->database;
     pane->schema.clear();
   } else if (part == QueryContextPart::Database) {
     pane->database = database;
@@ -262,7 +266,7 @@ void MainWindow::cacheQueryCatalog(const QString &id,
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
     if (profile != profiles_.end() &&
-        ((navidog::usesSchemaAtConnection(profile->driver) && profile->driver!=navidog::DatabaseKind::SparkSql) || profile->driver == navidog::DatabaseKind::DuckDb))
+        ((navidog::usesSchemaAtConnection(profile->driver) && !navidog::usesSparkObjectDialect(profile->driver)) || profile->driver == navidog::DatabaseKind::DuckDb))
       querySchemas_[schemaKey(id, navidog::usesSchemaOnlyJdbc(profile->driver) ? QString{} : profile->database)] = schemas;
     else
       queryDatabases_[id] = databases;
@@ -295,7 +299,7 @@ void MainWindow::requestQueryCatalog(QueryPane *pane, bool schemas) {
     return;
   const auto database = navidog::usesSchemaOnlyJdbc(p.driver) ? QString{} : pane->database.isEmpty() ? p.database : pane->database;
   navidog::CatalogNode node;
-  node.kind = schemas && (p.driver==navidog::DatabaseKind::SparkSql || !navidog::usesSchemaAtConnection(p.driver)) && p.driver != navidog::DatabaseKind::DuckDb
+  node.kind = schemas && (navidog::usesSparkObjectDialect(p.driver) || !navidog::usesSchemaAtConnection(p.driver)) && p.driver != navidog::DatabaseKind::DuckDb
                   ? "database"
                   : "connection";
   node.database = database;
@@ -318,7 +322,7 @@ void MainWindow::handleQueryCatalog(const QString &request,
         return p.id == requested.profileId;
       });
   node.kind = requested.schema && profile != profiles_.end() &&
-                      (profile->driver==navidog::DatabaseKind::SparkSql || !navidog::usesSchemaAtConnection(profile->driver)) && profile->driver != navidog::DatabaseKind::DuckDb
+                      (navidog::usesSparkObjectDialect(profile->driver) || !navidog::usesSchemaAtConnection(profile->driver)) && profile->driver != navidog::DatabaseKind::DuckDb
                   ? "database"
                   : "connection";
   cacheQueryCatalog(requested.profileId, node, result, requested.pane);

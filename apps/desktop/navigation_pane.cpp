@@ -2405,16 +2405,19 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
                                              const QJsonObject &tableSettings) {
     using navidog::DatabaseKind;
     const auto driver = profile.driver;
-    const bool schemaAtRoot = (navidog::usesSchemaAtConnection(driver) ||
+    const bool sparkCatalog = navidog::usesSparkObjectDialect(driver) &&
+        (driver==DatabaseKind::SparkSql || !match.database.isEmpty());
+    const bool schemaAtRoot = !sparkCatalog && (navidog::usesSchemaAtConnection(driver) ||
                               navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb ||
                               driver == DatabaseKind::IvorySql) && !navidog::hasGaussDatabaseNode(driver) &&
                               driver!=DatabaseKind::Snowflake && driver!=DatabaseKind::DatabricksSql;
     const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
-    const bool hasSchema = schemaAtRoot || navidog::usesNativePostgres(driver) ||
+    const bool hasSchema = schemaAtRoot || sparkCatalog || navidog::usesNativePostgres(driver) ||
                            navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer ||
                            navidog::hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) ||
                            driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql;
     navidog::CatalogNode scope;
+    if (sparkCatalog && driver==DatabaseKind::Kyuubi) scope.tableProperties["kyuubiSparkCatalog"]=true;
     if (driver == DatabaseKind::SQLite) {
         scope.database = scope.schema = "main";
     } else if (driver == DatabaseKind::DuckDb) {

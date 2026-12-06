@@ -144,6 +144,10 @@ constexpr bool usesJdbcCatalog(DatabaseKind kind) {
 constexpr bool isTrinoFamily(DatabaseKind kind) {
     return kind == DatabaseKind::Trino || kind == DatabaseKind::PrestoSql;
 }
+constexpr bool usesSparkObjectDialect(DatabaseKind kind) {
+    return kind==DatabaseKind::SparkSql || kind==DatabaseKind::Kyuubi;
+}
+
 constexpr bool isHiveThrift(DatabaseKind kind) {
     return kind == DatabaseKind::Hive || kind == DatabaseKind::SparkSql;
 }

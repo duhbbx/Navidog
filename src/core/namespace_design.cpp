@@ -1,3 +1,4 @@
+#include "navidog/kyuubi_backend.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "postgres_catalog_names.hpp"
@@ -196,7 +197,7 @@ static QString firebirdDatabaseCharset(QString input) {
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
-    if(kind==NamespaceKind::Schema)return driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
+    if(kind==NamespaceKind::Schema)return driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
         usesPostgresDatabaseCatalogJdbc(driver) ||
         driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || usesOracleSql(driver) ||
         supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver);
@@ -237,7 +238,7 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(!name.isEmpty() && !name.contains(QChar(0)),"Impala 数据库名无效。");
         return "DROP DATABASE "+quoteIdentifier(name,profile.driver)+(cascade ? " CASCADE;" : " RESTRICT;");
     }
-    if (profile.driver==DatabaseKind::SparkSql) {
+    if (usesSparkObjectDialect(profile.driver)) {
         CatalogNode node;
         node.kind="schema";
         node.schema=name;
@@ -446,6 +447,8 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 administration.database = name=="default" ? "system" : "default";
         }
         auto db=connectDatabase(administration);
+        if (administration.driver==DatabaseKind::Kyuubi)
+            require(kyuubiSparkSession(*db,administration,cancel),"当前 Kyuubi 后端不支持 Spark Schema。");
         if(cancel->load()){result.cancelled=true;return result;}
         if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
             usesPostgresCoordinator(profile.driver) || profile.driver==DatabaseKind::Doltgres ||
@@ -541,7 +544,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     auto q=[&](const QString& name){return quoteIdentifier(name,p.driver);};
     if (p.driver==DatabaseKind::Impala)
         return "CREATE DATABASE "+q(d.name)+";";
-    if (p.driver==DatabaseKind::SparkSql) {
+    if (usesSparkObjectDialect(p.driver)) {
         require(d.owner.isEmpty(),"Spark Schema 初始所有者由 Catalog 决定。");
         CatalogNode node;
         node.kind="schema";
@@ -606,7 +609,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
-    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::Hive || p.driver==DatabaseKind::SparkSql || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
+    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::Hive || usesSparkObjectDialect(p.driver) || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
     try {
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
         auto administration = p;
@@ -689,6 +692,8 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
             if (isMongoFamily(p.driver)) administration.database = d.name;
             if (usesPostgresDatabaseCatalogJdbc(p.driver)) administration.advanced.initialSql.clear();
             auto db=connectDatabase(administration);
+            if (p.driver==DatabaseKind::Kyuubi)
+                require(kyuubiSparkSession(*db,administration,cancel),"当前 Kyuubi 后端不支持 Spark Schema。");
             if (usesPostgresDatabaseCatalogJdbc(p.driver))
                 requirePostgresJdbcDatabase(*db,administration.database,cancel,p.driver);
             if (isMongoFamily(p.driver)) {

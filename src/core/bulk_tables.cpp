@@ -54,7 +54,8 @@ bool systemScope(const QString& scope, K driver) {
     return isMongoFamily(driver) && QStringList{"admin","local","config"}.contains(name);
 }
 ConnectionProfile targetProfile(const ConnectionProfile& profile, const CatalogNode& scope) {
-    auto target = scopeDatabase(profile,scope);
+    auto target = usesSparkObjectDialect(profile.driver) ? scopeSparkCatalog(profile,scope.database)
+        : scopeDatabase(profile,scope);
     if (profile.driver==K::Hive) target.database=scope.schema.isEmpty() ? profile.database : scope.schema;
     if (profile.driver==K::BigQuery || isTrinoFamily(profile.driver)) target.database=profile.database;
     if (isFileDatabase(profile.driver) || usesSchemaAtConnection(profile.driver) ||
@@ -65,7 +66,7 @@ ConnectionProfile targetProfile(const ConnectionProfile& profile, const CatalogN
 QString quote(const CatalogNode& node, K k) {
     if (k==K::Snowflake) return snowflakeQualifiedName({},node);
     if (k==K::DatabricksSql) return databricksQualifiedName({},node);
-    if (k==K::SparkSql) return sparkQualifiedName({},node);
+    if (usesSparkObjectDialect(k)) return sparkQualifiedName({},node);
     if (k==K::Impala) return impalaQualifiedName({},node);
     QStringList parts;
     if (mysql(k) || k == K::ClickHouse || isCqlFamily(k) || k == K::Tdengine) {
@@ -78,7 +79,7 @@ QString quote(const CatalogNode& node, K k) {
 }
 QString tableKey(const CatalogNode& node, K k) {
     if (k==K::Impala) return (node.database+QChar(0x1f)+node.object).toCaseFolded();
-    if (k==K::Snowflake || k==K::DatabricksSql || k==K::SparkSql) return node.database+QChar(0x1f)+node.schema+QChar(0x1f)+node.object;
+    if (k==K::Snowflake || k==K::DatabricksSql || usesSparkObjectDialect(k)) return node.database+QChar(0x1f)+node.schema+QChar(0x1f)+node.object;
     if (mysql(k) || k==K::ClickHouse || isCqlFamily(k))
         return (node.database.isEmpty()?node.schema:node.database) + QChar(0x1f) + node.object;
     if (k==K::SQLite || k==K::Rqlite || k==K::CloudflareD1 || k==K::Turso)
@@ -293,7 +294,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
     out.tables=inventory(db,profile,scope,cancel);
     if (profile.driver==K::Hive) {
         for (auto& node:out.tables) node=readHiveTable(db,profile,node,cancel,false).node;
-    } else if (profile.driver==K::SparkSql) {
+    } else if (usesSparkObjectDialect(profile.driver)) {
         for (auto& node:out.tables) node=readSparkTable(db,profile,node,cancel,false).node;
     } else if (profile.driver==K::Impala) {
         for (auto& node:out.tables) {
@@ -452,7 +453,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
                 out.blockers<<label(node)+" 不支持 Impala TRUNCATE。";
         }
     }
-    if (k==K::SparkSql && action!=A::Drop) {
+    if (usesSparkObjectDialect(k) && action!=A::Drop) {
         for (const auto& node:in.tables) {
             const auto provider=node.tableProperties.value("provider").toString().toUpper();
             if (action==A::DeleteRows && !QStringList{"DELTA","ICEBERG"}.contains(provider))
