@@ -126,7 +126,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::Definition:
   case A::Dictionary: return Icon::Document;
   case A::SearchDatabase: return Icon::Search;
-  case A::ManageSearchIndex: return Icon::Settings;
+  case A::ManageSearchIndex: case A::DynamoManageTable: return Icon::Settings;
   case A::ManticoreManageObject: return Icon::Settings;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
@@ -404,6 +404,26 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         }
       } catch (const std::exception&) {
         commands->setEnabled(false);
+      }
+      break;
+    }
+    case A::DynamoManageTable: {
+      auto* actions=addIconMenu(menu,Icon::Settings,"DynamoDB 操作");
+      actions->setEnabled(idle);
+      const auto add=[&](Icon icon,const QString& title,const QString& operation,bool writes) {
+        addIconAction(*actions,icon,title,this,[this,id,node,operation] { openDynamoActions(id,node,operation); })
+            ->setEnabled(!writes || !readOnly);
+      };
+      if (kind=="dynamoTables") {
+        add(Icon::Add,"新建表","createTable",true);
+      } else {
+        add(Icon::Views,"按主键读取项目","getItem",false);
+        add(Icon::Add,"新增项目","insertItem",true);
+        add(Icon::Edit,"编辑项目","updateItem",true);
+        add(Icon::Remove,"删除项目","deleteItem",true);
+        actions->addSeparator();
+        add(Icon::Protection,"设置删除保护","updateTable",true);
+        add(Icon::Remove,"删除表","deleteTable",true);
       }
       break;
     }

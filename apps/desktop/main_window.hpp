@@ -107,6 +107,7 @@ class MainWindow final : public QMainWindow {
     void editDatabaseProperties(const QString &, const navidog::CatalogNode &);
     void chooseMySqlDebugCopy(SourcePane *);
     void openDatabaseConsole(const QString &, const navidog::CatalogNode &);
+    void openDynamoActions(const QString &, const navidog::CatalogNode &, const QString &operation);
     void applyDatabaseConsoleSettings();
     bool databaseConsoleHasTransaction(QWidget *) const;
     void openDriverManager(navidog::DatabaseKind selected = navidog::DatabaseKind::Unknown,

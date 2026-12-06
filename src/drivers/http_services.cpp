@@ -1,6 +1,7 @@
 #include "navidog/catalog.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/meilisearch.hpp"
+#include "navidog/dynamodb.hpp"
 #include "navidog/remote_sqlite.hpp"
 #include "navidog/search_index.hpp"
 #include "navidog/solr.hpp"
@@ -436,6 +437,131 @@ class HttpServiceDatabase final : public Database {
                 : out.add({object.value("name").toString()});
             if (!added) break;
         }
+    }
+
+    QJsonObject dynamoCall(const DynamoRequest& request,const Cancellation& cancel) {
+        const auto payload=QJsonDocument(request.body).toJson(QJsonDocument::Compact);
+        if (payload.size()>2*1024*1024) fail("DynamoDB 请求超过编辑器的提交上限。");
+        const auto headers=native::awsJsonHeaders(profile_,payload,"dynamodb","DynamoDB_20120810."+request.action);
+        const auto reply=transport_.request("POST","/",payload,headers,cancel,timeout_);
+        if (reply.cancelled || cancel->load()) throw Interrupted{};
+        const auto document=QJsonDocument::fromJson(reply.body);
+        if (reply.status<200 || reply.status>=300) {
+            auto error=document.object().value("__type").toString().section('#',-1);
+            if (error=="ConditionalCheckFailedException") fail("DynamoDB 条件检查失败，项目已存在或其属性已变化。");
+            if (error=="ResourceNotFoundException") fail("DynamoDB 表不存在或处于创建过程中。");
+            if (!QRegularExpression(R"(\A[A-Za-z0-9_]{1,96}\z)").match(error).hasMatch()) error.clear();
+            fail(QString("DynamoDB %1 返回 HTTP %2。%3").arg(QString::fromLatin1(request.action)).arg(reply.status).arg(error));
+        }
+        if (!document.isObject()) fail("DynamoDB 返回无效 JSON 响应。");
+        return document.object();
+    }
+
+    QueryResult dynamoContinuation(const QString& table,const QString& field,const QJsonValue& cursor) {
+        QueryResult result;
+        result.columns={"表","续读参数"};
+        result.columnTypes={"TEXT","JSON"};
+        result.rows={{table,QString::fromUtf8(QJsonDocument(QJsonObject{{field,cursor}}).toJson(QJsonDocument::Compact))}};
+        return result;
+    }
+
+    void dynamoOperation(const QJsonObject& command,native::Collector& out,const Cancellation& cancel) {
+        const auto operation=command.value("operation").toString();
+        if (profile_.readOnly && dynamoWrites(operation)) fail("只读 DynamoDB 连接不能写入。");
+        const auto limit=qBound(1,out.limits.maxRows,5000);
+        if (operation=="tables") {
+            out.result.columns={"表"};
+            out.result.columnTypes={"TEXT"};
+            QSet<QString> cursors, names;
+            auto next=command;
+            const bool onePage=command.contains("limit") || command.contains("after");
+            for (int page=0;page<50;++page) {
+                const auto response=dynamoCall(dynamoRequest(next,limit,profile_.readOnly),cancel);
+                if (!response.value("TableNames").isArray()) fail("DynamoDB 返回无效表目录。");
+                for (const auto& item : response.value("TableNames").toArray()) {
+                    const auto name=dynamoTableName(item.toString());
+                    if (names.contains(name)) continue;
+                    names.insert(name);
+                    if (!out.add({name})) return;
+                }
+                const auto cursor=response.value("LastEvaluatedTableName").toString();
+                if (cursor.isEmpty()) return;
+                if (cursors.contains(cursor) || !response.value("LastEvaluatedTableName").isString())
+                    fail("DynamoDB 返回了重复或无效的表目录游标。");
+                cursors.insert(cursor);
+                if (onePage || page==49 || out.result.rows.size()>=limit) {
+                    out.result.moreResults<<dynamoContinuation({},"after",cursor);
+                    out.result.truncated=!onePage;
+                    return;
+                }
+                next["after"]=dynamoTableName(cursor);
+                next["limit"]=qMin(100,limit-int(out.result.rows.size()));
+            }
+            return;
+        }
+        const auto name=command.value("table").toString();
+        DynamoTable table;
+        if (QStringList{"scan","query","getItem","insertItem","updateItem","deleteItem","updateTable","deleteTable"}.contains(operation)) {
+            const auto description=dynamoCall({"DescribeTable",{{"TableName",dynamoTableName(name)}}},cancel);
+            table=dynamoTable(name,description.value("Table").toObject());
+        }
+        const auto request=dynamoRequest(command,limit,profile_.readOnly,table);
+        const auto response=dynamoCall(request,cancel);
+        if (operation=="describe") {
+            const auto definition=response.value("Table").toObject();
+            const auto current=dynamoTable(name,definition);
+            out.result.columns={"表","标识","定义"};
+            out.result.columnTypes={"TEXT","TEXT","JSON"};
+            out.add({current.name,current.identity,documentText(out,definition)});
+            return;
+        }
+        if (operation=="createTable" || operation=="updateTable" || operation=="deleteTable") {
+            const auto description=response.value("TableDescription").toObject();
+            const auto status=description.value("TableStatus").toString();
+            const auto arn=description.value("TableArn").toString();
+            const auto identity=description.value("TableId").toString();
+            if (description.value("TableName").toString()!=name || status.isEmpty() ||
+                (!table.arn.isEmpty() && !arn.isEmpty() && table.arn!=arn) ||
+                (!table.identity.isEmpty() && !identity.isEmpty() && table.identity.size()!=64 && table.identity!=identity))
+                fail("DynamoDB 提交响应来自不同表或缺少状态，请重新读取目录。");
+            out.result.columns={"表","状态","标识"};
+            out.result.columnTypes={"TEXT","TEXT","TEXT"};
+            out.add({name,status,identity.isEmpty() ? table.identity : identity});
+            out.result.affectedRows=1;
+            return;
+        }
+        if (operation=="insertItem" || operation=="deleteItem") {
+            out.result.columns={"表","状态"};
+            out.result.columnTypes={"TEXT","TEXT"};
+            out.add({name,"已提交"});
+            out.result.affectedRows=1;
+            return;
+        }
+        out.result.columns={"主键","文档","DynamoDB 属性值"};
+        out.result.columnTypes={"JSON","JSON","JSON"};
+        const auto append=[&](const QJsonObject& document) {
+            const auto key=table.keys.isEmpty() ? QJsonObject{} : dynamoKey(table,document,false);
+            return out.add({documentText(out,key),documentText(out,dynamoDocument(document)),documentText(out,document)});
+        };
+        if (operation=="getItem" || operation=="updateItem") {
+            const auto item=response.value(operation=="getItem" ? "Item" : "Attributes");
+            if (item.isObject()) append(item.toObject());
+            if (operation=="updateItem") {
+                if (!item.isObject()) fail("更新请求已返回，DynamoDB 未提供变更后的项目。");
+                out.result.affectedRows=1;
+            }
+            return;
+        }
+        if (!response.value("Items").isArray()) fail("DynamoDB 未返回项目数组。");
+        for (const auto& item : response.value("Items").toArray()) {
+            if (!item.isObject()) fail("DynamoDB 返回无效项目。");
+            if (!append(item.toObject())) break;
+        }
+        const auto next=response.value("NextToken"), cursor=response.value("LastEvaluatedKey");
+        if (next.isString() && !next.toString().isEmpty())
+            out.result.moreResults<<dynamoContinuation(name,"next",next);
+        if (operation!="partiql" && cursor.isObject() && !cursor.toObject().isEmpty())
+            out.result.moreResults<<dynamoContinuation(name,"cursor",cursor);
     }
 
     MeiliTask readMeiliTask(quint32 uid, const Cancellation& cancel, int deadlineMs = 0) {
@@ -964,6 +1090,10 @@ public:
                 messageOperation(command, out, cancel);
                 return std::move(out.result);
             }
+            if (info_.kind == K::DynamoDb && command.value("operation").toString() != "info") {
+                dynamoOperation(command,out,cancel);
+                return std::move(out.result);
+            }
             if (info_.kind == K::CosmosDb && command.value("operation").toString() != "info") {
                 cosmosOperation(command, out, cancel);
                 return std::move(out.result);
@@ -1038,6 +1168,13 @@ public:
                     node.expandable = true;
                     out.nodes << node;
                 }
+            }
+            if (info_.kind==K::DynamoDb) {
+                node.kind="dynamoTables";
+                node.name="表";
+                node.detail.clear();
+                node.expandable=true;
+                out.nodes<<node;
             }
             if (info_.kind == K::CosmosDb || info_.kind == K::RavenDb) {
                 node.kind = info_.kind == K::CosmosDb ? "cosmosDatabases" : "ravenCollections";
@@ -1138,6 +1275,19 @@ public:
                 }
                 node.expandable = node.kind != "couchbaseCollection";
                 out.nodes << std::move(node);
+            }
+        }
+        if (info_.kind==K::DynamoDb && parent.kind=="dynamoTables" && !out.cancelled) {
+            const auto entries=execute(R"({"operation":"tables"})",{5000,8*1024*1024,4096},cancel);
+            out.cancelled=entries.cancelled;
+            out.error=entries.error;
+            out.truncated=entries.truncated || entries.cellTruncated;
+            for (const auto& row : entries.rows) {
+                auto node=parent;
+                node.kind="dynamoTable";
+                node.object=node.name=row.value(0).toString();
+                node.expandable=false;
+                out.nodes<<std::move(node);
             }
         }
         if (supportsSearchIndexManagement(info_.kind) && !out.cancelled &&

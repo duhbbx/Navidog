@@ -154,7 +154,10 @@ public:
                         ? outcome.result.affectedRows>0 && (isSearchIndexChange(operation) || operation=="task")
                         : isSearchIndexChange(operation);
                 }
-                outcome.catalogChanged = (mongoCatalog || neo4jCatalog || searchCatalog) &&
+                const bool dynamoCatalog=profile.driver==DatabaseKind::DynamoDb && outcome.result.affectedRows>0 &&
+                    QStringList{"createTable","updateTable","deleteTable"}.contains(
+                        QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
+                outcome.catalogChanged = (mongoCatalog || neo4jCatalog || searchCatalog || dynamoCatalog) &&
                     outcome.result.error.isEmpty() && !outcome.result.cancelled;
                 if(outcome.catalogChanged && structureChanged)structureChanged();
             } catch(const std::exception& error) {

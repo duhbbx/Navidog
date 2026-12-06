@@ -850,6 +850,12 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
       return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","consumers"},{"stream",node.object}}).toJson(QJsonDocument::Compact));
     return R"({"operation":"info"})";
   }
+  if (p.driver==DatabaseKind::DynamoDb) {
+    if (node.kind=="dynamoTables") return R"({"operation":"tables"})";
+    if (node.kind=="dynamoTable")
+      return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","scan"},{"table",node.object}}).toJson(QJsonDocument::Compact));
+    return R"({"operation":"info"})";
+  }
   if (p.driver == DatabaseKind::CosmosDb || p.driver == DatabaseKind::RavenDb) {
     QJsonObject request{{"operation","info"}};
     if (node.kind == "cosmosDatabases") request["operation"] = "databases";
@@ -959,6 +965,8 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver==DatabaseKind::DynamoDb && n.kind=="dynamoTable")
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","describe"},{"table",n.object}}).toJson(QJsonDocument::Compact));
   if (p.driver==DatabaseKind::ManticoreSearch) return manticorePreview(n,true);
   if (p.driver==DatabaseKind::Snowflake &&
       QStringList{"database","schema","table","view","materializedView"}.contains(n.kind))

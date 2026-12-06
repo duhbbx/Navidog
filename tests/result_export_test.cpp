@@ -10,6 +10,7 @@
 #include "navidog/meilisearch.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
+#include "navidog/dynamodb.hpp"
 #include "navidog/solr.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
@@ -828,6 +829,76 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void dynamoTableAndQueryPreserveNativeValuesAndCursors() {
+        const auto metadata=QJsonDocument::fromJson(R"json({"TableName":"Orders","TableId":"id-orders","TableArn":"arn:aws:dynamodb:eu-west-1:123456789012:table/Orders","KeySchema":[{"AttributeName":"customer","KeyType":"HASH"},{"AttributeName":"order","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"customer","AttributeType":"S"},{"AttributeName":"order","AttributeType":"N"}]})json").object();
+        const auto table=dynamoTable("Orders",metadata);
+        QCOMPARE(table.identity,QString("id-orders"));
+        const auto item=QJsonDocument::fromJson(R"json({"customer":{"S":"Acme"},"order":{"N":"12345678901234567890123456789012345678"},"paid":{"BOOL":true},"notes":{"M":{"missing":{"NULL":true}}}})json").object();
+        const auto key=dynamoKey(table,item,false);
+        QCOMPARE(key.size(),2);
+        QCOMPARE(dynamoDocument(item).value("order").toString(),QString("12345678901234567890123456789012345678"));
+        QCOMPARE(dynamoDocument(item).value("paid"),QJsonValue(true));
+        const auto scan=dynamoRequest({{"operation","scan"},{"table","Orders"},{"cursor",key}},20,true,table);
+        QCOMPARE(scan.action,QByteArray("Scan"));
+        QCOMPARE(scan.body.value("Limit").toInt(),20);
+        QCOMPARE(scan.body.value("ExclusiveStartKey").toObject(),key);
+        const auto query=dynamoRequest({{"operation","query"},{"table","Orders"},{"condition","#p = :pk"},
+            {"names",QJsonObject{{"#p","customer"}}},{"values",QJsonObject{{":pk",key.value("customer")}}},
+            {"ascending",false}},100,true,table);
+        QCOMPARE(query.action,QByteArray("Query"));
+        QCOMPARE(query.body.value("KeyConditionExpression").toString(),QString("#p = :pk"));
+        QCOMPARE(query.body.value("ScanIndexForward"),QJsonValue(false));
+        const auto partiql=dynamoRequest({{"operation","partiql"},{"statement","SELECT * FROM \"Orders\" WHERE customer = ?"},
+            {"parameters",QJsonArray{key.value("customer")}},{"next","token"}},100,true);
+        QCOMPARE(partiql.action,QByteArray("ExecuteStatement"));
+        QCOMPARE(partiql.body.value("NextToken").toString(),QString("token"));
+        QVERIFY_EXCEPTION_THROWN(dynamoRequest({{"operation","partiql"},{"statement","SELECT * FROM Orders; DELETE FROM Orders"}},100,true),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(dynamoRequest({{"operation","getItem"},{"table","Orders"},{"key",QJsonObject{{"customer",key.value("customer")}}}},10,true,table),std::runtime_error);
+    }
+
+    void dynamoWritesRequireExactTableAndPatchOnlyChangedAttributes() {
+        DynamoTable table;
+        table.name="Orders";
+        table.identity="id-orders";
+        table.arn="arn:aws:dynamodb:eu-west-1:123456789012:table/Orders";
+        table.keys={{"order","S"}};
+        const auto key=QJsonObject{{"order",QJsonObject{{"S","1"}}}};
+        QJsonObject before=key;
+        before["amount"]=QJsonObject{{"N","1.25"}};
+        before["note"]=QJsonObject{{"S","old"}};
+        auto after=before;
+        after["amount"]=QJsonObject{{"N","1.50"}};
+        after.remove("note");
+        QJsonObject command{{"operation","updateItem"},{"table","Orders"},{"tableId","id-orders"},
+                            {"key",key},{"item",after},{"original",before}};
+        const auto update=dynamoRequest(command,10,false,table);
+        QCOMPARE(update.action,QByteArray("UpdateItem"));
+        QVERIFY(update.body.value("ConditionExpression").toString().contains("attribute_exists(#key)"));
+        QVERIFY(update.body.value("UpdateExpression").toString().contains("SET "));
+        QVERIFY(update.body.value("UpdateExpression").toString().contains("REMOVE "));
+        QVERIFY(!update.body.contains("Item"));
+        QCOMPARE(update.body.value("ExpressionAttributeValues").toObject().size(),3);
+        QVERIFY_EXCEPTION_THROWN(dynamoRequest(command,10,true,table),std::runtime_error);
+        command["tableId"]="replaced";
+        QVERIFY_EXCEPTION_THROWN(dynamoRequest(command,10,false,table),std::runtime_error);
+        command["tableId"]=table.identity;
+        command["operation"]="deleteItem";
+        QVERIFY_EXCEPTION_THROWN(dynamoRequest(command,10,false,table),std::runtime_error);
+        command["confirm"]=table.name;
+        QCOMPARE(dynamoRequest(command,10,false,table).action,QByteArray("DeleteItem"));
+        command["operation"]="insertItem";
+        QCOMPARE(dynamoRequest(command,10,false,table).body.value("ConditionExpression").toString(),
+            QString("attribute_not_exists(#key)"));
+        command["operation"]="deleteTable";
+        const auto drop=dynamoRequest(command,10,false,table);
+        QCOMPARE(drop.body.value("TableName").toString(),table.arn);
+        const auto create=dynamoRequest({{"operation","createTable"},{"table","NewOrders"},
+            {"partition",QJsonObject{{"name","customer"},{"type","S"}}}},100,false);
+        QCOMPARE(create.action,QByteArray("CreateTable"));
+        QCOMPARE(create.body.value("BillingMode").toString(),QString("PAY_PER_REQUEST"));
+        QVERIFY(nodeActions(QString("dynamoTable"),true,DatabaseKind::DynamoDb).contains(NodeAction::DynamoManageTable));
+    }
+
     void accessFileCatalogAndDialectStayInTheCurrentFile() {
         AccessFileCatalog database;
         const auto cancel=cancellation();

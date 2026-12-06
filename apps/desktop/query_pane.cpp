@@ -555,7 +555,9 @@ void QueryPane::editResultFilter(QTableView& grid) {
     auto* layout = new QVBoxLayout(&dialog);
     const bool searchHits = navidog::supportsSearchIndexManagement(resultExportDriver) &&
         source->result().columns == QStringList{"文档 ID","结果"};
-    const int documentColumn = searchHits ? 1 : navidog::isMongoFamily(resultExportDriver) ? 0 : -1;
+    const bool dynamoDocuments=resultExportDriver==navidog::DatabaseKind::DynamoDb &&
+        source->result().columns==QStringList{"主键","文档","DynamoDB 属性值"};
+    const int documentColumn = searchHits || dynamoDocuments ? 1 : navidog::isMongoFamily(resultExportDriver) ? 0 : -1;
     const bool documentFilter = documentColumn>=0;
     auto* mode = (documentFilter || navidog::supportsCachedSqlWhere(resultExportDriver)) ? new navidog::ui::Select(&dialog) : nullptr;
     auto* where = mode ? new navidog::ui::MultiLineInput(&dialog) : nullptr;
