@@ -211,7 +211,7 @@ inline bool oracleRefcursor(const ProceduralSymbol &symbol) {
   if (symbol.oracleRefCursorType || symbol.inheritedOracleCursor) return true;
   const auto &type = symbol.type;
   return type.anchor == TypeAnchor::None && !type.arrayDimensions &&
-      !type.name.empty() && type.name.back() == "SYS_REFCURSOR" &&
+      !type.name.empty() && (type.name.back() == "SYS_REFCURSOR" || type.name.back() == "sys_refcursor") &&
       (type.name.size() == 1 || (type.name.size() == 2 && type.name[0] == "STANDARD") ||
        (type.name.size() == 3 && type.name[0] == "SYS" && type.name[1] == "STANDARD"));
 }

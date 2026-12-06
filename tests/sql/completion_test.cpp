@@ -116,6 +116,21 @@ int main() {
       const auto candidates = completeSql(Dialect::PostgreSQL, body, body.size(), nullptr,
                                           {"app", "public", Dialect::PostgreSQL}, options);
       expect(candidates, "current_stock", CompletionKind::Variable);
+      const std::string specification = "CREATE PACKAGE stocks AS TYPE stock_row IS RECORD (quantity integer); END; ";
+      const auto completePackage = [&](std::string source) {
+        const auto cursor = source.find('|');
+        check(cursor != std::string::npos, "missing EDB package type test cursor");
+        lastCompletionInput = source;
+        source.erase(cursor, 1);
+        return completeSql(Dialect::PostgreSQL, source, cursor, nullptr,
+                           {"app", "public", Dialect::PostgreSQL}, options);
+      };
+      expect(completePackage(specification + "CREATE PACKAGE BODY stocks AS PROCEDURE update_stock IS "
+          "row_value stock_r|; BEGIN NULL; END; END;"), "stock_row", CompletionKind::Type);
+      expect(completePackage(specification + "DECLARE row_value stocks.stock_r|; BEGIN NULL; END;"),
+             "stock_row", CompletionKind::Type);
+      expect(completePackage(specification + "DECLARE row_value stocks.stock_row; "
+          "BEGIN row_value.quan| := 1; END;"), "quantity", CompletionKind::Column);
     }
     {
       auto catalog = fixture();

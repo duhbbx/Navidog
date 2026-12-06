@@ -73,6 +73,8 @@ public:
       const std::vector<std::string> &) const override;
   std::vector<PackageVariableDefinition> findEdbPackageVariables(const NameResolutionContext &,
       const std::vector<std::string> &) const override;
+  std::vector<PackageTypeDefinition> findEdbPackageTypes(const NameResolutionContext &,
+      const std::vector<std::string> &) const override;
   std::vector<RoutineDefinition> findRoutines(const NameResolutionContext &,
                                               const std::vector<std::string> &,
                                               bool) const override;

@@ -5936,7 +5936,30 @@ private:
         if(member.kind==Kind::Constant && !declaration.initializer)
           c.report(DiagnosticCode::InvalidQueryShape,member.origin,"package constant requires an initializer");
         bindInitializer(declaration.initializer);
-        if(member.kind!=Kind::Exception) {
+        if (member.kind == Kind::RecordType) {
+          std::set<std::string> fields;
+          for (const auto &field : member.recordFields) {
+            checkStop(c);
+            auto &out = declaration.recordFields.emplace_back();
+            out.name = identifier(c, field.name);
+            out.origin = field.origin;
+            out.type = lowerType(field.type, TypeUse::Declaration).first;
+            out.initializer = ids.at(field.initializer);
+            out.notNull = field.notNull;
+            if (!fields.insert(out.name).second)
+              c.report(DiagnosticCode::DuplicateAlias, field.name.range, "duplicate EDB package record field: " + out.name);
+            if (field.notNull && (!out.initializer || statement.expressions.at(out.initializer).kind == ExprKind::Null))
+              c.report(DiagnosticCode::InvalidQueryShape, field.origin, "NOT NULL record fields require a non-null initializer");
+            bindInitializer(out.initializer);
+          }
+        } else if (member.kind == Kind::RefCursorType) {
+          if (member.cursorResult) {
+            auto [type, resolved] = lowerType(*member.cursorResult, TypeUse::Declaration);
+            if (type.anchor == TypeAnchor::None && (resolved.family != TypeFamily::Unknown || !type.arguments.empty()))
+              c.report(DiagnosticCode::InvalidQueryShape, type.origin, "EDB REF CURSOR RETURN requires a record type");
+            declaration.cursorResult = std::move(type);
+          }
+        } else if(member.kind!=Kind::Exception) {
           auto [type,resolved]=lowerType(member.type,TypeUse::Declaration);
           declaration.type=std::move(type);
           ExternalSymbol symbol;
@@ -6242,6 +6265,7 @@ private:
     if(s.package)for(const auto &declaration:s.package->declarations) {
       work.push_back(declaration.initializer);
       for(const auto &parameter:declaration.parameters)work.push_back(parameter.defaultValue);
+      for (const auto &field : declaration.recordFields) work.push_back(field.initializer);
     }
     work.push_back(s.prewhere);
     work.push_back(s.qualify);

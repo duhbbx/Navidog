@@ -1673,12 +1673,34 @@ void packageJson(std::ostream &out,const Compilation &c,
     first=false;
     const auto kind=declaration.kind;
     out<<"{\"kind\":"<<json(kind==Kind::Procedure?"procedure":kind==Kind::Function?"function":
-        kind==Kind::Variable?"variable":kind==Kind::Constant?"constant":"exception")
+        kind==Kind::Variable?"variable":kind==Kind::Constant?"constant":kind==Kind::RecordType?"record-type":
+        kind==Kind::RefCursorType?"ref-cursor-type":"exception")
        <<",\"name\":";
     writer(decltype(package->name){declaration.name});
     out<<",\"type\":";
-    if(kind==Kind::Procedure || kind==Kind::Exception)out<<"null";
+    if(kind==Kind::Procedure || kind==Kind::Exception || kind==Kind::RecordType || kind==Kind::RefCursorType)
+      out<<"null";
     else dumpTypeSpec(out,c,declaration.type);
+    if (kind == Kind::RecordType) {
+      out << ",\"fields\":[";
+      bool fieldComma = false;
+      for (const auto &field : declaration.recordFields) {
+        if (std::exchange(fieldComma, true)) out << ',';
+        out << "{\"name\":";
+        writer(decltype(package->name){field.name});
+        out << ",\"type\":";
+        dumpTypeSpec(out, c, field.type);
+        out << ",\"notNull\":" << (field.notNull ? "true" : "false") << ",\"initializer\":" << field.initializer
+            << ",\"origin\":";
+        range(out, field.origin);
+        out << '}';
+      }
+      out << ']';
+    }
+    if (declaration.cursorResult) {
+      out << ",\"cursorResult\":";
+      dumpTypeSpec(out, c, *declaration.cursorResult);
+    }
     if (declaration.oracleSqlMacro) {
       out << ",\"oracleSqlMacro\":" << json(declaration.oracleSqlMacro->kind == OracleSqlMacroKind::Table ? "table" : "scalar");
       out << ",\"oracleSqlMacroOrigin\":";

@@ -89,6 +89,17 @@ Statement OracleParser::packageStatement() { return compatiblePackageStatement()
 
 Statement Parser::compatiblePackageStatement() {
   const bool edb = context_.options.extension == SqlExtension::EdbAdvancedServer;
+  const auto packageType = [&] {
+    auto type = typeSpec();
+    if (!edb || !eat("%")) return type;
+    if (eat("TYPE")) type.anchor = TypeAnchor::Type;
+    else {
+      expect("ROWTYPE");
+      type.anchor = TypeAnchor::RowType;
+    }
+    type.origin.end = previous().range.end;
+    return type;
+  };
   Statement result;
   result.kind=StatementKind::Package;
   auto package=std::make_shared<PackageSyntax>();
@@ -140,8 +151,43 @@ Statement Parser::compatiblePackageStatement() {
         package->edbRestrictions.push_back(std::move(pragma));
         continue;
       }
-      if (edb && (at("TYPE") || at("CURSOR")))
-        fail("EDB package type and cursor declarations require procedural catalog binding", DiagnosticCode::UnsupportedSyntax);
+      if (edb && at("CURSOR"))
+        fail("EDB public static cursor declarations require procedural catalog binding", DiagnosticCode::UnsupportedSyntax);
+      if (edb && eat("TYPE")) {
+        declaration.name = namePart();
+        expect("IS");
+        if (completionNameAhead()) nameCompletionProbe_->keywords = {"RECORD", "REF CURSOR"};
+        if (eat("RECORD")) {
+          declaration.kind = Kind::RecordType;
+          expect("(");
+          do {
+            syntaxNode();
+            auto &field = declaration.recordFields.emplace_back();
+            field.origin.begin = current().range.begin;
+            field.name = namePart();
+            field.type = packageType();
+            if (eat("NOT")) {
+              expect("NULL");
+              field.notNull = true;
+            }
+            if (eat("DEFAULT") || eat(":=")) {
+              field.initializer = expression();
+              requireScalar(field.initializer);
+            }
+            field.origin.end = previous().range.end;
+          } while (eat(","));
+          expect(")");
+        } else {
+          expect("REF");
+          expect("CURSOR");
+          declaration.kind = Kind::RefCursorType;
+          if (eat("RETURN")) declaration.cursorResult = packageType();
+        }
+        expect(";");
+        declaration.origin.end = previous().range.end;
+        package->declarations.push_back(std::move(declaration));
+        continue;
+      }
       const bool procedure=eat("PROCEDURE");
       const bool function=!procedure && eat("FUNCTION");
       declaration.name=namePart();
@@ -156,7 +202,7 @@ Statement Parser::compatiblePackageStatement() {
             if(eat("IN"))parameter.mode=eat("OUT")?ParameterMode::InOut:ParameterMode::In;
             else if(eat("OUT"))parameter.mode=ParameterMode::Out;
             parameter.noCopy=!edb && eat("NOCOPY");
-            parameter.type=typeSpec();
+            parameter.type=packageType();
             if(eat("DEFAULT") || eat(":=")) {
               parameter.defaultValue=expression();
               requireScalar(parameter.defaultValue);
@@ -168,7 +214,7 @@ Statement Parser::compatiblePackageStatement() {
         }
         if(function) {
           expect("RETURN");
-          declaration.type=typeSpec();
+          declaration.type=packageType();
           declaration.deterministic=eat("DETERMINISTIC");
           if (completionNameAhead() && !declaration.deterministic && package->auth != PackageAuth::CurrentUser &&
               featureStatus(context_.dialect, context_.options, SqlFeature::OracleTableMacro) == FeatureStatus::Available)
@@ -206,7 +252,7 @@ Statement Parser::compatiblePackageStatement() {
       else {
         const bool constant=eat("CONSTANT");
         declaration.kind=constant?Kind::Constant:Kind::Variable;
-        declaration.type=typeSpec();
+        declaration.type=packageType();
         if(eat("DEFAULT") || eat(":=")) {
           declaration.initializer=expression();
           requireScalar(declaration.initializer);

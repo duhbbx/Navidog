@@ -1,0 +1,191 @@
+catalog package_types <<SQL
+CREATE PACKAGE public.inventory AS
+  TYPE quantity_row IS RECORD (item_id integer, quantity integer);
+  TYPE stocking_row IS RECORD (stock quantity_row, product varchar(40));
+  TYPE inventory_cursor IS REF CURSOR;
+  TYPE inventory_row_cursor IS REF CURSOR RETURN quantity_row;
+  current_stock quantity_row;
+  FUNCTION next_row RETURN inventory_cursor;
+END;
+SQL
+case public-record-type-is-retained-in-specification valid <<SQL
+CREATE PACKAGE public.inventory AS
+  TYPE quantity_row IS RECORD (item_id integer, quantity integer);
+  current_stock quantity_row;
+END;
+SQL
+case public-weak-ref-cursor valid <<SQL
+CREATE PACKAGE public.inventory AS
+  TYPE inventory_cursor IS REF CURSOR;
+  FUNCTION next_row RETURN inventory_cursor;
+END;
+SQL
+case public-strong-ref-cursor-references-record valid <<SQL
+CREATE PACKAGE public.inventory AS
+  TYPE quantity_row IS RECORD (item_id integer, quantity integer);
+  TYPE inventory_cursor IS REF CURSOR RETURN quantity_row;
+  FUNCTION next_row RETURN inventory_cursor;
+END;
+SQL
+case public-strong-ref-cursor-may-use-table-rowtype valid <<SQL
+CREATE PACKAGE public.inventory AS
+  TYPE inventory_cursor IS REF CURSOR RETURN products%ROWTYPE;
+END;
+SQL
+case fields-can-have-defaults-using-earlier-state valid <<SQL
+CREATE PACKAGE inventory AS
+  initial_quantity integer := 3;
+  TYPE stock_row IS RECORD (quantity integer NOT NULL DEFAULT initial_quantity);
+END;
+SQL
+case record-field-default-rejects-later-state semantic-error UnknownColumn <<SQL
+CREATE PACKAGE inventory AS
+  TYPE stock_row IS RECORD (quantity integer DEFAULT initial_quantity);
+  initial_quantity integer := 3;
+END;
+SQL
+case default-is-required-for-not-null-field semantic-error InvalidQueryShape <<SQL
+CREATE PACKAGE inventory AS
+  TYPE stock_row IS RECORD (quantity integer NOT NULL);
+END;
+SQL
+case null-default-is-forbidden-for-not-null-field semantic-error InvalidQueryShape <<SQL
+CREATE PACKAGE inventory AS
+  TYPE stock_row IS RECORD (quantity integer NOT NULL DEFAULT NULL);
+END;
+SQL
+case duplicate-record-fields semantic-error DuplicateAlias <<SQL
+CREATE PACKAGE inventory AS
+  TYPE stock_row IS RECORD (quantity integer, quantity varchar(32));
+END;
+SQL
+case quoted-record-field-is-distinct valid <<SQL
+CREATE PACKAGE inventory AS
+  TYPE stock_row IS RECORD (quantity integer, "Quantity" varchar(32));
+END;
+SQL
+case duplicate-package-type-collides-with-state semantic-error InvalidQueryShape <<SQL
+CREATE PACKAGE inventory AS
+  TYPE quantity IS RECORD (count integer);
+  quantity integer;
+END;
+SQL
+case duplicate-package-type-collides-with-routine semantic-error InvalidQueryShape <<SQL
+CREATE PACKAGE inventory AS
+  TYPE quantity IS RECORD (count integer);
+  PROCEDURE quantity;
+END;
+SQL
+case strong-cursor-rejects-known-scalar-result semantic-error InvalidQueryShape <<SQL
+CREATE PACKAGE inventory AS
+  TYPE invalid_cursor IS REF CURSOR RETURN integer;
+END;
+SQL
+case body-sees-public-record-fields routine-valid catalog=package_types <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE reserve AS
+    row_value quantity_row;
+  BEGIN
+    row_value.item_id := 1;
+    row_value.quantity := 2;
+  END;
+END;
+SQL
+case body-rejects-missing-public-record-field routine-error UnknownColumn catalog=package_types <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE reserve AS
+    row_value quantity_row;
+  BEGIN
+    row_value.missing := 1;
+  END;
+END;
+SQL
+case public-package-state-has-record-shape routine-valid catalog=package_types <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE reserve AS
+  BEGIN
+    current_stock.quantity := 2;
+  END;
+END;
+SQL
+case nested-package-record-shape routine-valid catalog=package_types <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE reserve AS
+    row_value stocking_row;
+  BEGIN
+    row_value.stock.quantity := 2;
+  END;
+END;
+SQL
+case nested-package-record-missing-field routine-error UnknownColumn catalog=package_types <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE reserve AS
+    row_value stocking_row;
+  BEGIN
+    row_value.stock.missing := 2;
+  END;
+END;
+SQL
+case weak-cursor-can-be-opened-and-closed routine-valid catalog=package_types <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  FUNCTION next_row RETURN inventory_cursor AS
+    handle inventory_cursor;
+  BEGIN
+    OPEN handle FOR SELECT 1 AS item_id, 2 AS quantity;
+    RETURN handle;
+  END;
+END;
+SQL
+case known-strong-cursor-has-record-shape routine-valid catalog=package_types <<SQL
+CREATE PACKAGE BODY public.inventory AS
+  PROCEDURE read_stock AS
+    handle inventory_row_cursor;
+    row_value quantity_row;
+  BEGIN
+    OPEN handle FOR SELECT 1 AS item_id, 2 AS quantity;
+    FETCH handle INTO row_value;
+    CLOSE handle;
+  END;
+END;
+SQL
+case type-can-be-used-with-package-qualification routine-valid catalog=package_types <<SQL
+DECLARE
+  row_value public.inventory.quantity_row;
+BEGIN
+  row_value.quantity := 6;
+END;
+SQL
+case external-qualified-public-record-still-checks-fields routine-error UnknownColumn catalog=package_types <<SQL
+DECLARE
+  row_value public.inventory.quantity_row;
+BEGIN
+  row_value.missing := 6;
+END;
+SQL
+case rollback-restores-previously-declared-type script-valid <<SQL
+CREATE PACKAGE public.inventory AS
+  TYPE quantity_row IS RECORD (quantity integer);
+END;
+BEGIN;
+CREATE OR REPLACE PACKAGE public.inventory AS
+  TYPE replacement_row IS RECORD (label varchar(25));
+END;
+ROLLBACK;
+DECLARE
+  row_value public.inventory.quantity_row;
+BEGIN
+  row_value.quantity := 9;
+END;
+SQL
+case drop-body-keeps-public-type script-valid <<SQL
+CREATE PACKAGE inventory AS TYPE stock_row IS RECORD (quantity integer); END;
+DROP PACKAGE BODY inventory;
+DECLARE row_value inventory.stock_row;
+BEGIN row_value.quantity := 5; END;
+SQL
+case record-and-formal-parameter-can-anchor-type valid <<SQL
+CREATE PACKAGE inventory AS
+  TYPE stock_row IS RECORD (quantity products.quantity%TYPE);
+  FUNCTION scalar_value(item_id IN products.id%TYPE) RETURN products.quantity%TYPE;
+END;
+SQL

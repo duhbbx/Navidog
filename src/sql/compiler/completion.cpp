@@ -6663,7 +6663,15 @@ class Completer {
       for (const auto &word : routineSite.keywords)
         add(word, word, "declaration keyword", CompletionKind::Keyword, 150);
     relations();
-    if (dialect == Dialect::Oracle && !parameterPrefix) oracleLocalTypeNames();
+    if ((dialect == Dialect::Oracle || routine.ast.edbSpl) && !parameterPrefix) oracleLocalTypeNames();
+    if (catalog && routine.ast.edbSpl && !parameterPrefix && !qualifier.empty() && qualifier.size() <= 2)
+      for (const auto &type : catalog->findEdbPackageTypes(names, qualifier)) {
+        stop();
+        const bool record = type.kind == PackageDeclarationKind::RecordType;
+        if (!routineSite.oracleRefCursorReturn || record)
+          add(type.name, spelling(type.name, quotedPrefix), record ? "SPL package record type" : "SPL package REF CURSOR type",
+              CompletionKind::Type, 151);
+      }
     if (catalog && !qualifier.empty() && !routineSite.oracleRefCursorReturn) {
       if (const auto table = catalog->findTable(names, qualifier))
         for (const auto &field : table->columns) {

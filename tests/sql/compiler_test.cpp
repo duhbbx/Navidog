@@ -128,6 +128,39 @@ void redshiftSuperRowSourceModel() {
   CHECK(dumpAST(*compiled).find("\"redshiftSuperSource\"") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"kind\":\"object-unpivot\"") != std::string::npos);
 }
+
+void edbPublicPackageTypeBindings() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  LanguageOptions options;
+  options.extension = SqlExtension::EdbAdvancedServer;
+  const NameResolutionContext names{"app", "public", dialect};
+  const auto specification = compile(dialect, "CREATE PACKAGE public.inventory AS "
+      "TYPE stock_row IS RECORD (quantity integer NOT NULL DEFAULT 2); "
+      "TYPE stock_cursor IS REF CURSOR RETURN stock_row; END;", options, nullptr, names);
+  success(*specification);
+  const auto &type = specification->model.at(0).package->declarations.front();
+  CHECK(type.kind == PackageDeclarationKind::RecordType && type.recordFields.size() == 1);
+  CHECK(type.recordFields.front().notNull && type.recordFields.front().initializer != 0);
+  CHECK(dumpModel(*specification).find("\"kind\":\"ref-cursor-type\"") != std::string::npos);
+  CHECK(dumpAST(*specification).find("\"kind\":\"record-type\"") != std::string::npos);
+
+  ScriptContext catalog(dialect, nullptr, names);
+  CHECK(!catalog.observe(specification->model, specification->model.roots.front()));
+  const auto types = catalog.findEdbPackageTypes(names, {"public", "inventory"});
+  CHECK(types.size() == 2 && types.front().recordFields.front().initializer == 0 &&
+        types.front().recordFields.front().catalogDefault);
+  const auto block = compileRoutine(dialect, "DECLARE row_value public.inventory.stock_row; "
+      "handle public.inventory.stock_cursor; BEGIN row_value.quantity := 4; END;", options, &catalog, names);
+  if (!block.ok()) throw std::runtime_error(block.diagnostics.empty() ? "EDB block incomplete" : block.diagnostics.front().message);
+  const auto row = std::find_if(block.ast.symbols.begin(), block.ast.symbols.end(),
+                                [](const auto &symbol) { return symbol.name == "row_value"; });
+  const auto handle = std::find_if(block.ast.symbols.begin(), block.ast.symbols.end(),
+                                   [](const auto &symbol) { return symbol.name == "handle"; });
+  CHECK(row != block.ast.symbols.end() && row->oracleRecordType != 0);
+  CHECK(handle != block.ast.symbols.end() && handle->oracleRefCursorType != 0);
+  CHECK(block.records.at(row->id)->columns.front().name == "quantity");
+  CHECK(block.ast.oracleRefCursorTypes.at(handle->oracleRefCursorType).resultRecord == row->oracleRecordType);
+}
 void compatibleProductFrontends() {
   for (const auto *product : {"dolt", "greatsql", "polardb-mysql", "selectdb",
                               "timescaledb", "turso", "cloudflare-d1", "rqlite"}) {
@@ -13119,6 +13152,7 @@ int main() {
       {"formatting keeps column length and precision with their type", formattingTypeModifiers},
       {"Redshift SUPER row sources retain correlation and typed outputs", redshiftSuperRowSourceModel},
       {"SQL outline and original source ranges",sourceOutlineNavigatesNestedSql},
+      {"EDB public package types bind to external routine records and cursors", edbPublicPackageTypeBindings},
       {"SQLite JSON row sources bind visible and hidden fields", sqliteJsonRowSources},
       {"malformed inputs", malformedInputs}};
   int failed = 0;

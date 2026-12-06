@@ -137,6 +137,7 @@ struct OracleRecordField {
   OracleCollectionTypeId collectionType = 0;
   bool notNull = false;
   std::uint32_t initializer = 0;
+  bool catalogDefault = false;
 };
 struct OracleRecordType {
   ProceduralScopeId scope = 0;

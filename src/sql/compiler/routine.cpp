@@ -159,6 +159,8 @@ class RoutineParser {
     std::uint32_t id;
   };
   std::map<std::pair<ProceduralScopeId, std::string>, OracleTypeReference> oracleTypes;
+  std::map<std::vector<std::string>, OracleTypeReference> edbPackageTypes;
+  std::set<std::vector<std::string>> loadedEdbTypePackages;
   std::set<std::string> seenPrepared;
   RoutineCompilation out;
   bool completionRecovery = false;
@@ -417,8 +419,73 @@ class RoutineParser {
     }
     return 0;
   }
+  void importEdbPackageTypes(const std::vector<std::string> &package, SourceRange use, bool ownPackage) {
+    if (!catalog || !resolution || !loadedEdbTypePackages.insert(package).second) return;
+    const auto origin = SourceRange{use.begin, use.begin};
+    const auto qualifiedType = [&](const auto &type) -> std::optional<OracleTypeReference> {
+      if (type.anchor != TypeAnchor::None || type.name.empty()) return {};
+      auto name = type.name;
+      if (name.size() == 1) name.insert(name.begin(), package.begin(), package.end());
+      const auto found = edbPackageTypes.find(name);
+      return found == edbPackageTypes.end() ? std::nullopt : std::optional{found->second};
+    };
+    for (const auto &type : catalog->findEdbPackageTypes(*resolution, package)) {
+      checkStop(lexed);
+      if (out.ast.oracleRecordTypes.size() + out.ast.oracleRefCursorTypes.size() >= lexed.options.limits.types)
+        failAt(use, "EDB package type budget exceeded", DiagnosticCode::ResourceLimit);
+      OracleTypeReference reference{};
+      if (type.kind == PackageDeclarationKind::RecordType) {
+        OracleRecordType record;
+        record.name = type.name;
+        record.scope = scope;
+        record.origin = origin;
+        for (const auto &field : type.recordFields) {
+          checkStop(lexed);
+          auto &bound = record.fields.emplace_back();
+          bound.name = field.name;
+          bound.type = field.type;
+          bound.type.origin = bound.origin = origin;
+          bound.notNull = field.notNull;
+          bound.catalogDefault = field.catalogDefault;
+          const auto nested = qualifiedType(bound.type);
+          if (nested && nested->kind == OracleTypeKind::Record) bound.recordType = nested->id;
+        }
+        const auto id = static_cast<OracleRecordTypeId>(out.ast.oracleRecordTypes.size());
+        reference = {OracleTypeKind::Record, id};
+        out.ast.oracleRecordTypes.push_back(std::move(record));
+        if (ownPackage) out.ast.scopes[scope].oracleRecordTypes.push_back(id);
+      } else if (type.kind == PackageDeclarationKind::RefCursorType) {
+        const auto id = static_cast<OracleRefCursorTypeId>(out.ast.oracleRefCursorTypes.size());
+        OracleRefCursorType cursor;
+        cursor.name = type.name;
+        cursor.scope = scope;
+        cursor.origin = origin;
+        cursor.result = type.cursorResult;
+        if (cursor.result) {
+          cursor.result->origin = origin;
+          cursor.shape = id;
+          const auto row = qualifiedType(*cursor.result);
+          if (row && row->kind == OracleTypeKind::Record) cursor.resultRecord = row->id;
+        }
+        reference = {OracleTypeKind::RefCursor, id};
+        out.ast.oracleRefCursorTypes.push_back(std::move(cursor));
+        if (ownPackage) out.ast.scopes[scope].oracleRefCursorTypes.push_back(id);
+      } else {
+        continue;
+      }
+      auto name = package;
+      name.push_back(type.name);
+      edbPackageTypes.emplace(std::move(name), reference);
+      if (ownPackage) oracleTypes.emplace(std::make_pair(scope, type.name), reference);
+    }
+  }
   std::optional<OracleTypeReference> findOracleType(const std::vector<std::string> &name) const {
-    if (name.empty() || name.size() > 2) return {};
+    if (name.empty()) return {};
+    if (out.ast.edbSpl && name.size() > 1) {
+      const auto found = edbPackageTypes.find(name);
+      if (found != edbPackageTypes.end()) return found->second;
+    }
+    if (name.size() > 2) return {};
     for (auto visible = scope; visible; visible = out.ast.scopes[visible].parent) {
       const auto &block = out.ast.scopes[visible];
       if (name.size() == 2 && block.label != name.front()) continue;
@@ -438,7 +505,7 @@ class RoutineParser {
   }
   OracleRefCursorTypeId cursorVariableType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                           ProceduralSymbolId source) const {
-    if (lexed.dialect != Dialect::Oracle) return 0;
+    if (lexed.dialect != Dialect::Oracle && !out.ast.edbSpl) return 0;
     if (syntax.anchor == TypeAnchor::Type && source)
       return out.ast.symbols[source].oracleRefCursorType;
     return oraclePlainType(syntax, OracleTypeKind::RefCursor);
@@ -650,6 +717,10 @@ class RoutineParser {
         result.origin.end = tokens[at - 1].range.end;
         return result;
       }
+      if (out.ast.edbSpl && result.name.size() >= 2 && result.name.size() <= 3) {
+        const std::vector<std::string> package(result.name.begin(), result.name.end() - 1);
+        importEdbPackageTypes(package, result.origin, false);
+      }
       const auto resolved = resolveDeclaredType(result, lexed.model.sourceProfile(), use);
       if (!resolved.error.empty()) {
         out.diagnostics.push_back({DiagnosticCode::InvalidQueryShape, result.origin, resolved.error});
@@ -673,7 +744,7 @@ class RoutineParser {
          (type.name.size() == 1 || (type.name.size() == 2 && type.name.front() == "pg_catalog")));
   }
   void resolveOracleVariableType(ProceduralSymbol &symbol) const {
-    if (lexed.dialect != Dialect::Oracle) return;
+    if (lexed.dialect != Dialect::Oracle && !out.ast.edbSpl) return;
     if (!symbol.typeSourceFields.empty()) {
       const auto &source = out.ast.symbols[symbol.typeSource];
       auto id = source.oracleRecordType;
@@ -5073,6 +5144,7 @@ class RoutineParser {
     out.ast.scopes.at(scope).label = out.ast.name.back();
     if (out.ast.edbSpl && catalog && resolution) {
       const auto source = tokens[at - 1].range.end;
+      importEdbPackageTypes(out.ast.name, {source, source}, true);
       const auto variables = catalog->findEdbPackageVariables(*resolution, out.ast.name);
       for (const auto &entry : variables) {
         checkStop(lexed);
@@ -5082,6 +5154,7 @@ class RoutineParser {
         symbol.constant = entry.constant;
         symbol.edbPackagePublic = true;
         symbol.origin = symbol.type.origin = {source, source};
+        resolveOracleVariableType(symbol);
         declare(std::move(symbol));
       }
     }
@@ -6319,7 +6392,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       const bool notNull = field.notNull || type.nullability == Nullability::NotNull;
       if (notNull) {
         if (field.initializer) nonNullFieldDefaults.insert(field.initializer);
-        else if (!completionAt && reportedAnchorErrors.insert(field.type.origin.begin).second)
+        else if (!field.catalogDefault && !completionAt && reportedAnchorErrors.insert(field.type.origin.begin).second)
           report({DiagnosticCode::InvalidQueryShape, field.type.origin,
                   "a NOT NULL record field requires an initializer"});
       }
@@ -9604,6 +9677,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         }
         out << "],\"notNull\":" << (field.notNull ? "true" : "false");
         if (field.initializer) out << ",\"initializer\":" << field.initializer;
+        if (field.catalogDefault) out << ",\"catalogDefault\":true";
         if (field.recordType) out << ",\"recordType\":" << field.recordType;
         if (field.typeCursor) out << ",\"anchorCursor\":" << field.typeCursor;
         if (field.type.anchor != TypeAnchor::None)

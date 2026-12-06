@@ -159,6 +159,7 @@ struct ScriptContext::Impl {
   struct Package {
     std::vector<RoutineDefinition> routines;
     std::vector<PackageVariableDefinition> variables;
+    std::vector<PackageTypeDefinition> types;
   };
   using Packages = std::map<Key, Package>;
   Packages packages;
@@ -2678,6 +2679,14 @@ std::vector<PackageVariableDefinition> ScriptContext::findEdbPackageVariables(
   return d->baseCurrent() ? d->base->findEdbPackageVariables(ctx, name) : std::vector<PackageVariableDefinition>{};
 }
 
+std::vector<PackageTypeDefinition> ScriptContext::findEdbPackageTypes(
+    const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
+  if (d->dialect != Dialect::PostgreSQL || name.empty() || name.size() > 2) return {};
+  const auto package = d->packages.find(d->key(ctx, name));
+  if (package != d->packages.end()) return package->second.types;
+  return d->baseCurrent() ? d->base->findEdbPackageTypes(ctx, name) : std::vector<PackageTypeDefinition>{};
+}
+
 std::vector<RoutineDefinition>
 ScriptContext::findRoutines(const NameResolutionContext &ctx,
                             const std::vector<std::string> &name,
@@ -4336,6 +4345,19 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
           if (declared.variables.size() >= 4096 || charge > 8 * 1024 * 1024 - d->bytes)
             return Diagnostic{DiagnosticCode::ResourceLimit, member.origin, "script package variable budget exceeded"};
           declared.variables.push_back({member.name, member.type, member.kind == PackageDeclarationKind::Constant});
+        } else if (edb && (member.kind == PackageDeclarationKind::RecordType ||
+                          member.kind == PackageDeclarationKind::RefCursorType)) {
+          charge += sizeof(PackageTypeDefinition) + member.name.size();
+          if (member.cursorResult) charge += typeSyntaxBytes(*member.cursorResult);
+          for (const auto &field : member.recordFields)
+            charge += sizeof(field) + field.name.size() + typeSyntaxBytes(field.type);
+          if (declared.types.size() >= 4096 || charge > 8 * 1024 * 1024 - d->bytes)
+            return Diagnostic{DiagnosticCode::ResourceLimit, member.origin, "script EDB package type budget exceeded"};
+          auto &definition = declared.types.emplace_back(member);
+          for (auto &field : definition.recordFields) {
+            field.catalogDefault = field.initializer != 0;
+            field.initializer = 0;
+          }
         }
         continue;
       }

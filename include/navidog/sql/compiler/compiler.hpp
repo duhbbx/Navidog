@@ -2901,7 +2901,7 @@ struct ModelSqlServerTableFunction : BasicSqlServerTableFunction<std::string, st
 enum class ParameterMode { In, Out, InOut };
 enum class PackageEdition { Default, Editionable, NonEditionable };
 enum class PackageAuth { Default, Definer, CurrentUser };
-enum class PackageDeclarationKind { Procedure, Function, Variable, Constant, Exception };
+enum class PackageDeclarationKind { Procedure, Function, Variable, Constant, Exception, RecordType, RefCursorType };
 enum class OracleSqlMacroKind { Table, Scalar };
 struct OracleSqlMacro {
   OracleSqlMacroKind kind = OracleSqlMacroKind::Table;
@@ -2916,6 +2916,14 @@ template <class Name, class Qualified> struct BasicPackageParameter {
   ExprId defaultValue=0;
   SourceRange origin;
 };
+template <class Name, class Qualified> struct BasicPackageRecordField {
+  Name name;
+  BasicTypeSpec<Qualified> type;
+  ExprId initializer = 0;
+  bool notNull = false;
+  bool catalogDefault = false; // The initializer belongs to a separate stored package specification.
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicPackageDeclaration {
   PackageDeclarationKind kind=PackageDeclarationKind::Variable;
   Name name;
@@ -2925,6 +2933,8 @@ template <class Name, class Qualified> struct BasicPackageDeclaration {
   bool deterministic=false;
   SourceRange origin;
   std::optional<OracleSqlMacro> oracleSqlMacro;
+  std::vector<BasicPackageRecordField<Name, Qualified>> recordFields;
+  std::optional<BasicTypeSpec<Qualified>> cursorResult;
 };
 template<class Name> struct BasicPackageRestriction {
   Name routine;
@@ -2942,6 +2952,7 @@ template <class Name, class Qualified> struct BasicPackageSpec {
 };
 using PackageSyntax=BasicPackageSpec<NamePart, QualifiedName>;
 using ModelPackage=BasicPackageSpec<std::string, std::vector<std::string>>;
+using PackageTypeDefinition = BasicPackageDeclaration<std::string, std::vector<std::string>>;
 struct PackageVariableDefinition {
   std::string name;
   BasicTypeSpec<std::vector<std::string>> type;
@@ -5935,6 +5946,8 @@ public:
   virtual std::vector<RoutineDefinition> matchingRoutines(const NameResolutionContext&,bool,std::size_t,
                                                           const RoutineNameFilter &) const;
   virtual std::vector<PackageVariableDefinition> findEdbPackageVariables(const NameResolutionContext &,
+      const std::vector<std::string> &) const { return {}; }
+  virtual std::vector<PackageTypeDefinition> findEdbPackageTypes(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }
   virtual std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const {return {};}
   // Exact schema-qualified synonym lookup. The entry may omit an unknown target.
