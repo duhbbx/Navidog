@@ -229,8 +229,10 @@ class Completer {
     return at;
   }
   std::string canonical(const Token &t) const {
-    return canonicalIdentifier(dialect, t.value,
-                               t.kind == TokenKind::Identifier);
+    const bool preserveQuotedCase = t.kind == TokenKind::Identifier &&
+        (options.language.extension != SqlExtension::Redshift ||
+         (names.redshiftSuperSettings && names.redshiftSuperSettings->caseSensitiveIdentifiers));
+    return canonicalIdentifier(dialect, t.value, preserveQuotedCase);
   }
   std::string key(const std::string &n) const {
     return mysql(dialect) || dialect == Dialect::SQLServer ? fold(n) : n;

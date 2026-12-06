@@ -515,6 +515,8 @@ private:
   TableSource dialectRowSource() override;
   void implicitRowSource(TableSource &, const std::unordered_set<std::string> &) override;
   void superSourceAlias(TableSource &, BasicRedshiftSuperSource<NamePart> &, bool);
+  bool sessionStatementAhead() const override;
+  Statement sessionStatement() override;
 };
 class OpenTenBaseParser final : public PostgreSQLParser {
 public:

@@ -214,7 +214,8 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
                   const std::unordered_map<ExprId, ExprId> &ids) {
   auto id = [&](ExprId e) { return ids.at(e); };
   auto name = [&](const NamePart &p) {
-    const bool preserveQuotedCase = p.quoted && c.options.extension != SqlExtension::Redshift;
+    const bool preserveQuotedCase = p.quoted && (c.options.extension != SqlExtension::Redshift ||
+        (c.names.redshiftSuperSettings && c.names.redshiftSuperSettings->caseSensitiveIdentifiers));
     return canonicalIdentifier(c.dialect, c.ast.identifier(p.identifier),
                                preserveQuotedCase);
   };

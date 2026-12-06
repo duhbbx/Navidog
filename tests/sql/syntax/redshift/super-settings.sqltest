@@ -1,0 +1,120 @@
+catalog exact_case <<SQL
+CREATE TABLE source (col SUPER);
+SQL
+case sets-native-super-attribute-mode valid <<SQL
+SET enable_case_sensitive_super_attribute TO ON;
+SELECT json_parse('{"Mixed":1}').Mixed;
+SQL
+case toggles-on-and-off valid <<SQL
+SET SESSION enable_case_sensitive_super_attribute = 'true';
+SELECT json_parse('{"Mixed":1}').Mixed;
+SET enable_case_sensitive_super_attribute TO FALSE;
+SELECT json_parse('{"mixed":1}').Mixed;
+SQL
+case accepts-case-sensitive-relational-identifiers valid <<SQL
+SET enable_case_sensitive_identifier TO TRUE;
+CREATE TABLE "Events" ("Payload" SUPER);
+SELECT e."Payload"."Field" AS "ReturnValue" FROM "Events" e;
+SQL
+case relational-name-casing-is-independent semantic-error UnknownColumn <<SQL
+SET enable_case_sensitive_super_attribute TO ON;
+SET enable_case_sensitive_identifier TO TRUE;
+CREATE TABLE "Events" ("Payload" SUPER);
+SELECT e.payload."Field" FROM "Events" e;
+SQL
+case supports-lax-navigation-mode valid <<SQL
+SET navigate_super_null_on_error = YES;
+SELECT json_parse('{"Different":1}').Missing;
+SQL
+case supports-strict-navigation-mode valid <<SQL
+SET navigate_super_null_on_error TO OFF;
+SELECT json_parse('{"Different":1}').Missing;
+SQL
+case supports-cast-and-parse-policy-settings valid <<SQL
+SET cast_super_null_on_error TO 'no';
+SET parse_super_null_on_error = 1;
+SELECT CAST(json_parse('{"a":1}').a AS INTEGER);
+SQL
+case supports-transaction-local-settings valid <<SQL
+BEGIN;
+SET LOCAL enable_case_sensitive_super_attribute TO true;
+SELECT json_parse('{"CaseSensitive":1}').CaseSensitive;
+COMMIT;
+SQL
+case supports-savepoint-through-local-setting valid <<SQL
+BEGIN;
+SAVEPOINT before_settings;
+SET LOCAL enable_case_sensitive_identifier TO TRUE;
+ROLLBACK TO SAVEPOINT before_settings;
+COMMIT;
+SQL
+case setting-reset-and-show valid <<SQL
+SHOW enable_case_sensitive_super_attribute;
+RESET enable_case_sensitive_super_attribute;
+SHOW enable_case_sensitive_identifier;
+RESET ALL;
+SHOW parse_super_null_on_error;
+SQL
+case setting-default-keeps-valid-name-binding valid <<SQL
+SET enable_case_sensitive_identifier TO TRUE;
+CREATE TABLE sensors ("metric" SUPER);
+SET enable_case_sensitive_identifier TO DEFAULT;
+SELECT "METRIC".mixed FROM sensors;
+SQL
+case bad-super-setting-value semantic-error InvalidQueryShape <<SQL
+SET enable_case_sensitive_super_attribute TO 'sometimes';
+SQL
+case boolean-mode-not-a-number-of-seconds semantic-error InvalidQueryShape <<SQL
+SET navigate_super_null_on_error = 12;
+SQL
+case bool-setting-takes-only-one-value semantic-error InvalidQueryShape <<SQL
+SET cast_super_null_on_error TO ON, OFF;
+SQL
+case mixed-case-array-iterator valid <<SQL
+SET enable_case_sensitive_super_attribute TO ON;
+CREATE TABLE events (payload SUPER);
+SELECT item.AttrName
+FROM events e, e.payload.Attributes.Items item;
+SQL
+case mixed-case-explicit-unnest valid <<SQL
+SET enable_case_sensitive_super_attribute TO ON;
+CREATE TABLE events (payload SUPER);
+SELECT u.item.AttrName
+FROM events e, UNNEST(e.payload.Attributes.Items) AS u(item);
+SQL
+case mixed-case-unpivot-selects-object valid <<SQL
+SET enable_case_sensitive_super_attribute TO ON;
+CREATE TABLE events (payload SUPER);
+SELECT attr, attr_value.Mixed
+FROM events e, UNPIVOT e.payload.Attributes AS attr_value AT attr;
+SQL
+case quoted-key-case-kept-when-identifiers-enabled valid <<SQL
+SET enable_case_sensitive_identifier = true;
+SET enable_case_sensitive_super_attribute = false;
+SELECT json_parse('{"Mixed":1}')."Mixed";
+SQL
+case case-insensitive-quoted-projection-follows-default valid <<SQL
+CREATE TABLE "Events" ("Data" SUPER);
+SELECT "Data".Mixed AS "Found" FROM events;
+SQL
+case relational-case-scope-restores-for-following-statement valid <<SQL
+CREATE TABLE events (payload SUPER);
+BEGIN;
+SET LOCAL enable_case_sensitive_identifier = ON;
+SELECT "payload".Mixed FROM events;
+COMMIT;
+SELECT "PAYLOAD".Mixed FROM events;
+SQL
+case identifier-case-is-used-in-target-column-binding valid <<SQL
+SET enable_case_sensitive_identifier TO ON;
+CREATE TABLE "Source" ("Col" SUPER, col SUPER);
+INSERT INTO "Source" ("Col", col) VALUES (JSON_PARSE('{}'), JSON_PARSE('{}'));
+SELECT "Col".Field, col.field FROM "Source";
+SQL
+case missed-case-is-a-missing-table semantic-error UnknownTable catalog=exact_case <<SQL
+SET enable_case_sensitive_identifier TO ON;
+SELECT col FROM "Source";
+SQL
+case absent-operator-value syntax-error ExpectedToken <<SQL
+SET enable_case_sensitive_super_attribute ON;
+SQL

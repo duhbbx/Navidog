@@ -36,6 +36,56 @@ const ModelExpression &projection(const Compilation &c, std::size_t index = 0) {
   return c.model.at(0).expressions.at(
       c.model.at(0).projections.at(index).expression);
 }
+void redshiftSuperSessionSettings() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  LanguageOptions options;
+  options.extension = SqlExtension::Redshift;
+  const std::string sql = "CREATE TABLE events (payload SUPER); "
+      "SELECT payload.Attributes.Items[0].EventType FROM events; "
+      "SET enable_case_sensitive_super_attribute TO ON; "
+      "SELECT payload.Attributes.Items[0].EventType FROM events; "
+      "BEGIN; SET LOCAL enable_case_sensitive_super_attribute = OFF; "
+      "SELECT payload.Attributes.Items[0].EventType FROM events; "
+      "ROLLBACK; SELECT payload.Attributes.Items[0].EventType FROM events; "
+      "SET enable_case_sensitive_identifier = true; "
+      "SELECT payload.\"Mixed\" AS \"Result\" FROM events; "
+      "SET navigate_super_null_on_error = OFF; SELECT payload.Attributes FROM events; "
+      "RESET ALL; SELECT payload.Attributes FROM events;";
+  const auto compiled = compile(dialect, sql, options);
+  success(*compiled);
+  const auto checkPath = [&](std::size_t index, const char *attribute, const char *key) {
+    const auto &query = compiled->model.at(index);
+    const auto &projection = query.expressions.at(query.projections.front().expression);
+    CHECK(projection.kind == ExprKind::Subscript && projection.value == ".");
+    const auto &brackets = query.expressions.at(projection.operands.front());
+    const auto &prefix = query.expressions.at(brackets.operands.front());
+    CHECK(prefix.redshiftSuperColumnParts == 1 && prefix.name[1] == attribute);
+    CHECK(query.expressions.at(projection.operands.back()).value == key);
+    CHECK(query.projections.front().alias == "eventtype");
+  };
+  checkPath(1, "attributes", "eventtype");
+  checkPath(3, "Attributes", "EventType");
+  checkPath(6, "attributes", "eventtype");
+  checkPath(8, "Attributes", "EventType");
+  const auto &quoted = compiled->model.at(10);
+  CHECK(quoted.expressions.at(quoted.projections.front().expression).name.back() == "Mixed");
+  CHECK(quoted.projections.front().alias == "Result");
+  CHECK(!compiled->model.at(12).context.redshiftSuperSettings->nullOnNavigationError);
+  CHECK(compiled->model.at(14).context.redshiftSuperSettings->nullOnNavigationError);
+  CHECK(!compiled->model.at(14).context.redshiftSuperSettings->caseSensitiveAttributes);
+  const auto model = dumpModel(*compiled);
+  CHECK(model.find("\"redshiftSuperOption\"") != std::string::npos);
+  CHECK(model.find("\"redshiftSuperSettings\"") != std::string::npos);
+  NameResolutionContext names;
+  names.redshiftSuperSettings.emplace();
+  names.redshiftSuperSettings->caseSensitiveAttributes = true;
+  const auto reset = compile(dialect, "SET enable_case_sensitive_super_attribute TO OFF; "
+      "RESET enable_case_sensitive_super_attribute; SELECT JSON_PARSE('{}').Mixed;", options, nullptr, names);
+  success(*reset);
+  CHECK(reset->model.at(2).context.redshiftSuperSettings->caseSensitiveAttributes);
+  CHECK(reset->model.at(2).projections.front().alias == "mixed");
+}
+
 void spannerChangeStreamModel() {
   LanguageOptions language;
   language.extension = SqlExtension::SpannerPostgres;
@@ -13227,6 +13277,7 @@ int main() {
       {"Spanner views preserve declared security modes and source ranges", spannerViewSecurityModel},
       {"formatting keeps column length and precision with their type", formattingTypeModifiers},
       {"Redshift SUPER row sources retain correlation and typed outputs", redshiftSuperRowSourceModel},
+      {"Redshift SUPER settings preserve attribute spelling and transaction scope", redshiftSuperSessionSettings},
       {"SQL outline and original source ranges",sourceOutlineNavigatesNestedSql},
       {"EDB public package types bind to external routine records and cursors", edbPublicPackageTypeBindings},
       {"SQLite JSON row sources bind visible and hidden fields", sqliteJsonRowSources},

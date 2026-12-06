@@ -550,6 +550,8 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
   setFabricWarehouseNamePolicy(names, options, catalog);
   if (options.extension == SqlExtension::EdbAdvancedServer && !names.edbCompatibility)
     names.edbCompatibility.emplace();
+  if (options.extension == SqlExtension::Redshift && !names.redshiftSuperSettings)
+    names.redshiftSuperSettings.emplace();
   out->names = names;
   try {
     checkStop(*out);

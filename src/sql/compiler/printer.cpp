@@ -703,6 +703,11 @@ class Printer {
         else fail("MERGE action expression requires its native output clause", DiagnosticCode::InvalidQueryShape);
         break;
       case ExprKind::Name:
+        if (e.redshiftSuperColumnParts && targetExtension != SqlExtension::Redshift)
+          fail("Redshift SUPER attribute navigation requires the source dialect");
+        if (e.redshiftSuperColumnParts && q.context.redshiftSuperSettings &&
+            q.context.redshiftSuperSettings->caseSensitiveAttributes)
+          fail("case-sensitive Redshift SUPER paths require the original attribute spelling");
         if (e.duckDbLambdaSymbol && (!pg() || program.sourceDialect != dialect))
           fail("DuckDB lambda bindings require the native lexical scope");
         if (!oracle() && program.sourceDialect == Dialect::Oracle && e.name.size() == 3) {
@@ -2046,6 +2051,8 @@ class Printer {
         }
         break;
       case ExprKind::Subscript: {
+        if (program.sourceExtension == SqlExtension::Redshift && e.value == ".")
+          fail("Redshift SUPER paths require the original attribute spelling");
         const bool firebird = dialect == Dialect::Firebird;
         if ((firebird || program.sourceDialect == Dialect::Firebird) && program.sourceDialect != dialect)
           fail("Firebird subscripting requires the source array bounds and dimensionality");
@@ -8652,6 +8659,9 @@ void Printer::postgresSearchPathSetting(const PgSearchPath &setting) {
 }
 
 void Printer::postgresParameterSetting(const PgRuntimeSetting &setting) {
+  if (setting.redshiftAssignment && targetExtension != SqlExtension::Redshift)
+    fail("Redshift SUPER configuration requires the source dialect");
+
   const bool set = setting.action == PgSettingAction::Set || setting.action == PgSettingAction::SetLocal;
   const bool zone = setting.form == PgSettingForm::TimeZone;
   if (const auto &system = setting.system) {

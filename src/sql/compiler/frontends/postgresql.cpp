@@ -177,7 +177,7 @@ Statement PostgreSQLParser::sessionStatement() {
     if (!zone && !namesAlias && !principalAlias && setting->parameter.size() == 1) {
       const auto &parameter = setting->parameter.front();
       if (parameter == "jit" || parameter == "enable_seqscan" || parameter == "standard_conforming_strings" ||
-          setting->polarPartitionValidation)
+          setting->polarPartitionValidation || context_.options.extension == SqlExtension::Redshift)
         nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), {"ON", "OFF"});
     }
     if (variableConflict)

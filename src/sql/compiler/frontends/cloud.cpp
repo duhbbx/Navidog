@@ -1,8 +1,80 @@
 #include "frontends.hpp"
 #include "../conversion_internal.hpp"
 #include <algorithm>
+#include <array>
+#include <stdexcept>
 
 namespace navidog::sql::compiler {
+
+namespace {
+constexpr std::array redshiftSuperOptions{
+    std::pair{"ENABLE_CASE_SENSITIVE_SUPER_ATTRIBUTE", RedshiftSuperOption::CaseSensitiveAttributes},
+    std::pair{"ENABLE_CASE_SENSITIVE_IDENTIFIER", RedshiftSuperOption::CaseSensitiveIdentifiers},
+    std::pair{"NAVIGATE_SUPER_NULL_ON_ERROR", RedshiftSuperOption::NullOnNavigationError},
+    std::pair{"CAST_SUPER_NULL_ON_ERROR", RedshiftSuperOption::NullOnCastError},
+    std::pair{"PARSE_SUPER_NULL_ON_ERROR", RedshiftSuperOption::NullOnParseError}};
+}
+
+bool &RedshiftSuperSettings::value(RedshiftSuperOption option) {
+  switch (option) {
+  case RedshiftSuperOption::CaseSensitiveAttributes: return caseSensitiveAttributes;
+  case RedshiftSuperOption::CaseSensitiveIdentifiers: return caseSensitiveIdentifiers;
+  case RedshiftSuperOption::NullOnNavigationError: return nullOnNavigationError;
+  case RedshiftSuperOption::NullOnCastError: return nullOnCastError;
+  case RedshiftSuperOption::NullOnParseError: return nullOnParseError;
+  }
+  throw std::logic_error("unknown Redshift SUPER option");
+}
+
+bool RedshiftParser::sessionStatementAhead() const {
+  if (!at("SET") && !at("RESET") && !at("SHOW")) return false;
+  if (at("RESET") && at("ALL", 1)) return true;
+  const auto offset = at("SET") && (at("SESSION", 1) || at("LOCAL", 1)) ? 2u : 1u;
+  if (nameCompletionProbe_ && cursor_ + offset < tokens_.size() &&
+      tokens_[cursor_ + offset].range.begin == nameCompletionProbe_->offset) return true;
+  return std::any_of(redshiftSuperOptions.begin(), redshiftSuperOptions.end(), [&](const auto &entry) {
+    return at(entry.first, offset);
+  });
+}
+
+Statement RedshiftParser::sessionStatement() {
+  const bool set = at("SET");
+  const auto offset = set && (at("SESSION", 1) || at("LOCAL", 1)) ? 2u : 1u;
+  if (nameCompletionProbe_ && cursor_ + offset < tokens_.size()) {
+    const auto &parameter = tokens_[cursor_ + offset];
+    if (parameter.range.begin == nameCompletionProbe_->offset)
+      for (const auto &entry : redshiftSuperOptions) nameCompletionProbe_->keywords.emplace_back(entry.first);
+  }
+  auto result = PostgreSQLParser::sessionStatement();
+  const auto &original = result.postgresRuntimeSetting;
+  if (!original || original->parameter.size() != 1 || original->action == PgSettingAction::Show) return result;
+  const auto name = asciiUpper(original->parameter.front());
+  const auto option = std::find_if(redshiftSuperOptions.begin(), redshiftSuperOptions.end(),
+                                  [&](const auto &entry) { return entry.first == name; });
+  if (option == redshiftSuperOptions.end()) return result;
+  std::optional<bool> value;
+  bool valid = original->action == PgSettingAction::Reset;
+  if (original->values.size() == 1) {
+    const auto &written = original->values.front();
+    const auto word = asciiUpper(written.value);
+    if (written.kind == PgSettingValueKind::Default) valid = true;
+    else if (written.kind == PgSettingValueKind::Text || written.kind == PgSettingValueKind::Number) {
+      if (word == "TRUE" || word == "ON" || word == "YES" || word == "1") value = true;
+      else if (word == "FALSE" || word == "OFF" || word == "NO" || word == "0") value = false;
+      valid = value.has_value();
+    }
+  }
+  if (!valid) {
+    if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
+      analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, original->parameterOrigin,
+                                       "Redshift SUPER configuration expects a Boolean or DEFAULT"});
+    return result;
+  }
+  auto setting = std::make_shared<PgRuntimeSetting>(*original);
+  setting->redshiftAssignment = PgRuntimeSetting::RedshiftAssignment{option->second, value};
+  result.postgresRuntimeSetting = std::move(setting);
+  return result;
+}
 
 Parser::DmlGrammar RedshiftParser::dmlGrammar() const {
   auto grammar = PostgreSQLParser::dmlGrammar();
@@ -24,7 +96,7 @@ ExprId RedshiftParser::postfix(ExprId base) {
     } else if (eat(".")) {
       auto field = namePart(true);
       const auto name = context_.ast.identifier(field.identifier);
-      const auto key = node({ExprKind::String, field.range, canonicalIdentifier(context_.dialect, name, false), {}, {}});
+      const auto key = node({ExprKind::String, field.range, name, {field}, {}});
       base = node({ExprKind::Subscript, {begin, field.range.end}, ".", {}, {base, key}});
     } else {
       return base;

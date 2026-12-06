@@ -246,6 +246,10 @@ int main() {
         return completeSql(Dialect::PostgreSQL, input, input.size(), nullptr, {}, options);
       };
       expect(completeRedshift("SELECT JSON_PAR"), "JSON_PARSE", CompletionKind::Function);
+      expect(completeRedshift("SET enable_case_sensitive_su"), "ENABLE_CASE_SENSITIVE_SUPER_ATTRIBUTE",
+             CompletionKind::Keyword);
+      expect(completeRedshift("SET enable_case_sensitive_identifier TO OF"), "OFF", CompletionKind::Keyword);
+      expect(completeRedshift("RESET navigate_super"), "NAVIGATE_SUPER_NULL_ON_ERROR", CompletionKind::Keyword);
       expect(completeRedshift("CREATE TABLE events (document SUP"), "SUPER", CompletionKind::Type);
       expect(completeRedshift("CREATE TABLE events (serialized VARB"), "VARBYTE", CompletionKind::Type);
       check(!find(complete(Dialect::PostgreSQL, "SELECT JSON_SERI|"), "JSON_SERIALIZE", CompletionKind::Function),

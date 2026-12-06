@@ -234,7 +234,8 @@ std::vector<std::size_t> relationLeaves(const ModelStatement &query, RelationId 
 }
 namespace {
 std::string identifier(const Compilation &c, const NamePart &name) {
-  const bool preserveQuotedCase = name.quoted && c.options.extension != SqlExtension::Redshift;
+  const bool preserveQuotedCase = name.quoted && (c.options.extension != SqlExtension::Redshift ||
+      (c.names.redshiftSuperSettings && c.names.redshiftSuperSettings->caseSensitiveIdentifiers));
   return canonicalIdentifier(c.dialect, c.ast.identifier(name.identifier),
                              preserveQuotedCase);
 }
@@ -1357,6 +1358,17 @@ public:
       if (e.duckDbLambdaBodyName)
         for (const auto &part : e.name) out.name.push_back(c.ast.identifier(part.identifier));
       else out.name = qualified(c, e.name);
+      const auto &redshift = m.context.redshiftSuperSettings;
+      if (redshift && e.kind == ExprKind::Name && e.name.size() > 1 && redshift->caseSensitiveAttributes) {
+        auto sourcePath = std::make_shared<std::vector<std::string>>();
+        for (const auto &part : e.name) sourcePath->push_back(c.ast.identifier(part.identifier));
+        out.redshiftSourcePath = std::move(sourcePath);
+      }
+      if (redshift && e.kind == ExprKind::String && e.name.size() == 1) {
+        const bool preserve = e.name.front().quoted ? redshift->caseSensitiveIdentifiers : redshift->caseSensitiveAttributes;
+        out.value = canonicalIdentifier(c.dialect, std::move(out.value), preserve);
+        out.name.clear();
+      }
       if (out.kind == ExprKind::SequenceValue && c.dialect == Dialect::MariaDB && catalog && c.options.mariaDbAtLeast(11, 5)) {
         std::optional<bool> storageUnsigned;
         if (const auto found = mariaDbSequenceTypes.find(out.name); found != mariaDbSequenceTypes.end()) {
@@ -4472,6 +4484,17 @@ public:
           m.expressions.at(p.expression).kind == ExprKind::Row)
         c.report(DiagnosticCode::InvalidQueryShape, m.expressions.at(p.expression).origin,
                  "a MariaDB SELECT output requires a scalar value at each position");
+      if (m.context.redshiftSuperSettings && (p.alias.empty() || p.implicitAlias)) {
+        const auto *path = &m.expressions.at(p.expression);
+        while (path->kind == ExprKind::Subscript && path->value != ".")
+          path = &m.expressions.at(path->operands.front());
+        if (path->redshiftSuperColumnParts || (path->kind == ExprKind::Subscript && path->value == ".")) {
+          const auto name = path->redshiftSuperColumnParts ? path->name.back() :
+              m.expressions.at(path->operands.back()).value;
+          p.alias = canonicalIdentifier(c.dialect, name, m.context.redshiftSuperSettings->caseSensitiveIdentifiers);
+          p.implicitAlias = true;
+        }
+      }
       bindCompositeProjection(m, p);
       for (const auto &replacement : p.replacements)
         bind(m, replacement.expression, visible, false, ctes, outer, pendingQueries, visibleShape);
@@ -10118,6 +10141,13 @@ private:
              "Couchbase SQL++ field requires an unambiguous document source: " + e.name.front());
   }
 
+  void bindRedshiftSuperAttributes(ModelExpression &expression, std::size_t receiverParts) {
+    expression.redshiftSuperColumnParts = static_cast<std::uint8_t>(receiverParts);
+    if (!expression.redshiftSourcePath) return;
+    for (auto i = receiverParts; i < expression.name.size(); ++i)
+      if (!expression.nameQuoted[i]) expression.name[i] = expression.redshiftSourcePath->at(i);
+  }
+
   bool bindRedshiftSuperPath(const Frame &frame, ModelExpression &expression) {
     ModelExpression receiver;
     // Redshift relations can be qualified through database, schema and table.
@@ -10147,7 +10177,7 @@ private:
         return true;
       }
       expression.binding = binding;
-      expression.redshiftSuperColumnParts = static_cast<std::uint8_t>(receiver.name.size());
+      bindRedshiftSuperAttributes(expression, receiver.name.size());
       return true;
     }
     return false;
@@ -10280,7 +10310,7 @@ private:
           });
           if (source != it->visible.end()) {
             e.binding = ColumnBinding{*source, 0, it->query->id};
-            e.redshiftSuperColumnParts = 1;
+            bindRedshiftSuperAttributes(e, 1);
             return;
           }
         }
@@ -11403,9 +11433,16 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       struct RestoreExtension {
         SqlExtension &active;
         SqlExtension initial;
-        ~RestoreExtension() { active = initial; }
-      } restoreExtension{c.options.extension, initialExtension};
+        std::optional<RedshiftSuperSettings> &settings, initialSettings;
+        ~RestoreExtension() {
+          active = initial;
+          settings = initialSettings;
+        }
+      } restoreExtension{c.options.extension, initialExtension, c.names.redshiftSuperSettings,
+                         c.names.redshiftSuperSettings};
       c.options.extension = statement.h2ActiveMode.value_or(initialExtension);
+      if (initialExtension == SqlExtension::Redshift)
+        c.names.redshiftSuperSettings = script.namesAtStatement(names).redshiftSuperSettings;
       return lower.run(statement);
     }();
     c.model.roots.push_back(root);

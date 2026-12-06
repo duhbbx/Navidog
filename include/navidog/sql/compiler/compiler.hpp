@@ -1716,6 +1716,16 @@ struct PgSettingValue {
   PgSettingIntervalFields intervalFields = PgSettingIntervalFields::Unspecified;
   std::optional<int> intervalPrecision = {};
 };
+enum class RedshiftSuperOption { CaseSensitiveAttributes, CaseSensitiveIdentifiers, NullOnNavigationError,
+                                 NullOnCastError, NullOnParseError };
+struct RedshiftSuperSettings {
+  bool caseSensitiveAttributes = false;
+  bool caseSensitiveIdentifiers = false;
+  bool nullOnNavigationError = true;
+  bool nullOnCastError = true;
+  bool nullOnParseError = false;
+  bool &value(RedshiftSuperOption);
+};
 struct PgRuntimeSetting {
   struct SystemOptions {
     SourceRange origin;
@@ -1744,6 +1754,11 @@ struct PgRuntimeSetting {
   std::optional<PolarPartitionValidation> polarPartitionValidation;
   std::optional<IvoryCompatibility> ivoryCompatibility;
   std::optional<EdbAssignment> edbAssignment;
+  struct RedshiftAssignment {
+    RedshiftSuperOption option;
+    std::optional<bool> enabled;
+  };
+  std::optional<RedshiftAssignment> redshiftAssignment;
   std::optional<SystemOptions> system;
 };
 template <class Name> struct BasicPgNotification {
@@ -5918,6 +5933,7 @@ struct NameResolutionContext {
   std::optional<bool> polarSkipPartitionValidation;
   IvorySqlMode ivorySqlMode = IvorySqlMode::PostgreSQL;
   std::optional<EdbCompatibility> edbCompatibility;
+  std::optional<RedshiftSuperSettings> redshiftSuperSettings;
   bool separateMySqlSchema = false; // A two-part table name selects a schema in the current database.
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
@@ -6119,6 +6135,7 @@ struct ModelExpression {
   std::optional<ColumnBinding> binding;
   std::optional<RowBinding> rowBinding;
   std::uint8_t redshiftSuperColumnParts = 0; // Remaining name parts access attributes of the bound SUPER column.
+  std::shared_ptr<const std::vector<std::string>> redshiftSourcePath;
   std::optional<CouchbaseNameBinding> couchbaseName;
   std::vector<ColumnBinding> coalescedBindings;
   QueryId query = 0;

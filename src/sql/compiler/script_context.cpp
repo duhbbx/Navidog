@@ -190,6 +190,7 @@ struct ScriptContext::Impl {
   IvorySqlMode ivorySessionMode = IvorySqlMode::PostgreSQL;
   IvorySqlMode ivoryEffectiveMode = IvorySqlMode::PostgreSQL;
   std::optional<EdbCompatibility> edbDefaults, edbSession, edbEffective;
+  std::optional<RedshiftSuperSettings> redshiftDefaults, redshiftSession, redshiftEffective;
   bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
     std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits, duckDbMacroEdits, packageEdits;
@@ -199,6 +200,7 @@ struct ScriptContext::Impl {
     std::optional<bool> polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation;
     IvorySqlMode ivorySessionMode, ivoryEffectiveMode;
     std::optional<EdbCompatibility> edbSession, edbEffective;
+    std::optional<RedshiftSuperSettings> redshiftSession, redshiftEffective;
     bool pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited;
   };
   struct Savepoint {
@@ -290,7 +292,7 @@ struct ScriptContext::Impl {
             routines.size(), bytes, cursorGeneration,
             pgSessionPath, pgEffectivePath, pgSessionRoutinePolicy, pgEffectiveRoutinePolicy,
             polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation,
-            ivorySessionMode, ivoryEffectiveMode, edbSession, edbEffective,
+            ivorySessionMode, ivoryEffectiveMode, edbSession, edbEffective, redshiftSession, redshiftEffective,
             pgSessionPrincipalUnknown, pgEffectivePrincipalUnknown, inherited};
   }
   void begin(bool fromSavepoint = false) {
@@ -324,6 +326,8 @@ struct ScriptContext::Impl {
     ivoryEffectiveMode = state.ivoryEffectiveMode;
     edbSession = state.edbSession;
     edbEffective = state.edbEffective;
+    redshiftSession = state.redshiftSession;
+    redshiftEffective = state.redshiftEffective;
     pgSessionPrincipalUnknown = state.pgSessionPrincipalUnknown;
     pgEffectivePrincipalUnknown = state.pgEffectivePrincipalUnknown;
     inherited = state.inherited;
@@ -347,6 +351,7 @@ struct ScriptContext::Impl {
     pgEffectivePrincipalUnknown = pgSessionPrincipalUnknown;
     ivoryEffectiveMode = ivorySessionMode;
     edbEffective = edbSession;
+    redshiftEffective = redshiftSession;
     transactionStart.reset();
     auroraDsqlWork = {};
     savepoints.clear();
@@ -1067,6 +1072,7 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
     d->pgDefaultRoutinePolicy = d->names.postgresRoutineNamePolicy;
     d->ivoryDefaultMode = d->names.ivorySqlMode;
     d->edbDefaults = d->names.edbCompatibility;
+    d->redshiftDefaults = d->names.redshiftSuperSettings;
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base)) {
       d->names.cockroachTransactionTimestamp = parent->namesAtStatement({}).cockroachTransactionTimestamp;
       d->pgDefaultRoutinePolicy = parent->d->pgDefaultRoutinePolicy;
@@ -1074,6 +1080,10 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
       d->names.polarSkipPartitionValidation = parent->d->polarEffectiveSkipPartitionValidation;
       d->ivoryDefaultMode = parent->d->ivoryDefaultMode;
       d->names.ivorySqlMode = parent->d->ivoryEffectiveMode;
+      if (parent->d->redshiftEffective) {
+        d->redshiftDefaults = parent->d->redshiftDefaults;
+        d->names.redshiftSuperSettings = parent->d->redshiftEffective;
+      }
       if (d->names.edbCompatibility && parent->d->edbEffective) {
         d->edbDefaults = parent->d->edbDefaults;
         d->names.edbCompatibility = parent->d->edbEffective;
@@ -1084,6 +1094,7 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
     d->pgSessionPath = d->pgEffectivePath = {d->names.postgresSearchPath, d->names.postgresSearchPathUnknown};
     d->ivorySessionMode = d->ivoryEffectiveMode = d->names.ivorySqlMode;
     d->edbSession = d->edbEffective = d->names.edbCompatibility;
+    d->redshiftSession = d->redshiftEffective = d->names.redshiftSuperSettings;
   }
   d->names.sqlServerTablesComplete = dialect == Dialect::SQLServer;
   d->insensitive = dialect != Dialect::CouchbaseSql &&
@@ -1186,6 +1197,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
     result.polarSkipPartitionValidation = d->polarEffectiveSkipPartitionValidation;
     result.ivorySqlMode = d->ivoryEffectiveMode;
     if (d->edbEffective) result.edbCompatibility = d->edbEffective;
+    if (d->redshiftEffective) result.redshiftSuperSettings = d->redshiftEffective;
     result.postgresSearchPath = d->pgEffectivePath.entries;
     result.postgresSearchPathUnknown = d->pgEffectivePath.unknown ||
         (d->pgEffectivePrincipalUnknown && !result.postgresSearchPath);
@@ -3531,6 +3543,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       d->pgSessionRoutinePolicy = d->pgEffectiveRoutinePolicy = d->pgDefaultRoutinePolicy;
       d->ivorySessionMode = d->ivoryEffectiveMode = d->ivoryDefaultMode;
       d->edbSession = d->edbEffective = d->edbDefaults;
+      d->redshiftSession = d->redshiftEffective = d->redshiftDefaults;
       d->polarSessionSkipPartitionValidation.reset();
       d->polarEffectiveSkipPartitionValidation.reset();
     }
@@ -3547,6 +3560,14 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       const auto enabled = assignment.enabled.value_or(d->edbDefaults->value(assignment.setting));
       d->edbEffective->value(assignment.setting) = enabled;
       if (!local) d->edbSession->value(assignment.setting) = enabled;
+    }
+    if (setting->redshiftAssignment) {
+      const auto &assignment = *setting->redshiftAssignment;
+      if (!d->redshiftDefaults) d->redshiftDefaults = q.context.redshiftSuperSettings.value_or(RedshiftSuperSettings{});
+      if (!d->redshiftEffective) d->redshiftEffective = d->redshiftSession = d->redshiftDefaults;
+      const bool enabled = assignment.enabled.value_or(d->redshiftDefaults->value(assignment.option));
+      d->redshiftEffective->value(assignment.option) = enabled;
+      if (!local) d->redshiftSession->value(assignment.option) = enabled;
     }
     if (const auto &policy = setting->polarPartitionValidation) {
       d->polarEffectiveSkipPartitionValidation = policy->skip;

@@ -2733,6 +2733,11 @@ void postgresRuntimeSettingJson(std::ostream &out, const PgRuntimeSetting *setti
     if (const auto enabled = setting->edbAssignment->enabled) out << (*enabled ? "true" : "false");
     else out << "null";
   }
+  if (const auto &assignment = setting->redshiftAssignment) {
+    out << ",\"redshiftSuperOption\":" << int(assignment->option) << ",\"enabled\":";
+    if (assignment->enabled) out << (*assignment->enabled ? "true" : "false");
+    else out << "null";
+  }
   if (setting->polarPartitionValidation) {
     out << ",\"polarSkipPartitionValidation\":";
     if (const auto skip = setting->polarPartitionValidation->skip) out << (*skip ? "true" : "false");
@@ -5725,6 +5730,13 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     if (m.groupByAll) out << ",\"groupByAll\":true";
     if (m.oracleGroupingKeysResolved) out << ",\"oracleGroupingKeysResolved\":true";
     if (m.context.oracleGroupByPositionEnabled) out << ",\"oracleGroupByPositionEnabled\":true";
+    if (const auto &super = m.context.redshiftSuperSettings) {
+      out << ",\"redshiftSuperSettings\":{\"caseSensitiveAttributes\":" << (super->caseSensitiveAttributes ? "true" : "false")
+          << ",\"caseSensitiveIdentifiers\":" << (super->caseSensitiveIdentifiers ? "true" : "false")
+          << ",\"nullOnNavigationError\":" << (super->nullOnNavigationError ? "true" : "false")
+          << ",\"nullOnCastError\":" << (super->nullOnCastError ? "true" : "false")
+          << ",\"nullOnParseError\":" << (super->nullOnParseError ? "true" : "false") << '}';
+    }
     if (c.options.extension == SqlExtension::IvorySql)
       out << ",\"effectiveIvorySqlMode\":" <<
           json(m.context.ivorySqlMode == IvorySqlMode::Oracle ? "oracle" : "pg");
