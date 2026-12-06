@@ -1,3 +1,4 @@
+#include "navidog/kylin_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/cql_indexes.hpp"
@@ -634,7 +635,13 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
     auto token=refresh?metadataCancellation_:cancellation();auto profile=original;
     if (profile.driver==DatabaseKind::SparkSql || (canUseSparkObjectDialect(profile) && !database.isEmpty()))
         profile=scopeSparkCatalog(std::move(profile),database);
-    else if (profile.driver!=DatabaseKind::Kyuubi) profile.database=metadataDatabase(profile,database);
+    else if (profile.driver==DatabaseKind::Kylin) {
+        try { profile=scopeKylinProject(profile,database); }
+        catch (const std::exception&) {
+            if (refresh) metadataRefreshing_=false;
+            return false;
+        }
+    } else if (profile.driver!=DatabaseKind::Kyuubi) profile.database=metadataDatabase(profile,database);
     const auto scope=profile.driver==DatabaseKind::Kyuubi ? database : profile.database;
     if(refresh){metadataProfileId_=profile.id;metadataDatabase_=scope;}
     if(refresh)invalidateMetadata(profile.id,scope,false);
@@ -704,6 +711,7 @@ void QueryService::removeMetadata(const QString& id) {
 }
 namespace {
 ConnectionProfile catalogProfile(ConnectionProfile profile, const CatalogNode &node) {
+    if (profile.driver==DatabaseKind::Kylin) return scopeKylinProject(std::move(profile),node.database);
     if (!node.database.isEmpty() && !isFileDatabase(profile.driver) && !usesSchemaAtConnection(profile.driver))
         profile.database = node.database;
     if (isRedisFamily(profile.driver)) {
@@ -721,8 +729,9 @@ bool QueryService::catalog(const ConnectionProfile& original, const CatalogNode&
     QMetaObject::invokeMethod(worker_, [this, original, node, requestId, token,isolated] {
         const OperationTimer timing(node.kind == "connection" ? TimedOperation::OpenConnection : TimedOperation::LoadCatalog);
         CatalogResult result;
-        const auto profile = catalogProfile(original, node);
+        auto profile=original;
         try {
+            profile=catalogProfile(original,node);
             if (token->load()) result.cancelled = true;
             else {
                 auto fresh=isolated?connectDatabase(profile):std::unique_ptr<Database>{};
@@ -743,8 +752,10 @@ bool QueryService::catalogCounts(const ConnectionProfile &original, const QVecto
                                  bool showSystemObjects, QString requestId, const Cancellation &token) {
     if (busy_ || catalogCountCancellation_ || folders.isEmpty() || !isConnected(original.id))
         return false;
+    ConnectionProfile profile;
+    try { profile=catalogProfile(original,folders.first()); }
+    catch (const std::exception&) { return false; }
     catalogCountCancellation_ = token;
-    auto profile = catalogProfile(original, folders.first());
     QMetaObject::invokeMethod(worker_, [this, profile = std::move(profile), folders,
                                      showSystemObjects, requestId = std::move(requestId), token] {
         QVector<CatalogChildCount> counts;
@@ -891,11 +902,11 @@ bool QueryService::objectDetails(const ConnectionProfile& profile, const Catalog
         const OperationTimer timing(TimedOperation::ReadSourceDefinition);
         CatalogObjectDetails result;
         try {
-            auto connection = profile;
+            auto connection = profile.driver==DatabaseKind::Kylin ? scopeKylinProject(profile,node.database) : profile;
             if (indexTablespace) connection.advanced.initialSql.clear();
             auto db = connectDatabase(connection);
             result = indexTablespace ? readIndexTablespaceSettings(*db, profile, node, token)
-                                    : readCatalogObjectDetails(*db, profile, node, token);
+                                    : readCatalogObjectDetails(*db, connection, node, token);
         } catch (const std::exception& error) {
             result.error = QString::fromUtf8(error.what());
         }

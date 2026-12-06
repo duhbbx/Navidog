@@ -1,3 +1,4 @@
+#include "navidog/kylin_catalog.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/database_tools.hpp"
 #include "jdbc_catalog.hpp"
@@ -449,6 +450,7 @@ bool supportsTableAction(K k,A a) {
     if (k==K::DatabricksSql || k==K::Hive) return a!=A::Check;
     if (usesSparkObjectDialect(k)) return a!=A::Check && a!=A::GrantPrivileges && a!=A::TablePrivileges;
     if (k==K::Impala) return a!=A::Check;
+    if (k==K::Kylin) return a==A::CountRows || a==A::ExportCsv || a==A::Dictionary;
     if (k==K::Snowflake) return a!=A::Check && a!=A::Repair && a!=A::Optimize;
     if (isCqlFamily(k)) return a == A::ExportCsv || a == A::Dictionary;
     if(a==A::GenerateData)

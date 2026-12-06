@@ -423,12 +423,12 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     return out;
 }
 
-TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cancellation& cancel, bool readPrimaryKeys) {
     TableDefinition out;
     out.node = node;
     out.exists = true;
     const auto columns = query(db, JdbcMetadata::Columns, node.schema, node.object, 512, cancel);
-    const auto keys = query(db, JdbcMetadata::PrimaryKeys, node.schema, node.object, 512, cancel);
+    const auto keys = readPrimaryKeys ? query(db, JdbcMetadata::PrimaryKeys, node.schema, node.object, 512, cancel) : Rows(QueryResult{});
     for (auto result : {&columns.result, &keys.result})
         if (result->truncated || result->cellTruncated || result->cancelled)
             throw std::runtime_error("JDBC 表结构读取不完整");
@@ -660,6 +660,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
         object.kind = scopedPostgres && nativeType.contains("MATERIALIZED",Qt::CaseInsensitive)
             ? QString("materializedView") : tableType(nativeType);
         object.key = object.kind + ":" + object.schema + ":" + object.name;
+        object.comments = tables.get(row,"REMARKS").toString();
         relations.insert({object.schema, object.name}, out.objects.size());
         out.objects << std::move(object);
     }
@@ -695,9 +696,12 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     for (const auto& row : columns.result.rows) {
         const auto location = relations.constFind({columns.get(row, "TABLE_SCHEM").toString(),
                                                    columns.get(row, "TABLE_NAME").toString()});
-        if (location != relations.cend())
-            out.objects[*location].columns << MetadataColumn{columns.get(row, "COLUMN_NAME").toString(),
+        if (location != relations.cend()) {
+            MetadataColumn column{columns.get(row, "COLUMN_NAME").toString(),
                 columnType(columns, row), {}, columns.get(row, "ORDINAL_POSITION").toInt()};
+            column.comments=columns.get(row,"REMARKS").toString();
+            out.objects[*location].columns << std::move(column);
+        }
     }
     // Driver support for routine metadata varies. Include positive results without
     // making missing-routine claims in an incomplete catalog.
@@ -729,7 +733,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             object.variadic=row.value(6).toBool();
             out.objects<<std::move(object);
         }
-    } else for (auto kind : {JdbcMetadata::Functions, JdbcMetadata::Procedures}) {
+    } else if (p.driver!=DatabaseKind::Kylin) for (auto kind : {JdbcMetadata::Functions, JdbcMetadata::Procedures}) {
         try {
             const auto rows = query(db, kind, scope, {}, 5000, cancel);
             const bool function = kind == JdbcMetadata::Functions;

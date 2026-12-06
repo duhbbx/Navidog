@@ -1,3 +1,4 @@
+#include "navidog/kylin_catalog.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/timescale_design.hpp"
 #include "navidog/table_design.hpp"
@@ -169,6 +170,7 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (p.driver==K::Kylin) return kylinQualifiedName(n);
     if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
     if (p.driver==K::DatabricksSql) return databricksQualifiedName(p,n);
     if (usesSparkObjectDialect(p.driver)) return sparkQualifiedName(p,n);
@@ -183,6 +185,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (p.driver==K::Kylin) return readKylinTable(db,p,node,cancel);
     if (p.driver==K::Snowflake) return readSnowflakeTable(db,p,node,cancel,details);
     if (p.driver==K::DatabricksSql) return readDatabricksTable(db,p,node,cancel,details);
     if (p.driver==K::Hive) return readHiveTable(db,p,node,cancel,details);

@@ -189,6 +189,9 @@ class MainWindow final : public QMainWindow {
                           navidog::DatabaseVersion);
     void closeDatabase(QTreeWidgetItem *);
     void populateNavigationMenu(QMenu *, QTreeWidgetItem *);
+    void appendKylinActions(QMenu&,const QString&,const navidog::CatalogNode&,bool,
+                            const std::function<void()>& refreshSearch);
+    void startKylinInternalBulk(const QString&,const navidog::CatalogNode&,bool drop);
     void populateCatalogMenu(QMenu *, QTreeWidgetItem *, const std::function<void()> &refreshSearch);
     ObjectsPane *createObjectsPane(const navidog::ConnectionProfile &,
                                    const navidog::CatalogNode &);

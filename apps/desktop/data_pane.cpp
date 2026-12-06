@@ -723,7 +723,8 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
+    const bool toolsInResult = driver_==navidog::DatabaseKind::Kylin ||
+        navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
         navidog::usesTypedPgwireValues(driver_);
     for (const auto& [available, task, icon] : dataTools) {
         const auto writes = navidog::tableActionWrites(task);
@@ -744,7 +745,8 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
         if (writes)
             writeTools_ << item;
     }
-    if (navidog::isCqlFamily(driver_) && (node.kind != "table" || p.readOnly || p.http.enabled)) {
+    if (driver_==navidog::DatabaseKind::Kylin ||
+        (navidog::isCqlFamily(driver_) && (node.kind != "table" || p.readOnly || p.http.enabled))) {
         for (auto* write : {add, remove, commit, discard}) {
             write->hide();
             toolbarButtons.removeAll(write);

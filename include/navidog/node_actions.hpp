@@ -95,7 +95,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         a<<A::NewQuery;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && !isCqlFamily(driver) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && !isCqlFamily(driver) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
     if(driver==DatabaseKind::SQLite && kind=="builtin")return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
@@ -185,6 +185,15 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (driver == DatabaseKind::TimescaleDb && kind.startsWith("timescale"))
         return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
     if (kind == "nativeWireInfo") return {A::Preview,A::CopyName};
+    if (driver==DatabaseKind::Kylin) {
+        if (kind=="database" || kind=="schema") return {opened ? A::CloseDatabase : A::OpenDatabase,
+            A::NamespaceProperties,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::Refresh,A::CopyName};
+        if (kind=="table" || kind=="view") return {A::Preview,A::NewQuery,A::Definition,A::ObjectProperties,
+            A::GenerateSql,A::ExportTable,A::Dictionary,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="column" || QStringList{"kylinUser","kylinGroup","kylinAccess","kylinLogicalView","kylinInternalTable"}.contains(kind))
+            return {A::ObjectProperties,A::CopyName};
+        return {A::Refresh,A::CopyName};
+    }
     if (isManualJdbc(driver) && !usesSchemaOnlyJdbc(driver) && driver!=DatabaseKind::MogDb && driver!=DatabaseKind::Snowflake && driver!=DatabaseKind::DatabricksSql && driver!=DatabaseKind::Impala) {
         if (kind == "database" || kind == "schema") return {A::NewQuery,A::Refresh,A::CopyName};
         if (kind == "table" || kind == "view") return {A::Preview,A::Refresh,A::CopyName};

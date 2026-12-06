@@ -1,3 +1,4 @@
+#include "navidog/kylin_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -20,6 +21,7 @@ QString lit(const QString& value, K kind) {
 }
 MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema,
                          const Cancellation& cancel, bool includeSystemObjects) {
+    if (p.driver==K::Kylin) return collectKylinMetadata(db,p,schema,cancel);
     if (p.driver==K::Hive) return collectHiveMetadata(db,p,schema,cancel,true);
     if (p.driver==K::Impala) return collectImpalaMetadata(db,p,cancel,true);
     if (p.driver==K::DatabricksSql) return collectDatabricksMetadata(db,p,schema,cancel,true);

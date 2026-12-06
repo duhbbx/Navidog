@@ -1,3 +1,4 @@
+#include "navidog/kylin_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include <QUrl>
 #include "navidog/cql_indexes.hpp"
@@ -767,6 +768,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
   return q + name + q;
 }
 static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
+  if (p.driver==DatabaseKind::Kylin && !node.object.isEmpty()) return kylinQualifiedName(node);
   if (p.driver==DatabaseKind::Snowflake) return snowflakeQualifiedName(p,node);
   if (p.driver==DatabaseKind::DatabricksSql) return databricksQualifiedName(p,node);
   if (p.driver==DatabaseKind::SparkSql || (p.driver==DatabaseKind::Kyuubi &&
@@ -1286,6 +1288,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
   if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p.driver,n,cancel);
+  if (p.driver==DatabaseKind::Kylin) return loadKylinCatalog(db,p,n,cancel);
   if (p.driver==DatabaseKind::Hive) return loadHiveObjectCatalog(db,p,n,cancel);
   if (usesSparkObjectDialect(p.driver)) {
     if (kyuubiSparkSession(db,p,cancel)) return loadSparkCatalog(db,p,n,cancel);

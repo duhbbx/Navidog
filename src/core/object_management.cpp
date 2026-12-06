@@ -1,3 +1,4 @@
+#include "navidog/kylin_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include "navidog/postgres_routine.hpp"
 #include "navidog/postgres_materialized_view.hpp"
@@ -763,10 +764,15 @@ QString catalogObjectTypeName(const QString& kind) {
         {"primaryKey", "主键"}, {"foreignKey", "外键"}, {"check", "检查约束"}, {"schema", "Schema"},
         {"database", "数据库"}, {"sequence", "序列"}, {"package", "包"}, {"packageSpec", "包头"}, {"packageBody", "包体"},
         {"builtin", "函数"}, {"mongoCollection", "集合"},
+        {"kylinLogicalView","逻辑视图"},{"kylinInternalTable","内部表"},{"kylinAccess","项目权限"},
+        {"kylinUser","用户"},{"kylinGroup","用户组"},
     };
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
+    if (driver==K::Kylin)
+        return QStringList{"database","schema","table","view","column","kylinLogicalView","kylinInternalTable",
+            "kylinUser","kylinGroup","kylinAccess"}.contains(kind);
     if (driver == K::Db2 && kind == "materializedView") return true;
     if (kind == "tablespace")
         return tablespaceFamily(driver) != TablespaceFamily::Unsupported;
@@ -898,6 +904,7 @@ bool supportsObjectBatchDrop(K driver, const QString& kind) {
         (tableMetadataSupported(driver) || isAnalyticalMySql(driver)));
 }
 bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<StatementTemplate> statement) {
+    if (driver==K::Kylin) return statement==StatementTemplate::Select && (kind=="table" || kind=="view");
     if (!statement) return supportsSourceDesign(driver,kind) || (kind=="table" && tableMetadataSupported(driver));
     if (kind=="table" && tableMetadataSupported(driver)) return true;
     return isSourceRelation(kind) && *statement==StatementTemplate::Select;
@@ -1134,11 +1141,35 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     const auto database = node.database.isEmpty() ? profile.database : node.database;
     const auto schema = node.schema.isEmpty() && profile.driver == K::SQLite ? QString("main") :
         node.schema.isEmpty() && isMySqlFamily(profile.driver) ? database : node.schema;
-    add(props, "名称", tableChild(node.kind) || node.kind == "database" || node.kind == "schema" ? node.name : node.object);
+    add(props, "名称", tableChild(node.kind) || node.kind == "database" || node.kind == "schema" ||
+        (profile.driver==K::Kylin && node.object.isEmpty()) ? node.name : node.object);
     add(props, "对象类型", catalogObjectTypeName(node.kind));
     add(props, "连接", profile.name);
     add(props, "数据库", database.isEmpty() ? "—" : database);
     add(props, "Schema", schema.isEmpty() ? "—" : schema);
+    if (profile.driver==K::Kylin) {
+        if (node.kind=="table" || node.kind=="view" || node.kind=="column") {
+            auto relation=node;
+            if (node.kind=="column") relation.kind="table";
+            const auto table=readKylinTable(db,profile,relation,cancel);
+            add(props,"字段数",QString::number(table.columns.size()));
+            if (node.kind=="column") {
+                for (const auto& column:table.columns) if (column.name==node.name) {
+                    add(props,"字段类型",column.type);
+                    add(props,"允许 NULL",column.nullable ? "是" : "否");
+                    add(props,"注释",column.comment);
+                }
+            }
+            details.sql=kylinTableDescription(table);
+        } else {
+            for (auto i=node.tableProperties.cbegin();i!=node.tableProperties.cend();++i) {
+                if (i.key().contains("password",Qt::CaseInsensitive) || i.key().contains("secret",Qt::CaseInsensitive)) continue;
+                if (i.value().canConvert<QString>()) add(props,i.key(),i.value().toString());
+            }
+            if (node.kind=="kylinLogicalView") details.sql=node.tableProperties.value("created_sql").toString();
+        }
+        return details;
+    }
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {

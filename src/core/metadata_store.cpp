@@ -1,3 +1,4 @@
+#include "navidog/kylin_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "metadata_relation_proofs.hpp"
@@ -70,9 +71,21 @@ QString metadataIdentity(const ConnectionProfile &p) {
                int(p.oracle.addressKind), int(p.oracle.role),
                p.oracle.configDirectory, p.oracle.externalAuthentication};
   if (p.driver==DatabaseKind::Kyuubi) parts.append(configuredKyuubiEngine(p));
+  if (p.driver==DatabaseKind::Kylin) {
+    try {
+      const auto endpoint=kylinEndpoint(p);
+      parts.append(endpoint.host);
+      parts.append(endpoint.port);
+      parts.append(endpoint.tls);
+    } catch (const std::exception&) {}
+  }
   return hash(parts);
 }
 QString metadataDatabase(const ConnectionProfile &profile, const QString &selected) {
+  if (profile.driver==DatabaseKind::Kylin && selected.isEmpty()) {
+    try { return kylinEndpoint(profile).project; }
+    catch (const std::exception&) { return profile.database; }
+  }
   if (profile.driver==DatabaseKind::Kyuubi) return selected;
   if (profile.driver==DatabaseKind::SparkSql && selected.isEmpty() && profile.sparkJdbcSchema.isNull())
     return "spark_catalog";

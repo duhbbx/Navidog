@@ -190,6 +190,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
   using A = navidog::NodeAction;
   auto decoratedCount = menu.actions().size();
   auto actionNode=node;actionNode.kind=kind;
+  if (driver==navidog::DatabaseKind::Kylin)
+      appendKylinActions(menu,id,actionNode,idle && sourceWritable,refreshSearch);
   for (auto action : navidog::nodeActions(actionNode, opened, driver)) {
     QAction *added = nullptr;
     switch (action) {
@@ -328,7 +330,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         addIconAction(*generate, icon, title, this, [this, item, type] { generateStatement(item, type); });
       };
       add("SELECT", navidog::StatementTemplate::Select);
-      if (kind == "table") {
+      if (kind == "table" && driver!=navidog::DatabaseKind::Kylin) {
         add("INSERT", navidog::StatementTemplate::Insert);
         add("UPDATE", navidog::StatementTemplate::Update);
         add("DELETE", navidog::StatementTemplate::Delete);
@@ -501,7 +503,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::NamespaceProperties:
       added =
-          menu.addAction(navidog::isCqlFamily(driver) ? "键空间属性"
+          menu.addAction(driver==navidog::DatabaseKind::Kylin && kind=="database" ? "项目属性"
+                         : navidog::isCqlFamily(driver) ? "键空间属性"
                          : kind == "database" ? "数据库属性" : "Schema 属性",
                          this, [this, item] { showNamespaceProperties(item); });
       added->setObjectName("contextNamespaceProperties");

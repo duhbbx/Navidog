@@ -13,5 +13,5 @@ MetadataSnapshot collectJdbcMetadata(Database&, const ConnectionProfile&, const 
 MetadataSnapshot collectTrinoMetadata(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool);
 QueryResult readTrinoMaterializedViews(Database&, const QString& catalog, const QString& schema,
                                        QueryLimits, const Cancellation&);
-TableDefinition readJdbcTable(Database&, const CatalogNode&, const Cancellation&);
+TableDefinition readJdbcTable(Database&, const CatalogNode&, const Cancellation&, bool readPrimaryKeys=true);
 }

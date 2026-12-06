@@ -75,7 +75,8 @@ bool isCatalogObjectCollection(const QString &kind) {
         "tableGroup", "users", "events", "jobs", "synonyms", "packages", "keys",
         "mongoCollections", "redisKeys", "timescaleChunks", "etcdKeys", "natsStreams",
         "messageGroup", "firestoreCollections", "couchbaseBuckets", "cosmosDatabases",
-        "ravenCollections", "searchIndexes", "searchAliases"
+        "ravenCollections", "searchIndexes", "searchAliases", "kylinLogicalViews", "kylinInternalTables",
+        "kylinProjectAccess", "kylinUsers", "kylinGroups"
     };
     return isCountableCatalogFolder(kind) || folders.contains(kind);
 }
@@ -119,13 +120,14 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("schema", {"schema"});
         add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory"});
         add("table", {"table", "tables", "mongoCollection", "mongoCollections", "tdChildren", "tdStables"});
-        add("view", {"view", "views"});
-        add("materialized-view", {"materializedView", "materializedViews"});
+        add("view", {"view", "views", "kylinLogicalViews", "kylinLogicalView"});
+        add("materialized-view", {"materializedView", "materializedViews", "kylinInternalTables", "kylinInternalTable"});
         add("procedure", {"procedure", "procedures"});
         add("function", {"function", "functions"});
         add("trigger", {"trigger", "triggers"});
         add("event", {"event", "events", "job", "jobs"});
-        add("users", {"user", "users", "kafkaGroup", "kafkaGroups", "rocketGroup", "rocketGroups"});
+        add("users", {"user", "users", "kafkaGroup", "kafkaGroups", "rocketGroup", "rocketGroups",
+            "kylinProjectAccess", "kylinAccess", "kylinUser", "kylinUsers", "kylinGroup", "kylinGroups"});
         add("column", {"column", "parameter", "parameters"});
         add("columns", {"columns"});
         add("key", {"index", "indexes", "keys", "primaryKey", "uniqueKey", "constraints", "check", "checks",
@@ -2407,12 +2409,12 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
     const auto driver = profile.driver;
     const bool sparkCatalog = navidog::usesSparkObjectDialect(driver) &&
         (driver==DatabaseKind::SparkSql || !match.database.isEmpty());
-    const bool schemaAtRoot = !sparkCatalog && (navidog::usesSchemaAtConnection(driver) ||
+    const bool schemaAtRoot = driver!=DatabaseKind::Kylin && !sparkCatalog && (navidog::usesSchemaAtConnection(driver) ||
                               navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb ||
                               driver == DatabaseKind::IvorySql) && !navidog::hasGaussDatabaseNode(driver) &&
                               driver!=DatabaseKind::Snowflake && driver!=DatabaseKind::DatabricksSql;
     const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
-    const bool hasSchema = schemaAtRoot || sparkCatalog || navidog::usesNativePostgres(driver) ||
+    const bool hasSchema = schemaAtRoot || driver==DatabaseKind::Kylin || sparkCatalog || navidog::usesNativePostgres(driver) ||
                            navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer ||
                            navidog::hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) ||
                            driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql;

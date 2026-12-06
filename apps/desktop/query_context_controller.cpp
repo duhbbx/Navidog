@@ -1,3 +1,4 @@
+#include "navidog/kylin_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "components.hpp"
 #include "connection_controller.hpp"
@@ -74,6 +75,8 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   const bool spark = navidog::canUseSparkObjectDialect(p);
   if ((p.driver==navidog::DatabaseKind::SparkSql || navidog::configuredKyuubiEngine(p)=="SPARK_SQL") &&
       pane->database.isEmpty()) pane->database="spark_catalog";
+  if (p.driver==navidog::DatabaseKind::Kylin && pane->database.isEmpty())
+    pane->database=navidog::metadataDatabase(p,{});
   if (schemaOnly)
     pane->database.clear();
   auto *redisScope = pane->findChild<QLabel *>("redisCommandScope");
@@ -120,7 +123,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
       schemas << n.schema;
   }
   const bool query = pane->kind == navidog::WorkspaceTabKind::Query;
-  const bool dbSelectable = query && (spark || p.driver==navidog::DatabaseKind::Impala || !navidog::isManualJdbc(p.driver)) && !navidog::isFileDatabase(p.driver) && !navidog::isRedisFamily(p.driver) &&
+  const bool dbSelectable = query && (spark || p.driver==navidog::DatabaseKind::Impala || p.driver==navidog::DatabaseKind::Kylin || !navidog::isManualJdbc(p.driver)) && !navidog::isFileDatabase(p.driver) && !navidog::isRedisFamily(p.driver) &&
                             p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka && p.driver != navidog::DatabaseKind::RocketMq &&
                             p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
                             (spark || !navidog::usesSchemaAtConnection(p.driver));

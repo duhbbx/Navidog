@@ -1,4 +1,5 @@
 #include "navidog/spark_catalog.hpp"
+#include "navidog/kylin_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/er_model.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -416,14 +417,15 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.schema = schema;
     project.title = schema + " · ER 图";
     if (isMySqlFamily(kind) || kind==K::Impala) project.database = schema;
-    if (kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) {
+    if (kind==K::Kylin || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) {
+        if (kind==K::Kylin) project.database=kylinEndpoint(profile).project;
         if (project.database.isEmpty() && kind!=K::Hive)
             project.database=read(db,kind==K::DatabricksSql || usesSparkObjectDialect(kind) ? "SELECT current_catalog()" : "SELECT CURRENT_DATABASE()",
                 cancel,2).value(0).value(0).toString();
         if (project.database.isEmpty() && kind!=K::Hive) design::fail("请选择数据库或 Catalog 与 Schema。");
         const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
         const auto folders=options.includeViews && (!usesSparkObjectDialect(kind) || project.database=="spark_catalog")
-            ? (usesSparkObjectDialect(kind) || kind==K::Impala ? QStringList{"tables","views"} : QStringList{"tables","views","materializedViews"}) : QStringList{"tables"};
+            ? (usesSparkObjectDialect(kind) || kind==K::Impala || kind==K::Kylin ? QStringList{"tables","views"} : QStringList{"tables","views","materializedViews"}) : QStringList{"tables"};
         for (const auto& folder:folders) {
             CatalogNode scope;
             scope.kind=folder;

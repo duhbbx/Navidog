@@ -42,6 +42,8 @@
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
+#include "navidog/kylin_catalog.hpp"
+#include <QJsonArray>
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/server_accounts.hpp"
 #include "navidog/metadata_cache.hpp"
@@ -1271,6 +1273,114 @@ private slots:
         change.object="data-team";
         QCOMPARE(previewServerAccountChange(profile,change),
             QString("GRANT ROLE `analyst` TO GROUP `data-team`"));
+    }
+
+    void kylinProjectScopePreservesDriverOptionsAndBuildsNativeRequests() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Kylin;
+        profile.jdbcConnectionUrl="jdbc:kylin:ssl=true;//kylin.example.invalid:7443/sales?timeout=3000";
+        const auto endpoint=kylinEndpoint(profile);
+        QCOMPARE(endpoint.host,QString("kylin.example.invalid"));
+        QCOMPARE(endpoint.project,QString("sales"));
+        QCOMPARE(endpoint.port,7443);
+        QVERIFY(endpoint.tls);
+        const auto finance=scopeKylinProject(profile,"finance");
+        QCOMPARE(finance.jdbcConnectionUrl,QString("jdbc:kylin:ssl=true;//kylin.example.invalid:7443/finance?timeout=3000"));
+        QCOMPARE(finance.database,QString("finance"));
+        QVERIFY_EXCEPTION_THROWN(scopeKylinProject(profile,"../sales"),std::runtime_error);
+        CatalogNode table;
+        table.kind="table";
+        table.database="finance";
+        table.schema="SSB";
+        table.object="LINE_ORDER";
+        KylinTask task{KylinAction::SampleSource,table};
+        task.rows=12000;
+        const auto sample=kylinActionRequest(finance,task);
+        QCOMPARE(sample.method,QByteArray("POST"));
+        QCOMPARE(sample.target,QByteArray("/kylin/api/tables/sampling_jobs"));
+        QCOMPARE(sample.body.toObject().value("qualified_table_name").toString(),QString("SSB.LINE_ORDER"));
+        QCOMPARE(sample.body.toObject().value("rows").toInt(),12000);
+        task.action=KylinAction::SetTableAccess;
+        task.name="BI & analytics";
+        task.group=true;
+        task.enabled=false;
+        const auto revoke=kylinActionRequest(finance,task);
+        QCOMPARE(revoke.target,QByteArray("/kylin/api/acl/sid/Group/BI%20%26%20analytics?project=finance"));
+        const auto tables=revoke.body.toArray().at(0).toObject().value("tables").toArray();
+        QCOMPARE(tables.size(),1);
+        QVERIFY(!tables.at(0).toObject().value("authorized").toBool());
+        QCOMPARE(tables.at(0).toObject().value("table_name").toString(),QString("LINE_ORDER"));
+        KylinTask view{KylinAction::CreateView,{}};
+        view.name="weekly";
+        view.sql="SELECT * FROM \"SSB\".\"LINE_ORDER\"";
+        const auto create=kylinActionRequest(finance,view);
+        QVERIFY(create.body.toObject().value("sql").toString().startsWith("CREATE LOGICAL VIEW `weekly` AS SELECT"));
+        view.sql="SELECT 1; DROP TABLE T";
+        QVERIFY_EXCEPTION_THROWN(kylinActionRequest(finance,view),std::runtime_error);
+        QCOMPARE(parseKylinEnvelope(200,R"({"code":"000","data":[1]})").toArray().size(),1);
+        QVERIFY_EXCEPTION_THROWN(parseKylinEnvelope(200,R"({"code":"403","msg":"Denied"})"),std::runtime_error);
+    }
+
+    void kylinCatalogReadsOnlySupportedJdbcMetadata() {
+        struct Catalog final : Database {
+            QVector<JdbcMetadata> requests;
+            QString serverVersion() override { return "5.0.4"; }
+            QStringList tables() override { return {"ORDERS"}; }
+            QueryResult execute(const QString&,QueryLimits,const Cancellation&) override {
+                QTest::qFail("Kylin structure reads depend on JDBC metadata",__FILE__,__LINE__);
+                return {};
+            }
+            QueryResult jdbcMetadata(JdbcMetadata kind,const QString&,const QString&,
+                                     QueryLimits,const Cancellation&) override {
+                requests<<kind;
+                switch (kind) {
+                case JdbcMetadata::Schemas: {
+                    auto result=mockRows({{"SALES"}});
+                    result.columns={"TABLE_SCHEM"};
+                    return result;
+                }
+                case JdbcMetadata::Tables: {
+                    auto result=mockRows({{"SALES","ORDERS","TABLE","Order source"}});
+                    result.columns={"TABLE_SCHEM","TABLE_NAME","TABLE_TYPE","REMARKS"};
+                    return result;
+                }
+                case JdbcMetadata::Columns: {
+                    auto result=mockRows({{"SALES","ORDERS","ORDER_NO","VARCHAR",1,1,"Source order number"}});
+                    result.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","TYPE_NAME","NULLABLE","ORDINAL_POSITION","REMARKS"};
+                    return result;
+                }
+                default:
+                    QTest::qFail("Kylin must avoid optional JDBC metadata methods",__FILE__,__LINE__);
+                    return {};
+                }
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Kylin;
+        profile.jdbcConnectionUrl="jdbc:kylin://kylin.example.invalid:7070/sales";
+        profile=scopeKylinProject(profile,{});
+        const auto cancel=cancellation();
+        CatalogNode project;
+        project.kind="database";
+        project.name=project.database="sales";
+        const auto structure=loadKylinCatalog(db,profile,project,cancel);
+        QVERIFY2(structure.error.isEmpty(),qPrintable(structure.error));
+        QCOMPARE(structure.nodes.front().schema,QString("SALES"));
+        auto tables=structure.nodes.front();
+        tables.kind="tables";
+        const auto list=loadKylinCatalog(db,profile,tables,cancel);
+        QVERIFY2(list.error.isEmpty(),qPrintable(list.error));
+        QCOMPARE(list.nodes.size(),1);
+        const auto table=readKylinTable(db,profile,list.nodes.front(),cancel);
+        QCOMPARE(table.columns.front().name,QString("ORDER_NO"));
+        QCOMPARE(kylinQualifiedName(table.node),QString("\"SALES\".\"ORDERS\""));
+        QVERIFY(supportsDataBrowsing(profile.driver));
+        QVERIFY(!supportsDataEditing(profile.driver));
+        auto snapshot=collectKylinMetadata(db,profile,"SALES",cancel);
+        QCOMPARE(snapshot.database,QString("sales"));
+        QCOMPARE(snapshot.objects.front().comments,QString("Order source"));
+        QCOMPARE(snapshot.objects.front().columns.front().comments,QString("Source order number"));
+        QVERIFY(!db.requests.contains(JdbcMetadata::PrimaryKeys));
     }
 
     void kyuubiObjectToolsRequireTheSparkBackend() {

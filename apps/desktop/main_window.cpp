@@ -1036,6 +1036,11 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 status_->setText("请等待当前操作完成");
                 return;
             }
+            if (definition && p.driver==navidog::DatabaseKind::Kylin &&
+                navidog::supportsObjectProperties(p.driver,node.kind)) {
+                showObjectProperties(id,node);
+                return;
+            }
             if (definition && (node.kind == "materializedView" ||
                 ((p.driver==navidog::DatabaseKind::YugabyteDb || p.driver==navidog::DatabaseKind::PolarDbPostgres) &&
                  node.kind=="table"))) {

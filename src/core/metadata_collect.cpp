@@ -1,3 +1,4 @@
+#include "navidog/kylin_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/package_design.hpp"
@@ -127,6 +128,7 @@ void metadata_detail::appendPostgresTypeMetadata(
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
+  if (p.driver==DatabaseKind::Kylin) return collectKylinMetadata(db,p,schema,cancel);
   if (p.driver==DatabaseKind::Hive) return collectHiveMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::Impala) return collectImpalaMetadata(db,p,cancel,searchOnly);
   if (usesSparkObjectDialect(p.driver) && kyuubiSparkSession(db,p,cancel)) {

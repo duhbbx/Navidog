@@ -662,6 +662,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
+    if (kind==K::Kylin) return {true,true};
     if (kind==K::Impala) return {true,false};
     if (kind==K::Kyuubi && !navidog::canUseSparkObjectDialect(profile)) return {};
     if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake || kind==K::DatabricksSql || navidog::usesSparkObjectDialect(kind)) return {true, true};

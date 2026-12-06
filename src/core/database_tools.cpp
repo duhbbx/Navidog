@@ -1,3 +1,4 @@
+#include "navidog/kylin_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/er_model.hpp"
@@ -88,6 +89,7 @@ QVector<TableDefinition> inventory(Database& db, const ConnectionProfile& profil
 }
 
 QString qualified(const CatalogNode& node, K driver) {
+    if (driver==K::Kylin) return kylinQualifiedName(node);
     if (driver==K::Snowflake) return snowflakeQualifiedName({},node);
     if (driver==K::DatabricksSql) return databricksQualifiedName({},node);
     if (usesSparkObjectDialect(driver)) return sparkQualifiedName({},node);
@@ -336,6 +338,7 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
 }
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {
+    if (profile.driver==K::Kylin) return scopeKylinProject(std::move(profile),node.database);
     if (profile.driver==K::SparkSql || (canUseSparkObjectDialect(profile) &&
         (node.tableProperties.value("kyuubiSparkCatalog").toBool() || !profile.sparkJdbcSchema.isNull())))
         return scopeSparkCatalog(std::move(profile),node.database);
@@ -616,6 +619,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         MetadataSnapshotPtr snapshot;
         MetadataSnapshotPtr namesOnlySnapshot;
         if (spark) target=scopeSparkCatalog(std::move(target),scope.first);
+        else if (profile.driver==K::Kylin) {
+            target.jdbcConnectionUrl=profile.jdbcConnectionUrl;
+            target=scopeKylinProject(std::move(target),scope.first);
+        }
         else target.database = scope.first;
         if (cache) try {
             for (const auto& variant : candidates.value(scope)) {
