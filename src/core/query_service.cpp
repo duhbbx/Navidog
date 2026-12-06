@@ -8,6 +8,7 @@
 #include "navidog/database.hpp"
 #include "navidog/ssh_session.hpp"
 #include "navidog/sql.hpp"
+#include "navidog/sql/compiler/worker_stack.hpp"
 #include "navidog/query_plan.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/query_data_source.hpp"
@@ -396,7 +397,6 @@ namespace {
 QString queryKey(const QString& profile,const QString& database,const QString& session){return profile+QChar(0x1f)+database+QChar(0x1f)+session;}
 // Query analysis runs the bounded SQL parser before dispatching to the database.
 // The default macOS worker stack is too small for unoptimized DDL parsing.
-constexpr uint queryWorkerStackBytes = 4 * 1024 * 1024;
 }
 struct QueryLane {
     QThread thread;
@@ -409,7 +409,7 @@ struct QueryLane {
         worker->moveToThread(&thread);
         QObject::connect(&thread, &QThread::finished, worker, &QObject::deleteLater);
         thread.setObjectName("navidog-query-session");
-        thread.setStackSize(queryWorkerStackBytes);
+        thread.setStackSize(sql::compiler::workerStackBytes);
         thread.start();
     }
     ~QueryLane(){if(token)token->store(true);thread.quit();thread.wait();}
@@ -580,7 +580,7 @@ QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new Query
     qRegisterMetaType<SourceDesignResult>();qRegisterMetaType<TableTaskResult>();qRegisterMetaType<NamespaceOptions>();qRegisterMetaType<NamespaceResult>();qRegisterMetaType<QueryOutcome>(); qRegisterMetaType<CatalogResult>(); qRegisterMetaType<TableDesignResult>();qRegisterMetaType<DataPageResult>();qRegisterMetaType<DataCommitResult>(); worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
     thread_.setObjectName("navidog-catalog-worker");
-    thread_.setStackSize(queryWorkerStackBytes);
+    thread_.setStackSize(sql::compiler::workerStackBytes);
     thread_.start();
     metadataWorker_->moveToThread(&metadataThread_);
     connect(&metadataThread_, &QThread::finished, metadataWorker_, &QObject::deleteLater);

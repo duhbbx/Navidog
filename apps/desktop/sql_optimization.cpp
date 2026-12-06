@@ -24,6 +24,7 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStandardItemModel>
+#include "navidog/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -39,6 +40,7 @@ QThreadPool &pool() {
   static QThreadPool p;
   static const bool initialized = [] {
     p.setMaxThreadCount(2);
+    p.setStackSize(navidog::sql::compiler::workerStackBytes);
     p.setExpiryTimeout(10000);
     return true;
   }();

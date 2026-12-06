@@ -200,7 +200,7 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             });
         }
         if(atLine && (source[i]=='/' || source[i]=='D' || source[i]=='d' || source[i]=='G' || source[i]=='g' || source[i]=='!')){auto lineEnd=source.find('\n',i);if(lineEnd==std::string_view::npos)lineEnd=source.size();auto line=source.substr(i,lineEnd-i);auto word=upper(line);
-            if(dialect==Dialect::MySQL && !line.empty() && line[0]=='!') {
+            if((dialect==Dialect::MySQL || dialect==Dialect::SparkSql) && !line.empty() && line[0]=='!') {
                 std::istringstream command(word);std::string operation,key,value,trailing;
                 if((command>>operation>>key>>value) && !(command>>trailing) && operation=="!SET" && key=="PLSQLUSESLASH" && (value=="TRUE" || value=="FALSE")) {
                     if(content(start,i))throw std::runtime_error("plsqlUseSlash 前的 SQL 缺少结束符");

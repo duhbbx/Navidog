@@ -5,6 +5,7 @@
 #include "editor_completion.hpp"
 #include <QRunnable>
 #include <QSemaphore>
+#include "navidog/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
 #include <chrono>
 #include <algorithm>
@@ -16,6 +17,7 @@ QThreadPool &pool() {
   static QThreadPool p;
   static bool init = [] {
     p.setMaxThreadCount(2);
+    p.setStackSize(navidog::sql::compiler::workerStackBytes);
     p.setExpiryTimeout(10000);
     return true;
   }();

@@ -12,6 +12,7 @@
 #include <QSignalBlocker>
 #include <QTreeWidgetItemIterator>
 #include <QTextBlock>
+#include "navidog/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
 #include <QVBoxLayout>
 #include <chrono>
@@ -77,6 +78,7 @@ QThreadPool &outlinePool() {
     static auto pool = [] {
         auto threads = std::make_unique<QThreadPool>();
         threads->setMaxThreadCount(2);
+        threads->setStackSize(navidog::sql::compiler::workerStackBytes);
         return threads;
     }();
     return *pool;

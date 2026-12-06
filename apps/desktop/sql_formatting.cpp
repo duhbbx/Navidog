@@ -28,6 +28,7 @@
 #include <QStackedWidget>
 #include <QTextCursor>
 #include <QTextDocument>
+#include "navidog/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
 #include <QTimer>
 #include <atomic>
@@ -42,6 +43,7 @@ QThreadPool &pool() {
   static QThreadPool p;
   static const bool init = [] {
     p.setMaxThreadCount(2);
+    p.setStackSize(navidog::sql::compiler::workerStackBytes);
     p.setExpiryTimeout(10000);
     return true;
   }();

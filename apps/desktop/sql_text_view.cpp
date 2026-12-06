@@ -8,6 +8,7 @@
 #include <QPainter>
 #include <QRunnable>
 #include <QScopedValueRollback>
+#include "navidog/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
 #include <QToolTip>
 #include <algorithm>
@@ -26,6 +27,7 @@ QThreadPool &foldPool() {
     static auto pool = [] {
         auto p = std::make_unique<QThreadPool>();
         p->setMaxThreadCount(2);
+        p->setStackSize(navidog::sql::compiler::workerStackBytes);
         return p;
     }();
     return *pool;
