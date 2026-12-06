@@ -2778,6 +2778,11 @@ void Parser::offsetFetch(SelectStatement &s, bool requireOrder) {
   }
 }
 void Parser::parse() {
+  struct RestoreExtension {
+    SqlExtension &active;
+    SqlExtension initial;
+    ~RestoreExtension() { active = initial; }
+  } restoreExtension{context_.options.extension, context_.options.extension};
   std::size_t count = 0;
   bool batchExclusive=false;
   const bool initialQuotedIdentifier = context_.options.tsqlQuotedIdentifier();
@@ -2846,6 +2851,10 @@ void Parser::parse() {
       if (parsed.sqlServerSet && context_.options.extension != SqlExtension::Babelfish)
         quotedIdentifier = sqlServerSessionChange(*parsed.sqlServerSet, SqlServerSetOption::QuotedIdentifier)
                                .value_or(quotedIdentifier);
+      if (context_.dialect == Dialect::H2) {
+        parsed.h2ActiveMode = context_.options.extension;
+        if (parsed.h2SetMode) context_.options.extension = parsed.h2SetMode->extension;
+      }
       afterStatementParsed(parsed);
       context_.statements.push_back(std::move(parsed));
     } catch (const ParseFailure &) {

@@ -1437,7 +1437,7 @@ enum class StatementKind {
   MySqlDo,
   UseSchema,
   YdbDeclare,
-  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload, AthenaRepairTable
+  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload, AthenaRepairTable, H2SetMode
 };
 
 enum class SqlServerSetOption {
@@ -1943,6 +1943,12 @@ using OracleMultiInsert = BasicOracleMultiInsert<NamePart, QualifiedName>;
 using ModelOracleMultiInsert = BasicOracleMultiInsert<std::string, std::vector<std::string>>;
 
 enum class H2ExplainMode { Plain, PlanFor, Analyze };
+std::optional<SqlExtension> h2ModeExtension(std::string_view name);
+std::string_view h2ModeName(SqlExtension);
+struct H2ModeSetting {
+  SqlExtension extension = SqlExtension::None;
+  SourceRange origin;
+};
 enum class Db2ExplainPlan { Selection, All, Plan };
 enum class Db2ExplainSnapshot { None, Include, Only };
 struct Db2Explain {
@@ -5154,6 +5160,8 @@ struct Statement {
   std::shared_ptr<const MySqlHandlerSyntax> mysqlHandler;
   std::shared_ptr<const RowPolicySyntax> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
+  std::optional<H2ModeSetting> h2SetMode;
+  std::optional<SqlExtension> h2ActiveMode;
   std::optional<Db2Explain> db2Explain;
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
@@ -6023,6 +6031,8 @@ struct ModelStatement {
   std::shared_ptr<const ModelMySqlHandler> mysqlHandler;
   std::shared_ptr<const ModelRowPolicy> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
+  std::optional<H2ModeSetting> h2SetMode;
+  std::optional<SqlExtension> h2ActiveMode;
   std::optional<Db2Explain> db2Explain;
   std::optional<MySqlExplain> mysqlExplain = {};
   std::optional<TiDbExplain> tiDbExplain;
@@ -6242,6 +6252,9 @@ struct ModelProgram {
   std::vector<QueryId> roots;
   SqlExtension sourceExtension = SqlExtension::None;
   DialectProfile sourceProfile() const { return {sourceDialect, sourceExtension}; }
+  DialectProfile sourceProfile(const ModelStatement &statement) const {
+    return {sourceDialect, statement.h2ActiveMode.value_or(sourceExtension)};
+  }
   bool empty() const { return queries.empty(); }
   std::size_t size() const { return queries.size(); }
   const ModelSelect &at(std::size_t i) const { return queries.at(i); }

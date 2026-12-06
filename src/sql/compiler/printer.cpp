@@ -5769,6 +5769,13 @@ public:
       });
       break;
     }
+    case StatementKind::H2SetMode: {
+      if (dialect != Dialect::H2 || !q.h2SetMode || h2ModeName(q.h2SetMode->extension).empty())
+        fail("H2 SET MODE requires a supported native compatibility mode");
+      put("SET MODE ");
+      put(h2ModeName(q.h2SetMode->extension));
+      break;
+    }
     case StatementKind::UseSchema:
       fail("schema selection requires native session semantics");
       break;

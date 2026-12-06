@@ -3072,6 +3072,35 @@ private slots:
         QVERIFY(!kyuubiQueryProfile("jdbc:hive2://host:10009/default"));
         QVERIFY(!kyuubiQueryProfile("jdbc:hive2://host:10009/default#var=x?kyuubi.engine.type=TRINO"));
     }
+    void h2JdbcCompatibilityModeIsSharedByEditorAndExecutionAnalysis() {
+        using namespace navidog;
+        using namespace sql::compiler;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::H2Legacy;
+        const auto selected = [&](const QString &options) {
+            profile.jdbcConnectionUrl = "jdbc:h2:tcp://host:9092/test;" + options;
+            return compilerProfileFor(profile.driver, compilerServerVersions(profile));
+        };
+        QCOMPARE(selected("IFEXISTS=TRUE")->dialect, Dialect::H2);
+        QCOMPARE(selected("mode=oraCle;IFEXISTS=TRUE")->extension, SqlExtension::H2Oracle);
+        QCOMPARE(selected("MODE=STRICT;MODE=STRICT")->extension, SqlExtension::H2Strict);
+        QCOMPARE(selected("MODE=STRICT;MODE=REGULAR")->extension, SqlExtension::None);
+        QCOMPARE(selected(R"(INIT=SELECT 1\;MODE=ORACLE)")->extension, SqlExtension::None);
+        QCOMPARE(selected(R"(INIT=SELECT 1\;SELECT 2;MODE=STRICT)")->extension, SqlExtension::H2Strict);
+        QCOMPARE(selected("MODE=LEGACY")->extension, SqlExtension::None);
+        QCOMPARE(selected("MODE=%4FRACLE")->extension, SqlExtension::None);
+        const std::string source = "SELECT 1 LIMIT 1;";
+        const auto spans = sql::splitStatements(source, scriptDialect(profile.driver));
+        selected("MODE=REGULAR");
+        auto result = analyzeQueryScript(profile, {}, source, spans, cancellation());
+        QCOMPARE(result.statements.size(), 1);
+        QCOMPARE(result.statements.front().state, SqlAnalysisState::Parsed);
+        selected("MODE=STRICT");
+        result = analyzeQueryScript(profile, {}, source, spans, cancellation());
+        QCOMPARE(result.statements.size(), 1);
+        QVERIFY(result.statements.front().state != SqlAnalysisState::Parsed);
+        QVERIFY(result.statements.front().detail.contains("LIMIT"));
+    }
     void queryAnalysisUsesTheKyuubiFlinkFrontend() {
         using namespace navidog;
         ConnectionProfile profile;

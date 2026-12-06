@@ -137,6 +137,7 @@ struct ScriptContext::Impl {
   std::map<SqlAnywhereVariableKey, std::optional<ExternalSymbol>> sqlAnywhereVariables;
   std::shared_ptr<const LocalBindingScope> sqlAnywhereVariableScope;
   std::uint32_t sqlAnywhereVariableId = 0;
+  std::optional<SqlExtension> h2Mode;
   std::optional<bool> sqlAnywhereQuotedIdentifier, sqlAnywhereLimitKeyword, sqlAnywhereLimitNonKeyword;
   const DeclaredRelation *sqlAnywhereRelation(Key identity, bool local) const;
   const CatalogSnapshot *sqlAnywhereBaseCatalog() const;
@@ -1056,6 +1057,7 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   return result;
 }
 void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
+  if (d->h2Mode) options.extension = *d->h2Mode;
   if (d->sqlAnywhereQuotedIdentifier) options.sqlAnywhereQuotedIdentifier = *d->sqlAnywhereQuotedIdentifier;
   if (d->sqlAnywhereLimitKeyword) options.sqlAnywhereLimitKeyword = *d->sqlAnywhereLimitKeyword;
   if (d->sqlAnywhereLimitNonKeyword) options.sqlAnywhereLimitNonKeyword = *d->sqlAnywhereLimitNonKeyword;
@@ -3124,6 +3126,10 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   const auto &q = program.queries[id - 1];
   if (d->dialect == Dialect::H2 && d->transactionStart && q.transactionEffect == TransactionEffect::ImplicitCommit)
     d->finish();
+  if (q.h2SetMode) {
+    d->h2Mode = q.h2SetMode->extension;
+    return {};
+  }
   if (program.sourceExtension == SqlExtension::Babelfish) {
     if (q.sqlServerSet)
       if (const auto estimated = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::BabelfishShowplanAll)) {
@@ -4545,14 +4551,14 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       SqlType type;
       if (ddl.h2SequenceType) {
         const auto &syntax = *ddl.h2SequenceType;
-        auto resolved = resolveDeclaredType(syntax, program.sourceProfile(), TypeUse::Declaration);
+        auto resolved = resolveDeclaredType(syntax, program.sourceProfile(q), TypeUse::Declaration);
         if (!resolved.error.empty())
           return Diagnostic{DiagnosticCode::InvalidQueryShape, syntax.origin, std::move(resolved.error)};
         type = std::move(resolved.type);
         if (type.arrayDimensions || (type.family != TypeFamily::Integer && type.family != TypeFamily::Floating &&
               !((type.family == TypeFamily::Numeric || type.family == TypeFamily::Decimal) && type.scale.value_or(0) == 0)))
           return Diagnostic{DiagnosticCode::InvalidQueryShape, syntax.origin, "H2 requires an integral sequence domain"};
-      } else if (program.sourceExtension == SqlExtension::H2Oracle) {
+      } else if (program.sourceProfile(q).extension == SqlExtension::H2Oracle) {
         type.family = TypeFamily::Decimal;
         type.precision = 19;
         type.scale = 0;
@@ -4958,7 +4964,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
             program.sourceExtension == SqlExtension::AuroraDsql || program.sourceExtension == SqlExtension::MariaDbOracle ||
             program.sourceExtension == SqlExtension::EdbAdvancedServer || program.sourceExtension == SqlExtension::MySqlNdb ||
             isDb2ForI(program.sourceExtension) || d->dialect == Dialect::H2)
-          table.columns.push_back(declaredColumn(col, program.sourceProfile()));
+          table.columns.push_back(declaredColumn(col, program.sourceProfile(q)));
         else table.columns.push_back(declaredColumn(col, d->dialect));
         if (program.sourceExtension == SqlExtension::IvorySql) {
           if (auto native = resolveIvorySqlType(col.type, q.context.ivorySqlMode, TypeUse::Declaration)) {
@@ -5447,7 +5453,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       }
       return putTable(key, std::move(table), true, std::move(related));
     }
-    if (auto error = applyTableAlterations(table, ddl, program.sourceProfile(),
+    if (auto error = applyTableAlterations(table, ddl, program.sourceProfile(q),
           [this](auto left, auto right) { return columnNameEquals(left, right); }))
       return error;
     if (program.sourceExtension == SqlExtension::MySqlNdb && !ddl.engine.empty())

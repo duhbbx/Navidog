@@ -455,6 +455,11 @@ public:
       m.iotDbCommand = std::move(native);
     }
     m.h2Explain = s.h2Explain;
+    if (c.dialect == Dialect::H2) {
+      m.h2ActiveMode = c.options.extension;
+      m.h2SetMode = s.h2SetMode;
+      if (s.h2SetMode) m.transactionEffect = TransactionEffect::ImplicitCommit;
+    }
     m.db2Explain = s.db2Explain;
     m.mysqlExplain = s.mysqlExplain;
     m.vitessExplain = s.vitessExplain;
@@ -715,7 +720,7 @@ public:
       for (auto &target : into->targets) {
         checkStop(c);
         if (target.userVariable) continue;
-        const auto *symbol = localBinding(canonicalLocalName({target.name}, c.model.sourceProfile()));
+        const auto *symbol = localBinding(canonicalLocalName({target.name}, activeProfile()));
         if (!symbol || !symbol->symbol)
           c.report(DiagnosticCode::UnknownColumn, target.origin,
                    "undeclared procedural variable: " + target.name);
@@ -917,7 +922,7 @@ public:
       for (std::size_t i = 0; i < s.sqlServerScalarDeclarations->size(); ++i) {
         const auto &syntax = s.sqlServerScalarDeclarations->at(i);
         auto type = lowerTypeSpec(c, syntax.type);
-        auto resolved = resolveDeclaredType(type, c.model.sourceProfile(), TypeUse::Declaration);
+        auto resolved = resolveDeclaredType(type, activeProfile(), TypeUse::Declaration);
         const auto base = type.name.size() == 1 ? asciiUpper(type.name.front()) : std::string{};
         if (!resolved.error.empty())
           c.report(DiagnosticCode::InvalidQueryShape, type.origin, resolved.error);
@@ -1291,8 +1296,8 @@ public:
       out.interval=e.interval;
       if (e.castType) out.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(lowerTypeSpec(c,*e.castType));
       if (catalog && out.kind == ExprKind::Cast && out.castType &&
-          hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresUserTypes)) {
-        const auto resolved = resolveDeclaredType(*out.castType, c.model.sourceProfile(), TypeUse::Cast);
+          hasFeatureGrammar(activeProfile(), SqlFeature::PostgresUserTypes)) {
+        const auto resolved = resolveDeclaredType(*out.castType, activeProfile(), TypeUse::Cast);
         if (!resolved.type.opaqueName.empty())
           if (const auto object = catalog->findPostgresType(names, resolved.type.opaqueName);
               object && object->postgresType) {
@@ -1468,7 +1473,7 @@ public:
         auto spelling = out.kind == ExprKind::Parameter && !firebirdPsql && !damengTriggerField
                             ? std::vector<std::string>{out.value}
                             : out.name;
-        spelling = canonicalLocalName(std::move(spelling), c.model.sourceProfile());
+        spelling = canonicalLocalName(std::move(spelling), activeProfile());
         if (!firebirdSqlColumn && out.kind != ExprKind::Star)
           if (const auto *local = localBinding(spelling)) {
             out.localSymbol = local->symbol;
@@ -1753,7 +1758,7 @@ public:
       const bool recursiveCandidate = recursiveCte && s.ctes.empty() && set.kind == SetKind::Union;
       if (recursiveCandidate) {
         const auto name = identifier(c, recursiveCte->name);
-        if (s.limit.count && hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::BoundedRecursiveUnion)) {
+        if (s.limit.count && hasFeatureGrammar(activeProfile(), SqlFeature::BoundedRecursiveUnion)) {
           for (auto i = leftBegin; i < c.model.queries.size(); ++i) {
             checkStop(c);
             for (const auto &table : c.model.queries[i].tables)
@@ -2203,7 +2208,7 @@ public:
             if (!names.insert(name).second)
               c.report(DiagnosticCode::DuplicateAlias, column.origin, "duplicate H2 table column: " + name);
             auto type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(lowerTypeSpec(c, *column.type));
-            auto resolved = resolveDeclaredType(*type, c.model.sourceProfile(), TypeUse::Declaration);
+            auto resolved = resolveDeclaredType(*type, activeProfile(), TypeUse::Declaration);
             if (!resolved.error.empty()) c.report(DiagnosticCode::InvalidQueryShape, type->origin, resolved.error);
             resolved.type.nullability = Nullability::Nullable;
             output.columns.push_back({name, valueCategory(resolved.type),
@@ -2888,7 +2893,7 @@ public:
                 [&](const auto &column) { return column.name == key; });
             if (parentColumn == parent->columns.end() || !parentColumn->sqlType ||
                 parentColumn->sqlType->family == TypeFamily::Unknown || childColumn == ddl.definitions.end()) continue;
-            const auto resolved = resolveDeclaredType(childColumn->type, c.model.sourceProfile(), TypeUse::Declaration);
+            const auto resolved = resolveDeclaredType(childColumn->type, activeProfile(), TypeUse::Declaration);
             const auto &source = *parentColumn->sqlType;
             const auto &target = resolved.type;
             if (target.family != TypeFamily::Unknown && (source.family != target.family ||
@@ -3092,7 +3097,7 @@ public:
                 isIgniteSql(c.dialect) || c.dialect == Dialect::Access || isInterSystemsSql(c.dialect) || isEmbeddedJavaSql(c.dialect) ||
                 c.dialect == Dialect::Flink)
               def.columns.push_back(declaredColumn(col,
-                  c.dialect == Dialect::H2 ? c.model.sourceProfile() : DialectProfile{c.dialect}));
+                  c.dialect == Dialect::H2 ? activeProfile() : DialectProfile{c.dialect}));
             else def.columns.push_back({col.name, col.type.arrayDimensions
                                                     ? ValueType::Unknown
                                                     : typeCategory(col.type.name, c.dialect)});
@@ -4030,7 +4035,7 @@ public:
       } else {
         for (const auto &column : m.ddl->definitions) {
           checkStop(c);
-          shape.columns.push_back(declaredColumn(column, c.model.sourceProfile()));
+          shape.columns.push_back(declaredColumn(column, activeProfile()));
         }
       }
       validateYellowbrickLayout(c, m, std::move(shape));
@@ -4822,7 +4827,7 @@ public:
           result.complete = result.arityKnown = false;
         }
         // PostgreSQL binds generation expressions after the column changes.
-        if (const auto error = applyTableAlterations(result, ddl, c.model.sourceProfile(),
+        if (const auto error = applyTableAlterations(result, ddl, activeProfile(),
               [&](auto first, auto second) { checkStop(c); return columnEquals(first, second); }))
           c.report(error->code, error->range, error->message);
         else {
@@ -5073,7 +5078,7 @@ public:
             result.name = ddl.name.back();
             result.complete = result.arityKnown = false;
           }
-          if (const auto error = applyTableAlterations(result, ddl, c.model.sourceProfile(),
+          if (const auto error = applyTableAlterations(result, ddl, activeProfile(),
                 [&](auto first, auto second) { checkStop(c); return columnEquals(first, second); }))
             c.report(error->code, error->range, error->message);
           else {
@@ -5322,7 +5327,7 @@ public:
     if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
       validateOracleViewWrite(c, m);
     inferModelTypes(m, {c.dialect, c.options.extension});
-    if (!m.rowLocks.empty() && hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresRowLocks)) {
+    if (!m.rowLocks.empty() && hasFeatureGrammar(activeProfile(), SqlFeature::PostgresRowLocks)) {
       const auto features = inspectQueryFeatures(m, c.dialect, c.options.limits.nodes, c.options.shouldStop);
       const auto restriction = m.distinct ? "DISTINCT" :
           (!m.groupBy.empty() || !m.groupingSets.empty() || m.having) ? "GROUP BY or HAVING" :
@@ -5638,7 +5643,7 @@ private:
     };
     const auto lowerType=[&](const auto &input,TypeUse use) {
       auto type=lowerTypeSpec(c,input);
-      auto resolved=resolveDeclaredType(type,c.model.sourceProfile(),use);
+      auto resolved=resolveDeclaredType(type,activeProfile(),use);
       if(!resolved.error.empty())
         c.report(DiagnosticCode::InvalidQueryShape,type.origin,resolved.error);
       if(use==TypeUse::Signature && (!type.arguments.empty() || type.lengthSemantics))
@@ -6261,7 +6266,7 @@ private:
       const auto type = resolveDeclaredType(*value.castType,
           (google || spark || c.options.extension == SqlExtension::SapAse ||
            c.options.extension == SqlExtension::Yellowbrick) ?
-              c.model.sourceProfile() : DialectProfile{Dialect::Trino}, TypeUse::Cast);
+              activeProfile() : DialectProfile{Dialect::Trino}, TypeUse::Cast);
       if (type.error.empty()) return type.type;
       return {};
     }
@@ -6649,7 +6654,7 @@ private:
           candidates.size() == 1 ? candidates.front().tableResult.get() : nullptr;
       const auto builtin = call.routineResolved && call.routineSchema != "pg_catalog"
           ? std::optional<OperatorInfo>{}
-          : builtinOperator(c.model.sourceProfile(), call.name, call.nameQuoted, count);
+          : builtinOperator(activeProfile(), call.name, call.nameQuoted, count);
       if (!shape && builtin && builtin->nativeTableResult &&
           call.routineResolved && call.routineSchema == "pg_catalog")
         shape = builtin->nativeTableResult(c.options);
@@ -7355,7 +7360,7 @@ private:
         type.unsignedInteger = false;
       } else {
         column.type = lowerTypeSpec(c, source.type);
-        const auto declared = resolveDeclaredType(column.type, c.model.sourceProfile(), TypeUse::Declaration);
+        const auto declared = resolveDeclaredType(column.type, activeProfile(), TypeUse::Declaration);
         if (declared.error.empty()) type = declared.type;
         else c.report(DiagnosticCode::InvalidQueryShape, source.type.origin, declared.error);
       }
@@ -7404,7 +7409,7 @@ private:
           field.nonNullKnown = !complemented;
         } else {
           column.type = lowerTypeSpec(c, source.type);
-          const auto resolved = resolveDeclaredType(column.type, c.model.sourceProfile(), TypeUse::Declaration);
+          const auto resolved = resolveDeclaredType(column.type, activeProfile(), TypeUse::Declaration);
           if (!resolved.error.empty())
             c.report(DiagnosticCode::InvalidQueryShape, source.type.origin, resolved.error);
           field.type = typeCategory(column.type.name, c.dialect);
@@ -7555,6 +7560,8 @@ private:
       c.report(DiagnosticCode::UnsupportedVersion, syntax.range, "recursive CTE LIMIT requires MySQL 8.0.19 or later");
     return true;
   }
+  DialectProfile activeProfile() const { return {c.dialect, c.options.extension}; }
+
   Compilation &c;
   std::size_t loweringDepth = 0, cteDependencyVisits = 0;
   const CatalogSnapshot *catalog;
@@ -7577,7 +7584,7 @@ private:
       auto &index = localBindings.emplace();
       for (std::size_t i = 0; i < names.locals.size(); ++i) {
         if ((i & 255u) == 0) checkStop(c);
-        index.add(names.locals[i], i, c.model.sourceProfile());
+        index.add(names.locals[i], i, activeProfile());
       }
     }
     return localBindings->find(names.locals, name, record);
@@ -7792,7 +7799,7 @@ private:
       symbol.name = {parameter.name};
       symbol.symbol = static_cast<std::uint32_t>(names.locals.size() + 1);
       if (parameter.type) {
-        const auto type = resolveDeclaredType(*parameter.type, c.model.sourceProfile(), TypeUse::Signature);
+        const auto type = resolveDeclaredType(*parameter.type, activeProfile(), TypeUse::Signature);
         if (!type.error.empty())
           c.report(DiagnosticCode::InvalidQueryShape, parameter.type->origin, type.error);
         symbol.type = valueCategory(type.type);
@@ -9833,7 +9840,7 @@ private:
       const auto bindRow = [&] {
         const bool triggerRow = it->query->trigger && it->query->trigger->postgres;
         const bool wholeRow = !star && !qualified &&
-            hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresCompositeFields);
+            hasFeatureGrammar(activeProfile(), SqlFeature::PostgresCompositeFields);
         if (!it->query->postgresReturning && !it->query->firebirdReturning && !triggerRow && !wholeRow) return false;
         for (const auto index : it->visible) {
           const auto &table = it->query->tables.at(index);
@@ -10232,7 +10239,7 @@ private:
     }
     const auto nativeFallback = [&]() -> std::optional<ValueType> {
       if (procedure || !call || c.options.extension == SqlExtension::None) return {};
-      const auto builtin = builtinOperator(c.model.sourceProfile(), name, call->nameQuoted, arguments);
+      const auto builtin = builtinOperator(activeProfile(), name, call->nameQuoted, arguments);
       if (!builtin || builtin->nativeProfile == SqlExtension::None) return {};
       if (c.dialect != Dialect::PostgreSQL || !builtin->nativeResult) return builtin->fixedResult;
       const bool catalogFirst = name.size() == 2 || postgresCatalogOperatorsFirst(names);
@@ -10521,7 +10528,7 @@ private:
   void prepareSqlServerMethodType(const ModelSelect &query, ModelExpression &expression) {
     SqlType type;
     if (expression.castType && sqlServerMethodOwner(expression.castType->name)) {
-      const auto declared = resolveDeclaredType(*expression.castType, c.model.sourceProfile(), TypeUse::Cast);
+      const auto declared = resolveDeclaredType(*expression.castType, activeProfile(), TypeUse::Cast);
       if (!declared.error.empty()) return;
       type = declared.type;
     } else if (expression.kind == ExprKind::SqlServerTypeMethod) {
@@ -10729,7 +10736,7 @@ private:
     std::vector<BindingWork> work{{root}};
     std::vector<ExprId> compositeWork;
     std::vector<ExprId> oracleAccess;
-    const bool postgresTypes = catalog && hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::PostgresUserTypes);
+    const bool postgresTypes = catalog && hasFeatureGrammar(activeProfile(), SqlFeature::PostgresUserTypes);
     std::size_t visits = 0;
     while (!work.empty()) {
       if ((visits++ & 255u) == 0)
@@ -10914,9 +10921,18 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   const bool describeEmbedded = c.dialect == Dialect::SQLServer &&
       c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::EmbeddedBatches;
   auto remainingEmbeddedBytes = std::min<std::size_t>(c.options.limits.sourceBytes, 192 * 1024);
+  const auto initialExtension = c.options.extension;
   for (const auto &statement : c.statements) {
     const auto errors = c.diagnostics.size();
-    const auto root = lower.run(statement);
+    const auto root = [&] {
+      struct RestoreExtension {
+        SqlExtension &active;
+        SqlExtension initial;
+        ~RestoreExtension() { active = initial; }
+      } restoreExtension{c.options.extension, initialExtension};
+      c.options.extension = statement.h2ActiveMode.value_or(initialExtension);
+      return lower.run(statement);
+    }();
     c.model.roots.push_back(root);
     if (c.dialect == Dialect::Cubrid && c.diagnostics.size() == errors)
       validateCubrid(c, root, script);

@@ -88,6 +88,48 @@ std::optional<sql::compiler::DialectProfile> kyuubiQueryProfile(const QString &j
     return {};
 }
 
+namespace {
+std::optional<sql::compiler::DialectProfile> h2QueryProfile(QStringView url) {
+    const auto options = url.indexOf(u';');
+    if (!url.startsWith(u"jdbc:h2:") || options < 0) return {};
+
+    // H2 escapes semicolons in option values with a backslash (not URL encoding).
+    QString option;
+    std::optional<QString> mode;
+    for (auto i = options + 1; i <= url.size(); ++i) {
+        if (i < url.size() && url[i] != u';') {
+            if (url[i] == u'\\' && i + 1 < url.size()) ++i;
+            option += url[i];
+            continue;
+        }
+        const auto equals = option.indexOf(u'=');
+        if (equals >= 0 && QStringView(option).left(equals).compare(u"MODE", Qt::CaseInsensitive) == 0) {
+            const auto value = option.mid(equals + 1);
+            if (mode && *mode != value) return {};
+            mode = value;
+        }
+        option.clear();
+    }
+    using namespace sql::compiler;
+    if (mode) {
+        if (const auto extension = h2ModeExtension(mode->toStdString()))
+            return DialectProfile{Dialect::H2, *extension};
+    }
+    return {};
+}
+}
+
+sql::compiler::ServerVersionOptions compilerServerVersions(const ConnectionProfile &profile) {
+    auto versions = compilerServerVersions(profile.driver, profile.version, profile.detectedVersion,
+                                          profile.serverVersion);
+    versions.iotdbTable = profile.iotdbTable;
+    if (profile.driver == K::Kyuubi)
+        versions.queryEngine = kyuubiQueryProfile(profile.jdbcConnectionUrl);
+    else if (profile.driver == K::H2Legacy)
+        versions.queryEngine = h2QueryProfile(QStringView(profile.jdbcConnectionUrl).trimmed());
+    return versions;
+}
+
 void validateManualJdbc(const ConnectionProfile &profile) {
     const auto url = profile.jdbcConnectionUrl.trimmed();
     const auto decoded = QUrl::fromPercentEncoding(url.toUtf8());

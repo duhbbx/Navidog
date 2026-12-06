@@ -5,6 +5,7 @@
 #include "navidog/sql/compiler/compiler.hpp"
 
 namespace navidog {
+struct ConnectionProfile;
 void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 
 inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
@@ -63,6 +64,8 @@ inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(DatabaseK
         return sql::compiler::parseDialectProfile("mysql");
     if (kind == DatabaseKind::MogDb)
         return sql::compiler::parseDialectProfile("postgresql");
+    if (kind == DatabaseKind::H2Legacy)
+        return sql::compiler::parseDialectProfile("h2");
     return sql::compiler::parseDialectProfile(databaseKindKey(kind).toStdString());
 }
 // Kyuubi routes Hive JDBC sessions to multiple SQL engines.
@@ -70,6 +73,7 @@ std::optional<sql::compiler::DialectProfile> kyuubiQueryProfile(const QString &j
 inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(
     DatabaseKind kind, const sql::compiler::ServerVersionOptions &versions) {
     if (kind == DatabaseKind::Kyuubi) return versions.queryEngine;
+    if (kind == DatabaseKind::H2Legacy && versions.queryEngine) return versions.queryEngine;
     return compilerProfileFor(kind, versions.iotdbTable);
 }
 inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
@@ -302,4 +306,6 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
     }
     return result;
 }
+
+sql::compiler::ServerVersionOptions compilerServerVersions(const ConnectionProfile &profile);
 }

@@ -298,8 +298,49 @@ ExprId H2Parser::postfix(ExprId base) {
   return base;
 }
 
+std::optional<SqlExtension> h2ModeExtension(std::string_view name) {
+  const auto mode = asciiUpper(name);
+  if (mode == "REGULAR") return SqlExtension::None;
+  if (mode == "ORACLE") return SqlExtension::H2Oracle;
+  if (mode == "STRICT") return SqlExtension::H2Strict;
+  return {};
+}
+
+std::string_view h2ModeName(SqlExtension extension) {
+  switch (extension) {
+  case SqlExtension::None: return "REGULAR";
+  case SqlExtension::H2Oracle: return "ORACLE";
+  case SqlExtension::H2Strict: return "STRICT";
+  default: return {};
+  }
+}
+
 std::optional<Statement> H2Parser::dialectStatement() {
-  if (!at("SET") || !at("SCHEMA", 1)) return {};
+  if (!at("SET")) return {};
+  if (at("MODE", 1)) {
+    take();
+    take();
+    if (!eat("=")) eat("TO");
+    if (completionNameAhead()) {
+      nameCompletionProbe_->keywords = {"REGULAR", "ORACLE", "STRICT"};
+    }
+    const auto name = namePart();
+    const auto mode = asciiUpper(context_.ast.identifier(name.identifier));
+    const auto extension = h2ModeExtension(mode);
+    if (!extension) {
+      const bool known = mode == "LEGACY" || mode == "DB2" || mode == "DERBY" || mode == "HSQLDB" ||
+          mode == "MSSQLSERVER" || mode == "MYSQL" || mode == "POSTGRESQL";
+      context_.report(known ? DiagnosticCode::UnsupportedSyntax : DiagnosticCode::InvalidQueryShape,
+                      name.range, known ? "H2 mode is recognized but has no local profile: " + mode
+                                        : "unknown H2 compatibility mode: " + mode);
+      throw ParseFailure{};
+    }
+    Statement statement;
+    statement.kind = StatementKind::H2SetMode;
+    statement.h2SetMode = H2ModeSetting{*extension, name.range};
+    return statement;
+  }
+  if (!at("SCHEMA", 1)) return {};
   take();
   take();
   Statement statement;

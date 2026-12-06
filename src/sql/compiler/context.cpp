@@ -303,6 +303,8 @@ const char *statementKindName(StatementKind k) {
     return "SET";
   case StatementKind::PinotSetOption:
     return "pinot-set-option";
+  case StatementKind::H2SetMode:
+    return "SET MODE";
   case StatementKind::SqlAnywhereSetOption:
     return "SET OPTION";
   case StatementKind::NetezzaMaintenance:
@@ -535,7 +537,7 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
                 "source byte limit exceeded");
     return out;
   }
-  if (d == Dialect::SQLServer)
+  if (d == Dialect::SQLServer || d == Dialect::H2)
     if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
       script->applyLanguageOptions(options);
   auto out = std::make_unique<Compilation>(d, std::move(sql), options,

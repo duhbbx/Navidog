@@ -4315,6 +4315,14 @@ void tiDbAdvisorJson(std::ostream &out, const std::shared_ptr<const TiDbIndexAdv
   }
   out << "]}";
 }
+void h2ModeJson(std::ostream &out, const std::optional<SqlExtension> &active,
+                const std::optional<H2ModeSetting> &setting, SqlExtension original) {
+  if (active && *active != original)
+    out << ",\"h2ActiveMode\":" << json(h2ModeName(*active));
+  if (setting)
+    out << ",\"h2SetMode\":{\"mode\":" << json(h2ModeName(setting->extension))
+        << ",\"begin\":" << setting->origin.begin << ",\"end\":" << setting->origin.end << '}';
+}
 void h2ExplainJson(std::ostream &out, const std::optional<H2ExplainMode> &mode, QueryId query) {
   if (!mode) return;
   out << ",\"explain\":{\"query\":" << query
@@ -4558,6 +4566,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   multiInsertJson(out, s.oracleMultiInsert, s.source,
       [&](const auto &n) { names(out, c, n); }, [&](const auto &columns) { names(out, c, columns); });
   h2ExplainJson(out, s.h2Explain, s.source);
+  h2ModeJson(out, s.h2ActiveMode, s.h2SetMode, c.options.extension);
   db2ExplainJson(out, s.db2Explain, s.source);
   mySqlExplainJson(out, s.mysqlExplain, s.source);
   tiDbExplainJson(out, s.tiDbExplain, s.source);
@@ -4977,6 +4986,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     multiInsertJson(out, m.oracleMultiInsert, m.source,
         [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });
     h2ExplainJson(out, m.h2Explain, m.source);
+    h2ModeJson(out, m.h2ActiveMode, m.h2SetMode, c.model.sourceExtension);
     db2ExplainJson(out, m.db2Explain, m.source);
     mySqlExplainJson(out, m.mysqlExplain, m.source);
     tiDbExplainJson(out, m.tiDbExplain, m.source);

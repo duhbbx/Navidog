@@ -921,12 +921,8 @@ void SqlEditor::setHighlightDialect(navidog::sql::compiler::Dialect dialect) {
 }
 void SqlEditor::setDatabaseContext(const navidog::ConnectionProfile &profile,
                                    const QString &database, const QString &schema) {
-  auto versions = navidog::compilerServerVersions(profile.driver, profile.version, profile.detectedVersion,
-                                                  profile.serverVersion);
-  versions.iotdbTable = profile.iotdbTable;
-  if (profile.driver == navidog::DatabaseKind::Kyuubi)
-    versions.queryEngine = navidog::kyuubiQueryProfile(profile.jdbcConnectionUrl);
-  setDiagnosticContext(profile.driver, navidog::metadataDatabase(profile, database), schema, false, versions);
+  setDiagnosticContext(profile.driver, navidog::metadataDatabase(profile, database), schema, false,
+                       navidog::compilerServerVersions(profile));
 }
 
 void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,

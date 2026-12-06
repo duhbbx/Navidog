@@ -291,8 +291,7 @@ public:
     std::function<void()> stop;
 
     DatabaseConsole(const ConnectionProfile& profile, const CatalogNode& node)
-        : driver_(profile.driver), versions_(compilerServerVersions(profile.driver, profile.version,
-              profile.detectedVersion, profile.serverVersion)) {
+        : driver_(profile.driver), versions_(compilerServerVersions(profile)) {
         profileId = profile.id;
         database = node.database;
         if (node.kind == "schema") schema = node.schema;

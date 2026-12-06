@@ -80,7 +80,7 @@
 | 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 补 COPY、SELECT INTO、查询时间旅行、平台函数及云端验收。 |
 | 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词、数据库链接和版本化层级查询。脚本分析记录三项 Redwood 设置及其事务作用域。 | 补类型与过程的同义词绑定、SPL、ROWID 及实库验收。 |
 | 61 | MySQL NDB Cluster | 独立 mysql-ndb 配置。分析显式 NDB 表的表／列注释选项、分区键、索引、缺省值、自动增长和外键操作。 | 继续补表空间和磁盘存储、原生集群元数据及多表重命名。 |
-| 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | 补基于连接的模式选择、会话级 SET MODE、其他兼容模式和运行时数据约束验证。 |
+| 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | H2 Legacy JDBC URL 与脚本可选择 Regular、Oracle 和 STRICT。补其他兼容模式、读取普通 H2 连接的实际模式和运行时约束验证。 |
 
 ## 待接入的 SQL 前端
 
@@ -136,7 +136,7 @@
 | 已接入本地编译 | Microsoft Fabric Warehouse | 支持第 59 项范围。通过官网语法和本地 SQL 夹具验收。云端执行、工作区和驱动仍待验收。 |
 | 已接入本地编译 | EDB Postgres Advanced Server | 支持第 60 项范围。使用 EDB 参考与本地回归验收，待商业实例验证。 |
 | 已接入本地编译 | MySQL NDB Cluster | 第 61 项的 100 条用例通过 NDB 8.4.11 原生对照，覆盖脚本内引擎切换、独立索引、表改名和分区选择。 |
-| 已接入本地编译 | H2 2.x Oracle / STRICT | 第 62 项的 Regular、Oracle、STRICT 新增用例均已在 H2 2.5.252 对照。桌面连接的模式映射仍待接入。 |
+| 已接入本地编译 | H2 2.x Oracle / STRICT | 第 62 项的 Regular、Oracle、STRICT 新增用例均已在 H2 2.5.252 对照。H2 Legacy JDBC URL 映射到编辑器和执行分析，脚本模式变更按语句生效。 |
 | 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
 | 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
 | 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
@@ -252,7 +252,7 @@
 | HighGo PG | 6 | PostgreSQL 查询、RETURNING、冲突更新、会话设置和方言边界 |
 | HighGo MySQL | 18 | USE schema、标识符、建表与索引版本、写入及目录绑定 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
-| H2 Regular | 103 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
+| H2 Regular | 119 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
 | H2 Oracle 模式 | 138 | 字面量、兼容类型、时间函数、序列、schema 与事务上下文、MERGE 的更新／删除条件、列变更及类型化行函数 |
 | H2 STRICT 模式 | 29 | 禁用兼容式分页、MINUS、空 IN 和旧自增语法，保留 FETCH、标准序列、事务上下文和列类型变更 |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -655,3 +655,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · H2 生成列新增 9 条 H2 2.5.252 原生对照用例。直接 VALUES 与旧式 MERGE VALUES 要为生成列传入 DEFAULT。无列名清单时根据完整物理列序检查宽度，DROP EXPRESSION 后恢复该列的可写性。INSERT SELECT 和条件分支沿用依赖实际行的服务器校验。全库 12,282 条。 [生成列与 INSERT](https://h2database.com/html/commands.html#create_table)
 
 - 2026-12-06 · H2 Regular、Oracle 和 STRICT 的 `ROWNUM` 与 `ROWNUM()` 均绑定为 BIGINT 行号表达式。5 条用例通过 H2 2.5.252 原生对照，涵盖非法参数、筛选及加引号的同名列。全库 12,287 条。 [ROWNUM](https://h2database.com/html/functions.html#rownum)
+
+- 2026-12-06 · H2 的 Regular、Oracle、STRICT 模式接入脚本上下文。AST 和 IR 记录模式及源码范围，切换后解析和推导使用新的模式，已声明的列保留原有类型。H2 Legacy JDBC URL 的 `MODE` 与编辑器和执行分析共用方言选择。16 条用例经 H2 2.5.252 逐条执行对照，验证了 `SET MODE` 的隐式提交。全库 12,303 条。 [H2 模式选项](https://h2database.com/html/features.html#compatibility) · [SET MODE](https://h2database.com/html/commands.html#set_mode)

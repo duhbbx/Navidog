@@ -46,8 +46,8 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
       QCryptographicHash::hash(QByteArray(source.data(), int(source.size())),
                                QCryptographicHash::Sha256);
   std::size_t astBytes = 0, generatedBytes = 0;
-  const auto frontend = profile.driver == DatabaseKind::Kyuubi ? kyuubiQueryProfile(profile.jdbcConnectionUrl) :
-                                                                compilerProfileFor(profile.driver, profile.iotdbTable);
+  const auto versions = compilerServerVersions(profile);
+  const auto frontend = compilerProfileFor(profile.driver, versions);
   if (!frontend) {
     report.truncated = true;
     return report;
@@ -100,8 +100,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
       if (dialect == sql::compiler::Dialect::SQLServer)
         options.sqlServerResultAnalysis = sql::compiler::SqlServerResultAnalysis::EmbeddedBatches;
       if (profile.driver == DatabaseKind::SQLite) configureSqliteCompiler(options);
-      options.setServerVersions(compilerServerVersions(
-          profile.driver, profile.version, profile.detectedVersion, profile.serverVersion));
+      options.setServerVersions(versions);
       options.limits.sourceBytes = statementBytes;
       options.limits.tokens = 40000;
       options.limits.nodes = 20000;

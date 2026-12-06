@@ -621,8 +621,9 @@ class Inference {
     catch(const std::length_error &e){limit(e.what());}
     catch(const std::invalid_argument &){return 0;} // Invalid optional external facts remain unknown.
   }
-  void validate(const BasicTypeSpec<std::vector<std::string>> &syntax,TypeUse use) {
-    const auto type = resolveDeclaredType(syntax, c.model.sourceProfile(), use);
+  void validate(const BasicTypeSpec<std::vector<std::string>> &syntax, TypeUse use,
+                const ModelStatement &query) {
+    const auto type = resolveDeclaredType(syntax, c.model.sourceProfile(query), use);
     if(!type.error.empty())c.report(DiagnosticCode::InvalidQueryShape,syntax.origin,type.error);
     intern(type.error.empty()?type.type:SqlType{});
   }
@@ -1005,11 +1006,11 @@ class Inference {
   }
   void declarations(ModelStatement &q) {
     if(!q.ddl)return;
-    auto column=[&](const auto &col){validate(col.type,TypeUse::Declaration);};
+    auto column=[&](const auto &col){validate(col.type, TypeUse::Declaration, q);};
     for(const auto &col:q.ddl->definitions)column(col);
     for(const auto &action:q.ddl->actions) {
       if(action.column)column(*action.column);
-      if(action.type)validate(*action.type,TypeUse::Declaration);
+      if(action.type)validate(*action.type, TypeUse::Declaration, q);
     }
     if(q.kind!=StatementKind::Create || q.ddl->object!=ObjectKind::Table || q.tables.empty() || !q.tables.front().pseudo || !q.tables.front().definition)return;
     auto definition=*q.tables.front().definition;
@@ -1019,7 +1020,7 @@ class Inference {
       const bool auroraDsql = c.options.extension == SqlExtension::AuroraDsql;
       const bool nativeType = spanner || auroraDsql || c.options.extension == SqlExtension::MariaDbOracle ||
           c.options.extension == SqlExtension::EdbAdvancedServer || c.dialect == Dialect::H2;
-      auto column=declaredColumn(syntax, nativeType ? c.model.sourceProfile() : DialectProfile{c.dialect});
+      auto column=declaredColumn(syntax, nativeType ? c.model.sourceProfile(q) : DialectProfile{c.dialect});
       auto type=*column.sqlType;
       for(const auto &key:q.ddl->constraints)if(!spanner && key.kind==ConstraintKind::PrimaryKey &&
           std::find(key.columns.begin(),key.columns.end(),syntax.name)!=key.columns.end()) {
@@ -2239,7 +2240,7 @@ class Inference {
       type=common(columns);type.nullability=Nullability::Unknown;
     } else switch(e.kind) {
     case ExprKind::Null:
-      type = c.options.extension == SqlExtension::H2Oracle
+      type = q.h2ActiveMode == SqlExtension::H2Oracle
           ? categoryType(ValueType::Null, Nullability::Nullable) : categoryType(ValueType::Null);
       break;
     case ExprKind::MariaDbTriggerPredicate:
@@ -2598,9 +2599,9 @@ class Inference {
       break;
     case ExprKind::TypedLiteral:
       if(e.castType) {
-        validate(*e.castType,TypeUse::Literal);
+        validate(*e.castType, TypeUse::Literal, q);
         const auto resolved = c.dialect == Dialect::GoogleSql || c.options.extension == SqlExtension::AlloyDb
-            ? resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Literal)
+            ? resolveDeclaredType(*e.castType, c.model.sourceProfile(q), TypeUse::Literal)
             : resolveDeclaredType(*e.castType, c.dialect, TypeUse::Literal);
         type=resolved.error.empty()?resolved.type:SqlType{};
         if (c.dialect == Dialect::GoogleSql && resolved.error.empty() &&
@@ -2681,10 +2682,10 @@ class Inference {
       break;
     case ExprKind::Cast:case ExprKind::Convert:
       if(e.castType) {
-        validate(*e.castType, TypeUse::Cast);
+        validate(*e.castType, TypeUse::Cast, q);
         const auto ivory = c.options.extension == SqlExtension::IvorySql
             ? resolveIvorySqlType(*e.castType, q.context.ivorySqlMode, TypeUse::Cast) : std::nullopt;
-        const auto resolved = ivory ? *ivory : resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Cast);
+        const auto resolved = ivory ? *ivory : resolveDeclaredType(*e.castType, c.model.sourceProfile(q), TypeUse::Cast);
         if (ivory && !ivory->error.empty() && e.castType->name.size() == 1)
           c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, ivory->error);
         type=resolved.error.empty()?resolved.type:SqlType{};
@@ -2918,7 +2919,7 @@ class Inference {
           break;
         }
       }
-      if (c.options.extension == SqlExtension::H2Oracle && e.value == "CONCAT" &&
+      if (q.h2ActiveMode == SqlExtension::H2Oracle && e.value == "CONCAT" &&
           !a.arrayDimensions && !b.arrayDimensions && a.family != TypeFamily::Unknown && b.family != TypeFamily::Unknown) {
         using Family = TypeFamily;
         const auto binary = [](const SqlType &value) {
@@ -3577,7 +3578,7 @@ class Inference {
         type.nullability = Nullability::Nullable;
         break;
       }
-      const auto op=builtinOperator(c.model.sourceProfile(),e.name,e.nameQuoted,e.argumentCount());
+      const auto op=builtinOperator(c.model.sourceProfile(q),e.name,e.nameQuoted,e.argumentCount());
       if (c.dialect == Dialect::H2 && op && op->name == "ROWNUM" && !e.routineResolved && op->nativeResult) {
         type = *op->nativeResult;
         type.nullability = Nullability::NotNull;
@@ -4023,7 +4024,7 @@ class Inference {
         }
       }
       const bool h2 = c.dialect == Dialect::H2;
-      if (c.options.extension == SqlExtension::H2Oracle && name == "HEXTORAW" && operands.size() == 1) {
+      if (q.h2ActiveMode == SqlExtension::H2Oracle && name == "HEXTORAW" && operands.size() == 1) {
         type.family = TypeFamily::VarBinary;
         type.lengthUnit = LengthUnit::Bytes;
         type.nullability = child(0).nullability;
@@ -4044,7 +4045,7 @@ class Inference {
           type={};type.family=TypeFamily::Timestamp;
           type.timeZone=(pg && (name=="NOW" || name=="CURRENT_TIMESTAMP")) || (ora && (name=="SYSTIMESTAMP" || name=="CURRENT_TIMESTAMP"))?TimeZoneKind::With:TimeZoneKind::Without;
           if (h2 && (name == "CURRENT_TIMESTAMP" || name == "SYSTIMESTAMP")) type.timeZone = TimeZoneKind::With;
-          if (c.options.extension == SqlExtension::H2Oracle) {
+          if (q.h2ActiveMode == SqlExtension::H2Oracle) {
             if (name == "SYSDATE") type.precision = 0;
             if (name == "SYSTIMESTAMP") {
               if (e.operands.empty()) type.precision = 6;
