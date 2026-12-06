@@ -1148,7 +1148,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     auto result=db.execute("SELECT p.proname,p.oid::text,pg_get_function_identity_arguments(p.oid) "
       "FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+
       literal+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+
-      (usesGaussJdbc(p.driver) ? " AND p.propackageid=0" : "")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
+      (usesGaussCatalog(p.driver) ? " AND p.propackageid=0" : "")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);
     out.error=result.error;out.cancelled=result.cancelled;out.truncated=result.truncated || result.cellTruncated;
     for(const auto& row:result.rows){auto routine=n;routine.kind=n.kind=="procedures"?"procedure":"function";
       routine.object=row[0].toString();routine.name=routine.object;
@@ -1329,7 +1329,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
             "database");
-    else if (p.driver==DatabaseKind::HighGo)
+    else if (p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::Vastbase)
       query("SELECT datname, '' AS detail, oid::text FROM pg_catalog.pg_database WHERE datallowconn "
             "AND NOT datistemplate AND pg_catalog.has_database_privilege(datname,'CONNECT') ORDER BY datname", "database");
     else if (usesNativePostgres(p.driver))
@@ -1628,7 +1628,13 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       }
     }
   } else if (usesNativePostgres(p.driver)) {
-    if (n.kind == "materializedViews")
+    if (p.driver==DatabaseKind::Vastbase && n.kind=="materializedViews") {
+      query("SELECT c.relname,CASE WHEN m.ivm THEN '增量刷新' ELSE '全量刷新' END,c.oid::text,"
+            "obj_description(c.oid,'pg_class') AS navidog_comment FROM pg_catalog.gs_matview m "
+            "JOIN pg_catalog.pg_class c ON c.oid=m.matviewid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace "
+            "WHERE s.nspname="+sch+" AND c.relkind='m' ORDER BY c.relname", "materializedView");
+      for (auto& view:out.nodes) view.tableProperties["incremental"]=view.detail=="增量刷新";
+    } else if (n.kind == "materializedViews")
       query("SELECT matviewname, CASE WHEN ispopulated THEN '已填充' ELSE '未填充' END, c.oid::text, "
             "obj_description(c.oid, 'pg_class') AS navidog_comment FROM pg_matviews v "
             "JOIN pg_namespace s ON s.nspname=v.schemaname "

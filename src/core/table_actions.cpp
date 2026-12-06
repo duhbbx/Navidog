@@ -469,7 +469,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.report="已保存 CockroachDB 表 SQL 脚本。";
             return out;
         }
-        if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || usesPostgresJdbcBindings(p.driver))) {
+        if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase || usesPostgresJdbcBindings(p.driver))) {
             const auto error=exportPgwireSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
             if (!error.isEmpty()) fail(error);
             out.applied=true;
@@ -481,7 +481,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         // Generation opens an isolated session. Profile startup SQL must not
         // run outside its transaction or introduce writes while estimating.
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
-        if (usesGaussJdbc(p.driver)) {
+        if (usesGaussCatalog(p.driver)) {
             connection=scopeDatabase(p,task.node);
             connection.advanced.initialSql.clear();
         }
@@ -519,7 +519,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
-        if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
+        if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==K::Vastbase)
             requirePostgresJdbcDatabase(*db,task.node.database,cancel,p.driver);
         if (p.driver==K::CockroachDb && (a==A::CopyData || a==A::CopyStructure)) {
             out.rows=copyCockroachTable(*db,task.node,task.targetName,{cancel,backgroundProgress},a==A::CopyData);
@@ -645,10 +645,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 fail("仅可复制普通用户表。");
             if(p.driver==K::SQLite || usesPostgresJdbcBindings(p.driver) ||
                (navidog::usesNativePostgres(p.driver) && p.driver!=K::YugabyteDb))begin();
-            if (usesPostgresJdbcBindings(p.driver)) {
+            if (usesPostgresJdbcBindings(p.driver) || p.driver==K::Vastbase) {
                 run("LOCK TABLE "+tableQualifiedName(p,task.node)+" IN ACCESS SHARE MODE");
                 if (queryEditTableIdentity(*db,task.node,cancel,p.driver).isEmpty())
-                    fail("仅复制独立的普通用户表。分区或继承结构请使用 gs_dump。");
+                    fail("仅复制独立的普通用户表。分区或继承结构请使用原生 SQL 转储。");
             }
             QStringList foreignKeys;
             if (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo)
@@ -657,7 +657,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 p.driver==K::IvorySql || p.driver==K::HighGo || usesRenamedPostgresCatalog(p.driver))
                 ? pgwireCopyDefinition(*db,p,task.node,destination,cancel,foreignKeys)
                 : definition(*db,p,task.node,cancel,task.targetName);
-            if (usesGaussJdbc(p.driver)) {
+            if (usesGaussCatalog(p.driver)) {
                 auto structure=readTableDefinition(*db,p,task.node,cancel);
                 structure.node=destination;
                 structure.objects.erase(std::remove_if(structure.objects.begin(),structure.objects.end(),[](const auto& object) {
@@ -696,8 +696,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     auto r=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND extra NOT LIKE '%VIRTUAL GENERATED%' AND extra NOT LIKE '%STORED GENERATED%' ORDER BY ordinal_position");for(auto row:r.rows)columns<<quoteIdentifier(row[0].toString(),p.driver);
                 }else for(const auto& c:schema.columns)if(c.protectedReason.isEmpty() && c.generatedExpression.isEmpty())columns<<quoteIdentifier(c.name,p.driver);
                 if(columns.isEmpty())fail("未读取到可复制字段");
-                auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && p.driver!=K::CockroachDb?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
-                if (usesGaussJdbc(p.driver) && out.rows>0) {
+                auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && p.driver!=K::CockroachDb && !usesGaussCatalog(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
+                if (usesGaussCatalog(p.driver) && out.rows>0) {
                     const auto sequences=run("SELECT a.attname,n.nspname,c.relname FROM pg_depend d "
                         "JOIN pg_class c ON c.oid=d.objid JOIN pg_namespace n ON n.oid=c.relnamespace "
                         "JOIN pg_attribute a ON a.attrelid=d.refobjid AND a.attnum=d.refobjsubid "
@@ -717,7 +717,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             " HAVING COUNT("+column+")>0");
                     }
                 }
-                if((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && out.rows>0) {
+                if((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && !usesGaussCatalog(p.driver) && out.rows>0) {
                     auto identity=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(destination.schema,p.driver)+" AND table_name="+literal(destination.object,p.driver)+" AND is_identity='YES'");
                     for(auto row:identity.rows){auto column=row[0].toString();const PostgresCatalogNames names(p.driver);auto seq=names.object("get_serial_sequence")+"("+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(destination) : tableQualifiedName(p,destination),p.driver)+", "+literal(column,p.driver)+")";run("SELECT setval("+seq+", (SELECT CASE WHEN (SELECT seqincrement FROM "+names.object("sequence")+" WHERE seqrelid=("+seq+")::regclass)>0 THEN MAX("+quoteIdentifier(column,p.driver)+") ELSE MIN("+quoteIdentifier(column,p.driver)+") END FROM "+tableQualifiedName(p,destination)+"), true)");}
                 }

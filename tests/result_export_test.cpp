@@ -341,7 +341,8 @@ public:
             args==QVector<QVariant>{"67"})
             return mockRows({{"sample","public","overloaded","p","plpgsql",1,"f","BEGIN END"}});
         if (sql.startsWith("SELECT p.i,") && sql.contains("pg_catalog.generate_series") &&
-            sql.contains("p.proargtypes[p.i-1]") && sql.contains("p.oid=CAST(? AS oid)") &&
+            sql.contains("p.proargtypes[p.i-1]") &&
+            (sql.contains("p.oid=CAST(? AS oid)") || sql.contains("p.oid=CAST($1 AS oid)")) &&
             args==QVector<QVariant>{"67"})
             return mockRows({{1,"input","i","integer","pg_catalog","int4","f","b",2},
                              {2,"answer","b","text","pg_catalog","text","f","b",2}});
@@ -1046,6 +1047,63 @@ private slots:
         pkg.name=pkg.object="ledger";
         QCOMPARE(packageCompileSql(profile,pkg),QString(R"(ALTER PACKAGE "OracleCompat"."ledger" COMPILE BODY REUSE SETTINGS)"));
         QVERIFY(supportsPackageMembers(kind));
+    }
+
+    void vastbaseKeepsNativeWireBindingsAndGaussObjectSyntax() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Vastbase;
+        profile.database="sample";
+        const auto driver=profile.driver;
+        QVERIFY(usesGaussCatalog(driver));
+        QVERIFY(!usesPostgresJdbcBindings(driver));
+        QVERIFY(supportsCachedQueryEditing(driver));
+        QVERIFY(supportsBulkTables(driver,"tables"));
+        QCOMPARE(accountEngine(driver),AccountEngine::Postgres);
+        QCOMPARE(debugCapabilities(driver).backend,DebugBackend::OpenGauss);
+        CatalogNode root;
+        root.kind="database";
+        root.name=root.database="sample";
+        QVERIFY(nodeActions(root,true,driver).contains(NodeAction::DropNamespace));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"postgres"),std::runtime_error);
+        QCOMPARE(pgwireDumpArguments(driver,root,false),QStringList({"--create","--schema-only"}));
+        auto view=root;
+        view.kind="materializedView";
+        view.schema="public";
+        view.object=view.name="usage";
+        view.tableProperties["incremental"]=true;
+        QCOMPARE(materializedViewRefreshSql(profile,view),QString(R"(REFRESH INCREMENTAL MATERIALIZED VIEW "public"."usage")"));
+        const auto dump=pgwireDumpArguments(driver,root,false);
+        QVERIFY(!dump.contains("--strict-names"));
+        CatalogNode space;
+        space.kind="tablespace";
+        space.name=space.object="archive";
+        TablespaceRequest quota;
+        quota.action=TablespaceAction::ResizeMaxSize;
+        quota.maxSize="8GB";
+        QCOMPARE(tablespaceSql(profile,space,quota),QString(R"(ALTER TABLESPACE "archive" RESIZE MAXSIZE E'8G')"));
+        ServerAccountChange user;
+        user.principal.name="reader";
+        user.principal.kind=PrincipalKind::User;
+        user.password="unpublished-password";
+        user.tablespaceQuotaMiB=64;
+        user.defaultTablespace="archive";
+        auto preview=previewServerAccountChange(profile,user);
+        QVERIFY(preview.contains(" PERM SPACE '64M'"));
+        QVERIFY(preview.contains("SET default_tablespace TO E'archive'"));
+        QVERIFY(!preview.contains(user.password));
+
+        PostgresOperationsCatalog catalog;
+        SourceDefinition routine;
+        routine.node=root;
+        routine.node.kind="procedure";
+        routine.node.name=routine.node.object="overloaded";
+        routine.node.schema="public";
+        routine.node.key="67";
+        routine.exists=true;
+        readPostgresRoutineCall(catalog,profile,routine,cancellation());
+        QCOMPARE(routine.parameters.size(),2);
+        QVERIFY(catalog.statements.join('\n').contains("p.oid=CAST($1 AS oid)"));
+        QVERIFY(catalog.statements.join('\n').contains("p.propackageid=0"));
     }
 
     void polarPostgresUsesNativeStorageAndResults() {

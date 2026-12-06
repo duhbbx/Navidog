@@ -140,7 +140,7 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
 
 void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, SourceDefinition& definition,
                              const Cancellation& cancel) {
-    const bool openGauss=usesGaussJdbc(profile.driver);
+    const bool openGauss=usesGaussCatalog(profile.driver);
     const bool kingbase=profile.driver==DatabaseKind::Kingbase;
     const bool jdbc=usesPostgresJdbcBindings(profile.driver);
     if (!usesTypedPgwireValues(profile.driver) && !jdbc) return;
@@ -174,7 +174,7 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
     const bool overloaded = QStringList{"t","true","1"}.contains(row.value(6).toString());
     definition.creationContext["pgCallOverloaded"] = overloaded;
     if (profile.driver == DatabaseKind::IvorySql) definition.creationContext["ivoryCallIdentifiers"] = true;
-    if (openGauss) definition.creationContext["openGaussCall"]=true;
+    if (usesGaussJdbc(profile.driver)) definition.creationContext["openGaussCall"]=true;
     if (usesRenamedPostgresCatalog(profile.driver)) definition.creationContext["pgCallDriver"]=int(profile.driver);
     definition.creationContext["pgRoutineLanguage"] = row.value(4).toString();
     definition.debugSql = row.value(7).toString();

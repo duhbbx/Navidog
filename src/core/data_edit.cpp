@@ -748,7 +748,7 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
     if (kind == K::YashanDb)
         return queryEditTableIdentity(db, table, cancel, kind).isEmpty()
             ? QString("仅崖山普通持久堆表支持事务编辑") : QString{};
-    if (usesRenamedPostgresCatalog(kind) || kind==K::HighGo)
+    if (usesRenamedPostgresCatalog(kind) || kind==K::HighGo || kind==K::Vastbase)
         return queryEditTableIdentity(db,table,cancel,kind).isEmpty()
             ? QString("仅普通用户表支持事务编辑。") : QString{};
     if (usesGaussJdbc(kind)) {
@@ -1041,7 +1041,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             } else if (usesDriverEditTransaction(k) && node.kind == "table") {
                 restriction = driverEditRestriction(*db, k, definition.node, cancel);
-                if ((hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo) && restriction.isEmpty()) {
+                if ((hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || k==K::Vastbase) && restriction.isEmpty()) {
                     const auto identity = queryEditTableIdentity(*db,definition.node,cancel,k);
                     if (identity.isEmpty()) restriction = "无法确认 当前 JDBC 表的目录身份";
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
@@ -1094,7 +1094,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         const auto keys = primaryKeyColumns(out.schema);
         QVector<QVariant> args;
         QStringList predicates;
-        const bool versioned=usesNativePostgres(k) && !isDistributedPostgres(k) && request.node.kind=="table";
+        const bool versioned=usesNativePostgres(k) && !usesGaussCatalog(k) && !isDistributedPostgres(k) && request.node.kind=="table";
         auto select=columns;if(versioned)select<<"xmin::text";
         if (request.filters.size() > maxDataFilterTerms)
             fail("筛选条件数量超出上限");
@@ -1241,7 +1241,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
         const bool postgresCached = usesPostgresCatalogDdl(p.driver) && !queryEditIdentity.isEmpty();
         if (p.driver == K::SQLServer || isDistributedPostgres(p.driver) || postgresCached ||
-            hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) {
+            hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==K::Vastbase) {
             if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
             connection.advanced.initialSql.clear();
         }
@@ -1288,7 +1288,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     connected.rows.front().value(0).toString()!=schema.node.database)
                     fail("JDBC 会话连接到了不同的数据库，无法提交修改");
             }
-            if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
+            if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==K::Vastbase)
                 check(*db, "LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE NOWAIT", {}, cancel);
             const auto restriction = driverEditRestriction(*db, p.driver, schema.node, cancel);
             if (!restriction.isEmpty())
@@ -1341,7 +1341,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             fail("表结构已改变，请重新加载后编辑");
         const auto cols=names(schema,p.driver);qint64 bytes=0;
         int writes = 0;
-        const bool versioned = usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver) && !postgresCached;
+        const bool versioned = usesNativePostgres(p.driver) && !usesGaussCatalog(p.driver) && !isDistributedPostgres(p.driver) && !postgresCached;
         for(auto change:changes) {
             if(change.state==DataRowState::Clean)continue;
             if(change.values.size()!=schema.columns.size())fail("待提交行不完整");

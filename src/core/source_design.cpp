@@ -43,7 +43,20 @@ QString qualified(const ConnectionProfile& p,const CatalogNode& n){if(isPackageM
 
 SourceDefinition readOpenGaussMaterializedView(Database& db,const ConnectionProfile& profile,
                                                const CatalogNode& input,const Cancellation& cancel) {
-    const auto details=db.executeBound(
+    const auto readBound=[&](QString sql,const QVector<QVariant>& bindings,QueryLimits limits) {
+        if (!usesPostgresJdbcBindings(profile.driver)) {
+            qsizetype marker=0;
+            for (int i=0;i<bindings.size();++i) {
+                marker=sql.indexOf('?',marker);
+                if (marker<0) fail("物化视图目录参数不完整。");
+                const auto parameter="$"+QString::number(i+1);
+                sql.replace(marker,1,parameter);
+                marker+=parameter.size();
+            }
+        }
+        return db.executeBound(sql,bindings,limits,cancel);
+    };
+    const auto details=readBound(
         "SELECT current_database(),c.oid::text,pg_get_viewdef(c.oid,true),pg_get_userbyid(c.relowner),"
         "s.spcname,m.ivm,obj_description(c.oid,'pg_class'),c.relacl IS NOT NULL,"
         "c.reloptions IS NOT NULL,EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass "
@@ -52,7 +65,7 @@ SourceDefinition readOpenGaussMaterializedView(Database& db,const ConnectionProf
         "JOIN pg_database d ON d.datname=current_database() "
         "JOIN pg_tablespace s ON s.oid=COALESCE(NULLIF(c.reltablespace,0),d.dattablespace) "
         "WHERE c.relkind='m' AND n.nspname=? AND c.relname=?",
-        {input.schema,input.object},{2,4194304,1048576},cancel);
+        {input.schema,input.object},{2,4194304,1048576});
     if (details.cancelled || cancel->load()) fail("操作已停止");
     if (!details.error.isEmpty()) fail(details.error);
     const auto row=details.rows.value(0);
@@ -74,11 +87,11 @@ SourceDefinition readOpenGaussMaterializedView(Database& db,const ConnectionProf
     auto& context=result.creationContext;
     context={{"incremental",incremental},{"openGaussMatOid",oid},{"openGaussMatOwner",owner},
              {"openGaussMatSpace",space},{"openGaussMatComment",row.value(6).toString()}};
-    const auto columns=db.executeBound(
+    const auto columns=readBound(
         "SELECT a.attname,col_description(a.attrelid,a.attnum),"
         "a.attacl IS NOT NULL OR a.attoptions IS NOT NULL OR a.attstattarget>=0 "
         "FROM pg_attribute a WHERE a.attrelid=CAST(? AS oid) AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",
-        {oid},{4096,4194304,16384},cancel);
+        {oid},{4096,4194304,16384});
     if (columns.cancelled || cancel->load()) fail("操作已停止");
     if (!columns.error.isEmpty()) fail(columns.error);
     if (columns.truncated || columns.cellTruncated || columns.rows.isEmpty())
@@ -98,10 +111,10 @@ SourceDefinition readOpenGaussMaterializedView(Database& db,const ConnectionProf
     result.sql=(incremental ? QString("CREATE INCREMENTAL MATERIALIZED VIEW ") : "CREATE MATERIALIZED VIEW ")+
         name+" ("+names.join(", ")+")"+(space.isEmpty() ? QString{} : " TABLESPACE "+quoteIdentifier(space,profile.driver))+
         " AS\n"+query+';';
-    const auto indexes=db.executeBound("SELECT i.relname,pg_get_indexdef(i.oid),obj_description(i.oid,'pg_class'),"
+    const auto indexes=readBound("SELECT i.relname,pg_get_indexdef(i.oid),obj_description(i.oid,'pg_class'),"
         "x.indisvalid AND x.indisready,COALESCE(s.spcname,''),x.indisclustered "
         "FROM pg_index x JOIN pg_class i ON i.oid=x.indexrelid LEFT JOIN pg_tablespace s ON s.oid=i.reltablespace "
-        "WHERE x.indrelid=CAST(? AS oid) ORDER BY i.relname", {oid}, {250,8388608,1048576},cancel);
+        "WHERE x.indrelid=CAST(? AS oid) ORDER BY i.relname", {oid}, {250,8388608,1048576});
     if (indexes.cancelled || cancel->load()) fail("操作已停止");
     if (!indexes.error.isEmpty()) fail(indexes.error);
     if (indexes.truncated || indexes.cellTruncated) fail("物化视图索引目录读取不完整。");
@@ -594,7 +607,7 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
-    if (usesGaussJdbc(original.driver) && node.kind=="materializedView")
+    if (usesGaussCatalog(original.driver) && node.kind=="materializedView")
         return readOpenGaussMaterializedView(db,original,node,cancel);
     if (original.driver==K::CockroachDb && node.kind=="materializedView")
         return readCockroachMaterializedView(db,original,node,cancel);
@@ -927,7 +940,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView);
         }
         if(node.kind=="view" && before.exists && !remove)statement=viewAlterStatement(original,statement,before.sql);
-        if ((original.driver==K::YugabyteDb || usesPostgresDatabaseCatalogJdbc(original.driver) || hasGaussDatabaseNode(original.driver)) && before.exists &&
+        if ((original.driver==K::YugabyteDb || usesPostgresDatabaseCatalogJdbc(original.driver) || hasGaussDatabaseNode(original.driver) || original.driver==K::Vastbase) && before.exists &&
             !remove && isRoutineObject(node.kind) && pgParameterDeclarations(statement)!=pgParameterDeclarations(before.sql))
             fail("已有例程须保留参数名称、类型和模式。请新建重载后再迁移调用。");
         if (polarView || polarXView || greatSqlView || original.driver==K::CustomMySql || (greatSqlRoutine && before.exists))
@@ -945,17 +958,17 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象。");
             connection.advanced.initialSql.clear();
         }
-        if (hasGaussDatabaseNode(original.driver) || usesPostgresDatabaseCatalogJdbc(original.driver)) {
+        if (hasGaussDatabaseNode(original.driver) || usesPostgresDatabaseCatalogJdbc(original.driver) || original.driver==K::Vastbase) {
             if (isSystemCatalogNode(original.driver,node)) fail("此菜单只操作用户对象。");
             connection.advanced.initialSql.clear();
         }
         db=connectDatabase(connection);
-        if (hasGaussDatabaseNode(original.driver) || usesPostgresDatabaseCatalogJdbc(original.driver))
+        if (hasGaussDatabaseNode(original.driver) || usesPostgresDatabaseCatalogJdbc(original.driver) || original.driver==K::Vastbase)
             requirePostgresJdbcDatabase(*db,node.database,cancel,original.driver);
         if (cockroachView && before.exists && !remove)
             return replaceCockroachMaterializedView(*db,connection,before,statement,cancel);
         if (postgresMaterializedView && before.exists && !remove)
-            return usesGaussJdbc(p.driver) ? replaceOpenGaussMaterializedView(*db,connection,before,node,statement,cancel) :
+            return usesGaussCatalog(p.driver) ? replaceOpenGaussMaterializedView(*db,connection,before,node,statement,cancel) :
                 replacePostgresMaterializedView(*db,original,before,node,statement,cancel);
         if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
         if (original.driver == K::GoldenDb && isSystemCatalogNode(original.driver,node))

@@ -212,7 +212,7 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
             spaces.nodes << node;
         }
     } else if (family == Family::PostgreSql) {
-        const bool hasQuota = hasGaussDatabaseNode(profile.driver);
+        const bool hasQuota = hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::Vastbase;
         const bool kingbase = profile.driver==DatabaseKind::Kingbase;
         const bool uxdb=profile.driver==DatabaseKind::UxDb;
         const PostgresCatalogNames names(profile.driver);
@@ -684,6 +684,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     case DatabaseKind::PolarDbPostgres:
     case DatabaseKind::IvorySql:
     case DatabaseKind::HighGo:
+    case DatabaseKind::Vastbase:
     case DatabaseKind::OpenGauss:
     case DatabaseKind::MogDb:
     case DatabaseKind::GaussDb:
@@ -756,8 +757,8 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
             result << Action::Offline << (node.tableProperties.value("readOnly").toBool() ? Action::ReadWrite : Action::ReadOnly);
         }
         if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
-            profile.driver==DatabaseKind::HighGo || usesPostgresJdbcBindings(profile.driver)) result << Action::SetPlannerCost;
-        if (hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::UxDb ||
+            profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::Vastbase || usesPostgresJdbcBindings(profile.driver)) result << Action::SetPlannerCost;
+        if (hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::Vastbase || profile.driver==DatabaseKind::UxDb ||
             (profile.driver==DatabaseKind::Kingbase && !node.tableProperties.value("quotaSchema").toString().isEmpty()))
             result << Action::ResizeMaxSize;
         return result << Action::Drop;
@@ -825,8 +826,8 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
 
 QStringList tablespacePlannerOptions(DatabaseKind driver) {
     QStringList options{"seq_page_cost", "random_page_cost"};
-    if (!hasGaussDatabaseNode(driver)) options << "effective_io_concurrency";
-    if (!hasGaussDatabaseNode(driver) && !usesRenamedPostgresCatalog(driver) && driver!=DatabaseKind::HighGo) options << "maintenance_io_concurrency";
+    if (!hasGaussDatabaseNode(driver) && driver!=DatabaseKind::Vastbase) options << "effective_io_concurrency";
+    if (!hasGaussDatabaseNode(driver) && !usesRenamedPostgresCatalog(driver) && driver!=DatabaseKind::HighGo && driver!=DatabaseKind::Vastbase) options << "maintenance_io_concurrency";
     return options;
 }
 
@@ -958,14 +959,14 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     const auto maxSize = [&] {
         const auto value = request.maxSize.trimmed().toUpper();
         if (value.isEmpty() || value == "UNLIMITED") return QString("UNLIMITED");
-        static const QRegularExpression size(R"(\A([1-9][0-9]{0,15})\s*(KB|MB|GB|TB|PB)\z)");
+        static const QRegularExpression size(R"(\A([1-9][0-9]{0,15})\s*([KMGTP])B?\z)");
         static const QStringList units{"KB", "MB", "GB", "TB", "PB"};
         const auto found = size.match(value);
         if (!found.hasMatch()) fail("请输入带 KB、MB、GB、TB 或 PB 单位的正整数，或填写 UNLIMITED。");
-        const auto unit = units.indexOf(found.captured(2));
+        const auto unit = units.indexOf(found.captured(2)+"B");
         if (found.captured(1).toULongLong() > (9007199254740991ULL >> (unit * 10)))
             fail("容量上限超出服务器支持的范围。");
-        return literal(found.captured(1) + found.captured(2), family);
+        return literal(found.captured(1) + found.captured(2) + (profile.driver==DatabaseKind::Vastbase ? "" : "B"), family);
     };
     const auto fileSize = [&](const QString& prefix = " SIZE ") {
         if (request.sizeMiB < 1 || request.sizeMiB > 1048576)
@@ -1051,7 +1052,7 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
                     }))
                     fail("相对目录最多两级，且不能包含上级目录");
             }
-            const auto quota = hasGaussDatabaseNode(profile.driver) ? maxSize() : QString("UNLIMITED");
+            const auto quota = (hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::Vastbase) ? maxSize() : QString("UNLIMITED");
             return "CREATE TABLESPACE " + name + (request.owner.isEmpty() ? QString{} : " OWNER " +
                 identifier(request.owner, profile)) + (relative ? " RELATIVE LOCATION " : " LOCATION ") + location() +
                 (quota == "UNLIMITED" ? QString{} : " MAXSIZE " + quota);
@@ -1586,7 +1587,7 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         if (postgresIndex) {
             movingIndex = true;
             indexTransaction(TransactionAction::Begin,cancel);
-            read(*db,usesGaussJdbc(profile.driver) ? "SET LOCAL lockwait_timeout = 5000" :
+            read(*db,usesGaussCatalog(profile.driver) ? "SET LOCAL lockwait_timeout = 5000" :
             "SET LOCAL lock_timeout = '5s'",cancel);
             read(*db,"LOCK TABLE " + identifier(node.schema,profile) + '.' + identifier(node.object,profile) +
                 " IN SHARE ROW EXCLUSIVE MODE",cancel);
@@ -1683,7 +1684,7 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         result.cancelled = outcome.cancelled || cancel->load();
         result.error = outcome.error;
         result.applied = !outcome.cancelled && outcome.error.isEmpty();
-        if (moveDatabase && (target.driver==DatabaseKind::PolarDbPostgres || target.driver==DatabaseKind::HighGo) && result.applied) {
+        if (moveDatabase && (target.driver==DatabaseKind::PolarDbPostgres || target.driver==DatabaseKind::HighGo || target.driver==DatabaseKind::Vastbase) && result.applied) {
             const auto verified=postgresDatabaseStorage(*db,node,cancel);
             if (verified.value("databaseIdentity").toString()!=request.expectedDatabase ||
                 verified.value("databaseDefault").toString()!=request.name)

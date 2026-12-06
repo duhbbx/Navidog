@@ -241,7 +241,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
                 ? "WHERE d.datname=? AND n.nspname=? AND c.relname=? AND c.relkind='r' "
                 : "WHERE d.datname=$1 AND n.nspname=$2 AND c.relname=$3 AND c.relkind='r' ") +
             "AND c.relpersistence IN ('p','u') " +
-            QString(hasGaussDatabaseNode(driver)
+            QString((hasGaussDatabaseNode(driver) || driver==DatabaseKind::Vastbase)
                 ? "AND c.parttype='n' AND NOT c.relisshared "
                   "AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(c.reloptions) AS setting(value) "
                   "WHERE setting.value LIKE 'orientation=%' AND setting.value<>'orientation=row') "

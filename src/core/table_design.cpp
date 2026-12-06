@@ -666,14 +666,14 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
             if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo ||
+                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase ||
                  hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))) {
                 if (!after.node.database.isEmpty()) connection.database = after.node.database;
                 connection.advanced.initialSql.clear();
             }
             db = connectDatabase(connection);
             if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
-            if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==K::HighGo) {
+            if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==K::HighGo || p.driver==K::Vastbase) {
                 after.node.database=requirePostgresJdbcDatabase(*db,after.node.database,cancel,p.driver);
                 if (before.exists && before.node.database!=after.node.database)
                     fail("当前 JDBC 表设计需要原始数据库身份，请重新读取。");
@@ -762,7 +762,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
         }
-        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo ||
+        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase ||
                  hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) &&
             after.tablespace!=before.tablespace && !after.tablespace.isEmpty()) {
             const PostgresCatalogNames names(p.driver);

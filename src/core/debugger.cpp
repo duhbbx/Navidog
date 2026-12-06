@@ -183,7 +183,7 @@ QString debugStateName(DebugState s) {
 }
 DebugCapabilities debugCapabilities(K k, const QString &version) {
     DebugCapabilities c;
-    if (usesPostgresCatalogDdl(k) || k==K::YugabyteDb || usesRenamedPostgresCatalog(k)) {
+    if ((usesPostgresCatalogDdl(k) && !usesGaussCatalog(k)) || k==K::YugabyteDb || usesRenamedPostgresCatalog(k)) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::Postgres;
         c.context = true;
@@ -200,7 +200,7 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
             ? "使用 DBMS_DEBUG。交互调试需要支持 DBMS_SQL.RETURN_RESULT 的 OceanBase 版本和目标对象调试权限。"
             : "需 DEBUG CONNECT SESSION、目标对象 DEBUG 权限及 COMPILE "
               "DEBUG；使用 DBMS_DEBUG。Oracle 12c 以上支持结果传回。";
-    } else if (usesGaussJdbc(k)) {
+    } else if (usesGaussCatalog(k)) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::OpenGauss;
         c.context = true;

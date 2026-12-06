@@ -360,7 +360,7 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
         return "DECLARE targets DBMS_UTILITY.UNCL_ARRAY; BEGIN targets(1) := '" + value +
             "'; DBMS_MVIEW.REFRESH(tab => targets); END;";
     }
-    const bool incremental = usesGaussJdbc(p.driver) && n.tableProperties["incremental"].toBool();
+    const bool incremental = usesGaussCatalog(p.driver) && n.tableProperties["incremental"].toBool();
     return QString(incremental ? "REFRESH INCREMENTAL MATERIALIZED VIEW " : "REFRESH MATERIALIZED VIEW ") + name;
 }
 }

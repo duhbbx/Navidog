@@ -489,7 +489,7 @@ CatalogResult openGaussMembers(Database& db,const ConnectionProfile& profile,con
         fail("公开包成员仅在 MogDB 的 A 兼容模式中可用。");
     CatalogResult result;
     const bool kingbase=profile.driver==K::Kingbase;
-    const auto sql=kingbase ?
+    QString sql=kingbase ?
         "SELECT p.oid::text,p.proname,p.prokind::text,sys_catalog.sys_get_function_identity_arguments(p.oid),"
         "sys_catalog.current_database(),k.oid::text FROM sys_catalog.sys_package k "
         "JOIN sys_catalog.sys_namespace n ON n.oid=k.pkgnamespace "
@@ -500,6 +500,8 @@ CatalogResult openGaussMembers(Database& db,const ConnectionProfile& profile,con
         "JOIN pg_catalog.pg_namespace n ON n.oid=k.pkgnamespace "
         "JOIN pg_catalog.pg_proc p ON p.propackageid=k.oid AND p.pronamespace=k.pkgnamespace "
         "WHERE n.nspname=? AND k.pkgname=? AND NOT p.proisprivate AND p.prokind IN ('f','p') ORDER BY p.proname,p.oid";
+    if (!usesPostgresJdbcBindings(profile.driver))
+        sql.replace("n.nspname=? AND k.pkgname=?","n.nspname=$1 AND k.pkgname=$2");
     const auto members=run(db,sql,cancel,1000,{node.schema,packageName(node)});
     for (const auto& row:members.rows) {
         auto member=node;
@@ -545,14 +547,14 @@ SourceDefinition readOpenGaussMember(Database& db,const ConnectionProfile& profi
 }
 
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || k==K::HighGo || usesPostgresJdbcBindings(k) || usesSchemaOnlyJdbc(k);}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || k==K::HighGo || usesGaussCatalog(k) || usesPostgresJdbcBindings(k) || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
         if(!supportsPackageMembers(p.driver))return out;
         if(n.kind=="parameters"){auto member=n;member.kind=n.tableProperties.value("routineKind").toString();out.nodes=readPackageMember(db,p,member,c).parameters;return out;}
         if(isPackageMember(n)){auto folder=n;folder.kind="parameters";folder.name="参数";folder.tableProperties["routineKind"]=n.kind;out.nodes<<folder;return out;}
-        if (usesPostgresJdbcBindings(p.driver) && p.driver!=K::UxDb) return openGaussMembers(db,p,n,c);
+        if ((usesPostgresJdbcBindings(p.driver) || usesGaussCatalog(p.driver)) && p.driver!=K::UxDb) return openGaussMembers(db,p,n,c);
         if (p.driver==K::IvorySql) {
             for (const auto& member:ivorySqlMembers(db,n,c)) out.nodes << member.node;
             return out;
@@ -576,7 +578,7 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
 SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     if(!supportsPackageMembers(p.driver) || !isPackageMember(n))fail("此数据库未提供独立包成员目录");
     if (p.driver==K::IvorySql) return readIvorySqlMember(db,p,n,c);
-    if (usesPostgresJdbcBindings(p.driver) && p.driver!=K::UxDb) return readOpenGaussMember(db,p,n,c);
+    if ((usesPostgresJdbcBindings(p.driver) || usesGaussCatalog(p.driver)) && p.driver!=K::UxDb) return readOpenGaussMember(db,p,n,c);
     if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo) {
         const auto specification = publicPackageSpecification(db, p, n, c);
         const auto declarations = publicPackageMembers(specification,p.driver);

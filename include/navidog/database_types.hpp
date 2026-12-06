@@ -79,13 +79,16 @@ constexpr bool usesUpstreamPostgres(DatabaseKind kind) {
 }
 constexpr bool usesPostgresCatalogDdl(DatabaseKind kind) {
     return usesUpstreamPostgres(kind) || kind == DatabaseKind::PolarDbPostgres || kind == DatabaseKind::IvorySql ||
-           kind == DatabaseKind::HighGo;
+           kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase;
 }
 constexpr bool usesTypedPgwireValues(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || isDistributedPostgres(kind);
 }
 constexpr bool usesGaussJdbc(DatabaseKind kind) {
     return kind == DatabaseKind::OpenGauss || kind == DatabaseKind::MogDb || kind == DatabaseKind::GaussDb;
+}
+constexpr bool usesGaussCatalog(DatabaseKind kind) {
+    return usesGaussJdbc(kind) || kind == DatabaseKind::Vastbase;
 }
 constexpr bool hasGaussDatabaseNode(DatabaseKind kind) {
     return kind == DatabaseKind::MogDb || kind == DatabaseKind::GaussDb;

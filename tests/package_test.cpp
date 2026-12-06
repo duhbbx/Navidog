@@ -2247,7 +2247,9 @@ class PackageTest : public QObject {
             QVERIFY2(found != snapshot.objects.cend(),qPrintable(databaseKindName(kind)));
             QCOMPARE(found->definition, source);
             QCOMPARE(snapshot.driver, kind);
-            if (kind != DatabaseKind::HighGo && kind != DatabaseKind::GBase8s &&
+            if (kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase)
+                QVERIFY(snapshot.tablesComplete);
+            else if (kind != DatabaseKind::GBase8s &&
                 kind != DatabaseKind::Inceptor &&
                 kind != DatabaseKind::ArgoDb &&
                 kind != DatabaseKind::PolarDbPostgres &&

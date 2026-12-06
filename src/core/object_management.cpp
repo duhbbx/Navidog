@@ -763,7 +763,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
     if (usesPostgresJdbcBindings(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
-    if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo;
+    if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && driver!=K::Vastbase;
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
@@ -1541,7 +1541,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 add(props, "SQL 来源", "根据目录中的查询定义生成");
             }
         }
-        if (usesGaussJdbc(profile.driver) && definition.creationContext.contains("incremental"))
+        if (usesGaussCatalog(profile.driver) && definition.creationContext.contains("incremental"))
             add(props, "刷新类型", definition.creationContext["incremental"].toBool() ? "增量" : "全量");
         add(props, "SQL 模式", definition.sqlMode);
         if (routine(node.kind)) {
@@ -1617,12 +1617,12 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if ((profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) ||
             ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) ||
             (profile.driver == K::TimescaleDb && node.kind == "materializedView") ||
-            profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || usesPostgresJdbcBindings(profile.driver) || isDistributedPostgres(profile.driver)) {
+            profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || profile.driver==K::Vastbase || usesPostgresJdbcBindings(profile.driver) || isDistributedPostgres(profile.driver)) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
         auto db = connectDatabase(targetProfile);
-        if (hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver))
+        if (hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==K::Vastbase)
             requirePostgresJdbcDatabase(*db,node.database,cancel,profile.driver);
         if (profile.driver==K::CockroachDb && node.kind=="materializedView")
             readCockroachMaterializedView(*db,targetProfile,node,cancel);
@@ -1657,7 +1657,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if ((profile.driver==K::Kingbase || profile.driver==K::HighGo) && change==Change::Compile &&
+        if ((profile.driver==K::Kingbase || profile.driver==K::HighGo || profile.driver==K::Vastbase) && change==Change::Compile &&
             (isPackageObject(node.kind) || isPackageMember(node))) {
             const auto target=isPackageMember(node) ? packageMemberBody(node) : node;
             verifyPackageWriteScope(*db,targetProfile,target,cancel);
