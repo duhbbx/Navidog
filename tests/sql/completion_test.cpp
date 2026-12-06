@@ -7092,13 +7092,23 @@ int main() {
         const auto cursor = text.find('|');
         check(cursor != std::string::npos, "missing HyperSQL completion cursor");
         text.erase(cursor, 1);
-        return completeSql(Dialect::HsqlDb, text, cursor, nullptr, {}, options);
+        return completeSql(Dialect::HsqlDb, text, cursor, nullptr, {"PUBLIC", "PUBLIC", Dialect::HsqlDb}, options);
       };
       expect(at("SELECT * FROM history_rows FOR SYSTEM_TIME AS O|", hyper), "OF", CompletionKind::Keyword);
       expect(at("SELECT * FROM history_rows FOR SYSTEM_TIME AS OF CURRENT_TIM|", hyper),
              "CURRENT_TIMESTAMP", CompletionKind::Keyword);
       expect(at("CREATE TABLE history_rows (started TIMESTAMP GENERATED ALWAYS AS ROW ST|", hyper),
              "START", CompletionKind::Keyword);
+      expect(at("SELECT PE|", hyper), "PERIOD", CompletionKind::Keyword);
+      expect(at("SELECT PERIOD(started, finished) CONTA|", hyper), "CONTAINS", CompletionKind::Keyword);
+      expect(at("SELECT PERIOD(started, finished) IMMEDIATELY PRE|", hyper), "PRECEDES", CompletionKind::Keyword);
+      expect(at("SELECT PERIOD(started, finished) OVERLAPS PE|", hyper), "PERIOD", CompletionKind::Keyword);
+      expect(at("CREATE TABLE history_rows(started DATE, finished DATE); "
+                "SELECT * FROM history_rows WHERE PERIOD(sta|, finished) CONTAINS finished", hyper),
+             "STARTED", CompletionKind::Column);
+      expect(at("CREATE TABLE history_rows(started DATE, finished DATE); "
+                "SELECT * FROM history_rows WHERE PERIOD(started, finished) CONTAINS sta|", hyper),
+             "STARTED", CompletionKind::Column);
       auto old = hyper;
       old.language.nativeProductVersion = EngineVersion{2, 4, {}, {}};
       check(!find(at("SELECT * FROM history_rows FOR SYSTEM_TIME AS O|", old), "OF", CompletionKind::Keyword),

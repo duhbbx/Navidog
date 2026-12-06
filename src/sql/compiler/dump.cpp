@@ -436,6 +436,10 @@ const char *kind(ExprKind k) {
     return "cast";
   case ExprKind::Convert:
     return "convert";
+  case ExprKind::HsqlDbPeriodPredicate:
+    return "hsqldb-period-predicate";
+  case ExprKind::HsqlDbRowOverlaps:
+    return "hsqldb-row-overlaps";
   case ExprKind::Between:
     return "between";
   case ExprKind::In:

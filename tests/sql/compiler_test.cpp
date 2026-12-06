@@ -12942,6 +12942,32 @@ void hsqlDbSystemTimeModel() {
   CHECK(!generateSql(standalone->model, Dialect::PostgreSQL).ok());
 }
 
+void hsqlDbPeriodPredicates() {
+  constexpr auto dialect = Dialect::HsqlDb;
+  const std::string source = "CREATE TABLE bookings(id INTEGER, starts DATE NOT NULL, ends DATE); "
+      "SELECT period(b.starts, b.ends) immediately precedes period(b.ends, b.ends + INTERVAL '1' DAY), "
+      "(b.starts, INTERVAL '1' DAY) overlaps (b.starts, b.ends), "
+      "period(b.starts, b.ends) contains b.starts FROM bookings AS b;";
+  const auto compiled = compile(dialect, source);
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
+  const auto &before = query.expressions.at(query.projections[0].expression);
+  CHECK(before.kind == ExprKind::HsqlDbPeriodPredicate && before.value == "IMMEDIATELY PRECEDES");
+  CHECK(before.operands.size() == 4);
+  CHECK(query.expressions.at(before.operands.front()).binding.has_value());
+  CHECK(compiled->model.types.get(before.sqlType).family == TypeFamily::Boolean);
+  CHECK(compiled->model.types.get(before.sqlType).nullability == Nullability::Nullable);
+  CHECK(query.expressions.at(query.projections[1].expression).kind == ExprKind::HsqlDbRowOverlaps);
+  CHECK(query.expressions.at(query.projections[2].expression).operands.size() == 3);
+  CHECK(dumpAST(*compiled).find("\"hsqldb-period-predicate\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"hsqldb-row-overlaps\"") != std::string::npos);
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  CHECK(formatted.sql.find("IMMEDIATELY PRECEDES") != std::string::npos);
+  success(*compile(dialect, formatted.sql));
+  CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+}
+
 void verticaProjectionModel() {
   constexpr auto dialect = Dialect::Vertica;
   const std::string source = "CREATE TABLE public.base_trade (id INT, city VARCHAR(20), bid INT); "
@@ -13395,6 +13421,7 @@ int main() {
       {"Derby triggers bind transition rows and preserve native definitions", derbyTriggerScopes},
       {"Exasol preference terms bind to row sources and retain native order", exasolSkylineModel},
       {"Trino and PrestoSQL preserve row field names, positions and type facets", trinoRowFields},
+      {"HyperSQL period predicates preserve operand shape, types and origin", hsqlDbPeriodPredicates},
       {"Derby cursor read modes and isolation retain a typed source clause", derbyCursorClauses},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},

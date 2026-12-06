@@ -1,0 +1,155 @@
+catalog periods <<SQL
+CREATE TABLE bookings (id INT, start_date DATE, end_date DATE, start_ts TIMESTAMP, end_ts TIMESTAMP WITH TIME ZONE,
+  notes VARCHAR(100), start_time TIME, end_time TIME);
+CREATE TABLE months (month_start DATE, month_end DATE);
+SQL
+case contains-period valid catalog=periods <<SQL
+SELECT PERIOD(start_date, end_date) CONTAINS PERIOD(DATE '2026-01-01', DATE '2026-02-01') FROM bookings;
+SQL
+case contains-date-column-point valid catalog=periods <<SQL
+SELECT PERIOD(start_date, end_date) CONTAINS start_date FROM bookings;
+SQL
+case contains-date-literal-point valid catalog=periods <<SQL
+SELECT id FROM bookings WHERE PERIOD(start_date,end_date) CONTAINS DATE '2026-01-05';
+SQL
+case contains-timestamp-arithmetic-point valid catalog=periods <<SQL
+SELECT id FROM bookings WHERE PERIOD(start_date,end_date) CONTAINS start_ts + INTERVAL '1' HOUR;
+SQL
+case equals-period-with-mixed-datetime-types valid catalog=periods <<SQL
+SELECT PERIOD(start_date, end_ts) EQUALS PERIOD(start_ts, end_ts) FROM bookings;
+SQL
+case equals-period-with-quoted-typed-date valid catalog=periods <<SQL
+SELECT PERIOD(start_date, end_date) EQUALS PERIOD('2026-01-01','2026-02-01') FROM bookings;
+SQL
+case overlaps-explicit-period valid catalog=periods <<SQL
+SELECT id FROM bookings WHERE PERIOD(start_date, end_date) OVERLAPS PERIOD(start_date,end_date);
+SQL
+case precedes-explicit-period valid catalog=periods <<SQL
+SELECT id FROM bookings WHERE PERIOD(start_date, end_date) PRECEDES PERIOD(end_date,end_date + INTERVAL '1' DAY);
+SQL
+case succeeds-explicit-period valid catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) SUCCEEDS PERIOD(start_date - INTERVAL '1' DAY,start_date) FROM bookings;
+SQL
+case immediately-precedes-explicit-period valid catalog=periods <<SQL
+SELECT id FROM bookings WHERE PERIOD(start_date, end_date) IMMEDIATELY PRECEDES PERIOD(end_date,end_date + INTERVAL '1' DAY);
+SQL
+case immediately-succeeds-explicit-period valid catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) IMMEDIATELY SUCCEEDS PERIOD(start_date - INTERVAL '1' DAY,start_date) FROM bookings;
+SQL
+case nested-rows-inside-explicit-period valid catalog=periods <<SQL
+SELECT PERIOD (ROW(start_date,end_date)) OVERLAPS PERIOD ((start_date,end_date)) FROM bookings;
+SQL
+case ordinary-row-overlaps valid catalog=periods <<SQL
+SELECT id FROM bookings WHERE (start_date,end_date) OVERLAPS (DATE '2026-01-01', DATE '2026-02-01');
+SQL
+case ordinary-row-overlaps-with-duration valid catalog=periods <<SQL
+SELECT id FROM bookings WHERE (start_date,INTERVAL '1' DAY) OVERLAPS (start_date,end_date);
+SQL
+case ordinary-row-overlaps-explicit-row-constructor valid catalog=periods <<SQL
+SELECT id FROM bookings WHERE ROW(start_date,end_date) OVERLAPS ROW(start_date,end_date);
+SQL
+case ordinary-overlaps-accepts-zero-length-period valid catalog=periods <<SQL
+SELECT id FROM bookings WHERE (start_date,end_date) OVERLAPS (DATE '2026-01-01',DATE '2026-01-01');
+SQL
+case ordinary-row-overlaps-mixed-timestamp-and-date valid catalog=periods <<SQL
+SELECT id FROM bookings WHERE (start_date, end_ts) OVERLAPS (start_date,end_date);
+SQL
+case ordinary-overlaps-pre-period-version valid version=2.4 catalog=periods <<SQL
+SELECT id FROM bookings WHERE (start_date,end_date) OVERLAPS (start_date,end_date);
+SQL
+case supports-explicit-predicate-at-25 valid version=2.5 catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) EQUALS PERIOD(start_date,end_date) FROM bookings;
+SQL
+case explicit-period-needs-version-25 syntax-error UnsupportedVersion version=2.4 catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) EQUALS PERIOD(start_date,end_date) FROM bookings;
+SQL
+case period-predicate-inside-join-scopes valid catalog=periods <<SQL
+SELECT b.id FROM bookings b JOIN months m ON PERIOD(b.start_ts, b.end_ts) OVERLAPS PERIOD(m.month_start,m.month_end);
+SQL
+case period-predicate-negation-has-boolean-precedence valid catalog=periods <<SQL
+SELECT id FROM bookings WHERE NOT PERIOD(start_date, end_date) CONTAINS DATE '2026-01-04' AND id > 1;
+SQL
+case period-predicates-can-compose-with-or valid catalog=periods <<SQL
+SELECT (PERIOD(start_date,end_date) CONTAINS end_ts OR (start_date,end_date) OVERLAPS (start_ts,end_ts)) FROM bookings;
+SQL
+case period-predicate-can-be-tested-for-true valid catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) EQUALS PERIOD(start_date,end_date) IS TRUE FROM bookings;
+SQL
+case typed-null-period-bounds-are-allowed valid catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) CONTAINS PERIOD(CAST(NULL AS DATE),CAST(NULL AS DATE)) FROM bookings;
+SQL
+case one-null-literal-can-be-inferred-from-bound-peer valid catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) CONTAINS PERIOD(NULL, end_date) FROM bookings;
+SQL
+case parameter-period-boundary-can-be-explicitly-cast valid catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) OVERLAPS PERIOD(CAST(? AS DATE), CAST(? AS DATE)) FROM bookings;
+SQL
+case missing-boundary-column-is-reported semantic-error UnknownColumn catalog=periods <<SQL
+SELECT PERIOD(b.start_date, b.no_ending) OVERLAPS PERIOD(start_date, end_date) FROM bookings AS b;
+SQL
+case missing-point-column-is-reported semantic-error UnknownColumn catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) CONTAINS b.no_point FROM bookings AS b;
+SQL
+case period-boundary-type-mismatch semantic-error InvalidQueryShape catalog=periods <<SQL
+SELECT PERIOD(id,end_date) OVERLAPS PERIOD(start_date,end_date) FROM bookings;
+SQL
+case period-disallows-time-only-boundaries semantic-error InvalidQueryShape catalog=periods <<SQL
+SELECT PERIOD(start_time,end_time) OVERLAPS PERIOD(start_date,end_date) FROM bookings;
+SQL
+case period-disallows-interval-end semantic-error InvalidQueryShape catalog=periods <<SQL
+SELECT PERIOD(start_date,INTERVAL '1' DAY) OVERLAPS PERIOD(start_date,end_date) FROM bookings;
+SQL
+case ordinary-overlaps-disallows-a-numeric-end semantic-error InvalidQueryShape catalog=periods <<SQL
+SELECT (start_date,id) OVERLAPS (start_date,end_date) FROM bookings;
+SQL
+case contains-disallows-integer-point semantic-error InvalidQueryShape catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) CONTAINS 7 FROM bookings;
+SQL
+case explicit-period-must-have-positive-length semantic-error InvalidQueryShape catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) CONTAINS PERIOD(DATE '2026-01-01',DATE '2026-01-01') FROM bookings;
+SQL
+case explicit-period-must-not-be-reversed semantic-error InvalidQueryShape catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) OVERLAPS PERIOD(DATE '2026-01-02',DATE '2026-01-01') FROM bookings;
+SQL
+case unknown-period-type-from-two-untyped-nulls semantic-error InvalidQueryShape catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) CONTAINS PERIOD(NULL,NULL) FROM bookings;
+SQL
+case period-needs-two-boundaries syntax-error catalog=periods <<SQL
+SELECT PERIOD(start_date) OVERLAPS PERIOD(start_date,end_date) FROM bookings;
+SQL
+case period-rejects-three-boundaries syntax-error catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date,end_ts) OVERLAPS PERIOD(start_date,end_date) FROM bookings;
+SQL
+case period-standalone-is-not-a-scalar syntax-error catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) FROM bookings;
+SQL
+case only-precedes-and-succeeds-accept-immediately syntax-error catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) IMMEDIATELY OVERLAPS PERIOD(start_date,end_date) FROM bookings;
+SQL
+case explicit-period-overlaps-requires-second-explicit-period syntax-error catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) OVERLAPS (start_date,end_date) FROM bookings;
+SQL
+case ordinary-overlaps-rejects-explicit-period-right-side syntax-error catalog=periods <<SQL
+SELECT (start_date,end_date) OVERLAPS PERIOD(start_date,end_date) FROM bookings;
+SQL
+case period-contains-rejects-unmarked-row syntax-error catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) CONTAINS (start_date,end_date) FROM bookings;
+SQL
+case ordinary-overlaps-requires-two-column-row-left syntax-error catalog=periods <<SQL
+SELECT (start_date,end_date,end_ts) OVERLAPS (start_date,end_date) FROM bookings;
+SQL
+case ordinary-overlaps-requires-two-column-row-right syntax-error catalog=periods <<SQL
+SELECT (start_date,end_date) OVERLAPS (start_date) FROM bookings;
+SQL
+case infix-not-is-not-valid syntax-error catalog=periods <<SQL
+SELECT PERIOD(start_date,end_date) NOT OVERLAPS PERIOD(start_date,end_date) FROM bookings;
+SQL
+case nullable-period-can-be-tested-for-unknown valid catalog=periods <<SQL
+SELECT PERIOD(start_date,CAST(NULL AS DATE)) OVERLAPS PERIOD(start_date,end_date) IS UNKNOWN FROM bookings;
+SQL
+case ordinary-overlaps-time-of-day valid catalog=periods <<SQL
+SELECT (start_time,end_time) OVERLAPS (TIME '01:00:00',TIME '02:00:00') FROM bookings;
+SQL
+case hyper-truth-test-not-true-requires-boolean-value semantic-error InvalidQueryShape catalog=periods <<SQL
+SELECT 2 IS NOT TRUE FROM bookings;
+SQL

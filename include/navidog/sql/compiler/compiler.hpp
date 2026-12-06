@@ -504,7 +504,9 @@ enum class ExprKind {
   VitessOffset,
   VitessSequenceValue,
   Db2iRelativeRecordNumber,
-  TrinoRowField, TrinoRowWildcard, TrinoRelationOrRowWildcard
+  TrinoRowField, TrinoRowWildcard, TrinoRelationOrRowWildcard,
+  HsqlDbPeriodPredicate, // Four bounds, or two bounds and a point for CONTAINS.
+  HsqlDbRowOverlaps, // SQL row form also permits an interval as the second value.
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.

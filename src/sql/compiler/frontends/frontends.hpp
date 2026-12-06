@@ -1266,6 +1266,9 @@ private:
   void tableRevision(TableSource &, bool rowSource) override;
   void tableRevisionAfterAlias(TableSource &, bool rowSource) override;
   ExprId postfix(ExprId base) override;
+  ExprId specializedValue() override;
+  ExprId dialectPredicate(ExprId, int) override;
+  std::vector<ExprId> periodBounds();
   BasicHsqlDbPeriod<NamePart> period();
   void requireTemporalVersion(SourceRange);
   void offerTemporal(std::initializer_list<const char *>);

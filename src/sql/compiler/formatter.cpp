@@ -651,11 +651,14 @@ class Layout {
     static const std::unordered_set<std::string> sqlServerStatisticsKeywords = {
         "STATISTICS", "FULLSCAN", "SAMPLE", "RESAMPLE", "NORECOMPUTE",
         "PERSIST_SAMPLE_PERCENT", "INCREMENTAL", "MAXDOP", "AUTO_DROP"};
+    const bool hsqlPeriodKeyword = dialect == Dialect::HsqlDb &&
+        (token.up == "PERIOD" || token.up == "CONTAINS" || token.up == "EQUALS" || token.up == "OVERLAPS" ||
+         token.up == "PRECEDES" || token.up == "SUCCEEDS" || token.up == "IMMEDIATELY");
     const bool sqlServerStatisticsKeyword = dialect == Dialect::SQLServer &&
         sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !arithmeticKeyword && !exasolPreference && !teradataSample && !distributedKeyword && !hierarchyKeyword &&
-         !identityOverrideKeyword && !damengAutoIncrementKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword && !firebirdKeyword &&
+         !hsqlPeriodKeyword && !identityOverrideKeyword && !damengAutoIncrementKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword && !firebirdKeyword &&
          !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
       return token.raw;

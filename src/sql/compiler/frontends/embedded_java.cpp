@@ -78,6 +78,73 @@ void HsqlDbParser::requireTemporalVersion(SourceRange origin) {
   }
 }
 
+std::vector<ExprId> HsqlDbParser::periodBounds() {
+  expect("PERIOD");
+  expect("(");
+  auto first = expression();
+  if (!eat(",")) {
+    const auto &row = context_.ast.expression(first);
+    if (row.kind != ExprKind::Row || row.operands.size() != 2)
+      fail("a HyperSQL period requires exactly two boundary expressions");
+    expect(")");
+    return row.operands;
+  }
+  auto second = expression();
+  requireScalar(first);
+  requireScalar(second);
+  expect(")");
+  return {first, second};
+}
+
+ExprId HsqlDbParser::specializedValue() {
+  if (!at("PERIOD") || !at("(", 1)) return 0;
+  const auto origin = current().range;
+  const auto &version = context_.options.nativeProductVersion;
+  if (version && !version->couldMeet(2, 5)) {
+    context_.report(DiagnosticCode::UnsupportedVersion, origin, "HyperSQL period predicates require 2.5 or later");
+    throw ParseFailure{};
+  }
+  auto operands = periodBounds();
+  offerTemporal({"CONTAINS", "EQUALS", "OVERLAPS", "PRECEDES", "SUCCEEDS", "IMMEDIATELY PRECEDES",
+                 "IMMEDIATELY SUCCEEDS"});
+  const auto immediate = eat("IMMEDIATELY");
+  if (immediate) offerTemporal({"PRECEDES", "SUCCEEDS"});
+  const bool ordering = at("PRECEDES") || at("SUCCEEDS");
+  if (!ordering && (immediate || !(at("CONTAINS") || at("EQUALS") || at("OVERLAPS"))))
+    fail("expected a HyperSQL period predicate");
+  const auto operation = asciiUpper(take().value);
+  if (operation != "CONTAINS") offerTemporal({"PERIOD"});
+  if (operation == "CONTAINS" && !at("PERIOD")) {
+    const auto point = expression(precedence("=") + 1);
+    requireScalar(point);
+    if (context_.ast.expression(point).kind == ExprKind::Row)
+      fail("CONTAINS expects a single point or a second PERIOD");
+    operands.push_back(point);
+  } else {
+    auto bounds = periodBounds();
+    operands.insert(operands.end(), bounds.begin(), bounds.end());
+  }
+  return node({ExprKind::HsqlDbPeriodPredicate, {origin.begin, previous().range.end},
+               immediate ? "IMMEDIATELY " + operation : operation, {}, std::move(operands)});
+}
+
+ExprId HsqlDbParser::dialectPredicate(ExprId left, int minimum) {
+  if (minimum > precedence("=") || !at("OVERLAPS")) return 0;
+  const auto &row = context_.ast.expression(left);
+  if (row.kind != ExprKind::Row || row.operands.size() != 2)
+    fail("OVERLAPS requires two expressions in each row");
+  auto operands = row.operands;
+  const auto begin = row.range.begin;
+  take();
+  if (at("PERIOD")) fail("OVERLAPS requires matching period or row syntax on both sides");
+  const auto right = expression(precedence("=") + 1);
+  const auto &rightRow = context_.ast.expression(right);
+  if (rightRow.kind != ExprKind::Row || rightRow.operands.size() != 2)
+    fail("OVERLAPS requires two expressions in each row");
+  operands.insert(operands.end(), rightRow.operands.begin(), rightRow.operands.end());
+  return node({ExprKind::HsqlDbRowOverlaps, {begin, previous().range.end}, "OVERLAPS", {}, std::move(operands)});
+}
+
 bool HsqlDbParser::customGeneratedAs(BasicColumnSpec<NamePart, QualifiedName> &column, IdentityKind mode) {
   if (mode == IdentityKind::GeneratedAlways) offerTemporal({"ROW START", "ROW END"});
   if (!at("ROW")) return false;

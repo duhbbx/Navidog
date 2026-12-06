@@ -1903,6 +1903,9 @@ class Printer {
         }
         break;
       }
+      case ExprKind::HsqlDbPeriodPredicate:
+      case ExprKind::HsqlDbRowOverlaps:
+        fail("HyperSQL temporal predicates require the original statement");
       case ExprKind::Between:
         if (e.operands.size() != 3 ||
             (e.value != "BETWEEN" && e.value != "NOT BETWEEN" &&
@@ -1939,7 +1942,10 @@ class Printer {
         break;
       }
       case ExprKind::TruthTest:
-        if ((!pg() && !mysql()) || e.operands.size() != 1 ||
+        if ((program.sourceDialect == Dialect::HsqlDb || dialect == Dialect::HsqlDb) &&
+            program.sourceDialect != dialect)
+          fail("HyperSQL truth tests have distinct null and type semantics");
+        if ((!pg() && !mysql() && dialect != Dialect::HsqlDb) || e.operands.size() != 1 ||
             (e.value != "IS TRUE" && e.value != "IS FALSE" && e.value != "IS UNKNOWN" &&
              e.value != "IS NOT TRUE" && e.value != "IS NOT FALSE" && e.value != "IS NOT UNKNOWN"))
           fail("invalid truth test for target dialect", DiagnosticCode::InvalidQueryShape);

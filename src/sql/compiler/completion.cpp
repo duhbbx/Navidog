@@ -10340,6 +10340,9 @@ class Completer {
     if(expect==Expect::ExecuteModule || expect==Expect::TriggerFunction || expect==Expect::CatalogObject || expect==Expect::ObjectDeclaration || expect==Expect::WriteColumn || expect==Expect::ReferenceColumn || expect==Expect::ColumnList || expect==Expect::JoinColumn || expect==Expect::OutputColumn)return;
     if (!qualifier.empty() || parameterPrefix || quotedPrefix)
       return;
+    const auto &version = options.language.nativeProductVersion;
+    if (dialect == Dialect::HsqlDb && expect == Expect::Expression && (!version || version->couldMeet(2, 5)))
+      add("PERIOD", "PERIOD", "HyperSQL period predicate", CompletionKind::Keyword, 125);
     std::vector<std::string> words = {
         "SELECT",      "FROM",       "WHERE",      "JOIN",        "LEFT JOIN",
         "RIGHT JOIN",  "INNER JOIN", "CROSS JOIN", "ON",          "AS",

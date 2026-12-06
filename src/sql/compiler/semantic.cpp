@@ -105,6 +105,7 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
         e.kind == ExprKind::CouchbasePresenceTest ||
         e.kind == ExprKind::PostgresJsonPredicate || e.kind == ExprKind::In ||
         e.kind == ExprKind::Between || e.kind == ExprKind::Quantified ||
+        e.kind == ExprKind::HsqlDbPeriodPredicate || e.kind == ExprKind::HsqlDbRowOverlaps ||
         e.kind == ExprKind::Exists) {
       e.type = ValueType::Boolean;
       continue;

@@ -2886,7 +2886,26 @@ class Inference {
       break;
     }
     case ExprKind::Exists:type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
-    case ExprKind::IsNull:case ExprKind::TruthTest:
+    case ExprKind::TruthTest:
+      if (c.dialect == Dialect::HsqlDb) {
+        const auto input = child(0);
+        if (e.value == "IS TRUE" || e.value == "IS NOT FALSE") {
+          // HyperSQL reduces these forms to their operand, including its type.
+          type = input;
+        } else if (e.value == "IS UNKNOWN" || e.value == "IS NOT UNKNOWN") {
+          type = categoryType(ValueType::Boolean, Nullability::NotNull);
+        } else {
+          if (input.arrayDimensions || input.structured ||
+              (input.family != TypeFamily::Boolean && input.family != TypeFamily::Unknown &&
+               input.family != TypeFamily::Null))
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                     "HyperSQL requires a boolean operand for this truth test");
+          type = categoryType(ValueType::Boolean, input.nullability);
+        }
+        break;
+      }
+      [[fallthrough]];
+    case ExprKind::IsNull:
     case ExprKind::CouchbasePresenceTest:
       type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
     case ExprKind::CouchbaseMissing:
@@ -3306,6 +3325,45 @@ class Inference {
                      "array elements and the left operand have incompatible PostgreSQL comparison types");
         }
       }
+      break;
+    }
+    case ExprKind::HsqlDbPeriodPredicate:
+    case ExprKind::HsqlDbRowOverlaps: {
+      const bool explicitPeriod = e.kind == ExprKind::HsqlDbPeriodPredicate;
+      const auto input = [&](std::size_t i) -> const ModelExpression & {
+        return q.expressions.at(e.operands[i]);
+      };
+      const auto report = [&](std::size_t i, std::string message) {
+        c.report(DiagnosticCode::InvalidQueryShape, input(i).origin, std::move(message));
+      };
+      for (std::size_t i = 0; i < operands.size(); ++i) {
+        const auto &value = operands[i];
+        if (!value.arrayDimensions && !value.structured && !value.opaqueName.empty()) continue;
+        const auto family = value.family;
+        const bool datetime = family == TypeFamily::Date || family == TypeFamily::Timestamp;
+        const bool text = family == TypeFamily::Character || family == TypeFamily::VarCharacter ||
+                          family == TypeFamily::String;
+        const bool permitted = datetime || (explicitPeriod ? text :
+            (family == TypeFamily::Time || (i % 2 && family == TypeFamily::Interval)));
+        if (value.arrayDimensions || value.structured ||
+            (!permitted && family != TypeFamily::Unknown && family != TypeFamily::Null))
+          report(i, explicitPeriod ? "HyperSQL period bounds require DATE or TIMESTAMP values" :
+                                     "HyperSQL OVERLAPS requires a datetime pair or a datetime and an interval");
+      }
+      if (explicitPeriod) {
+        for (std::size_t i = 0; i + 1 < operands.size(); i += 2) {
+          const auto &first = input(i);
+          const auto &last = input(i + 1);
+          if (first.kind == ExprKind::Null && last.kind == ExprKind::Null)
+            report(i + 1, "cast at least one NULL to a datetime type to specify the HyperSQL period");
+          if (first.kind == ExprKind::TypedLiteral && last.kind == ExprKind::TypedLiteral &&
+              operands[i].family == TypeFamily::Date && operands[i + 1].family == TypeFamily::Date &&
+              first.value.size() == 10 && last.value.size() == 10 &&
+              googleSqlDateLiteral(first.value) && googleSqlDateLiteral(last.value) && first.value >= last.value)
+            report(i + 1, "the end of a HyperSQL period must be later than its start");
+        }
+      }
+      type = categoryType(ValueType::Boolean, combined(operands));
       break;
     }
     case ExprKind::Between:type.nullability=combined(operands);break;

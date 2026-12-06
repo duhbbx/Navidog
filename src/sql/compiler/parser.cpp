@@ -820,7 +820,15 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           }
           continue;
         }
-        if ((context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Firebird || dmlGrammar().mysql) &&
+        const bool hsql = context_.dialect == Dialect::HsqlDb;
+        if (hsql && completionNameAhead()) {
+          auto &choices = nameCompletionProbe_->keywords;
+          choices = {"NULL", "TRUE", "FALSE", "UNKNOWN"};
+          if (!negate) {
+            choices.insert(choices.end(), {"NOT NULL", "NOT TRUE", "NOT FALSE", "NOT UNKNOWN"});
+          }
+        }
+        if ((hsql || context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Firebird || dmlGrammar().mysql) &&
             (at("TRUE") || at("FALSE") || at("UNKNOWN"))) {
           const auto test = asciiUpper(take().value);
           left = node({ExprKind::TruthTest, {begin, previous().range.end},
@@ -1437,7 +1445,7 @@ ExprId Parser::primary() {
     return node(std::move(value));
   }
   const bool mariaDb = context_.dialect == Dialect::MariaDB;
-  if ((nativeArray || trino || mariaDb) && at("ROW") && at("(",1)) {
+  if ((nativeArray || trino || mariaDb || context_.dialect == Dialect::HsqlDb) && at("ROW") && at("(",1)) {
     take();
     expect("(");
     std::vector<ExprId> fields;
