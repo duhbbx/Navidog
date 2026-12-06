@@ -41,6 +41,7 @@
 #include "dolt_catalog.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
+#include "navidog/manticore.hpp"
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -775,6 +776,8 @@ QString catalogObjectTypeName(const QString& kind) {
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
+    if (driver==K::ManticoreSearch)
+        return QStringList{"table","column","index","function","materializedView"}.contains(kind);
     if (usesRemoteSqliteDialect(driver) && QStringList{"table","view","index","trigger"}.contains(kind)) return true;
     if (driver==K::Kylin)
         return QStringList{"database","schema","table","view","column","kylinLogicalView","kylinInternalTable",
@@ -909,12 +912,14 @@ QString materializedViewSettingKey(Change option) {
 }
 
 bool supportsObjectBatchDrop(K driver, const QString& kind) {
+    if (driver==K::ManticoreSearch) return kind=="table";
     if (driver==K::OpenTenBase && kind=="packageBody") return false;
     if(kind=="packageBody" && !supportsPackageBodyDrop(driver))return false;
     return supportsSourceDesign(driver,kind) || (kind=="table" &&
         (tableMetadataSupported(driver) || isAnalyticalMySql(driver)));
 }
 bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<StatementTemplate> statement) {
+    if (driver==K::ManticoreSearch) return kind=="table" && (!statement || *statement==StatementTemplate::Select);
     if (driver==K::Kylin) return statement==StatementTemplate::Select && (kind=="table" || kind=="view");
     if (!statement) return supportsSourceDesign(driver,kind) || (kind=="table" && tableMetadataSupported(driver));
     if (kind=="table" && tableMetadataSupported(driver)) return true;
@@ -922,6 +927,11 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 }
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
+    if (original.driver==K::ManticoreSearch) {
+        if (!original.readOnly && node.kind=="table" && manticoreLocalRt(node) && change==Change::Drop)
+            return "DROP TABLE "+manticoreTableName(node);
+        fail("当前 Manticore 对象不支持此项批量修改。");
+    }
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
     if (profile.driver==K::Impala && change==Change::DropCascade && node.kind=="database")
         return dropNamespaceSql(profile,NamespaceKind::Database,node.database,true);
@@ -1140,6 +1150,58 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                                               const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind == "tablespace")
         return readTablespaceDetails(db, original, node, cancel);
+    if (original.driver==K::ManticoreSearch) {
+        CatalogObjectDetails details;
+        auto& properties=details.properties;
+        add(properties,"名称",node.name.isEmpty() ? node.object : node.name);
+        add(properties,"对象类型",catalogObjectTypeName(node.kind));
+        try {
+            if (node.kind=="table") {
+                const auto table=readManticoreTable(db,node,cancel,false);
+                add(properties,"类型",table.node.tableProperties.value("manticoreType").toString());
+                add(properties,"字段数量",QString::number(table.columns.size()));
+                details.sql=table.rawSql;
+                const auto status=db.execute("SHOW TABLE "+manticoreTableName(node)+" STATUS",{500,1048576,32768},cancel);
+                if (status.cancelled || cancel->load()) { details.cancelled=true; return details; }
+                if (status.error.isEmpty() && !status.truncated && !status.cellTruncated) {
+                    for (const auto& row : status.rows) add(properties,row.value(0).toString(),row.value(1).toString());
+                } else details.warning=status.error.isEmpty() ? "表状态超过读取上限。" : status.error;
+            } else if (node.kind=="function") {
+                const auto result=read(db,manticorePreview(node,true),cancel,5000);
+                const auto found=std::find_if(result.rows.cbegin(),result.rows.cend(),[&](const auto& row) {
+                    return row.value(0).toString().compare("udf",Qt::CaseInsensitive)==0 && row.value(1).toString()==node.object;
+                });
+                if (found==result.rows.cend()) fail("Manticore 未返回当前函数，请刷新目录。");
+                const auto library=found->value(2).toString();
+                const auto type=found->value(4).toString().toUpper();
+                add(properties,"函数库",library);
+                add(properties,"当前使用量",found->value(3).toString());
+                add(properties,"返回类型",type);
+                if (!library.isEmpty() && QStringList{"INT","BIGINT","FLOAT","STRING"}.contains(type))
+                    details.sql="CREATE FUNCTION "+manticoreName(node.object)+" RETURNS "+type+
+                        " SONAME "+manticoreText(library)+";";
+                details.warning="函数实现由服务器端插件库提供。";
+            } else if (node.kind=="materializedView") {
+                const auto view=readManticoreIngestionView(db,node,cancel);
+                details.sql=view.definition;
+                add(properties,"写入目标表",view.target);
+                add(properties,"暂停消费",view.suspended ? "是" : "否");
+            } else if (node.kind=="column" || node.kind=="index") {
+                const auto result=read(db,manticorePreview(node,true),cancel,5000);
+                const auto found=std::find_if(result.rows.cbegin(),result.rows.cend(),[&](const auto& row) {
+                    return row.value(0).toString()==node.name;
+                });
+                if (found==result.rows.cend()) fail("Manticore 未返回当前字段或二级索引，请刷新目录。");
+                add(properties,"所属表",node.object);
+                for (qsizetype i=1;i<result.columns.size();++i)
+                    add(properties,result.columns[i],found->value(i).toString());
+            } else fail("当前 Manticore 对象没有属性页。");
+        } catch(const std::exception& error) {
+            details.cancelled=cancel->load();
+            if (!details.cancelled) details.error=QString::fromUtf8(error.what());
+        }
+        return details;
+    }
     if (usesRemoteSqliteDialect(original.driver) &&
         QStringList{"table","view","index","trigger"}.contains(node.kind)) {
         CatalogObjectDetails details;
@@ -2338,7 +2400,9 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         const bool greatSqlViews = driver == K::GreatSql && nodes.front().kind == "materializedView";
         auto target = profile;
         const bool sqlServerCascade=driver==K::SQLServer && cascade;
-        if (damengCascade || greatSqlViews || sqlServerCascade) target.advanced.initialSql.clear();
+        if (damengCascade || greatSqlViews || sqlServerCascade || driver==K::ManticoreSearch)
+            target.advanced.initialSql.clear();
+        if (driver==K::ManticoreSearch) target.database.clear();
         if (sqlServerCascade && !nodes.front().database.isEmpty()) target.database=nodes.front().database;
         if (driver==K::PolarDbPostgres || driver==K::IvorySql || driver==K::Doltgres || usesPostgresCoordinator(driver)) {
             target.advanced.initialSql.clear();
@@ -2363,6 +2427,8 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         }
         if (context.report) context.report({0,nodes.size(),TaskUnit::Items,"正在核对对象"});
         for (const auto& node : nodes) {
+            if (driver==K::ManticoreSearch && !manticoreLocalRt(readManticoreTable(*db,node,context.cancel,false).node))
+                fail("Manticore 已选对象不是本地实时表，请刷新后重试。");
             if (isPackageObject(node.kind) && (driver==K::IvorySql || driver==K::MogDb))
                 verifyPackageWriteScope(*db,profile,node,context.cancel);
             if (driver==K::PolarDbPostgres && isPackageObject(node.kind)) {

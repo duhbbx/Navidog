@@ -96,7 +96,7 @@ FieldType fieldType(const TableColumn& column) {
         out.family = Family::Decimal;
     else if (QStringList{"char", "character", "varchar", "varchar2", "nvarchar", "nvarchar2",
                          "nchar", "text", "tinytext", "mediumtext", "longtext", "ntext",
-                         "clob", "nclob", "citext", "name"}.contains(base))
+                         "clob", "nclob", "citext", "name", "string"}.contains(base))
         out.family = Family::Text;
     else if (base == "date") out.family = Family::Date;
     else if (base == "time") out.family = Family::Time;
@@ -127,6 +127,8 @@ bool requiresEnumRule(const TableColumn& column, const FieldType& type, Database
 IntegerBounds integerBounds(const FieldType& type, DatabaseKind driver) {
     if (driver == DatabaseKind::SQLite) return {};
     const auto name = type.name.section(' ', 0, 0);
+    if (driver==DatabaseKind::ManticoreSearch && (name=="int" || name=="integer"))
+        return {0,std::numeric_limits<quint32>::max()};
     int bits = 64;
     if (name == "tinyint") bits = 8;
     else if (name == "smallint" || name == "int2" || name == "smallserial") bits = 16;

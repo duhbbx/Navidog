@@ -1,5 +1,6 @@
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
+#include "navidog/manticore.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
@@ -368,6 +369,8 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (engine == E::Cassandra && (change.principal.name == "cassandra" ||
         (!p.user.isEmpty() && change.principal.name == p.user)))
         fail("内置角色和当前连接角色不能通过此工作台修改。");
+    if (engine==E::Manticore && change.action!=A::Create && !p.user.isEmpty() && change.principal.name==p.user)
+        fail("请在其他账号的管理会话中变更当前用户。");
     if (p.driver == DatabaseKind::YashanDb && (protectedSchema(p.driver, change.principal.name) ||
         (change.action != A::Create && change.principal.kind == P::User && change.principal.name == p.user)))
         fail("内置账号和当前连接用户不能通过此工作台修改。");
@@ -389,6 +392,25 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
     if (engine==E::Databricks) return databricksChange(p,change);
     if (engine==E::Hive) return hiveChange(p,change);
     if (engine==E::Impala) return impalaChange(p,change);
+    if (engine==E::Manticore) {
+        checkName(change.principal.name,128,false);
+        const auto user=manticoreText(change.principal.name);
+        if (change.action==A::Drop) return "DROP USER "+user;
+        if (change.action==A::Create || change.action==A::Password) {
+            if (change.password.isEmpty()) fail("请输入 Manticore 用户密码。");
+            const auto password=manticoreText(preview ? "<password>" : change.password);
+            return change.action==A::Create ? "CREATE USER "+user+" IDENTIFIED BY "+password :
+                "SET PASSWORD "+password+" FOR "+user;
+        }
+        auto target=QString("*");
+        if (change.scope==S::Relation) {
+            manticoreName(change.object);
+            target=manticoreText(change.object);
+        }
+        const bool revoke=change.action==A::Revoke;
+        return QString(revoke ? "REVOKE " : "GRANT ")+change.privilege+" ON "+target+
+            (revoke ? " FROM " : " TO ")+user+(change.action==A::Deny ? " WITH ALLOW 0" : "");
+    }
     return engine==E::Redis || engine==E::Mongo ? commandChange(p,change,preview) :
                                                  sqlChange(p,change,preview,mysqlLiteral);
 }

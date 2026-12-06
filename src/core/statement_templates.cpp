@@ -1,10 +1,23 @@
 #include "navidog/statement_templates.hpp"
 #include "navidog/data_edit.hpp"
+#include "navidog/manticore.hpp"
 #include <stdexcept>
 namespace navidog {
 QString statementTemplate(const ConnectionProfile& p,const TableDefinition& definition,StatementTemplate kind){
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
     const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
+    if (p.driver==DatabaseKind::ManticoreSearch) {
+        if (kind==StatementTemplate::Select) return "SELECT * FROM "+table+" LIMIT 100;\n";
+        if (kind==StatementTemplate::Delete) return "DELETE FROM "+table+" WHERE `id` = <document_id>;\n";
+        for (const auto& column : definition.columns) if (column.name!="id") writable<<manticoreName(column.name,true);
+        if (writable.isEmpty()) throw std::runtime_error("当前搜索表没有可填写的文档字段。");
+        QStringList fields=writable,values;
+        const bool update=kind==StatementTemplate::Update;
+        if (update) fields.prepend("`id`");
+        for (const auto& field : fields) values<<"<"+field.mid(1,field.size()-2)+">";
+        return QString(update ? "REPLACE INTO " : "INSERT INTO ")+table+" ("+fields.join(", ")+
+            ") VALUES ("+values.join(", ")+");\n";
+    }
     for(const auto& column:definition.columns){auto name=quoteIdentifier(column.name,p.driver);all<<name;if(column.protectedReason.isEmpty() && column.generatedExpression.isEmpty() && !column.autoIncrement){writable<<name;if(!column.primaryKey)editable<<name;}}
     if(kind==StatementTemplate::Select)return "SELECT\n    "+all.join(",\n    ")+"\nFROM "+table+";\n";
     const QString prefix="-- 按需填写值并核对条件后，再手动执行。\n";

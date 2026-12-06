@@ -6,6 +6,7 @@
 #include <QIODevice>
 #include "navidog/view_design.hpp"
 #include "navidog/query_data_source.hpp"
+#include "navidog/manticore.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/data_edit.hpp"
@@ -290,7 +291,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return driver == DatabaseKind::SQLite || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        driver == DatabaseKind::Db2 ||
+        driver == DatabaseKind::Db2 || driver==DatabaseKind::ManticoreSearch ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
@@ -746,6 +747,29 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind);
         if (!relation)
             return {};
+        if (kind==K::ManticoreSearch) {
+            if (relation->names.size()!=1) return {};
+            CatalogNode node;
+            node.kind="table";
+            node.name=node.object=relation->names.front();
+            auto schema=readManticoreTable(database,node,cancel,false);
+            QueryDataSource source{{},{},schema.node.object,relation->filter};
+            if (!snapshot || snapshot->cancelled || snapshot->cellTruncated || snapshot->truncated || !snapshot->error.isEmpty() ||
+                !manticoreLocalRt(schema.node) || schema.rawSql.isEmpty() ||
+                !std::all_of(schema.columns.cbegin(),schema.columns.cend(),manticoreWritableColumn)) return source;
+            QStringList names;
+            for (const auto& field : schema.columns) names<<field.name;
+            const auto id=names.indexOf("id");
+            if (names!=snapshot->columns || id<0) return source;
+            QSet<QString> unique;
+            for (const auto& row : snapshot->rows) {
+                const auto value=row.value(id).toString();
+                if (row.size()!=names.size() || value.isEmpty() || unique.contains(value)) return source;
+                unique.insert(value);
+            }
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(schema),{}});
+            return source;
+        }
         if (directCatalog) {
             auto source = catalogTable(database, profile, *relation, cancel);
             if (source && supportsCachedQueryEditing(kind) && snapshot)

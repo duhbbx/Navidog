@@ -8,6 +8,7 @@
 #include "navidog/search_index.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/meilisearch.hpp"
+#include "navidog/manticore.hpp"
 #include "navidog/solr.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
@@ -74,6 +75,49 @@ QueryResult mockRows(const QVector<QVector<QVariant>>& rows) {
     result.rows = rows;
     return result;
 }
+
+class ManticoreCatalog final : public Database {
+public:
+    QStringList calls;
+    QString title="Original";
+    bool rejectReplacement=false;
+    bool changedDefinition=false;
+    QStringList tables() override { return {"articles"}; }
+    QString serverVersion() override { return "27.1.5"; }
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>& values,QueryLimits limits,
+                             const Cancellation& cancel) override {
+        if (!values.isEmpty()) throw std::runtime_error("unexpected Manticore parameters");
+        return execute(sql,limits,cancel);
+    }
+    QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+        calls<<sql;
+        if (sql=="SHOW TABLES" || sql=="SHOW TABLES LIKE 'articles'")
+            return mockRows({{"articles","rt"}});
+        if (sql=="DESCRIBE `articles`")
+            return mockRows({{"id","bigint",""},{"title","text","indexed stored"},{"score","integer",""}});
+        if (sql=="SHOW CREATE TABLE `articles`")
+            return mockRows({{"articles",changedDefinition ? "CREATE TABLE articles(title text, score int, region string)" :
+                "CREATE TABLE articles(title text, score int)"}});
+        if (sql=="SHOW TABLE `articles` INDEXES")
+            return mockRows({{"score","secondary","1"}});
+        if (sql=="SHOW PLUGINS")
+            return mockRows({{"udf","points","score.so",0,"INT"},{"ranker","rank","score.so",0,""}});
+        if (sql=="SHOW MV `ingest`")
+            return mockRows({{"ingest","CREATE MATERIALIZED VIEW ingest TO articles AS SELECT id FROM feed",0}});
+        if (sql=="SELECT `id`, `title`, `score` FROM `articles` WHERE `id` = 7 LIMIT 2")
+            return mockRows({{7,title,10}});
+        if (sql.startsWith("REPLACE INTO ")) {
+            if (rejectReplacement) {
+                QueryResult error;
+                error.error="simulated replacement rejection";
+                return error;
+            }
+            return {};
+        }
+        if (QStringList{"BEGIN","COMMIT","ROLLBACK"}.contains(sql)) return {};
+        throw std::runtime_error(("unexpected Manticore fixture query: "+sql).toStdString());
+    }
+};
 
 class SqliteResultCatalog final : public Database {
 public:
@@ -711,6 +755,113 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void manticoreNativeCatalogAndStatements() {
+        auto cancel=cancellation();
+        ManticoreCatalog database;
+        CatalogNode folder;
+        folder.kind="connection";
+        QCOMPARE(loadManticoreCatalog(database,folder,cancel).nodes.size(),5);
+        QVERIFY(database.calls.isEmpty());
+        folder.kind="tables";
+        const auto relations=loadManticoreCatalog(database,folder,cancel);
+        QCOMPARE(relations.nodes.size(),1);
+        const auto table=relations.nodes.front();
+        QVERIFY(manticoreLocalRt(table));
+        const auto design=readManticoreTable(database,table,cancel,true);
+        QCOMPARE(design.columns.size(),3);
+        QCOMPARE(design.columns.front().primaryKey,1);
+        QVERIFY(manticoreStoredColumn(design.columns[1]));
+        QCOMPARE(design.objects.front().name,QString("score"));
+        auto updated=design;
+        updated.columns.last().type="BIGINT";
+        QCOMPARE(manticoreTableChanges(design,updated),
+            QStringList({"ALTER TABLE `articles` MODIFY COLUMN `score` BIGINT"}));
+        updated.columns.removeFirst();
+        QVERIFY_EXCEPTION_THROWN(manticoreTableChanges(design,updated),std::runtime_error);
+        CatalogNode view;
+        view.kind="materializedView";
+        view.object="ingest";
+        QCOMPARE(manticoreMaterializedTarget(database,view,cancel),QString("articles"));
+        folder.kind="functions";
+        const auto plugins=loadManticoreCatalog(database,folder,cancel);
+        QCOMPARE(plugins.nodes.size(),1);
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ManticoreSearch;
+        QCOMPARE(readCatalogObjectDetails(database,profile,plugins.nodes.front(),cancel).sql,
+            QString("CREATE FUNCTION `points` RETURNS INT SONAME 'score.so';"));
+        QCOMPARE(readCatalogObjectDetails(database,profile,view,cancel).sql,
+            QString("CREATE MATERIALIZED VIEW ingest TO articles AS SELECT id FROM feed"));
+        DataPageRequest page;
+        page.node=table;
+        page.offset=30;
+        page.pageSize=25;
+        page.filters={{"score",DataFilter::AtLeast,3}};
+        page.order={{"score",true}};
+        const auto query=manticoreDataPageSql(design,page);
+        QVERIFY(query.contains("WHERE (`score` >= 3)"));
+        QVERIFY(query.contains("ORDER BY `score` DESC, `id` ASC"));
+        QVERIFY(query.endsWith("LIMIT 30,26 OPTION max_matches=1000"));
+        QVERIFY(manticoreReadOnlySql("SELECT ';' AS value; SHOW TABLES"));
+        QVERIFY(manticoreReadOnlySql("SELECT 1;"));
+        QVERIFY(!manticoreReadOnlySql("SELECT 1; DELETE FROM articles WHERE id=1"));
+        QVERIFY(!manticoreReadOnlySql("SELECT 1 INTO OUTFILE '/tmp/example'"));
+        QVERIFY(!manticoreReadOnlySql("/*! SELECT 1 */"));
+        QVERIFY(supportsBulkTables(profile.driver,"tables"));
+        auto verified=table;
+        verified.tableProperties["manticoreDefinition"]=design.rawSql;
+        BulkTableInventory inventory;
+        inventory.tables={verified};
+        const auto bulk=planBulkTables(profile,inventory,BulkTableAction::DeleteRows);
+        QVERIFY(bulk.blockers.isEmpty());
+        QCOMPARE(bulk.statements,QStringList({"TRUNCATE TABLE `articles`"}));
+        QCOMPARE(bulk.dependencyProof.size(),1);
+    }
+
+    void manticoreDocumentCommitVerifiesOriginalsAndRollsBack() {
+        ManticoreCatalog database;
+        CatalogNode node;
+        node.kind="table";
+        node.name=node.object="articles";
+        const auto cancel=cancellation();
+        const auto table=readManticoreTable(database,node,cancel,false);
+        DataRowChange change;
+        change.state=DataRowState::Modified;
+        change.original={7,"Original",10};
+        change.values={7,"O'Reilly",11};
+        change.touched={1,2};
+        auto committed=writeManticoreRows(database,table,{change},cancel);
+        QVERIFY2(committed.error.isEmpty(),qPrintable(committed.error));
+        QCOMPARE(committed.updated,1);
+        QCOMPARE(database.calls.last(),QString("COMMIT"));
+        QVERIFY(database.calls[database.calls.size()-2].startsWith("REPLACE INTO `articles` (`id`, `title`, `score`)"));
+        database.rejectReplacement=true;
+        auto rejected=writeManticoreRows(database,table,{change},cancel);
+        QCOMPARE(rejected.error,QString("simulated replacement rejection"));
+        QVERIFY(rejected.rolledBack);
+        QCOMPARE(rejected.updated,0);
+        QCOMPARE(database.calls.last(),QString("ROLLBACK"));
+        database.calls.clear();
+        database.title="Concurrent change";
+        const auto stale=writeManticoreRows(database,table,{change},cancel);
+        QVERIFY(!stale.error.isEmpty());
+        QVERIFY(!database.calls.contains("BEGIN"));
+        database.calls.clear();
+        database.changedDefinition=true;
+        QVERIFY(!writeManticoreRows(database,table,{change},cancel).error.isEmpty());
+        QVERIFY(!database.calls.contains("BEGIN"));
+
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ManticoreSearch;
+        QueryResult snapshot;
+        snapshot.columns={"id","title","score"};
+        snapshot.rows={{7,"Original",10}};
+        const auto resultSource=queryDataSource(database,profile,"SELECT * FROM articles",cancel,&snapshot);
+        QVERIFY(resultSource && resultSource->editableSnapshot);
+        snapshot.cellTruncated=true;
+        const auto readOnly=queryDataSource(database,profile,"SELECT * FROM articles",cancel,&snapshot);
+        QVERIFY(readOnly && !readOnly->editableSnapshot);
+    }
+
     void meilisearchChangesTargetExactIndexAndTrackTasks() {
         const auto metadata=QJsonDocument::fromJson(R"({"uid":"movies","createdAt":"2019-11-20T09:40:33.711324Z","primaryKey":"movie_id"})").object();
         const auto identity=meiliIndexIdentity("movies",metadata);

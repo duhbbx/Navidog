@@ -256,16 +256,18 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     grantee_=new navidog::ui::TextInput(fields_);grantee_->setObjectName("taskGrantee");granteeHost_=new navidog::ui::TextInput("%",fields_);granteeHost_->setObjectName("taskGranteeHost");revoke_=new navidog::ui::CheckBox("撤销所选权限",fields_);
     if (task.action==A::GrantPrivileges) {
         const bool impala=p.driver==navidog::DatabaseKind::Impala;
+        const bool manticore=p.driver==navidog::DatabaseKind::ManticoreSearch;
         const bool cql=navidog::isCqlFamily(p.driver);
         const bool hive=p.driver==navidog::DatabaseKind::Hive || usesTranswarpWarehouse(p.driver);
-        form->addRow(hive || impala ? "用户：" : "用户 / 角色：",grantee_);
+        form->addRow(hive || impala || manticore ? "用户：" : "用户 / 角色：",grantee_);
         if (navidog::isMySqlFamily(p.driver)) form->addRow("账号主机：",granteeHost_);
         else granteeHost_->hide();
         auto* choices=new QWidget;
         auto* line=new QHBoxLayout(choices);
         line->setContentsMargins(0,0,0,0);
-        auto* group=impala || cql ? new QButtonGroup(choices) : nullptr;
-        const auto available=impala ? QStringList{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"} :
+        auto* group=impala || cql || manticore ? new QButtonGroup(choices) : nullptr;
+        const auto available=manticore ? QStringList{"read","write","schema"} :
+            impala ? QStringList{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"} :
             cql ? QStringList{"SELECT","MODIFY","ALTER","DROP","AUTHORIZE"} :
             QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
         for (const auto& privilege:available) {

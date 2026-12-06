@@ -1,5 +1,6 @@
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/result_export.hpp"
+#include "navidog/manticore.hpp"
 #include "navidog/cql_values.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -390,21 +391,25 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
-        if ((kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
-             usesPostgresResultValues(kind)) && result.cellTruncated)
+        const bool manticore=kind==DatabaseKind::ManticoreSearch;
+        const bool typed=kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+            kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
+            kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
+            usesPostgresResultValues(kind) || manticore;
+        if (typed && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
-            if (kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
-                usesPostgresResultValues(kind)) {
-                const auto folded = kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
+            if (typed) {
+                const auto folded = manticore ? manticoreCreatedName(name) :
+                    kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
                     usesPostgresResultValues(kind) || isCqlFamily(kind) || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
             }
-            columns << quoteIdentifier(name, kind);
+            columns << (manticore ? manticoreName(name,true) : quoteIdentifier(name, kind));
         }
         if (header) {
             write("-- Navidog: cached result only; binary values preserved.\n");
@@ -415,7 +420,9 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         }
         const auto catalog=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || usesSparkObjectDialect(kind)) && !database.isEmpty() && !schema.isEmpty()
             ? quoteIdentifier(database,kind)+'.' : QString{};
-        const auto table = catalog+(schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
+        if (manticore && (!schema.isEmpty() || !database.isEmpty())) fail("Manticore 目标表没有数据库或 Schema 限定。");
+        const auto table = manticore ? manticoreName(tableName) :
+            catalog+(schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
         prefix = "INSERT INTO " + table + " (" + columns.join(", ") + ")" +
             (kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
         if (header && usesPostgresResultValues(kind) && !result.postgresOutputSettings.isEmpty()) {
@@ -455,6 +462,12 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                 const auto& value = row[column];
                 if (format == ResultExportFormat::Csv)
                     fields << (!value.isValid() || value.isNull() ? QString{} : csv(text(value)));
+                else if (kind==DatabaseKind::ManticoreSearch) {
+                    TableColumn field;
+                    field.name=result.columns[column];
+                    field.type=result.columnTypes.value(column);
+                    fields<<manticoreValue(value,field);
+                }
                 else if (isMySqlFamily(kind))
                     fields << mysqlInsertValue(value, result.columnTypes.value(column), kind);
                 else if (kind == DatabaseKind::SQLServer)

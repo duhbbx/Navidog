@@ -11,6 +11,7 @@
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
+#include "navidog/manticore.hpp"
 #include "dolt_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
@@ -934,8 +935,150 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input) {
 }
 
 bool supportsDataEditing(DatabaseKind kind) {
-    return kind == K::SQLite || kind == K::DuckDb || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
+    return kind == K::SQLite || kind == K::DuckDb || kind==K::ManticoreSearch || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
         isMySqlFamily(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
+}
+
+QString manticoreDataPageSql(const TableDefinition& schema,const DataPageRequest& request) {
+    QStringList selected, predicates, sortItems, filters;
+    for (const auto& column : schema.columns) selected<<manticoreName(column.name,true);
+    if (selected.isEmpty() || request.pageSize<1 || request.pageSize>1000 || request.offset<0 ||
+        request.offset>1000000-request.pageSize-1 || request.filters.size()>maxDataFilterTerms)
+        fail("Manticore 分页范围或字段无效。");
+    const auto table=manticoreTableName(schema.node);
+    const auto keys=primaryKeyColumns(schema);
+    auto filter=[&](const TableColumn& column, DataFilter operation,const QVariant& value) {
+        const auto name=manticoreName(column.name,true);
+        if (operation==DataFilter::IsNull) return name+" IS NULL";
+        if (operation==DataFilter::IsNotNull) return name+" IS NOT NULL";
+        if (column.type=="TEXT") {
+            if (operation!=DataFilter::Contains || column.attributes=="stored")
+                fail("全文字段请使用包含词语筛选，或在 WHERE 中使用原生 MATCH。");
+            auto literal=value.toString();
+            auto query=QString("@(%1) \"").arg(column.name);
+            const QString special="!\"$'()-/<@\\^|~*=";
+            for (const auto character : literal) {
+                if (special.contains(character)) query+='\\';
+                query+=character;
+            }
+            return "MATCH("+manticoreText(query+'"')+")";
+        }
+        if (operation==DataFilter::Contains || operation==DataFilter::StartsWith) {
+            if (column.type!="STRING") fail("此筛选需要 Manticore 字符串属性。");
+            auto alias=QString("navidog_regex_%1").arg(selected.size());
+            while (std::any_of(schema.columns.cbegin(),schema.columns.cend(),[&](const auto& field){return field.name==alias;}))
+                alias+='_';
+            QString escaped=operation==DataFilter::StartsWith ? "^" : "";
+            for (const auto character : value.toString()) {
+                if (QStringLiteral("\\.^$|()[]{}*+?").contains(character)) escaped+='\\';
+                escaped+=character;
+            }
+            selected<<"REGEX("+name+", "+manticoreText(escaped)+") AS "+manticoreName(alias,true);
+            return manticoreName(alias,true)+" = 1";
+        }
+        static const QMap<DataFilter,QString> operators{{DataFilter::Equal," = "},{DataFilter::NotEqual," <> "},
+            {DataFilter::Less," < "},{DataFilter::Greater," > "},{DataFilter::AtMost," <= "},{DataFilter::AtLeast," >= "}};
+        if (!operators.contains(operation)) fail("请选择 Manticore 筛选运算符。");
+        return name+operators.value(operation)+manticoreValue(value,column,true);
+    };
+    if (!request.filterExpression.isEmpty()) predicates<<"("+dataWhereExpression(K::ManticoreSearch,request.filterExpression)+")";
+    else if (!request.filters.isEmpty()) {
+        for (const auto& term : request.filters) filters<<filter(schema.columns[dataColumn(schema,term.column)],term.operation,term.value);
+        predicates<<"("+filters.join(request.matchAny ? " OR " : " AND ")+")";
+    } else if (request.filter!=DataFilter::None) {
+        if (request.filterColumn<0 || request.filterColumn>=schema.columns.size()) fail("筛选字段无效。");
+        predicates<<filter(schema.columns[request.filterColumn],request.filter,request.filterValue);
+    }
+    for (const auto& [index,descending] : resolveOrder(schema,request,keys)) {
+        const auto& column=schema.columns[index];
+        if (QStringList{"TEXT","JSON","MULTI","MULTI64","FLOAT_VECTOR"}.contains(column.type))
+            fail("请选择可排序的 Manticore 标量属性。");
+        sortItems<<manticoreName(column.name,true)+(descending ? " DESC" : " ASC");
+    }
+    auto sql="SELECT "+selected.join(", ")+" FROM "+table;
+    if (!predicates.isEmpty()) sql+=" WHERE "+predicates.join(" AND ");
+    if (!sortItems.isEmpty()) sql+=" ORDER BY "+sortItems.join(", ");
+    return sql+QString(" LIMIT %1,%2 OPTION max_matches=%3").arg(request.offset).arg(request.pageSize+1)
+        .arg(qMax<qint64>(1000,request.offset+request.pageSize+1));
+}
+
+DataCommitResult writeManticoreRows(Database& db,const TableDefinition& schema,const QVector<DataRowChange>& changes,
+                                   const Cancellation& cancel) {
+    DataCommitResult result;
+    bool transaction=false, committing=false;
+    try {
+        if (!manticoreLocalRt(schema.node) || schema.rawSql.isEmpty() || changes.size()>1000 ||
+            std::any_of(schema.columns.cbegin(),schema.columns.cend(),[](const auto& field){return !manticoreWritableColumn(field);}))
+            fail("Manticore 写入需要本地实时表的完整存储字段和建表定义。");
+        if (changes.isEmpty()) return result;
+        const auto current=readManticoreTable(db,schema.node,cancel,false);
+        if (!manticoreLocalRt(current.node) || !sameTableStructure(current,schema)) fail("Manticore 表结构已变化，请刷新数据页。");
+        const auto id=dataColumn(schema,"id");
+        const auto& idField=schema.columns[id];
+        const auto target=manticoreTableName(schema.node);
+        const auto columns=names(schema,K::ManticoreSearch);
+        QStringList statements;
+        QSet<QString> touchedIds;
+        for (const auto& change : changes) {
+            if (cancel->load()) fail("操作已停止");
+            if (change.state==DataRowState::Clean) continue;
+            const bool insert=change.state==DataRowState::Inserted;
+            const bool erase=change.state==DataRowState::Deleted;
+            if (change.values.size()!=schema.columns.size() || (!insert && change.original.size()!=schema.columns.size()))
+                fail("Manticore 缓存行字段数已变化。");
+            const auto idValue=insert ? change.values[id] : change.original[id];
+            const bool explicitId=!insert || (change.touched.contains(id) && !change.defaulted.contains(id));
+            QString condition;
+            if (explicitId) {
+                const auto key=manticoreValue(idValue,idField,true);
+                if (touchedIds.contains(key)) fail("同一个文档 ID 在此次更改中出现多次。");
+                touchedIds.insert(key);
+                condition=" WHERE `id` = "+key;
+                const auto found=check(db,"SELECT "+columns.join(", ")+" FROM "+target+condition+" LIMIT 2",{},cancel,{2});
+                if (found.truncated || found.cellTruncated || (insert && !found.rows.isEmpty()) ||
+                    (!insert && (found.rows.size()!=1 || found.rows.front().size()!=change.original.size() ||
+                        !std::equal(found.rows.front().cbegin(),found.rows.front().cend(),change.original.cbegin(),equalValue))))
+                    fail("Manticore 文档已变化或 ID 已存在，请刷新数据后重试。");
+            }
+            if (erase) {
+                statements<<"DELETE FROM "+target+condition;
+                ++result.deleted;
+                continue;
+            }
+            if (!insert && (change.defaulted.contains(id) || !equalValue(idValue,change.values[id])))
+                fail("Manticore 已有文档的 ID 不能修改。");
+            QStringList fields, values;
+            for (int i=0;i<schema.columns.size();++i) {
+                if (change.defaulted.contains(i) || (insert && !change.touched.contains(i))) continue;
+                if (!insert && schema.columns[i].type=="JSON" && !change.touched.contains(i) && isNull(change.values[i]))
+                    continue;
+                fields<<columns[i];
+                values<<manticoreValue(change.values[i],schema.columns[i]);
+            }
+            if (fields.isEmpty()) fail("请至少填写一个文档字段。");
+            const auto verb=insert ? QString("INSERT") : QString("REPLACE");
+            statements<<verb+" INTO "+target+" ("+fields.join(", ")+") VALUES ("+values.join(", ")+")";
+            if (insert) ++result.inserted;
+            else ++result.updated;
+        }
+        if (statements.isEmpty()) return result;
+        check(db,"BEGIN",{},cancel);
+        transaction=true;
+        for (const auto& statement : statements) check(db,statement,{},cancel);
+        if (cancel->load()) fail("操作已停止");
+        committing=true;
+        check(db,"COMMIT",{},cancel);
+        return result;
+    } catch (const std::exception& error) {
+        result.error=QString::fromUtf8(error.what());
+        result.cancelled=cancel->load();
+        result.inserted=result.updated=result.deleted=0;
+        if (transaction) {
+            if (committing && (!db.healthy() || result.cancelled)) result.commitUnknown=true;
+            else try { check(db,"ROLLBACK",{},cancellation()); result.rolledBack=true; } catch (...) {}
+        }
+        return result;
+    }
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
     return supportsDataEditing(kind) || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
@@ -1176,9 +1319,14 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             old.database != node.database || old.schema != node.schema || old.object != node.object ||
             old.kind != node.kind || (!cqlIdentity.isEmpty() && cqlIdentity != cached.schema.node.key)) {
             cached.schemaAge.invalidate();
+            auto source=node;
+            if (k==K::ManticoreSearch && source.kind=="materializedView") {
+                source.kind="table";
+                source.object=source.name=manticoreMaterializedTarget(*db,node,cancel);
+            }
             auto definition = isCqlFamily(k) ? readCqlDataTable(*db, p, node, cqlIdentity, cancel)
                 : analytical ? readAnalyticalDataTable(*db, p, node, cancel)
-                : readTableDefinition(*db, p, node, cancel, false);
+                : readTableDefinition(*db, p, source, cancel, false);
             if (k == K::DuckDb && !node.database.isEmpty() &&
                 node.database != p.database && node.database != definition.node.database)
                 fail("该表不在当前 DuckDB Catalog 中");
@@ -1218,6 +1366,44 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         }
         out.request.refreshSchema = false;
         out.schema = cached.schema;
+        if (k==K::ManticoreSearch) {
+            const bool fullDocument=std::all_of(out.schema.columns.cbegin(),out.schema.columns.cend(),manticoreWritableColumn);
+            const auto last=std::remove_if(out.schema.columns.begin(),out.schema.columns.end(),[](const auto& column) {
+                return column.type=="TEXT" && !column.attributes.isEmpty() && !manticoreStoredColumn(column);
+            });
+            out.schema.columns.erase(last,out.schema.columns.end());
+            const auto sql=manticoreDataPageSql(out.schema,request);
+            out.result=check(*db,sql,{},cancel,{request.pageSize+1});
+            const auto count=out.schema.columns.size();
+            if (out.result.columns.size()<count || !std::equal(out.schema.columns.cbegin(),out.schema.columns.cend(),out.result.columns.cbegin(),
+                    [](const auto& field,const auto& name){return field.name==name;}))
+                fail("Manticore 查询返回的字段与目录不一致，请刷新表结构。");
+            while (out.result.columns.size()>count) out.result.columns.removeLast();
+            while (out.result.columnTypes.size()>count) out.result.columnTypes.removeLast();
+            out.result.columnTypes.clear();
+            for (const auto& field : out.schema.columns) out.result.columnTypes<<field.type;
+            for (auto& row : out.result.rows) {
+                if (row.size()<count) fail("Manticore 查询返回的行数据不完整。");
+                row.resize(count);
+            }
+            out.hasMore=out.result.rows.size()>request.pageSize || out.result.truncated;
+            if (out.result.rows.size()>request.pageSize) out.result.rows.removeLast();
+            out.versions.resize(out.result.rows.size());
+            out.editable=fullDocument && !p.readOnly && !p.http.enabled && manticoreLocalRt(out.schema.node) &&
+                !out.schema.rawSql.isEmpty() && !primaryKeyColumns(out.schema).isEmpty() && request.node.kind=="table" &&
+                !out.result.truncated && !out.result.cellTruncated;
+            if (out.editable) {
+                const auto id=primaryKeyColumns(out.schema).front();
+                QSet<QString> uniqueIds;
+                for (const auto& row : out.result.rows) {
+                    const auto key=row.value(id).toString();
+                    if (key.isEmpty() || uniqueIds.contains(key)) { out.editable=false; break; }
+                    uniqueIds.insert(key);
+                }
+            }
+            if (!out.editable) out.readOnlyReason="Manticore 数据编辑需要可写的本地实时表、完整的存储字段和唯一文档 ID。";
+            return out;
+        }
         if (k==K::Doltgres && node.kind=="table" && !p.readOnly) {
             const auto branch=doltgresWorkingBranch(*db,node.database,cancel);
             auto& table=out.schema.node;
@@ -1423,6 +1609,22 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
     return out;
 }
 DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    if (p.driver==K::ManticoreSearch) {
+        DataCommitResult result;
+        try {
+            if (p.readOnly || p.http.enabled) fail("请选择可写的 Manticore SQL 连接。");
+            if (cancel->load()) { result.cancelled=true; return result; }
+            auto profile=p;
+            profile.database.clear();
+            profile.advanced.initialSql.clear();
+            auto database=connectDatabase(profile);
+            return writeManticoreRows(*database,schema,changes,cancel);
+        } catch (const std::exception& error) {
+            result.error=QString::fromUtf8(error.what());
+            result.cancelled=cancel->load();
+            return result;
+        }
+    }
     if (p.driver==K::Hive) return commitHiveDataChanges(p,schema,changes,cancel);
     if (usesSparkObjectDialect(p.driver)) return commitSparkDataChanges(p,schema,changes,cancel);
     if (p.driver==K::Impala) return commitImpalaDataChanges(p,schema,changes,cancel);

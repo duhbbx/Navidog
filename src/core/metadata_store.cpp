@@ -82,6 +82,7 @@ QString metadataIdentity(const ConnectionProfile &p) {
   return hash(parts);
 }
 QString metadataDatabase(const ConnectionProfile &profile, const QString &selected) {
+  if (profile.driver==DatabaseKind::ManticoreSearch) return {};
   if (profile.driver==DatabaseKind::Kylin && selected.isEmpty()) {
     try { return kylinEndpoint(profile).project; }
     catch (const std::exception&) { return profile.database; }

@@ -19,6 +19,7 @@
 #include "navidog/tablespaces.hpp"
 #include "navidog/goldendb.hpp"
 #include "navidog/native_wire_profiles.hpp"
+#include "navidog/manticore.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/postgres_routine.hpp"
 #include "postgres_catalog_names.hpp"
@@ -777,7 +778,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || driver == DatabaseKind::ManticoreSearch || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -803,6 +804,7 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
+  if (p.driver==DatabaseKind::ManticoreSearch) return manticorePreview(node);
   if(node.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return previewSql(sqlProfile,node);}
   if(node.kind=="sequence")return sequenceDetailsSql(p,node);
   if(node.kind=="sequences")return sequenceListSql(p,node);
@@ -833,7 +835,6 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
              sqlLiteral(node.schema, p) + " AND hypertable_name = " + sqlLiteral(node.object, p) + " ORDER BY chunk_name";
   }
   if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver)) {
-    if (p.driver==DatabaseKind::ManticoreSearch) return "SHOW STATUS LIKE 'version'";
     return p.driver==DatabaseKind::QuestDb ? "SELECT build()" : "SELECT version()";
   }
   if (isHttpMessageBrowser(p.driver) && !node.key.isEmpty()) {
@@ -958,6 +959,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver==DatabaseKind::ManticoreSearch) return manticorePreview(n,true);
   if (p.driver==DatabaseKind::Snowflake &&
       QStringList{"database","schema","table","view","materializedView"}.contains(n.kind))
     return snowflakeDefinitionSql(p,n);
@@ -1179,6 +1181,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
 static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                                       const CatalogNode &n, const Cancellation &cancel,
                                       std::optional<TableDefinition> &definition) {
+  if (p.driver==DatabaseKind::ManticoreSearch) return loadManticoreCatalog(db,n,cancel);
   if(!usesJdbcCatalog(p.driver) && viewSqlKind(p.driver)!=p.driver && (n.kind=="views" || n.kind=="view" || n.kind=="columns")){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return loadBaseCatalog(db,sqlProfile,n,cancel,definition);}
   if(p.driver==DatabaseKind::Doltgres && (n.kind=="functions" || n.kind=="procedures")) {
     CatalogResult out;const auto c=sqlLiteral(n.schema,p);

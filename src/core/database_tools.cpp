@@ -10,6 +10,7 @@
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
+#include "navidog/manticore.hpp"
 #include "table_design_internal.hpp"
 #include "database_search_internal.hpp"
 
@@ -91,6 +92,7 @@ QVector<TableDefinition> inventory(Database& db, const ConnectionProfile& profil
 }
 
 QString qualified(const CatalogNode& node, K driver) {
+    if (driver==K::ManticoreSearch) return manticoreTableName(node);
     if (driver==K::Kylin) return kylinQualifiedName(node);
     if (usesTranswarpWarehouse(driver)) return transwarpQualifiedName({},node);
     if (driver==K::Snowflake) return snowflakeQualifiedName({},node);
@@ -104,6 +106,7 @@ QString qualified(const CatalogNode& node, K driver) {
 
 bool searchable(const QString& declaredType, K driver) {
     const auto type = declaredType.toUpper();
+    if (driver==K::ManticoreSearch) return !QStringList{"MULTI","MULTI64","FLOAT_VECTOR"}.contains(type);
     if (driver==K::Snowflake) return !QStringList{"BINARY","VARBINARY","VECTOR"}.contains(type.section('(',0,0));
     if (isCqlFamily(driver) && QStringList{"ASCII","COUNTER","VARINT","TIMEUUID","DURATION"}.contains(type)) return true;
     if (driver == K::SQLite) return !type.contains("BLOB");
@@ -198,6 +201,8 @@ bool isSystemSchema(K driver, const QString& schema) {
 }
 
 bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
+    if (driver==K::ManticoreSearch)
+        return node.object.startsWith("system.",Qt::CaseInsensitive);
     if (search_detail::isSystemDatabase(driver, node.database) || isSystemSchema(driver, node.schema))
         return true;
     if ((driver == K::Dolt || driver==K::Doltgres) && node.kind != "database" &&
@@ -486,8 +491,12 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool codeSearch = request.scope.testFlag(DatabaseSearchScope::ObjectDefinitions);
     const bool commentsSearch = request.scope.testFlag(DatabaseSearchScope::Comments);
     const bool codeOnly = codeSearch && !namesSearch && !commentsSearch && !dataSearch;
+    const bool manticore=profile.driver==K::ManticoreSearch;
+    const auto kindHasCode=[&](const QString& kind) {
+        return manticore ? kind=="materializedView" : databaseSearchKindHasCode(kind);
+    };
     if (codeOnly && !request.objectKinds.isEmpty() &&
-        std::none_of(request.objectKinds.cbegin(), request.objectKinds.cend(), databaseSearchKindHasCode))
+        std::none_of(request.objectKinds.cbegin(), request.objectKinds.cend(), kindHasCode))
         return {};
     const bool fieldsSearch = request.separateFields && request.objectKinds.contains("column") &&
         (namesSearch || commentsSearch);
@@ -513,6 +522,15 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
     const bool hiveSchema=profile.driver==K::Hive || usesTranswarpWarehouse(profile.driver);
     const bool cql=isCqlFamily(profile.driver);
+    const bool manticoreFields=manticore && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
+    const bool manticoreIndexes=manticore && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
+    const auto manticoreSearchSuffix=QString("-manticore-search") +
+        (manticoreFields ? "-columns" : "") + (manticoreIndexes ? "-indexes" : "") +
+        (codeSearch ? "-code" : "") + (dataSearch ? "-data" : "");
+    if (manticore) {
+        target.database.clear();
+        target.readOnly=true;
+    }
     const bool spark=canUseSparkObjectDialect(profile);
     if (profile.driver==K::Kyuubi && !spark) {
         warn("对象搜索适用于 Kyuubi 的 Spark SQL 引擎。");
@@ -521,7 +539,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool scopedCatalog=ownerCatalog || hiveSchema || spark || cql;
     const bool sqlite = isFileDatabase(profile.driver);
     const bool service = usesSchemaAtConnection(profile.driver) && !spark;
-    const auto schemaFilter = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
+    const auto schemaFilter = manticore || isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
     if (request.excludeSystemObjects &&
         (search_detail::isSystemDatabase(profile.driver, database) || isSystemSchema(profile.driver, schemaFilter)))
         return out;
@@ -535,7 +553,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         auto& variants = candidates[{db, scopedCatalog ? schema : QString{}}];
         if (!variants.contains(schema)) variants << schema;
     };
-    if (cache) try {
+    if (manticore) addScope({},{});
+    else if (cache) try {
         for (const auto& scope : cache->searchScopes(profile)) {
             if ((service || sqlite) && scope.first != profile.database) continue;
             if (!service && !sqlite && !database.isEmpty() && scope.first != database) continue;
@@ -547,11 +566,11 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     } catch (const std::exception&) { warn("无法读取本地对象索引"); }
     const bool wholeConnection = scopedCatalog ? schemaFilter.isEmpty() : !service && !sqlite && database.isEmpty();
     std::unique_ptr<Database> discovery;
-    if (!wholeConnection) {
+    if (!manticore && !wholeConnection) {
         const auto db = usesTranswarpWarehouse(profile.driver) ? schemaFilter : service || sqlite ? profile.database : database;
         auto& variants = candidates[{db, scopedCatalog ? schemaFilter : QString{}}];
         if (variants.isEmpty()) variants << (scopedCatalog ? schemaFilter : QString{});
-    } else if (canRefresh && !cancel->load()) {
+    } else if (!manticore && canRefresh && !cancel->load()) {
         try {
             discovery = connectDatabase(target);
             if (ownerCatalog) {
@@ -627,7 +646,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         if (request.excludeSystemObjects &&
             (search_detail::isSystemDatabase(profile.driver, scope.first) || isSystemSchema(profile.driver, scope.second)))
             continue;
-        const auto name = scopedCatalog && !scope.second.isEmpty() ? scope.second : sqlite ? profile.name : scope.first;
+        const auto name = manticore ? profile.name : scopedCatalog && !scope.second.isEmpty() ? scope.second : sqlite ? profile.name : scope.first;
         MetadataSnapshotPtr snapshot;
         MetadataSnapshotPtr namesOnlySnapshot;
         if (spark) target=scopeSparkCatalog(std::move(target),scope.first);
@@ -643,12 +662,16 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 if (!includeSystemCatalog) keys << key + "-search-fields";
                 keys << key + "-search-system";
                 if (!includeSystemCatalog) keys << key << key + "-search";
+                if (manticore) {
+                    keys={key+manticoreSearchSuffix};
+                    if (!manticoreIndexes && !codeSearch && !dataSearch) keys<<key;
+                }
                 for (const auto& candidate : keys) {
                     auto read = cache->load(candidate);
                     const auto now = QDateTime::currentMSecsSinceEpoch();
                     if (!read || !read->definitionsRead || read->invalidated || read->refreshedMs > now ||
                         now - read->refreshedMs >= MetadataSnapshot::ttlMs) continue;
-                    if (needsSeparateComments && !candidate.endsWith("-fields")) {
+                    if (!manticore && needsSeparateComments && !candidate.endsWith("-fields")) {
                         if (namesSearch && (!namesOnlySnapshot || read->refreshedMs > namesOnlySnapshot->refreshedMs))
                             namesOnlySnapshot = std::move(read);
                         continue;
@@ -664,9 +687,13 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 const auto generation = cache ? cache->generation(profile.id) : -1;
                 auto db = connectDatabase(target);
                 auto fresh = spark ? collectSparkMetadata(*db,target,scope.first,scope.second,cancel,true) :
+                    manticore ? search_detail::collectManticore(*db,target,cancel,manticoreFields,manticoreIndexes,codeSearch,dataSearch) :
                     search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
-                fresh.key += includeSystemCatalog ? "-search-system" : "-search";
-                if (request.separateFields) fresh.key += "-fields";
+                if (manticore) fresh.key += manticoreSearchSuffix;
+                else {
+                    fresh.key += includeSystemCatalog ? "-search-system" : "-search";
+                    if (request.separateFields) fresh.key += "-fields";
+                }
                 snapshot = std::make_shared<const MetadataSnapshot>(std::move(fresh));
                 ++out.refreshedScopes;
                 if (cache) try { cache->replace(*snapshot, generation); }
@@ -680,7 +707,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             warn(name + " · 本地缓存需要更新注释，当前按名称查找");
         }
         if (!snapshot) continue;
-        if (!snapshot->tablesComplete || !snapshot->routinesComplete || !snapshot->columnsComplete ||
+        if (!snapshot->tablesComplete || !snapshot->routinesComplete || ((!manticore || manticoreFields) && !snapshot->columnsComplete) ||
             (codeSearch && !snapshot->definitionsComplete) || (commentsSearch && !snapshot->commentsComplete) ||
             (namesSearch && !snapshot->objectWarning.isEmpty()))
             warn(name + " · 部分元数据超过读取限制或服务器未返回定义");
@@ -688,7 +715,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         bool dataUnavailable = !canRefresh;
         for (const auto& object : snapshot->objects) {
             if (cancel->load()) break;
-            const bool hasCode = codeSearch && databaseSearchKindHasCode(object.kind);
+            const bool hasCode = codeSearch && kindHasCode(object.kind);
             if (codeOnly && !hasCode) continue;
             const bool relation = object.kind == "table" || object.kind == "view" || object.kind == "materializedView";
             const bool routine = object.kind == "function" || object.kind == "procedure";
@@ -701,7 +728,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (scopedCatalog && !scope.second.isEmpty() && owner != scope.second) continue;
             if (profile.driver == K::SQLite && routine) continue; // Built-in SQLite functions have no database object identity.
             const bool cdcLog = profile.driver==K::ScyllaDb && relation && object.definition=="-- ScyllaDB CDC log";
-            if (request.excludeSystemObjects && (cdcLog || isSystemSchema(profile.driver, owner) ||
+            const bool manticoreSystem=manticore &&
+                (object.name.startsWith("system.",Qt::CaseInsensitive) ||
+                 object.packageName.startsWith("system.",Qt::CaseInsensitive));
+            if (request.excludeSystemObjects && (cdcLog || manticoreSystem || isSystemSchema(profile.driver, owner) ||
                 (profile.driver == K::SQLite && object.name.startsWith("sqlite_", Qt::CaseInsensitive)))) continue;
             CatalogNode node;
             node.kind = object.kind;
@@ -721,6 +751,12 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (!relation && !routine) node.detail = object.type;
             if (cql && relation) node.key=object.type;
             if (cdcLog) node.tableProperties["scyllaCdcLog"]=true;
+            if (manticore && object.kind=="table") node.tableProperties["manticoreType"]=object.type.toLower();
+            if (manticore && object.kind=="function") node.tableProperties["library"]=object.packageName;
+            if (manticore && object.kind=="index") {
+                node.key=object.name;
+                node.object=object.packageName;
+            }
             if (cql && object.kind=="index") {
                 node.key=object.name;
                 node.object=object.packageName;
@@ -792,12 +828,18 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 try {
                     if (!dataDb) dataDb = connectDatabase(target);
                     QStringList predicates, fields;
-                    const bool matchLocally = cql || request.mode == DatabaseSearchMode::WholeWord ||
+                    const bool matchLocally = manticore || cql || request.mode == DatabaseSearchMode::WholeWord ||
                                               request.mode == DatabaseSearchMode::Regex;
-                    for (const auto& column : object.columns) {
-                        if (!searchable(column.type, target.driver)) continue;
+                    const auto viewTarget=manticore && object.kind=="materializedView";
+                    auto source=node;
+                    if (viewTarget) source.object=object.packageName;
+                    const auto viewTable=viewTarget ? std::find_if(snapshot->objects.cbegin(),snapshot->objects.cend(),
+                        [&](const auto& entry){return entry.kind=="table" && entry.name==source.object;}) : snapshot->objects.cend();
+                    const auto& columns=viewTable==snapshot->objects.cend() ? object.columns : viewTable->columns;
+                    for (const auto& column : columns) {
+                        if (!searchable(column.type, target.driver) || (manticore && column.hidden)) continue;
                         if (matchLocally) {
-                            fields << quoteIdentifier(column.name, target.driver);
+                            fields << (manticore ? manticoreName(column.name,true) : quoteIdentifier(column.name, target.driver));
                         } else {
                             TableColumn field;
                             field.name = column.name;
@@ -807,7 +849,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     }
                     if (!fields.isEmpty()) {
                         const auto rows = dataDb->execute("SELECT " + fields.join(", ") + " FROM " +
-                            qualified(node, target.driver) + (target.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),
+                            qualified(source, target.driver) + (manticore ? " LIMIT 10001 OPTION max_matches=10001" :
+                            target.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),
                             {10000, 8 * 1024 * 1024, 65536}, cancel);
                         if (!rows.error.isEmpty()) warn(name + " / " + object.name + " · " + rows.error);
                         if (rows.truncated || rows.cellTruncated)

@@ -2,6 +2,7 @@
 #include "data_generation_internal.hpp"
 #include "generation_rules.hpp"
 #include "navidog/data_edit.hpp"
+#include "navidog/manticore.hpp"
 #include <QUuid>
 #include <QDate>
 #include <QElapsedTimer>
@@ -164,6 +165,7 @@ QueryResult execute(Database& db, const QString& sql, const Cancellation& cancel
 
 QString dbCharset(Database& db, K driver, const TableDefinition& table, const Cancellation& cancel) {
     if (!table.charset.isEmpty()) return table.charset.toLower();
+    if (driver==K::ManticoreSearch) return "utf8";
     QString sql;
     if (driver == K::SQLite) sql = "PRAGMA encoding";
     else if (usesNativePostgres(driver)) sql = "SHOW server_encoding";
@@ -639,6 +641,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const auto driver = profile.driver;
     const bool cql=isCqlFamily(driver);
     const auto table = readTableDefinition(db, profile, task.node, cancel);
+    if (driver==K::ManticoreSearch && !task.generation.preview && !manticoreLocalRt(table.node))
+        fail("数据生成适用于 Manticore 本地实时表。");
     const auto tableName = tableQualifiedName(profile, task.node);
     const auto format = task.generation.size;
     const auto storage = task.generation.sizeMode == GenerationSizeMode::Capacity;
@@ -852,7 +856,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         return;
     }
     const QString prefix = "INSERT INTO " + tableName;
-    if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver)))
+    if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==K::ManticoreSearch))
         fail("此引擎至少需要一列显式值才能使用本工具写入");
     const bool snowflake=driver==K::Snowflake;
     const auto header = prefix + " (" + insertColumns.join(", ") + (snowflake ? ") SELECT " : ") VALUES ");
@@ -906,6 +910,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             auto value = std::move(values[index]);
             if (warehouse) {
                 markers << warehouseValueSql(value,*fields[index].definition);
+            } else if (driver==K::ManticoreSearch) {
+                markers << manticoreValue(value,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);
             } else if (snowflake || (driver == K::OceanBaseOracle && fields[index].type.family == Family::Decimal) ||

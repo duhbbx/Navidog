@@ -1,5 +1,6 @@
 #include "navidog/hive_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
+#include "navidog/manticore.hpp"
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -384,7 +385,7 @@ void detailsDb2(Database &db, const QString &key, P kind, const Cancellation &ca
 QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
-    case E::Redis: case E::Cassandra: return {};
+    case E::Redis: case E::Cassandra: case E::Manticore: return {};
     case E::Oracle: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
@@ -407,6 +408,10 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Manticore:
+        for (const auto& name : firstColumn(read(db,"SHOW USERS",cancel)))
+            if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,"用户",name==p.user};
+        break;
     case E::Impala: {
         readSection(out.notice,cancel,"当前 Impala 用户",[&] {
             const auto user=firstColumn(read(db,"SELECT user()",cancel)).value(0);
@@ -583,6 +588,9 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Manticore:
+        appendRows(details,read(db,"SHOW PERMISSIONS FOR "+manticoreText(principal.name),cancel));
+        break;
     case E::Impala: {
         const auto principalType=principal.kind==P::Role ? "ROLE " : "USER ";
         const auto identifier=quoteIdentifier(principal.name,p.driver);
@@ -770,6 +778,12 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Manticore) {
+        QStringList names;
+        for (const auto& name : firstColumn(read(db,"SHOW TABLES",cancel)))
+            if (!name.isEmpty() && !name.startsWith("system.")) names<<name;
+        return names;
+    }
     if (engine==E::Impala) {
         if (schema.isEmpty()) return {};
         QStringList names;

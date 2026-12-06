@@ -32,6 +32,7 @@
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
+#include "navidog/manticore.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/sql.hpp"
 #include <QFile>
@@ -260,6 +261,14 @@ QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,c
 
 QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,const QString& destination={}) {
     auto target=node;if(!destination.isEmpty())target.object=target.name=destination;
+    if (p.driver==K::ManticoreSearch) {
+        const auto result=checked(db,definitionSql(p,node),cancel,{2,4*1024*1024,1024*1024});
+        const auto ddl=result.rows.value(0).value(1).toString();
+        if (result.rows.size()!=1 || result.truncated || result.cellTruncated || ddl.isEmpty() ||
+            result.rows.front().value(0).toString()!=node.object)
+            fail("Manticore 未返回完整的建表定义。");
+        return {ddl};
+    }
     if (p.driver==K::DatabricksSql) {
         if (!destination.isEmpty()) fail("复制 Databricks 表请使用 LIKE 或 DEEP CLONE。");
         const auto result=checked(db,databricksDefinitionSql(p,node),cancel,{2,8*1024*1024,1024*1024});
@@ -502,6 +511,11 @@ QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset,
             " OFFSET " + QString::number(offset) + " ROWS FETCH NEXT 250 ROWS ONLY";
     if(typedTableData(p.driver))return sql+" ORDER BY ROWID OFFSET "+QString::number(offset)+" ROWS FETCH NEXT 250 ROWS ONLY";
     if (p.driver == K::Firebird) return sql;
+    if (p.driver==K::ManticoreSearch) {
+        if (offset>999750) fail("搜索表超过当前导出的最大分页窗口。");
+        return sql+(ordering.isEmpty() ? QString{} : " ORDER BY "+ordering.join(", "))+
+            QString(" LIMIT %1,250 OPTION max_matches=%2").arg(offset).arg(qMax<qint64>(1000,offset+250));
+    }
     if (p.driver == K::DuckDb) sql += " ORDER BY ALL";
     if (!ordering.isEmpty()) sql += " ORDER BY " + ordering.join(", ");
     return sql+" LIMIT 250 OFFSET "+QString::number(offset);
@@ -517,6 +531,7 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::ManticoreSearch) return a!=A::Analyze && a!=A::Repair && a!=A::BuildBI;
     if (usesRemoteSqliteDialect(k)) return a==A::CountRows || a==A::ExportCsv || a==A::Dictionary;
     if (k==K::Db2) return a!=A::Repair;
     if (k==K::DatabricksSql || k==K::Hive) return a!=A::Check;
@@ -574,6 +589,28 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("HTTP 隧道不支持整批写入事务，请使用直连或 SSH");
     if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (navidog::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
+    if (k==K::ManticoreSearch) {
+        if (task.cascade) fail("Manticore 删除表使用原生 DROP TABLE。");
+        if (tableActionWrites(task.action) && task.node.object.startsWith("system.")) fail("系统搜索表仅供查看。");
+        switch (task.action) {
+        case A::Rename:
+            return "ALTER TABLE "+table+" RENAME "+manticoreName(manticoreCreatedName(task.targetName));
+        case A::CopyStructure: case A::CopyData:
+            return "CREATE TABLE "+manticoreName(manticoreCreatedName(task.targetName))+" LIKE "+table+(task.action==A::CopyData ? " WITH DATA" : "");
+        case A::DeleteRows: case A::Truncate: return "TRUNCATE TABLE "+table;
+        case A::Check: return "SHOW TABLE "+table+" STATUS";
+        case A::Optimize: return "OPTIMIZE TABLE "+table;
+        case A::GrantPrivileges: {
+            if (task.privileges.size()!=1 || task.grantee.trimmed().isEmpty()) fail("请输入用户和一项 Manticore 权限。");
+            const auto permission=task.privileges.front().toLower();
+            if (!QStringList{"read","write","schema"}.contains(permission)) fail("搜索表权限为 read、write 或 schema。");
+            return QString(task.revoke ? "REVOKE " : "GRANT ")+permission+" ON "+manticoreText(task.node.object)+
+                (task.revoke ? " FROM " : " TO ")+manticoreText(task.grantee);
+        }
+        case A::TablePrivileges: return "SHOW PERMISSIONS";
+        default: break;
+        }
+    }
     switch(task.action) {
     case A::GrantPrivileges:{
         if (k==K::Impala) {
@@ -722,6 +759,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
         auto connection = p.driver==K::Db2 ? scopeDatabase(p,task.node) : p;
+        if (p.driver==K::ManticoreSearch) {
+            connection.database.clear();
+            connection.advanced.initialSql.clear();
+        }
         if (p.driver==K::Db2) connection.advanced.initialSql.clear();
         if (p.driver==K::Snowflake || p.driver==K::DatabricksSql) {
             connection.database=task.node.database;
@@ -785,6 +826,24 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
+        if (p.driver==K::ManticoreSearch && tableActionWrites(a)) {
+            const auto rows=checked(*db,"SHOW TABLES LIKE "+manticoreText(task.node.object),cancel);
+            const auto found=std::find_if(rows.rows.cbegin(),rows.rows.cend(),[&](const auto& row){return row.value(0).toString()==task.node.object;});
+            if (found==rows.rows.cend()) fail("Manticore 目录中的表已变化，请刷新后重试。");
+            const auto type=found->value(1).toString().toLower();
+            if ((type=="local" || type=="template") && a!=A::GrantPrivileges)
+                fail("普通索引和模板由 Manticore 服务端配置管理。");
+            const bool localWrite=a==A::Rename || a==A::DeleteRows || a==A::Truncate || a==A::CopyStructure ||
+                a==A::CopyData || a==A::ImportCsv || (a==A::GenerateData && !task.generation.preview);
+            if (localWrite && type!="rt") fail("请选择本地实时搜索表执行此操作。");
+            if (a==A::CopyStructure || a==A::CopyData) {
+                irreversibleStarted=true;
+                out.result=checked(*db,sql,cancel);
+                out.applied=true;
+                out.report="已创建搜索表。";
+                return out;
+            }
+        }
         if (p.driver == K::ScyllaDb && (tableActionWrites(a) || a == A::ExportSql))
             requireWritableCqlTable(*db, connection, task.node, cancel);
         if (cql && (a == A::Truncate || a == A::GrantPrivileges))
@@ -1070,7 +1129,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (out.partial)
                     out.error=QString("请检查目标表 %1，已确认写入 %2 行。\n").arg(task.targetName).arg(out.rows)+out.error;
             }
-        } else if (a==A::ReverseModel && (p.driver==K::Snowflake || p.driver==K::DatabricksSql || warehouse)) {
+        } else if (a==A::ReverseModel && (p.driver==K::Snowflake || p.driver==K::DatabricksSql ||
+            p.driver==K::ManticoreSearch || warehouse)) {
             const auto schema=readTableDefinition(*db,connection,task.node,cancel);
             QJsonArray columns,references,indexes;
             for (const auto& column:schema.columns)
@@ -1538,6 +1598,17 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     }
                 }
                 QStringList projected, expectedColumns, ordering;
+                if (p.driver==K::ManticoreSearch && (a==A::ExportCsv || task.withData)) {
+                    for (const auto& field : schema.columns) {
+                        if (!manticoreStoredColumn(field) && !field.attributes.isEmpty()) {
+                            if (a==A::ExportSql) fail("搜索表含未存储的全文字段，数据只能从原始源重建。");
+                            continue;
+                        }
+                        projected<<manticoreName(field.name,true);
+                        expectedColumns<<field.name;
+                        if (field.name=="id") ordering<<"`id` ASC";
+                    }
+                }
                 if (p.driver==K::Db2 && (a==A::ExportCsv || task.withData)) {
                     for (const auto key : primaryKeyColumns(schema))
                         ordering << quoteIdentifier(schema.columns[key].name,p.driver);
@@ -1597,6 +1668,24 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     } else page = checked(*db,pageSql(p,task.node,offset,ordering,projected),cancel,limits);
                     if (p.driver==K::Db2 && page.columns != expectedColumns)
                         fail("Db2 导出期间表字段已变化，请重新读取。");
+                    if (p.driver==K::ManticoreSearch) {
+                        if (page.columns!=expectedColumns || page.truncated || page.cellTruncated)
+                            fail("Manticore 导出期间字段发生变化或数据超出完整读取范围。");
+                        if (a==A::ExportSql) {
+                            page.columnTypes.clear();
+                            for (const auto& name : page.columns) {
+                                const auto field=std::find_if(schema.columns.cbegin(),schema.columns.cend(),[&](const auto& c){return c.name==name;});
+                                if (field==schema.columns.cend()) fail("Manticore 导出字段目录已变化。");
+                                page.columnTypes<<field->type;
+                            }
+                            write(exportInsertRows(page,p.driver,{},task.node.object,cancel));
+                            out.rows+=page.rows.size();
+                            offset+=page.rows.size();
+                            if (backgroundProgress) backgroundProgress({out.rows,0,TaskUnit::Rows,"正在导出数据"});
+                            if (page.rows.size()<250) break;
+                            continue;
+                        }
+                    }
                     if (a == A::ExportSql && (copiesCatalogTable(p.driver) || exactMySqlFiles)) {
                         QueryResult inserts;
                         inserts.rows.resize(page.rows.size());
@@ -1762,7 +1851,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             while(csvRow(file,row,cancel)) {
                 if(out.rows>=task.maxRows)fail("文件超过指定导入行数上限，整批已停止");if(row.size()!=columns.size())fail(QString("第 %1 行字段数量不匹配").arg(out.rows+2));QStringList values;
                 QVector<QVariant> bindings;
-                QStringList typedMarkers;
+                QStringList typedMarkers,manticoreColumns;
                 for(int i=0;i<row.size();++i) {
                     QVariant value;
                     if(row[i].quoted || row[i].value!="\\N") {
@@ -1770,7 +1859,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         if(blob){if(!row[i].value.startsWith("base64:"))fail("二进制字段需要 base64: 编码");auto encoded=row[i].value.mid(7);auto decoded=QByteArray::fromBase64(encoded);if(decoded.toBase64()!=encoded)fail("Base64 内容无效");value=encoded.isEmpty()?QByteArray(""):decoded;}
                         else value=row[i].value.isEmpty()?QStringLiteral(""):decode(row[i].value);
                     }
-                    if (typed) {
+                    if (p.driver==K::ManticoreSearch) {
+                        if (!value.isValid() || value.isNull()) continue;
+                        manticoreColumns<<manticoreName(columns[i].name,true);
+                        values<<manticoreValue(value,columns[i]);
+                    } else if (typed) {
                         auto marker = bindDataColumn(bindings, value, p.driver, columns[i]);
                         if (sqlServerImport && QStringList{"geometry","geography","hierarchyid"}.contains(columns[i].type.toLower()))
                             marker = "CONVERT(" + columns[i].type.toLower() + ", " + marker + ")";
@@ -1779,7 +1872,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     else if (bound) bindings << value;
                     else values << literal(value,p.driver);
                 }
-                if (bound) {
+                if (p.driver==K::ManticoreSearch) {
+                    if (manticoreColumns.isEmpty()) fail("CSV 行必须包含至少一个可写值。");
+                    run("INSERT INTO "+tableQualifiedName(p,schema.node)+" ("+manticoreColumns.join(", ")+
+                        ") VALUES ("+values.join(", ")+")");
+                } else if (bound) {
                     const auto inserted = db->executeBound(typed ? header + typedMarkers.join(", ") +
                         (snowflakeImport ? "" : ")") : statement, bindings, {}, cancel);
                     if (inserted.cancelled || cancel->load()) fail("操作已停止");
@@ -1791,13 +1888,27 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             if (backgroundProgress) backgroundProgress({file.pos(), sourceBytes, TaskUnit::Bytes, "正在提交事务"});
             commit();out.applied=true;out.report=QString("已追加导入 %1 行").arg(out.rows);
+        }else if (p.driver==K::ManticoreSearch && a==A::TablePrivileges) {
+            out.result=run("SHOW PERMISSIONS");
+            const auto target=std::find_if(out.result.columns.cbegin(),out.result.columns.cend(),
+                [](const auto& name){return name.compare("target",Qt::CaseInsensitive)==0;});
+            if (target==out.result.columns.cend()) fail("Manticore 权限结果未返回目标列。");
+            const auto index=target-out.result.columns.cbegin();
+            out.result.rows.removeIf([&](const auto& row) {
+                const auto pattern=row.value(index).toString();
+                const auto name=task.node.object;
+                return pattern!=name && (pattern.isEmpty() || !QRegularExpression(
+                    QRegularExpression::wildcardToRegularExpression(pattern,QRegularExpression::NonPathWildcardConversion)).match(name).hasMatch());
+            });
+            out.applied=true;
+            out.report="已列出匹配当前表的授权规则。";
         }else if (impala && a==A::TablePrivileges && p.user.isEmpty()) {
             const auto current=run("SELECT user()").rows.value(0).value(0).toString();
             if (current.isEmpty()) fail("Impala 未返回当前用户。");
             out.result=run("SHOW GRANT USER "+quoteIdentifier(current,p.driver)+" ON TABLE "+tableQualifiedName(connection,task.node));
             out.applied=true;
         }else {
-            if(a==A::DeleteRows){bool transactional=p.driver!=K::DatabricksSql && !warehouse;if(mysql(p.driver)){auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));transactional=!engine.rows.isEmpty() && engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)==0;}if(transactional)begin();}
+            if(a==A::DeleteRows){bool transactional=p.driver!=K::DatabricksSql && p.driver!=K::ManticoreSearch && !warehouse;if(mysql(p.driver)){auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));transactional=!engine.rows.isEmpty() && engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)==0;}if(transactional)begin();}
             if(a==A::Truncate && (p.driver==K::SQLite || usesPostgresCatalogDdl(p.driver)))begin();
             if(a==A::BuildBI){auto schema=readTableDefinition(*db,p,task.node,cancel,false);if(std::none_of(schema.columns.begin(),schema.columns.end(),[&](auto c){return c.name==task.dimension;}))fail("分组字段不存在");}
             if(tableActionWrites(a) && !transaction)irreversibleStarted=true;

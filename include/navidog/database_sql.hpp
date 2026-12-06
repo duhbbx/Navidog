@@ -24,7 +24,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
     if (isTrinoFamily(kind))
         return sql::Dialect::Trino;
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || kind == DatabaseKind::Dolt ||
-        kind == DatabaseKind::SelectDb ||
+        kind == DatabaseKind::SelectDb || kind == DatabaseKind::ManticoreSearch ||
         kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Databend || kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb || kind == DatabaseKind::Neo4j)
         return sql::Dialect::MySQL;
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres || isStreamingSql(kind) ||

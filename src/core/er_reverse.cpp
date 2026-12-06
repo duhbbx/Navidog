@@ -1,3 +1,4 @@
+#include "navidog/manticore.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "navidog/transwarp_catalog.hpp"
@@ -413,6 +414,26 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.database = profile.database;
     const auto kind = project.driver;
     if (!supportsReverse(kind)) design::fail("当前数据库没有 ER 逆向读取器");
+    if (kind==K::ManticoreSearch) {
+        project.database.clear();
+        project.title=profile.name+" · ER 图";
+        CatalogNode folder;
+        folder.kind="tables";
+        const auto catalog=loadManticoreCatalog(db,folder,cancel);
+        if (catalog.cancelled || cancel->load()) design::fail("逆向导入已停止。");
+        if (!catalog.error.isEmpty()) design::fail(catalog.error);
+        if (catalog.truncated) throw BatchLimit{};
+        const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
+        for (const auto& node : catalog.nodes) {
+            if (cancel->load()) design::fail("逆向导入已停止。");
+            if (node.object.startsWith("system.") || (!filter.isEmpty() && !filter.contains(node.object)) ||
+                !node.object.contains(options.nameContains,Qt::CaseInsensitive)) continue;
+            project.add(readManticoreTable(db,node,cancel,manticoreLocalRt(node)));
+            if (progress) progress(project.entities.size());
+        }
+        result.notices<<"Manticore 模型展示搜索表、文档键及可读取的二级索引。";
+        return result;
+    }
     const auto schema = resolveSchema(db,profile,options,cancel);
     if (schema.isEmpty()) design::fail("请选择具体的数据库或 Schema");
     project.schema = schema;

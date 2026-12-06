@@ -16,6 +16,7 @@
 #include "navidog/query_context.hpp"
 #include "navidog/view_design.hpp"
 #include "metadata_relation_proofs.hpp"
+#include "database_search_internal.hpp"
 #include "postgres_type_metadata.hpp"
 #include "sqlserver_type_metadata.hpp"
 #include <QCryptographicHash>
@@ -128,6 +129,8 @@ void metadata_detail::appendPostgresTypeMetadata(
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
+  if (p.driver==DatabaseKind::ManticoreSearch)
+    return search_detail::collectManticore(db,p,cancel,true,false,false,false);
   if (p.driver==DatabaseKind::Kylin) return collectKylinMetadata(db,p,schema,cancel);
   if (p.driver==DatabaseKind::Hive) return collectHiveMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::Impala) return collectImpalaMetadata(db,p,cancel,searchOnly);

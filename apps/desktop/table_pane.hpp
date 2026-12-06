@@ -18,9 +18,11 @@ class QSpinBox;
 class QFrame;
 class TableColumnModel final : public QAbstractTableModel {
     Q_OBJECT
+    navidog::DatabaseKind driver_;
 public:
     QVector<navidog::TableColumn> columns;
-    explicit TableColumnModel(QObject* parent=nullptr):QAbstractTableModel(parent){}
+    explicit TableColumnModel(navidog::DatabaseKind driver,QObject* parent=nullptr)
+        :QAbstractTableModel(parent),driver_(driver){}
     int rowCount(const QModelIndex& parent={})const override {return parent.isValid()?0:columns.size();}
     int columnCount(const QModelIndex& parent={})const override {return parent.isValid()?0:13;}
     QVariant data(const QModelIndex&,int role)const override;

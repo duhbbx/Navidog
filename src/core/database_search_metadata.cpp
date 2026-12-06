@@ -8,6 +8,7 @@
 #include "navidog/sequence_design.hpp"
 #include "navidog/cql_indexes.hpp"
 #include "navidog/vendor_routines.hpp"
+#include "navidog/manticore.hpp"
 #include "database_search_internal.hpp"
 #include "table_design_internal.hpp"
 #include <QHash>
@@ -23,6 +24,88 @@ QString lit(const QString& value, K kind) {
     return literal(value, kind);
 }
 }
+MetadataSnapshot collectManticore(Database& db,const ConnectionProfile& p,const Cancellation& cancel,bool fields,bool indexes,bool code,bool data) {
+    MetadataSnapshot result;
+    result.driver=p.driver;
+    result.profileId=p.id;
+    result.identity=metadataIdentity(p);
+    result.key=metadataKey(p,{},{});
+    result.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    result.serverVersion=db.serverVersion();
+    result.verified=true;
+    result.tablesComplete=result.routinesComplete=result.commentsRead=result.commentsComplete=result.definitionsRead=result.definitionsComplete=true;
+    result.columnsComplete=fields;
+    const auto append=[&](const CatalogNode& entry) {
+        MetadataObject object;
+        object.kind=entry.kind;
+        object.name=entry.name;
+        object.type=entry.detail;
+        object.key=entry.kind+":"+entry.object+":"+entry.name;
+        return object;
+    };
+    const auto list=[&](CatalogNode folder) {
+        auto catalog=loadManticoreCatalog(db,folder,cancel);
+        if (catalog.cancelled || cancel->load()) throw std::runtime_error("Manticore 对象搜索已停止。");
+        return catalog;
+    };
+    CatalogNode folder;
+    folder.kind="tables";
+    const auto tables=list(folder);
+    if (!tables.error.isEmpty()) throw std::runtime_error(tables.error.toStdString());
+    for (const auto& table : tables.nodes) {
+        auto object=append(table);
+        auto scoped=table;
+        if (fields) {
+            scoped.kind="columns";
+            const auto columns=list(scoped);
+            if (!columns.error.isEmpty()) result.columnsComplete=false;
+            for (const auto& column : columns.nodes) {
+                MetadataColumn field;
+                field.name=column.name;
+                field.type=column.detail;
+                field.hidden=column.tableProperties.value("manticoreUnstored").toBool();
+                field.ordinal=int(object.columns.size());
+                object.columns<<std::move(field);
+            }
+        }
+        result.objects<<std::move(object);
+        if (indexes && manticoreLocalRt(table)) {
+            scoped.kind="indexes";
+            const auto secondary=list(scoped);
+            if (!secondary.error.isEmpty()) result.objectWarning="部分搜索表未返回二级索引。";
+            for (const auto& index : secondary.nodes) {
+                auto record=append(index);
+                record.packageName=table.object;
+                result.objects<<std::move(record);
+            }
+        }
+    }
+    for (const auto& kind : {"functions","materializedViews"}) {
+        folder.kind=kind;
+        const auto sources=list(folder);
+        if (!sources.error.isEmpty()) {
+            if (folder.kind=="functions") result.routinesComplete=false;
+            continue;
+        }
+        for (const auto& node : sources.nodes) {
+            auto object=append(node);
+            if (node.kind=="function") object.packageName=node.tableProperties.value("library").toString();
+            if (node.kind=="materializedView" && (code || data)) {
+                try {
+                    const auto view=readManticoreIngestionView(db,node,cancel);
+                    if (code) object.definition=view.selectSql;
+                    if (data) object.packageName=view.target;
+                } catch(const std::exception&) {
+                    if (cancel->load()) throw;
+                    if (code) result.definitionsComplete=false;
+                }
+            }
+            result.objects<<std::move(object);
+        }
+    }
+    return result;
+}
+
 MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema,
                          const Cancellation& cancel, bool includeSystemObjects) {
     if (isCqlFamily(p.driver)) {

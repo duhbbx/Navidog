@@ -1,3 +1,4 @@
+#include "navidog/manticore.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
@@ -61,10 +62,12 @@ ConnectionProfile targetProfile(const ConnectionProfile& profile, const CatalogN
     if (profile.driver==K::BigQuery || isTrinoFamily(profile.driver)) target.database=profile.database;
     if (isFileDatabase(profile.driver) || usesSchemaAtConnection(profile.driver) ||
         profile.driver==K::Rqlite || profile.driver==K::CloudflareD1 || profile.driver==K::Turso) target.database=profile.database;
+    if (profile.driver==K::ManticoreSearch) target.database.clear();
     target.advanced.initialSql.clear();
     return target;
 }
 QString quote(const CatalogNode& node, K k) {
+    if (k==K::ManticoreSearch) return manticoreTableName(node);
     if (k==K::Snowflake) return snowflakeQualifiedName({},node);
     if (k==K::DatabricksSql) return databricksQualifiedName({},node);
     if (usesSparkObjectDialect(k)) return sparkQualifiedName({},node);
@@ -117,6 +120,19 @@ bool truth(const QVariant& value) {
 QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, CatalogNode scope, const Cancellation& cancel) {
     QVector<CatalogNode> out;
     const auto k=p.driver;
+    if (k==K::ManticoreSearch) {
+        const auto single=scope.kind=="table";
+        auto folder=scope;
+        folder.kind="tables";
+        const auto catalog=loadManticoreCatalog(db,folder,cancel);
+        if (cancel->load() || catalog.cancelled) design::fail("操作已停止");
+        if (!catalog.error.isEmpty()) design::fail(catalog.error);
+        if (catalog.truncated) design::fail("Manticore 表目录未完整返回。");
+        for (const auto& node : catalog.nodes)
+            if (manticoreLocalRt(node) && (!single || node.object==scope.object)) out<<node;
+        std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.object<b.object;});
+        return out;
+    }
     const bool single=scope.kind=="table" || scope.kind=="mongoCollection" || scope.kind=="cassandraTable";
     if (single) {
         const auto key=tableKey(scope,k);
@@ -294,6 +310,16 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
 BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const CatalogNode& scope,const Cancellation& cancel) {
     BulkTableInventory out;
     out.tables=inventory(db,profile,scope,cancel);
+    if (profile.driver==K::ManticoreSearch) {
+        for (auto& node : out.tables) {
+            const auto table=readManticoreTable(db,node,cancel,false);
+            node=table.node;
+            node.tableProperties["manticoreDefinition"]=table.rawSql;
+            if (table.rawSql.isEmpty() || !manticoreLocalRt(node))
+                out.blockers<<label(node)+" 缺少可核对的本地实时表定义。";
+        }
+        return out;
+    }
     if (usesTranswarpWarehouse(profile.driver)) {
         for (auto& node:out.tables) {
             const auto definition=readTranswarpTable(db,profile,node,cancel,false);
@@ -331,6 +357,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
+    if (k==K::ManticoreSearch) return node=="tables" || node=="table";
     if (isRedisFamily(k)) return false;
     if (isMongoFamily(k)) return node=="database" || node=="mongoCollection";
     if (!sqlTableEngine(k) || (isCommandDatabase(k) && k!=K::Rqlite && k!=K::CloudflareD1 && k!=K::Turso)) return false;
@@ -338,7 +365,7 @@ bool supportsBulkTables(DatabaseKind k,const QString& node) {
            node=="cassandraTables" || node=="cassandraTable";
 }
 bool supportsBulkTruncate(DatabaseKind k) {
-    return mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || isCqlFamily(k) ||
+    return k==K::ManticoreSearch || mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || isCqlFamily(k) ||
         k==K::Db2 || k==K::H2 || k==K::H2Legacy || k==K::SQLServer || k==K::ClickHouse ||
         k==K::DuckDb || k==K::BigQuery || k==K::Databend || isHiveThrift(k) || usesTranswarpWarehouse(k) ||
         k==K::Impala || k==K::Exasol || k==K::Snowflake || k==K::DatabricksSql || k==K::Redshift;
@@ -388,6 +415,21 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
                 "{\"delete\":"+name+",\"deletes\":[{\"q\":{},\"limit\":0}]}",{out.tables[i]});
         }
         out.notes<<"集合命令逐个提交，遇到错误会报告已完成的集合。";
+        return out;
+    }
+
+    if (k==K::ManticoreSearch) {
+        for (int i=0;i<in.tables.size();++i) {
+            const auto& table=in.tables[i];
+            const auto definition=table.tableProperties.value("manticoreDefinition").toString();
+            if (definition.isEmpty() || !manticoreLocalRt(table)) {
+                out.blockers<<label(table)+" 缺少可核对的本地实时表定义。";
+                continue;
+            }
+            out.dependencyProof<<QStringList{table.object,definition};
+            add(QString(action==A::Drop ? "DROP TABLE " : "TRUNCATE TABLE ")+qualified[i],{out.tables[i]});
+        }
+        out.notes<<"按表逐项执行，已完成的表不能由下一项失败自动回滚。";
         return out;
     }
 

@@ -127,6 +127,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::Dictionary: return Icon::Document;
   case A::SearchDatabase: return Icon::Search;
   case A::ManageSearchIndex: return Icon::Settings;
+  case A::ManticoreManageObject: return Icon::Settings;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::NewSnippet: return Icon::NewQuery;
@@ -360,6 +361,52 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                      [this, id] { connectionController_->duplicate(id); })
           ->setEnabled(idle);
       break;
+    case A::ManticoreManageObject: {
+      auto* commands=addIconMenu(menu,Icon::Settings,"Manticore 操作");
+      commands->setEnabled(idle);
+      const auto draft=[&](Icon icon,const QString& title,const QString& sql,bool writes) {
+        addIconAction(*commands,icon,title,this,[this,id,sql] { newQuery(sql,id,{}); })->setEnabled(!writes || sourceWritable);
+      };
+      try {
+        if (kind=="tables") {
+          draft(Icon::Add,"新建分布式表","CREATE TABLE <table> type='distributed' local='<local_table>';",true);
+          draft(Icon::Add,"新建 Percolate 表","CREATE TABLE <table> (title text, category int) type='pq';",true);
+        } else if (kind=="functions" || kind=="function") {
+          draft(Icon::Add,"注册 UDF","CREATE FUNCTION <function> RETURNS INT SONAME '<library.so>';",true);
+          if (kind=="function") {
+            const auto name=navidog::manticoreName(node.object);
+            const auto library=node.tableProperties.value("library").toString();
+            draft(Icon::Run,"生成调用 SQL","SELECT "+name+"(<arguments>) FROM <table> LIMIT 1;",false);
+            if (!library.isEmpty()) draft(Icon::Refresh,"重新加载函数库","RELOAD PLUGINS FROM SONAME "+navidog::manticoreText(library)+";",true);
+            draft(Icon::Remove,"删除 UDF","DROP FUNCTION "+name+";",true);
+          }
+        } else if (kind=="materializedViews" || kind=="materializedView") {
+          draft(Icon::Add,"新建 Kafka 物化视图","CREATE MATERIALIZED VIEW <view> TO <destination> AS SELECT id FROM <kafka_source>;",true);
+          if (kind=="materializedView") {
+            const auto name=navidog::manticoreName(node.object);
+            draft(Icon::Stop,"暂停摄取","ALTER MATERIALIZED VIEW "+name+" suspended=1;",true);
+            draft(Icon::Run,"恢复摄取","ALTER MATERIALIZED VIEW "+name+" suspended=0;",true);
+            draft(Icon::Remove,"删除物化视图","DROP MATERIALIZED VIEW "+name+";",true);
+          }
+        } else {
+          const auto table=navidog::manticoreTableName(node);
+          if (kind=="table") {
+            draft(Icon::Document,"查看表状态","SHOW TABLE "+table+" STATUS;",false);
+            draft(Icon::Document,"查看表设置","SHOW TABLE "+table+" SETTINGS;",false);
+          }
+          if (navidog::manticoreLocalRt(node)) {
+            if (kind=="table")
+              draft(Icon::Settings,"修改实时表设置","ALTER TABLE "+table+" <setting>='<value>';",true);
+            draft(Icon::Refresh,"重建二级索引","ALTER TABLE "+table+" REBUILD SECONDARY;",true);
+            if (kind!="index")
+              draft(Icon::Add,"添加带索引的 JSON 属性","ALTER TABLE "+table+" ADD COLUMN <field> JSON secondary_index='1';",true);
+          }
+        }
+      } catch (const std::exception&) {
+        commands->setEnabled(false);
+      }
+      break;
+    }
     case A::ManageSearchIndex: {
       const bool solr=driver==navidog::DatabaseKind::Solr;
       const bool meili=driver==navidog::DatabaseKind::Meilisearch;
