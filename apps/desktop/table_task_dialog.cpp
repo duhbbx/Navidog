@@ -269,7 +269,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         const bool hive=p.driver==navidog::DatabaseKind::Hive || usesTranswarpWarehouse(p.driver);
         if (bigquery) grantee_->setPlaceholderText("user:name@example.com");
         form->addRow(bigquery ? "IAM 主体：" : spanner ? "数据库角色：" : hive || impala || manticore ? "用户：" : "用户 / 角色：",grantee_);
-        if (navidog::isMySqlFamily(p.driver)) form->addRow("账号主机：",granteeHost_);
+        if (navidog::isMySqlFamily(p.driver) || p.driver==navidog::DatabaseKind::GBase8a) form->addRow("账号主机：",granteeHost_);
         else granteeHost_->hide();
         auto* choices=new QWidget;
         auto* line=new QHBoxLayout(choices);
@@ -282,7 +282,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
             manticore ? QStringList{"read","write","schema"} :
             impala ? QStringList{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"} :
             cql ? QStringList{"SELECT","MODIFY","ALTER","DROP","AUTHORIZE"} :
-            p.driver==navidog::DatabaseKind::Exasol ? QStringList{"SELECT","INSERT","UPDATE","DELETE","ALTER"} :
+            p.driver==navidog::DatabaseKind::Exasol || p.driver==navidog::DatabaseKind::GBase8a ? QStringList{"SELECT","INSERT","UPDATE","DELETE","ALTER"} :
             QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
         for (const auto& privilege:available) {
             if ((p.driver==navidog::DatabaseKind::PolarDbX || hive || spanner) && privilege=="REFERENCES") continue;

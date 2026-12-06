@@ -595,7 +595,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         if (action!=A::Password)
             form->addRow(action==A::Rename ? "新名称" : "名称",name);
         const bool user=change.principal.kind==P::User;
-        const bool mysql=engine_==E::MySql || engine_==E::Doris || engine_==E::StarRocks || engine_==E::Databend;
+        const bool mysql=engine_==E::MySql || engine_==E::GBase8a || engine_==E::Doris || engine_==E::StarRocks || engine_==E::Databend;
         if (action==A::Create && user && mysql) {
             extra->setText("%");
             form->addRow("Host",extra);

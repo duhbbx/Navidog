@@ -362,6 +362,39 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             add("functions","函数");
             add("procedures","存储过程");
         }
+        if (kind==DatabaseKind::GBase8a && !parent.database.isEmpty() && !isSystemCatalogNode(kind,parent)) {
+            // The documented compatibility catalog can be empty or inaccessible.
+            // Offer the group when the selected VC actually exposes triggers.
+            try {
+                const auto cluster=gbaseSessionVirtualCluster(db,cancel);
+                const auto visible=db.executeBound(
+                    "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS "
+                    "WHERE TRIGGER_SCHEMA=? AND COALESCE(TRIGGER_VC,'')=? LIMIT 1",
+                    {parent.database,cluster},{1,8192,2048},cancel);
+                if (!visible.cancelled && visible.error.isEmpty() && !visible.rows.isEmpty())
+                    add("triggers","触发器");
+            } catch (const std::exception&) {
+                if (cancel->load()) result.cancelled=true;
+            }
+        }
+    } else if (node=="triggers" && kind==DatabaseKind::GBase8a) {
+        const auto cluster=gbaseSessionVirtualCluster(db,cancel);
+        const auto triggers=db.executeBound(
+            "SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION "
+            "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? AND COALESCE(TRIGGER_VC,'')=? ORDER BY 1",
+            {parent.database,cluster},{10000,8*1024*1024,8192},cancel);
+        result.error=triggers.error;
+        result.cancelled=triggers.cancelled;
+        result.truncated=triggers.truncated || triggers.cellTruncated;
+        for (const auto& row:triggers.rows) {
+            const auto before=result.nodes.size();
+            add("trigger",row.value(0).toString(),row.value(2).toString()+" "+row.value(3).toString(),false);
+            if (result.nodes.size()==before) continue;
+            auto& trigger=result.nodes.last();
+            trigger.object=trigger.name;
+            trigger.tableProperties["gbaseTriggerCluster"]=cluster;
+            trigger.tableProperties["gbaseTriggerTable"]=row.value(1).toString();
+        }
     } else if (node=="functions" && usesOlapRoutines(kind)) {
         return loadOlapRoutines(db,profile,parent,cancel);
     } else if (node=="materializedViews" && hasOlapWorkbench(kind)) {

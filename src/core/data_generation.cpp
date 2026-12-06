@@ -698,6 +698,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             if (field.codec) charsets.insert(field.charset);
             else fallback = true;
         }
+        if (driver==K::GBase8a && !gbaseScalarColumn(column))
+            fail("GBase 8a 数据生成仅支持标量字段："+column.name);
         if (driver==K::Exasol && !exasolScalarColumn(column))
             fail("Exasol 数据生成仅支持标量字段："+column.name);
         if (driver==K::Teradata && !teradataScalarColumn(column))
@@ -924,7 +926,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         if (warehouse) {
             if (beginWrite) beginWrite();
             execute(db,prefix+" ("+insertColumns.join(", ")+") "+tuples.join(" UNION ALL "),cancel);
-        } else if (insertIndices.isEmpty() && (driver == K::TdSql || driver==K::DatabricksSql || snowflake || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol)) {
+        } else if (insertIndices.isEmpty() && (driver == K::TdSql || driver==K::DatabricksSql || snowflake || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a)) {
             const auto column = std::find_if(table.columns.cbegin(),table.columns.cend(),[](const auto& candidate) {
                 return candidate.generatedExpression.isEmpty() && candidate.generation.isEmpty();
             });
@@ -967,7 +969,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 markers << warehouseValueSql(value,*fields[index].definition);
             } else if (driver==K::ManticoreSearch) {
                 markers << manticoreValue(value,*fields[index].definition);
-            } else if (driver==K::Access || driver==K::Spanner || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol) {
+            } else if (driver==K::Access || driver==K::Spanner || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);

@@ -1,4 +1,5 @@
 #include "navidog/mysql_event_design.hpp"
+#include "navidog/analytical_jdbc.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql.hpp"
@@ -106,14 +107,15 @@ QString scheduleSql(DatabaseKind kind, const MysqlEventDraft &draft) {
     return sql;
 }
 
-QueryResult checked(Database &db, const QString &sql, const Cancellation &cancel) {
+QueryResult checked(Database &db, const QString &sql, const Cancellation &cancel,
+                    const QVector<QVariant> &parameters = {}, int maxRows = 2) {
     if (cancel->load())
         fail("操作已停止。");
     QueryLimits limits;
-    limits.maxRows = 2;
+    limits.maxRows = maxRows;
     limits.maxBytes = limits.maxCellBytes = 1024 * 1024;
     limits.rejectInvalidTextEncoding = true;
-    auto result = db.executeDefinition(sql, limits, cancel);
+    auto result = db.executeDefinition(sql, limits, cancel, parameters);
     if (!result.error.isEmpty())
         fail(result.error);
     if (result.cancelled)
@@ -194,7 +196,7 @@ MysqlEventDefinition readGaussEvent(Database &db, const ConnectionProfile &profi
 bool supportsMysqlEvents(DatabaseKind kind) {
     return usesStandardMySqlDialect(kind) || kind == DatabaseKind::MariaDB ||
            kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GreatSql ||
-           kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt || usesGaussEvents(kind);
+           kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt || kind == DatabaseKind::GBase8a || usesGaussEvents(kind);
 }
 
 bool usesGaussEvents(DatabaseKind kind) {
@@ -232,8 +234,9 @@ QString mysqlEventSql(DatabaseKind kind, const MysqlEventDefinition &before, con
     const auto body = draft.body.trimmed();
     if (body.isEmpty() || body.contains(QChar::Null) || body.toUtf8().size() > 1024 * 1024)
         fail("请输入事件内容，长度上限为 1 MiB。");
-    if (draft.comment.toUcs4().size() > 64 || draft.comment.contains(QChar::Null))
-        fail("事件注释最多可输入 64 个字符。");
+    const bool gbase = kind == DatabaseKind::GBase8a;
+    if ((gbase ? draft.comment.toUtf8().size() : draft.comment.toUcs4().size()) > 64 || draft.comment.contains(QChar::Null))
+        fail(gbase ? "GBase 8a 的事件注释最多可输入 64 字节。" : "事件注释最多可输入 64 个字符。");
 
     QStringList changes;
     if (creating || scheduleFields(draft) != scheduleFields(old))
@@ -250,7 +253,7 @@ QString mysqlEventSql(DatabaseKind kind, const MysqlEventDefinition &before, con
         case MysqlEventStatus::Enabled: changes << "ENABLE"; break;
         case MysqlEventStatus::Disabled: changes << "DISABLE"; break;
         case MysqlEventStatus::ReplicaDisabled:
-            if (usesGaussEvents(kind) || kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt)
+            if (usesGaussEvents(kind) || kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt || gbase)
                 fail("当前数据库不支持单独在副本上停用事件。");
             changes << (before.replicaKeyword ? "DISABLE ON REPLICA" : "DISABLE ON SLAVE");
             break;
@@ -273,7 +276,7 @@ QString mysqlEventSql(DatabaseKind kind, const MysqlEventDefinition &before, con
         fail("PolarDB-X 标准版的服务策略限制 ALTER EVENT。");
 
     const auto header = creating ? QString("CREATE EVENT ") :
-        (kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt || usesGaussEvents(kind))
+        (kind == DatabaseKind::OceanBase || kind == DatabaseKind::Dolt || usesGaussEvents(kind) || gbase)
             ? QString("ALTER EVENT ") :
         "ALTER DEFINER = " + definerSql(before.definer, kind) + " EVENT ";
     const auto scope = usesGaussEvents(kind) ? before.schema : before.database;
@@ -308,6 +311,12 @@ MysqlEventDefinition readMysqlEvent(Database &db, const ConnectionProfile &profi
     definition.replicaKeyword = (usesStandardMySqlDialect(profile.driver) || profile.driver == DatabaseKind::PolarDbMySql ||
         profile.driver == DatabaseKind::GreatSql) &&
         version >= QVersionNumber(8, 2);
+    const bool gbase = profile.driver == DatabaseKind::GBase8a;
+    if (gbase) {
+        const auto active = checked(db, "SELECT DATABASE()", cancel).rows.value(0).value(0).toString();
+        if (active != profile.database)
+            fail("GBase 8a 当前数据库与事件目标不一致。");
+    }
     if (name.isEmpty()) {
         const auto session = checked(db, "SELECT @@session.time_zone, @@session.sql_mode", cancel);
         if (session.rows.isEmpty())
@@ -317,11 +326,38 @@ MysqlEventDefinition readMysqlEvent(Database &db, const ConnectionProfile &profi
         return definition;
     }
 
-    const auto result = checked(db,
+    if (gbase) {
+        // SHOW EVENTS stays in the active database and virtual cluster.
+        // INFORMATION_SCHEMA can expose the same database name in more than one VC.
+        const auto listed = checked(db, "SHOW EVENTS", cancel, {}, 8192);
+        qsizetype nameIndex = -1;
+        for (qsizetype i = 0; i < listed.columns.size(); ++i)
+            if (listed.columns[i].compare("Name", Qt::CaseInsensitive) == 0 ||
+                listed.columns[i].compare("EVENT_NAME", Qt::CaseInsensitive) == 0)
+                nameIndex = i;
+        bool found = false;
+        for (const auto &row : listed.rows)
+            found |= nameIndex >= 0 && row.value(nameIndex).toString() == name;
+        if (!found)
+            fail("当前虚拟集群未返回该事件。");
+    }
+    const QString fields =
         "SELECT EVENT_NAME, EVENT_DEFINITION, EVENT_COMMENT, EVENT_TYPE, CAST(EXECUTE_AT AS CHAR), "
         "INTERVAL_VALUE, INTERVAL_FIELD, CAST(STARTS AS CHAR), CAST(ENDS AS CHAR), ON_COMPLETION, STATUS, "
-        "TIME_ZONE, SQL_MODE, DEFINER FROM information_schema.EVENTS WHERE EVENT_SCHEMA = " +
-        hexText(profile.database) + " AND EVENT_NAME = " + hexText(name), cancel);
+        "TIME_ZONE, SQL_MODE, DEFINER FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ";
+    QueryResult result;
+    if (gbase) {
+        const auto cluster = gbaseSessionVirtualCluster(db, cancel);
+        auto query = fields + "? AND EVENT_NAME = ?";
+        QVector<QVariant> args{profile.database, name};
+        if (!cluster.isEmpty()) {
+            query += " AND EVENT_VC = ?";
+            args << cluster;
+        }
+        result = checked(db, query, cancel, args);
+    } else {
+        result = checked(db, fields + hexText(profile.database) + " AND EVENT_NAME = " + hexText(name), cancel);
+    }
     if (result.rows.size() != 1 || result.rows.front().size() != 14)
         fail("找不到事件，或当前账号无法读取事件定义。");
     const auto &row = result.rows.front();
@@ -337,6 +373,7 @@ MysqlEventDefinition readMysqlEvent(Database &db, const ConnectionProfile &profi
     if (type == "ONE TIME") {
         draft.schedule = MysqlEventSchedule::Once;
         draft.executeAt = row[4].toString();
+        if (gbase && draft.executeAt.isEmpty()) draft.executeAt = row[7].toString();
     } else {
         draft.interval = row[5].toString();
         draft.unit = row[6].toString();
@@ -359,6 +396,27 @@ MysqlEventDefinition readMysqlEvent(Database &db, const ConnectionProfile &profi
     return definition;
 }
 
+namespace {
+QStringList gbaseEventSessionSql(const MysqlEventDefinition &event) {
+    static const QRegularExpression timeZonePattern(R"(^[A-Za-z0-9_+:/ -]{1,128}$)");
+    static const QRegularExpression sqlModePattern(R"(^[A-Za-z0-9_, ]{0,1024}$)");
+    if (!timeZonePattern.match(event.timeZone).hasMatch() || !sqlModePattern.match(event.sqlMode).hasMatch())
+        fail("GBase 8a 返回的事件时区或 SQL 模式无法应用。");
+    return {"SET SESSION time_zone = " + literal(event.timeZone, {}),
+            "SET SESSION sql_mode = " + literal(event.sqlMode, {})};
+}
+}
+
+QStringList gbaseEventRestoreSql(const MysqlEventDefinition &event) {
+    auto create = event;
+    create.draft.name.clear();
+    auto draft = event.draft;
+    draft.status = MysqlEventStatus::Disabled;
+    auto sql = mysqlEventSql(DatabaseKind::GBase8a, create, draft);
+    sql.insert(7, "DEFINER = " + definerSql(event.definer, DatabaseKind::GBase8a) + ' ');
+    return gbaseEventSessionSql(event) << sql;
+}
+
 void saveMysqlEvent(Database &db, const ConnectionProfile &profile, const MysqlEventDefinition &before,
                     const MysqlEventDraft &draft, const Cancellation &cancel) {
     if (profile.readOnly || profile.database != before.database)
@@ -371,13 +429,14 @@ void saveMysqlEvent(Database &db, const ConnectionProfile &profile, const MysqlE
         if (definitionFields(latest) != definitionFields(before))
             fail("事件已在服务器上修改，请重新打开事件后再保存。");
         if (profile.driver == DatabaseKind::OceanBase || profile.driver == DatabaseKind::Dolt ||
-            usesGaussEvents(profile.driver)) {
+            profile.driver == DatabaseKind::GBase8a || usesGaussEvents(profile.driver)) {
             const auto ownerSql = usesGaussEvents(profile.driver) ? "SELECT CURRENT_USER" : "SELECT CURRENT_USER()";
             const auto owner = checked(db, ownerSql, cancel).rows.value(0).value(0).toString();
             if (owner != latest.definer)
                 fail("请使用事件的原定义者账号修改事件。");
         }
-    } else if (profile.driver == DatabaseKind::OceanBase || usesGaussEvents(profile.driver)) {
+    } else if (profile.driver == DatabaseKind::OceanBase || usesGaussEvents(profile.driver) ||
+               profile.driver == DatabaseKind::GBase8a) {
         readMysqlEvent(db, profile, {}, cancel, before.schema);
     }
     if (usesGaussEvents(profile.driver)) {
@@ -394,6 +453,12 @@ void saveMysqlEvent(Database &db, const ConnectionProfile &profile, const MysqlE
     }
     // A dedicated connection preserves the event's original interpretation
     // of dates and SQL, including when the active query uses a different zone.
+    if (profile.driver == DatabaseKind::GBase8a) {
+        for (const auto &setting : gbaseEventSessionSql(before))
+            checked(db, setting, cancel);
+        checked(db, statement, cancel);
+        return;
+    }
     checked(db, "SET SESSION time_zone = " + hexText(before.timeZone), cancel);
     checked(db, "SET SESSION sql_mode = " + hexText(before.sqlMode), cancel);
     checked(db, statement, cancel);

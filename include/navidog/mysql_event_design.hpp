@@ -34,6 +34,7 @@ QStringList mysqlEventUnits(DatabaseKind = DatabaseKind::MySQL);
 QString mysqlEventSql(DatabaseKind, const MysqlEventDefinition &, const MysqlEventDraft &);
 MysqlEventDefinition readMysqlEvent(Database &, const ConnectionProfile &, const QString &name, const Cancellation &,
                                     const QString &schema = {});
+QStringList gbaseEventRestoreSql(const MysqlEventDefinition &);
 void saveMysqlEvent(Database &, const ConnectionProfile &, const MysqlEventDefinition &, const MysqlEventDraft &,
                     const Cancellation &);
 

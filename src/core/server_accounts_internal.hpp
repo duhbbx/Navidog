@@ -20,6 +20,8 @@ QString pgLiteral(QString value);
 QString backslashLiteral(QString value);
 QString redisArg(const QString &value);
 QString jsonCommand(const QString &verb, const QJsonValue &argument, const QJsonObject &options = {});
+QString gbasePrincipal(const ServerPrincipal &);
+void requireGbasePrincipal(Database &,const ServerPrincipal &,const Cancellation &);
 QString mysqlPrincipal(const ServerPrincipal &, AccountEngine);
 QueryResult read(Database &, const QString &, const Cancellation &, QueryLimits = {5001, 4 * 1024 * 1024, 16384});
 QStringList firstColumn(const QueryResult &);

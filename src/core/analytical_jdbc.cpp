@@ -371,6 +371,64 @@ QString analyticalJdbcDefinitionSql(const ConnectionProfile& p,const CatalogNode
 }
 
 namespace {
+QString gbaseFullTableDdl(Database& db,const ConnectionProfile& profile,const CatalogNode& node,const Cancellation& cancel) {
+    const auto result=db.executeDefinition("SHOW FULL CREATE TABLE "+analyticalJdbcName(profile,node),
+        {2,4*1024*1024,4*1024*1024},cancel);
+    if (result.cancelled || result.truncated || result.cellTruncated || !result.error.isEmpty() || result.rows.size()!=1)
+        return {};
+    return result.rows.front().value(1).toString();
+}
+
+QString gbaseDdlIdentity(Database& db,const QString& ddl,const Cancellation& cancel) {
+    const auto ts=design::tokens(ddl,K::GBase8a);
+    QString tableId,ownerId;
+    bool express=false;
+    for (qsizetype i=0;i+3<ts.size();++i) {
+        if (ts[i].kind!=sql::TokenKind::Word) continue;
+        if (ts[i].text.compare("ENGINE",Qt::CaseInsensitive)==0 && ts[i+1].text=="=" &&
+            ts[i+2].text.compare("EXPRESS",Qt::CaseInsensitive)==0) express=true;
+        if (ts[i+1].text!="(" || ts[i+3].text!=")") continue;
+        bool valid=false;
+        ts[i+2].text.toULongLong(&valid);
+        if (!valid) continue;
+        if (ts[i].text.compare("TID",Qt::CaseInsensitive)==0) tableId=ts[i+2].text;
+        if (ts[i].text.compare("UID",Qt::CaseInsensitive)==0) ownerId=ts[i+2].text;
+    }
+    if (!express || tableId.isEmpty() || ownerId.isEmpty()) return {};
+    const auto active=db.execute("SELECT VC()",{2,8192,1024},cancel);
+    if (active.cancelled || active.truncated || active.cellTruncated || !active.error.isEmpty() ||
+        active.rows.size()!=1 || active.rows.front().isEmpty()) return {};
+    return active.rows.front().value(0).toString()+"/"+ownerId+"/"+tableId;
+}
+
+QStringList gbaseEnforcedPrimaryKey(const QString& ddl) {
+    const auto ts=design::tokens(ddl,K::GBase8a);
+    const auto is=[&](qsizetype index,const QString& word) {
+        return ts.value(index).kind==sql::TokenKind::Word &&
+            ts.value(index).text.compare(word,Qt::CaseInsensitive)==0;
+    };
+    for (qsizetype i=0;i+6<ts.size();++i) {
+        if (!is(i,"PRIMARY") || !is(i+1,"KEY") || ts[i+2].text!="(") continue;
+        auto end=i+3;
+        while (end<ts.size() && ts[end].text!=")") ++end;
+        if (end>=ts.size() || !is(end+1,"USING") || !is(end+2,"HASH") || !is(end+3,"GLOBAL"))
+            continue;
+        QStringList key;
+        for (auto field=i+3;field<end;field+=2) {
+            const auto& token=ts[field];
+            const bool quoted=token.kind==sql::TokenKind::String && token.text.startsWith('"') && token.text.endsWith('"');
+            if ((!quoted && token.kind!=sql::TokenKind::Identifier && token.kind!=sql::TokenKind::Word) ||
+                (field+1<end && ts[field+1].text!=",") || field+2==end)
+                return {};
+            const auto name=design::unquote(token.text);
+            if (name.isEmpty() || key.contains(name)) return {};
+            key<<name;
+        }
+        return key;
+    }
+    return {};
+}
+
 QString gbaseColumn(const TableColumn& column) {
     auto definition=fieldDefinition(column,K::GBase8a);
     if (!column.comment.isEmpty()) definition+=" COMMENT "+olapString(column.comment);
@@ -419,6 +477,7 @@ TableDefinition readGBaseTable(Database& db,const ConnectionProfile& p,const Cat
         field.nullable=value("Null").compare("YES",Qt::CaseInsensitive)==0;
         field.comment=value("Comment");
         field.attributes=value("Extra");
+        field.autoIncrement=field.attributes.contains("auto_increment",Qt::CaseInsensitive);
         if (!field.attributes.isEmpty()) field.protectedReason="此字段含 GBase 存储专用属性。";
         const auto fallback=cell("Default");
         if (fallback.isValid() && !fallback.isNull()) {
@@ -435,6 +494,17 @@ TableDefinition readGBaseTable(Database& db,const ConnectionProfile& p,const Cat
         table.columns<<field;
     }
     if (table.columns.isEmpty()) fail("未读到 GBase 8a 字段目录。");
+    if (node.kind=="table" && table.engine=="EXPRESS") {
+        const auto fullDefinition=gbaseFullTableDdl(db,p,node,cancel);
+        const auto primary=gbaseEnforcedPrimaryKey(fullDefinition);
+        if (!primary.isEmpty()) {
+            table.primaryKeyName="PRIMARY";
+            for (auto& column:table.columns) column.primaryKey=primary.indexOf(column.name)+1;
+        }
+        table.node.key=gbaseDdlIdentity(db,fullDefinition,cancel);
+        table.node.tableProperties["gbaseEnforcedPrimaryKey"]=!primary.isEmpty();
+        table.node.tableProperties["gbaseWritable"]=!primary.isEmpty() && !table.node.key.isEmpty();
+    }
     if (details && node.kind=="table") {
         QMap<QString,QMap<int,QString>> fields;
         QMap<QString,TableObject> objects;
@@ -483,14 +553,29 @@ QStringList gbaseTableChanges(const ConnectionProfile& p,const TableDefinition& 
         if (names.contains(name)) fail("字段名称不能重复。");
         names.insert(name);
     }
+    const auto namesForPrimary=[](const TableDefinition& table) {
+        QStringList result;
+        for (const auto index:primaryKeyColumns(table)) result<<table.columns[index].name;
+        return result;
+    };
+    const auto previous=namesForPrimary(before), desired=namesForPrimary(after);
+    if (previous!=desired && std::any_of(before.columns.cbegin(),before.columns.cend(),[](const auto& col) {return col.autoIncrement;}))
+        fail("GBase 8a 自增主键不能通过此操作删除或替换。");
+    if (desired.size()>10) fail("GBase 8a 的联合主键至多包含 10 列。");
+    for (const auto index:primaryKeyColumns(after)) {
+        const auto& col=after.columns[index];
+        static const QSet<QString> pkTypes{"TINYINT","SMALLINT","INT","INTEGER","BIGINT","DECIMAL","NUMERIC","VARCHAR","DATE","DATETIME","TIME"};
+        if (col.nullable || !pkTypes.contains(col.type.section('(',0,0).trimmed().toUpper()))
+            fail("GBase 8a 主键要求使用支持类型且不可为空："+col.name);
+    }
+    const auto key="PRIMARY KEY ("+formatIdentifierList(desired,p.driver)+")";
     QStringList sql;
     if (!before.exists) {
         QStringList columns;
-        for (const auto& field:after.columns) {
-            if (field.primaryKey) fail("普通 EXPRESS 表没有用于约束数据的主键。可用原生语句管理 GSDB 表。");
-            columns<<gbaseColumn(field);
-        }
+        for (const auto& field:after.columns) columns<<gbaseColumn(field);
+        if (!desired.isEmpty()) columns<<key+" USING HASH GLOBAL";
         auto create="CREATE TABLE "+relation+" (\n    "+columns.join(",\n    ")+"\n) ENGINE=EXPRESS";
+        if (!desired.isEmpty()) create+=" DISTRIBUTED BY ("+olapString(desired.front())+")";
         if (!after.comment.isEmpty()) create+=" COMMENT="+olapString(after.comment);
         if (!after.tablespace.isEmpty()) create+=" TABLESPACE="+olapString(after.tablespace);
         sql<<create;
@@ -498,6 +583,7 @@ QStringList gbaseTableChanges(const ConnectionProfile& p,const TableDefinition& 
         if (before.engine!="EXPRESS" || relation!=analyticalJdbcName(p,before.node))
             fail("该工作台只修改原 EXPRESS 表。");
         if (before.tablespace!=after.tablespace) fail("已有表的表空间需要原生迁移。");
+        if (previous!=desired && !previous.isEmpty()) sql<<alter+"DROP PRIMARY KEY";
         for (const auto& original:before.objects) {
             const auto desired=std::find_if(after.objects.cbegin(),after.objects.cend(),
                 [&](const auto& current){return current.originalName==original.name;});
@@ -508,22 +594,23 @@ QStringList gbaseTableChanges(const ConnectionProfile& p,const TableDefinition& 
         for (const auto& original:before.columns) {
             const auto desired=std::find_if(after.columns.cbegin(),after.columns.cend(),
                 [&](const auto& current){return current.originalName==original.name;});
-            if (desired!=after.columns.cend() && *desired==original) continue;
+            if (desired!=after.columns.cend()) {
+                auto current=*desired;
+                current.primaryKey=original.primaryKey;
+                if (current==original) continue;
+            }
             if (!original.protectedReason.isEmpty() || original.primaryKey)
                 fail("存储引擎专用字段和主键需使用原生 SQL。");
             const auto name=quoteIdentifier(original.name,p.driver);
             if (desired==after.columns.cend()) {sql<<alter+"DROP COLUMN "+name;continue;}
-            if (desired->primaryKey) fail("此表不支持从表设计页改为关系主键。");
             if (desired->type!=original.type && !(original.type.startsWith("varchar(",Qt::CaseInsensitive) &&
                 desired->type.startsWith("varchar(",Qt::CaseInsensitive)))
                 fail("当前入口仅允许修改 VARCHAR 长度。其他类型调整请用原生迁移流程。");
             sql<<alter+"CHANGE COLUMN "+name+" "+gbaseColumn(*desired);
         }
         for (const auto& field:after.columns)
-            if (field.originalName.isEmpty()) {
-                if (field.primaryKey) fail("新增字段不能通过此入口设置关系主键。");
-                sql<<alter+"ADD COLUMN "+gbaseColumn(field);
-            }
+            if (field.originalName.isEmpty()) sql<<alter+"ADD COLUMN "+gbaseColumn(field);
+        if (previous!=desired && !desired.isEmpty()) sql<<alter+"ADD "+key;
         if (before.comment!=after.comment) sql<<alter+"COMMENT="+olapString(after.comment);
     }
     for (const auto& index:after.objects)
@@ -629,6 +716,57 @@ void readTeradataIndexes(Database& db,TableDefinition& table,const Cancellation&
         table.objects<<std::move(index);
     }
 }
+}
+
+QString gbaseWritableTableId(Database& db,const CatalogNode& node,const Cancellation& cancel,bool requirePrimaryKey) {
+    if (node.kind!="table" || node.database.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(K::GBase8a,node))
+        return {};
+    ConnectionProfile profile;
+    profile.driver=K::GBase8a;
+    const auto ddl=gbaseFullTableDdl(db,profile,node,cancel);
+    if (requirePrimaryKey && gbaseEnforcedPrimaryKey(ddl).isEmpty()) return {};
+    return gbaseDdlIdentity(db,ddl,cancel);
+}
+
+QString gbaseSessionVirtualCluster(Database& db,const Cancellation& cancel) {
+    const auto active=design::read(db,"SELECT VC()",cancel);
+    if (active.rows.size()!=1 || active.rows.front().isEmpty())
+        fail("无法确认当前 GBase 8a 虚拟集群。");
+    const auto id=active.rows.front().value(0).toString();
+    if (id.isEmpty()) return {};
+    const auto clusters=design::read(db,"SHOW VCS",cancel);
+    for (const auto& row:clusters.rows)
+        if ((row.value(0).toString()==id || row.value(1).toString()==id) && !row.value(1).toString().isEmpty())
+            return row.value(1).toString();
+    fail("当前 GBase 8a 虚拟集群未出现在可见目录。");
+}
+
+bool gbaseStandardTransactions(Database& db,const Cancellation& cancel) {
+    const auto result=db.execute("SHOW VARIABLES LIKE 'gcluster_transaction_disable'",{2,8192,1024},cancel);
+    if (result.cancelled || result.truncated || result.cellTruncated || !result.error.isEmpty() || result.rows.size()!=1)
+        return false;
+    const auto& row=result.rows.front();
+    return row.value(0).toString().compare("gcluster_transaction_disable",Qt::CaseInsensitive)==0 &&
+        QStringList{"0","OFF","FALSE"}.contains(row.value(1).toString().trimmed().toUpper());
+}
+
+void setGbaseBackslashEscaping(Database& db,const Cancellation& cancel) {
+    const auto result=design::read(db,"SELECT @@SESSION.sql_mode",cancel);
+    if (result.rows.size()!=1 || result.rows.front().value(0).isNull())
+        fail("无法读取 GBase 8a 会话的 SQL 模式。");
+    auto modes=result.rows.front().value(0).toString().simplified().toUpper().split(',',Qt::SkipEmptyParts);
+    if (!modes.removeAll("NO_BACKSLASH_ESCAPES")) return;
+    const auto mode=modes.join(',');
+    if (!QRegularExpression(R"(^[A-Z0-9_, ]{0,1024}$)").match(mode).hasMatch())
+        fail("无法调整 GBase 8a 会话的 SQL 模式。");
+    design::read(db,"SET SESSION sql_mode='"+mode+"'",cancel);
+}
+
+bool gbaseScalarColumn(const TableColumn& column) {
+    const auto type=column.type.section('(',0,0).simplified().toUpper().remove(" UNSIGNED");
+    static const QSet<QString> scalar{"TINYINT","SMALLINT","MEDIUMINT","INT","INTEGER","BIGINT","DECIMAL","NUMERIC",
+        "DOUBLE","FLOAT","REAL","CHAR","VARCHAR","DATE","DATETIME","TIME","TIMESTAMP"};
+    return scalar.contains(type);
 }
 
 TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,const CatalogNode& node,

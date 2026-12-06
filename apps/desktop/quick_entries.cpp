@@ -1119,6 +1119,10 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
               "WHERE EVENT_SCHEMA = DATABASE() ORDER BY EVENT_NAME";
         if (context.database.isEmpty()) { status_->setText("请先选择要查看事件的数据库"); return; }
         break;
+    case DatabaseKind::GBase8a:
+        if (context.database.isEmpty()) { status_->setText("请先选择要查看事件的数据库"); return; }
+        sql = "SHOW EVENTS";
+        break;
     case DatabaseKind::OpenGauss:
     case DatabaseKind::GaussDb:
         if (context.database.isEmpty()) { status_->setText("请先选择 B 兼容模式数据库"); return; }
@@ -1165,6 +1169,15 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
                 const auto &rows = list->model->result().rows;
                 if (!selection.isValid() || selection.row() >= rows.size()) {
                     status_->setText("请先选中一个事件");
+                    return QString{};
+                }
+                if (kind == DatabaseKind::GBase8a) {
+                    const auto &columns = list->model->result().columns;
+                    for (qsizetype i = 0; i < columns.size(); ++i)
+                        if (columns[i].compare("Name", Qt::CaseInsensitive) == 0 ||
+                            columns[i].compare("EVENT_NAME", Qt::CaseInsensitive) == 0)
+                            return rows.at(selection.row()).value(i).toString();
+                    status_->setText("服务器未返回事件名称");
                     return QString{};
                 }
                 return rows.at(selection.row()).value(navidog::usesGaussEvents(kind) ? 0 : 1).toString();
@@ -1220,7 +1233,8 @@ void MainWindow::openMysqlEventList(const QString &id, const navidog::CatalogNod
                     });
             };
             add("新建事件", "newServerEvent", Icon::Add, [openDesigner, context] { openDesigner({}, context.schema); });
-            const auto usesFormForDefinition = navidog::usesGaussEvents(kind) || kind == DatabaseKind::OceanBase;
+            const auto usesFormForDefinition = navidog::usesGaussEvents(kind) || kind == DatabaseKind::OceanBase ||
+                kind == DatabaseKind::GBase8a;
             if (!usesFormForDefinition) add("查看定义", "viewServerEventDefinition", Icon::Document, [this, id, context, qualifiedEvent] {
                 const auto name = qualifiedEvent();
                 if (name.isEmpty())

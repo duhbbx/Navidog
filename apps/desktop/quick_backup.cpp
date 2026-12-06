@@ -366,6 +366,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird ||
         target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::Dameng ||
         target->driver == DatabaseKind::Teradata || target->driver == DatabaseKind::Vertica || target->driver == DatabaseKind::Exasol ||
+        target->driver == DatabaseKind::GBase8a ||
         target->driver == DatabaseKind::ClickHouse || target->driver == DatabaseKind::Dolt ||
         target->driver == DatabaseKind::Snowflake || target->driver==DatabaseKind::DatabricksSql || target->driver==DatabaseKind::Hive || usesTranswarpWarehouse(target->driver) || navidog::usesSparkObjectDialect(target->driver) || target->driver==DatabaseKind::Impala || target->driver==DatabaseKind::BigQuery || target->driver==DatabaseKind::Spanner || target->driver==DatabaseKind::SapHana || cql) {
         if (target->http.enabled) return;
@@ -380,6 +381,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::Db2 ? "Db2 Schema 结构"
             : target->driver == DatabaseKind::Exasol ? "Exasol Schema 结构"
             : target->driver == DatabaseKind::Teradata ? "Teradata 数据库结构"
+            : target->driver == DatabaseKind::GBase8a ? "GBase 8a 数据库结构"
             : target->driver == DatabaseKind::Vertica ? "Vertica Schema 结构"
             : target->driver == DatabaseKind::Dameng ? "达梦 Schema 结构"
             : target->driver == DatabaseKind::ClickHouse ? "ClickHouse 数据库结构"
@@ -426,6 +428,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                     return navidog::exportClickHouseDatabaseSql(profile, node, destination, task);
                 if (profile.driver==DatabaseKind::Exasol) return navidog::exportExasolStructure(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::Teradata) return navidog::exportTeradataStructure(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::GBase8a) return navidog::exportGbaseStructure(profile,node,destination,task);
                 if (profile.driver==navidog::DatabaseKind::Vertica) return navidog::exportVerticaSchema(profile,node,destination,task);
                 if (navidog::hasOlapWorkbench(profile.driver)) return navidog::exportOlapDatabase(profile,node,destination,task);
                 if (profile.driver == DatabaseKind::Snowflake)

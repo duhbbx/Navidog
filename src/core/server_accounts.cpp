@@ -40,6 +40,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Vertica: return E::Vertica;
     case K::Teradata: return E::Teradata;
     case K::Exasol: return E::Exasol;
+    case K::GBase8a: return E::GBase8a;
     case K::Databend: return E::Databend;
     case K::Nats: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
@@ -69,6 +70,7 @@ QString accountEngineDescription(E engine) {
         return "通过 Ranger 管理 Impala 角色、用户和角色的授权，以及外部组的角色成员资格。";
     case E::Databend: return "管理当前 Databend 租户的 SQL 用户、角色及对象授权。";
     case E::Exasol: return "管理 Exasol 用户、角色、成员关系、系统权限和对象授权。新建账号可单独授予 CREATE SESSION。";
+    case E::GBase8a: return "管理 GBase 8a 用户、用户组、所含成员及直接数据库和表权限。";
     case E::Teradata: return "管理 Teradata 用户、角色、成员关系及数据库和表授权。";
     case E::Vertica: return "管理当前 Vertica 数据库的用户、角色、成员关系及对象授权。";
     case E::Hana:
@@ -106,7 +108,7 @@ QString accountScopeLabel(E engine, S scope) {
     case S::Membership: return engine==E::Impala ? "外部组成员资格" : "所属角色";
     case S::Server: return engine == E::Cassandra ? "全部键空间" : engine == E::Oracle ? "系统权限" : engine == E::SqlServerInstance ? "实例权限" : "全局";
     case S::Database: return engine==E::Databricks ? "Catalog" : "数据库";
-    case S::Schema: return engine==E::Teradata ? "数据库" : engine == E::Cassandra ? "键空间" : engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
+    case S::Schema: return engine==E::Teradata || engine==E::GBase8a ? "数据库" : engine == E::Cassandra ? "键空间" : engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
     case S::Relation: return engine == E::Mongo ? "集合" : engine==E::Spanner ? "表" : "表 / 视图";
     case S::Sequence: return "序列";
     case S::Routine: return engine == E::Firebird ? "存储过程" : "例程";
@@ -127,6 +129,9 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
+    if (engine==E::GBase8a)
+        return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
+            (principal.kind==P::User && (action==A::Rename || action==A::Password || action==A::Enable || action==A::Disable)));
     if (engine==E::Exasol || engine==E::Teradata)
         return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
             (engine==E::Exasol && action==A::Rename) || (principal.kind==P::User && action==A::Password));
@@ -177,6 +182,8 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::SqlServerInstance: return {S::Membership,S::Server};
     case E::Oracle: return {S::Membership, S::Server, S::Relation, S::Sequence, S::Routine};
     case E::MySql: return {S::Membership, S::Server, S::Schema, S::Relation};
+    case E::GBase8a: return kind==P::User ? QVector<S>{S::Membership,S::Server,S::Schema,S::Relation} :
+        QVector<S>{S::Server,S::Schema,S::Relation};
     case E::Doris:
         return kind == P::User ? QVector<S>{S::Membership, S::Schema, S::Relation} : QVector<S>{S::Schema,S::Relation};
     case E::StarRocks: return {S::Membership, S::Schema, S::Relation};
@@ -213,6 +220,11 @@ QVector<S> accountScopes(E engine, P kind) {
 QStringList accountPrivileges(E engine, S scope) {
     if (scope == S::Membership)
         return {};
+    if (engine==E::GBase8a) {
+        if (scope==S::Server) return {"SELECT","INSERT","UPDATE","DELETE","CREATE USER","PROCESS","EVENT"};
+        if (scope==S::Schema) return {"SELECT","INSERT","UPDATE","DELETE","CREATE","ALTER","DROP","CREATE VIEW","SHOW VIEW","EVENT"};
+        return {"SELECT","INSERT","UPDATE","DELETE","ALTER","INDEX","DROP","SHOW VIEW"};
+    }
     if (engine==E::Hive) return {"SELECT","INSERT","UPDATE","DELETE","ALL"};
     if (engine==E::Databend) {
         if (scope==S::Server) return {"CREATE USER","CREATE ROLE","CREATE DATABASE","SELECT"};
@@ -397,6 +409,13 @@ QString jsonCommand(const QString &verb, const QJsonValue &argument, const QJson
     if (!options.isEmpty())
         result += "," + QString::fromUtf8(fields.mid(1, fields.size() - 2));
     return result + "}";
+}
+
+QString gbasePrincipal(const ServerPrincipal &p) {
+    if (p.kind==P::Role) return identifier(p.name,DatabaseKind::GBase8a);
+    const auto host=p.host.isEmpty() ? QString("%") : p.host;
+    checkName(host,255);
+    return identifier(p.name,DatabaseKind::GBase8a)+"@"+identifier(host,DatabaseKind::GBase8a);
 }
 
 QString mysqlPrincipal(const ServerPrincipal &p, E engine) {

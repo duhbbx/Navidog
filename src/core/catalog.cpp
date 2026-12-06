@@ -1168,6 +1168,16 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
       return "SELECT database_name, owner, primary_region, regions, survival_goal FROM [SHOW DATABASES] "
              "WHERE database_name=" + sqlLiteral(n.database,p);
   }
+  if (p.driver==DatabaseKind::GBase8a && n.kind=="trigger") {
+    const auto binary=[](const QString& value) {
+      return "X'"+QString::fromLatin1(value.toUtf8().toHex())+"'";
+    };
+    return "SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,DEFINER,SQL_MODE,"
+           "ACTION_STATEMENT AS definition FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA="+binary(n.database)+
+           " AND COALESCE(TRIGGER_VC,'')="+binary(n.tableProperties.value("gbaseTriggerCluster").toString())+
+           " AND EVENT_OBJECT_TABLE="+binary(n.tableProperties.value("gbaseTriggerTable").toString())+
+           " AND TRIGGER_NAME="+binary(n.object);
+  }
   if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDefinitionSql(p,n);
   if (usesExtendedCatalog(p.driver) || isMongoFamily(p.driver) ||
       p.driver == DatabaseKind::OpenGauss)

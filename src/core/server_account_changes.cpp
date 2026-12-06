@@ -47,7 +47,7 @@ QString passwordSql(DatabaseKind kind, QString password, bool preview) {
             fail("Oracle 密码不能包含双引号。");
         return "\"" + password + "\"";
     case E::SqlServer: return "N" + literal(password);
-    case E::MySql: case E::ClickHouse: return backslashLiteral(password);
+    case E::MySql: case E::GBase8a: case E::ClickHouse: return backslashLiteral(password);
     case E::Doris: case E::StarRocks:
         if (password.contains('\\') || password.contains('\''))
             fail("当前数据库的账号表单不接受引号或反斜杠密码。");
@@ -62,6 +62,7 @@ bool permissionAction(A action) {
 
 QString principalSql(DatabaseKind kind, const ServerPrincipal &principal) {
     const auto engine=accountEngine(kind);
+    if (engine==E::GBase8a) return gbasePrincipal(principal);
     if (engine==E::MySql || engine==E::Doris || engine==E::StarRocks)
         return mysqlPrincipal(principal,engine);
     if (engine == E::Cassandra) {
@@ -94,7 +95,7 @@ QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &ch
     const auto scope=change.scope;
     if (scope==S::Server) {
         if (engine == E::Cassandra) return " ON ALL KEYSPACES";
-        return engine==E::MySql || engine==E::ClickHouse ? " ON *.*" : "";
+        return engine==E::MySql || engine==E::GBase8a || engine==E::ClickHouse ? " ON *.*" : "";
     }
     if (scope==S::Database) {
         if (engine==E::SqlServer) return {};
@@ -110,7 +111,7 @@ QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &ch
     const auto schema=identifier(change.schema,p.driver);
     if (scope==S::Schema) {
         if (engine == E::Cassandra) return " ON KEYSPACE " + schema;
-        if (engine==E::MySql) {
+        if (engine==E::MySql || engine==E::GBase8a) {
             auto exact=change.schema;
             if (exact.contains('\\'))
                 fail("此数据库名含反斜杠，请使用原生 SQL 确认精确授权范围。");
@@ -129,7 +130,7 @@ QString privilegeScope(const ConnectionProfile &p, const ServerAccountChange &ch
     const auto name=schema+"."+identifier(change.object,p.driver);
     if (engine==E::SqlServer) return " ON OBJECT::"+name;
     if (engine==E::StarRocks || engine==E::Cassandra) return " ON TABLE "+name;
-    if (engine==E::Oracle || engine==E::MySql || engine==E::Doris || engine==E::ClickHouse ||
+    if (engine==E::Oracle || engine==E::MySql || engine==E::GBase8a || engine==E::Doris || engine==E::ClickHouse ||
         engine==E::H2 || engine==E::Db2) return " ON "+name;
     return (scope==S::Sequence ? " ON SEQUENCE " : " ON TABLE ")+name;
 }
@@ -178,7 +179,7 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     if (action==A::Drop)
         return QString("DROP ")+(engine==E::Postgres || engine==E::Cockroach ? "ROLE " : kind)+name+plugin;
     if (action==A::Rename) {
-        if (engine==E::MySql) {
+        if (engine==E::MySql || engine==E::GBase8a) {
             auto renamed=change.principal;
             renamed.name=change.extra;
             return "RENAME USER "+name+" TO "+principalSql(p.driver,renamed);
@@ -376,6 +377,18 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     const auto engine=accountEngine(p.driver,change.realm);
     if (!accountActionAvailable(engine,change.action,change.principal,p.driver))
         fail("此账号或数据库类型不可执行该操作。");
+    if (engine==E::GBase8a) {
+        if (change.principal.name.compare("root",Qt::CaseInsensitive)==0 ||
+            (change.action!=A::Create && change.principal.kind==P::User && change.principal.name==p.user) ||
+            (change.action==A::Rename && change.extra.compare("root",Qt::CaseInsensitive)==0))
+            fail("此入口不变更内置管理员或当前连接的 GBase 8a 账号。");
+        CatalogNode scope;
+        scope.kind="database";
+        scope.database=change.schema;
+        if (permissionAction(change.action) && change.scope!=S::Server && change.scope!=S::Membership &&
+            isSystemCatalogNode(p.driver,scope))
+            fail("请选择用户数据库。");
+    }
     if (engine==E::Snowflake && ((change.principal.kind==P::Role && snowflakeSystemRole(change.principal.name)) ||
         (change.principal.kind==P::User && change.action!=A::Create &&
          change.principal.name.compare(p.user,Qt::CaseInsensitive)==0)))
@@ -738,7 +751,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
     if (p.driver == DatabaseKind::CustomMySql || p.driver == DatabaseKind::PolarDbXStandard || p.driver == DatabaseKind::GreatSql)
         checkMySqlRoleVersion(p,change,db.serverVersion());
     bool mysqlLiteral=false;
-    if (engine==E::MySql) {
+    if (engine==E::MySql || engine==E::GBase8a) {
         if (secret) {
             auto mode=firstColumn(read(db,"SELECT @@SESSION.sql_mode",cancel)).value(0).split(',',Qt::SkipEmptyParts);
             mode.removeAll("NO_BACKSLASH_ESCAPES");
@@ -748,7 +761,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
                     fail("无法验证会话 SQL 模式。");
             read(db,"SET SESSION sql_mode="+literal(normalized),cancel);
         }
-        if (p.driver != DatabaseKind::TdSql && change.scope==S::Schema && permissionAction(change.action)) {
+        if (engine==E::MySql && p.driver != DatabaseKind::TdSql && change.scope==S::Schema && permissionAction(change.action)) {
             const auto settings=read(db,"SHOW VARIABLES WHERE Variable_name='partial_revokes'",cancel);
             mysqlLiteral=settings.rows.value(0).value(1).toString().compare("ON",Qt::CaseInsensitive)==0;
         }
@@ -761,6 +774,11 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if (actual!=expected)
             fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
         scoped.database=actual;
+    }
+    if (engine==E::GBase8a && change.action!=A::Create) {
+        requireGbasePrincipal(db,change.principal,cancel);
+        if (change.scope==S::Membership && permissionAction(change.action))
+            requireGbasePrincipal(db,{change.object,{},P::Role,{},false},cancel);
     }
     if (engine==E::Redis) {
         const auto rows=read(db,"ACL GETUSER "+redisArg(change.principal.name),cancel);

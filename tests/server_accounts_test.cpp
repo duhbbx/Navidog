@@ -35,6 +35,29 @@ private slots:
         QVERIFY(!accountActionAvailable(E::Db2,A::Drop,{"sample",{},P::User,{},false}));
     }
 
+    void gbaseAccountsUseExactHostAndNativeRoleMembership() {
+        ConnectionProfile profile;
+        profile.driver=K::GBase8a;
+        QCOMPARE(accountEngine(profile.driver),E::GBase8a);
+        ServerAccountChange change;
+        change.principal={"reader",{},P::Role,{},false};
+        QCOMPARE(previewServerAccountChange(profile,change),QString("CREATE ROLE `reader`"));
+        change.principal={"reporter","192.0.2.10",P::User,{},false};
+        change.action=A::Grant;
+        change.scope=S::Membership;
+        change.object="reader";
+        change.option=true;
+        QCOMPARE(previewServerAccountChange(profile,change),
+                 QString("GRANT `reader` TO `reporter`@`192.0.2.10` WITH ADMIN OPTION"));
+        change.action=A::Rename;
+        change.extra="new reporter";
+        QCOMPARE(previewServerAccountChange(profile,change),
+                 QString("RENAME USER `reporter`@`192.0.2.10` TO `new reporter`@`192.0.2.10`"));
+        change.action=A::Disable;
+        QCOMPARE(previewServerAccountChange(profile,change),
+                 QString("ALTER USER `reporter`@`192.0.2.10` ACCOUNT LOCK"));
+    }
+
     void spannerOnlyManagesDatabaseRoles() {
         ConnectionProfile profile;
         profile.driver=K::Spanner;

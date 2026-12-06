@@ -143,6 +143,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return a<<A::Separator<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
         }
     }
+    if (driver==DatabaseKind::GBase8a && kind=="trigger")
+        return {A::Definition,A::Refresh,A::CopyName};
     if(kind=="trigger" || kind=="triggers")return {A::Refresh,A::CopyName};
     const auto routineKind = kind=="functions" ? QString("function") :
                              kind=="procedures" ? QString("procedure") : kind;
@@ -220,7 +222,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if (hasAnalyticalJdbcWorkbench(driver)) {
         if (kind=="database" && driver==DatabaseKind::GBase8a) return {opened?A::CloseDatabase:A::OpenDatabase,
-            A::NamespaceProperties,A::EditDatabase,A::NewDatabase,A::DropNamespace,A::DropCascade,A::SetDatabaseTablespace,
+            A::NamespaceProperties,A::EditDatabase,A::NewDatabase,A::DropNamespace,A::DropCascade,A::SetDatabaseTablespace,A::DumpDatabaseSql,
             A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
         if (kind=="database" && driver==DatabaseKind::Teradata) return {opened?A::CloseDatabase:A::OpenDatabase,
             A::NamespaceProperties,A::NewDatabase,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,
@@ -239,7 +241,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="table") {
             QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,A::RenameTable,
                 A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,A::TablePermissions};
-            if (driver==DatabaseKind::Teradata || driver==DatabaseKind::Vertica || driver==DatabaseKind::Exasol) actions<<A::GenerateTableData;
+            if (driver==DatabaseKind::Teradata || driver==DatabaseKind::Vertica || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a) actions<<A::GenerateTableData;
             return actions<<A::TableModel<<A::Refresh<<A::CopyName;
         }
         const bool indexes=driver==DatabaseKind::GBase8a || driver==DatabaseKind::Teradata;

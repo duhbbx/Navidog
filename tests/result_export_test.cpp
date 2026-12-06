@@ -1092,6 +1092,142 @@ private slots:
         QVERIFY(!loadTablespaces(db,profile,cancellation()).error.isEmpty());
     }
 
+    void gbaseUsesNativePrimaryKeyAndReportsWritableResults() {
+        struct Catalog final : Database {
+            bool enforced=true, transactions=true;
+            QString vc="vc00001";
+            QStringList tables() override { return {"events"}; }
+            QString serverVersion() override { return "GBase fixture"; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql=="SELECT DATABASE()") return mockRows({{"warehouse"}});
+                if (sql=="SELECT VC()") return mockRows({{vc}});
+                if (sql=="SHOW VARIABLES LIKE 'gcluster_transaction_disable'")
+                    return mockRows({{"gcluster_transaction_disable",transactions?"OFF":"ON"}});
+                auto ddl=QString(R"(CREATE TABLE "events" ("id" bigint NOT NULL, "note" varchar(64), PRIMARY KEY ("id")) ENGINE=EXPRESS)");
+                if (sql.startsWith("SHOW FULL CREATE TABLE ")) {
+                    if (enforced) ddl.replace(R"(PRIMARY KEY ("id"))",R"(PRIMARY KEY ("id") USING HASH GLOBAL)");
+                    return mockRows({{"events",ddl+" DISTRIBUTED BY('id') TID(109) UID(1)"}});
+                }
+                if (sql.startsWith("SHOW CREATE TABLE ")) return mockRows({{"events",ddl}});
+                if (sql.startsWith("SHOW FULL COLUMNS FROM ")) {
+                    auto out=mockRows({{"id","bigint","NO",{}, {},{}},{"note","varchar(64)","YES",{},"READY",{}}});
+                    out.columns={"Field","Type","Null","Comment","Default","Extra"};
+                    return out;
+                }
+                return {};
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+                if (sql.startsWith("SELECT table_schema,table_name") && args==QVector<QVariant>{"warehouse","events"})
+                    return mockRows({{"warehouse","events"}});
+                return {};
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::GBase8a;
+        profile.database="warehouse";
+        CatalogNode node;
+        node.kind="table";
+        node.database=profile.database;
+        node.object="events";
+        QVERIFY(supportsDataEditing(profile.driver));
+        QCOMPARE(gbaseWritableTableId(db,node,cancellation()),QString("vc00001/1/109"));
+        QueryResult rows;
+        rows.columns={"id","note"};
+        rows.rows={{1,"READY"}};
+        const auto source=queryDataSource(db,profile,"SELECT * FROM events",cancellation(),&rows);
+        QVERIFY(source && source->editableSnapshot);
+        auto before=source->editableSnapshot->table;
+        QCOMPARE(before.columns[0].primaryKey,1);
+        QCOMPARE(before.columns[1].defaultExpression,QString("'READY'"));
+        auto next=before;
+        next.columns[0].primaryKey=0;
+        QCOMPARE(tableChangeSql(profile,before,next),QStringList{"ALTER TABLE `warehouse`.`events` DROP PRIMARY KEY"});
+        next.columns[0].primaryKey=1;
+        auto created=next;
+        created.exists=false;
+        QVERIFY(tableChangeSql(profile,{},created).front().contains("PRIMARY KEY (`id`) USING HASH GLOBAL"));
+        db.transactions=false;
+        const auto disabled=queryDataSource(db,profile,"SELECT * FROM warehouse.events",cancellation(),&rows);
+        QVERIFY(disabled && !disabled->editableSnapshot);
+        db.transactions=true;
+        db.enforced=false;
+        const auto legacy=queryDataSource(db,profile,"SELECT * FROM warehouse.events",cancellation(),&rows);
+        QVERIFY(legacy && !legacy->editableSnapshot);
+        QCOMPARE(gbaseWritableTableId(db,node,cancellation(),false),QString("vc00001/1/109"));
+        db.enforced=true;
+        db.vc="vc00002";
+        QVERIFY(gbaseWritableTableId(db,node,cancellation())!=before.node.key);
+    }
+
+    void gbaseStructureExportsOriginalViewDependencyOrderAndEventPolicy() {
+        struct Catalog final : Database {
+            QStringList tables() override { return {"events"}; }
+            QString serverVersion() override { return "GBase fixture"; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql=="SELECT DATABASE()") return mockRows({{"warehouse"}});
+                if (sql=="SELECT VC()") return mockRows({{"vc00001"}});
+                if (sql=="SHOW VCS") return mockRows({{"vc00001","primary","Y"}});
+                if (sql=="SELECT @@SESSION.sql_mode") return mockRows({{QString("")}});
+                if (sql=="SHOW CREATE DATABASE `warehouse`") {
+                    auto out=mockRows({{"warehouse","CREATE DATABASE `warehouse`"}});
+                    out.columns={"Database","Create Database"};
+                    return out;
+                }
+                if (sql=="SHOW FULL TABLESPACES") return mockRows({{"sys_tablespace",".","yes"}});
+                if (sql=="SHOW FULL TABLES FROM `warehouse`") return mockRows({
+                    {"a", "VIEW"},{"events","BASE TABLE"},{"z","VIEW"}});
+                if (sql.startsWith("SHOW CREATE TABLE ")) {
+                    auto out=mockRows({{"events","CREATE TABLE `events` (`id` bigint NOT NULL) ENGINE=EXPRESS"}});
+                    out.columns={"Table","Create Table"};
+                    return out;
+                }
+                if (sql.startsWith("SHOW CREATE VIEW ")) {
+                    const bool first=sql.endsWith("`a`");
+                    auto out=mockRows({{first?"a":"z",
+                        first?"CREATE VIEW `a` AS SELECT * FROM `z`":"CREATE VIEW `z` AS SELECT * FROM `events`"}});
+                    out.columns={"View","Create View"};
+                    return out;
+                }
+                if (sql.startsWith("SHOW FUNCTION STATUS") || sql.startsWith("SHOW PROCEDURE STATUS")) {
+                    QueryResult result;
+                    result.columns={"Vc","Db","Name"};
+                    return result;
+                }
+                if (sql=="SHOW EVENTS") {
+                    auto out=mockRows({{"warehouse","sweep"}});
+                    out.columns={"Db","Name"};
+                    return out;
+                }
+                return {};
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+                if (sql.contains("information_schema.EVENTS") && sql.endsWith("EVENT_VC = ?") &&
+                    args==QVector<QVariant>{"warehouse","sweep","primary"})
+                    return mockRows({{"sweep","BEGIN SELECT 1; END","Example","RECURRING",{},"1","DAY",{}, {},
+                                      "PRESERVE","ENABLED","SYSTEM",QString(""),"ops@%"}});
+                return {};
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::GBase8a;
+        profile.database="warehouse";
+        CatalogNode node;
+        node.kind="database";
+        node.database=profile.database;
+        QBuffer output;
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        writeGbaseStructure(db,profile,node,output,{cancellation(),{}});
+        const auto ddl=QString::fromUtf8(output.data());
+        QVERIFY(ddl.contains("CREATE DATABASE `warehouse`"));
+        QVERIFY(ddl.indexOf("CREATE VIEW `z`")<ddl.indexOf("CREATE VIEW `a`"));
+        QVERIFY(ddl.contains("CREATE DEFINER = `ops`@`%` EVENT `warehouse`.`sweep`"));
+        QVERIFY(ddl.contains("DISABLE\nCOMMENT 'Example'\nDO\nBEGIN SELECT 1; END"));
+        QVERIFY(ddl.contains("DELIMITER __NAVIDOG_GBASE_END__"));
+        QVERIFY(supportsDatabaseSqlDump(profile.driver,false,false));
+        QVERIFY(!supportsDatabaseSqlDump(profile.driver,false,true));
+        QVERIFY(nodeActions("database",true,profile.driver).contains(NodeAction::DumpDatabaseSql));
+    }
+
     void exasolUsesModifyColumnAndNativeSchemaScope() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Exasol;

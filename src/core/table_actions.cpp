@@ -624,7 +624,6 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
-    if (k==K::GBase8a && a==A::GrantPrivileges) return false;
     if (k==K::Phoenix)
         return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Analyze ||
             a==A::ImportCsv || a==A::ExportCsv || a==A::Dictionary || a==A::ReverseModel;
@@ -633,7 +632,7 @@ bool supportsTableAction(K k,A a) {
     if (k==K::Teradata && a==A::Truncate)
         return false;
     if (hasAnalyticalJdbcWorkbench(k))
-        return a!=A::Optimize && a!=A::Check && a!=A::Repair && a!=A::BuildBI && (a!=A::GenerateData || k==K::Vertica || k==K::Teradata || k==K::Exasol);
+        return a!=A::Optimize && a!=A::Check && a!=A::Repair && a!=A::BuildBI && (a!=A::GenerateData || k==K::Vertica || k==K::Teradata || k==K::Exasol || k==K::GBase8a);
     if (hasOlapWorkbench(k)) return a!=A::Check && a!=A::Optimize && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
     if (k==K::Databend)
         return a!=A::Analyze && a!=A::Check && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
@@ -749,6 +748,18 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         if (task.action==A::TablePrivileges && k==K::Vertica)
             return "SELECT grantee,privileges_description,grantor FROM v_catalog.grants WHERE object_schema="+
                 literal(task.node.schema,k)+" AND object_name="+literal(task.node.object,k)+" AND object_type='TABLE'";
+        if (task.action==A::GrantPrivileges && k==K::GBase8a) {
+            const QStringList allowed{"SELECT","INSERT","UPDATE","DELETE","ALTER"};
+            if (task.privileges.isEmpty()) fail("请选择表权限。");
+            for (const auto& privilege:task.privileges)
+                if (!allowed.contains(privilege)) fail("GBase 8a 不支持所选的表权限。");
+            validName(task.grantee,k);
+            const auto host=task.granteeHost.isEmpty()?QString("%"):task.granteeHost;
+            validName(host,k);
+            const auto principal=quoteIdentifier(task.grantee,k)+"@"+quoteIdentifier(host,k);
+            return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON "+table+
+                (task.revoke?" FROM ":" TO ")+principal;
+        }
         if (task.action==A::GrantPrivileges && (k==K::Vertica || k==K::Teradata || k==K::Exasol)) {
             const auto allowed=k==K::Exasol ? QStringList{"SELECT","INSERT","UPDATE","DELETE","ALTER"} :
                 QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
@@ -1817,9 +1828,23 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     return row.value(0).toString()==task.node.object && row.value(1).toString()=="table";
                 })) fail("请选择目录中的普通用户表。");
         }
+        if (p.driver==K::GBase8a && a==A::GrantPrivileges) {
+            const auto host=task.granteeHost.isEmpty()?QString("%"):task.granteeHost;
+            const auto grantee=db->executeDefinition("SELECT User,Host FROM gbase.user WHERE User=? AND Host=?",
+                {2,16384,4096},cancel,{task.grantee,host});
+            if (cancel->load() || grantee.cancelled) fail("操作已停止。");
+            if (!grantee.error.isEmpty()) fail(grantee.error);
+            if (grantee.truncated || grantee.cellTruncated || grantee.rows.size()!=1 ||
+                grantee.rows.front().value(0).toString()!=task.grantee || grantee.rows.front().value(1).toString()!=host)
+                fail("GBase 8a 用户或用户组不存在，请核对名称和主机。");
+        }
         auto run=[&](const QString& statement){return checked(*db,statement,cancel);};
         const auto changeTransaction = [&](TransactionAction action) {
             if (hasGaussDatabaseNode(p.driver)) return gaussTransaction(*db,action,cancel);
+            if (p.driver==K::GBase8a && a==A::GenerateData) {
+                run(action==TransactionAction::Begin?"START TRANSACTION":action==TransactionAction::Commit?"COMMIT":"ROLLBACK");
+                return;
+            }
             const auto result = db->transaction(action, cancel);
             if (result.cancelled || cancel->load()) fail("操作已停止");
             if (!result.error.isEmpty()) fail(result.error);
@@ -2064,6 +2089,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             auto folder=task.node;folder.kind="indexes";auto catalog=loadCatalog(*db,p,folder,cancel);if(!catalog.error.isEmpty() || catalog.truncated)fail("索引元数据未完整读取："+catalog.error);for(auto n:catalog.nodes)indexes<<n.name;
             out.document={{"table",tableQualifiedName(p,task.node)},{"columns",columns},{"references",refs},{"indexes",indexes}};out.applied=true;out.report="已读取表结构、索引及外键关系。";
         } else if (a == A::GenerateData) {
+            QString gbaseIdentity;
+            if (p.driver==K::GBase8a && !task.generation.preview) {
+                gbaseIdentity=gbaseWritableTableId(*db,task.node,cancel,false);
+                if (gbaseIdentity.isEmpty() || !gbaseStandardTransactions(*db,cancel))
+                    fail("生成测试数据需要开启标准事务的 GBase 8a EXPRESS 表。");
+            }
             if (!task.generation.preview && p.driver!=K::DatabricksSql && !singleRequestTransport && !warehouse && !cql) {
                 if (p.driver == K::SQLite) {
                     run("BEGIN IMMEDIATE");
@@ -2080,6 +2111,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     begin();
                 }
             }
+            if (!gbaseIdentity.isEmpty() && gbaseIdentity!=gbaseWritableTableId(*db,task.node,cancel,false))
+                fail("GBase 8a 目标表已变化，请刷新后再生成测试数据。");
             if (p.driver==K::Exasol && !task.generation.preview &&
                 exasolWritableTableId(*db,task.node,cancel,false).isEmpty())
                 fail("请选择可写的 Exasol 本地用户表。");
@@ -2879,6 +2912,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             try {
                 if (hasGaussDatabaseNode(p.driver)) {
                     gaussTransaction(*db,TransactionAction::Rollback,cancellation());
+                } else if (p.driver==K::GBase8a && a==A::GenerateData) {
+                    checked(*db,"ROLLBACK",cancellation());
                 } else if (usesTableTransaction(p.driver)) {
                     const auto rolledBack = db->transaction(TransactionAction::Rollback, cancellation());
                     if (!rolledBack.error.isEmpty()) fail(rolledBack.error);

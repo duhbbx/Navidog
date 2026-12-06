@@ -36,7 +36,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || usesSchemaOnlyJdbc(kind) ||
+    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
@@ -860,6 +860,12 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 }
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (kind==K::GBase8a) {
+        const auto identity=gbaseWritableTableId(db,table,cancel);
+        if (identity.isEmpty() || identity!=table.key)
+            return "需要带有效全局 HASH 主键的 GBase 8a EXPRESS 表。";
+        return gbaseStandardTransactions(db,cancel)?QString{}:QString("当前 GBase 8a 节点未报告标准事务已启用。");
+    }
     if (kind==K::Exasol) {
         const auto identity=exasolWritableTableId(db,table,cancel);
         return identity.isEmpty() || identity!=table.key
@@ -946,7 +952,9 @@ void driverEditTransaction(Database& db, TransactionAction action, const Cancell
 }
 
 void finishEditTransaction(Database& db, K kind, TransactionAction action, const Cancellation& cancel) {
-    if (hasGaussDatabaseNode(kind))
+    if (kind==K::GBase8a)
+        check(db,action==TransactionAction::Commit?"COMMIT":"ROLLBACK",{},cancel);
+    else if (hasGaussDatabaseNode(kind))
         gaussTransaction(db,action,cancel);
     else if (usesDriverEditTransaction(kind))
         driverEditTransaction(db, action, cancel);
@@ -1760,6 +1768,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
                 }
             }
+            if (k==K::GBase8a && !std::all_of(definition.columns.cbegin(),definition.columns.cend(),gbaseScalarColumn))
+                restriction="GBase 8a 数据编辑需要完整的标量字段快照。";
             if (k==K::Exasol && !std::all_of(definition.columns.cbegin(),definition.columns.cend(),exasolScalarColumn))
                 restriction="Exasol 数据编辑需要完整的标量字段快照。";
             if (k==K::Teradata && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
@@ -2145,6 +2155,12 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql)
             connection.advanced.initialSql.clear();
+        if (p.driver==K::GBase8a) {
+            connection.database=schema.node.database;
+            connection.advanced.initialSql.clear();
+            if (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),gbaseScalarColumn))
+                fail("GBase 8a 数据编辑需要完整的标量字段快照。");
+        }
         if (p.driver==K::Exasol) {
             connection.advanced.initialSql.clear();
             if (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),exasolScalarColumn))
@@ -2219,7 +2235,12 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 check(*db, "SET CURRENT LOCK TIMEOUT = 5", {}, cancel);
             else if (p.driver==K::Snowflake)
                 check(*db,"ALTER SESSION SET LOCK_TIMEOUT=5 HYBRID_TABLE_LOCK_TIMEOUT=5",{},cancel);
-            if (hasGaussDatabaseNode(p.driver)) gaussTransaction(*db,TransactionAction::Begin,cancel);
+            if (p.driver==K::GBase8a) {
+                if (!gbaseStandardTransactions(*db,cancel))
+                    fail("当前 GBase 8a 节点未报告标准事务已启用。");
+                setGbaseBackslashEscaping(*db,cancel);
+                check(*db,"START TRANSACTION",{},cancel);
+            } else if (hasGaussDatabaseNode(p.driver)) gaussTransaction(*db,TransactionAction::Begin,cancel);
             else driverEditTransaction(*db, TransactionAction::Begin, cancel);
             transaction = true;
             if (p.driver==K::Teradata)
@@ -2310,7 +2331,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -2336,6 +2357,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     if(!equalValue(current.rows[0][i],change.original[i]))
                         fail("记录已被其他会话修改；请重新加载后核对");
             }
+            if (p.driver==K::GBase8a && change.state==DataRowState::Modified &&
+                std::any_of(touched.cbegin(),touched.cend(),[&](int field){return schema.columns[field].primaryKey>0;}))
+                fail("GBase 8a 全局 HASH 主键值不可更新。");
             if (p.driver==K::Spanner && change.state==DataRowState::Modified &&
                 std::any_of(touched.cbegin(),touched.cend(),[&](int field){return schema.columns[field].primaryKey>0;}))
                 fail("Spanner 不能在 UPDATE 中修改主键。");
@@ -2368,7 +2392,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     values << "DEFAULT";
                 }
                 if (fields.isEmpty() && (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2 ||
-                    (p.driver==K::Snowflake || p.driver==K::Spanner || p.driver==K::Vertica || p.driver==K::Teradata || p.driver==K::Exasol || databricks))) {
+                    (p.driver==K::Snowflake || p.driver==K::Spanner || p.driver==K::Vertica || p.driver==K::Teradata || p.driver==K::Exasol || p.driver==K::GBase8a || databricks))) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];
                         if (column.protectedReason.isEmpty() && column.generatedExpression.isEmpty()) {
@@ -2397,7 +2421,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 if (touched.isEmpty()) continue;
                 QStringList fields;
                 for (const auto index:touched) fields<<cols[index]+" = "+
-                    (change.defaulted.contains(index) ? (transwarp ? "("+currentSchema.columns[index].defaultExpression+")" :
+                    (change.defaulted.contains(index) ? ((transwarp || p.driver==K::GBase8a) ? "("+currentSchema.columns[index].defaultExpression+")" :
                         p.driver==K::Teradata ? "DEFAULT("+cols[index]+")" : QString("DEFAULT")) :
                         bindColumn(args,change.values[index],p.driver,schema.columns[index]));
                 if (p.driver == K::GoldenDb && std::any_of(touched.cbegin(), touched.cend(), [&](int field) {

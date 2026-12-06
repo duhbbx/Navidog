@@ -382,7 +382,29 @@ void detailsDb2(Database &db, const QString &key, P kind, const Cancellation &ca
             "FROM SYSCAT.TABAUTH WHERE GRANTEE=" + key + " ORDER BY TABSCHEMA,TABNAME FETCH FIRST 5001 ROWS ONLY", cancel), "对象");
     });
 }
+// GBase exposes group membership through role_edges. The built-in role
+// record marker also identifies groups that have no members yet.
+// Only the classification flag leaves the server, never the password field.
+constexpr auto gbaseRoleFlag =
+    "(COALESCE(u.Password,'')='*273A88CB37BFAB343D2A9DB9FAC9E15FE959B38A' OR "
+    "EXISTS(SELECT 1 FROM gbase.role_edges r WHERE r.FROM_USER=u.User AND r.FROM_HOST=u.Host))";
+
+QString gbasePrincipalSelect() {
+    return QString("SELECT u.User,u.Host,")+gbaseRoleFlag+" FROM gbase.user u";
+}
 } // namespace
+
+void accounts::requireGbasePrincipal(Database &db,const ServerPrincipal &principal,const Cancellation &cancel) {
+    const auto host=principal.host.isEmpty()?QString("%"):principal.host;
+    const auto result=db.executeDefinition(gbasePrincipalSelect()+" WHERE u.User=? AND u.Host=?",
+        {2,16384,4096},cancel,{principal.name,host});
+    if (cancel->load() || result.cancelled) fail("操作已停止。");
+    if (!result.error.isEmpty()) fail(result.error);
+    if (result.truncated || result.cellTruncated || result.rows.size()!=1 ||
+        result.rows.front().value(0).toString()!=principal.name || result.rows.front().value(1).toString()!=host ||
+        result.rows.front().value(2).toBool()!=(principal.kind==P::Role))
+        fail("GBase 8a 账号或用户组已不存在或身份已变化，请刷新列表。");
+}
 
 QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
@@ -398,7 +420,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     case E::ClickHouse: return firstColumn(read(db, "SELECT currentDatabase()", cancel)).value(0);
     case E::Teradata: return firstColumn(read(db,"SELECT DATABASE",cancel)).value(0);
     case E::Databend: return firstColumn(read(db,"SELECT current_database()",cancel)).value(0);
-    case E::MySql: case E::Doris: case E::StarRocks:
+    case E::MySql: case E::Doris: case E::StarRocks: case E::GBase8a:
         return firstColumn(read(db, "SELECT DATABASE()", cancel)).value(0);
     default: return firstColumn(read(db, "SELECT current_database()", cancel)).value(0);
     }
@@ -412,6 +434,19 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::GBase8a:
+        readSection(out.notice,cancel,"GBase 8a 用户和用户组",[&] {
+            const auto result=read(db,gbasePrincipalSelect()+" ORDER BY 1,2 LIMIT 5001",cancel);
+            for (const auto& row:result.rows) {
+                const auto name=row.value(0).toString();
+                const auto host=row.value(1).toString();
+                if (name.isEmpty() || host.isEmpty()) continue;
+                const bool role=row.value(2).toBool();
+                out.principals<<ServerPrincipal{name,host,role?P::Role:P::User,{},
+                    name.compare("root",Qt::CaseInsensitive)==0 || (!role && name==p.user)};
+            }
+        });
+        break;
     case E::Databend: {
         readSection(out.notice,cancel,"租户用户",[&] {
             const auto result=read(db,"SHOW USERS",cancel);
@@ -854,8 +889,9 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
                     " ORDER BY GRANTEE FETCH FIRST 5001 ROWS ONLY",cancel),"成员");
             });
         break;
-    case E::MySql: case E::Doris: case E::StarRocks: case E::ClickHouse: {
-        const auto id=engine==E::ClickHouse ? identifier(principal.name,p.driver) : mysqlPrincipal(principal,engine);
+    case E::MySql: case E::Doris: case E::StarRocks: case E::ClickHouse: case E::GBase8a: {
+        const auto id=engine==E::ClickHouse ? identifier(principal.name,p.driver) :
+            engine==E::GBase8a ? gbasePrincipal(principal) : mysqlPrincipal(principal,engine);
         if (engine==E::Doris && principal.kind==P::Role) {
             auto roles=read(db,"SHOW ROLES",cancel);
             auto &rows=roles.rows;
@@ -876,6 +912,20 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
             }
         }
         appendRows(details,result);
+        if (engine==E::GBase8a) {
+            const auto host=principal.host.isEmpty()?QString("%"):principal.host;
+            readSection(details.notice,cancel,"GBase 8a 用户组关系",[&] {
+                const bool group=principal.kind==P::Role;
+                const auto query=group
+                    ? "SELECT TO_USER,TO_HOST,WITH_ADMIN_OPTION FROM gbase.role_edges WHERE FROM_USER=? AND FROM_HOST=?"
+                    : "SELECT FROM_USER,FROM_HOST,WITH_ADMIN_OPTION FROM gbase.role_edges WHERE TO_USER=? AND TO_HOST=?";
+                const auto memberships=db.executeDefinition(query,{5001,4194304,16384},cancel,{principal.name,host});
+                if (cancel->load() || memberships.cancelled) fail("读取已停止。");
+                if (!memberships.error.isEmpty()) fail(memberships.error);
+                if (memberships.truncated || memberships.cellTruncated) fail("用户组关系过多，读取范围已达上限。");
+                appendRows(details,memberships,group?"成员":"所属用户组");
+            });
+        }
         if (engine==E::ClickHouse && principal.kind==P::Role)
             readSection(details.notice,cancel,"角色成员列表",[&] {
                 appendRows(details,read(db,"SELECT user_name,role_name FROM system.role_grants WHERE granted_role_name="+backslashLiteral(principal.name)+
@@ -933,6 +983,16 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
         return names;
     }
     case E::Hive: case E::Impala: case E::Databend: return firstColumn(read(db,"SHOW DATABASES",cancel));
+    case E::GBase8a: {
+        auto names=firstColumn(read(db,"SHOW DATABASES",cancel));
+        names.removeIf([&](const QString& name) {
+            CatalogNode node;
+            node.kind="database";
+            node.database=name;
+            return name.isEmpty() || isSystemCatalogNode(p.driver,node);
+        });
+        return names;
+    }
     case E::Databricks: case E::Snowflake: {
         CatalogNode root;
         root.kind="database";

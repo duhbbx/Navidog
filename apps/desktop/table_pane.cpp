@@ -154,14 +154,14 @@ Qt::ItemFlags TableColumnModel::flags(const QModelIndex& i)const {auto f=QAbstra
     const bool edit=i.column()==1 || (column.name!="id" && (i.column()==0 || i.column()==5));
     return edit ? f|Qt::ItemIsEditable : f;
 }
-    if (driver_==navidog::DatabaseKind::GBase8a && (i.column()==3 || i.column()==7 || i.column()==8 || i.column()==9))
+    if (driver_==navidog::DatabaseKind::GBase8a && (i.column()==7 || i.column()==8 || i.column()==9))
         return f;
     if (driver_==navidog::DatabaseKind::Phoenix && (!columns[i.row()].originalName.isEmpty() ||
         i.column()==6 || i.column()==7 || i.column()==8 || i.column()==9)) return f;
     if(!columns[i.row()].protectedReason.isEmpty())return i.column()==6?f|Qt::ItemIsEditable:f;if(i.column()==2 || i.column()==3 || i.column()==7)return f|Qt::ItemIsUserCheckable;return i.column()==5?f:f|Qt::ItemIsEditable;}
 bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int role) {
     if(!i.isValid() || i.row()>=columns.size())return false;
-    if (driver_==navidog::DatabaseKind::GBase8a && (i.column()==3 || i.column()==7 || i.column()==8 || i.column()==9)) return false;
+    if (driver_==navidog::DatabaseKind::GBase8a && (i.column()==7 || i.column()==8 || i.column()==9)) return false;
     const bool accessPrimary=driver_==navidog::DatabaseKind::Access && i.column()==3 && (flags(i)&Qt::ItemIsUserCheckable);
     if (!columns[i.row()].protectedReason.isEmpty() && i.column()!=6 && !accessPrimary) return false;
     auto& c=columns[i.row()];

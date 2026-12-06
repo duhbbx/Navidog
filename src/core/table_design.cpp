@@ -1155,6 +1155,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
     auto before=original, after=requested;
     if (p.driver==K::ManticoreSearch && !before.exists) after.node.object=after.node.name=manticoreCreatedName(after.node.object);
     TableDesignResult result;result.definition=before;bool transaction=false,commitAttempted=false;std::unique_ptr<Database> db;
+    QString gbaseRecoverKey;
+    bool gbaseKeyDropped=false;
     const bool driverTransaction = p.driver==K::Firebird || p.driver==K::Db2 ||
                                    usesPostgresTableDesignJdbc(p.driver) || hasGaussDatabaseNode(p.driver);
     auto transact = [&](TransactionAction action, const Cancellation& token) {
@@ -1201,6 +1203,10 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
             auto connection = p;
+            if (p.driver==K::GBase8a) {
+                connection.database=after.node.database;
+                connection.advanced.initialSql.clear();
+            }
             if (p.driver==K::Impala) {
                 if (!after.node.database.isEmpty()) connection.database=after.node.database;
                 connection.advanced.initialSql.clear();
@@ -1313,10 +1319,34 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (before.exists) {
             if (!before.detailsLoaded) fail("请重新读取完整表结构后再保存。");
             const auto current=readTableDefinition(*db,p,before.node,cancel);
-            if (((p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Teradata) && current.node.key!=before.node.key) ||
+            if (((p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Teradata || p.driver==K::GBase8a) && current.node.key!=before.node.key) ||
                 (p.driver==K::Phoenix && current.node.tableProperties.value("phoenixSequence")!=before.node.tableProperties.value("phoenixSequence")) ||
                 !sameTableStructure(current,before))
                 fail("表结构已被其他操作修改，请重新读取后再保存。");
+        }
+        if (p.driver==K::GBase8a) {
+            const auto selected=checked(*db,"SELECT DATABASE()",cancel);
+            if (selected.rows.value(0).value(0).toString()!=after.node.database)
+                fail("GBase 8a 会话未打开目标数据库。");
+            setGbaseBackslashEscaping(*db,cancel);
+            const auto target="ALTER TABLE "+tableQualifiedName(p,after.node);
+            const auto drop=target+" DROP PRIMARY KEY";
+            const auto add=target+" ADD PRIMARY KEY ";
+            const bool adding=std::any_of(statements.cbegin(),statements.cend(),[&](const auto& ddl){return ddl.startsWith(add);});
+            if (adding) {
+                const auto setting=checked(*db,"SHOW VARIABLES LIKE 'gbase_primary_key_enable'",cancel);
+                const auto& value=setting.rows.value(0);
+                if (setting.rows.size()!=1 || value.value(0).toString().compare("gbase_primary_key_enable",Qt::CaseInsensitive)!=0 ||
+                    !QStringList{"1","ON","TRUE"}.contains(value.value(1).toString().toUpper()))
+                    fail("新增 GBase 8a 主键需要服务器启用 gbase_primary_key_enable。");
+                if (statements.contains(drop) && before.node.tableProperties.value("gbaseEnforcedPrimaryKey").toBool()) {
+                    if (statements.size()!=2 || statements.front()!=drop)
+                        fail("请单独保存 GBase 8a 主键替换，以便失败时恢复原主键。");
+                    QStringList fields;
+                    for (const auto i:primaryKeyColumns(before)) fields<<before.columns[i].name;
+                    gbaseRecoverKey=add+"("+formatIdentifierList(fields,p.driver)+")";
+                }
+            }
         }
         if (isMySqlFamily(p.driver))
             validateMySqlForeignKeys(*db, before, after, cancel);
@@ -1333,6 +1363,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             }
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
+            if (!gbaseRecoverKey.isEmpty() && sql.endsWith(" DROP PRIMARY KEY")) gbaseKeyDropped=true;
             if (asyncColumn) waitForOlapColumnChange(*db,p,after.node,priorJob,priorDefinition,cancel);
         }
         if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver) ||
@@ -1355,6 +1386,21 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
     } catch(const std::exception& e) {
         result.error=QString::fromUtf8(e.what());result.cancelled=cancel->load();
         if(transaction && db) {try {transact(TransactionAction::Rollback,cancellation());result.rolledBack=true;}catch(...) {db.reset();if(!commitAttempted)result.rolledBack=true;} }
+        if (db && gbaseKeyDropped && result.appliedStatements==1) {
+            try {
+                const auto token=cancellation();
+                const auto identity=gbaseWritableTableId(*db,before.node,token,false);
+                if (identity.isEmpty() || (!before.node.key.isEmpty() && identity!=before.node.key))
+                    fail("目标表身份已变化。");
+                const auto fresh=readTableDefinition(*db,p,before.node,token);
+                if (!primaryKeyColumns(fresh).isEmpty()) fail("表已存在新的主键。");
+                checked(*db,gbaseRecoverKey,token);
+                result.appliedStatements=0;
+                result.error+="\n已恢复原全局 HASH 主键。";
+            } catch (const std::exception& restore) {
+                result.error+="\n原主键恢复失败："+QString::fromUtf8(restore.what());
+            }
+        }
         result.partial=result.appliedStatements>0 && !result.rolledBack;
         if (result.partial && !before.exists) {
             result.definition.node=after.node;
