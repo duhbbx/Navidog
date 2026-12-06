@@ -184,13 +184,34 @@ bool EdbAdvancedServerParser::customTableOption(DdlSyntax &ddl) {
 }
 
 ExprId EdbAdvancedServerParser::specializedValue() {
-  if (at("SQL") && at("%", 1) &&
-      (at("FOUND", 2) || at("NOTFOUND", 2) || at("ROWCOUNT", 2) || at("ISOPEN", 2))) {
-    const auto begin = take().range.begin;
-    take();
-    context_.report(DiagnosticCode::InvalidQueryShape, {begin, take().range.end},
-                    "implicit cursor attributes are available only in EDB SPL");
-    throw ParseFailure{};
+  const bool implicitCursor = at("SQL");
+  const bool splExpression = context_.names.edbSpl && context_.names.environment != SemanticEnvironment::Sql;
+  const bool attribute = at("FOUND", 2) || at("NOTFOUND", 2) || at("ROWCOUNT", 2) || at("ISOPEN", 2);
+  const bool completing = nameCompletionProbe_ && cursor_ + 2 < tokens_.size() &&
+                          tokens_[cursor_ + 2].range.begin == nameCompletionProbe_->offset;
+  const bool namedCursor = current().kind == TokenKind::Word || current().kind == TokenKind::Identifier;
+  if (at("%", 1) && (attribute || (splExpression && completing)) && (implicitCursor || (splExpression && namedCursor))) {
+    const auto begin = current().range.begin;
+    NamePart cursor;
+    if (implicitCursor) {
+      const auto keyword = take();
+      cursor = {context_.ast.intern("SQL"), true, keyword.range};
+    } else {
+      cursor = namePart();
+    }
+    expect("%");
+    if (splExpression && completing)
+      nameCompletionProbe_->oracleCursorForAttribute = implicitCursor ? "SQL" :
+          canonicalIdentifier(context_.dialect, context_.ast.identifier(cursor.identifier), cursor.quoted);
+    if (!attribute) fail("expected FOUND, NOTFOUND, ROWCOUNT or ISOPEN after the SPL cursor's %");
+    const auto suffix = take();
+    const SourceRange range{begin, suffix.range.end};
+    if (!splExpression) {
+      context_.report(DiagnosticCode::InvalidQueryShape, range,
+                      "implicit cursor attributes are available only in EDB SPL expressions");
+      throw ParseFailure{};
+    }
+    return node({ExprKind::OracleCursorAttribute, range, asciiUpper(suffix.value), {cursor}, {}});
   }
   if (at("SYSDATE") && !at("(", 1) && !at(".", 1)) {
     const auto token = take();

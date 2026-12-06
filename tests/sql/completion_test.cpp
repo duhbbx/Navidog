@@ -2967,6 +2967,27 @@ int main() {
           "orders", CompletionKind::Table);
     }
     {
+      CompletionOptions options;
+      options.language.extension = SqlExtension::EdbAdvancedServer;
+      const auto completeSpl = [&](std::string sql) {
+        lastCompletionInput = sql;
+        const auto cursor = sql.find('|');
+        check(cursor != std::string::npos, "missing SPL test cursor");
+        sql.erase(cursor, 1);
+        return completeSql(Dialect::PostgreSQL, sql, cursor, nullptr, {"app", "public", Dialect::PostgreSQL}, options);
+      };
+      const std::string header = "CREATE FUNCTION total(amount IN INT) RETURN INT IS "
+                                 "CURSOR values_cursor IS SELECT 1 AS value; count_value INT; BEGIN ";
+      expect(completeSpl(header + "RETURN amo|; END;"), "amount", CompletionKind::Variable);
+      expect(completeSpl(header + "OPEN values_c|; RETURN 0; END;"), "values_cursor", CompletionKind::Cursor);
+      expect(completeSpl(header + "count_value := SQL%row|; RETURN count_value; END;"),
+             "ROWCOUNT", CompletionKind::Keyword);
+      expect(completeSpl(header + "IF values_cursor%notf| THEN RETURN 1; END IF; RETURN 0; END;"),
+             "NOTFOUND", CompletionKind::Keyword);
+      const auto absent = completeSpl(header + "RETURN missing_cursor%row|; END;");
+      check(!find(absent, "ROWCOUNT", CompletionKind::Keyword), "EDB SPL offered an attribute of an undeclared cursor");
+    }
+    {
       constexpr auto ora = Dialect::Oracle;
       const std::string header = "DECLARE CURSOR order_lines(p_min NUMBER DEFAULT 1) IS "
           "SELECT 1 AS line_qty, 2 AS line_id FROM SYS.DUAL; ";

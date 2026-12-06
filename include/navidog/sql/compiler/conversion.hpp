@@ -515,6 +515,7 @@ struct RoutineAst {
   bool function = false;
   bool anonymousBlock = false;
   bool postgresTrigger = false, postgresEventTrigger = false;
+  bool edbSpl = false;
   PostgresRoutineBody postgresBody = PostgresRoutineBody::PlPgSql;
   std::vector<PgRoutineDirective> postgresDirectives;
   RoutineDefinitionAction action = RoutineDefinitionAction::Create;

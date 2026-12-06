@@ -1,0 +1,219 @@
+case spl-inline-function-is routine-valid <<SQL
+CREATE FUNCTION add_tax(amount IN NUMBER) RETURN NUMBER IS
+  result NUMBER := amount;
+BEGIN
+  IF result > 0 THEN
+    result := result + 1;
+  END IF;
+  RETURN result;
+END add_tax;
+SQL
+case spl-inline-procedure-as routine-valid <<SQL
+CREATE PROCEDURE apply_fee(amount IN OUT NUMBER, fee IN NUMBER DEFAULT 1) AS
+BEGIN
+  amount := amount + fee;
+END;
+SQL
+case spl-inline-return-type-compatible routine-valid <<SQL
+CREATE FUNCTION as_of(d IN VARCHAR2) RETURN DATE AS
+BEGIN
+  RETURN CAST(d AS DATE);
+END;
+SQL
+case spl-quoted-language-first routine-valid <<SQL
+CREATE FUNCTION next_value(n INT) RETURNS INT
+LANGUAGE edbspl AS $spl$
+  bump INT := 1;
+BEGIN
+  RETURN n + bump;
+END;
+$spl$;
+SQL
+case spl-quoted-language-after-body routine-valid <<SQL
+CREATE FUNCTION next_value(n INT) RETURNS INT AS $spl$
+DECLARE bump INT := 1;
+BEGIN
+  RETURN n + bump;
+END;
+$spl$ LANGUAGE edbspl;
+SQL
+case spl-end-name-must-match routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p IS BEGIN NULL; END q;
+SQL
+case spl-unknown-input routine-error UnknownColumn <<SQL
+CREATE FUNCTION add_tax(amount IN NUMBER) RETURN NUMBER IS
+BEGIN
+  RETURN amount + missing_amount;
+END;
+SQL
+case spl-nested-scope-is-lexical routine-error UnknownColumn <<SQL
+CREATE FUNCTION scope_check() RETURN INTEGER AS
+BEGIN
+  DECLARE inner_value INTEGER := 42;
+  BEGIN
+    NULL;
+  END;
+  RETURN inner_value;
+END;
+SQL
+case spl-nested-scope-shadows-outer-variable routine-valid <<SQL
+CREATE FUNCTION scope_check() RETURN INTEGER AS
+  value_num INTEGER := 7;
+BEGIN
+  DECLARE value_num INTEGER := 42;
+  BEGIN
+    value_num := value_num + 1;
+  END;
+  RETURN value_num;
+END;
+SQL
+case spl-declaration-initializer-can-read-earlier-symbols routine-valid <<SQL
+CREATE FUNCTION make_label(base IN VARCHAR2) RETURN VARCHAR2 AS
+  first_value VARCHAR2(64) := base;
+  second_value VARCHAR2(64) := first_value || '-postfix';
+BEGIN
+  RETURN second_value;
+END;
+SQL
+case spl-do-with-explicit-language routine-valid <<SQL
+DO LANGUAGE edbspl $spl$
+DECLARE
+  result INTEGER;
+BEGIN
+  SELECT 7 INTO result;
+END;
+$spl$;
+SQL
+case spl-select-into-distinct-result-count routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE count_test IS
+  result INTEGER;
+BEGIN
+  SELECT 1, 2 INTO result;
+END;
+SQL
+case spl-select-into-does-not-use-pg-strict-keyword routine-error ExpectedToken <<SQL
+CREATE PROCEDURE select_test IS
+  result INTEGER;
+BEGIN
+  SELECT 1 INTO STRICT result;
+END;
+SQL
+case spl-exceptions-and-diagnostics routine-valid <<SQL
+CREATE FUNCTION try_read() RETURN INTEGER AS
+  reading INTEGER;
+BEGIN
+  SELECT 1 INTO reading FROM DUAL;
+  RETURN reading;
+EXCEPTION
+  WHEN NO_DATA_FOUND OR TOO_MANY_ROWS THEN
+    RETURN 0;
+END;
+SQL
+case spl-static-cursor-bindings routine-valid <<SQL
+CREATE FUNCTION cursor_value(p IN INTEGER) RETURN INTEGER IS
+  CURSOR read_values(minimum IN INTEGER DEFAULT 1) IS
+    SELECT 5 AS amount FROM DUAL WHERE 5 > minimum;
+  result INTEGER;
+BEGIN
+  OPEN read_values(p);
+  FETCH read_values INTO result;
+  IF read_values%FOUND THEN
+    result := result + read_values%ROWCOUNT;
+  END IF;
+  CLOSE read_values;
+  RETURN result;
+END;
+SQL
+case spl-static-cursor-missing-input routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE open_values IS
+  CURSOR read_values(minimum IN INTEGER) IS SELECT minimum FROM DUAL;
+BEGIN
+  OPEN read_values;
+  CLOSE read_values;
+END;
+SQL
+case spl-static-cursor-default-input routine-valid <<SQL
+CREATE PROCEDURE open_values IS
+  CURSOR read_values(minimum IN INTEGER DEFAULT 1) IS SELECT minimum FROM DUAL;
+BEGIN
+  OPEN read_values;
+  CLOSE read_values;
+END;
+SQL
+case spl-undeclared-cursor-attribute routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE handle_error IS
+BEGIN
+  IF no_cursor%NOTFOUND THEN
+    NULL;
+  END IF;
+END;
+SQL
+case spl-implicit-cursor-typed routine-valid <<SQL
+CREATE FUNCTION check_rowcount RETURN INTEGER AS
+BEGIN
+  IF SQL%FOUND OR NOT SQL%ISOPEN THEN
+    RETURN SQL%ROWCOUNT;
+  END IF;
+  RETURN 0;
+END;
+SQL
+case spl-plpgsql-stays-plpgsql routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION check_rowcount() RETURNS INTEGER LANGUAGE plpgsql AS $body$
+BEGIN
+  RETURN SQL%ROWCOUNT;
+END;
+$body$;
+SQL
+case spl-script-recognizes-next-statement script-valid <<SQL
+CREATE FUNCTION add_tax(amount IN NUMBER) RETURN NUMBER IS
+BEGIN
+  RETURN amount + 1;
+END add_tax;
+SELECT add_tax(7);
+SQL
+case spl-static-cursor-shadowing routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE cursor_visibility AS
+  CURSOR read_values IS SELECT 1;
+BEGIN
+  DECLARE read_values INTEGER := 3;
+  BEGIN
+    IF read_values%ISOPEN THEN
+      NULL;
+    END IF;
+  END;
+END;
+SQL
+case spl-in-parameter-is-read-only routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE update_amount(amount IN INTEGER) AS
+BEGIN
+  amount := 5;
+END;
+SQL
+case spl-plpgsql-input-parameter-retains-its-behavior routine-valid <<SQL
+CREATE PROCEDURE update_amount(amount IN INTEGER) LANGUAGE plpgsql AS $body$
+BEGIN
+  amount := 5;
+END;
+$body$;
+SQL
+case spl-execute-immediate-with-into-and-using routine-valid <<SQL
+CREATE FUNCTION next_amount(amount INTEGER) RETURN INTEGER AS
+  returned INTEGER;
+  command_text VARCHAR2(100) := 'SELECT :amount + 1';
+BEGIN
+  EXECUTE IMMEDIATE command_text INTO returned USING IN amount;
+  RETURN returned;
+END;
+SQL
+case spl-execute-immediate-unknown-destination routine-error UnknownColumn <<SQL
+CREATE PROCEDURE invalid_target() AS
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT 1' INTO missing;
+END;
+SQL
+case spl-authid-preserves-explicit-security-mode routine-valid <<SQL
+CREATE PROCEDURE invoker_proc AUTHID CURRENT_USER IS BEGIN NULL; END;
+SQL
+case spl-external-security-header routine-valid <<SQL
+CREATE PROCEDURE owner_proc EXTERNAL SECURITY DEFINER IS BEGIN NULL; END;
+SQL

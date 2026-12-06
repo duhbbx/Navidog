@@ -157,6 +157,8 @@ class RoutineParser {
   bool functionContext() const { return oracleMemberFunction.value_or(out.ast.function); }
   bool firebird() const { return lexed.dialect == Dialect::Firebird; }
   bool mariaOracle() const { return lexed.options.extension == SqlExtension::MariaDbOracle; }
+  bool edbProfile() const { return lexed.options.extension == SqlExtension::EdbAdvancedServer; }
+  bool securityModeWritten = false;
   bool dameng() const { return lexed.options.extension == SqlExtension::Dameng; }
   const Token &token(std::size_t n = 0) const {
     return tokens.at(std::min(at + n, tokens.size() - 1));
@@ -1651,7 +1653,7 @@ class RoutineParser {
       while (!is("BEGIN") && token().kind != TokenKind::End) {
         if (localSubprogramsStarted && !is("FUNCTION") && !is("PROCEDURE"))
           fail("local subprograms must follow the other PL/SQL declarations");
-        if ((lexed.dialect == Dialect::Oracle || mariaOracle()) && is("CURSOR"))
+        if ((lexed.dialect == Dialect::Oracle || mariaOracle() || out.ast.edbSpl) && is("CURSOR"))
           pendingDeclarations.push_back(oracleCursorDeclaration());
         else if (mariaOracle() && is("CONDITION", 1))
           pendingDeclarations.push_back(mysqlConditionDeclaration(true));
@@ -1661,7 +1663,7 @@ class RoutineParser {
           localSubprogramsStarted = true;
           const auto nested = oracleLocalSubprogram();
           pendingDeclarations.push_back(nested);
-        } else if (lexed.dialect == Dialect::PostgreSQL && postgresBoundCursorAhead())
+        } else if (lexed.dialect == Dialect::PostgreSQL && !out.ast.edbSpl && postgresBoundCursorAhead())
           pendingDeclarations.push_back(postgresBoundCursorDeclaration());
         else
           variableDeclaration(false);
@@ -1699,8 +1701,8 @@ class RoutineParser {
     n.children = std::move(pendingDeclarations);
     pendingDeclarations = std::move(old);
     auto body = firebird() ? list({"END", "WHEN"}) : list({"END", "EXCEPTION"});
-    if (body.empty() && lexed.dialect == Dialect::Oracle)
-      fail("PL/SQL BEGIN requires an executable statement");
+    if (body.empty() && (lexed.dialect == Dialect::Oracle || out.ast.edbSpl))
+      fail("BEGIN requires an executable statement");
     n.children.insert(n.children.end(), body.begin(), body.end());
     if (firebird()) {
       if (!body.empty()) completionKeywords({"WHEN", "END"});
@@ -2898,7 +2900,7 @@ class RoutineParser {
     if (!use.cursor)
       recordDiagnostic(out, lexed.options.limits.diagnostics,
                        {DiagnosticCode::InvalidQueryShape, use.origin,
-                        "undeclared Oracle cursor: " + spelling});
+                        std::string(out.ast.edbSpl ? "undeclared SPL cursor: " : "undeclared Oracle cursor: ") + spelling});
     if (argumentsAllowed) cursorArguments(n);
   }
   void cursorArguments(ProceduralAstNode &n) {
@@ -3394,8 +3396,8 @@ class RoutineParser {
     auto &assignment = n.selectInto.emplace();
     assignment.origin.begin = tokens[into].range.begin;
     assignment.mode = (firebird() || mysql(lexed.dialect)) ? SelectIntoMode::SingleRowOrUnchanged :
-        lexed.dialect == Dialect::Oracle ? SelectIntoMode::ExactlyOne : SelectIntoMode::FirstRowOrNull;
-    if (lexed.dialect == Dialect::PostgreSQL && eat("STRICT"))
+        (lexed.dialect == Dialect::Oracle || out.ast.edbSpl) ? SelectIntoMode::ExactlyOne : SelectIntoMode::FirstRowOrNull;
+    if (lexed.dialect == Dialect::PostgreSQL && !out.ast.edbSpl && eat("STRICT"))
       assignment.mode = SelectIntoMode::ExactlyOne;
     if (mysql(lexed.dialect) && (is("OUTFILE") || is("DUMPFILE") || token().kind == TokenKind::Variable))
       fail("SELECT INTO file or session variable needs its own execution policy", DiagnosticCode::UnsupportedSyntax);
@@ -3778,13 +3780,13 @@ class RoutineParser {
     const bool tsqlSet = lexed.dialect == Dialect::SQLServer && is("SET") &&
         (out.ast.anonymousBlock || sqlServerSetSpelling(structuralSpelling(token(1)), false) ||
          (is("STATISTICS", 1) && sqlServerSetSpelling(structuralSpelling(token(2)), true)));
-    const bool pgCursor = lexed.dialect == Dialect::PostgreSQL &&
+    const bool pgCursor = lexed.dialect == Dialect::PostgreSQL && !out.ast.edbSpl &&
         (is("OPEN") || is("FETCH") || is("CLOSE") || is("MOVE")) &&
         !is(":=", 1) && !is("=", 1) && !is(".", 1);
     const bool pgNotification = lexed.dialect == Dialect::PostgreSQL &&
         (is("LISTEN") || is("NOTIFY") || is("UNLISTEN")) &&
         (token(1).kind == TokenKind::Word || token(1).kind == TokenKind::Identifier || is("*", 1));
-    const bool cursor = pgCursor || ((my || lexed.dialect == Dialect::Oracle) &&
+    const bool cursor = pgCursor || ((my || lexed.dialect == Dialect::Oracle || out.ast.edbSpl) &&
                         (is("OPEN") || is("FETCH") || is("CLOSE")));
     const bool signal = my && (is("SIGNAL") || is("RESIGNAL"));
     const bool preparedDialect=lexed.dialect==Dialect::MySQL || lexed.dialect==Dialect::MariaDB;
@@ -3792,9 +3794,9 @@ class RoutineParser {
         (is("DROP") && (is("PREPARE",1) || (completionSite && token(1).range.begin==completionSite->offset))));
     if (prepared && restrictedMySql)
       fail("dynamic prepared statements are unavailable in stored functions and triggers", DiagnosticCode::InvalidQueryShape);
-    const bool pgExecute = lexed.dialect == Dialect::PostgreSQL && is("EXECUTE") &&
+    const bool pgExecute = lexed.dialect == Dialect::PostgreSQL && !out.ast.edbSpl && is("EXECUTE") &&
                            !is(":=", 1) && !is("=", 1) && !is(".", 1);
-    const bool oracleExecute = lexed.dialect == Dialect::Oracle && is("EXECUTE") &&
+    const bool oracleExecute = (lexed.dialect == Dialect::Oracle || out.ast.edbSpl) && is("EXECUTE") &&
         (is("IMMEDIATE", 1) || (completionSite && token(1).range.begin == completionSite->offset));
     const bool firebirdExecuteProcedure = firebird() && is("EXECUTE") && is("PROCEDURE", 1);
     if (mariaPl && (is("REPEAT") || is("LEAVE") || is("ITERATE")))
@@ -4296,6 +4298,14 @@ class RoutineParser {
     if (atCompletionSite()) completionSite->keywords.assign(words.begin(), words.end());
   }
   bool sqlRoutineLanguage() {
+    if (edbProfile()) completionKeywords({"SQL", "plpgsql", "edbspl"});
+    if (edbProfile() && (is("EDBSPL") ||
+        ((token().kind == TokenKind::Identifier || token().kind == TokenKind::String) &&
+         asciiUpper(token().value) == "EDBSPL"))) {
+      take();
+      out.ast.edbSpl = true;
+      return false;
+    }
     if (eat("SQL")) return true;
     if (eat("PLPGSQL")) return false;
     if (token().kind == TokenKind::String || token().kind == TokenKind::Identifier) {
@@ -4509,7 +4519,7 @@ class RoutineParser {
                  n.oracleCursorIteration ? "a dynamic Oracle iterator requires input-only bind variables" :
                                            "OPEN FOR SELECT requires input-only bind variables",
                  DiagnosticCode::InvalidQueryShape);
-        if (bind.mode == ParameterMode::In) {
+        if (bind.mode == ParameterMode::In || out.ast.edbSpl) {
           const auto argument = at;
           ProceduralAstNode value;
           value.kind = ProceduralKind::DynamicSqlArgument;
@@ -4518,7 +4528,7 @@ class RoutineParser {
               openCursor ? Words{} : bulk ? Words{"RETURNING BULK COLLECT INTO", "RETURNING INTO"}
                                           : Words{"RETURNING", "RETURNING BULK COLLECT INTO"});
           if (argument == at) fail("USING requires a bind argument");
-          if (at == argument + 1 && structuralSpelling(tokens[argument]) == "NULL")
+          if (!out.ast.edbSpl && at == argument + 1 && structuralSpelling(tokens[argument]) == "NULL")
             failAt(value.origin, "USING NULL requires a typed variable or expression", DiagnosticCode::InvalidQueryShape);
           if (bulk) bind.directSubscriptSyntax = directSubscript(argument);
           bind.value = node(std::move(value));
@@ -4529,7 +4539,7 @@ class RoutineParser {
         command.binds.push_back(std::move(bind));
       } while (eat(","));
     }
-    if (!openCursor && (eat("RETURN") || eat("RETURNING"))) {
+    if (!openCursor && !out.ast.edbSpl && (eat("RETURN") || eat("RETURNING"))) {
       completionKeywords({"INTO", "BULK COLLECT INTO"});
       if (command.destination != Destination::None)
         fail("EXECUTE IMMEDIATE cannot combine SELECT INTO and RETURNING INTO", DiagnosticCode::InvalidQueryShape);
@@ -4610,11 +4620,30 @@ class RoutineParser {
     block.origin.end = at ? tokens[at - 1].range.end : block.origin.begin;
     return node(std::move(block));
   }
+  void prepareEdbSplRoutine() {
+    if (!out.ast.edbSpl) return;
+    if (!securityModeWritten) out.ast.securityDefiner = true;
+    for (const auto id : out.ast.parameters) {
+      auto &parameter = out.ast.symbols.at(id);
+      if (parameter.mode == ParameterMode::In) parameter.constant = true;
+    }
+  }
   void postgresRoutine() {
+    if (edbProfile()) completionKeywords({"AS", "IS", "LANGUAGE"});
     std::optional<bool> sqlLanguage;
     if (eat("LANGUAGE")) {
       sqlLanguage = sqlRoutineLanguage();
       attributes();
+    }
+    if (edbProfile() && (is("IS") || (is("AS") && token(1).kind != TokenKind::String))) {
+      if (sqlLanguage && !out.ast.edbSpl)
+        fail("an unquoted EDB procedure body requires SPL", DiagnosticCode::InvalidQueryShape);
+      take();
+      out.ast.edbSpl = true;
+      prepareEdbSplRoutine();
+      completionKeywords({"BEGIN", "DECLARE", "CURSOR"});
+      out.ast.body = block(!is("BEGIN") && !hasLabel(), out.ast.name.back());
+      return;
     }
     if (!eat("AS")) {
       const auto start = token().range.begin;
@@ -4670,13 +4699,14 @@ class RoutineParser {
         symbol.record = recordType(symbol.type, 0);
         column.symbol = declare(std::move(symbol));
       }
-      declareImplicit("found", "boolean");
+      if (!out.ast.edbSpl) declareImplicit("found", "boolean");
       if (out.ast.postgresTrigger) declareTriggerVariables();
       if (out.ast.postgresEventTrigger) {
         declareImplicit("tg_event", "text");
         declareImplicit("tg_tag", "text");
       }
     }
+    prepareEdbSplRoutine();
     postgresQuotedBody(body);
   }
   void postgresDirectives() {
@@ -4735,8 +4765,11 @@ class RoutineParser {
     if (out.ast.postgresBody == PostgresRoutineBody::SqlString) {
       out.ast.body = sqlRoutineBlock(false);
     } else {
-      postgresDirectives();
-      out.ast.body = block();
+      if (!out.ast.edbSpl) postgresDirectives();
+      const bool splDeclarations = out.ast.edbSpl && !is("BEGIN") && !hasLabel();
+      const std::string_view endName = out.ast.edbSpl && !out.ast.name.empty() ? std::string_view(out.ast.name.back())
+                                                                             : std::string_view{};
+      out.ast.body = block(splDeclarations, endName);
       eat(";");
       if (token().kind != TokenKind::End) fail("trailing tokens in routine body");
     }
@@ -4764,7 +4797,7 @@ class RoutineParser {
     if (token().kind != TokenKind::End) need(";");
     out.ast.origin = {begin, tokens[at - 1].range.end};
     enter();
-    declareImplicit("found", "boolean");
+    if (!out.ast.edbSpl) declareImplicit("found", "boolean");
     postgresQuotedBody(body);
     leave();
     out.model.syntax = out.ast;
@@ -4856,11 +4889,17 @@ class RoutineParser {
           out.ast.securityDefiner = false;
         }
       } else if (eat("AUTHID")) {
-        if (eat("CURRENT_USER"))
+        securityModeWritten = true;
+        if (eat("CURRENT_USER")) {
           out.ast.securityDefiner = false;
-        else
+        } else {
           need("DEFINER");
-      } else if (eat("SECURITY")) {
+          out.ast.securityDefiner = true;
+        }
+      } else if (is("SECURITY") || (edbProfile() && is("EXTERNAL") && is("SECURITY", 1))) {
+        eat("EXTERNAL");
+        need("SECURITY");
+        securityModeWritten = true;
         if (eat("DEFINER"))
           out.ast.securityDefiner = true;
         else {
@@ -7378,6 +7417,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       context.firebirdPsql = bool(out.ast.firebirdModule);
       context.firebirdDmlTrigger = firebirdTrigger && !firebirdTrigger->databaseEvent;
       context.oraclePlSql = out.ast.dialect == Dialect::Oracle && out.ast.extension == SqlExtension::None;
+      context.edbSpl = out.ast.edbSpl;
       if (oracleIteratorCursorSupport && scalar && containsOracleIteratorClause(text))
         context.oracleIteratorCursors = oracleIteratorCursorContext(node.scope, node.expression.begin);
       context.oracleBulkSelect = context.oraclePlSql && node.kind == ProceduralKind::Sql;
@@ -8365,7 +8405,8 @@ void lower(RoutineCompilation &out, const std::string &source,
               }
               if (!visibleCursor)
                 report({DiagnosticCode::InvalidQueryShape, e.origin,
-                        "undeclared Oracle cursor or cursor variable: " + e.name.front()});
+                        std::string(out.ast.edbSpl ? "undeclared SPL cursor or cursor variable: "
+                                                   : "undeclared Oracle cursor or cursor variable: ") + e.name.front()});
             }
           }
           if (e.kind != ExprKind::Name && e.kind != ExprKind::Parameter)
@@ -9060,6 +9101,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << '}';
   }
+  if (c.ast.edbSpl) out << ",\"edbSpl\":true";
   if (c.ast.postgresBody != PostgresRoutineBody::PlPgSql) {
     out << ",\"postgresBody\":";
     quoted(c.ast.postgresBody == PostgresRoutineBody::SqlAtomic ? "sqlAtomic"
