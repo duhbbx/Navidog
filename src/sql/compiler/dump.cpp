@@ -5201,6 +5201,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   if (s.groupQuantifier)
     out << ",\"groupQuantifier\":" << json(s.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct");
   limitByJson(out, s.limitBy);
+  if (s.verticaProjectionSegmentation) out << ",\"verticaProjectionSegmentation\":" << s.verticaProjectionSegmentation;
   cqlOptionsJson(out, s);
   if (s.accessDistinctRow) out << ",\"accessDistinctRow\":true";
   if (s.irisDistinctBy) { out << ",\"irisDistinctBy\":"; range(out, *s.irisDistinctBy); }
@@ -5818,6 +5819,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << ",\"groupQuantifier\":" << json(m.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct")
           << ",\"groupingSetMultiplicityResolved\":" << (m.groupingSetMultiplicityResolved ? "true" : "false");
     limitByJson(out, m.limitBy);
+    if (m.verticaProjectionSegmentation) out << ",\"verticaProjectionSegmentation\":" << m.verticaProjectionSegmentation;
     cqlOptionsJson(out, m);
     if (m.accessDistinctRow) out << ",\"accessDistinctRow\":true";
     if (m.irisDistinctBy) { out << ",\"irisDistinctBy\":"; range(out, *m.irisDistinctBy); }

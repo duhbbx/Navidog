@@ -12890,6 +12890,37 @@ void hsqlDbSystemTimeModel() {
   CHECK(!generateSql(standalone->model, Dialect::PostgreSQL).ok());
 }
 
+void verticaProjectionModel() {
+  constexpr auto dialect = Dialect::Vertica;
+  const std::string source = "CREATE TABLE public.base_trade (id INT, city VARCHAR(20), bid INT); "
+      "CREATE PROJECTION public.trade_design (GROUPED(city ENCODING RLE, id ACCESSRANK 2), bid) "
+      "AS SELECT b.city, b.id AS key_id, b.bid FROM public.base_trade AS b ORDER BY key_id "
+      "SEGMENTED BY HASH(key_id) ALL NODES OFFSET 0 KSAFE 1 ON PARTITION RANGE BETWEEN 1 AND 100; "
+      "SELECT city FROM public.trade_design;";
+  const auto parsed = compile(dialect, source);
+  success(*parsed);
+  const auto &ddl = parsed->model.at(parsed->model.roots[1] - 1);
+  const auto &design = *ddl.ddl->verticaProjection;
+  CHECK(ddl.ddl->object == ObjectKind::Projection && design.columns.size() == 3);
+  CHECK(design.columns[0].encoding == "RLE" && design.columns[0].storageGroup == 1);
+  CHECK(design.columns[1].accessRank == 2 && design.columns[1].storageGroup == 1);
+  CHECK(design.segmentation == VerticaSegmentation::Hash && design.offset == 0 && design.ksafe == 1);
+  const auto &query = parsed->model.at(ddl.source - 1);
+  const auto &hash = query.expressions.at(query.verticaProjectionSegmentation);
+  CHECK(hash.name.size() == 1 && hash.operands.size() == 1);
+  const auto &argument = query.expressions.at(hash.operands.front());
+  CHECK(argument.outputColumn == 1 && argument.name.front() == "key_id");
+  CHECK(ddl.expressions.at(design.lower).kind == ExprKind::Number);
+  const auto &read = parsed->model.at(parsed->model.roots.back() - 1);
+  CHECK(read.tables.front().definition->kind == ObjectKind::Projection);
+  CHECK(read.tables.front().definition->columns.front().name == "city");
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(dialect, formatted.sql));
+  CHECK(dumpAST(*parsed).find("\"verticaProjection\"") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"verticaProjectionSegmentation\"") != std::string::npos);
+}
+
 void db2BusinessTimeModel() {
   constexpr auto dialect = Dialect::Db2;
   const std::string sql = "CREATE TABLE policies (id INT, premium INT, first_day DATE NOT NULL, "
@@ -13297,6 +13328,7 @@ int main() {
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
       {"HyperSQL preserves system-time periods, history bounds and parameter types", hsqlDbSystemTimeModel},
+      {"Vertica projection DDL binds storage properties and the anchor scope", verticaProjectionModel},
       {"Db2 BUSINESS_TIME retains period columns and infers typed write bounds", db2BusinessTimeModel},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},
       {"PostgreSQL only permits DEFAULT writes into verified generated columns", postgresGeneratedWrites},

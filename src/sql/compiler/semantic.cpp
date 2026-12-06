@@ -2601,6 +2601,7 @@ void validateTypedDialectSemantics(Compilation &c) {
   if (c.options.extension == SqlExtension::Vitess) validateVitessBinds(c);
   if (c.options.extension == SqlExtension::AuroraDsql) validateAuroraDsqlStorage(c);
   if (c.dialect == Dialect::Flink) validateFlinkLayouts(c);
+  if (c.dialect == Dialect::Vertica) validateVerticaProjectionSemantics(c);
   if (c.dialect == Dialect::Ydb) validateYdbNumericLiterals(c);
   if (c.dialect == Dialect::Cassandra) validateCqlSemantics(c);
   if (c.options.extension == SqlExtension::GBase8s)

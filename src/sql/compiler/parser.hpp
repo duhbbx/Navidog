@@ -157,6 +157,7 @@ void validateManticore(Compilation &);
 void validateTranswarpLayouts(Compilation &);
 void validateTypedDialectSemantics(Compilation &);
 void validateHsqlDbHistoricalBounds(Compilation &);
+void validateVerticaProjectionSemantics(Compilation &);
 void validateSqliteJsonWalks(Compilation &);
 void validateSnowflakeSemiStructuredCall(Compilation &, const ModelStatement &, const ModelExpression &,
                                         std::string_view, const std::vector<SqlType> &);
@@ -241,7 +242,7 @@ enum class NameCompletionKind {
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
   MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName,
   OracleSynonym, OracleSynonymTarget, MySqlAccount, OracleIndexName, OracleDatabaseLink, PostgresForeignWrapper, PostgresForeignServer,
-  PostgresEventTrigger, PostgresEventTriggerFunction, OceanBaseTableGroup, TypeObject
+  PostgresEventTrigger, PostgresEventTriggerFunction, OceanBaseTableGroup, TypeObject, VerticaProjection
 };
 struct CallArgumentSite {
   std::vector<std::string> routine;

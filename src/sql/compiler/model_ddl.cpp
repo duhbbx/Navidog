@@ -203,6 +203,10 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.duckDbMacro)
     for (const auto &parameter : d.duckDbMacro->parameters)
       work.push_back(parameter.defaultValue);
+  if (d.verticaProjection) {
+    work.push_back(d.verticaProjection->lower);
+    work.push_back(d.verticaProjection->upper);
+  }
   if (d.snowflakeClone && d.snowflakeClone->snapshot)
     work.push_back(d.snowflakeClone->snapshot->value);
   if (d.tiDbTtl) {
@@ -335,6 +339,24 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   };
   ModelDdl out;
   out.object = in.object;
+  if (in.verticaProjection) {
+    const auto &written = *in.verticaProjection;
+    auto projection = std::make_shared<BasicVerticaProjection<std::string>>();
+    projection->action = written.action;
+    projection->kind = written.kind;
+    projection->segmentation = written.segmentation;
+    projection->offset = written.offset;
+    projection->ksafe = written.ksafe;
+    projection->ksafeWritten = written.ksafeWritten;
+    projection->lower = id(written.lower);
+    projection->upper = id(written.upper);
+    projection->origin = written.origin;
+    if (written.rename) projection->rename = name(*written.rename);
+    for (const auto &column : written.columns)
+      projection->columns.push_back({name(column.name), column.encoding, column.accessRank,
+                                     column.storageGroup, column.origin});
+    out.verticaProjection = std::move(projection);
+  }
   out.db2iObject = in.db2iObject;
   out.db2zTable = in.db2zTable;
   out.mysqlAlterDirectives = in.mysqlAlterDirectives;

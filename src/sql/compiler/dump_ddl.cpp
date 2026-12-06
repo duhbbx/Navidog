@@ -2975,6 +2975,42 @@ public:
       key("range"); range(clone.origin);
       out << '}';
     }
+    if (d.verticaProjection) {
+      const auto &projection = *d.verticaProjection;
+      constexpr const char *actions[]{"create", "drop", "rename", "enable", "disable", "set-range", "remove-range"};
+      constexpr const char *kinds[]{"standard", "live-aggregate", "top-k"};
+      constexpr const char *segmentations[]{"default", "hash", "unsegmented"};
+      key("verticaProjection"); out << "{\"action\":";
+      value(std::string(actions[static_cast<std::size_t>(projection.action)]));
+      if (projection.action == VerticaProjectionAction::Create) {
+        key("kind"); value(std::string(kinds[static_cast<std::size_t>(projection.kind)]));
+        key("segmentation"); value(std::string(segmentations[static_cast<std::size_t>(projection.segmentation)]));
+      }
+      if (projection.rename) { key("rename"); value(*projection.rename); }
+      if (projection.offset) { key("offset"); out << *projection.offset; }
+      if (projection.ksafeWritten) {
+        key("ksafe");
+        if (projection.ksafe) out << *projection.ksafe;
+        else out << "null";
+      }
+      if (projection.lower) { key("rangeLower"); out << projection.lower; }
+      if (projection.upper) { key("rangeUpper"); out << projection.upper; }
+      key("columns"); out << '[';
+      for (std::size_t i = 0; i < projection.columns.size(); ++i) {
+        if (i) out << ',';
+        const auto &column = projection.columns[i];
+        out << "{\"name\":";
+        value(column.name);
+        if (column.encoding) { key("encoding"); value(*column.encoding); }
+        if (column.accessRank) { key("accessRank"); out << *column.accessRank; }
+        if (column.storageGroup) { key("storageGroup"); out << column.storageGroup; }
+        key("range"); range(column.origin);
+        out << '}';
+      }
+      out << ']';
+      key("range"); range(projection.origin);
+      out << '}';
+    }
     if (d.db2BusinessPeriod) {
       const auto &period = *d.db2BusinessPeriod;
       key("db2BusinessPeriod"); out << "{\"start\":";

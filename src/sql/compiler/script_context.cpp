@@ -2592,6 +2592,8 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
           return true;
       }
     }
+    if (kind == CatalogObjectKind::Projection)
+      return d->relations.count(d->key({object.database, object.schema, d->dialect}, {object.name})) != 0;
     if (mysqlIndex) {
       const auto owner = ownerDeclaration(object);
       if (owner != d->relations.end() &&
@@ -2617,6 +2619,13 @@ ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind ki
       if (out.size() >= limit) break;
       if (state != State::Absent)
         out.push_back({kind, ctx.database, {}, name, {}, "CQL keyspace"});
+    }
+  if (kind == CatalogObjectKind::Projection)
+    for (const auto &[key, relation] : d->relations) {
+      if (out.size() >= limit) break;
+      if (key.database == d->canonical(ctx.database) && relation.state == State::Present &&
+          relation.table.kind == ObjectKind::Projection)
+        out.push_back({kind, key.database, key.schema, relation.table.name, {}, "Vertica projection"});
     }
   if(out.size()>limit)out.resize(limit);
   return out;
@@ -5078,7 +5087,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     return d->put(std::move(identity), {State::Present, std::move(table), inheritsCatalog}, q.origin);
   }
   if (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::View &&
-      ddl.object != ObjectKind::MaterializedView)
+      ddl.object != ObjectKind::MaterializedView && ddl.object != ObjectKind::Projection)
     return {};
   if (q.context.derbySchemaUnknown && ddl.name.size() == 1) return {};
   std::optional<NameResolutionContext> db2iCreateNamespace;
@@ -5201,6 +5210,60 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     d->commitIndexEdits(std::move(edits));
     return {};
   };
+  if (d->dialect == Dialect::Vertica && q.kind != StatementKind::Create) {
+    const bool projectionCommand = ddl.object == ObjectKind::Projection;
+    const auto validateProjectionKind = [&](const std::vector<std::string> &name) -> std::optional<Diagnostic> {
+      const auto relation = findTable(ddlNames, name);
+      if (relation && relation->kindKnown &&
+          (relation->kind == ObjectKind::Projection ? !projectionCommand :
+             projectionCommand && d->relations.count(targetKey(name))))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "this Vertica DDL targets the wrong relation kind: " + name.back()};
+      if (projectionCommand && !relation && !ddl.ifExists && d->relations.count(targetKey(name)) &&
+          tableLookupComplete(ddlNames, name))
+        return Diagnostic{DiagnosticCode::UnknownTable, q.origin,
+                          "Vertica projection was dropped or renamed earlier: " + name.back()};
+      return {};
+    };
+    if (auto error = validateProjectionKind(ddl.name)) return error;
+    for (const auto &name : ddl.names)
+      if (auto error = validateProjectionKind(name)) return error;
+    if (ddl.verticaProjection && q.kind == StatementKind::Alter) {
+      const auto &command = *ddl.verticaProjection;
+      auto relation = findTable(ddlNames, ddl.name);
+      if (!relation || relation->kind != ObjectKind::Projection) return {};
+      using Action = VerticaProjectionAction;
+      switch (command.action) {
+      case Action::Rename: {
+        const std::vector<std::string> destination{key.schema, *command.rename};
+        auto context = ddlNames;
+        context.database = key.database;
+        auto newKey = d->key(context, destination);
+        if (!(newKey < key) && !(key < newKey)) return {};
+        if (findTable(context, destination))
+          return Diagnostic{DiagnosticCode::DuplicateAlias, command.origin, "Vertica projection rename destination already exists"};
+        relation->name = *command.rename;
+        return putTable(std::move(newKey), std::move(*relation), false,
+                        Impl::RelationChange{std::move(key), {State::Absent, {}}});
+      }
+      case Action::Enable:
+      case Action::Disable:
+        relation->verticaProjectionEnabled = command.action == Action::Enable;
+        break;
+      case Action::SetRange:
+      case Action::RemoveRange:
+        if (relation->verticaProjectionHasRange == false)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, command.origin,
+                            "Vertica ALTER PARTITION RANGE requires an existing range projection"};
+        relation->verticaProjectionHasRange = command.action == Action::SetRange &&
+            (q.expressions.at(command.lower).kind != ExprKind::Null ||
+             q.expressions.at(command.upper).kind != ExprKind::Null);
+        break;
+      default: return {};
+      }
+      return putTable(std::move(key), std::move(*relation), true);
+    }
+  }
   if (ddl.snowflakeDynamicTable && q.kind != StatementKind::Create) {
     const auto &dynamic = *ddl.snowflakeDynamicTable;
     const auto checkTarget = [&](const std::vector<std::string> &name) -> std::optional<Diagnostic> {

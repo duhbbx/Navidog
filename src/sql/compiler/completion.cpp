@@ -8381,6 +8381,13 @@ class Completer {
         }
       }
     }
+    if (nameSite.kind == NameCompletionKind::VerticaProjection) {
+      if (!quotedPrefix && !parameterPrefix && qualifier.empty())
+        keywordChoices = std::move(nameSite.keywords);
+      objectKind = CatalogObjectKind::Projection;
+      expect = Expect::CatalogObject;
+      return;
+    }
     if (nameSite.kind == NameCompletionKind::SpannerStreamRelation ||
         nameSite.kind == NameCompletionKind::SpannerChangeStream) {
       if (!quotedPrefix && !parameterPrefix && qualifier.empty())
@@ -9845,7 +9852,8 @@ class Completer {
       {CatalogObjectKind::Event,CompletionKind::Event},{CatalogObjectKind::Role,CompletionKind::Keyword},
       {CatalogObjectKind::TableGroup,CompletionKind::TableGroup},
       {CatalogObjectKind::Publication,CompletionKind::Keyword},{CatalogObjectKind::Subscription,CompletionKind::Keyword},
-      {CatalogObjectKind::ChangeStream,CompletionKind::Keyword}};
+      {CatalogObjectKind::ChangeStream,CompletionKind::Keyword},
+      {CatalogObjectKind::Projection,CompletionKind::Table}};
     auto found=kinds.find(kind);if(found==kinds.end())return;
     auto lookup = qualifiedCatalogContext();
     if (dialect == Dialect::Trino && kind == CatalogObjectKind::Database) lookup.database.clear();

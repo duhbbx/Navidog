@@ -995,6 +995,12 @@ private:
   void pagination(SelectStatement &) override;
   bool customTableOption(DdlSyntax &) override;
   ExprId postfix(ExprId) override;
+  bool customAliasBoundary() const override;
+  std::optional<Statement> dialectStatement() override;
+  void projectionRange(BasicVerticaProjection<NamePart> &, bool includeOn);
+  BasicVerticaProjection<NamePart>::Column projectionColumn(std::size_t group);
+  void projectionKeywords(std::initializer_list<const char *>);
+  bool projectionQuery_ = false;
 };
 class VoltDbParser final : public Parser {
 public:

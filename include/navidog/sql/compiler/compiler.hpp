@@ -2622,7 +2622,7 @@ struct Relation {
 };
 enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
-  LoadableFunction, Column, Function, Procedure, Routine, Macro, Type, Timeseries, IgniteZone
+  LoadableFunction, Column, Function, Procedure, Routine, Macro, Type, Timeseries, IgniteZone, Projection
 };
 enum class OracleRoutineObject { Function, Procedure, Package };
 enum class OraclePackageCompilePart { Default, Package, Specification, Body };
@@ -5126,8 +5126,31 @@ struct HsqlDbTemporalCatalog {
   std::optional<bool> versioned;
 };
 
+enum class VerticaProjectionAction { Create, Drop, Rename, Enable, Disable, SetRange, RemoveRange };
+enum class VerticaProjectionKind { Standard, LiveAggregate, TopK };
+enum class VerticaSegmentation { Default, Hash, Unsegmented };
+template<class Name> struct BasicVerticaProjection {
+  struct Column {
+    Name name;
+    std::optional<std::string> encoding;
+    std::optional<std::uint64_t> accessRank;
+    std::size_t storageGroup = 0;
+    SourceRange origin;
+  };
+  VerticaProjectionAction action = VerticaProjectionAction::Create;
+  VerticaProjectionKind kind = VerticaProjectionKind::Standard;
+  VerticaSegmentation segmentation = VerticaSegmentation::Default;
+  std::vector<Column> columns;
+  std::optional<Name> rename;
+  std::optional<std::uint64_t> offset, ksafe;
+  bool ksafeWritten = false;
+  ExprId lower = 0, upper = 0;
+  SourceRange origin;
+};
+
 template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicHsqlDbTemporal<Name>> hsqlDbTemporal;
+  std::shared_ptr<const BasicVerticaProjection<Name>> verticaProjection;
   std::optional<EdbTableRowIds> edbTableRowIds;
   std::shared_ptr<const BasicSnowflakeDynamicTable<Name>> snowflakeDynamicTable;
   std::shared_ptr<const BasicSnowflakeClone<Qualified>> snowflakeClone;
@@ -5664,6 +5687,7 @@ struct Statement {
   std::vector<TableSource> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   std::optional<GroupedRowLimit> limitBy;
+  ExprId verticaProjectionSegmentation = 0;
   std::optional<CqlReadOptions> cqlRead;
   std::optional<CqlWriteOptions> cqlWrite;
   std::optional<QuestDbLatest> questDbLatest;
@@ -5848,6 +5872,7 @@ struct TableDefinition {
   std::shared_ptr<const Db2zTableOptions> db2zTable = {};
   std::shared_ptr<const FabricWarehouseTableCatalog> fabricWarehouse;
   std::shared_ptr<const SnowflakeDynamicTableCatalog> snowflakeDynamicTable;
+  std::optional<bool> verticaProjectionEnabled, verticaProjectionHasRange;
   // True for an explicit NDB engine, false for another explicit engine.
   std::optional<bool> mysqlNdbEngine;
   bool db2BusinessPeriodKnown = false;
@@ -6027,7 +6052,7 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
   Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role, MySqlAccount,
-  Publication, Subscription, DatabaseLink, ForeignDataWrapper, ForeignServer, EventTrigger, TableGroup, ChangeStream };
+  Publication, Subscription, DatabaseLink, ForeignDataWrapper, ForeignServer, EventTrigger, TableGroup, ChangeStream, Projection };
 enum class PgPublicationScope { Empty, Explicit, AllTables, AllSequences, AllTablesAndSequences };
 struct PgSubscriptionState {
   std::optional<bool> enabled, hasSlot;
@@ -6591,6 +6616,7 @@ struct ModelStatement {
   std::vector<ModelTable> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   std::optional<GroupedRowLimit> limitBy;
+  ExprId verticaProjectionSegmentation = 0;
   std::optional<CqlReadOptions> cqlRead;
   std::optional<CqlWriteOptions> cqlWrite;
   std::optional<QuestDbLatest> questDbLatest;

@@ -9652,6 +9652,7 @@ void Printer::ddl(const ModelStatement &q) {
   const auto &d = *q.ddl;
   if (d.snowflakeClone) fail("Snowflake CLONE requires the original statement");
   if (d.hsqlDbTemporal) fail("HyperSQL system-versioned DDL requires the original statement");
+  if (d.verticaProjection) fail("Vertica projection DDL requires the original statement");
   if (d.db2BusinessPeriod && (!db2() || targetExtension != SqlExtension::None))
     fail("Db2 BUSINESS_TIME period declarations require native application-time semantics");
   if ((!d.sqlServerLocalIndexes.empty() || d.sqlServerMemoryOptimization) && (!mssql() || program.sourceDialect != Dialect::SQLServer))
@@ -10248,6 +10249,7 @@ void Printer::ddl(const ModelStatement &q) {
     case ObjectKind::Routine:
     case ObjectKind::Macro:
     case ObjectKind::Timeseries:
+    case ObjectKind::Projection:
     case ObjectKind::IgniteZone:
       fail("invalid CREATE object dispatch", DiagnosticCode::InvalidQueryShape);
     }

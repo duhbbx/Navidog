@@ -1,0 +1,196 @@
+catalog data <<SQL
+CREATE TABLE public.trade (id INTEGER, city VARCHAR(100), bid INT, ask INT, traded_on DATE);
+CREATE TABLE overseas.trade (id INTEGER, city VARCHAR(100), bid INT, ask INT, traded_on DATE);
+SQL
+case projection-from-physical-anchor valid catalog=data <<SQL
+CREATE PROJECTION public.trade_full AS SELECT * FROM public.trade;
+SQL
+case named-output-and-encoding valid catalog=data <<SQL
+CREATE PROJECTION public.trade_city
+  (place ENCODING BLOCK_DICT ACCESSRANK 2, quantity ENCODING DELTAVAL)
+AS SELECT city, bid + ask FROM public.trade ORDER BY city;
+SQL
+case grouping-columns-in-one-storage-file valid catalog=data <<SQL
+CREATE PROJECTION public.trade_group (place ENCODING RLE, GROUPED(bid ENCODING DELTAVAL, ask))
+AS (SELECT city, bid, ask FROM public.trade) KSAFE 1;
+SQL
+case grouping-all-columns-and-offset valid catalog=data <<SQL
+CREATE PROJECTION public.trade_group (GROUPED(id, city))
+AS SELECT id, city FROM public.trade SEGMENTED BY HASH(id) ALL NODES OFFSET 0 KSAFE 0;
+SQL
+case single-projection-with-unsegmented-replicas valid catalog=data <<SQL
+CREATE PROJECTION public.trade_unsegmented AS SELECT id FROM public.trade UNSEGMENTED ALL NODES;
+SQL
+case segmentation-can-use-output-alias valid catalog=data <<SQL
+CREATE PROJECTION public.trade_named AS SELECT tr.id AS row_id, tr.ask
+FROM public.trade AS tr ORDER BY row_id SEGMENTED BY HASH(row_id) ALL NODES;
+SQL
+case ksafety-using-server-default valid catalog=data <<SQL
+CREATE PROJECTION IF NOT EXISTS public.trade_views AS SELECT id FROM public.trade KSAFE;
+SQL
+case declare-numeric-partition-range valid catalog=data <<SQL
+CREATE PROJECTION public.trade_subset AS SELECT id FROM public.trade
+SEGMENTED BY HASH(id) ALL NODES KSAFE 1 ON PARTITION RANGE BETWEEN 1 AND 100;
+SQL
+case open-partition-range valid catalog=data <<SQL
+CREATE PROJECTION public.trade_subset AS SELECT traded_on FROM public.trade
+ON PARTITION RANGE BETWEEN DATE '2020-01-01' AND NULL;
+SQL
+case projection-range-computed-from-stable-input valid catalog=data <<SQL
+CREATE PROJECTION public.trade_subset AS SELECT traded_on FROM public.trade
+ON PARTITION RANGE BETWEEN CURRENT_DATE - INTERVAL '1 month' AND CURRENT_DATE;
+SQL
+case live-aggregate-projection valid catalog=data <<SQL
+CREATE PROJECTION public.trade_by_city (city, gross_bid)
+AS SELECT city, SUM(bid) FROM public.trade GROUP BY city KSAFE 1;
+SQL
+case live-aggregate-query-alias-allowed valid catalog=data <<SQL
+CREATE PROJECTION public.trade_by_city AS SELECT city AS town, SUM(bid) AS bids
+FROM public.trade GROUP BY town;
+SQL
+case top-k-projection-with-null-order valid catalog=data <<SQL
+CREATE PROJECTION public.trade_rank (city, bid, id)
+AS SELECT t.city, t.bid, t.id FROM public.trade t
+LIMIT 5 OVER (PARTITION BY t.city ORDER BY t.bid DESC NULLS LAST, t.id);
+SQL
+case top-k-projection-uses-alias valid catalog=data <<SQL
+CREATE PROJECTION public.trade_rank
+AS SELECT city AS place, bid AS price, id FROM public.trade
+LIMIT 2 OVER (PARTITION BY place ORDER BY price DESC);
+SQL
+case projection-list-arity-differs semantic-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad (id, city, bid) AS SELECT id, city FROM public.trade;
+SQL
+case star-derived-list-arity-differs semantic-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad (id, city) AS SELECT * FROM public.trade;
+SQL
+case projection-column-name-duplicates semantic-error DuplicateAlias catalog=data <<SQL
+CREATE PROJECTION public.trade_bad (City, "CITY") AS SELECT city, ask FROM public.trade;
+SQL
+case unknown-projection-encoding syntax-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad (id ENCODING unknown_codec) AS SELECT id FROM public.trade;
+SQL
+case grouped-needs-more-than-one-column syntax-error catalog=data <<SQL
+CREATE PROJECTION public.trade_bad (GROUPED(id)) AS SELECT id FROM public.trade;
+SQL
+case empty-explicit-columns syntax-error catalog=data <<SQL
+CREATE PROJECTION public.trade_bad () AS SELECT id FROM public.trade;
+SQL
+case anchor-must-exist semantic-error UnknownTable catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id FROM public.no_such_table;
+SQL
+case projection-and-anchor-schema-mismatch semantic-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id FROM overseas.trade;
+SQL
+case projected-column-does-not-exist semantic-error UnknownColumn catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT missing FROM public.trade;
+SQL
+case segmented-by-unknown-anchor-column semantic-error UnknownColumn catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id FROM public.trade SEGMENTED BY HASH(missing) ALL NODES;
+SQL
+case segmentation-cannot-be-a-string semantic-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id FROM public.trade SEGMENTED BY 'bad' ALL NODES;
+SQL
+case segmentation-cannot-be-negative semantic-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id FROM public.trade SEGMENTED BY -1 ALL NODES;
+SQL
+case segmented-requires-all-nodes syntax-error catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id FROM public.trade SEGMENTED BY HASH(id) NODES;
+SQL
+case unsegmented-offset-invalid unsupported catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id FROM public.trade UNSEGMENTED ALL NODES OFFSET 1;
+SQL
+case no-filter-on-projection-select syntax-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id FROM public.trade WHERE id > 1;
+SQL
+case no-join-on-projection-select syntax-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT a.id FROM public.trade a JOIN public.trade b ON a.id = b.id;
+SQL
+case no-distinct-on-projection-select syntax-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT DISTINCT city FROM public.trade;
+SQL
+case projection-regular-limit-invalid syntax-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id FROM public.trade LIMIT 1;
+SQL
+case top-k-count-not-zero syntax-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT city, bid FROM public.trade LIMIT 0 OVER (PARTITION BY city ORDER BY bid);
+SQL
+case top-k-count-not-dynamic syntax-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT city, bid FROM public.trade LIMIT ? OVER (PARTITION BY city ORDER BY bid);
+SQL
+case top-k-key-order semantic-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT bid, city FROM public.trade LIMIT 1 OVER (PARTITION BY city ORDER BY bid);
+SQL
+case aggregation-key-order semantic-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id, city, SUM(bid) FROM public.trade GROUP BY city, id;
+SQL
+case projection-aggregate-needs-grouping semantic-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT SUM(bid) FROM public.trade;
+SQL
+case projection-window-expression-unavailable semantic-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT RANK() OVER (ORDER BY bid) FROM public.trade;
+SQL
+case partition-endpoint-cannot-be-parameter semantic-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id FROM public.trade ON PARTITION RANGE BETWEEN ? AND 10;
+SQL
+case view-not-a-physical-anchor script-error InvalidQueryShape catalog=data <<SQL
+CREATE VIEW public.trade_v AS SELECT id FROM public.trade;
+CREATE PROJECTION public.trade_bad AS SELECT id FROM public.trade_v;
+SQL
+case altered-column-name-visible-to-followup-select script-valid catalog=data <<SQL
+CREATE PROJECTION public.trade_named (event_id) AS SELECT id FROM public.trade;
+ALTER PROJECTION public.trade_named RENAME TO renamed;
+SELECT event_id FROM public.renamed;
+SQL
+case projection-columns-only-from-stored-output script-error UnknownColumn catalog=data <<SQL
+CREATE PROJECTION public.trade_named (event_id) AS SELECT id FROM public.trade;
+SELECT bid FROM public.trade_named;
+SQL
+case detect-use-after-disable script-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_p AS SELECT id, bid FROM public.trade;
+ALTER PROJECTION public.trade_p DISABLE;
+SELECT id FROM public.trade_p;
+SQL
+case projection-reenabled script-valid catalog=data <<SQL
+CREATE PROJECTION public.trade_p AS SELECT id, bid FROM public.trade;
+ALTER PROJECTION public.trade_p DISABLE;
+ALTER PROJECTION public.trade_p ENABLE;
+SELECT id FROM public.trade_p;
+SQL
+case drop-existing-and-guard-absent script-valid catalog=data <<SQL
+CREATE PROJECTION public.trade_a AS SELECT id FROM public.trade;
+CREATE PROJECTION public.trade_b AS SELECT bid FROM public.trade;
+DROP PROJECTION IF EXISTS public.trade_a, public.trade_b RESTRICT;
+DROP PROJECTION IF EXISTS public.trade_a;
+SQL
+case stale-name-after-rename script-error UnknownTable catalog=data <<SQL
+CREATE PROJECTION public.trade_a AS SELECT id FROM public.trade;
+ALTER PROJECTION public.trade_a RENAME TO trade_recent;
+ALTER PROJECTION public.trade_a DISABLE;
+SQL
+case cannot-change-range-on-plain-projection script-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_rollup AS SELECT id FROM public.trade;
+ALTER PROJECTION public.trade_rollup ON PARTITION RANGE BETWEEN 2 AND 5;
+SQL
+case remove-existing-range script-valid catalog=data <<SQL
+CREATE PROJECTION public.trade_recent AS SELECT id FROM public.trade ON PARTITION RANGE BETWEEN 1 AND 100;
+ALTER PROJECTION public.trade_recent ON PARTITION RANGE BETWEEN 2 AND 5;
+ALTER PROJECTION public.trade_recent REMOVE PARTITION RANGE;
+SELECT id FROM public.trade_recent;
+SQL
+case clearing-range-with-both-null-is-persisted script-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_recent AS SELECT id FROM public.trade ON PARTITION RANGE BETWEEN 1 AND 100;
+ALTER PROJECTION public.trade_recent ON PARTITION RANGE BETWEEN NULL AND NULL;
+ALTER PROJECTION public.trade_recent ON PARTITION RANGE BETWEEN 2 AND 5;
+SQL
+case partition-numeric-range-inverted semantic-error InvalidQueryShape catalog=data <<SQL
+CREATE PROJECTION public.trade_bad AS SELECT id FROM public.trade ON PARTITION RANGE BETWEEN 10 AND -1;
+SQL
+case projection-pattern-expansion-marked-unsupported unsupported catalog=data <<SQL
+CREATE PROJECTION public.trade_pattern AS SELECT MATCH_COLUMNS('trade.*') FROM public.trade;
+SQL
+case atomic-kind-check-for-multiple-objects script-error InvalidQueryShape catalog=data <<SQL
+CREATE TABLE public.plain_table (id INT);
+CREATE PROJECTION public.trade_a AS SELECT id FROM public.trade;
+DROP PROJECTION public.trade_a, public.plain_table;
+SQL

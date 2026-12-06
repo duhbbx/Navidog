@@ -183,6 +183,8 @@ const char *objectKindName(ObjectKind k) {
     return "TIMESERIES";
   case ObjectKind::IgniteZone:
     return "ZONE";
+  case ObjectKind::Projection:
+    return "PROJECTION";
   }
   return "UNKNOWN";
 }

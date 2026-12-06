@@ -7101,6 +7101,19 @@ int main() {
       check(!find(at("SELECT * FROM history_rows FOR SYSTEM_TIME AS O|", old), "OF", CompletionKind::Keyword),
             "HyperSQL offered history syntax on a server before 2.5");
     }
+    {
+      auto at = [&](std::string text) {
+        lastCompletionInput = text;
+        const auto cursor = text.find('|');
+        check(cursor != std::string::npos, "missing Vertica completion cursor");
+        text.erase(cursor, 1);
+        return completeSql(Dialect::Vertica, text, cursor, nullptr, {"", "public", Dialect::Vertica}, {});
+      };
+      expect(at("CREATE PROJECTION trade_p (city ENCODING RL|"), "RLE", CompletionKind::Keyword);
+      expect(at("ALTER PROJECTION trade_p DIS|"), "DISABLE", CompletionKind::Keyword);
+      expect(at("CREATE TABLE trade(id INT); CREATE PROJECTION trade_open AS SELECT id FROM trade; DROP PROJECTION trade_o|"),
+             "trade_open", CompletionKind::Table);
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     r = completeSql(pg, "SELECT x", 8, &c, {}, o);

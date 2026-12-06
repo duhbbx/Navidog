@@ -26,7 +26,8 @@ std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   const bool pg=d==Dialect::PostgreSQL,ora=d==Dialect::Oracle,h2=d==Dialect::H2,trino=d==Dialect::Trino;
   const bool hsql = d == Dialect::HsqlDb;
   const bool flink = d == Dialect::Flink;
-  if(!my && !pg && !ora && !h2 && !trino && !flink && !hsql && d != Dialect::Netezza)return "interval syntax is unavailable in target dialect";
+  const bool vertica = d == Dialect::Vertica;
+  if(!my && !pg && !ora && !h2 && !trino && !flink && !hsql && !vertica && d != Dialect::Netezza)return "interval syntax is unavailable in target dialect";
   if(static_cast<unsigned>(s.leading)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.trailing)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.mysqlUnit)>static_cast<unsigned>(IntervalUnit::SecondMicrosecond))return "invalid interval unit";
@@ -158,7 +159,7 @@ ExprId Parser::intervalExpression() {
     const bool hsql = context_.dialect == Dialect::HsqlDb;
     const bool standardPrecision = ddlGrammar().oracle || h2 || hsql;
     if (!ddlGrammar().postgres && !standardPrecision && context_.dialect != Dialect::Flink &&
-        context_.dialect != Dialect::Netezza)
+        context_.dialect != Dialect::Netezza && context_.dialect != Dialect::Vertica)
       fail("INTERVAL literals are unavailable in this dialect",DiagnosticCode::ExpectedToken);
     auto precision=[&](int maximum) {
       if(current().kind!=TokenKind::Number || current().value.empty() || current().value.size()>2 ||

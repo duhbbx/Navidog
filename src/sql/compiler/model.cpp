@@ -2796,6 +2796,9 @@ public:
           out.definition = std::make_shared<const TableDefinition>(std::move(definition));
         }
       }
+      if (out.definition && out.definition->verticaProjectionEnabled == false)
+        c.report(DiagnosticCode::InvalidQueryShape, out.sourceNameOrigin,
+                 "this Vertica projection was disabled earlier in the script");
       if (!out.sqlServerHints.empty())
         validateSqlServerTableHints(c, t, out, tableOffset && m.tables.empty() ? s.kind : StatementKind::Select, catalog, names);
       if (!out.indexHints.empty()) {
@@ -2918,6 +2921,7 @@ public:
       for (auto &fill : m.questDbSample->fill) fill.value = ids.at(fill.value);
     }
     m.systemTime = ids[s.systemTime];
+    m.verticaProjectionSegmentation = ids.at(s.verticaProjectionSegmentation);
     m.fabricWarehouseFromFirst = s.fabricWarehouseFromFirst;
     m.fabricWarehouseOrderAll = s.fabricWarehouseOrderAll;
     m.fabricWarehouseSnapshot = s.fabricWarehouseSnapshot;
@@ -3082,6 +3086,11 @@ public:
           else if (relation && relation->kindKnown && relation->kind != ObjectKind::Table)
             c.report(DiagnosticCode::InvalidQueryShape, origin, "Snowflake table clones require a source table");
         }
+      }
+      if (ddl.verticaProjection) {
+        const auto noRelations = std::make_shared<const Shape>();
+        bind(m, ddl.verticaProjection->lower, {}, false, ctes, {}, pendingQueries, noRelations);
+        bind(m, ddl.verticaProjection->upper, {}, false, ctes, {}, pendingQueries, noRelations);
       }
       if (ddl.db2BusinessPeriod) validateDb2BusinessPeriod(c, *s.ddl, ddl);
       if (ddl.athenaTable) validateAthenaTable(c, ddl);
@@ -4428,6 +4437,8 @@ public:
       }
       validateYellowbrickLayout(c, m, std::move(shape));
     }
+    if (m.source && m.ddl && m.ddl->verticaProjection)
+      validateVerticaProjection(m, c.model.queries.at(m.source - 1));
     if (m.source && m.ddl && m.ddl->sapAseSelectInto) {
       const auto &into = *m.ddl->sapAseSelectInto;
       auto definition = output(c.model.queries.at(m.source - 1));
@@ -4713,10 +4724,12 @@ public:
       for (const auto &item : m.limitBy->order)
         bind(m, item.expression, visible, true, ctes, outer, pendingQueries, visibleShape);
     }
+    bind(m, m.verticaProjectionSegmentation, visible, true, ctes, outer, pendingQueries,
+         visibleShape, 1, false, true);
     const bool mysqlAliases = isMySqlDialect(c.dialect);
     const bool expressionAliases = mysqlAliases || sqlAnywhereAliases || c.dialect == Dialect::SQLite ||
         isWarehouseSql(c.dialect) || isLakehouseSql(c.dialect) || c.dialect == Dialect::Snowflake ||
-        isDataFusionSql(c.dialect);
+        isDataFusionSql(c.dialect) || c.dialect == Dialect::Vertica;
     const bool oracleGroupingAliases =
         featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
     const bool oracleGroupingPositions = m.context.oracleGroupByPositionEnabled &&
@@ -6503,6 +6516,7 @@ private:
       work.push_back(s.cqlWrite->ttl);
       work.push_back(s.cqlWrite->timestamp);
     }
+    work.push_back(s.verticaProjectionSegmentation);
     if (s.limitBy) {
       work.push_back(s.limitBy->count);
       work.push_back(s.limitBy->offset);
@@ -8909,6 +8923,75 @@ private:
           c.report(DiagnosticCode::InvalidQueryShape, value.origin,
                    "HyperSQL period column " + column->name + " requires DEFAULT or OVERRIDING USER VALUE");
       }
+    }
+  }
+
+  void validateVerticaProjection(ModelStatement &statement, const ModelSelect &source) {
+    const auto &ddl = *statement.ddl;
+    const auto &projection = *ddl.verticaProjection;
+    const auto &anchor = source.tables.front();
+    if (anchor.definition && anchor.definition->kindKnown && anchor.definition->kind != ObjectKind::Table)
+      c.report(DiagnosticCode::InvalidQueryShape, anchor.sourceNameOrigin,
+               "Vertica projection requires a physical anchor table");
+    const auto contextName = [&](const auto &name, std::size_t position) -> std::string_view {
+      if (name.size() >= position) return name[name.size() - position];
+      return position == 3 ? statement.context.database : statement.context.schema;
+    };
+    for (std::size_t position : {2, 3}) {
+      const auto target = contextName(ddl.name, position);
+      const auto origin = contextName(anchor.name, position);
+      if (!target.empty() && !origin.empty() && !relationEquals(target, origin))
+        c.report(DiagnosticCode::InvalidQueryShape, anchor.sourceNameOrigin,
+                 "a Vertica projection and its anchor table must share database and schema");
+    }
+    const auto features = inspectQueryFeatures(source, c.dialect, c.options.limits.nodes, c.options.shouldStop);
+    if (features && (features->window ||
+        (features->aggregate && projection.kind != VerticaProjectionKind::LiveAggregate)))
+      c.report(DiagnosticCode::InvalidQueryShape, source.origin,
+               "Vertica projection window functions are unavailable and aggregates require GROUP BY");
+    auto shape = output(source);
+    if (!projection.columns.empty() && shape.arityKnown && projection.columns.size() != shape.columns.size())
+      c.report(DiagnosticCode::InvalidQueryShape, projection.origin,
+               "Vertica projection column list must match the SELECT output width");
+    std::set<std::string> names;
+    for (const auto &column : projection.columns) {
+      checkStop(c);
+      if (!names.insert(asciiUpper(column.name)).second)
+        c.report(DiagnosticCode::DuplicateAlias, column.origin, "duplicate Vertica projection column: " + column.name);
+    }
+    for (std::size_t i = 0; i < std::min(shape.columns.size(), projection.columns.size()); ++i)
+      shape.columns[i].name = projection.columns[i].name;
+    for (auto &column : shape.columns) column.writable = false;
+    shape.kind = ObjectKind::Projection;
+    shape.verticaProjectionEnabled = true;
+    shape.verticaProjectionHasRange = projection.lower &&
+        (statement.expressions.at(projection.lower).kind != ExprKind::Null ||
+         statement.expressions.at(projection.upper).kind != ExprKind::Null);
+    if (shape.arityKnown && !projection.columns.empty() && projection.columns.size() == shape.columns.size())
+      shape.complete = true;
+    chargeColumns(shape.columns.size());
+    statement.derivedTableDefinition = std::make_shared<const TableDefinition>(std::move(shape));
+    const auto boundColumn = [&](ExprId id) -> std::optional<ColumnBinding> {
+      const auto &expression = source.expressions.at(id);
+      if (expression.outputColumn && *expression.outputColumn < source.projections.size())
+        return source.expressions.at(source.projections[*expression.outputColumn].expression).binding;
+      return expression.binding;
+    };
+    const auto verifyOrder = [&](ExprId id, std::size_t position) {
+      if (position >= source.projections.size()) return;
+      const auto actual = boundColumn(id);
+      const auto expected = boundColumn(source.projections[position].expression);
+      if (actual && expected &&
+          std::tie(actual->scope, actual->table, actual->column) != std::tie(expected->scope, expected->table, expected->column))
+        c.report(DiagnosticCode::InvalidQueryShape, source.expressions.at(id).origin,
+                 "Vertica projection partition, grouping and Top-K ordering keys must follow SELECT list order");
+    };
+    if (source.limitBy) {
+      std::size_t position = 0;
+      for (const auto key : source.limitBy->keys) verifyOrder(key, position++);
+      for (const auto &key : source.limitBy->order) verifyOrder(key.expression, position++);
+    } else {
+      for (std::size_t i = 0; i < source.groupBy.size(); ++i) verifyOrder(source.groupBy[i], i);
     }
   }
 
