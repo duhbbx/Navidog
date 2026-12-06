@@ -582,6 +582,81 @@ public final class Bridge {
         finish(response,0,bytes,false,false);
     }
 
+    private static void phoenixTablePermissions(Request request, Connection connection, String schema, String table,
+                                                int maxRows, int maxBytes, int maxCell, Bytes response) throws Exception {
+        if (table.isEmpty() || table.indexOf(0) >= 0 || schema.indexOf(0) >= 0)
+            throw new SQLException("Phoenix 表名无效");
+        request.checkCancelled();
+        ClassLoader loader = connection.getClass().getClassLoader();
+        Class<?> phoenix = Class.forName("org.apache.phoenix.jdbc.PhoenixConnection", true, loader);
+        String tenant = connection.getCatalog();
+        if (!connection.isWrapperFor(phoenix) || (tenant != null && !tenant.isEmpty()))
+            throw new SQLException("Phoenix 权限目录需要全局 HBase JDBC 客户端");
+        Object current = connection.unwrap(phoenix);
+        Class<?> runtime = Class.forName("org.apache.phoenix.util.PhoenixRuntime", true, loader);
+        String fullName = schema.isEmpty() ? table : schema + "." + table;
+        Object pTable = runtime.getMethod("getTableNoCache", Connection.class, String.class).invoke(null, current, fullName);
+        Class<?> tableApi = Class.forName("org.apache.phoenix.schema.PTable", true, loader);
+        Object physical = tableApi.getMethod("getPhysicalName").invoke(pTable);
+        Class<?> pName = Class.forName("org.apache.phoenix.schema.PName", true, loader);
+        String physicalName = (String) pName.getMethod("getString").invoke(physical);
+        Class<?> tableName = Class.forName("org.apache.hadoop.hbase.TableName", true, loader);
+        Object nativeName = tableName.getMethod("valueOf", String.class).invoke(null, physicalName);
+        Class<?> permissionsRequest = Class.forName(
+            "org.apache.hadoop.hbase.security.access.GetUserPermissionsRequest", true, loader);
+        Object builder = permissionsRequest.getMethod("newBuilder", tableName).invoke(null, nativeName);
+        Object permissionQuery = builder.getClass().getMethod("build").invoke(builder);
+        Class<?> servicesApi = Class.forName("org.apache.phoenix.query.ConnectionQueryServices", true, loader);
+        Object services = phoenix.getMethod("getQueryServices").invoke(current);
+        Class<?> adminApi = Class.forName("org.apache.hadoop.hbase.client.Admin", true, loader);
+        Class<?> permissionApi = Class.forName("org.apache.hadoop.hbase.security.access.Permission", true, loader);
+        Class<?> userPermission = Class.forName("org.apache.hadoop.hbase.security.access.UserPermission", true, loader);
+        Class<?> tablePermission = Class.forName("org.apache.hadoop.hbase.security.access.TablePermission", true, loader);
+        String[] columns = {"GRANTEE", "PRIVILEGES", "FAMILY_HEX", "QUALIFIER_HEX"};
+        List<String[]> rows = new ArrayList<>();
+        long size = 256;
+        boolean truncated = false;
+        try (AutoCloseable admin = (AutoCloseable) servicesApi.getMethod("getAdmin").invoke(services)) {
+            List<?> permissions = (List<?>) adminApi.getMethod("getUserPermissions", permissionsRequest).invoke(admin, permissionQuery);
+            for (Object entry : permissions) {
+                request.checkCancelled();
+                Object permission = userPermission.getMethod("getPermission").invoke(entry);
+                if (!tablePermission.isInstance(permission)) continue;
+                String principal = (String) userPermission.getMethod("getUser").invoke(entry);
+                StringJoiner actions = new StringJoiner(", ");
+                for (Object action : (Object[]) permissionApi.getMethod("getActions").invoke(permission))
+                    actions.add(((Enum<?>) action).name());
+                byte[] family = (byte[]) tablePermission.getMethod("getFamily").invoke(permission);
+                byte[] qualifier = (byte[]) tablePermission.getMethod("getQualifier").invoke(permission);
+                String[] row = {principal, actions.toString(), family == null ? "" : HexFormat.of().formatHex(family),
+                                qualifier == null ? "" : HexFormat.of().formatHex(qualifier)};
+                long rowSize = 24;
+                boolean clipped = false;
+                for (String value : row) {
+                    rowSize += value.length() * 2L;
+                    clipped |= value.length() * 2L > maxCell;
+                }
+                if (clipped || rows.size() >= maxRows || size + rowSize > maxBytes) {
+                    truncated = true;
+                    break;
+                }
+                rows.add(row);
+                size += rowSize;
+            }
+        }
+        response.data.writeInt(1);
+        response.data.writeInt(columns.length);
+        for (String column : columns) {
+            writeText(response.data, column);
+            writeText(response.data, "VARCHAR");
+        }
+        response.data.writeInt(rows.size());
+        for (String[] row : rows)
+            for (String value : row)
+                new Cell(value, null, false).write(response.data);
+        finish(response, 0, size, truncated, false);
+    }
+
     private static void metadata(Request request, Connection connection, DataInputStream input, Bytes response)
         throws Exception {
         int kind = input.readUnsignedByte();
@@ -590,6 +665,10 @@ public final class Bridge {
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576)
             throw new IOException("JDBC 元数据结果限制无效");
+        if (kind == 17) {
+            phoenixTablePermissions(request, connection, schema, object, maxRows, maxBytes, maxCell, response);
+            return;
+        }
         if(kind==11) {
             ClassLoader loader=connection.getClass().getClassLoader();
             Class<?> api=Class.forName("com.google.cloud.spanner.jdbc.CloudSpannerJdbcConnection",true,loader);

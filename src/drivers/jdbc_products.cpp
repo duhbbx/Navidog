@@ -67,7 +67,8 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         spec.supportsTransactions = p.driver==DatabaseKind::SapHana || p.driver==DatabaseKind::Redshift || p.driver==DatabaseKind::MogDb ||
             p.driver==DatabaseKind::Informix || p.driver==DatabaseKind::GBase8s || p.driver==DatabaseKind::HsqlDb ||
             p.driver==DatabaseKind::Derby || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql ||
-            p.driver==DatabaseKind::Exasol || p.driver==DatabaseKind::Teradata || p.driver==DatabaseKind::Vertica;
+            p.driver==DatabaseKind::Exasol || p.driver==DatabaseKind::Teradata || p.driver==DatabaseKind::Vertica ||
+            p.driver==DatabaseKind::Phoenix;
         if (p.driver==DatabaseKind::GBase8a && !p.database.isEmpty()) {
             const QRegularExpression address(R"(^(jdbc:gbase://[^/?]+)(?:/[^?]*)?(\?.*)?$)",
                 QRegularExpression::CaseInsensitiveOption);

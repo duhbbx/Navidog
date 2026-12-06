@@ -30,6 +30,22 @@ void setGbaseBackslashEscaping(Database&,const Cancellation&);
 bool gbaseScalarColumn(const TableColumn&);
 QString analyticalJdbcSchemaSql(DatabaseKind,const QString&);
 TableDefinition readAnalyticalJdbcTable(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&,bool details);
+struct PhoenixCopySql {
+    QString create;
+    QStringList indexes;
+};
+void preparePhoenixCopy(Database&,const ConnectionProfile&,const CatalogNode&,const CatalogNode&,const TaskContext&,PhoenixCopySql&);
+qint64 writePhoenixTable(Database&,const ConnectionProfile&,const CatalogNode&,QIODevice&,bool,int,const TaskContext&);
+void writePhoenixSchema(Database&,const ConnectionProfile&,const CatalogNode&,QIODevice&,const TaskContext&);
+QString exportPhoenixSchema(const ConnectionProfile&,const CatalogNode&,const QString&,const TaskContext&);
+bool phoenixGlobalSession(Database&,const Cancellation&);
+QString phoenixNativeDdl(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
+QString phoenixWritableTableId(Database&,const CatalogNode&,const Cancellation&);
+bool phoenixScalarColumn(const TableColumn&);
+QString phoenixColumnName(const TableColumn&);
+QString phoenixKeyPredicate(const TableDefinition&,const QVector<QVariant>&);
+void requirePhoenixNewRow(Database&,const ConnectionProfile&,const TableDefinition&,const QVector<QVariant>&,const Cancellation&);
+QString phoenixLiteral(QString);
 QString phoenixScalarSql(const QVariant&,const QString& type);
 QStringList analyticalJdbcTableChanges(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);
 }

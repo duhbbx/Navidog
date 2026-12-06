@@ -262,12 +262,14 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     grantee_=new navidog::ui::TextInput(fields_);grantee_->setObjectName("taskGrantee");granteeHost_=new navidog::ui::TextInput("%",fields_);granteeHost_->setObjectName("taskGranteeHost");revoke_=new navidog::ui::CheckBox("撤销所选权限",fields_);
     if (task.action==A::GrantPrivileges) {
         const bool impala=p.driver==navidog::DatabaseKind::Impala;
+        const bool phoenix=p.driver==navidog::DatabaseKind::Phoenix;
         const bool manticore=p.driver==navidog::DatabaseKind::ManticoreSearch;
         const bool bigquery=p.driver==navidog::DatabaseKind::BigQuery;
         const bool spanner=p.driver==navidog::DatabaseKind::Spanner;
         const bool cql=navidog::isCqlFamily(p.driver);
         const bool hive=p.driver==navidog::DatabaseKind::Hive || usesTranswarpWarehouse(p.driver);
         if (bigquery) grantee_->setPlaceholderText("user:name@example.com");
+        if (phoenix) grantee_->setPlaceholderText("HBase 用户名或 @用户组");
         form->addRow(bigquery ? "IAM 主体：" : spanner ? "数据库角色：" : hive || impala || manticore ? "用户：" : "用户 / 角色：",grantee_);
         if (navidog::isMySqlFamily(p.driver) || p.driver==navidog::DatabaseKind::GBase8a) form->addRow("账号主机：",granteeHost_);
         else granteeHost_->hide();
@@ -276,7 +278,8 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         line->setContentsMargins(0,0,0,0);
         auto* group=impala || cql || manticore ? new QButtonGroup(choices) : nullptr;
         const bool clickhouse=p.driver==navidog::DatabaseKind::ClickHouse;
-        const auto available=p.driver==navidog::DatabaseKind::Databend ? QStringList{"SELECT","INSERT"} :
+        const auto available=phoenix ? QStringList{"READ","WRITE","EXEC","CREATE","ADMIN"} :
+            p.driver==navidog::DatabaseKind::Databend ? QStringList{"SELECT","INSERT"} :
             clickhouse ? QStringList{"SELECT","INSERT","ALTER UPDATE","ALTER DELETE","ALTER TABLE","DROP TABLE","TRUNCATE","OPTIMIZE"} :
             bigquery ? QStringList{"roles/bigquery.dataViewer","roles/bigquery.dataEditor","roles/bigquery.dataOwner"} :
             manticore ? QStringList{"read","write","schema"} :

@@ -698,6 +698,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             if (field.codec) charsets.insert(field.charset);
             else fallback = true;
         }
+        if (driver==K::Phoenix && !phoenixScalarColumn(column))
+            fail("Phoenix 数据生成仅支持标量字段："+column.name);
         if (driver==K::GBase8a && !gbaseScalarColumn(column))
             fail("GBase 8a 数据生成仅支持标量字段："+column.name);
         if (driver==K::Exasol && !exasolScalarColumn(column))
@@ -750,7 +752,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             fail("请为非自增的 TDSQL 分表键配置生成规则：" + column.name);
         // The proxy needs an explicit NULL to route an auto-increment shard key.
         if (!field.omitted || (routesInsert && column.autoIncrement)) {
-            insertColumns << quoteIdentifier(column.name, driver);
+            insertColumns << (driver==K::Phoenix?phoenixColumnName(column):quoteIdentifier(column.name, driver));
             insertIndices << int(fields.size());
         }
         fields << std::move(field);
@@ -909,12 +911,18 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         if (outcome.partial) outcome.error=outcome.report+"\n"+outcome.error;
         return;
     }
-    const QString prefix = "INSERT INTO " + tableName;
+    const bool phoenix=driver==K::Phoenix;
+    if (phoenix && (table.node.key.isEmpty() || primaryKeyColumns(table).isEmpty()))
+        fail("Phoenix 数据生成需要已启用 Omid 且具有完整行键的基表。");
+    if (phoenix)
+        for (const auto key:primaryKeyColumns(table))
+            if (!insertIndices.contains(key)) fail("请为 Phoenix 行键配置生成值："+table.columns[key].name);
+    const QString prefix = (phoenix?"UPSERT INTO ":"INSERT INTO ") + tableName;
     if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==K::ManticoreSearch))
         fail("此引擎至少需要一列显式值才能使用本工具写入");
     const bool snowflake=driver==K::Snowflake;
     const auto header = prefix + " (" + insertColumns.join(", ") + (snowflake ? ") SELECT " : ") VALUES ");
-    const int batchSize = warehouse ? 1000 : driver==K::Access || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || insertIndices.isEmpty() ? 1 :
+    const int batchSize = warehouse ? 1000 : driver==K::Access || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || phoenix || insertIndices.isEmpty() ? 1 :
         std::max(1, std::min(250, 900 / int(insertIndices.size())));
     QVector<QVariant> arguments;
     QStringList tuples;
@@ -959,10 +967,12 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             if (warehouse) fail("生成数据超出单条写入上限。");
             flush();
         }
+        if (phoenix) requirePhoenixNewRow(db,profile,table,values,cancel);
         QStringList markers;
         for (const int index : insertIndices) {
             auto value = std::move(values[index]);
             if (hasOlapWorkbench(driver)) markers << olapValue(value,fields[index].definition->type);
+            else if (phoenix) markers << phoenixScalarSql(value,fields[index].definition->type);
             else if (driver==K::Databend) markers << databendScalar(value,fields[index].definition->type);
             else if (driver==K::ClickHouse) markers << clickHouseCachedValue(value,fields[index].definition->type);
             else if (warehouse) {

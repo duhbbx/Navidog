@@ -170,7 +170,8 @@ bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int ro
             int last = 0;
             for (const auto& column : columns) last = qMax(last, column.primaryKey);
             c.primaryKey = last + 1;
-            c.nullable = false;
+            c.nullable = driver_==navidog::DatabaseKind::Phoenix && std::any_of(columns.cbegin(),columns.cend(),
+                [](const auto& column){return !column.originalName.isEmpty();});
         } else if (!yes && c.primaryKey) {
             const auto removed = std::exchange(c.primaryKey, 0);
             for (auto& column : columns)

@@ -625,8 +625,9 @@ bool tableActionRunsInBackground(A action) {
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
     if (k==K::Phoenix)
-        return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Analyze ||
-            a==A::ImportCsv || a==A::ExportCsv || a==A::Dictionary || a==A::ReverseModel;
+        return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Analyze || a==A::ImportCsv ||
+            a==A::ExportCsv || a==A::ExportSql || a==A::CopyData || a==A::CopyStructure || a==A::GenerateData ||
+            a==A::GrantPrivileges || a==A::TablePrivileges || a==A::Dictionary || a==A::ReverseModel;
     if (k==K::Exasol && a==A::Optimize) return true;
     if (k==K::Exasol && a==A::Analyze) return false;
     if (k==K::Teradata && a==A::Truncate)
@@ -727,6 +728,22 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);
         }
         if (task.action==A::Analyze && k==K::Phoenix) return "UPDATE STATISTICS "+table;
+        if (k==K::Phoenix && task.action==A::TablePrivileges)
+            return "-- 通过 Phoenix JDBC 读取 HBase 表级权限";
+        if (k==K::Phoenix && task.action==A::GrantPrivileges) {
+            const QHash<QString,QChar> native{{"READ",'R'},{"WRITE",'W'},{"EXEC",'X'},{"CREATE",'C'},{"ADMIN",'A'}};
+            QString actions;
+            for (const auto& privilege:task.privileges) {
+                if (!native.contains(privilege)) fail("请选择 Phoenix HBase 访问权限。");
+                if (!actions.contains(native.value(privilege))) actions+=native.value(privilege);
+            }
+            if (actions.isEmpty()) fail("请选择至少一项 HBase 权限。");
+            const bool group=task.grantee.startsWith('@');
+            const auto name=group?task.grantee.mid(1).trimmed():task.grantee.trimmed();
+            validName(name,k);
+            return QString(task.revoke?"REVOKE ":"GRANT ")+phoenixLiteral(actions)+" ON TABLE "+table+
+                (task.revoke?" FROM ":" TO ")+(group?"GROUP ":"")+phoenixLiteral(name);
+        }
         if (task.action==A::Analyze && k==K::GBase8a) return "ANALYZE TABLE "+table;
         if (task.action==A::Optimize && k==K::Exasol) return "REORGANIZE TABLE "+table;
         if (task.action==A::Analyze && k==K::Teradata) {
@@ -776,6 +793,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             auto target=task.node;
             target.object=task.targetName;
             const auto name=tableQualifiedName(p,target);
+            if (k==K::Phoenix) return "-- 读取源表和索引的 Phoenix 原生建表语句以复制到 "+name;
             if (k==K::GBase8a) return "CREATE TABLE "+name+" LIKE "+table;
             if (k==K::Exasol) return "CREATE TABLE "+name+" (LIKE "+table+" INCLUDING DEFAULTS INCLUDING COMMENTS)";
             if (k==K::Teradata) return "CREATE TABLE "+name+" AS "+table+(task.action==A::CopyData?" WITH DATA":" WITH NO DATA");
@@ -1200,7 +1218,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         const bool cql = isCqlFamily(p.driver);
         const bool tiDb = p.driver == K::TiDB;
         const bool exactMySqlFiles = typedMySqlTableFiles(p.driver);
-        const bool guardedCopy = verifiesCopyIdentity(p.driver);
+        const bool guardedCopy = p.driver==K::Phoenix || verifiesCopyIdentity(p.driver);
         const bool damengCascade = p.driver == K::Dameng && a == A::Drop && task.cascade;
         if (a == A::GenerateData || damengCascade || (csv && (nativeCsv(p.driver) || cql || typedTableData(p.driver) || exactMySqlFiles || p.driver == K::SQLServer)) ||
             (exactMySqlFiles && (a == A::CopyData || a == A::CopyStructure || a == A::ExportSql)) ||
@@ -1231,6 +1249,18 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
+        if (p.driver==K::Phoenix && (a==A::GrantPrivileges || a==A::TablePrivileges)) {
+            if (!phoenixGlobalSession(*db,cancel)) fail("请在 Phoenix 全局会话中管理 HBase 权限。");
+            if (a==A::TablePrivileges) {
+                out.result=db->jdbcMetadata(JdbcMetadata::PhoenixTablePermissions,task.node.schema,task.node.object,
+                    {5000,8*1024*1024,65536},cancel);
+                if (out.result.cancelled || cancel->load()) fail("操作已停止。");
+                if (!out.result.error.isEmpty()) fail(out.result.error);
+                out.applied=true;
+                out.report=out.result.truncated ? "HBase 权限目录已达到读取上限。" : "已读取 HBase 表级权限。";
+                return out;
+            }
+        }
         if (p.driver==K::DuckDb && (tableActionWrites(a) || a==A::ExportSql)) {
             const auto context=checked(*db,"SELECT current_database(), current_schema()",cancel).rows.value(0);
             auto current=task.node;
@@ -1917,7 +1947,38 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.applied = true;
             return out;
         }
-        if (cql && (a==A::CopyStructure || a==A::CopyData || a==A::ExportSql)) {
+        if (p.driver==K::Phoenix && (a==A::CopyStructure || a==A::CopyData)) {
+            PhoenixCopySql plan;
+            const TaskContext context{cancel,backgroundProgress};
+            preparePhoenixCopy(*db,connection,task.node,destination,context,plan);
+            auto ddl=readTableDefinition(*db,connection,task.node,cancel,false);
+            irreversibleStarted=true;
+            run(plan.create);
+            created=true;
+            if (a==A::CopyData) {
+                const auto current=readTableDefinition(*db,connection,task.node,cancel,false);
+                if (current.node.tableProperties.value("phoenixSequence")!=ddl.node.tableProperties.value("phoenixSequence") ||
+                    current.columns!=ddl.columns)
+                    fail("Phoenix 源表结构已变化，已停止复制数据。");
+                QStringList fields;
+                for (const auto& field:ddl.columns) fields<<phoenixColumnName(field);
+                if (fields.isEmpty()) fail("Phoenix 源表缺少可复制字段。");
+                const auto list=fields.join(", ");
+                out.rows=run("UPSERT INTO "+tableQualifiedName(p,destination)+" ("+list+") SELECT "+list+
+                    " FROM "+tableQualifiedName(p,task.node)).affectedRows;
+            }
+            for (const auto& index:plan.indexes) run(index);
+            out.applied=true;
+            out.report="已复制 Phoenix 表 "+destination.object+"。";
+        } else if (p.driver==K::Phoenix && a==A::ExportSql) {
+            QSaveFile output(task.path);
+            if (!output.open(QIODevice::WriteOnly)) fail(output.errorString());
+            out.rows=writePhoenixTable(*db,connection,task.node,output,task.withData,task.maxRows,{cancel,backgroundProgress});
+            if (cancel->load()) fail("操作已停止。");
+            if (!output.commit()) fail(output.errorString());
+            out.applied=true;
+            out.report=task.withData ? QString("已导出 Phoenix 结构和 %1 行。").arg(out.rows) : "已导出 Phoenix 表结构。";
+        } else if (cql && (a==A::CopyStructure || a==A::CopyData || a==A::ExportSql)) {
             const auto schema=readCqlDataSchema(*db,connection,task.node,cancel);
             const auto details=readCatalogObjectDetails(*db,connection,schema.node,cancel);
             if (!details.error.isEmpty() || !details.warning.isEmpty() || details.sql.trimmed().isEmpty())
@@ -2090,6 +2151,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.document={{"table",tableQualifiedName(p,task.node)},{"columns",columns},{"references",refs},{"indexes",indexes}};out.applied=true;out.report="已读取表结构、索引及外键关系。";
         } else if (a == A::GenerateData) {
             QString gbaseIdentity;
+            QString phoenixIdentity;
+            if (p.driver==K::Phoenix && !task.generation.preview) {
+                phoenixIdentity=phoenixWritableTableId(*db,task.node,cancel);
+                if (phoenixIdentity.isEmpty())
+                    fail("Phoenix 数据生成需要已启用 Omid 的可写基表。");
+            }
             if (p.driver==K::GBase8a && !task.generation.preview) {
                 gbaseIdentity=gbaseWritableTableId(*db,task.node,cancel,false);
                 if (gbaseIdentity.isEmpty() || !gbaseStandardTransactions(*db,cancel))
@@ -2111,6 +2178,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     begin();
                 }
             }
+            if (!phoenixIdentity.isEmpty() && phoenixIdentity!=phoenixWritableTableId(*db,task.node,cancel))
+                fail("Phoenix 目标表已变化，请刷新后再生成测试数据。");
             if (!gbaseIdentity.isEmpty() && gbaseIdentity!=gbaseWritableTableId(*db,task.node,cancel,false))
                 fail("GBase 8a 目标表已变化，请刷新后再生成测试数据。");
             if (p.driver==K::Exasol && !task.generation.preview &&
@@ -2921,7 +2990,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 out.rolledBack=!committing;
             } catch(...) { db.reset();out.rolledBack=!committing; }
         }
-        const bool guardedCopy = verifiesCopyIdentity(p.driver);
+        const bool guardedCopy = p.driver==K::Phoenix || verifiesCopyIdentity(p.driver);
         if (created && db && guardedCopy && !out.commitUnknown && !destinationIdentity.isEmpty()) {
             try {
                 if (queryEditTableIdentity(*db, destination, cancellation(), p.driver) == destinationIdentity) {
@@ -2940,6 +3009,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.partial=out.rows>0 || out.commitUnknown;
             if (out.partial) out.report=QString("已确认提交 %1 行。").arg(out.rows);
         }
+        if (p.driver==K::Phoenix && created && (a==A::CopyData || a==A::CopyStructure))
+            out.report="已创建 Phoenix 目标表 "+destination.object+"，复制未完成。";
         if (!maintainedShards.isEmpty())
             out.report = "已完成维护的分片：" + maintainedShards.join("、");
     }

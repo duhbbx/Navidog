@@ -183,11 +183,11 @@ QString analyticalJdbcSchemaSql(K kind,const QString& schema) {
 
 namespace {
 QString phoenixSchemaPredicate(const QString& schema) {
-    return schema.isEmpty()?QString("TABLE_SCHEM IS NULL"):"TABLE_SCHEM="+design::lit(schema,K::Phoenix);
+    return schema.isEmpty()?QString("TABLE_SCHEM IS NULL"):"TABLE_SCHEM="+phoenixLiteral(schema);
 }
 
 QString phoenixCatalogPredicate(const CatalogNode& node) {
-    return phoenixSchemaPredicate(node.schema)+" AND TABLE_NAME="+design::lit(node.object,K::Phoenix)+
+    return phoenixSchemaPredicate(node.schema)+" AND TABLE_NAME="+phoenixLiteral(node.object)+
         " AND COLUMN_NAME IS NULL AND COLUMN_FAMILY IS NULL";
 }
 
@@ -275,9 +275,25 @@ QStringList phoenixTableChanges(const ConnectionProfile& profile,const TableDefi
                     [&](const auto& original){return original.name==column.originalName;})) fail("原字段已变化，请刷新表结构。");
                 continue;
             }
-            if (column.primaryKey || !column.nullable) fail("表设计只允许向已有 Phoenix 表添加可空普通列。");
-            statements<<"ALTER TABLE "+relation+" ADD "+phoenixColumn(column);
+            if (!column.nullable)
+                fail("Phoenix 已有表只能新增可空字段。");
+            if (!column.primaryKey)
+                statements<<"ALTER TABLE "+relation+" ADD "+phoenixColumn(column);
         }
+    }
+    if (before.exists) {
+        const auto keyCount=primaryKeyColumns(before).size();
+        QStringList appended;
+        int position=keyCount;
+        for (const auto field:primaryKeyColumns(after)) {
+            const auto& column=after.columns[field];
+            if (!column.originalName.isEmpty()) continue;
+            if (column.primaryKey!=++position)
+                fail("请将新字段追加到现有 Phoenix 主键的末尾。");
+            appended<<phoenixColumn(column)+" NULL PRIMARY KEY";
+        }
+        if (!appended.isEmpty())
+            statements<<"ALTER TABLE "+relation+" ADD "+appended.join(", ");
     }
     for (const auto& index:after.objects) {
         if (std::none_of(before.objects.cbegin(),before.objects.cend(),
@@ -306,15 +322,22 @@ TableDefinition readPhoenixTable(Database& db,const ConnectionProfile& profile,c
     if (header.rows.size()!=1 || header.rows.front().value(0).toString()!="u")
         fail("未读取到唯一 Phoenix 基表；租户专用对象请使用原生会话。");
     table.node.tableProperties["phoenixSequence"]=header.rows.front().value(1);
+    try {
+        table.node.key=phoenixWritableTableId(db,node,cancel);
+    } catch (const std::exception&) {
+        if (cancel->load()) throw;
+        table.node.key.clear();
+    }
+    table.node.tableProperties["phoenixWritable"]=!table.node.key.isEmpty();
     const auto families=design::read(db,"SELECT COLUMN_NAME,COLUMN_FAMILY FROM SYSTEM.CATALOG WHERE "+
-        phoenixSchemaPredicate(node.schema)+" AND TABLE_NAME="+design::lit(node.object,K::Phoenix)+
+        phoenixSchemaPredicate(node.schema)+" AND TABLE_NAME="+phoenixLiteral(node.object)+
         " AND TENANT_ID IS NULL AND COLUMN_NAME IS NOT NULL AND COLUMN_FAMILY IS NOT NULL",cancel);
     QHash<QString,QString> columns;
     for (const auto& row:families.rows) columns.insert(row.value(0).toString(),row.value(1).toString());
     for (auto& column:table.columns) column.attributes=columns.value(column.name);
     if (!details) return table;
     const auto indexes=design::read(db,"SELECT TABLE_NAME,INDEX_TYPE,INDEX_STATE FROM SYSTEM.CATALOG WHERE "+
-        phoenixSchemaPredicate(node.schema)+" AND DATA_TABLE_NAME="+design::lit(node.object,K::Phoenix)+
+        phoenixSchemaPredicate(node.schema)+" AND DATA_TABLE_NAME="+phoenixLiteral(node.object)+
         " AND TENANT_ID IS NULL AND TABLE_TYPE='i' AND COLUMN_NAME IS NULL AND COLUMN_FAMILY IS NULL ORDER BY TABLE_NAME",cancel);
     for (const auto& row:indexes.rows) {
         const auto indexName=row.value(0).toString();
@@ -329,7 +352,12 @@ TableDefinition readPhoenixTable(Database& db,const ConnectionProfile& profile,c
     auto structure=table;
     structure.objects.clear();
     for (auto& column:structure.columns) column.originalName.clear();
-    if (!primaryKeyColumns(structure).isEmpty()) {
+    try {
+        table.rawSql=phoenixNativeDdl(db,profile,node,cancel);
+    } catch (const std::exception&) {
+        if (cancel->load()) throw;
+    }
+    if (table.rawSql.isEmpty() && !primaryKeyColumns(structure).isEmpty()) {
         try {
             table.rawSql="-- 由 Phoenix 字段目录生成的逻辑表定义\n"+phoenixTableChanges(profile,{},structure).front()+";";
         } catch (const std::exception&) {
@@ -884,14 +912,109 @@ TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,
     return table;
 }
 
+bool phoenixGlobalSession(Database& db,const Cancellation& cancel) {
+    const auto scope=db.jdbcMetadata(JdbcMetadata::CurrentCatalog,{},{},{2,8192,1024},cancel);
+    return !cancel->load() && !scope.cancelled && !scope.truncated && !scope.cellTruncated &&
+        scope.error.isEmpty() && (scope.rows.isEmpty() ||
+            (scope.rows.size()==1 && scope.rows.front().size()==1 && scope.rows.front().value(0).toString().isEmpty()));
+}
+
+QString phoenixNativeDdl(Database& db,const ConnectionProfile& profile,const CatalogNode& node,const Cancellation& cancel) {
+    if (profile.driver!=K::Phoenix ||
+        (node.kind!="table" && node.kind!="view" && node.kind!="index"))
+        fail("请选择 Phoenix 表、视图或索引。");
+    const auto result=db.executeDefinition("SHOW CREATE TABLE "+analyticalJdbcName(profile,node),
+        {2,4*1024*1024,1024*1024},cancel);
+    if (cancel->load() || result.cancelled) fail("读取 Phoenix 定义已停止。");
+    if (!result.error.isEmpty()) fail(result.error);
+    const auto sql=result.rows.value(0).value(0).toString().trimmed();
+    if (result.truncated || result.cellTruncated || result.rows.size()!=1 || sql.isEmpty())
+        fail("服务器未返回完整的 Phoenix 建表定义。");
+    const auto tokens=design::tokens(sql,K::Phoenix);
+    const auto type=node.kind.toUpper();
+    if (tokens.value(0).text.compare("CREATE",Qt::CaseInsensitive)!=0 ||
+        (tokens.value(1).text.compare(type,Qt::CaseInsensitive)!=0 &&
+         !(node.kind=="index" && tokens.value(1).text.compare("LOCAL",Qt::CaseInsensitive)==0 &&
+           tokens.value(2).text.compare("INDEX",Qt::CaseInsensitive)==0)))
+        fail("Phoenix 返回了与对象类型不一致的定义。");
+    return sql;
+}
+
+QString phoenixWritableTableId(Database& db,const CatalogNode& node,const Cancellation& cancel) {
+    if (node.kind!="table" || node.object.isEmpty() || isSystemCatalogNode(K::Phoenix,node) ||
+        !phoenixGlobalSession(db,cancel))
+        return {};
+    const auto header=db.executeDefinition(
+        "SELECT TABLE_SEQ_NUM,LAST_DDL_TIMESTAMP,TRANSACTION_PROVIDER,IMMUTABLE_ROWS,MULTI_TENANT,DISABLE_WAL "
+        "FROM SYSTEM.CATALOG WHERE "+phoenixCatalogPredicate(node)+" AND TENANT_ID IS NULL AND TABLE_TYPE='u'",
+        {2,8192,1024},cancel);
+    if (cancel->load() || header.cancelled || header.truncated || header.cellTruncated ||
+        !header.error.isEmpty() || header.rows.size()!=1) return {};
+    const auto& row=header.rows.front();
+    const auto sequence=row.value(0);
+    const auto changed=row.value(1).toLongLong();
+    // Provider 2 is Omid. Buffered writes on ordinary Phoenix tables do
+    // not provide atomic rollback once a multi-row batch starts committing.
+    if (sequence.isNull() || changed<=0 || row.value(2).toInt()!=2 || row.value(3).toBool() ||
+        row.value(4).toBool() || row.value(5).toBool()) return {};
+    const auto rowTimestamp=db.executeDefinition(
+        "SELECT COLUMN_NAME FROM SYSTEM.CATALOG WHERE "+phoenixSchemaPredicate(node.schema)+
+        " AND TABLE_NAME="+phoenixLiteral(node.object)+
+        " AND TENANT_ID IS NULL AND COLUMN_NAME IS NOT NULL AND IS_ROW_TIMESTAMP=TRUE",
+        {2,8192,1024},cancel);
+    if (cancel->load() || rowTimestamp.cancelled || rowTimestamp.truncated || rowTimestamp.cellTruncated ||
+        !rowTimestamp.error.isEmpty() || !rowTimestamp.rows.isEmpty()) return {};
+    return QString::number(changed)+"/"+sequence.toString();
+}
+
+bool phoenixScalarColumn(const TableColumn& column) {
+    static const QRegularExpression scalar(R"(^[A-Z_]+(?:\([0-9]+(?:,\s*[0-9]+)?\))?$)");
+    static const QSet<QString> types{"CHAR","VARCHAR","BOOLEAN","TINYINT","SMALLINT","INTEGER","BIGINT","DECIMAL",
+        "FLOAT","DOUBLE","UNSIGNED_TINYINT","UNSIGNED_SMALLINT","UNSIGNED_INT","UNSIGNED_LONG",
+        "UNSIGNED_FLOAT","UNSIGNED_DOUBLE","DATE","TIME","TIMESTAMP","UNSIGNED_DATE","UNSIGNED_TIME","UNSIGNED_TIMESTAMP",
+        "BINARY","VARBINARY"};
+    const auto type=column.type.trimmed().toUpper();
+    return scalar.match(type).hasMatch() && types.contains(type.section('(',0,0));
+}
+
+QString phoenixColumnName(const TableColumn& column) {
+    return (column.attributes.isEmpty()?QString{}:quoteIdentifier(column.attributes,K::Phoenix)+".")+
+        quoteIdentifier(column.name,K::Phoenix);
+}
+
+QString phoenixLiteral(QString value) {
+    if (value.contains(QChar::Null)) fail("Phoenix SQL 文本不能含空字符。");
+    value.replace("\\","\\\\").replace("'","''");
+    return "'"+value+"'";
+}
+
 QString phoenixScalarSql(const QVariant& value,const QString& type) {
     if (!value.isValid() || value.isNull()) return "NULL";
-    if (type.contains("ARRAY",Qt::CaseInsensitive) || value.userType()==QMetaType::QByteArray)
-        fail("Phoenix 数组及二进制字段请使用原生加载或导出工具。");
+    if (type.contains("ARRAY",Qt::CaseInsensitive))
+        fail("Phoenix 数组字段请使用原生加载或导出工具。");
     const auto base=type.section('(',0,0).trimmed().toUpper();
+    if (base=="BINARY" || base=="VARBINARY") {
+        if (value.userType()==QMetaType::QByteArray)
+            return "X'"+QString::fromLatin1(value.toByteArray().toHex())+"'";
+        auto hex=value.toString().trimmed();
+        if (hex.startsWith("0x",Qt::CaseInsensitive)) hex.remove(0,2);
+        static const QRegularExpression bytes(R"(^(?:[0-9A-Fa-f]{2})*$)");
+        if (!bytes.match(hex).hasMatch()) fail("Phoenix 二进制值请输入合法的十六进制。");
+        return "X'"+hex+"'";
+    }
+    if (value.userType()==QMetaType::QByteArray) fail("Phoenix 字段类型与二进制值不一致。");
     auto text=value.toString();
     if (text.contains(QChar::Null)) fail("SQL 文本值不能含空字符。");
-    if (base=="CHAR" || base=="VARCHAR") return design::lit(text,K::Phoenix);
+    if (base=="CHAR" || base=="VARCHAR") return phoenixLiteral(text);
+    const auto temporal=base.startsWith("UNSIGNED_")?base.mid(9):base;
+    if (QStringList{"DATE","TIME","TIMESTAMP"}.contains(temporal)) {
+        if (text.size()>10 && text[10]=='T') text[10]=' ';
+        static const QRegularExpression date(R"(^[0-9]{4}-[0-9]{2}-[0-9]{2}(?: [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?)?$)");
+        static const QRegularExpression time(R"(^[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?$)");
+        if (temporal=="TIME" && time.match(text).hasMatch()) text.prepend("1970-01-01 ");
+        if (!date.match(text).hasMatch()) fail("Phoenix 日期时间值需要使用 ISO 日期或时间。");
+        return base+" "+phoenixLiteral(text);
+    }
     if (base=="BOOLEAN") {
         if (text=="1" || text.compare("true",Qt::CaseInsensitive)==0) return "TRUE";
         if (text=="0" || text.compare("false",Qt::CaseInsensitive)==0) return "FALSE";
@@ -905,6 +1028,37 @@ QString phoenixScalarSql(const QVariant& value,const QString& type) {
         return text;
     }
     fail("该 Phoenix 数据类型无法无损转换为 SQL。");
+}
+
+QString phoenixKeyPredicate(const TableDefinition& table,const QVector<QVariant>& values) {
+    if (values.size()!=table.columns.size()) fail("Phoenix 记录缺少行键。");
+    QStringList parts;
+    bool nonNull=false;
+    for (const auto index:primaryKeyColumns(table)) {
+        const auto& column=table.columns[index];
+        const auto& value=values[index];
+        const auto name=phoenixColumnName(column);
+        if (value.isNull()) {
+            if (!column.nullable) fail("Phoenix 行键包含空的必填字段："+column.name);
+            parts<<name+" IS NULL";
+        } else {
+            if (value.toString().isEmpty()) fail("Phoenix 行键不能使用空字符串："+column.name);
+            parts<<name+" = "+phoenixScalarSql(value,column.type);
+            nonNull=true;
+        }
+    }
+    if (parts.isEmpty() || !nonNull) fail("Phoenix 记录需要至少一个非空行键值。");
+    return parts.join(" AND ");
+}
+
+void requirePhoenixNewRow(Database& db,const ConnectionProfile& profile,const TableDefinition& table,
+                          const QVector<QVariant>& values,const Cancellation& cancel) {
+    const auto result=db.executeDefinition("SELECT 1 FROM "+analyticalJdbcName(profile,table.node)+
+        " WHERE "+phoenixKeyPredicate(table,values),{2,8192,1024},cancel);
+    if (cancel->load() || result.cancelled) fail("操作已停止。");
+    if (!result.error.isEmpty()) fail(result.error);
+    if (result.truncated || result.cellTruncated || !result.rows.isEmpty())
+        fail("Phoenix 行键已存在，整批改动已取消。");
 }
 
 QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after) {

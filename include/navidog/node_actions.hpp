@@ -209,13 +209,14 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (driver==DatabaseKind::Phoenix) {
         if (kind=="connection") return {A::NewSchema,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::Refresh};
         if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
-            A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
+            A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::DumpDatabaseSql,A::SearchDatabase,A::Refresh,A::CopyName};
         if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
         if (kind=="views" || kind=="functions") return {A::NewSource,A::Refresh};
-        if (kind=="function") return {A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
-        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::DropSource,A::DropCascade,A::Refresh,A::CopyName};
+        if (kind=="function") return {A::EditSource,A::CallSource,A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
+        if (kind=="view") return {A::Preview,A::EditSource,A::Definition,A::ObjectProperties,A::NewQuery,A::DropSource,A::DropCascade,A::Refresh,A::CopyName};
         if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::GenerateSql,A::AlterTable,
-            A::DropTable,A::DropCascade,A::DeleteRows,A::ImportTable,A::ExportTable,A::Dictionary,A::MaintainTable,A::TableModel,A::Refresh,A::CopyName};
+            A::DropTable,A::DropCascade,A::DeleteRows,A::CopyTable,A::DumpTable,A::ImportTable,A::ExportTable,A::Dictionary,
+            A::MaintainTable,A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName};
         if (kind=="columns" || kind=="indexes") return {A::NewTableChild,A::Refresh};
         if (kind=="column" || kind=="index") return details({A::DeleteTableChild,A::Definition,A::CopyName});
         if (kind=="primaryKey") return details({A::Definition,A::ObjectProperties,A::CopyName});

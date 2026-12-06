@@ -334,13 +334,14 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a ||
+        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
     if (driver==DatabaseKind::Teradata) return teradataWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::Exasol) return exasolWritableTableId(database,node,cancel);
+    if (driver==DatabaseKind::Phoenix) return phoenixWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::GBase8a) return gbaseWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::Vertica) return verticaWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::SapHana) return hanaTableIdentity(database,node,cancel);
@@ -742,6 +743,8 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     }
     node.tableProperties["queryEditIdentity"] = identity;
     auto schema = readTableDefinition(db, profile, node, cancel, false);
+    if (profile.driver==DatabaseKind::Phoenix && (snapshot.truncated || schema.node.key!=identity ||
+            !std::all_of(schema.columns.cbegin(),schema.columns.cend(),phoenixScalarColumn))) return {};
     if (profile.driver==DatabaseKind::GBase8a && (snapshot.truncated || schema.node.key!=identity ||
             !std::all_of(schema.columns.cbegin(),schema.columns.cend(),gbaseScalarColumn) ||
             !gbaseStandardTransactions(db,cancel))) return {};
@@ -803,7 +806,8 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     for (const auto& row : snapshot.rows) {
         if (row.size() != columns.size()) return {};
         for (const auto key : keys)
-            if (!row[key].isValid() || row[key].isNull()) return {};
+            if ((!row[key].isValid() || row[key].isNull()) &&
+                (profile.driver!=DatabaseKind::Phoenix || !schema.columns[key].nullable)) return {};
     }
     return std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(schema),{}});
 }
@@ -824,6 +828,33 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind);
         if (!relation)
             return {};
+        if (kind==K::Phoenix) {
+            if (relation->names.empty() || relation->names.size()>2) return {};
+            auto identifiers=relation->names;
+            for (qsizetype i=0;i<identifiers.size();++i)
+                if (!relation->identifiers[i].startsWith('"')) identifiers[i]=identifiers[i].toUpper();
+            QString schema;
+            if (identifiers.size()==2) schema=identifiers.front();
+            else {
+                const auto scope=database.jdbcMetadata(JdbcMetadata::CurrentSchema,{},{},{2,8192,1024},cancel);
+                if (scope.cancelled || scope.truncated || scope.cellTruncated || !scope.error.isEmpty() || scope.rows.size()>1)
+                    return {};
+                schema=scope.rows.value(0).value(0).toString();
+            }
+            const auto name=identifiers.back();
+            const auto scope=schema.isEmpty()?QString("TABLE_SCHEM IS NULL"):"TABLE_SCHEM=?";
+            QVector<QVariant> bindings{name};
+            if (!schema.isEmpty()) bindings<<schema;
+            const auto result=database.executeBound("SELECT TABLE_SCHEM,TABLE_NAME FROM SYSTEM.CATALOG "
+                "WHERE TABLE_NAME=? AND "+scope+" AND TENANT_ID IS NULL AND TABLE_TYPE='u' "
+                "AND COLUMN_NAME IS NULL AND COLUMN_FAMILY IS NULL",bindings,{2,8192,1024},cancel);
+            if (result.cancelled || result.truncated || result.cellTruncated || !result.error.isEmpty() ||
+                result.rows.size()!=1 || result.rows.front().value(1).toString()!=name)
+                return {};
+            QueryDataSource source{profile.database,schema,name,relation->filter};
+            if (snapshot) source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
+            return source;
+        }
         if (kind==K::GBase8a) {
             if (relation->names.empty() || relation->names.size()>2) return {};
             auto scope=relation->names.size()==2?relation->names.front():QString{};

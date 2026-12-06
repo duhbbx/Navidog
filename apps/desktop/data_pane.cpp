@@ -546,9 +546,10 @@ Qt::ItemFlags DataGridModel::flags(const QModelIndex& i)const {
     const bool canEdit = (editable && state != State::Deleted) ||
         (canInsertCqlRow && state == State::Inserted) || modifyCql;
     const bool fixedShardKey = state != State::Inserted && column.name == schema.tdSqlShardKey;
-    const bool fixedGBaseKey=state!=State::Inserted && column.primaryKey &&
-        schema.node.tableProperties.value("gbaseEnforcedPrimaryKey").toBool();
-    if (canEdit && !fixedShardKey && !fixedGBaseKey && column.protectedReason.isEmpty() && column.generatedExpression.isEmpty())
+    const bool fixedPrimaryKey=state!=State::Inserted && column.primaryKey &&
+        (schema.node.tableProperties.value("gbaseEnforcedPrimaryKey").toBool() ||
+         schema.node.tableProperties.value("phoenixWritable").toBool());
+    if (canEdit && !fixedShardKey && !fixedPrimaryKey && column.protectedReason.isEmpty() && column.generatedExpression.isEmpty())
         flags |= Qt::ItemIsEditable;
     return flags;
 }
@@ -628,6 +629,7 @@ bool DataGridModel::canUseDefault(const QModelIndex& index) const {
           schema.node.tableProperties.value("teradataWritable").toBool() ||
           schema.node.tableProperties.value("exasolWritable").toBool() ||
           schema.node.tableProperties.value("gbaseWritable").toBool() ||
+          schema.node.tableProperties.value("phoenixWritable").toBool() ||
           schema.node.tableProperties.contains("hivePartitionColumns") ||
           schema.node.tableProperties.value("sparkDeltaRowTracking").toBool() ||
           schema.node.tableProperties.value("impalaIcebergV2").toBool() ||

@@ -36,7 +36,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || usesSchemaOnlyJdbc(kind) ||
+    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
@@ -54,6 +54,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
+    if (k==K::Phoenix) return phoenixScalarSql(value,column.type);
     auto marker=bind(args,value,k);
     if (k==K::SapHana) {
         if (!hanaScalarColumn(column)) fail("请选择支持绑定值的 SAP HANA 标量字段。");
@@ -141,7 +142,7 @@ QString dataIdentifier(QString name, K kind) {
 QStringList names(const TableDefinition& d, K kind) {
     QStringList result;
     for (const auto& column : d.columns)
-        result << dataIdentifier(column.name, kind);
+        result << (kind==K::Phoenix?phoenixColumnName(column):dataIdentifier(column.name, kind));
     return result;
 }
 QString analyticalDataName(const CatalogNode& node, K kind) {
@@ -180,6 +181,7 @@ TableDefinition readAnalyticalDataTable(Database& db, const ConnectionProfile& p
     return definition;
 }
 QString keyWhere(const TableDefinition& d,const QVector<QVariant>& original,QVector<QVariant>& args,K k) {
+    if (k==K::Phoenix) return phoenixKeyPredicate(d, original);
     if(original.size()!=d.columns.size())fail("原始行不完整");QStringList clauses;
     for(auto index:primaryKeyColumns(d)){if(isNull(original[index]))fail("主键含 NULL，无法唯一定位记录");clauses<<quoteIdentifier(d.columns[index].name,k)+" = "+bindColumn(args,original[index],k,d.columns[index]);}
     if(clauses.isEmpty())fail("没有主键，无法写入记录");return clauses.join(" AND ");
@@ -860,6 +862,11 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 }
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (kind==K::Phoenix) {
+        const auto identity=phoenixWritableTableId(db,table,cancel);
+        return identity.isEmpty() || identity!=table.key
+            ? QString("Phoenix 整批编辑需要已启用 Omid 的可写基表。") : QString{};
+    }
     if (kind==K::GBase8a) {
         const auto identity=gbaseWritableTableId(db,table,cancel);
         if (identity.isEmpty() || identity!=table.key)
@@ -1768,6 +1775,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
                 }
             }
+            if (k==K::Phoenix && node.kind=="table" &&
+                !std::all_of(definition.columns.cbegin(),definition.columns.cend(),phoenixScalarColumn))
+                restriction="Phoenix 数据编辑需要完整的标量字段快照。";
             if (k==K::GBase8a && !std::all_of(definition.columns.cbegin(),definition.columns.cend(),gbaseScalarColumn))
                 restriction="GBase 8a 数据编辑需要完整的标量字段快照。";
             if (k==K::Exasol && !std::all_of(definition.columns.cbegin(),definition.columns.cend(),exasolScalarColumn))
@@ -1934,7 +1944,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                                           request.filter, request.filterValue, args, k);
         }
         const auto sort = resolveOrder(out.schema, request, keys);
-        out.keyset = k!=K::DatabricksSql && k!=K::Hive && !usesTranswarpWarehouse(k) && !usesSparkObjectDialect(k) && !keys.isEmpty() && !request.afterKey.isEmpty();
+        out.keyset = k!=K::Phoenix && k!=K::DatabricksSql && k!=K::Hive && !usesTranswarpWarehouse(k) && !usesSparkObjectDialect(k) && !keys.isEmpty() && !request.afterKey.isEmpty();
         if (out.keyset) {
             if (request.afterKey.size() != sort.size())
                 fail("分页游标无效");
@@ -2155,6 +2165,11 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql)
             connection.advanced.initialSql.clear();
+        if (p.driver==K::Phoenix) {
+            connection.advanced.initialSql.clear();
+            if (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),phoenixScalarColumn))
+                fail("Phoenix 数据编辑需要完整的标量字段快照。");
+        }
         if (p.driver==K::GBase8a) {
             connection.database=schema.node.database;
             connection.advanced.initialSql.clear();
@@ -2307,6 +2322,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (p.driver == K::Dolt) scopedNode.database = connection.database;
         const auto currentSchema = databricks ? *databricksStructure : readTableDefinition(*db, p, scopedNode, cancel, false);
         if (currentSchema.columns != schema.columns ||
+            (p.driver==K::Phoenix && (currentSchema.node.key.isEmpty() || currentSchema.node.key!=schema.node.key)) ||
             (usesTranswarpWarehouse(p.driver) && (transwarpTransactionType(p.driver,currentSchema)!=transwarpTransactionType(p.driver,schema) || currentSchema.node.key!=schema.node.key)) ||
             (p.driver == K::TdSql && (currentSchema.tdSqlShardKey != schema.tdSqlShardKey ||
                                      currentSchema.tdSqlLayout != schema.tdSqlLayout)) ||
@@ -2331,7 +2347,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -2357,6 +2373,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     if(!equalValue(current.rows[0][i],change.original[i]))
                         fail("记录已被其他会话修改；请重新加载后核对");
             }
+            if (p.driver==K::Phoenix && change.state==DataRowState::Modified &&
+                std::any_of(touched.cbegin(),touched.cend(),[&](int field){return schema.columns[field].primaryKey>0;}))
+                fail("Phoenix 行键在记录创建后固定。");
             if (p.driver==K::GBase8a && change.state==DataRowState::Modified &&
                 std::any_of(touched.cbegin(),touched.cend(),[&](int field){return schema.columns[field].primaryKey>0;}))
                 fail("GBase 8a 全局 HASH 主键值不可更新。");
@@ -2366,7 +2385,36 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             QVector<QVariant> args;QString sql;
             const auto output = sqlServer
                 ? QString(" OUTPUT %1 INTO #navidog_edit_rows").arg(writes + 1) : QString{};
-            if(change.state==DataRowState::Inserted) {
+            if (p.driver==K::Phoenix && (change.state==DataRowState::Inserted || change.state==DataRowState::Modified)) {
+                const auto keys=primaryKeyColumns(schema);
+                if (change.state==DataRowState::Inserted) {
+                    for (const auto key:keys)
+                        if (!touched.contains(key) || (!schema.columns[key].nullable && isNull(change.values[key])))
+                            fail("新增 Phoenix 记录时请填写完整行键。");
+                    requirePhoenixNewRow(*db,connection,currentSchema,change.values,cancel);
+                } else {
+                    if (touched.isEmpty()) continue;
+                    for (const auto key:keys) touched<<key;
+                }
+                QStringList fields,values;
+                for (const auto index:touched) {
+                    const auto& column=schema.columns[index];
+                    fields<<cols[index];
+                    const auto& value=change.state==DataRowState::Modified && column.primaryKey
+                        ? change.original[index] : change.values[index];
+                    if (change.defaulted.contains(index)) {
+                        const auto& initial=currentSchema.columns[index].defaultExpression;
+                        const auto bytes=initial.toUtf8();
+                        std::string error;
+                        if (!sql::isSingleStatement(std::string_view(bytes.constData(),bytes.size()),scriptDialect(p.driver),error))
+                            fail("Phoenix 字段默认值无法用于更新。");
+                        values<<initial;
+                    } else {
+                        values<<phoenixScalarSql(value,column.type);
+                    }
+                }
+                sql="UPSERT INTO "+table+" ("+fields.join(", ")+") VALUES ("+values.join(", ")+")";
+            } else if(change.state==DataRowState::Inserted) {
                 QStringList fields,values;for(int index:touched){fields<<cols[index];values<<bindColumn(args,change.values[index],p.driver,schema.columns[index]);}
                 if (p.driver == K::GoldenDb) {
                     for (const auto& key : schema.goldenDbShardKeys) {

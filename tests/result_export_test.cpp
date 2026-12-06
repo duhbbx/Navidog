@@ -1014,6 +1014,133 @@ private slots:
             QStringList{QString("ALTER INDEX \"BY_PAYLOAD\" ON \"LOGS\" UNUSABLE")});
     }
 
+    void phoenixRowEditingRequiresMutableOmidTablesAndUsesNativeKeys() {
+        struct Catalog final : Database {
+            int provider=2;
+            bool tenant=false;
+            QStringList tables() override { return {"LOGS"}; }
+            QString serverVersion() override { return "Phoenix fixture"; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql.startsWith("SELECT TABLE_SEQ_NUM,LAST_DDL_TIMESTAMP"))
+                    return mockRows({{4,1794102720000LL,provider,false,false,false}});
+                if (sql.startsWith("SELECT TABLE_TYPE,TABLE_SEQ_NUM")) return mockRows({{"u",4}});
+                if (sql.startsWith("SELECT COLUMN_NAME,COLUMN_FAMILY")) return mockRows({{"PAYLOAD","P"}});
+                return {};
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& values,QueryLimits,const Cancellation&) override {
+                if (sql.startsWith("SELECT TABLE_SCHEM,TABLE_NAME") && values==QVector<QVariant>{"LOGS","DATA"})
+                    return mockRows({{"DATA","LOGS"}});
+                return {};
+            }
+            QueryResult jdbcMetadata(JdbcMetadata request,const QString& schema,const QString& object,
+                                     QueryLimits,const Cancellation&) override {
+                QueryResult out;
+                if (request==JdbcMetadata::CurrentSchema) return mockRows({{"DATA"}});
+                if (request==JdbcMetadata::CurrentCatalog)
+                    return tenant?mockRows({{"TENANT_A"}}):out;
+                if (schema!="DATA" || object!="LOGS") return out;
+                if (request==JdbcMetadata::Columns) {
+                    out.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","TYPE_NAME","DATA_TYPE","COLUMN_SIZE",
+                                 "DECIMAL_DIGITS","NULLABLE","COLUMN_DEF"};
+                    out.rows={{schema,object,"ID","BIGINT",-5,19,0,0,{}},
+                              {schema,object,"PAYLOAD","VARCHAR",12,128,0,1,"'new'"}};
+                } else if (request==JdbcMetadata::PrimaryKeys) {
+                    out.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","KEY_SEQ","PK_NAME"};
+                    out.rows={{schema,object,"ID",1,"LOG_PK"}};
+                }
+                return out;
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Phoenix;
+        QueryResult rows;
+        rows.columns={"ID","PAYLOAD"};
+        rows.rows={{3,"value"}};
+        auto source=queryDataSource(db,profile,"SELECT * FROM logs",cancellation(),&rows);
+        QVERIFY(source && source->editableSnapshot);
+        const auto table=source->editableSnapshot->table;
+        QCOMPARE(table.node.key,QString("1794102720000/4"));
+        QCOMPARE(phoenixKeyPredicate(table,rows.rows.front()),QString("\"ID\" = 3"));
+        QCOMPARE(phoenixColumnName(table.columns.back()),QString("\"P\".\"PAYLOAD\""));
+        QVERIFY(supportsTableAction(profile.driver,TableAction::GenerateData));
+        db.provider=0;
+        source=queryDataSource(db,profile,"SELECT * FROM data.logs",cancellation(),&rows);
+        QVERIFY(source && !source->editableSnapshot);
+        db.provider=2;
+        db.tenant=true;
+        source=queryDataSource(db,profile,"SELECT * FROM data.logs",cancellation(),&rows);
+        QVERIFY(source && !source->editableSnapshot);
+
+        auto expanded=table;
+        TableColumn region;
+        region.name="REGION";
+        region.type="VARCHAR";
+        region.primaryKey=2;
+        region.nullable=true;
+        expanded.columns<<region;
+        QCOMPARE(tableChangeSql(profile,table,expanded),
+                 QStringList{"ALTER TABLE \"DATA\".\"LOGS\" ADD \"REGION\" VARCHAR NULL PRIMARY KEY"});
+        QCOMPARE(phoenixScalarSql("2026-07-02T01:02:03.000000001","TIMESTAMP"),
+                 QString("TIMESTAMP '2026-07-02 01:02:03.000000001'"));
+        QCOMPARE(phoenixScalarSql("a\\b's","VARCHAR"),QString("'a\\\\b''s'"));
+    }
+
+    void phoenixNativeDefinitionsPreserveIndexAndViewDependencies() {
+        struct Catalog final : Database {
+            QStringList tables() override { return {"LOGS"}; }
+            QString serverVersion() override { return "Phoenix fixture"; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql.startsWith("SELECT TABLE_NAME,TABLE_TYPE")) return mockRows({
+                    {"A","v"},{"IDX","i"},{"LOGS","u"},{"Z","v"}});
+                if (sql=="SHOW CREATE TABLE \"DATA\".\"LOGS\"")
+                    return mockRows({{"CREATE TABLE \"DATA\".\"LOGS\" (\"ID\" BIGINT NOT NULL PRIMARY KEY) SALT_BUCKETS=4"}});
+                if (sql=="SHOW CREATE TABLE \"DATA\".\"IDX\"")
+                    return mockRows({{"CREATE LOCAL INDEX \"IDX\" ON \"DATA\".\"LOGS\"(\"ID\")"}});
+                if (sql=="SHOW CREATE TABLE \"DATA\".\"A\"")
+                    return mockRows({{"CREATE VIEW \"DATA\".\"A\" AS SELECT * FROM \"DATA\".\"Z\""}});
+                if (sql=="SHOW CREATE TABLE \"DATA\".\"Z\"")
+                    return mockRows({{"CREATE VIEW \"DATA\".\"Z\" AS SELECT * FROM \"DATA\".\"LOGS\""}});
+                return {};
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& values,QueryLimits,const Cancellation&) override {
+                if (sql.startsWith("SELECT TABLE_SCHEM,TABLE_NAME") && values==QVector<QVariant>{"LOGS"})
+                    return mockRows({{"DATA","IDX"}});
+                return {};
+            }
+            QueryResult jdbcMetadata(JdbcMetadata,const QString&,const QString&,QueryLimits,const Cancellation&) override {
+                return {};
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Phoenix;
+        CatalogNode schema;
+        schema.kind="schema";
+        schema.schema="DATA";
+        QBuffer output;
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        writePhoenixSchema(db,profile,schema,output,{cancellation(),{}});
+        const auto sql=QString::fromUtf8(output.data());
+        QVERIFY(sql.startsWith("CREATE SCHEMA \"DATA\";"));
+        QVERIFY(sql.contains("SALT_BUCKETS=4"));
+        QVERIFY(sql.indexOf("CREATE VIEW \"DATA\".\"Z\"")<sql.indexOf("CREATE VIEW \"DATA\".\"A\""));
+        QVERIFY(sql.indexOf("CREATE LOCAL INDEX")>sql.indexOf("CREATE VIEW \"DATA\".\"A\""));
+        auto table=schema;
+        table.kind="table";
+        table.object="LOGS";
+        auto target=table;
+        target.object="LOGS_COPY";
+        PhoenixCopySql copy;
+        preparePhoenixCopy(db,profile,table,target,{cancellation(),{}},copy);
+        QVERIFY(copy.create.startsWith("CREATE TABLE \"DATA\".\"LOGS_COPY\""));
+        QCOMPARE(copy.indexes,QStringList{"CREATE LOCAL INDEX \"LOGS_COPY_IDX\" ON \"DATA\".\"LOGS_COPY\"(\"ID\")"});
+        TableTask grant;
+        grant.node=table;
+        grant.action=TableAction::GrantPrivileges;
+        grant.grantee="@reporting";
+        grant.privileges={"READ","WRITE"};
+        QCOMPARE(tableTaskSql(profile,grant),QString("GRANT 'RW' ON TABLE \"DATA\".\"LOGS\" TO GROUP 'reporting'"));
+    }
+
     void gbase8aDesignAndTablespaceUseScopedNativeSql() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::GBase8a;
