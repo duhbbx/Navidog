@@ -203,6 +203,8 @@ void collectDdlExpressions(const DdlSyntax &d, std::vector<ExprId> &work) {
   if (d.duckDbMacro)
     for (const auto &parameter : d.duckDbMacro->parameters)
       work.push_back(parameter.defaultValue);
+  if (d.snowflakeClone && d.snowflakeClone->snapshot)
+    work.push_back(d.snowflakeClone->snapshot->value);
   if (d.tiDbTtl) {
     if (d.tiDbTtl->rule) work.push_back(d.tiDbTtl->rule->amount);
     work.push_back(d.tiDbTtl->jobInterval);
@@ -1054,6 +1056,21 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
       for (const auto bound : source.partition->boundaries) partition.boundaries.push_back(id(bound));
     }
     layout.origin = source.origin;
+  }
+  if (in.snowflakeClone) {
+    const auto &source = *in.snowflakeClone;
+    auto clone = std::make_shared<BasicSnowflakeClone<std::vector<std::string>>>();
+    clone->source = qualified(source.source);
+    clone->snapshot = source.snapshot;
+    if (clone->snapshot) clone->snapshot->value = id(clone->snapshot->value);
+    clone->ignoreRetention = source.ignoreRetention;
+    clone->ignoreHybridTables = source.ignoreHybridTables;
+    clone->includeInternalStages = source.includeInternalStages;
+    clone->copyGrants = source.copyGrants;
+    clone->copyTags = source.copyTags;
+    clone->copyComments = source.copyComments;
+    clone->origin = source.origin;
+    out.snowflakeClone = std::move(clone);
   }
   if (in.snowflakeDynamicTable) {
     const auto &source = *in.snowflakeDynamicTable;

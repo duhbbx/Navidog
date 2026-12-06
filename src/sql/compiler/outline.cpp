@@ -333,6 +333,9 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
         add(entry->children, "PARTITION", shifted(table.partitionSelectionRange, shift), depth + 1);
       if (table.tiDbSnapshot)
         add(entry->children, "AS OF TIMESTAMP", shifted(table.tiDbSnapshot->origin, shift), depth + 1);
+      if (table.snowflakeTimeTravel)
+        add(entry->children, table.snowflakeTimeTravel->before ? "BEFORE" : "AT",
+            shifted(table.snowflakeTimeTravel->origin, shift), depth + 1);
       included.insert(table.query);
       query(*entry, table.query);
     }
@@ -381,6 +384,8 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     child(withName(cursor.kind == CursorReferenceKind::Global ? "CURRENT OF GLOBAL" : "CURRENT OF", name),
           cursor.origin);
   }
+  if (sql.ddl && sql.ddl->snowflakeClone)
+    child(withName("CLONE", nameOf(ast, sql.ddl->snowflakeClone->source)), sql.ddl->snowflakeClone->origin);
   if (sql.source && (sql.h2Explain || sql.db2Explain || sql.postgresExplain || sql.mysqlExplain || sql.tiDbExplain ||
                      sql.cockroachExplain || sql.postgresCursor || sql.sqlServerCursor ||
                      (sql.prepared && sql.prepared->action == PreparedAction::Prepare))) {

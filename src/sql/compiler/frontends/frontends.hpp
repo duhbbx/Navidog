@@ -861,6 +861,11 @@ public:
 
 private:
   DmlGrammar dmlGrammar() const override;
+  void tableRevision(TableSource &, bool rowSource) override;
+  void tableRevisionAfterAlias(TableSource &, bool rowSource) override;
+  bool historicalReadAhead() const override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  SnowflakeTimeTravel timeTravel(bool clone);
   DdlGrammar ddlGrammar() const override { return {}; }
   bool nullOrdering() const override { return true; }
   void selectPrefix(SelectStatement &) override;

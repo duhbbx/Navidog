@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../conversion_internal.hpp"
 #include <algorithm>
 
 namespace navidog::sql::compiler {
@@ -207,6 +208,197 @@ Parser::DmlGrammar SnowflakeParser::dmlGrammar() const {
   grammar.updateFrom = true;
   grammar.deleteUsing = true;
   return grammar;
+}
+
+bool validateSnowflakeSnapshotExpression(Compilation &c, ModelStatement &query,
+                                         const SnowflakeTimeTravel &snapshot) {
+  std::vector<ExprId> pending{snapshot.value};
+  while (!pending.empty()) {
+    checkStop(c);
+    auto &expression = query.expressions.at(pending.back());
+    pending.pop_back();
+    if (expression.query || expression.kind == ExprKind::Name || expression.kind == ExprKind::Star ||
+        expression.kind == ExprKind::Subquery || expression.kind == ExprKind::Exists ||
+        expression.kind == ExprKind::Window || expression.kind == ExprKind::AggregateFilter) {
+      c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+               "Snowflake Time Travel references must be independent of table rows");
+      return false;
+    }
+    if (expression.kind == ExprKind::Call && expression.name.size() == 1 && !expression.operands.empty() &&
+        (expression.name.front() == "DATEADD" || expression.name.front() == "TIMEADD" ||
+         expression.name.front() == "TIMESTAMPADD")) {
+      auto &unit = query.expressions.at(expression.operands.front());
+      if (unit.kind == ExprKind::Name && unit.name.size() == 1 && (unit.nameQuoted.empty() || !unit.nameQuoted.front())) {
+        // The date part is an identifier in the function grammar, not a relation column.
+        unit.kind = ExprKind::String;
+        unit.value = std::move(unit.name.front());
+        unit.name.clear();
+        unit.nameQuoted.clear();
+      }
+    }
+    pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());
+  }
+  const auto &value = query.expressions.at(snapshot.value);
+  using Kind = SnowflakeSnapshotKind;
+  const auto integer = exactSignedIntegerLiteral(query, snapshot.value, false);
+  const bool invalid = value.kind == ExprKind::Null ||
+      (snapshot.kind == Kind::Offset && integer && *integer > 0) ||
+      (snapshot.kind == Kind::Statement && value.kind == ExprKind::String && value.value.empty()) ||
+      ((snapshot.kind == Kind::VersionTag || snapshot.kind == Kind::VersionReference) &&
+       (value.kind != ExprKind::String || value.value.empty())) ||
+      (snapshot.kind == Kind::Version && (!integer || *integer <= 0));
+  if (!invalid) return true;
+  c.report(DiagnosticCode::InvalidQueryShape, value.origin, "invalid Snowflake Time Travel reference value");
+  return false;
+}
+
+void validateSnowflakeSnapshotTypes(Compilation &c) {
+  using Kind = SnowflakeSnapshotKind;
+  const auto validate = [&](const ModelStatement &query, const SnowflakeTimeTravel &snapshot) {
+    checkStop(c);
+    const auto &value = query.expressions.at(snapshot.value);
+    const auto &type = c.model.types.get(value.sqlType);
+    if (type.family == TypeFamily::Unknown || type.family == TypeFamily::Null) return;
+    const bool text = type.family == TypeFamily::String || type.family == TypeFamily::Character ||
+                      type.family == TypeFamily::VarCharacter;
+    const bool number = type.family == TypeFamily::Integer || type.family == TypeFamily::Numeric ||
+                        type.family == TypeFamily::Decimal || type.family == TypeFamily::Floating;
+    const bool compatible = !type.arrayDimensions && !type.structured &&
+        (snapshot.kind == Kind::Timestamp ? text || type.family == TypeFamily::Timestamp || type.family == TypeFamily::Date :
+         snapshot.kind == Kind::Offset || snapshot.kind == Kind::Version ? number : text);
+    if (!compatible)
+      c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+               "Snowflake Time Travel reference has an incompatible type");
+  };
+  for (const auto &query : c.model.queries) {
+    for (const auto &table : query.tables)
+      if (table.snowflakeTimeTravel) validate(query, *table.snowflakeTimeTravel);
+    if (query.ddl && query.ddl->snowflakeClone && query.ddl->snowflakeClone->snapshot)
+      validate(query, *query.ddl->snowflakeClone->snapshot);
+  }
+}
+
+bool SnowflakeParser::historicalReadAhead() const {
+  return (at("AT") || at("BEFORE")) && at("(", 1);
+}
+
+SnowflakeTimeTravel SnowflakeParser::timeTravel(bool clone) {
+  SnowflakeTimeTravel point;
+  point.origin.begin = current().range.begin;
+  point.before = eat("BEFORE");
+  if (!point.before) expect("AT");
+  expect("(");
+  if (completionNameAhead()) {
+    auto &keywords = nameCompletionProbe_->keywords;
+    keywords = {"TIMESTAMP", "OFFSET", "STATEMENT"};
+    if (!point.before && !clone)
+      keywords.insert(keywords.end(), {"VERSION_TAG", "VERSION_REF", "VERSION"});
+  }
+  if (eat("TIMESTAMP")) point.kind = SnowflakeSnapshotKind::Timestamp;
+  else if (eat("OFFSET")) point.kind = SnowflakeSnapshotKind::Offset;
+  else if (eat("STATEMENT")) point.kind = SnowflakeSnapshotKind::Statement;
+  else if (!point.before && !clone && eat("VERSION_TAG")) point.kind = SnowflakeSnapshotKind::VersionTag;
+  else if (!point.before && !clone && eat("VERSION_REF")) point.kind = SnowflakeSnapshotKind::VersionReference;
+  else if (!point.before && !clone && eat("VERSION")) point.kind = SnowflakeSnapshotKind::Version;
+  else if (at("STREAM")) fail("Snowflake STREAM offsets require CREATE STREAM or CHANGES");
+  else fail("expected a Snowflake Time Travel reference supported in this statement");
+  expect("=>");
+  point.value = expression();
+  requireScalar(point.value);
+  expect(")");
+  point.origin.end = previous().range.end;
+  return point;
+}
+
+void SnowflakeParser::tableRevision(TableSource &table, bool rowSource) {
+  if (rowSource && !table.name.empty() && completionNameAhead())
+    nameCompletionProbe_->expressionKeywords = {"AT", "BEFORE"};
+  if (!historicalReadAhead()) return;
+  if (!rowSource || table.name.empty()) fail("Snowflake Time Travel requires a named read relation");
+  table.snowflakeTimeTravel = timeTravel(false);
+}
+
+void SnowflakeParser::tableRevisionAfterAlias(TableSource &table, bool) {
+  if (!historicalReadAhead()) return;
+  if (table.snowflakeTimeTravel) fail("a Snowflake relation has only one Time Travel clause");
+  if (table.query) fail("Snowflake Time Travel cannot be applied to a derived query");
+  fail("Snowflake Time Travel must precede the relation alias");
+}
+
+bool SnowflakeParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (!at("CLONE") || (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::Schema &&
+                       ddl.object != ObjectKind::Database)) return false;
+  if (ddl.orReplace && ddl.ifNotExists) fail("Snowflake CREATE CLONE cannot combine OR REPLACE and IF NOT EXISTS");
+  if (ddl.unlogged || ddl.unique || (ddl.temporary && ddl.object != ObjectKind::Table))
+    fail("invalid prefix for Snowflake CREATE CLONE");
+  auto clone = std::make_shared<BasicSnowflakeClone<QualifiedName>>();
+  clone->origin.begin = take().range.begin;
+  const auto nameKind = ddl.object == ObjectKind::Table ? NameCompletionKind::Table :
+      ddl.object == ObjectKind::Schema ? NameCompletionKind::Schema : NameCompletionKind::Database;
+  clone->source = referencedName(nameKind);
+  const std::size_t parts = ddl.object == ObjectKind::Table ? 3 : ddl.object == ObjectKind::Schema ? 2 : 1;
+  if (clone->source.size() > parts || ddl.name.size() > parts)
+    fail("Snowflake clone name has too many qualifiers");
+  if (historicalReadAhead()) {
+    if (ddl.temporary) fail("Snowflake historical clones require a nontemporary table");
+    clone->snapshot = timeTravel(true);
+  }
+  if (completionNameAhead()) {
+    if (!clone->snapshot) nameCompletionProbe_->keywords = {"AT", "BEFORE"};
+    if (ddl.object == ObjectKind::Table)
+      nameCompletionProbe_->keywords.push_back("COPY");
+    else
+      nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), {"IGNORE", "INCLUDE INTERNAL STAGES"});
+  }
+  if (at("IGNORE") && at("TABLES", 1)) {
+    if (ddl.object == ObjectKind::Table) fail("Snowflake table clones do not accept retention filters");
+    take();
+    take();
+    expect("WITH");
+    expect("INSUFFICIENT");
+    expect("DATA");
+    expect("RETENTION");
+    clone->ignoreRetention = true;
+  }
+  if (eat("IGNORE")) {
+    if (ddl.object == ObjectKind::Table) fail("Snowflake table clones do not accept hybrid-table filters");
+    expect("HYBRID");
+    expect("TABLES");
+    clone->ignoreHybridTables = true;
+  }
+  if (eat("INCLUDE")) {
+    if (ddl.object == ObjectKind::Table) fail("Snowflake table clones do not include internal stages");
+    expect("INTERNAL");
+    expect("STAGES");
+    clone->includeInternalStages = true;
+  }
+  bool copyList = false;
+  while (eat("COPY")) {
+    if (ddl.object != ObjectKind::Table) fail("Snowflake clone COPY options require a table");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"GRANTS", "TAGS"};
+    if (eat("GRANTS")) {
+      clone->copyGrants = true;
+    } else if (eat("TAGS")) {
+      clone->copyTags = true;
+    } else {
+      if (copyList) fail("duplicate Snowflake clone COPY list");
+      expect("=");
+      expect("(");
+      copyList = true;
+      do {
+        if (eat("GRANTS")) clone->copyGrants = true;
+        else if (at("TAGS") || at("COMMENTS")) {
+          if (!ddl.orReplace) fail("Snowflake clone COPY list TAGS and COMMENTS require OR REPLACE");
+          if (eat("TAGS")) clone->copyTags = true;
+          else { take(); clone->copyComments = true; }
+        } else fail("expected COMMENTS, TAGS or GRANTS in Snowflake clone COPY list");
+      } while (eat(","));
+      expect(")");
+    }
+  }
+  clone->origin.end = previous().range.end;
+  ddl.snowflakeClone = std::move(clone);
+  return true;
 }
 
 void SnowflakeParser::selectPrefix(SelectStatement &query) {

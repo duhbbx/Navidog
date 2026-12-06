@@ -362,6 +362,13 @@ const std::unordered_map<std::string, Entries> &registry() {
     addProfile(snowflake, "TO_VARIANT", scalar, 1, 1, immutable, variant, true);
     addProfile(snowflake, "TO_JSON", scalar, 1, 1, immutable, snowflakeText, true);
     addProfile(snowflake, "TYPEOF", scalar, 1, 1, immutable, snowflakeText, false);
+    addProfile(snowflake, "LAST_QUERY_ID", scalar, 0, 1, FunctionVolatility::Stable, snowflakeText, false);
+    for (auto name : {"DATEADD", "TIMEADD", "TIMESTAMPADD"})
+      addProfile(snowflake, name, scalar, 3, 3, immutable, {}, true);
+    for (auto name : {"TO_TIMESTAMP", "TO_TIMESTAMP_LTZ", "TO_TIMESTAMP_NTZ", "TO_TIMESTAMP_TZ",
+                      "TRY_TO_TIMESTAMP", "TRY_TO_TIMESTAMP_LTZ", "TRY_TO_TIMESTAMP_NTZ", "TRY_TO_TIMESTAMP_TZ"})
+      addProfile(snowflake, name, scalar, 1, 2, FunctionVolatility::Stable,
+                 nativeType(TypeFamily::Timestamp), true);
     for (auto name : {"ARRAY_CONSTRUCT", "ARRAY_CONSTRUCT_COMPACT"})
       addProfile(snowflake, name, scalar, 0, many, immutable, array, false);
     for (auto name : {"OBJECT_CONSTRUCT", "OBJECT_CONSTRUCT_KEEP_NULL"})

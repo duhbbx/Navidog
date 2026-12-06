@@ -5229,7 +5229,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         return d->put(std::move(key), {State::Unknown, {}}, q.origin);
     }
     TableDefinition table;
-    if (ddl.virtualTable) {
+    if (ddl.snowflakeClone) {
+      const auto &clone = *ddl.snowflakeClone;
+      const auto source = clone.snapshot ? std::optional<TableDefinition>{} : findTable(q.context, clone.source);
+      if (source) table = *source;
+      else table.complete = table.arityKnown = false;
+    } else if (ddl.virtualTable) {
       table.complete = table.arityKnown = false;
     } else if (ddl.postgresPartitionLink) {
       const auto parent = findTable(q.context, ddl.postgresPartitionLink->relation);
@@ -5594,7 +5599,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       collect(ddl.constraints);
       for (const auto &column : ddl.definitions) collect(column.constraints);
     }
-    if (ddl.likeTable.empty() && !ddl.virtualTable && !ddl.postgresPartitionLink) {
+    if (ddl.likeTable.empty() && !ddl.virtualTable && !ddl.postgresPartitionLink && !ddl.snowflakeClone) {
       if (d->dialect == Dialect::Cassandra) {
         const auto partition = [&](const auto &constraints) {
           for (const auto &constraint : constraints)

@@ -217,6 +217,14 @@ int main() {
       expect(complete(snow, "SELECT * FROM (SELECT [1] items) d, LATERAL FLATTEN(INPUT => d.IT|) f"),
              "ITEMS", CompletionKind::Column);
       expect(complete(snow, "SELECT PARSE_J|"), "PARSE_JSON", CompletionKind::Function);
+      expect(complete(snow, "SELECT * FROM events AT(TIM|"), "TIMESTAMP", CompletionKind::Keyword);
+      expect(complete(snow, "SELECT * FROM events AT(VERSION_R|"), "VERSION_REF", CompletionKind::Keyword);
+      expect(complete(snow, "SELECT * FROM events BEFORE(STA|"), "STATEMENT", CompletionKind::Keyword);
+      check(!find(complete(snow, "SELECT * FROM events BEFORE(VER|"), "VERSION", CompletionKind::Keyword),
+            "Iceberg snapshots are only offered in AT clauses");
+      expect(complete(snow, "CREATE DATABASE report CLONE warehouse AT(OFF|"), "OFFSET", CompletionKind::Keyword);
+      expect(complete(snow, "SELECT * FROM events BEFORE(STATEMENT => LAST_QUERY_|"), "LAST_QUERY_ID",
+             CompletionKind::Function);
       expect(complete(snow, "SELECT OBJECT_CONS|"), "OBJECT_CONSTRUCT", CompletionKind::Function);
       expect(complete(snow, "SELECT GET_PATH(TRY_PARSE_J|, 'items[0]')"), "TRY_PARSE_JSON", CompletionKind::Function);
       check(!find(complete(Dialect::PostgreSQL, "SELECT PARSE_J|"), "PARSE_JSON", CompletionKind::Function),

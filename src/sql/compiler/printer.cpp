@@ -3206,6 +3206,8 @@ class Printer {
     }
     if (t.doltRevision)
       fail("Dolt table revisions require the original versioned row source");
+    if (t.snowflakeTimeTravel)
+      fail("Snowflake Time Travel requires the original historical row source");
     if (t.rowMatch) rowMatch(*t.rowMatch);
     std::string inputAlias=t.alias;
     if (t.pivot) inputAlias=t.pivot->inputAlias.value_or(std::string{});
@@ -9504,6 +9506,7 @@ void Printer::ddl(const ModelStatement &q) {
     fail("DDL statement has no typed definition",
          DiagnosticCode::InvalidQueryShape);
   const auto &d = *q.ddl;
+  if (d.snowflakeClone) fail("Snowflake CLONE requires the original statement");
   if ((!d.sqlServerLocalIndexes.empty() || d.sqlServerMemoryOptimization) && (!mssql() || program.sourceDialect != Dialect::SQLServer))
     fail("inline indexes on table types require native Transact-SQL");
   if (d.postgresNamespace) {

@@ -1,0 +1,155 @@
+catalog events <<SQL
+CREATE TABLE events (id INT PRIMARY KEY, amount NUMBER(12,2), "Mixed" VARCHAR);
+CREATE TABLE warehouse.public.events (id INT, amount NUMBER(12,2));
+SQL
+case reads-history-at-cast-timestamp valid catalog=events <<SQL
+SELECT e.amount FROM events AT(TIMESTAMP => '2024-06-05 12:30:00'::TIMESTAMP_LTZ) AS e;
+SQL
+case reads-history-at-text-timestamp valid catalog=events <<SQL
+SELECT id FROM events AT(TIMESTAMP => '2024-06-05 12:30:00');
+SQL
+case reads-history-at-timestamp-expression valid catalog=events <<SQL
+SELECT id FROM events AT(TIMESTAMP => DATEADD(days, -1, CURRENT_TIMESTAMP()));
+SQL
+case reads-history-before-arithmetic-offset valid catalog=events <<SQL
+SELECT id FROM warehouse.public.events BEFORE(OFFSET => -30*60);
+SQL
+case reads-history-at-zero-offset valid catalog=events <<SQL
+SELECT id FROM events AT(OFFSET => 0);
+SQL
+case reads-history-before-last-query valid catalog=events <<SQL
+SELECT id FROM events BEFORE(STATEMENT => LAST_QUERY_ID());
+SQL
+case reads-history-before-explicit-query-id valid catalog=events <<SQL
+SELECT id FROM events BEFORE(STATEMENT => '01b12345-0000-0000-0000-000000000000');
+SQL
+case reads-history-from-view valid catalog=events <<SQL
+CREATE VIEW event_view AS SELECT id FROM events;
+SELECT id FROM event_view AT(OFFSET => -30);
+SQL
+case reads-history-inside-cte valid catalog=events <<SQL
+WITH recent AS (SELECT id FROM events AT(OFFSET => -30))
+SELECT id FROM recent;
+SQL
+case history-join-resolves-both-row-shapes valid catalog=events <<SQL
+SELECT e.amount, p.amount FROM events AT(OFFSET => -60) e
+JOIN warehouse.public.events BEFORE(OFFSET => -30) p ON e.id = p.id;
+SQL
+case iceberg-tag-preserves-case valid <<SQL
+SELECT * FROM snapshots AT(VERSION_TAG => 'Release_2026');
+SQL
+case iceberg-branch-preserves-case valid <<SQL
+SELECT * FROM snapshots AT(VERSION_REF => 'AnalysisBranch');
+SQL
+case iceberg-snapshot-id valid <<SQL
+SELECT * FROM snapshots AT(VERSION => 912345678901234567);
+SQL
+case disallows-iceberg-before syntax-error ExpectedToken <<SQL
+SELECT * FROM snapshots BEFORE(VERSION => 13);
+SQL
+case disallows-stream-for-ordinary-read syntax-error ExpectedToken <<SQL
+SELECT * FROM events AT(STREAM => 'event_stream');
+SQL
+case history-needs-fat-arrow syntax-error ExpectedToken <<SQL
+SELECT * FROM events AT(OFFSET = -30);
+SQL
+case history-cannot-follow-alias syntax-error ExpectedToken <<SQL
+SELECT * FROM events AS e AT(OFFSET => -30);
+SQL
+case history-duplicate-clause syntax-error ExpectedToken <<SQL
+SELECT * FROM events AT(OFFSET => -30) BEFORE(OFFSET => -60);
+SQL
+case history-cannot-reference-cte semantic-error InvalidQueryShape catalog=events <<SQL
+WITH recent AS (SELECT id FROM events)
+SELECT id FROM recent AT(OFFSET => -30);
+SQL
+case history-cannot-reference-a-column semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT id FROM events AT(OFFSET => amount);
+SQL
+case history-cannot-reference-a-scalar-query semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AT(OFFSET => (SELECT -80));
+SQL
+case history-offset-cannot-be-positive semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AT(OFFSET => +60);
+SQL
+case history-offset-type semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AT(OFFSET => TRUE);
+SQL
+case history-timestamp-type semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AT(TIMESTAMP => 42);
+SQL
+case history-statement-type semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events BEFORE(STATEMENT => 24);
+SQL
+case history-iceberg-tag-must-be-text semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AT(VERSION_TAG => 24);
+SQL
+case history-iceberg-empty-ref semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AT(VERSION_REF => '');
+SQL
+case history-iceberg-rejects-fractional-id semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AT(VERSION => 1.23);
+SQL
+case history-iceberg-rejects-negative-id semantic-error InvalidQueryShape <<SQL
+SELECT id FROM events AT(VERSION => -1);
+SQL
+case clones-current-table-preserves-columns valid catalog=events <<SQL
+CREATE TABLE report CLONE events COPY GRANTS COPY TAGS;
+SELECT id, amount, "Mixed" FROM report;
+SQL
+case clones-temporary-table valid catalog=events <<SQL
+CREATE TEMPORARY TABLE private_copy CLONE events;
+SQL
+case clones-historical-table-keeps-shape-unknown valid catalog=events <<SQL
+CREATE TABLE report CLONE events BEFORE(OFFSET => -120);
+SELECT historical_column FROM report;
+SQL
+case clones-with-partial-catalog valid <<SQL
+CREATE TABLE report CLONE undeclared_source;
+SQL
+case clone-table-requires-existing-source semantic-error UnknownTable catalog=events <<SQL
+CREATE TABLE report CLONE missing_events;
+SQL
+case clone-table-if-not-exists-skips-source semantic-error UnknownColumn catalog=events <<SQL
+CREATE TABLE IF NOT EXISTS events CLONE missing_events;
+SELECT absent_column FROM events;
+SQL
+case clone-table-requires-table-source semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE VIEW event_view AS SELECT id FROM events;
+CREATE TABLE report CLONE event_view;
+SQL
+case clones-historical-database-with-options valid <<SQL
+CREATE OR REPLACE DATABASE restored CLONE warehouse
+  AT(TIMESTAMP => DATEADD(days, -4, CURRENT_TIMESTAMP)::TIMESTAMP_TZ)
+  IGNORE TABLES WITH INSUFFICIENT DATA RETENTION IGNORE HYBRID TABLES INCLUDE INTERNAL STAGES;
+SQL
+case clones-schema valid <<SQL
+CREATE SCHEMA IF NOT EXISTS warehouse.dest CLONE warehouse.source INCLUDE INTERNAL STAGES;
+SQL
+case clones-with-copy-list valid catalog=events <<SQL
+CREATE OR REPLACE TABLE events CLONE events COPY = (COMMENTS, TAGS, GRANTS);
+SQL
+case clone-copy-list-comments-requires-replace syntax-error ExpectedToken <<SQL
+CREATE TABLE dest CLONE events COPY = (COMMENTS);
+SQL
+case clone-copy-list-grants-valid valid <<SQL
+CREATE TABLE dest CLONE events COPY = (GRANTS);
+SQL
+case clone-before-value-must-be-historical semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE restored CLONE warehouse BEFORE(OFFSET => 100);
+SQL
+case clone-target-name-qualifier-limit syntax-error ExpectedToken <<SQL
+CREATE DATABASE enterprise.restored CLONE warehouse;
+SQL
+case clone-table-retention-filter-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE restored CLONE events IGNORE TABLES WITH INSUFFICIENT DATA RETENTION;
+SQL
+case clone-temporary-table-no-history syntax-error ExpectedToken <<SQL
+CREATE TEMPORARY TABLE restored CLONE events AT(OFFSET => -30);
+SQL
+case clone-contradicting-guards syntax-error ExpectedToken <<SQL
+CREATE OR REPLACE TABLE IF NOT EXISTS restored CLONE events;
+SQL
+case clone-malformed-copy syntax-error ExpectedToken <<SQL
+CREATE TABLE restored CLONE events COPY = (GRANTS,);
+SQL

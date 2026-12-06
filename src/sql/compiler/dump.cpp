@@ -1121,6 +1121,15 @@ void netezzaTimeTravelJson(std::ostream &out, const std::optional<NetezzaTimeTra
   range(out, temporal->origin);
   out << '}';
 }
+void snowflakeTimeTravelJson(std::ostream &out, const std::optional<SnowflakeTimeTravel> &snapshot) {
+  if (!snapshot) return;
+  constexpr const char *kinds[]{"timestamp", "offset", "statement", "versionTag", "versionReference", "version"};
+  out << ",\"snowflakeTimeTravel\":{\"kind\":" << json(kinds[static_cast<std::size_t>(snapshot->kind)])
+      << ",\"before\":" << (snapshot->before ? "true" : "false") << ",\"value\":" << snapshot->value
+      << ",\"range\":";
+  range(out, snapshot->origin);
+  out << '}';
+}
 void oracleFlashbackJson(std::ostream &out, const std::optional<OracleFlashback> &flashback) {
   if (!flashback) return;
   const auto unit = [](OracleFlashbackUnit value) { return value == OracleFlashbackUnit::Scn ? "SCN" : "TIMESTAMP"; };
@@ -5091,6 +5100,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
     oracleFlashbackJson(out, t.oracleFlashback);
     netezzaTimeTravelJson(out, t.netezzaTimeTravel);
+    snowflakeTimeTravelJson(out, t.snowflakeTimeTravel);
     tiDbSnapshotJson(out, t.tiDbSnapshot);
     doltRevisionJson(out, t.doltRevision);
     postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
@@ -5668,6 +5678,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
       oracleFlashbackJson(out, t.oracleFlashback);
       netezzaTimeTravelJson(out, t.netezzaTimeTravel);
+      snowflakeTimeTravelJson(out, t.snowflakeTimeTravel);
       tiDbSnapshotJson(out, t.tiDbSnapshot);
       doltRevisionJson(out, t.doltRevision);
       postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { out << json(n); });

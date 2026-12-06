@@ -1899,6 +1899,32 @@ void cloudSqlFrontends() {
   CHECK(semiStructured->model.types.get(projection(*semiStructured, 4).sqlType).family == TypeFamily::VarCharacter);
   CHECK(semiStructured->model.types.get(projection(*semiStructured, 5).sqlType).family == TypeFamily::Boolean);
 }
+void snowflakeTimeTravelModel() {
+  constexpr auto dialect = Dialect::Snowflake;
+  const std::string sql = "CREATE TABLE events (id INT, cost NUMBER(10,2)); "
+      "CREATE TABLE report CLONE events COPY GRANTS; "
+      "SELECT r.cost FROM report BEFORE(OFFSET => -120) AS r;";
+  const auto compiled = compile(dialect, sql);
+  success(*compiled);
+  const auto &clone = *compiled->model.at(1).ddl->snowflakeClone;
+  CHECK(clone.source == std::vector<std::string>{"EVENTS"} && clone.copyGrants);
+  CHECK(compiled->source.slice(clone.origin) == "CLONE events COPY GRANTS");
+  const auto &query = compiled->model.at(2);
+  const auto &point = *query.tables.front().snowflakeTimeTravel;
+  CHECK(point.kind == SnowflakeSnapshotKind::Offset && point.before);
+  CHECK(query.expressions.at(point.value).kind == ExprKind::Unary);
+  CHECK(compiled->source.slice(point.origin) == "BEFORE(OFFSET => -120)");
+  CHECK(query.expressions.at(query.projections.front().expression).binding.has_value());
+  CHECK(dumpAST(*compiled).find("\"snowflakeClone\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"snowflakeTimeTravel\":{\"kind\":\"offset\"") != std::string::npos);
+  CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(dialect, formatted.sql));
+  const auto outline = outlineSql(dialect, sql);
+  CHECK(outline.roots.size() == 3);
+}
+
 void lakehouseSqlFrontends() {
   const auto impala = compile(Dialect::Impala,
       "CREATE TABLE events (id BIGINT) PARTITIONED BY (`Year_Id` SMALLINT) "
@@ -12914,6 +12940,7 @@ int main() {
       {"Yellowbrick partition AST and IR retain temporal ranges and hash buckets", yellowbrickPartitionLayout},
       {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
       {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
+      {"Snowflake time travel and clones preserve snapshots and bound result shape", snowflakeTimeTravelModel},
       {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},
       {"Kylin, SAP HANA and Phoenix preserve pagination, mutations and storage in IR", enterpriseSqlFrontends},
       {"Informix, Vertica, Teradata and Exasol preserve pagination and tables in IR", mppAndInformixFrontends},

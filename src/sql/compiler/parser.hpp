@@ -138,6 +138,8 @@ std::optional<std::uint64_t> alloyDbVectorLiteralSize(Compilation &, const std::
 void validateAlloyDbIndex(Compilation &, ModelStatement &);
 void validateNetezza(Compilation &, const ModelStatement &, const ScriptContext &);
 void validateNetezzaTimeTravel(Compilation &);
+bool validateSnowflakeSnapshotExpression(Compilation &, ModelStatement &, const SnowflakeTimeTravel &);
+void validateSnowflakeSnapshotTypes(Compilation &);
 void validateTimesTen(Compilation &, const ModelStatement &);
 void validateVoltDb(Compilation &, QueryId root, const ScriptContext &);
 void validateKsqlDb(Compilation &, QueryId root, const ScriptContext &);

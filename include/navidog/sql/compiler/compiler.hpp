@@ -933,6 +933,25 @@ struct NetezzaTimeTravel {
   bool retentionStart = false;
   SourceRange origin;
 };
+enum class SnowflakeSnapshotKind { Timestamp, Offset, Statement, VersionTag, VersionReference, Version };
+struct SnowflakeTimeTravel {
+  SnowflakeSnapshotKind kind = SnowflakeSnapshotKind::Timestamp;
+  ExprId value = 0;
+  bool before = false;
+  SourceRange origin;
+};
+template<class Qualified> struct BasicSnowflakeClone {
+  Qualified source;
+  std::optional<SnowflakeTimeTravel> snapshot;
+  bool ignoreRetention = false;
+  bool ignoreHybridTables = false;
+  bool includeInternalStages = false;
+  bool copyGrants = false;
+  bool copyTags = false;
+  bool copyComments = false;
+  SourceRange origin;
+};
+
 struct TiDbSnapshot {
   ExprId timestamp = 0;
   SourceRange origin;
@@ -1068,6 +1087,7 @@ struct TableSource {
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
   std::optional<NetezzaTimeTravel> netezzaTimeTravel;
+  std::optional<SnowflakeTimeTravel> snowflakeTimeTravel;
   std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
@@ -5007,6 +5027,7 @@ struct EdbTableRowIds {
 template <class Name, class Qualified> struct BasicDdl {
   std::optional<EdbTableRowIds> edbTableRowIds;
   std::shared_ptr<const BasicSnowflakeDynamicTable<Name>> snowflakeDynamicTable;
+  std::shared_ptr<const BasicSnowflakeClone<Qualified>> snowflakeClone;
   std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
   std::shared_ptr<const Db2zTableOptions> db2zTable = {};
   std::optional<BasicCouchbaseNamespace<Name>> couchbaseNamespace;
@@ -6201,6 +6222,7 @@ struct ModelTable {
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
   std::optional<NetezzaTimeTravel> netezzaTimeTravel;
+  std::optional<SnowflakeTimeTravel> snowflakeTimeTravel;
   std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};

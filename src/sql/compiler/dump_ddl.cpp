@@ -2946,6 +2946,29 @@ public:
       }
       out << '}';
     }
+    if (d.snowflakeClone) {
+      const auto &clone = *d.snowflakeClone;
+      key("snowflakeClone"); out << "{\"source\":";
+      list(clone.source);
+      if (clone.snapshot) {
+        constexpr const char *kinds[]{"timestamp", "offset", "statement"};
+        const auto &point = *clone.snapshot;
+        out << ",\"snapshot\":{\"kind\":";
+        value(std::string(kinds[static_cast<std::size_t>(point.kind)]));
+        key("value"); out << point.value;
+        key("before"); value(point.before);
+        key("range"); range(point.origin);
+        out << '}';
+      }
+      if (clone.ignoreRetention) { key("ignoreRetention"); value(true); }
+      if (clone.ignoreHybridTables) { key("ignoreHybridTables"); value(true); }
+      if (clone.includeInternalStages) { key("includeInternalStages"); value(true); }
+      if (clone.copyGrants) { key("copyGrants"); value(true); }
+      if (clone.copyTags) { key("copyTags"); value(true); }
+      if (clone.copyComments) { key("copyComments"); value(true); }
+      key("range"); range(clone.origin);
+      out << '}';
+    }
     if (d.snowflakeDynamicTable) {
       const auto &table = *d.snowflakeDynamicTable;
       constexpr const char *actions[] = {"define", "drop", "suspend", "resume", "refresh", "rename", "set"};

@@ -2065,6 +2065,13 @@ public:
         timestamp = ids.at(timestamp);
         bind(m, timestamp, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       }
+      if (t.snowflakeTimeTravel) {
+        out.snowflakeTimeTravel = t.snowflakeTimeTravel;
+        auto &snapshot = *out.snowflakeTimeTravel;
+        snapshot.value = ids.at(snapshot.value);
+        if (validateSnowflakeSnapshotExpression(c, m, snapshot))
+          bind(m, snapshot.value, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
+      }
       if (t.netezzaTimeTravel) {
         out.netezzaTimeTravel = t.netezzaTimeTravel;
         const auto noRelations = std::make_shared<const Shape>();
@@ -2123,6 +2130,9 @@ public:
           std::find(fabricCteDefinitions.begin(), fabricCteDefinitions.end(), cteKey(out.name.front())) !=
               fabricCteDefinitions.end())
         c.report(DiagnosticCode::UnsupportedSyntax, out.sourceNameOrigin, "recursive CTEs are unavailable in Fabric Warehouse");
+      if (t.snowflakeTimeTravel && cte)
+        c.report(DiagnosticCode::InvalidQueryShape, t.snowflakeTimeTravel->origin,
+                 "Snowflake Time Travel cannot be applied to a common table expression");
       if (t.doltRevision) {
         out.doltRevision = t.doltRevision;
         auto &revision = *out.doltRevision;
@@ -2925,6 +2935,21 @@ public:
       if (s.ddl->postgresNamespace && !s.ddl->postgresNamespace->elements.empty())
         lowerPostgresSchemaElements(*s.ddl->postgresNamespace, *m.ddl);
       const auto &ddl = *m.ddl;
+      if (ddl.snowflakeClone) {
+        const auto &clone = *ddl.snowflakeClone;
+        if (clone.snapshot && validateSnowflakeSnapshotExpression(c, m, *clone.snapshot))
+          bind(m, clone.snapshot->value, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
+        if (!clone.snapshot && ddl.object == ObjectKind::Table && catalog &&
+            !(ddl.ifNotExists && catalog->findTable(names, ddl.name))) {
+          const auto relation = catalog->findTable(names, clone.source);
+          const auto &source = s.ddl->snowflakeClone->source;
+          const SourceRange origin{source.front().range.begin, source.back().range.end};
+          if (!relation && catalog->tableLookupComplete(names, clone.source))
+            c.report(DiagnosticCode::UnknownTable, origin, "Snowflake clone source table was not found");
+          else if (relation && relation->kindKnown && relation->kind != ObjectKind::Table)
+            c.report(DiagnosticCode::InvalidQueryShape, origin, "Snowflake table clones require a source table");
+        }
+      }
       if (ddl.athenaTable) validateAthenaTable(c, ddl);
       if (ddl.athenaPartitionChange) validateAthenaPartitionChange(c, m, catalog);
       if (ddl.sapAseTableLock && s.kind == StatementKind::Alter && catalog) {
@@ -6216,6 +6241,7 @@ private:
       if (t.firebirdProcedure)
         work.insert(work.end(), t.firebirdProcedure->arguments.begin(), t.firebirdProcedure->arguments.end());
       if (t.tiDbSnapshot) work.push_back(t.tiDbSnapshot->timestamp);
+      if (t.snowflakeTimeTravel) work.push_back(t.snowflakeTimeTravel->value);
       if (t.netezzaTimeTravel) {
         work.push_back(t.netezzaTimeTravel->lower);
         work.push_back(t.netezzaTimeTravel->upper);
@@ -11416,6 +11442,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
     }
   if (c.dialect == Dialect::CouchbaseSql) validateCouchbaseInserts(c);
   if (c.dialect == Dialect::Netezza) validateNetezzaTimeTravel(c);
+  if (c.dialect == Dialect::Snowflake) validateSnowflakeSnapshotTypes(c);
   if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) {
     std::size_t visited = 0;
     for (const auto &query : c.model.queries) {
