@@ -45,7 +45,8 @@ DecodedStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
 }
 } // namespace
 
-std::optional<std::string> decodeH2UnicodeQuote(std::string_view text, std::string_view escape, Compilation &c) {
+std::optional<std::string> decodeSqlUnicodeQuote(std::string_view text, std::string_view escape, Compilation &c) {
+  const bool monetDb = c.dialect == Dialect::MonetDb;
   std::string decoded;
   decoded.reserve(text.size());
   const auto point = [](std::string_view digits) -> std::optional<std::uint32_t> {
@@ -80,7 +81,7 @@ std::optional<std::string> decodeH2UnicodeQuote(std::string_view text, std::stri
     auto value = point(text.substr(position, width));
     position += width;
     if (!value) return {};
-    if (*value >= 0xd800 && *value <= 0xdbff && !wide) {
+    if (!monetDb && *value >= 0xd800 && *value <= 0xdbff && !wide) {
       if (text.substr(position, escape.size()) != escape) return {};
       position += escape.size();
       if (text.size() - position < 4) return {};
@@ -89,7 +90,7 @@ std::optional<std::string> decodeH2UnicodeQuote(std::string_view text, std::stri
       *value = 0x10000 + ((*value - 0xd800) << 10) + (*low - 0xdc00);
       position += 4;
     }
-    if (*value > 0x10ffff || (*value >= 0xd800 && *value <= 0xdfff)) return {};
+    if ((monetDb && *value == 0) || *value > 0x10ffff || (*value >= 0xd800 && *value <= 0xdfff)) return {};
     const auto utf8 = utf8Escape(*value, width);
     decoded.append(utf8.bytes.data(), utf8.decodedWidth);
   }

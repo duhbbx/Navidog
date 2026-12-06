@@ -115,6 +115,7 @@ enum class SqlFeature {
   FirebirdSessionManagement,
   PolarDbSkipPartitionConstraintValidation,
   FirebirdSegmentedStrings,
+  MonetDbUnicodeQuoted,
   TrinoUnicodeBinaryWhitespace,
   PolarDbAlterSystemOptions,
   OracleReturningRowVersion,

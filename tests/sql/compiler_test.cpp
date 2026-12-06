@@ -3047,6 +3047,37 @@ void monetDbMergeTableModel() {
   CHECK(query.expressions.at(query.projections.at(1).expression).value == "	");
   CHECK(query.expressions.at(query.projections.at(2).expression).value == "00");
 }
+void monetDbUnicodeTokens() {
+  const auto dialect = Dialect::MonetDb;
+  const std::string sql = R"sql(
+CREATE TABLE U&"\8868" (U&"\5217" INT, U&"A""B" INT, "A""B" INT);
+select u&'\4E2D', U&'\+01F680', U&'!00' /* split escape */ R'41' UESCAPE E'\041',
+       U&"\5217", U&"A""B", U&"A\0022B" from "表";
+)sql";
+  const auto verifyValues = [dialect](const std::string &source) {
+    const auto result = compile(dialect, source);
+    success(*result);
+    const auto &query = result->model.at(1);
+    const auto projection = [&](std::size_t index) -> const auto & {
+      return query.expressions.at(query.projections.at(index).expression);
+    };
+    CHECK(projection(0).value == "中");
+    CHECK(projection(1).value == "🚀");
+    CHECK(projection(2).value == "A");
+    CHECK(result->source.slice(projection(2).origin) == R"sql(U&'!00' /* split escape */ R'41' UESCAPE E'\041')sql");
+    CHECK(projection(3).name == std::vector<std::string>{"列"} && projection(3).binding);
+    CHECK(projection(4).name == std::vector<std::string>{R"(A""B)"} && projection(4).binding);
+    CHECK(projection(5).name == std::vector<std::string>{R"(A"B)"} && projection(5).binding);
+  };
+  verifyValues(sql);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.diagnostics.empty());
+  CHECK(formatSql(dialect, formatted.sql).sql == formatted.sql);
+  verifyValues(formatted.sql);
+  const auto invalid = compile(dialect, R"sql(SELECT U&'!0041' UESCAPE '!!';)sql");
+  CHECK(!invalid->diagnostics.empty());
+  CHECK(invalid->source.slice(invalid->diagnostics.front().range) == "'!!'");
+}
 void hologresTableOptions() {
   const auto dialect = parseDialectProfile("hologres");
   CHECK(dialect && dialect->dialect == Dialect::PostgreSQL && dialect->extension == SqlExtension::Hologres);
@@ -13540,6 +13571,7 @@ int main() {
       {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
       {"Hologres table properties retain typed column modes", hologresTableOptions},
       {"MonetDB merge table keys and partition bounds survive lowering", monetDbMergeTableModel},
+      {"MonetDB Unicode values and quoted names retain their source and bindings", monetDbUnicodeTokens},
       {"Firebolt table layout, index lifecycles and cloning are modeled", fireboltPhysicalTableModel},
       {"Firebolt Core preserves advisory keys and CTAS projection names", fireboltCoreCatalogModel},
       {"Synapse physical layout and informational keys are modeled", synapseDedicatedTableModel},

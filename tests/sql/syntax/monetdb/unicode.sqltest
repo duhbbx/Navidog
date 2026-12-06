@@ -1,0 +1,125 @@
+catalog escaped-identifiers <<SQL
+CREATE TABLE U&"\8868" (U&"\5217" INT, U&"A""B" INT, "A""B" INT);
+SQL
+case four-digit-escape valid <<SQL
+SELECT U&'\4E2D';
+SQL
+case six-digit-escape valid <<SQL
+SELECT u&'\+01F680';
+SQL
+case escaped-backslash valid <<SQL
+SELECT U&'\\0041';
+SQL
+case doubled-single-quote valid <<SQL
+SELECT U&'it''s \0041';
+SQL
+case custom-escape valid <<SQL
+SELECT U&'!4E2D' uescape '!';
+SQL
+case doubled-custom-escape valid <<SQL
+SELECT U&'!!4E2D' UESCAPE '!';
+SQL
+case custom-escape-prefixed-literal valid <<SQL
+SELECT U&'!0041' UESCAPE R'!';
+SQL
+case custom-escape-octal valid <<SQL
+SELECT U&'!0041' UESCAPE E'\041';
+SQL
+case continued-unicode-codepoint valid <<SQL
+SELECT U&'!00' '41' UESCAPE '!';
+SQL
+case continued-unicode-with-nested-comment valid <<SQL
+SELECT U&'!00' /* one /* two */ three */ '41' UESCAPE '!';
+SQL
+case continued-unicode-with-hash-comment valid <<SQL
+SELECT U&'!00' # split without losing the codepoint
+       '41' UESCAPE '!';
+SQL
+case continued-unicode-with-line-comment valid <<SQL
+SELECT U&'!00' -- split without losing the codepoint
+       '41' UESCAPE '!';
+SQL
+case raw-and-escaped-continued-unicode valid <<SQL
+SELECT U&'!0041' R'!0042' E'!0043' UESCAPE '!';
+SQL
+case continued-unicode-uses-one-escape valid <<SQL
+SELECT U&'\0041' '\0042';
+SQL
+case escape-word-boundary valid <<SQL
+SELECT U&'!0041' UESCAPEX;
+SQL
+case custom-escape-preserves-backslash valid <<SQL
+SELECT U&'x\ny!0041' UESCAPE '!';
+SQL
+case escaped-identifier-resolves-catalog-column valid catalog=escaped-identifiers <<SQL
+SELECT U&"\5217" FROM U&"\8868";
+SQL
+case escaped-identifier-resolves-ordinary-column valid catalog=escaped-identifiers <<SQL
+SELECT U&"!5217" UESCAPE '!' FROM "表";
+SQL
+case escaped-double-quote-resolves-ordinary-identifier valid catalog=escaped-identifiers <<SQL
+SELECT U&"A\0022B" FROM "表";
+SQL
+case doubled-unicode-delimiter-resolves-distinct-identifier valid catalog=escaped-identifiers <<SQL
+SELECT U&"A""B" FROM "表";
+SQL
+case missing-escaped-identifier semantic-error UnknownColumn catalog=escaped-identifiers <<SQL
+SELECT U&"\0043" FROM U&"\8868";
+SQL
+case unicode-identifier-may-have-quoted-alias valid catalog=escaped-identifiers <<SQL
+SELECT U&"\5217" "alias" FROM U&"\8868";
+SQL
+case zero-codepoint syntax-error LexicalError <<SQL
+SELECT U&'\0000';
+SQL
+case surrogate-pair syntax-error LexicalError <<SQL
+SELECT U&'\D83D\DE00';
+SQL
+case single-surrogate syntax-error LexicalError <<SQL
+SELECT U&'\D83D';
+SQL
+case invalid-short-hex syntax-error LexicalError <<SQL
+SELECT U&'\ZZ00';
+SQL
+case truncated-long-hex syntax-error LexicalError <<SQL
+SELECT U&'\+00F6';
+SQL
+case codepoint-above-unicode-limit syntax-error LexicalError <<SQL
+SELECT U&'\+110000';
+SQL
+case missing-quote syntax-error LexicalError <<SQL
+SELECT U&'\4E2D
+SQL
+case empty-escaped-identifier syntax-error LexicalError <<SQL
+SELECT U&"";
+SQL
+case empty-escape syntax-error LexicalError <<SQL
+SELECT U&'0041' UESCAPE '';
+SQL
+case multiple-escape-characters syntax-error LexicalError <<SQL
+SELECT U&'!0041' UESCAPE '!!';
+SQL
+case multibyte-escape syntax-error LexicalError <<SQL
+SELECT U&'§0041' UESCAPE '§';
+SQL
+case hex-digit-escape syntax-error LexicalError <<SQL
+SELECT U&'A0041' UESCAPE 'A';
+SQL
+case plus-escape syntax-error LexicalError <<SQL
+SELECT U&'+0041' UESCAPE '+';
+SQL
+case whitespace-escape syntax-error LexicalError <<SQL
+SELECT U&' 0041' UESCAPE ' ';
+SQL
+case quote-as-escape syntax-error LexicalError <<SQL
+SELECT U&'0041' UESCAPE '"';
+SQL
+case nonliteral-escape syntax-error LexicalError <<SQL
+SELECT U&'!0041' UESCAPE 3;
+SQL
+case release-rejects-before-april-2019 syntax-error UnsupportedVersion version=11.32.1 <<SQL
+SELECT U&'\4E2D';
+SQL
+case release-supports-april-2019 valid version=11.33.0 <<SQL
+SELECT U&'\4E2D';
+SQL

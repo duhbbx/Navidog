@@ -250,7 +250,7 @@ public:
       }
       if ((s.compare(i, 2, "--") == 0 &&
            (!mysql || i + 2 == s.size() || space(s[i + 2]))) ||
-          ((mysql || google) && s[i] == '#') || ((drill || sqlAnywhere || h2) && s.compare(i, 2, "//") == 0)) {
+          ((mysql || google || monetDb) && s[i] == '#') || ((drill || sqlAnywhere || h2) && s.compare(i, 2, "//") == 0)) {
         while (i < s.size() && s[i] != '\r' && s[i] != '\n')
           ++i;
         if (ydb && c.tokens.empty() && s.compare(start, i - start, "--!ansi_lexer") == 0)
@@ -281,7 +281,7 @@ public:
         i += 2;
         std::size_t depth = 1;
         while (i < s.size() && depth) {
-          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || spark || sqlAnywhere || h2)) {
+          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || spark || sqlAnywhere || h2 || monetDb)) {
             ++depth;
             i += 2;
           } else if (s.compare(i, 2, "*/") == 0) {
@@ -373,9 +373,9 @@ public:
         }
         continue;
       }
-      if (h2 && (s[i] == 'u' || s[i] == 'U') && i + 2 < s.size() && s[i + 1] == '&' &&
-          (s[i + 2] == '\'' || s[i + 2] == '"')) {
-        h2UnicodeQuoted(start);
+      if ((h2 || monetDb) && unicodeQuoteAt(i)) {
+        if (h2) h2UnicodeQuoted(start);
+        else monetDbUnicodeQuoted(start);
         continue;
       }
       if (monetDb && i + 1 < s.size() && s[i + 1] == '\'') {
@@ -1411,14 +1411,20 @@ private:
     }
     emit(TokenKind::BinaryLiteral, start, asciiUpper(digits));
   }
-  std::size_t h2TriviaEnd(std::size_t position, bool continuingText = false) {
+  bool unicodeQuoteAt(std::size_t position) const {
+    return position + 2 < s.size() && (s[position] == 'u' || s[position] == 'U') &&
+        s[position + 1] == '&' && (s[position + 2] == '\'' || s[position + 2] == '"');
+  }
+
+  std::size_t unicodeTriviaEnd(std::size_t position, bool continuingH2Text = false) {
+    const bool monetDb = c.dialect == Dialect::MonetDb;
     while (position < s.size()) {
       if ((position & 4095u) == 0) checkStop(c);
       if (space(s[position])) {
         ++position;
-      } else if ((!continuingText && s.compare(position, 2, "--") == 0) ||
-                 s.compare(position, 2, "//") == 0) {
-        position = s.find_first_of("\r\n", position + 2);
+      } else if ((!continuingH2Text && s.compare(position, 2, "--") == 0) ||
+                 (monetDb ? s[position] == '#' : s.compare(position, 2, "//") == 0)) {
+        position = s.find_first_of("\r\n", position + 1);
         if (position == std::string::npos) return s.size();
       } else if (s.compare(position, 2, "/*") == 0) {
         position += 2;
@@ -1447,10 +1453,10 @@ private:
     auto token = std::move(c.tokens.back());
     c.tokens.pop_back();
     std::string escape = "\\";
-    const auto tail = h2TriviaEnd(i);
+    const auto tail = unicodeTriviaEnd(i);
     if (tail + 7 <= s.size() && asciiUpper(s.substr(tail, 7)) == "UESCAPE" &&
         (tail + 7 == s.size() || !word(s[tail + 7]))) {
-      i = h2TriviaEnd(tail + 7);
+      i = unicodeTriviaEnd(tail + 7);
       if (i == s.size() || s[i] != '\'') {
         error(start, "H2 UESCAPE requires a character literal");
         return;
@@ -1465,12 +1471,79 @@ private:
         return;
       }
     }
-    auto text = decodeH2UnicodeQuote(token.value, escape, c);
+    auto text = decodeSqlUnicodeQuote(token.value, escape, c);
     if (!text) error(start, "invalid H2 Unicode quoted literal");
     else emit(token.kind, start, std::move(*text));
   }
 
-  void quoted(std::size_t start, char close, TokenKind kind, bool escapes, bool doubleClose = true) {
+  void monetDbUnicodeQuoted(std::size_t start) {
+    if (featureStatus(c.dialect, c.options, SqlFeature::MonetDbUnicodeQuoted) != FeatureStatus::Available) {
+      i += 2;
+      c.report(DiagnosticCode::UnsupportedVersion, {start, i},
+               "Unicode quoted tokens require MonetDB 11.33 or later");
+      return;
+    }
+    i += 2;
+    const auto delimiter = s[i];
+    const auto kind = delimiter == '\'' ? TokenKind::String : TokenKind::Identifier;
+    // MonetDB retains doubled double quotes in U& identifiers before Unicode decoding.
+    auto value = takeMonetDbQuote(start, delimiter, kind, false, kind == TokenKind::Identifier);
+    if (!value) return;
+    auto tail = unicodeTriviaEnd(i);
+    if (kind == TokenKind::String) {
+      for (; tail < s.size(); tail = unicodeTriviaEnd(i)) {
+        std::size_t opening = tail;
+        if (tail + 1 < s.size() && s[tail + 1] == '\'' &&
+            std::string_view("eErR").find(s[tail]) != std::string_view::npos)
+          ++opening;
+        if (s[opening] != '\'') break;
+        i = opening;
+        auto part = takeMonetDbQuote(tail, '\'', TokenKind::String, false);
+        if (!part) return;
+        value->append(*part);
+      }
+    }
+    std::string escape = "\\";
+    if (tail + 7 <= s.size() && asciiUpper(s.substr(tail, 7)) == "UESCAPE" &&
+        (tail + 7 == s.size() || !word(s[tail + 7]))) {
+      i = unicodeTriviaEnd(tail + 7);
+      const auto escapeStart = i;
+      bool backslashEscapes = true;
+      if (i + 1 < s.size() && s[i + 1] == '\'' && std::string_view("eErR").find(s[i]) != std::string_view::npos) {
+        backslashEscapes = s[i] == 'e' || s[i] == 'E';
+        ++i;
+      }
+      if (i == s.size() || s[i] != '\'') {
+        error(tail, "MonetDB UESCAPE requires a character literal");
+        return;
+      }
+      auto character = takeMonetDbQuote(escapeStart, '\'', TokenKind::String, backslashEscapes);
+      if (!character) return;
+      if (character->size() != 1 || static_cast<unsigned char>(character->front()) >= 128 ||
+          space(character->front()) || character->front() == '\v' ||
+          std::string_view(R"(0123456789abcdefABCDEF+'")").find(*character) != std::string_view::npos) {
+        error(escapeStart, "invalid MonetDB Unicode escape character");
+        return;
+      }
+      escape = std::move(*character);
+    }
+    auto decoded = decodeSqlUnicodeQuote(*value, escape, c);
+    if (!decoded) error(start, "invalid MonetDB Unicode quoted literal");
+    else emit(kind, start, std::move(*decoded));
+  }
+
+  std::optional<std::string> takeMonetDbQuote(std::size_t start, char delimiter, TokenKind kind, bool escapes,
+                                             bool keepDoubledQuote = false) {
+    const auto previousCount = c.tokens.size();
+    quoted(start, delimiter, kind, escapes, true, keepDoubledQuote);
+    if (c.tokens.size() == previousCount) return {};
+    auto value = std::move(c.tokens.back().value);
+    c.tokens.pop_back();
+    return value;
+  }
+
+  void quoted(std::size_t start, char close, TokenKind kind, bool escapes, bool doubleClose = true,
+              bool keepDoubledQuote = false) {
     const auto opening = i++;
     const bool databendString = c.dialect == Dialect::Databend && kind == TokenKind::String;
     const bool postgresString = pg && (usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension) ||
@@ -1502,6 +1575,7 @@ private:
             return;
           }
           value += close;
+          if (keepDoubledQuote) value += close;
           ++i;
           continue;
         }
@@ -1522,7 +1596,7 @@ private:
           }
         }
         if (h2String) {
-          const auto next = h2TriviaEnd(i, true);
+          const auto next = unicodeTriviaEnd(i, true);
           if (next < s.size() && s[next] == '\'') {
             i = next + 1;
             continue;
